@@ -21,6 +21,9 @@ const nextId = () => `test${Date.now().toString(36)}${counter++}`;
 beforeEach(() => {
   repo = mkdtempSync(join(tmpdir(), "switchyard-repo-"));
   git(repo, "init", "-q", "-b", "main");
+  // Commits made by the code under test use the repository's identity, as they would for a user.
+  git(repo, "config", "user.name", "Test");
+  git(repo, "config", "user.email", "test@localhost");
   mkdirSync(join(repo, "src"));
   writeFileSync(join(repo, "src", "app.txt"), "one\ntwo\nthree\n");
   git(repo, "add", "-A");

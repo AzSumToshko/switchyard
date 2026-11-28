@@ -27,6 +27,9 @@ const git = (cwd: string, ...args: string[]) => {
 function newRepo(): string {
   const repo = mkdtempSync(join(tmpdir(), "switchyard-hard-"));
   git(repo, "init", "-q", "-b", "main");
+  // Commits made by the code under test use the repository's identity, as they would for a user.
+  git(repo, "config", "user.name", "Test");
+  git(repo, "config", "user.email", "test@localhost");
   writeFileSync(join(repo, "a.txt"), "one\n");
   git(repo, "add", "-A");
   git(repo, "commit", "-q", "-m", "init");
