@@ -1,0 +1,46 @@
+# Builds the installer and installs Switchyard for the current user.
+#   1. compiles the daemon into one executable (no bun or source folder needed to run it)
+#   2. builds the desktop app and its installer, which carries the daemon along
+#   3. runs the installer without questions, and sets the app to start with Windows, in the tray
+# The installer itself ends up in app\target\release\bundle\nsis and works on any Windows 10/11 PC.
+# Usage: pwsh app/tools/install.ps1 [-NoBuild] [-NoAutostart]
+param([switch]$NoBuild, [switch]$NoAutostart)
+$ErrorActionPreference = "Stop"
+$app = Split-Path $PSScriptRoot -Parent
+$root = Split-Path $app -Parent
+
+if (-not $NoBuild) {
+  Push-Location $root
+  try {
+    bun tools/build-daemon.ts
+    if ($LASTEXITCODE -ne 0) { throw "Building the daemon failed." }
+  } finally { Pop-Location }
+  Push-Location $app
+  try {
+    # The UI is embedded at build time; touching build.rs makes cargo pick up changed UI files and icons.
+    (Get-Item build.rs).LastWriteTime = Get-Date
+    cargo tauri build
+    if ($LASTEXITCODE -ne 0) { throw "Building the app failed." }
+  } finally { Pop-Location }
+}
+
+$setup = Get-ChildItem (Join-Path $app "target\release\bundle\nsis\*-setup.exe") | Sort-Object LastWriteTime | Select-Object -Last 1
+if (-not $setup) { throw "No installer was found. Run without -NoBuild first." }
+
+# The app must not be running while its files are replaced. The installer stops the daemon itself.
+Get-Process Switchyard -ErrorAction SilentlyContinue | Stop-Process -Force
+Start-Process $setup.FullName -ArgumentList "/S" -Wait
+
+$exe = Join-Path $env:LOCALAPPDATA "Switchyard\Switchyard.exe"
+if (-not (Test-Path $exe)) { throw "The installer ran, but $exe is missing." }
+
+# Earlier versions were copied to Programs\Switchyard by this script, with a hand-made shortcut.
+$old = Join-Path $env:LOCALAPPDATA "Programs\Switchyard"
+if (Test-Path (Join-Path $old "Switchyard.exe")) { Remove-Item $old -Recurse -Force }
+
+$run = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
+if ($NoAutostart) { Remove-ItemProperty $run -Name Switchyard -ErrorAction SilentlyContinue }
+else { Set-ItemProperty $run -Name Switchyard -Value "`"$exe`" --silent" }
+
+Start-Process $exe -ArgumentList "--silent"
+"Installed $($setup.Name) to $(Split-Path $exe) and started it in the tray."

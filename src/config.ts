@@ -1,0 +1,292 @@
+import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+
+export const HOME = process.env.SWITCHYARD_HOME ?? join(homedir(), ".switchyard");
+export const CONFIG_PATH = join(HOME, "config.toml");
+export const DAEMON_INFO_PATH = join(HOME, "daemon.json");
+export const DAEMON_LOG_PATH = join(HOME, "daemon.log");
+export const TASK_DIR = join(HOME, "tasks");
+
+export interface AgentConfig {
+  enabled: boolean;
+  label: string;
+  description: string;
+  /** Kinds of work this agent is the preferred pick for, in priority order. */
+  kinds: string[];
+  /** Kinds of work that must never be routed to this agent. */
+  never: string[];
+  /** Explicit launch command; when absent the agent is discovered automatically. */
+  command?: string[];
+  /** ACP session config options applied to every worker session (mode, model, effort...). */
+  options: Record<string, string | boolean>;
+  /** "allow" answers the worker's permission prompts automatically; "ask" parks them for the dashboard. */
+  permissions: "allow" | "ask";
+}
+
+export interface Config {
+  port: number;
+  default_agent: string;
+  /** How deep delegation may nest: 1 = workers cannot delegate further. */
+  max_depth: number;
+  max_concurrent: number;
+  /** Minutes an idle worker process is kept alive for follow-up messages. */
+  idle_minutes: number;
+  /** Hold a task until the limit resets when its agent has none left, instead of letting it fail. */
+  wait_for_reset: boolean;
+  /** Agent used for small helper jobs such as writing a commit message. */
+  utility_agent: string;
+  budget: BudgetConfig;
+  remote: RemoteConfig;
+  /** ntfy-compatible URL that receives a push when a task finishes or needs approval. Empty = off. */
+  notify_url: string;
+  agents: Record<string, AgentConfig>;
+}
+
+/** Budget mode keeps one agent's subscription limit for the work only it should do. */
+export interface BudgetConfig {
+  enabled: boolean;
+  /** The agent whose limit is being saved. */
+  protect: string;
+  /** Kinds of work the protected agent still receives when routing automatically. */
+  keep_kinds: string[];
+  /** Effort the protected agent runs at while budget mode is on. Empty = unchanged. */
+  effort: string;
+}
+
+/** A small page for a phone on the same private network: watch tasks, answer permission requests, stop a task. */
+export interface RemoteConfig {
+  enabled: boolean;
+  port: number;
+}
+
+const DEFAULT_TOML = `# Switchyard configuration. Restart the daemon after editing: switchyard stop
+port = 47615
+default_agent = "claude"
+max_depth = 2
+max_concurrent = 4
+idle_minutes = 3
+wait_for_reset = true
+utility_agent = "codex"
+notify_url = ""
+
+[budget]
+enabled = false
+protect = "claude"
+keep_kinds = ["review", "architecture", "planning"]
+effort = "medium"
+
+[remote]
+enabled = false
+port = 47617
+
+# kinds: work this agent is preferred for.   never: work it must not receive.
+# options: ACP session options applied to its worker sessions.
+# permissions: "allow" auto-approves the worker's prompts, "ask" parks them in the dashboard.
+
+[agents.claude]
+enabled = true
+label = "Claude"
+description = "Architecture, backend logic, refactors, debugging, code review, planning and docs. Cannot generate images."
+kinds = ["architecture", "backend", "refactor", "debugging", "review", "planning", "docs", "general"]
+never = ["image"]
+permissions = "allow"
+[agents.claude.options]
+mode = "bypassPermissions"
+effort = "high"
+
+[agents.codex]
+enabled = true
+label = "Codex"
+description = "UI and frontend implementation, visual design polish, and image generation."
+kinds = ["ui", "frontend", "design", "image"]
+never = []
+permissions = "allow"
+[agents.codex.options]
+mode = "agent-full-access"
+reasoning_effort = "high"
+
+[agents.cursor]
+enabled = true
+label = "Cursor"
+description = "General coding agent. Used only when installed."
+kinds = ["general"]
+never = []
+permissions = "allow"
+[agents.cursor.options]
+`;
+
+export function ensureHome(): void {
+  for (const dir of [HOME, TASK_DIR]) if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
+  if (!existsSync(CONFIG_PATH)) writeFileSync(CONFIG_PATH, DEFAULT_TOML);
+}
+
+/** Why the last loadConfig() fell back to defaults, if it did. Shown in the app. */
+export let configError: string | undefined;
+
+/**
+ * Loads the config. A file that cannot be parsed never stops the daemon:
+ * the built-in defaults are used and `configError` says why.
+ */
+export function loadConfig(): Config {
+  ensureHome();
+  const defaults = Bun.TOML.parse(DEFAULT_TOML) as unknown as Config;
+  let user: Partial<Config> = {};
+  configError = undefined;
+  try {
+    user = Bun.TOML.parse(readFileSync(CONFIG_PATH, "utf8")) as Partial<Config>;
+  } catch (err) {
+    configError = `config.toml could not be read (${(err as Error).message}). Built-in defaults are in use until it is fixed.`;
+  }
+  const agents: Record<string, AgentConfig> = {};
+  const rawAgents = user.agents && typeof user.agents === "object" ? user.agents : defaults.agents;
+  for (const [id, raw] of Object.entries(rawAgents)) {
+    const base: AgentConfig = defaults.agents[id] ?? {
+      enabled: true, label: id, description: "", kinds: [], never: [], options: {}, permissions: "allow",
+    };
+    const list = (value: unknown, fallback: string[]) => (Array.isArray(value) ? value.map(String) : fallback);
+    agents[id] = {
+      ...base,
+      ...raw,
+      kinds: list(raw?.kinds, base.kinds),
+      never: list(raw?.never, base.never),
+      options: raw?.options && typeof raw.options === "object" ? raw.options : base.options ?? {},
+    };
+  }
+  const number = (value: unknown, fallback: number, min: number) => (typeof value === "number" && Number.isFinite(value) && value >= min ? Math.round(value) : fallback);
+  return {
+    port: number(user.port, defaults.port, 1024),
+    default_agent: [user.default_agent, defaults.default_agent, Object.keys(agents)[0]].find((id): id is string => typeof id === "string" && id in agents) ?? defaults.default_agent,
+    max_depth: number(user.max_depth, defaults.max_depth, 1),
+    max_concurrent: number(user.max_concurrent, defaults.max_concurrent, 1),
+    idle_minutes: number(user.idle_minutes, defaults.idle_minutes, 1),
+    wait_for_reset: typeof user.wait_for_reset === "boolean" ? user.wait_for_reset : defaults.wait_for_reset,
+    utility_agent: typeof user.utility_agent === "string" && user.utility_agent in agents ? user.utility_agent : defaults.utility_agent in agents ? defaults.utility_agent : Object.keys(agents)[0]!,
+    notify_url: typeof user.notify_url === "string" && /^https?:\/\//.test(user.notify_url) ? user.notify_url : "",
+    budget: {
+      enabled: user.budget?.enabled === true,
+      protect: typeof user.budget?.protect === "string" && user.budget.protect in agents ? user.budget.protect : defaults.budget.protect,
+      keep_kinds: Array.isArray(user.budget?.keep_kinds) ? user.budget.keep_kinds.map(String) : defaults.budget.keep_kinds,
+      effort: typeof user.budget?.effort === "string" ? user.budget.effort : defaults.budget.effort,
+    },
+    remote: { enabled: user.remote?.enabled === true, port: number(user.remote?.port, defaults.remote.port, 1024) },
+    agents,
+  };
+}
+
+/** Checks a config edited in the app and writes it back as TOML. Throws on invalid input. */
+export function saveConfig(input: Config): Config {
+  const ids = Object.keys(input.agents ?? {});
+  if (!ids.length) throw new Error("The config needs at least one agent.");
+  if (!ids.includes(input.default_agent)) throw new Error(`default_agent "${input.default_agent}" is not in the roster.`);
+  const str = JSON.stringify;
+  const list = (values: unknown) => `[${(Array.isArray(values) ? values : []).map((v) => str(String(v).trim().toLowerCase())).filter((v) => v !== '""').join(", ")}]`;
+  const int = (value: unknown, min: number, name: string) => {
+    const n = Math.round(Number(value));
+    if (!Number.isFinite(n) || n < min) throw new Error(`${name} must be a number of at least ${min}.`);
+    return n;
+  };
+
+  const notifyUrl = String(input.notify_url ?? "").trim();
+  if (notifyUrl && !/^https?:\/\/\S+$/.test(notifyUrl)) throw new Error("The notification address must start with http:// or https://.");
+
+  let toml = `# Switchyard configuration. Edited by the app; hand edits are kept on the next save except comments.
+port = ${int(input.port, 1024, "port")}
+default_agent = ${str(input.default_agent)}
+max_depth = ${int(input.max_depth, 1, "max_depth")}
+max_concurrent = ${int(input.max_concurrent, 1, "max_concurrent")}
+idle_minutes = ${int(input.idle_minutes, 1, "idle_minutes")}
+wait_for_reset = ${input.wait_for_reset !== false}
+utility_agent = ${str(ids.includes(input.utility_agent) ? input.utility_agent : ids[0])}
+notify_url = ${str(notifyUrl)}
+
+[budget]
+enabled = ${input.budget?.enabled === true}
+protect = ${str(ids.includes(input.budget?.protect) ? input.budget.protect : input.default_agent)}
+keep_kinds = ${list(input.budget?.keep_kinds)}
+effort = ${str(String(input.budget?.effort ?? ""))}
+
+[remote]
+enabled = ${input.remote?.enabled === true}
+port = ${int(input.remote?.port ?? 47617, 1024, "remote.port")}
+`;
+  for (const id of ids) {
+    if (!/^[a-z0-9_-]+$/.test(id)) throw new Error(`Agent id "${id}" may only contain lowercase letters, digits, - and _.`);
+    const agent = input.agents[id]!;
+    toml += `
+[agents.${id}]
+enabled = ${agent.enabled !== false}
+label = ${str(agent.label || id)}
+description = ${str(agent.description ?? "")}
+kinds = ${list(agent.kinds)}
+never = ${list(agent.never)}
+permissions = ${str(agent.permissions === "ask" ? "ask" : "allow")}
+${agent.command?.length ? `command = [${agent.command.map((part) => str(part)).join(", ")}]\n` : ""}[agents.${id}.options]
+${Object.entries(agent.options ?? {}).map(([key, value]) => `${key} = ${typeof value === "boolean" ? value : str(String(value))}`).join("\n")}
+`;
+  }
+  Bun.TOML.parse(toml); // never write a file we could not read back
+  writeFileSync(CONFIG_PATH, toml);
+  return loadConfig();
+}
+
+export interface Launch {
+  cmd: string;
+  args: string[];
+  /** Pass the arguments to the process exactly as written (needed for cmd.exe). */
+  verbatim?: boolean;
+}
+
+function newestSubdir(dir: string): string | undefined {
+  if (!existsSync(dir)) return undefined;
+  return readdirSync(dir)
+    .map((name) => join(dir, name))
+    .filter((p) => statSync(p).isDirectory())
+    .sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs)[0];
+}
+
+/** Windows cannot exec .cmd shims directly; route them through cmd.exe. */
+function viaShell(cmd: string, args: string[]): Launch {
+  if (!/\.(cmd|bat)$/i.test(cmd)) return { cmd, args };
+  // cmd.exe strips one pair of outer quotes, so the whole command line gets an extra pair
+  // and is passed through untouched. Without this a path with a space cannot be launched.
+  const quote = (part: string) => (/[\s"&|<>^()]/.test(part) ? `"${part.replace(/"/g, '""')}"` : part);
+  return { cmd: "cmd.exe", args: ["/d", "/s", "/c", `""${cmd}" ${args.map(quote).join(" ")}"`], verbatim: true };
+}
+
+/** Without Zed's copy of an adapter, npx fetches and runs the published one (slower on its first start). */
+function viaNpx(pkg: string): Launch | undefined {
+  const npx = Bun.which("npx");
+  return npx ? viaShell(npx, ["-y", pkg]) : undefined;
+}
+
+/**
+ * Finds how to start an agent's ACP adapter. Prefers the copies Zed already
+ * manages, so workers run the same versions and logins as the agent panel.
+ */
+export function resolveLaunch(id: string, agent: AgentConfig): Launch | { error: string } {
+  if (agent.command?.length) return viaShell(agent.command[0]!, agent.command.slice(1));
+
+  const registry = join(process.env.LOCALAPPDATA ?? "", "Zed", "external_agents", "registry");
+  if (id === "claude") {
+    const dir = newestSubdir(join(registry, "claude-acp"));
+    const exe = dir && join(dir, "claude-agent-acp.exe");
+    if (exe && existsSync(exe)) return { cmd: exe, args: [] };
+    return viaNpx("@agentclientprotocol/claude-agent-acp") ?? { error: "The Claude adapter was not found. Install it in Zed (Agent panel > External Agents > Install from Registry), or install Node.js so it can be fetched with npx." };
+  }
+  if (id === "codex") {
+    const entry = join(registry, "npx", "codex-acp", "node_modules", "@agentclientprotocol", "codex-acp", "dist", "index.js");
+    const node = Bun.which("node");
+    if (existsSync(entry) && node) return { cmd: node, args: [entry] };
+    return viaNpx("@agentclientprotocol/codex-acp") ?? { error: "The Codex adapter needs Node.js, which was not found on PATH. Install Node.js, then try again." };
+  }
+  if (id === "cursor") {
+    const dir = newestSubdir(join(registry, "cursor"));
+    const shim = dir && join(dir, "dist-package", "cursor-agent.cmd");
+    if (shim && existsSync(shim)) return viaShell(shim, ["acp"]);
+    const onPath = Bun.which("cursor-agent");
+    if (onPath) return viaShell(onPath, ["acp"]);
+    return { error: "cursor-agent is not installed" };
+  }
+  return { error: `no launch command configured for "${id}" (set agents.${id}.command in ${CONFIG_PATH})` };
+}

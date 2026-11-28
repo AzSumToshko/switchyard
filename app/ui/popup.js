@@ -1,0 +1,113 @@
+// Tray popup: limits at a glance, what is running, and the few actions worth having one click away.
+const $ = (id) => document.getElementById(id);
+let latest = { agents: [], tasks: [], usage: [] };
+let listSignature = "";
+let limitSignature = "";
+
+const openMain = (view) => {
+  void bridge.invoke("open_main", { view: view ?? null });
+  void bridge.invoke("hide_popup");
+};
+
+const lastCwd = () => localStorage.getItem("lastCwd") ?? latest.tasks.at(-1)?.cwd ?? "";
+
+function renderLimits() {
+  const providers = latest.usage.filter((u) => u.windows.length);
+  const signature = JSON.stringify(providers.map((u) => [u.provider, u.status, u.windows.map((w) => [percent(w.used), Math.floor(((w.resetsAt ?? 0) - Date.now()) / 60000)])]));
+  if (signature === limitSignature) return;
+  limitSignature = signature;
+  $("limits").hidden = !providers.length;
+  fill($("limits"), providers.flatMap((snapshot) =>
+    snapshot.windows.slice(0, 2).map((window, index) =>
+      h("div", { class: "pop-limit", style: { opacity: snapshot.status === "ok" ? 1 : 0.6 }, title: `${agentName(snapshot.provider)} ${window.label}${snapshot.status === "ok" ? "" : " (last known reading)"}` },
+        index === 0 ? agentMark(snapshot.provider, 14) : h("span"),
+        h("span", { class: "what truncate" }, window.label),
+        meter(window.used, pace(window)?.elapsed, "thin"),
+        h("span", { class: "num" }, `${percent(window.used)}%`),
+        h("span", { class: "sub num" }, window.resetsAt ? `Resets in ${formatSpan(window.resetsAt - Date.now())}` : "")))));
+}
+
+function decide(task, allow) {
+  const wanted = allow ? ["allow_once", "allow_always"] : ["reject_once", "reject_always"];
+  const option = task.pendingPermission.options.find((o) => wanted.includes(o.kind));
+  void attempt(() => bridge.post(`/tasks/${task.id}/permission`, { optionId: option?.optionId ?? null }));
+}
+
+const stopClick = (run) => (event) => {
+  event.stopPropagation();
+  run();
+};
+
+function taskRow(task) {
+  const pending = task.pendingPermission;
+  return h("div", { class: "pop-task", onclick: () => openMain(`task:${task.id}`) },
+    statusIcon(task.status),
+    h("div", { class: "lines" },
+      h("div", { class: "title truncate" }, task.title),
+      h("div", { class: "sub" }, pending
+        ? h("span", { class: "truncate" }, `Asks to: ${pending.title}`)
+        : [agentMark(task.agent, 13), h("span", { class: "truncate" }, [agentName(task.agent), taskModel(task)].filter(Boolean).join(" · "))])),
+    pending
+      ? [h("button", { class: "small primary", onclick: stopClick(() => decide(task, true)) }, "Allow"), h("button", { class: "small danger", onclick: stopClick(() => decide(task, false)) }, "Deny")]
+      : isActive(task)
+        ? [h("span", { class: "when" }, elapsedLabel(task)), h("button", { class: "quiet icon-button", title: "Stop this task", onclick: stopClick(() => void attempt(() => bridge.post(`/tasks/${task.id}/cancel`), "Stopping the task")) }, icon("stop", 14))]
+        : h("span", { class: "when" }, formatAgo(task.endedAt ?? task.createdAt)),
+  );
+}
+
+function render() {
+  const active = latest.tasks.filter(isActive).sort((a, b) => b.createdAt - a.createdAt);
+  const recent = latest.tasks.filter((t) => !isActive(t)).sort((a, b) => (b.endedAt ?? 0) - (a.endedAt ?? 0)).slice(0, active.length ? 3 : 5);
+  const waiting = active.filter((t) => t.status === "needs_approval").length;
+  $("summary").textContent = waiting ? `${waiting} waiting for you` : active.length ? `${active.length} running` : "Idle";
+  renderLimits();
+
+  // Rebuilding on every tick would cancel a click in progress, so only rebuild on real changes.
+  const signature = JSON.stringify([[...active, ...recent].map((t) => [t.id, t.status, t.title, t.pendingPermission?.title, taskModel(t)]), Math.floor(Date.now() / 60000)]);
+  if (signature !== listSignature) {
+    listSignature = signature;
+    fill($("tasks"),
+      active.length ? [h("div", { class: "pop-label" }, "Running"), active.map(taskRow)] : null,
+      recent.length ? [h("div", { class: "pop-label" }, "Recent"), recent.map(taskRow)] : null,
+      !active.length && !recent.length ? h("div", { class: "empty" }, h("p", null, "Nothing has been delegated yet.")) : null);
+    $("tasks").style.display = active.length || recent.length ? "" : "flex";
+  }
+
+  const picker = $("quick-agent");
+  const ids = ["auto", ...latest.agents.filter((a) => a.enabled && a.available).map((a) => a.id)];
+  if (picker.dataset.ids !== ids.join()) {
+    picker.dataset.ids = ids.join();
+    fill(picker, ids.map((id) => h("option", { value: id }, id === "auto" ? "Automatic" : agentName(id))));
+  }
+  const cwd = lastCwd();
+  $("quick-cwd").textContent = cwd ? `in ${cwd.split(/[\\/]/).filter(Boolean).pop()}` : "";
+  $("quick-cwd").title = cwd;
+}
+
+async function quickStart() {
+  const prompt = $("quick-prompt").value.trim();
+  if (!prompt) return $("quick-prompt").focus();
+  const cwd = lastCwd();
+  // Without a known folder the full form is the right place: it has the folder picker.
+  if (!cwd) return openMain("new");
+  const created = await attempt(() => bridge.post("/tasks", { prompt, cwd, manager: "you", agent: $("quick-agent").value }), "Task started");
+  if (created) $("quick-prompt").value = "";
+}
+
+$("open-main").addEventListener("click", () => openMain());
+$("quick-send").addEventListener("click", quickStart);
+$("quick-prompt").addEventListener("keydown", (event) => {
+  if (event.key === "Enter" && !event.shiftKey) {
+    event.preventDefault();
+    void quickStart();
+  }
+});
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape") void bridge.invoke("hide_popup");
+});
+
+bridge.subscribe((next) => {
+  latest = next;
+  render();
+});
+bridge.listen("popup-shown", () => $("quick-prompt").focus());

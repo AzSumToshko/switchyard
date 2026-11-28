@@ -1,0 +1,316 @@
+// Subscription-limit tracking for Claude, Codex and Cursor.
+// Each provider is read with the login its own tool already stores on this machine.
+// Credentials are only read, never refreshed or written, and never logged.
+import { Database } from "bun:sqlite";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { HOME } from "./config";
+
+export interface LimitWindow {
+  id: string;
+  label: string;
+  /** Fraction used, 0 to 1. */
+  used: number;
+  /** Reset time in ms since epoch. */
+  resetsAt?: number;
+  /** Length of the window in ms, when known. Lets the UI compare usage with elapsed time. */
+  windowMs?: number;
+}
+
+export interface UsageSnapshot {
+  provider: string;
+  /** absent = the tool is not installed or has never signed in. */
+  status: "ok" | "stale" | "needsAuth" | "error" | "absent";
+  windows: LimitWindow[];
+  plan?: string;
+  fetchedAt: number;
+  note: string;
+}
+
+const STORE_PATH = join(HOME, "usage.json");
+const ACTIVE_POLL_MS = 60_000;
+const IDLE_POLL_MS = 300_000;
+const BACKOFF_BASE_MS = 60_000;
+const BACKOFF_CAP_MS = 900_000;
+
+class NeedsAuth extends Error {}
+class RateLimited extends Error {
+  constructor(public retryAfterMs: number) {
+    super("rate limited");
+  }
+}
+
+type Reading = { windows: LimitWindow[]; plan?: string; note?: string };
+
+async function getJson(url: string, headers: Record<string, string>): Promise<any> {
+  // A redirect would carry the credential headers to another host, so it is treated as a failure.
+  const res = await fetch(url, { headers, redirect: "error", signal: AbortSignal.timeout(15_000) });
+  if (res.status === 401 || res.status === 403) throw new NeedsAuth(`HTTP ${res.status}`);
+  if (res.status === 429) throw new RateLimited(Number(res.headers.get("retry-after") ?? 0) * 1000);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json();
+}
+
+const clamp = (percent: number) => Math.min(1, Math.max(0, percent / 100));
+const parseTime = (value: unknown) => (typeof value === "string" && !Number.isNaN(Date.parse(value)) ? Date.parse(value) : undefined);
+/** Reads a JSON file. A corrupt file reads as missing: parser messages can quote the file, which may hold a credential. */
+function readJson(path: string): any {
+  if (!existsSync(path)) return undefined;
+  try {
+    return JSON.parse(readFileSync(path, "utf8"));
+  } catch {
+    return undefined;
+  }
+}
+
+function jwtClaims(token: string | undefined): any {
+  try {
+    return JSON.parse(Buffer.from(token!.split(".")[1]!, "base64url").toString("utf8"));
+  } catch {
+    return undefined;
+  }
+}
+
+// ---- Claude: GET api.anthropic.com/api/oauth/usage with Claude Code's OAuth token ----
+
+const CLAUDE_LABELS: Record<string, string> = {
+  session: "Session (5h)",
+  five_hour: "Session (5h)",
+  seven_day: "Weekly (all models)",
+  weekly_all: "Weekly (all models)",
+  seven_day_opus: "Weekly (Opus)",
+  weekly_opus: "Weekly (Opus)",
+  weekly_scoped: "Weekly (model-scoped)",
+};
+
+const HOUR_MS = 3_600_000;
+/** Claude names its windows by kind; the session window is 5 hours, every weekly one 7 days. */
+const claudeWindowMs = (kind: string) => (kind === "session" || kind === "five_hour" ? 5 * HOUR_MS : /week|seven_day/.test(kind) ? 168 * HOUR_MS : undefined);
+
+function claudeToken(): string | undefined {
+  for (const name of [".credentials.json", "credentials.json"]) {
+    const data = readJson(join(homedir(), ".claude", name));
+    const token = (data?.claudeAiOauth ?? data)?.accessToken;
+    if (typeof token === "string") return token;
+  }
+  return undefined;
+}
+
+export function parseClaude(data: any): LimitWindow[] {
+  const windows: LimitWindow[] = [];
+  for (const limit of data?.limits ?? []) {
+    const resetsAt = parseTime(limit.resets_at);
+    if (typeof limit.kind !== "string" || typeof limit.percent !== "number" || !resetsAt) continue;
+    windows.push({ id: limit.kind, label: CLAUDE_LABELS[limit.kind] ?? limit.kind.replace(/_/g, " "), used: clamp(limit.percent), resetsAt, windowMs: claudeWindowMs(limit.kind) });
+  }
+  // A window that just rolled over drops out of `limits` but stays in the named fields.
+  for (const [field, id] of [["five_hour", "session"], ["seven_day", "seven_day"]] as const) {
+    const window = data?.[field];
+    if (typeof window?.utilization !== "number") continue;
+    const label = CLAUDE_LABELS[id]!;
+    const used = clamp(window.utilization);
+    const resetsAt = parseTime(window.resets_at);
+    const duplicate = windows.some(
+      (w) => w.label === label || (resetsAt && w.resetsAt && Math.abs(w.resetsAt - resetsAt) < 2000 && Math.abs(w.used - used) < 0.005),
+    );
+    if (!duplicate) windows.push({ id, label, used, resetsAt, windowMs: claudeWindowMs(id) });
+  }
+  return windows.sort((a, b) => Number(b.id === "session") - Number(a.id === "session"));
+}
+
+async function readClaude(): Promise<Reading | undefined> {
+  const token = claudeToken();
+  if (!token) return undefined;
+  const headers = (t: string) => ({ Authorization: `Bearer ${t}`, "anthropic-beta": "oauth-2025-04-20" });
+  try {
+    return { windows: parseClaude(await getJson("https://api.anthropic.com/api/oauth/usage", headers(token))) };
+  } catch (err) {
+    // Claude Code may have rotated the token between our read and the request.
+    const fresh = claudeToken();
+    if (err instanceof NeedsAuth && fresh && fresh !== token) {
+      return { windows: parseClaude(await getJson("https://api.anthropic.com/api/oauth/usage", headers(fresh))) };
+    }
+    throw err;
+  }
+}
+
+// ---- Codex: GET chatgpt.com/backend-api/wham/usage with Codex's ChatGPT session ----
+
+function windowLabel(seconds: number | undefined, fallback: string): string {
+  if (!seconds) return fallback;
+  const minutes = seconds / 60;
+  if (minutes < 60) return `${Math.round(minutes)}m limit`;
+  if (minutes < 1440) return `Session (${Math.round(minutes / 60)}h)`;
+  const days = Math.round(minutes / 1440);
+  return days === 7 ? "Weekly" : days === 30 ? "Monthly" : `${days}d limit`;
+}
+
+export function parseCodex(data: any, now = Date.now()): LimitWindow[] {
+  const windows: LimitWindow[] = [];
+  for (const [id, key] of [["primary", "primary_window"], ["secondary", "secondary_window"]] as const) {
+    const window = data?.rate_limit?.[key];
+    if (typeof window?.used_percent !== "number") continue;
+    const resetsAt =
+      typeof window.reset_at === "number" ? window.reset_at * 1000
+      : typeof window.reset_after_seconds === "number" ? now + window.reset_after_seconds * 1000
+      : undefined;
+    windows.push({
+      id,
+      label: windowLabel(window.limit_window_seconds, id === "primary" ? "Session" : "Longer window"),
+      used: clamp(window.used_percent),
+      resetsAt,
+      windowMs: typeof window.limit_window_seconds === "number" ? window.limit_window_seconds * 1000 : undefined,
+    });
+  }
+  return windows;
+}
+
+async function readCodex(): Promise<Reading | undefined> {
+  const tokens = readJson(join(homedir(), ".codex", "auth.json"))?.tokens;
+  if (!tokens?.access_token || !tokens?.account_id) return undefined;
+  const data = await getJson("https://chatgpt.com/backend-api/wham/usage", {
+    Authorization: `Bearer ${tokens.access_token}`,
+    "ChatGPT-Account-Id": tokens.account_id,
+    Accept: "application/json",
+    "User-Agent": "switchyard/0.1 (Windows)",
+  });
+  const plan = data?.plan_type ?? jwtClaims(tokens.id_token)?.["https://api.openai.com/auth"]?.chatgpt_plan_type;
+  return { windows: parseCodex(data), plan };
+}
+
+// ---- Cursor: GET cursor.com/api/usage-summary with the editor's session cookie ----
+
+export function parseCursor(data: any): { windows: LimitWindow[]; note: string } {
+  const resetsAt = parseTime(data?.billingCycleEnd);
+  const plan = data?.individualUsage?.plan;
+  const onDemand = data?.individualUsage?.onDemand;
+  const windows: LimitWindow[] = [];
+  if (typeof plan?.totalPercentUsed === "number") windows.push({ id: "included", label: "Included usage", used: clamp(plan.totalPercentUsed), resetsAt });
+  if (typeof plan?.apiPercentUsed === "number" && plan.apiPercentUsed > 0) windows.push({ id: "api", label: "API usage", used: clamp(plan.apiPercentUsed), resetsAt });
+  if (onDemand?.enabled && onDemand.limit > 0 && typeof onDemand.used === "number") {
+    windows.push({ id: "on_demand", label: "On demand", used: Math.min(1, Math.max(0, onDemand.used / onDemand.limit)), resetsAt });
+  }
+  const membership = data?.membershipType ?? "this";
+  const note = windows.length ? "" : data?.isUnlimited ? `Unlimited on the ${membership} plan` : `Nothing to meter on the ${membership} plan yet`;
+  return { windows, note };
+}
+
+async function readCursor(): Promise<Reading | undefined> {
+  const dbPath = join(process.env.APPDATA ?? "", "Cursor", "User", "globalStorage", "state.vscdb");
+  if (!existsSync(dbPath)) return undefined;
+  let db: Database;
+  try {
+    db = new Database(dbPath, { readonly: true });
+  } catch {
+    db = new Database(`file:///${dbPath.replace(/\\/g, "/")}?immutable=1`, { readonly: true });
+  }
+  let token: string | undefined, authId: string | undefined, plan: string | undefined;
+  try {
+    const item = (key: string) => (db.query("SELECT value FROM ItemTable WHERE key = ?1").get(key) as { value?: string } | null)?.value || undefined;
+    token = item("cursorAuth/accessToken");
+    authId = item("cursorAuth/stripeMembershipAuthId");
+    plan = item("cursorAuth/stripeMembershipType");
+  } finally {
+    db.close();
+  }
+  if (!token || !authId) return undefined; // installed but never signed in
+  const data = await getJson("https://cursor.com/api/usage-summary", {
+    Cookie: `WorkosCursorSessionToken=${authId}::${token}`,
+    Accept: "application/json",
+  });
+  return { ...parseCursor(data), plan: data?.membershipType ?? plan };
+}
+
+// ---- service ----
+
+const READERS: Record<string, () => Promise<Reading | undefined>> = { claude: readClaude, codex: readCodex, cursor: readCursor };
+const AUTH_HINTS: Record<string, string> = {
+  claude: "Login expired; run any claude command to refresh it.",
+  codex: "Login expired; run codex once to refresh it.",
+  cursor: "Sign in to the Cursor editor to see usage.",
+};
+
+export class UsageService {
+  private snapshots: Record<string, UsageSnapshot> = {};
+  private nextDue: Record<string, number> = {};
+  private rateLimitHits: Record<string, number> = {};
+  private timer?: ReturnType<typeof setInterval>;
+
+  constructor(private isActive: () => boolean) {
+    const stored = (() => {
+      try {
+        return readJson(STORE_PATH) as Record<string, UsageSnapshot> | undefined;
+      } catch {
+        return undefined;
+      }
+    })();
+    for (const provider of Object.keys(READERS)) {
+      const previous = stored?.[provider];
+      // A reading from before a restart is shown, but marked as old.
+      this.snapshots[provider] = previous?.windows?.length
+        ? { ...previous, status: "stale" }
+        : { provider, status: "absent", windows: [], fetchedAt: 0, note: "" };
+    }
+  }
+
+  start(): void {
+    void this.tick();
+    this.timer = setInterval(() => void this.tick(), 10_000);
+  }
+
+  stop(): void {
+    clearInterval(this.timer);
+  }
+
+  all(): UsageSnapshot[] {
+    return Object.values(this.snapshots);
+  }
+
+  /** Reads every provider now. A provider that asked us to back off is still skipped. */
+  async refresh(): Promise<UsageSnapshot[]> {
+    for (const provider of Object.keys(READERS)) if (!this.rateLimitHits[provider]) this.nextDue[provider] = 0;
+    await this.tick();
+    return this.all();
+  }
+
+  private async tick(): Promise<void> {
+    const due = Object.keys(READERS).filter((provider) => Date.now() >= (this.nextDue[provider] ?? 0));
+    if (!due.length) return;
+    await Promise.all(due.map((provider) => this.read(provider)));
+    try {
+      writeFileSync(STORE_PATH, JSON.stringify(this.snapshots, null, 2));
+    } catch {
+      // persistence is best-effort
+    }
+  }
+
+  private async read(provider: string): Promise<void> {
+    const previous = this.snapshots[provider]!;
+    // Claude publishes a fast-moving session window, so poll it faster while agents are working.
+    this.nextDue[provider] = Date.now() + (provider === "claude" && this.isActive() ? ACTIVE_POLL_MS : IDLE_POLL_MS);
+    const keepOld = (status: UsageSnapshot["status"], note: string): UsageSnapshot => ({
+      ...previous,
+      status: previous.windows.length && status === "error" ? "stale" : status,
+      note,
+    });
+    try {
+      const reading = await READERS[provider]!();
+      this.rateLimitHits[provider] = 0;
+      this.snapshots[provider] = reading
+        ? { provider, status: "ok", windows: reading.windows, plan: reading.plan, fetchedAt: Date.now(), note: reading.note ?? "" }
+        : { provider, status: "absent", windows: [], fetchedAt: 0, note: "Not installed or not signed in." };
+    } catch (err) {
+      if (err instanceof NeedsAuth) {
+        this.snapshots[provider] = keepOld("needsAuth", AUTH_HINTS[provider] ?? "Login expired.");
+      } else if (err instanceof RateLimited) {
+        const hits = (this.rateLimitHits[provider] = (this.rateLimitHits[provider] ?? 0) + 1);
+        const wait = Math.max(Math.min(BACKOFF_BASE_MS * 2 ** (hits - 1), BACKOFF_CAP_MS), err.retryAfterMs);
+        this.nextDue[provider] = Date.now() + wait;
+        this.snapshots[provider] = keepOld("error", `Rate limited; retrying in ${Math.round(wait / 60_000)} min.`);
+      } else {
+        this.snapshots[provider] = keepOld("error", (err as Error).message);
+      }
+    }
+  }
+}

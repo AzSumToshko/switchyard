@@ -1,0 +1,127 @@
+import { spawn } from "node:child_process";
+import { existsSync, openSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { DAEMON_INFO_PATH, DAEMON_LOG_PATH, ensureHome } from "./config";
+import { selfCommand } from "./self";
+import type { Config } from "./config";
+import type { AgentInfo, CreateTaskRequest, Task, TaskSummary } from "./types";
+import type { UsageSnapshot } from "./usage";
+
+interface DaemonInfo {
+  port: number;
+  token: string;
+  pid: number;
+}
+
+function readInfo(): DaemonInfo | undefined {
+  if (!existsSync(DAEMON_INFO_PATH)) return undefined;
+  try {
+    return JSON.parse(readFileSync(DAEMON_INFO_PATH, "utf8"));
+  } catch {
+    return undefined;
+  }
+}
+
+async function healthy(info: DaemonInfo | undefined): Promise<boolean> {
+  if (!info) return false;
+  try {
+    const res = await fetch(`http://127.0.0.1:${info.port}/health`, { signal: AbortSignal.timeout(1500) });
+    return res.ok && ((await res.json()) as any).pid === info.pid;
+  } catch {
+    return false;
+  }
+}
+
+export async function daemonRunning(): Promise<boolean> {
+  return healthy(readInfo());
+}
+
+/** Returns a client for the daemon, starting the daemon in the background if needed. */
+export async function connect(options: { autostart?: boolean } = {}): Promise<Client> {
+  let info = readInfo();
+  if (await healthy(info)) return new Client(info!);
+  if (options.autostart === false) throw new Error("The Switchyard daemon is not running.");
+
+  ensureHome();
+  const log = openSync(DAEMON_LOG_PATH, "a");
+  const [exe, ...args] = selfCommand("daemon") as [string, ...string[]];
+  spawn(exe, args, {
+    detached: true,
+    stdio: ["ignore", log, log],
+    windowsHide: true,
+  }).unref();
+
+  for (let attempt = 0; attempt < 60; attempt++) {
+    await Bun.sleep(250);
+    info = readInfo();
+    if (await healthy(info)) return new Client(info!);
+  }
+  throw new Error(`The Switchyard daemon did not start. See ${DAEMON_LOG_PATH}`);
+}
+
+export class Client {
+  constructor(public info: DaemonInfo) {}
+
+  private send(method: "GET" | "POST", path: string, body: unknown, timeoutMs: number): Promise<Response> {
+    return fetch(`http://127.0.0.1:${this.info.port}${path}`, {
+      method,
+      headers: { "x-switchyard-token": this.info.token, "content-type": "application/json" },
+      body: method === "POST" ? JSON.stringify(body ?? {}) : undefined,
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+  }
+
+  private async call<T>(method: "GET" | "POST", path: string, body?: unknown, timeoutMs = 30_000): Promise<T> {
+    // Long-lived clients (MCP servers kept open by Zed) outlive daemon restarts:
+    // when the daemon is gone or has a new token, reconnect once and retry.
+    let res = await this.send(method, path, body, timeoutMs).catch(() => undefined);
+    if ((!res || res.status === 401) && path !== "/shutdown") {
+      this.info = (await connect()).info;
+      res = await this.send(method, path, body, timeoutMs);
+    }
+    if (!res) throw new Error("The Switchyard daemon is not running.");
+    const data = (await res.json()) as any;
+    if (!res.ok) throw new Error(data?.error ?? `daemon returned ${res.status}`);
+    return data as T;
+  }
+
+  agents = () => this.call<AgentInfo[]>("GET", "/agents");
+  tasks = () => this.call<TaskSummary[]>("GET", "/tasks");
+  task = (id: string) => this.call<Task>("GET", `/tasks/${id}`);
+  create = (req: CreateTaskRequest) => this.call<Task>("POST", "/tasks", req);
+  wait = (id: string, ms: number) => this.call<Task>("GET", `/tasks/${id}/wait?ms=${ms}`, undefined, ms + 10_000);
+  message = (id: string, message: string) => this.call<Task>("POST", `/tasks/${id}/message`, { message });
+  cancel = (id: string) => this.call<Task>("POST", `/tasks/${id}/cancel`);
+  permission = (id: string, optionId: string | null) => this.call<Task>("POST", `/tasks/${id}/permission`, { optionId });
+  clear = () => this.call<{ removed: number; kept: number }>("POST", "/clear");
+  apply = (id: string) => this.call<Task>("POST", `/tasks/${id}/apply`);
+  discard = (id: string) => this.call<Task>("POST", `/tasks/${id}/discard`);
+  diff = (id: string) => this.call<{ diff: string }>("GET", `/tasks/${id}/diff`);
+doctor = () => this.call<Record<string, any>>("GET", "/doctor");
+  draft = (prompt: string, cwd: string) => this.call<{ ok: boolean }>("POST", "/draft", { prompt, cwd });
+  insights = () => this.call<Record<string, any>>("GET", "/insights");
+  projects = () => this.call<any[]>("GET", "/projects");
+  saveProjects = (projects: unknown[]) => this.call<any[]>("POST", "/projects", { projects });
+  sessions = (query = "") => this.call<{ scanning: boolean; sessions: any[]; projects: string[] }>("GET", `/sessions?q=${encodeURIComponent(query)}`);
+  stats = () => this.call<Record<string, any>>("GET", "/stats");
+  schedules = () => this.call<any[]>("GET", "/schedules");
+  saveSchedules = (schedules: unknown[]) => this.call<any[]>("POST", "/schedules", { schedules });
+  runSchedule = (id: string) => this.call<Task>("POST", `/schedules/${id}/run`);
+  plans = () => this.call<any[]>("GET", "/plans");
+  draftPlan = (goal: string, cwd: string, agent?: string) => this.call<{ steps: any[] }>("POST", "/plans/draft", { goal, cwd, agent }, 400_000);
+  startPlan = (plan: { goal: string; cwd: string; steps: unknown[] }) => this.call<any>("POST", "/plans", plan);
+  planAction = (id: string, action: "apply" | "discard" | "stop" | "retry", step?: string) => this.call<any>("POST", `/plans/${id}/${action}`, { step }, 60_000);
+  saveConfig = (config: Config) => this.call<Config>("POST", "/config", config);
+  setBudget = (enabled: boolean) => this.call<{ enabled: boolean }>("POST", "/budget", { enabled });
+  startNow = (id: string) => this.call<Task>("POST", `/tasks/${id}/start`);
+  stopLoop = (id: string) => this.call<Task>("POST", `/tasks/${id}/stop-loop`);
+  commitInfo = (id: string) => this.call<Record<string, any>>("GET", `/tasks/${id}/commit`);
+  commitMessage = (id: string) => this.call<{ message: string }>("POST", `/tasks/${id}/commit-message`, undefined, 150_000);
+  commit = (id: string, request: { message: string; newBranch?: string; push?: boolean; pullRequest?: boolean }) => this.call<Task>("POST", `/tasks/${id}/commit`, request, 120_000);
+  state = () => this.call<{ agents: AgentInfo[]; tasks: TaskSummary[]; usage: UsageSnapshot[]; notice: string | null }>("GET", "/state");
+  usage = () => this.call<UsageSnapshot[]>("GET", "/usage");
+  refreshUsage = () => this.call<UsageSnapshot[]>("POST", "/usage/refresh");
+  config = () => this.call<Config>("GET", "/config");
+  stopAll = () => this.call<{ cancelled: number }>("POST", "/stop-all");
+  shutdown = () => this.call<{ ok: boolean }>("POST", "/shutdown");
+}

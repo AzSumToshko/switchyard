@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="color-scheme" content="light dark">
+  <title>Switchyard</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="app">
+    <aside class="sidebar" id="sidebar"></aside>
+    <div class="main">
+      <div class="banner" id="offline" role="status" hidden></div>
+
+      <section class="page" id="page-tasks">
+        <header class="page-head">
+          <h1>Tasks</h1>
+          <div class="tabs" id="filter"></div>
+          <span class="grow"></span>
+          <select id="project" class="project-filter" aria-label="Project" hidden></select>
+          <div class="search" id="search-box"><input id="search" type="search" placeholder="Search tasks" aria-label="Search tasks" spellcheck="false" autocomplete="off"></div>
+          <button id="plan-task" title="Break a larger goal into steps for several agents"></button>
+          <button class="primary" id="new-task"></button>
+        </header>
+        <div class="split">
+          <div class="tree-wrap">
+            <div class="tree-cols" aria-hidden="true"><span>Task</span><span>Agent</span><span class="c-model">Model</span><span class="c-project">Project</span><span>Time</span></div>
+            <div class="tree" id="tree" aria-label="Tasks"></div>
+          </div>
+          <div class="splitter" id="splitter" role="separator" aria-orientation="vertical" title="Drag to resize. Double-click to reset." hidden></div>
+          <aside class="inspector" id="inspector" aria-label="Task details" hidden></aside>
+        </div>
+      </section>
+
+      <section class="page" id="page-history"></section>
+      <section class="page" id="page-schedules"></section>
+      <section class="page" id="page-usage"></section>
+      <section class="page" id="page-settings"></section>
+    </div>
+  </div>
+  <script src="marks.js"></script>
+  <script src="common.js"></script>
+  <script src="features.js"></script>
+  <script src="more.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 180" fill="none">
+  <g stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+    <g opacity="0.42" stroke-width="1.5">
+      <path d="M42 139H278M42 151H278"/>
+      <path d="M58 135V155M80 135V155M102 135V155M124 135V155M146 135V155M168 135V155M190 135V155M212 135V155M234 135V155M256 135V155"/>
+    </g>
+    <path d="M42 139H278M42 151H278"/>
+    <path d="M160 48V136M151 136H169M154 139V132H166V139"/>
+    <rect x="153" y="25" width="14" height="24" rx="7"/>
+    <circle cx="160" cy="33" r="2.1" fill="currentColor" stroke="none" opacity="0.58"/>
+    <path d="M68 77H252M68 72V82M252 72V82"/>
+    <g opacity="0.58" stroke-width="1.5">
+      <path d="M86 74V80M104 74V80M122 74V80M140 72V82M160 70V84M180 72V82M198 74V80M216 74V80M234 74V80"/>
+    </g>
+    <path d="M205 66V88M199 66H211M202 62H208L211 66H199Z"/>
+    <circle cx="205" cy="77" r="2.5" fill="currentColor" stroke="none"/>
+    <path d="M133 98H187M139 103H181" opacity="0.42"/>
+  </g>
+</svg>

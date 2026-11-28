@@ -1,0 +1,188 @@
+// Recurring tasks: "every weekday at 18:00, review today's changes in this project".
+import { randomBytes } from "node:crypto";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { HOME } from "./config";
+import type { CreateTaskRequest, Task } from "./types";
+
+export const SCHEDULES_PATH = join(HOME, "schedules.json");
+
+export interface Schedule {
+  id: string;
+  name: string;
+  enabled: boolean;
+  prompt: string;
+  cwd: string;
+  /** Agent id, or "auto" to route by kind. */
+  agent: string;
+  kind: string;
+  isolate: boolean;
+  /** How often: every day, Monday to Friday, once a week, or every N hours. */
+  every: "day" | "weekdays" | "week" | "hours";
+  /** Local time of day as "HH:MM" (not used with "hours"). */
+  time: string;
+  /** Day for "week": 0 = Sunday ... 6 = Saturday. */
+  weekday: number;
+  /** Interval for "hours". */
+  hours: number;
+  nextRunAt: number;
+  lastRunAt?: number;
+  lastTaskId?: string;
+  /** Why the last run did not start, if it did not. */
+  lastNote?: string;
+}
+
+/** The next time a schedule is due, strictly after `from`. */
+export function nextRun(schedule: Pick<Schedule, "every" | "time" | "weekday" | "hours">, from: number): number {
+  if (schedule.every === "hours") return from + Math.max(1, schedule.hours) * 3_600_000;
+  const [hour, minute] = schedule.time.split(":").map(Number) as [number, number];
+  const candidate = new Date(from);
+  candidate.setHours(hour, minute, 0, 0);
+  for (let i = 0; i < 9; i++) {
+    const day = candidate.getDay();
+    const fits = schedule.every === "day" || (schedule.every === "weekdays" && day >= 1 && day <= 5) || (schedule.every === "week" && day === schedule.weekday);
+    if (fits && candidate.getTime() > from) return candidate.getTime();
+    // Moving by calendar day (not 24 hours) keeps the time of day across clock changes.
+    candidate.setDate(candidate.getDate() + 1);
+    candidate.setHours(hour, minute, 0, 0);
+  }
+  return candidate.getTime();
+}
+
+function clean(raw: any, now: number): Schedule {
+  const text = (value: unknown, max: number) => (typeof value === "string" ? value.slice(0, max) : "");
+  const every = ["day", "weekdays", "week", "hours"].includes(raw?.every) ? raw.every : "day";
+  const time = /^([01]\d|2[0-3]):[0-5]\d$/.test(raw?.time ?? "") ? raw.time : "09:00";
+  const prompt = text(raw?.prompt, 20_000).trim();
+  const cwd = text(raw?.cwd, 600).trim();
+  if (!prompt) throw new Error("A schedule needs a task to run.");
+  if (!cwd || !existsSync(cwd)) throw new Error(`The folder ${cwd || "(none)"} does not exist.`);
+  const schedule: Schedule = {
+    id: typeof raw?.id === "string" && /^[\w-]{4,40}$/.test(raw.id) ? raw.id : `s${randomBytes(5).toString("hex")}`,
+    name: text(raw?.name, 80).trim() || prompt.split("\n")[0]!.slice(0, 60),
+    enabled: raw?.enabled !== false,
+    prompt,
+    cwd,
+    agent: text(raw?.agent, 40) || "auto",
+    kind: text(raw?.kind, 40),
+    isolate: raw?.isolate === true,
+    every,
+    time,
+    weekday: Number.isInteger(raw?.weekday) && raw.weekday >= 0 && raw.weekday <= 6 ? raw.weekday : 1,
+    hours: Number.isFinite(raw?.hours) && raw.hours >= 1 ? Math.min(Math.round(raw.hours), 168) : 6,
+    nextRunAt: 0,
+    lastRunAt: typeof raw?.lastRunAt === "number" ? raw.lastRunAt : undefined,
+    lastTaskId: typeof raw?.lastTaskId === "string" ? raw.lastTaskId : undefined,
+    lastNote: typeof raw?.lastNote === "string" ? raw.lastNote : undefined,
+  };
+  // A stored due time is kept only if it still matches the rule; an edited rule gets a fresh one.
+  const stored = typeof raw?.nextRunAt === "number" ? raw.nextRunAt : 0;
+  const sameRule = raw?._rule === ruleKey(schedule);
+  schedule.nextRunAt = sameRule && stored > 0 ? stored : nextRun(schedule, now);
+  return schedule;
+}
+
+const ruleKey = (s: Schedule) => `${s.every}|${s.time}|${s.weekday}|${s.hours}`;
+
+function write(schedules: Schedule[]): void {
+  writeFileSync(SCHEDULES_PATH, JSON.stringify(schedules.map((s) => ({ ...s, _rule: ruleKey(s) })), null, 2));
+}
+
+export function loadSchedules(now = Date.now()): Schedule[] {
+  if (!existsSync(SCHEDULES_PATH)) return [];
+  try {
+    const raw = JSON.parse(readFileSync(SCHEDULES_PATH, "utf8"));
+    return (Array.isArray(raw) ? raw : []).flatMap((item) => {
+      try {
+        return [clean(item, now)];
+      } catch {
+        return []; // for example its folder was deleted; the entry is dropped on the next save
+      }
+    });
+  } catch {
+    return [];
+  }
+}
+
+/** Runs due schedules. One instance lives in the daemon. */
+export class Scheduler {
+  private schedules: Schedule[];
+  private timer?: ReturnType<typeof setInterval>;
+
+  constructor(
+    private create: (request: CreateTaskRequest) => Task,
+    private taskActive: (id: string) => boolean,
+    private now: () => number = Date.now,
+  ) {
+    this.schedules = loadSchedules(this.now());
+    // A run that came due while the service was off is not replayed hours later: it moves to its next slot.
+    for (const schedule of this.schedules) {
+      if (schedule.nextRunAt < this.now() - 15 * 60_000) schedule.nextRunAt = nextRun(schedule, this.now());
+    }
+  }
+
+  start(): void {
+    this.timer = setInterval(() => this.tick(), 30_000);
+  }
+
+  stop(): void {
+    clearInterval(this.timer);
+  }
+
+  list(): Schedule[] {
+    return this.schedules;
+  }
+
+  /** Replaces all schedules with a validated copy of `input`. */
+  save(input: unknown): Schedule[] {
+    if (!Array.isArray(input)) throw new Error("Expected a list of schedules.");
+    this.schedules = input.map((item) => clean(item, this.now()));
+    write(this.schedules);
+    return this.schedules;
+  }
+
+  /** Starts a schedule's task now, without moving its next due time. */
+  runNow(id: string): Task {
+    const schedule = this.schedules.find((s) => s.id === id);
+    if (!schedule) throw new Error("That schedule no longer exists.");
+    return this.run(schedule);
+  }
+
+  tick(): void {
+    const now = this.now();
+    let changed = false;
+    for (const schedule of this.schedules) {
+      if (!schedule.enabled || schedule.nextRunAt > now) continue;
+      schedule.nextRunAt = nextRun(schedule, now);
+      changed = true;
+      // The previous run is still going: starting another on top of it helps nobody.
+      if (schedule.lastTaskId && this.taskActive(schedule.lastTaskId)) {
+        schedule.lastNote = "Skipped a run because the previous one was still working.";
+        continue;
+      }
+      try {
+        this.run(schedule);
+      } catch (err) {
+        schedule.lastNote = `Could not start: ${(err as Error).message}`;
+      }
+    }
+    if (changed) write(this.schedules);
+  }
+
+  private run(schedule: Schedule): Task {
+    const task = this.create({
+      prompt: schedule.prompt,
+      title: schedule.name,
+      cwd: schedule.cwd,
+      agent: schedule.agent,
+      kind: schedule.kind || undefined,
+      isolate: schedule.isolate || undefined,
+      manager: "schedule",
+    });
+    schedule.lastRunAt = this.now();
+    schedule.lastTaskId = task.id;
+    schedule.lastNote = undefined;
+    write(this.schedules);
+    return task;
+  }
+}

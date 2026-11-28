@@ -1,0 +1,557 @@
+//! Switchyard desktop app: a tray icon, a quick-look popup and a main window.
+//! It holds no orchestration logic; everything goes through the Switchyard daemon's local API.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+use tauri::menu::{CheckMenuItemBuilder, MenuBuilder, MenuItemBuilder};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+use tauri_plugin_autostart::ManagerExt as _;
+use tauri_plugin_notification::NotificationExt as _;
+use tauri_plugin_window_state::{StateFlags, WindowExt as _};
+
+/// The daemon's entry point, relative to this crate.
+const CLI_PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../src/cli.ts");
+const POPUP_WIDTH: f64 = 392.0;
+const POPUP_HEIGHT: f64 = 600.0;
+
+#[derive(Clone, Deserialize)]
+struct DaemonInfo {
+    port: u16,
+    token: String,
+    pid: u32,
+}
+
+#[derive(Default)]
+struct AppState {
+    daemon: Mutex<Option<DaemonInfo>>,
+    /// When the popup last lost focus; a tray click right after that closed it, so do not reopen.
+    popup_hidden_at: Mutex<Option<Instant>>,
+    /// When the popup was last shown. Windows often hands focus back to the taskbar's
+    /// hidden-icons flyout right after a tray click; that first loss of focus is not the user leaving.
+    popup_shown_at: Mutex<Option<Instant>>,
+}
+
+fn home_dir() -> PathBuf {
+    std::env::var_os("SWITCHYARD_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| dirs::home_dir().unwrap_or_default().join(".switchyard"))
+}
+
+fn read_info() -> Option<DaemonInfo> {
+    let text = std::fs::read_to_string(home_dir().join("daemon.json")).ok()?;
+    serde_json::from_str(&text).ok()
+}
+
+fn healthy(info: &DaemonInfo) -> bool {
+    ureq::get(&format!("http://127.0.0.1:{}/health", info.port))
+        .timeout(Duration::from_millis(1500))
+        .call()
+        .ok()
+        .and_then(|r| r.into_json::<Value>().ok())
+        .and_then(|v| v.get("pid").and_then(|p| p.as_u64()))
+        == Some(info.pid as u64)
+}
+
+fn find_bun() -> PathBuf {
+    let local = dirs::home_dir().unwrap_or_default().join(".bun").join("bin").join("bun.exe");
+    if local.is_file() {
+        local
+    } else {
+        PathBuf::from("bun")
+    }
+}
+
+fn spawn_daemon() -> Result<(), String> {
+    let home = home_dir();
+    std::fs::create_dir_all(&home).map_err(|e| e.to_string())?;
+    let log = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(home.join("daemon.log"))
+        .map_err(|e| e.to_string())?;
+    // The daemon's entry point: an explicit override first; then the daemon executable installed
+    // beside this one (an installed copy); then the source this build came from (a developer's
+    // machine); then a `switchyard` command on PATH.
+    let sidecar = std::env::current_exe().ok().and_then(|exe| exe.parent().map(|dir| dir.join("switchyardd.exe")));
+    let cli = std::env::var_os("SWITCHYARD_CLI").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(CLI_PATH));
+    let mut cmd = if let Some(daemon) = sidecar.filter(|path| std::env::var_os("SWITCHYARD_CLI").is_none() && path.is_file()) {
+        std::process::Command::new(daemon)
+    } else if cli.is_file() {
+        let mut cmd = std::process::Command::new(find_bun());
+        cmd.arg(cli);
+        cmd
+    } else {
+        std::process::Command::new("switchyard")
+    };
+    cmd.arg("daemon")
+        .stdin(std::process::Stdio::null())
+        .stdout(log.try_clone().map_err(|e| e.to_string())?)
+        .stderr(log);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP: no console, and the daemon outlives the app.
+        cmd.creation_flags(0x0800_0000 | 0x0000_0200);
+    }
+    cmd.spawn().map(|_| ()).map_err(|e| format!("could not start the Switchyard daemon: {e}"))
+}
+
+/// Returns a reachable daemon, starting one when none is running.
+fn ensure_daemon(state: &AppState) -> Result<DaemonInfo, String> {
+    if let Some(info) = state.daemon.lock().unwrap().clone() {
+        if healthy(&info) {
+            return Ok(info);
+        }
+    }
+    let mut spawned = false;
+    for _ in 0..60 {
+        if let Some(info) = read_info() {
+            if healthy(&info) {
+                *state.daemon.lock().unwrap() = Some(info.clone());
+                return Ok(info);
+            }
+        }
+        if !spawned {
+            spawn_daemon()?;
+            spawned = true;
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    Err("The Switchyard daemon did not start. See ~/.switchyard/daemon.log".into())
+}
+
+fn request(info: &DaemonInfo, method: &str, path: &str, body: &Option<Value>) -> Result<Value, ureq::Error> {
+    let req = ureq::request(method, &format!("http://127.0.0.1:{}{}", info.port, path))
+        .set("x-switchyard-token", &info.token)
+        .timeout(Duration::from_secs(30));
+    let resp = if method == "POST" {
+        req.send_json(body.clone().unwrap_or_else(|| json!({})))?
+    } else {
+        req.call()?
+    };
+    Ok(resp.into_json::<Value>().unwrap_or(Value::Null))
+}
+
+/// Calls the daemon. A daemon that restarted has a new token, so one retry reconnects.
+fn call_daemon(state: &AppState, method: &str, path: &str, body: Option<Value>) -> Result<Value, String> {
+    let mut last_error = String::new();
+    for attempt in 0..2 {
+        let info = ensure_daemon(state)?;
+        match request(&info, method, path, &body) {
+            Ok(value) => return Ok(value),
+            Err(ureq::Error::Status(401, _)) if attempt == 0 => {
+                *state.daemon.lock().unwrap() = None;
+            }
+            Err(ureq::Error::Status(code, resp)) => {
+                let message = resp
+                    .into_json::<Value>()
+                    .ok()
+                    .and_then(|v| v.get("error").and_then(|e| e.as_str()).map(String::from))
+                    .unwrap_or_else(|| format!("daemon returned HTTP {code}"));
+                return Err(message);
+            }
+            Err(err) => {
+                last_error = err.to_string();
+                *state.daemon.lock().unwrap() = None;
+            }
+        }
+    }
+    Err(format!("The Switchyard daemon is not reachable: {last_error}"))
+}
+
+// ---- commands ----
+
+#[tauri::command]
+async fn api(app: AppHandle, method: String, path: String, body: Option<Value>) -> Result<Value, String> {
+    // The path is appended to the daemon's address together with its token, so it must be a plain
+    // local path: anything else (for example "@host/...") could send the token somewhere else.
+    if !path.starts_with('/') || path.starts_with("//") || path.contains('@') || path.contains('\\') || !matches!(method.as_str(), "GET" | "POST") {
+        return Err("invalid request".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || call_daemon(&app.state::<AppState>(), &method, &path, body))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn open_main(app: AppHandle, view: Option<String>) {
+    show_main(&app, view.as_deref());
+}
+
+#[tauri::command]
+fn hide_popup(app: AppHandle) {
+    if let Some(popup) = app.get_webview_window("popup") {
+        let _ = popup.hide();
+    }
+}
+
+#[tauri::command]
+fn autostart_get(app: AppHandle) -> bool {
+    app.autolaunch().is_enabled().unwrap_or(false)
+}
+
+#[tauri::command]
+fn autostart_set(app: AppHandle, enabled: bool) -> Result<bool, String> {
+    let launcher = app.autolaunch();
+    if enabled { launcher.enable() } else { launcher.disable() }.map_err(|e| e.to_string())?;
+    Ok(launcher.is_enabled().unwrap_or(false))
+}
+
+/// Opens a folder in Explorer. Only existing directories are accepted.
+#[tauri::command]
+fn open_folder(path: String) -> Result<(), String> {
+    let dir = PathBuf::from(&path);
+    if !dir.is_dir() {
+        return Err(format!("Not a folder: {path}"));
+    }
+    std::process::Command::new("explorer").arg(dir).spawn().map(|_| ()).map_err(|e| e.to_string())
+}
+
+// ---- windows ----
+
+fn show_main(app: &AppHandle, view: Option<&str>) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+        if let Some(view) = view {
+            let _ = window.emit("navigate", view);
+        }
+        return;
+    }
+    // Built on demand and destroyed on close, so an app that only sits in the tray holds no window.
+    let url = match view {
+        Some(view) => format!("index.html#{view}"),
+        None => "index.html".to_string(),
+    };
+    let built = WebviewWindowBuilder::new(app, "main", WebviewUrl::App(url.into()))
+        .title("Switchyard")
+        .inner_size(1240.0, 800.0)
+        .min_inner_size(940.0, 600.0)
+        .center()
+        .build();
+    match built {
+        // Reopen where and how large the user left it.
+        Ok(window) => {
+            let _ = window.restore_state(StateFlags::SIZE | StateFlags::POSITION | StateFlags::MAXIMIZED);
+        }
+        Err(err) => eprintln!("could not open the main window: {err}"),
+    }
+}
+
+fn toggle_popup(app: &AppHandle, click: PhysicalPosition<f64>) {
+    let state = app.state::<AppState>();
+    if let Some(popup) = app.get_webview_window("popup") {
+        if popup.is_visible().unwrap_or(false) {
+            let _ = popup.hide();
+            return;
+        }
+    }
+    let just_closed = state.popup_hidden_at.lock().unwrap().map(|t| t.elapsed() < Duration::from_millis(300)).unwrap_or(false);
+    if just_closed {
+        return;
+    }
+    let popup = match app.get_webview_window("popup") {
+        Some(popup) => popup,
+        None => {
+            let built = WebviewWindowBuilder::new(app, "popup", WebviewUrl::App("popup.html".into()))
+                .title("Switchyard")
+                .inner_size(POPUP_WIDTH, POPUP_HEIGHT)
+                .decorations(false)
+                .resizable(false)
+                .skip_taskbar(true)
+                .always_on_top(true)
+                .visible(false)
+                .build();
+            match built {
+                Ok(popup) => popup,
+                Err(err) => {
+                    eprintln!("could not open the popup: {err}");
+                    return;
+                }
+            }
+        }
+    };
+
+    // Centre the popup on the click, then pull it inside the work area. That lands it next to
+    // the taskbar whichever screen edge the taskbar is on.
+    let size = popup.outer_size().map(|s| (s.width as f64, s.height as f64)).unwrap_or((POPUP_WIDTH, POPUP_HEIGHT));
+    let monitor = app.monitor_from_point(click.x, click.y).ok().flatten().or_else(|| popup.primary_monitor().ok().flatten());
+    if let Some(monitor) = monitor {
+        let area = monitor.work_area();
+        let margin = 10.0;
+        let (left, top) = (area.position.x as f64 + margin, area.position.y as f64 + margin);
+        let right = area.position.x as f64 + area.size.width as f64 - size.0 - margin;
+        let bottom = area.position.y as f64 + area.size.height as f64 - size.1 - margin;
+        let x = (click.x - size.0 / 2.0).clamp(left, right.max(left));
+        let y = (click.y - size.1 / 2.0).clamp(top, bottom.max(top));
+        let _ = popup.set_position(PhysicalPosition::new(x, y));
+    }
+    *state.popup_shown_at.lock().unwrap() = Some(Instant::now());
+    let _ = popup.show();
+    let _ = popup.set_focus();
+    let _ = popup.emit("popup-shown", ());
+}
+
+// ---- tray ----
+
+fn build_tray(app: &AppHandle) -> tauri::Result<()> {
+    let open = MenuItemBuilder::with_id("open", "Open Switchyard").build(app)?;
+    let new_task = MenuItemBuilder::with_id("new-task", "New task...").build(app)?;
+    let usage = MenuItemBuilder::with_id("usage", "Usage").build(app)?;
+    let refresh = MenuItemBuilder::with_id("refresh", "Refresh usage now").build(app)?;
+    let stop_all = MenuItemBuilder::with_id("stop-all", "Stop all running tasks").build(app)?;
+    let autostart = CheckMenuItemBuilder::with_id("autostart", "Start with Windows")
+        .checked(app.autolaunch().is_enabled().unwrap_or(false))
+        .build(app)?;
+    let quit = MenuItemBuilder::with_id("quit", "Quit").build(app)?;
+    let menu = MenuBuilder::new(app)
+        .items(&[&open, &new_task, &usage])
+        .separator()
+        .items(&[&refresh, &stop_all])
+        .separator()
+        .item(&autostart)
+        .item(&quit)
+        .build()?;
+
+    let autostart_item = autostart.clone();
+    TrayIconBuilder::with_id("main")
+        .icon(tauri::image::Image::from_bytes(include_bytes!("../icons/tray.png"))?)
+        .tooltip("Switchyard")
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .on_menu_event(move |app, event| match event.id().as_ref() {
+            "open" => show_main(app, None),
+            "new-task" => show_main(app, Some("new")),
+            "usage" => show_main(app, Some("usage")),
+            "refresh" => background_call(app, "/usage/refresh"),
+            "stop-all" => background_call(app, "/stop-all"),
+            "autostart" => {
+                let launcher = app.autolaunch();
+                let _ = if launcher.is_enabled().unwrap_or(false) { launcher.disable() } else { launcher.enable() };
+                let _ = autostart_item.set_checked(launcher.is_enabled().unwrap_or(false));
+            }
+            "quit" => app.exit(0),
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, position, .. } = event {
+                toggle_popup(tray.app_handle(), position);
+            }
+        })
+        .build(app)?;
+    Ok(())
+}
+
+fn background_call(app: &AppHandle, path: &'static str) {
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let _ = call_daemon(&app.state::<AppState>(), "POST", path, None);
+    });
+}
+
+// ---- background watcher: pushes state to the windows, raises notifications, keeps the tooltip current ----
+
+fn percent(window: &Value) -> String {
+    format!("{:.0}%", window.get("used").and_then(|u| u.as_f64()).unwrap_or(0.0) * 100.0)
+}
+
+fn tooltip(state: &Value) -> String {
+    let tasks = state.get("tasks").and_then(|t| t.as_array()).cloned().unwrap_or_default();
+    let active = tasks
+        .iter()
+        .filter(|t| matches!(t.get("status").and_then(|s| s.as_str()), Some("running" | "queued" | "needs_approval")))
+        .count();
+    let mut lines = vec![if active > 0 { format!("Switchyard - {active} running") } else { "Switchyard - idle".to_string() }];
+    for snapshot in state.get("usage").and_then(|u| u.as_array()).cloned().unwrap_or_default() {
+        let windows = snapshot.get("windows").and_then(|w| w.as_array()).cloned().unwrap_or_default();
+        if windows.is_empty() {
+            continue;
+        }
+        let name = snapshot.get("provider").and_then(|p| p.as_str()).unwrap_or("?");
+        let mut label = name[..1].to_uppercase();
+        label.push_str(&name[1..]);
+        lines.push(format!("{label}: {}", windows.iter().take(2).map(percent).collect::<Vec<_>>().join(" / ")));
+    }
+    lines.join("\n")
+}
+
+/// Windows only shows toasts from an app it knows by identity. An installer would register that;
+/// this app has none, so it registers itself (per user) each time it starts.
+#[cfg(windows)]
+fn register_toast_identity(app: &AppHandle) {
+    use std::os::windows::process::CommandExt;
+    let icon = home_dir().join("icon.png");
+    let _ = std::fs::create_dir_all(home_dir());
+    let _ = std::fs::write(&icon, include_bytes!("../icons/icon.png"));
+    let key = format!(r"HKCU\Software\Classes\AppUserModelId\{}", app.config().identifier);
+    for (name, value) in [("DisplayName", "Switchyard".to_string()), ("IconUri", icon.to_string_lossy().to_string()), ("IconBackgroundColor", "FF18181B".to_string())] {
+        let _ = std::process::Command::new("reg")
+            .args(["add", &key, "/v", name, "/t", "REG_SZ", "/d", &value, "/f"])
+            .creation_flags(0x0800_0000)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+    }
+}
+
+#[cfg(not(windows))]
+fn register_toast_identity(_app: &AppHandle) {}
+
+/// "codex" -> "Codex", for names shown to the user.
+fn capitalize(name: &str) -> String {
+    let mut chars = name.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+        None => String::new(),
+    }
+}
+
+fn notify(app: &AppHandle, title: &str, body: &str) {
+    let _ = app.notification().builder().title(title).body(body).show();
+}
+
+fn watch(app: AppHandle) {
+    std::thread::spawn(move || {
+        let mut seen: HashMap<String, String> = HashMap::new();
+        let mut first = true;
+        let mut last_tooltip = String::new();
+        // Highest alert already raised per limit window: 0 none, 1 at 80%, 2 at 95%.
+        let mut alerted: HashMap<String, u8> = HashMap::new();
+        let mut failures: u32 = 0;
+        loop {
+            match call_daemon(&app.state::<AppState>(), "GET", "/state", None) {
+                Ok(state) => {
+                    for task in state.get("tasks").and_then(|t| t.as_array()).cloned().unwrap_or_default() {
+                        let field = |name: &str| task.get(name).and_then(|v| v.as_str()).unwrap_or("").to_string();
+                        let (id, status, title, agent) = (field("id"), field("status"), field("title"), capitalize(&field("agent")));
+                        // A review loop ends on its own schedule; say how it ended.
+                        if let Some(loop_state) = task.pointer("/pipeline/state").and_then(|s| s.as_str()) {
+                            let before = seen.insert(format!("loop:{id}"), loop_state.to_string());
+                            if !first && before.as_deref() != Some(loop_state) && matches!(loop_state, "ready" | "exhausted" | "stopped") {
+                                let note = task.pointer("/pipeline/note").and_then(|n| n.as_str()).unwrap_or("");
+                                notify(&app, &format!("Review loop {}", if loop_state == "ready" { "finished: ready" } else if loop_state == "exhausted" { "ran out of rounds" } else { "stopped" }), &format!("{title}\n{note}"));
+                            }
+                        }
+                        let in_loop = task.get("pipeline").map(|p| !p.is_null()).unwrap_or(false);
+                        let previous = seen.insert(id, status.clone());
+                        // Only report changes seen while the app is running, not history at startup.
+                        if first || previous.as_deref() == Some(status.as_str()) {
+                            continue;
+                        }
+                        match status.as_str() {
+                            // Inside a loop the builder finishes several times; the loop's own notice is the one that matters.
+                            "done" if in_loop => {}
+                            "done" => notify(&app, &format!("{agent} finished"), &title),
+                            "failed" => notify(&app, &format!("{agent} failed"), &title),
+                            "needs_approval" => notify(&app, &format!("{agent} needs your approval"), &title),
+                            _ => {}
+                        }
+                    }
+                    first = false;
+                    failures = 0;
+                    // A task sent from the editor: bring the window up so it can be finished there.
+                    if let Some(draft) = state.pointer("/draft/id").and_then(|d| d.as_str()) {
+                        if seen.insert("draft".to_string(), draft.to_string()).as_deref() != Some(draft) {
+                            show_main(&app, None);
+                        }
+                    }
+                    for snapshot in state.get("usage").and_then(|u| u.as_array()).cloned().unwrap_or_default() {
+                        if snapshot.get("status").and_then(|s| s.as_str()) != Some("ok") {
+                            continue;
+                        }
+                        let provider = snapshot.get("provider").and_then(|p| p.as_str()).unwrap_or("").to_string();
+                        for window in snapshot.get("windows").and_then(|w| w.as_array()).cloned().unwrap_or_default() {
+                            let used = window.get("used").and_then(|u| u.as_f64()).unwrap_or(0.0);
+                            let label = window.get("label").and_then(|l| l.as_str()).unwrap_or("limit");
+                            let level = if used >= 0.95 { 2 } else if used >= 0.80 { 1 } else { 0 };
+                            let key = format!("{provider}:{}", window.get("id").and_then(|i| i.as_str()).unwrap_or(""));
+                            let before = alerted.insert(key, level);
+                            // The first reading after launch only sets the baseline; a window that reset drops back to 0 on its own.
+                            if let Some(before) = before {
+                                if level > before {
+                                    let mut name = provider[..1].to_uppercase();
+                                    name.push_str(&provider[1..]);
+                                    notify(&app, &format!("{name}: {:.0}% of {label} used", used * 100.0), if level == 2 { "The limit is nearly reached." } else { "Open Usage to see when it resets." });
+                                }
+                            }
+                        }
+                    }
+                    let text = tooltip(&state);
+                    if text != last_tooltip {
+                        if let Some(tray) = app.tray_by_id("main") {
+                            let _ = tray.set_tooltip(Some(&text));
+                        }
+                        last_tooltip = text;
+                    }
+                    let _ = app.emit("state", &state);
+                }
+                Err(message) => {
+                    failures += 1;
+                    let _ = app.emit("offline", &message);
+                }
+            }
+            // Each failed attempt may try to start the daemon, so retries back off (1s, 2s, 4s ... 30s).
+            let pause = if failures == 0 { 1000 } else { (1000u64 << failures.min(5)).min(30_000) };
+            std::thread::sleep(Duration::from_millis(pause));
+        }
+    });
+}
+
+fn main() {
+    let silent = std::env::args().any(|arg| arg == "--silent");
+    let app = tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_main(app, None)))
+        .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_window_state::Builder::default().with_denylist(&["popup"]).skip_initial_state("main").build())
+        .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, Some(vec!["--silent"])))
+        .manage(AppState::default())
+        .invoke_handler(tauri::generate_handler![api, open_main, hide_popup, autostart_get, autostart_set, open_folder])
+        .on_window_event(|window, event| {
+            if window.label() == "popup" {
+                if let WindowEvent::Focused(false) = event {
+                    let state = window.app_handle().state::<AppState>();
+                    let just_shown = state.popup_shown_at.lock().unwrap().map(|t| t.elapsed() < Duration::from_millis(700)).unwrap_or(false);
+                    if just_shown {
+                        // Focus bounced back to the taskbar. Keep the popup and take focus again,
+                        // so that a later click elsewhere still closes it.
+                        let popup = window.clone();
+                        std::thread::spawn(move || {
+                            std::thread::sleep(Duration::from_millis(250));
+                            let _ = popup.set_focus();
+                        });
+                    } else {
+                        let _ = window.hide();
+                        *state.popup_hidden_at.lock().unwrap() = Some(Instant::now());
+                    }
+                }
+            }
+        })
+        .setup(move |app| {
+            register_toast_identity(app.handle());
+            build_tray(app.handle())?;
+            watch(app.handle().clone());
+            if !silent {
+                show_main(app.handle(), None);
+            }
+            Ok(())
+        })
+        .build(tauri::generate_context!())
+        .expect("Switchyard failed to start");
+
+    app.run(|_app, event| {
+        // Closing the last window leaves the tray app running; only an explicit Quit exits.
+        if let RunEvent::ExitRequested { api, code, .. } = event {
+            if code.is_none() {
+                api.prevent_exit();
+            }
+        }
+    });
+}

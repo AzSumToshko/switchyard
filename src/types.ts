@@ -1,0 +1,159 @@
+import type { CheckResult } from "./checks";
+import type { CommitResult } from "./gitops";
+import type { Worktree } from "./worktree";
+
+export type TaskStatus = "scheduled" | "queued" | "running" | "needs_approval" | "done" | "failed" | "cancelled" | "interrupted";
+
+export interface LogEntry {
+  t: number;
+  type: "user" | "text" | "thought" | "tool" | "info" | "error";
+  text: string;
+  /** Tool call id, so later status updates can rewrite the same entry. */
+  toolId?: string;
+  status?: string;
+}
+
+export interface PendingPermission {
+  title: string;
+  options: { optionId: string; name: string; kind: string }[];
+}
+
+export interface Task {
+  id: string;
+  title: string;
+  prompt: string;
+  agent: string;
+  kind?: string;
+  routeReason: string;
+  status: TaskStatus;
+  /** Who handed this task out: an agent id, or the name the MCP client reported. */
+  manager: string;
+  parentId?: string;
+  depth: number;
+  cwd: string;
+  createdAt: number;
+  startedAt?: number;
+  endedAt?: number;
+  sessionId?: string;
+  turns: number;
+  /** Text the agent wrote after its last tool call in the current turn: its answer. */
+  output: string;
+  filesChanged: string[];
+  toolCalls: number;
+  plan?: { content: string; status: string }[];
+  usage?: { used?: number; size?: number; cost?: number; totalTokens?: number };
+  stopReason?: string;
+  error?: string;
+  pendingPermission?: PendingPermission;
+  /** Session options in effect for this task (model, effort, mode...). */
+  settings?: Record<string, string>;
+  /** Per-task overrides of the agent's default session options. */
+  options?: Record<string, string | boolean>;
+  /** Set when the task works in an isolated copy of the repository. */
+  worktree?: Worktree;
+  /** Id of the task this one was asked to review. */
+  reviewOf?: string;
+  /** When a scheduled task will start, and why it is waiting. */
+  runAt?: number;
+  scheduledReason?: string;
+  /** What the task is doing after the agent's turn ended and before it counts as finished. */
+  phase?: "checking" | "capturing";
+  /** Result of the project's check command for the latest turn. */
+  check?: CheckResult;
+  /** Set on a task that runs in a build, review and fix loop. */
+  pipeline?: Pipeline;
+  /** Tasks started together to compare agents share this id. */
+  compareId?: string;
+  /** Tasks started together over several folders share this id. */
+  batchId?: string;
+  /** Which preview screenshots exist for this task. */
+  shots?: { before?: boolean; after?: boolean };
+  /** The commit made from this task's work. */
+  committed?: CommitResult;
+  /** How the project's check went after the first turn, before any fixes. */
+  firstCheck?: "passed" | "failed";
+  /** The user's project this task belongs to, when its folder is a copy inside another copy. */
+  projectRoot?: string;
+  /** The plan and step this task carries out. */
+  planId?: string;
+  stepId?: string;
+  log: LogEntry[];
+  /** Before and after text of each file the agent edited, as it reported them. */
+  changes: FileChange[];
+}
+
+export interface Pipeline {
+  reviewer: string;
+  maxRounds: number;
+  /** Rounds of fixes requested so far. */
+  round: number;
+  state: "building" | "reviewing" | "fixing" | "ready" | "exhausted" | "stopped";
+  /** The review task, reused across rounds so the reviewer keeps its context. */
+  reviewId?: string;
+  /** Why the loop ended or what it is waiting for, in plain words. */
+  note?: string;
+}
+
+export interface FileChange {
+  path: string;
+  /** Text before the agent's first edit; null for a new file. */
+  oldText: string | null;
+  newText: string;
+  /** True when the texts were too large to keep. */
+  truncated?: boolean;
+}
+
+/** What task lists carry: no log, changes or report, and the prompt cut short. */
+export type TaskSummary = Omit<Task, "log" | "changes" | "output">;
+
+export interface AgentInfo {
+  id: string;
+  label: string;
+  description: string;
+  kinds: string[];
+  never: string[];
+  enabled: boolean;
+  available: boolean;
+  unavailableReason?: string;
+  running: number;
+  permissions: "allow" | "ask";
+  /** Default session options from the config. */
+  defaults: Record<string, string | boolean>;
+  /** Options the agent offered in its most recent session; empty until it has run once. */
+  choices: OptionChoice[];
+  /** The agent's tightest subscription limit right now, when known. */
+  limit?: { label: string; used: number; resetsAt?: number };
+}
+
+export interface OptionChoice {
+  id: string;
+  name: string;
+  values: { value: string; name: string }[];
+}
+
+export interface CreateTaskRequest {
+  /** The task. May be left out when reviewOf is given: the review brief is written for you. */
+  prompt?: string;
+  title?: string;
+  agent?: string;
+  kind?: string;
+  cwd: string;
+  manager: string;
+  parentId?: string;
+  options?: Record<string, string | boolean>;
+  /** Work in an isolated copy of the repository (a git worktree). */
+  isolate?: boolean;
+  /** Review the work of this task: runs in its folder and is listed under it. */
+  reviewOf?: string;
+  /** What the reviewer should look at most closely (with reviewOf). */
+  note?: string;
+  /** Build, then have this agent review, then send findings back, up to maxRounds times. */
+  pipeline?: { reviewer: string; maxRounds?: number };
+  compareId?: string;
+  batchId?: string;
+  /** Start no earlier than this time (ms since epoch). */
+  runAt?: number;
+  projectRoot?: string;
+  planId?: string;
+  stepId?: string;
+}

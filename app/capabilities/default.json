@@ -1,0 +1,6 @@
+{
+  "identifier": "default",
+  "description": "Main window and tray popup: events for state broadcasts, the folder picker, and notifications",
+  "windows": ["main", "popup"],
+  "permissions": ["core:default", "dialog:allow-open", "notification:default"]
+}
