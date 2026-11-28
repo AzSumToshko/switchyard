@@ -1,6 +1,7 @@
 // Recurring tasks: "every weekday at 18:00, review today's changes in this project".
 import { randomBytes } from "node:crypto";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync } from "node:fs";
+import { readJson, writeJson } from "./store";
 import { join } from "node:path";
 import { HOME } from "./config";
 import type { CreateTaskRequest, Task } from "./types";
@@ -85,23 +86,18 @@ function clean(raw: any, now: number): Schedule {
 const ruleKey = (s: Schedule) => `${s.every}|${s.time}|${s.weekday}|${s.hours}`;
 
 function write(schedules: Schedule[]): void {
-  writeFileSync(SCHEDULES_PATH, JSON.stringify(schedules.map((s) => ({ ...s, _rule: ruleKey(s) })), null, 2));
+  writeJson(SCHEDULES_PATH, schedules.map((s) => ({ ...s, _rule: ruleKey(s) })), { pretty: true });
 }
 
 export function loadSchedules(now = Date.now()): Schedule[] {
-  if (!existsSync(SCHEDULES_PATH)) return [];
-  try {
-    const raw = JSON.parse(readFileSync(SCHEDULES_PATH, "utf8"));
-    return (Array.isArray(raw) ? raw : []).flatMap((item) => {
-      try {
-        return [clean(item, now)];
-      } catch {
-        return []; // for example its folder was deleted; the entry is dropped on the next save
-      }
-    });
-  } catch {
-    return [];
-  }
+  const raw = readJson<unknown>(SCHEDULES_PATH, []);
+  return (Array.isArray(raw) ? raw : []).flatMap((item) => {
+    try {
+      return [clean(item, now)];
+    } catch {
+      return []; // for example its folder was deleted; the entry is dropped on the next save
+    }
+  });
 }
 
 /** Runs due schedules. One instance lives in the daemon. */

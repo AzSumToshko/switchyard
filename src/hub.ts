@@ -1,15 +1,16 @@
-import { existsSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import type * as acp from "@agentclientprotocol/sdk";
 import { runCheck } from "./checks";
 import { TASK_DIR, resolveLaunch, type Config } from "./config";
-import { GitError, branchName, commit, inspect, type CommitRequest, type RepoInfo } from "./gitops";
+import { GitError, branchName, commit, diffOf, inspect, type CommitRequest, type RepoInfo } from "./gitops";
 import { loadProjects, profileFor, saveProjects, type ProjectProfile } from "./projects";
 import { capture } from "./shots";
+import { writeJson } from "./store";
 import type { AgentInfo, CreateTaskRequest, FileChange, LogEntry, OptionChoice, Task, TaskSummary } from "./types";
 import type { UsageSnapshot } from "./usage";
 import { Worker } from "./worker";
-import { WorktreeError, applyWorktree, createWorktree, discardWorktree, sealWorktree, worktreeDiff } from "./worktree";
+import { WorktreeError, applyWorktree, discardWorktree, materializeWorktree, prepareWorktree, sealWorktree, sealWorktreeSync, worktreeDiff } from "./worktree";
 
 const MAX_LOG_ENTRIES = 500;
 const MAX_ENTRY_CHARS = 20_000;
@@ -41,6 +42,8 @@ interface Runtime {
   startTimer?: ReturnType<typeof setTimeout>;
   /** Counts turns, so a timer armed for one turn never acts on a later one. */
   turn: number;
+  /** The task has ended and its isolated copy is being recorded; the status changes when that is done. */
+  finishing?: boolean;
 }
 
 /** A request the caller got wrong; reported back as a 400 with the message. */
@@ -196,7 +199,7 @@ export class Hub {
     let worktree: Task["worktree"];
     if ((req.isolate ?? profile?.isolate) && !reviewed) {
       try {
-        ({ worktree, cwd } = createWorktree(id, cwd));
+        ({ worktree, cwd } = prepareWorktree(id, cwd));
       } catch (err) {
         throw new RoutingError((err as Error).message);
       }
@@ -409,23 +412,23 @@ export class Hub {
   }
 
   /** The unified diff of an isolated task's work, for review before applying it. */
-  diff(id: string): string {
+  async diff(id: string): Promise<string> {
     const task = this.mustGet(id);
     if (!task.worktree) throw new RoutingError(`Task ${id} did not run in an isolated copy.`);
     return task.worktree.state === "active" ? worktreeDiff(task.worktree) : "";
   }
 
   /** Brings an isolated task's changes into the user's working tree. */
-  apply(id: string): Task {
+  apply(id: string): Promise<Task> {
     return this.settleWorktree(id, (task) => applyWorktree(task.worktree!));
   }
 
   /** Throws an isolated task's changes away. */
-  discard(id: string): Task {
+  discard(id: string): Promise<Task> {
     return this.settleWorktree(id, (task) => discardWorktree(task.worktree!));
   }
 
-  private settleWorktree(id: string, action: (task: Task) => void): Task {
+  private async settleWorktree(id: string, action: (task: Task) => Promise<void>): Promise<Task> {
     const task = this.mustGet(id);
     if (!task.worktree) throw new RoutingError(`Task ${id} did not run in an isolated copy.`);
     if (!FINISHED.has(task.status)) throw new RoutingError(`Task ${id} is still ${task.status}; stop it or wait for it first.`);
@@ -437,13 +440,15 @@ export class Hub {
       if (otherId === id || other.reviewOf === id) this.runtime.get(otherId)?.worker?.close();
     }
     try {
-      action(task);
+      await action(task);
     } catch (err) {
       if (err instanceof WorktreeError) throw new RoutingError(err.message);
       throw err;
+    } finally {
+      // Applying records its outcome on the task before it cleans up, so save it either way.
+      this.persist(task);
+      this.changed(task);
     }
-    this.persist(task);
-    this.changed(task);
     return task;
   }
 
@@ -472,7 +477,7 @@ export class Hub {
   shutdown(): void {
     for (const [id, rt] of this.runtime) {
       const task = this.tasks.get(id);
-      if (task && !FINISHED.has(task.status) && task.status !== "scheduled") this.finish(task, "interrupted");
+      if (task && !FINISHED.has(task.status) && task.status !== "scheduled") this.finish(task, "interrupted", true);
       clearTimeout(rt.idleTimer);
       clearTimeout(rt.startTimer);
       rt.worker?.close();
@@ -623,11 +628,11 @@ export class Hub {
   }
 
   /** What committing this task's work would include. */
-  commitInfo(id: string): RepoInfo & { suggestedBranch: string } {
+  async commitInfo(id: string): Promise<RepoInfo & { suggestedBranch: string }> {
     const task = this.mustGet(id);
     const { cwd, paths } = this.commitTarget(task);
     try {
-      return { ...inspect(cwd, paths), suggestedBranch: branchName(task.title) };
+      return { ...(await inspect(cwd, paths)), suggestedBranch: branchName(task.title) };
     } catch (err) {
       throw new RoutingError((err as Error).message);
     }
@@ -637,10 +642,10 @@ export class Hub {
   async commitMessage(id: string): Promise<string> {
     const task = this.mustGet(id);
     const { cwd, paths } = this.commitTarget(task);
-    const info = this.commitInfo(id);
+    const info = await this.commitInfo(id);
     if (!info.files.length) throw new RoutingError("None of this task's files differ from the last commit.");
     void paths;
-    const diff = Bun.spawnSync(["git", "diff", "HEAD", "--", ...info.files], { cwd: info.root, stdout: "pipe", windowsHide: true }).stdout.toString();
+    const diff = await diffOf(info.root, info.files);
     const prompt =
       "Write a git commit message for the change below. Do not use any tools and do not read any files: everything you need is here.\n" +
       "Rules: imperative mood, capitalised subject of at most 50 characters with no full stop; add a body only if it says something the subject cannot, wrapped at 72 characters. Reply with the commit message only, no quotes and no commentary.\n\n" +
@@ -650,11 +655,11 @@ export class Hub {
     return message || task.title;
   }
 
-  commitTask(id: string, request: CommitRequest): Task {
+  async commitTask(id: string, request: CommitRequest): Promise<Task> {
     const task = this.mustGet(id);
     const { cwd, paths } = this.commitTarget(task);
     try {
-      task.committed = commit(cwd, paths, request);
+      task.committed = await commit(cwd, paths, request);
     } catch (err) {
       if (err instanceof GitError) throw new RoutingError(err.message);
       throw err;
@@ -732,6 +737,11 @@ export class Hub {
         if (rt.turn !== turn || FINISHED.has(task.status)) return;
       }
 
+      if (task.worktree?.pending) {
+        await materializeWorktree(task.worktree);
+        this.persist(task);
+        if (rt.turn !== turn || FINISHED.has(task.status)) return;
+      }
       if (!rt.worker?.alive) {
         const started = await this.startWorker(task, rt);
         // Cancelled, or superseded by a newer turn, while the agent was starting: this worker is not wanted.
@@ -768,7 +778,7 @@ export class Hub {
       }
       this.finish(task, response.stopReason === "cancelled" ? "cancelled" : response.stopReason === "refusal" ? "failed" : "done");
     } catch (err) {
-      if (FINISHED.has(task.status)) return; // already closed by a hard cancel or an exit
+      if (FINISHED.has(task.status) || rt.finishing) return; // already closed by a hard cancel or an exit
       const detail = rt.worker?.stderrTail();
       task.error = `${(err as Error)?.message ?? String(err)}${detail ? ` (${detail})` : ""}`;
       this.log(task, { type: "error", text: task.error });
@@ -816,7 +826,7 @@ export class Hub {
         onExit: (code) => {
           // Only the task's current worker may fail it; an old one closing is routine.
           // (During startup rt.worker is not set yet; Worker.start rejects and runTurn reports that.)
-          if (rt.worker !== worker || FINISHED.has(task.status)) return;
+          if (rt.worker !== worker || FINISHED.has(task.status) || rt.finishing) return;
           const detail = worker?.stderrTail();
           task.error = `The agent process exited unexpectedly (code ${code})${detail ? `: ${detail}` : ""}`;
           this.log(task, { type: "error", text: task.error });
@@ -944,7 +954,38 @@ export class Hub {
     if (task.log.length > MAX_LOG_ENTRIES) task.log.splice(0, task.log.length - MAX_LOG_ENTRIES);
   }
 
-  private finish(task: Task, status: Task["status"]): void {
+  /**
+   * Ends a task. An isolated copy is recorded first, without blocking, and the status changes
+   * once that is done, so whoever sees the task finished also sees what it changed.
+   * `now` records it at once instead; only shutdown needs that.
+   */
+  private finish(task: Task, status: Task["status"], now = false): void {
+    const rt = this.runtime.get(task.id);
+    if (FINISHED.has(task.status) || (rt?.finishing && !now)) return;
+    const copy = task.worktree?.state === "active" ? task.worktree : undefined;
+    const failed = (err: unknown) => this.log(task, { type: "error", text: `Could not record the isolated copy's changes: ${(err as Error).message}` });
+    if (copy?.pending) {
+      copy.state = "discarded"; // the task never started, so there is no copy to keep
+      return this.finished(task, status);
+    }
+    if (!copy) return this.finished(task, status);
+    if (now) {
+      try {
+        sealWorktreeSync(copy, task.title);
+      } catch (err) {
+        failed(err);
+      }
+      return this.finished(task, status);
+    }
+    if (rt) rt.finishing = true;
+    for (const pending of rt?.permissions.splice(0) ?? []) pending.resolve(null);
+    void sealWorktree(copy, task.title).catch(failed).finally(() => {
+      if (rt) rt.finishing = false;
+      this.finished(task, status);
+    });
+  }
+
+  private finished(task: Task, status: Task["status"]): void {
     if (FINISHED.has(task.status)) return;
     task.status = status;
     task.endedAt = Date.now();
@@ -956,13 +997,6 @@ export class Hub {
     // An agent that ends on a tool call has still written its answer earlier in the turn.
     task.output = task.output.trim() || task.log.findLast((e) => e.type === "text")?.text.trim() || "";
     for (const entry of task.log) if (entry.type === "tool" && (entry.status === "pending" || entry.status === "in_progress")) entry.status = status === "done" ? "completed" : "failed";
-    if (task.worktree) {
-      try {
-        sealWorktree(task.worktree, task.title);
-      } catch (err) {
-        this.log(task, { type: "error", text: `Could not record the isolated copy's changes: ${(err as Error).message}` });
-      }
-    }
     this.persist(task);
     this.changed(task);
     // A task inside a loop reports through the loop; anything else that ends is worth a notice.
@@ -975,7 +1009,7 @@ export class Hub {
 
   private persist(task: Task): void {
     try {
-      writeFileSync(join(TASK_DIR, `${task.id}.json`), JSON.stringify(task));
+      writeJson(join(TASK_DIR, `${task.id}.json`), task);
     } catch {
       // history is best-effort
     }

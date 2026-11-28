@@ -145,49 +145,49 @@ describe("check command", () => {
 });
 
 describe("committing a task's work", () => {
-  test("only the task's files are committed; other edits stay uncommitted", () => {
+  test("only the task's files are committed; other edits stay uncommitted", async () => {
     const repo = newRepo();
     writeFileSync(join(repo, "a.txt"), "a changed by the task\n");
     writeFileSync(join(repo, "b.txt"), "b changed by the user\n");
     mkdirSync(join(repo, "src"));
     writeFileSync(join(repo, "src", "new.txt"), "new from the task\n");
 
-    const info = inspect(repo, [join(repo, "a.txt"), join(repo, "src", "new.txt")]);
+    const info = await inspect(repo, [join(repo, "a.txt"), join(repo, "src", "new.txt")]);
     expect(info.files.sort()).toEqual(["a.txt", "src/new.txt"]);
     expect(info.remote).toBeNull();
 
-    const result = commit(repo, [join(repo, "a.txt"), join(repo, "src", "new.txt")], { message: "Change a and add new" });
+    const result = await commit(repo, [join(repo, "a.txt"), join(repo, "src", "new.txt")], { message: "Change a and add new" });
     expect(result.branch).toBe("main");
     expect(git(repo, "show", "--name-only", "--format=", "HEAD").split("\n").sort()).toEqual(["a.txt", "src/new.txt"]);
     expect(git(repo, "status", "--porcelain")).toBe("M b.txt");
     expect(readFileSync(join(repo, "b.txt"), "utf8")).toContain("user");
   });
 
-  test("a new branch can be created for the commit", () => {
+  test("a new branch can be created for the commit", async () => {
     const repo = newRepo();
     writeFileSync(join(repo, "a.txt"), "changed\n");
-    const result = commit(repo, ["a.txt"], { message: "Change a", newBranch: branchName("Fix the Login form!") });
+    const result = await commit(repo, ["a.txt"], { message: "Change a", newBranch: branchName("Fix the Login form!") });
     expect(result.branch).toBe("switchyard/fix-the-login-form");
     expect(git(repo, "rev-parse", "--abbrev-ref", "HEAD")).toBe("switchyard/fix-the-login-form");
   });
 
-  test("refuses when there is nothing to commit, no remote to push to, or a bad branch name", () => {
+  test("refuses when there is nothing to commit, no remote to push to, or a bad branch name", async () => {
     const repo = newRepo();
-    expect(() => commit(repo, ["a.txt"], { message: "Nothing" })).toThrow(/nothing to commit/);
+    await expect(commit(repo, ["a.txt"], { message: "Nothing" })).rejects.toThrow(/nothing to commit/);
     writeFileSync(join(repo, "a.txt"), "changed\n");
-    expect(() => commit(repo, ["a.txt"], { message: "Push", push: true })).toThrow(/no remote/);
-    expect(() => commit(repo, ["a.txt"], { message: "Bad", newBranch: "--force" })).toThrow(GitError);
-    expect(() => commit(repo, ["a.txt"], { message: "  " })).toThrow(/empty/);
+    await expect(commit(repo, ["a.txt"], { message: "Push", push: true })).rejects.toThrow(/no remote/);
+    await expect(commit(repo, ["a.txt"], { message: "Bad", newBranch: "--force" })).rejects.toThrow(GitError);
+    await expect(commit(repo, ["a.txt"], { message: "  " })).rejects.toThrow(/empty/);
     expect(git(repo, "log", "--oneline").split("\n")).toHaveLength(1);
   });
 
-  test("pushing reaches the remote", () => {
+  test("pushing reaches the remote", async () => {
     const repo = newRepo();
     const remote = mkdtempSync(join(tmpdir(), "switchyard-remote-"));
     git(remote, "init", "-q", "--bare");
     git(repo, "remote", "add", "origin", remote);
     writeFileSync(join(repo, "a.txt"), "changed\n");
-    const result = commit(repo, ["a.txt"], { message: "Change a", newBranch: "switchyard/push-test", push: true });
+    const result = await commit(repo, ["a.txt"], { message: "Change a", newBranch: "switchyard/push-test", push: true });
     expect(result.pushed).toBe(true);
     expect(git(remote, "branch", "--list")).toContain("switchyard/push-test");
   });

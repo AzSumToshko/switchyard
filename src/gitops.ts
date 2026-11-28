@@ -4,13 +4,24 @@ import { relative, resolve } from "node:path";
 
 export class GitError extends Error {}
 
-function run(cwd: string, argv: string[]): { ok: boolean; out: string; err: string } {
-  const result = Bun.spawnSync(argv, { cwd, stdout: "pipe", stderr: "pipe", windowsHide: true });
-  return { ok: result.exitCode === 0, out: result.stdout.toString().trim(), err: result.stderr.toString().trim() };
+/** Runs a command without blocking the daemon: a push or a pull request waits on the network. `raw` is its untrimmed output. */
+async function run(cwd: string, argv: string[]): Promise<{ ok: boolean; out: string; err: string; raw: string }> {
+  try {
+    const child = Bun.spawn(argv, { cwd, stdout: "pipe", stderr: "pipe", stdin: "ignore", windowsHide: true });
+    const [raw, err, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
+    return { ok: code === 0, out: raw.trim(), err: err.trim(), raw };
+  } catch (err) {
+    return { ok: false, out: "", err: (err as Error).message, raw: "" };
+  }
 }
 
-function must(cwd: string, argv: string[], what: string): string {
-  const result = run(cwd, argv);
+/** The uncommitted changes to `files`, as a diff against the last commit. */
+export async function diffOf(root: string, files: string[]): Promise<string> {
+  return (await run(root, ["git", "diff", "HEAD", "--", ...files])).raw;
+}
+
+async function must(cwd: string, argv: string[], what: string): Promise<string> {
+  const result = await run(cwd, argv);
   if (!result.ok) throw new GitError(`${what}: ${result.err || result.out || "the command failed"}`);
   return result.out;
 }
@@ -27,21 +38,21 @@ export interface RepoInfo {
 }
 
 /** Describes what committing a task would do. `paths` are the files the task changed (absolute or relative to `cwd`). */
-export function inspect(cwd: string, paths: string[]): RepoInfo {
-  const top = run(cwd, ["git", "rev-parse", "--show-toplevel"]);
+export async function inspect(cwd: string, paths: string[]): Promise<RepoInfo> {
+  const top = await run(cwd, ["git", "rev-parse", "--show-toplevel"]);
   if (!top.ok) throw new GitError("This folder is not inside a git repository.");
   const root = resolve(top.out);
   const inside = [...new Set(paths.map((p) => relative(root, resolve(cwd, p)).replace(/\\/g, "/")).filter((p) => p && !p.startsWith("..")))];
   // Keep only the task's files that actually differ from HEAD (modified, added, deleted or untracked).
   // Read untrimmed: each line is two status columns, a space, then the path, and the first column may be a space.
   const status = inside.length
-    ? Bun.spawnSync(["git", "status", "--porcelain", "--untracked-files=all", "--", ...inside], { cwd: root, stdout: "pipe", stderr: "pipe", windowsHide: true }).stdout.toString()
+    ? (await run(root, ["git", "status", "--porcelain", "--untracked-files=all", "--", ...inside])).raw
     : "";
   const changed = status.split("\n").filter((line) => line.length > 3).map((line) => line.slice(3).trim().replace(/^"|"$/g, ""));
-  const remotes = run(root, ["git", "remote"]).out.split("\n").filter(Boolean);
+  const remotes = (await run(root, ["git", "remote"])).out.split("\n").filter(Boolean);
   return {
     root,
-    branch: run(root, ["git", "rev-parse", "--abbrev-ref", "HEAD"]).out || "HEAD",
+    branch: (await run(root, ["git", "rev-parse", "--abbrev-ref", "HEAD"])).out || "HEAD",
     remote: remotes.includes("origin") ? "origin" : remotes[0] ?? null,
     gh: Bun.which("gh") !== null,
     files: changed,
@@ -65,10 +76,10 @@ export interface CommitResult {
   pullRequest?: string;
 }
 
-export function commit(cwd: string, paths: string[], request: CommitRequest): CommitResult {
+export async function commit(cwd: string, paths: string[], request: CommitRequest): Promise<CommitResult> {
   const message = request.message.trim();
   if (!message) throw new GitError("The commit message is empty.");
-  const info = inspect(cwd, paths);
+  const info = await inspect(cwd, paths);
   if (!info.files.length) throw new GitError("None of this task's files differ from the last commit, so there is nothing to commit.");
   if (request.pullRequest && !request.push) throw new GitError("A pull request needs the branch to be pushed.");
   if (request.push && !info.remote) throw new GitError("This repository has no remote to push to.");
@@ -78,21 +89,21 @@ export function commit(cwd: string, paths: string[], request: CommitRequest): Co
   if (request.newBranch) {
     const name = request.newBranch.trim();
     if (!/^[\w./-]+$/.test(name) || name.startsWith("-")) throw new GitError("That branch name is not valid.");
-    must(info.root, ["git", "switch", "-c", name], "Could not create the branch");
+    await must(info.root, ["git", "switch", "-c", name], "Could not create the branch");
     branch = name;
   }
-  must(info.root, ["git", "add", "--", ...info.files], "Could not stage the files");
+  await must(info.root, ["git", "add", "--", ...info.files], "Could not stage the files");
   // --only commits exactly these paths, even if the user has other changes staged.
-  must(info.root, ["git", "commit", "--only", "-m", message, "--", ...info.files], "The commit failed");
-  const result: CommitResult = { sha: must(info.root, ["git", "rev-parse", "--short", "HEAD"], "Could not read the new commit"), branch, pushed: false };
+  await must(info.root, ["git", "commit", "--only", "-m", message, "--", ...info.files], "The commit failed");
+  const result: CommitResult = { sha: await must(info.root, ["git", "rev-parse", "--short", "HEAD"], "Could not read the new commit"), branch, pushed: false };
 
   if (request.push) {
-    must(info.root, ["git", "push", "--set-upstream", info.remote!, branch], "The commit was made, but the push failed");
+    await must(info.root, ["git", "push", "--set-upstream", info.remote!, branch], "The commit was made, but the push failed");
     result.pushed = true;
   }
   if (request.pullRequest) {
     const [title, ...rest] = message.split("\n");
-    result.pullRequest = must(info.root, ["gh", "pr", "create", "--title", title!, "--body", rest.join("\n").trim() || title!, "--head", branch], "The branch was pushed, but the pull request could not be opened")
+    result.pullRequest = (await must(info.root, ["gh", "pr", "create", "--title", title!, "--body", rest.join("\n").trim() || title!, "--head", branch], "The branch was pushed, but the pull request could not be opened"))
       .split("\n").findLast((line) => line.startsWith("http")) ?? "";
   }
   return result;

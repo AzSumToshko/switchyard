@@ -1,0 +1,213 @@
+// Whole task flows against a fake agent (tests/fake-agent.ts): the same code paths a real
+// agent takes, from the protocol handshake to isolated copies, review loops and plans.
+import "./home";
+import { afterAll, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { ensureHome, type AgentConfig, type Config } from "../src/config";
+import { Hub } from "../src/hub";
+import { Plans, type Plan } from "../src/plans";
+import type { Task } from "../src/types";
+
+const FAKE = [process.execPath, join(import.meta.dir, "fake-agent.ts")];
+process.env.FAKE_AGENT_STATE = mkdtempSync(join(tmpdir(), "switchyard-fake-"));
+
+const agent = (over: Partial<AgentConfig>): AgentConfig => ({ enabled: true, label: "", description: "", kinds: [], never: [], options: {}, permissions: "allow", command: FAKE, ...over });
+const config: Config = {
+  port: 47997, default_agent: "alpha", max_depth: 2, max_concurrent: 4, idle_minutes: 1,
+  wait_for_reset: true, utility_agent: "alpha", notify_url: "",
+  budget: { enabled: false, protect: "alpha", keep_kinds: [], effort: "" },
+  remote: { enabled: false, port: 47996 },
+  agents: {
+    alpha: agent({ label: "Alpha", kinds: ["backend", "review"] }),
+    beta: agent({ label: "Beta", kinds: ["ui"] }),
+    careful: agent({ label: "Careful", permissions: "ask" }),
+  },
+};
+
+setDefaultTimeout(60_000);
+ensureHome();
+const hub = new Hub(config, { command: "bun", args: [] });
+const plans = new Plans(hub);
+afterAll(() => hub.shutdown());
+
+const git = (cwd: string, ...args: string[]) => {
+  const result = Bun.spawnSync(["git", "-c", "user.name=Test", "-c", "user.email=test@localhost", ...args], { cwd, stdout: "pipe", stderr: "pipe" });
+  if (result.exitCode !== 0) throw new Error(result.stderr.toString());
+  return result.stdout.toString().trim();
+};
+function newRepo(): string {
+  const repo = mkdtempSync(join(tmpdir(), "switchyard-e2e-"));
+  git(repo, "init", "-q", "-b", "main");
+  writeFileSync(join(repo, "README.md"), "# demo\n");
+  git(repo, "add", "-A");
+  git(repo, "commit", "-q", "-m", "init");
+  return repo;
+}
+const read = (...parts: string[]) => readFileSync(join(...parts), "utf8").replace(/\r\n/g, "\n");
+const worktrees = (repo: string) => git(repo, "worktree", "list").split("\n").length - 1;
+
+async function until<T>(what: string, probe: () => T | undefined | false, ms = 20_000): Promise<T> {
+  const end = Date.now() + ms;
+  for (;;) {
+    const value = probe();
+    if (value) return value;
+    if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
+    await Bun.sleep(25);
+  }
+}
+const finished = (task: Task) => until(`task ${task.title} to finish (now ${task.status})`, () => ["done", "failed", "cancelled", "interrupted"].includes(task.status) && task);
+const planState = (plan: Plan, ...states: Plan["state"][]) => until(`plan to be ${states.join("/")} (now ${plan.state}: ${plan.steps.map((s) => `${s.state} ${s.note ?? ""}`).join(", ")})`, () => states.includes(plan.state) && plan, 40_000);
+
+describe("tasks", () => {
+  test("a task runs, reports its answer and the files it edited", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "switchyard-e2e-"));
+    const task = await finished(hub.create({ prompt: "FAKE write notes/a.txt hello\nFAKE say All done here.", cwd: dir, manager: "you" }));
+    expect(task).toMatchObject({ status: "done", agent: "alpha", output: "All done here.", toolCalls: 1, turns: 1 });
+    expect(read(dir, "notes", "a.txt")).toBe("hello\n");
+    expect(task.changes).toHaveLength(1);
+    expect(task.changes[0]).toMatchObject({ oldText: null, newText: "hello\n" });
+    expect(task.sessionId).toStartWith("fake-");
+  });
+
+  test("a follow-up continues the same session", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "switchyard-e2e-"));
+    const task = await finished(hub.create({ prompt: "FAKE say first", cwd: dir, manager: "you" }));
+    const session = task.sessionId;
+    hub.send(task.id, "FAKE say second");
+    await until("the follow-up", () => task.turns === 2 && task.status === "done");
+    expect(task.output).toBe("second");
+    expect(task.sessionId).toBe(session);
+  });
+
+  test("an agent that dies fails the task with the reason", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "switchyard-e2e-"));
+    const task = await finished(hub.create({ prompt: "FAKE crash", cwd: dir, manager: "you" }));
+    expect(task.status).toBe("failed");
+    expect(task.error).toContain("crashing as told");
+  });
+
+  test("a running task can be cancelled", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "switchyard-e2e-"));
+    const task = hub.create({ prompt: "FAKE sleep 30000", cwd: dir, manager: "you" });
+    await until("it to run", () => task.status === "running" && task.sessionId);
+    await hub.cancel(task.id);
+    expect((await finished(task)).status).toBe("cancelled");
+  });
+
+  test("an agent set to ask waits for the answer", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "switchyard-e2e-"));
+    const task = hub.create({ prompt: "FAKE ask Delete the cache", cwd: dir, manager: "you", agent: "careful" });
+    await until("the question", () => task.status === "needs_approval");
+    expect(task.pendingPermission?.title).toBe("Delete the cache");
+    hub.resolvePermission(task.id, "no");
+    expect((await finished(task)).output).toBe("refused");
+  });
+
+  test("isolated work stays out of the project until applied", async () => {
+    const repo = newRepo();
+    const task = await finished(hub.create({ prompt: "FAKE write src/new.txt isolated", cwd: repo, manager: "you", isolate: true }));
+    expect(task.worktree).toMatchObject({ state: "active", filesChanged: 1, files: ["src/new.txt"] });
+    expect(existsSync(join(repo, "src", "new.txt"))).toBe(false);
+    expect(await hub.diff(task.id)).toContain("+isolated");
+    await hub.apply(task.id);
+    expect(read(repo, "src", "new.txt")).toBe("isolated\n");
+    expect(task.worktree!.state).toBe("applied");
+    expect(worktrees(repo)).toBe(0);
+    expect(git(repo, "branch", "--list", "switchyard/*")).toBe("");
+  });
+});
+
+describe("the build, review and fix loop", () => {
+  test("findings go back to the builder until the reviewer is satisfied", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "switchyard-e2e-"));
+    const task = hub.create({ prompt: "FAKE write NEEDS_FIX x\nFAKE say built", cwd: dir, manager: "you", pipeline: { reviewer: "beta", maxRounds: 2 } });
+    await until("the loop to end", () => task.pipeline && !["building", "reviewing", "fixing"].includes(task.pipeline.state));
+    expect(task.pipeline).toMatchObject({ state: "ready", round: 1 });
+    expect(existsSync(join(dir, "NEEDS_FIX"))).toBe(false);
+    const review = hub.get(task.pipeline!.reviewId!)!;
+    expect(review).toMatchObject({ agent: "beta", reviewOf: task.id, turns: 2 });
+    expect(review.output).toStartWith("VERDICT: READY");
+  });
+
+  test("a failing check goes back to the builder, and the first result is remembered", async () => {
+    const repo = newRepo();
+    hub.setProjects([{ name: "checked", path: repo, notes: "", check: "node -e \"process.exit(require('fs').existsSync('fixed.txt')?0:1)\"", preview: "", agent: "", isolate: false }]);
+    const task = hub.create({ prompt: "FAKE say built", cwd: repo, manager: "you", pipeline: { reviewer: "beta", maxRounds: 2 } });
+    await until("the loop to end", () => task.pipeline && !["building", "reviewing", "fixing"].includes(task.pipeline.state));
+    expect(task.pipeline).toMatchObject({ state: "ready", round: 1 });
+    expect(task.firstCheck).toBe("failed");
+    expect(task.check?.status).toBe("passed");
+    hub.setProjects([]);
+  });
+});
+
+describe("plans", () => {
+  const step = (title: string, prompt: string, dependsOn: string[] = []) => ({ title, prompt, kind: "", agent: "auto", dependsOn });
+
+  test("independent steps run together, a dependent step builds on them, and applying brings it all to the project", async () => {
+    const repo = newRepo();
+    const plan = await plans.start({ goal: "three files", cwd: repo, steps: [
+      step("A", "FAKE sleep 300\nFAKE write a.txt from-a"),
+      step("B", "FAKE sleep 300\nFAKE write b.txt from-b"),
+      step("C", "FAKE write c.txt after", ["s1", "s2"]),
+    ] });
+    await until("both independent steps to run at once", () => plan.steps[0]!.state === "running" && plan.steps[1]!.state === "running");
+    expect(plan.steps[2]!.state).toBe("waiting");
+    await planState(plan, "ready");
+    // The dependent step started from a copy that already held the first two steps' work.
+    const third = hub.get(plan.steps[2]!.taskId!)!;
+    expect(third.worktree!.files).toEqual(["c.txt"]);
+    expect(existsSync(join(repo, "a.txt"))).toBe(false);
+    await plans.apply(plan.id);
+    expect(plan.state).toBe("applied");
+    expect([read(repo, "a.txt"), read(repo, "b.txt"), read(repo, "c.txt")]).toEqual(["from-a\n", "from-b\n", "after\n"]);
+    expect(worktrees(repo)).toBe(0);
+    expect(git(repo, "branch", "--list", "switchyard/*")).toBe("");
+  });
+
+  test("a failed step blocks the plan, and retrying it lets the plan finish", async () => {
+    const repo = newRepo();
+    const plan = await plans.start({ goal: "retry", cwd: repo, steps: [step("Flaky", "FAKE crash-once flaky\nFAKE write flaky.txt ok"), step("After", "FAKE write after.txt ok", ["s1"])] });
+    await planState(plan, "blocked");
+    expect(plan.steps.map((s) => s.state)).toEqual(["failed", "waiting"]);
+    expect(plan.steps[0]!.note).toContain("crashing once");
+    await plans.retry(plan.id, "s1");
+    await planState(plan, "ready");
+    await plans.apply(plan.id);
+    expect(existsSync(join(repo, "flaky.txt")) && existsSync(join(repo, "after.txt"))).toBe(true);
+    expect(worktrees(repo)).toBe(0);
+  });
+
+  test("two steps that edit the same file: the second does not merge, and its retry builds on the first", async () => {
+    const repo = newRepo();
+    const plan = await plans.start({ goal: "conflict", cwd: repo, steps: [step("One", "FAKE write README.md one"), step("Two", "FAKE sleep 400\nFAKE write README.md two")] });
+    await planState(plan, "blocked");
+    expect(plan.steps.map((s) => s.state)).toEqual(["done", "conflict"]);
+    await plans.retry(plan.id, "s2");
+    await planState(plan, "ready");
+    await plans.apply(plan.id);
+    expect(read(repo, "README.md")).toBe("two\n");
+    expect(worktrees(repo)).toBe(0);
+  });
+
+  test("stopping cancels running steps, and discarding leaves nothing behind", async () => {
+    const repo = newRepo();
+    const plan = await plans.start({ goal: "stop", cwd: repo, steps: [step("Slow", "FAKE sleep 30000")] });
+    await until("the step to run", () => hub.get(plan.steps[0]!.taskId!)?.status === "running");
+    await plans.stop(plan.id);
+    expect(plan.state).toBe("stopped");
+    await finished(hub.get(plan.steps[0]!.taskId!)!);
+    await plans.discard(plan.id);
+    expect(plan.state).toBe("discarded");
+    expect(worktrees(repo)).toBe(0);
+    expect(git(repo, "branch", "--list", "switchyard/*")).toBe("");
+    expect(git(repo, "status", "--porcelain")).toBe("");
+  });
+
+  test("a plan needs a repository with a commit", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "switchyard-e2e-"));
+    await expect(plans.start({ goal: "x", cwd: dir, steps: [step("A", "FAKE say hi")] })).rejects.toThrow(/git repository/);
+  });
+});

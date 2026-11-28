@@ -1,4 +1,5 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { writeText } from "./store";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -226,7 +227,7 @@ ${Object.entries(agent.options ?? {}).map(([key, value]) => `${key} = ${typeof v
 `;
   }
   Bun.TOML.parse(toml); // never write a file we could not read back
-  writeFileSync(CONFIG_PATH, toml);
+  writeText(CONFIG_PATH, toml);
   return loadConfig();
 }
 

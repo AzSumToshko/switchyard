@@ -48,14 +48,41 @@ fn read_info() -> Option<DaemonInfo> {
     serde_json::from_str(&text).ok()
 }
 
-fn healthy(info: &DaemonInfo) -> bool {
+/// The daemon's answer to a health check, if the one described by `info` is the one answering.
+fn health(info: &DaemonInfo) -> Option<Value> {
     ureq::get(&format!("http://127.0.0.1:{}/health", info.port))
         .timeout(Duration::from_millis(1500))
         .call()
         .ok()
         .and_then(|r| r.into_json::<Value>().ok())
-        .and_then(|v| v.get("pid").and_then(|p| p.as_u64()))
-        == Some(info.pid as u64)
+        .filter(|v| v.get("pid").and_then(|p| p.as_u64()) == Some(info.pid as u64))
+}
+
+fn healthy(info: &DaemonInfo) -> bool {
+    health(info).is_some()
+}
+
+/// The daemon executable installed beside this app, if this is an installed copy.
+fn sidecar() -> Option<PathBuf> {
+    std::env::current_exe().ok().and_then(|exe| exe.parent().map(|dir| dir.join("switchyardd.exe"))).filter(|path| path.is_file())
+}
+
+/// After an update the previous version's daemon is still running. Once it is idle it is asked to
+/// stop, so the one that belongs to this version takes over. Tried once per run of the app.
+fn retire_other_version(info: &DaemonInfo) -> bool {
+    static TRIED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if sidecar().is_none() || std::env::var_os("SWITCHYARD_CLI").is_some() {
+        return false;
+    }
+    let Some(state) = health(info) else { return false };
+    let same = state.get("version").and_then(|v| v.as_str()) == Some(env!("CARGO_PKG_VERSION"));
+    let busy = state.get("busy").and_then(|v| v.as_bool()).unwrap_or(false);
+    if same || busy || TRIED.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return false;
+    }
+    let _ = request(info, "POST", "/shutdown", &None);
+    std::thread::sleep(Duration::from_millis(1500));
+    true
 }
 
 fn find_bun() -> PathBuf {
@@ -78,9 +105,8 @@ fn spawn_daemon() -> Result<(), String> {
     // The daemon's entry point: an explicit override first; then the daemon executable installed
     // beside this one (an installed copy); then the source this build came from (a developer's
     // machine); then a `switchyard` command on PATH.
-    let sidecar = std::env::current_exe().ok().and_then(|exe| exe.parent().map(|dir| dir.join("switchyardd.exe")));
     let cli = std::env::var_os("SWITCHYARD_CLI").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(CLI_PATH));
-    let mut cmd = if let Some(daemon) = sidecar.filter(|path| std::env::var_os("SWITCHYARD_CLI").is_none() && path.is_file()) {
+    let mut cmd = if let Some(daemon) = sidecar().filter(|_| std::env::var_os("SWITCHYARD_CLI").is_none()) {
         std::process::Command::new(daemon)
     } else if cli.is_file() {
         let mut cmd = std::process::Command::new(find_bun());
@@ -112,7 +138,7 @@ fn ensure_daemon(state: &AppState) -> Result<DaemonInfo, String> {
     let mut spawned = false;
     for _ in 0..60 {
         if let Some(info) = read_info() {
-            if healthy(&info) {
+            if healthy(&info) && !retire_other_version(&info) {
                 *state.daemon.lock().unwrap() = Some(info.clone());
                 return Ok(info);
             }

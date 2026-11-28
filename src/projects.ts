@@ -1,5 +1,6 @@
 // Per-project profiles: what every agent working in a project should know and how its work is checked.
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync } from "node:fs";
+import { readJson, writeJson } from "./store";
 import { join, resolve } from "node:path";
 import { HOME } from "./config";
 
@@ -40,7 +41,7 @@ function clean(raw: any): ProjectProfile | undefined {
 export function loadProjects(): ProjectProfile[] {
   if (!existsSync(PROJECTS_PATH)) return [];
   try {
-    const raw = JSON.parse(readFileSync(PROJECTS_PATH, "utf8"));
+    const raw = readJson<unknown>(PROJECTS_PATH, []);
     return (Array.isArray(raw) ? raw : []).map(clean).filter((p): p is ProjectProfile => Boolean(p));
   } catch {
     return [];
@@ -58,7 +59,7 @@ export function saveProjects(input: unknown): ProjectProfile[] {
     if (!existsSync(profile.path)) throw new Error(`The folder ${profile.path} does not exist.`);
     seen.add(key);
   }
-  writeFileSync(PROJECTS_PATH, JSON.stringify(profiles, null, 2));
+  writeJson(PROJECTS_PATH, profiles, { pretty: true });
   return profiles;
 }
 

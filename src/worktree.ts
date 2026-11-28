@@ -1,7 +1,12 @@
 // Isolated working copies for tasks, built on git worktrees.
 // A task that runs isolated gets its own branch and folder, so parallel agents cannot
 // overwrite each other and nothing reaches the user's working tree until they apply it.
-import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+//
+// Git is run without blocking: checking out or diffing a large repository can take seconds,
+// and the daemon has other tasks and the app to answer meanwhile. The two exceptions are
+// noted where they occur.
+import { existsSync, mkdirSync, rmSync } from "node:fs";
+import { rm, writeFile } from "node:fs/promises";
 import { join, relative } from "node:path";
 import { HOME } from "./config";
 
@@ -16,6 +21,8 @@ export interface Worktree {
   /** Commit the copy was created from. */
   base: string;
   state: "active" | "applied" | "discarded";
+  /** True until the folder has been checked out; a task that never started has none. */
+  pending?: boolean;
   /** One-line summary of the changes, filled in when the task finishes. */
   summary?: string;
   filesChanged?: number;
@@ -25,112 +32,184 @@ export interface Worktree {
 
 export class WorktreeError extends Error {}
 
-function git(cwd: string, args: string[], input?: string): { ok: boolean; out: string; err: string } {
-  const result = Bun.spawnSync(["git", ...args], { cwd, stdin: input ? Buffer.from(input) : undefined, stdout: "pipe", stderr: "pipe", windowsHide: true });
-  return { ok: result.exitCode === 0, out: result.stdout.toString().trim(), err: result.stderr.toString().trim() };
+interface GitResult {
+  ok: boolean;
+  out: string;
+  err: string;
+  /** Standard output exactly as git wrote it. */
+  raw: Uint8Array;
 }
 
-function mustGit(cwd: string, args: string[], what: string): string {
-  const result = git(cwd, args);
+const OPTIONS = { stdout: "pipe", stderr: "pipe", windowsHide: true } as const;
+const decode = (bytes: Uint8Array) => new TextDecoder().decode(bytes).trim();
+
+async function git(cwd: string, args: string[]): Promise<GitResult> {
+  try {
+    const child = Bun.spawn(["git", ...args], { cwd, ...OPTIONS, stdin: "ignore" });
+    const [raw, err, code] = await Promise.all([new Response(child.stdout).bytes(), new Response(child.stderr).text(), child.exited]);
+    return { ok: code === 0, out: decode(raw), err: err.trim(), raw };
+  } catch (err) {
+    return { ok: false, out: "", err: (err as Error).message, raw: new Uint8Array() };
+  }
+}
+
+function gitSync(cwd: string, args: string[]): GitResult {
+  try {
+    const result = Bun.spawnSync(["git", ...args], { cwd, ...OPTIONS });
+    return { ok: result.exitCode === 0, out: decode(result.stdout), err: decode(result.stderr), raw: result.stdout };
+  } catch (err) {
+    return { ok: false, out: "", err: (err as Error).message, raw: new Uint8Array() };
+  }
+}
+
+const must = (result: GitResult, what: string): string => {
   if (!result.ok) throw new WorktreeError(`${what}: ${result.err || result.out || "git failed"}`);
   return result.out;
+};
+
+/** Runs `work` after any other change to the same repository has finished: git does not like two at once. */
+const queues = new Map<string, Promise<unknown>>();
+function serial<T>(repo: string, work: () => Promise<T>): Promise<T> {
+  const key = repo.toLowerCase();
+  const run = (queues.get(key) ?? Promise.resolve()).then(work, work);
+  const tail = run.catch(() => {});
+  queues.set(key, tail);
+  void tail.then(() => queues.get(key) === tail && queues.delete(key));
+  return run;
 }
 
 /**
- * Creates an isolated copy of the repository that contains `cwd`.
- * Returns the worktree and the folder inside it that corresponds to `cwd`.
+ * Works out where an isolated copy of the repository containing `cwd` will live, without
+ * creating it yet. Returns the worktree and the folder inside it that corresponds to `cwd`.
+ * Runs synchronously (two quick lookups) so a task in a folder that cannot be copied is
+ * refused at once, with the reason.
  */
-export function createWorktree(taskId: string, cwd: string): { worktree: Worktree; cwd: string } {
-  const top = git(cwd, ["rev-parse", "--show-toplevel"]);
+export function prepareWorktree(taskId: string, cwd: string): { worktree: Worktree; cwd: string } {
+  const top = gitSync(cwd, ["rev-parse", "--show-toplevel"]);
   if (!top.ok) throw new WorktreeError("An isolated copy needs a git repository, and this folder is not inside one.");
   const repo = top.out.replace(/\//g, "\\");
-  const base = git(repo, ["rev-parse", "HEAD"]);
+  const base = gitSync(repo, ["rev-parse", "HEAD"]);
   if (!base.ok) throw new WorktreeError("An isolated copy needs at least one commit in the repository.");
-
-  if (!existsSync(WORKTREE_DIR)) mkdirSync(WORKTREE_DIR, { recursive: true });
   const path = join(WORKTREE_DIR, taskId);
-  const branch = `switchyard/${taskId}`;
-  mustGit(repo, ["worktree", "add", "-b", branch, path, base.out], "Could not create the isolated copy");
   const inside = relative(repo, cwd);
-  return { worktree: { repo, path, branch, base: base.out, state: "active" }, cwd: inside ? join(path, inside) : path };
+  return { worktree: { repo, path, branch: `switchyard/${taskId}`, base: base.out, state: "active", pending: true }, cwd: inside ? join(path, inside) : path };
 }
 
-/** Commits whatever the agent left in the copy and records a summary of the changes. */
-export function sealWorktree(worktree: Worktree, title: string): void {
-  if (worktree.state !== "active" || !existsSync(worktree.path)) return;
-  // Every step is checked: a commit that silently failed would make the work look like "no changes".
-  mustGit(worktree.path, ["add", "-A"], "Could not stage the agent's changes");
-  if (mustGit(worktree.path, ["status", "--porcelain"], "Could not read the copy's status")) {
-    // An internal commit on a throwaway branch: the user's own hooks and signing apply when they commit the applied result.
-    mustGit(
-      worktree.path,
-      ["-c", "user.name=Switchyard", "-c", "user.email=switchyard@localhost", "-c", "commit.gpgsign=false", "commit", "--no-verify", "-m", `Switchyard: ${title}`],
-      "Could not record the agent's changes",
-    );
-  }
-  const names = git(worktree.path, ["diff", "--name-only", worktree.base, "HEAD"]).out;
+/** Checks out a prepared copy, from the repository as it stands now. */
+export function materializeWorktree(worktree: Worktree): Promise<void> {
+  return serial(worktree.repo, () => materialize(worktree));
+}
+
+async function materialize(worktree: Worktree): Promise<void> {
+  if (!worktree.pending) return;
+  // A task may start long after it was created (scheduled, or waiting for another plan step).
+  worktree.base = must(await git(worktree.repo, ["rev-parse", "HEAD"]), "Could not read the repository's current commit");
+  if (!existsSync(WORKTREE_DIR)) mkdirSync(WORKTREE_DIR, { recursive: true });
+  must(await git(worktree.repo, ["worktree", "add", "-b", worktree.branch, worktree.path, worktree.base]), "Could not create the isolated copy");
+  worktree.pending = undefined;
+}
+
+/** Prepares and checks out an isolated copy in one go. */
+export async function createWorktree(taskId: string, cwd: string): Promise<{ worktree: Worktree; cwd: string }> {
+  const prepared = prepareWorktree(taskId, cwd);
+  await materializeWorktree(prepared.worktree);
+  return prepared;
+}
+
+const COMMIT = (title: string) => ["-c", "user.name=Switchyard", "-c", "user.email=switchyard@localhost", "-c", "commit.gpgsign=false", "commit", "--no-verify", "-m", `Switchyard: ${title}`];
+
+function record(worktree: Worktree, names: string, stat: string): void {
   worktree.files = names ? names.split("\n") : [];
   worktree.filesChanged = worktree.files.length;
-  const stat = git(worktree.path, ["diff", "--shortstat", worktree.base, "HEAD"]).out;
   worktree.summary = stat || "No changes";
 }
 
+/** Commits whatever the agent left in the copy and records a summary of the changes. */
+export async function sealWorktree(worktree: Worktree, title: string): Promise<void> {
+  if (worktree.state !== "active" || worktree.pending || !existsSync(worktree.path)) return;
+  // Every step is checked: a commit that silently failed would make the work look like "no changes".
+  must(await git(worktree.path, ["add", "-A"]), "Could not stage the agent's changes");
+  if (must(await git(worktree.path, ["status", "--porcelain"]), "Could not read the copy's status")) {
+    // An internal commit on a throwaway branch: the user's own hooks and signing apply when they commit the applied result.
+    must(await git(worktree.path, COMMIT(title)), "Could not record the agent's changes");
+  }
+  record(worktree, (await git(worktree.path, ["diff", "--name-only", worktree.base, "HEAD"])).out, (await git(worktree.path, ["diff", "--shortstat", worktree.base, "HEAD"])).out);
+}
+
+/** The same, blocking. Only for shutdown, when there is no later moment to finish in. */
+export function sealWorktreeSync(worktree: Worktree, title: string): void {
+  if (worktree.state !== "active" || worktree.pending || !existsSync(worktree.path)) return;
+  must(gitSync(worktree.path, ["add", "-A"]), "Could not stage the agent's changes");
+  if (must(gitSync(worktree.path, ["status", "--porcelain"]), "Could not read the copy's status")) {
+    must(gitSync(worktree.path, COMMIT(title)), "Could not record the agent's changes");
+  }
+  record(worktree, gitSync(worktree.path, ["diff", "--name-only", worktree.base, "HEAD"]).out, gitSync(worktree.path, ["diff", "--shortstat", worktree.base, "HEAD"]).out);
+}
+
 /** The copy's changes as a unified diff against the commit it started from. */
-export function worktreeDiff(worktree: Worktree): string {
-  if (!existsSync(worktree.path)) return "";
-  return git(worktree.path, ["diff", worktree.base, "HEAD"]).out;
+export async function worktreeDiff(worktree: Worktree): Promise<string> {
+  if (worktree.pending || !existsSync(worktree.path)) return "";
+  return (await git(worktree.path, ["diff", worktree.base, "HEAD"])).out;
 }
 
 /**
  * Removes the copy's folder and branch. Best-effort: on Windows a process that still has
  * the folder open blocks its removal, and that must not undo or fail what was already decided.
  */
-function remove(worktree: Worktree): void {
-  git(worktree.repo, ["worktree", "remove", "--force", worktree.path]);
+async function remove(worktree: Worktree): Promise<void> {
+  if (worktree.pending) return;
+  await git(worktree.repo, ["worktree", "remove", "--force", worktree.path]);
   try {
-    if (existsSync(worktree.path)) rmSync(worktree.path, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 });
+    if (existsSync(worktree.path)) await rm(worktree.path, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 });
   } catch {
     // left behind; `git worktree prune` forgets it once the folder can be deleted
   }
-  git(worktree.repo, ["worktree", "prune"]);
-  git(worktree.repo, ["branch", "-D", worktree.branch]);
+  await git(worktree.repo, ["worktree", "prune"]);
+  await git(worktree.repo, ["branch", "-D", worktree.branch]);
 }
 
 /**
  * Brings the copy's changes into the user's working tree as uncommitted edits, then removes the copy.
  * Refuses, changing nothing, when the changes do not apply cleanly.
  */
-export function applyWorktree(worktree: Worktree): void {
+export function applyWorktree(worktree: Worktree): Promise<void> {
+  return serial(worktree.repo, () => apply(worktree));
+}
+
+async function apply(worktree: Worktree): Promise<void> {
   if (worktree.state !== "active") throw new WorktreeError(`These changes were already ${worktree.state}.`);
+  if (worktree.pending) throw new WorktreeError("The task never started, so there is nothing to apply.");
   // Work that never made it into a commit would be lost when the copy is removed, so refuse to go on.
-  const loose = git(worktree.path, ["status", "--porcelain"]);
+  const loose = await git(worktree.path, ["status", "--porcelain"]);
   if (!loose.ok || loose.out) {
     throw new WorktreeError(`The isolated copy has changes that could not be recorded, so nothing was applied. It is kept at ${worktree.path} so you can copy the files by hand.`);
   }
-  const patch = Bun.spawnSync(["git", "diff", "--binary", worktree.base, "HEAD"], { cwd: worktree.path, stdout: "pipe", stderr: "pipe", windowsHide: true });
-  if (patch.exitCode !== 0) throw new WorktreeError(`Could not read the changes: ${patch.stderr.toString().trim()}`);
-  if (patch.stdout.length) {
+  const patch = await git(worktree.path, ["diff", "--binary", worktree.base, "HEAD"]);
+  if (!patch.ok) throw new WorktreeError(`Could not read the changes: ${patch.err}`);
+  if (patch.raw.length) {
     const file = join(WORKTREE_DIR, `${worktree.branch.replace(/\//g, "-")}.patch`);
-    writeFileSync(file, patch.stdout);
+    await writeFile(file, patch.raw);
     try {
-      const check = git(worktree.repo, ["apply", "--check", "--whitespace=nowarn", file]);
+      const check = await git(worktree.repo, ["apply", "--check", "--whitespace=nowarn", file]);
       if (!check.ok) {
         throw new WorktreeError(
           `The changes do not apply cleanly to your working tree, so nothing was changed. This usually means the same files were edited since the task started. The isolated copy is kept at ${worktree.path} (branch ${worktree.branch}) so you can merge it by hand.`,
         );
       }
-      mustGit(worktree.repo, ["apply", "--whitespace=nowarn", file], "Could not apply the changes");
+      must(await git(worktree.repo, ["apply", "--whitespace=nowarn", file]), "Could not apply the changes");
     } finally {
       rmSync(file, { force: true });
     }
   }
   // The user's tree now has the changes: record that before cleaning up, whatever the cleanup does.
   worktree.state = "applied";
-  remove(worktree);
+  await remove(worktree);
 }
 
-export function discardWorktree(worktree: Worktree): void {
-  if (worktree.state !== "active") return;
-  worktree.state = "discarded";
-  remove(worktree);
+export function discardWorktree(worktree: Worktree): Promise<void> {
+  return serial(worktree.repo, async () => {
+    if (worktree.state !== "active") return;
+    worktree.state = "discarded";
+    await remove(worktree);
+  });
 }

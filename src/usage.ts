@@ -2,7 +2,8 @@
 // Each provider is read with the login its own tool already stores on this machine.
 // Credentials are only read, never refreshed or written, and never logged.
 import { Database } from "bun:sqlite";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
+import { writeJson } from "./store";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { HOME } from "./config";
@@ -279,7 +280,7 @@ export class UsageService {
     if (!due.length) return;
     await Promise.all(due.map((provider) => this.read(provider)));
     try {
-      writeFileSync(STORE_PATH, JSON.stringify(this.snapshots, null, 2));
+      writeJson(STORE_PATH, this.snapshots, { pretty: true });
     } catch {
       // persistence is best-effort
     }

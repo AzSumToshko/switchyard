@@ -1,0 +1,137 @@
+// A stand-in for a coding agent, speaking the Agent Client Protocol over stdin/stdout.
+// It does what directives in the prompt tell it, so tests can drive whole task flows
+// (isolated copies, review loops, plans) quickly and without a real model.
+//
+// Directives, one per line anywhere in the prompt:
+//   FAKE write <relative path> <content>     write a file (reported as an edit)
+//   FAKE say <text>                          answer with this text
+//   FAKE sleep <ms>                          wait (cancellable)
+//   FAKE ask <title>                         ask for permission before going on
+//   FAKE crash                               exit abruptly
+//   FAKE crash-once <key>                    exit abruptly the first time this key is seen
+// A review brief is answered with a verdict: NEEDS CHANGES while a file named NEEDS_FIX exists
+// in the folder, READY otherwise. A message that passes on review findings removes NEEDS_FIX,
+// and one that reports a failed check writes fixed.txt.
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+
+const sessions = new Map<string, { cwd: string; cancelled: boolean }>();
+let nextId = 1;
+const pending = new Map<number, (result: any) => void>();
+
+const send = (message: object) => process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
+const update = (sessionId: string, body: object) => send({ method: "session/update", params: { sessionId, update: body } });
+const say = (sessionId: string, text: string) => update(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text } });
+const request = (method: string, params: object) =>
+  new Promise<any>((resolve) => {
+    const id = nextId++;
+    pending.set(id, resolve);
+    send({ id, method, params });
+  });
+
+async function prompt(sessionId: string, text: string): Promise<string> {
+  const session = sessions.get(sessionId)!;
+  session.cancelled = false;
+  const { cwd } = session;
+
+  if (text.includes("Review the work another agent") || text.includes("Review the work again")) {
+    const needsFix = existsSync(join(cwd, "NEEDS_FIX"));
+    say(sessionId, needsFix ? "VERDICT: NEEDS CHANGES\n- NEEDS_FIX is still present." : "VERDICT: READY\nNothing to add.");
+    return "end_turn";
+  }
+  if (text.includes("reviewed your work on this task")) {
+    rmSync(join(cwd, "NEEDS_FIX"), { force: true });
+    say(sessionId, "Addressed the review.");
+    return "end_turn";
+  }
+  if (text.includes("check command failed")) {
+    writeFileSync(join(cwd, "fixed.txt"), "fixed\n");
+    say(sessionId, "Fixed the check.");
+    return "end_turn";
+  }
+
+  let said = false;
+  for (const line of text.split("\n")) {
+    const match = line.trim().match(/^FAKE (\S+)\s*(.*)$/);
+    if (!match) continue;
+    const [, verb, rest = ""] = match;
+    if (session.cancelled) return "cancelled";
+    if (verb === "write") {
+      const [, path = "", content = ""] = rest.match(/^(\S+)\s*(.*)$/) ?? [];
+      const file = join(cwd, path);
+      const oldText = existsSync(file) ? readFileSync(file, "utf8") : null;
+      mkdirSync(dirname(file), { recursive: true });
+      writeFileSync(file, `${content}\n`);
+      update(sessionId, { sessionUpdate: "tool_call", toolCallId: `w${nextId++}`, title: `Write ${path}`, kind: "edit", status: "completed", content: [{ type: "diff", path: file, oldText, newText: `${content}\n` }] });
+    } else if (verb === "say") {
+      say(sessionId, rest);
+      said = true;
+    } else if (verb === "sleep") {
+      const until = Date.now() + Number(rest);
+      while (Date.now() < until && !session.cancelled) await Bun.sleep(20);
+      if (session.cancelled) return "cancelled";
+    } else if (verb === "ask") {
+      const answer = await request("session/request_permission", {
+        sessionId,
+        toolCall: { toolCallId: `p${nextId++}`, title: rest || "do something" },
+        options: [{ optionId: "yes", name: "Allow", kind: "allow_once" }, { optionId: "no", name: "Reject", kind: "reject_once" }],
+      });
+      say(sessionId, answer?.outcome?.outcome === "selected" && answer.outcome.optionId === "yes" ? "allowed " : "refused ");
+      said = true;
+    } else if (verb === "crash") {
+      process.stderr.write("fake agent: crashing as told\n");
+      process.exit(3);
+    } else if (verb === "crash-once") {
+      const marker = join(process.env.FAKE_AGENT_STATE ?? cwd, `crashed-${rest}`);
+      if (!existsSync(marker)) {
+        writeFileSync(marker, "");
+        process.stderr.write("fake agent: crashing once\n");
+        process.exit(3);
+      }
+    }
+  }
+  if (!said) say(sessionId, "Done.");
+  return "end_turn";
+}
+
+async function handle(message: any): Promise<void> {
+  if (message.id !== undefined && message.method === undefined) {
+    pending.get(message.id)?.(message.result);
+    pending.delete(message.id);
+    return;
+  }
+  const { id, method, params } = message;
+  const reply = (result: object) => id !== undefined && send({ id, result });
+  switch (method) {
+    case "initialize":
+      return void reply({ protocolVersion: 1, agentCapabilities: {}, agentInfo: { name: "fake", version: "1" } });
+    case "session/new": {
+      const sessionId = `fake-${process.pid}-${nextId++}`;
+      sessions.set(sessionId, { cwd: params.cwd, cancelled: false });
+      return void reply({ sessionId });
+    }
+    case "session/resume":
+      sessions.set(params.sessionId, { cwd: params.cwd, cancelled: false });
+      return void reply({});
+    case "session/prompt": {
+      const text = (params.prompt ?? []).map((part: any) => part.text ?? "").join("");
+      return void reply({ stopReason: await prompt(params.sessionId, text) });
+    }
+    case "session/cancel": {
+      const session = sessions.get(params.sessionId);
+      if (session) session.cancelled = true;
+      return;
+    }
+    default:
+      if (id !== undefined) send({ id, error: { code: -32601, message: `fake agent: ${method} is not supported` } });
+  }
+}
+
+let buffer = "";
+process.stdin.on("data", (chunk) => {
+  buffer += chunk.toString();
+  const lines = buffer.split("\n");
+  buffer = lines.pop() ?? "";
+  for (const line of lines) if (line.trim()) void handle(JSON.parse(line));
+});
+process.stdin.on("end", () => process.exit(0));

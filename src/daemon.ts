@@ -8,6 +8,7 @@ import { PlanError, Plans } from "./plans";
 import { Scheduler } from "./schedules";
 import { selfCommand } from "./self";
 import { applySuggestion, routingStats } from "./stats";
+import { corruptFiles, migrateState, writeJson } from "./store";
 import { Remote, push, tailscaleAddress } from "./remote";
 import { shotPath } from "./shots";
 import { UsageService } from "./usage";
@@ -47,6 +48,12 @@ export function runDaemon(): void {
   process.on("unhandledRejection", (reason) => console.error(`[${stamp()}] unhandled rejection:`, reason));
   process.on("uncaughtException", (err) => console.error(`[${stamp()}] uncaught exception:`, err));
 
+  try {
+    migrateState();
+  } catch (err) {
+    console.error(`[${stamp()}] ${(err as Error).message}`);
+    process.exit(1);
+  }
   let config = loadConfig();
   let configProblem = configError;
   const token = randomBytes(24).toString("hex");
@@ -96,7 +103,7 @@ export function runDaemon(): void {
       async fetch(req) {
         const url = new URL(req.url);
         const path = url.pathname;
-        if (path === "/health") return json({ ok: true, pid: process.pid, version: VERSION });
+        if (path === "/health") return json({ ok: true, pid: process.pid, version: VERSION, busy: hub.hasActiveTasks() });
         // Workers run with broad permissions; a browser page must not be able to start one.
         // A page cannot read the token, and a cross-site request cannot set the header without a preflight we never grant.
         if (!authorized(req)) return json({ error: "unauthorized" }, 401);
@@ -107,7 +114,7 @@ export function runDaemon(): void {
           const taskMatch = path.match(/^\/tasks\/([^/]+)(?:\/([\w-]+))?$/);
 
           if (path === "/agents") return json(hub.agents());
-          if (path === "/state") return json({ agents: hub.agents(), tasks: hub.list(), usage: usage.all(), notice: configProblem ?? null, draft: hub.draft, budget: hub.getConfig().budget.enabled, plans: plans.list().filter((p) => p.state !== "discarded").slice(-12) });
+          if (path === "/state") return json({ agents: hub.agents(), tasks: hub.list(), usage: usage.all(), notice: configProblem ?? (corruptFiles.length ? `A data file was damaged and has been set aside (${corruptFiles.at(-1)}). Switchyard started with that part empty.` : null), draft: hub.draft, budget: hub.getConfig().budget.enabled, plans: plans.list().filter((p) => p.state !== "discarded").slice(-12) });
           if (path === "/usage") return json(usage.all());
           if (path === "/usage/refresh" && post) return json(await usage.refresh());
           if (path === "/config" && !post) return json(hub.getConfig());
@@ -162,14 +169,14 @@ export function runDaemon(): void {
             server.timeout(req, 0); // the planner reads the project before answering
             return json({ steps: await plans.draft(String(body.goal ?? ""), String(body.cwd ?? ""), String(body.agent || hub.getConfig().default_agent)) });
           }
-          if (path === "/plans" && post) return json(plans.start({ goal: String(body.goal ?? ""), cwd: String(body.cwd ?? ""), steps: body.steps }));
+          if (path === "/plans" && post) return json(await plans.start({ goal: String(body.goal ?? ""), cwd: String(body.cwd ?? ""), steps: body.steps }));
           const planAction = path.match(/^\/plans\/([\w-]+)\/(apply|discard|stop|retry)$/);
           if (planAction && post) {
             const [, planId, action] = planAction as unknown as [string, string, string];
-            if (action === "apply") return json(plans.apply(planId));
+            if (action === "apply") return json(await plans.apply(planId));
             if (action === "discard") return json(await plans.discard(planId));
             if (action === "stop") return json(await plans.stop(planId));
-            return json(plans.retry(planId, String(body.step ?? "")));
+            return json(await plans.retry(planId, String(body.step ?? "")));
           }
           if (path === "/remote" && !post) return json({ ...remote.status, tailscale: Boolean(tailscaleAddress()), enabled: hub.getConfig().remote.enabled });
           if (path === "/notify-test" && post) {
@@ -186,6 +193,7 @@ export function runDaemon(): void {
               configPath: CONFIG_PATH,
               logPath: DAEMON_LOG_PATH,
               configError: configProblem ?? null,
+              corruptFiles,
               zed: { ...zedStatus(), snippet: `"switchyard": ${JSON.stringify({ enabled: true, command: mcpExe, args: mcpArgs, env: {} }, null, 2)}` },
               git: Bun.which("git") !== null,
               gh: Bun.which("gh") !== null,
@@ -216,20 +224,20 @@ export function runDaemon(): void {
               server.timeout(req, 0); // a wait can outlast the server's idle timeout
               return json(await hub.wait(id, ms));
             }
-            if (action === "diff" && !post) return json({ diff: hub.diff(id) });
+            if (action === "diff" && !post) return json({ diff: await hub.diff(id) });
             if (post && action === "message") return json(hub.send(id, String(body.message ?? "")));
             if (post && action === "cancel") return json(await hub.cancel(id));
             if (post && action === "permission") return json(hub.resolvePermission(id, body.optionId ?? null));
-            if (post && action === "apply") return json(hub.apply(id));
-            if (post && action === "discard") return json(hub.discard(id));
+            if (post && action === "apply") return json(await hub.apply(id));
+            if (post && action === "discard") return json(await hub.discard(id));
             if (post && action === "start") return json(hub.startNow(id));
             if (post && action === "stop-loop") return json(hub.stopPipeline(id));
-            if (action === "commit" && !post) return json(hub.commitInfo(id));
+            if (action === "commit" && !post) return json(await hub.commitInfo(id));
             if (action === "commit-message" && post) {
               server.timeout(req, 0); // the helper agent can take a while to start
               return json({ message: await hub.commitMessage(id) });
             }
-            if (action === "commit" && post) return json(hub.commitTask(id, { message: String(body.message ?? ""), newBranch: body.newBranch || undefined, push: body.push === true, pullRequest: body.pullRequest === true }));
+            if (action === "commit" && post) return json(await hub.commitTask(id, { message: String(body.message ?? ""), newBranch: body.newBranch || undefined, push: body.push === true, pullRequest: body.pullRequest === true }));
             if (action === "shot" && !post) {
               const which = url.searchParams.get("which") === "after" ? "after" : "before";
               const file = Bun.file(shotPath(id.replace(/[^\w]/g, ""), which));
@@ -252,7 +260,7 @@ export function runDaemon(): void {
     process.exit(1);
   }
 
-  writeFileSync(DAEMON_INFO_PATH, JSON.stringify({ port: server.port, token, pid: process.pid }), { mode: 0o600 });
+  writeJson(DAEMON_INFO_PATH, { port: server.port, token, pid: process.pid, version: VERSION }, { mode: 0o600 });
   // Only now is this the one daemon: a second instance must not query the vendors before stepping aside.
   usage.start();
   insights.start();

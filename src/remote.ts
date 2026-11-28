@@ -2,7 +2,8 @@
 // From the page you can watch tasks, answer a permission request and stop a task. It cannot start
 // tasks or change settings, so the address it uses grants far less than the local API's token.
 import { randomBytes, timingSafeEqual } from "node:crypto";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
+import { writeJson } from "./store";
 import { networkInterfaces } from "node:os";
 import { join } from "node:path";
 import { HOME, type Config } from "./config";
@@ -29,7 +30,7 @@ function secret(): string {
     // create one below
   }
   const key = randomBytes(24).toString("base64url");
-  writeFileSync(SECRET_PATH, JSON.stringify({ key }), { mode: 0o600 });
+  writeJson(SECRET_PATH, { key }, { mode: 0o600 });
   return key;
 }
 

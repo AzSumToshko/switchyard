@@ -2,10 +2,11 @@
 // session logs Claude Code and Codex keep on this machine.
 // The logs are large (hundreds of MB a week), so scanning runs in its own process, reads files as
 // streams, and remembers each file's result until the file changes. Nothing leaves the machine.
-import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { HOME, TASK_DIR } from "./config";
+import { writeJson } from "./store";
 
 export const INSIGHTS_PATH = join(HOME, "insights.json");
 export const SESSIONS_PATH = join(HOME, "sessions.json");
@@ -249,7 +250,7 @@ export async function scan(): Promise<Insights> {
     const known = cache[path];
     next[path] = known && known.size === stat.size && known.mtime === stat.mtimeMs ? known : { size: stat.size, mtime: stat.mtimeMs, ...(await read(path)) };
   }
-  writeFileSync(CACHE_PATH, JSON.stringify({ version: CACHE_VERSION, files: next }));
+  writeJson(CACHE_PATH, { version: CACHE_VERSION, files: next });
 
   const firstDay = dayOf(Date.now() - (USAGE_DAYS - 1) * 86_400_000);
   const days = new Map<string, { date: string; claude: Count; codex: Count }>();
@@ -286,8 +287,8 @@ export async function scan(): Promise<Insights> {
     days: [...days.values()],
     projects: [...projects.values()].sort((a, b) => b.claude.fresh + b.codex.fresh - (a.claude.fresh + a.codex.fresh)).slice(0, 40),
   };
-  writeFileSync(INSIGHTS_PATH, JSON.stringify(insights));
-  writeFileSync(SESSIONS_PATH, JSON.stringify(sessions.sort((a, b) => b.lastAt - a.lastAt).slice(0, MAX_SESSIONS)));
+  writeJson(INSIGHTS_PATH, insights);
+  writeJson(SESSIONS_PATH, sessions.sort((a, b) => b.lastAt - a.lastAt).slice(0, MAX_SESSIONS));
   return insights;
 }
 

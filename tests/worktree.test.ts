@@ -28,23 +28,23 @@ beforeEach(() => {
 });
 
 describe("isolated copies", () => {
-  test("the copy starts from HEAD and maps a sub-folder to the same sub-folder", () => {
-    const { worktree, cwd } = createWorktree(nextId(), join(repo, "src"));
+  test("the copy starts from HEAD and maps a sub-folder to the same sub-folder", async () => {
+    const { worktree, cwd } = await createWorktree(nextId(), join(repo, "src"));
     expect(cwd).toBe(join(worktree.path, "src"));
     expect(read(join(cwd, "app.txt"))).toBe("one\ntwo\nthree\n");
     expect(git(repo, "branch", "--list", worktree.branch)).toContain(worktree.branch);
-    discardWorktree(worktree);
+    await discardWorktree(worktree);
   });
 
-  test("applying brings edits and new files into the working tree, uncommitted, and removes the copy", () => {
-    const { worktree } = createWorktree(nextId(), repo);
+  test("applying brings edits and new files into the working tree, uncommitted, and removes the copy", async () => {
+    const { worktree } = await createWorktree(nextId(), repo);
     writeFileSync(join(worktree.path, "src", "app.txt"), "one\nTWO\nthree\n");
     writeFileSync(join(worktree.path, "new.txt"), "hello\n");
-    sealWorktree(worktree, "edit");
+    await sealWorktree(worktree, "edit");
     expect(worktree.filesChanged).toBe(2);
-    expect(worktreeDiff(worktree)).toContain("+TWO");
+    expect(await worktreeDiff(worktree)).toContain("+TWO");
 
-    applyWorktree(worktree);
+    await applyWorktree(worktree);
     expect(worktree.state).toBe("applied");
     expect(read(join(repo, "src", "app.txt"))).toBe("one\nTWO\nthree\n");
     expect(read(join(repo, "new.txt"))).toBe("hello\n");
@@ -53,50 +53,50 @@ describe("isolated copies", () => {
     expect(git(repo, "branch", "--list", worktree.branch)).toBe("");
   });
 
-  test("a conflicting change is refused and leaves both sides untouched", () => {
-    const { worktree } = createWorktree(nextId(), repo);
+  test("a conflicting change is refused and leaves both sides untouched", async () => {
+    const { worktree } = await createWorktree(nextId(), repo);
     writeFileSync(join(worktree.path, "src", "app.txt"), "one\nfrom the agent\nthree\n");
-    sealWorktree(worktree, "edit");
+    await sealWorktree(worktree, "edit");
     writeFileSync(join(repo, "src", "app.txt"), "one\nfrom the user\nthree\n");
 
-    expect(() => applyWorktree(worktree)).toThrow(WorktreeError);
+    expect(applyWorktree(worktree)).rejects.toThrow(WorktreeError);
     expect(worktree.state).toBe("active");
     expect(read(join(repo, "src", "app.txt"))).toBe("one\nfrom the user\nthree\n");
     expect(existsSync(worktree.path)).toBe(true);
-    discardWorktree(worktree);
+    await discardWorktree(worktree);
   });
 
-  test("work that was never recorded is not thrown away by applying", () => {
-    const { worktree } = createWorktree(nextId(), repo);
+  test("work that was never recorded is not thrown away by applying", async () => {
+    const { worktree } = await createWorktree(nextId(), repo);
     writeFileSync(join(worktree.path, "unsaved.txt"), "agent output\n");
     // sealWorktree was never run, as after a crash: the file exists only in the copy.
-    expect(() => applyWorktree(worktree)).toThrow(/could not be recorded/);
+    expect(applyWorktree(worktree)).rejects.toThrow(/could not be recorded/);
     expect(worktree.state).toBe("active");
     expect(existsSync(join(worktree.path, "unsaved.txt"))).toBe(true);
-    discardWorktree(worktree);
+    await discardWorktree(worktree);
   });
 
-  test("a task that changed nothing reports that and applies as a no-op", () => {
-    const { worktree } = createWorktree(nextId(), repo);
-    sealWorktree(worktree, "nothing");
+  test("a task that changed nothing reports that and applies as a no-op", async () => {
+    const { worktree } = await createWorktree(nextId(), repo);
+    await sealWorktree(worktree, "nothing");
     expect(worktree.summary).toBe("No changes");
-    applyWorktree(worktree);
+    await applyWorktree(worktree);
     expect(git(repo, "status", "--porcelain")).toBe("");
   });
 
-  test("discarding removes the folder and the branch and changes nothing else", () => {
-    const { worktree } = createWorktree(nextId(), repo);
+  test("discarding removes the folder and the branch and changes nothing else", async () => {
+    const { worktree } = await createWorktree(nextId(), repo);
     writeFileSync(join(worktree.path, "junk.txt"), "x");
-    sealWorktree(worktree, "junk");
-    discardWorktree(worktree);
+    await sealWorktree(worktree, "junk");
+    await discardWorktree(worktree);
     expect(worktree.state).toBe("discarded");
     expect(existsSync(worktree.path)).toBe(false);
     expect(existsSync(join(repo, "junk.txt"))).toBe(false);
     expect(git(repo, "status", "--porcelain")).toBe("");
   });
 
-  test("a folder outside any repository is refused with a clear reason", () => {
+  test("a folder outside any repository is refused with a clear reason", async () => {
     const plain = mkdtempSync(join(tmpdir(), "switchyard-plain-"));
-    expect(() => createWorktree(nextId(), plain)).toThrow(/git repository/);
+    expect(createWorktree(nextId(), plain)).rejects.toThrow(/git repository/);
   });
 });
