@@ -7,7 +7,7 @@
 // noted where they occur.
 import { existsSync, mkdirSync, rmSync } from "node:fs";
 import { rm, writeFile } from "node:fs/promises";
-import { join, relative } from "node:path";
+import { join } from "node:path";
 import { HOME } from "./config";
 
 export const WORKTREE_DIR = join(HOME, "worktrees");
@@ -91,7 +91,9 @@ export function prepareWorktree(taskId: string, cwd: string): { worktree: Worktr
   const base = gitSync(repo, ["rev-parse", "HEAD"]);
   if (!base.ok) throw new WorktreeError("An isolated copy needs at least one commit in the repository.");
   const path = join(WORKTREE_DIR, taskId);
-  const inside = relative(repo, cwd);
+  // Where `cwd` sits inside the repository, asked of git rather than worked out from the two
+  // paths: the same folder can be spelled differently (a short 8.3 name, a junction, other case).
+  const inside = gitSync(cwd, ["rev-parse", "--show-prefix"]).out.replace(/\/+$/, "").replace(/\//g, "\\");
   return { worktree: { repo, path, branch: `switchyard/${taskId}`, base: base.out, state: "active", pending: true }, cwd: inside ? join(path, inside) : path };
 }
 

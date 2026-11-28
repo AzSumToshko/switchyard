@@ -3,7 +3,7 @@
 // the user's settings.
 import "./home";
 import { describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ensureHome, type AgentConfig, type Config } from "../src/config";
@@ -15,7 +15,7 @@ import { Scheduler } from "../src/schedules";
 import { applySuggestion } from "../src/stats";
 import { readJson, writeJson } from "../src/store";
 import type { CreateTaskRequest, Task } from "../src/types";
-import { applyWorktree, createWorktree, sealWorktree, worktreeDiff } from "../src/worktree";
+import { applyWorktree, createWorktree, discardWorktree, sealWorktree, worktreeDiff } from "../src/worktree";
 
 ensureHome();
 const at = (text: string) => new Date(text).getTime();
@@ -163,6 +163,28 @@ describe("git output does not depend on the user's settings", () => {
     expect(info.files.sort()).toEqual(["two words.txt", "файл.txt"]);
     await commit(repo, worktree.files!, { message: "Add files" });
     expect(git(repo, "status", "--porcelain")).toBe("");
+  });
+});
+
+describe("a folder spelled in another way", () => {
+  /** The 8.3 short form of a path, when the drive keeps short names. */
+  const shortName = (path: string) => Bun.spawnSync(["powershell", "-NoProfile", "-Command", "(New-Object -ComObject Scripting.FileSystemObject).GetFolder($env:TARGET_FOLDER).ShortPath"], { stdout: "pipe", env: { ...process.env, TARGET_FOLDER: path } }).stdout.toString().trim();
+
+  test("a short (8.3) path still maps into the copy and still counts as inside the repository", async () => {
+    const repo = newRepo();
+    mkdirSync(join(repo, "sub folder with a long name"));
+    writeFileSync(join(repo, "sub folder with a long name", "f.txt"), "x\n");
+    git(repo, "add", "-A");
+    git(repo, "commit", "-q", "-m", "sub");
+    const long = join(repo, "sub folder with a long name");
+    const short = shortName(long);
+    if (!short || short.toLowerCase() === long.toLowerCase() || !existsSync(short)) return; // this drive does not keep short names
+    const { worktree, cwd } = await createWorktree(`h${Date.now().toString(36)}c`, short);
+    expect(cwd).toBe(join(worktree.path, "sub folder with a long name"));
+    expect(existsSync(join(cwd, "f.txt"))).toBe(true);
+    await discardWorktree(worktree);
+    writeFileSync(join(long, "f.txt"), "changed\n");
+    expect((await inspect(short, [join(short, "f.txt")])).files).toEqual(["sub folder with a long name/f.txt"]);
   });
 });
 

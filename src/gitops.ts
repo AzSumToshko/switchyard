@@ -1,6 +1,22 @@
 // Committing a task's work, and optionally pushing it and opening a pull request.
 // Only the files the task changed are committed; anything else in the working tree is left alone.
-import { relative, resolve } from "node:path";
+import { realpathSync } from "node:fs";
+import { basename, dirname, join, relative, resolve } from "node:path";
+
+/**
+ * A path as the file system spells it. The same file can be named in several ways (a short 8.3
+ * name, a junction, different case), and two spellings must not make a file look outside its repository.
+ */
+export function canonical(path: string): string {
+  const full = resolve(path);
+  try {
+    return realpathSync.native(full);
+  } catch {
+    // The file itself may be gone (a deleted file is still a change); its folder usually is not.
+    const parent = dirname(full);
+    return parent === full ? full : join(canonical(parent), basename(full));
+  }
+}
 
 export class GitError extends Error {}
 
@@ -41,8 +57,8 @@ export interface RepoInfo {
 export async function inspect(cwd: string, paths: string[]): Promise<RepoInfo> {
   const top = await run(cwd, ["git", "rev-parse", "--show-toplevel"]);
   if (!top.ok) throw new GitError("This folder is not inside a git repository.");
-  const root = resolve(top.out);
-  const inside = [...new Set(paths.map((p) => relative(root, resolve(cwd, p)).replace(/\\/g, "/")).filter((p) => p && !p.startsWith("..")))];
+  const root = canonical(top.out);
+  const inside = [...new Set(paths.map((p) => relative(root, canonical(resolve(cwd, p))).replace(/\\/g, "/")).filter((p) => p && !p.startsWith("..")))];
   // Keep only the task's files that actually differ from HEAD (modified, added, deleted or untracked).
   // Read untrimmed: each line is two status columns, a space, then the path, and the first column may be a space.
   const status = inside.length
