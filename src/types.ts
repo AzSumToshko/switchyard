@@ -14,6 +14,8 @@ export interface LogEntry {
 }
 
 export interface PendingPermission {
+  /** Identifies this request, so an answer can say which question it is for. */
+  id: string;
   title: string;
   options: { optionId: string; name: string; kind: string }[];
 }

@@ -1,0 +1,187 @@
+// Behaviour added to make Switchyard safe to rely on: state files that survive crashes,
+// schedules that keep their word, the phone pairing, and git output that does not depend on
+// the user's settings.
+import "./home";
+import { describe, expect, test } from "bun:test";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { ensureHome, type AgentConfig, type Config } from "../src/config";
+import { commit, inspect } from "../src/gitops";
+import type { Hub } from "../src/hub";
+import { parseDraft } from "../src/plans";
+import { Remote } from "../src/remote";
+import { Scheduler } from "../src/schedules";
+import { applySuggestion } from "../src/stats";
+import { readJson, writeJson } from "../src/store";
+import type { CreateTaskRequest, Task } from "../src/types";
+import { applyWorktree, createWorktree, sealWorktree, worktreeDiff } from "../src/worktree";
+
+ensureHome();
+const at = (text: string) => new Date(text).getTime();
+const git = (cwd: string, ...args: string[]) => {
+  const result = Bun.spawnSync(["git", "-c", "user.name=Test", "-c", "user.email=test@localhost", ...args], { cwd, stdout: "pipe", stderr: "pipe" });
+  if (result.exitCode !== 0) throw new Error(result.stderr.toString());
+  return result.stdout.toString().trim();
+};
+function newRepo(): string {
+  const repo = mkdtempSync(join(tmpdir(), "switchyard-hard-"));
+  git(repo, "init", "-q", "-b", "main");
+  writeFileSync(join(repo, "a.txt"), "one\n");
+  git(repo, "add", "-A");
+  git(repo, "commit", "-q", "-m", "init");
+  return repo;
+}
+
+describe("state files", () => {
+  test("a write replaces the file whole and leaves no temporary file", () => {
+    const dir = mkdtempSync(join(tmpdir(), "switchyard-store-"));
+    const file = join(dir, "state.json");
+    writeJson(file, { a: 1 });
+    writeJson(file, { a: 2, list: [1, 2, 3] }, { pretty: true });
+    expect(readJson(file, {})).toEqual({ a: 2, list: [1, 2, 3] });
+    expect(readdirSync(dir)).toEqual(["state.json"]);
+  });
+
+  test("a damaged file is set aside, not overwritten, and the caller is told", () => {
+    const dir = mkdtempSync(join(tmpdir(), "switchyard-store-"));
+    const file = join(dir, "plans.json");
+    writeFileSync(file, '[{"id":"p1","steps":[');
+    let moved = "";
+    expect(readJson(file, [] as unknown[], (path) => (moved = path))).toEqual([]);
+    expect(existsSync(file)).toBe(false);
+    expect(readFileSync(moved, "utf8")).toBe('[{"id":"p1","steps":[');
+    expect(readJson(join(dir, "missing.json"), { fresh: true })).toEqual({ fresh: true });
+  });
+});
+
+describe("schedules keep their word", () => {
+  const folder = mkdtempSync(join(tmpdir(), "switchyard-sched2-"));
+  const make = (clock: { now: number }) => {
+    const created: CreateTaskRequest[] = [];
+    return { created, scheduler: new Scheduler((request) => { created.push(request); return { id: `t${created.length}` } as Task; }, () => false, () => clock.now) };
+  };
+
+  test("saving from a stale copy neither postpones other schedules nor rewrites what the scheduler recorded", () => {
+    const clock = { now: at("2026-11-28T10:00:00") };
+    const { scheduler } = make(clock);
+    scheduler.save([{ name: "Six-hourly", prompt: "p", cwd: folder, every: "hours", hours: 6 }]);
+    const due = scheduler.list()[0]!.nextRunAt;
+    const snapshot = structuredClone(scheduler.list());
+    clock.now += 5 * 3_600_000;
+    scheduler.runNow(snapshot[0]!.id);
+    // The app sends back the list it fetched earlier, plus a new entry.
+    scheduler.save([{ ...snapshot[0], name: "Renamed" }, { name: "New", prompt: "p", cwd: folder, every: "day", time: "09:00" }]);
+    const [first] = scheduler.list();
+    expect(first).toMatchObject({ name: "Renamed", nextRunAt: due, lastTaskId: "t1" });
+    // Changing the rule itself does give a new due time.
+    scheduler.save([{ ...first, hours: 2 }, scheduler.list()[1]]);
+    expect(scheduler.list()[0]!.nextRunAt).toBe(clock.now + 2 * 3_600_000);
+  });
+
+  test("a run the computer slept through is skipped, not started hours late", () => {
+    const clock = { now: at("2026-11-28T10:00:00") };
+    const { scheduler, created } = make(clock);
+    scheduler.save([{ name: "Evening", prompt: "p", cwd: folder, every: "day", time: "18:00" }]);
+    clock.now = at("2026-11-29T09:00:00");
+    scheduler.tick();
+    expect(created).toHaveLength(0);
+    expect(scheduler.list()[0]).toMatchObject({ nextRunAt: at("2026-11-29T18:00:00"), lastNote: expect.stringContaining("not awake") });
+  });
+
+  test("a schedule whose folder is missing at start-up is kept, and says so when it comes due", () => {
+    const gone = mkdtempSync(join(tmpdir(), "switchyard-gone-"));
+    const clock = { now: at("2026-11-28T10:00:00") };
+    make(clock).scheduler.save([{ name: "Unplugged", prompt: "p", cwd: gone, every: "hours", hours: 1 }]);
+    renameSync(gone, `${gone}-away`);
+    const { scheduler, created } = make(clock); // a restart: reads the saved file
+    expect(scheduler.list().map((s) => s.name)).toEqual(["Unplugged"]);
+    clock.now += 3_601_000;
+    scheduler.tick();
+    expect(created).toHaveLength(0);
+    expect(scheduler.list()[0]!.lastNote).toContain("was not found");
+    scheduler.save([]);
+  });
+});
+
+describe("pairing a phone", () => {
+  const remote = () => {
+    const instance = new Remote({} as Hub);
+    instance.status = { url: "http://100.64.0.1:47617" };
+    instance.unpair();
+    return instance;
+  };
+
+  test("a code works once, however it is typed, and never appears in a query string", () => {
+    const phone = remote();
+    const { code, url } = phone.pair();
+    expect(code).toMatch(/^[A-Z2-9]{4}-[A-Z2-9]{4}$/);
+    expect(url).toBe(`http://100.64.0.1:47617/pair#${code}`);
+    expect(new URL(url).search).toBe("");
+    const result = phone.redeem(code.toLowerCase().replace("-", " "));
+    expect("token" in result && result.token.length).toBeGreaterThan(30);
+    expect(phone.paired).toBe(1);
+    expect(phone.redeem(code)).toEqual({ error: expect.stringContaining("no valid pairing code") });
+    // Only a hash of the session is stored.
+    expect(readFileSync(join(process.env.SWITCHYARD_HOME!, "remote.json"), "utf8")).not.toContain((result as { token: string }).token);
+  });
+
+  test("a code is withdrawn after a few wrong guesses, and unpairing forgets every phone", () => {
+    const phone = remote();
+    const { code } = phone.pair();
+    for (let i = 0; i < 5; i++) expect(phone.redeem("AAAA-AAAA")).toEqual({ error: "That code is not right." });
+    expect(phone.redeem(code)).toEqual({ error: expect.stringContaining("no valid pairing code") });
+    phone.redeem(phone.pair().code);
+    expect(phone.paired).toBe(1);
+    phone.unpair();
+    expect(phone.paired).toBe(0);
+  });
+});
+
+describe("git output does not depend on the user's settings", () => {
+  test("isolated work applies with diff.noprefix and an external diff tool configured", async () => {
+    const repo = newRepo();
+    git(repo, "config", "diff.noprefix", "true");
+    git(repo, "config", "diff.external", "echo");
+    const { worktree } = await createWorktree(`h${Date.now().toString(36)}a`, repo);
+    writeFileSync(join(worktree.path, "a.txt"), "one\ntwo\n");
+    await sealWorktree(worktree, "edit");
+    expect(await worktreeDiff(worktree)).toContain("+++ b/a.txt");
+    await applyWorktree(worktree);
+    expect(readFileSync(join(repo, "a.txt"), "utf8").replace(/\r\n/g, "\n")).toBe("one\ntwo\n");
+  });
+
+  test("files with non-ASCII names and spaces are recorded and committed", async () => {
+    const repo = newRepo();
+    const { worktree } = await createWorktree(`h${Date.now().toString(36)}b`, repo);
+    writeFileSync(join(worktree.path, "файл.txt"), "x\n");
+    writeFileSync(join(worktree.path, "two words.txt"), "y\n");
+    await sealWorktree(worktree, "names");
+    expect(worktree.files!.sort()).toEqual(["two words.txt", "файл.txt"]);
+    await applyWorktree(worktree);
+    const info = await inspect(repo, worktree.files!);
+    expect(info.files.sort()).toEqual(["two words.txt", "файл.txt"]);
+    await commit(repo, worktree.files!, { message: "Add files" });
+    expect(git(repo, "status", "--porcelain")).toBe("");
+  });
+});
+
+describe("guards", () => {
+  test("a planner step that is dropped does not shift the others' dependencies", () => {
+    const reply = JSON.stringify({ steps: [
+      { title: "One", prompt: "do one", dependsOn: [] },
+      { title: "Broken", prompt: "" },
+      { title: "Three", prompt: "do three", dependsOn: [1, 2] },
+      { title: "Four", prompt: "do four", dependsOn: [3, 3] },
+    ] });
+    expect(parseDraft(reply, []).map((s) => [s.title, s.dependsOn])).toEqual([["One", []], ["Three", ["s1"]], ["Four", ["s2"]]]);
+  });
+
+  test("a routing suggestion for an agent that is gone, or that must never get the work, is refused", () => {
+    const agent = (over: Partial<AgentConfig>): AgentConfig => ({ enabled: true, label: "", description: "", kinds: [], never: [], options: {}, permissions: "allow", ...over });
+    const config = { agents: { claude: agent({ kinds: ["backend"], never: ["image"] }), codex: agent({ kinds: ["image"] }) } } as unknown as Config;
+    expect(() => applySuggestion(config, "backend", "cursor")).toThrow(/no longer matches/);
+    expect(() => applySuggestion(config, "image", "claude")).toThrow(/never/);
+    expect(applySuggestion(config, "backend", "codex").agents.claude!.kinds).toEqual([]);
+  });
+});

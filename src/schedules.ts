@@ -50,14 +50,15 @@ export function nextRun(schedule: Pick<Schedule, "every" | "time" | "weekday" | 
   return candidate.getTime();
 }
 
-function clean(raw: any, now: number): Schedule {
+function clean(raw: any, now: number, strict = true): Schedule {
   const text = (value: unknown, max: number) => (typeof value === "string" ? value.slice(0, max) : "");
   const every = ["day", "weekdays", "week", "hours"].includes(raw?.every) ? raw.every : "day";
   const time = /^([01]\d|2[0-3]):[0-5]\d$/.test(raw?.time ?? "") ? raw.time : "09:00";
   const prompt = text(raw?.prompt, 20_000).trim();
   const cwd = text(raw?.cwd, 600).trim();
   if (!prompt) throw new Error("A schedule needs a task to run.");
-  if (!cwd || !existsSync(cwd)) throw new Error(`The folder ${cwd || "(none)"} does not exist.`);
+  // A saved schedule whose folder is missing right now (an unplugged drive) is kept; it is refused only when being saved.
+  if (!cwd || (strict && !existsSync(cwd))) throw new Error(`The folder ${cwd || "(none)"} does not exist.`);
   const schedule: Schedule = {
     id: typeof raw?.id === "string" && /^[\w-]{4,40}$/.test(raw.id) ? raw.id : `s${randomBytes(5).toString("hex")}`,
     name: text(raw?.name, 80).trim() || prompt.split("\n")[0]!.slice(0, 60),
@@ -93,12 +94,15 @@ export function loadSchedules(now = Date.now()): Schedule[] {
   const raw = readJson<unknown>(SCHEDULES_PATH, []);
   return (Array.isArray(raw) ? raw : []).flatMap((item) => {
     try {
-      return [clean(item, now)];
+      return [clean(item, now, false)];
     } catch {
-      return []; // for example its folder was deleted; the entry is dropped on the next save
+      return []; // not a schedule at all
     }
   });
 }
+
+/** A run this late is not started any more. */
+const STALE_MS = 15 * 60_000;
 
 /** Runs due schedules. One instance lives in the daemon. */
 export class Scheduler {
@@ -113,7 +117,7 @@ export class Scheduler {
     this.schedules = loadSchedules(this.now());
     // A run that came due while the service was off is not replayed hours later: it moves to its next slot.
     for (const schedule of this.schedules) {
-      if (schedule.nextRunAt < this.now() - 15 * 60_000) schedule.nextRunAt = nextRun(schedule, this.now());
+      if (schedule.nextRunAt < this.now() - STALE_MS) schedule.nextRunAt = nextRun(schedule, this.now());
     }
   }
 
@@ -132,7 +136,19 @@ export class Scheduler {
   /** Replaces all schedules with a validated copy of `input`. */
   save(input: unknown): Schedule[] {
     if (!Array.isArray(input)) throw new Error("Expected a list of schedules.");
-    this.schedules = input.map((item) => clean(item, this.now()));
+    const before = new Map(this.schedules.map((schedule) => [schedule.id, schedule]));
+    this.schedules = input.map((item) => {
+      const next = clean(item, this.now());
+      const known = before.get(next.id);
+      if (!known) return next;
+      // What the scheduler itself keeps track of is never taken from the caller, whose copy may be stale.
+      next.lastRunAt = known.lastRunAt;
+      next.lastTaskId = known.lastTaskId;
+      next.lastNote = known.lastNote;
+      // An unchanged rule keeps its due time; editing the name or the task must not postpone the next run.
+      if (ruleKey(known) === ruleKey(next)) next.nextRunAt = known.nextRunAt;
+      return next;
+    });
     write(this.schedules);
     return this.schedules;
   }
@@ -149,8 +165,14 @@ export class Scheduler {
     let changed = false;
     for (const schedule of this.schedules) {
       if (!schedule.enabled || schedule.nextRunAt > now) continue;
+      const late = now - schedule.nextRunAt;
       schedule.nextRunAt = nextRun(schedule, now);
       changed = true;
+      // The computer was asleep or off through the due time: the run is skipped, not started hours late.
+      if (late > STALE_MS) {
+        schedule.lastNote = "Skipped a run because the computer was not awake at its time.";
+        continue;
+      }
       // The previous run is still going: starting another on top of it helps nobody.
       if (schedule.lastTaskId && this.taskActive(schedule.lastTaskId)) {
         schedule.lastNote = "Skipped a run because the previous one was still working.";
@@ -166,6 +188,7 @@ export class Scheduler {
   }
 
   private run(schedule: Schedule): Task {
+    if (!existsSync(schedule.cwd)) throw new Error(`the folder ${schedule.cwd} was not found`);
     const task = this.create({
       prompt: schedule.prompt,
       title: schedule.name,

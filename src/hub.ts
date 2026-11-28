@@ -36,7 +36,7 @@ interface Runtime {
   worker?: Worker;
   idleTimer?: ReturnType<typeof setTimeout>;
   /** Permission requests waiting for the user, oldest first. */
-  permissions: { title: string; options: { optionId: string; name: string; kind: string }[]; resolve: (optionId: string | null) => void }[];
+  permissions: { id: string; title: string; options: { optionId: string; name: string; kind: string }[]; resolve: (optionId: string | null) => void }[];
   cancelRequested?: boolean;
   /** Timer of a scheduled task. */
   startTimer?: ReturnType<typeof setTimeout>;
@@ -364,12 +364,13 @@ export class Hub {
     return active.length;
   }
 
-  resolvePermission(id: string, optionId: string | null): Task {
+  /** Answers the request being shown. `askId`, when given, must name that request. */
+  resolvePermission(id: string, optionId: string | null, askId?: string): Task {
     const task = this.mustGet(id);
     const rt = this.runtime.get(id);
     const pending = rt?.permissions.shift();
     if (!rt || !pending) throw new RoutingError(`Task ${id} is not waiting for approval.`);
-    if (optionId !== null && !pending.options.some((o) => o.optionId === optionId)) {
+    if ((askId !== undefined && askId !== pending.id) || (optionId !== null && !pending.options.some((o) => o.optionId === optionId))) {
       rt.permissions.unshift(pending);
       throw new RoutingError("That answer does not belong to the request being shown; refresh and try again.");
     }
@@ -669,8 +670,11 @@ export class Hub {
     return task;
   }
 
-  /** Every task still on disk (up to the history limit), for statistics. Read fresh, since most are not in memory. */
+  private historyCache: { at: number; tasks: Task[] } = { at: 0, tasks: [] };
+
+  /** Every task still on disk (up to the history limit), for statistics. Most are not in memory, so they are read, at most once a minute. */
   history(): Task[] {
+    if (Date.now() - this.historyCache.at < 60_000) return this.historyCache.tasks.map((task) => this.tasks.get(task.id) ?? task);
     const out: Task[] = [];
     for (const file of readdirSync(TASK_DIR)) {
       if (!file.endsWith(".json")) continue;
@@ -681,6 +685,8 @@ export class Hub {
         // skip unreadable files
       }
     }
+    // Statistics need neither the logs nor the file contents; keeping them would hold a lot of memory.
+    this.historyCache = { at: Date.now(), tasks: out.map((task) => (this.tasks.has(task.id) ? task : { ...task, log: [], changes: [], output: "" })) };
     return out;
   }
 
@@ -750,6 +756,8 @@ export class Hub {
           return;
         }
         rt.worker = started;
+        // Stopped while the agent was starting: it must not be handed the work after all.
+        if (rt.cancelRequested) return this.finish(task, "cancelled");
       }
       task.sessionId = rt.worker.sessionId;
       this.rememberOptions(task, rt.worker.configOptions);
@@ -926,7 +934,7 @@ export class Hub {
     // An agent can ask for several things at once. They are answered one at a time, oldest first.
     this.log(task, { type: "info", text: `waiting for approval: ${title}` });
     const optionId = await new Promise<string | null>((resolve) => {
-      rt.permissions.push({ title, options: request.options.map(({ optionId, name, kind }) => ({ optionId, name, kind })), resolve });
+      rt.permissions.push({ id: `${task.id}.${++this.seq}`, title, options: request.options.map(({ optionId, name, kind }) => ({ optionId, name, kind })), resolve });
       this.showNextPermission(task, rt);
     });
     return optionId ? { outcome: { outcome: "selected", optionId } } : { outcome: { outcome: "cancelled" } };
@@ -936,7 +944,7 @@ export class Hub {
   private showNextPermission(task: Task, rt: Runtime): void {
     if (FINISHED.has(task.status)) return;
     const next = rt.permissions[0];
-    task.pendingPermission = next ? { title: next.title, options: next.options } : undefined;
+    task.pendingPermission = next ? { id: next.id, title: next.title, options: next.options } : undefined;
     const asking = next && task.status !== "needs_approval";
     task.status = next ? "needs_approval" : "running";
     this.changed(task);
@@ -1020,13 +1028,28 @@ export class Hub {
   }
 
   private loadHistory(): void {
-    const files = readdirSync(TASK_DIR).filter((f) => f.endsWith(".json")).sort();
-    // Old history is pruned here so the folder cannot grow without bound.
-    for (const stale of files.slice(0, Math.max(0, files.length - HISTORY_KEPT))) rmSync(join(TASK_DIR, stale), { force: true });
-    for (const file of files.slice(-HISTORY_LOADED)) {
+    const all = readdirSync(TASK_DIR);
+    // Left behind by a write that was cut off.
+    for (const temp of all.filter((f) => f.endsWith(".tmp"))) rmSync(join(TASK_DIR, temp), { force: true });
+    const files = all.filter((f) => f.endsWith(".json")).sort();
+    // Only the most recent tasks are listed, and old history is pruned so the folder cannot grow
+    // without bound. A task whose isolated copy still exists is the exception to both: forgetting
+    // it would leave its folder and branch in the user's repository with nothing to remove them.
+    const recent = new Set(files.slice(-HISTORY_LOADED));
+    const prunable = new Set(files.slice(0, Math.max(0, files.length - HISTORY_KEPT)));
+    for (const file of files) {
       try {
+        if (!recent.has(file)) {
+          const text = readFileSync(join(TASK_DIR, file), "utf8");
+          const owns = /"worktree":\{[^}]*"state":"active"/.test(text) && !/"pending":true/.test(text);
+          if (!owns) {
+            if (prunable.has(file)) rmSync(join(TASK_DIR, file), { force: true });
+            continue;
+          }
+        }
         const task = JSON.parse(readFileSync(join(TASK_DIR, file), "utf8")) as Task;
         if (typeof task?.id !== "string" || !Array.isArray(task.log)) continue;
+        if (!FINISHED.has(task.status) && task.worktree?.pending) task.worktree.state = "discarded"; // cut off before its copy existed
         // A task that was waiting for its start time is still waiting; anything else that was in flight was cut off.
         const waiting = task.status === "scheduled" && typeof task.runAt === "number";
         if (!FINISHED.has(task.status) && !waiting) task.status = "interrupted";

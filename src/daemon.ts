@@ -67,10 +67,12 @@ export function runDaemon(): void {
   const insights = new InsightsService(selfCommand("scan-usage"));
   const remote = new Remote(hub);
   const label = (id: string) => hub.getConfig().agents[id]?.label ?? id;
+  const notify = (title: string, text: string) => push(hub.getConfig().notify_url, title, text, { click: remote.status.url, token: hub.getConfig().notify_token });
   hub.onEvent = ({ type, task, text }) => {
     const title = type === "needs_approval" ? `${label(task.agent)} needs your approval` : type === "pipeline" ? `Loop ended: ${task.title}` : `${label(task.agent)} ${task.status === "done" ? "finished" : "failed"}: ${task.title}`;
-    void push(hub.getConfig().notify_url, title, type === "needs_approval" ? `${task.title}\n${text}` : text, remote.status.url);
+    void notify(title, type === "needs_approval" ? `${task.title}\n${text}` : text);
   };
+  plans.onEvent = (plan, text) => void notify(`Plan: ${plan.goal.slice(0, 80)}`, text);
 
   const json = (body: unknown, status = 200) => Response.json(body, { status });
   const authorized = (req: Request) => {
@@ -178,10 +180,15 @@ export function runDaemon(): void {
             if (action === "stop") return json(await plans.stop(planId));
             return json(await plans.retry(planId, String(body.step ?? "")));
           }
-          if (path === "/remote" && !post) return json({ ...remote.status, tailscale: Boolean(tailscaleAddress()), enabled: hub.getConfig().remote.enabled });
+          if (path === "/remote" && !post) return json({ ...remote.status, tailscale: Boolean(tailscaleAddress()), enabled: hub.getConfig().remote.enabled, paired: remote.paired });
+          if (path === "/remote/pair" && post) return json(remote.pair());
+          if (path === "/remote/unpair" && post) {
+            remote.unpair();
+            return json({ ok: true });
+          }
           if (path === "/notify-test" && post) {
             if (!hub.getConfig().notify_url) return json({ error: "No notification address is set." }, 400);
-            await push(hub.getConfig().notify_url, "Switchyard test", "Notifications from Switchyard reach this device.", remote.status.url);
+            if (!(await notify("Switchyard test", "Notifications from Switchyard reach this device."))) return json({ error: "The notification server did not accept the message. Check the address and the token." }, 400);
             return json({ ok: true });
           }
           if (path === "/doctor") {
@@ -197,7 +204,7 @@ export function runDaemon(): void {
               zed: { ...zedStatus(), snippet: `"switchyard": ${JSON.stringify({ enabled: true, command: mcpExe, args: mcpArgs, env: {} }, null, 2)}` },
               git: Bun.which("git") !== null,
               gh: Bun.which("gh") !== null,
-              remote: { ...remote.status, enabled: hub.getConfig().remote.enabled, tailscale: Boolean(tailscaleAddress()) },
+              remote: { ...remote.status, enabled: hub.getConfig().remote.enabled, tailscale: Boolean(tailscaleAddress()), paired: remote.paired },
               agents: Object.entries(hub.getConfig().agents).map(([id, agent]) => {
                 const launch = resolveLaunch(id, agent);
                 return { id, label: agent.label, enabled: agent.enabled, ...("error" in launch ? { ok: false, detail: launch.error } : { ok: true, detail: [launch.cmd, ...launch.args].join(" ") }) };
@@ -248,7 +255,7 @@ export function runDaemon(): void {
           return json({ error: "not found" }, 404);
         } catch (err) {
           // Requests the caller got wrong are answered with the reason; anything else is a fault and is logged.
-          if (err instanceof RoutingError || err instanceof PlanError || path === "/config" || path.startsWith("/schedules")) return json({ error: (err as Error).message }, 400);
+          if (err instanceof RoutingError || err instanceof PlanError || path === "/config" || path.startsWith("/schedules") || path.startsWith("/remote") || path.startsWith("/stats")) return json({ error: (err as Error).message }, 400);
           console.error(`[${stamp()}] ${req.method} ${path} failed:`, err);
           return json({ error: (err as Error).message }, 500);
         }

@@ -16,7 +16,12 @@ import { WorktreeError, applyWorktree, createWorktree, discardWorktree, sealWork
 export const PLANS_PATH = join(HOME, "plans.json");
 const MAX_STEPS = 12;
 const DRAFT_TIMEOUT_MS = 6 * 60_000;
+/** Plans that are over (applied or discarded) are kept this many deep; unfinished ones are always kept. */
+const CLOSED_KEPT = 40;
+/** A cancelled agent is stopped the hard way after five seconds; wait a little longer than that for it. */
+const STOP_WAIT_MS = 8000;
 const FINISHED = new Set(["done", "failed", "cancelled", "interrupted"]);
+const CLOSED = new Set(["applied", "discarded"]);
 
 export interface PlanStep {
   id: string;
@@ -29,6 +34,8 @@ export interface PlanStep {
   dependsOn: string[];
   state: "waiting" | "running" | "done" | "failed" | "conflict";
   taskId?: string;
+  /** Earlier attempts whose copies still have to be removed. */
+  superseded?: string[];
   note?: string;
 }
 
@@ -37,6 +44,8 @@ export interface Plan {
   goal: string;
   /** The user's repository. */
   projectRoot: string;
+  /** The folder inside the integration copy that matches the folder the plan was started in. */
+  cwd: string;
   createdAt: number;
   /** blocked = a step failed or did not merge, and nothing else can move until it is retried. */
   state: "running" | "blocked" | "ready" | "stopped" | "applied" | "discarded";
@@ -61,19 +70,21 @@ export function parseDraft(reply: string, knownKinds: string[]): StepDraft[] {
     throw new PlanError("The planner's plan could not be read. Try again.");
   }
   const raw: any[] = Array.isArray(parsed?.steps) ? parsed.steps.slice(0, MAX_STEPS) : [];
-  const steps = raw
-    .filter((step) => typeof step?.title === "string" && typeof step?.prompt === "string" && step.prompt.trim())
-    .map((step, index) => ({
-      title: step.title.trim().slice(0, 90) || `Step ${index + 1}`,
-      prompt: step.prompt.trim(),
-      kind: typeof step.kind === "string" && knownKinds.includes(step.kind.toLowerCase()) ? step.kind.toLowerCase() : "",
-      agent: "auto",
-      // The planner refers to earlier steps by their number, starting at 1.
-      dependsOn: (Array.isArray(step.dependsOn) ? step.dependsOn : [])
-        .map((n: unknown) => Number(n))
-        .filter((n: number) => Number.isInteger(n) && n >= 1 && n <= index)
-        .map((n: number) => `s${n}`),
-    }));
+  // The planner numbers its steps from 1 as it wrote them. Unusable steps are dropped, so its
+  // numbers are translated to the positions the kept steps end up in.
+  const position = new Map<number, number>();
+  const kept = raw.flatMap((step, index) => {
+    if (typeof step?.title !== "string" || typeof step?.prompt !== "string" || !step.prompt.trim()) return [];
+    position.set(index + 1, position.size + 1);
+    return [{ step, number: position.size }];
+  });
+  const steps = kept.map(({ step, number }) => ({
+    title: step.title.trim().slice(0, 90) || `Step ${number}`,
+    prompt: step.prompt.trim(),
+    kind: typeof step.kind === "string" && knownKinds.includes(step.kind.toLowerCase()) ? step.kind.toLowerCase() : "",
+    agent: "auto",
+    dependsOn: [...new Set((Array.isArray(step.dependsOn) ? step.dependsOn : []).map((n: unknown) => position.get(Number(n))).filter((n: number | undefined): n is number => n !== undefined && n < number))].map((n) => `s${n}`),
+  }));
   if (!steps.length) throw new PlanError("The planner returned no usable steps. Try again, or describe the goal in more detail.");
   return steps;
 }
@@ -82,12 +93,15 @@ export class Plans {
   private plans: Plan[] = [];
   /** Per plan, the last change in progress: merges, retries and applies happen one at a time. */
   private chains = new Map<string, Promise<unknown>>();
+  /** Called when a plan reaches a state worth a notification. */
+  onEvent: (plan: Plan, text: string) => void = () => {};
 
   constructor(private hub: Hub) {
     const stored = readJson<Plan[]>(PLANS_PATH, []);
-    this.plans = Array.isArray(stored) ? stored.filter((plan) => typeof plan?.id === "string" && Array.isArray(plan.steps)) : [];
+    this.plans = Array.isArray(stored) ? stored.filter((plan) => typeof plan?.id === "string" && Array.isArray(plan.steps) && plan.worktree) : [];
     // Whatever was in flight when the service stopped is not running any more.
     for (const plan of this.plans) {
+      plan.cwd ??= plan.worktree.path;
       if (plan.state !== "running") continue;
       plan.state = "stopped";
       plan.note = "Stopped when the service restarted. Retry the unfinished steps to continue.";
@@ -97,14 +111,6 @@ export class Plans {
       const plan = task.planId ? this.plans.find((p) => p.id === task.planId) : undefined;
       if (plan) void this.locked(plan, () => this.settled(plan, task)).catch((err) => console.error("a plan step could not be merged:", err));
     };
-  }
-
-  private locked<T>(plan: Plan, work: () => Promise<T>): Promise<T> {
-    const run = (this.chains.get(plan.id) ?? Promise.resolve()).then(work, work);
-    const tail = run.catch(() => {});
-    this.chains.set(plan.id, tail);
-    void tail.then(() => this.chains.get(plan.id) === tail && this.chains.delete(plan.id));
-    return run;
   }
 
   list(): Plan[] {
@@ -117,15 +123,29 @@ export class Plans {
     return plan;
   }
 
+  private locked<T>(plan: Plan, work: () => Promise<T>): Promise<T> {
+    const run = (this.chains.get(plan.id) ?? Promise.resolve()).then(work, work);
+    const tail = run.catch(() => {});
+    this.chains.set(plan.id, tail);
+    void tail.then(() => this.chains.get(plan.id) === tail && this.chains.delete(plan.id));
+    return run;
+  }
+
   private save(): void {
+    // A plan that still owns copies in the user's repository is never forgotten.
+    const closed = this.plans.filter((plan) => CLOSED.has(plan.state)).slice(-CLOSED_KEPT);
+    this.plans = this.plans.filter((plan) => !CLOSED.has(plan.state) || closed.includes(plan));
     try {
-      writeJson(PLANS_PATH, this.plans.slice(-40), { pretty: true });
-    } catch {
-      // best-effort, like task history
+      writeJson(PLANS_PATH, this.plans, { pretty: true });
+    } catch (err) {
+      console.error("the plans could not be saved:", err);
     }
   }
 
-  /** Asks an agent to break a goal into steps. It may read the project, but it changes nothing. */
+  /**
+   * Asks an agent to break a goal into steps. The agent works in a throwaway copy of the
+   * repository, so whatever its permission settings are, it cannot change the project.
+   */
   async draft(goal: string, cwd: string, agent: string): Promise<StepDraft[]> {
     if (!goal.trim()) throw new PlanError("Describe what you want built.");
     if (!existsSync(cwd)) throw new PlanError(`The folder ${cwd} does not exist.`);
@@ -133,7 +153,7 @@ export class Plans {
     const kinds = [...new Set(roster.flatMap((a) => a.kinds))];
     const profile = this.hub.profile(cwd);
     const prompt = [
-      "You are planning work that other coding agents will carry out. Do not make any changes yourself; you may read files in this folder to understand the project.",
+      "You are planning work that other coding agents will carry out. Do not make any changes yourself; read files in this folder to understand the project.",
       `Goal:\n${goal.trim()}`,
       profile?.notes.trim() ? `About this project, from its owner:\n${profile.notes.trim()}` : "",
       `Break the goal into ${MAX_STEPS} or fewer steps. Use as few as the goal honestly needs; one or two is fine for a small goal.`,
@@ -144,7 +164,17 @@ export class Plans {
         `- Give each step a kind from this list, which decides the agent that gets it: ${kinds.join(", ")}.`,
       'Reply with JSON only, in exactly this shape:\n{"steps":[{"title":"short title","kind":"one of the kinds","dependsOn":[],"prompt":"the full, self-contained instructions"}]}',
     ].filter(Boolean).join("\n\n");
-    return parseDraft(await this.hub.oneShot(agent, cwd, prompt, { timeoutMs: DRAFT_TIMEOUT_MS, thorough: true }), kinds);
+    let scratch: Awaited<ReturnType<typeof createWorktree>>;
+    try {
+      scratch = await createWorktree(`draft-${Date.now().toString(36)}${randomBytes(2).toString("hex")}`, cwd);
+    } catch (err) {
+      throw new PlanError((err as Error).message);
+    }
+    try {
+      return parseDraft(await this.hub.oneShot(agent, scratch.cwd, prompt, { timeoutMs: DRAFT_TIMEOUT_MS, thorough: true }), kinds);
+    } finally {
+      await discardWorktree(scratch.worktree).catch(() => {});
+    }
   }
 
   /** Creates the integration copy and starts every step that has nothing to wait for. */
@@ -167,13 +197,13 @@ export class Plans {
       // Only earlier steps can be depended on, which also rules out cycles.
       step.dependsOn = step.dependsOn.filter((dep) => ids.has(dep) && Number(dep.slice(1)) < Number(step.id.slice(1)));
     }
-    let created: { worktree: Worktree };
+    let created: Awaited<ReturnType<typeof createWorktree>>;
     try {
       created = await createWorktree(id, input.cwd);
     } catch (err) {
       throw new PlanError((err as Error).message);
     }
-    const plan: Plan = { id, goal: input.goal.trim(), projectRoot: created.worktree.repo, createdAt: Date.now(), state: "running", worktree: created.worktree, steps };
+    const plan: Plan = { id, goal: String(input.goal ?? "").trim(), projectRoot: created.worktree.repo, cwd: created.cwd, createdAt: Date.now(), state: "running", worktree: created.worktree, steps };
     this.plans.push(plan);
     this.advance(plan);
     return plan;
@@ -181,6 +211,7 @@ export class Plans {
 
   /** Starts every waiting step whose dependencies are merged, then works out where the plan stands. */
   private advance(plan: Plan): void {
+    let announce = "";
     if (plan.state === "running") {
       const done = new Set(plan.steps.filter((s) => s.state === "done").map((s) => s.id));
       for (const step of plan.steps) {
@@ -195,7 +226,7 @@ export class Plans {
               `Do only this step; other agents handle the rest.\n\n${step.prompt}`,
             kind: step.kind || undefined,
             agent: step.agent,
-            cwd: plan.worktree.path,
+            cwd: plan.cwd,
             isolate: true,
             manager: "you",
             planId: plan.id,
@@ -215,20 +246,39 @@ export class Plans {
       if (plan.steps.every((s) => s.state === "done")) {
         plan.state = "ready";
         plan.note = `All ${plan.steps.length} steps are merged: ${plan.worktree.summary ?? "no changes"}.`;
-        this.hub.onEvent({ type: "pipeline", task: this.hub.get(plan.steps.at(-1)!.taskId!)!, text: `Plan ready: ${plan.goal.slice(0, 80)}` });
+        announce = `Ready to apply. ${plan.note}`;
       } else if (!running && stuck.length) {
         plan.state = "blocked";
         plan.note = `${stuck.length === 1 ? `"${stuck[0]!.title}" needs` : `${stuck.length} steps need`} attention before the plan can go on.`;
+        announce = plan.note;
       }
     }
+    // Saved before anyone is told: a failing notification must not leave the stored plan behind.
     this.save();
+    if (announce) {
+      try {
+        this.onEvent(plan, announce);
+      } catch (err) {
+        console.error("a plan notification failed:", err);
+      }
+    }
   }
 
   /** A step's task ended: merge its work into the integration copy, or record why it could not be. */
   private async settled(plan: Plan, task: Task): Promise<void> {
     if (!FINISHED.has(task.status)) return;
     const step = plan.steps.find((s) => s.id === task.stepId);
-    if (!step || step.taskId !== task.id || step.state !== "running") return;
+    if (!step) return;
+    if (step.taskId !== task.id) {
+      // An earlier attempt that was still stopping when the step was retried: just remove its copy.
+      if (step.superseded?.includes(task.id)) {
+        await this.hub.discard(task.id).catch(() => {});
+        step.superseded = step.superseded.filter((id) => id !== task.id);
+        this.save();
+      }
+      return;
+    }
+    if (step.state !== "running") return;
     if (task.status !== "done") {
       step.state = "failed";
       step.note = task.error ?? `The agent did not finish (${task.status}).`;
@@ -252,31 +302,41 @@ export class Plans {
   /** Runs a failed or unmerged step again, from the integration copy as it is now. */
   retry(planId: string, stepId: string): Promise<Plan> {
     const plan = this.mustGet(planId);
-    return this.locked(plan, () => this.retryStep(plan, stepId));
-  }
-
-  private async retryStep(plan: Plan, stepId: string): Promise<Plan> {
-    const step = plan.steps.find((s) => s.id === stepId);
-    if (!step) throw new PlanError("That step no longer exists.");
-    if (step.state !== "failed" && step.state !== "conflict") throw new PlanError("Only a step that failed or did not merge can be retried.");
-    if (!["running", "blocked", "stopped"].includes(plan.state)) throw new PlanError(`This plan was already ${plan.state}.`);
-    await this.dropCopy(step);
-    step.state = "waiting";
-    step.note = undefined;
-    plan.state = "running";
-    plan.note = undefined;
-    this.advance(plan);
-    return plan;
-  }
-
-  private async dropCopy(step: PlanStep): Promise<void> {
-    const task = step.taskId ? this.hub.get(step.taskId) : undefined;
-    if (task?.worktree?.state === "active" && FINISHED.has(task.status)) {
-      try {
-        await this.hub.discard(task.id);
-      } catch {
-        // already gone
+    return this.locked(plan, async () => {
+      const step = plan.steps.find((s) => s.id === stepId);
+      if (!step) throw new PlanError("That step no longer exists.");
+      if (step.state !== "failed" && step.state !== "conflict") throw new PlanError("Only a step that failed or did not merge can be retried.");
+      if (!["running", "blocked", "stopped"].includes(plan.state)) throw new PlanError(`This plan was already ${plan.state}.`);
+      const previous = step.taskId ? this.hub.get(step.taskId) : undefined;
+      if (previous && !FINISHED.has(previous.status)) {
+        // Still stopping: its copy is removed when it ends (see settled).
+        step.superseded = [...(step.superseded ?? []), previous.id];
+      } else {
+        await this.dropCopy(step.taskId);
       }
+      step.taskId = undefined;
+      step.state = "waiting";
+      step.note = undefined;
+      plan.state = "running";
+      plan.note = undefined;
+      this.advance(plan);
+      return plan;
+    });
+  }
+
+  /** Removes the isolated copy of a step's task, waiting first for a task that is still stopping. */
+  private async dropCopy(taskId: string | undefined): Promise<void> {
+    const task = taskId ? this.hub.get(taskId) : undefined;
+    if (!task?.worktree || task.worktree.state !== "active") return;
+    if (!FINISHED.has(task.status)) await this.hub.wait(task.id, STOP_WAIT_MS);
+    if (!FINISHED.has(task.status)) return;
+    await this.hub.discard(task.id).catch(() => {});
+  }
+
+  private async dropCopies(plan: Plan): Promise<void> {
+    for (const step of plan.steps) {
+      for (const id of [step.taskId, ...(step.superseded ?? [])]) await this.dropCopy(id);
+      step.superseded = undefined;
     }
   }
 
@@ -299,34 +359,31 @@ export class Plans {
   /** Brings everything merged so far into the user's project as uncommitted edits. */
   apply(id: string): Promise<Plan> {
     const plan = this.mustGet(id);
-    return this.locked(plan, () => this.applyPlan(plan));
-  }
-
-  private async applyPlan(plan: Plan): Promise<Plan> {
-    if (plan.state === "running") throw new PlanError("The plan is still running; wait for it or stop it first.");
-    if (plan.state === "applied" || plan.state === "discarded") throw new PlanError(`This plan was already ${plan.state}.`);
-    if (!plan.steps.some((s) => s.state === "done")) throw new PlanError("No step has been merged yet, so there is nothing to apply.");
-    try {
-      await applyWorktree(plan.worktree);
-    } catch (err) {
-      throw new PlanError((err as Error).message);
-    }
-    for (const step of plan.steps) await this.dropCopy(step);
-    plan.state = "applied";
-    plan.note = `Applied to ${plan.projectRoot} as uncommitted edits.`;
-    this.save();
-    return plan;
+    return this.locked(plan, async () => {
+      if (plan.state === "running") throw new PlanError("The plan is still running; wait for it or stop it first.");
+      if (CLOSED.has(plan.state)) throw new PlanError(`This plan was already ${plan.state}.`);
+      if (!plan.steps.some((s) => s.state === "done")) throw new PlanError("No step has been merged yet, so there is nothing to apply.");
+      // The steps' copies hang off the integration copy, so they go first, while it still exists.
+      await this.dropCopies(plan);
+      try {
+        await applyWorktree(plan.worktree);
+      } catch (err) {
+        this.save();
+        throw new PlanError((err as Error).message);
+      }
+      plan.state = "applied";
+      plan.note = `Applied to ${plan.projectRoot} as uncommitted edits.`;
+      this.save();
+      return plan;
+    });
   }
 
   async discard(id: string): Promise<Plan> {
     const plan = this.mustGet(id);
-    if (plan.state === "applied" || plan.state === "discarded") return plan;
+    if (CLOSED.has(plan.state)) return plan;
     await this.stop(id);
     return this.locked(plan, async () => {
-      // Cancelled steps need a moment to end and let go of their folders.
-      const ended = () => plan.steps.every((step) => !step.taskId || FINISHED.has(this.hub.get(step.taskId)?.status ?? "done"));
-      for (let waited = 0; !ended() && waited < 8000; waited += 100) await Bun.sleep(100);
-      for (const step of plan.steps) await this.dropCopy(step);
+      await this.dropCopies(plan);
       await discardWorktree(plan.worktree);
       plan.state = "discarded";
       plan.note = "Discarded.";

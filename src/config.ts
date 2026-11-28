@@ -41,6 +41,8 @@ export interface Config {
   remote: RemoteConfig;
   /** ntfy-compatible URL that receives a push when a task finishes or needs approval. Empty = off. */
   notify_url: string;
+  /** Access token for the ntfy server, when it does not accept anonymous posts. */
+  notify_token: string;
   agents: Record<string, AgentConfig>;
 }
 
@@ -164,6 +166,7 @@ export function loadConfig(): Config {
     wait_for_reset: typeof user.wait_for_reset === "boolean" ? user.wait_for_reset : defaults.wait_for_reset,
     utility_agent: typeof user.utility_agent === "string" && user.utility_agent in agents ? user.utility_agent : defaults.utility_agent in agents ? defaults.utility_agent : Object.keys(agents)[0]!,
     notify_url: typeof user.notify_url === "string" && /^https?:\/\//.test(user.notify_url) ? user.notify_url : "",
+    notify_token: typeof user.notify_token === "string" ? user.notify_token : "",
     budget: {
       enabled: user.budget?.enabled === true,
       protect: typeof user.budget?.protect === "string" && user.budget.protect in agents ? user.budget.protect : defaults.budget.protect,
@@ -191,6 +194,9 @@ export function saveConfig(input: Config): Config {
   const notifyUrl = String(input.notify_url ?? "").trim();
   if (notifyUrl && !/^https?:\/\/\S+$/.test(notifyUrl)) throw new Error("The notification address must start with http:// or https://.");
 
+  const notifyToken = String(input.notify_token ?? "").trim();
+  if (/\s/.test(notifyToken)) throw new Error("The notification token must not contain spaces.");
+
   let toml = `# Switchyard configuration. Edited by the app; hand edits are kept on the next save except comments.
 port = ${int(input.port, 1024, "port")}
 default_agent = ${str(input.default_agent)}
@@ -200,6 +206,7 @@ idle_minutes = ${int(input.idle_minutes, 1, "idle_minutes")}
 wait_for_reset = ${input.wait_for_reset !== false}
 utility_agent = ${str(ids.includes(input.utility_agent) ? input.utility_agent : ids[0])}
 notify_url = ${str(notifyUrl)}
+notify_token = ${str(notifyToken)}
 
 [budget]
 enabled = ${input.budget?.enabled === true}

@@ -92,6 +92,9 @@ export function routingStats(tasks: Task[], config: Config): RoutingStats {
 
 /** The config with `kind` moved to `to`: first in its list, and removed from the others. */
 export function applySuggestion(config: Config, kind: string, to: string): Config {
+  const target = config.agents[to];
+  if (!kind.trim() || !target) throw new Error("That suggestion no longer matches the agents in the settings.");
+  if (target.never.includes(kind)) throw new Error(`${target.label || to} must never get ${kind} work.`);
   const agents = Object.fromEntries(Object.entries(config.agents).map(([id, agent]) => [id, {
     ...agent,
     kinds: id === to ? [kind, ...agent.kinds.filter((k) => k !== kind)] : agent.kinds.filter((k) => k !== kind),

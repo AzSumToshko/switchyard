@@ -205,7 +205,7 @@ function recentFiles(root: string, match: (name: string) => boolean, since: numb
   for (const entry of readdirSync(root, { withFileTypes: true })) {
     const path = join(root, entry.name);
     if (entry.isDirectory()) recentFiles(path, match, since, out);
-    else if (match(entry.name) && statSync(path).mtimeMs >= since) out.push(path);
+    else if (match(entry.name) && (statSync(path, { throwIfNoEntry: false })?.mtimeMs ?? 0) >= since) out.push(path);
   }
   return out;
 }
@@ -246,7 +246,8 @@ export async function scan(): Promise<Insights> {
   ];
   const next: Record<string, FileEntry> = {};
   for (const { path, read } of files) {
-    const stat = statSync(path);
+    const stat = statSync(path, { throwIfNoEntry: false });
+    if (!stat) continue; // deleted since it was listed
     const known = cache[path];
     next[path] = known && known.size === stat.size && known.mtime === stat.mtimeMs ? known : { size: stat.size, mtime: stat.mtimeMs, ...(await read(path)) };
   }

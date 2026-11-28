@@ -1,7 +1,7 @@
 // Reading and writing the files Switchyard keeps its state in.
 // A write goes to a temporary file that is then renamed over the real one, so a crash or a
 // power cut in the middle leaves the previous version intact instead of half a file.
-import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, fsyncSync, openSync, readFileSync, renameSync, rmSync, writeSync } from "node:fs";
 import { join } from "node:path";
 import { HOME } from "./config";
 
@@ -14,7 +14,14 @@ let counter = 0;
 export function writeText(path: string, text: string, mode?: number): void {
   const temp = `${path}.${process.pid}.${counter++}.tmp`;
   try {
-    writeFileSync(temp, text, mode === undefined ? undefined : { mode });
+    // Flushed to the disk before it takes the real file's place; otherwise a power cut could leave the new name pointing at nothing.
+    const handle = openSync(temp, "w", mode);
+    try {
+      writeSync(handle, text);
+      fsyncSync(handle);
+    } finally {
+      closeSync(handle);
+    }
     // On Windows a rename fails for a moment while another process (a scanner, a reader) has the target open.
     for (let attempt = 0; ; attempt++) {
       try {
@@ -42,11 +49,18 @@ export function writeJson(path: string, value: unknown, options: { pretty?: bool
  */
 export function readJson<T>(path: string, fallback: T, onCorrupt: (movedTo: string) => void = reportCorrupt): T {
   if (!existsSync(path)) return fallback;
-  let text: string;
-  try {
-    text = readFileSync(path, "utf8");
-  } catch {
-    return fallback;
+  let text = "";
+  // Another process may hold the file for a moment (a scanner, a backup). Returning the fallback
+  // then would let the next save replace good data with an empty state, so try a few times.
+  for (let attempt = 0; ; attempt++) {
+    try {
+      text = readFileSync(path, "utf8");
+      break;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === "ENOENT") return fallback;
+      if (attempt >= 4) throw new Error(`${path} could not be read: ${(err as Error).message}`);
+      Bun.sleepSync(40 * (attempt + 1));
+    }
   }
   try {
     return JSON.parse(text) as T;

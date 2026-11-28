@@ -116,10 +116,15 @@ export async function createWorktree(taskId: string, cwd: string): Promise<{ wor
   return prepared;
 }
 
+/** Makes a diff come out the same whatever the user's git settings are (external tools, prefixes, colour). */
+const PLAIN = ["--no-ext-diff", "--no-textconv", "--no-color", "--src-prefix=a/", "--dst-prefix=b/"];
+/** File names from `-z` output: separated by NUL and never quoted, so any name survives. */
+const names = (raw: Uint8Array) => new TextDecoder().decode(raw).split("\0").filter(Boolean);
+
 const COMMIT = (title: string) => ["-c", "user.name=Switchyard", "-c", "user.email=switchyard@localhost", "-c", "commit.gpgsign=false", "commit", "--no-verify", "-m", `Switchyard: ${title}`];
 
-function record(worktree: Worktree, names: string, stat: string): void {
-  worktree.files = names ? names.split("\n") : [];
+function record(worktree: Worktree, files: string[], stat: string): void {
+  worktree.files = files;
   worktree.filesChanged = worktree.files.length;
   worktree.summary = stat || "No changes";
 }
@@ -133,7 +138,7 @@ export async function sealWorktree(worktree: Worktree, title: string): Promise<v
     // An internal commit on a throwaway branch: the user's own hooks and signing apply when they commit the applied result.
     must(await git(worktree.path, COMMIT(title)), "Could not record the agent's changes");
   }
-  record(worktree, (await git(worktree.path, ["diff", "--name-only", worktree.base, "HEAD"])).out, (await git(worktree.path, ["diff", "--shortstat", worktree.base, "HEAD"])).out);
+  record(worktree, names((await git(worktree.path, ["diff", ...PLAIN, "--name-only", "-z", worktree.base, "HEAD"])).raw), (await git(worktree.path, ["diff", ...PLAIN, "--shortstat", worktree.base, "HEAD"])).out);
 }
 
 /** The same, blocking. Only for shutdown, when there is no later moment to finish in. */
@@ -143,13 +148,13 @@ export function sealWorktreeSync(worktree: Worktree, title: string): void {
   if (must(gitSync(worktree.path, ["status", "--porcelain"]), "Could not read the copy's status")) {
     must(gitSync(worktree.path, COMMIT(title)), "Could not record the agent's changes");
   }
-  record(worktree, gitSync(worktree.path, ["diff", "--name-only", worktree.base, "HEAD"]).out, gitSync(worktree.path, ["diff", "--shortstat", worktree.base, "HEAD"]).out);
+  record(worktree, names(gitSync(worktree.path, ["diff", ...PLAIN, "--name-only", "-z", worktree.base, "HEAD"]).raw), gitSync(worktree.path, ["diff", ...PLAIN, "--shortstat", worktree.base, "HEAD"]).out);
 }
 
 /** The copy's changes as a unified diff against the commit it started from. */
 export async function worktreeDiff(worktree: Worktree): Promise<string> {
   if (worktree.pending || !existsSync(worktree.path)) return "";
-  return (await git(worktree.path, ["diff", worktree.base, "HEAD"])).out;
+  return (await git(worktree.path, ["diff", ...PLAIN, worktree.base, "HEAD"])).out;
 }
 
 /**
@@ -184,7 +189,7 @@ async function apply(worktree: Worktree): Promise<void> {
   if (!loose.ok || loose.out) {
     throw new WorktreeError(`The isolated copy has changes that could not be recorded, so nothing was applied. It is kept at ${worktree.path} so you can copy the files by hand.`);
   }
-  const patch = await git(worktree.path, ["diff", "--binary", worktree.base, "HEAD"]);
+  const patch = await git(worktree.path, ["diff", ...PLAIN, "--binary", worktree.base, "HEAD"]);
   if (!patch.ok) throw new WorktreeError(`Could not read the changes: ${patch.err}`);
   if (patch.raw.length) {
     const file = join(WORKTREE_DIR, `${worktree.branch.replace(/\//g, "-")}.patch`);

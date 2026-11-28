@@ -17,7 +17,7 @@ async function run(cwd: string, argv: string[]): Promise<{ ok: boolean; out: str
 
 /** The uncommitted changes to `files`, as a diff against the last commit. */
 export async function diffOf(root: string, files: string[]): Promise<string> {
-  return (await run(root, ["git", "diff", "HEAD", "--", ...files])).raw;
+  return (await run(root, ["git", "diff", "--no-ext-diff", "--no-textconv", "--no-color", "HEAD", "--", ...files])).raw;
 }
 
 async function must(cwd: string, argv: string[], what: string): Promise<string> {
@@ -46,9 +46,17 @@ export async function inspect(cwd: string, paths: string[]): Promise<RepoInfo> {
   // Keep only the task's files that actually differ from HEAD (modified, added, deleted or untracked).
   // Read untrimmed: each line is two status columns, a space, then the path, and the first column may be a space.
   const status = inside.length
-    ? (await run(root, ["git", "status", "--porcelain", "--untracked-files=all", "--", ...inside])).raw
+    ? (await run(root, ["git", "status", "--porcelain", "-z", "--untracked-files=all", "--", ...inside])).raw
     : "";
-  const changed = status.split("\n").filter((line) => line.length > 3).map((line) => line.slice(3).trim().replace(/^"|"$/g, ""));
+  // With -z, entries end in NUL and names are never quoted. A rename is followed by its old name as an entry of its own.
+  const changed: string[] = [];
+  const entries = status.split("\0");
+  for (let i = 0; i < entries.length; i++) {
+    const entry = entries[i]!;
+    if (entry.length <= 3) continue;
+    changed.push(entry.slice(3));
+    if (entry[0] === "R" || entry[0] === "C") i++;
+  }
   const remotes = (await run(root, ["git", "remote"])).out.split("\n").filter(Boolean);
   return {
     root,

@@ -76,7 +76,8 @@ fn retire_other_version(info: &DaemonInfo) -> bool {
     }
     let Some(state) = health(info) else { return false };
     let same = state.get("version").and_then(|v| v.as_str()) == Some(env!("CARGO_PKG_VERSION"));
-    let busy = state.get("busy").and_then(|v| v.as_bool()).unwrap_or(false);
+    // A daemon too old to say whether it is busy is left alone rather than risk stopping its work.
+    let busy = state.get("busy").and_then(|v| v.as_bool()).unwrap_or(true);
     if same || busy || TRIED.swap(true, std::sync::atomic::Ordering::SeqCst) {
         return false;
     }
@@ -155,7 +156,7 @@ fn ensure_daemon(state: &AppState) -> Result<DaemonInfo, String> {
 fn request(info: &DaemonInfo, method: &str, path: &str, body: &Option<Value>) -> Result<Value, ureq::Error> {
     let req = ureq::request(method, &format!("http://127.0.0.1:{}{}", info.port, path))
         .set("x-switchyard-token", &info.token)
-        .timeout(Duration::from_secs(30));
+        .timeout(timeout_for(path));
     let resp = if method == "POST" {
         req.send_json(body.clone().unwrap_or_else(|| json!({})))?
     } else {
@@ -164,7 +165,14 @@ fn request(info: &DaemonInfo, method: &str, path: &str, body: &Option<Value>) ->
     Ok(resp.into_json::<Value>().unwrap_or(Value::Null))
 }
 
+/// How long a call may take. Most answer at once; a few wait on an agent or on the network.
+fn timeout_for(path: &str) -> Duration {
+    let slow = path == "/plans/draft" || path.ends_with("/commit-message") || path.ends_with("/commit") || path.ends_with("/wait") || path.starts_with("/plans/");
+    Duration::from_secs(if slow { 480 } else { 30 })
+}
+
 /// Calls the daemon. A daemon that restarted has a new token, so one retry reconnects.
+/// A call that was sent and then failed is never sent twice unless repeating it is harmless.
 fn call_daemon(state: &AppState, method: &str, path: &str, body: Option<Value>) -> Result<Value, String> {
     let mut last_error = String::new();
     for attempt in 0..2 {
@@ -185,6 +193,11 @@ fn call_daemon(state: &AppState, method: &str, path: &str, body: Option<Value>) 
             Err(err) => {
                 last_error = err.to_string();
                 *state.daemon.lock().unwrap() = None;
+                // The daemon may have received a POST and be acting on it; sending it again could do the work twice.
+                let refused = last_error.to_lowercase().contains("refused") || last_error.to_lowercase().contains("connection failed");
+                if method != "GET" && !refused {
+                    return Err(format!("The request did not finish: {last_error}. Check the task list before trying again."));
+                }
             }
         }
     }

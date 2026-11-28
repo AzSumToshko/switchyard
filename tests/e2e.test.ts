@@ -2,7 +2,7 @@
 // agent takes, from the protocol handshake to isolated copies, review loops and plans.
 import "./home";
 import { afterAll, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ensureHome, type AgentConfig, type Config } from "../src/config";
@@ -16,7 +16,7 @@ process.env.FAKE_AGENT_STATE = mkdtempSync(join(tmpdir(), "switchyard-fake-"));
 const agent = (over: Partial<AgentConfig>): AgentConfig => ({ enabled: true, label: "", description: "", kinds: [], never: [], options: {}, permissions: "allow", command: FAKE, ...over });
 const config: Config = {
   port: 47997, default_agent: "alpha", max_depth: 2, max_concurrent: 4, idle_minutes: 1,
-  wait_for_reset: true, utility_agent: "alpha", notify_url: "",
+  wait_for_reset: true, utility_agent: "alpha", notify_url: "", notify_token: "",
   budget: { enabled: false, protect: "alpha", keep_kinds: [], effort: "" },
   remote: { enabled: false, port: 47996 },
   agents: {
@@ -204,6 +204,49 @@ describe("plans", () => {
     expect(worktrees(repo)).toBe(0);
     expect(git(repo, "branch", "--list", "switchyard/*")).toBe("");
     expect(git(repo, "status", "--porcelain")).toBe("");
+  });
+
+  test("applying a plan with a failed step brings in what merged and removes every copy", async () => {
+    const repo = newRepo();
+    const plan = await plans.start({ goal: "partial", cwd: repo, steps: [step("Good", "FAKE write good.txt ok"), step("Bad", "FAKE write bad.txt no\nFAKE crash")] });
+    await planState(plan, "blocked");
+    await plans.apply(plan.id);
+    expect(plan.state).toBe("applied");
+    expect(existsSync(join(repo, "good.txt"))).toBe(true);
+    expect(existsSync(join(repo, "bad.txt"))).toBe(false);
+    expect(worktrees(repo)).toBe(0);
+    expect(git(repo, "branch", "--list", "switchyard/*")).toBe("");
+  });
+
+  test("discarding a plan while steps are still starting leaves no copies or branches", async () => {
+    const repo = newRepo();
+    const plan = await plans.start({ goal: "early discard", cwd: repo, steps: [step("A", "FAKE sleep 30000"), step("B", "FAKE sleep 30000"), step("C", "FAKE sleep 30000")] });
+    await plans.discard(plan.id);
+    expect(plan.state).toBe("discarded");
+    expect(worktrees(repo)).toBe(0);
+    expect(git(repo, "branch", "--list", "switchyard/*")).toBe("");
+  });
+
+  test("a plan started in a sub-folder runs its steps in that sub-folder", async () => {
+    const repo = newRepo();
+    mkdirSync(join(repo, "web"));
+    writeFileSync(join(repo, "web", "index.html"), "<p>hi</p>\n");
+    git(repo, "add", "-A");
+    git(repo, "commit", "-q", "-m", "web");
+    const plan = await plans.start({ goal: "sub", cwd: join(repo, "web"), steps: [step("A", "FAKE write here.txt x")] });
+    await planState(plan, "ready");
+    await plans.apply(plan.id);
+    expect(existsSync(join(repo, "web", "here.txt"))).toBe(true);
+    expect(existsSync(join(repo, "here.txt"))).toBe(false);
+  });
+
+  test("a task stopped while its agent is starting never gets the work", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "switchyard-e2e-"));
+    const task = hub.create({ prompt: "FAKE write started.txt x", cwd: dir, manager: "you" });
+    await hub.cancel(task.id);
+    expect((await finished(task)).status).toBe("cancelled");
+    await Bun.sleep(300);
+    expect(existsSync(join(dir, "started.txt"))).toBe(false);
   });
 
   test("a plan needs a repository with a commit", async () => {

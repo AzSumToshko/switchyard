@@ -16,7 +16,7 @@ const agent = (over: Partial<AgentConfig>): AgentConfig => ({
 
 const config: Config = {
   port: 47999, default_agent: "claude", max_depth: 2, max_concurrent: 2, idle_minutes: 1,
-  wait_for_reset: true, utility_agent: "codex", notify_url: "",
+  wait_for_reset: true, utility_agent: "codex", notify_url: "", notify_token: "",
   budget: { enabled: true, protect: "claude", keep_kinds: ["review", "architecture"], effort: "medium" },
   remote: { enabled: false, port: 47998 },
   agents: {
