@@ -47,12 +47,13 @@ function drawHistory() {
     fill(select, h("option", { value: "" }, "All projects"), result.projects.map((name) => h("option", { value: name, selected: name === sessionsView.project }, name)));
   }
   $("history-count").textContent = result.sessions.length ? `${result.sessions.length}${result.sessions.length >= 100 ? "+" : ""} sessions` : "";
+  const warnings = (result.warnings ?? []).map((text) => h("div", { class: "suggestion", style: { margin: "8px var(--gutter-page)" } }, h("span", { class: "status warn" }, icon("alert")), h("div", { class: "grow" }, h("p", null, text))));
   if (!result.sessions.length) {
-    return fill(list, h("div", { class: "empty" },
+    return fill(list, warnings, h("div", { class: "empty" },
       h("h2", null, result.scanning ? "Reading your session logs" : sessionsView.query ? "No session matches" : "No sessions yet"),
       h("p", null, result.scanning ? "The first read of a month of logs takes a moment." : sessionsView.query ? "Every word has to appear in a session's prompts or project name." : "Sessions with Claude Code and Codex from the last 30 days appear here, wherever you started them.")));
   }
-  fill(list, result.sessions.map((session) =>
+  fill(list, warnings, result.sessions.map((session) =>
     h("div", { class: "hist-row", role: "button", tabindex: 0, onclick: () => openSession(session.id), onkeydown: (event) => { if (event.key === "Enter") openSession(session.id); } },
       agentMark(session.provider),
       h("div", { class: "grow" },
@@ -330,3 +331,134 @@ function performanceSection() {
         h("td", { class: "r num" }, formatTokens(cell.medianTokens) || "–")))))),
     stats.sample < 20 ? h("div", { class: "note", style: { marginTop: "8px" } }, `Based on ${stats.sample} tasks. Suggestions appear once two agents have each done at least four tasks of the same kind.`) : null);
 }
+
+// ---------------- phone ----------------
+
+function phoneSection(config, doctor, dirty) {
+  const remote = doctor?.remote ?? {};
+  const live = config.remote.enabled && remote.url;
+  const pairedText = remote.paired ? `${remote.paired} ${remote.paired === 1 ? "phone is" : "phones are"} paired.` : "No phone is paired yet.";
+  return h("section", null,
+    h("div", { class: "section-head" }, h("div", null, h("h2", null, "Phone"), h("p", null, "Follow tasks away from the desk. The page is served on this computer's Tailscale address only. A paired phone can watch tasks, answer permission requests and stop a task; it cannot start tasks or change settings."))),
+    h("div", { class: "table-box" },
+      h("div", { class: "set-row" }, h("div", { class: "text" }, h("h2", null, "Phone page"),
+          h("p", null, !remote.tailscale ? "Tailscale is not connected on this computer." : config.remote.enabled ? (remote.url ? `On at ${remote.url}. ${pairedText}` : remote.reason ?? "Save to turn it on.") : "Off."),
+          live ? h("div", { class: "row", style: { marginTop: "8px" } },
+            h("button", { class: "small", onclick: pairPhone }, icon("plus", 14), "Pair a phone"),
+            remote.paired ? h("button", { class: "small", onclick: () => confirmAction("Forget every paired phone?", "Each phone has to be paired again before it can open the page.", "Forget phones", async () => { if (await attempt(() => bridge.post("/remote/unpair"), "Phones forgotten")) void renderSettings(); }) }, "Forget paired phones") : null) : null),
+        toggle(config.remote.enabled === true, (value) => { config.remote.enabled = value; dirty(); }, "Phone page")),
+      h("div", { class: "set-row" }, h("div", { class: "text" }, h("h2", null, "Push notifications"),
+          h("p", null, "The address of an ntfy topic, on your own server or on ntfy.sh. Switchyard posts there when a task finishes, fails or needs approval. Task titles are part of the message, so use a server that asks for a token, or a topic only you know."),
+          h("div", { class: "row", style: { marginTop: "8px" } },
+            h("input", { value: config.notify_url ?? "", placeholder: "https://ntfy.example.com/my-topic", spellcheck: false, "aria-label": "Notification address", oninput: (event) => { config.notify_url = event.target.value.trim(); dirty(); } }),
+            h("input", { type: "password", value: config.notify_token ?? "", placeholder: "Access token (optional)", autocomplete: "off", spellcheck: false, style: { maxWidth: "220px" }, "aria-label": "Access token", oninput: (event) => { config.notify_token = event.target.value.trim(); dirty(); } }),
+            h("button", { class: "small", disabled: !config.notify_url, title: "Save first, then send a test", onclick: () => attempt(() => bridge.post("/notify-test"), "Test sent") }, "Send test"))))));
+}
+
+async function pairPhone() {
+  const pairing = await attempt(() => bridge.post("/remote/pair"));
+  if (!pairing?.code) return;
+  const base = pairing.url.split("/pair")[0];
+  const left = h("span", { class: "num" });
+  const tick = () => { left.textContent = pairing.expiresAt > Date.now() ? `Valid for ${formatSpan(pairing.expiresAt - Date.now())}, for one phone.` : "This code has expired. Close and make a new one."; };
+  tick();
+  const timer = setInterval(tick, 1000);
+  const { overlay } = openDialog((close) => [
+    h("div", { class: "dialog-head" }, h("h1", { class: "grow", id: "dialog-title" }, "Pair a phone"), iconButton("x", "Close (Esc)", close)),
+    h("div", { class: "dialog-body" },
+      h("p", { class: "muted" }, "On a phone that is on your tailnet, open this address and type the code."),
+      h("div", { class: "pair-box" }, h("div", { class: "mono selectable" }, base), h("div", { class: "pair-code num selectable" }, pairing.code)),
+      h("p", { class: "note" }, left)),
+    h("div", { class: "dialog-foot" },
+      h("button", { title: "A link that fills the code in. Send it to yourself only by a private channel.", onclick: () => copyText(pairing.url, "Link copied") }, icon("copy", 14), "Copy link with code"),
+      h("span", { class: "grow" }), h("button", { class: "primary", onclick: () => { close(); void renderSettings(); } }, "Done")),
+  ], "medium");
+  new MutationObserver((_, observer) => { if (!overlay.isConnected) { clearInterval(timer); observer.disconnect(); } }).observe(document.body, { childList: true });
+}
+
+// ---------------- first run ----------------
+
+let setupShown = false;
+
+/** Shown once on a new installation: what was found, and the few choices worth making up front. */
+async function openSetup() {
+  if (setupShown || document.querySelector(".overlay")) return;
+  setupShown = true;
+  const [doctor, config] = await Promise.all([bridge.get("/doctor").catch(() => null), bridge.get("/config").catch(() => null)]);
+  if (!doctor || !config?.agents) return void (setupShown = false);
+  let autostart = Boolean(await bridge.invoke("autostart_get").catch(() => false));
+  let ask = Object.values(config.agents).every((agent) => agent.permissions === "ask");
+  let zed = doctor.zed;
+  const body = h("div", { class: "dialog-body" });
+  const mark = (ok) => h("span", { class: `status ${ok ? "ok" : "warn"}` }, icon(ok ? "check" : "alert", 14));
+  const zedText = () => !zed.installed ? "Zed's settings were not found. Switchyard still works from this window and the command line."
+    : zed.current ? "Agents in Zed can delegate through Switchyard."
+    : zed.configured ? "Zed has an entry for another copy of Switchyard."
+    : "Zed's agents do not have the delegation tools yet.";
+  const draw = () => fill(body,
+    h("p", { class: "muted" }, "Switchyard lets your coding agents hand work to each other, and shows you what each one is doing. A minute of setup:"),
+    h("div", { class: "table-box" },
+      h("div", { class: "set-row" }, h("div", { class: "text" }, h("h2", null, "Agents"),
+        doctor.agents.filter((a) => a.enabled).map((a) => h("p", { class: "row" }, mark(a.ok), h("b", null, a.label), h("span", { class: "truncate" }, a.ok ? "found" : a.detail))),
+        h("p", null, "Each agent uses its own sign-in. If one is missing, install it in Zed (Agent panel, External Agents) and sign in there once."))),
+      h("div", { class: "set-row" }, h("div", { class: "text" }, h("h2", null, "Zed"),
+          h("p", { class: "row" }, mark(zed.current), zedText()),
+          zed.installed && !zed.current ? h("p", null, "Adds one entry to Zed's settings. The previous file is kept beside it as settings.json.before-switchyard.") : null),
+        zed.installed && !zed.current ? h("button", { class: "small", onclick: async () => { const result = await attempt(() => bridge.post("/setup/zed"), "Added to Zed"); if (result?.settingsPath) { zed = result; draw(); } } }, zed.configured ? "Update the entry" : "Add to Zed") : null),
+      h("label", { class: "set-row" }, h("div", { class: "text" }, h("h2", null, "Ask before agents act"),
+          h("p", null, "On: when a delegated agent asks for permission to do something, it waits for your answer here. Off: such requests are approved automatically, which keeps work moving but means an agent can do whatever its own settings allow. You can change this per agent in Settings.")),
+        toggle(ask, (value) => { ask = value; }, "Ask before agents act")),
+      h("label", { class: "set-row" }, h("div", { class: "text" }, h("h2", null, "Start with Windows"), h("p", null, "Keeps Switchyard in the tray so agents can reach it at any time.")),
+        toggle(autostart, (value) => { autostart = value; }, "Start with Windows"))));
+  draw();
+  openDialog((close) => [
+    h("div", { class: "dialog-head" }, h("h1", { class: "grow", id: "dialog-title" }, "Welcome to Switchyard")),
+    body,
+    h("div", { class: "dialog-foot" }, h("span", { class: "help grow" }, "Everything here can be changed later in Settings."),
+      h("button", { class: "primary", onclick: async () => {
+        for (const agent of Object.values(config.agents)) agent.permissions = ask ? "ask" : "allow";
+        if (!(await attempt(() => bridge.post("/config", config)))) return;
+        await bridge.invoke("autostart_set", { enabled: autostart }).catch(() => {});
+        await bridge.post("/setup/done").catch(() => {});
+        close();
+        toast("Setup finished. Start with New task, or ask an agent in Zed to delegate.");
+      } }, "Finish setup")),
+  ]);
+}
+
+// ---------------- updates ----------------
+
+function updateSection(doctor) {
+  const status = h("p", null, `This is version ${doctor?.version ?? "?"}.`);
+  const actions = h("div", { class: "row" });
+  const check = h("button", { class: "small", onclick: async () => {
+    check.disabled = true;
+    status.textContent = "Checking…";
+    try {
+      const update = await bridge.invoke("update_check");
+      if (!update) {
+        status.textContent = `Version ${doctor?.version ?? "?"} is the newest.`;
+      } else {
+        status.textContent = `Version ${update.version} is available.${update.notes ? ` ${String(update.notes).split("\n")[0].slice(0, 160)}` : ""}`;
+        fill(actions, h("button", { class: "small primary", onclick: async (event) => {
+          event.target.disabled = true;
+          status.textContent = "Downloading and installing. Switchyard restarts when it is done.";
+          try {
+            await bridge.invoke("update_install");
+          } catch (err) {
+            status.textContent = String(err?.message ?? err);
+            event.target.disabled = false;
+          }
+        } }, `Install ${update.version}`));
+      }
+    } catch (err) {
+      status.textContent = String(err?.message ?? err);
+    }
+    check.disabled = false;
+  } }, icon("refresh", 14), "Check for updates");
+  fill(actions, check);
+  return h("section", null,
+    h("div", { class: "section-head" }, h("div", null, h("h2", null, "Updates"), h("p", null, "Switchyard looks for a newer version when it starts and tells you; nothing is installed until you choose to. Downloads are verified before they run."))),
+    h("div", { class: "table-box" }, h("div", { class: "set-row" }, h("div", { class: "text" }, h("h2", null, "Version"), status), actions)));
+}
+

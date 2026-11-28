@@ -55,6 +55,8 @@ interface FileEntry {
 
 export interface Insights {
   scannedAt: number;
+  /** Problems reading the tools' own logs, in words for the user. */
+  warnings?: string[];
   days: { date: string; claude: Count; codex: Count }[];
   projects: { path: string; name: string; claude: Count; codex: Count; lastActive: string }[];
 }
@@ -283,8 +285,20 @@ export async function scan(): Promise<Insights> {
       if (date > project.lastActive) project.lastActive = date;
     }
   }
+  // These logs are the tools' private formats and can change with any update. Files that are
+  // there but yield nothing mean exactly that, and the user should hear it rather than see zeros.
+  const warnings: string[] = [];
+  for (const [provider, label, read] of [["claude", "Claude Code", scanClaude], ["codex", "Codex", scanCodex]] as const) {
+    const own = files.filter((file) => file.read === read).map((file) => next[file.path]).filter(Boolean) as FileEntry[];
+    const large = own.filter((entry) => entry.size > 20_000);
+    if (large.length >= 3 && !large.some((entry) => entry.session || Object.keys(entry.buckets).length)) {
+      warnings.push(`${label}'s session logs could not be understood (${large.length} files, nothing readable). Its log format has probably changed; usage by project and history for ${label} are incomplete until Switchyard is updated.`);
+    }
+    void provider;
+  }
   const insights: Insights = {
     scannedAt: Date.now(),
+    warnings,
     days: [...days.values()],
     projects: [...projects.values()].sort((a, b) => b.claude.fresh + b.codex.fresh - (a.claude.fresh + a.codex.fresh)).slice(0, 40),
   };

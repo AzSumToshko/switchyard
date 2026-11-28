@@ -7,6 +7,7 @@ import { InsightsService, searchSessions } from "./insights";
 import { PlanError, Plans } from "./plans";
 import { Scheduler } from "./schedules";
 import { selfCommand } from "./self";
+import { ZedError, markSetupDone, registerWithZed, setupDone, zedStatus } from "./setup";
 import { applySuggestion, routingStats } from "./stats";
 import { corruptFiles, migrateState, writeJson } from "./store";
 import { Remote, push, tailscaleAddress } from "./remote";
@@ -16,7 +17,7 @@ import { UsageService } from "./usage";
 const MAX_WAIT_MS = 15 * 60_000;
 const MAX_LOG_BYTES = 2 * 1024 * 1024;
 const MAX_BODY_BYTES = 2 * 1024 * 1024;
-export const VERSION = "0.4.0";
+export const VERSION = "0.5.0";
 
 /** Keeps one previous log and starts a fresh one, so the log cannot grow without bound. */
 function rotateLog(): void {
@@ -24,19 +25,6 @@ function rotateLog(): void {
     if (existsSync(DAEMON_LOG_PATH) && statSync(DAEMON_LOG_PATH).size > MAX_LOG_BYTES) renameSync(DAEMON_LOG_PATH, `${DAEMON_LOG_PATH}.1`);
   } catch {
     // another process holds the log; try again on the next start
-  }
-}
-
-/** Reports whether Zed is set up to give its agents the Switchyard tools. */
-function zedStatus(): { settingsPath: string; installed: boolean; configured: boolean; snippet?: string } {
-  const settingsPath = join(process.env.APPDATA ?? "", "Zed", "settings.json");
-  if (!existsSync(settingsPath)) return { settingsPath, installed: false, configured: false };
-  try {
-    const text = readFileSync(settingsPath, "utf8");
-    const servers = text.slice(text.indexOf('"context_servers"'));
-    return { settingsPath, installed: true, configured: text.includes('"context_servers"') && /"switchyard"\s*:/.test(servers) };
-  } catch {
-    return { settingsPath, installed: true, configured: false };
   }
 }
 
@@ -116,7 +104,7 @@ export function runDaemon(): void {
           const taskMatch = path.match(/^\/tasks\/([^/]+)(?:\/([\w-]+))?$/);
 
           if (path === "/agents") return json(hub.agents());
-          if (path === "/state") return json({ agents: hub.agents(), tasks: hub.list(), usage: usage.all(), notice: configProblem ?? (corruptFiles.length ? `A data file was damaged and has been set aside (${corruptFiles.at(-1)}). Switchyard started with that part empty.` : null), draft: hub.draft, budget: hub.getConfig().budget.enabled, plans: plans.list().filter((p) => p.state !== "discarded").slice(-12) });
+          if (path === "/state") return json({ agents: hub.agents(), tasks: hub.list(), usage: usage.all(), notice: configProblem ?? (corruptFiles.length ? `A data file was damaged and has been set aside (${corruptFiles.at(-1)}). Switchyard started with that part empty.` : null), draft: hub.draft, budget: hub.getConfig().budget.enabled, setup: !setupDone(), plans: plans.list().filter((p) => p.state !== "discarded").slice(-12) });
           if (path === "/usage") return json(usage.all());
           if (path === "/usage/refresh" && post) return json(await usage.refresh());
           if (path === "/config" && !post) return json(hub.getConfig());
@@ -150,7 +138,7 @@ export function runDaemon(): void {
           }
           if (path === "/sessions" && !post) {
             const q = url.searchParams;
-            return json({ scanning: insights.scanning, sessions: searchSessions(insights.sessions(), q.get("q") ?? "", { project: q.get("project") || undefined, delegated: q.get("delegated") === "1" }), projects: [...new Set(insights.sessions().map((s) => s.project))].sort() });
+            return json({ scanning: insights.scanning, warnings: (insights.read() as { warnings?: string[] }).warnings ?? [], sessions: searchSessions(insights.sessions(), q.get("q") ?? "", { project: q.get("project") || undefined, delegated: q.get("delegated") === "1" }), projects: [...new Set(insights.sessions().map((s) => s.project))].sort() });
           }
           if (path.startsWith("/sessions/") && !post) {
             const session = insights.sessions().find((s) => s.id === decodeURIComponent(path.slice(10)));
@@ -180,6 +168,12 @@ export function runDaemon(): void {
             if (action === "stop") return json(await plans.stop(planId));
             return json(await plans.retry(planId, String(body.step ?? "")));
           }
+          if (path === "/setup" && !post) return json({ done: setupDone() });
+          if (path === "/setup/done" && post) {
+            markSetupDone();
+            return json({ done: true });
+          }
+          if (path === "/setup/zed" && post) return json(registerWithZed([mcpExe, ...mcpArgs]));
           if (path === "/remote" && !post) return json({ ...remote.status, tailscale: Boolean(tailscaleAddress()), enabled: hub.getConfig().remote.enabled, paired: remote.paired });
           if (path === "/remote/pair" && post) return json(remote.pair());
           if (path === "/remote/unpair" && post) {
@@ -201,7 +195,7 @@ export function runDaemon(): void {
               logPath: DAEMON_LOG_PATH,
               configError: configProblem ?? null,
               corruptFiles,
-              zed: { ...zedStatus(), snippet: `"switchyard": ${JSON.stringify({ enabled: true, command: mcpExe, args: mcpArgs, env: {} }, null, 2)}` },
+              zed: { ...zedStatus([mcpExe, ...mcpArgs]), snippet: `"switchyard": ${JSON.stringify({ enabled: true, command: mcpExe, args: mcpArgs, env: {} }, null, 2)}` },
               git: Bun.which("git") !== null,
               gh: Bun.which("gh") !== null,
               remote: { ...remote.status, enabled: hub.getConfig().remote.enabled, tailscale: Boolean(tailscaleAddress()), paired: remote.paired },
@@ -255,7 +249,7 @@ export function runDaemon(): void {
           return json({ error: "not found" }, 404);
         } catch (err) {
           // Requests the caller got wrong are answered with the reason; anything else is a fault and is logged.
-          if (err instanceof RoutingError || err instanceof PlanError || path === "/config" || path.startsWith("/schedules") || path.startsWith("/remote") || path.startsWith("/stats")) return json({ error: (err as Error).message }, 400);
+          if (err instanceof RoutingError || err instanceof PlanError || err instanceof ZedError || path === "/config" || path.startsWith("/schedules") || path.startsWith("/remote") || path.startsWith("/stats")) return json({ error: (err as Error).message }, 400);
           console.error(`[${stamp()}] ${req.method} ${path} failed:`, err);
           return json({ error: (err as Error).message }, 500);
         }

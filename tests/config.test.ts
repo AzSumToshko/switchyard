@@ -54,3 +54,18 @@ describe("config", () => {
     expect(Array.isArray(loaded.agents.claude!.kinds)).toBe(true);
   });
 });
+
+test("every place that states the version agrees", async () => {
+  const { readFileSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const root = join(import.meta.dir, "..");
+  const read = (...parts: string[]) => readFileSync(join(root, ...parts), "utf8");
+  const versions = {
+    package: JSON.parse(read("package.json")).version,
+    cargo: read("app", "Cargo.toml").match(/^version = "([^"]+)"/m)?.[1],
+    tauri: JSON.parse(read("app", "tauri.conf.json")).version,
+    daemon: read("src", "daemon.ts").match(/export const VERSION = "([^"]+)"/)?.[1],
+  };
+  expect(new Set(Object.values(versions)).size).toBe(1);
+  expect(read("CHANGELOG.md")).toContain(`## ${versions.package}`);
+});

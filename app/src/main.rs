@@ -242,6 +242,32 @@ fn autostart_set(app: AppHandle, enabled: bool) -> Result<bool, String> {
     Ok(launcher.is_enabled().unwrap_or(false))
 }
 
+/// Looks for a newer version. Returns its number and notes, or nothing when this one is current.
+#[tauri::command]
+async fn update_check(app: AppHandle) -> Result<Option<Value>, String> {
+    use tauri_plugin_updater::UpdaterExt;
+    let update = app.updater().map_err(|e| e.to_string())?.check().await.map_err(|e| format!("Could not check for updates: {e}"))?;
+    Ok(update.map(|u| json!({ "version": u.version, "current": u.current_version, "notes": u.body })))
+}
+
+/// Downloads and installs the newer version, then restarts into it. The download is verified
+/// against the key this build was made with before anything is run.
+#[tauri::command]
+async fn update_install(app: AppHandle) -> Result<(), String> {
+    use tauri_plugin_updater::UpdaterExt;
+    let update = app.updater().map_err(|e| e.to_string())?.check().await.map_err(|e| e.to_string())?;
+    let Some(update) = update else { return Err("This is already the newest version.".into()) };
+    // The installer stops the daemon and the agents it runs, so it must not start while they work.
+    let state = app.state::<AppState>();
+    if let Some(info) = state.daemon.lock().unwrap().clone() {
+        if health(&info).and_then(|h| h.get("busy").and_then(|b| b.as_bool())).unwrap_or(false) {
+            return Err("Tasks are still running. Wait for them or stop them, then update.".into());
+        }
+    }
+    update.download_and_install(|_, _| {}, || {}).await.map_err(|e| format!("The update could not be installed: {e}"))?;
+    app.restart();
+}
+
 /// Opens a folder in Explorer. Only existing directories are accepted.
 #[tauri::command]
 fn open_folder(path: String) -> Result<(), String> {
@@ -452,6 +478,11 @@ fn capitalize(name: &str) -> String {
     }
 }
 
+/// Waits without blocking the async runtime's thread.
+async fn tokio_sleep(duration: Duration) {
+    let _ = tauri::async_runtime::spawn_blocking(move || std::thread::sleep(duration)).await;
+}
+
 fn notify(app: &AppHandle, title: &str, body: &str) {
     let _ = app.notification().builder().title(title).body(body).show();
 }
@@ -549,10 +580,11 @@ fn main() {
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_main(app, None)))
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_window_state::Builder::default().with_denylist(&["popup"]).skip_initial_state("main").build())
         .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, Some(vec!["--silent"])))
         .manage(AppState::default())
-        .invoke_handler(tauri::generate_handler![api, open_main, hide_popup, autostart_get, autostart_set, open_folder])
+        .invoke_handler(tauri::generate_handler![api, open_main, hide_popup, autostart_get, autostart_set, open_folder, update_check, update_install])
         .on_window_event(|window, event| {
             if window.label() == "popup" {
                 if let WindowEvent::Focused(false) = event {
@@ -577,6 +609,15 @@ fn main() {
             register_toast_identity(app.handle());
             build_tray(app.handle())?;
             watch(app.handle().clone());
+            // A quiet look for a newer version a little after start; the user installs it from Settings.
+            let handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                tokio_sleep(Duration::from_secs(45)).await;
+                if let Ok(Some(update)) = update_check(handle.clone()).await {
+                    let version = update.get("version").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                    notify(&handle, "Switchyard update available", &format!("Version {version} is ready. Open Settings to install it."));
+                }
+            });
             if !silent {
                 show_main(app.handle(), None);
             }

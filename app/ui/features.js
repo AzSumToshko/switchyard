@@ -307,19 +307,3 @@ function routingExtras(config, dirty) {
       h("select", { onchange: (event) => { config.utility_agent = event.target.value; dirty(); } }, agents.map(([id, a]) => h("option", { value: id, selected: config.utility_agent === id }, a.label)))),
   ];
 }
-
-function phoneSection(config, doctor, dirty) {
-  const remote = doctor?.remote ?? {};
-  return h("section", null,
-    h("div", { class: "section-head" }, h("div", null, h("h2", null, "Phone"), h("p", null, "Follow tasks away from the desk. The page is served on this computer's Tailscale address only, and it can watch tasks, answer permission requests and stop a task. It cannot start tasks or change settings."))),
-    h("div", { class: "table-box" },
-      h("div", { class: "set-row" }, h("div", { class: "text" }, h("h2", null, "Phone page"),
-          h("p", null, !remote.tailscale ? "Tailscale is not connected on this computer." : config.remote.enabled ? (remote.url ? "On. Open this address on a phone that is on your tailnet:" : remote.reason ?? "Save to turn it on.") : "Off."),
-          config.remote.enabled && remote.url ? h("div", { class: "row", style: { marginTop: "8px" } }, h("span", { class: "mono selectable truncate", style: { maxWidth: "440px" } }, remote.url), h("button", { class: "small", onclick: () => copyText(remote.url, "Address copied") }, icon("copy", 14), "Copy")) : null),
-        toggle(config.remote.enabled === true, (value) => { config.remote.enabled = value; dirty(); }, "Phone page")),
-      h("div", { class: "set-row" }, h("div", { class: "text" }, h("h2", null, "Push notifications"),
-          h("p", null, "The address of an ntfy topic, on your own server or on ntfy.sh. Switchyard posts there when a task finishes, fails or needs approval; task titles are part of the message, so use a topic only you know."),
-          h("div", { class: "row", style: { marginTop: "8px" } },
-            h("input", { value: config.notify_url ?? "", placeholder: "https://ntfy.example.com/my-topic", spellcheck: false, "aria-label": "Notification address", oninput: (event) => { config.notify_url = event.target.value.trim(); dirty(); } }),
-            h("button", { class: "small", disabled: !config.notify_url, title: "Save first, then send a test", onclick: () => attempt(() => bridge.post("/notify-test"), "Test sent") }, "Send test"))))));
-}

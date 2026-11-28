@@ -298,6 +298,8 @@ export class UsageService {
     try {
       const reading = await READERS[provider]!();
       this.rateLimitHits[provider] = 0;
+      // These are the vendors' private endpoints. An answer with no limits in it means its shape changed.
+      if (reading && !reading.windows.length) throw new Error("The answer was not in a form this version of Switchyard understands. An update is probably needed.");
       this.snapshots[provider] = reading
         ? { provider, status: "ok", windows: reading.windows, plan: reading.plan, fetchedAt: Date.now(), note: reading.note ?? "" }
         : { provider, status: "absent", windows: [], fetchedAt: 0, note: "Not installed or not signed in." };

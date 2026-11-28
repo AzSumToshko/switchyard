@@ -15,6 +15,13 @@ if (-not $NoBuild) {
     bun tools/build-daemon.ts
     if ($LASTEXITCODE -ne 0) { throw "Building the daemon failed." }
   } finally { Pop-Location }
+  # Updates are only accepted when signed with this key; the installer build needs it to sign.
+  $key = Join-Path $env:USERPROFILE ".tauri\switchyard.key"
+  if (-not $env:TAURI_SIGNING_PRIVATE_KEY) {
+    if (-not (Test-Path $key)) { throw "The update signing key was not found at $key. Create one with: cargo tauri signer generate -w `"$key`"" }
+    $env:TAURI_SIGNING_PRIVATE_KEY = Get-Content $key -Raw
+    if (-not $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD) { $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = "" }
+  }
   Push-Location $app
   try {
     # The UI is embedded at build time; touching build.rs makes cargo pick up changed UI files and icons.

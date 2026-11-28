@@ -1,11 +1,46 @@
 # Switchyard
 
-Routes tasks between coding agents from inside Zed. An agent you are chatting with
-(usually Claude) can hand work to another agent (Codex, later Cursor) through MCP
-tools, and a terminal dashboard shows who is managing whom and what each worker is doing.
+Switchyard lets your coding agents hand work to each other and shows you what each one is
+doing. An agent you are talking to in Zed (say Claude) can delegate a task to another agent
+(say Codex) that is better at it; you can also start, review, compare and schedule tasks
+yourself from a small desktop app in the tray.
 
-Zed extensions cannot add panels, so Switchyard is a local hub with two faces in Zed:
-MCP tools in the agent panel, and a dashboard in a terminal tab.
+It runs entirely on your computer. Agents use the sign-ins you already have; Switchyard
+stores no credentials and sends nothing anywhere except the push notifications you set up.
+
+## Install
+
+Windows 10 or 11, 64-bit.
+
+1. Run `Switchyard_<version>_x64-setup.exe` from the releases page. It installs for the
+   current user, without administrator rights.
+2. Start Switchyard. The first run shows which agents it found, offers to add its tools to
+   Zed, and asks whether delegated agents should wait for your approval.
+
+What it needs on the computer:
+
+- **At least one agent**: Claude Code or Codex, installed and signed in. Switchyard starts
+  them through the adapters Zed installs (Agent panel, External Agents). Without Zed it
+  fetches the published adapters with `npx`, which needs Node.js.
+- **Git**, for isolated copies, plans, commits and pull requests.
+- **Zed** is optional: the app and the command line work without it.
+
+The installer is not code-signed, so Windows SmartScreen asks for confirmation the first
+time. Updates are signed with the project's own key and verified before they are installed.
+
+## Use
+
+- **In Zed**: ask the agent to delegate, for example "have Codex build the settings page".
+- **In the app**: New task, or Plan for a larger change that several agents work on.
+- **From a shell** (`switchyardd` is in the install folder):
+
+```
+switchyardd run "<task>" --kind ui     delegate a task
+switchyardd agents                     agents and whether they are available
+switchyardd tasks                      recent tasks
+switchyardd ui                         dashboard in the terminal
+switchyardd stop                       stop the daemon and its agents
+```
 
 ## How it fits together
 
@@ -26,6 +61,8 @@ Zed terminal tab: switchyard ui ------------------HTTP------^
 
 `app/` is a small Tauri tray app on top of the daemon. It adds no orchestration logic of
 its own; every action goes through the daemon's local API.
+
+The sections from here on describe how it is built, for people working on it.
 
 - **Tray icon**: left-click for the quick look (usage rings, running tasks, approve/cancel,
   a quick-task box); right-click for the menu.
@@ -61,21 +98,6 @@ Work on the UI in a browser without rebuilding: `bun spike/ui-dev.ts`, then open
 
 The app starts the daemon installed beside it. Run from the build folder instead, it
 falls back to this repository's source under bun (override with `SWITCHYARD_CLI`).
-
-## Use
-
-In Zed, ask the agent to delegate, for example: "have Codex build the settings page UI".
-Open the dashboard with the Zed task **Switchyard dashboard** (`task: spawn`).
-
-From a shell:
-
-```
-switchyard ui                          dashboard
-switchyard run "<task>" --kind ui      delegate a task yourself
-switchyard agents                      roster and availability
-switchyard tasks                       recent tasks
-switchyard stop                        stop the daemon and its workers
-```
 
 ## Routing
 
@@ -153,20 +175,59 @@ bun spike/manager-test.ts claude <dir> "<prompt>"   run a manager with the MCP t
   work, how often the first attempt stood, typical time and tokens. When another agent is
   clearly better at a kind (at least four tasks each), it offers to change the routing.
 - **Phone** (`src/remote.ts`): a page served only on the Tailscale address that can watch
-  tasks, answer permission requests and stop a task, plus optional ntfy push notifications.
+  tasks, answer permission requests and stop a task. A phone is paired once with a
+  ten-minute, single-use code from Settings and then recognised by a cookie; the address
+  itself holds nothing secret. Optional ntfy push notifications, with an access token for
+  servers that require one.
+- **Updates**: the app checks for a newer signed release when it starts and installs it
+  from Settings, refusing while tasks are running.
 
 ## Tests
 
-`bun test` covers routing, config loading and saving, the usage parsers and the isolated
-copy workflow (against throwaway git repositories). `bunx tsc --noEmit` typechecks.
-`bun spike/isolated-test.ts <repo>` runs a real agent through an isolated task.
+```
+bun test              unit tests and end-to-end flows (about 40 seconds)
+bunx tsc --noEmit     typecheck
+```
+
+`tests/e2e.test.ts` drives whole flows (tasks, isolated copies, the review loop, plans with
+failing and conflicting steps) through `tests/fake-agent.ts`, a stand-in agent that speaks
+the real protocol and does what directives in the prompt tell it. `tests/hardening.test.ts`
+covers state files, schedules, phone pairing and git output. The `spike/` scripts run the
+same flows against real agents.
+
+## Releasing
+
+1. Set the same version in `package.json`, `app/Cargo.toml`, `app/tauri.conf.json` and
+   `VERSION` in `src/daemon.ts` (a test fails if they differ), and add it to `CHANGELOG.md`.
+2. Commit, then push a tag: `git tag v0.5.0 && git push origin v0.5.0`.
+
+The release workflow builds the installer, signs the update and publishes both with
+`latest.json`, which installed copies read to find updates. The signing key lives in the
+repository secret `TAURI_SIGNING_PRIVATE_KEY` and in `~/.tauri/switchyard.key` on the
+machine that created it; whoever holds it can publish updates that installed copies accept,
+so keep it private and back it up. Installed copies can only download updates if the
+releases are publicly reachable.
+
+To build and install locally instead: `pwsh app/tools/install.ps1`.
+
+## Security
+
+- The daemon listens on `127.0.0.1` only. Every call needs a token that is created at each
+  start and stored in `~/.switchyard/daemon.json`; the desktop app never exposes it to its
+  own web content.
+- Agents run with the permissions of their own configuration. With "ask" set for an agent,
+  its permission requests wait for you in the app; with "allow" they are approved
+  automatically.
+- The usage numbers are read with each tool's stored sign-in, from endpoints those tools
+  use themselves. These are not public interfaces and can stop working after an update;
+  when that happens the app says so instead of showing old numbers as current.
+- To report a problem privately, open a security advisory on the repository.
 
 ## Known limits
 
-- The installer is not code-signed, so Windows SmartScreen warns on another PC.
+- The installer is not code-signed.
 - Windows x64 only.
-- Plans need a git repository with at least one commit.
-- Git operations for isolated copies run synchronously in the daemon; a very large
-  repository can make it pause for a moment.
+- Plans and isolated copies need a git repository with at least one commit.
+- Usage limits and session history depend on the tools' private formats (see Security).
 - Not built: a "Conductor" agent selectable in Zed's agent panel, and a Zed extension
-  that packages the MCP server entry.
+  that packages the tools entry.

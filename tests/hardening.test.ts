@@ -185,3 +185,28 @@ describe("guards", () => {
     expect(applySuggestion(config, "backend", "codex").agents.claude!.kinds).toEqual([]);
   });
 });
+
+describe("registering with Zed", () => {
+  const { withZedEntry, stripJsonc } = require("../src/setup") as typeof import("../src/setup");
+  const cmd = ["C:\Apps\Switchyard\switchyardd.exe", "mcp"];
+  const parsed = (text: string) => JSON.parse(stripJsonc(text));
+
+  test("adds the entry and keeps comments, other servers and other settings", () => {
+    const before = `// my settings\n{\n  "theme": "One Dark", // dark\n  "context_servers": {\n    "other": { "command": "x", "args": [] },\n  },\n  "agent_servers": { "switchyard": { "note": "not this one" } },\n}\n`;
+    const after = withZedEntry(before, cmd);
+    expect(after).toContain("// my settings");
+    expect(after).toContain('"theme": "One Dark", // dark');
+    expect(parsed(after).context_servers).toEqual({ switchyard: { enabled: true, command: cmd[0], args: ["mcp"], env: {} }, other: { command: "x", args: [] } });
+    expect(parsed(after).agent_servers.switchyard).toEqual({ note: "not this one" });
+  });
+
+  test("replaces an older entry, and creates the section when there is none", () => {
+    const old = `{\n  "context_servers": {\n    // tools\n    "switchyard": {\n      "enabled": true,\n      "command": "bun.exe",\n      "args": ["C:\\src\\cli.ts", "mcp"],\n      "env": {}\n    },\n    "z": { "command": "z" }\n  }\n}`;
+    const replaced = parsed(withZedEntry(old, cmd));
+    expect(replaced.context_servers.switchyard.command).toBe(cmd[0]);
+    expect(replaced.context_servers.z).toEqual({ command: "z" });
+    expect(parsed(withZedEntry(`{\n  "vim_mode": true\n}`, cmd))).toEqual({ context_servers: { switchyard: { enabled: true, command: cmd[0], args: ["mcp"], env: {} } }, vim_mode: true });
+    expect(parsed(withZedEntry("", cmd)).context_servers.switchyard.args).toEqual(["mcp"]);
+    expect(parsed(withZedEntry(`{ "context_servers": {} }`, cmd)).context_servers.switchyard.enabled).toBe(true);
+  });
+});

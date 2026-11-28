@@ -1101,6 +1101,7 @@ async function renderSettings() {
           numberRow("idle_minutes", "Keep idle workers for (minutes)", "A worker that stays loaded answers follow-ups sooner."),
           routingExtras(config, () => dirty()))),
       phoneSection(config, doctor, () => dirty()),
+      updateSection(doctor),
       h("section", null,
         h("div", { class: "section-head" }, h("div", null, h("h2", null, "App"))),
         h("div", { class: "table-box" },
@@ -1136,6 +1137,7 @@ function onState(next) {
   state.usage = next.usage;
   state.notice = next.notice ?? null;
   state.budget = Boolean(next.budget);
+  if (next.setup) void openSetup();
   state.plans = next.plans ?? [];
   if (next.draft && next.draft.id !== state.lastDraft) {
     state.lastDraft = next.draft.id;
