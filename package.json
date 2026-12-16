@@ -19,7 +19,7 @@
   "bin": {
     "switchyard": "src/cli.ts"
   },
-  "version": "0.6.0",
+  "version": "0.6.1",
   "scripts": {
     "test": "bun test",
     "typecheck": "tsc --noEmit",

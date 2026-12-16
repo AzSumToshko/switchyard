@@ -218,8 +218,12 @@ async fn api(app: AppHandle, method: String, path: String, body: Option<Value>) 
         .map_err(|e| e.to_string())?
 }
 
+/// Opens the main window, creating it if it is closed.
+/// Async on purpose: a command that is not async runs on the main thread inside the web view's
+/// message handler, and creating a window from in there deadlocks on Windows. As an async
+/// command it only queues the work (see show_main).
 #[tauri::command]
-fn open_main(app: AppHandle, view: Option<String>) {
+async fn open_main(app: AppHandle, view: Option<String>) {
     show_main(&app, view.as_deref());
 }
 
@@ -280,7 +284,17 @@ fn open_folder(path: String) -> Result<(), String> {
 
 // ---- windows ----
 
+/// Opens the main window. Safe to call from any thread.
+/// The window is always created on the main thread, as a step of the event loop: created from
+/// another thread, restoring its saved size waits for the main thread while the main thread waits
+/// for the same lock, and the whole app stops with a blank window.
 fn show_main(app: &AppHandle, view: Option<&str>) {
+    let handle = app.clone();
+    let view = view.map(String::from);
+    let _ = app.run_on_main_thread(move || show_main_now(&handle, view.as_deref()));
+}
+
+fn show_main_now(app: &AppHandle, view: Option<&str>) {
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.unminimize();
         let _ = window.show();

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.1
+
+- Fixed: opening the main window from the tray popup (New task, or a task in the list) while
+  the window was closed froze the whole app with a blank window.
+
 ## 0.6.0
 
 - Agents started outside Switchyard are now visible: Claude Code sessions in Zed or a
