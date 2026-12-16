@@ -235,3 +235,23 @@ describe("registering with Zed", () => {
     expect(parsed(withZedEntry(`{ "context_servers": {} }`, cmd)).context_servers.switchyard.enabled).toBe(true);
   });
 });
+
+describe("only one daemon at a time", () => {
+  test("the lock goes to the first, is refused while its holder is starting, and is taken over once the holder is gone", async () => {
+    const { acquireLock } = await import("../src/daemon");
+    const lock = join(mkdtempSync(join(tmpdir(), "switchyard-lock-")), "daemon.lock");
+    expect(await acquireLock(lock)).toBe(true);
+    expect(JSON.parse(readFileSync(lock, "utf8")).pid).toBe(process.pid);
+    // Another live process holds it and took it a moment ago: it is probably still starting.
+    writeFileSync(lock, JSON.stringify({ pid: process.ppid, at: Date.now() }));
+    expect(await acquireLock(lock)).toBe(false);
+    // The same process number long after, with no daemon answering for it: the number was reused.
+    writeFileSync(lock, JSON.stringify({ pid: process.ppid, at: Date.now() - 120_000 }));
+    expect(await acquireLock(lock)).toBe(true);
+    // A holder whose process no longer exists.
+    writeFileSync(lock, JSON.stringify({ pid: 2 ** 22 + 12345, at: Date.now() }));
+    expect(await acquireLock(lock)).toBe(true);
+    writeFileSync(lock, "not json");
+    expect(await acquireLock(lock)).toBe(true);
+  });
+});

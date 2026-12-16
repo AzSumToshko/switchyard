@@ -161,6 +161,13 @@ bun spike/manager-test.ts claude <dir> "<prompt>"   run a manager with the MCP t
 - **Send from Zed**: the task "Switchyard: send to an agent" (ctrl-alt-shift-d) hands the
   current file and selection to the New task dialog. Context travels in Zed's `ZED_*`
   environment variables, never through a shell.
+- **Live agents and the map** (`src/live.ts`, `app/ui/map.js`): agents Switchyard did not
+  start are found by reading the ends of the session logs Claude Code and Codex write
+  (`~/.claude/projects`, `~/.codex/sessions`): a log written to in the last minutes is a live
+  session, its last lines say what it is doing, and Claude Code's `subagents` folders give
+  the sub-agents with their descriptions and branches. The Map page draws all of it, with
+  Switchyard's own tasks, around the project each agent works on. These are the tools'
+  private formats; see Security.
 - **Plans** (`src/plans.ts`): describe a larger goal; an agent reads the project and drafts
   steps, which you edit and approve. Steps without a dependency run at the same time, each
   in its own copy taken from the plan's integration copy, and each finished step is merged

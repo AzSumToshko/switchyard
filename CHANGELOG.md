@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.6.0
+
+- Agents started outside Switchyard are now visible: Claude Code sessions in Zed or a
+  terminal, the sub-agents those sessions spawn, and Codex sessions. They are found from the
+  logs the tools write, so nothing has to be set up; Switchyard shows what each is doing but
+  cannot stop or message agents it did not start.
+- Map: a new page that draws every working agent around the project it works on, with the
+  agents each one started branching off it. Tasks started in Switchyard and agents started
+  elsewhere appear together.
+- The sidebar counts agents working outside Switchyard, and the Tasks page points to the
+  map while any are.
+- Updating no longer takes Switchyard's tools away from editor sessions that are open: only
+  the background service is restarted.
+
 ## 0.5.0
 
 Reliability and safety work; no change to how tasks are started or routed.

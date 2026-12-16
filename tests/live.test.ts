@@ -1,0 +1,132 @@
+// Finding agents that Switchyard did not start, from the logs their tools write.
+import "./home";
+import { describe, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, utimesSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describeTool, readClaudeTail, readCodexTail, scanLive } from "../src/live";
+
+const lines = (...entries: object[]) => entries.map((entry) => JSON.stringify(entry));
+const at = (seconds: number) => new Date(Date.UTC(2026, 11, 16, 22, 0, seconds)).toISOString();
+const base = { cwd: "C:\\work\\shop", gitBranch: "main", entrypoint: "sdk-ts" };
+const assistant = (seconds: number, stop: string | null, content: object[]) => ({ type: "assistant", ...base, timestamp: at(seconds), message: { model: "claude-opus-5-5", stop_reason: stop, content } });
+const user = (seconds: number, content: unknown) => ({ type: "user", ...base, timestamp: at(seconds), message: { content } });
+
+describe("reading the end of a Claude Code log", () => {
+  test("a tool call in flight means it is working, and says on what", () => {
+    const seen = readClaudeTail(lines(
+      user(1, "Fix the cart"),
+      assistant(2, "tool_use", [{ type: "text", text: "Looking." }, { type: "tool_use", name: "Edit", input: { file_path: "C:\\work\\shop\\src\\cart\\totals.ts" } }]),
+      { type: "ai-title", aiTitle: "Cart fix" },
+      { type: "last-prompt", lastPrompt: "Fix the cart" },
+    ));
+    expect(seen).toMatchObject({ state: "working", activity: "Edit cart/totals.ts", cwd: "C:\\work\\shop", branch: "main", model: "claude-opus-5-5", entrypoint: "sdk-ts", title: "Cart fix", prompt: "Fix the cart" });
+    expect(seen.lastAt).toBe(Date.parse(at(2)));
+  });
+
+  test("a tool result or a new prompt as the last line is still work in progress", () => {
+    expect(readClaudeTail(lines(assistant(1, "tool_use", [{ type: "tool_use", name: "Bash", input: { command: "bun test" } }]), user(2, [{ type: "tool_result", content: "ok" }]))).state).toBe("working");
+    expect(readClaudeTail(lines(assistant(1, "end_turn", [{ type: "text", text: "Done." }]), user(5, "Now the footer"))).state).toBe("working");
+  });
+
+  test("a finished answer means it waits, even with bookkeeping lines after it", () => {
+    const seen = readClaudeTail(lines(
+      assistant(1, "tool_use", [{ type: "tool_use", name: "Read", input: { file_path: "a.ts" } }]),
+      user(2, [{ type: "tool_result", content: "x" }]),
+      assistant(3, "end_turn", [{ type: "text", text: "All done." }]),
+      { type: "system", subtype: "stop_hook_summary", timestamp: at(4) },
+      { type: "api-request-route" },
+    ));
+    expect(seen.state).toBe("waiting");
+  });
+
+  test("a line still being written, or an empty log, does not break the reading", () => {
+    expect(readClaudeTail([...lines(assistant(1, "end_turn", [{ type: "text", text: "x" }])), '{"type":"assistant","message":{"con']).state).toBe("waiting");
+    expect(readClaudeTail([])).toEqual({ state: "working" });
+  });
+
+  test("tool calls are described by what they point at", () => {
+    expect(describeTool("Bash", { command: "npm run build", description: "Build the site" })).toBe("Bash Build the site");
+    expect(describeTool("Grep", { pattern: "TODO" })).toBe("Grep TODO");
+    expect(describeTool("TodoWrite", {})).toBe("TodoWrite");
+  });
+});
+
+describe("reading the end of a Codex rollout", () => {
+  const event = (seconds: number, type: string) => ({ type: "event_msg", timestamp: at(seconds), payload: { type } });
+  const call = (seconds: number) => ({ type: "response_item", timestamp: at(seconds), payload: { type: "custom_tool_call", name: "apply_patch", input: "*** Begin Patch" } });
+
+  test("between task_started and task_complete it is working", () => {
+    expect(readCodexTail(lines(event(1, "task_started"), call(2), event(3, "token_count")))).toMatchObject({ state: "working", activity: expect.stringContaining("apply_patch") });
+    expect(readCodexTail(lines(event(1, "task_started"), call(2), event(3, "task_complete"))).state).toBe("waiting");
+    expect(readCodexTail(lines(event(1, "task_complete"), event(5, "task_started"))).state).toBe("working");
+  });
+});
+
+describe("scanning for live agents", () => {
+  const now = Date.parse(at(600));
+  const touch = (path: string, secondsAgo: number) => utimesSync(path, new Date(now - secondsAgo * 1000), new Date(now - secondsAgo * 1000));
+
+  function claudeHome() {
+    const root = mkdtempSync(join(tmpdir(), "switchyard-live-"));
+    const project = join(root, "C--work-shop");
+    mkdirSync(join(project, "sess-1", "subagents"), { recursive: true });
+    const write = (path: string, entries: object[], secondsAgo: number) => {
+      writeFileSync(path, lines(...entries).join("\n"));
+      touch(path, secondsAgo);
+    };
+    // The session has answered and waits; one sub-agent is mid-turn, one has finished, one finished long ago.
+    write(join(project, "sess-1.jsonl"), [user(1, "Build checkout"), assistant(2, "end_turn", [{ type: "text", text: "Started two agents." }]), { type: "last-prompt", lastPrompt: "Build checkout" }], 200);
+    const sub = join(project, "sess-1", "subagents");
+    write(join(sub, "agent-aaa.jsonl"), [user(3, "Do payments"), assistant(4, "tool_use", [{ type: "tool_use", name: "Write", input: { file_path: "api/pay.ts" } }])], 20);
+    writeFileSync(join(sub, "agent-aaa.meta.json"), JSON.stringify({ agentType: "general-purpose", description: "Payment adapter", worktreePath: "C:\\work\\shop\\.claude\\worktrees\\agent-aaa", worktreeBranch: "worktree-agent-aaa", model: "claude-opus-5-5" }));
+    write(join(sub, "agent-bbb.jsonl"), [user(3, "Do emails"), assistant(5, "end_turn", [{ type: "text", text: "Emails done." }])], 60);
+    writeFileSync(join(sub, "agent-bbb.meta.json"), JSON.stringify({ agentType: "Explore", description: "Order emails" }));
+    write(join(sub, "agent-ccc.jsonl"), [assistant(-300, "end_turn", [{ type: "text", text: "Old." }])], 15 * 60);
+    // A session nobody has touched for an hour is not live.
+    write(join(project, "sess-old.jsonl"), [assistant(1, "end_turn", [{ type: "text", text: "x" }])], 3600);
+    return root;
+  }
+
+  test("finds a session and its sub-agents, with what each is doing and who started whom", async () => {
+    const agents = await scanLive({ claudeRoot: claudeHome(), codexRoot: join(tmpdir(), "switchyard-none"), now });
+    expect(agents.map((a) => a.id).sort()).toEqual(["claude:sess-1", "claude:sess-1/aaa", "claude:sess-1/bbb"]);
+    const session = agents.find((a) => a.id === "claude:sess-1")!;
+    expect(session).toMatchObject({ kind: "session", state: "waiting", cwd: "C:\\work\\shop", project: "C:\\work\\shop", prompt: "Build checkout", source: "editor", branch: "main" });
+    const working = agents.find((a) => a.id === "claude:sess-1/aaa")!;
+    expect(working).toMatchObject({
+      kind: "subagent", parentId: "claude:sess-1", state: "working", title: "Payment adapter", activity: "Write api/pay.ts",
+      // It works in its own copy, but it belongs to the session's project.
+      cwd: "C:\\work\\shop\\.claude\\worktrees\\agent-aaa", project: "C:\\work\\shop", branch: "worktree-agent-aaa", role: "general-purpose",
+    });
+    expect(agents.find((a) => a.id === "claude:sess-1/bbb")).toMatchObject({ state: "done", title: "Order emails", role: "Explore" });
+  });
+
+  test("a turn that has been silent for a long time is reported as stalled, not as working", async () => {
+    const root = mkdtempSync(join(tmpdir(), "switchyard-live-"));
+    mkdirSync(join(root, "p"));
+    const file = join(root, "p", "s.jsonl");
+    writeFileSync(file, lines(assistant(-300, "tool_use", [{ type: "tool_use", name: "Bash", input: { command: "sleep 9999" } }])).join("\n"));
+    touch(file, 15 * 60);
+    const [agent] = await scanLive({ claudeRoot: root, codexRoot: join(tmpdir(), "switchyard-none"), now });
+    expect(agent).toMatchObject({ state: "stalled" });
+  });
+
+  test("finds a Codex session from its rollout, and nothing at all when the folders do not exist", async () => {
+    const root = mkdtempSync(join(tmpdir(), "switchyard-live-"));
+    const day = new Date(now);
+    const folder = join(root, String(day.getFullYear()), String(day.getMonth() + 1).padStart(2, "0"), String(day.getDate()).padStart(2, "0"));
+    mkdirSync(folder, { recursive: true });
+    const file = join(folder, "rollout-2026-12-16T22-00-00-cx1.jsonl");
+    writeFileSync(file, lines(
+      { type: "session_meta", timestamp: at(0), payload: { id: "cx1", cwd: "C:\\work\\shop", originator: "codex_cli_rs", git: { branch: "dev" } } },
+      { type: "event_msg", timestamp: at(1), payload: { type: "task_started" } },
+      { type: "response_item", timestamp: at(2), payload: { type: "function_call", name: "shell", arguments: JSON.stringify({ command: "cargo test" }) } },
+    ).join("\n"));
+    touch(file, 5);
+    const agents = await scanLive({ claudeRoot: join(tmpdir(), "switchyard-none"), codexRoot: root, now });
+    expect(agents).toHaveLength(1);
+    expect(agents[0]).toMatchObject({ id: "codex:cx1", provider: "codex", kind: "session", state: "working", cwd: "C:\\work\\shop", source: "terminal", branch: "dev", activity: "shell cargo test" });
+    expect(await scanLive({ claudeRoot: join(tmpdir(), "switchyard-none"), codexRoot: join(tmpdir(), "switchyard-none"), now })).toEqual([]);
+  });
+});

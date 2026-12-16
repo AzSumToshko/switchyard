@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DAEMON_INFO_PATH } from "../src/config";
 import { connect } from "../src/client";
+import { scanLive } from "../src/live";
 
 await connect(); // make sure the daemon is up
 const ui = join(import.meta.dir, "..", "app", "ui");
@@ -16,11 +17,22 @@ Bun.serve({
     const url = new URL(req.url);
     if (url.pathname.startsWith("/api/")) {
       const info = JSON.parse(readFileSync(DAEMON_INFO_PATH, "utf8"));
-      return fetch(`http://127.0.0.1:${info.port}${url.pathname.slice(4)}${url.search}`, {
+      const response = await fetch(`http://127.0.0.1:${info.port}${url.pathname.slice(4)}${url.search}`, {
         method: req.method,
         headers: { "x-switchyard-token": info.token, "content-type": "application/json" },
         body: req.method === "POST" ? await req.text() : undefined,
       });
+      // An installed daemon older than this source does not report live agents yet; fill them in
+      // here so the map can be worked on without reinstalling.
+      if (url.pathname === "/api/state" && response.ok) {
+        const state = (await response.json()) as any;
+        if (!state.live) {
+          const sessions = new Map<string, string>(state.tasks.filter((t: any) => t.sessionId).map((t: any) => [t.sessionId, t.id]));
+          state.live = (await scanLive()).flatMap((agent) => (sessions.has(agent.sessionId) ? [{ ...agent, taskId: sessions.get(agent.sessionId), source: "switchyard" as const }] : agent.source === "switchyard" ? [] : [agent]));
+        }
+        return Response.json(state);
+      }
+      return response;
     }
     const file = Bun.file(join(ui, url.pathname === "/" ? "index.html" : url.pathname.replace(/\.\./g, "")));
     return (await file.exists()) ? new Response(file) : new Response("not found", { status: 404 });

@@ -1,9 +1,10 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
-import { existsSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, openSync, readFileSync, renameSync, rmSync, statSync, writeSync } from "node:fs";
 import { join } from "node:path";
 import { CONFIG_PATH, DAEMON_INFO_PATH, DAEMON_LOG_PATH, HOME, configError, loadConfig, resolveLaunch, saveConfig } from "./config";
 import { Hub, RoutingError } from "./hub";
 import { InsightsService, searchSessions } from "./insights";
+import { LiveService, type LiveAgent } from "./live";
 import { PlanError, Plans } from "./plans";
 import { Scheduler } from "./schedules";
 import { selfCommand } from "./self";
@@ -17,7 +18,7 @@ import { UsageService } from "./usage";
 const MAX_WAIT_MS = 15 * 60_000;
 const MAX_LOG_BYTES = 2 * 1024 * 1024;
 const MAX_BODY_BYTES = 2 * 1024 * 1024;
-export const VERSION = "0.5.0";
+export const VERSION = "0.6.0";
 
 /** Keeps one previous log and starts a fresh one, so the log cannot grow without bound. */
 function rotateLog(): void {
@@ -28,8 +29,81 @@ function rotateLog(): void {
   }
 }
 
-/** Runs the hub and serves it on localhost. Blocks until shut down. */
+const LOCK_PATH = join(HOME, "daemon.lock");
+/** A daemon that holds the lock but is not answering yet is given this long to start. */
+const STARTING_MS = 30_000;
+
+const processAlive = (pid: number): boolean => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === "EPERM";
+  }
+};
+
+/** True when the daemon that wrote daemon.json is the process `pid` and answers. */
+async function answering(pid: number): Promise<boolean> {
+  try {
+    const info = JSON.parse(readFileSync(DAEMON_INFO_PATH, "utf8"));
+    if (info.pid !== pid) return false;
+    const response = await fetch(`http://127.0.0.1:${info.port}/health`, { signal: AbortSignal.timeout(1500) });
+    return response.ok && ((await response.json()) as { pid?: number }).pid === pid;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Makes this the one daemon, or says that another one already is. The lock is a file that only
+ * one process can create. A lock left by a daemon that died is taken over: its process is gone,
+ * or the process with that number is something else by now and no daemon answers for it.
+ */
+export async function acquireLock(path = LOCK_PATH): Promise<boolean> {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      const handle = openSync(path, "wx");
+      writeSync(handle, JSON.stringify({ pid: process.pid, at: Date.now() }));
+      closeSync(handle);
+      return true;
+    } catch {
+      let holder: { pid?: number; at?: number } = {};
+      try {
+        holder = JSON.parse(readFileSync(path, "utf8"));
+      } catch {
+        // unreadable or just removed: treat as stale
+      }
+      const pid = Number(holder.pid);
+      if (pid && pid !== process.pid && processAlive(pid)) {
+        if (await answering(pid)) return false;
+        if (Date.now() - Number(holder.at ?? 0) < STARTING_MS) return false; // probably still starting
+      }
+      rmSync(path, { force: true });
+    }
+  }
+  return false;
+}
+
+function releaseLock(): void {
+  try {
+    if (JSON.parse(readFileSync(LOCK_PATH, "utf8")).pid === process.pid) rmSync(LOCK_PATH, { force: true });
+  } catch {
+    // already gone
+  }
+}
+
+/** Runs the hub and serves it on localhost. Runs until shut down. */
 export function runDaemon(): void {
+  void acquireLock().then((mine) => {
+    if (!mine) {
+      console.error(`[${new Date().toISOString()}] another Switchyard daemon is already running; this one steps aside`);
+      process.exit(1);
+    }
+    serve();
+  });
+}
+
+function serve(): void {
   rotateLog();
   const stamp = () => new Date().toISOString();
   // A stray rejection in one task must not take every other task down with it.
@@ -53,6 +127,18 @@ export function runDaemon(): void {
   const scheduler = new Scheduler((request) => hub.create(request), (id) => { const status = hub.get(id)?.status; return Boolean(status) && !["done", "failed", "cancelled", "interrupted"].includes(status!); });
 
   const insights = new InsightsService(selfCommand("scan-usage"));
+  const live = new LiveService((sessionId) => insights.sessions().find((session) => session.id === sessionId)?.prompts[0]?.text);
+  /** Live agents with the ones Switchyard started tied to their tasks. Helper jobs Switchyard ran itself are left out. */
+  const liveView = (agents: LiveAgent[]): LiveAgent[] => {
+    const bySession = new Map(hub.list().filter((task) => task.sessionId).map((task) => [task.sessionId!, task.id]));
+    const out: LiveAgent[] = [];
+    for (const agent of agents) {
+      const taskId = bySession.get(agent.sessionId);
+      if (!taskId && agent.source === "switchyard") continue;
+      out.push(taskId ? { ...agent, taskId, source: "switchyard" } : agent);
+    }
+    return out;
+  };
   const remote = new Remote(hub);
   const label = (id: string) => hub.getConfig().agents[id]?.label ?? id;
   const notify = (title: string, text: string) => push(hub.getConfig().notify_url, title, text, { click: remote.status.url, token: hub.getConfig().notify_token });
@@ -80,14 +166,15 @@ export function runDaemon(): void {
     } catch {
       // already gone
     }
+    releaseLock();
     process.exit(0);
   };
 
   let server: ReturnType<typeof Bun.serve>;
-  try {
-    server = Bun.serve({
+  const listen = (port: number) =>
+    Bun.serve({
       hostname: "127.0.0.1",
-      port: config.port,
+      port,
       idleTimeout: 255,
       maxRequestBodySize: MAX_BODY_BYTES,
       async fetch(req) {
@@ -104,7 +191,7 @@ export function runDaemon(): void {
           const taskMatch = path.match(/^\/tasks\/([^/]+)(?:\/([\w-]+))?$/);
 
           if (path === "/agents") return json(hub.agents());
-          if (path === "/state") return json({ agents: hub.agents(), tasks: hub.list(), usage: usage.all(), notice: configProblem ?? (corruptFiles.length ? `A data file was damaged and has been set aside (${corruptFiles.at(-1)}). Switchyard started with that part empty.` : null), draft: hub.draft, budget: hub.getConfig().budget.enabled, setup: !setupDone(), plans: plans.list().filter((p) => p.state !== "discarded").slice(-12) });
+          if (path === "/state") return json({ agents: hub.agents(), tasks: hub.list(), usage: usage.all(), notice: configProblem ?? (corruptFiles.length ? `A data file was damaged and has been set aside (${corruptFiles.at(-1)}). Switchyard started with that part empty.` : null), draft: hub.draft, budget: hub.getConfig().budget.enabled, setup: !setupDone(), live: liveView(live.peek()), plans: plans.list().filter((p) => p.state !== "discarded").slice(-12) });
           if (path === "/usage") return json(usage.all());
           if (path === "/usage/refresh" && post) return json(await usage.refresh());
           if (path === "/config" && !post) return json(hub.getConfig());
@@ -168,6 +255,7 @@ export function runDaemon(): void {
             if (action === "stop") return json(await plans.stop(planId));
             return json(await plans.retry(planId, String(body.step ?? "")));
           }
+          if (path === "/live" && !post) return json({ agents: liveView(await live.agents()) });
           if (path === "/setup" && !post) return json({ done: setupDone() });
           if (path === "/setup/done" && post) {
             markSetupDone();
@@ -255,10 +343,20 @@ export function runDaemon(): void {
         }
       },
     });
+  try {
+    server = listen(config.port);
   } catch (err) {
-    // Usually another daemon already holds the port; that one keeps serving, so this one steps aside.
-    console.error(`[${stamp()}] could not listen on 127.0.0.1:${config.port}: ${(err as Error).message}`);
-    process.exit(1);
+    // The lock says no other daemon is running, so whatever holds the port is not one. On Windows
+    // a program that an agent started (a dev server, say) can keep an earlier daemon's socket open
+    // long after that daemon ended. Everything finds the daemon through daemon.json, so any free port will do.
+    console.error(`[${stamp()}] port ${config.port} is held by another program (${(err as Error).message}); using a free port instead`);
+    try {
+      server = listen(0);
+    } catch (fallback) {
+      console.error(`[${stamp()}] could not listen on any port: ${(fallback as Error).message}`);
+      releaseLock();
+      process.exit(1);
+    }
   }
 
   writeJson(DAEMON_INFO_PATH, { port: server.port, token, pid: process.pid, version: VERSION }, { mode: 0o600 });

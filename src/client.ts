@@ -103,6 +103,7 @@ doctor = () => this.call<Record<string, any>>("GET", "/doctor");
   projects = () => this.call<any[]>("GET", "/projects");
   saveProjects = (projects: unknown[]) => this.call<any[]>("POST", "/projects", { projects });
   sessions = (query = "") => this.call<{ scanning: boolean; sessions: any[]; projects: string[] }>("GET", `/sessions?q=${encodeURIComponent(query)}`);
+  live = () => this.call<{ agents: any[] }>("GET", "/live");
   stats = () => this.call<Record<string, any>>("GET", "/stats");
   schedules = () => this.call<any[]>("GET", "/schedules");
   saveSchedules = (schedules: unknown[]) => this.call<any[]>("POST", "/schedules", { schedules });

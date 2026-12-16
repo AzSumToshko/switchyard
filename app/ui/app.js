@@ -19,12 +19,13 @@ const state = {
   budgetProtect: null,
   lastDraft: null,
   plans: [],
+  live: [],
 };
 
 const $ = (id) => document.getElementById(id);
 const RECENT_ROOTS = 15;
 const TUNABLE_OPTIONS = ["model", "effort", "reasoning_effort", "mode"];
-const VIEWS = [["tasks", "Tasks", "tasks"], ["history", "History", "clock"], ["schedules", "Schedules", "loop"], ["usage", "Usage", "gauge"], ["settings", "Settings", "sliders"]];
+const VIEWS = [["tasks", "Tasks", "tasks"], ["map", "Map", "graph"], ["history", "History", "clock"], ["schedules", "Schedules", "loop"], ["usage", "Usage", "gauge"], ["settings", "Settings", "sliders"]];
 const store = {
   get: (key, fallback) => { try { return JSON.parse(localStorage.getItem(key)) ?? fallback; } catch { return fallback; } },
   set: (key, value) => localStorage.setItem(key, JSON.stringify(value)),
@@ -49,6 +50,7 @@ function setView(view) {
   if (view === "settings") void renderSettings();
   if (view === "history") renderHistory();
   if (view === "schedules") void renderSchedules();
+  if (view === "map") renderMap(true);
 }
 
 function navigate(target) {
@@ -65,11 +67,13 @@ function navigate(target) {
 }
 
 let sidebarSignature = "";
+/** How many agents of this kind are working, counting the ones started outside Switchyard. */
+const working = (agent) => agent.running + outsideAgents().filter((a) => a.provider === agent.id && a.state === "working").length;
 
 function renderSidebar() {
   const active = state.tasks.filter(isActive).length;
   const limits = state.usage.filter((u) => u.windows.length).map((u) => ({ provider: u.provider, worst: u.windows.reduce((a, b) => (b.used > a.used ? b : a)), stale: u.status !== "ok" }));
-  const signature = JSON.stringify([state.view, active, state.online, state.budget, state.agents.map((a) => [a.id, a.enabled, a.available, a.running]), limits.map((l) => [l.provider, percent(l.worst.used), l.stale])]);
+  const signature = JSON.stringify([state.view, active, state.online, state.budget, state.agents.map((a) => [a.id, a.enabled, a.available, working(a)]), limits.map((l) => [l.provider, percent(l.worst.used), l.stale])]);
   if (signature === sidebarSignature) return;
   sidebarSignature = signature;
 
@@ -83,8 +87,8 @@ function renderSidebar() {
     state.agents.filter((a) => a.enabled).map((agent) =>
       h("div", { class: `side-agent ${agent.available ? "" : "off"}`, title: agent.available ? agent.description : agent.unavailableReason },
         agentMark(agent.id), h("span", { class: "truncate" }, agent.label),
-        h("span", { class: "state" }, !agent.available ? "Not installed" : agent.running ? `${agent.running} working` : "Idle"),
-        agent.running ? h("span", { class: "spinner" }) : null)),
+        h("span", { class: "state" }, working(agent) ? `${working(agent)} working` : !agent.available ? "Not installed" : "Idle"),
+        working(agent) ? h("span", { class: "spinner" }) : null)),
 
     limits.length ? h("div", { class: "side-label" }, "Limits") : null,
     limits.map(({ provider, worst, stale }) =>
@@ -1139,6 +1143,16 @@ function onState(next) {
   state.budget = Boolean(next.budget);
   if (next.setup) void openSetup();
   state.plans = next.plans ?? [];
+  state.live = next.live ?? [];
+  if (state.view === "map") renderMap();
+  // Agents working outside Switchyard are not in the task list; say that they exist and where to see them.
+  const outsideBusy = outsideAgents().filter((agent) => agent.state === "working").length;
+  const chip = $("outside-chip");
+  if (chip.dataset.count !== String(outsideBusy)) {
+    chip.dataset.count = String(outsideBusy);
+    chip.hidden = !outsideBusy;
+    fill(chip, h("span", { class: "spinner" }), `${outsideBusy} working outside Switchyard`);
+  }
   if (next.draft && next.draft.id !== state.lastDraft) {
     state.lastDraft = next.draft.id;
     void bridge.post("/draft/clear");
@@ -1168,6 +1182,7 @@ fill($("new-task"), icon("plus"), "New task");
 $("new-task").addEventListener("click", openNewTask);
 fill($("plan-task"), icon("tasks"), "Plan");
 $("plan-task").addEventListener("click", openPlan);
+$("outside-chip").addEventListener("click", () => setView("map"));
 $("search").addEventListener("input", (event) => {
   state.query = event.target.value;
   renderTree();
