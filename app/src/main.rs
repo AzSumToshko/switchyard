@@ -768,18 +768,6 @@ fn main() {
         .manage(AppState::default())
         .invoke_handler(tauri::generate_handler![api, open_main, hide_popup, autostart_get, autostart_set, open_folder, update_check, update_install, gauge_get, gauge_set, gauge_resize, open_in_editor])
         .on_window_event(|window, event| {
-            // The gauge is for when Switchyard is not on screen. While the main window is being used it
-            // would only cover part of it, and shows nothing the window does not.
-            if window.label() == "main" {
-                let hide = match event {
-                    WindowEvent::Focused(focused) => Some(*focused),
-                    WindowEvent::Destroyed | WindowEvent::CloseRequested { .. } => Some(false),
-                    _ => None,
-                };
-                if let (Some(hide), Some(gauge)) = (hide, window.app_handle().get_webview_window("gauge")) {
-                    let _ = if hide { gauge.hide() } else { gauge.show() };
-                }
-            }
             if window.label() == "gauge" {
                 if let WindowEvent::Moved(position) = event {
                     *window.app_handle().state::<AppState>().gauge_moved.lock().unwrap() = Some((position.x, position.y));

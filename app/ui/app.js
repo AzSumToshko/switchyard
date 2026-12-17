@@ -1144,7 +1144,7 @@ async function renderSettings() {
       h("div", { class: "table-box" },
         row("Start with Windows", "Opens in the notification area without a window.",
           toggle(Boolean(autostart), (value) => attempt(() => bridge.invoke("autostart_set", { enabled: value }), value ? "Switchyard will start with Windows" : "Switchyard will not start with Windows"), "Start with Windows")),
-        row("Usage gauge", "A small strip that stays on top of other windows and shows each agent's session and weekly usage, and how many agents are working. Drag it where you want it; its arrow opens Switchyard. It steps aside while this window is in use.",
+        row("Usage gauge", "A small strip that stays on top of other windows and shows each agent's session and weekly usage, and how many agents are working. Drag it where you want it; its arrow opens Switchyard.",
           toggle(Boolean(gaugeOn), (value) => attempt(() => bridge.invoke("gauge_set", { visible: value })), "Usage gauge")))),
     named(updateSection(doctor), "updates", "Updates"),
     section("maintenance", "Maintenance", "Each of these asks before it does anything.",

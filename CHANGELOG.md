@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.11.1
+
+- Fixed: the main window lost and regained focus about once a second (its shadow flickered).
+  The cause was the usage gauge hiding itself while the main window was in use, added in
+  0.10.0; that behaviour is removed and the gauge stays where it is, as before.
+
 ## 0.11.0
 
 The rest of the joint design audit (`docs/ui-audit.md`).

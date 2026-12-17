@@ -37,7 +37,7 @@ Finding numbers such as D6 or M2 refer to Codex's audit, where the reasoning is 
 | D3 | Sidebar | Group the eight destinations: (no label) Tasks, Map; "Activity": Today, History; "Automation": Schedules; "System": Usage, Cleanup, Settings. Labels use the 12px meta style, 16px above, 4px below. | **Done** |
 | D4 | Task rows, map cards, popup | One status dictionary (rule 2). A task stopped by a usage limit reads "Stopped by a usage limit" in amber, not "Done". A failed project check is a text chip, "check failed", not an unexplained red icon. | **Done** |
 | D5 | Map | Never scale below 0.85; a wider map scrolls. Text never falls under 11px. | **Done** |
-| D6 | Gauge | Hidden while the main window has focus; back when it loses focus or closes. | **Done** |
+| D6 | Gauge | Hiding the gauge while the main window has focus was tried in 0.10.0 and taken out in 0.11.1: showing and hiding it made the main window lose and regain focus about once a second. | **Open**. If tried again: never show or hide a window from a focus event; lower the gauge behind the main window without activating anything, or leave it alone. |
 | D8 | Today | Order per project: Still open, You asked, Tasks that ended, Commits. Commits show five with "Show all N". | **Done** |
 | — | Task detail | A task stopped by a usage limit shows an amber notice with one primary button, "Continue". | **Done** |
 | — | Map, outside agent dialog | A session stopped by its usage limit offers "Continue in Switchyard". | **Done** |
