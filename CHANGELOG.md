@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.7.0
+
+- Usage gauge: a small strip that stays on top of other windows and shows each agent's
+  session and weekly usage live, and how many agents are working. It can be dragged anywhere
+  and remembers its place; its arrow (or a double click) opens Switchyard. Turn it off in
+  Settings or in the tray menu.
+
 ## 0.6.2
 
 - Usage limits are read again every 30 seconds (they were read every 5 minutes while idle).

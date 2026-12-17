@@ -64,6 +64,9 @@ its own; every action goes through the daemon's local API.
 
 The sections from here on describe how it is built, for people working on it.
 
+- **Usage gauge** (`app/ui/gauge.js`): an always-on-top strip with each agent's session
+  and weekly usage and the number of working agents. Its position and whether it is shown
+  are kept in `~/.switchyard/gauge.json`.
 - **Tray icon**: left-click for the quick look (usage rings, running tasks, approve/cancel,
   a quick-task box); right-click for the menu.
 - **Main window**: the manager/worker graph, per-task detail (prompt, model, effort, mode,

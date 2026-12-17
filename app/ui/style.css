@@ -601,3 +601,25 @@ body.popup { background: var(--surface); border: 1px solid var(--line-strong); }
 .map-fact { display: grid; grid-template-columns: 112px 1fr; gap: 12px; padding: 8px 16px; min-height: 36px; align-items: start; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
 .map-fact:first-child { border-top: none; }
 .outside-chip { gap: 8px; }
+
+/* ---------- usage gauge (its own small always-on-top window) ---------- */
+html:has(body.gauge-body), body.gauge-body { background: transparent; overflow: hidden; height: auto; }
+body.gauge-body { display: block; cursor: default; user-select: none; }
+.gauge { display: inline-flex; align-items: center; gap: 12px; height: 34px; padding: 0 6px 0 12px; box-sizing: border-box; white-space: nowrap; background: var(--surface); border: 1px solid var(--line-strong); border-radius: 17px; }
+.gauge-agent { display: flex; align-items: center; gap: 6px; }
+/* Only the strip and its rows take the mouse, so a drag can start anywhere on them. */
+.gauge-agent .mark, .gauge-agent .mark *, .gauge-bar i, .gauge-work .spinner { pointer-events: none; }
+.gauge-bars { display: flex; flex-direction: column; gap: 3px; }
+.gauge-row { display: flex; align-items: center; gap: 6px; height: 10px; }
+.gauge-row .num { font-size: 10px; line-height: 10px; width: 28px; text-align: right; color: var(--text-2); }
+.gauge-row:first-child .num { color: var(--text); font-weight: 600; }
+.gauge-bar { position: relative; width: 44px; height: 4px; border-radius: 2px; background: var(--track); }
+.gauge-bar i { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 2px; background: var(--text-2); min-width: 2px; }
+.gauge-bar.warn i { background: var(--warn); }
+.gauge-bar.bad i { background: var(--bad); }
+.gauge-work { display: flex; align-items: center; gap: 4px; font-size: 12px; font-weight: 600; }
+.gauge-work .spinner { width: 10px; height: 10px; margin: 0; }
+.gauge-work.asking { color: var(--warn); }
+.gauge-empty { font-size: 12px; color: var(--text-2); }
+.gauge-open { width: 24px; height: 24px; min-height: 0; padding: 0; border-radius: 50%; border: none; background: transparent; color: var(--text-2); display: inline-flex; align-items: center; justify-content: center; }
+.gauge-open:hover { background: var(--surface-3); color: var(--text); }

@@ -1038,6 +1038,7 @@ async function renderSettings() {
   const drawProjects = () => fill(projectBox, projectBlocks(projects, config, () => dirty(), drawProjects));
   if (!config?.agents) return;
   const autostart = await bridge.invoke("autostart_get");
+  const gaugeOn = await bridge.invoke("gauge_get");
   const saveNote = h("span", { class: "help grow" }, "Changes apply to tasks started after saving.");
   const save = h("button", { class: "primary", disabled: true, onclick: async () => {
     if (!(await attempt(() => bridge.post("/projects", { projects })))) return;
@@ -1112,6 +1113,8 @@ async function renderSettings() {
         h("div", { class: "table-box" },
           h("div", { class: "set-row" }, h("div", { class: "text" }, h("h2", null, "Start with Windows"), h("p", null, "Opens in the notification area without a window.")),
             toggle(Boolean(autostart), (value) => attempt(() => bridge.invoke("autostart_set", { enabled: value })), "Start with Windows")),
+          h("div", { class: "set-row" }, h("div", { class: "text" }, h("h2", null, "Usage gauge"), h("p", null, "A small strip that stays on top of other windows and shows each agent's session and weekly usage, and how many agents are working. Drag it where you want it; its arrow opens Switchyard.")),
+            toggle(Boolean(gaugeOn), (value) => attempt(() => bridge.invoke("gauge_set", { visible: value })), "Usage gauge")),
           h("div", { class: "set-row" }, h("div", { class: "text" }, h("h2", null, "Clear finished tasks"), h("p", null, "Removes finished tasks from the list and from history. Tasks with unapplied isolated work are kept.")),
             h("button", { onclick: () => confirmAction("Clear finished tasks?", "Their history is deleted. Files the agents wrote are not touched.", "Clear", async () => { const result = await attempt(() => bridge.post("/clear")); if (result) toast(`${result.removed} removed${result.kept ? `, ${result.kept} kept with unapplied work` : ""}`); }) }, "Clear")),
           h("div", { class: "set-row" }, h("div", { class: "text" }, h("h2", null, "Stop all tasks"), h("p", null, "Stops every task that is running or queued.")),

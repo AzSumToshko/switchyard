@@ -35,6 +35,10 @@ struct AppState {
     /// When the popup was last shown. Windows often hands focus back to the taskbar's
     /// hidden-icons flyout right after a tray click; that first loss of focus is not the user leaving.
     popup_shown_at: Mutex<Option<Instant>>,
+    /// Where the usage gauge was last dragged to, until it has been written to disk.
+    gauge_moved: Mutex<Option<(i32, i32)>>,
+    /// The tray menu's tick for the gauge, kept so it follows a change made in Settings.
+    gauge_item: Mutex<Option<tauri::menu::CheckMenuItem<tauri::Wry>>>,
 }
 
 fn home_dir() -> PathBuf {
@@ -282,6 +286,110 @@ fn open_folder(path: String) -> Result<(), String> {
     std::process::Command::new("explorer").arg(dir).spawn().map(|_| ()).map_err(|e| e.to_string())
 }
 
+// ---- the usage gauge: a small strip that stays on top of everything ----
+
+const GAUGE_WIDTH: f64 = 280.0;
+const GAUGE_HEIGHT: f64 = 36.0;
+
+fn gauge_path() -> PathBuf {
+    home_dir().join("gauge.json")
+}
+
+/// What is remembered about the gauge: whether it is shown, and where.
+fn gauge_settings() -> Value {
+    std::fs::read_to_string(gauge_path())
+        .ok()
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        .filter(|value| value.is_object())
+        .unwrap_or_else(|| json!({}))
+}
+
+fn save_gauge(change: impl FnOnce(&mut Value)) {
+    let mut settings = gauge_settings();
+    change(&mut settings);
+    let _ = std::fs::create_dir_all(home_dir());
+    let _ = std::fs::write(gauge_path(), settings.to_string());
+}
+
+/// Shown unless the user turned it off.
+fn gauge_enabled() -> bool {
+    gauge_settings().get("visible").and_then(|v| v.as_bool()).unwrap_or(true)
+}
+
+/// Turns the gauge on or off. Safe to call from any thread.
+fn set_gauge(app: &AppHandle, visible: bool) {
+    save_gauge(|settings| settings["visible"] = json!(visible));
+    if let Some(item) = app.state::<AppState>().gauge_item.lock().unwrap().as_ref() {
+        let _ = item.set_checked(visible);
+    }
+    let handle = app.clone();
+    // Like every window, the gauge is only ever created on the main thread (see show_main).
+    let _ = app.run_on_main_thread(move || apply_gauge(&handle));
+}
+
+/// Makes the gauge window match the setting. Must run on the main thread.
+fn apply_gauge(app: &AppHandle) {
+    let wanted = gauge_enabled();
+    if let Some(window) = app.get_webview_window("gauge") {
+        if !wanted {
+            let _ = window.close();
+        }
+        return;
+    }
+    if !wanted {
+        return;
+    }
+    let built = WebviewWindowBuilder::new(app, "gauge", WebviewUrl::App("gauge.html".into()))
+        .title("Switchyard usage")
+        .inner_size(GAUGE_WIDTH, GAUGE_HEIGHT)
+        .decorations(false)
+        .transparent(true)
+        .shadow(false)
+        .resizable(false)
+        .skip_taskbar(true)
+        .always_on_top(true)
+        .focused(false)
+        .visible(false)
+        .build();
+    let window = match built {
+        Ok(window) => window,
+        Err(err) => {
+            eprintln!("could not open the usage gauge: {err}");
+            return;
+        }
+    };
+    // Where the user left it, if that spot is still on a screen (a monitor may have been unplugged);
+    // otherwise the bottom right corner of the main screen, just above the taskbar.
+    let settings = gauge_settings();
+    let saved = settings.get("x").and_then(|x| x.as_i64()).zip(settings.get("y").and_then(|y| y.as_i64()));
+    let on_screen = saved.filter(|(x, y)| app.monitor_from_point(*x as f64 + 20.0, *y as f64 + 10.0).ok().flatten().is_some());
+    let position = on_screen.map(|(x, y)| (x as f64, y as f64)).or_else(|| {
+        let monitor = window.primary_monitor().ok().flatten()?;
+        let area = monitor.work_area();
+        let scale = monitor.scale_factor();
+        Some((
+            area.position.x as f64 + area.size.width as f64 - (GAUGE_WIDTH + 16.0) * scale,
+            area.position.y as f64 + area.size.height as f64 - (GAUGE_HEIGHT + 12.0) * scale,
+        ))
+    });
+    if let Some((x, y)) = position {
+        let _ = window.set_position(PhysicalPosition::new(x, y));
+    }
+    let _ = window.show();
+}
+
+#[tauri::command]
+fn gauge_get() -> bool {
+    gauge_enabled()
+}
+
+/// Async so that it runs off the main thread and only queues the window work (see open_main).
+#[tauri::command]
+async fn gauge_set(app: AppHandle, visible: bool) -> bool {
+    set_gauge(&app, visible);
+    visible
+}
+
 // ---- windows ----
 
 /// Opens the main window. Safe to call from any thread.
@@ -389,12 +497,15 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     let autostart = CheckMenuItemBuilder::with_id("autostart", "Start with Windows")
         .checked(app.autolaunch().is_enabled().unwrap_or(false))
         .build(app)?;
+    let gauge = CheckMenuItemBuilder::with_id("gauge", "Show usage gauge on screen").checked(gauge_enabled()).build(app)?;
+    *app.state::<AppState>().gauge_item.lock().unwrap() = Some(gauge.clone());
     let quit = MenuItemBuilder::with_id("quit", "Quit").build(app)?;
     let menu = MenuBuilder::new(app)
         .items(&[&open, &new_task, &usage])
         .separator()
         .items(&[&refresh, &stop_all])
         .separator()
+        .item(&gauge)
         .item(&autostart)
         .item(&quit)
         .build()?;
@@ -416,6 +527,8 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
                 let _ = if launcher.is_enabled().unwrap_or(false) { launcher.disable() } else { launcher.enable() };
                 let _ = autostart_item.set_checked(launcher.is_enabled().unwrap_or(false));
             }
+            // The menu has already flipped the tick; the setting follows it.
+            "gauge" => set_gauge(app, !gauge_enabled()),
             "quit" => app.exit(0),
             _ => {}
         })
@@ -575,6 +688,13 @@ fn watch(app: AppHandle) {
                         last_tooltip = text;
                     }
                     let _ = app.emit("state", &state);
+                    // The gauge reports where it is dragged to; written here, at most once a second, not on every pixel.
+                    if let Some((x, y)) = app.state::<AppState>().gauge_moved.lock().unwrap().take() {
+                        save_gauge(|settings| {
+                            settings["x"] = json!(x);
+                            settings["y"] = json!(y);
+                        });
+                    }
                 }
                 Err(message) => {
                     failures += 1;
@@ -595,11 +715,31 @@ fn main() {
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
-        .plugin(tauri_plugin_window_state::Builder::default().with_denylist(&["popup"]).skip_initial_state("main").build())
+        .plugin(tauri_plugin_window_state::Builder::default().with_denylist(&["popup", "gauge"]).skip_initial_state("main").build())
         .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, Some(vec!["--silent"])))
         .manage(AppState::default())
-        .invoke_handler(tauri::generate_handler![api, open_main, hide_popup, autostart_get, autostart_set, open_folder, update_check, update_install])
+        .invoke_handler(tauri::generate_handler![api, open_main, hide_popup, autostart_get, autostart_set, open_folder, update_check, update_install, gauge_get, gauge_set])
         .on_window_event(|window, event| {
+            if window.label() == "gauge" {
+                if let WindowEvent::Moved(position) = event {
+                    *window.app_handle().state::<AppState>().gauge_moved.lock().unwrap() = Some((position.x, position.y));
+                }
+                // The strip sizes itself to what it shows. If that pushes it past the edge of the
+                // screen it is pulled back in, so it is never partly out of sight.
+                if let WindowEvent::Resized(size) = event {
+                    if let (Ok(position), Ok(Some(monitor))) = (window.outer_position(), window.current_monitor()) {
+                        let area = monitor.work_area();
+                        let margin = (8.0 * monitor.scale_factor()) as i32;
+                        let max_x = area.position.x + area.size.width as i32 - size.width as i32 - margin;
+                        let max_y = area.position.y + area.size.height as i32 - size.height as i32 - margin;
+                        let x = position.x.min(max_x).max(area.position.x);
+                        let y = position.y.min(max_y).max(area.position.y);
+                        if x != position.x || y != position.y {
+                            let _ = window.set_position(PhysicalPosition::new(x, y));
+                        }
+                    }
+                }
+            }
             if window.label() == "popup" {
                 if let WindowEvent::Focused(false) = event {
                     let state = window.app_handle().state::<AppState>();
@@ -622,6 +762,7 @@ fn main() {
         .setup(move |app| {
             register_toast_identity(app.handle());
             build_tray(app.handle())?;
+            apply_gauge(app.handle());
             watch(app.handle().clone());
             // A quiet look for a newer version a little after start; the user installs it from Settings.
             let handle = app.handle().clone();
