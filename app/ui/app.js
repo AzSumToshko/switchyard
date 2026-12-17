@@ -249,7 +249,7 @@ function renderTree() {
         task.worktree?.state === "active" ? h("span", { class: "flag", title: active ? "Working in an isolated copy" : "Isolated copy, waiting to be applied or discarded" }, icon("branch", 14)) : null,
         task.pipeline ? h("span", { class: "flag", title: `Review loop with ${agentName(task.pipeline.reviewer)}: ${task.pipeline.state}` }, icon("loop", 14)) : null,
         task.compareId ? h("span", { class: "flag", title: "Part of a comparison between agents" }, icon("columns", 14)) : null,
-        task.check?.status === "failed" ? h("span", { class: "flag status bad", title: "The project's check failed" }, icon("xCircle", 14)) : null,
+        task.check?.status === "failed" ? h("span", { class: "kind bad", title: `The project's check failed: ${task.check.command ?? ""}` }, "check failed") : null,
         task.status === "needs_approval" ? h("span", { class: "attention" }, "Approval needed") : null),
       agentLabel(task.agent),
       h("span", { class: "model mono truncate", title: taskModel(task) ?? "" }, taskModel(task) ?? ""),
@@ -738,8 +738,8 @@ function openNewTask(prefill) {
   const profileHelp = h("div", { class: "help" });
   const more = h("div", { class: "stack", style: { gap: "12px" } });
   const startButton = h("button", { class: "primary", onclick: () => submit() }, "Start task");
-  const kind = h("select", { "aria-label": "Kind of work", onchange: () => { form.kind = kind.value; refresh(); } }, h("option", { value: "" }, "Not specified"), kinds.map((k) => h("option", { value: k }, cap(k))));
-  const kindField = h("label", { class: "field" }, h("span", { class: "label" }, "Kind of work"), kind);
+  const kindBox = h("div", { class: "templates", role: "group", "aria-label": "Kind of work" });
+  const kindField = h("div", { class: "field" }, h("span", { class: "label" }, "Kind of work"), kindBox);
 
   /** The profile of the first folder: the deepest profile path that contains it. */
   const profileOf = (folder) => {
@@ -757,7 +757,7 @@ function openNewTask(prefill) {
 
   const useTemplate = (template) => {
     prompt.value = template.prompt;
-    if (template.kind && kinds.includes(template.kind)) kind.value = form.kind = template.kind;
+    if (template.kind && kinds.includes(template.kind)) form.kind = template.kind;
     refresh();
     prompt.focus();
     // Put the cursor on the first placeholder so it can be typed over.
@@ -782,6 +782,7 @@ function openNewTask(prefill) {
   };
 
   const refresh = () => {
+    fill(kindBox, ["", ...kinds].map((k) => h("button", { class: `template ${form.kind === k ? "on" : ""}`, "aria-pressed": form.kind === k, onclick: () => { form.kind = k; refresh(); } }, k ? cap(k) : "Not specified")));
     fill(agents,
       h("button", { class: form.agent === "auto" ? "on" : "", "aria-pressed": form.agent === "auto", onclick: () => pick("auto") }, icon("spark"), "Route automatically"),
       state.agents.filter((a) => a.enabled).map((a) =>
@@ -792,13 +793,15 @@ function openNewTask(prefill) {
       routeHelp.textContent = state.budget ? "Budget mode is on: work goes to the other agents where it can."
         : !form.kind ? "Choose the kind of work and Switchyard picks the agent that is set up for it."
         : specialist ? `${cap(form.kind)} work goes to ${specialist.label}.` : `No agent is set up for ${form.kind} work, so the default agent takes it.`;
-      fill(options, kindField);
+      fill(options);
+      options.hidden = true;
     } else {
+      options.hidden = false;
       const spent = chosen.limit && chosen.limit.used >= 0.995;
       routeHelp.textContent = form.kind && chosen.never.includes(form.kind) ? `${chosen.label} is set to never receive ${form.kind} work. Change the kind or the agent.`
         : spent ? `${chosen.label} has used up its ${chosen.limit.label.toLowerCase()} limit. The task will wait and start by itself after the reset.` : chosen.description;
       const tunable = chosen.choices.filter((c) => TUNABLE_OPTIONS.includes(c.id));
-      fill(options, kindField, tunable.length
+      fill(options, tunable.length
         ? tunable.map((choice) => {
             const fallback = chosen.defaults[choice.id];
             const select = h("select", { onchange: () => { if (select.value) form.options[choice.id] = select.value; else delete form.options[choice.id]; } },
@@ -806,7 +809,7 @@ function openNewTask(prefill) {
               choice.values.map((v) => h("option", { value: v.value }, v.name)));
             return h("label", { class: "field" }, h("span", { class: "label" }, choice.name), select);
           })
-        : h("div", { class: "help", style: { alignSelf: "end", paddingBottom: "6px" } }, `Model and effort can be chosen here once ${chosen.label} has run a task.`));
+        : h("div", { class: "help" }, `Model and effort can be chosen here once ${chosen.label} has run a task.`));
     }
 
     // Reviewer and rival default to an agent other than the one doing the work.
@@ -879,9 +882,9 @@ function openNewTask(prefill) {
     return [
       h("div", { class: "dialog-head" }, h("h1", { class: "grow", id: "dialog-title" }, "New task"), iconButton("x", "Close (Esc)", close)),
       h("div", { class: "dialog-body" },
-        prompt,
-        templates,
+        h("div", { class: "field" }, h("span", { class: "label" }, "Task"), prompt, templates),
         h("div", { class: "field" }, h("span", { class: "label" }, "Agent"), agents, routeHelp),
+        kindField,
         h("div", { class: "field" }, h("span", { class: "label" }, "Folder"), folderBox, profileHelp),
         h("datalist", { id: "recent-dirs" }, recentDirs.map((dir) => h("option", { value: dir }))),
         options,
@@ -923,8 +926,11 @@ function renderUsage(force) {
       h("div", { class: "provider-head" },
         agentMark(snapshot.provider, 20), h("h2", null, agentName(snapshot.provider)),
         snapshot.plan ? h("span", { class: "badge" }, snapshot.plan) : null,
-        h("span", { class: "grow" }),
-        h("span", { class: "muted" }, snapshot.windows.length ? `${USAGE_STATUS[snapshot.status]}${snapshot.fetchedAt ? ` · updated ${formatAgo(snapshot.fetchedAt)}` : ""}` : USAGE_STATUS[snapshot.status])),
+        // How fresh the reading is sits beside the name, in the same place for every agent.
+        h("span", { class: live ? "muted" : "status warn" }, !snapshot.windows.length ? USAGE_STATUS[snapshot.status]
+          : live ? (snapshot.fetchedAt ? `updated ${formatAgo(snapshot.fetchedAt)}` : "live")
+          : `${USAGE_STATUS[snapshot.status]}${snapshot.fetchedAt ? `, from ${formatAgo(snapshot.fetchedAt)}` : ""}`),
+        h("span", { class: "grow" })),
       snapshot.windows.map((window) => {
         const rate = pace(window);
         return h("div", { class: "limit", style: { opacity: live ? 1 : 0.7 } },
@@ -958,7 +964,18 @@ function renderUsage(force) {
   const scroll = $("page-usage").querySelector(".page-body")?.scrollTop ?? 0;
   fill($("page-usage"),
     h("header", { class: "page-head" }, h("h1", null, "Usage"), h("span", { class: "grow" }),
-      h("button", { onclick: () => attempt(async () => { state.usage = await bridge.post("/usage/refresh"); renderUsage(true); renderSidebar(); }, "Usage updated") }, icon("refresh"), "Refresh")),
+      h("button", { onclick: () => attempt(async () => {
+        const key = (u, w) => `${u.provider}:${w.id}`;
+        const before = new Map(state.usage.flatMap((u) => u.windows.map((w) => [key(u, w), percent(w.used)])));
+        state.usage = await bridge.post("/usage/refresh");
+        const moved = state.usage.flatMap((u) => u.windows.filter((w) => before.has(key(u, w)) && before.get(key(u, w)) !== percent(w.used))
+          .map((w) => `${agentName(u.provider)} ${w.label.toLowerCase()} ${before.get(key(u, w))}% to ${percent(w.used)}%`));
+        const unread = state.usage.filter((u) => u.status !== "ok" && u.windows.length).map((u) => agentName(u.provider));
+        // Say what the reading found, so a refresh that changes nothing does not look like one that did not happen.
+        toast(unread.length ? `${unread.join(" and ")} could not be read just now; showing the last reading` : moved.length ? moved.slice(0, 3).join(" · ") : "Read again: nothing has changed");
+        renderUsage(true);
+        renderSidebar();
+      }) }, icon("refresh"), "Refresh")),
     h("div", { class: "page-body padded" }, h("div", { class: "narrow" },
       h("section", null,
         h("div", { class: "section-head" },
@@ -1043,7 +1060,10 @@ async function renderSettings() {
   const projects = loadedProjects.map((project) => ({ ...project }));
   const projectBox = h("div", { class: "stack" });
   const drawProjects = () => fill(projectBox, projectBlocks(projects, config, () => dirty(), drawProjects));
-  if (!config?.agents) return;
+  if (!config?.agents) {
+    return fill(page, h("header", { class: "page-head" }, h("h1", null, "Settings")),
+      h("div", { class: "page-body padded" }, listState("error", "The settings could not be loaded", "The background service did not answer.", { label: "Try again", icon: "refresh", run: () => void renderSettings() })));
+  }
   const autostart = await bridge.invoke("autostart_get");
   const gaugeOn = await bridge.invoke("gauge_get");
   const saveNote = h("span", { class: "help grow" }, "Changes apply to tasks started after saving.");
@@ -1094,55 +1114,68 @@ async function renderSettings() {
     h("input", { type: "number", min: 1, value: config[key], oninput: (event) => { config[key] = Number(event.target.value); dirty(); } }));
 
   const scroll = page.querySelector(".page-body")?.scrollTop ?? 0;
+  const section = (id, title, text, body, actions) => h("section", { id: `set-${id}`, dataset: { title } },
+    h("div", { class: "section-head" }, h("div", { class: "grow" }, h("h2", null, title), text ? h("p", null, text) : null), actions ?? null), body);
+  const named = (node, id, title) => {
+    if (node) { node.id = `set-${id}`; node.dataset.title = title; }
+    return node;
+  };
+  const row = (title, text, control) => h("div", { class: "set-row" }, h("div", { class: "text" }, h("h2", null, title), h("p", null, text)), control);
+  const sections = [
+    section("agents", "Agents", "Who is on the roster and which kinds of work each one gets.", h("div", { class: "stack" }, agentBlocks)),
+    section("projects", "Projects", "What agents should know about each project, and how its work is checked.", projectBox),
+    section("routing", "Routing", "A task goes to the agent that was named, else by its kind, else to the default agent. An agent that has used up its limit is skipped.",
+      h("div", { class: "table-box" },
+        h("label", { class: "set-row" }, h("div", { class: "text" }, h("h2", null, "Default agent"), h("p", null, "Takes work that no agent is preferred for.")),
+          h("select", { onchange: (event) => { config.default_agent = event.target.value; dirty(); } }, Object.entries(config.agents).map(([id, a]) => h("option", { value: id, selected: id === config.default_agent }, a.label)))),
+        numberRow("max_concurrent", "Tasks at the same time", "Further tasks wait in a queue."),
+        numberRow("max_depth", "Delegation depth", "With 1, a worker cannot hand work on to another agent."),
+        numberRow("idle_minutes", "Keep idle workers for (minutes)", "A worker that stays loaded answers follow-ups sooner."),
+        numberRow("usage_refresh_seconds", "Refresh usage every (seconds)", "How often the limits are read again. At least 15. If a provider asks for a pause, Switchyard waits as long as it says."),
+        routingExtras(config, () => dirty()))),
+    section("behaviour", "Behaviour", "What Switchyard does by itself. These are saved with Save changes.",
+      h("div", { class: "table-box" },
+        row("Continue after a usage limit", "When a task stops because its agent ran out of quota, continue it in the same session once the limit has reset, without being asked.",
+          toggle(config.auto_resume !== false, (value) => { config.auto_resume = value; dirty(); }, "Continue after a usage limit")),
+        row("Tell me about agents started elsewhere", "A notification when a session you started in Zed or a terminal finishes its turn, when one of its sub-agents finishes, or when one seems stuck.",
+          toggle(config.notify_outside !== false, (value) => { config.notify_outside = value; dirty(); }, "Tell me about agents started elsewhere")))),
+    named(phoneSection(config, doctor, () => dirty()), "phone", "Phone"),
+    section("app", "App", "These take effect at once; there is nothing to save.",
+      h("div", { class: "table-box" },
+        row("Start with Windows", "Opens in the notification area without a window.",
+          toggle(Boolean(autostart), (value) => attempt(() => bridge.invoke("autostart_set", { enabled: value }), value ? "Switchyard will start with Windows" : "Switchyard will not start with Windows"), "Start with Windows")),
+        row("Usage gauge", "A small strip that stays on top of other windows and shows each agent's session and weekly usage, and how many agents are working. Drag it where you want it; its arrow opens Switchyard. It steps aside while this window is in use.",
+          toggle(Boolean(gaugeOn), (value) => attempt(() => bridge.invoke("gauge_set", { visible: value })), "Usage gauge")))),
+    named(updateSection(doctor), "updates", "Updates"),
+    section("maintenance", "Maintenance", "Each of these asks before it does anything.",
+      h("div", { class: "table-box" },
+        row("Clear finished tasks", "Removes finished tasks from the list and from history. Tasks with unapplied isolated work are kept.",
+          h("button", { onclick: () => confirmAction("Clear finished tasks?", "Their history is deleted. Files the agents wrote are not touched.", "Clear", async () => { const result = await attempt(() => bridge.post("/clear")); if (result) toast(`${result.removed} removed${result.kept ? `, ${result.kept} kept with unapplied work` : ""}`); }) }, "Clear")),
+        row("Stop all tasks", "Stops every task that is running or queued.",
+          h("button", { class: "danger", onclick: () => confirmAction("Stop all tasks?", "Every running and queued task is stopped. Work already written to disk stays.", "Stop all", () => attempt(() => bridge.post("/stop-all"), "Stopping all tasks")) }, "Stop all")),
+        row("Restart the service", "Stops all workers and starts the background service again.",
+          h("button", { onclick: () => confirmAction("Restart the service?", "Running tasks are interrupted. Use this after changing settings by hand.", "Restart", () => attempt(() => bridge.post("/shutdown"), "Restarting the service")) }, "Restart")))),
+    doctor ? section("health", "Health", "What Switchyard found on this computer.", h("div", { class: "table-box" }, healthRows(doctor)),
+      [h("button", { onclick: () => openFolder(doctor.home) }, icon("folder"), "Open data folder"), h("button", { onclick: () => renderSettings() }, icon("refresh"), "Check again")]) : null,
+  ].filter(Boolean);
+  const links = sections.map((node) => h("button", { class: "nav-item", onclick: () => node.scrollIntoView({ block: "start" }) }, node.dataset.title));
+  const body = h("div", { class: "page-body padded" }, h("div", { class: "narrow" }, sections));
+  // The list on the left shows which section is on screen.
+  const mark = () => {
+    const top = body.getBoundingClientRect().top;
+    let at = 0;
+    sections.forEach((node, index) => { if (node.getBoundingClientRect().top - top <= 64) at = index; });
+    links.forEach((link, index) => { link.classList.toggle("on", index === at); link.setAttribute("aria-current", index === at ? "true" : "false"); });
+  };
+  body.addEventListener("scroll", mark, { passive: true });
   fill(page,
     h("header", { class: "page-head" }, h("h1", null, "Settings")),
-    h("div", { class: "page-body padded" }, h("div", { class: "narrow" },
-      h("section", null,
-        h("div", { class: "section-head" }, h("div", null, h("h2", null, "Agents"), h("p", null, "Who is on the roster and which kinds of work each one gets."))),
-        h("div", { class: "stack" }, agentBlocks)),
-      h("section", null,
-        h("div", { class: "section-head" }, h("div", null, h("h2", null, "Projects"), h("p", null, "What agents should know about each project, and how its work is checked."))),
-        projectBox),
-      h("section", null,
-        h("div", { class: "section-head" }, h("div", null, h("h2", null, "Routing"), h("p", null, "A task goes to the agent that was named, else by its kind, else to the default agent. An agent that has used up its limit is skipped."))),
-        h("div", { class: "table-box" },
-          h("label", { class: "set-row" }, h("div", { class: "text" }, h("h2", null, "Default agent"), h("p", null, "Takes work that no agent is preferred for.")),
-            h("select", { onchange: (event) => { config.default_agent = event.target.value; dirty(); } }, Object.entries(config.agents).map(([id, a]) => h("option", { value: id, selected: id === config.default_agent }, a.label)))),
-          numberRow("max_concurrent", "Tasks at the same time", "Further tasks wait in a queue."),
-          numberRow("max_depth", "Delegation depth", "With 1, a worker cannot hand work on to another agent."),
-          numberRow("idle_minutes", "Keep idle workers for (minutes)", "A worker that stays loaded answers follow-ups sooner."),
-          numberRow("usage_refresh_seconds", "Refresh usage every (seconds)", "How often the limits are read again. At least 15. If a provider asks for a pause, Switchyard waits as long as it says."),
-          routingExtras(config, () => dirty()))),
-      phoneSection(config, doctor, () => dirty()),
-      updateSection(doctor),
-      h("section", null,
-        h("div", { class: "section-head" }, h("div", null, h("h2", null, "App"))),
-        h("div", { class: "table-box" },
-          h("div", { class: "set-row" }, h("div", { class: "text" }, h("h2", null, "Start with Windows"), h("p", null, "Opens in the notification area without a window.")),
-            toggle(Boolean(autostart), (value) => attempt(() => bridge.invoke("autostart_set", { enabled: value })), "Start with Windows")),
-          h("div", { class: "set-row" }, h("div", { class: "text" }, h("h2", null, "Usage gauge"), h("p", null, "A small strip that stays on top of other windows and shows each agent's session and weekly usage, and how many agents are working. Drag it where you want it; its arrow opens Switchyard.")),
-            toggle(Boolean(gaugeOn), (value) => attempt(() => bridge.invoke("gauge_set", { visible: value })), "Usage gauge")),
-          h("div", { class: "set-row" }, h("div", { class: "text" }, h("h2", null, "Tell me about agents started elsewhere"), h("p", null, "A notification when a session you started in Zed or a terminal finishes its turn, when one of its sub-agents finishes, or when one seems stuck. Applies after Save.")),
-            toggle(config.notify_outside !== false, (value) => { config.notify_outside = value; dirty(); }, "Tell me about agents started elsewhere")),
-          h("div", { class: "set-row" }, h("div", { class: "text" }, h("h2", null, "Continue after a usage limit"), h("p", null, "When a task stops because its agent ran out of quota, continue it in the same session once the limit has reset, without being asked. Applies after Save.")),
-            toggle(config.auto_resume !== false, (value) => { config.auto_resume = value; dirty(); }, "Continue after a usage limit")),
-          h("div", { class: "set-row" }, h("div", { class: "text" }, h("h2", null, "Clear finished tasks"), h("p", null, "Removes finished tasks from the list and from history. Tasks with unapplied isolated work are kept.")),
-            h("button", { onclick: () => confirmAction("Clear finished tasks?", "Their history is deleted. Files the agents wrote are not touched.", "Clear", async () => { const result = await attempt(() => bridge.post("/clear")); if (result) toast(`${result.removed} removed${result.kept ? `, ${result.kept} kept with unapplied work` : ""}`); }) }, "Clear")),
-          h("div", { class: "set-row" }, h("div", { class: "text" }, h("h2", null, "Stop all tasks"), h("p", null, "Stops every task that is running or queued.")),
-            h("button", { class: "danger", onclick: () => confirmAction("Stop all tasks?", "Every running and queued task is stopped. Work already written to disk stays.", "Stop all", () => attempt(() => bridge.post("/stop-all"), "Stopping all tasks")) }, "Stop all")),
-          h("div", { class: "set-row" }, h("div", { class: "text" }, h("h2", null, "Restart the service"), h("p", null, "Stops all workers and starts the background service again.")),
-            h("button", { onclick: () => confirmAction("Restart the service?", "Running tasks are interrupted. Use this after changing settings by hand.", "Restart", () => attempt(() => bridge.post("/shutdown"), "Restarting the service")) }, "Restart")))),
-      doctor ? h("section", null,
-        h("div", { class: "section-head" },
-          h("div", { class: "grow" }, h("h2", null, "Health"), h("p", null, "What Switchyard found on this computer.")),
-          h("button", { onclick: () => openFolder(doctor.home) }, icon("folder"), "Open data folder"),
-          h("button", { onclick: () => renderSettings() }, icon("refresh"), "Check again")),
-        h("div", { class: "table-box" }, healthRows(doctor))) : null,
-    )),
+    h("div", { class: "set-layout" }, h("nav", { class: "set-nav", "aria-label": "Settings sections" }, links), body),
     h("div", { class: "save-bar" }, saveNote, save),
   );
-  page.querySelector(".page-body").scrollTop = scroll;
+  body.scrollTop = scroll;
   drawProjects();
+  mark();
 }
 
 // ---------------- wiring ----------------

@@ -318,6 +318,46 @@ describe("the phone", () => {
     expect((await call("GET", "/api/state")).tasks.find((t: any) => t.id === id)).toMatchObject({ active: false, title: expect.any(String) });
   });
 
+  test("it follows plans and schedules, searches history, and one phone can remove itself", async () => {
+    const calls: string[] = [];
+    const schedule = { id: "s1", name: "Nightly review", enabled: true, prompt: "x", cwd: tmpdir(), agent: "auto", kind: "", isolate: false, every: "weekdays", time: "18:30", weekday: 1, hours: 4, nextRunAt: Date.now() + 3_600_000 } as any;
+    const step = (id: string, state: string) => ({ id, title: `Step ${id}`, prompt: "", kind: "", agent: "auto", dependsOn: [], state });
+    const plan = (id: string, state: string, createdAt = Date.now()) => ({ id, goal: "Ship it", projectRoot: tmpdir(), cwd: tmpdir(), createdAt, state, worktree: {}, steps: [step("a", "done"), step("b", "waiting")] }) as any;
+    const other = new Remote(hub, {
+      live: () => [], usage: () => [], alerts: () => [], digest: async () => ({ date: "", projects: [], totals: { sessions: 0, tasks: 0, commits: 0, tokens: 0 } }),
+      plans: () => [plan("p1", "ready"), plan("p2", "discarded"), plan("p3", "applied", Date.now() - 3 * 86_400_000)],
+      planAction: async (id, action) => void calls.push(`${action} ${id}`),
+      schedules: () => [schedule],
+      runSchedule: (id) => { calls.push(`run ${id}`); return { id: "t-run" } as any; },
+      setSchedule: (id, enabled) => void calls.push(`${enabled ? "resume" : "pause"} ${id}`),
+      sessions: (query) => [{ id: "a", provider: "claude", title: `found ${query}`, project: "p", turns: 2, lastAt: 1 }],
+    });
+    const ask = (method: "GET" | "POST", path: string, body: object = {}) => other.api(new URL(`http://phone${path}`), method === "POST", body) as Promise<any>;
+    const state = await ask("GET", "/api/state");
+    // A discarded plan and one applied days ago are no longer the phone's business.
+    expect(state.plans.map((p: any) => p.id)).toEqual(["p1"]);
+    expect(state.plans[0]).toMatchObject({ state: "ready", merged: 1, steps: [{ title: "Step a", state: "done" }, { title: "Step b", state: "waiting" }] });
+    expect(state.schedules[0]).toMatchObject({ name: "Nightly review", when: "Monday to Friday at 18:30", enabled: true });
+    expect(await ask("POST", "/api/schedules/s1/run")).toEqual({ id: "t-run" });
+    await ask("POST", "/api/schedules/s1/pause");
+    await ask("POST", "/api/schedules/s1/resume");
+    await expect(ask("POST", "/api/schedules/nope/run")).rejects.toThrow(/no longer exists/);
+    await ask("POST", "/api/plans/p1/apply");
+    expect(calls).toEqual(["run s1", "pause s1", "resume s1", "apply p1"]);
+    expect((await ask("GET", "/api/sessions?q=cart%20bug")).sessions[0].title).toBe("found cart bug");
+
+    // Two phones are paired; one removes itself and the other stays.
+    other.status = { url: "http://phone" };
+    const before = other.paired;
+    const first = other.redeem(other.pair().code) as { token: string };
+    const second = other.redeem(other.pair().code) as { token: string };
+    expect(other.paired).toBe(before + 2);
+    other.forget(first.token);
+    expect(other.paired).toBe(before + 1);
+    other.forget(second.token);
+    expect(other.paired).toBe(before);
+  });
+
   test("it can follow up, answer the question being shown, and apply isolated work", async () => {
     const repo = newRepo();
     const { id } = await call("POST", "/api/tasks", { prompt: "FAKE say first", cwd: (await finished(hub.create({ prompt: "FAKE say seed", cwd: repo, manager: "you" }))).cwd, isolate: true });

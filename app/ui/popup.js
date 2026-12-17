@@ -9,7 +9,17 @@ const openMain = (view) => {
   void bridge.invoke("hide_popup");
 };
 
-const lastCwd = () => localStorage.getItem("lastCwd") ?? latest.tasks.at(-1)?.cwd ?? "";
+/** The projects a quick task can start in: the ones tasks and agents have worked in, most recent first. */
+function knownProjects() {
+  const seen = new Map();
+  const add = (path, name) => { if (path && !seen.has(path.toLowerCase())) seen.set(path.toLowerCase(), { path, name: name || path.split(/[\\/]/).filter(Boolean).pop() }); };
+  let last = "";
+  try { last = JSON.parse(localStorage.getItem("lastCwd")) ?? ""; } catch { last = ""; }
+  for (const task of [...latest.tasks].sort((a, b) => b.createdAt - a.createdAt)) add(task.projectRoot ?? task.worktree?.repo ?? task.cwd, task.projectName);
+  for (const agent of latest.live ?? []) add(agent.project, agent.projectName);
+  add(last);
+  return [...seen.values()].slice(0, 20);
+}
 
 function renderLimits() {
   const providers = latest.usage.filter((u) => u.windows.length);
@@ -91,17 +101,23 @@ function render() {
     picker.dataset.ids = ids.join();
     fill(picker, ids.map((id) => h("option", { value: id }, id === "auto" ? "Automatic" : agentName(id))));
   }
-  const cwd = lastCwd();
-  $("quick-cwd").textContent = cwd ? `in ${cwd.split(/[\\/]/).filter(Boolean).pop()}` : "";
-  $("quick-cwd").title = cwd;
+  const projects = knownProjects();
+  const select = $("quick-project");
+  const key = projects.map((p) => p.path).join("|");
+  if (select.dataset.key !== key) {
+    const chosen = select.value || localStorage.getItem("quickProject") || "";
+    select.dataset.key = key;
+    fill(select, projects.length ? projects.map((p) => h("option", { value: p.path, title: p.path, selected: p.path === chosen }, `in ${p.name}`)) : h("option", { value: "" }, "Choose a folder…"));
+  }
 }
 
 async function quickStart() {
   const prompt = $("quick-prompt").value.trim();
   if (!prompt) return $("quick-prompt").focus();
-  const cwd = lastCwd();
+  const cwd = $("quick-project").value;
   // Without a known folder the full form is the right place: it has the folder picker.
   if (!cwd) return openMain("new");
+  localStorage.setItem("quickProject", cwd);
   const created = await attempt(() => bridge.post("/tasks", { prompt, cwd, manager: "you", agent: $("quick-agent").value }), "Task started");
   if (created) $("quick-prompt").value = "";
 }

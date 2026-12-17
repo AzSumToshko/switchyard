@@ -18,6 +18,8 @@ import type { LiveAgent } from "./live";
 import MOBILE from "../app/mobile/mobile.html.txt";
 import { projectName, projectRoot } from "./roots";
 import { readJson, writeJson } from "./store";
+import type { Plan } from "./plans";
+import type { Schedule } from "./schedules";
 import type { Task } from "./types";
 import type { UsageSnapshot } from "./usage";
 
@@ -100,7 +102,20 @@ export interface RemoteSources {
   resumeOutside?: (liveId: string) => Task;
   /** The project's name as the user knows it. */
   label?: (root: string, folder?: string) => string;
+  plans?: () => Plan[];
+  planAction?: (id: string, action: "apply" | "discard" | "stop") => Promise<unknown>;
+  schedules?: () => Schedule[];
+  runSchedule?: (id: string) => Task;
+  setSchedule?: (id: string, enabled: boolean) => void;
+  /** Past conversations with agents that match the words given. */
+  sessions?: (query: string) => { id: string; provider: string; title: string; project: string; turns: number; lastAt: number; match?: string }[];
 }
+
+const DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+/** When a schedule runs, in words. */
+const rhythm = (s: Schedule) => (s.every === "hours" ? `Every ${s.hours === 1 ? "hour" : `${s.hours} hours`}`
+  : `${s.every === "day" ? "Every day" : s.every === "weekdays" ? "Monday to Friday" : `Every ${DAYS[s.weekday]}`} at ${s.time}`);
+const DAY_MS = 86_400_000;
 
 /** The repository a task belongs to. */
 const taskRoot = (task: { projectRoot?: string; worktree?: { repo: string }; cwd: string }) => projectRoot(task.projectRoot ?? task.worktree?.repo ?? task.cwd);
@@ -204,6 +219,17 @@ export class Remote {
         agents: agents.map((agent) => ({ id: agent.id, label: agent.label, available: agent.available })),
         kinds: [...new Set(agents.flatMap((agent) => agent.kinds))].sort(),
         projects: this.projects(),
+        // Plans that still matter: not discarded, and applied ones only for a day.
+        plans: (this.sources.plans?.() ?? []).filter((p) => p.state !== "discarded" && (p.state !== "applied" || Date.now() - p.createdAt < DAY_MS))
+          .sort((a, b) => b.createdAt - a.createdAt).slice(0, 10).map((p) => ({
+            id: p.id, goal: short(p.goal, 300), state: p.state, note: p.note, project: this.nameOf(projectRoot(p.projectRoot)),
+            merged: p.steps.filter((s) => s.state === "done").length,
+            steps: p.steps.map((s) => ({ title: short(s.title, 120), state: s.state, note: s.note ? short(s.note, 200) : undefined, taskId: s.taskId })),
+          })),
+        schedules: (this.sources.schedules?.() ?? []).map((s) => ({
+          id: s.id, name: s.name, enabled: s.enabled, when: rhythm(s), project: this.nameOf(projectRoot(s.cwd), s.cwd),
+          nextRunAt: s.nextRunAt, lastRunAt: s.lastRunAt, lastNote: s.lastNote,
+        })),
       };
     }
     if (path === "/api/digest" && !post) return this.sources.digest(url.searchParams.get("date") ?? undefined);
@@ -234,6 +260,22 @@ export class Remote {
       return { id: this.sources.resumeOutside(String(body.id ?? "")).id };
     }
     if (path === "/api/stop-all" && post) return { stopped: await this.hub.cancelAll() };
+    if (path === "/api/sessions" && !post) return { sessions: (this.sources.sessions?.(short(url.searchParams.get("q"), 200)) ?? []).slice(0, 30) };
+    const planDo = path.match(/^\/api\/plans\/([\w-]+)\/(apply|discard|stop)$/);
+    if (planDo && post) {
+      if (!this.sources.planAction) throw new Error("Not available.");
+      await this.sources.planAction(planDo[1]!, planDo[2] as "apply" | "discard" | "stop");
+      return { ok: true };
+    }
+    // Schedules are made on the computer; from the phone they can be run once, paused and resumed.
+    const scheduleDo = path.match(/^\/api\/schedules\/([\w-]+)\/(run|pause|resume)$/);
+    if (scheduleDo && post) {
+      const [, id, verb] = scheduleDo as unknown as [string, string, string];
+      if (!this.sources.schedules?.().some((s) => s.id === id)) throw new Error("That schedule no longer exists.");
+      if (verb === "run") return { id: this.sources.runSchedule!(id).id };
+      this.sources.setSchedule!(id, verb === "resume");
+      return { ok: true };
+    }
     const action = path.match(/^\/api\/tasks\/([\w-]+)\/(permission|cancel|message|apply|discard|resume|start)$/);
     if (action && post) {
       const [, id, verb] = action as unknown as [string, string, string];
@@ -259,8 +301,19 @@ export class Remote {
     return this.sources.label?.(root, folder) ?? projectName(root);
   }
 
+  /** Forgets one phone: the one holding this token. The others stay paired. */
+  forget(token: string): void {
+    const digest = hash(token);
+    this.sessions = this.sessions.filter((session) => !sameText(session.hash, digest));
+    writeJson(SESSIONS_PATH, { sessions: this.sessions }, { mode: 0o600 });
+  }
+
+  private tokenOf(req: Request): string | undefined {
+    return req.headers.get("cookie")?.split(";").map((part) => part.trim()).find((part) => part.startsWith(`${COOKIE}=`))?.slice(COOKIE.length + 1);
+  }
+
   private known(req: Request): boolean {
-    const token = req.headers.get("cookie")?.split(";").map((part) => part.trim()).find((part) => part.startsWith(`${COOKIE}=`))?.slice(COOKIE.length + 1);
+    const token = this.tokenOf(req);
     if (!token) return false;
     const digest = hash(token);
     return this.sessions.some((session) => sameText(session.hash, digest));
@@ -303,6 +356,10 @@ export class Remote {
             return json({ error: "unauthorized" }, 401);
           }
           if (url.pathname === "/" && !post) return new Response(MOBILE, { headers: HTML });
+          if (url.pathname === "/api/unpair" && post) {
+            this.forget(this.tokenOf(req)!);
+            return json({ ok: true }, 200, { "set-cookie": `${COOKIE}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0` });
+          }
           try {
             const answer = await this.api(url, post, post ? ((await req.json().catch(() => ({}))) as any) : {});
             if (answer !== undefined) return json(answer);

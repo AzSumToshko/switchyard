@@ -2,14 +2,15 @@
 
 // ---------------- today ----------------
 
-const today = { date: "", digest: null, loading: false, open: new Set() };
+const today = { date: "", digest: null, loading: false, open: new Set(), error: "" };
 const isoDay = (time) => { const d = new Date(time); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
 const shiftDay = (date, by) => { const [y, m, d] = date.split("-").map(Number); return isoDay(new Date(y, m - 1, d + by).getTime()); };
 
 function loadToday() {
   today.loading = true;
   drawToday();
-  bridge.get(`/digest?date=${today.date}`).then((digest) => { today.digest = digest; }).catch((err) => toast(String(err.message ?? err), "error")).finally(() => { today.loading = false; drawToday(); });
+  today.error = "";
+  bridge.get(`/digest?date=${today.date}`).then((digest) => { today.digest = digest; }).catch((err) => { today.error = String(err.message ?? err); }).finally(() => { today.loading = false; drawToday(); });
 }
 
 function renderToday() {
@@ -49,10 +50,11 @@ function drawToday() {
   $("today-title").textContent = isToday ? "Today" : new Date(y, m - 1, d).toLocaleDateString([], { weekday: "long", day: "numeric", month: "long" });
   const digest = today.digest?.date === today.date ? today.digest : null;
   $("today-count").textContent = digest ? `${digest.totals.sessions} ${digest.totals.sessions === 1 ? "conversation" : "conversations"} · ${digest.totals.tasks} ${digest.totals.tasks === 1 ? "task" : "tasks"} · ${digest.totals.commits} ${digest.totals.commits === 1 ? "commit" : "commits"}${digest.totals.tokens ? ` · ${formatTokens(digest.totals.tokens)} tokens` : ""}` : "";
-  if (!digest) return fill(body, h("div", { class: "empty" }, h("p", null, today.loading ? "Putting the day together…" : "Nothing to show.")));
+  if (today.error) return fill(body, listState("error", "The day could not be put together", today.error, { label: "Try again", icon: "refresh", run: loadToday }));
+  if (!digest) return fill(body, listState("loading", "", "Putting the day together…"));
   if (!digest.projects.length) {
-    return fill(body, h("div", { class: "empty", style: { marginTop: "48px" } }, h("h2", null, isToday ? "Nothing yet today" : "Nothing that day"),
-      h("p", null, "Conversations with agents, tasks that finished and commits appear here, grouped by project.")));
+    return fill(body, listState("empty", isToday ? "Nothing yet today" : "Nothing that day", "Conversations with agents, tasks that finished and commits appear here, grouped by project.",
+      isToday ? { label: "New task", icon: "plus", run: () => { setView("tasks"); openNewTask(); } } : null));
   }
   const line = (mark, text, sub, onclick) => h("div", { class: `day-line ${onclick ? "link-row" : ""}`, onclick, role: onclick ? "button" : null, tabindex: onclick ? 0 : null },
     mark, h("span", { class: "grow truncate", title: text }, text), sub ? h("span", { class: "faint num", style: { flex: "none" } }, sub) : null);
@@ -74,17 +76,21 @@ function drawToday() {
 
 // ---------------- cleanup ----------------
 
-const cleanup = { data: null, loading: false };
+const cleanup = { data: null, loading: false, error: "", open: new Set() };
 
 /** Shows the last look at once and keeps asking while a new one is under way: looking takes a while on a busy machine. */
 function loadCleanup(fresh = false) {
   clearTimeout(cleanup.timer);
   bridge.get(`/leftovers${fresh ? "?fresh=1" : ""}`).then((data) => {
     cleanup.data = data;
+    cleanup.error = "";
     cleanup.loading = data.scanning;
     drawCleanup();
     if (data.scanning && state.view === "cleanup") cleanup.timer = setTimeout(() => loadCleanup(), 2000);
-  }).catch((err) => toast(String(err.message ?? err), "error"));
+  }).catch((err) => {
+    cleanup.error = String(err.message ?? err);
+    drawCleanup();
+  });
 }
 
 function renderCleanup() {
@@ -102,7 +108,8 @@ function drawCleanup() {
   const body = $("cleanup-body");
   if (!body) return;
   const data = cleanup.data;
-  if (!data || !data.scannedAt) return fill(body, h("div", { class: "empty" }, h("p", null, "Looking through your projects. This takes a little while when the computer is busy.")));
+  if (cleanup.error && !data?.scannedAt) return fill(body, listState("error", "Could not look through your projects", cleanup.error, { label: "Try again", icon: "refresh", run: () => loadCleanup(true) }));
+  if (!data || !data.scannedAt) return fill(body, listState("loading", "", "Looking through your projects. This takes a little while when the computer is busy."));
   const count = data.copies.length + data.servers.length;
   $("cleanup-count").textContent = `${count ? `${count} ${count === 1 ? "thing" : "things"} left behind · ` : ""}${cleanup.loading ? "looking again…" : `looked ${formatAgo(data.scannedAt)}`}`;
   const act = async (request, done) => {
@@ -121,28 +128,44 @@ function drawCleanup() {
             h("h2", null, `${server.name.replace(/\.exe$/i, "")} on port ${server.ports.join(", ")}`, server.orphan ? h("span", { class: "kind", style: { marginLeft: "8px" } }, "nothing watching it") : null),
             h("p", { class: "truncate" }, `${baseName(server.project)}${server.startedAt ? ` · started ${formatAgo(server.startedAt)}` : ""}`),
             h("p", { class: "mono truncate", title: server.command }, server.command)),
-          h("button", { class: "small danger", onclick: () => confirmAction("Stop this program?", `${server.name} (port ${server.ports.join(", ")}) and everything it started will be stopped. If you are using it, you will have to start it again.`, "Stop it",
+          h("button", { class: "small danger", onclick: () => confirmAction(`Stop ${server.name.replace(/\.exe$/i, "")} on port ${server.ports.join(", ")}?`, `${server.name} (port ${server.ports.join(", ")}) and everything it started will be stopped. If you are using it, you will have to start it again.`, "Stop it",
             () => act(() => bridge.post("/leftovers/stop", { pid: server.pid }), "Stopped")) }, icon("stop", 14), "Stop"))))
         : h("div", { class: "note" }, "None found.")),
     h("section", null,
       h("div", { class: "section-head" }, h("div", null, h("h2", null, "Working copies and branches"),
         h("p", null, "Copies of your repositories that agents worked in and that nothing uses now: sub-agents' copies under .claude/worktrees, and copies of Switchyard tasks that no longer exist. Removing one deletes its folder and its branch."))),
-      byRepo.size ? [...byRepo].map(([repo, copies]) => h("div", { class: "stack", style: { marginBottom: "16px" } },
-        h("div", { class: "row" }, h("b", null, baseName(repo)), h("span", { class: "faint mono truncate" }, repo), h("span", { class: "grow" }),
-          copies.length > 1 && copies.every((c) => !c.unmerged && !c.uncommitted) ? h("button", { class: "small", onclick: () => confirmAction(`Remove all ${copies.length}?`, "None of them holds work that is missing from your current branch.", "Remove all", async () => {
-            for (const copy of copies) await bridge.post("/leftovers/remove", { repo: copy.repo, path: copy.path, branch: copy.branch }).catch(() => {});
-            loadCleanup(true);
-          }) }, "Remove all") : null),
-        h("div", { class: "table-box" }, copies.map((copy) => {
-          const risky = copy.unmerged || copy.uncommitted;
-          const holds = [copy.unmerged ? `${copy.unmerged} ${copy.unmerged === 1 ? "commit" : "commits"} not in your current branch` : null, copy.uncommitted ? `${copy.uncommitted} uncommitted ${copy.uncommitted === 1 ? "file" : "files"}` : null].filter(Boolean).join(" and ");
-          return h("div", { class: "set-row" }, h("div", { class: "text" },
-              h("h2", { class: "mono truncate" }, copy.branch || baseName(copy.path)),
-              h("p", null, copy.origin === "claude" ? "A sub-agent's copy" : "A Switchyard task's copy", copy.path ? "" : " (branch only, its folder is gone)", copy.lastChange ? ` · last changed ${formatAgo(copy.lastChange)}` : ""),
-              h("p", { class: risky ? "status warn" : "" }, risky ? `Holds ${holds}.` : "Nothing in it that your current branch lacks.")),
+      byRepo.size ? [...byRepo].map(([repo, copies]) => {
+        const nameOf = (copy) => copy.branch || baseName(copy.path);
+        const holdsOf = (copy) => [copy.unmerged ? `${copy.unmerged} ${copy.unmerged === 1 ? "commit" : "commits"} not in your current branch` : null, copy.uncommitted ? `${copy.uncommitted} uncommitted ${copy.uncommitted === 1 ? "file" : "files"}` : null].filter(Boolean).join(" and ");
+        const remove = (copy) => bridge.post("/leftovers/remove", { repo: copy.repo, path: copy.path, branch: copy.branch });
+        const row = (copy) => {
+          const holds = holdsOf(copy);
+          return h("div", { class: "set-row compact" }, h("div", { class: "text" },
+              h("h2", { class: "mono truncate" }, nameOf(copy)),
+              // What would be lost is the one thing to read on a copy that holds work.
+              holds ? h("p", { class: "status warn" }, `Holds ${holds}.`)
+                : h("p", { class: "truncate" }, copy.origin === "claude" ? "A sub-agent's copy" : "A Switchyard task's copy", copy.path ? "" : " (branch only, its folder is gone)", copy.lastChange ? ` · last changed ${formatAgo(copy.lastChange)}` : "")),
             copy.path ? iconButton("folder", "Open the folder", () => bridge.invoke("open_folder", { path: copy.path }).catch(() => {})) : null,
-            h("button", { class: `small ${risky ? "danger" : ""}`, onclick: () => confirmAction("Remove this copy?", risky ? `It holds ${holds}. That work is deleted with it and cannot be brought back.` : "Its folder and branch are deleted. It holds nothing your current branch lacks.", "Remove",
-              () => act(() => bridge.post("/leftovers/remove", { repo: copy.repo, path: copy.path, branch: copy.branch }), "Removed")) }, "Remove"));
-        }))))
+            h("button", { class: `small ${holds ? "danger" : ""}`, onclick: () => confirmAction(`Remove ${nameOf(copy)}?`, holds ? `It holds ${holds}. That work is deleted with it and cannot be brought back.` : "Its folder and branch are deleted. It holds nothing your current branch lacks.", "Remove",
+              () => act(() => remove(copy), "Removed")) }, "Remove"));
+        };
+        // Copies that hold work are each a decision; the ones that hold nothing are one decision together.
+        const risky = copies.filter((copy) => copy.unmerged || copy.uncommitted);
+        const safe = copies.filter((copy) => !copy.unmerged && !copy.uncommitted);
+        const open = cleanup.open.has(repo);
+        return h("div", { class: "stack cleanup-repo" },
+          h("div", { class: "row" }, h("b", null, baseName(repo)), h("span", { class: "faint mono truncate" }, repo)),
+          risky.length ? h("div", { class: "table-box" }, risky.map(row)) : null,
+          safe.length ? h("div", { class: "table-box" },
+            h("div", { class: "set-row compact" }, h("div", { class: "text" },
+                h("h2", null, `${safe.length} ${safe.length === 1 ? "copy" : "copies"} with nothing to lose`),
+                h("p", { class: "truncate" }, "Everything in them is already in your current branch.")),
+              h("button", { class: "small quiet", "aria-expanded": open, onclick: () => { open ? cleanup.open.delete(repo) : cleanup.open.add(repo); drawCleanup(); } }, open ? "Hide" : "Show"),
+              h("button", { class: "small", onclick: () => confirmAction(safe.length === 1 ? `Remove ${nameOf(safe[0])}?` : `Remove ${safe.length} copies of ${baseName(repo)}?`, "Their folders and branches are deleted. None of them holds work that is missing from your current branch.", safe.length === 1 ? "Remove" : "Remove all", async () => {
+                for (const copy of safe) await remove(copy).catch(() => {});
+                loadCleanup(true);
+              }) }, safe.length === 1 ? "Remove" : "Remove all")),
+            open ? safe.map(row) : null) : null);
+      })
         : h("div", { class: "note" }, "None found.")));
 }

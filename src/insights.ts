@@ -230,7 +230,9 @@ function projectOf(cwd: string, memo: Map<string, string>): string {
   return memo.get(id)!;
 }
 
-const nameOf = (path: string) => path.split(/[\\/]/).filter(Boolean).pop() ?? path;
+const HOME_DIR = homedir().replace(/[\\/]+$/, "").toLowerCase();
+/** A folder's name; a session started in the home folder itself would otherwise be listed under the user's account name. */
+const nameOf = (path: string) => (path.replace(/[\\/]+$/, "").toLowerCase() === HOME_DIR ? "Home folder" : (path.split(/[\\/]/).filter(Boolean).pop() ?? path));
 
 /** Scans the logs and writes insights.json and sessions.json. Run as a separate process: `switchyard scan-usage`. */
 export async function scan(): Promise<Insights> {

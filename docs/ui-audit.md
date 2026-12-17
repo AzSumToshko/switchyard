@@ -35,23 +35,23 @@ Finding numbers such as D6 or M2 refer to Codex's audit, where the reasoning is 
 | D1 | Map hubs, Project column, popup, gauge | Show the project's name per rule 1. Tasks started in `api/` or in a copy list under the repository. | **Done** |
 | D2 | Tasks header | Two rows. Row 1 (56px): title, then page actions right-aligned: outside-agents chip, Plan, New task. Row 2 (48px): status tabs left; project filter and search right. Nothing may clip at the 940px minimum width. | **Done** |
 | D3 | Sidebar | Group the eight destinations: (no label) Tasks, Map; "Activity": Today, History; "Automation": Schedules; "System": Usage, Cleanup, Settings. Labels use the 12px meta style, 16px above, 4px below. | **Done** |
-| D4 | Task rows, map cards, popup | One status dictionary (rule 2). A task stopped by a usage limit reads "Stopped by a usage limit" in amber, not "Done". | **Done** for limit, map and phone. **Next**: the red "x" after a task title means "its copy was discarded"; replace it with a text chip "discarded" in the muted style. |
+| D4 | Task rows, map cards, popup | One status dictionary (rule 2). A task stopped by a usage limit reads "Stopped by a usage limit" in amber, not "Done". A failed project check is a text chip, "check failed", not an unexplained red icon. | **Done** |
 | D5 | Map | Never scale below 0.85; a wider map scrolls. Text never falls under 11px. | **Done** |
 | D6 | Gauge | Hidden while the main window has focus; back when it loses focus or closes. | **Done** |
 | D8 | Today | Order per project: Still open, You asked, Tasks that ended, Commits. Commits show five with "Show all N". | **Done** |
 | — | Task detail | A task stopped by a usage limit shows an amber notice with one primary button, "Continue". | **Done** |
 | — | Map, outside agent dialog | A session stopped by its usage limit offers "Continue in Switchyard". | **Done** |
 | — | App icon | Bold, centred symbol that reads at 16px: green three-way fork on ink. Same mark in the sidebar. | **Done** |
-| D7 | New task dialog | The prompt box needs a visible field: 1px border, 8px radius, 12px padding, label "Task" above it. Move "Start from" templates under the prompt as a single row of chips with the label on the same line. "Kind of work" becomes chips (as agent is), not a select. | **Next** |
-| D9 | History | Add a header row (Asked, Project, Prompts, Tokens, Last active) in the table-head style used on Tasks; right-align the numeric columns under their headers. Show "Home folder" instead of the user-name folder for sessions started in the home directory. | **Next** |
-| D10 | Settings | Split the long page into sections reachable from a second-level list on the left (Agents, Routing, Projects, Phone, App, Health). Settings that apply at once (gauge, start with Windows) get no Save; the rest keep the footer bar, which states how many changes are unsaved. | **Next** |
-| D11 | Cleanup | One line per copy plus a second muted line; group copies that hold nothing under a single row "5 copies with nothing to lose" with "Remove all". Copies that hold work are listed individually above them with the amber notice. The Stop and Remove confirmations name the port or branch in the title. | **Next** |
-| D12 | Schedules | A failed load must not look like "No schedules yet": show the error state with Retry. | **Next** |
-| D13 | Usage | Put the freshness ("updated 2 min ago", or "last known reading" in amber) beside each agent's name, same position for all. After Refresh, a toast says what changed or that nothing did. | **Next** |
-| D14 | Tray popup | The quick-task box must show which project it will start in, as a select of known projects, before the Start button. | **Next** |
-| D15 | Everywhere | Build the four list states (rule 7) as one helper and use it on Schedules, Settings, History, Usage, Cleanup, Today. | **Next** |
-| D16 | Custom controls | Tag inputs, the project filter and map cards need visible focus rings and arrow-key movement; every clickable row is a `button` or has `role="button"`, `tabindex="0"` and Enter/Space handlers. Minimum target 32px. | **Next** |
-| D17 | Stylesheet | Remove inline `style` attributes added in `more.js`, `today.js`, `map.js` in favour of classes; delete rules that are no longer referenced. | **Next** |
+| D7 | New task dialog | The prompt is a visible field labelled "Task" (1px border, 8px radius, 12px padding) with the "Start from" templates directly under it. "Kind of work" is a row of chips, like the agent. | **Done** (0.11.0) |
+| D9 | History | A header row (Asked, Project, Prompts, Tokens, Last active) with the numeric columns right-aligned under their headers. Sessions started in the home folder are listed under "Home folder", not the account name. | **Done** (0.11.0) |
+| D10 | Settings | Nine sections (Agents, Projects, Routing, Behaviour, Phone, App, Updates, Maintenance, Health) with a list on the left that jumps to each and shows which one is on screen. App settings, which apply at once, are separate from the ones saved with Save changes, and say so. | **Done** (0.11.0). **Next**: the save bar could say how many changes are unsaved. |
+| D11 | Cleanup | Copies that hold work are listed one by one with what would be lost in amber. Copies that hold nothing are one row per project, "N copies with nothing to lose", with Show and Remove all. Confirmations name the program and port, or the branch, in their title. | **Done** (0.11.0) |
+| D12 | Schedules | A failed load shows the error state with Try again, never "No schedules yet". | **Done** (0.11.0) |
+| D13 | Usage | Freshness sits beside each agent's name ("updated 2m ago", or "Last known reading, from 3h ago" in amber). Refresh says what changed, that nothing did, or which agent could not be read. | **Done** (0.11.0) |
+| D14 | Tray popup | The quick-task box has a select of known projects ("in opengym") beside the Start button and remembers the last choice. | **Done** (0.11.0) |
+| D15 | Everywhere | One helper, `listState()` in `common.js`, draws loading, empty and error (with Try again). Used on Schedules, Settings, History, Today and Cleanup. | **Done** (0.11.0). **Next**: a "stale" variant for data that is shown but old. |
+| D16 | Custom controls | Every row that acts as a button is reachable with Tab and answers Enter and Space (built into `h()`), with the shared focus ring. | **Done** (0.11.0). **Next**: arrow-key movement outside the task list (map cards, history rows). |
+| D17 | Stylesheet | Inline `style` attributes replaced by classes in the code touched for 0.11.0 (History, Cleanup, New task). | **Partly done**. **Next**: the remaining inline styles in `more.js`, `map.js` and `features.js`, and removing rules no longer referenced. |
 
 ## Mobile
 
@@ -68,16 +68,15 @@ Finding numbers such as D6 or M2 refer to Codex's audit, where the reasoning is 
 | M8 | Connection | When the computer cannot be reached: an amber card at the top with what to check and "Try again"; the header pill says "Not connected". | **Done** |
 | M9 | Touch | Every control at least 48 high (chips 44 with 8 spacing); the bottom bar 56. | **Done** |
 | M11 | Tokens | Same colours and radii family as the desktop; agents shown with their real marks, not a letter. | **Done** |
-| M10 | Safe areas | The Android shell owns the system-bar insets; the page must then not add its own `env(safe-area-inset-*)` padding on top. Verify on the S26 and remove one of the two. | **Next** |
-| M12 | Accessibility | Sheets need `role="dialog"` and focus moved into them; the bottom bar needs `role="tablist"`; live updates of "Needs your answer" announced with `aria-live="polite"`. | **Next** |
-| — | Missing | Plans (view progress, apply or discard), schedules (run now, pause), history search, and a way to un-pair from the phone. | **Next** |
-| — | Sticky action | On the task page the primary action should stay pinned above the bottom edge while the content scrolls. | **Next** |
+| M10 | Safe areas | Checked: the Android shell consumes the system-bar insets and pads the page itself, so the page's own `env(safe-area-inset-*)` values are zero inside the app and only apply in a browser. Nothing to remove. | **Done** (no change needed) |
+| M12 | Accessibility | Pages opened over a tab are `role="dialog"` and take focus when they open; the bottom bar is a tab list; a change in the number of things waiting is announced through a polite live region. | **Done** (0.11.0) |
+| — | Missing | In the More tab: plans (progress per step; stop, apply, discard), schedules (run now, pause, resume), history search (and a new task from an old prompt), and "Remove this phone", which un-pairs only that phone. | **Done** (0.11.0). Plans and schedules are still made on the computer only. |
+| — | Sticky action | On a task, plan or outside agent the action that applies now (Continue, Start now, Apply or Discard, Stop) is pinned at the bottom of the page. | **Done** (0.11.0) |
 
-## Order for the remaining work
+## What is still open
 
-1. D15 (the four list states) and D12, since they remove the last places where a failure looks like emptiness.
-2. D7, D14 (starting a task is the most used flow on desktop).
-3. D10 (Settings structure).
-4. D9, D11, D13, D4's chip.
-5. D16, D17, M12, M10 (accessibility and hygiene), each checkable with the keyboard alone.
-6. Mobile: sticky action, then Plans and Schedules.
+1. D17: the remaining inline styles, and dead rules in the stylesheet.
+2. D16: arrow-key movement on the map and in History.
+3. D15: a "stale" state, and D10's count of unsaved changes.
+4. Phone: making plans and schedules there, not only following them.
+5. Everything on the phone has been checked in the emulator only; a pass on the real S26 is still owed.

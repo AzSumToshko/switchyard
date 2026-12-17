@@ -2,7 +2,7 @@
 
 // ---------------- history ----------------
 
-const sessionsView = { query: "", project: "", delegated: false, result: null, timer: 0 };
+const sessionsView = { query: "", project: "", delegated: false, result: null, timer: 0, error: "" };
 
 function loadHistory() {
   const params = new URLSearchParams({ q: sessionsView.query });
@@ -10,10 +10,14 @@ function loadHistory() {
   if (sessionsView.delegated) params.set("delegated", "1");
   bridge.get(`/sessions?${params}`).then((result) => {
     sessionsView.result = result;
+    sessionsView.error = "";
     drawHistory();
     // The first scan of a month of logs takes a little while; fill in when it lands.
     if (result.scanning && !result.sessions.length && state.view === "history") setTimeout(loadHistory, 3000);
-  }).catch((err) => toast(String(err.message ?? err), "error"));
+  }).catch((err) => {
+    sessionsView.error = String(err.message ?? err);
+    drawHistory();
+  });
 }
 
 function renderHistory() {
@@ -26,10 +30,13 @@ function renderHistory() {
     } });
     fill(page,
       h("header", { class: "page-head" }, h("h1", null, "History"), h("span", { class: "faint", id: "history-count" }), h("span", { class: "grow" }),
-        h("label", { class: "row muted", style: { fontSize: "12px", cursor: "pointer" }, title: "Sessions Switchyard started are in the task list, so they are hidden here by default." },
+        h("label", { class: "row muted head-check", title: "Sessions Switchyard started are in the task list, so they are hidden here by default." },
           toggle(false, (value) => { sessionsView.delegated = value; loadHistory(); }, "Include delegated sessions"), "Include delegated"),
         h("select", { id: "history-project", class: "project-filter", "aria-label": "Project", onchange: (event) => { sessionsView.project = event.target.value; loadHistory(); } }),
-        h("div", { class: "search", style: { width: "280px" } }, icon("search"), search)),
+        h("div", { class: "search wide" }, icon("search"), search)),
+      h("div", { class: "hist-row hist-head", id: "history-head", hidden: true },
+        h("span", { class: "hist-mark" }), h("span", { class: "grow" }, "Asked"), h("span", { class: "hist-meta c-project" }, "Project"),
+        h("span", { class: "hist-meta c-num" }, "Prompts"), h("span", { class: "hist-meta c-num" }, "Tokens"), h("span", { class: "hist-meta c-when" }, "Last active")),
       h("div", { class: "page-body", id: "history-list" }));
     setTimeout(() => search.focus(), 50);
   }
@@ -39,7 +46,10 @@ function renderHistory() {
 function drawHistory() {
   const list = $("history-list");
   const result = sessionsView.result;
-  if (!list || !result) return;
+  if (!list) return;
+  $("history-head").hidden = !result?.sessions.length || Boolean(sessionsView.error);
+  if (sessionsView.error) return fill(list, listState("error", "The history could not be read", sessionsView.error, { label: "Try again", icon: "refresh", run: loadHistory }));
+  if (!result) return fill(list, listState("loading", "", "Reading your session logs…"));
   const select = $("history-project");
   const signature = result.projects.join("|");
   if (select.dataset.projects !== signature) {
@@ -54,15 +64,15 @@ function drawHistory() {
       h("p", null, result.scanning ? "The first read of a month of logs takes a moment." : sessionsView.query ? "Every word has to appear in a session's prompts or project name." : "Sessions with Claude Code and Codex from the last 30 days appear here, wherever you started them.")));
   }
   fill(list, warnings, result.sessions.map((session) =>
-    h("div", { class: "hist-row", role: "button", tabindex: 0, onclick: () => openSession(session.id), onkeydown: (event) => { if (event.key === "Enter") openSession(session.id); } },
-      agentMark(session.provider),
+    h("div", { class: "hist-row", role: "button", tabindex: 0, onclick: () => openSession(session.id) },
+      h("span", { class: "hist-mark" }, agentMark(session.provider)),
       h("div", { class: "grow" },
         h("div", { class: "truncate" }, session.title),
         session.match ? h("div", { class: "hist-match truncate" }, session.match) : null),
-      h("span", { class: "hist-meta truncate", title: session.cwd }, session.project),
-      h("span", { class: "hist-meta num", style: { width: "64px", textAlign: "right" } }, `${session.turns} ${session.turns === 1 ? "prompt" : "prompts"}`),
-      h("span", { class: "hist-meta num", style: { width: "56px", textAlign: "right" } }, formatTokens(session.tokens) || "–"),
-      h("span", { class: "hist-meta num", style: { width: "72px", textAlign: "right" }, title: new Date(session.lastAt).toLocaleString() }, formatAgo(session.lastAt)))));
+      h("span", { class: "hist-meta c-project truncate", title: session.cwd }, session.project),
+      h("span", { class: "hist-meta c-num num" }, session.turns),
+      h("span", { class: "hist-meta c-num num" }, formatTokens(session.tokens) || "–"),
+      h("span", { class: "hist-meta c-when num", title: new Date(session.lastAt).toLocaleString() }, formatAgo(session.lastAt)))));
 }
 
 async function openSession(id) {
@@ -95,7 +105,12 @@ function describeSchedule(s) {
 
 async function renderSchedules() {
   const page = $("page-schedules");
-  const schedules = await bridge.get("/schedules").catch(() => []);
+  let failed = "";
+  const schedules = await bridge.get("/schedules").catch((err) => { failed = String(err?.message ?? err); return []; });
+  if (failed) {
+    return fill(page, h("header", { class: "page-head" }, h("h1", null, "Schedules")),
+      h("div", { class: "page-body padded" }, listState("error", "The schedules could not be loaded", failed, { label: "Try again", icon: "refresh", run: () => void renderSchedules() })));
+  }
   const save = (next, message) => attempt(() => bridge.post("/schedules", { schedules: next }), message).then((ok) => { if (ok) void renderSchedules(); });
   fill(page,
     h("header", { class: "page-head" }, h("h1", null, "Schedules"), h("span", { class: "grow" }),
@@ -339,7 +354,7 @@ function phoneSection(config, doctor, dirty) {
   const live = config.remote.enabled && remote.url;
   const pairedText = remote.paired ? `${remote.paired} ${remote.paired === 1 ? "phone is" : "phones are"} paired.` : "No phone is paired yet.";
   return h("section", null,
-    h("div", { class: "section-head" }, h("div", null, h("h2", null, "Phone"), h("p", null, "Follow tasks away from the desk. The page is served on this computer's Tailscale address only. A paired phone can watch tasks, answer permission requests and stop a task; it cannot start tasks or change settings."))),
+    h("div", { class: "section-head" }, h("div", null, h("h2", null, "Phone"), h("p", null, "Follow tasks away from the desk. The page is served on this computer's Tailscale address only. A paired phone can watch agents and tasks, start a task in a project this computer already knows, continue, stop and apply work, and answer permission requests. It cannot change settings or name a folder of its own."))),
     h("div", { class: "table-box" },
       h("div", { class: "set-row" }, h("div", { class: "text" }, h("h2", null, "Phone page"),
           h("p", null, !remote.tailscale ? "Tailscale is not connected on this computer." : config.remote.enabled ? (remote.url ? `On at ${remote.url}. ${pairedText}` : remote.reason ?? "Save to turn it on.") : "Off."),

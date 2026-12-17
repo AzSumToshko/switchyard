@@ -3,6 +3,7 @@
 // somewhere else entirely. What the user thinks of as the project is the repository those all
 // belong to, so that is what tasks and agents are grouped and named by.
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 
 const cache = new Map<string, { at: number; root: string }>();
@@ -71,10 +72,11 @@ function find(folder: string): string {
   return folder;
 }
 
-/** The name people use for a project: its folder's name. */
-export const projectName = (root: string) => root.split(/[\\/]/).filter(Boolean).pop() ?? root;
-
 const same = (a: string, b: string) => a.replace(/[\\/]+$/, "").toLowerCase() === b.replace(/[\\/]+$/, "").toLowerCase();
+
+/** The name people use for a project: its folder's name. Work started in the home folder itself would otherwise carry the account's name. */
+export const projectName = (root: string) => (same(root, homedir()) ? "Home folder" : (root.split(/[\\/]/).filter(Boolean).pop() ?? root));
+
 
 /**
  * What to call the project at `root`: the name the user gave it in a project profile, if it has

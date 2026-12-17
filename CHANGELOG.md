@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.11.0
+
+The rest of the joint design audit (`docs/ui-audit.md`).
+
+- New task: the prompt is a proper field, and the kind of work is chosen with chips.
+- Settings is split into nine sections with a list on the left to reach them. Settings that
+  apply at once are apart from the ones that are saved.
+- History has column headers; sessions started in the home folder are listed as "Home folder".
+- Cleanup lists copies that hold work one by one and gathers the ones that hold nothing into
+  one row per project.
+- Usage shows how fresh each reading is beside the agent's name, and Refresh says what changed.
+- The tray popup shows, and lets you choose, the project a quick task starts in. (It used to
+  read the last folder in a form the service could not use.)
+- A page that fails to load says so and offers Try again; it no longer looks empty.
+- Rows that act as buttons can be reached and pressed with the keyboard.
+- Phone: plans (follow, stop, apply, discard), schedules (run now, pause, resume), history
+  search, "Remove this phone", and the action that applies pinned at the bottom of each page.
+
 ## 0.10.0
 
 - Projects are shown by their name everywhere: the name from a project profile, else the

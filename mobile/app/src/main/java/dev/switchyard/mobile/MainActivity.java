@@ -60,6 +60,11 @@ public class MainActivity extends Activity {
         web.setOverScrollMode(WebView.OVER_SCROLL_NEVER);
         // The pairing lives in a cookie; it has to survive the app being closed.
         CookieManager.getInstance().setAcceptCookie(true);
+        // From Android 13 on, and always for apps built for Android 16, Back is delivered through
+        // this callback; onBackPressed is no longer called, and without it Back would close the app.
+        if (android.os.Build.VERSION.SDK_INT >= 33) {
+            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::handleBack);
+        }
         web.addJavascriptInterface(new Bridge(), "SwitchyardApp");
         web.setWebViewClient(new WebViewClient() {
             @Override
@@ -131,6 +136,11 @@ public class MainActivity extends Activity {
 
     @Override
     public void onBackPressed() {
+        handleBack();
+    }
+
+    /** Back closes what is open in the page first, and leaves the app only from its first screen. */
+    private void handleBack() {
         if (offline) {
             finish();
             return;

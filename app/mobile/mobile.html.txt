@@ -41,6 +41,7 @@ h2:first-child{margin-top:8px}
 .who{flex:none;width:36px;height:36px;border-radius:10px;background:var(--press);display:flex;align-items:center;justify-content:center;color:var(--text)}
 .who svg{width:20px;height:20px;fill:currentColor}
 .who.claude{color:var(--claude)}
+.who.line svg{fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
 .btns{display:flex;gap:8px;margin-top:12px}
 button.b{flex:1;font:inherit;font-weight:600;min-height:48px;border-radius:12px;border:1px solid var(--line);background:var(--card);color:var(--text);padding:0 12px}
 button.b:active{background:var(--press)}
@@ -83,12 +84,21 @@ pre.clip{max-height:126px;overflow:hidden;-webkit-mask-image:linear-gradient(#00
 .tree .node .card{margin-bottom:0}
 .tree .node.live::before{border-top-style:dashed}
 .tree .tree{margin-left:40px}
+/* what can be done about the item on a page stays in reach at the bottom, whatever the length of the page */
+.act{display:flex;gap:8px;padding:12px 16px calc(env(safe-area-inset-bottom) + 12px);border-top:1px solid var(--line);background:var(--card)}
+.act:empty{display:none}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+.seg{flex-wrap:nowrap;overflow-x:auto;margin:8px 0 12px}
+.seg .chip{flex:none}
+.step{display:flex;gap:12px;align-items:center;min-height:48px;padding:6px 0;border-top:1px solid var(--line)}
+.step:first-child{border-top:0}
 </style>
 </head>
 <body>
 <header><h1 id="title">Now</h1><span class="pill" id="status">Connecting…</span></header>
 <main id="main"></main>
-<nav id="nav"></nav>
+<nav id="nav" role="tablist" aria-label="Sections"></nav>
+<div class="sr" id="announce" aria-live="polite"></div>
 <script>
 "use strict";
 // Switchyard on the phone. Everything shown here is the live state of the computer it is paired
@@ -121,6 +131,7 @@ const ICONS = {
   plus: "M12 5v14M5 12h14",
   gauge: "M4 17a8 8 0 1 1 16 0M12 17l4-6",
   more: "M5 12h.01M12 12h.01M19 12h.01",
+  plan: ["M9 6h11", "M9 12h11", "M9 18h11", "M4 6h.01", "M4 12h.01", "M4 18h.01"],
   folder: "M3 7.5c0-1 .8-1.8 1.8-1.8h4l2 2.3h8.4c1 0 1.8.8 1.8 1.8v7.4c0 1-.8 1.8-1.8 1.8H4.8c-1 0-1.8-.8-1.8-1.8z",
 };
 // The agents' own marks, to tell them apart at a glance. Path data from @lobehub/icons-static-svg (MIT); the marks are trademarks of their owners.
@@ -141,6 +152,11 @@ let digestDate = "";
 let busy = false;
 let expanded = {};
 let offline = false;
+let moreTab = "day";
+let query = "";
+let found = null; // history search results; null until the first search has come back
+let searchTimer = 0;
+let sheetKey = "";
 
 const api = async (method, path, body) => {
   const res = await fetch("/api" + path, { method, headers: { "content-type": "application/json" }, body: method === "POST" ? JSON.stringify(body || {}) : undefined });
@@ -177,7 +193,7 @@ function taskLine(t) {
   if (t.active) return t.activity || STATUS[t.status];
   return STATUS[t.status] + " · " + ago(t.endedAt || t.createdAt);
 }
-const taskTone = (t) => (t.status === "running" ? "working" : t.status === "failed" ? "failed" : t.status === "needs_approval" || t.limitHit || t.status === "scheduled" ? "asking" : t.active ? "" : "done");
+const taskTone = (t) => (t.status === "running" ? "working" : t.status === "failed" ? "failed" : t.status === "needs_approval" || t.limitHit || t.status === "scheduled" ? "asking" : t.status === "done" ? "done" : "");
 const liveLine = (a) => (a.state === "working" ? a.activity || "Working" : a.state === "waiting" && a.waitingFor ? "Waiting for its agents" : LIVE[a.state] || a.state);
 
 function taskCard(t, extra) {
@@ -201,12 +217,14 @@ function nowView() {
   const working = tasks.filter((t) => t.active && !t.ask);
   const sessions = state.live.filter((a) => a.kind === "session" && a.state !== "limited");
   const recent = tasks.filter((t) => !t.active && !t.limitHit).slice(0, 12);
+  const plans = state.plans.filter((p) => ["running", "blocked", "ready"].includes(p.state));
   const out = [];
   if (asking.length) out.push(el("h2", null, "Needs your answer"), asking.map((t) => el("div", { class: "card attn" },
     el("div", { class: "row" }, who(t.agent), el("div", { class: "grow" }, el("div", { class: "t" }, t.title), el("div", { class: "m" }, cap(t.agent) + " asks to: " + t.ask))),
     el("div", { class: "btns" },
       el("button", { class: "b no", onclick: () => act("POST", `/tasks/${t.id}/permission`, { allow: false, ask: t.askId }, "Denied") }, "Deny"),
       el("button", { class: "b go", onclick: () => act("POST", `/tasks/${t.id}/permission`, { allow: true, ask: t.askId }, "Allowed") }, "Allow")))));
+  if (plans.length) out.push(el("h2", null, "Plans"), plans.map(planCard));
   if (stopped.length) out.push(el("h2", null, "Stopped by a usage limit"), stopped.map((x) => (x.provider ? liveCard(x, x.project) : taskCard(x, x.project))));
   if (working.length || sessions.length) out.push(el("h2", null, "Working now"), working.map((t) => taskCard(t, t.project)), sessions.map((a) => {
     const kids = state.live.filter((k) => k.parentId === a.id && k.state === "working").length;
@@ -260,35 +278,41 @@ function clip(key, text) {
   const box = el("pre", { class: long && !expanded[key] ? "clip" : "" }, text);
   return long ? [box, el("button", { class: "more", onclick: () => { expanded[key] = !expanded[key]; render(); } }, expanded[key] ? "Show less" : "Show all")] : box;
 }
-function sheet(title, parts) {
+function sheet(title, parts, actions) {
   const close = () => { open = null; render(); };
   const body = el("main");
-  body.append(...parts.flat(Infinity).filter(Boolean));
-  return el("div", { class: "sheet" }, el("header", null, el("button", { class: "back", "aria-label": "Back", onclick: close }, "‹"), el("h1", { class: "one" }, title)), body);
+  body.append(...[parts].flat(Infinity).filter(Boolean));
+  const bar = el("div", { class: "act" });
+  bar.append(...[actions].flat(Infinity).filter(Boolean));
+  return el("div", { class: "sheet", role: "dialog", "aria-modal": "true", "aria-label": title },
+    el("header", null, el("button", { class: "back", "aria-label": "Back", onclick: close }, "‹"), el("h1", { class: "one" }, title)), body, bar);
 }
 function taskSheet() {
   const t = open;
   if (t.loading) return sheet("Task", [el("div", { class: "empty" }, "Loading…")]);
   const active = ["queued", "scheduled", "running", "needs_approval"].includes(t.status);
-  const again = (done) => (result) => { if (result !== undefined) openTask(t.id); };
-  const follow = el("textarea", { placeholder: "Send a follow-up to " + cap(t.agent), style: { minHeight: "96px" } });
+  const again = () => (result) => { if (result !== undefined) openTask(t.id); };
+  const follow = el("textarea", { placeholder: "Send a follow-up to " + cap(t.agent), "aria-label": "Follow-up", style: { minHeight: "96px" } });
+  const waitingCopy = t.worktree && t.worktree.state === "active" && !active;
+  const stop = el("button", { class: "b no", onclick: () => confirm("Stop this task?") && act("POST", `/tasks/${t.id}/cancel`, {}, "Stopping").then(again()) }, "Stop task");
+  // The one thing that can be done about the task now, pinned at the bottom.
+  const actions = t.canResume ? el("button", { class: "b go", onclick: () => act("POST", `/tasks/${t.id}/resume`, {}, "Continuing").then(again()) }, "Continue the work")
+    : t.status === "scheduled" ? [stop, el("button", { class: "b go", onclick: () => act("POST", `/tasks/${t.id}/start`, {}, "Starting now").then(again()) }, "Start now")]
+    : waitingCopy ? [
+        el("button", { class: "b no", onclick: () => confirm("Discard this work? It cannot be brought back.") && act("POST", `/tasks/${t.id}/discard`, {}, "Discarded").then(again()) }, "Discard"),
+        el("button", { class: "b go", onclick: () => act("POST", `/tasks/${t.id}/apply`, {}, "Applied to the project").then(again()) }, "Apply to project")]
+    : active ? stop : null;
   return sheet(t.title || "Task", [
     el("div", { class: "card" }, el("div", { class: "row" }, who(t.agent), el("div", { class: "grow" }, el("div", { class: "t" }, t.status === "scheduled" ? t.scheduledReason || "Waiting to start" : t.limitHit && !active ? "Stopped by a usage limit" : STATUS[t.status] || t.status), el("div", { class: "m" }, [cap(t.agent), t.project, t.kind, t.runAt ? "starts in " + span(t.runAt - Date.now()) : ""].filter(Boolean).join(" · "))))),
-    t.canResume ? el("div", { class: "card attn" }, el("div", { class: "t" }, cap(t.agent) + " ran out of quota before it finished"), el("div", { class: "m" }, "Continue it in the same session. If the limit has not reset yet, it waits and continues by itself."),
-      el("div", { class: "btns" }, el("button", { class: "b go", onclick: () => act("POST", `/tasks/${t.id}/resume`, {}, "Continuing").then(again()) }, "Continue the work"))) : null,
-    t.status === "scheduled" ? el("div", { class: "btns", style: { marginTop: 0, marginBottom: "8px" } }, el("button", { class: "b", onclick: () => act("POST", `/tasks/${t.id}/start`, {}, "Starting now").then(again()) }, "Start now")) : null,
+    t.canResume ? el("div", { class: "card attn" }, el("div", { class: "t" }, cap(t.agent) + " ran out of quota before it finished"), el("div", { class: "m" }, "Continue it in the same session. If the limit has not reset yet, it waits and continues by itself.")) : null,
     t.error ? el("div", { class: "card" }, el("div", { class: "t bad" }, "Error"), el("div", { class: "m" }, t.error)) : null,
     t.check ? el("div", { class: "card" }, el("div", { class: "t " + (t.check.status === "passed" ? "okc" : "bad") }, "Check " + t.check.status), el("div", { class: "m" }, t.check.command)) : null,
-    t.worktree ? el("div", { class: "card" }, el("div", { class: "t" }, t.worktree.state === "active" ? "Work waiting in an isolated copy" : "Isolated copy " + t.worktree.state), el("div", { class: "m" }, t.worktree.summary || ""),
-      t.worktree.state === "active" && !active ? el("div", { class: "btns" },
-        el("button", { class: "b no", onclick: () => confirm("Discard this work? It cannot be brought back.") && act("POST", `/tasks/${t.id}/discard`, {}, "Discarded").then(again()) }, "Discard"),
-        el("button", { class: "b go", onclick: () => act("POST", `/tasks/${t.id}/apply`, {}, "Applied to the project").then(again()) }, "Apply to project")) : null) : null,
+    t.worktree ? el("div", { class: "card" + (waitingCopy ? " attn" : "") }, el("div", { class: "t" }, t.worktree.state === "active" ? "Work waiting in an isolated copy" : "Isolated copy " + t.worktree.state), el("div", { class: "m" }, t.worktree.summary || "")) : null,
     t.output ? [el("h2", null, "Answer"), el("div", { class: "card" }, clip("out" + t.id, t.output))] : null,
     el("h2", null, "Asked"), el("div", { class: "card" }, clip("ask" + t.id, t.prompt)),
     t.log.length ? [el("h2", null, "Activity"), el("div", { class: "card" }, t.log.slice(-12).map((entry) => el("div", { class: "line one" }, entry.text)))] : null,
-    active ? el("div", { class: "btns" }, el("button", { class: "b no", onclick: () => confirm("Stop this task?") && act("POST", `/tasks/${t.id}/cancel`, {}, "Stopping").then(again()) }, "Stop task")) : null,
-    !active && t.canMessage ? [el("h2", null, "Follow up"), follow, el("div", { class: "btns" }, el("button", { class: "b go", onclick: () => follow.value.trim() ? act("POST", `/tasks/${t.id}/message`, { text: follow.value }, "Sent").then(again()) : toast("Write the message first.") }, "Send"))] : null,
-  ]);
+    !active && t.canMessage ? [el("h2", null, "Follow up"), follow, el("div", { class: "btns" }, el("button", { class: "b", onclick: () => follow.value.trim() ? act("POST", `/tasks/${t.id}/message`, { text: follow.value }, "Sent").then(again()) : toast("Write the message first.") }, "Send"))] : null,
+  ], actions);
 }
 function liveSheet() {
   const a = state.live.find((x) => x.id === open.id);
@@ -297,12 +321,48 @@ function liveSheet() {
   const fact = (label, value) => (value ? el("div", { class: "fact" }, el("span", null, label), el("span", null, value)) : null);
   return sheet(a.title, [
     el("div", { class: "card" + (a.state === "limited" ? " attn" : "") }, el("div", { class: "row" }, who(a.provider), el("div", { class: "grow" }, el("div", { class: "t" }, liveLine(a)), el("div", { class: "m" }, [cap(a.provider), a.kind === "subagent" ? "sub-agent" : a.source === "terminal" ? "started in a terminal" : "started in Zed"].join(" · ")))),
-      a.note ? el("div", { class: "m", style: { marginTop: "8px" } }, a.note) : null,
-      a.state === "limited" ? el("div", { class: "btns" }, el("button", { class: "b go", onclick: async () => { const made = await act("POST", "/live/resume", { id: a.id }, "It will continue as a task"); if (made?.id) openTask(made.id); } }, "Continue it from here")) : null),
+      a.note ? el("div", { class: "m", style: { marginTop: "8px" } }, a.note) : null),
     a.state === "limited" ? el("div", { class: "m", style: { margin: "4px 4px 12px" } }, "Continuing picks the same session up as a Switchyard task. If the limit has not reset yet, it waits and starts by itself.") : el("div", { class: "m", style: { margin: "4px 4px 12px" } }, "This agent was not started by Switchyard, so it can be watched here but not stopped or messaged."),
     el("div", { class: "card" }, fact("Project", a.project), fact("Doing", a.activity), fact("Used", tokens(a.tokens)), fact("Last active", ago(a.lastAt))),
     kids.length ? [el("h2", null, "Agents it started"), kids.map((k) => liveCard(k))] : null,
-  ]);
+  ], a.state === "limited" ? el("button", { class: "b go", onclick: async () => { const made = await act("POST", "/live/resume", { id: a.id }, "It will continue as a task"); if (made?.id) openTask(made.id); } }, "Continue it from here") : null);
+}
+
+// ---- plans ----
+const PLAN = { running: "Running", blocked: "Needs attention", ready: "Ready to apply", stopped: "Stopped", applied: "Applied" };
+const STEP = { waiting: "Waiting", running: "Working", done: "Merged", failed: "Failed", conflict: "Did not merge" };
+const stepTone = { waiting: "", running: "working", done: "done", failed: "failed", conflict: "asking" };
+function planCard(p) {
+  const needs = p.state === "ready" || p.state === "blocked";
+  return el("div", { class: "card tap" + (needs ? " attn" : ""), role: "button", tabindex: 0, onclick: () => { open = { kind: "plan", id: p.id }; render(); } },
+    el("div", { class: "row" }, el("span", { class: "who line" }, svg(ICONS.plan)),
+      el("div", { class: "grow" }, el("div", { class: "t one" }, p.goal), el("div", { class: "m one" }, [p.project, PLAN[p.state] || p.state, p.merged + " of " + p.steps.length + " merged"].join(" · "))),
+      el("span", { class: "dot " + (p.state === "running" ? "working" : needs ? "asking" : p.state === "applied" ? "done" : "") })));
+}
+function planSheet() {
+  const p = state.plans.find((x) => x.id === open.id);
+  if (!p) { open = null; return null; }
+  const run = (action, done) => act("POST", `/plans/${p.id}/${action}`, {}, done);
+  const actions = [
+    p.state !== "applied" ? el("button", { class: "b no", onclick: () => confirm("Discard this plan? Everything its steps wrote is deleted. Your project is not touched.") && run("discard", "Plan discarded") }, "Discard") : null,
+    p.state === "running" ? el("button", { class: "b", onclick: () => run("stop", "Plan stopped") }, "Stop") : null,
+    p.state === "ready" ? el("button", { class: "b go", onclick: () => run("apply", "Applied to " + p.project) }, "Apply to project")
+      : (p.state === "blocked" || p.state === "stopped") && p.merged ? el("button", { class: "b go", onclick: () => confirm(p.merged + " of " + p.steps.length + " steps are merged. Only those are added to " + p.project + "; the rest are dropped.") && run("apply", "Applied to " + p.project) }, "Apply what is merged") : null];
+  return sheet("Plan", [
+    el("div", { class: "card" + (p.state === "ready" || p.state === "blocked" ? " attn" : "") }, el("div", { class: "t" }, PLAN[p.state] || p.state), el("div", { class: "m" }, p.project + " · " + p.merged + " of " + p.steps.length + " steps merged"), p.note ? el("div", { class: "m", style: { marginTop: "8px" } }, p.note) : null),
+    el("h2", null, "Goal"), el("div", { class: "card" }, clip("goal" + p.id, p.goal)),
+    el("h2", null, "Steps"), el("div", { class: "card" }, p.steps.map((s, index) => el("div", { class: "step", role: s.taskId ? "button" : null, tabindex: s.taskId ? 0 : null, onclick: s.taskId ? () => openTask(s.taskId) : null },
+      el("span", { class: "dot " + stepTone[s.state] }), el("div", { class: "grow" }, el("div", { class: "t" }, (index + 1) + ". " + s.title), el("div", { class: "m" }, s.note || STEP[s.state] || s.state))))),
+  ], actions);
+}
+function sessionSheet() {
+  const s = open;
+  const fact = (label, value) => (value ? el("div", { class: "fact" }, el("span", null, label), el("span", null, value)) : null);
+  return sheet("Conversation", [
+    el("div", { class: "card" }, el("div", { class: "row" }, who(s.provider), el("div", { class: "grow t" }, s.title))),
+    el("div", { class: "card" }, fact("Agent", cap(s.provider)), fact("Project", s.project), fact("Prompts", String(s.turns)), fact("Last active", ago(s.lastAt))),
+    s.match ? [el("h2", null, "Where it matched"), el("div", { class: "card" }, el("div", { class: "m" }, s.match))] : null,
+  ], el("button", { class: "b go", onclick: () => { draft.prompt = s.title; go("new"); } }, "New task from this prompt"));
 }
 
 // ---- new task ----
@@ -349,17 +409,13 @@ async function loadDigest(date) {
   try { digest = await api("GET", "/digest?date=" + date); } catch (err) { toast(err.message); }
   render(true);
 }
-function moreView() {
+function dayView() {
   if (!digestDate) { loadDigest(isoDay(Date.now())); return el("div", { class: "empty" }, "Putting the day together…"); }
   const shift = (by) => { const [y, m, d] = digestDate.split("-").map(Number); loadDigest(isoDay(new Date(y, m - 1, d + by).getTime())); };
   const today = digestDate === isoDay(Date.now());
   const head = el("div", { class: "row", style: { margin: "8px 0" } }, el("button", { class: "chip", "aria-label": "The day before", onclick: () => shift(-1) }, "‹"), el("div", { class: "grow t", style: { textAlign: "center" } }, today ? "Today" : digestDate), el("button", { class: "chip", "aria-label": "The day after", disabled: today, onclick: () => shift(1) }, "›"));
-  const working = state.tasks.filter((t) => t.active).length;
-  const foot = [el("h2", null, "Controls"),
-    el("div", { class: "btns", style: { marginTop: 0 } }, el("button", { class: "b no", disabled: !working, onclick: () => confirm("Stop every running and queued task?") && act("POST", "/stop-all", {}, "Stopping all tasks") }, working ? "Stop all " + working + " tasks" : "No tasks to stop")),
-    el("div", { class: "m", style: { margin: "16px 4px" } }, "Settings, schedules, plans and cleanup are on the computer. To remove this phone, use Settings, Phone there.")];
-  if (!digest) return [head, el("div", { class: "empty" }, "Putting the day together…"), foot];
-  if (!digest.projects.length) return [head, el("div", { class: "empty" }, "Nothing that day."), foot];
+  if (!digest) return [head, el("div", { class: "empty" }, "Putting the day together…")];
+  if (!digest.projects.length) return [head, el("div", { class: "empty" }, "Nothing that day.")];
   return [head, digest.projects.map((p) => {
     const key = "commits" + p.name + digestDate;
     const commits = expanded[key] ? p.commits : p.commits.slice(0, 4);
@@ -372,23 +428,86 @@ function moreView() {
       p.commits.length ? el("div", { class: "card" }, el("div", { class: "m", style: { marginBottom: "8px" } }, p.commits.length + (p.commits.length === 1 ? " commit" : " commits")),
         commits.map((c) => el("div", { class: "line one" }, c.subject)),
         p.commits.length > 4 ? el("button", { class: "more", onclick: () => { expanded[key] = !expanded[key]; render(true); } }, expanded[key] ? "Show fewer" : "Show all " + p.commits.length) : null) : null];
-  }), foot];
+  })];
+}
+function plansView() {
+  if (!state.plans.length) return el("div", { class: "empty" }, el("div", { class: "t" }, "No plans"), el("div", { class: "m", style: { marginTop: "8px" } }, "A plan breaks a larger goal into steps for several agents. Plans are made on the computer; here you can follow them, and apply or discard the result."));
+  return state.plans.map(planCard);
+}
+function schedulesView() {
+  if (!state.schedules.length) return el("div", { class: "empty" }, el("div", { class: "t" }, "No schedules"), el("div", { class: "m", style: { marginTop: "8px" } }, "A schedule starts a task on a rhythm. Schedules are made on the computer; here you can run one now, or pause it."));
+  return state.schedules.map((s) => el("div", { class: "card" },
+    el("div", { class: "t" }, s.name), el("div", { class: "m" }, s.when + " · " + s.project),
+    el("div", { class: "m" }, [s.enabled ? "Next run in " + span(s.nextRunAt - Date.now()) : "Paused", s.lastNote || (s.lastRunAt ? "last ran " + ago(s.lastRunAt) : "")].filter(Boolean).join(" · ")),
+    el("div", { class: "btns" },
+      el("button", { class: "b", onclick: () => act("POST", `/schedules/${s.id}/${s.enabled ? "pause" : "resume"}`, {}, s.enabled ? "Paused" : "Resumed") }, s.enabled ? "Pause" : "Resume"),
+      el("button", { class: "b go", onclick: async () => { const made = await act("POST", `/schedules/${s.id}/run`, {}, "Started"); if (made?.id) openTask(made.id); } }, "Run now"))));
+}
+function foundNodes() {
+  if (found === null) return [el("div", { class: "empty" }, "Searching…")];
+  if (!found.length) return [el("div", { class: "empty" }, query.trim() ? "No conversation matches. Every word has to appear in what you asked or in the project's name." : "No conversations in the last 30 days.")];
+  return found.map((s) => el("div", { class: "card tap", role: "button", tabindex: 0, onclick: () => { open = { kind: "session", ...s }; render(); } },
+    el("div", { class: "row" }, who(s.provider), el("div", { class: "grow" }, el("div", { class: "t one" }, s.title), el("div", { class: "m one" }, [s.project, s.turns + (s.turns === 1 ? " prompt" : " prompts"), ago(s.lastAt)].join(" · "))))));
+}
+async function search() {
+  try { found = (await api("GET", "/sessions?q=" + encodeURIComponent(query))).sessions; } catch (err) { found = []; toast(err.message); }
+  // Only the results are replaced: redrawing the field would take the keyboard away mid-word.
+  $("found")?.replaceChildren(...foundNodes());
+}
+function historyView() {
+  if (found === null) search();
+  const box = el("div", { id: "found", style: { marginTop: "12px" } });
+  box.append(...foundNodes());
+  return [el("input", { type: "search", placeholder: "Search what you asked", value: query, "aria-label": "Search past conversations", autocomplete: "off", oninput: (e) => { query = e.target.value; clearTimeout(searchTimer); searchTimer = setTimeout(search, 300); } }), box];
+}
+function moreView() {
+  const needs = state.plans.filter((p) => p.state === "ready" || p.state === "blocked").length;
+  const tabs = el("div", { class: "chips seg", role: "tablist", "aria-label": "More" }, [["day", "Day"], ["plans", needs ? "Plans (" + needs + ")" : "Plans"], ["schedules", "Schedules"], ["history", "History"]].map(([id, label]) =>
+    el("button", { class: "chip" + (moreTab === id ? " on" : ""), role: "tab", "aria-selected": String(moreTab === id), onclick: () => { moreTab = id; render(true); $("main").scrollTop = 0; } }, label)));
+  const working = state.tasks.filter((t) => t.active).length;
+  const controls = [el("h2", null, "Controls"),
+    el("div", { class: "btns", style: { marginTop: 0 } }, el("button", { class: "b no", disabled: !working, onclick: () => confirm("Stop every running and queued task?") && act("POST", "/stop-all", {}, "Stopping all tasks") }, working ? "Stop all " + working + " tasks" : "No tasks to stop")),
+    el("div", { class: "btns" }, el("button", { class: "b", onclick: async () => {
+      if (!confirm("Remove this phone? It has to be paired again from the computer before it can open Switchyard.")) return;
+      try { await api("POST", "/unpair"); } catch (err) { return toast(err.message); }
+      location.replace("/pair");
+    } }, "Remove this phone")),
+    el("div", { class: "m", style: { margin: "16px 4px" } }, "Settings, cleanup, and making plans and schedules are on the computer.")];
+  return [tabs, moreTab === "day" ? dayView() : moreTab === "plans" ? plansView() : moreTab === "schedules" ? schedulesView() : historyView(), moreTab === "day" || moreTab === "plans" ? controls : null];
 }
 
 // ---- shell ----
-const TABS = [["now", "Now", "now"], ["map", "Map", "map"], ["new", "New task", "plus"], ["usage", "Usage", "gauge"], ["more", "Day", "more"]];
-const TITLES = { now: "Now", map: "Map", new: "New task", usage: "Usage", more: "Day and controls" };
+const TABS = [["now", "Now", "now"], ["map", "Map", "map"], ["new", "New task", "plus"], ["usage", "Usage", "gauge"], ["more", "More", "more"]];
+const TITLES = { now: "Now", map: "Map", new: "New task", usage: "Usage", more: "More" };
 let signature = "";
 function go(next) { tab = next; open = null; signature = ""; render(); $("main").scrollTop = 0; }
 function render(force) {
   if (!state) return;
-  const waiting = state.tasks.filter((t) => t.ask).length + state.tasks.filter((t) => t.limitHit && !t.active).length + state.live.filter((a) => a.state === "limited" && a.kind === "session").length;
-  $("nav").replaceChildren(...TABS.map(([id, label, glyph]) => el("button", { class: tab === id ? "on" : "", "aria-current": tab === id ? "page" : null, onclick: () => go(id) }, svg(ICONS[glyph]), label, id === "now" && waiting ? el("span", { class: "badge" }, waiting) : null)));
+  const waiting = state.tasks.filter((t) => t.ask).length + state.tasks.filter((t) => t.limitHit && !t.active).length + state.live.filter((a) => a.state === "limited" && a.kind === "session").length + state.plans.filter((p) => p.state === "ready" || p.state === "blocked").length;
+  $("nav").replaceChildren(...TABS.map(([id, label, glyph]) => el("button", { class: tab === id ? "on" : "", role: "tab", "aria-selected": String(tab === id), onclick: () => go(id) }, svg(ICONS[glyph]), label, id === "now" && waiting ? el("span", { class: "badge" }, waiting) : null)));
   $("title").textContent = TITLES[tab];
-  document.querySelector(".sheet")?.remove();
-  if (open) { const view = open.kind === "live" ? liveSheet() : taskSheet(); if (view) return void document.body.append(view); }
+  // Said aloud by a screen reader when the number of things waiting changes.
+  const said = waiting ? waiting + (waiting === 1 ? " thing needs you" : " things need you") : "";
+  if ($("announce").textContent !== said) $("announce").textContent = said;
+  // A page that is redrawn because its content changed keeps its place.
+  const old = document.querySelector(".sheet");
+  const key = open ? open.kind + ":" + open.id : "";
+  const place = old && key === sheetKey ? old.querySelector("main").scrollTop : 0;
+  old?.remove();
+  if (open) {
+    const view = open.kind === "live" ? liveSheet() : open.kind === "plan" ? planSheet() : open.kind === "session" ? sessionSheet() : taskSheet();
+    if (view) {
+      document.body.append(view);
+      view.querySelector("main").scrollTop = place;
+      // Focus moves into a page when it opens, not each time it is redrawn.
+      if (key !== sheetKey) view.querySelector(".back").focus();
+      sheetKey = key;
+      return;
+    }
+  }
+  sheetKey = "";
   // Typing in the new-task form must not be interrupted by a refresh; the other tabs redraw only when something changed.
-  const next = tab === "new" ? "new" + JSON.stringify([draft.cwd, draft.agent, draft.kind, draft.isolate, draft.more, state.projects.length]) : tab + JSON.stringify(tab === "more" ? [digestDate, Boolean(digest), expanded, state.tasks.filter((t) => t.active).length] : state);
+  const next = tab === "new" ? "new" + JSON.stringify([draft.cwd, draft.agent, draft.kind, draft.isolate, draft.more, state.projects.length]) : tab + JSON.stringify(tab === "more" ? [moreTab, digestDate, Boolean(digest), expanded, state.tasks.filter((t) => t.active).length, moreTab === "plans" ? state.plans : moreTab === "schedules" ? state.schedules : 0] : state);
   if (next === signature && !force) return;
   signature = next;
   const scroll = $("main").scrollTop;
@@ -404,7 +523,7 @@ async function load() {
     $("status").textContent = working ? working + " working" : "Idle";
     $("status").className = "pill";
     if (offline) { offline = false; signature = ""; }
-    if (!open || open.kind === "live") render();
+    if (!open || open.kind !== "task") render();
   } catch (err) {
     $("status").textContent = "Not connected";
     $("status").className = "pill off";

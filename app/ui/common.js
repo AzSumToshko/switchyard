@@ -66,7 +66,29 @@ function h(tag, props, ...children) {
     if (child == null || child === false) continue;
     el.append(child instanceof Node ? child : document.createTextNode(String(child)));
   }
+  // A row that acts as a button can be reached with Tab and answers Enter and Space like one, unless it handles keys itself.
+  if (props?.role === "button" && props.onclick && !props.onkeydown) {
+    if (!el.hasAttribute("tabindex")) el.tabIndex = 0;
+    el.addEventListener("keydown", (event) => {
+      if (event.target !== el || (event.key !== "Enter" && event.key !== " ")) return;
+      event.preventDefault();
+      el.click();
+    });
+  }
   return el;
+}
+
+/**
+ * What a list shows when it has no rows to show: it is loading, it is empty, or loading it
+ * failed. One look for each on every page, so a failure never passes for an empty list.
+ * `action` is { label, run, icon? }.
+ */
+function listState(kind, title, text, action) {
+  return h("div", { class: `empty state-${kind}`, role: kind === "error" ? "alert" : "status" },
+    kind === "loading" ? h("span", { class: "spinner" }) : kind === "error" ? h("span", { class: "status bad" }, icon("alert", 20)) : null,
+    title ? h("h2", null, title) : null,
+    text ? h("p", null, text) : null,
+    action ? h("div", { class: "row" }, h("button", { class: kind === "empty" ? "primary" : "", onclick: action.run }, action.icon ? icon(action.icon, 14) : null, action.label)) : null);
 }
 
 /** replaceChildren that skips empty slots; the native one would print "null". */

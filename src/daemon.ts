@@ -22,7 +22,7 @@ import { UsageService } from "./usage";
 const MAX_WAIT_MS = 15 * 60_000;
 const MAX_LOG_BYTES = 2 * 1024 * 1024;
 const MAX_BODY_BYTES = 2 * 1024 * 1024;
-export const VERSION = "0.10.0";
+export const VERSION = "0.11.0";
 
 /** Keeps one previous log and starts a fresh one, so the log cannot grow without bound. */
 function rotateLog(): void {
@@ -194,6 +194,12 @@ function serve(): void {
   const remote = new Remote(hub, {
     resumeOutside,
     label: (root, folder) => projectLabel(root, hub.getProjects(), folder),
+    plans: () => plans.list(),
+    planAction: (id, action) => (action === "apply" ? plans.apply(id) : action === "discard" ? plans.discard(id) : plans.stop(id)),
+    schedules: () => scheduler.list(),
+    runSchedule: (id) => scheduler.runNow(id),
+    setSchedule: (id, enabled) => void scheduler.save(scheduler.list().map((schedule) => (schedule.id === id ? { ...schedule, enabled } : schedule))),
+    sessions: (query) => searchSessions(insights.sessions(), query, { limit: 30 }).map((s) => ({ id: s.id, provider: s.provider, title: s.title, project: s.project, turns: s.turns, lastAt: s.lastAt, match: s.match })),
     live: () => liveView(live.peek()),
     usage: () => usage.all(),
     alerts: () => alerts.recent(),

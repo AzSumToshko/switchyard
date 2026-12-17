@@ -3,7 +3,7 @@
 import { existsSync } from "node:fs";
 import type { Session } from "./insights";
 import type { LiveAgent } from "./live";
-import { projectRoot } from "./roots";
+import { projectName, projectRoot } from "./roots";
 import type { Task } from "./types";
 
 export interface DigestProject {
@@ -27,7 +27,7 @@ export interface Digest {
 }
 
 const key = (path: string) => path.replace(/\//g, "\\").replace(/\\+$/, "").toLowerCase();
-const nameOf = (path: string) => path.split(/[\\/]/).filter(Boolean).pop() ?? path;
+const nameOf = projectName;
 
 /** The start and end of a local day given as YYYY-MM-DD (today when missing or malformed). */
 export function dayRange(date?: string): { date: string; from: number; to: number } {
