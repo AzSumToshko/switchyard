@@ -1,6 +1,7 @@
 // The phone link: a small page served only on the Tailscale address, plus optional push notifications.
-// From the page you can watch tasks, answer a permission request and stop a task. It cannot start
-// tasks or change settings, so a paired phone can do far less than the local API's token allows.
+// A paired phone can see what the agents are doing, start a task in a project the computer already
+// knows, follow up on a task, answer a permission request, stop a task, and apply or discard a
+// task's isolated work. It cannot change settings, name arbitrary folders, or remove anything else.
 //
 // A phone is paired once with a short code shown in the desktop app (valid for ten minutes, usable
 // once). After that it is recognised by a cookie the page's scripts cannot read. Nothing secret is
@@ -10,7 +11,12 @@ import { networkInterfaces } from "node:os";
 import { join } from "node:path";
 import { HOME, type Config } from "./config";
 import type { Hub } from "./hub";
+import type { Alert } from "./alerts";
+import type { Digest } from "./digest";
+import type { LiveAgent } from "./live";
+import MOBILE from "../app/mobile/mobile.html.txt";
 import { readJson, writeJson } from "./store";
+import type { UsageSnapshot } from "./usage";
 
 const SESSIONS_PATH = join(HOME, "remote.json");
 const CODE_TTL_MS = 10 * 60_000;
@@ -54,31 +60,32 @@ const PAIR_PAGE = `${HEAD}<body><h1>Switchyard</h1><p class="sub">Pair this phon
 <div class="card"><div class="t">Pairing code</div><div class="m">On your computer, open Switchyard, go to Settings, Phone, and choose Pair a phone. Type the code shown there.</div>
 <div class="row"><input id="code" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="XXXX-XXXX" aria-label="Pairing code"></div>
 <div class="row"><button class="go" id="go">Pair</button></div><div class="m failed" id="err"></div></div>
+<p class="sub" style="text-align:center;margin-top:20px"><a href="/app.apk" style="color:inherit">Get the Android app</a></p>
 <script>
 const input=document.getElementById("code"),err=document.getElementById("err");
 async function pair(){err.textContent="";const r=await fetch("/api/pair",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({code:input.value})}).catch(()=>null);
 if(r&&r.ok){location.replace("/");return}err.textContent=r?(await r.json().catch(()=>({}))).error||"That did not work.":"Not reachable."}
 document.getElementById("go").onclick=pair;input.addEventListener("keydown",e=>{if(e.key==="Enter")pair()});
-if(location.hash.length>1){input.value=decodeURIComponent(location.hash.slice(1));history.replaceState(null,"","/pair");pair()}else input.focus();
+// A pairing link carries the code after the #. It may arrive while this page is already open (the app is handed the link), so both cases are handled.
+function fromLink(){if(location.hash.length>1){input.value=decodeURIComponent(location.hash.slice(1));history.replaceState(null,"","/pair");pair();return true}return false}
+addEventListener("hashchange",fromLink);if(!fromLink())input.focus();
 </script></body></html>`;
 
-const PAGE = `${HEAD}<body><h1>Switchyard</h1><p class="sub" id="sub">Connecting…</p><div id="list"></div>
-<script>
-const el=(t,c,x)=>{const e=document.createElement(t);if(c)e.className=c;if(x!=null)e.textContent=x;return e};
-const label={queued:"Queued",scheduled:"Scheduled",running:"Running",needs_approval:"Needs approval",done:"Done",failed:"Failed",cancelled:"Cancelled",interrupted:"Interrupted"};
-const post=(path,body)=>fetch(path,{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(body||{})}).then(load);
-function card(t){const c=el("div","card");c.append(el("div","t",t.title));c.append(el("div","m",(label[t.status]||t.status)+" · "+t.agent+(t.project?" · "+t.project:"")));
-if(t.ask){const a=el("div","ask");a.append(el("b",null,t.agent+" asks: "),document.createTextNode(t.ask));const r=el("div","row");
-const y=el("button","go","Allow");y.onclick=()=>post("/api/tasks/"+t.id+"/permission",{allow:true,ask:t.askId});
-const n=el("button","no","Deny");n.onclick=()=>post("/api/tasks/"+t.id+"/permission",{allow:false,ask:t.askId});r.append(n,y);a.append(r);c.append(a)}
-else if(t.active){const r=el("div","row");const s=el("button","no","Stop");s.onclick=()=>{if(confirm("Stop this task?"))post("/api/tasks/"+t.id+"/cancel")};r.append(s);c.append(r)}return c}
-async function load(){try{const r=await fetch("/api/state");if(r.status===401){location.replace("/pair");return}if(!r.ok)throw new Error("Not reachable");const d=await r.json();
-const active=d.tasks.filter(t=>t.active),recent=d.tasks.filter(t=>!t.active);document.getElementById("sub").textContent=active.length?active.length+" running":"Nothing is running";
-const list=document.getElementById("list");list.replaceChildren();if(active.length){list.append(el("h2",null,"Running"));active.forEach(t=>list.append(card(t)))}
-if(recent.length){list.append(el("h2",null,"Recent"));recent.forEach(t=>list.append(card(t)))}if(!d.tasks.length)list.append(el("div","empty","No tasks yet."))}
-catch(e){document.getElementById("sub").textContent=e.message}}
-load();setInterval(load,4000);
-</script></body></html>`;
+/** Where the built Android app is kept for the phone to download. */
+export const APK_PATH = join(HOME, "mobile", "Switchyard.apk");
+const FINISHED = new Set(["done", "failed", "cancelled", "interrupted"]);
+const short = (text: unknown, max: number) => String(text ?? "").slice(0, max);
+const folderName = (path: string) => path.split(/[\\/]/).filter(Boolean).pop() ?? path;
+const pathKey = (path: string) => path.replace(/\//g, "\\").replace(/\\+$/, "").toLowerCase();
+class Conflict extends Error {}
+
+/** What the phone is shown besides the tasks. Supplied by the daemon. */
+export interface RemoteSources {
+  live: () => LiveAgent[];
+  usage: () => UsageSnapshot[];
+  alerts: () => Alert[];
+  digest: (date?: string) => Promise<Digest>;
+}
 
 const ACTIVE = new Set(["queued", "scheduled", "running", "needs_approval"]);
 const HTML = { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "referrer-policy": "no-referrer", "x-frame-options": "DENY", "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; form-action 'none'; base-uri 'none'" };
@@ -95,7 +102,10 @@ export class Remote {
   /** Address of the page, or the reason it is not being served. */
   status: { url?: string; reason?: string } = { reason: "Turned off." };
 
-  constructor(private hub: Hub) {
+  constructor(
+    private hub: Hub,
+    private sources: RemoteSources = { live: () => [], usage: () => [], alerts: () => [], digest: async () => ({ date: "", projects: [], totals: { sessions: 0, tasks: 0, commits: 0, tokens: 0 } }) },
+  ) {
     const stored = readJson<{ sessions?: Session[] }>(SESSIONS_PATH, {});
     this.sessions = Array.isArray(stored.sessions) ? stored.sessions.filter((s) => typeof s?.hash === "string") : [];
   }
@@ -138,6 +148,86 @@ export class Remote {
     return { token };
   }
 
+  /** Projects a task may be started in from the phone: the ones the computer already works in, never a path the phone names. */
+  projects(): { name: string; path: string }[] {
+    const seen = new Map<string, { name: string; path: string }>();
+    const add = (path: string | undefined, name?: string) => {
+      if (path && !seen.has(pathKey(path))) seen.set(pathKey(path), { name: name || folderName(path), path });
+    };
+    for (const profile of this.hub.getProjects()) add(profile.path, profile.name);
+    for (const task of [...this.hub.list()].sort((a, b) => b.createdAt - a.createdAt)) add(task.projectRoot ?? task.worktree?.repo ?? (task.worktree ? undefined : task.cwd));
+    for (const agent of this.sources.live()) if (agent.kind === "session") add(agent.project);
+    return [...seen.values()].slice(0, 30);
+  }
+
+  /** Answers one call from a paired phone, or returns nothing when the path is not one of its calls. */
+  async api(url: URL, post: boolean, body: any): Promise<unknown> {
+    const path = url.pathname;
+    if (path === "/api/state" && !post) {
+      const live = this.sources.live().filter((agent) => !agent.taskId);
+      const tasks = this.hub.list().sort((a, b) => b.createdAt - a.createdAt).slice(0, 40).map((t) => ({
+        id: t.id, title: t.title, status: t.status, agent: t.agent, kind: t.kind, active: ACTIVE.has(t.status),
+        project: folderName(t.projectRoot ?? t.worktree?.repo ?? t.cwd), createdAt: t.createdAt, endedAt: t.endedAt,
+        activity: t.phase === "checking" ? "Running the project's check" : t.status === "queued" ? "Waiting for a free slot" : t.status === "scheduled" ? t.scheduledReason ?? "Scheduled" : undefined,
+        pending: t.worktree?.state === "active" && !t.worktree.pending && FINISHED.has(t.status),
+        ask: t.pendingPermission?.title, askId: t.pendingPermission?.id,
+      }));
+      const agents = this.hub.agents().filter((agent) => agent.enabled);
+      return {
+        tasks,
+        live: live.map((agent) => ({
+          id: agent.id, provider: agent.provider, kind: agent.kind, parentId: agent.parentId, title: agent.title, state: agent.state,
+          activity: agent.activity, project: folderName(agent.project || agent.cwd), source: agent.source, tokens: agent.tokens, lastAt: agent.lastAt,
+          waitingFor: agent.state === "waiting" && live.some((other) => other.parentId === agent.id && other.state === "working"),
+        })),
+        usage: this.sources.usage().map((u) => ({ provider: u.provider, status: u.status, windows: u.windows.map((w) => ({ label: w.label, used: w.used, resetsAt: w.resetsAt, exhaustsAt: w.exhaustsAt })) })),
+        alerts: this.sources.alerts(),
+        agents: agents.map((agent) => ({ id: agent.id, label: agent.label, available: agent.available })),
+        kinds: [...new Set(agents.flatMap((agent) => agent.kinds))].sort(),
+        projects: this.projects(),
+      };
+    }
+    if (path === "/api/digest" && !post) return this.sources.digest(url.searchParams.get("date") ?? undefined);
+    if (path === "/api/tasks" && post) {
+      const project = this.projects().find((candidate) => pathKey(candidate.path) === pathKey(String(body.cwd ?? "")));
+      if (!project) throw new Error("Choose one of the projects in the list.");
+      const prompt = short(body.prompt, 20_000).trim();
+      if (!prompt) throw new Error("Write what should be done.");
+      const task = this.hub.create({ prompt, cwd: project.path, agent: typeof body.agent === "string" ? body.agent : "auto", kind: typeof body.kind === "string" && body.kind ? body.kind : undefined, isolate: body.isolate === true || undefined, manager: "you" });
+      return { id: task.id };
+    }
+    const one = path.match(/^\/api\/tasks\/([\w-]+)$/);
+    if (one && !post) {
+      const t = this.hub.get(one[1]!);
+      if (!t) throw new Error("That task is no longer in the list.");
+      return {
+        id: t.id, title: t.title, status: t.status, agent: t.agent, kind: t.kind, project: folderName(t.projectRoot ?? t.worktree?.repo ?? t.cwd),
+        prompt: short(t.prompt, 4000), output: short(t.output, 12_000), error: t.error,
+        log: t.log.filter((entry) => entry.type === "tool" || entry.type === "info" || entry.type === "error").slice(-25).map((entry) => ({ type: entry.type, text: short(entry.text, 200) })),
+        worktree: t.worktree && !t.worktree.pending ? { state: t.worktree.state, summary: t.worktree.summary } : undefined,
+        check: t.check && t.check.status !== "running" ? { status: t.check.status, command: t.check.command } : undefined,
+        canMessage: FINISHED.has(t.status) && Boolean(t.sessionId) && (!t.worktree || t.worktree.state === "active"),
+      };
+    }
+    const action = path.match(/^\/api\/tasks\/([\w-]+)\/(permission|cancel|message|apply|discard)$/);
+    if (action && post) {
+      const [, id, verb] = action as unknown as [string, string, string];
+      if (verb === "cancel") await this.hub.cancel(id);
+      else if (verb === "message") this.hub.send(id, short(body.text, 20_000));
+      else if (verb === "apply") await this.hub.apply(id);
+      else if (verb === "discard") await this.hub.discard(id);
+      else {
+        const pending = this.hub.get(id)?.pendingPermission;
+        // The answer must name the question it was given for: another one may be showing by now.
+        if (!pending || typeof body?.ask !== "string" || body.ask !== pending.id) throw new Conflict("That request was already answered.");
+        const wanted = body.allow === true ? ["allow_once", "allow_always"] : ["reject_once", "reject_always"];
+        this.hub.resolvePermission(id, pending.options.find((o) => wanted.includes(o.kind))?.optionId ?? null, pending.id);
+      }
+      return { ok: true };
+    }
+    return undefined;
+  }
+
   private known(req: Request): boolean {
     const token = req.headers.get("cookie")?.split(";").map((part) => part.trim()).find((part) => part.startsWith(`${COOKIE}=`))?.slice(COOKIE.length + 1);
     if (!token) return false;
@@ -170,36 +260,23 @@ export class Remote {
             if ("error" in result) return json(result, 400);
             return json({ ok: true }, 200, { "set-cookie": `${COOKIE}=${result.token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=31536000` });
           }
+          // The Android app, for installing it on the phone. It holds nothing secret, and only the tailnet can reach this.
+          if (url.pathname === "/app.apk" && !post) {
+            const apk = Bun.file(APK_PATH);
+            return (await apk.exists())
+              ? new Response(apk, { headers: { "content-type": "application/vnd.android.package-archive", "content-disposition": 'attachment; filename="Switchyard.apk"', "cache-control": "no-store" } })
+              : json({ error: "The Android app has not been built on this computer yet." }, 404);
+          }
           if (!this.known(req)) {
             if (url.pathname === "/" && !post) return new Response(null, { status: 302, headers: { location: "/pair", "cache-control": "no-store" } });
             return json({ error: "unauthorized" }, 401);
           }
-          if (url.pathname === "/" && !post) return new Response(PAGE, { headers: HTML });
-          if (url.pathname === "/api/state" && !post) {
-            const tasks = this.hub.list().sort((a, b) => b.createdAt - a.createdAt).slice(0, 25).map((t) => ({
-              id: t.id, title: t.title, status: t.status, agent: t.agent, active: ACTIVE.has(t.status),
-              project: (t.projectRoot ?? t.worktree?.repo ?? t.cwd).split(/[\\/]/).filter(Boolean).pop(),
-              ask: t.pendingPermission?.title, askId: t.pendingPermission?.id,
-            }));
-            return json({ tasks });
-          }
-          const match = url.pathname.match(/^\/api\/tasks\/([^/]+)\/(permission|cancel)$/);
-          if (match && post) {
-            try {
-              const [, id, action] = match as unknown as [string, string, string];
-              if (action === "cancel") await this.hub.cancel(id);
-              else {
-                const body = (await req.json().catch(() => ({}))) as any;
-                const pending = this.hub.get(id)?.pendingPermission;
-                // The answer must name the question it was given for: another one may be showing by now.
-                if (!pending || typeof body?.ask !== "string" || body.ask !== pending.id) return json({ error: "That request was already answered. The page will refresh." }, 409);
-                const wanted = body.allow === true ? ["allow_once", "allow_always"] : ["reject_once", "reject_always"];
-                this.hub.resolvePermission(id, pending.options.find((o) => wanted.includes(o.kind))?.optionId ?? null, pending.id);
-              }
-              return json({ ok: true });
-            } catch (err) {
-              return json({ error: (err as Error).message }, 400);
-            }
+          if (url.pathname === "/" && !post) return new Response(MOBILE, { headers: HTML });
+          try {
+            const answer = await this.api(url, post, post ? ((await req.json().catch(() => ({}))) as any) : {});
+            if (answer !== undefined) return json(answer);
+          } catch (err) {
+            return json({ error: (err as Error).message }, err instanceof Conflict ? 409 : 400);
           }
           return json({ error: "not found" }, 404);
         },

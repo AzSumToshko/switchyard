@@ -192,6 +192,11 @@ bun spike/manager-test.ts claude <dir> "<prompt>"   run a manager with the MCP t
 - **How the agents are doing** (`src/stats.ts`, on the Usage page): per agent and kind of
   work, how often the first attempt stood, typical time and tokens. When another agent is
   clearly better at a kind (at least four tasks each), it offers to change the routing.
+- **Android app** (`mobile/`, `app/mobile/mobile.html.txt`): a small native shell around the
+  mobile interface the daemon serves on the Tailscale address. The shell keeps the pairing
+  cookie, knows the computer's address, and explains what is wrong when the computer cannot be
+  reached; everything else is the page. `pwsh tools/build-mobile.ps1` builds it and puts it at
+  `~/.switchyard/mobile/Switchyard.apk`, served as `/app.apk`.
 - **Phone** (`src/remote.ts`): a page served only on the Tailscale address that can watch
   tasks, answer permission requests and stop a task. A phone is paired once with a
   ten-minute, single-use code from Settings and then recognised by a cookie; the address

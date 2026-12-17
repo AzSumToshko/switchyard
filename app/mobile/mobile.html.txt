@@ -1,0 +1,305 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#111113" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<title>Switchyard</title>
+<style>
+:root{--bg:#f4f4f5;--card:#fff;--line:#dedee3;--text:#18181b;--muted:#5d5d67;--faint:#8b8b96;--ok:#177a41;--bad:#c9323e;--warn:#9a6400;--ink:#18181b;--on:#fff;--track:#e2e2e7;--press:#ececee}
+@media(prefers-color-scheme:dark){:root{--bg:#0e0e10;--card:#18181b;--line:#2c2c33;--text:#ececef;--muted:#a3a3ad;--faint:#74747f;--ok:#4cb873;--bad:#ea6b74;--warn:#dcab4c;--ink:#ececef;--on:#141416;--track:#2c2c33;--press:#222226}}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{height:100%;margin:0}
+body{background:var(--bg);color:var(--text);font:15px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;display:flex;flex-direction:column;overscroll-behavior-y:none}
+header{display:flex;align-items:center;gap:10px;padding:calc(env(safe-area-inset-top) + 10px) 16px 10px;background:var(--bg)}
+header h1{font-size:19px;margin:0;flex:1}
+#status{font-size:12px;color:var(--muted)}#status.off{color:var(--bad)}
+main{flex:1;overflow-y:auto;padding:4px 12px 24px;-webkit-overflow-scrolling:touch}
+nav{display:flex;background:var(--card);border-top:1px solid var(--line);padding-bottom:env(safe-area-inset-bottom)}
+nav button{flex:1;border:0;background:none;color:var(--faint);font:inherit;font-size:11px;padding:8px 0 9px;display:flex;flex-direction:column;align-items:center;gap:3px;position:relative}
+nav button.on{color:var(--text);font-weight:600}
+nav svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+nav .badge{position:absolute;top:4px;left:calc(50% + 6px);min-width:16px;height:16px;border-radius:8px;background:var(--warn);color:#000;font-size:10px;font-weight:700;line-height:16px;padding:0 4px}
+h2{font-size:12px;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.05em;margin:18px 4px 8px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:12px 14px;margin-bottom:8px}
+.card.tap:active{background:var(--press)}
+.row{display:flex;align-items:center;gap:10px}
+.grow{flex:1;min-width:0}
+.t{font-weight:600;overflow-wrap:anywhere}
+.m{color:var(--muted);font-size:13px;margin-top:2px;overflow-wrap:anywhere}
+.one{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dot{width:9px;height:9px;border-radius:50%;background:var(--faint);flex:none}
+.dot.working{background:var(--ok)}.dot.asking,.dot.stalled{background:var(--warn)}.dot.failed{background:var(--bad)}
+.who{flex:none;width:28px;height:28px;border-radius:8px;background:var(--press);display:flex;align-items:center;justify-content:center;font-weight:700;font-size:13px}
+.who.claude{color:#d97757}.who.codex{color:var(--text)}
+.sub{margin-left:38px}
+.btns{display:flex;gap:8px;margin-top:12px}
+button.b{flex:1;font:inherit;font-weight:600;height:46px;border-radius:12px;border:1px solid var(--line);background:var(--card);color:var(--text)}
+button.b:active{background:var(--press)}
+button.go{background:var(--ink);color:var(--on);border-color:var(--ink)}
+button.no{color:var(--bad)}
+button.b:disabled{opacity:.5}
+button.link{border:0;background:none;color:var(--muted);font:inherit;font-size:13px;padding:8px 4px;text-decoration:underline}
+textarea,select,input{width:100%;font:inherit;color:var(--text);background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px}
+textarea{min-height:120px;resize:vertical}
+label{display:block;font-size:13px;color:var(--muted);margin:14px 4px 6px}
+.chips{display:flex;flex-wrap:wrap;gap:8px}
+.chip{border:1px solid var(--line);background:var(--card);color:var(--text);border-radius:18px;padding:8px 14px;font:inherit;font-size:14px}
+.chip.on{background:var(--ink);color:var(--on);border-color:var(--ink)}
+.bar{height:8px;border-radius:4px;background:var(--track);overflow:hidden;margin-top:6px}
+.bar i{display:block;height:100%;background:var(--muted);border-radius:4px}
+.bar.warn i{background:var(--warn)}.bar.bad i{background:var(--bad)}
+.empty{color:var(--muted);text-align:center;padding:40px 16px}
+.tag{font-size:11px;border:1px solid var(--line);border-radius:6px;padding:1px 6px;color:var(--muted);flex:none}
+.warn{color:var(--warn)}.bad{color:var(--bad)}.okc{color:var(--ok)}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;font:13px/1.45 ui-monospace,Consolas,monospace;margin:0}
+.sheet{position:fixed;inset:0;background:var(--bg);display:flex;flex-direction:column;z-index:5}
+.sheet header{border-bottom:1px solid var(--line)}
+.back{border:0;background:none;color:var(--text);font:inherit;font-size:15px;padding:6px 8px 6px 0}
+.log{font-size:13px;color:var(--muted);padding:3px 0;border-top:1px solid var(--line)}
+.log:first-child{border-top:0}
+.toast{position:fixed;left:16px;right:16px;bottom:calc(env(safe-area-inset-bottom) + 76px);background:var(--ink);color:var(--on);padding:12px 14px;border-radius:12px;font-size:14px;z-index:9;text-align:center}
+</style>
+</head>
+<body>
+<header><h1 id="title">Agents</h1><span id="status">Connecting…</span></header>
+<main id="main"></main>
+<nav id="nav"></nav>
+<script>
+"use strict";
+// Switchyard on the phone. Everything shown here is the live state of the computer it is paired
+// with; nothing is kept on the phone, so the two cannot disagree.
+const $ = (id) => document.getElementById(id);
+function el(tag, props, ...kids) {
+  const node = document.createElement(tag);
+  for (const [key, value] of Object.entries(props || {})) {
+    if (value == null || value === false) continue;
+    if (key === "class") node.className = value;
+    else if (key.startsWith("on")) node.addEventListener(key.slice(2), value);
+    else if (key === "style") Object.assign(node.style, value);
+    else if (key in node && key !== "list") node[key] = value;
+    else node.setAttribute(key, value);
+  }
+  // Text always goes in as text, never as markup: task titles and agent output are untrusted.
+  for (const kid of kids.flat(Infinity)) if (kid != null && kid !== false) node.append(kid.nodeType ? kid : document.createTextNode(String(kid)));
+  return node;
+}
+const ICONS = {
+  agents: "M12 8.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5zM5 20a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5zM19 20a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5zM10.7 8.2l-4.2 6.9M13.3 8.2l4.2 6.9",
+  plus: "M12 5v14M5 12h14",
+  gauge: "M4 17a8 8 0 1 1 16 0M12 17l4-6",
+  day: "M4 6h16v14H4zM4 10h16M8 3.5v4M16 3.5v4",
+};
+const icon = (name) => { const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg"); svg.setAttribute("viewBox", "0 0 24 24"); const path = document.createElementNS("http://www.w3.org/2000/svg", "path"); path.setAttribute("d", ICONS[name]); svg.append(path); return svg; };
+
+let state = null;
+let tab = "agents";
+let open = null; // the task whose details are showing
+let draft = { prompt: "", cwd: "", agent: "auto", kind: "", isolate: false };
+let digest = null;
+let digestDate = "";
+let busy = false;
+
+const api = async (method, path, body) => {
+  const res = await fetch("/api" + path, { method, headers: { "content-type": "application/json" }, body: method === "POST" ? JSON.stringify(body || {}) : undefined });
+  if (res.status === 401) { location.replace("/pair"); throw new Error("This phone is not paired any more."); }
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || "That did not work.");
+  return data;
+};
+let toastTimer = 0;
+function toast(text) {
+  document.querySelector(".toast")?.remove();
+  document.body.append(el("div", { class: "toast" }, text));
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => document.querySelector(".toast")?.remove(), 3500);
+}
+const act = async (method, path, body, done) => {
+  if (busy) return;
+  busy = true;
+  try { const result = await api(method, path, body); if (done) toast(done); await load(); return result; }
+  catch (err) { toast(err.message); }
+  finally { busy = false; }
+};
+
+const ago = (time) => { const s = Math.max(0, Math.round((Date.now() - time) / 1000)); return s < 60 ? "now" : s < 3600 ? Math.round(s / 60) + "m ago" : s < 86400 ? Math.round(s / 3600) + "h ago" : Math.round(s / 86400) + "d ago"; };
+const span = (ms) => { const m = Math.max(0, Math.round(ms / 60000)); return m < 60 ? m + " min" : m < 1440 ? Math.floor(m / 60) + "h " + (m % 60) + "m" : Math.round(m / 1440) + " days"; };
+const tokens = (n) => !n ? "" : n >= 1e6 ? (n / 1e6).toFixed(1) + "M tokens" : n >= 1000 ? Math.round(n / 1000) + "k tokens" : n + " tokens";
+const cap = (s) => s ? s[0].toUpperCase() + s.slice(1) : "";
+const STATUS = { queued: "Queued", scheduled: "Scheduled", running: "Working", needs_approval: "Needs your approval", done: "Done", failed: "Failed", cancelled: "Stopped", interrupted: "Interrupted" };
+const who = (id) => el("span", { class: "who " + id, title: cap(id) }, (id[0] || "?").toUpperCase());
+
+// ---- agents ----
+function agentsView() {
+  const tasks = state.tasks;
+  const asking = tasks.filter((t) => t.ask);
+  const working = tasks.filter((t) => t.active && !t.ask);
+  const outside = state.live;
+  const recent = tasks.filter((t) => !t.active).slice(0, 15);
+  const sessions = outside.filter((a) => a.kind === "session");
+  const out = [];
+  if (asking.length) out.push(el("h2", null, "Needs you"), asking.map((t) => el("div", { class: "card" },
+    el("div", { class: "row" }, who(t.agent), el("div", { class: "grow" }, el("div", { class: "t" }, t.title), el("div", { class: "m" }, cap(t.agent) + " asks to: " + t.ask))),
+    el("div", { class: "btns" },
+      el("button", { class: "b no", onclick: () => act("POST", `/tasks/${t.id}/permission`, { allow: false, ask: t.askId }, "Denied") }, "Deny"),
+      el("button", { class: "b go", onclick: () => act("POST", `/tasks/${t.id}/permission`, { allow: true, ask: t.askId }, "Allowed") }, "Allow")))));
+  if (state.alerts.length) out.push(el("h2", null, "Latest"), state.alerts.slice(-3).reverse().map((a) => el("div", { class: "card" },
+    el("div", { class: "t" }, a.title), el("div", { class: "m" }, a.body.split("\n").join(" · ")), el("div", { class: "m" }, ago(a.at)))));
+  if (working.length || sessions.length) out.push(el("h2", null, "Working now"));
+  out.push(working.map(taskCard));
+  for (const session of sessions) {
+    const kids = outside.filter((a) => a.parentId === session.id);
+    out.push(liveCard(session, false), kids.map((kid) => liveCard(kid, true)));
+  }
+  if (recent.length) out.push(el("h2", null, "Recent tasks"), recent.map(taskCard));
+  if (!out.length) out.push(el("div", { class: "empty" }, "No agents are working and nothing has been delegated yet. Start a task with the plus below."));
+  return out;
+}
+function taskCard(t) {
+  const tone = t.status === "running" ? "working" : t.status === "failed" ? "failed" : t.status === "needs_approval" ? "asking" : "";
+  return el("div", { class: "card tap", onclick: () => openTask(t.id) },
+    el("div", { class: "row" }, who(t.agent),
+      el("div", { class: "grow" }, el("div", { class: "t one" }, t.title),
+        el("div", { class: "m one" }, [t.project, t.active ? t.activity || STATUS[t.status] : STATUS[t.status] + " · " + ago(t.endedAt || t.createdAt), t.pending ? "has unapplied work" : ""].filter(Boolean).join(" · "))),
+      el("span", { class: "dot " + tone })));
+}
+function liveCard(a, child) {
+  return el("div", { class: "card" + (child ? " sub" : "") },
+    el("div", { class: "row" }, who(a.provider),
+      el("div", { class: "grow" }, el("div", { class: "t one" }, a.title),
+        el("div", { class: "m one" }, [child ? "Sub-agent" : a.project + " · " + (a.source === "terminal" ? "terminal" : "Zed"), a.state === "working" ? a.activity || "Working" : a.state === "done" ? "Finished" : a.state === "stalled" ? "No activity for a while" : a.waitingFor ? "Waiting for its agents" : "Waiting for you", tokens(a.tokens)].filter(Boolean).join(" · "))),
+      el("span", { class: "dot " + a.state })));
+}
+
+// ---- one task ----
+async function openTask(id) {
+  open = { id, loading: true };
+  render();
+  try { open = await api("GET", "/tasks/" + id); } catch (err) { toast(err.message); open = null; }
+  render();
+}
+function taskSheet() {
+  const t = open;
+  const close = () => { open = null; render(); };
+  const body = el("main");
+  const sheet = el("div", { class: "sheet" }, el("header", null, el("button", { class: "back", onclick: close }, "‹ Back"), el("h1", { class: "one" }, t.title || "Task")), body);
+  if (t.loading) { body.append(el("div", { class: "empty" }, "Loading…")); return sheet; }
+  const active = ["queued", "scheduled", "running", "needs_approval"].includes(t.status);
+  // Parts that do not apply are left out; appending them as they are would print the word "null".
+  const add = (...parts) => body.append(...parts.flat(Infinity).filter(Boolean));
+  add(
+    el("div", { class: "card" }, el("div", { class: "row" }, who(t.agent), el("div", { class: "grow" }, el("div", { class: "t" }, STATUS[t.status] || t.status), el("div", { class: "m" }, [cap(t.agent), t.project, t.kind].filter(Boolean).join(" · "))))),
+    t.error ? el("div", { class: "card" }, el("div", { class: "t bad" }, "Error"), el("div", { class: "m" }, t.error)) : null,
+    t.check ? el("div", { class: "card" }, el("div", { class: "t " + (t.check.status === "passed" ? "okc" : "bad") }, "Check " + t.check.status), el("div", { class: "m" }, t.check.command)) : null,
+    t.worktree ? el("div", { class: "card" }, el("div", { class: "t" }, t.worktree.state === "active" ? "Work waiting in an isolated copy" : "Isolated copy " + t.worktree.state), el("div", { class: "m" }, t.worktree.summary || ""),
+      t.worktree.state === "active" && !active ? el("div", { class: "btns" },
+        el("button", { class: "b no", onclick: () => confirm("Discard this work? It cannot be brought back.") && act("POST", `/tasks/${t.id}/discard`, {}, "Discarded").then(() => openTask(t.id)) }, "Discard"),
+        el("button", { class: "b go", onclick: () => act("POST", `/tasks/${t.id}/apply`, {}, "Applied to the project").then(() => openTask(t.id)) }, "Apply to project")) : null) : null,
+    el("h2", null, "Asked"), el("div", { class: "card" }, el("pre", null, t.prompt)),
+    t.output ? [el("h2", null, "Answer"), el("div", { class: "card" }, el("pre", null, t.output))] : null,
+    t.log.length ? [el("h2", null, "Activity"), el("div", { class: "card" }, t.log.map((entry) => el("div", { class: "log one" }, entry.text)))] : null);
+  if (active) add(el("div", { class: "btns" }, el("button", { class: "b no", onclick: () => confirm("Stop this task?") && act("POST", `/tasks/${t.id}/cancel`, {}, "Stopping").then(() => openTask(t.id)) }, "Stop task")));
+  else if (t.canMessage) {
+    const box = el("textarea", { placeholder: "Send a follow-up to " + cap(t.agent), style: { minHeight: "80px" } });
+    add(el("h2", null, "Follow up"), box, el("div", { class: "btns" }, el("button", { class: "b go", onclick: () => box.value.trim() && act("POST", `/tasks/${t.id}/message`, { text: box.value }, "Sent").then(() => openTask(t.id)) }, "Send")));
+  }
+  return sheet;
+}
+
+// ---- new task ----
+function newView() {
+  if (!draft.cwd && state.projects[0]) draft.cwd = state.projects[0].path;
+  const prompt = el("textarea", { placeholder: "What should be done?", value: draft.prompt, oninput: (e) => (draft.prompt = e.target.value) });
+  const chip = (label, on, click) => el("button", { class: "chip" + (on ? " on" : ""), onclick: () => { click(); render(); } }, label);
+  const agents = [["auto", "Automatic"], ...state.agents.filter((a) => a.available).map((a) => [a.id, a.label])];
+  return [
+    prompt,
+    el("label", null, "Project"),
+    state.projects.length ? el("select", { onchange: (e) => (draft.cwd = e.target.value) }, state.projects.map((p) => el("option", { value: p.path, selected: p.path === draft.cwd }, p.name))) : el("div", { class: "m" }, "No project is known yet. Start one task from the computer first."),
+    el("label", null, "Agent"), el("div", { class: "chips" }, agents.map(([id, label]) => chip(label, draft.agent === id, () => (draft.agent = id)))),
+    el("label", null, "Kind of work (decides the agent when it is automatic)"), el("div", { class: "chips" }, ["", ...state.kinds].map((kind) => chip(kind ? cap(kind) : "Not set", draft.kind === kind, () => (draft.kind = kind)))),
+    el("label", null, "Where"), el("div", { class: "chips" }, chip("In the project", !draft.isolate, () => (draft.isolate = false)), chip("Isolated copy, I apply it later", draft.isolate, () => (draft.isolate = true))),
+    el("div", { class: "btns" }, el("button", { class: "b go", disabled: !state.projects.length, onclick: async () => {
+      if (!draft.prompt.trim()) return toast("Write what should be done.");
+      const task = await act("POST", "/tasks", draft, "Task started");
+      if (task?.id) { draft.prompt = ""; tab = "agents"; render(); }
+    } }, "Start task")),
+  ];
+}
+
+// ---- usage ----
+function usageView() {
+  const list = state.usage.filter((u) => u.windows.length);
+  if (!list.length) return el("div", { class: "empty" }, "No usage readings yet.");
+  return list.map((u) => el("div", { class: "card" },
+    el("div", { class: "row" }, who(u.provider), el("div", { class: "grow t" }, cap(u.provider)), u.status === "ok" ? null : el("span", { class: "tag" }, "last known")),
+    u.windows.map((w) => { const pct = Math.round(w.used * 100); return el("div", { style: { marginTop: "12px" } },
+      el("div", { class: "row" }, el("span", { class: "grow m" }, w.label), el("b", null, pct + "%")),
+      el("div", { class: "bar " + (w.used >= 0.9 ? "bad" : w.used >= 0.75 ? "warn" : "") }, el("i", { style: { width: Math.min(100, pct) + "%" } })),
+      el("div", { class: "m" }, [w.resetsAt ? "Resets in " + span(w.resetsAt - Date.now()) : "", w.exhaustsAt ? "at this pace used up in " + span(w.exhaustsAt - Date.now()) : ""].filter(Boolean).join(" · "))); })));
+}
+
+// ---- today ----
+const isoDay = (time) => { const d = new Date(time); return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0"); };
+async function loadDigest(date) {
+  digestDate = date;
+  digest = null;
+  render();
+  try { digest = await api("GET", "/digest?date=" + date); } catch (err) { toast(err.message); }
+  render();
+}
+function todayView() {
+  if (!digestDate) { loadDigest(isoDay(Date.now())); return el("div", { class: "empty" }, "Putting the day together…"); }
+  const shift = (by) => { const [y, m, d] = digestDate.split("-").map(Number); loadDigest(isoDay(new Date(y, m - 1, d + by).getTime())); };
+  const head = el("div", { class: "row", style: { margin: "8px 4px" } }, el("button", { class: "chip", onclick: () => shift(-1) }, "‹"), el("div", { class: "grow t", style: { textAlign: "center" } }, digestDate === isoDay(Date.now()) ? "Today" : digestDate), el("button", { class: "chip", disabled: digestDate >= isoDay(Date.now()), onclick: () => shift(1) }, "›"));
+  if (!digest) return [head, el("div", { class: "empty" }, "Putting the day together…")];
+  if (!digest.projects.length) return [head, el("div", { class: "empty" }, "Nothing that day.")];
+  return [head, digest.projects.map((p) => [
+    el("h2", null, p.name),
+    p.open.length ? el("div", { class: "card" }, el("div", { class: "t warn" }, "Still open"), p.open.map((text) => el("div", { class: "m" }, text))) : null,
+    el("div", { class: "card" },
+      p.sessions.map((s) => el("div", { class: "log" }, el("b", null, "Asked " + cap(s.provider) + ": "), s.title)),
+      p.tasks.map((t) => el("div", { class: "log" }, el("b", null, cap(t.agent) + " " + t.status + ": "), t.title)),
+      p.commits.map((c) => el("div", { class: "log" }, el("b", null, c.hash + " "), c.subject)))])];
+}
+
+// ---- shell ----
+const TABS = [["agents", "Agents", "agents"], ["new", "New task", "plus"], ["usage", "Usage", "gauge"], ["today", "Today", "day"]];
+let signature = "";
+function render(force) {
+  if (!state) return;
+  const waiting = state.tasks.filter((t) => t.ask).length;
+  $("nav").replaceChildren(...TABS.map(([id, label, glyph]) => el("button", { class: tab === id ? "on" : "", onclick: () => { tab = id; open = null; signature = ""; render(); } }, icon(glyph), label, id === "agents" && waiting ? el("span", { class: "badge" }, waiting) : null)));
+  $("title").textContent = TABS.find(([id]) => id === tab)[1];
+  document.querySelector(".sheet")?.remove();
+  if (open) return void document.body.append(taskSheet());
+  // Typing in the new-task form must not be interrupted by a refresh; the other tabs redraw only when something changed.
+  const next = tab === "new" ? "new:" + JSON.stringify([draft.cwd, draft.agent, draft.kind, draft.isolate, state.projects.length]) : tab + JSON.stringify(tab === "today" ? [digestDate, Boolean(digest)] : state);
+  if (next === signature && !force) return;
+  signature = next;
+  const scroll = $("main").scrollTop;
+  $("main").replaceChildren(...[tab === "agents" ? agentsView() : tab === "new" ? newView() : tab === "usage" ? usageView() : todayView()].flat(Infinity).filter(Boolean));
+  $("main").scrollTop = scroll;
+}
+async function load() {
+  try {
+    state = await api("GET", "/state");
+    const working = state.tasks.filter((t) => t.active).length + state.live.filter((a) => a.state === "working").length;
+    $("status").textContent = working ? working + " working" : "Idle";
+    $("status").className = "";
+    if (!open) render();
+  } catch (err) {
+    $("status").textContent = "Computer not reachable";
+    $("status").className = "off";
+  }
+}
+load();
+setInterval(() => { if (!document.hidden) load(); }, 4000);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) load(); });
+// The Android app's back button closes an open task before it leaves the app.
+window.switchyardBack = () => { if (open) { open = null; render(); return true; } if (tab !== "agents") { tab = "agents"; signature = ""; render(); return true; } return false; };
+</script>
+</body>
+</html>

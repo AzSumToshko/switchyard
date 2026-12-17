@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.9.0
+
+- Android app (`mobile/`): Switchyard on the phone, connected to the computer over Tailscale.
+  It shows what every agent is doing, starts tasks in the projects the computer knows,
+  answers approvals, follows up on a task, stops it, applies or discards its isolated work,
+  and shows usage and the daily summary. It is a live view of the computer, so the two are
+  always in step. Build it with `pwsh tools/build-mobile.ps1`; the phone downloads it from
+  the computer's phone page at `/app.apk`.
+- The phone page is now that same interface in a browser. A paired phone can do more than
+  before, so pair only phones you trust; it still cannot change settings or name folders.
+
 ## 0.8.1
 
 - A session that is quiet because its own sub-agents are busy is no longer reported as

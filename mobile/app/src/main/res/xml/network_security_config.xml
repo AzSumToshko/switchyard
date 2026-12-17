@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The computer is reached over Tailscale, which encrypts everything between the two devices
+     itself, so the page is plain http inside that tunnel. -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>

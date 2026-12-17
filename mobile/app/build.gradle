@@ -1,0 +1,36 @@
+// The Android app: a full-screen window onto the Switchyard that runs on the computer.
+// Build with:  gradle -p mobile assembleDebug -PswitchyardServer=http://<the computer's Tailscale address>:47617
+plugins {
+    id "com.android.application"
+}
+
+// Where the app looks for the computer the first time it starts. It can be changed in the app.
+def server = (project.findProperty("switchyardServer") ?: "").toString()
+def serverUri = server ? new URI(server) : null
+
+android {
+    namespace "dev.switchyard.mobile"
+    compileSdk 36
+
+    defaultConfig {
+        applicationId "dev.switchyard.mobile"
+        minSdk 30
+        targetSdk 36
+        versionCode ((project.findProperty("switchyardVersionCode") ?: "1") as int)
+        versionName ((project.findProperty("switchyardVersion") ?: "0.0.0").toString())
+        buildConfigField "String", "DEFAULT_SERVER", "\"${server}\""
+        // Links to the computer's page (for example from a notification) open in the app.
+        manifestPlaceholders = [serverHost: serverUri?.host ?: "switchyard.invalid", serverPort: (serverUri?.port ?: 47617).toString()]
+    }
+    buildFeatures {
+        buildConfig true
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    lint {
+        abortOnError false
+        checkReleaseBuilds false
+    }
+}

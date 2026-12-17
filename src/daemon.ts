@@ -21,7 +21,7 @@ import { UsageService } from "./usage";
 const MAX_WAIT_MS = 15 * 60_000;
 const MAX_LOG_BYTES = 2 * 1024 * 1024;
 const MAX_BODY_BYTES = 2 * 1024 * 1024;
-export const VERSION = "0.8.1";
+export const VERSION = "0.9.0";
 
 /** Keeps one previous log and starts a fresh one, so the log cannot grow without bound. */
 function rotateLog(): void {
@@ -142,7 +142,12 @@ function serve(): void {
     }
     return out;
   };
-  const remote = new Remote(hub);
+  const remote = new Remote(hub, {
+    live: () => liveView(live.peek()),
+    usage: () => usage.all(),
+    alerts: () => alerts.recent(),
+    digest: async (date) => buildDigest({ sessions: insights.sessions(), tasks: hub.history(), live: liveView(await live.agents()) }, date),
+  });
   const alerts = new Alerts();
   const watch = new LiveWatch(alerts, () => hub.getConfig().notify_outside);
   /** Looks at the live agents every few seconds, whether or not a window is open, so nothing they do is missed. */

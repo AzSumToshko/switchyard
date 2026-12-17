@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { ensureHome, type AgentConfig, type Config } from "../src/config";
 import { Hub } from "../src/hub";
 import { Plans, type Plan } from "../src/plans";
+import { Remote } from "../src/remote";
 import type { Task } from "../src/types";
 
 const FAKE = [process.execPath, join(import.meta.dir, "fake-agent.ts")];
@@ -257,3 +258,49 @@ describe("plans", () => {
     await expect(plans.start({ goal: "x", cwd: dir, steps: [step("A", "FAKE say hi")] })).rejects.toThrow(/git repository/);
   });
 });
+
+describe("the phone", () => {
+  const phone = new Remote(hub);
+  const call = (method: "GET" | "POST", path: string, body: object = {}) => phone.api(new URL(`http://phone${path}`), method === "POST", body) as Promise<any>;
+
+  test("a task can be started only in a project the computer already knows", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "switchyard-e2e-"));
+    await finished(hub.create({ prompt: "FAKE say known", cwd: dir, manager: "you" }));
+    const state = await call("GET", "/api/state");
+    expect(state.projects.some((p: any) => p.path === dir)).toBe(true);
+    expect(state.agents.map((a: any) => a.id)).toContain("alpha");
+    await expect(call("POST", "/api/tasks", { prompt: "FAKE say x", cwd: "C:\\Windows" })).rejects.toThrow(/Choose one of the projects/);
+    await expect(call("POST", "/api/tasks", { prompt: "  ", cwd: dir })).rejects.toThrow(/Write what/);
+    const { id } = await call("POST", "/api/tasks", { prompt: "FAKE write from-phone.txt hi\nFAKE say Done from the phone.", cwd: dir, agent: "alpha" });
+    await finished(hub.get(id)!);
+    expect(existsSync(join(dir, "from-phone.txt"))).toBe(true);
+    const detail = await call("GET", `/api/tasks/${id}`);
+    expect(detail).toMatchObject({ status: "done", output: "Done from the phone.", canMessage: true });
+    expect((await call("GET", "/api/state")).tasks.find((t: any) => t.id === id)).toMatchObject({ active: false, title: expect.any(String) });
+  });
+
+  test("it can follow up, answer the question being shown, and apply isolated work", async () => {
+    const repo = newRepo();
+    const { id } = await call("POST", "/api/tasks", { prompt: "FAKE say first", cwd: (await finished(hub.create({ prompt: "FAKE say seed", cwd: repo, manager: "you" }))).cwd, isolate: true });
+    await finished(hub.get(id)!);
+    await call("POST", `/api/tasks/${id}/message`, { text: "FAKE write later.txt more" });
+    await until("the follow-up", () => hub.get(id)!.turns === 2 && hub.get(id)!.status === "done");
+    expect((await call("GET", `/api/tasks/${id}`)).worktree).toMatchObject({ state: "active" });
+    await call("POST", `/api/tasks/${id}/apply`);
+    expect(existsSync(join(repo, "later.txt"))).toBe(true);
+
+    const asking = hub.create({ prompt: "FAKE ask Delete the cache", cwd: repo, manager: "you", agent: "careful" });
+    await until("the question", () => asking.status === "needs_approval");
+    const shown = (await call("GET", "/api/state")).tasks.find((t: any) => t.id === asking.id);
+    expect(shown.ask).toBe("Delete the cache");
+    await expect(call("POST", `/api/tasks/${asking.id}/permission`, { allow: true, ask: "stale" })).rejects.toThrow(/already answered/);
+    await call("POST", `/api/tasks/${asking.id}/permission`, { allow: true, ask: shown.askId });
+    expect((await finished(asking)).output).toBe("allowed");
+  });
+
+  test("anything that is not one of its calls is not answered", async () => {
+    expect(await call("GET", "/api/config")).toBeUndefined();
+    expect(await call("POST", "/api/leftovers/remove", {})).toBeUndefined();
+  });
+});
+
