@@ -21,7 +21,7 @@ import { UsageService } from "./usage";
 const MAX_WAIT_MS = 15 * 60_000;
 const MAX_LOG_BYTES = 2 * 1024 * 1024;
 const MAX_BODY_BYTES = 2 * 1024 * 1024;
-export const VERSION = "0.9.0";
+export const VERSION = "0.9.1";
 
 /** Keeps one previous log and starts a fresh one, so the log cannot grow without bound. */
 function rotateLog(): void {
@@ -50,7 +50,7 @@ async function answering(pid: number): Promise<boolean> {
   try {
     const info = JSON.parse(readFileSync(DAEMON_INFO_PATH, "utf8"));
     if (info.pid !== pid) return false;
-    const response = await fetch(`http://127.0.0.1:${info.port}/health`, { signal: AbortSignal.timeout(1500) });
+    const response = await fetch(`http://127.0.0.1:${info.port}/health`, { signal: AbortSignal.timeout(4000) });
     return response.ok && ((await response.json()) as { pid?: number }).pid === pid;
   } catch {
     return false;
@@ -62,7 +62,23 @@ async function answering(pid: number): Promise<boolean> {
  * one process can create. A lock left by a daemon that died is taken over: its process is gone,
  * or the process with that number is something else by now and no daemon answers for it.
  */
-export async function acquireLock(path = LOCK_PATH): Promise<boolean> {
+/** True when the process is a Switchyard daemon, judged by its command line. Asked only before stopping it. */
+async function isDaemon(pid: number): Promise<boolean> {
+  try {
+    const child = Bun.spawn(["powershell", "-NoProfile", "-NonInteractive", "-Command", `(Get-CimInstance Win32_Process -Filter "ProcessId=${pid}").CommandLine`], { stdout: "pipe", stderr: "ignore", stdin: "ignore", windowsHide: true });
+    const line = (await new Response(child.stdout).text()).trim();
+    return /(switchyardd[^"\s]*\.exe|cli\.ts)"?\s+daemon\s*$/i.test(line);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * A daemon that holds the lock but does not answer is either busy or hung. It is asked again
+ * for a while, because on a loaded machine a healthy one can take seconds to answer; taking
+ * over from a daemon that is merely slow would leave two running. `patienceMs` is how long.
+ */
+export async function acquireLock(path = LOCK_PATH, patienceMs = 24_000): Promise<boolean> {
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
       const handle = openSync(path, "wx");
@@ -80,6 +96,19 @@ export async function acquireLock(path = LOCK_PATH): Promise<boolean> {
       if (pid && pid !== process.pid && processAlive(pid)) {
         if (await answering(pid)) return false;
         if (Date.now() - Number(holder.at ?? 0) < STARTING_MS) return false; // probably still starting
+        for (let waited = 0; waited < patienceMs; waited += 4000) {
+          await Bun.sleep(Math.min(4000, patienceMs - waited));
+          if (await answering(pid)) return false;
+          if (!processAlive(pid)) break;
+        }
+        // Still there and still silent: it is hung. It is stopped before its place is taken, so
+        // that it cannot go on holding ports and running schedules beside the new one. A process
+        // that merely has the same number as a daemon long gone is left alone.
+        if (processAlive(pid) && (await isDaemon(pid))) {
+          console.error(`[${new Date().toISOString()}] the daemon with pid ${pid} does not answer; stopping it and taking over`);
+          Bun.spawnSync(["taskkill", "/PID", String(pid), "/T", "/F"], { windowsHide: true });
+          await Bun.sleep(500);
+        }
       }
       rmSync(path, { force: true });
     }
@@ -416,6 +445,30 @@ function serve(): void {
   scheduler.start();
   remote.apply(config);
   console.log(`[${stamp()}] switchyard ${VERSION} listening on 127.0.0.1:${server.port} (pid ${process.pid})${configProblem ? ` - ${configProblem}` : ""}`);
+  // Only the holder of the lock may run. A daemon that finds another one's name on it was taken
+  // over from (it did not answer in time, or an update replaced it) and ends itself, so there
+  // are never two of them holding ports and running schedules.
+  setInterval(() => {
+    let holder: number | undefined;
+    try {
+      holder = Number(JSON.parse(readFileSync(LOCK_PATH, "utf8")).pid);
+    } catch {
+      holder = undefined;
+    }
+    if (holder === undefined) {
+      // The lock is gone (deleted by hand, or a failed write): claim it again.
+      try {
+        writeJson(LOCK_PATH, { pid: process.pid, at: Date.now() });
+      } catch {
+        // try again on the next look
+      }
+    } else if (holder !== process.pid) {
+      console.error(`[${stamp()}] daemon ${holder} holds the lock now; this one (pid ${process.pid}) stops`);
+      stop();
+    }
+    // The phone page could not start (its port was still held a moment ago): keep trying.
+    if (hub.getConfig().remote.enabled && !remote.status.url && tailscaleAddress()) remote.apply(hub.getConfig());
+  }, 10_000);
   process.on("SIGINT", stop);
   process.on("SIGTERM", stop);
 }

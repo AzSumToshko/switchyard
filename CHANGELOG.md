@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.9.1
+
+- Fixed: on a heavily loaded computer a newly started background service could take over
+  from one that was only slow to answer, leaving several running at once; the older ones kept
+  the phone page's port, so the phone could not connect. A slow service is now given time, a
+  hung one is stopped before another takes its place, and a service that finds it is no
+  longer the owner stops itself. The phone page also keeps trying if its port is busy at start.
+- A pairing link opened while the pairing screen is already showing now pairs.
+- The task view on the phone no longer shows stray text.
+
 ## 0.9.0
 
 - Android app (`mobile/`): Switchyard on the phone, connected to the computer over Tailscale.

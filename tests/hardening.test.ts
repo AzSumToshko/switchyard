@@ -247,7 +247,9 @@ describe("only one daemon at a time", () => {
     expect(await acquireLock(lock)).toBe(false);
     // The same process number long after, with no daemon answering for it: the number was reused.
     writeFileSync(lock, JSON.stringify({ pid: process.ppid, at: Date.now() - 120_000 }));
-    expect(await acquireLock(lock)).toBe(true);
+    expect(await acquireLock(lock, 0)).toBe(true);
+    // ...and that process, not being a daemon, was left alone.
+    expect(() => process.kill(process.ppid, 0)).not.toThrow();
     // A holder whose process no longer exists.
     writeFileSync(lock, JSON.stringify({ pid: 2 ** 22 + 12345, at: Date.now() }));
     expect(await acquireLock(lock)).toBe(true);
