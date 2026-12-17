@@ -6,6 +6,7 @@
 // A phone is paired once with a short code shown in the desktop app (valid for ten minutes, usable
 // once). After that it is recognised by a cookie the page's scripts cannot read. Nothing secret is
 // ever part of an address, so nothing secret ends up in browser history or in a notification.
+import { realpathSync } from "node:fs";
 import { createHash, randomBytes, randomInt, timingSafeEqual } from "node:crypto";
 import { networkInterfaces } from "node:os";
 import { join } from "node:path";
@@ -78,7 +79,15 @@ export const APK_PATH = join(HOME, "mobile", "Switchyard.apk");
 const FINISHED = new Set(["done", "failed", "cancelled", "interrupted"]);
 const short = (text: unknown, max: number) => String(text ?? "").slice(0, max);
 const folderName = (path: string) => path.split(/[\\/]/).filter(Boolean).pop() ?? path;
-const pathKey = (path: string) => path.replace(/\//g, "\\").replace(/\\+$/, "").toLowerCase();
+// Windows can spell one folder two ways (RUNNER~1 and runneradmin); the folder's real name settles it.
+const realName = (path: string) => {
+  try {
+    return path ? realpathSync.native(path) : path;
+  } catch {
+    return path;
+  }
+};
+const pathKey = (path: string) => realName(path).replace(/\//g, "\\").replace(/\\+$/, "").toLowerCase();
 class Conflict extends Error {}
 
 /** What the phone is shown besides the tasks. Supplied by the daemon. */
