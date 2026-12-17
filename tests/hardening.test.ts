@@ -3,7 +3,7 @@
 // the user's settings.
 import "./home";
 import { describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ensureHome, type AgentConfig, type Config } from "../src/config";
@@ -194,15 +194,18 @@ describe("a folder spelled in another way", () => {
 describe("which project a folder belongs to", () => {
   test("a sub-folder and a linked working copy both belong to the repository; a plain folder is its own project", async () => {
     const { projectRoot, projectName } = await import("../src/roots");
-    const repo = newRepo();
+    const repo = realpathSync.native(newRepo());
     mkdirSync(join(repo, "api", "src"), { recursive: true });
     expect(projectRoot(join(repo, "api", "src")).toLowerCase()).toBe(repo.toLowerCase());
     const { worktree } = await createWorktree(`h${Date.now().toString(36)}r`, repo);
     expect(projectRoot(worktree.path).toLowerCase()).toBe(repo.toLowerCase());
     expect(projectName(projectRoot(worktree.path))).toBe(repo.split(/[\\/]/).pop()!);
     await discardWorktree(worktree);
-    const plain = mkdtempSync(join(tmpdir(), "switchyard-plain-"));
+    const plain = realpathSync.native(mkdtempSync(join(tmpdir(), "switchyard-plain-")));
     expect(projectRoot(plain)).toBe(plain);
+    // A working copy that was made beside the repository and has since been removed still counts as that repository.
+    expect(projectRoot(`${repo}-fix-cart`).toLowerCase()).toBe(repo.toLowerCase());
+    expect(projectRoot(join(plain, "never-was"))).toBe(join(plain, "never-was"));
   });
 });
 

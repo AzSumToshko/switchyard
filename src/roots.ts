@@ -2,8 +2,8 @@
 // Agents are often started in a sub-folder (api, frontend) or work in a copy of the repository
 // somewhere else entirely. What the user thinks of as the project is the repository those all
 // belong to, so that is what tasks and agents are grouped and named by.
-import { existsSync, readFileSync, statSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { basename, dirname, join, resolve } from "node:path";
 
 const cache = new Map<string, { at: number; root: string }>();
 const TTL_MS = 5 * 60_000;
@@ -18,10 +18,34 @@ export function projectRoot(folder: string): string {
   const key = folder.toLowerCase();
   const known = cache.get(key);
   if (known && Date.now() - known.at < TTL_MS) return known.root;
-  const root = find(folder);
+  const root = canonical(existsSync(folder) ? find(folder) : gone(folder));
   if (cache.size > 2000) cache.clear();
   cache.set(key, { at: Date.now(), root });
   return root;
+}
+
+/** One spelling per folder: Windows can name the same folder two ways (RUNNER~1 and runneradmin), and git writes the long one. */
+function canonical(path: string): string {
+  try {
+    return realpathSync.native(path);
+  } catch {
+    return path;
+  }
+}
+
+/**
+ * A folder that no longer exists, which is what a finished working copy leaves behind. Such copies
+ * are usually made beside the repository and named after it ("shop-fix-cart" beside "shop"), so a
+ * repository next to it whose name the folder's name starts with is taken to be its project.
+ */
+function gone(folder: string): string {
+  const parent = dirname(resolve(folder));
+  const parts = basename(resolve(folder)).split("-");
+  for (let keep = parts.length - 1; keep > 0; keep--) {
+    const sibling = join(parent, parts.slice(0, keep).join("-"));
+    if (existsSync(join(sibling, ".git"))) return find(sibling);
+  }
+  return folder;
 }
 
 function find(folder: string): string {
