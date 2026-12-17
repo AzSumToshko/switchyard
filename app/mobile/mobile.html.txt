@@ -4,67 +4,89 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
-<meta name="theme-color" content="#111113" media="(prefers-color-scheme: dark)">
-<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0e0e10" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#f4f4f5" media="(prefers-color-scheme: light)">
 <title>Switchyard</title>
 <style>
-:root{--bg:#f4f4f5;--card:#fff;--line:#dedee3;--text:#18181b;--muted:#5d5d67;--faint:#8b8b96;--ok:#177a41;--bad:#c9323e;--warn:#9a6400;--ink:#18181b;--on:#fff;--track:#e2e2e7;--press:#ececee}
-@media(prefers-color-scheme:dark){:root{--bg:#0e0e10;--card:#18181b;--line:#2c2c33;--text:#ececef;--muted:#a3a3ad;--faint:#74747f;--ok:#4cb873;--bad:#ea6b74;--warn:#dcab4c;--ink:#ececef;--on:#141416;--track:#2c2c33;--press:#222226}}
+/* One spacing scale (4, 8, 12, 16, 24), one radius for cards (16) and controls (12), four type
+   sizes (12 meta, 14 secondary, 16 body, 20 title). Every control is at least 48 high. */
+:root{--bg:#f4f4f5;--card:#fff;--line:#e2e2e7;--text:#18181b;--muted:#5d5d67;--faint:#8b8b96;--ok:#177a41;--bad:#c9323e;--warn:#9a6400;--warnbg:#fff6dd;--ink:#18181b;--on:#fff;--track:#e2e2e7;--press:#ececee;--claude:#c96442}
+@media(prefers-color-scheme:dark){:root{--bg:#0e0e10;--card:#18181b;--line:#2a2a31;--text:#ececef;--muted:#a3a3ad;--faint:#74747f;--ok:#4cb873;--bad:#ea6b74;--warn:#dcab4c;--warnbg:#2b2414;--ink:#ececef;--on:#141416;--track:#2c2c33;--press:#222226;--claude:#d97757}}
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
 html,body{height:100%;margin:0}
-body{background:var(--bg);color:var(--text);font:15px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;display:flex;flex-direction:column;overscroll-behavior-y:none}
-header{display:flex;align-items:center;gap:10px;padding:calc(env(safe-area-inset-top) + 10px) 16px 10px;background:var(--bg)}
-header h1{font-size:19px;margin:0;flex:1}
-#status{font-size:12px;color:var(--muted)}#status.off{color:var(--bad)}
-main{flex:1;overflow-y:auto;padding:4px 12px 24px;-webkit-overflow-scrolling:touch}
+body{background:var(--bg);color:var(--text);font:16px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;display:flex;flex-direction:column;overscroll-behavior-y:none}
+header{display:flex;align-items:center;gap:12px;padding:calc(env(safe-area-inset-top) + 12px) 16px 8px}
+header h1{font-size:20px;line-height:28px;margin:0;flex:1;min-width:0}
+.pill{font-size:12px;line-height:16px;padding:4px 10px;border-radius:12px;background:var(--card);border:1px solid var(--line);color:var(--muted);white-space:nowrap}
+.pill.off{color:var(--bad);border-color:var(--bad)}
+main{flex:1;overflow-y:auto;padding:4px 16px 24px;-webkit-overflow-scrolling:touch}
 nav{display:flex;background:var(--card);border-top:1px solid var(--line);padding-bottom:env(safe-area-inset-bottom)}
-nav button{flex:1;border:0;background:none;color:var(--faint);font:inherit;font-size:11px;padding:8px 0 9px;display:flex;flex-direction:column;align-items:center;gap:3px;position:relative}
+nav button{flex:1;min-height:56px;border:0;background:none;color:var(--faint);font:inherit;font-size:12px;line-height:16px;padding:8px 0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;position:relative}
 nav button.on{color:var(--text);font-weight:600}
-nav svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
-nav .badge{position:absolute;top:4px;left:calc(50% + 6px);min-width:16px;height:16px;border-radius:8px;background:var(--warn);color:#000;font-size:10px;font-weight:700;line-height:16px;padding:0 4px}
-h2{font-size:12px;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.05em;margin:18px 4px 8px}
-.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:12px 14px;margin-bottom:8px}
+nav svg{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+nav .badge{position:absolute;top:6px;left:calc(50% + 6px);min-width:18px;height:18px;border-radius:9px;background:var(--warn);color:#000;font-size:11px;font-weight:700;line-height:18px;padding:0 5px}
+h2{font-size:12px;line-height:16px;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.06em;margin:24px 4px 8px}
+h2:first-child{margin-top:8px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:12px 16px;margin-bottom:8px;min-height:64px;display:flex;flex-direction:column;justify-content:center}
 .card.tap:active{background:var(--press)}
-.row{display:flex;align-items:center;gap:10px}
+.card.attn{border-color:var(--warn);background:var(--warnbg)}
+.row{display:flex;align-items:center;gap:12px}
 .grow{flex:1;min-width:0}
-.t{font-weight:600;overflow-wrap:anywhere}
-.m{color:var(--muted);font-size:13px;margin-top:2px;overflow-wrap:anywhere}
+.t{font-weight:600;line-height:22px;overflow-wrap:anywhere}
+.m{color:var(--muted);font-size:14px;line-height:20px;overflow-wrap:anywhere}
 .one{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.dot{width:9px;height:9px;border-radius:50%;background:var(--faint);flex:none}
-.dot.working{background:var(--ok)}.dot.asking,.dot.stalled{background:var(--warn)}.dot.failed{background:var(--bad)}
-.who{flex:none;width:28px;height:28px;border-radius:8px;background:var(--press);display:flex;align-items:center;justify-content:center;font-weight:700;font-size:13px}
-.who.claude{color:#d97757}.who.codex{color:var(--text)}
-.sub{margin-left:38px}
+.dot{width:10px;height:10px;border-radius:50%;background:var(--faint);flex:none}
+/* The same meanings as on the computer: ink is in progress, green is finished well, amber needs you, red failed. */
+.dot.working{background:var(--text)}.dot.asking,.dot.stalled,.dot.limited{background:var(--warn)}.dot.failed{background:var(--bad)}.dot.done{background:var(--ok)}
+.who{flex:none;width:36px;height:36px;border-radius:10px;background:var(--press);display:flex;align-items:center;justify-content:center;color:var(--text)}
+.who svg{width:20px;height:20px;fill:currentColor}
+.who.claude{color:var(--claude)}
 .btns{display:flex;gap:8px;margin-top:12px}
-button.b{flex:1;font:inherit;font-weight:600;height:46px;border-radius:12px;border:1px solid var(--line);background:var(--card);color:var(--text)}
+button.b{flex:1;font:inherit;font-weight:600;min-height:48px;border-radius:12px;border:1px solid var(--line);background:var(--card);color:var(--text);padding:0 12px}
 button.b:active{background:var(--press)}
 button.go{background:var(--ink);color:var(--on);border-color:var(--ink)}
 button.no{color:var(--bad)}
 button.b:disabled{opacity:.5}
-button.link{border:0;background:none;color:var(--muted);font:inherit;font-size:13px;padding:8px 4px;text-decoration:underline}
-textarea,select,input{width:100%;font:inherit;color:var(--text);background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px}
-textarea{min-height:120px;resize:vertical}
-label{display:block;font-size:13px;color:var(--muted);margin:14px 4px 6px}
+textarea,select,input{width:100%;font:inherit;color:var(--text);background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px 14px;min-height:48px}
+textarea{min-height:128px;resize:vertical}
+label{display:block;font-size:14px;line-height:20px;color:var(--muted);margin:16px 4px 8px}
 .chips{display:flex;flex-wrap:wrap;gap:8px}
-.chip{border:1px solid var(--line);background:var(--card);color:var(--text);border-radius:18px;padding:8px 14px;font:inherit;font-size:14px}
+.chip{min-height:44px;border:1px solid var(--line);background:var(--card);color:var(--text);border-radius:22px;padding:0 16px;font:inherit;font-size:14px;display:inline-flex;align-items:center;gap:8px}
 .chip.on{background:var(--ink);color:var(--on);border-color:var(--ink)}
-.bar{height:8px;border-radius:4px;background:var(--track);overflow:hidden;margin-top:6px}
+.chip svg{width:16px;height:16px;fill:currentColor}
+.bar{height:8px;border-radius:4px;background:var(--track);overflow:hidden;margin-top:8px}
 .bar i{display:block;height:100%;background:var(--muted);border-radius:4px}
 .bar.warn i{background:var(--warn)}.bar.bad i{background:var(--bad)}
-.empty{color:var(--muted);text-align:center;padding:40px 16px}
-.tag{font-size:11px;border:1px solid var(--line);border-radius:6px;padding:1px 6px;color:var(--muted);flex:none}
+.empty{color:var(--muted);text-align:center;padding:48px 16px}
+.tag{font-size:12px;line-height:16px;border:1px solid var(--line);border-radius:6px;padding:1px 6px;color:var(--muted);flex:none}
 .warn{color:var(--warn)}.bad{color:var(--bad)}.okc{color:var(--ok)}
-pre{white-space:pre-wrap;overflow-wrap:anywhere;font:13px/1.45 ui-monospace,Consolas,monospace;margin:0}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;font:14px/1.5 ui-monospace,Consolas,monospace;margin:0}
+pre.clip{max-height:126px;overflow:hidden;-webkit-mask-image:linear-gradient(#000 60%,transparent)}
+.more{border:0;background:none;color:var(--muted);font:inherit;font-size:14px;min-height:44px;padding:0 4px;text-decoration:underline}
 .sheet{position:fixed;inset:0;background:var(--bg);display:flex;flex-direction:column;z-index:5}
-.sheet header{border-bottom:1px solid var(--line)}
-.back{border:0;background:none;color:var(--text);font:inherit;font-size:15px;padding:6px 8px 6px 0}
-.log{font-size:13px;color:var(--muted);padding:3px 0;border-top:1px solid var(--line)}
-.log:first-child{border-top:0}
-.toast{position:fixed;left:16px;right:16px;bottom:calc(env(safe-area-inset-bottom) + 76px);background:var(--ink);color:var(--on);padding:12px 14px;border-radius:12px;font-size:14px;z-index:9;text-align:center}
+.sheet header{border-bottom:1px solid var(--line);padding-bottom:12px}
+.back{border:0;background:none;color:var(--text);font:inherit;min-width:48px;min-height:48px;margin:-10px 0 -10px -12px;font-size:24px;line-height:1}
+.line{font-size:14px;line-height:20px;color:var(--muted);padding:8px 0;border-top:1px solid var(--line)}
+.line:first-child{border-top:0;padding-top:0}.line:last-child{padding-bottom:0}
+.line b{color:var(--text);font-weight:600}
+.fact{display:flex;gap:12px;padding:10px 0;border-top:1px solid var(--line);font-size:14px;line-height:20px}
+.fact:first-child{border-top:0}.fact span:first-child{color:var(--muted);flex:none;width:96px}
+.fact span:last-child{overflow-wrap:anywhere;min-width:0}
+.toast{position:fixed;left:16px;right:16px;bottom:calc(env(safe-area-inset-bottom) + 76px);background:var(--ink);color:var(--on);padding:12px 16px;border-radius:12px;font-size:14px;z-index:9;text-align:center}
+/* the map: a project, the agents on it, and the agents those started, joined by lines */
+.proj{display:flex;align-items:center;gap:12px;padding:12px 16px;border:1.5px solid var(--faint);border-radius:28px;background:var(--card);margin:24px 0 0}
+.proj:first-child{margin-top:8px}
+.proj svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.tree{margin-left:24px;border-left:1.5px solid var(--line);padding:8px 0 0 0}
+.tree .node{position:relative;padding-left:20px;margin-bottom:8px}
+.tree .node::before{content:"";position:absolute;left:0;top:32px;width:20px;border-top:1.5px solid var(--line)}
+.tree .node .card{margin-bottom:0}
+.tree .node.live::before{border-top-style:dashed}
+.tree .tree{margin-left:40px}
 </style>
 </head>
 <body>
-<header><h1 id="title">Agents</h1><span id="status">Connecting…</span></header>
+<header><h1 id="title">Now</h1><span class="pill" id="status">Connecting…</span></header>
 <main id="main"></main>
 <nav id="nav"></nav>
 <script>
@@ -86,21 +108,39 @@ function el(tag, props, ...kids) {
   for (const kid of kids.flat(Infinity)) if (kid != null && kid !== false) node.append(kid.nodeType ? kid : document.createTextNode(String(kid)));
   return node;
 }
+const SVG = "http://www.w3.org/2000/svg";
+function svg(paths, viewBox) {
+  const node = document.createElementNS(SVG, "svg");
+  node.setAttribute("viewBox", viewBox || "0 0 24 24");
+  for (const d of [].concat(paths)) { const path = document.createElementNS(SVG, "path"); path.setAttribute("d", d); node.append(path); }
+  return node;
+}
 const ICONS = {
-  agents: "M12 8.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5zM5 20a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5zM19 20a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5zM10.7 8.2l-4.2 6.9M13.3 8.2l4.2 6.9",
+  now: "M13 3L5 13.5h6L10 21l8-10.5h-6z",
+  map: ["M12 8.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5z", "M5 20a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5z", "M19 20a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5z", "M10.7 8.2l-4.2 6.9", "M13.3 8.2l4.2 6.9"],
   plus: "M12 5v14M5 12h14",
   gauge: "M4 17a8 8 0 1 1 16 0M12 17l4-6",
-  day: "M4 6h16v14H4zM4 10h16M8 3.5v4M16 3.5v4",
+  more: "M5 12h.01M12 12h.01M19 12h.01",
+  folder: "M3 7.5c0-1 .8-1.8 1.8-1.8h4l2 2.3h8.4c1 0 1.8.8 1.8 1.8v7.4c0 1-.8 1.8-1.8 1.8H4.8c-1 0-1.8-.8-1.8-1.8z",
 };
-const icon = (name) => { const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg"); svg.setAttribute("viewBox", "0 0 24 24"); const path = document.createElementNS("http://www.w3.org/2000/svg", "path"); path.setAttribute("d", ICONS[name]); svg.append(path); return svg; };
+// The agents' own marks, to tell them apart at a glance. Path data from @lobehub/icons-static-svg (MIT); the marks are trademarks of their owners.
+const MARKS = {"claude":["M4.709 15.955l4.72-2.647.08-.23-.08-.128H9.2l-.79-.048-2.698-.073-2.339-.097-2.266-.122-.571-.121L0 11.784l.055-.352.48-.321.686.06 1.52.103 2.278.158 1.652.097 2.449.255h.389l.055-.157-.134-.098-.103-.097-2.358-1.596-2.552-1.688-1.336-.972-.724-.491-.364-.462-.158-1.008.656-.722.881.06.225.061.893.686 1.908 1.476 2.491 1.833.365.304.145-.103.019-.073-.164-.274-1.355-2.446-1.446-2.49-.644-1.032-.17-.619a2.97 2.97 0 01-.104-.729L6.283.134 6.696 0l.996.134.42.364.62 1.414 1.002 2.229 1.555 3.03.456.898.243.832.091.255h.158V9.01l.128-1.706.237-2.095.23-2.695.08-.76.376-.91.747-.492.584.28.48.685-.067.444-.286 1.851-.559 2.903-.364 1.942h.212l.243-.242.985-1.306 1.652-2.064.73-.82.85-.904.547-.431h1.033l.76 1.129-.34 1.166-1.064 1.347-.881 1.142-1.264 1.7-.79 1.36.073.11.188-.02 2.856-.606 1.543-.28 1.841-.315.833.388.091.395-.328.807-1.969.486-2.309.462-3.439.813-.042.03.049.061 1.549.146.662.036h1.622l3.02.225.79.522.474.638-.079.485-1.215.62-1.64-.389-3.829-.91-1.312-.329h-.182v.11l1.093 1.068 2.006 1.81 2.509 2.33.127.578-.322.455-.34-.049-2.205-1.657-.851-.747-1.926-1.62h-.128v.17l.444.649 2.345 3.521.122 1.08-.17.353-.608.213-.668-.122-1.374-1.925-1.415-2.167-1.143-1.943-.14.08-.674 7.254-.316.37-.729.28-.607-.461-.322-.747.322-1.476.389-1.924.315-1.53.286-1.9.17-.632-.012-.042-.14.018-1.434 1.967-2.18 2.945-1.726 1.845-.414.164-.717-.37.067-.662.401-.589 2.388-3.036 1.44-1.882.93-1.086-.006-.158h-.055L4.132 18.56l-1.13.146-.487-.456.061-.746.231-.243 1.908-1.312-.006.006z"],"codex":["M8.086.457a6.105 6.105 0 013.046-.415c1.333.153 2.521.72 3.564 1.7a.117.117 0 00.107.029c1.408-.346 2.762-.224 4.061.366l.063.03.154.076c1.357.703 2.33 1.77 2.918 3.198.278.679.418 1.388.421 2.126a5.655 5.655 0 01-.18 1.631.167.167 0 00.04.155 5.982 5.982 0 011.578 2.891c.385 1.901-.01 3.615-1.183 5.14l-.182.22a6.063 6.063 0 01-2.934 1.851.162.162 0 00-.108.102c-.255.736-.511 1.364-.987 1.992-1.199 1.582-2.962 2.462-4.948 2.451-1.583-.008-2.986-.587-4.21-1.736a.145.145 0 00-.14-.032c-.518.167-1.04.191-1.604.185a5.924 5.924 0 01-2.595-.622 6.058 6.058 0 01-2.146-1.781c-.203-.269-.404-.522-.551-.821a7.74 7.74 0 01-.495-1.283 6.11 6.11 0 01-.017-3.064.166.166 0 00.008-.074.115.115 0 00-.037-.064 5.958 5.958 0 01-1.38-2.202 5.196 5.196 0 01-.333-1.589 6.915 6.915 0 01.188-2.132c.45-1.484 1.309-2.648 2.577-3.493.282-.188.55-.334.802-.438.286-.12.573-.22.861-.304a.129.129 0 00.087-.087A6.016 6.016 0 015.635 2.31C6.315 1.464 7.132.846 8.086.457zm-.804 7.85a.848.848 0 00-1.473.842l1.694 2.965-1.688 2.848a.849.849 0 001.46.864l1.94-3.272a.849.849 0 00.007-.854l-1.94-3.393zm5.446 6.24a.849.849 0 000 1.695h4.848a.849.849 0 000-1.696h-4.848z"],"cursor":["M22.106 5.68L12.5.135a.998.998 0 00-.998 0L1.893 5.68a.84.84 0 00-.419.726v11.186c0 .3.16.577.42.727l9.607 5.547a.999.999 0 00.998 0l9.608-5.547a.84.84 0 00.42-.727V6.407a.84.84 0 00-.42-.726zm-.603 1.176L12.228 22.92c-.063.108-.228.064-.228-.061V12.34a.59.59 0 00-.295-.51l-9.11-5.26c-.107-.062-.063-.228.062-.228h18.55c.264 0 .428.286.296.514z"]};
+const cap = (s) => (s ? s[0].toUpperCase() + s.slice(1) : "");
+function who(id) {
+  const box = el("span", { class: "who " + id, title: cap(id) });
+  if (MARKS[id]) box.append(svg(MARKS[id])); else box.append((id[0] || "?").toUpperCase());
+  return box;
+}
 
 let state = null;
-let tab = "agents";
-let open = null; // the task whose details are showing
-let draft = { prompt: "", cwd: "", agent: "auto", kind: "", isolate: false };
+let tab = "now";
+let open = null; // {kind:"task"|"live", ...} whose details are showing
+let draft = { prompt: "", cwd: "", agent: "auto", kind: "", isolate: false, more: false };
 let digest = null;
 let digestDate = "";
 let busy = false;
+let expanded = {};
+let offline = false;
 
 const api = async (method, path, body) => {
   const res = await fetch("/api" + path, { method, headers: { "content-type": "application/json" }, body: method === "POST" ? JSON.stringify(body || {}) : undefined });
@@ -112,7 +152,7 @@ const api = async (method, path, body) => {
 let toastTimer = 0;
 function toast(text) {
   document.querySelector(".toast")?.remove();
-  document.body.append(el("div", { class: "toast" }, text));
+  document.body.append(el("div", { class: "toast", role: "status" }, text));
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => document.querySelector(".toast")?.remove(), 3500);
 }
@@ -124,107 +164,165 @@ const act = async (method, path, body, done) => {
   finally { busy = false; }
 };
 
-const ago = (time) => { const s = Math.max(0, Math.round((Date.now() - time) / 1000)); return s < 60 ? "now" : s < 3600 ? Math.round(s / 60) + "m ago" : s < 86400 ? Math.round(s / 3600) + "h ago" : Math.round(s / 86400) + "d ago"; };
-const span = (ms) => { const m = Math.max(0, Math.round(ms / 60000)); return m < 60 ? m + " min" : m < 1440 ? Math.floor(m / 60) + "h " + (m % 60) + "m" : Math.round(m / 1440) + " days"; };
-const tokens = (n) => !n ? "" : n >= 1e6 ? (n / 1e6).toFixed(1) + "M tokens" : n >= 1000 ? Math.round(n / 1000) + "k tokens" : n + " tokens";
-const cap = (s) => s ? s[0].toUpperCase() + s.slice(1) : "";
-const STATUS = { queued: "Queued", scheduled: "Scheduled", running: "Working", needs_approval: "Needs your approval", done: "Done", failed: "Failed", cancelled: "Stopped", interrupted: "Interrupted" };
-const who = (id) => el("span", { class: "who " + id, title: cap(id) }, (id[0] || "?").toUpperCase());
+const ago = (time) => { const s = Math.max(0, Math.round((Date.now() - time) / 1000)); return s < 60 ? "just now" : s < 3600 ? Math.round(s / 60) + " min ago" : s < 86400 ? Math.round(s / 3600) + " h ago" : Math.round(s / 86400) + " d ago"; };
+const span = (ms) => { const m = Math.max(0, Math.round(ms / 60000)); return m < 60 ? m + " min" : m < 1440 ? Math.floor(m / 60) + " h " + (m % 60) + " min" : Math.round(m / 1440) + " days"; };
+const tokens = (n) => (!n ? "" : n >= 1e6 ? (n / 1e6).toFixed(1) + "M tokens" : n >= 1000 ? Math.round(n / 1000) + "k tokens" : n + " tokens");
+const STATUS = { queued: "Queued", scheduled: "Waiting to start", running: "Working", needs_approval: "Needs your approval", done: "Done", failed: "Failed", cancelled: "Stopped", interrupted: "Interrupted" };
+const LIVE = { working: "Working", waiting: "Waiting for you", done: "Finished", stalled: "No activity for a while", limited: "Stopped by its usage limit" };
 
-// ---- agents ----
-function agentsView() {
+/** What a task is doing, in a few words. */
+function taskLine(t) {
+  if (t.status === "scheduled") return t.activity || "Waiting to start";
+  if (t.limitHit && !t.active) return "Stopped by a usage limit";
+  if (t.active) return t.activity || STATUS[t.status];
+  return STATUS[t.status] + " · " + ago(t.endedAt || t.createdAt);
+}
+const taskTone = (t) => (t.status === "running" ? "working" : t.status === "failed" ? "failed" : t.status === "needs_approval" || t.limitHit || t.status === "scheduled" ? "asking" : t.active ? "" : "done");
+const liveLine = (a) => (a.state === "working" ? a.activity || "Working" : a.state === "waiting" && a.waitingFor ? "Waiting for its agents" : LIVE[a.state] || a.state);
+
+function taskCard(t, extra) {
+  return el("div", { class: "card tap" + (t.ask || (t.limitHit && !t.active) ? " attn" : ""), role: "button", tabindex: 0, onclick: () => openTask(t.id) },
+    el("div", { class: "row" }, who(t.agent),
+      el("div", { class: "grow" }, el("div", { class: "t one" }, t.title), el("div", { class: "m one" }, [extra, taskLine(t), t.pending ? "work not applied yet" : ""].filter(Boolean).join(" · "))),
+      el("span", { class: "dot " + taskTone(t) })));
+}
+function liveCard(a, extra) {
+  return el("div", { class: "card tap" + (a.state === "limited" ? " attn" : ""), role: "button", tabindex: 0, onclick: () => { open = { kind: "live", id: a.id }; render(); } },
+    el("div", { class: "row" }, who(a.provider),
+      el("div", { class: "grow" }, el("div", { class: "t one" }, a.title), el("div", { class: "m one" }, [extra, liveLine(a)].filter(Boolean).join(" · "))),
+      el("span", { class: "dot " + a.state })));
+}
+
+// ---- now: what needs you, what is working, what just happened ----
+function nowView() {
   const tasks = state.tasks;
   const asking = tasks.filter((t) => t.ask);
+  const stopped = [...tasks.filter((t) => t.limitHit && !t.active), ...state.live.filter((a) => a.state === "limited" && a.kind === "session")];
   const working = tasks.filter((t) => t.active && !t.ask);
-  const outside = state.live;
-  const recent = tasks.filter((t) => !t.active).slice(0, 15);
-  const sessions = outside.filter((a) => a.kind === "session");
+  const sessions = state.live.filter((a) => a.kind === "session" && a.state !== "limited");
+  const recent = tasks.filter((t) => !t.active && !t.limitHit).slice(0, 12);
   const out = [];
-  if (asking.length) out.push(el("h2", null, "Needs you"), asking.map((t) => el("div", { class: "card" },
+  if (asking.length) out.push(el("h2", null, "Needs your answer"), asking.map((t) => el("div", { class: "card attn" },
     el("div", { class: "row" }, who(t.agent), el("div", { class: "grow" }, el("div", { class: "t" }, t.title), el("div", { class: "m" }, cap(t.agent) + " asks to: " + t.ask))),
     el("div", { class: "btns" },
       el("button", { class: "b no", onclick: () => act("POST", `/tasks/${t.id}/permission`, { allow: false, ask: t.askId }, "Denied") }, "Deny"),
       el("button", { class: "b go", onclick: () => act("POST", `/tasks/${t.id}/permission`, { allow: true, ask: t.askId }, "Allowed") }, "Allow")))));
-  if (state.alerts.length) out.push(el("h2", null, "Latest"), state.alerts.slice(-3).reverse().map((a) => el("div", { class: "card" },
-    el("div", { class: "t" }, a.title), el("div", { class: "m" }, a.body.split("\n").join(" · ")), el("div", { class: "m" }, ago(a.at)))));
-  if (working.length || sessions.length) out.push(el("h2", null, "Working now"));
-  out.push(working.map(taskCard));
-  for (const session of sessions) {
-    const kids = outside.filter((a) => a.parentId === session.id);
-    out.push(liveCard(session, false), kids.map((kid) => liveCard(kid, true)));
-  }
-  if (recent.length) out.push(el("h2", null, "Recent tasks"), recent.map(taskCard));
-  if (!out.length) out.push(el("div", { class: "empty" }, "No agents are working and nothing has been delegated yet. Start a task with the plus below."));
+  if (stopped.length) out.push(el("h2", null, "Stopped by a usage limit"), stopped.map((x) => (x.provider ? liveCard(x, x.project) : taskCard(x, x.project))));
+  if (working.length || sessions.length) out.push(el("h2", null, "Working now"), working.map((t) => taskCard(t, t.project)), sessions.map((a) => {
+    const kids = state.live.filter((k) => k.parentId === a.id && k.state === "working").length;
+    return liveCard(a, [a.project, kids ? kids + (kids === 1 ? " sub-agent" : " sub-agents") : ""].filter(Boolean).join(" · "));
+  }));
+  if (state.alerts.length) out.push(el("h2", null, "Latest"), state.alerts.slice(-3).reverse().map((a) => el("div", { class: "card" }, el("div", { class: "t" }, a.title), el("div", { class: "m" }, a.body.split("\n")[0] + " · " + ago(a.at)))));
+  if (recent.length) out.push(el("h2", null, "Recent tasks"), recent.map((t) => taskCard(t, t.project)));
+  if (!out.length) out.push(el("div", { class: "empty" }, el("div", { class: "t" }, "All quiet"), el("div", { class: "m", style: { marginTop: "8px" } }, "No agent is working and nothing has been delegated yet."), el("div", { class: "btns" }, el("button", { class: "b go", onclick: () => go("new") }, "Start a task"))));
   return out;
 }
-function taskCard(t) {
-  const tone = t.status === "running" ? "working" : t.status === "failed" ? "failed" : t.status === "needs_approval" ? "asking" : "";
-  return el("div", { class: "card tap", onclick: () => openTask(t.id) },
-    el("div", { class: "row" }, who(t.agent),
-      el("div", { class: "grow" }, el("div", { class: "t one" }, t.title),
-        el("div", { class: "m one" }, [t.project, t.active ? t.activity || STATUS[t.status] : STATUS[t.status] + " · " + ago(t.endedAt || t.createdAt), t.pending ? "has unapplied work" : ""].filter(Boolean).join(" · "))),
-      el("span", { class: "dot " + tone })));
-}
-function liveCard(a, child) {
-  return el("div", { class: "card" + (child ? " sub" : "") },
-    el("div", { class: "row" }, who(a.provider),
-      el("div", { class: "grow" }, el("div", { class: "t one" }, a.title),
-        el("div", { class: "m one" }, [child ? "Sub-agent" : a.project + " · " + (a.source === "terminal" ? "terminal" : "Zed"), a.state === "working" ? a.activity || "Working" : a.state === "done" ? "Finished" : a.state === "stalled" ? "No activity for a while" : a.waitingFor ? "Waiting for its agents" : "Waiting for you", tokens(a.tokens)].filter(Boolean).join(" · "))),
-      el("span", { class: "dot " + a.state })));
+
+// ---- map: every project with the agents on it and who started whom ----
+function mapView() {
+  const nodes = new Map();
+  for (const t of state.tasks) if (t.active || t.limitHit || Date.now() - (t.endedAt || 0) < 600000) nodes.set("task:" + t.id, { id: "task:" + t.id, task: t, project: t.project, parent: t.parentId ? "task:" + t.parentId : null, manager: t.manager });
+  for (const a of state.live) nodes.set(a.id, { id: a.id, live: a, project: a.project, parent: a.parentId || null });
+  // A task an outside session delegated hangs under that session.
+  for (const node of nodes.values()) {
+    if (node.parent && !nodes.has(node.parent)) node.parent = null;
+    if (node.task && !node.parent && node.manager && node.manager !== "you" && node.manager !== "schedule") {
+      const from = [...nodes.values()].find((n) => n.live && n.live.kind === "session" && n.live.provider === node.manager && n.project === node.project);
+      if (from) node.parent = from.id;
+    }
+  }
+  const projects = new Map();
+  for (const node of nodes.values()) projects.set(node.project, [...(projects.get(node.project) || []), node]);
+  if (!projects.size) return el("div", { class: "empty" }, el("div", { class: "t" }, "No agents are working"), el("div", { class: "m", style: { marginTop: "8px" } }, "Agents appear here while they work, each under the project it is working on, with the agents it started below it."));
+  const busyOf = (list) => list.filter((n) => (n.task ? n.task.active : n.live.state === "working")).length;
+  const branch = (list, parent) => {
+    const kids = list.filter((n) => n.parent === parent);
+    if (!kids.length) return null;
+    return el("div", { class: "tree" }, kids.map((n) => el("div", { class: "node" + (n.live ? " live" : "") },
+      n.task ? taskCard(n.task) : liveCard(n.live, n.live.kind === "subagent" ? "Sub-agent" : n.live.source === "terminal" ? "Terminal" : "Zed"),
+      branch(list, n.id))));
+  };
+  return [...projects].sort((a, b) => busyOf(b[1]) - busyOf(a[1])).map(([name, list]) => [
+    el("div", { class: "proj" }, svg(ICONS.folder), el("div", { class: "grow" }, el("div", { class: "t one" }, name), el("div", { class: "m" }, busyOf(list) ? busyOf(list) + " working" : list.length + (list.length === 1 ? " agent" : " agents")))),
+    branch(list, null)]);
 }
 
 // ---- one task ----
 async function openTask(id) {
-  open = { id, loading: true };
+  open = { kind: "task", id, loading: true };
   render();
-  try { open = await api("GET", "/tasks/" + id); } catch (err) { toast(err.message); open = null; }
+  try { open = { kind: "task", ...(await api("GET", "/tasks/" + id)) }; } catch (err) { toast(err.message); open = null; }
   render();
+}
+/** Long text shown short, with a way to see all of it. */
+function clip(key, text) {
+  const long = text.length > 320;
+  const box = el("pre", { class: long && !expanded[key] ? "clip" : "" }, text);
+  return long ? [box, el("button", { class: "more", onclick: () => { expanded[key] = !expanded[key]; render(); } }, expanded[key] ? "Show less" : "Show all")] : box;
+}
+function sheet(title, parts) {
+  const close = () => { open = null; render(); };
+  const body = el("main");
+  body.append(...parts.flat(Infinity).filter(Boolean));
+  return el("div", { class: "sheet" }, el("header", null, el("button", { class: "back", "aria-label": "Back", onclick: close }, "‹"), el("h1", { class: "one" }, title)), body);
 }
 function taskSheet() {
   const t = open;
-  const close = () => { open = null; render(); };
-  const body = el("main");
-  const sheet = el("div", { class: "sheet" }, el("header", null, el("button", { class: "back", onclick: close }, "‹ Back"), el("h1", { class: "one" }, t.title || "Task")), body);
-  if (t.loading) { body.append(el("div", { class: "empty" }, "Loading…")); return sheet; }
+  if (t.loading) return sheet("Task", [el("div", { class: "empty" }, "Loading…")]);
   const active = ["queued", "scheduled", "running", "needs_approval"].includes(t.status);
-  // Parts that do not apply are left out; appending them as they are would print the word "null".
-  const add = (...parts) => body.append(...parts.flat(Infinity).filter(Boolean));
-  add(
-    el("div", { class: "card" }, el("div", { class: "row" }, who(t.agent), el("div", { class: "grow" }, el("div", { class: "t" }, STATUS[t.status] || t.status), el("div", { class: "m" }, [cap(t.agent), t.project, t.kind].filter(Boolean).join(" · "))))),
+  const again = (done) => (result) => { if (result !== undefined) openTask(t.id); };
+  const follow = el("textarea", { placeholder: "Send a follow-up to " + cap(t.agent), style: { minHeight: "96px" } });
+  return sheet(t.title || "Task", [
+    el("div", { class: "card" }, el("div", { class: "row" }, who(t.agent), el("div", { class: "grow" }, el("div", { class: "t" }, t.status === "scheduled" ? t.scheduledReason || "Waiting to start" : t.limitHit && !active ? "Stopped by a usage limit" : STATUS[t.status] || t.status), el("div", { class: "m" }, [cap(t.agent), t.project, t.kind, t.runAt ? "starts in " + span(t.runAt - Date.now()) : ""].filter(Boolean).join(" · "))))),
+    t.canResume ? el("div", { class: "card attn" }, el("div", { class: "t" }, cap(t.agent) + " ran out of quota before it finished"), el("div", { class: "m" }, "Continue it in the same session. If the limit has not reset yet, it waits and continues by itself."),
+      el("div", { class: "btns" }, el("button", { class: "b go", onclick: () => act("POST", `/tasks/${t.id}/resume`, {}, "Continuing").then(again()) }, "Continue the work"))) : null,
+    t.status === "scheduled" ? el("div", { class: "btns", style: { marginTop: 0, marginBottom: "8px" } }, el("button", { class: "b", onclick: () => act("POST", `/tasks/${t.id}/start`, {}, "Starting now").then(again()) }, "Start now")) : null,
     t.error ? el("div", { class: "card" }, el("div", { class: "t bad" }, "Error"), el("div", { class: "m" }, t.error)) : null,
     t.check ? el("div", { class: "card" }, el("div", { class: "t " + (t.check.status === "passed" ? "okc" : "bad") }, "Check " + t.check.status), el("div", { class: "m" }, t.check.command)) : null,
     t.worktree ? el("div", { class: "card" }, el("div", { class: "t" }, t.worktree.state === "active" ? "Work waiting in an isolated copy" : "Isolated copy " + t.worktree.state), el("div", { class: "m" }, t.worktree.summary || ""),
       t.worktree.state === "active" && !active ? el("div", { class: "btns" },
-        el("button", { class: "b no", onclick: () => confirm("Discard this work? It cannot be brought back.") && act("POST", `/tasks/${t.id}/discard`, {}, "Discarded").then(() => openTask(t.id)) }, "Discard"),
-        el("button", { class: "b go", onclick: () => act("POST", `/tasks/${t.id}/apply`, {}, "Applied to the project").then(() => openTask(t.id)) }, "Apply to project")) : null) : null,
-    el("h2", null, "Asked"), el("div", { class: "card" }, el("pre", null, t.prompt)),
-    t.output ? [el("h2", null, "Answer"), el("div", { class: "card" }, el("pre", null, t.output))] : null,
-    t.log.length ? [el("h2", null, "Activity"), el("div", { class: "card" }, t.log.map((entry) => el("div", { class: "log one" }, entry.text)))] : null);
-  if (active) add(el("div", { class: "btns" }, el("button", { class: "b no", onclick: () => confirm("Stop this task?") && act("POST", `/tasks/${t.id}/cancel`, {}, "Stopping").then(() => openTask(t.id)) }, "Stop task")));
-  else if (t.canMessage) {
-    const box = el("textarea", { placeholder: "Send a follow-up to " + cap(t.agent), style: { minHeight: "80px" } });
-    add(el("h2", null, "Follow up"), box, el("div", { class: "btns" }, el("button", { class: "b go", onclick: () => box.value.trim() && act("POST", `/tasks/${t.id}/message`, { text: box.value }, "Sent").then(() => openTask(t.id)) }, "Send")));
-  }
-  return sheet;
+        el("button", { class: "b no", onclick: () => confirm("Discard this work? It cannot be brought back.") && act("POST", `/tasks/${t.id}/discard`, {}, "Discarded").then(again()) }, "Discard"),
+        el("button", { class: "b go", onclick: () => act("POST", `/tasks/${t.id}/apply`, {}, "Applied to the project").then(again()) }, "Apply to project")) : null) : null,
+    t.output ? [el("h2", null, "Answer"), el("div", { class: "card" }, clip("out" + t.id, t.output))] : null,
+    el("h2", null, "Asked"), el("div", { class: "card" }, clip("ask" + t.id, t.prompt)),
+    t.log.length ? [el("h2", null, "Activity"), el("div", { class: "card" }, t.log.slice(-12).map((entry) => el("div", { class: "line one" }, entry.text)))] : null,
+    active ? el("div", { class: "btns" }, el("button", { class: "b no", onclick: () => confirm("Stop this task?") && act("POST", `/tasks/${t.id}/cancel`, {}, "Stopping").then(again()) }, "Stop task")) : null,
+    !active && t.canMessage ? [el("h2", null, "Follow up"), follow, el("div", { class: "btns" }, el("button", { class: "b go", onclick: () => follow.value.trim() ? act("POST", `/tasks/${t.id}/message`, { text: follow.value }, "Sent").then(again()) : toast("Write the message first.") }, "Send"))] : null,
+  ]);
+}
+function liveSheet() {
+  const a = state.live.find((x) => x.id === open.id);
+  if (!a) { open = null; return null; }
+  const kids = state.live.filter((x) => x.parentId === a.id);
+  const fact = (label, value) => (value ? el("div", { class: "fact" }, el("span", null, label), el("span", null, value)) : null);
+  return sheet(a.title, [
+    el("div", { class: "card" + (a.state === "limited" ? " attn" : "") }, el("div", { class: "row" }, who(a.provider), el("div", { class: "grow" }, el("div", { class: "t" }, liveLine(a)), el("div", { class: "m" }, [cap(a.provider), a.kind === "subagent" ? "sub-agent" : a.source === "terminal" ? "started in a terminal" : "started in Zed"].join(" · ")))),
+      a.note ? el("div", { class: "m", style: { marginTop: "8px" } }, a.note) : null,
+      a.state === "limited" ? el("div", { class: "btns" }, el("button", { class: "b go", onclick: async () => { const made = await act("POST", "/live/resume", { id: a.id }, "It will continue as a task"); if (made?.id) openTask(made.id); } }, "Continue it from here")) : null),
+    a.state === "limited" ? el("div", { class: "m", style: { margin: "4px 4px 12px" } }, "Continuing picks the same session up as a Switchyard task. If the limit has not reset yet, it waits and starts by itself.") : el("div", { class: "m", style: { margin: "4px 4px 12px" } }, "This agent was not started by Switchyard, so it can be watched here but not stopped or messaged."),
+    el("div", { class: "card" }, fact("Project", a.project), fact("Doing", a.activity), fact("Used", tokens(a.tokens)), fact("Last active", ago(a.lastAt))),
+    kids.length ? [el("h2", null, "Agents it started"), kids.map((k) => liveCard(k))] : null,
+  ]);
 }
 
 // ---- new task ----
 function newView() {
   if (!draft.cwd && state.projects[0]) draft.cwd = state.projects[0].path;
-  const prompt = el("textarea", { placeholder: "What should be done?", value: draft.prompt, oninput: (e) => (draft.prompt = e.target.value) });
-  const chip = (label, on, click) => el("button", { class: "chip" + (on ? " on" : ""), onclick: () => { click(); render(); } }, label);
+  const chip = (label, on, click, mark) => el("button", { class: "chip" + (on ? " on" : ""), "aria-pressed": on, onclick: () => { click(); render(true); } }, mark && MARKS[mark] ? svg(MARKS[mark]) : null, label);
   const agents = [["auto", "Automatic"], ...state.agents.filter((a) => a.available).map((a) => [a.id, a.label])];
   return [
-    prompt,
+    el("textarea", { placeholder: "What should be done? The agent starts with no other context.", value: draft.prompt, "aria-label": "Task", oninput: (e) => (draft.prompt = e.target.value) }),
     el("label", null, "Project"),
-    state.projects.length ? el("select", { onchange: (e) => (draft.cwd = e.target.value) }, state.projects.map((p) => el("option", { value: p.path, selected: p.path === draft.cwd }, p.name))) : el("div", { class: "m" }, "No project is known yet. Start one task from the computer first."),
-    el("label", null, "Agent"), el("div", { class: "chips" }, agents.map(([id, label]) => chip(label, draft.agent === id, () => (draft.agent = id)))),
-    el("label", null, "Kind of work (decides the agent when it is automatic)"), el("div", { class: "chips" }, ["", ...state.kinds].map((kind) => chip(kind ? cap(kind) : "Not set", draft.kind === kind, () => (draft.kind = kind)))),
-    el("label", null, "Where"), el("div", { class: "chips" }, chip("In the project", !draft.isolate, () => (draft.isolate = false)), chip("Isolated copy, I apply it later", draft.isolate, () => (draft.isolate = true))),
-    el("div", { class: "btns" }, el("button", { class: "b go", disabled: !state.projects.length, onclick: async () => {
+    state.projects.length ? el("select", { "aria-label": "Project", onchange: (e) => (draft.cwd = e.target.value) }, state.projects.map((p) => el("option", { value: p.path, selected: p.path === draft.cwd }, p.name))) : el("div", { class: "m" }, "No project is known yet. Start one task from the computer first."),
+    el("label", null, "Agent"), el("div", { class: "chips" }, agents.map(([id, label]) => chip(label, draft.agent === id, () => (draft.agent = id), id))),
+    draft.more ? [
+      el("label", null, "Kind of work (picks the agent when it is automatic)"), el("div", { class: "chips" }, ["", ...state.kinds].map((kind) => chip(kind ? cap(kind) : "Not set", draft.kind === kind, () => (draft.kind = kind)))),
+      el("label", null, "Where it works"), el("div", { class: "chips" }, chip("In the project", !draft.isolate, () => (draft.isolate = false)), chip("In a copy, I apply it later", draft.isolate, () => (draft.isolate = true))),
+    ] : el("button", { class: "more", style: { marginTop: "8px" }, onclick: () => { draft.more = true; render(true); } }, "More options"),
+    el("div", { class: "btns", style: { marginTop: "24px" } }, el("button", { class: "b go", disabled: !state.projects.length, onclick: async () => {
       if (!draft.prompt.trim()) return toast("Write what should be done.");
       const task = await act("POST", "/tasks", draft, "Task started");
-      if (task?.id) { draft.prompt = ""; tab = "agents"; render(); }
+      if (task?.id) { draft.prompt = ""; go("now"); }
     } }, "Start task")),
   ];
 }
@@ -233,54 +331,70 @@ function newView() {
 function usageView() {
   const list = state.usage.filter((u) => u.windows.length);
   if (!list.length) return el("div", { class: "empty" }, "No usage readings yet.");
-  return list.map((u) => el("div", { class: "card" },
-    el("div", { class: "row" }, who(u.provider), el("div", { class: "grow t" }, cap(u.provider)), u.status === "ok" ? null : el("span", { class: "tag" }, "last known")),
-    u.windows.map((w) => { const pct = Math.round(w.used * 100); return el("div", { style: { marginTop: "12px" } },
+  return list.map((u) => el("div", { class: "card", style: { padding: "16px" } },
+    el("div", { class: "row" }, who(u.provider), el("div", { class: "grow t" }, cap(u.provider)), u.status === "ok" ? null : el("span", { class: "tag" }, "last known reading")),
+    u.windows.map((w) => { const pct = Math.round(w.used * 100); return el("div", { style: { marginTop: "16px" } },
       el("div", { class: "row" }, el("span", { class: "grow m" }, w.label), el("b", null, pct + "%")),
       el("div", { class: "bar " + (w.used >= 0.9 ? "bad" : w.used >= 0.75 ? "warn" : "") }, el("i", { style: { width: Math.min(100, pct) + "%" } })),
-      el("div", { class: "m" }, [w.resetsAt ? "Resets in " + span(w.resetsAt - Date.now()) : "", w.exhaustsAt ? "at this pace used up in " + span(w.exhaustsAt - Date.now()) : ""].filter(Boolean).join(" · "))); })));
+      el("div", { class: "m", style: { marginTop: "4px" } }, w.resetsAt ? "Resets in " + span(w.resetsAt - Date.now()) : ""),
+      w.exhaustsAt ? el("div", { class: "m warn" }, "At this pace it is used up in " + span(w.exhaustsAt - Date.now())) : null); })));
 }
 
-// ---- today ----
+// ---- more: the day, and what is rarely needed ----
 const isoDay = (time) => { const d = new Date(time); return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0"); };
 async function loadDigest(date) {
   digestDate = date;
   digest = null;
-  render();
+  render(true);
   try { digest = await api("GET", "/digest?date=" + date); } catch (err) { toast(err.message); }
-  render();
+  render(true);
 }
-function todayView() {
+function moreView() {
   if (!digestDate) { loadDigest(isoDay(Date.now())); return el("div", { class: "empty" }, "Putting the day together…"); }
   const shift = (by) => { const [y, m, d] = digestDate.split("-").map(Number); loadDigest(isoDay(new Date(y, m - 1, d + by).getTime())); };
-  const head = el("div", { class: "row", style: { margin: "8px 4px" } }, el("button", { class: "chip", onclick: () => shift(-1) }, "‹"), el("div", { class: "grow t", style: { textAlign: "center" } }, digestDate === isoDay(Date.now()) ? "Today" : digestDate), el("button", { class: "chip", disabled: digestDate >= isoDay(Date.now()), onclick: () => shift(1) }, "›"));
-  if (!digest) return [head, el("div", { class: "empty" }, "Putting the day together…")];
-  if (!digest.projects.length) return [head, el("div", { class: "empty" }, "Nothing that day.")];
-  return [head, digest.projects.map((p) => [
-    el("h2", null, p.name),
-    p.open.length ? el("div", { class: "card" }, el("div", { class: "t warn" }, "Still open"), p.open.map((text) => el("div", { class: "m" }, text))) : null,
-    el("div", { class: "card" },
-      p.sessions.map((s) => el("div", { class: "log" }, el("b", null, "Asked " + cap(s.provider) + ": "), s.title)),
-      p.tasks.map((t) => el("div", { class: "log" }, el("b", null, cap(t.agent) + " " + t.status + ": "), t.title)),
-      p.commits.map((c) => el("div", { class: "log" }, el("b", null, c.hash + " "), c.subject)))])];
+  const today = digestDate === isoDay(Date.now());
+  const head = el("div", { class: "row", style: { margin: "8px 0" } }, el("button", { class: "chip", "aria-label": "The day before", onclick: () => shift(-1) }, "‹"), el("div", { class: "grow t", style: { textAlign: "center" } }, today ? "Today" : digestDate), el("button", { class: "chip", "aria-label": "The day after", disabled: today, onclick: () => shift(1) }, "›"));
+  const working = state.tasks.filter((t) => t.active).length;
+  const foot = [el("h2", null, "Controls"),
+    el("div", { class: "btns", style: { marginTop: 0 } }, el("button", { class: "b no", disabled: !working, onclick: () => confirm("Stop every running and queued task?") && act("POST", "/stop-all", {}, "Stopping all tasks") }, working ? "Stop all " + working + " tasks" : "No tasks to stop")),
+    el("div", { class: "m", style: { margin: "16px 4px" } }, "Settings, schedules, plans and cleanup are on the computer. To remove this phone, use Settings, Phone there.")];
+  if (!digest) return [head, el("div", { class: "empty" }, "Putting the day together…"), foot];
+  if (!digest.projects.length) return [head, el("div", { class: "empty" }, "Nothing that day."), foot];
+  return [head, digest.projects.map((p) => {
+    const key = "commits" + p.name + digestDate;
+    const commits = expanded[key] ? p.commits : p.commits.slice(0, 4);
+    return [
+      el("h2", null, p.name),
+      p.open.length ? el("div", { class: "card attn" }, el("div", { class: "t" }, "Still open"), p.open.map((text) => el("div", { class: "m" }, text))) : null,
+      p.sessions.length || p.tasks.length ? el("div", { class: "card" },
+        p.sessions.map((s) => el("div", { class: "line" }, el("b", null, "Asked " + cap(s.provider) + ": "), s.title)),
+        p.tasks.map((t) => el("div", { class: "line" }, el("b", null, cap(t.agent) + " " + t.status + ": "), t.title))) : null,
+      p.commits.length ? el("div", { class: "card" }, el("div", { class: "m", style: { marginBottom: "8px" } }, p.commits.length + (p.commits.length === 1 ? " commit" : " commits")),
+        commits.map((c) => el("div", { class: "line one" }, c.subject)),
+        p.commits.length > 4 ? el("button", { class: "more", onclick: () => { expanded[key] = !expanded[key]; render(true); } }, expanded[key] ? "Show fewer" : "Show all " + p.commits.length) : null) : null];
+  }), foot];
 }
 
 // ---- shell ----
-const TABS = [["agents", "Agents", "agents"], ["new", "New task", "plus"], ["usage", "Usage", "gauge"], ["today", "Today", "day"]];
+const TABS = [["now", "Now", "now"], ["map", "Map", "map"], ["new", "New task", "plus"], ["usage", "Usage", "gauge"], ["more", "Day", "more"]];
+const TITLES = { now: "Now", map: "Map", new: "New task", usage: "Usage", more: "Day and controls" };
 let signature = "";
+function go(next) { tab = next; open = null; signature = ""; render(); $("main").scrollTop = 0; }
 function render(force) {
   if (!state) return;
-  const waiting = state.tasks.filter((t) => t.ask).length;
-  $("nav").replaceChildren(...TABS.map(([id, label, glyph]) => el("button", { class: tab === id ? "on" : "", onclick: () => { tab = id; open = null; signature = ""; render(); } }, icon(glyph), label, id === "agents" && waiting ? el("span", { class: "badge" }, waiting) : null)));
-  $("title").textContent = TABS.find(([id]) => id === tab)[1];
+  const waiting = state.tasks.filter((t) => t.ask).length + state.tasks.filter((t) => t.limitHit && !t.active).length + state.live.filter((a) => a.state === "limited" && a.kind === "session").length;
+  $("nav").replaceChildren(...TABS.map(([id, label, glyph]) => el("button", { class: tab === id ? "on" : "", "aria-current": tab === id ? "page" : null, onclick: () => go(id) }, svg(ICONS[glyph]), label, id === "now" && waiting ? el("span", { class: "badge" }, waiting) : null)));
+  $("title").textContent = TITLES[tab];
   document.querySelector(".sheet")?.remove();
-  if (open) return void document.body.append(taskSheet());
+  if (open) { const view = open.kind === "live" ? liveSheet() : taskSheet(); if (view) return void document.body.append(view); }
   // Typing in the new-task form must not be interrupted by a refresh; the other tabs redraw only when something changed.
-  const next = tab === "new" ? "new:" + JSON.stringify([draft.cwd, draft.agent, draft.kind, draft.isolate, state.projects.length]) : tab + JSON.stringify(tab === "today" ? [digestDate, Boolean(digest)] : state);
+  const next = tab === "new" ? "new" + JSON.stringify([draft.cwd, draft.agent, draft.kind, draft.isolate, draft.more, state.projects.length]) : tab + JSON.stringify(tab === "more" ? [digestDate, Boolean(digest), expanded, state.tasks.filter((t) => t.active).length] : state);
   if (next === signature && !force) return;
   signature = next;
   const scroll = $("main").scrollTop;
-  $("main").replaceChildren(...[tab === "agents" ? agentsView() : tab === "new" ? newView() : tab === "usage" ? usageView() : todayView()].flat(Infinity).filter(Boolean));
+  const view = tab === "now" ? nowView() : tab === "map" ? mapView() : tab === "new" ? newView() : tab === "usage" ? usageView() : moreView();
+  const lost = offline ? el("div", { class: "card attn", role: "alert" }, el("div", { class: "t" }, "Can't reach your computer"), el("div", { class: "m" }, "What is shown may be out of date. Check that Tailscale is on and the computer is awake."), el("div", { class: "btns" }, el("button", { class: "b", onclick: () => load() }, "Try again"))) : null;
+  $("main").replaceChildren(...[lost, view].flat(Infinity).filter(Boolean));
   $("main").scrollTop = scroll;
 }
 async function load() {
@@ -288,18 +402,20 @@ async function load() {
     state = await api("GET", "/state");
     const working = state.tasks.filter((t) => t.active).length + state.live.filter((a) => a.state === "working").length;
     $("status").textContent = working ? working + " working" : "Idle";
-    $("status").className = "";
-    if (!open) render();
+    $("status").className = "pill";
+    if (offline) { offline = false; signature = ""; }
+    if (!open || open.kind === "live") render();
   } catch (err) {
-    $("status").textContent = "Computer not reachable";
-    $("status").className = "off";
+    $("status").textContent = "Not connected";
+    $("status").className = "pill off";
+    if (!offline) { offline = true; signature = ""; if (state && !open) render(true); }
   }
 }
 load();
 setInterval(() => { if (!document.hidden) load(); }, 4000);
 document.addEventListener("visibilitychange", () => { if (!document.hidden) load(); });
 // The Android app's back button closes an open task before it leaves the app.
-window.switchyardBack = () => { if (open) { open = null; render(); return true; } if (tab !== "agents") { tab = "agents"; signature = ""; render(); return true; } return false; };
+window.switchyardBack = () => { if (open) { open = null; render(); return true; } if (tab !== "now") { go("now"); return true; } return false; };
 </script>
 </body>
 </html>

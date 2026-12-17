@@ -17,7 +17,7 @@ process.env.FAKE_AGENT_STATE = mkdtempSync(join(tmpdir(), "switchyard-fake-"));
 const agent = (over: Partial<AgentConfig>): AgentConfig => ({ enabled: true, label: "", description: "", kinds: [], never: [], options: {}, permissions: "allow", command: FAKE, ...over });
 const config: Config = {
   port: 47997, default_agent: "alpha", max_depth: 2, max_concurrent: 4, idle_minutes: 1, usage_refresh_seconds: 30,
-  wait_for_reset: true, notify_outside: true, utility_agent: "alpha", notify_url: "", notify_token: "",
+  wait_for_reset: true, notify_outside: true, auto_resume: false, utility_agent: "alpha", notify_url: "", notify_token: "",
   budget: { enabled: false, protect: "alpha", keep_kinds: [], effort: "" },
   remote: { enabled: false, port: 47996 },
   agents: {
@@ -256,6 +256,45 @@ describe("plans", () => {
   test("a plan needs a repository with a commit", async () => {
     const dir = mkdtempSync(join(tmpdir(), "switchyard-e2e-"));
     await expect(plans.start({ goal: "x", cwd: dir, steps: [step("A", "FAKE say hi")] })).rejects.toThrow(/git repository/);
+  });
+});
+
+describe("usage limits", () => {
+  test("a task the limit stopped is marked, and resuming it continues the same session", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "switchyard-e2e-"));
+    const task = await finished(hub.create({ prompt: "FAKE limit-once a\nFAKE write later.txt x", cwd: dir, manager: "you" }));
+    expect(task).toMatchObject({ status: "done", limitHit: true });
+    expect(existsSync(join(dir, "later.txt"))).toBe(false);
+    const session = task.sessionId;
+    hub.resume(task.id);
+    await until("the resumed turn", () => task.turns === 2 && task.status === "done");
+    expect(task.limitHit).toBeUndefined();
+    expect(task.sessionId).toBe(session);
+    expect(task.log.some((entry) => entry.type === "user" && entry.text.startsWith("Continue where you left off"))).toBe(true);
+  });
+
+  test("with the limit still used up, resuming waits for the reset; and it happens by itself when that is switched on", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "switchyard-e2e-"));
+    const reset = Date.now() + 3_600_000;
+    const limited = new Hub({ ...config, auto_resume: true }, { command: "bun", args: [] }, () => [{ provider: "alpha", status: "ok", fetchedAt: Date.now(), note: "", windows: [{ id: "session", label: "Session (5h)", used: 1, resetsAt: reset }] }]);
+    // The hub would hold a new task for an agent with no quota, so this one starts on another agent's quota and is then resumed.
+    const task = limited.create({ prompt: "FAKE limit-once b\nFAKE say never", cwd: dir, manager: "you", agent: "alpha" });
+    await until("it to be held for the limit", () => task.status === "scheduled");
+    limited.startNow(task.id);
+    await until("the automatic resume to be scheduled", () => task.limitHit === true && task.status === "scheduled" && Boolean(task.resumePrompt));
+    expect(task.runAt).toBeGreaterThan(reset);
+    expect(task.scheduledReason).toContain("limit has reset");
+    expect(task.autoResumes).toBe(1);
+    limited.shutdown();
+  });
+
+  test("a session started elsewhere can be continued as a task", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "switchyard-e2e-"));
+    const first = await finished(hub.create({ prompt: "FAKE say first", cwd: dir, manager: "you" }));
+    const again = await finished(hub.create({ prompt: "FAKE say picked up", cwd: dir, manager: "you", agent: "alpha", resumeSession: first.sessionId }));
+    expect(again).toMatchObject({ status: "done", output: "picked up", sessionId: first.sessionId, resumedSession: first.sessionId });
+    // It was sent as it is, without the brief a new worker gets.
+    expect(again.log.find((entry) => entry.type === "user")!.text).toBe("FAKE say picked up");
   });
 });
 

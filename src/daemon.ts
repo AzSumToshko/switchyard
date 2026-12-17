@@ -10,6 +10,7 @@ import { LeftoverError, LeftoverService } from "./leftovers";
 import { LiveService, type LiveAgent } from "./live";
 import { PlanError, Plans } from "./plans";
 import { Scheduler } from "./schedules";
+import { projectLabel, projectRoot } from "./roots";
 import { selfCommand } from "./self";
 import { ZedError, markSetupDone, registerWithZed, setupDone, zedStatus } from "./setup";
 import { applySuggestion, routingStats } from "./stats";
@@ -21,7 +22,7 @@ import { UsageService } from "./usage";
 const MAX_WAIT_MS = 15 * 60_000;
 const MAX_LOG_BYTES = 2 * 1024 * 1024;
 const MAX_BODY_BYTES = 2 * 1024 * 1024;
-export const VERSION = "0.9.1";
+export const VERSION = "0.10.0";
 
 /** Keeps one previous log and starts a fresh one, so the log cannot grow without bound. */
 function rotateLog(): void {
@@ -167,11 +168,32 @@ function serve(): void {
     for (const agent of agents) {
       const taskId = bySession.get(agent.sessionId);
       if (!taskId && agent.source === "switchyard") continue;
-      out.push(taskId ? { ...agent, taskId, source: "switchyard" } : agent);
+      const named = { ...agent, projectName: projectLabel(agent.project, hub.getProjects(), agent.cwd) };
+      out.push(taskId ? { ...named, taskId, source: "switchyard" } : named);
     }
     return out;
   };
+  /** Tasks as the windows show them: each with the repository it belongs to, so a task started in "api" or in a copy is listed under its project. */
+  const tasksView = () => hub.list().map((task) => {
+    const folder = task.projectRoot ?? task.worktree?.repo ?? task.cwd;
+    const root = projectRoot(folder);
+    return { ...task, projectRoot: root, projectName: projectLabel(root, hub.getProjects(), folder) };
+  });
+  /** Continues, as a Switchyard task, a session that was started elsewhere and then stopped by a usage limit. */
+  const resumeOutside = (liveId: string) => {
+    const all = liveView(live.peek());
+    const found = all.find((agent) => agent.id === liveId);
+    // A sub-agent is continued by continuing the session that owns it.
+    const session = found?.kind === "subagent" ? all.find((agent) => agent.id === found.parentId) : found;
+    if (!session || session.taskId) throw new RoutingError("That session is no longer live, or it already belongs to a task.");
+    return hub.create({
+      prompt: "Continue where you left off. You were stopped by a usage limit, which has now reset; pick the work up from its current state and finish it.",
+      title: `Continue: ${session.title}`.slice(0, 90), agent: session.provider, cwd: session.cwd, manager: "you", resumeSession: session.sessionId,
+    });
+  };
   const remote = new Remote(hub, {
+    resumeOutside,
+    label: (root, folder) => projectLabel(root, hub.getProjects(), folder),
     live: () => liveView(live.peek()),
     usage: () => usage.all(),
     alerts: () => alerts.recent(),
@@ -257,7 +279,7 @@ function serve(): void {
           const taskMatch = path.match(/^\/tasks\/([^/]+)(?:\/([\w-]+))?$/);
 
           if (path === "/agents") return json(hub.agents());
-          if (path === "/state") return json({ agents: hub.agents(), tasks: hub.list(), usage: usage.all(), notice: configProblem ?? (corruptFiles.length ? `A data file was damaged and has been set aside (${corruptFiles.at(-1)}). Switchyard started with that part empty.` : null), draft: hub.draft, budget: hub.getConfig().budget.enabled, setup: !setupDone(), live: liveView(live.peek()), alerts: alerts.recent(), collisions: watch.collisions, plans: plans.list().filter((p) => p.state !== "discarded").slice(-12) });
+          if (path === "/state") return json({ agents: hub.agents(), tasks: tasksView(), usage: usage.all(), notice: configProblem ?? (corruptFiles.length ? `A data file was damaged and has been set aside (${corruptFiles.at(-1)}). Switchyard started with that part empty.` : null), draft: hub.draft, budget: hub.getConfig().budget.enabled, setup: !setupDone(), live: liveView(live.peek()), alerts: alerts.recent(), collisions: watch.collisions, plans: plans.list().filter((p) => p.state !== "discarded").slice(-12) });
           if (path === "/usage") return json(usage.all());
           if (path === "/usage/refresh" && post) return json(await usage.refresh());
           if (path === "/config" && !post) return json(hub.getConfig());
@@ -322,6 +344,7 @@ function serve(): void {
             return json(await plans.retry(planId, String(body.step ?? "")));
           }
           if (path === "/live" && !post) return json({ agents: liveView(await live.agents()) });
+          if (path === "/live/resume" && post) return json(resumeOutside(String(body.id ?? "")));
           // The list is answered from the last look; `fresh=1` starts a new one in the background.
           if (path === "/leftovers" && !post) return json(leftovers.peek(url.searchParams.get("fresh") === "1" ? 0 : 60_000));
           if (path === "/leftovers/remove" && post) {
@@ -396,6 +419,7 @@ function serve(): void {
             if (post && action === "message") return json(hub.send(id, String(body.message ?? "")));
             if (post && action === "cancel") return json(await hub.cancel(id));
             if (post && action === "permission") return json(hub.resolvePermission(id, body.optionId ?? null));
+            if (post && action === "resume") return json(hub.resume(id));
             if (post && action === "apply") return json(await hub.apply(id));
             if (post && action === "discard") return json(await hub.discard(id));
             if (post && action === "start") return json(hub.startNow(id));

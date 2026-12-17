@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.10.0
+
+- Projects are shown by their name everywhere: the name from a project profile, else the
+  repository's folder. Work started in a sub-folder such as `api`, or in a copy of the
+  repository, is listed under the project it belongs to.
+- Continue after a usage limit: a task stopped because its agent ran out of quota is marked
+  as such and can be continued in the same session, at once or, when the limit has not reset,
+  by itself when it does (Settings, "Continue after a usage limit"). A session started in Zed
+  or a terminal that its limit stopped can be continued from Switchyard as a task.
+- Phone app rebuilt: a Map of projects, agents and the agents they started; a first screen
+  ordered by what needs you; pages for outside agents; continue, start now, stop all;
+  the agents' real marks; a clear state when the computer cannot be reached.
+- Desktop: the Tasks header no longer clips (actions and filters have a row each), the
+  sidebar is grouped, Today collapses long commit lists, the map never shrinks below a
+  readable size, and the usage gauge steps aside while the main window is in use.
+- New app icon.
+- `docs/ui-audit.md`: the joint design audit by Claude and Codex, with what was done and
+  detailed instructions for what remains.
+
 ## 0.9.1
 
 - Fixed: on a heavily loaded computer a newly started background service could take over

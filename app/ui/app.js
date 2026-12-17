@@ -27,6 +27,7 @@ const $ = (id) => document.getElementById(id);
 const RECENT_ROOTS = 15;
 const TUNABLE_OPTIONS = ["model", "effort", "reasoning_effort", "mode"];
 const VIEWS = [["tasks", "Tasks", "tasks"], ["map", "Map", "graph"], ["today", "Today", "calendar"], ["history", "History", "clock"], ["schedules", "Schedules", "loop"], ["usage", "Usage", "gauge"], ["cleanup", "Cleanup", "trash"], ["settings", "Settings", "sliders"]];
+const NAV_GROUPS = [["", ["tasks", "map"]], ["Activity", ["today", "history"]], ["Automation", ["schedules"]], ["System", ["usage", "cleanup", "settings"]]];
 const store = {
   get: (key, fallback) => { try { return JSON.parse(localStorage.getItem(key)) ?? fallback; } catch { return fallback; } },
   set: (key, value) => localStorage.setItem(key, JSON.stringify(value)),
@@ -37,7 +38,7 @@ const baseName = (path) => path.split(/[\\/]/).filter(Boolean).pop() ?? path;
 function projectOf(task) {
   // A review runs in the reviewed task's folder, which may be an isolated copy; it belongs to that task's project.
   const reviewed = task.reviewOf ? state.tasks.find((t) => t.id === task.reviewOf) : null;
-  return baseName(task.projectRoot ?? task.worktree?.repo ?? reviewed?.projectRoot ?? reviewed?.worktree?.repo ?? task.cwd);
+  return task.projectName ?? baseName(task.projectRoot ?? task.worktree?.repo ?? reviewed?.projectRoot ?? reviewed?.worktree?.repo ?? task.cwd);
 }
 
 // ---------------- navigation and sidebar ----------------
@@ -82,9 +83,12 @@ function renderSidebar() {
 
   fill($("sidebar"),
     h("div", { class: "brand" }, h("span", { class: "logo" }), "Switchyard"),
-    h("nav", { "aria-label": "Sections" }, VIEWS.map(([id, label, glyph]) =>
-      h("button", { class: `nav-item ${state.view === id ? "on" : ""}`, "aria-current": state.view === id ? "page" : null, title: label, onclick: () => setView(id) },
-        icon(glyph), label, id === "tasks" && active ? h("span", { class: "count" }, `${active} running`) : null))),
+    // Eight destinations in one flat list read as eight equal things; grouped, the two that matter all day come first.
+    h("nav", { "aria-label": "Sections" }, NAV_GROUPS.map(([group, ids]) => [
+      group ? h("div", { class: "side-label nav-label" }, group) : null,
+      VIEWS.filter(([id]) => ids.includes(id)).map(([id, label, glyph]) =>
+        h("button", { class: `nav-item ${state.view === id ? "on" : ""}`, "aria-current": state.view === id ? "page" : null, title: label, onclick: () => setView(id) },
+          icon(glyph), label, id === "tasks" && active ? h("span", { class: "count" }, `${active} running`) : null))])),
 
     h("div", { class: "side-label" }, "Agents"),
     state.agents.filter((a) => a.enabled).map((agent) =>
@@ -1120,6 +1124,8 @@ async function renderSettings() {
             toggle(Boolean(gaugeOn), (value) => attempt(() => bridge.invoke("gauge_set", { visible: value })), "Usage gauge")),
           h("div", { class: "set-row" }, h("div", { class: "text" }, h("h2", null, "Tell me about agents started elsewhere"), h("p", null, "A notification when a session you started in Zed or a terminal finishes its turn, when one of its sub-agents finishes, or when one seems stuck. Applies after Save.")),
             toggle(config.notify_outside !== false, (value) => { config.notify_outside = value; dirty(); }, "Tell me about agents started elsewhere")),
+          h("div", { class: "set-row" }, h("div", { class: "text" }, h("h2", null, "Continue after a usage limit"), h("p", null, "When a task stops because its agent ran out of quota, continue it in the same session once the limit has reset, without being asked. Applies after Save.")),
+            toggle(config.auto_resume !== false, (value) => { config.auto_resume = value; dirty(); }, "Continue after a usage limit")),
           h("div", { class: "set-row" }, h("div", { class: "text" }, h("h2", null, "Clear finished tasks"), h("p", null, "Removes finished tasks from the list and from history. Tasks with unapplied isolated work are kept.")),
             h("button", { onclick: () => confirmAction("Clear finished tasks?", "Their history is deleted. Files the agents wrote are not touched.", "Clear", async () => { const result = await attempt(() => bridge.post("/clear")); if (result) toast(`${result.removed} removed${result.kept ? `, ${result.kept} kept with unapplied work` : ""}`); }) }, "Clear")),
           h("div", { class: "set-row" }, h("div", { class: "text" }, h("h2", null, "Stop all tasks"), h("p", null, "Stops every task that is running or queued.")),

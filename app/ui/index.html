@@ -15,14 +15,17 @@
       <section class="page" id="page-tasks">
         <header class="page-head">
           <h1>Tasks</h1>
-          <div class="tabs" id="filter"></div>
           <span class="grow"></span>
-          <select id="project" class="project-filter" aria-label="Project" hidden></select>
-          <div class="search" id="search-box"><input id="search" type="search" placeholder="Search tasks" aria-label="Search tasks" spellcheck="false" autocomplete="off"></div>
           <button id="outside-chip" class="outside-chip" hidden title="Agents working that were not started in Switchyard. Open the map to see them."></button>
           <button id="plan-task" title="Break a larger goal into steps for several agents"></button>
           <button class="primary" id="new-task"></button>
         </header>
+        <div class="page-sub">
+          <div class="tabs" id="filter"></div>
+          <span class="grow"></span>
+          <select id="project" class="project-filter" aria-label="Project" hidden></select>
+          <div class="search" id="search-box"><input id="search" type="search" placeholder="Search tasks" aria-label="Search tasks" spellcheck="false" autocomplete="off"></div>
+        </div>
         <div class="split">
           <div class="tree-wrap">
             <div class="tree-cols" aria-hidden="true"><span>Task</span><span>Agent</span><span class="c-model">Model</span><span class="c-project">Project</span><span>Time</span></div>

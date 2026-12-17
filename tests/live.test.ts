@@ -45,6 +45,14 @@ describe("reading the end of a Claude Code log", () => {
     expect(readClaudeTail([])).toEqual({ state: "working", edits: [] });
   });
 
+  test("a usage-limit notice in place of an answer means it was stopped by the limit", () => {
+    const seen = readClaudeTail(lines(
+      user(1, "Build it"),
+      { type: "assistant", ...base, timestamp: at(9), isApiErrorMessage: true, error: "rate_limit", message: { model: "<synthetic>", stop_reason: "stop_sequence", content: [{ type: "text", text: "You've hit your 5-hour limit · resets 5pm (Europe/Sofia)" }] } },
+    ));
+    expect(seen).toMatchObject({ state: "limited", note: expect.stringContaining("resets 5pm") });
+  });
+
   test("tool calls are described by what they point at", () => {
     expect(describeTool("Bash", { command: "npm run build", description: "Build the site" })).toBe("Bash Build the site");
     expect(describeTool("Grep", { pattern: "TODO" })).toBe("Grep TODO");

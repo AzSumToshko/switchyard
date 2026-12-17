@@ -191,6 +191,21 @@ describe("a folder spelled in another way", () => {
   });
 });
 
+describe("which project a folder belongs to", () => {
+  test("a sub-folder and a linked working copy both belong to the repository; a plain folder is its own project", async () => {
+    const { projectRoot, projectName } = await import("../src/roots");
+    const repo = newRepo();
+    mkdirSync(join(repo, "api", "src"), { recursive: true });
+    expect(projectRoot(join(repo, "api", "src")).toLowerCase()).toBe(repo.toLowerCase());
+    const { worktree } = await createWorktree(`h${Date.now().toString(36)}r`, repo);
+    expect(projectRoot(worktree.path).toLowerCase()).toBe(repo.toLowerCase());
+    expect(projectName(projectRoot(worktree.path))).toBe(repo.split(/[\\/]/).pop()!);
+    await discardWorktree(worktree);
+    const plain = mkdtempSync(join(tmpdir(), "switchyard-plain-"));
+    expect(projectRoot(plain)).toBe(plain);
+  });
+});
+
 describe("guards", () => {
   test("a planner step that is dropped does not shift the others' dependencies", () => {
     const reply = JSON.stringify({ steps: [

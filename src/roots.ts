@@ -1,0 +1,63 @@
+// Which project a folder belongs to.
+// Agents are often started in a sub-folder (api, frontend) or work in a copy of the repository
+// somewhere else entirely. What the user thinks of as the project is the repository those all
+// belong to, so that is what tasks and agents are grouped and named by.
+import { existsSync, readFileSync, statSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+
+const cache = new Map<string, { at: number; root: string }>();
+const TTL_MS = 5 * 60_000;
+
+/**
+ * The root of the repository that contains `folder`: the main repository even when `folder` is
+ * inside a linked working copy of it. A folder outside any repository is its own project.
+ * Reads a few small files and never starts git, so it is cheap enough to call for every row.
+ */
+export function projectRoot(folder: string): string {
+  if (!folder) return folder;
+  const key = folder.toLowerCase();
+  const known = cache.get(key);
+  if (known && Date.now() - known.at < TTL_MS) return known.root;
+  const root = find(folder);
+  if (cache.size > 2000) cache.clear();
+  cache.set(key, { at: Date.now(), root });
+  return root;
+}
+
+function find(folder: string): string {
+  let dir = resolve(folder);
+  for (let depth = 0; depth < 40; depth++) {
+    const marker = join(dir, ".git");
+    if (existsSync(marker)) {
+      try {
+        if (statSync(marker).isDirectory()) return dir;
+        // A linked working copy has a file that points into the main repository: "gitdir: <main>/.git/worktrees/<name>".
+        const target = readFileSync(marker, "utf8").match(/^gitdir:\s*(.+)$/m)?.[1]?.trim();
+        const main = target ? resolve(dir, target).replace(/[\\/]\.git[\\/]worktrees[\\/][^\\/]+[\\/]?$/, "") : "";
+        // Copies of copies point at the same main repository, so one step is enough.
+        return main && main !== resolve(dir, target ?? "") && existsSync(main) ? main : dir;
+      } catch {
+        return dir;
+      }
+    }
+    const parent = dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  return folder;
+}
+
+/** The name people use for a project: its folder's name. */
+export const projectName = (root: string) => root.split(/[\\/]/).filter(Boolean).pop() ?? root;
+
+const same = (a: string, b: string) => a.replace(/[\\/]+$/, "").toLowerCase() === b.replace(/[\\/]+$/, "").toLowerCase();
+
+/**
+ * What to call the project at `root`: the name the user gave it in a project profile, if it has
+ * one (a profile on the repository itself, or on the folder the work is in); otherwise the
+ * repository folder's name.
+ */
+export function projectLabel(root: string, profiles: { name: string; path: string }[], folder?: string): string {
+  const named = profiles.find((profile) => same(profile.path, root)) ?? (folder ? profiles.find((profile) => same(profile.path, folder)) : undefined);
+  return named?.name.trim() || projectName(root);
+}

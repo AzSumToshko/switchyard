@@ -15,7 +15,9 @@ import type { Alert } from "./alerts";
 import type { Digest } from "./digest";
 import type { LiveAgent } from "./live";
 import MOBILE from "../app/mobile/mobile.html.txt";
+import { projectName, projectRoot } from "./roots";
 import { readJson, writeJson } from "./store";
+import type { Task } from "./types";
 import type { UsageSnapshot } from "./usage";
 
 const SESSIONS_PATH = join(HOME, "remote.json");
@@ -85,7 +87,14 @@ export interface RemoteSources {
   usage: () => UsageSnapshot[];
   alerts: () => Alert[];
   digest: (date?: string) => Promise<Digest>;
+  /** Continues a session started elsewhere that a usage limit stopped, as a Switchyard task. */
+  resumeOutside?: (liveId: string) => Task;
+  /** The project's name as the user knows it. */
+  label?: (root: string, folder?: string) => string;
 }
+
+/** The repository a task belongs to. */
+const taskRoot = (task: { projectRoot?: string; worktree?: { repo: string }; cwd: string }) => projectRoot(task.projectRoot ?? task.worktree?.repo ?? task.cwd);
 
 const ACTIVE = new Set(["queued", "scheduled", "running", "needs_approval"]);
 const HTML = { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "referrer-policy": "no-referrer", "x-frame-options": "DENY", "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; form-action 'none'; base-uri 'none'" };
@@ -152,10 +161,10 @@ export class Remote {
   projects(): { name: string; path: string }[] {
     const seen = new Map<string, { name: string; path: string }>();
     const add = (path: string | undefined, name?: string) => {
-      if (path && !seen.has(pathKey(path))) seen.set(pathKey(path), { name: name || folderName(path), path });
+      if (path && !seen.has(pathKey(path))) seen.set(pathKey(path), { name: name || this.nameOf(path), path });
     };
     for (const profile of this.hub.getProjects()) add(profile.path, profile.name);
-    for (const task of [...this.hub.list()].sort((a, b) => b.createdAt - a.createdAt)) add(task.projectRoot ?? task.worktree?.repo ?? (task.worktree ? undefined : task.cwd));
+    for (const task of [...this.hub.list()].sort((a, b) => b.createdAt - a.createdAt)) add(taskRoot(task));
     for (const agent of this.sources.live()) if (agent.kind === "session") add(agent.project);
     return [...seen.values()].slice(0, 30);
   }
@@ -167,7 +176,8 @@ export class Remote {
       const live = this.sources.live().filter((agent) => !agent.taskId);
       const tasks = this.hub.list().sort((a, b) => b.createdAt - a.createdAt).slice(0, 40).map((t) => ({
         id: t.id, title: t.title, status: t.status, agent: t.agent, kind: t.kind, active: ACTIVE.has(t.status),
-        project: folderName(t.projectRoot ?? t.worktree?.repo ?? t.cwd), createdAt: t.createdAt, endedAt: t.endedAt,
+        project: this.nameOf(taskRoot(t), t.cwd), parentId: t.parentId, manager: t.manager, limitHit: t.limitHit,
+        canResume: Boolean(t.limitHit) && FINISHED.has(t.status) && Boolean(t.sessionId), createdAt: t.createdAt, endedAt: t.endedAt, runAt: t.runAt,
         activity: t.phase === "checking" ? "Running the project's check" : t.status === "queued" ? "Waiting for a free slot" : t.status === "scheduled" ? t.scheduledReason ?? "Scheduled" : undefined,
         pending: t.worktree?.state === "active" && !t.worktree.pending && FINISHED.has(t.status),
         ask: t.pendingPermission?.title, askId: t.pendingPermission?.id,
@@ -177,7 +187,7 @@ export class Remote {
         tasks,
         live: live.map((agent) => ({
           id: agent.id, provider: agent.provider, kind: agent.kind, parentId: agent.parentId, title: agent.title, state: agent.state,
-          activity: agent.activity, project: folderName(agent.project || agent.cwd), source: agent.source, tokens: agent.tokens, lastAt: agent.lastAt,
+          activity: agent.activity, note: agent.note, project: agent.projectName ?? this.nameOf(agent.project || agent.cwd, agent.cwd), source: agent.source, tokens: agent.tokens, lastAt: agent.lastAt,
           waitingFor: agent.state === "waiting" && live.some((other) => other.parentId === agent.id && other.state === "working"),
         })),
         usage: this.sources.usage().map((u) => ({ provider: u.provider, status: u.status, windows: u.windows.map((w) => ({ label: w.label, used: w.used, resetsAt: w.resetsAt, exhaustsAt: w.exhaustsAt })) })),
@@ -201,7 +211,8 @@ export class Remote {
       const t = this.hub.get(one[1]!);
       if (!t) throw new Error("That task is no longer in the list.");
       return {
-        id: t.id, title: t.title, status: t.status, agent: t.agent, kind: t.kind, project: folderName(t.projectRoot ?? t.worktree?.repo ?? t.cwd),
+        id: t.id, title: t.title, status: t.status, agent: t.agent, kind: t.kind, project: this.nameOf(taskRoot(t), t.cwd),
+        limitHit: t.limitHit, canResume: Boolean(t.limitHit) && FINISHED.has(t.status) && Boolean(t.sessionId), scheduledReason: t.scheduledReason, runAt: t.runAt,
         prompt: short(t.prompt, 4000), output: short(t.output, 12_000), error: t.error,
         log: t.log.filter((entry) => entry.type === "tool" || entry.type === "info" || entry.type === "error").slice(-25).map((entry) => ({ type: entry.type, text: short(entry.text, 200) })),
         worktree: t.worktree && !t.worktree.pending ? { state: t.worktree.state, summary: t.worktree.summary } : undefined,
@@ -209,13 +220,20 @@ export class Remote {
         canMessage: FINISHED.has(t.status) && Boolean(t.sessionId) && (!t.worktree || t.worktree.state === "active"),
       };
     }
-    const action = path.match(/^\/api\/tasks\/([\w-]+)\/(permission|cancel|message|apply|discard)$/);
+    if (path === "/api/live/resume" && post) {
+      if (!this.sources.resumeOutside) throw new Error("Not available.");
+      return { id: this.sources.resumeOutside(String(body.id ?? "")).id };
+    }
+    if (path === "/api/stop-all" && post) return { stopped: await this.hub.cancelAll() };
+    const action = path.match(/^\/api\/tasks\/([\w-]+)\/(permission|cancel|message|apply|discard|resume|start)$/);
     if (action && post) {
       const [, id, verb] = action as unknown as [string, string, string];
       if (verb === "cancel") await this.hub.cancel(id);
       else if (verb === "message") this.hub.send(id, short(body.text, 20_000));
       else if (verb === "apply") await this.hub.apply(id);
       else if (verb === "discard") await this.hub.discard(id);
+      else if (verb === "resume") this.hub.resume(id);
+      else if (verb === "start") this.hub.startNow(id);
       else {
         const pending = this.hub.get(id)?.pendingPermission;
         // The answer must name the question it was given for: another one may be showing by now.
@@ -226,6 +244,10 @@ export class Remote {
       return { ok: true };
     }
     return undefined;
+  }
+
+  private nameOf(root: string, folder?: string): string {
+    return this.sources.label?.(root, folder) ?? projectName(root);
   }
 
   private known(req: Request): boolean {

@@ -39,6 +39,8 @@ export interface Config {
   wait_for_reset: boolean;
   /** Raise a notification when an agent started outside Switchyard finishes, or seems stuck. */
   notify_outside: boolean;
+  /** Continue a task by itself once the limit that stopped it has reset. */
+  auto_resume: boolean;
   /** Agent used for small helper jobs such as writing a commit message. */
   utility_agent: string;
   budget: BudgetConfig;
@@ -76,6 +78,7 @@ idle_minutes = 3
 usage_refresh_seconds = 30
 wait_for_reset = true
 notify_outside = true
+auto_resume = true
 utility_agent = "codex"
 notify_url = ""
 
@@ -172,6 +175,7 @@ export function loadConfig(): Config {
     usage_refresh_seconds: number(user.usage_refresh_seconds, defaults.usage_refresh_seconds ?? 30, 15),
     wait_for_reset: typeof user.wait_for_reset === "boolean" ? user.wait_for_reset : defaults.wait_for_reset,
     notify_outside: typeof user.notify_outside === "boolean" ? user.notify_outside : true,
+    auto_resume: typeof user.auto_resume === "boolean" ? user.auto_resume : true,
     utility_agent: typeof user.utility_agent === "string" && user.utility_agent in agents ? user.utility_agent : defaults.utility_agent in agents ? defaults.utility_agent : Object.keys(agents)[0]!,
     notify_url: typeof user.notify_url === "string" && /^https?:\/\//.test(user.notify_url) ? user.notify_url : "",
     notify_token: typeof user.notify_token === "string" ? user.notify_token : "",
@@ -214,6 +218,7 @@ idle_minutes = ${int(input.idle_minutes, 1, "idle_minutes")}
 usage_refresh_seconds = ${int(input.usage_refresh_seconds ?? 30, 15, "usage_refresh_seconds")}
 wait_for_reset = ${input.wait_for_reset !== false}
 notify_outside = ${input.notify_outside !== false}
+auto_resume = ${input.auto_resume !== false}
 utility_agent = ${str(ids.includes(input.utility_agent) ? input.utility_agent : ids[0])}
 notify_url = ${str(notifyUrl)}
 notify_token = ${str(notifyToken)}

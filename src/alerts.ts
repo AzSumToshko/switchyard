@@ -96,6 +96,8 @@ export class LiveWatch {
         this.alerts.add("outside", `${name(agent)} finished its turn`, `${agent.title}\n${where(agent)}: it is waiting for you.`);
       } else if (previous.state === "working" && agent.state === "done") {
         this.alerts.add("outside", `Sub-agent finished: ${agent.title}`, `${where(agent)}${agent.branch ? ` · ${agent.branch}` : ""}`);
+      } else if (agent.state === "limited") {
+        this.alerts.add("outside", `${name(agent)} was stopped by its usage limit`, `${agent.title}\n${where(agent)}${agent.note ? `: ${agent.note}` : ""}\nIt can be continued from Switchyard once the limit has reset.`);
       } else if (agent.state === "stalled") {
         this.alerts.add("outside", `${name(agent)} may be stuck`, `${agent.title}\n${where(agent)}: no activity for a while in the middle of a turn${agent.activity ? ` (last: ${agent.activity})` : ""}.`);
       }

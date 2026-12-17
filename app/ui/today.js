@@ -2,7 +2,7 @@
 
 // ---------------- today ----------------
 
-const today = { date: "", digest: null, loading: false };
+const today = { date: "", digest: null, loading: false, open: new Set() };
 const isoDay = (time) => { const d = new Date(time); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
 const shiftDay = (date, by) => { const [y, m, d] = date.split("-").map(Number); return isoDay(new Date(y, m - 1, d + by).getTime()); };
 
@@ -66,8 +66,10 @@ function drawToday() {
         project.sessions.map((session) => line(agentMark(session.provider, 14), session.title, `${session.prompts} ${session.prompts === 1 ? "prompt" : "prompts"}${session.tokens ? ` · ${formatTokens(session.tokens)}` : ""}`))] : null,
       project.tasks.length ? [h("div", { class: "day-label" }, "Tasks that ended"),
         project.tasks.map((task) => line(statusIcon(task.status), task.title, `${agentName(task.agent)} · ${formatClock(task.endedAt)}`, state.tasks.some((t) => t.id === task.id) ? () => navigate(`task:${task.id}`) : null))] : null,
-      project.commits.length ? [h("div", { class: "day-label" }, "Commits"),
-        project.commits.map((commit) => line(h("span", { class: "mono faint", style: { flex: "none" } }, commit.hash), commit.subject, formatClock(commit.at)))] : null))));
+      // A busy day has a hundred commits; the summary must not drown in them.
+      project.commits.length ? [h("div", { class: "day-label" }, `Commits (${project.commits.length})`),
+        (today.open.has(project.path) ? project.commits : project.commits.slice(0, 5)).map((commit) => line(h("span", { class: "mono faint", style: { flex: "none" } }, commit.hash), commit.subject, formatClock(commit.at))),
+        project.commits.length > 5 ? h("div", { class: "day-line" }, h("button", { class: "small quiet", onclick: () => { today.open.has(project.path) ? today.open.delete(project.path) : today.open.add(project.path); drawToday(); } }, today.open.has(project.path) ? "Show fewer" : `Show all ${project.commits.length}`)) : null] : null))));
 }
 
 // ---------------- cleanup ----------------

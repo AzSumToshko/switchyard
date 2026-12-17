@@ -7,6 +7,7 @@
 //   FAKE say <text>                          answer with this text
 //   FAKE sleep <ms>                          wait (cancellable)
 //   FAKE ask <title>                         ask for permission before going on
+//   FAKE limit-once <key>                    the first time, stop with a usage-limit notice
 //   FAKE crash                               exit abruptly
 //   FAKE crash-once <key>                    exit abruptly the first time this key is seen
 // A review brief is answered with a verdict: NEEDS CHANGES while a file named NEEDS_FIX exists
@@ -78,6 +79,14 @@ async function prompt(sessionId: string, text: string): Promise<string> {
       });
       say(sessionId, answer?.outcome?.outcome === "selected" && answer.outcome.optionId === "yes" ? "allowed " : "refused ");
       said = true;
+    } else if (verb === "limit-once") {
+      // The first time, answer the way an agent does when its subscription limit has run out.
+      const marker = join(process.env.FAKE_AGENT_STATE ?? cwd, `limited-${rest}`);
+      if (!existsSync(marker)) {
+        writeFileSync(marker, "");
+        say(sessionId, "You've hit your 5-hour limit · resets 5pm");
+        return "end_turn";
+      }
     } else if (verb === "crash") {
       process.stderr.write("fake agent: crashing as told\n");
       process.exit(3);

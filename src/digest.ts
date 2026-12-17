@@ -3,6 +3,7 @@
 import { existsSync } from "node:fs";
 import type { Session } from "./insights";
 import type { LiveAgent } from "./live";
+import { projectRoot } from "./roots";
 import type { Task } from "./types";
 
 export interface DigestProject {
@@ -66,7 +67,9 @@ export interface DigestInput {
 export async function buildDigest(input: DigestInput, date?: string): Promise<Digest> {
   const { date: day, from, to } = dayRange(date);
   const projects = new Map<string, DigestProject>();
-  const project = (path: string) => {
+  const project = (folder: string) => {
+    // Work in a sub-folder or in a copy of the repository belongs to the repository.
+    const path = folder ? projectRoot(folder) : folder;
     const id = key(path || "(unknown folder)");
     if (!projects.has(id)) projects.set(id, { name: nameOf(path || "Unknown folder"), path, sessions: [], tasks: [], commits: [], open: [], tokens: 0 });
     return projects.get(id)!;

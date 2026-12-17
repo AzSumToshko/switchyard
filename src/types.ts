@@ -58,6 +58,14 @@ export interface Task {
   /** When a scheduled task will start, and why it is waiting. */
   runAt?: number;
   scheduledReason?: string;
+  /** The agent stopped because its subscription limit ran out, not because the work was done. */
+  limitHit?: boolean;
+  /** What to send when a waiting task starts again, instead of its original brief. */
+  resumePrompt?: string;
+  /** How many times it was resumed automatically after a limit, so that cannot go on for ever. */
+  autoResumes?: number;
+  /** The session started elsewhere (in an editor or a terminal) that this task continues. */
+  resumedSession?: string;
   /** What the task is doing after the agent's turn ended and before it counts as finished. */
   phase?: "checking" | "capturing";
   /** Result of the project's check command for the latest turn. */
@@ -158,4 +166,6 @@ export interface CreateTaskRequest {
   projectRoot?: string;
   planId?: string;
   stepId?: string;
+  /** Continue this existing session of the agent instead of starting a new one. */
+  resumeSession?: string;
 }

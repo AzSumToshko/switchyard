@@ -55,11 +55,19 @@ function openOutput(title, subtitle, text) {
 }
 
 /** Everything that sits between a task's numbers and its tabs. */
-function taskBanners(task) {
-  return [scheduledNode(task), loopNode(task), checkNode(task)].filter(Boolean);
+/** A task its agent's usage limit stopped: say so, and offer to continue it. */
+function limitNode(task) {
+  if (!task.limitHit || isActive(task)) return null;
+  return h("div", { class: "suggestion" }, h("span", { class: "status warn" }, icon("alert")),
+    h("div", { class: "grow" }, h("b", null, `${agentName(task.agent)} ran out of quota before it finished`), h("p", null, "Continue it in the same session. If the limit has not reset yet, it waits and continues by itself.")),
+    h("button", { class: "small primary", onclick: () => attempt(() => bridge.post(`/tasks/${task.id}/resume`), "Continuing") }, icon("play", 14), "Continue"));
 }
 
-const bannerKey = (task) => JSON.stringify([task.status, task.runAt, task.scheduledReason, task.pipeline, task.check?.status, task.check?.durationMs, Math.floor(Date.now() / 60000)]);
+function taskBanners(task) {
+  return [limitNode(task), scheduledNode(task), loopNode(task), checkNode(task)].filter(Boolean);
+}
+
+const bannerKey = (task) => JSON.stringify([task.limitHit, task.status, task.runAt, task.scheduledReason, task.pipeline, task.check?.status, task.check?.durationMs, Math.floor(Date.now() / 60000)]);
 
 // ---------------- screenshots ----------------
 

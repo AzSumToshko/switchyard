@@ -24,6 +24,11 @@ const HARD_CANCEL_MS = 5000;
 const LIMIT_EXHAUSTED = 0.995;
 /** How long after a limit's reset time a waiting task starts, to let the provider catch up. */
 const RESET_GRACE_MS = 90_000;
+/** What an agent says, or fails with, when its subscription limit has run out. */
+const LIMIT_TEXT = /you'?ve hit your [\w -]*limit|usage limit|rate[_ ]limit|limit reached|quota exceeded/i;
+const RESUME_TEXT = "Continue where you left off. You were stopped by a usage limit, which has now reset; pick the work up from its current state and finish it.";
+/** An automatic resume that runs into the limit again is tried this many times in all. */
+const MAX_AUTO_RESUMES = 3;
 const ONE_SHOT_TIMEOUT_MS = 120_000;
 /** Kinds of work that get before/after screenshots when the project has a preview. */
 const VISUAL_KINDS = new Set(["ui", "frontend", "design"]);
@@ -230,6 +235,8 @@ export class Hub {
       log: [],
       changes: [],
       compareId: req.compareId,
+      sessionId: req.resumeSession,
+      resumedSession: req.resumeSession,
       batchId: req.batchId,
       projectRoot: req.projectRoot ?? reviewed?.projectRoot,
       planId: req.planId,
@@ -269,7 +276,13 @@ export class Hub {
       (profile?.notes.trim() ? `About this project (${profile.name}), from its owner:\n${profile.notes.trim()}\n\n` : "") +
       (profile?.check && !task.reviewOf ? `Your work will be checked with: ${profile.check}\n\n` : "") +
       `Task:\n${task.prompt}`;
-    void this.runTurn(task, brief, task.prompt);
+    // A task that continues an existing session, or one resuming after a limit, gets the message as it is:
+    // the agent already has its instructions from before.
+    const resume = task.resumePrompt;
+    task.resumePrompt = undefined;
+    if (resume) void this.runTurn(task, resume, resume);
+    else if (task.resumedSession && task.turns === 0) void this.runTurn(task, task.prompt, task.prompt);
+    else void this.runTurn(task, brief, task.prompt);
   }
 
   /** Arms the timer of a scheduled task. Long waits are re-armed in steps, since timers cap at about 24 days. */
@@ -285,13 +298,44 @@ export class Hub {
       const limit = this.tightestLimit(task.agent);
       if (this.config.wait_for_reset && limit && limit.used >= LIMIT_EXHAUSTED && limit.resetsAt && limit.resetsAt > Date.now()) {
         task.runAt = limit.resetsAt + RESET_GRACE_MS;
-        task.scheduledReason = `Waiting for ${this.config.agents[task.agent]?.label ?? task.agent}'s ${limit.label.toLowerCase()} limit to reset`;
+        if (!task.resumePrompt) task.scheduledReason = `Waiting for ${this.config.agents[task.agent]?.label ?? task.agent}'s ${limit.label.toLowerCase()} limit to reset`;
         this.persist(task);
         this.changed(task);
         return this.arm(task);
       }
       this.start(task);
     }, Math.min(wait, 6 * 3_600_000));
+  }
+
+  /**
+   * Continues a task that a usage limit stopped. If the agent's limit has not reset yet, the task
+   * waits for that moment and continues by itself; otherwise it continues now.
+   */
+  resume(id: string, automatic = false): Task {
+    const task = this.mustGet(id);
+    if (!FINISHED.has(task.status)) throw new RoutingError(`Task ${id} is still ${task.status}.`);
+    if (!task.sessionId) throw new RoutingError(`Task ${id} has no session to continue.`);
+    if (task.worktree && task.worktree.state !== "active") throw new RoutingError(`The isolated copy of task ${id} was already ${task.worktree.state}, so it cannot continue.`);
+    const limit = this.tightestLimit(task.agent);
+    const label = this.config.agents[task.agent]?.label ?? task.agent;
+    let at = 0;
+    if (limit && limit.used >= LIMIT_EXHAUSTED && limit.resetsAt && limit.resetsAt > Date.now()) at = limit.resetsAt + RESET_GRACE_MS;
+    // It ran into the limit a moment ago although the last reading did not show it as used up: readings lag. Give it time.
+    // Asked for by the user, it is simply tried now.
+    else if (automatic && task.limitHit && Date.now() - (task.endedAt ?? 0) < 120_000) at = Math.min(limit?.resetsAt && limit.resetsAt > Date.now() ? limit.resetsAt + RESET_GRACE_MS : Infinity, Date.now() + 20 * 60_000);
+    if (at > Date.now() + 5000) {
+      task.status = "scheduled";
+      task.runAt = at;
+      task.endedAt = undefined;
+      task.error = undefined;
+      task.resumePrompt = RESUME_TEXT;
+      task.scheduledReason = `Continues when ${label}'s limit has reset`;
+      this.persist(task);
+      this.changed(task);
+      this.arm(task);
+      return task;
+    }
+    return this.send(id, RESUME_TEXT);
   }
 
   /** Starts a scheduled task now instead of at its time. */
@@ -1018,6 +1062,18 @@ export class Hub {
     for (const pending of this.runtime.get(task.id)?.permissions.splice(0) ?? []) pending.resolve(null);
     // An agent that ends on a tool call has still written its answer earlier in the turn.
     task.output = task.output.trim() || task.log.findLast((e) => e.type === "text")?.text.trim() || "";
+    // An agent out of quota ends its turn with a short notice (or an error) instead of the work.
+    task.limitHit = (status === "done" || status === "failed") && (LIMIT_TEXT.test(task.error ?? "") || (task.output.length < 400 && LIMIT_TEXT.test(task.output))) ? true : undefined;
+    if (task.limitHit && this.config.auto_resume && (task.autoResumes ?? 0) < MAX_AUTO_RESUMES && task.sessionId) {
+      task.autoResumes = (task.autoResumes ?? 0) + 1;
+      queueMicrotask(() => {
+        try {
+          this.resume(task.id, true);
+        } catch {
+          // left as it is; the user can resume it by hand
+        }
+      });
+    }
     for (const entry of task.log) if (entry.type === "tool" && (entry.status === "pending" || entry.status === "in_progress")) entry.status = status === "done" ? "completed" : "failed";
     this.persist(task);
     this.changed(task);

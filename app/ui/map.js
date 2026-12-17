@@ -16,6 +16,7 @@ const MAP_STATE = {
   queued: { label: "Queued", tone: "idle" },
   waiting: { label: "Waiting for its turn", tone: "idle" },
   stalled: { label: "No activity for a while", tone: "warn" },
+  limited: { label: "Stopped by its usage limit", tone: "warn" },
   done: { label: "Finished", tone: "ok" },
   failed: { label: "Failed", tone: "bad" },
   stopped: { label: "Stopped", tone: "idle" },
@@ -42,7 +43,7 @@ function mapModel(showFinished) {
     if (ended && (!showFinished || now - (task.endedAt ?? task.createdAt) > MAP_DONE_MS)) continue;
     const reviewed = task.reviewOf ? state.tasks.find((t) => t.id === task.reviewOf) : null;
     nodes.set(`task:${task.id}`, {
-      id: `task:${task.id}`, task, provider: task.agent, title: task.title,
+      id: `task:${task.id}`, task, provider: task.agent, title: task.title, projectName: task.projectName,
       state: TASK_STATE[task.status] ?? "stopped",
       detail: isActive(task) ? activityLabel(task) : null,
       parent: task.parentId ? `task:${task.parentId}` : null,
@@ -59,7 +60,7 @@ function mapModel(showFinished) {
     if (agent.taskId) continue;
     if (agent.state === "done" && !showFinished) continue;
     nodes.set(agent.id, {
-      id: agent.id, agent, provider: agent.provider, title: agent.title, state: agent.state,
+      id: agent.id, agent, provider: agent.provider, title: agent.title, state: agent.state, projectName: agent.projectName,
       detail: agent.activity ?? null,
       parent: agent.parentId ? alias.get(agent.parentId) ?? agent.parentId : null,
       tokens: agent.tokens,
@@ -71,7 +72,10 @@ function mapModel(showFinished) {
   // A sub-agent of a session Switchyard started belongs to that task's project, not to the copy it runs in.
   for (const node of nodes.values()) {
     if (node.parent && !nodes.has(node.parent)) node.parent = null;
-    if (node.parent && node.agent) node.project = nodes.get(node.parent).project;
+    if (node.parent && node.agent) {
+      node.project = nodes.get(node.parent).project;
+      node.projectName = nodes.get(node.parent).projectName;
+    }
   }
   // A task an agent delegated from outside (say Claude in Zed, through the tools) names the agent
   // but not the session. The session of that agent working on the same project is its parent.
@@ -102,7 +106,7 @@ function mapModel(showFinished) {
   const projects = new Map();
   for (const node of nodes.values()) {
     const key = pathKey(node.project) || "(unknown)";
-    if (!projects.has(key)) projects.set(key, { key, path: node.project, name: baseName(node.project || "Unknown folder"), nodes: [] });
+    if (!projects.has(key)) projects.set(key, { key, path: node.project, name: node.projectName ?? baseName(node.project || "Unknown folder"), nodes: [] });
     projects.get(key).nodes.push(node);
   }
   return [...projects.values()].sort((a, b) => b.nodes.length - a.nodes.length || a.name.localeCompare(b.name));
@@ -230,7 +234,8 @@ function renderMap(force = false) {
 
   const layouts = projects.map(layoutProject);
   const widestProject = Math.max(...layouts.map((layout) => layout.width)) + 80;
-  const fit = Math.max(0.6, Math.min(1, body.clientWidth / widestProject));
+  // Never drawn so small that its text falls under the 11px floor of the type scale; a map wider than that scrolls.
+  const fit = Math.max(0.85, Math.min(1, body.clientWidth / widestProject));
   const size = packProjects(layouts, body.clientWidth / fit);
   const lines = [];
   const cards = [];
@@ -266,7 +271,7 @@ function renderMap(force = false) {
   }
   // A map wider than the window is drawn smaller, down to a size that can still be read; beyond that it scrolls.
   const widest = Math.max(...layouts.map((layout) => layout.width)) + 80;
-  const scale = Math.max(0.6, Math.min(1, body.clientWidth / widest));
+  const scale = Math.max(0.85, Math.min(1, body.clientWidth / widest));
   const scroll = [body.scrollLeft, body.scrollTop];
   fill(body, h("div", { class: "map-canvas", style: { width: `${size.width}px`, height: `${size.height}px`, zoom: scale } },
     h("svg", { svg: true, class: "map-edges", width: size.width, height: size.height, "aria-hidden": "true" }, lines), cards));
@@ -284,7 +289,7 @@ function openLiveAgent(agent) {
     h("div", { class: "dialog-body" },
       h("p", { class: "muted" }, agent.kind === "subagent" ? "A sub-agent started by another agent. Switchyard did not start it, so it can show it but not stop or message it." : `A ${agentName(agent.provider)} session started in ${SOURCE[agent.source] ?? "another app"}. Switchyard did not start it, so it can show it but not stop or message it.`),
       h("div", { class: "table-box map-facts" },
-        row("State", h("span", { class: `status ${meta.tone}` }, meta.label)),
+        row("State", h("span", { class: `status ${meta.tone}` }, agent.note ? `${meta.label}: ${agent.note}` : meta.label)),
         row("Doing", agent.activity ? h("span", { class: "mono" }, agent.activity) : null),
         row("Last asked", agent.prompt ? h("span", { class: "selectable" }, agent.prompt) : null),
         row("Folder", h("span", { class: "link mono", title: "Open in Explorer", onclick: () => bridge.invoke("open_folder", { path: agent.cwd }).catch(() => {}) }, agent.cwd)),
@@ -297,6 +302,10 @@ function openLiveAgent(agent) {
       resume ? h("span", { class: "help grow mono selectable truncate", title: "Run this in the session's folder to continue it in a terminal" }, resume) : h("span", { class: "grow" }),
       resume ? h("button", { onclick: () => copyText(`cd "${agent.cwd}"; ${resume}`, "Command copied") }, icon("copy", 14), "Copy resume command") : null,
       h("button", { onclick: () => bridge.invoke("open_in_editor", { path: agent.cwd }).catch(() => {}) }, icon("open", 14), "Open in Zed"),
+      agent.state === "limited" ? h("button", { class: "primary", title: "Picks the same session up as a Switchyard task. If the limit has not reset yet, it waits and starts by itself.", onclick: async () => {
+        const task = await attempt(() => bridge.post("/live/resume", { id: agent.id }), "It will continue as a task");
+        if (task?.id) { close(); navigate(`task:${task.id}`); }
+      } }, icon("play", 14), "Continue in Switchyard") : null,
       h("button", { class: "primary", onclick: close }, "Close")),
   ], "medium");
 }

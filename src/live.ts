@@ -9,6 +9,7 @@
 import { open, readFile, readdir, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
+import { projectRoot } from "./roots";
 
 /** A session with no activity for this long is not shown any more. */
 const WINDOW_MS = 20 * 60_000;
@@ -36,7 +37,10 @@ export interface LiveAgent {
   /** What it was last asked. */
   prompt?: string;
   /** working: in the middle of a turn. waiting: its turn ended and it waits for its user or parent. done: a sub-agent that finished. stalled: mid-turn but silent for a long time. */
-  state: "working" | "waiting" | "done" | "stalled";
+  /** limited: its subscription limit ran out in the middle of the work. */
+  state: "working" | "waiting" | "done" | "stalled" | "limited";
+  /** What the tool said when the limit stopped it, for example when it resets. */
+  note?: string;
   /** The last thing it did, for example "Edit src/app.ts". */
   activity?: string;
   startedAt?: number;
@@ -49,6 +53,8 @@ export interface LiveAgent {
   role?: string;
   /** The Switchyard task this session belongs to, when Switchyard started it. */
   taskId?: string;
+  /** The project's name as the user knows it. */
+  projectName?: string;
   /** Tokens it has used so far, cache reads excluded. */
   tokens?: number;
   /** Files it edited in the last few minutes. */
@@ -157,7 +163,7 @@ export function describeTool(name: string, input: any): string {
 }
 
 /** What the end of a Claude Code log says about the session or sub-agent that writes it. */
-export function readClaudeTail(lines: string[]): { state: "working" | "waiting"; activity?: string; cwd?: string; branch?: string; model?: string; entrypoint?: string; lastAt?: number; title?: string; prompt?: string; edits: { file: string; at: number }[] } {
+export function readClaudeTail(lines: string[]): { state: "working" | "waiting" | "limited"; note?: string; activity?: string; cwd?: string; branch?: string; model?: string; entrypoint?: string; lastAt?: number; title?: string; prompt?: string; edits: { file: string; at: number }[] } {
   const out: ReturnType<typeof readClaudeTail> = { state: "working", edits: [] };
   let decided = false;
   for (let i = lines.length - 1; i >= 0; i--) {
@@ -180,6 +186,11 @@ export function readClaudeTail(lines: string[]): { state: "working" | "waiting";
         // The newest line of the conversation decides: a finished answer means it waits; anything else is mid-turn.
         const stop = entry.message?.stop_reason;
         out.state = stop === "end_turn" || stop === "stop_sequence" || stop === "refusal" ? "waiting" : "working";
+        // The tool writes its own notice in place of an answer when the limit runs out.
+        if (entry.isApiErrorMessage && (entry.error === "rate_limit" || /limit/i.test(String(entry.error ?? "")))) {
+          out.state = "limited";
+          out.note = short(content.find((part: any) => part?.type === "text")?.text, 160) || undefined;
+        }
         decided = true;
       }
       if (!out.activity) {
@@ -202,7 +213,7 @@ export function readClaudeTail(lines: string[]): { state: "working" | "waiting";
 }
 
 /** What the end of a Codex rollout says about its session. */
-export function readCodexTail(lines: string[]): { state: "working" | "waiting"; activity?: string; lastAt?: number; model?: string; tokens?: number } {
+export function readCodexTail(lines: string[]): { state: "working" | "waiting" | "limited"; note?: string; activity?: string; lastAt?: number; model?: string; tokens?: number } {
   const out: ReturnType<typeof readCodexTail> = { state: "working" };
   let decided = false;
   for (let i = lines.length - 1; i >= 0; i--) {
@@ -214,6 +225,11 @@ export function readCodexTail(lines: string[]): { state: "working" | "waiting"; 
     // Codex reports running totals, so the newest report is the session's total.
     const total = type === "token_count" ? entry.payload?.info?.total_token_usage : undefined;
     if (total && out.tokens === undefined) out.tokens = Math.max(0, (total.input_tokens ?? 0) - (total.cached_input_tokens ?? 0)) + (total.output_tokens ?? 0);
+    if (!decided && entry.type === "event_msg" && (type === "error" || type === "stream_error") && /usage limit|rate limit/i.test(JSON.stringify(entry.payload).slice(0, 2000))) {
+      out.state = "limited";
+      out.note = short(entry.payload?.message ?? entry.payload?.error?.message ?? "Usage limit reached", 160);
+      decided = true;
+    }
     if (!decided && entry.type === "event_msg" && (type === "task_complete" || type === "turn_aborted" || type === "task_started" || type === "user_message")) {
       out.state = type === "task_complete" || type === "turn_aborted" ? "waiting" : "working";
       decided = true;
@@ -232,7 +248,7 @@ export function readCodexTail(lines: string[]): { state: "working" | "waiting"; 
 
 const recentFiles = (edits: { file: string; at: number }[], now: number) => [...new Set(edits.filter((edit) => now - edit.at < EDIT_WINDOW_MS).map((edit) => edit.file))];
 
-const settle = (state: "working" | "waiting", lastAt: number, now: number): LiveAgent["state"] => (state === "working" && now - lastAt > STALLED_MS ? "stalled" : state);
+const settle = (state: "working" | "waiting" | "limited", lastAt: number, now: number): LiveAgent["state"] => (state === "working" && now - lastAt > STALLED_MS ? "stalled" : state);
 
 async function claudeAgents(now: number, root: string): Promise<LiveAgent[]> {
   const out: LiveAgent[] = [];
@@ -263,12 +279,13 @@ async function claudeAgents(now: number, root: string): Promise<LiveAgent[]> {
         const subLast = Math.max(state.lastAt ?? 0, sub.info!.mtimeMs);
         // A sub-agent has no user to wait for: once its answer is written, it is finished.
         const finished = state.state === "waiting";
+        const limited = state.state === "limited";
         if (finished && now - subLast > DONE_KEPT_MS) continue;
         children.push({
           id: `${id}/${agentId}`, provider: "claude", kind: "subagent", parentId: id, sessionId,
-          cwd: meta.worktreePath ?? state.cwd ?? cwd, project: cwd,
+          cwd: meta.worktreePath ?? state.cwd ?? cwd, project: projectRoot(cwd),
           title: short(meta.description, 90) || "Sub-agent",
-          state: finished ? "done" : settle("working", subLast, now),
+          state: finished ? "done" : limited ? "limited" : settle("working", subLast, now), note: state.note,
           activity: finished ? undefined : state.activity,
           startedAt: sub.info!.birthtimeMs || undefined, lastAt: subLast,
           model: meta.model ?? state.model, branch: meta.worktreeBranch ?? state.branch,
@@ -278,10 +295,11 @@ async function claudeAgents(now: number, root: string): Promise<LiveAgent[]> {
         });
       }
       out.push({
-        id, provider: "claude", kind: "session", sessionId, cwd, project: cwd,
+        id, provider: "claude", kind: "session", sessionId, cwd, project: projectRoot(cwd),
         title: seen.title ?? seen.prompt ?? "Claude session", prompt: seen.prompt,
         // A session that is quiet because its sub-agents are busy is not stuck: their activity counts as its own.
         state: settle(seen.state, Math.max(lastAt, ...children.filter((child) => child.state === "working").map((child) => child.lastAt)), now),
+        note: seen.note,
         activity: seen.state === "working" ? seen.activity : undefined,
         startedAt: info.birthtimeMs || undefined, lastAt: Math.max(lastAt, ...children.map((child) => child.lastAt)),
         model: seen.model, branch: seen.branch,
@@ -322,8 +340,8 @@ async function codexAgents(now: number, root: string): Promise<LiveAgent[]> {
       const originator = String(meta.originator ?? "").toLowerCase();
       out.push({
         id: `codex:${meta.id}`, provider: "codex", kind: parent ? "subagent" : "session", parentId: parent ? `codex:${parent}` : undefined,
-        sessionId: meta.id, cwd, project: cwd, title: short(meta.agent_nickname, 90) || "Codex session",
-        state: settle(seen.state, lastAt, now), activity: seen.state === "working" ? seen.activity : undefined,
+        sessionId: meta.id, cwd, project: projectRoot(cwd), title: short(meta.agent_nickname, 90) || "Codex session",
+        state: settle(seen.state, lastAt, now), note: seen.note, activity: seen.state === "working" ? seen.activity : undefined,
         startedAt: Date.parse(meta.timestamp) || info.birthtimeMs || undefined, lastAt, model: seen.model, branch: meta.git?.branch,
         source: originator === "switchyard" ? "switchyard" : originator.includes("desktop") ? "desktop" : originator.includes("cli") || originator.includes("tui") ? "terminal" : "editor",
         role: typeof meta.agent_role === "string" ? meta.agent_role : undefined,
