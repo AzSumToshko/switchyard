@@ -49,6 +49,69 @@ export interface LiveAgent {
   role?: string;
   /** The Switchyard task this session belongs to, when Switchyard started it. */
   taskId?: string;
+  /** Tokens it has used so far, cache reads excluded. */
+  tokens?: number;
+  /** Files it edited in the last few minutes. */
+  files?: string[];
+}
+
+/** An edit counts as recent, for spotting two agents in the same file, for this long. */
+const EDIT_WINDOW_MS = 10 * 60_000;
+const EDIT_TOOLS = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit"]);
+
+/**
+ * Tokens used per log file. A log only grows, so each look reads just what was added since the
+ * last one; the first look at a long session reads it whole, once.
+ */
+const counted = new Map<string, { offset: number; tokens: number; messages: Map<string, number> }>();
+
+/** Read in pieces of this size, and at most this much per look: a long log is caught up on over a few looks. */
+const TOKEN_CHUNK = 4 * 1024 * 1024;
+const TOKEN_BUDGET = 48 * 1024 * 1024;
+
+export async function countClaudeTokens(path: string, size: number): Promise<number> {
+  let entry = counted.get(path);
+  if (!entry || entry.offset > size) counted.set(path, (entry = { offset: 0, tokens: 0, messages: new Map() }));
+  const decoder = new TextDecoder();
+  let left = new Uint8Array(0);
+  let read = 0;
+  // `entry.offset` always sits at the start of a line. Whole lines are counted as they are read;
+  // the unfinished end of a piece is carried into the next one, and the last unfinished line is
+  // left for the next look, when the tool has finished writing it.
+  for (let at = entry.offset + left.length; at < size && read < TOKEN_BUDGET; ) {
+    const piece = new Uint8Array(await Bun.file(path).slice(at, Math.min(size, at + TOKEN_CHUNK)).arrayBuffer());
+    if (!piece.length) break;
+    at += piece.length;
+    read += piece.length;
+    const bytes = new Uint8Array(left.length + piece.length);
+    bytes.set(left);
+    bytes.set(piece, left.length);
+    const end = bytes.lastIndexOf(10);
+    if (end < 0) {
+      left = bytes;
+      continue;
+    }
+    for (const line of decoder.decode(bytes.subarray(0, end)).split("\n")) {
+      if (!line.includes('"usage"') || !line.includes('"type":"assistant"')) continue;
+      const message = parse(line)?.message;
+      const usage = message?.usage;
+      if (!usage) continue;
+      const fresh = (usage.input_tokens ?? 0) + (usage.cache_creation_input_tokens ?? 0) + (usage.output_tokens ?? 0);
+      // One answer is written as several lines that repeat or extend its usage: count its largest value once.
+      const id = String(message.id ?? "");
+      const previous = entry.messages.get(id) ?? 0;
+      if (fresh > previous) {
+        entry.tokens += fresh - previous;
+        entry.messages.set(id, fresh);
+      }
+    }
+    // Repeats of a message are next to each other, so only the latest few need remembering.
+    if (entry.messages.size > 400) entry.messages = new Map([...entry.messages].slice(-100));
+    entry.offset += end + 1;
+    left = bytes.slice(end + 1);
+  }
+  if (counted.size > 300) for (const key of [...counted.keys()].slice(0, 100)) counted.delete(key);
+  return entry.tokens;
 }
 
 async function tail(path: string, size: number, bytes = TAIL_BYTES): Promise<string[]> {
@@ -94,8 +157,8 @@ export function describeTool(name: string, input: any): string {
 }
 
 /** What the end of a Claude Code log says about the session or sub-agent that writes it. */
-export function readClaudeTail(lines: string[]): { state: "working" | "waiting"; activity?: string; cwd?: string; branch?: string; model?: string; entrypoint?: string; lastAt?: number; title?: string; prompt?: string } {
-  const out: ReturnType<typeof readClaudeTail> = { state: "working" };
+export function readClaudeTail(lines: string[]): { state: "working" | "waiting"; activity?: string; cwd?: string; branch?: string; model?: string; entrypoint?: string; lastAt?: number; title?: string; prompt?: string; edits: { file: string; at: number }[] } {
+  const out: ReturnType<typeof readClaudeTail> = { state: "working", edits: [] };
   let decided = false;
   for (let i = lines.length - 1; i >= 0; i--) {
     const line = lines[i]!;
@@ -123,18 +186,23 @@ export function readClaudeTail(lines: string[]): { state: "working" | "waiting";
         const call = content.findLast((part: any) => part?.type === "tool_use");
         if (call) out.activity = describeTool(call.name, call.input);
       }
+      for (const part of content) {
+        const file = part?.type === "tool_use" && EDIT_TOOLS.has(part.name) ? part.input?.file_path ?? part.input?.notebook_path : undefined;
+        if (typeof file === "string" && Number.isFinite(time)) out.edits.push({ file, at: time });
+      }
     } else if (!decided) {
       // A prompt or a tool result was the last thing written: the model is working on it.
       out.state = "working";
       decided = true;
     }
-    if (decided && out.activity && out.cwd && out.model) break;
+    // Everything about its state is known; older lines only matter while they can hold a recent edit.
+    if (decided && out.activity && out.cwd && out.model && Number.isFinite(time) && (out.lastAt ?? 0) - time > EDIT_WINDOW_MS) break;
   }
   return out;
 }
 
 /** What the end of a Codex rollout says about its session. */
-export function readCodexTail(lines: string[]): { state: "working" | "waiting"; activity?: string; lastAt?: number; model?: string } {
+export function readCodexTail(lines: string[]): { state: "working" | "waiting"; activity?: string; lastAt?: number; model?: string; tokens?: number } {
   const out: ReturnType<typeof readCodexTail> = { state: "working" };
   let decided = false;
   for (let i = lines.length - 1; i >= 0; i--) {
@@ -143,6 +211,9 @@ export function readCodexTail(lines: string[]): { state: "working" | "waiting"; 
     const time = Date.parse(entry.timestamp);
     if (!out.lastAt && Number.isFinite(time)) out.lastAt = time;
     const type = entry.payload?.type;
+    // Codex reports running totals, so the newest report is the session's total.
+    const total = type === "token_count" ? entry.payload?.info?.total_token_usage : undefined;
+    if (total && out.tokens === undefined) out.tokens = Math.max(0, (total.input_tokens ?? 0) - (total.cached_input_tokens ?? 0)) + (total.output_tokens ?? 0);
     if (!decided && entry.type === "event_msg" && (type === "task_complete" || type === "turn_aborted" || type === "task_started" || type === "user_message")) {
       out.state = type === "task_complete" || type === "turn_aborted" ? "waiting" : "working";
       decided = true;
@@ -154,10 +225,12 @@ export function readCodexTail(lines: string[]): { state: "working" | "waiting"; 
       decided ||= true; // a tool call after the last marker still means work in progress
     }
     if (entry.type === "turn_context" && !out.model) out.model = entry.payload?.model;
-    if (decided && out.activity && out.model) break;
+    if (decided && out.activity && out.model && out.tokens !== undefined) break;
   }
   return out;
 }
+
+const recentFiles = (edits: { file: string; at: number }[], now: number) => [...new Set(edits.filter((edit) => now - edit.at < EDIT_WINDOW_MS).map((edit) => edit.file))];
 
 const settle = (state: "working" | "waiting", lastAt: number, now: number): LiveAgent["state"] => (state === "working" && now - lastAt > STALLED_MS ? "stalled" : state);
 
@@ -200,6 +273,8 @@ async function claudeAgents(now: number, root: string): Promise<LiveAgent[]> {
           startedAt: sub.info!.birthtimeMs || undefined, lastAt: subLast,
           model: meta.model ?? state.model, branch: meta.worktreeBranch ?? state.branch,
           source: "editor", role: typeof meta.agentType === "string" ? meta.agentType : undefined,
+          tokens: await countClaudeTokens(subPath, sub.info!.size).catch(() => undefined),
+          files: recentFiles(state.edits, now),
         });
       }
       out.push({
@@ -209,6 +284,8 @@ async function claudeAgents(now: number, root: string): Promise<LiveAgent[]> {
         startedAt: info.birthtimeMs || undefined, lastAt: Math.max(lastAt, ...children.map((child) => child.lastAt)),
         model: seen.model, branch: seen.branch,
         source: seen.entrypoint === "cli" ? "terminal" : "editor",
+        tokens: await countClaudeTokens(path, info.size).catch(() => undefined),
+        files: recentFiles(seen.edits, now),
       }, ...children);
     }));
   }));
@@ -248,6 +325,7 @@ async function codexAgents(now: number, root: string): Promise<LiveAgent[]> {
         startedAt: Date.parse(meta.timestamp) || info.birthtimeMs || undefined, lastAt, model: seen.model, branch: meta.git?.branch,
         source: originator === "switchyard" ? "switchyard" : originator.includes("desktop") ? "desktop" : originator.includes("cli") || originator.includes("tui") ? "terminal" : "editor",
         role: typeof meta.agent_role === "string" ? meta.agent_role : undefined,
+        tokens: seen.tokens,
       });
     }));
   }));

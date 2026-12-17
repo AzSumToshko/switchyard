@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# Copies a finished release from the private source repository to the public releases
+# repository, which holds installers and update files only: no source and no history.
+# Installed copies look for updates there.
+#
+# Usage: tools/publish-release.sh v0.8.0
+# Runs with your own `gh` login. In the release workflow it runs when the repository has a
+# RELEASES_TOKEN secret (a token allowed to write to the releases repository); the workflow's
+# own token cannot write to another repository.
+set -euo pipefail
+tag="${1:?usage: publish-release.sh <tag>}"
+source_repo="${SOURCE_REPO:-AzSumToshko/switchyard}"
+public_repo="${PUBLIC_REPO:-AzSumToshko/switchyard-releases}"
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+
+GH_TOKEN="${SOURCE_TOKEN:-${GH_TOKEN:-}}" gh release download "$tag" --repo "$source_repo" --dir "$work/files"
+# The update manifest names where the installer is downloaded from; that has to be the public place.
+sed -i "s#github.com/${source_repo}/releases#github.com/${public_repo}/releases#g" "$work/files/latest.json"
+grep -q "$public_repo" "$work/files/latest.json" || { echo "latest.json does not point at $public_repo"; exit 1; }
+
+# This version's section of the changelog becomes the release notes.
+version="${tag#v}"
+root="$(cd "$(dirname "$0")/.." && pwd)"
+awk -v v="## $version" '$0 == v { on = 1; next } /^## / { on = 0 } on' "$root/CHANGELOG.md" > "$work/notes.md"
+[ -s "$work/notes.md" ] || echo "See the changelog." > "$work/notes.md"
+
+export GH_TOKEN="${PUBLIC_TOKEN:-${GH_TOKEN:-}}"
+if gh release view "$tag" --repo "$public_repo" >/dev/null 2>&1; then
+  gh release upload "$tag" "$work"/files/* --repo "$public_repo" --clobber
+else
+  gh release create "$tag" "$work"/files/* --repo "$public_repo" --title "Switchyard $tag" --notes-file "$work/notes.md" --latest
+fi
+echo "published $tag to https://github.com/$public_repo/releases/tag/$tag"

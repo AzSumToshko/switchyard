@@ -42,7 +42,7 @@ describe("reading the end of a Claude Code log", () => {
 
   test("a line still being written, or an empty log, does not break the reading", () => {
     expect(readClaudeTail([...lines(assistant(1, "end_turn", [{ type: "text", text: "x" }])), '{"type":"assistant","message":{"con']).state).toBe("waiting");
-    expect(readClaudeTail([])).toEqual({ state: "working" });
+    expect(readClaudeTail([])).toEqual({ state: "working", edits: [] });
   });
 
   test("tool calls are described by what they point at", () => {

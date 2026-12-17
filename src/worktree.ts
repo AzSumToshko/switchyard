@@ -15,6 +15,8 @@ export const WORKTREE_DIR = join(HOME, "worktrees");
 export interface Worktree {
   /** Root of the user's repository. */
   repo: string;
+  /** The main repository, when `repo` is itself a copy (a plan's step is copied from the plan's copy). */
+  root?: string;
   /** Folder of the isolated copy. */
   path: string;
   branch: string;
@@ -91,10 +93,13 @@ export function prepareWorktree(taskId: string, cwd: string): { worktree: Worktr
   const base = gitSync(repo, ["rev-parse", "HEAD"]);
   if (!base.ok) throw new WorktreeError("An isolated copy needs at least one commit in the repository.");
   const path = join(WORKTREE_DIR, taskId);
+  // Copies of a copy are still registered with the main repository, and have to be removable when the copy in between is gone.
+  const common = gitSync(repo, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
+  const root = common.ok ? common.out.replace(/[\\/]\.git$/, "").replace(/\//g, "\\") : repo;
   // Where `cwd` sits inside the repository, asked of git rather than worked out from the two
   // paths: the same folder can be spelled differently (a short 8.3 name, a junction, other case).
   const inside = gitSync(cwd, ["rev-parse", "--show-prefix"]).out.replace(/\/+$/, "").replace(/\//g, "\\");
-  return { worktree: { repo, path, branch: `switchyard/${taskId}`, base: base.out, state: "active", pending: true }, cwd: inside ? join(path, inside) : path };
+  return { worktree: { repo, root: root.toLowerCase() === repo.toLowerCase() ? undefined : root, path, branch: `switchyard/${taskId}`, base: base.out, state: "active", pending: true }, cwd: inside ? join(path, inside) : path };
 }
 
 /** Checks out a prepared copy, from the repository as it stands now. */
@@ -165,14 +170,21 @@ export async function worktreeDiff(worktree: Worktree): Promise<string> {
  */
 async function remove(worktree: Worktree): Promise<void> {
   if (worktree.pending) return;
-  await git(worktree.repo, ["worktree", "remove", "--force", worktree.path]);
+  // Run from a folder that still exists: the copy this one was taken from may already be gone.
+  const home = existsSync(worktree.repo) ? worktree.repo : worktree.root ?? worktree.repo;
+  await git(home, ["worktree", "remove", "--force", worktree.path]);
   try {
     if (existsSync(worktree.path)) await rm(worktree.path, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 });
   } catch {
     // left behind; `git worktree prune` forgets it once the folder can be deleted
   }
-  await git(worktree.repo, ["worktree", "prune"]);
-  await git(worktree.repo, ["branch", "-D", worktree.branch]);
+  await git(home, ["worktree", "prune"]);
+  await git(home, ["branch", "-D", worktree.branch]);
+}
+
+/** Removes a copy's folder and branch whatever its recorded state: for a copy that was created after its task had already ended. */
+export function removeWorktree(worktree: Worktree): Promise<void> {
+  return serial(worktree.repo, () => remove(worktree));
 }
 
 /**

@@ -1,0 +1,225 @@
+// What agents leave behind in the user's projects: working copies and branches nobody uses
+// any more, and servers that are still running. Finding them is read-only; removing one is
+// done only for an item this module itself has just listed, never for a path a caller names.
+import { existsSync } from "node:fs";
+import { rm, stat } from "node:fs/promises";
+import { join } from "node:path";
+import { WORKTREE_DIR } from "./worktree";
+
+export interface LeftoverCopy {
+  /** Repository it belongs to. */
+  repo: string;
+  /** Folder of the copy; empty for a branch that has no folder any more. */
+  path: string;
+  branch: string;
+  /** Who made it. */
+  origin: "switchyard" | "claude";
+  /** Files changed in the folder that are not committed anywhere. */
+  uncommitted: number;
+  /** Commits on its branch that are not in the repository's current branch. */
+  unmerged: number;
+  lastChange?: number;
+}
+
+export interface LeftoverServer {
+  pid: number;
+  name: string;
+  /** Ports it listens on. */
+  ports: number[];
+  /** The project its command line points into. */
+  project: string;
+  command: string;
+  startedAt?: number;
+  /** What started it has ended, so nothing is watching over it. */
+  orphan: boolean;
+}
+
+export interface Leftovers {
+  copies: LeftoverCopy[];
+  servers: LeftoverServer[];
+  scannedAt: number;
+}
+
+const key = (path: string) => path.replace(/\//g, "\\").replace(/\\+$/, "").toLowerCase();
+
+async function run(argv: string[], cwd?: string): Promise<{ ok: boolean; out: string }> {
+  try {
+    const child = Bun.spawn(argv, { cwd, stdout: "pipe", stderr: "pipe", stdin: "ignore", windowsHide: true });
+    const [out, code] = await Promise.all([new Response(child.stdout).text(), child.exited]);
+    return { ok: code === 0, out: out.trim() };
+  } catch {
+    return { ok: false, out: "" };
+  }
+}
+
+/** The repository a folder belongs to, or nothing if it is not in one. */
+async function repoOf(folder: string): Promise<string | undefined> {
+  if (!existsSync(folder)) return undefined;
+  // The main working tree, even when `folder` is itself a copy of it.
+  const common = await run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], folder);
+  if (!common.ok) return undefined;
+  return common.out.replace(/[\\/]\.git$/, "").replace(/\//g, "\\");
+}
+
+/** Copies and branches in one repository that agents made and nothing uses now. */
+export async function copiesIn(repo: string, inUse: Set<string>, ownedBySwitchyard: Set<string>): Promise<LeftoverCopy[]> {
+  const listed = await run(["git", "worktree", "list", "--porcelain"], repo);
+  if (!listed.ok) return [];
+  const withFolder = new Set<string>();
+  const found = await Promise.all(listed.out.split(/\n\s*\n/).slice(1).map(async (block): Promise<LeftoverCopy | undefined> => {
+    const path = block.match(/^worktree (.+)$/m)?.[1]?.replace(/\//g, "\\");
+    const branch = block.match(/^branch refs\/heads\/(.+)$/m)?.[1] ?? "";
+    if (!path) return undefined;
+    if (branch) withFolder.add(branch);
+    const origin = key(path).startsWith(key(WORKTREE_DIR)) ? "switchyard" : /[\\/]\.claude[\\/]worktrees[\\/]agent-/i.test(path) ? "claude" : undefined;
+    // Anything else is a working copy the user made themselves.
+    if (!origin || inUse.has(key(path))) return undefined;
+    // A copy Switchyard still has a task for is that task's unapplied work, handled in the task list.
+    if (origin === "switchyard" && ownedBySwitchyard.has(key(path))) return undefined;
+    // Untracked folders are counted as one entry each, so a copy full of installed packages is still quick to check.
+    const status = existsSync(path) ? await run(["git", "status", "--porcelain", "--untracked-files=normal"], path) : { ok: false, out: "" };
+    const ahead = branch ? await run(["git", "rev-list", "--count", `HEAD..${branch}`], repo) : { ok: false, out: "0" };
+    return {
+      repo, path, branch, origin,
+      uncommitted: status.ok && status.out ? status.out.split("\n").length : 0,
+      unmerged: Number(ahead.out) || 0,
+      lastChange: (await stat(path).catch(() => undefined))?.mtimeMs,
+    };
+  }));
+  const out = found.filter((copy): copy is LeftoverCopy => Boolean(copy));
+  // Branches whose folder is already gone.
+  const branches = await run(["git", "for-each-ref", "--format=%(refname:short)", "refs/heads/switchyard/", "refs/heads/worktree-agent-*"], repo);
+  for (const branch of branches.out.split("\n").filter(Boolean)) {
+    if (withFolder.has(branch)) continue;
+    const ahead = await run(["git", "rev-list", "--count", `HEAD..${branch}`], repo);
+    out.push({ repo, path: "", branch, origin: branch.startsWith("switchyard/") ? "switchyard" : "claude", uncommitted: 0, unmerged: Number(ahead.out) || 0 });
+  }
+  return out;
+}
+
+/** Programs that are not something an agent left running, whatever folder they mention. */
+const NOT_SERVERS = /^(zed|code|cursor|switchyard|switchyardd|claude|codex|chrome|msedge|msedgewebview2|firefox|explorer|chatgpt|devenv|idea64|rider64|webstorm64)(\.exe)?$/i;
+
+const PROCESS_QUERY =
+  "$p = Get-CimInstance Win32_Process | Select-Object ProcessId, ParentProcessId, Name, CommandLine, @{n='Started';e={[DateTimeOffset]::new($_.CreationDate).ToUnixTimeMilliseconds()}}; " +
+  "$l = Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | Select-Object LocalPort, OwningProcess; " +
+  "@{ processes = $p; listening = $l } | ConvertTo-Json -Depth 3 -Compress";
+
+/** Servers listening on a port whose command line points into one of the projects. */
+export async function serversIn(projects: string[]): Promise<LeftoverServer[]> {
+  if (process.platform !== "win32" || !projects.length) return [];
+  const result = await run(["powershell", "-NoProfile", "-NonInteractive", "-Command", PROCESS_QUERY]);
+  if (!result.ok) return [];
+  let data: any;
+  try {
+    data = JSON.parse(result.out);
+  } catch {
+    return [];
+  }
+  return pickServers([data.processes ?? []].flat(), [data.listening ?? []].flat(), projects);
+}
+
+/** Separated from the query so the choice can be tested without real processes. */
+export function pickServers(processes: any[], listening: any[], projects: string[]): LeftoverServer[] {
+  const alive = new Set(processes.map((p) => p.ProcessId));
+  const ports = new Map<number, number[]>();
+  for (const row of listening) ports.set(row.OwningProcess, [...new Set([...(ports.get(row.OwningProcess) ?? []), row.LocalPort])]);
+  const roots = projects.map((path) => ({ path, key: key(path) })).sort((a, b) => b.key.length - a.key.length);
+  const out: LeftoverServer[] = [];
+  for (const proc of processes) {
+    const own = ports.get(proc.ProcessId);
+    const command = String(proc.CommandLine ?? "");
+    if (!own?.length || !command || NOT_SERVERS.test(String(proc.Name ?? ""))) continue;
+    const normal = command.replace(/\//g, "\\").toLowerCase();
+    const project = roots.find((root) => normal.includes(root.key));
+    if (!project) continue;
+    out.push({
+      pid: proc.ProcessId, name: String(proc.Name), ports: own.sort((a, b) => a - b), project: project.path,
+      command: command.replace(/\s+/g, " ").slice(0, 240), startedAt: Number(proc.Started) || undefined,
+      orphan: !alive.has(proc.ParentProcessId),
+    });
+  }
+  return out.sort((a, b) => Number(b.orphan) - Number(a.orphan) || (a.startedAt ?? 0) - (b.startedAt ?? 0));
+}
+
+export class LeftoverError extends Error {}
+
+export class LeftoverService {
+  private last: Leftovers = { copies: [], servers: [], scannedAt: 0 };
+  private running?: Promise<Leftovers>;
+
+  constructor(
+    /** Folders agents have worked in. */
+    private folders: () => string[],
+    /** Folders of copies an agent is working in right now. */
+    private inUse: () => string[],
+    /** Folders of copies that still belong to a Switchyard task. */
+    private owned: () => string[],
+  ) {}
+
+  /**
+   * The last look, at once, and a new look started in the background when that one is older
+   * than `maxAgeMs`. Looking means starting several programs, which takes a while on a busy
+   * machine, so nobody is made to wait for it.
+   */
+  peek(maxAgeMs = 60_000): Leftovers & { scanning: boolean } {
+    if (!this.running && Date.now() - this.last.scannedAt > maxAgeMs) void this.scan().catch(() => {});
+    return { ...this.last, scanning: Boolean(this.running) };
+  }
+
+  scan(): Promise<Leftovers> {
+    this.running ??= this.look().finally(() => (this.running = undefined));
+    return this.running;
+  }
+
+  private async look(): Promise<Leftovers> {
+    // The same folder is named many times over (every task and session in it); look at each once, all at the same time.
+    const folders = [...new Map(this.folders().map((folder) => [key(folder), folder])).values()].slice(0, 80);
+    const repos = new Map<string, string>();
+    for (const repo of await Promise.all(folders.map(repoOf))) if (repo) repos.set(key(repo), repo);
+    const inUse = new Set(this.inUse().map(key));
+    const owned = new Set(this.owned().map(key));
+    const [copies, servers] = await Promise.all([
+      Promise.all([...repos.values()].map((repo) => copiesIn(repo, inUse, owned))).then((lists) => lists.flat()),
+      serversIn([...repos.values()]),
+    ]);
+    this.last = { copies, servers, scannedAt: Date.now() };
+    return this.last;
+  }
+
+  /** Removes a copy (folder and branch) that is on the list. Unmerged work on it is lost. */
+  async removeCopy(repo: string, path: string, branch: string): Promise<void> {
+    const same = (copy: LeftoverCopy) => key(copy.repo) === key(repo) && key(copy.path) === key(path) && copy.branch === branch;
+    const known = this.last.copies.find(same);
+    if (!known) throw new LeftoverError("That copy is not on the list. Look again first.");
+    // Checked again right now, for this repository only: an agent may have started using it since the list was made.
+    const listed = (await copiesIn(known.repo, new Set(this.inUse().map(key)), new Set(this.owned().map(key)))).find(same);
+    if (!listed) throw new LeftoverError("That copy is in use again, or already removed.");
+    if (listed.path) {
+      await run(["git", "worktree", "remove", "--force", listed.path], listed.repo);
+      if (existsSync(listed.path)) await rm(listed.path, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 }).catch(() => {});
+      await run(["git", "worktree", "prune"], listed.repo);
+      if (existsSync(listed.path)) throw new LeftoverError(`The folder could not be removed; a program still has it open: ${listed.path}`);
+    }
+    if (listed.branch) await run(["git", "branch", "-D", listed.branch], listed.repo);
+    this.last = { ...this.last, copies: this.last.copies.filter((copy) => !same(copy)) };
+  }
+
+  /** Stops a server that is on the list, with everything it started. */
+  async stopServer(pid: number): Promise<void> {
+    const listed = this.last.servers.find((server) => server.pid === pid);
+    if (!listed || Date.now() - this.last.scannedAt > 15 * 60_000) throw new LeftoverError("That program is not on a recent list. Look again first.");
+    // The number may belong to another program by now; it has to be the same program still.
+    const now = await run(["tasklist", "/FI", `PID eq ${pid}`, "/FO", "CSV", "/NH"]);
+    if (!now.out.toLowerCase().includes(`"${listed.name.toLowerCase()}"`)) {
+      this.last = { ...this.last, servers: this.last.servers.filter((server) => server.pid !== pid) };
+      throw new LeftoverError("That program has already ended.");
+    }
+    const result = await run(["taskkill", "/PID", String(pid), "/T", "/F"]);
+    if (!result.ok) throw new LeftoverError("The program could not be stopped.");
+    this.last = { ...this.last, servers: this.last.servers.filter((server) => server.pid !== pid) };
+  }
+}
+
+/** The copy folders Switchyard itself keeps, for callers that list what is owned. */
+export const switchyardCopy = (taskId: string) => join(WORKTREE_DIR, taskId);

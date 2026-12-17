@@ -25,8 +25,8 @@ What it needs on the computer:
 - **Git**, for isolated copies, plans, commits and pull requests.
 - **Zed** is optional: the app and the command line work without it.
 
-The installer is not code-signed, so Windows SmartScreen asks for confirmation the first
-time. Updates are signed with the project's own key and verified before they are installed.
+The installer is signed with the project's own certificate, which Windows does not know, so
+SmartScreen asks for confirmation the first time. Updates are signed with the project's own key and verified before they are installed.
 
 ## Use
 
@@ -164,6 +164,14 @@ bun spike/manager-test.ts claude <dir> "<prompt>"   run a manager with the MCP t
 - **Send from Zed**: the task "Switchyard: send to an agent" (ctrl-alt-shift-d) hands the
   current file and selection to the New task dialog. Context travels in Zed's `ZED_*`
   environment variables, never through a shell.
+- **Alerts** (`src/alerts.ts`): the daemon watches the live agents every five seconds and
+  raises an alert when one it did not start finishes, gets stuck, or edits the same file as
+  another. The app shows alerts as notifications; they also go to the phone.
+- **Forecast** (`forecast` in `src/usage.ts`): when a limit is reached at the pace of the
+  last half hour, if that is before it resets.
+- **Cleanup** (`src/leftovers.ts`): leftover working copies, branches and servers. It only
+  ever removes an item it has itself just listed.
+- **Today** (`src/digest.ts`): the day's conversations, finished tasks and commits per project.
 - **Live agents and the map** (`src/live.ts`, `app/ui/map.js`): agents Switchyard did not
   start are found by reading the ends of the session logs Claude Code and Codex write
   (`~/.claude/projects`, `~/.codex/sessions`): a log written to in the last minutes is a live
@@ -195,7 +203,7 @@ bun spike/manager-test.ts claude <dir> "<prompt>"   run a manager with the MCP t
 ## Tests
 
 ```
-bun test              unit tests and end-to-end flows (about 40 seconds)
+bun run test          unit tests and end-to-end flows (about 40 seconds)
 bunx tsc --noEmit     typecheck
 ```
 
@@ -211,8 +219,15 @@ same flows against real agents.
    `VERSION` in `src/daemon.ts` (a test fails if they differ), and add it to `CHANGELOG.md`.
 2. Commit, then push a tag: `git tag v0.5.0 && git push origin v0.5.0`.
 
-The release workflow builds the installer, signs the update and publishes both with
-`latest.json`, which installed copies read to find updates. The signing key lives in the
+The release workflow builds the installer, signs it and the update, and publishes them with
+`latest.json` in this (private) repository. `tools/publish-release.sh <tag>` then copies the
+files to the public repository `switchyard-releases`, which is where installed copies look
+for updates; the workflow does that itself when the secret `RELEASES_TOKEN` is set.
+
+Executables are signed with a self-signed certificate (`CN=Switchyard`), kept in the Windows
+certificate store of the machine that created it and in the secrets `WINDOWS_CERTIFICATE`
+and `WINDOWS_CERTIFICATE_PASSWORD`. Windows does not trust such a certificate, so SmartScreen
+still asks on a first install; it does let anyone check that a file came from this project. The signing key lives in the
 repository secret `TAURI_SIGNING_PRIVATE_KEY` and in `~/.tauri/switchyard.key` on the
 machine that created it; whoever holds it can publish updates that installed copies accept,
 so keep it private and back it up. Installed copies can only download updates if the
@@ -235,7 +250,7 @@ To build and install locally instead: `pwsh app/tools/install.ps1`.
 
 ## Known limits
 
-- The installer is not code-signed.
+- The installer is signed with a self-signed certificate, which Windows does not recognise.
 - Windows x64 only.
 - Plans and isolated copies need a git repository with at least one commit.
 - Usage limits and session history depend on the tools' private formats (see Security).

@@ -20,12 +20,13 @@ const state = {
   lastDraft: null,
   plans: [],
   live: [],
+  collisions: [],
 };
 
 const $ = (id) => document.getElementById(id);
 const RECENT_ROOTS = 15;
 const TUNABLE_OPTIONS = ["model", "effort", "reasoning_effort", "mode"];
-const VIEWS = [["tasks", "Tasks", "tasks"], ["map", "Map", "graph"], ["history", "History", "clock"], ["schedules", "Schedules", "loop"], ["usage", "Usage", "gauge"], ["settings", "Settings", "sliders"]];
+const VIEWS = [["tasks", "Tasks", "tasks"], ["map", "Map", "graph"], ["today", "Today", "calendar"], ["history", "History", "clock"], ["schedules", "Schedules", "loop"], ["usage", "Usage", "gauge"], ["cleanup", "Cleanup", "trash"], ["settings", "Settings", "sliders"]];
 const store = {
   get: (key, fallback) => { try { return JSON.parse(localStorage.getItem(key)) ?? fallback; } catch { return fallback; } },
   set: (key, value) => localStorage.setItem(key, JSON.stringify(value)),
@@ -51,6 +52,8 @@ function setView(view) {
   if (view === "history") renderHistory();
   if (view === "schedules") void renderSchedules();
   if (view === "map") renderMap(true);
+  if (view === "today") renderToday();
+  if (view === "cleanup") renderCleanup();
 }
 
 function navigate(target) {
@@ -1115,6 +1118,8 @@ async function renderSettings() {
             toggle(Boolean(autostart), (value) => attempt(() => bridge.invoke("autostart_set", { enabled: value })), "Start with Windows")),
           h("div", { class: "set-row" }, h("div", { class: "text" }, h("h2", null, "Usage gauge"), h("p", null, "A small strip that stays on top of other windows and shows each agent's session and weekly usage, and how many agents are working. Drag it where you want it; its arrow opens Switchyard.")),
             toggle(Boolean(gaugeOn), (value) => attempt(() => bridge.invoke("gauge_set", { visible: value })), "Usage gauge")),
+          h("div", { class: "set-row" }, h("div", { class: "text" }, h("h2", null, "Tell me about agents started elsewhere"), h("p", null, "A notification when a session you started in Zed or a terminal finishes its turn, when one of its sub-agents finishes, or when one seems stuck. Applies after Save.")),
+            toggle(config.notify_outside !== false, (value) => { config.notify_outside = value; dirty(); }, "Tell me about agents started elsewhere")),
           h("div", { class: "set-row" }, h("div", { class: "text" }, h("h2", null, "Clear finished tasks"), h("p", null, "Removes finished tasks from the list and from history. Tasks with unapplied isolated work are kept.")),
             h("button", { onclick: () => confirmAction("Clear finished tasks?", "Their history is deleted. Files the agents wrote are not touched.", "Clear", async () => { const result = await attempt(() => bridge.post("/clear")); if (result) toast(`${result.removed} removed${result.kept ? `, ${result.kept} kept with unapplied work` : ""}`); }) }, "Clear")),
           h("div", { class: "set-row" }, h("div", { class: "text" }, h("h2", null, "Stop all tasks"), h("p", null, "Stops every task that is running or queued.")),
@@ -1148,6 +1153,7 @@ function onState(next) {
   if (next.setup) void openSetup();
   state.plans = next.plans ?? [];
   state.live = next.live ?? [];
+  state.collisions = next.collisions ?? [];
   if (state.view === "map") renderMap();
   // Agents working outside Switchyard are not in the task list; say that they exist and where to see them.
   const outsideBusy = outsideAgents().filter((agent) => agent.state === "working").length;

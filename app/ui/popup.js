@@ -55,22 +55,34 @@ function taskRow(task) {
   );
 }
 
+/** An agent Switchyard did not start: shown so it is not forgotten, opened on the map. */
+function outsideRow(agent) {
+  return h("div", { class: "pop-task", onclick: () => openMain("map"), title: `${agent.title}\n${agent.activity ?? ""}` },
+    h("span", { class: "status" }, h("span", { class: "spinner" })),
+    h("div", { class: "lines" },
+      h("div", { class: "title truncate" }, agent.title),
+      h("div", { class: "sub" }, agentMark(agent.provider, 13), h("span", { class: "truncate" }, `${(agent.project || agent.cwd).split(/[\\/]/).filter(Boolean).pop() ?? ""} · ${agent.activity ?? "Working"}`))),
+    h("span", { class: "when" }, agent.kind === "subagent" ? "Sub-agent" : agent.source === "terminal" ? "Terminal" : "Zed"));
+}
+
 function render() {
+  const outside = (latest.live ?? []).filter((agent) => !agent.taskId && agent.state === "working");
   const active = latest.tasks.filter(isActive).sort((a, b) => b.createdAt - a.createdAt);
   const recent = latest.tasks.filter((t) => !isActive(t)).sort((a, b) => (b.endedAt ?? 0) - (a.endedAt ?? 0)).slice(0, active.length ? 3 : 5);
   const waiting = active.filter((t) => t.status === "needs_approval").length;
-  $("summary").textContent = waiting ? `${waiting} waiting for you` : active.length ? `${active.length} running` : "Idle";
+  $("summary").textContent = waiting ? `${waiting} waiting for you` : active.length + outside.length ? `${active.length + outside.length} working` : "Idle";
   renderLimits();
 
   // Rebuilding on every tick would cancel a click in progress, so only rebuild on real changes.
-  const signature = JSON.stringify([[...active, ...recent].map((t) => [t.id, t.status, t.title, t.pendingPermission?.title, taskModel(t)]), Math.floor(Date.now() / 60000)]);
+  const signature = JSON.stringify([[...active, ...recent].map((t) => [t.id, t.status, t.title, t.pendingPermission?.title, taskModel(t)]), outside.map((a) => [a.id, a.title, a.activity]), Math.floor(Date.now() / 60000)]);
   if (signature !== listSignature) {
     listSignature = signature;
     fill($("tasks"),
       active.length ? [h("div", { class: "pop-label" }, "Running"), active.map(taskRow)] : null,
+      outside.length ? [h("div", { class: "pop-label" }, "Working outside Switchyard"), outside.slice(0, 6).map(outsideRow)] : null,
       recent.length ? [h("div", { class: "pop-label" }, "Recent"), recent.map(taskRow)] : null,
-      !active.length && !recent.length ? h("div", { class: "empty" }, h("p", null, "Nothing has been delegated yet.")) : null);
-    $("tasks").style.display = active.length || recent.length ? "" : "flex";
+      !active.length && !recent.length && !outside.length ? h("div", { class: "empty" }, h("p", null, "Nothing has been delegated yet.")) : null);
+    $("tasks").style.display = active.length || recent.length || outside.length ? "" : "flex";
   }
 
   const picker = $("quick-agent");

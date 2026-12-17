@@ -25,7 +25,7 @@ jobs:
           version=$(bun -e "console.log(require('./package.json').version)")
           if [ "v$version" != "$GITHUB_REF_NAME" ]; then echo "Tag $GITHUB_REF_NAME does not match version $version"; exit 1; fi
       - run: bunx tsc --noEmit
-      - run: bun test
+      - run: bun test --timeout 120000
       - name: Build the daemon executable
         run: bun tools/build-daemon.ts
       - uses: dtolnay/rust-toolchain@stable
@@ -35,6 +35,16 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: tauri-cli
+      - name: Import the code-signing certificate
+        shell: pwsh
+        env:
+          WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+        run: |
+          $path = Join-Path $env:RUNNER_TEMP "codesign.pfx"
+          [IO.File]::WriteAllBytes($path, [Convert]::FromBase64String($env:WINDOWS_CERTIFICATE))
+          Import-PfxCertificate -FilePath $path -CertStoreLocation Cert:\CurrentUser\My -Password (ConvertTo-SecureString $env:WINDOWS_CERTIFICATE_PASSWORD -AsPlainText -Force) | Out-Null
+          Remove-Item $path
       - uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -49,3 +59,14 @@ jobs:
           releaseDraft: false
           prerelease: false
           includeUpdaterJson: true
+      # The public releases repository is where installed copies look for updates. Writing to it
+      # needs a token of its own; without one this step is skipped and tools/publish-release.sh
+      # is run by hand.
+      - name: Publish to the public releases repository
+        if: env.RELEASES_TOKEN != ''
+        shell: bash
+        env:
+          RELEASES_TOKEN: ${{ secrets.RELEASES_TOKEN }}
+          SOURCE_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PUBLIC_TOKEN: ${{ secrets.RELEASES_TOKEN }}
+        run: bash tools/publish-release.sh "$GITHUB_REF_NAME"

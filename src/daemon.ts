@@ -3,7 +3,10 @@ import { closeSync, existsSync, openSync, readFileSync, renameSync, rmSync, stat
 import { join } from "node:path";
 import { CONFIG_PATH, DAEMON_INFO_PATH, DAEMON_LOG_PATH, HOME, configError, loadConfig, resolveLaunch, saveConfig } from "./config";
 import { Hub, RoutingError } from "./hub";
+import { Alerts, LiveWatch, type Editor } from "./alerts";
+import { buildDigest } from "./digest";
 import { InsightsService, searchSessions } from "./insights";
+import { LeftoverError, LeftoverService } from "./leftovers";
 import { LiveService, type LiveAgent } from "./live";
 import { PlanError, Plans } from "./plans";
 import { Scheduler } from "./schedules";
@@ -18,7 +21,7 @@ import { UsageService } from "./usage";
 const MAX_WAIT_MS = 15 * 60_000;
 const MAX_LOG_BYTES = 2 * 1024 * 1024;
 const MAX_BODY_BYTES = 2 * 1024 * 1024;
-export const VERSION = "0.7.0";
+export const VERSION = "0.8.0";
 
 /** Keeps one previous log and starts a fresh one, so the log cannot grow without bound. */
 function rotateLog(): void {
@@ -140,6 +143,28 @@ function serve(): void {
     return out;
   };
   const remote = new Remote(hub);
+  const alerts = new Alerts();
+  const watch = new LiveWatch(alerts, () => hub.getConfig().notify_outside);
+  /** Looks at the live agents every few seconds, whether or not a window is open, so nothing they do is missed. */
+  const lookAround = async () => {
+    const agents = liveView(await live.agents());
+    const editors = new Map<string, Editor>();
+    const editing = (id: string, title: string, files: string[]) => {
+      const entry = editors.get(id) ?? { id, title, files: [] };
+      entry.files.push(...files);
+      editors.set(id, entry);
+    };
+    for (const agent of agents) if (agent.state === "working" && agent.files?.length) editing(agent.taskId ? `task:${agent.taskId}` : agent.id, agent.title, agent.files);
+    // A task's isolated copy has its own paths, so only tasks working in the project itself can collide.
+    for (const task of hub.list()) if (task.status === "running" && !task.worktree && task.filesChanged.length) editing(`task:${task.id}`, task.title, task.filesChanged);
+    watch.look(agents.filter((agent) => !agent.taskId), [...editors.values()]);
+  };
+  const watchTimer = setInterval(() => void lookAround().catch(() => {}), 5000);
+  const leftovers = new LeftoverService(
+    () => [...hub.getProjects().map((p) => p.path), ...hub.list().map((t) => t.projectRoot ?? t.worktree?.repo ?? t.cwd), ...live.peek().map((a) => a.project), ...insights.sessions().slice(0, 200).map((s) => s.cwd)].filter(Boolean),
+    () => live.peek().filter((agent) => agent.state !== "done").map((agent) => agent.cwd),
+    () => [...hub.list().filter((t) => t.worktree?.state === "active").map((t) => t.worktree!.path), ...plans.list().filter((p) => p.state !== "applied" && p.state !== "discarded").map((p) => p.worktree.path)],
+  );
   const label = (id: string) => hub.getConfig().agents[id]?.label ?? id;
   const notify = (title: string, text: string) => push(hub.getConfig().notify_url, title, text, { click: remote.status.url, token: hub.getConfig().notify_token });
   hub.onEvent = ({ type, task, text }) => {
@@ -147,6 +172,12 @@ function serve(): void {
     void notify(title, type === "needs_approval" ? `${task.title}\n${text}` : text);
   };
   plans.onEvent = (plan, text) => void notify(`Plan: ${plan.goal.slice(0, 80)}`, text);
+  alerts.onAlert = (alert) => void notify(alert.title, alert.body);
+  usage.onForecast = (provider, window) => {
+    const minutes = Math.max(1, Math.round(((window.exhaustsAt ?? Date.now()) - Date.now()) / 60_000));
+    const reset = window.resetsAt ? ` It resets in ${Math.max(1, Math.round((window.resetsAt - Date.now()) / 60_000))} min.` : "";
+    alerts.add("forecast", `${label(provider)}'s ${window.label.toLowerCase()} limit is running out`, `At the pace of the last half hour it is used up in about ${minutes} min.${reset}`);
+  };
 
   const json = (body: unknown, status = 200) => Response.json(body, { status });
   const authorized = (req: Request) => {
@@ -155,6 +186,7 @@ function serve(): void {
   };
 
   const stop = () => {
+    clearInterval(watchTimer);
     usage.stop();
     insights.stop();
     scheduler.stop();
@@ -191,7 +223,7 @@ function serve(): void {
           const taskMatch = path.match(/^\/tasks\/([^/]+)(?:\/([\w-]+))?$/);
 
           if (path === "/agents") return json(hub.agents());
-          if (path === "/state") return json({ agents: hub.agents(), tasks: hub.list(), usage: usage.all(), notice: configProblem ?? (corruptFiles.length ? `A data file was damaged and has been set aside (${corruptFiles.at(-1)}). Switchyard started with that part empty.` : null), draft: hub.draft, budget: hub.getConfig().budget.enabled, setup: !setupDone(), live: liveView(live.peek()), plans: plans.list().filter((p) => p.state !== "discarded").slice(-12) });
+          if (path === "/state") return json({ agents: hub.agents(), tasks: hub.list(), usage: usage.all(), notice: configProblem ?? (corruptFiles.length ? `A data file was damaged and has been set aside (${corruptFiles.at(-1)}). Switchyard started with that part empty.` : null), draft: hub.draft, budget: hub.getConfig().budget.enabled, setup: !setupDone(), live: liveView(live.peek()), alerts: alerts.recent(), collisions: watch.collisions, plans: plans.list().filter((p) => p.state !== "discarded").slice(-12) });
           if (path === "/usage") return json(usage.all());
           if (path === "/usage/refresh" && post) return json(await usage.refresh());
           if (path === "/config" && !post) return json(hub.getConfig());
@@ -256,6 +288,19 @@ function serve(): void {
             return json(await plans.retry(planId, String(body.step ?? "")));
           }
           if (path === "/live" && !post) return json({ agents: liveView(await live.agents()) });
+          // The list is answered from the last look; `fresh=1` starts a new one in the background.
+          if (path === "/leftovers" && !post) return json(leftovers.peek(url.searchParams.get("fresh") === "1" ? 0 : 60_000));
+          if (path === "/leftovers/remove" && post) {
+            server.timeout(req, 0);
+            await leftovers.removeCopy(String(body.repo ?? ""), String(body.path ?? ""), String(body.branch ?? ""));
+            return json(leftovers.peek(Infinity));
+          }
+          if (path === "/leftovers/stop" && post) {
+            server.timeout(req, 0);
+            await leftovers.stopServer(Number(body.pid));
+            return json(leftovers.peek(Infinity));
+          }
+          if (path === "/digest" && !post) return json(await buildDigest({ sessions: insights.sessions(), tasks: hub.history(), live: liveView(await live.agents()) }, url.searchParams.get("date") ?? undefined));
           if (path === "/setup" && !post) return json({ done: setupDone() });
           if (path === "/setup/done" && post) {
             markSetupDone();
@@ -337,7 +382,7 @@ function serve(): void {
           return json({ error: "not found" }, 404);
         } catch (err) {
           // Requests the caller got wrong are answered with the reason; anything else is a fault and is logged.
-          if (err instanceof RoutingError || err instanceof PlanError || err instanceof ZedError || path === "/config" || path.startsWith("/schedules") || path.startsWith("/remote") || path.startsWith("/stats")) return json({ error: (err as Error).message }, 400);
+          if (err instanceof RoutingError || err instanceof PlanError || err instanceof ZedError || err instanceof LeftoverError || path === "/config" || path.startsWith("/schedules") || path.startsWith("/remote") || path.startsWith("/stats")) return json({ error: (err as Error).message }, 400);
           console.error(`[${stamp()}] ${req.method} ${path} failed:`, err);
           return json({ error: (err as Error).message }, 500);
         }

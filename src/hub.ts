@@ -10,7 +10,7 @@ import { writeJson } from "./store";
 import type { AgentInfo, CreateTaskRequest, FileChange, LogEntry, OptionChoice, Task, TaskSummary } from "./types";
 import type { UsageSnapshot } from "./usage";
 import { Worker } from "./worker";
-import { WorktreeError, applyWorktree, discardWorktree, materializeWorktree, prepareWorktree, sealWorktree, sealWorktreeSync, worktreeDiff } from "./worktree";
+import { WorktreeError, applyWorktree, discardWorktree, materializeWorktree, prepareWorktree, removeWorktree, sealWorktree, sealWorktreeSync, worktreeDiff } from "./worktree";
 
 const MAX_LOG_ENTRIES = 500;
 const MAX_ENTRY_CHARS = 20_000;
@@ -44,6 +44,8 @@ interface Runtime {
   turn: number;
   /** The task has ended and its isolated copy is being recorded; the status changes when that is done. */
   finishing?: boolean;
+  /** The isolated copy being checked out, including its removal if the task ended meanwhile. */
+  materializing?: Promise<void>;
 }
 
 /** A request the caller got wrong; reported back as a 400 with the message. */
@@ -419,6 +421,11 @@ export class Hub {
     return task.worktree.state === "active" ? worktreeDiff(task.worktree) : "";
   }
 
+  /** Resolves once nothing is being created for the task any more. A cancelled task can still have its copy on the way. */
+  async quiesce(id: string): Promise<void> {
+    await this.runtime.get(id)?.materializing?.catch(() => {});
+  }
+
   /** Brings an isolated task's changes into the user's working tree. */
   apply(id: string): Promise<Task> {
     return this.settleWorktree(id, (task) => applyWorktree(task.worktree!));
@@ -744,9 +751,16 @@ export class Hub {
       }
 
       if (task.worktree?.pending) {
-        await materializeWorktree(task.worktree);
+        const copy = task.worktree;
+        const superseded = () => rt.turn !== turn || FINISHED.has(task.status);
+        rt.materializing = (async () => {
+          await materializeWorktree(copy);
+          // Stopped while its copy was being checked out: the task is over, so the copy that has just appeared goes again.
+          if (superseded()) await removeWorktree(copy).catch(() => {});
+        })();
+        await rt.materializing.finally(() => (rt.materializing = undefined));
         this.persist(task);
-        if (rt.turn !== turn || FINISHED.has(task.status)) return;
+        if (superseded()) return;
       }
       if (!rt.worker?.alive) {
         const started = await this.startWorker(task, rt);

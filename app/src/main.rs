@@ -10,7 +10,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use tauri::menu::{CheckMenuItemBuilder, MenuBuilder, MenuItemBuilder};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 use tauri_plugin_autostart::ManagerExt as _;
 use tauri_plugin_notification::NotificationExt as _;
 use tauri_plugin_window_state::{StateFlags, WindowExt as _};
@@ -171,7 +171,7 @@ fn request(info: &DaemonInfo, method: &str, path: &str, body: &Option<Value>) ->
 
 /// How long a call may take. Most answer at once; a few wait on an agent or on the network.
 fn timeout_for(path: &str) -> Duration {
-    let slow = path == "/plans/draft" || path.ends_with("/commit-message") || path.ends_with("/commit") || path.ends_with("/wait") || path.starts_with("/plans/");
+    let slow = path == "/plans/draft" || path.ends_with("/commit-message") || path.ends_with("/commit") || path.ends_with("/wait") || path.starts_with("/plans/") || path.starts_with("/leftovers") || path.starts_with("/digest");
     Duration::from_secs(if slow { 480 } else { 30 })
 }
 
@@ -376,6 +376,40 @@ fn apply_gauge(app: &AppHandle) {
         let _ = window.set_position(PhysicalPosition::new(x, y));
     }
     let _ = window.show();
+}
+
+/// Fits the gauge to its content. The edge nearest the screen's edge stays where it is: a strip
+/// parked at the bottom grows upward and one on the right grows to the left, and it returns to
+/// exactly the same place when it shrinks again.
+#[tauri::command]
+fn gauge_resize(app: AppHandle, width: f64, height: f64) {
+    let Some(window) = app.get_webview_window("gauge") else { return };
+    let scale = window.scale_factor().unwrap_or(1.0);
+    let (new_w, new_h) = ((width * scale).round().max(1.0) as i32, (height * scale).round().max(1.0) as i32);
+    let placed = window.outer_size().ok().zip(window.outer_position().ok()).zip(window.current_monitor().ok().flatten());
+    if let Some(((old, position), monitor)) = placed {
+        let area = monitor.work_area();
+        let lower = position.y + old.height as i32 / 2 > area.position.y + area.size.height as i32 / 2;
+        let right = position.x + old.width as i32 / 2 > area.position.x + area.size.width as i32 / 2;
+        let x = if right { position.x + old.width as i32 - new_w } else { position.x };
+        let y = if lower { position.y + old.height as i32 - new_h } else { position.y };
+        let _ = window.set_size(PhysicalSize::new(new_w as u32, new_h as u32));
+        let _ = window.set_position(PhysicalPosition::new(x, y));
+    } else {
+        let _ = window.set_size(PhysicalSize::new(new_w as u32, new_h as u32));
+    }
+}
+
+/// Opens a folder in the Zed editor, or in Explorer when Zed is not installed.
+#[tauri::command]
+fn open_in_editor(path: String) -> Result<(), String> {
+    let dir = PathBuf::from(&path);
+    if !dir.is_dir() {
+        return Err(format!("Not a folder: {path}"));
+    }
+    let zed = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_default().join("Programs").join("Zed").join("Zed.exe");
+    let program = if zed.is_file() { zed } else { PathBuf::from("explorer") };
+    std::process::Command::new(program).arg(dir).spawn().map(|_| ()).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -621,6 +655,8 @@ fn watch(app: AppHandle) {
         let mut last_tooltip = String::new();
         // Highest alert already raised per limit window: 0 none, 1 at 80%, 2 at 95%.
         let mut alerted: HashMap<String, u8> = HashMap::new();
+        // The newest alert from the daemon that has been shown (or that was already there at start).
+        let mut last_alert: u64 = 0;
         let mut failures: u32 = 0;
         loop {
             match call_daemon(&app.state::<AppState>(), "GET", "/state", None) {
@@ -649,6 +685,18 @@ fn watch(app: AppHandle) {
                             "failed" => notify(&app, &format!("{agent} failed"), &title),
                             "needs_approval" => notify(&app, &format!("{agent} needs your approval"), &title),
                             _ => {}
+                        }
+                    }
+                    // Alerts the daemon raised: an outside agent finished or got stuck, two agents in one file, a limit about to run out.
+                    for alert in state.get("alerts").and_then(|a| a.as_array()).cloned().unwrap_or_default() {
+                        let id = alert.get("id").and_then(|i| i.as_u64()).unwrap_or(0);
+                        if id <= last_alert {
+                            continue;
+                        }
+                        last_alert = id;
+                        if !first {
+                            let text = |name: &str| alert.get(name).and_then(|v| v.as_str()).unwrap_or("").to_string();
+                            notify(&app, &text("title"), &text("body"));
                         }
                     }
                     first = false;
@@ -718,7 +766,7 @@ fn main() {
         .plugin(tauri_plugin_window_state::Builder::default().with_denylist(&["popup", "gauge"]).skip_initial_state("main").build())
         .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, Some(vec!["--silent"])))
         .manage(AppState::default())
-        .invoke_handler(tauri::generate_handler![api, open_main, hide_popup, autostart_get, autostart_set, open_folder, update_check, update_install, gauge_get, gauge_set])
+        .invoke_handler(tauri::generate_handler![api, open_main, hide_popup, autostart_get, autostart_set, open_folder, update_check, update_install, gauge_get, gauge_set, gauge_resize, open_in_editor])
         .on_window_event(|window, event| {
             if window.label() == "gauge" {
                 if let WindowEvent::Moved(position) = event {

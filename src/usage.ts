@@ -17,6 +17,29 @@ export interface LimitWindow {
   resetsAt?: number;
   /** Length of the window in ms, when known. Lets the UI compare usage with elapsed time. */
   windowMs?: number;
+  /** When the limit would be reached at the recent pace, if that is before it resets. */
+  exhaustsAt?: number;
+}
+
+/** The pace is measured over this long. */
+const PACE_SPAN_MS = 30 * 60_000;
+/** Less history than this, or less movement, says nothing about a pace. */
+const PACE_MIN_SPAN_MS = 8 * 60_000;
+const PACE_MIN_RISE = 0.02;
+
+/**
+ * When a limit would be reached if use went on as it did over the last half hour.
+ * `samples` are earlier readings of the same window, oldest first. Returns nothing when the
+ * pace is too slow to matter, when there is too little history, or when the limit resets first.
+ */
+export function forecast(samples: { at: number; used: number }[], now: number, resetsAt?: number): number | undefined {
+  const latest = samples.at(-1);
+  if (!latest || latest.used >= 1) return undefined;
+  const from = samples.find((sample) => now - sample.at <= PACE_SPAN_MS);
+  if (!from || latest.at - from.at < PACE_MIN_SPAN_MS || latest.used - from.used < PACE_MIN_RISE) return undefined;
+  const perMs = (latest.used - from.used) / (latest.at - from.at);
+  const at = latest.at + (1 - latest.used) / perMs;
+  return resetsAt && at >= resetsAt ? undefined : at;
 }
 
 export interface UsageSnapshot {
@@ -240,6 +263,11 @@ export class UsageService {
   private rateLimitHits: Record<string, number> = {};
   private timer?: ReturnType<typeof setInterval>;
   private lastTick = Date.now();
+  /** Earlier readings per provider and window, for the forecast. */
+  private samples = new Map<string, { at: number; used: number }[]>();
+  /** Called when a limit is on course to run out soon. Once per window and reset. */
+  onForecast: (provider: string, window: LimitWindow) => void = () => {};
+  private warned = new Set<string>();
 
   /** `intervalMs` says how long a reading stays fresh; it is asked each time, so a changed setting applies at once. */
   constructor(
@@ -301,6 +329,29 @@ export class UsageService {
     }
   }
 
+  /** Adds the forecast to freshly read windows and warns when one is about to run out. */
+  private project(provider: string, windows: LimitWindow[]): void {
+    const now = Date.now();
+    for (const window of windows) {
+      const key = `${provider}|${window.id}`;
+      let samples = this.samples.get(key) ?? [];
+      // Use went down: the window reset, and what came before says nothing about now.
+      if (samples.length && window.used < samples.at(-1)!.used - 0.01) samples = [];
+      samples = [...samples, { at: now, used: window.used }].filter((sample) => now - sample.at < 3 * 3_600_000);
+      this.samples.set(key, samples);
+      window.exhaustsAt = forecast(samples, now, window.resetsAt);
+      const cycle = `${key}|${window.resetsAt ?? 0}`;
+      if (window.exhaustsAt && window.exhaustsAt - now < 30 * 60_000 && !this.warned.has(cycle)) {
+        this.warned.add(cycle);
+        try {
+          this.onForecast(provider, window);
+        } catch {
+          // a failed notification must not stop the readings
+        }
+      }
+    }
+  }
+
   private async read(provider: string): Promise<void> {
     const previous = this.snapshots[provider]!;
     // The same interval after a success and after a failure: a read that failed (no network yet
@@ -316,6 +367,7 @@ export class UsageService {
       this.rateLimitHits[provider] = 0;
       // These are the vendors' private endpoints. An answer with no limits in it means its shape changed.
       if (reading && !reading.windows.length) throw new Error("The answer was not in a form this version of Switchyard understands. An update is probably needed.");
+      if (reading) this.project(provider, reading.windows);
       this.snapshots[provider] = reading
         ? { provider, status: "ok", windows: reading.windows, plan: reading.plan, fetchedAt: Date.now(), note: reading.note ?? "" }
         : { provider, status: "absent", windows: [], fetchedAt: 0, note: "Not installed or not signed in." };

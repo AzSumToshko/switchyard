@@ -74,7 +74,7 @@ describe("Cursor usage", () => {
 describe("refreshing on a schedule", () => {
   const { UsageService } = require("../src/usage") as typeof import("../src/usage");
   const windows = [{ id: "session", label: "Session (5h)", used: 0.4, resetsAt: Date.now() + 3_600_000 }];
-  const make = (read: () => Promise<any>, interval = 60) => {
+  const make = (read: () => Promise<any>, interval = 1500) => {
     let calls = 0;
     const service = new UsageService(() => interval, { claude: () => { calls++; return read(); } });
     return { service, tick: () => (service as any).tick() as Promise<void>, calls: () => calls };
@@ -86,7 +86,7 @@ describe("refreshing on a schedule", () => {
     await tick();
     expect(calls()).toBe(1);
     expect(service.all()[0]).toMatchObject({ status: "ok" });
-    await Bun.sleep(80);
+    await Bun.sleep(1700);
     await tick();
     expect(calls()).toBe(2);
   });
@@ -97,11 +97,11 @@ describe("refreshing on a schedule", () => {
     await tick();
     const first = service.all()[0]!.fetchedAt;
     fail = true;
-    await Bun.sleep(80);
+    await Bun.sleep(1700);
     await tick();
     expect(service.all()[0]).toMatchObject({ status: "stale", note: "no network", fetchedAt: first });
     fail = false;
-    await Bun.sleep(80);
+    await Bun.sleep(1700);
     await tick();
     expect(calls()).toBe(3);
     expect(service.all()[0]!.status).toBe("ok");

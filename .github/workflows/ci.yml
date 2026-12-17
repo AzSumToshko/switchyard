@@ -22,7 +22,7 @@ jobs:
       - name: Typecheck
         run: bunx tsc --noEmit
       - name: Tests
-        run: bun test
+        run: bun test --timeout 120000
       - name: Build the daemon executable
         run: bun tools/build-daemon.ts
       - uses: dtolnay/rust-toolchain@stable

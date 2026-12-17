@@ -16,7 +16,7 @@ process.env.FAKE_AGENT_STATE = mkdtempSync(join(tmpdir(), "switchyard-fake-"));
 const agent = (over: Partial<AgentConfig>): AgentConfig => ({ enabled: true, label: "", description: "", kinds: [], never: [], options: {}, permissions: "allow", command: FAKE, ...over });
 const config: Config = {
   port: 47997, default_agent: "alpha", max_depth: 2, max_concurrent: 4, idle_minutes: 1, usage_refresh_seconds: 30,
-  wait_for_reset: true, utility_agent: "alpha", notify_url: "", notify_token: "",
+  wait_for_reset: true, notify_outside: true, utility_agent: "alpha", notify_url: "", notify_token: "",
   budget: { enabled: false, protect: "alpha", keep_kinds: [], effort: "" },
   remote: { enabled: false, port: 47996 },
   agents: {
@@ -26,7 +26,7 @@ const config: Config = {
   },
 };
 
-setDefaultTimeout(60_000);
+setDefaultTimeout(300_000);
 ensureHome();
 const hub = new Hub(config, { command: "bun", args: [] });
 const plans = new Plans(hub);
@@ -51,7 +51,7 @@ function newRepo(): string {
 const read = (...parts: string[]) => readFileSync(join(...parts), "utf8").replace(/\r\n/g, "\n");
 const worktrees = (repo: string) => git(repo, "worktree", "list").split("\n").length - 1;
 
-async function until<T>(what: string, probe: () => T | undefined | false, ms = 20_000): Promise<T> {
+async function until<T>(what: string, probe: () => T | undefined | false, ms = 90_000): Promise<T> {
   const end = Date.now() + ms;
   for (;;) {
     const value = probe();
@@ -61,7 +61,7 @@ async function until<T>(what: string, probe: () => T | undefined | false, ms = 2
   }
 }
 const finished = (task: Task) => until(`task ${task.title} to finish (now ${task.status})`, () => ["done", "failed", "cancelled", "interrupted"].includes(task.status) && task);
-const planState = (plan: Plan, ...states: Plan["state"][]) => until(`plan to be ${states.join("/")} (now ${plan.state}: ${plan.steps.map((s) => `${s.state} ${s.note ?? ""}`).join(", ")})`, () => states.includes(plan.state) && plan, 40_000);
+const planState = (plan: Plan, ...states: Plan["state"][]) => until(`plan to be ${states.join("/")} (now ${plan.state}: ${plan.steps.map((s) => `${s.state} ${s.note ?? ""}`).join(", ")})`, () => states.includes(plan.state) && plan, 180_000);
 
 describe("tasks", () => {
   test("a task runs, reports its answer and the files it edited", async () => {

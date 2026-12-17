@@ -608,7 +608,7 @@ body.gauge-body { display: block; cursor: default; user-select: none; }
 .gauge { display: inline-flex; align-items: center; gap: 12px; height: 34px; padding: 0 6px 0 12px; box-sizing: border-box; white-space: nowrap; background: var(--surface); border: 1px solid var(--line-strong); border-radius: 17px; }
 .gauge-agent { display: flex; align-items: center; gap: 6px; }
 /* Only the strip and its rows take the mouse, so a drag can start anywhere on them. */
-.gauge-agent .mark, .gauge-agent .mark *, .gauge-bar i, .gauge-work .spinner { pointer-events: none; }
+.gauge-agent .mark, .gauge-agent .mark *, .gauge-bar i { pointer-events: none; }
 .gauge-bars { display: flex; flex-direction: column; gap: 3px; }
 .gauge-row { display: flex; align-items: center; gap: 6px; height: 10px; }
 .gauge-row .num { font-size: 10px; line-height: 10px; width: 28px; text-align: right; color: var(--text-2); }
@@ -618,8 +618,38 @@ body.gauge-body { display: block; cursor: default; user-select: none; }
 .gauge-bar.warn i { background: var(--warn); }
 .gauge-bar.bad i { background: var(--bad); }
 .gauge-work { display: flex; align-items: center; gap: 4px; font-size: 12px; font-weight: 600; }
-.gauge-work .spinner { width: 10px; height: 10px; margin: 0; }
+.gauge-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); flex: none; pointer-events: none; }
+.gauge-work.asking .gauge-dot { background: var(--warn); }
+/* Nothing in the gauge animates: see gauge.js. */
+body.gauge-body * { animation: none !important; transition: none !important; }
 .gauge-work.asking { color: var(--warn); }
 .gauge-empty { font-size: 12px; color: var(--text-2); }
 .gauge-open { width: 24px; height: 24px; min-height: 0; padding: 0; border-radius: 50%; border: none; background: transparent; color: var(--text-2); display: inline-flex; align-items: center; justify-content: center; }
 .gauge-open:hover { background: var(--surface-3); color: var(--text); }
+
+/* ---------- gauge: forecast and the unfolded list ---------- */
+.gauge-shell { display: inline-flex; flex-direction: column; gap: 6px; align-items: flex-start; }
+.gauge-shell.up { flex-direction: column-reverse; }
+.gauge-out { font-size: 10px; font-weight: 600; color: var(--warn); }
+button.gauge-work { height: 24px; min-height: 0; padding: 0 8px; border-radius: 12px; border: none; background: transparent; color: var(--text); }
+button.gauge-work:hover { background: var(--surface-3); }
+.gauge-panel { display: flex; flex-direction: column; gap: 2px; width: 300px; padding: 6px; box-sizing: border-box; background: var(--surface); border: 1px solid var(--line-strong); border-radius: 12px; }
+button.gauge-line { display: flex; align-items: center; gap: 8px; height: auto; min-height: 40px; padding: 4px 8px; border: none; background: transparent; border-radius: var(--r-control); text-align: left; color: var(--text); }
+button.gauge-line:hover { background: var(--surface-2); }
+.gauge-line-text { display: flex; flex-direction: column; min-width: 0; flex: 1; }
+.gauge-line-text b { font-weight: 600; font-size: 12px; line-height: 16px; }
+.gauge-line-text span { font-size: 11px; line-height: 16px; color: var(--text-2); }
+.gauge-line-text .asking { color: var(--warn); }
+.gauge-more { font-size: 11px; color: var(--text-3); padding: 4px 8px; }
+
+/* ---------- map additions, today, cleanup ---------- */
+.map-tokens { flex: none; margin-left: auto; color: var(--text-3); font-size: 11px; }
+.map-node.clash { border-color: var(--warn); border-style: solid; }
+.map-node.clash .map-sub { color: var(--warn); }
+.day-box { padding: 4px 0 8px; }
+.day-label { padding: 12px 16px 4px; font-size: 11px; line-height: 16px; color: var(--text-3); text-transform: uppercase; letter-spacing: 0.04em; }
+.day-line { display: flex; align-items: center; gap: 12px; min-height: 32px; padding: 0 16px; }
+.day-line.link-row { cursor: pointer; }
+.day-line.link-row:hover { background: var(--surface-2); }
+button.flip .icon { transform: rotate(180deg); }
+

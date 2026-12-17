@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.8.0
+
+- Notifications for agents started outside Switchyard: when a session in Zed or a terminal
+  finishes its turn, when one of its sub-agents finishes, and when one goes quiet in the
+  middle of a turn. On the desktop and, if set up, on the phone. Can be turned off in Settings.
+- Limit forecast: the gauge shows how long a limit lasts at the pace of the last half hour,
+  and a notification warns when it would run out within 30 minutes.
+- Tokens used by each session and sub-agent, on the map.
+- Warning when two agents edit the same file at the same time.
+- Cleanup page: servers still running from your project folders, and working copies and
+  branches agents left behind, each with what it still holds and a button to remove it.
+- Today page: per project, what agents were asked, which tasks ended, what was committed and
+  what is still open, for any day; can be copied as text.
+- The tray popup lists agents working outside Switchyard. The map and the Today page open a
+  project in Zed. A click on the gauge's working count unfolds what each agent is doing.
+- Updates are now read from a public releases repository, so installed copies can update
+  themselves. The app, the daemon and the installer are signed with the project's own
+  (self-signed) certificate.
+
 ## 0.7.0
 
 - Usage gauge: a small strip that stays on top of other windows and shows each agent's

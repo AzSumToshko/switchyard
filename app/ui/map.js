@@ -49,7 +49,7 @@ function mapModel(showFinished) {
       manager: task.manager,
       project: task.projectRoot ?? task.worktree?.repo ?? reviewed?.projectRoot ?? reviewed?.worktree?.repo ?? task.cwd,
       tag: task.reviewOf ? "review" : task.planId ? "plan step" : task.kind ?? null,
-      source: "switchyard", lastAt: task.endedAt ?? now,
+      source: "switchyard", lastAt: task.endedAt ?? now, tokens: task.usage?.totalTokens,
     });
   }
   for (const agent of state.live ?? []) {
@@ -62,6 +62,7 @@ function mapModel(showFinished) {
       id: agent.id, agent, provider: agent.provider, title: agent.title, state: agent.state,
       detail: agent.activity ?? null,
       parent: agent.parentId ? alias.get(agent.parentId) ?? agent.parentId : null,
+      tokens: agent.tokens,
       project: agent.project || agent.cwd, tag: agent.kind === "subagent" && agent.role && agent.role !== "general-purpose" ? agent.role : null,
       source: agent.source, lastAt: agent.lastAt,
     });
@@ -81,6 +82,14 @@ function mapModel(showFinished) {
     if (from) {
       node.parent = from.id;
       node.inferred = true;
+    }
+  }
+  // Two agents that edited the same file a moment ago: each is marked, and says with whom.
+  for (const collision of state.collisions ?? []) {
+    for (const id of collision.agents) {
+      const node = nodes.get(alias.get(id) ?? id);
+      if (!node) continue;
+      node.clash = `Editing ${collision.file.split(/[\\/]/).slice(-2).join("/")} at the same time as ${collision.titles.filter((_, index) => collision.agents[index] !== id).join(", ")}`;
     }
   }
   // A session whose own turn is over but whose agents are still at it is waiting for them.
@@ -205,7 +214,7 @@ function renderMap(force = false) {
   if (!body.clientWidth) return;
   const projects = mapModel(store.get("mapFinished", true));
   const all = projects.flatMap((project) => project.nodes);
-  const signature = JSON.stringify([body.clientWidth, all.map((n) => [n.id, n.state, n.detail, n.title, n.parent, n.project])]);
+  const signature = JSON.stringify([body.clientWidth, all.map((n) => [n.id, n.state, n.detail, n.title, n.parent, n.project, n.clash, n.tokens ? Math.round(n.tokens / 10_000) : 0])]);
   if (!force && signature === mapSignature) return;
   mapSignature = signature;
 
@@ -236,22 +245,23 @@ function renderMap(force = false) {
         class: `map-edge ${BUSY.has(node.state) ? "busy" : ""} ${node.agent || node.inferred ? "outside" : ""}` }));
     }
     const working = project.nodes.filter((node) => BUSY.has(node.state)).length;
-    cards.push(h("div", { class: "map-hub", style: { left: `${cx - HUB_W / 2}px`, top: `${cy - HUB_H / 2}px`, width: `${HUB_W}px`, height: `${HUB_H}px` }, title: project.path, role: "button", tabindex: 0,
-      onclick: () => bridge.invoke("open_folder", { path: project.path }).catch(() => {}) },
+    cards.push(h("div", { class: "map-hub", style: { left: `${cx - HUB_W / 2}px`, top: `${cy - HUB_H / 2}px`, width: `${HUB_W}px`, height: `${HUB_H}px` }, title: `${project.path}\nClick to open it in Zed`, role: "button", tabindex: 0,
+      onclick: () => bridge.invoke("open_in_editor", { path: project.path }).catch(() => {}) },
       icon("folder"), h("div", { class: "truncate" }, h("b", { class: "truncate" }, project.name),
         h("span", { class: "truncate" }, working ? `${working} working` : `${project.nodes.length} ${project.nodes.length === 1 ? "agent" : "agents"}`))));
     for (const { node, x, y } of layout.placed) {
       const meta = MAP_STATE[node.state] ?? MAP_STATE.waiting;
       const open = () => (node.task ? navigate(`task:${node.task.id}`) : openLiveAgent(node.agent));
-      cards.push(h("div", { class: `map-node ${node.state} ${node.agent ? "outside" : ""}`, style: { left: `${cx + x - CARD_W / 2}px`, top: `${cy + y - CARD_H / 2}px`, width: `${CARD_W}px`, height: `${CARD_H}px` },
-        role: "button", tabindex: 0, title: `${node.title}\n${meta.label}${node.detail ? `: ${node.detail}` : ""}\n${SOURCE[node.source] ?? ""}`, onclick: open, onkeydown: (event) => { if (event.key === "Enter") open(); } },
+      cards.push(h("div", { class: `map-node ${node.state} ${node.agent ? "outside" : ""} ${node.clash ? "clash" : ""}`, style: { left: `${cx + x - CARD_W / 2}px`, top: `${cy + y - CARD_H / 2}px`, width: `${CARD_W}px`, height: `${CARD_H}px` },
+        role: "button", tabindex: 0, title: `${node.title}\n${meta.label}${node.detail ? `: ${node.detail}` : ""}\n${SOURCE[node.source] ?? ""}${node.tokens ? `\n${formatTokens(node.tokens)} tokens used` : ""}${node.clash ? `\n${node.clash}` : ""}`, onclick: open, onkeydown: (event) => { if (event.key === "Enter") open(); } },
         agentMark(node.provider, 18),
         h("div", { class: "map-text" },
           h("div", { class: "map-title truncate" }, node.title),
           h("div", { class: "map-sub truncate" },
             h("span", { class: `status ${meta.tone}` }, node.state === "working" ? h("span", { class: "spinner" }) : h("i", { class: `map-dot ${node.state}` })),
-            h("span", { class: "truncate" }, node.detail ?? meta.label),
-            node.tag ? h("span", { class: "kind" }, node.tag) : null))));
+            h("span", { class: "truncate" }, node.clash ? "Same file as another agent" : node.detail ?? meta.label),
+            node.tag ? h("span", { class: "kind" }, node.tag) : null,
+            node.tokens ? h("span", { class: "map-tokens num" }, formatTokens(node.tokens)) : null))));
     }
   }
   // A map wider than the window is drawn smaller, down to a size that can still be read; beyond that it scrolls.
@@ -280,11 +290,13 @@ function openLiveAgent(agent) {
         row("Folder", h("span", { class: "link mono", title: "Open in Explorer", onclick: () => bridge.invoke("open_folder", { path: agent.cwd }).catch(() => {}) }, agent.cwd)),
         row("Branch", agent.branch && agent.branch !== "HEAD" ? h("span", { class: "mono" }, agent.branch) : null),
         row("Model", agent.model ? h("span", { class: "mono" }, agent.model) : null),
+        row("Tokens used", agent.tokens ? h("span", { class: "num" }, `${formatTokens(agent.tokens)} (cache reads not counted)`) : null),
         row("Kind", agent.role ?? null),
         row("Last activity", h("span", { class: "num" }, formatAgo(agent.lastAt))))),
     h("div", { class: "dialog-foot" },
       resume ? h("span", { class: "help grow mono selectable truncate", title: "Run this in the session's folder to continue it in a terminal" }, resume) : h("span", { class: "grow" }),
       resume ? h("button", { onclick: () => copyText(`cd "${agent.cwd}"; ${resume}`, "Command copied") }, icon("copy", 14), "Copy resume command") : null,
+      h("button", { onclick: () => bridge.invoke("open_in_editor", { path: agent.cwd }).catch(() => {}) }, icon("open", 14), "Open in Zed"),
       h("button", { class: "primary", onclick: close }, "Close")),
   ], "medium");
 }

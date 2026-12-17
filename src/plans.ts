@@ -18,8 +18,8 @@ const MAX_STEPS = 12;
 const DRAFT_TIMEOUT_MS = 6 * 60_000;
 /** Plans that are over (applied or discarded) are kept this many deep; unfinished ones are always kept. */
 const CLOSED_KEPT = 40;
-/** A cancelled agent is stopped the hard way after five seconds; wait a little longer than that for it. */
-const STOP_WAIT_MS = 8000;
+/** A cancelled agent is stopped the hard way after five seconds. On a busy machine that itself takes a while, so wait generously. */
+const STOP_WAIT_MS = 45_000;
 const FINISHED = new Set(["done", "failed", "cancelled", "interrupted"]);
 const CLOSED = new Set(["applied", "discarded"]);
 
@@ -327,6 +327,7 @@ export class Plans {
   /** Removes the isolated copy of a step's task, waiting first for a task that is still stopping. */
   private async dropCopy(taskId: string | undefined): Promise<void> {
     const task = taskId ? this.hub.get(taskId) : undefined;
+    if (taskId) await this.hub.quiesce(taskId);
     if (!task?.worktree || task.worktree.state !== "active") return;
     if (!FINISHED.has(task.status)) await this.hub.wait(task.id, STOP_WAIT_MS);
     if (!FINISHED.has(task.status)) return;
