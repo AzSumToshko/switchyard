@@ -24,6 +24,14 @@ version="${tag#v}"
 root="$(cd "$(dirname "$0")/.." && pwd)"
 awk -v v="## $version" '$0 == v { on = 1; next } /^## / { on = 0 } on' "$root/CHANGELOG.md" > "$work/notes.md"
 [ -s "$work/notes.md" ] || echo "See the changelog." > "$work/notes.md"
+# The app shows the manifest's notes when it offers the update, so they should say what changed.
+python - "$work/files/latest.json" "$work/notes.md" <<'PY'
+import json, sys
+path, notes = sys.argv[1], open(sys.argv[2], encoding="utf-8").read().strip()
+data = json.load(open(path, encoding="utf-8"))
+data["notes"] = " ".join(line.strip().lstrip("- ").strip() for line in notes.splitlines() if line.strip())[:600]
+json.dump(data, open(path, "w", encoding="utf-8"), indent=2)
+PY
 
 export GH_TOKEN="${PUBLIC_TOKEN:-${GH_TOKEN:-}}"
 if gh release view "$tag" --repo "$public_repo" >/dev/null 2>&1; then
