@@ -90,7 +90,9 @@ export class LiveWatch {
       // Whatever was already going on when Switchyard started is not news.
       if (this.first || !previous || previous.state === agent.state || !this.enabled()) continue;
       const worked = now - previous.workingSince;
-      if (previous.state === "working" && agent.state === "waiting" && agent.kind === "session" && worked >= WORTH_TELLING_MS) {
+      // A session that ended its turn to wait for its own sub-agents is not waiting for the user yet.
+      const delegating = agents.some((other) => other.parentId === agent.id && other.state === "working");
+      if (previous.state === "working" && agent.state === "waiting" && agent.kind === "session" && worked >= WORTH_TELLING_MS && !delegating) {
         this.alerts.add("outside", `${name(agent)} finished its turn`, `${agent.title}\n${where(agent)}: it is waiting for you.`);
       } else if (previous.state === "working" && agent.state === "done") {
         this.alerts.add("outside", `Sub-agent finished: ${agent.title}`, `${where(agent)}${agent.branch ? ` · ${agent.branch}` : ""}`);

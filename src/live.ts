@@ -280,7 +280,9 @@ async function claudeAgents(now: number, root: string): Promise<LiveAgent[]> {
       out.push({
         id, provider: "claude", kind: "session", sessionId, cwd, project: cwd,
         title: seen.title ?? seen.prompt ?? "Claude session", prompt: seen.prompt,
-        state: settle(seen.state, lastAt, now), activity: seen.state === "working" ? seen.activity : undefined,
+        // A session that is quiet because its sub-agents are busy is not stuck: their activity counts as its own.
+        state: settle(seen.state, Math.max(lastAt, ...children.filter((child) => child.state === "working").map((child) => child.lastAt)), now),
+        activity: seen.state === "working" ? seen.activity : undefined,
         startedAt: info.birthtimeMs || undefined, lastAt: Math.max(lastAt, ...children.map((child) => child.lastAt)),
         model: seen.model, branch: seen.branch,
         source: seen.entrypoint === "cli" ? "terminal" : "editor",

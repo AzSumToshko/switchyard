@@ -112,6 +112,20 @@ describe("scanning for live agents", () => {
     expect(agent).toMatchObject({ state: "stalled" });
   });
 
+  test("a session that is silent because its sub-agent is busy is working, not stalled", async () => {
+    const root = mkdtempSync(join(tmpdir(), "switchyard-live-"));
+    mkdirSync(join(root, "p", "s", "subagents"), { recursive: true });
+    const main = join(root, "p", "s.jsonl");
+    writeFileSync(main, lines(assistant(-600, "tool_use", [{ type: "tool_use", name: "Agent", input: { description: "Do the work" } }])).join("\n"));
+    touch(main, 20 * 60);
+    const sub = join(root, "p", "s", "subagents", "agent-x.jsonl");
+    writeFileSync(sub, lines(assistant(590, "tool_use", [{ type: "tool_use", name: "Bash", input: { command: "npm test" } }])).join("\n"));
+    touch(sub, 10);
+    const agents = await scanLive({ claudeRoot: root, codexRoot: join(tmpdir(), "switchyard-none"), now });
+    expect(agents.find((a) => a.kind === "session")).toMatchObject({ state: "working" });
+    expect(agents.find((a) => a.kind === "subagent")).toMatchObject({ state: "working" });
+  });
+
   test("finds a Codex session from its rollout, and nothing at all when the folders do not exist", async () => {
     const root = mkdtempSync(join(tmpdir(), "switchyard-live-"));
     const day = new Date(now);

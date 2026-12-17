@@ -43,6 +43,15 @@ describe("alerts about agents started elsewhere", () => {
     expect(alerts.recent().at(-1)).toMatchObject({ title: "Claude may be stuck", body: expect.stringContaining("Bash npm test") });
   });
 
+  test("a session that stops to wait for its own sub-agents is not reported as waiting for you", () => {
+    const { alerts, watch } = make();
+    const sub = agent({ id: "claude:s1/a", kind: "subagent", parentId: "claude:s1", title: "Payment adapter", state: "working" });
+    watch.look([agent({ state: "working" }), sub], [], 0);
+    watch.look([agent({ state: "working" }), sub], [], 1000);
+    watch.look([agent({ state: "waiting" }), sub], [], 200_000);
+    expect(alerts.recent()).toHaveLength(0);
+  });
+
   test("nothing is reported when the setting is off", () => {
     const { alerts, watch } = make(false);
     watch.look([agent({ state: "working" })], [], 0);

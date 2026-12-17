@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.8.1
+
+- A session that is quiet because its own sub-agents are busy is no longer reported as
+  stuck, and is not announced as waiting for you until those sub-agents have finished.
+
 ## 0.8.0
 
 - Notifications for agents started outside Switchyard: when a session in Zed or a terminal
