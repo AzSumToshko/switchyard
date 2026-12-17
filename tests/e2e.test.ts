@@ -2,7 +2,7 @@
 // agent takes, from the protocol handshake to isolated copies, review loops and plans.
 import "./home";
 import { afterAll, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ensureHome, type AgentConfig, type Config } from "../src/config";
@@ -303,7 +303,7 @@ describe("the phone", () => {
   const call = (method: "GET" | "POST", path: string, body: object = {}) => phone.api(new URL(`http://phone${path}`), method === "POST", body) as Promise<any>;
 
   test("a task can be started only in a project the computer already knows", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "switchyard-e2e-"));
+    const dir = realpathSync.native(mkdtempSync(join(tmpdir(), "switchyard-e2e-")));
     await finished(hub.create({ prompt: "FAKE say known", cwd: dir, manager: "you" }));
     const state = await call("GET", "/api/state");
     expect(state.projects.some((p: any) => p.path === dir)).toBe(true);
