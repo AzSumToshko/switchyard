@@ -1103,6 +1103,7 @@ async function renderSettings() {
           numberRow("max_concurrent", "Tasks at the same time", "Further tasks wait in a queue."),
           numberRow("max_depth", "Delegation depth", "With 1, a worker cannot hand work on to another agent."),
           numberRow("idle_minutes", "Keep idle workers for (minutes)", "A worker that stays loaded answers follow-ups sooner."),
+          numberRow("usage_refresh_seconds", "Refresh usage every (seconds)", "How often the limits are read again. At least 15. If a provider asks for a pause, Switchyard waits as long as it says."),
           routingExtras(config, () => dirty()))),
       phoneSection(config, doctor, () => dirty()),
       updateSection(doctor),

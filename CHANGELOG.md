@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.6.2
+
+- Usage limits are read again every 30 seconds (they were read every 5 minutes while idle).
+  The interval is a setting: Settings, "Refresh usage every (seconds)".
+- A read that fails is tried again after one interval instead of five minutes later, and
+  everything is read at once when the computer wakes from sleep, so an hours-old reading no
+  longer stays on screen.
+
 ## 0.6.1
 
 - Fixed: opening the main window from the tray popup (New task, or a task in the list) while

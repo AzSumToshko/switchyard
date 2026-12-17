@@ -18,7 +18,7 @@ import { UsageService } from "./usage";
 const MAX_WAIT_MS = 15 * 60_000;
 const MAX_LOG_BYTES = 2 * 1024 * 1024;
 const MAX_BODY_BYTES = 2 * 1024 * 1024;
-export const VERSION = "0.6.1";
+export const VERSION = "0.6.2";
 
 /** Keeps one previous log and starts a fresh one, so the log cannot grow without bound. */
 function rotateLog(): void {
@@ -120,7 +120,7 @@ function serve(): void {
   let configProblem = configError;
   const token = randomBytes(24).toString("hex");
   const tokenBytes = Buffer.from(token);
-  const usage: UsageService = new UsageService(() => hub.hasActiveTasks());
+  const usage: UsageService = new UsageService(() => hub.getConfig().usage_refresh_seconds * 1000);
   const [mcpExe, ...mcpArgs] = selfCommand("mcp") as [string, ...string[]];
   const hub: Hub = new Hub(config, { command: mcpExe, args: mcpArgs }, () => usage.all());
   const plans = new Plans(hub);

@@ -33,6 +33,8 @@ export interface Config {
   max_concurrent: number;
   /** Minutes an idle worker process is kept alive for follow-up messages. */
   idle_minutes: number;
+  /** How often the subscription limits are read again, in seconds. */
+  usage_refresh_seconds: number;
   /** Hold a task until the limit resets when its agent has none left, instead of letting it fail. */
   wait_for_reset: boolean;
   /** Agent used for small helper jobs such as writing a commit message. */
@@ -69,6 +71,7 @@ default_agent = "claude"
 max_depth = 2
 max_concurrent = 4
 idle_minutes = 3
+usage_refresh_seconds = 30
 wait_for_reset = true
 utility_agent = "codex"
 notify_url = ""
@@ -163,6 +166,7 @@ export function loadConfig(): Config {
     max_depth: number(user.max_depth, defaults.max_depth, 1),
     max_concurrent: number(user.max_concurrent, defaults.max_concurrent, 1),
     idle_minutes: number(user.idle_minutes, defaults.idle_minutes, 1),
+    usage_refresh_seconds: number(user.usage_refresh_seconds, defaults.usage_refresh_seconds ?? 30, 15),
     wait_for_reset: typeof user.wait_for_reset === "boolean" ? user.wait_for_reset : defaults.wait_for_reset,
     utility_agent: typeof user.utility_agent === "string" && user.utility_agent in agents ? user.utility_agent : defaults.utility_agent in agents ? defaults.utility_agent : Object.keys(agents)[0]!,
     notify_url: typeof user.notify_url === "string" && /^https?:\/\//.test(user.notify_url) ? user.notify_url : "",
@@ -203,6 +207,7 @@ default_agent = ${str(input.default_agent)}
 max_depth = ${int(input.max_depth, 1, "max_depth")}
 max_concurrent = ${int(input.max_concurrent, 1, "max_concurrent")}
 idle_minutes = ${int(input.idle_minutes, 1, "idle_minutes")}
+usage_refresh_seconds = ${int(input.usage_refresh_seconds ?? 30, 15, "usage_refresh_seconds")}
 wait_for_reset = ${input.wait_for_reset !== false}
 utility_agent = ${str(ids.includes(input.utility_agent) ? input.utility_agent : ids[0])}
 notify_url = ${str(notifyUrl)}

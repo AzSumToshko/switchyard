@@ -30,8 +30,10 @@ export interface UsageSnapshot {
 }
 
 const STORE_PATH = join(HOME, "usage.json");
-const ACTIVE_POLL_MS = 60_000;
-const IDLE_POLL_MS = 300_000;
+/** How often the service looks whether a reading is due. */
+const TICK_MS = 5000;
+/** A gap this long between two looks means the computer was asleep. */
+const WAKE_GAP_MS = 60_000;
 const BACKOFF_BASE_MS = 60_000;
 const BACKOFF_CAP_MS = 900_000;
 
@@ -42,7 +44,7 @@ class RateLimited extends Error {
   }
 }
 
-type Reading = { windows: LimitWindow[]; plan?: string; note?: string };
+export type Reading = { windows: LimitWindow[]; plan?: string; note?: string };
 
 async function getJson(url: string, headers: Record<string, string>): Promise<any> {
   // A redirect would carry the credential headers to another host, so it is treated as a failure.
@@ -237,8 +239,14 @@ export class UsageService {
   private nextDue: Record<string, number> = {};
   private rateLimitHits: Record<string, number> = {};
   private timer?: ReturnType<typeof setInterval>;
+  private lastTick = Date.now();
 
-  constructor(private isActive: () => boolean) {
+  /** `intervalMs` says how long a reading stays fresh; it is asked each time, so a changed setting applies at once. */
+  constructor(
+    private intervalMs: () => number = () => 30_000,
+    /** How each provider is read. Replaced in tests. */
+    private readers: Record<string, () => Promise<Reading | undefined>> = READERS,
+  ) {
     const stored = (() => {
       try {
         return readJson(STORE_PATH) as Record<string, UsageSnapshot> | undefined;
@@ -246,7 +254,7 @@ export class UsageService {
         return undefined;
       }
     })();
-    for (const provider of Object.keys(READERS)) {
+    for (const provider of Object.keys(this.readers)) {
       const previous = stored?.[provider];
       // A reading from before a restart is shown, but marked as old.
       this.snapshots[provider] = previous?.windows?.length
@@ -257,7 +265,7 @@ export class UsageService {
 
   start(): void {
     void this.tick();
-    this.timer = setInterval(() => void this.tick(), 10_000);
+    this.timer = setInterval(() => void this.tick(), TICK_MS);
   }
 
   stop(): void {
@@ -270,13 +278,20 @@ export class UsageService {
 
   /** Reads every provider now. A provider that asked us to back off is still skipped. */
   async refresh(): Promise<UsageSnapshot[]> {
-    for (const provider of Object.keys(READERS)) if (!this.rateLimitHits[provider]) this.nextDue[provider] = 0;
+    for (const provider of Object.keys(this.readers)) if (!this.rateLimitHits[provider]) this.nextDue[provider] = 0;
     await this.tick();
     return this.all();
   }
 
   private async tick(): Promise<void> {
-    const due = Object.keys(READERS).filter((provider) => Date.now() >= (this.nextDue[provider] ?? 0));
+    // After sleep the readings are hours old, whatever was scheduled before: read everything now.
+    // A provider that asked for a pause still gets it.
+    const now = Date.now();
+    if (now - this.lastTick > WAKE_GAP_MS) {
+      for (const provider of Object.keys(this.readers)) if (!this.rateLimitHits[provider]) this.nextDue[provider] = 0;
+    }
+    this.lastTick = now;
+    const due = Object.keys(this.readers).filter((provider) => Date.now() >= (this.nextDue[provider] ?? 0));
     if (!due.length) return;
     await Promise.all(due.map((provider) => this.read(provider)));
     try {
@@ -288,15 +303,16 @@ export class UsageService {
 
   private async read(provider: string): Promise<void> {
     const previous = this.snapshots[provider]!;
-    // Claude publishes a fast-moving session window, so poll it faster while agents are working.
-    this.nextDue[provider] = Date.now() + (provider === "claude" && this.isActive() ? ACTIVE_POLL_MS : IDLE_POLL_MS);
+    // The same interval after a success and after a failure: a read that failed (no network yet
+    // after waking, say) is tried again soon instead of leaving an old reading on screen.
+    this.nextDue[provider] = Date.now() + this.intervalMs();
     const keepOld = (status: UsageSnapshot["status"], note: string): UsageSnapshot => ({
       ...previous,
       status: previous.windows.length && status === "error" ? "stale" : status,
       note,
     });
     try {
-      const reading = await READERS[provider]!();
+      const reading = await this.readers[provider]!();
       this.rateLimitHits[provider] = 0;
       // These are the vendors' private endpoints. An answer with no limits in it means its shape changed.
       if (reading && !reading.windows.length) throw new Error("The answer was not in a form this version of Switchyard understands. An update is probably needed.");
@@ -310,7 +326,7 @@ export class UsageService {
         const hits = (this.rateLimitHits[provider] = (this.rateLimitHits[provider] ?? 0) + 1);
         const wait = Math.max(Math.min(BACKOFF_BASE_MS * 2 ** (hits - 1), BACKOFF_CAP_MS), err.retryAfterMs);
         this.nextDue[provider] = Date.now() + wait;
-        this.snapshots[provider] = keepOld("error", `Rate limited; retrying in ${Math.round(wait / 60_000)} min.`);
+        this.snapshots[provider] = keepOld("error", `The provider asked for a pause; reading again in ${Math.max(1, Math.round(wait / 60_000))} min.`);
       } else {
         this.snapshots[provider] = keepOld("error", (err as Error).message);
       }
