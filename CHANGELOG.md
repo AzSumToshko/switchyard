@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.11.2
+
+- A Claude session whose turn is over but that left a command running in the background (a
+  build, a release, an install) is shown as working, with "In the background: ..." as what it
+  is doing, until the command reports back. It used to be shown as waiting for you, and after
+  twenty quiet minutes it left the map altogether. It is also no longer reported as stuck.
+
 ## 0.11.1
 
 - Fixed: the main window lost and regained focus about once a second (its shadow flickered).

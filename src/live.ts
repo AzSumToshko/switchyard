@@ -17,6 +17,8 @@ const WINDOW_MS = 20 * 60_000;
 const STALLED_MS = 12 * 60_000;
 /** A sub-agent that finished stays visible this long, so its result is not missed. */
 const DONE_KEPT_MS = 10 * 60_000;
+/** How long a command left running in the background keeps its session counted as working. A session that was closed never reports its commands back, so this cannot be forever. */
+const BACKGROUND_KEPT_MS = 2 * 60 * 60_000;
 const TAIL_BYTES = 256 * 1024;
 const HEAD_BYTES = 96 * 1024;
 const CACHE_MS = 3000;
@@ -120,6 +122,67 @@ export async function countClaudeTokens(path: string, size: number): Promise<num
   return entry.tokens;
 }
 
+interface Command { what: string; at: number }
+const commandLog = new Map<string, { offset: number; running: Map<string, Command> }>();
+/** How far back a log is read the first time it is looked at for commands left running. */
+const COMMAND_SCAN_BYTES = 8 * 1024 * 1024;
+
+/** A background command started on this line of a log, if any. */
+function startedOn(line: string): ({ id: string } & Command)[] {
+  const moved = line.includes("moved to the background");
+  if (!moved && !line.includes('"run_in_background":true')) return [];
+  const entry = parse(line);
+  const content = Array.isArray(entry?.message?.content) ? entry.message.content : [];
+  const at = Date.parse(entry?.timestamp);
+  const out: ({ id: string } & Command)[] = [];
+  for (const part of content) {
+    if (entry.type === "assistant" && part?.type === "tool_use" && part.input?.run_in_background === true && typeof part.id === "string") out.push({ id: part.id, what: short(part.input.description, 80) || describeTool(part.name, part.input), at });
+    // A command that ran past its time limit is moved to the background and keeps running.
+    if (entry.type === "user" && moved && part?.type === "tool_result" && typeof part.tool_use_id === "string") out.push({ id: part.tool_use_id, what: "a long-running command", at });
+  }
+  return out;
+}
+const reportedOn = (line: string) => (line.includes("tool-use-id>") ? [...line.matchAll(/tool-use-id>(toolu_\w+)/g)].map((match) => match[1]!) : []);
+
+/**
+ * The commands a session left running in the background that have not reported back. A busy
+ * session writes megabytes between starting a command and ending its turn, so the end of the log
+ * is not enough: the log is followed from where the last look stopped, and only its new part is read.
+ */
+async function runningCommands(path: string, size: number, now: number): Promise<Command[]> {
+  let known = commandLog.get(path);
+  if (!known || known.offset > size) known = { offset: Math.max(0, size - COMMAND_SCAN_BYTES), running: new Map() };
+  if (size > known.offset) {
+    const handle = await open(path, "r");
+    try {
+      const buffer = Buffer.alloc(size - known.offset);
+      await handle.read(buffer, 0, buffer.length, known.offset);
+      // A line still being written is left for the next look.
+      const end = buffer.lastIndexOf(10);
+      if (end >= 0) {
+        for (const line of buffer.subarray(0, end).toString("utf8").split("\n")) {
+          for (const id of reportedOn(line)) known.running.delete(id);
+          for (const command of startedOn(line)) known.running.set(command.id, command);
+        }
+        known.offset += end + 1;
+      }
+    } finally {
+      await handle.close();
+    }
+  }
+  if (commandLog.size > 300) for (const key of [...commandLog.keys()].slice(0, 100)) commandLog.delete(key);
+  commandLog.set(path, known);
+  return [...known.running.values()].filter((command) => now - command.at < BACKGROUND_KEPT_MS).sort((a, b) => b.at - a.at);
+}
+
+/** A turn that is over while something the session started is still running, and will bring it back, is not "waiting for you". */
+function countBackground(out: ReturnType<typeof readClaudeTail>, running: Command[]): void {
+  if (!running.length || out.state !== "waiting") return;
+  out.state = "working";
+  out.background = running.length;
+  out.activity = `In the background: ${running[0]!.what}${running.length > 1 ? ` and ${running.length - 1} more` : ""}`;
+}
+
 async function tail(path: string, size: number, bytes = TAIL_BYTES): Promise<string[]> {
   const handle = await open(path, "r");
   try {
@@ -163,11 +226,16 @@ export function describeTool(name: string, input: any): string {
 }
 
 /** What the end of a Claude Code log says about the session or sub-agent that writes it. */
-export function readClaudeTail(lines: string[]): { state: "working" | "waiting" | "limited"; note?: string; activity?: string; cwd?: string; branch?: string; model?: string; entrypoint?: string; lastAt?: number; title?: string; prompt?: string; edits: { file: string; at: number }[] } {
+export function readClaudeTail(lines: string[]): { state: "working" | "waiting" | "limited"; background?: number; note?: string; activity?: string; cwd?: string; branch?: string; model?: string; entrypoint?: string; lastAt?: number; title?: string; prompt?: string; edits: { file: string; at: number }[] } {
   const out: ReturnType<typeof readClaudeTail> = { state: "working", edits: [] };
   let decided = false;
+  // Commands the session left running in the background, and the ones that have reported back since.
+  const reported = new Set<string>();
+  const started: ({ id: string } & Command)[] = [];
   for (let i = lines.length - 1; i >= 0; i--) {
     const line = lines[i]!;
+    for (const id of reportedOn(line)) reported.add(id);
+    started.push(...startedOn(line));
     // Bookkeeping records are skipped cheaply; only conversation lines and two labels matter.
     if (!out.title && line.includes('"ai-title"')) out.title = short(parse(line)?.aiTitle, 90) || undefined;
     if (!out.prompt && line.includes('"last-prompt"')) out.prompt = short(parse(line)?.lastPrompt, 300) || undefined;
@@ -209,6 +277,7 @@ export function readClaudeTail(lines: string[]): { state: "working" | "waiting" 
     // Everything about its state is known; older lines only matter while they can hold a recent edit.
     if (decided && out.activity && out.cwd && out.model && Number.isFinite(time) && (out.lastAt ?? 0) - time > EDIT_WINDOW_MS) break;
   }
+  countBackground(out, started.filter((command) => !reported.has(command.id) && (out.lastAt ?? 0) - command.at < BACKGROUND_KEPT_MS));
   return out;
 }
 
@@ -264,9 +333,12 @@ async function claudeAgents(now: number, root: string): Promise<LiveAgent[]> {
       const subDir = join(folder, sessionId, "subagents");
       const subFiles = (await readdir(subDir).catch(() => [] as string[])).filter((file) => file.endsWith(".jsonl"));
       const subs = (await Promise.all(subFiles.map(async (file) => ({ file, info: await stat(join(subDir, file)).catch(() => undefined) })))).filter((sub) => sub.info && now - sub.info.mtimeMs < WINDOW_MS);
-      if (!info || (now - info.mtimeMs > WINDOW_MS && !subs.length)) return;
+      if (!info || (now - info.mtimeMs > BACKGROUND_KEPT_MS && !subs.length)) return;
 
       const seen = readClaudeTail(await tail(path, info.size).catch(() => []));
+      if (!seen.background) countBackground(seen, await runningCommands(path, info.size, now).catch(() => []));
+      // A quiet session stays listed only while a command it started is still running.
+      if (now - info.mtimeMs > WINDOW_MS && !subs.length && !seen.background) return;
       const cwd = seen.cwd ?? "";
       const lastAt = Math.max(seen.lastAt ?? 0, info.mtimeMs);
       const id = `claude:${sessionId}`;
@@ -298,7 +370,8 @@ async function claudeAgents(now: number, root: string): Promise<LiveAgent[]> {
         id, provider: "claude", kind: "session", sessionId, cwd, project: projectRoot(cwd),
         title: seen.title ?? seen.prompt ?? "Claude session", prompt: seen.prompt,
         // A session that is quiet because its sub-agents are busy is not stuck: their activity counts as its own.
-        state: settle(seen.state, Math.max(lastAt, ...children.filter((child) => child.state === "working").map((child) => child.lastAt)), now),
+        // Nor is one that is quiet because it waits for a command it left running.
+        state: seen.background ? "working" : settle(seen.state, Math.max(lastAt, ...children.filter((child) => child.state === "working").map((child) => child.lastAt)), now),
         note: seen.note,
         activity: seen.state === "working" ? seen.activity : undefined,
         startedAt: info.birthtimeMs || undefined, lastAt: Math.max(lastAt, ...children.map((child) => child.lastAt)),

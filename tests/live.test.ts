@@ -40,6 +40,19 @@ describe("reading the end of a Claude Code log", () => {
     expect(seen.state).toBe("waiting");
   });
 
+  test("a session whose turn is over but that left a command running is still working, until the command reports back", () => {
+    const start = assistant(1, "tool_use", [{ type: "tool_use", id: "toolu_bg1", name: "Bash", input: { command: "gh run watch", description: "Wait for the release build", run_in_background: true } }]);
+    const turnOver = [start, user(2, [{ type: "tool_result", tool_use_id: "toolu_bg1", content: "Command running in background with ID: b1" }]), assistant(3, "end_turn", [{ type: "text", text: "The build is running." }])];
+    expect(readClaudeTail(lines(...turnOver))).toMatchObject({ state: "working", background: 1, activity: "In the background: Wait for the release build" });
+    // The notice that it finished is written as its own record, naming the call.
+    const reportedBack = readClaudeTail(lines(...turnOver, { type: "queue-operation", content: "<task-notification><tool-use-id>toolu_bg1</tool-use-id><status>completed</status></task-notification>" }, assistant(9, "end_turn", [{ type: "text", text: "Released." }])));
+    expect(reportedBack.state).toBe("waiting");
+    expect(reportedBack.background).toBeUndefined();
+    // A command that outran its time limit was moved to the background without being asked to.
+    const moved = readClaudeTail(lines(assistant(1, "tool_use", [{ type: "tool_use", id: "toolu_slow", name: "Bash", input: { command: "install" } }]), user(2, [{ type: "tool_result", tool_use_id: "toolu_slow", content: "Command did not complete within its 600s timeout and was moved to the background (ID: b2)." }]), assistant(3, "end_turn", [{ type: "text", text: "Still installing." }])));
+    expect(moved).toMatchObject({ state: "working", background: 1 });
+  });
+
   test("a line still being written, or an empty log, does not break the reading", () => {
     expect(readClaudeTail([...lines(assistant(1, "end_turn", [{ type: "text", text: "x" }])), '{"type":"assistant","message":{"con']).state).toBe("waiting");
     expect(readClaudeTail([])).toEqual({ state: "working", edits: [] });
@@ -118,6 +131,26 @@ describe("scanning for live agents", () => {
     touch(file, 15 * 60);
     const [agent] = await scanLive({ claudeRoot: root, codexRoot: join(tmpdir(), "switchyard-none"), now });
     expect(agent).toMatchObject({ state: "stalled" });
+  });
+
+  test("a session that started a command long ago in a busy log, ended its turn and went quiet is still working, not gone and not stuck", async () => {
+    const root = mkdtempSync(join(tmpdir(), "switchyard-live-"));
+    mkdirSync(join(root, "p"));
+    const file = join(root, "p", "s.jsonl");
+    const start = assistant(-1500, "tool_use", [{ type: "tool_use", id: "toolu_build", name: "Bash", input: { command: "gh run watch", description: "Wait for the release build", run_in_background: true } }]);
+    // Far more is written after the command starts than the end of the log holds.
+    const busy = Array.from({ length: 40 }, (_, index) => user(-1400 + index, [{ type: "tool_result", content: "x".repeat(10_000) }]));
+    const entries = [start, ...busy, assistant(-1300, "end_turn", [{ type: "text", text: "The build is running." }])];
+    writeFileSync(file, lines(...entries).join("\n") + "\n");
+    touch(file, 25 * 60);
+    const scan = () => scanLive({ claudeRoot: root, codexRoot: join(tmpdir(), "switchyard-none"), now });
+    expect((await scan())[0]).toMatchObject({ state: "working", activity: "In the background: Wait for the release build" });
+    // The command reports back and the session answers: now it waits for the user, and after a while it is no longer listed.
+    writeFileSync(file, lines(...entries, { type: "queue-operation", content: "<task-notification><tool-use-id>toolu_build</tool-use-id></task-notification>" }, assistant(-60, "end_turn", [{ type: "text", text: "Released." }])).join("\n") + "\n");
+    touch(file, 60);
+    expect((await scan())[0]).toMatchObject({ state: "waiting" });
+    touch(file, 25 * 60);
+    expect(await scan()).toEqual([]);
   });
 
   test("a session that is silent because its sub-agent is busy is working, not stalled", async () => {
