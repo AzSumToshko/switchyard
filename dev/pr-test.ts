@@ -1,6 +1,6 @@
 // Checks the commit, push and pull-request path against a real GitHub repository, then cleans up.
 // It works in a fresh clone, opens a pull request from a throwaway branch, and closes it again.
-// Usage: bun spike/pr-test.ts <owner/repo>
+// Usage: bun dev/pr-test.ts <owner/repo>
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -22,7 +22,7 @@ writeFileSync(join(repo, "pr-test.txt"), "A file made to test pull request creat
 
 const info = await inspect(repo, ["pr-test.txt"]);
 console.log(`remote=${info.remote} gh=${info.gh} files=${info.files.join(",")}`);
-const result = await commit(repo, ["pr-test.txt"], { message: "Test pull request creation\n\nOpened and closed by spike/pr-test.ts.", newBranch: branch, push: true, pullRequest: true });
+const result = await commit(repo, ["pr-test.txt"], { message: "Test pull request creation\n\nOpened and closed by dev/pr-test.ts.", newBranch: branch, push: true, pullRequest: true });
 console.log(`committed ${result.sha} on ${result.branch}; pushed=${result.pushed}; pull request ${result.pullRequest ? "opened" : "MISSING"}`);
 
 if (result.pullRequest) {

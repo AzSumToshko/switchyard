@@ -1,6 +1,6 @@
 # Walks through the main window of the installed app: opens it from the gauge, visits every
 # page, and checks that each one shows its content and that the app keeps responding.
-# Usage: pwsh spike/pages-test.ps1
+# Usage: pwsh dev/pages-test.ps1
 $ErrorActionPreference = "Stop"
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 Add-Type @"

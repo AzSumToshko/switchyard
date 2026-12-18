@@ -1,5 +1,12 @@
 // The Android app: a full-screen window onto the Switchyard that runs on the computer.
-// Build with:  gradle -p mobile assembleDebug -PswitchyardServer=http://<the computer's Tailscale address>:47617
+// Build with tools/build-mobile.ps1.
+//
+// Its version is its own (mobile/version.json) and changes only when something in this folder does:
+// what the app shows comes from the computer, so most releases need no new app at all.
+//
+// Android only accepts a newer app over an installed one when both are signed with the same key,
+// so releases are signed with one key, given through SWITCHYARD_KEYSTORE (the file) and
+// SWITCHYARD_KEYSTORE_PASSWORD. Without them the build is signed with the machine's debug key.
 plugins {
     id "com.android.application"
 }
@@ -7,6 +14,8 @@ plugins {
 // Where the app looks for the computer the first time it starts. It can be changed in the app.
 def server = (project.findProperty("switchyardServer") ?: "").toString()
 def serverUri = server ? new URI(server) : null
+def keystore = System.getenv("SWITCHYARD_KEYSTORE")
+def shell = new groovy.json.JsonSlurper().parse(rootProject.file("version.json"))
 
 android {
     namespace "dev.switchyard.mobile"
@@ -16,11 +25,27 @@ android {
         applicationId "dev.switchyard.mobile"
         minSdk 30
         targetSdk 36
-        versionCode ((project.findProperty("switchyardVersionCode") ?: "1") as int)
-        versionName ((project.findProperty("switchyardVersion") ?: "0.0.0").toString())
+        versionCode (shell.code as int)
+        versionName (shell.version.toString())
         buildConfigField "String", "DEFAULT_SERVER", "\"${server}\""
         // Links to the computer's page (for example from a notification) open in the app.
         manifestPlaceholders = [serverHost: serverUri?.host ?: "switchyard.invalid", serverPort: (serverUri?.port ?: 47617).toString()]
+    }
+    signingConfigs {
+        if (keystore) {
+            release {
+                storeFile file(keystore)
+                storePassword System.getenv("SWITCHYARD_KEYSTORE_PASSWORD")
+                keyAlias "switchyard"
+                keyPassword System.getenv("SWITCHYARD_KEYSTORE_PASSWORD")
+            }
+        }
+    }
+    buildTypes {
+        release {
+            minifyEnabled false
+            signingConfig keystore ? signingConfigs.release : signingConfigs.debug
+        }
     }
     buildFeatures {
         buildConfig true

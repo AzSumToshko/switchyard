@@ -1,6 +1,6 @@
 """Turns one 1024x1024 icon into every icon file the apps use.
 
-    python tools/apply-icon.py docs/audit/icons/v2/final.png [docs/audit/icons/v2/final-mono.svg]
+    python tools/apply-icon.py app/icons/source/icon.png [app/icons/source/icon-mono.svg]
 
 Writes the desktop icon (PNG and ICO), the tray icon, the Android launcher icons and, when a
 single-colour SVG is given, the logo the interface draws beside its name.

@@ -254,6 +254,32 @@ function liveCard(a, extra) {
       el("span", { class: "dot " + a.state })));
 }
 
+// ---- the Android app ----
+// What the app shows is this page, which comes from the computer and is current by itself. The
+// app around it rarely changes; when the computer carries a newer one, a card offers it. The app
+// cannot install anything itself (Android's Play Protect treats apps that can as harmful), so the
+// browser fetches it.
+const shell = window.SwitchyardApp;
+const appCode = shell && shell.version ? shell.version() : 0;
+let reported = false;
+function updateCard() {
+  const offered = state.app;
+  if (!shell || !offered || offered.code <= appCode) return null;
+  const address = location.origin + "/app.apk";
+  // A copy from before the app had a version of its own was signed differently and cannot be installed over.
+  if (!appCode) return el("div", { class: "card" }, el("div", { class: "t" }, "This app needs replacing once"),
+    el("div", { class: "m" }, "Remove it from the phone, then open " + address + " in the browser and install version " + offered.version + ". Pair again afterwards. From then on a newer app is one button here."));
+  return el("div", { class: "card" }, el("div", { class: "t" }, "Version " + offered.version + " of the app is available"),
+    el("div", { class: "m" }, "Your browser downloads it. Open the file when it is done and choose Update."),
+    el("div", { class: "btns" }, el("button", { class: "b go", onclick: () => shell.getUpdate() }, "Get the update")));
+}
+function appCheck() {
+  // Tell the computer once that this phone uses the app, so its notifications open the app.
+  if (!shell || !appCode || reported) return;
+  reported = true;
+  api("POST", "/client", { app: appCode }).catch(() => { reported = false; });
+}
+
 // ---- now: what needs you, what is working, what just happened ----
 function nowView() {
   const tasks = state.tasks;
@@ -264,6 +290,8 @@ function nowView() {
   const recent = tasks.filter((t) => !t.active && !t.limitHit).slice(0, 12);
   const plans = state.plans.filter((p) => ["running", "blocked", "ready"].includes(p.state));
   const out = [];
+  const update = updateCard();
+  if (update) out.push(update);
   if (asking.length) out.push(el("h2", null, "Needs your answer"), asking.map((t) => el("div", { class: "card attn" },
     el("div", { class: "row" }, who(t.agent), el("div", { class: "grow" }, el("div", { class: "t" }, t.title), el("div", { class: "m" }, cap(t.agent) + " asks to: " + t.ask))),
     el("div", { class: "btns" },
@@ -277,7 +305,7 @@ function nowView() {
   }));
   if (state.alerts.length) out.push(el("h2", null, "Latest"), state.alerts.slice(-3).reverse().map((a) => el("div", { class: "card" }, el("div", { class: "t" }, a.title), el("div", { class: "m" }, a.body.split("\n")[0] + " · " + ago(a.at)))));
   if (recent.length) out.push(el("h2", null, "Recent tasks"), recent.map((t) => taskCard(t, t.project)));
-  if (!out.length) out.push(el("div", { class: "empty" }, el("div", { class: "t" }, "All quiet"), el("div", { class: "m", style: { marginTop: "8px" } }, "No agent is working and nothing has been delegated yet."), el("div", { class: "btns" }, el("button", { class: "b go", onclick: () => go("new") }, "Start a task"))));
+  if (out.length === (update ? 1 : 0)) out.push(el("div", { class: "empty" }, el("div", { class: "t" }, "All quiet"), el("div", { class: "m", style: { marginTop: "8px" } }, "No agent is working and nothing has been delegated yet."), el("div", { class: "btns" }, el("button", { class: "b go", onclick: () => go("new") }, "Start a task"))));
   return out;
 }
 
@@ -831,6 +859,7 @@ async function load() {
     $("status").textContent = working ? working + " working" : "Idle";
     $("status").className = "pill";
     if (offline) { offline = false; signature = ""; }
+    appCheck();
     if (!open || !FORMS.has(open.kind)) render();
     void pollDraft();
   } catch (err) {

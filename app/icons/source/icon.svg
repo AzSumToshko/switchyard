@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs><linearGradient id="tile" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="0" y2="1024"><stop offset="0" stop-color="#2157DE"/><stop offset="1" stop-color="#123BAE"/></linearGradient><linearGradient id="amber" gradientUnits="userSpaceOnUse" x1="0" y1="300" x2="0" y2="724"><stop offset="0" stop-color="#FFC04A"/><stop offset="1" stop-color="#F9A51C"/></linearGradient></defs>
+  <rect width="1024" height="1024" rx="224" fill="url(#tile)"/>
+  <g fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M 250 636 H 360 C 469.4 636 554.6 388 664 388 H 774" stroke="url(#amber)" stroke-width="116"/>
+    <path d="M 250 388 H 360 C 469.4 388 554.6 636 664 636 H 774" stroke="url(#tile)" stroke-width="172"/>
+    <path d="M 250 388 H 360 C 469.4 388 554.6 636 664 636 H 774" stroke="#F8F5EA" stroke-width="116"/>
+  </g>
+</svg>

@@ -1,5 +1,5 @@
 // Live checks of the features the loop test does not reach. Uses Codex only.
-// Usage: bun spike/features-test.ts <demo repo> <id of a finished isolated task to apply and commit>
+// Usage: bun dev/features-test.ts <demo repo> <id of a finished isolated task to apply and commit>
 import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { connect } from "../src/client";

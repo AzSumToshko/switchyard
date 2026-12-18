@@ -1,5 +1,5 @@
 // Phase 0 spike: drive an ACP agent headlessly and print what it reports.
-// Usage: bun spike/acp-ping.ts <claude|codex|cursor> [prompt]
+// Usage: bun dev/acp-ping.ts <claude|codex|cursor> [prompt]
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";

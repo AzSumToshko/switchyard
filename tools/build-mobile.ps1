@@ -1,38 +1,47 @@
-# Builds the Android app and puts it where the phone can download it:
-#   http://<this computer's Tailscale address>:<phone page port>/app.apk
-# The app is told this computer's address, so it finds it on first start.
-# Needs the Android SDK, a JDK and Gradle 8.13 or newer. The app is signed with this machine's
-# Android debug key, which is enough to install it on your own phone and to update it later.
+# Builds the Android app and puts it where it is needed:
+#   app\binaries\Switchyard.apk            carried along by the desktop installer
+#   ~\.switchyard\mobile\Switchyard.apk    served to the phone when Switchyard runs from source
+# The phone downloads it from the computer (http://<address>:<port>/app.apk). The app has its own
+# version, in mobile\version.json, which goes up only when the app itself changes.
+#
+# Android only accepts a newer app over an installed one when both are signed with the same key.
+# The key is taken from SWITCHYARD_KEYSTORE / SWITCHYARD_KEYSTORE_PASSWORD, or from
+# ~\.tauri\switchyard-android.jks with its password in ~\.tauri\switchyard-android.pass. Without a
+# key the build is signed with this machine's debug key: fine to try things, but it cannot replace
+# an app signed with the real one.
+#
+# Needs the Android SDK, a JDK and Gradle 8.13 or newer.
 # Usage: pwsh tools/build-mobile.ps1 [-Server http://host:port]
-param([string]$Server)
+#   -Server makes the app look for that computer on first start; without it the app asks.
+param([string]$Server = "")
 $ErrorActionPreference = "Stop"
 $root = Split-Path $PSScriptRoot -Parent
 $sdk = @($env:ANDROID_HOME, $env:ANDROID_SDK_ROOT, "$env:LOCALAPPDATA\Android\Sdk") | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
 if (-not $sdk) { throw "The Android SDK was not found. Install it, or set ANDROID_HOME." }
 $env:ANDROID_HOME = $sdk
 
-if (-not $Server) {
-  # This computer's address on the tailnet (100.64.0.0/10) and the port of the phone page.
-  $address = Get-NetIPAddress -AddressFamily IPv4 | Where-Object { $_.IPAddress -match '^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.' } | Select-Object -First 1 -ExpandProperty IPAddress
-  if (-not $address) { throw "Tailscale is not connected on this computer, so there is no address to give the app. Pass -Server." }
-  $port = 47617
-  $config = Join-Path $env:USERPROFILE ".switchyard\config.toml"
-  if ((Test-Path $config) -and ((Get-Content $config -Raw) -match '(?ms)^\[remote\].*?^port\s*=\s*(\d+)')) { $port = $Matches[1] }
-  $Server = "http://${address}:$port"
+if (-not $env:SWITCHYARD_KEYSTORE) {
+  $store = Join-Path $env:USERPROFILE ".tauri\switchyard-android.jks"
+  $pass = Join-Path $env:USERPROFILE ".tauri\switchyard-android.pass"
+  if ((Test-Path $store) -and (Test-Path $pass)) {
+    $env:SWITCHYARD_KEYSTORE = $store
+    $env:SWITCHYARD_KEYSTORE_PASSWORD = (Get-Content $pass -Raw).Trim()
+  }
 }
-$version = (Get-Content (Join-Path $root "package.json") -Raw | ConvertFrom-Json).version
-$parts = $version.Split(".") | ForEach-Object { [int]$_ }
-$code = $parts[0] * 10000 + $parts[1] * 100 + $parts[2]
+$signed = [bool]$env:SWITCHYARD_KEYSTORE
+
+$version = (Get-Content (Join-Path $root "mobile\version.json") -Raw | ConvertFrom-Json).version
 
 Push-Location (Join-Path $root "mobile")
 try {
-  gradle --console=plain -q assembleDebug "-PswitchyardServer=$Server" "-PswitchyardVersion=$version" "-PswitchyardVersionCode=$code"
+  gradle --console=plain -q assembleRelease "-PswitchyardServer=$Server"
   if ($LASTEXITCODE -ne 0) { throw "Building the Android app failed." }
 } finally { Pop-Location }
 
-$built = Join-Path $root "mobile\app\build\outputs\apk\debug\app-debug.apk"
-$target = Join-Path $env:USERPROFILE ".switchyard\mobile"
-New-Item -ItemType Directory -Force $target | Out-Null
-Copy-Item $built (Join-Path $target "Switchyard.apk") -Force
-"Built Switchyard $version for Android ($([int]((Get-Item $built).Length / 1KB)) KB), looking for this computer at $Server"
-"On the phone, with Tailscale on, open: $Server/app.apk"
+$built = Join-Path $root "mobile\app\build\outputs\apk\release\app-release.apk"
+if (-not (Test-Path $built)) { throw "The build finished without $built." }
+foreach ($target in @((Join-Path $root "app\binaries"), (Join-Path $env:USERPROFILE ".switchyard\mobile"))) {
+  New-Item -ItemType Directory -Force $target | Out-Null
+  Copy-Item $built (Join-Path $target "Switchyard.apk") -Force
+}
+"Built the Android app, version $version ($([int]((Get-Item $built).Length / 1KB)) KB), signed with $(if ($signed) { 'the release key' } else { 'the debug key of this machine' })$(if ($Server) { ", looking for the computer at $Server" })"

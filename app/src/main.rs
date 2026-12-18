@@ -276,6 +276,48 @@ async fn update_install(app: AppHandle) -> Result<(), String> {
     app.restart();
 }
 
+/// Keeps Switchyard current without being asked: a little after start and every few hours it
+/// looks for a newer signed version and installs it, but only at a moment that disturbs nothing,
+/// when no task is running and the main window is closed. Until such a moment comes it tries
+/// again every few minutes. With the setting off it only says that a version is available.
+fn keep_updated(app: AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        use tauri_plugin_updater::UpdaterExt;
+        tokio_sleep(Duration::from_secs(45)).await;
+        let mut told = String::new();
+        loop {
+            let mut wait = Duration::from_secs(4 * 3600);
+            let found = match app.updater() {
+                Ok(updater) => updater.check().await.ok().flatten(),
+                Err(_) => None,
+            };
+            if let Some(update) = found {
+                let info = app.state::<AppState>().daemon.lock().unwrap().clone();
+                let state = info.as_ref().and_then(health);
+                let automatic = state.as_ref().and_then(|h| h.get("autoUpdate").and_then(|v| v.as_bool())).unwrap_or(false);
+                // Without an answer from the daemon it is not known whether agents are working, so nothing is installed.
+                let busy = state.as_ref().and_then(|h| h.get("busy").and_then(|v| v.as_bool())).unwrap_or(true);
+                let in_use = app.get_webview_window("main").and_then(|w| w.is_visible().ok()).unwrap_or(false);
+                if !automatic {
+                    if told != update.version {
+                        told = update.version.clone();
+                        notify(&app, "Switchyard update available", &format!("Version {} is ready. Open Settings to install it.", update.version));
+                    }
+                } else if busy || in_use {
+                    wait = Duration::from_secs(300);
+                } else {
+                    notify(&app, "Updating Switchyard", &format!("Installing version {}. It is back in the tray in a moment.", update.version));
+                    if update.download_and_install(|_, _| {}, || {}).await.is_ok() {
+                        app.restart();
+                    }
+                    wait = Duration::from_secs(3600);
+                }
+            }
+            tokio_sleep(wait).await;
+        }
+    });
+}
+
 /// Opens a folder in Explorer. Only existing directories are accepted.
 #[tauri::command]
 fn open_folder(path: String) -> Result<(), String> {
@@ -884,15 +926,7 @@ fn main() {
             #[cfg(windows)]
             keep_gauge_off_main(app.handle().clone());
             watch(app.handle().clone());
-            // A quiet look for a newer version a little after start; the user installs it from Settings.
-            let handle = app.handle().clone();
-            tauri::async_runtime::spawn(async move {
-                tokio_sleep(Duration::from_secs(45)).await;
-                if let Ok(Some(update)) = update_check(handle.clone()).await {
-                    let version = update.get("version").and_then(|v| v.as_str()).unwrap_or("").to_string();
-                    notify(&handle, "Switchyard update available", &format!("Version {version} is ready. Open Settings to install it."));
-                }
-            });
+            keep_updated(app.handle().clone());
             if !silent {
                 show_main(app.handle(), None);
             }

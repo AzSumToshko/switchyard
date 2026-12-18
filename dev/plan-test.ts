@@ -1,5 +1,5 @@
 // Live check of plans and schedules with a real agent (Codex only, to spare other limits).
-// Usage: bun spike/plan-test.ts <demo repo>
+// Usage: bun dev/plan-test.ts <demo repo>
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { connect } from "../src/client";

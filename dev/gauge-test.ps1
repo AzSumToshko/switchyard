@@ -1,7 +1,7 @@
 # Checks the usage gauge in the installed app: it is on screen, fully inside the work area, its
 # button opens Switchyard without freezing the app, it can be dragged, and it comes back where
 # it was left after a restart. It drags with the real mouse, so leave the machine alone meanwhile.
-# Usage: pwsh spike/gauge-test.ps1
+# Usage: pwsh dev/gauge-test.ps1
 $ErrorActionPreference = "Stop"
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Windows.Forms
 Add-Type @"

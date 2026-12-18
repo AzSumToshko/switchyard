@@ -1,6 +1,6 @@
 // End-to-end check of the review loop with real agents: Codex builds in an isolated copy,
 // the project's check runs, Claude reviews, findings go back. Prints how the loop moved.
-// Usage: bun spike/loop-test.ts <demo repo with a profile, index.html and check.js>
+// Usage: bun dev/loop-test.ts <demo repo with a profile, index.html and check.js>
 import { connect } from "../src/client";
 
 const repo = process.argv[2];

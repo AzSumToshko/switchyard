@@ -22,7 +22,7 @@ import { UsageService } from "./usage";
 const MAX_WAIT_MS = 15 * 60_000;
 const MAX_LOG_BYTES = 2 * 1024 * 1024;
 const MAX_BODY_BYTES = 2 * 1024 * 1024;
-export const VERSION = "0.13.1";
+export const VERSION = "0.14.0";
 
 /** Keeps one previous log and starts a fresh one, so the log cannot grow without bound. */
 function rotateLog(): void {
@@ -243,7 +243,7 @@ function serve(): void {
     () => [...hub.list().filter((t) => t.worktree?.state === "active").map((t) => t.worktree!.path), ...plans.list().filter((p) => p.state !== "applied" && p.state !== "discarded").map((p) => p.worktree.path)],
   );
   const label = (id: string) => hub.getConfig().agents[id]?.label ?? id;
-  const notify = (title: string, text: string) => push(hub.getConfig().notify_url, title, text, { click: remote.status.url, token: hub.getConfig().notify_token });
+  const notify = (title: string, text: string) => push(hub.getConfig().notify_url, title, text, { click: remote.opensApp ? "switchyard://open" : remote.status.url, token: hub.getConfig().notify_token });
   hub.onEvent = ({ type, task, text }) => {
     const title = type === "needs_approval" ? `${label(task.agent)} needs your approval` : type === "pipeline" ? `Loop ended: ${task.title}` : `${label(task.agent)} ${task.status === "done" ? "finished" : "failed"}: ${task.title}`;
     void notify(title, type === "needs_approval" ? `${task.title}\n${text}` : text);
@@ -289,7 +289,7 @@ function serve(): void {
       async fetch(req) {
         const url = new URL(req.url);
         const path = url.pathname;
-        if (path === "/health") return json({ ok: true, pid: process.pid, version: VERSION, busy: hub.hasActiveTasks() });
+        if (path === "/health") return json({ ok: true, pid: process.pid, version: VERSION, busy: hub.hasActiveTasks(), autoUpdate: hub.getConfig().auto_update });
         // Workers run with broad permissions; a browser page must not be able to start one.
         // A page cannot read the token, and a cross-site request cannot set the header without a preflight we never grant.
         if (!authorized(req)) return json({ error: "unauthorized" }, 401);

@@ -2,6 +2,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Deliberately nothing else. In particular the app cannot install packages: what it shows comes
+         from the computer and is current by itself, and a newer app is fetched through the browser. -->
 
     <application
         android:allowBackup="false"
@@ -24,6 +26,13 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="http" android:host="${serverHost}" android:port="${serverPort}" />
+            </intent-filter>
+            <!-- switchyard://open brings the app up (notifications use it); switchyard://connect?server=... tells it which computer to talk to. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="switchyard" />
             </intent-filter>
         </activity>
     </application>

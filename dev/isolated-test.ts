@@ -1,5 +1,5 @@
 // End-to-end check of an isolated task with a real agent: run, review, apply.
-// Usage: bun spike/isolated-test.ts <git repo with src/greet.js>
+// Usage: bun dev/isolated-test.ts <git repo with src/greet.js>
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { connect } from "../src/client";

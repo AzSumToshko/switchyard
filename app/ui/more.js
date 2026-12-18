@@ -386,7 +386,7 @@ async function pairPhone() {
   const { overlay } = openDialog((close) => [
     h("div", { class: "dialog-head" }, h("h1", { class: "grow", id: "dialog-title" }, "Pair a phone"), iconButton("x", "Close (Esc)", close)),
     h("div", { class: "dialog-body" },
-      h("p", { class: "muted" }, "On a phone that is on your tailnet, open this address and type the code."),
+      h("p", { class: "muted" }, "On a phone that is on your tailnet, open this address and type the code. The page also offers the Android app, which asks for the same address when it first starts."),
       h("div", { class: "pair-box" }, h("div", { class: "mono selectable" }, base), h("div", { class: "pair-code num selectable" }, pairing.code)),
       h("p", { class: "note" }, left)),
     h("div", { class: "dialog-foot" },
@@ -448,7 +448,7 @@ async function openSetup() {
 
 // ---------------- updates ----------------
 
-function updateSection(doctor) {
+function updateSection(config, doctor, dirty) {
   const status = h("p", null, `This is version ${doctor?.version ?? "?"}.`);
   const actions = h("div", { class: "row" });
   const check = h("button", { class: "small", onclick: async () => {
@@ -478,7 +478,10 @@ function updateSection(doctor) {
   } }, icon("refresh", 14), "Check for updates");
   fill(actions, check);
   return h("section", null,
-    h("div", { class: "section-head" }, h("div", null, h("h2", null, "Updates"), h("p", null, "Switchyard looks for a newer version when it starts and tells you; nothing is installed until you choose to. Downloads are verified before they run."))),
-    h("div", { class: "table-box" }, h("div", { class: "set-row" }, h("div", { class: "text" }, h("h2", null, "Version"), status), actions)));
+    h("div", { class: "section-head" }, h("div", null, h("h2", null, "Updates"), h("p", null, "Switchyard looks for a newer version when it starts and every few hours. Downloads are verified against the project's key before they run. The Android app updates itself from this computer, so it follows along."))),
+    h("div", { class: "table-box" },
+      h("div", { class: "set-row" }, h("div", { class: "text" }, h("h2", null, "Install updates automatically"), h("p", null, "A newer version is installed by itself when no task is running and this window is closed. Turned off, you are told about it and install it here.")),
+        toggle(config.auto_update !== false, (value) => { config.auto_update = value; dirty(); }, "Install updates automatically")),
+      h("div", { class: "set-row" }, h("div", { class: "text" }, h("h2", null, "Version"), status), actions)));
 }
 

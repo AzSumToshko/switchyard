@@ -1,5 +1,7 @@
 {
   "name": "switchyard",
+  "description": "A local hub that lets coding agents delegate to each other, with a desktop app and a phone app",
+  "license": "MIT",
   "type": "module",
   "private": true,
   "devDependencies": {
@@ -19,7 +21,7 @@
   "bin": {
     "switchyard": "src/cli.ts"
   },
-  "version": "0.13.1",
+  "version": "0.14.0",
   "scripts": {
     "test": "bun test --timeout 120000",
     "typecheck": "tsc --noEmit",

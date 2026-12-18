@@ -25,7 +25,8 @@ import android.widget.FrameLayout;
  * Switchyard on the phone: a full-screen window onto the Switchyard that runs on the computer.
  * Everything it shows comes live from the computer over Tailscale, so there is nothing to keep
  * in sync. What lives here is only: which computer to talk to, the pairing cookie, and a clear
- * message when the computer cannot be reached.
+ * message when the computer cannot be reached. Because the page comes from the computer, the app
+ * rarely needs replacing; when it does, the page says so and the browser fetches the new one.
  */
 public class MainActivity extends Activity {
     private static final String KEY_SERVER = "server";
@@ -92,6 +93,7 @@ public class MainActivity extends Activity {
             }
         });
 
+        if (connect(getIntent())) return;
         if (server().isEmpty()) askServer();
         else open(getIntent());
     }
@@ -105,12 +107,47 @@ public class MainActivity extends Activity {
         return prefs.getString(KEY_SERVER, BuildConfig.DEFAULT_SERVER).trim().replaceAll("/+$", "");
     }
 
+    /**
+     * A switchyard://connect?server=http://host:port link names the computer to talk to, and may
+     * carry a pairing code after a #. A new address is asked about before it is believed, since any
+     * page can carry such a link. Returns true when it took over.
+     */
+    private boolean connect(Intent intent) {
+        Uri link = intent == null ? null : intent.getData();
+        if (link == null || !"switchyard".equals(link.getScheme()) || !"connect".equals(link.getHost())) return false;
+        String asked = link.getQueryParameter("server");
+        final String value = asked == null ? "" : asked.trim().replaceAll("/+$", "");
+        if (!value.startsWith("http://") && !value.startsWith("https://")) return false;
+        String code = link.getFragment();
+        final String page = code != null && code.matches("[A-Za-z0-9-]{4,12}") ? "/pair#" + code : "/";
+        if (value.equals(server())) {
+            offline = false;
+            web.loadUrl(value + page);
+            return true;
+        }
+        new AlertDialog.Builder(this)
+            .setTitle("Connect to this computer?")
+            .setMessage(value)
+            .setPositiveButton("Connect", (dialog, which) -> {
+                prefs.edit().putString(KEY_SERVER, value).apply();
+                offline = false;
+                web.loadUrl(value + page);
+            })
+            .setNegativeButton("Cancel", (dialog, which) -> {
+                if (server().isEmpty()) askServer();
+                else open(null);
+            })
+            .setCancelable(false)
+            .show();
+        return true;
+    }
+
     /** Opens the computer's page, or the page a link pointed at when it belongs to the computer. */
     private void open(Intent intent) {
         offline = false;
         Uri link = intent == null ? null : intent.getData();
         Uri home = Uri.parse(server());
-        boolean ours = link != null && link.getHost() != null && link.getHost().equals(home.getHost()) && link.getPort() == home.getPort();
+        boolean ours = link != null && !"switchyard".equals(link.getScheme()) && link.getHost() != null && link.getHost().equals(home.getHost()) && link.getPort() == home.getPort();
         web.loadUrl(ours ? link.toString() : server() + "/");
     }
 
@@ -118,7 +155,10 @@ public class MainActivity extends Activity {
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
-        if (intent.getData() != null) open(intent);
+        if (connect(intent)) return;
+        // switchyard://open only brings the app to the front; what it shows is already current.
+        if (intent.getData() != null && !"switchyard".equals(intent.getData().getScheme())) open(intent);
+        else if (offline && !server().isEmpty()) open(null);
     }
 
     @Override
@@ -194,8 +234,32 @@ public class MainActivity extends Activity {
             .show();
     }
 
-    /** What a page can ask the app to do. Both only change what the app itself shows, so any page may call them. */
+    /**
+     * What a page can ask the app to do. None of it reaches beyond the app: retrying and changing the
+     * address change what the app shows, and fetching a newer app only opens the browser at the
+     * chosen computer's own download address.
+     */
     private class Bridge {
+        /** This app's version as one number (1.2.3 is 10203), so the page can tell whether the computer has a newer one. */
+        @JavascriptInterface
+        public int version() {
+            return BuildConfig.VERSION_CODE;
+        }
+
+        /** Hands the download of the newer app to the browser, which is allowed to install what it downloads. */
+        @JavascriptInterface
+        public void getUpdate() {
+            runOnUiThread(() -> {
+                try {
+                    // Through a chooser that leaves this app out, since the app may itself open links to the computer.
+                    Intent view = new Intent(Intent.ACTION_VIEW, Uri.parse(server() + "/app.apk"));
+                    startActivity(Intent.createChooser(view, null).putExtra(Intent.EXTRA_EXCLUDE_COMPONENTS, new android.content.ComponentName[] { getComponentName() }));
+                } catch (Exception e) {
+                    android.widget.Toast.makeText(MainActivity.this, "No browser could be opened. Open " + server() + "/app.apk in one.", android.widget.Toast.LENGTH_LONG).show();
+                }
+            });
+        }
+
         @JavascriptInterface
         public void retry() {
             runOnUiThread(() -> open(null));

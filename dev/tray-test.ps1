@@ -2,7 +2,7 @@
 # popup, presses Open, and checks that the main window appears with content and that the app
 # keeps responding. Then closes the main window and does it again.
 # It moves the mouse and clicks the tray icon, so leave the machine alone while it runs.
-# Usage: pwsh spike/tray-test.ps1
+# Usage: pwsh dev/tray-test.ps1
 $ErrorActionPreference = "Stop"
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 Add-Type @"

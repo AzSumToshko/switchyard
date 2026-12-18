@@ -1,6 +1,6 @@
 // Checks a running (installed) daemon end to end: health, the phone page's pairing and
 // authorisation, and one real isolated task with the cheapest agent.
-// Usage: bun spike/release-check.ts <git repo> [agent]
+// Usage: bun dev/release-check.ts <git repo> [agent]
 import { connect } from "../src/client";
 
 const repo = process.argv[2];

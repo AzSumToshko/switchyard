@@ -6,17 +6,19 @@
 // A phone is paired once with a short code shown in the desktop app (valid for ten minutes, usable
 // once). After that it is recognised by a cookie the page's scripts cannot read. Nothing secret is
 // ever part of an address, so nothing secret ends up in browser history or in a notification.
-import { realpathSync } from "node:fs";
+import { realpathSync, statSync } from "node:fs";
 import { createHash, randomBytes, randomInt, timingSafeEqual } from "node:crypto";
 import { networkInterfaces } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { HOME, type Config } from "./config";
 import type { Hub } from "./hub";
 import type { Alert, Collision } from "./alerts";
 import type { Digest } from "./digest";
 import type { LiveAgent } from "./live";
 import MOBILE from "../app/mobile/mobile.html.txt";
+import SHELL from "../mobile/version.json";
 import { projectName, projectRoot } from "./roots";
+import { compiled } from "./self";
 import { readJson, writeJson } from "./store";
 import type { Plan, StepDraft } from "./plans";
 import type { Schedule } from "./schedules";
@@ -65,19 +67,34 @@ const PAIR_PAGE = `${HEAD}<body><h1>Switchyard</h1><p class="sub">Pair this phon
 <div class="card"><div class="t">Pairing code</div><div class="m">On your computer, open Switchyard, go to Settings, Phone, and choose Pair a phone. Type the code shown there.</div>
 <div class="row"><input id="code" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="XXXX-XXXX" aria-label="Pairing code"></div>
 <div class="row"><button class="go" id="go">Pair</button></div><div class="m failed" id="err"></div></div>
-<p class="sub" style="text-align:center;margin-top:20px"><a href="/app.apk" style="color:inherit">Get the Android app</a></p>
+<p class="sub" style="text-align:center;margin-top:20px"><a href="/app.apk" style="color:inherit">Get the Android app</a> &nbsp;·&nbsp; <a id="inapp" href="#" style="color:inherit">Open in the app</a></p>
 <script>
 const input=document.getElementById("code"),err=document.getElementById("err");
 async function pair(){err.textContent="";const r=await fetch("/api/pair",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({code:input.value})}).catch(()=>null);
 if(r&&r.ok){location.replace("/");return}err.textContent=r?(await r.json().catch(()=>({}))).error||"That did not work.":"Not reachable."}
 document.getElementById("go").onclick=pair;input.addEventListener("keydown",e=>{if(e.key==="Enter")pair()});
+// Hands this computer's address, and the code if the link carried one, to the installed app, so neither has to be typed there.
+const inapp=document.getElementById("inapp");if(window.SwitchyardApp)inapp.previousSibling.remove(),inapp.remove();else inapp.href="switchyard://connect?server="+encodeURIComponent(location.origin)+location.hash;
 // A pairing link carries the code after the #. It may arrive while this page is already open (the app is handed the link), so both cases are handled.
 function fromLink(){if(location.hash.length>1){input.value=decodeURIComponent(location.hash.slice(1));history.replaceState(null,"","/pair");pair();return true}return false}
 addEventListener("hashchange",fromLink);if(!fromLink())input.focus();
 </script></body></html>`;
 
-/** Where the built Android app is kept for the phone to download. */
+/** Where an Android app built from source is kept for the phone to download. */
 export const APK_PATH = join(HOME, "mobile", "Switchyard.apk");
+/**
+ * The Android app this computer can give a phone. An installed Switchyard carries it beside the
+ * daemon; run from source, it is the one tools/build-mobile.ps1 left in the home folder. Either
+ * way it was built from this source, so its version is the one noted in mobile/version.json.
+ */
+export function androidApp(beside = compiled ? dirname(process.execPath) : "", built = APK_PATH): { path: string; version: string; code: number } | undefined {
+  // An installer built where there is no Android SDK carries an empty file in the app's place.
+  const present = (path: string) => { try { return statSync(path).size > 0; } catch { return false; } };
+  const path = [beside && join(beside, "Switchyard.apk"), built].find((candidate) => candidate && present(candidate));
+  return path ? { path, version: SHELL.version, code: SHELL.code } : undefined;
+}
+/** The first version of the Android app that opens switchyard:// links. */
+const APP_LINKS_SINCE = 1400;
 const FINISHED = new Set(["done", "failed", "cancelled", "interrupted"]);
 const short = (text: unknown, max: number) => String(text ?? "").slice(0, max);
 const folderName = (path: string) => path.split(/[\\/]/).filter(Boolean).pop() ?? path;
@@ -137,6 +154,8 @@ const HTML = { "content-type": "text/html; charset=utf-8", "cache-control": "no-
 interface Session {
   hash: string;
   createdAt: number;
+  /** The version code of the Android app this phone uses, when it uses the app and not a browser. */
+  app?: number;
 }
 
 export class Remote {
@@ -154,6 +173,22 @@ export class Remote {
   ) {
     const stored = readJson<{ sessions?: Session[] }>(SESSIONS_PATH, {});
     this.sessions = Array.isArray(stored.sessions) ? stored.sessions.filter((s) => typeof s?.hash === "string") : [];
+  }
+
+  /**
+   * True when every paired phone uses an Android app that opens switchyard:// links. A notification
+   * then opens the app; otherwise it opens the page's address, which any browser can show.
+   */
+  get opensApp(): boolean {
+    return this.sessions.length > 0 && this.sessions.every((session) => (session.app ?? 0) >= APP_LINKS_SINCE);
+  }
+
+  /** A paired phone says it uses the Android app, and which version. Remembered with its pairing. */
+  usesApp(token: string, code: unknown): void {
+    const session = this.sessions.find((candidate) => candidate.hash === hash(token));
+    if (!session || typeof code !== "number" || !Number.isInteger(code) || code <= 0 || code >= 10_000_000 || session.app === code) return;
+    session.app = code;
+    writeJson(SESSIONS_PATH, { sessions: this.sessions }, { mode: 0o600 });
   }
 
   /** How many phones are paired. */
@@ -229,7 +264,10 @@ export class Remote {
         files: t.filesChanged.slice(-6).map(fileName),
       }));
       const agents = this.hub.agents().filter((agent) => agent.enabled);
+      const app = androidApp();
       return {
+        // The Android app this computer carries. A phone whose own app is older is offered it.
+        app: app ? { version: app.version, code: app.code } : null,
         tasks,
         live: live.map((agent) => ({
           id: agent.id, provider: agent.provider, kind: agent.kind, parentId: agent.parentId, title: agent.title, state: agent.state,
@@ -418,10 +456,10 @@ export class Remote {
           }
           // The Android app, for installing it on the phone. It holds nothing secret, and only the tailnet can reach this.
           if (url.pathname === "/app.apk" && !post) {
-            const apk = Bun.file(APK_PATH);
-            return (await apk.exists())
-              ? new Response(apk, { headers: { "content-type": "application/vnd.android.package-archive", "content-disposition": 'attachment; filename="Switchyard.apk"', "cache-control": "no-store" } })
-              : json({ error: "The Android app has not been built on this computer yet." }, 404);
+            const app = androidApp();
+            return app
+              ? new Response(Bun.file(app.path), { headers: { "content-type": "application/vnd.android.package-archive", "content-disposition": 'attachment; filename="Switchyard.apk"', "cache-control": "no-store" } })
+              : json({ error: "This computer has no Android app to offer. Install Switchyard from a release, which carries it, or build it with tools/build-mobile.ps1." }, 404);
           }
           if (!this.known(req)) {
             if (url.pathname === "/" && !post) return new Response(null, { status: 302, headers: { location: "/pair", "cache-control": "no-store" } });
@@ -433,7 +471,12 @@ export class Remote {
             return json({ ok: true }, 200, { "set-cookie": `${COOKIE}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0` });
           }
           try {
-            const answer = await this.api(url, post, post ? ((await req.json().catch(() => ({}))) as any) : {});
+            const body = post ? ((await req.json().catch(() => ({}))) as any) ?? {} : {};
+            if (url.pathname === "/api/client" && post) {
+              this.usesApp(this.tokenOf(req) ?? "", body.app);
+              return json({ ok: true });
+            }
+            const answer = await this.api(url, post, body);
             if (answer !== undefined) return json(answer);
           } catch (err) {
             return json({ error: (err as Error).message }, err instanceof Conflict ? 409 : 400);

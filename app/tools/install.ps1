@@ -1,5 +1,6 @@
 # Builds the installer and installs Switchyard for the current user.
-#   1. compiles the daemon into one executable (no bun or source folder needed to run it)
+#   1. builds the Android app, when the Android SDK is here, so the installer can carry it
+#      and compiles the daemon into one executable (no bun or source folder needed to run it)
 #   2. builds the desktop app and its installer, which carries the daemon along
 #   3. runs the installer without questions, and sets the app to start with Windows, in the tray
 # The installer itself ends up in app\target\release\bundle\nsis and works on any Windows 10/11 PC.
@@ -10,6 +11,11 @@ $app = Split-Path $PSScriptRoot -Parent
 $root = Split-Path $app -Parent
 
 if (-not $NoBuild) {
+  # A release always carries the Android app. A local build does when it can be built here.
+  if (@($env:ANDROID_HOME, $env:ANDROID_SDK_ROOT, "$env:LOCALAPPDATA\Android\Sdk") | Where-Object { $_ -and (Test-Path $_) }) {
+    pwsh (Join-Path $root "tools\build-mobile.ps1")
+    if ($LASTEXITCODE -ne 0) { throw "Building the Android app failed." }
+  }
   Push-Location $root
   try {
     bun tools/build-daemon.ts

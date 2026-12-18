@@ -1,6 +1,6 @@
 // Stands in for Zed: starts a manager agent with the Switchyard MCP server attached
 // and checks that it delegates through the `delegate` tool.
-// Usage: bun spike/manager-test.ts <claude|codex> <cwd> "<prompt>"
+// Usage: bun dev/manager-test.ts <claude|codex> <cwd> "<prompt>"
 import { join } from "node:path";
 import { loadConfig, resolveLaunch } from "../src/config";
 import { Worker } from "../src/worker";

@@ -1,7 +1,7 @@
 # Has the installed app update itself: opens Settings, presses "Check for updates", then
 # "Install <version>", and waits for the app to come back as the new version.
 # Needs a newer release in the public releases repository than the one installed.
-# Usage: pwsh spike/update-test.ps1 <expected version>
+# Usage: pwsh dev/update-test.ps1 <expected version>
 param([Parameter(Mandatory)][string]$Expected)
 $ErrorActionPreference = "Stop"
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes

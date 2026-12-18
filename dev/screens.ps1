@@ -1,6 +1,6 @@
 # Saves a picture of every page of the installed app's main window, for design reviews.
 # It brings the window to the front and clicks through the sidebar, so leave the machine alone meanwhile.
-# Usage: pwsh spike/screens.ps1 <output folder>
+# Usage: pwsh dev/screens.ps1 <output folder>
 param([Parameter(Mandatory)][string]$Out)
 $ErrorActionPreference = "Stop"
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Drawing

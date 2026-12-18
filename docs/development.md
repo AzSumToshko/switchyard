@@ -1,0 +1,93 @@
+# Development
+
+Switchyard is a Bun/TypeScript daemon (`src/`), a Tauri tray app with a plain-JavaScript
+interface (`app/`), and a small Android app (`mobile/`). [Architecture](architecture.md)
+describes how they fit together.
+
+## Setting up
+
+You need [Bun](https://bun.sh) 1.3, Rust (stable) with `cargo install tauri-cli`, and Git. The
+Android app additionally needs the Android SDK, a JDK and Gradle 8.13 or newer; without them
+everything else still builds.
+
+```
+bun install
+bunx tsc --noEmit
+bun run test
+```
+
+## Running from source
+
+```
+bun src/cli.ts ui --snapshot           print one dashboard frame
+bun dev/acp-ping.ts codex            check an adapter answers over ACP
+bun dev/manager-test.ts claude <dir> "<prompt>"   run a manager with the MCP tools attached
+```
+
+Work on the interface in a browser, without rebuilding the desktop app:
+
+```
+bun dev/ui-dev.ts             the desktop interface on http://localhost:47616/index.html, against the running daemon
+DEMO=1 bun dev/ui-dev.ts      the same with made-up work (dev/demo.ts); nothing real is shown or changed
+bun dev/phone-dev.ts          the phone interface on http://localhost:47618/, with made-up work
+```
+
+The screenshots in the README are taken from the last two. The other scripts in `dev/` run
+whole flows against real agents, or check the installed app; each says what it needs in its
+first lines.
+
+## Building and installing locally
+
+```
+pwsh app/tools/install.ps1
+```
+
+builds the Android app (when the Android SDK is present), compiles the daemon into one
+executable, builds the installer that carries both, runs it for the current user and starts
+the app in the tray. It needs the update signing key (see Releasing).
+
+## Tests
+
+```
+bun run test          unit tests and end-to-end flows (about 40 seconds)
+bunx tsc --noEmit     typecheck
+```
+
+`tests/e2e.test.ts` drives whole flows (tasks, isolated copies, the review loop, plans with
+failing and conflicting steps) through `tests/fake-agent.ts`, a stand-in agent that speaks
+the real protocol and does what directives in the prompt tell it. `tests/hardening.test.ts`
+covers state files, schedules, phone pairing and git output.
+
+## The Android app's version
+
+Most releases do not touch the Android app: what it shows is a page the daemon serves. Its
+version therefore lives on its own, in `mobile/version.json`, and a phone is offered a newer
+app only when that version goes up. After changing anything under `mobile/`:
+
+1. raise `version` and `code` in `mobile/version.json` (`code` is the version as one number,
+   1.2.3 is 10203);
+2. run `bun tools/mobile-version.ts`, which records a fingerprint of the sources.
+
+A test fails when the sources and the recorded fingerprint differ, so this cannot be forgotten.
+
+## Releasing
+
+1. Set the same version in `package.json`, `app/Cargo.toml`, `app/tauri.conf.json` and
+   `VERSION` in `src/daemon.ts` (a test fails if they differ), and add it to `CHANGELOG.md`.
+2. Commit, then push a tag: `git tag v0.5.0 && git push origin v0.5.0`.
+
+The release workflow builds the Android app and the installer that carries it, signs them,
+and publishes them with `latest.json`, the file the desktop app's updater reads.
+`tools/publish-release.sh <tag>` then copies the files to the releases repository,
+`switchyard-releases`, which is where installed copies look for updates; the workflow does
+that itself when the secret `RELEASES_TOKEN` is set.
+
+Three keys are involved. Whoever holds them can publish updates that installed copies
+accept, so they are kept out of the repository, in its secrets and on the machine that
+created them:
+
+| Key | Secrets | What it is for |
+| --- | --- | --- |
+| Update signing key | `TAURI_SIGNING_PRIVATE_KEY` | The desktop app installs an update only when it is signed with this key. |
+| Code-signing certificate (self-signed, `CN=Switchyard`) | `WINDOWS_CERTIFICATE`, `WINDOWS_CERTIFICATE_PASSWORD` | Lets anyone check that an executable came from this project. Windows does not trust it, so SmartScreen still asks on a first install. |
+| Android keystore | `ANDROID_KEYSTORE`, `ANDROID_KEYSTORE_PASSWORD` | Android installs a newer app over an older one only when both are signed with this key. Losing it means every phone has to remove the app and install it again. |

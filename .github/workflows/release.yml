@@ -1,7 +1,8 @@
 name: Release
 
-# Pushing a tag like v0.5.0 builds the installer, signs the update with the key in the
-# repository's secrets, and publishes both with the file the app's updater reads (latest.json).
+# Pushing a tag like v0.5.0 builds the Android app and the installer that carries it, signs both
+# with the keys in the repository's secrets, and publishes them with the file the desktop app's
+# updater reads (latest.json).
 on:
   push:
     tags: ["v*"]
@@ -26,6 +27,25 @@ jobs:
           if [ "v$version" != "$GITHUB_REF_NAME" ]; then echo "Tag $GITHUB_REF_NAME does not match version $version"; exit 1; fi
       - run: bunx tsc --noEmit
       - run: bun test --timeout 120000
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.14"
+      # Signed with the project's own key: Android only installs a newer app over one signed alike.
+      - name: Build the Android app
+        shell: pwsh
+        env:
+          ANDROID_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
+          SWITCHYARD_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          if (-not $env:ANDROID_KEYSTORE) { throw "The ANDROID_KEYSTORE secret is missing; a release must not carry an app signed with a throwaway key." }
+          $env:SWITCHYARD_KEYSTORE = Join-Path $env:RUNNER_TEMP "switchyard-android.jks"
+          [IO.File]::WriteAllBytes($env:SWITCHYARD_KEYSTORE, [Convert]::FromBase64String($env:ANDROID_KEYSTORE))
+          try { pwsh tools/build-mobile.ps1; if ($LASTEXITCODE -ne 0) { throw "Building the Android app failed." } }
+          finally { Remove-Item $env:SWITCHYARD_KEYSTORE }
       - name: Build the daemon executable
         run: bun tools/build-daemon.ts
       - uses: dtolnay/rust-toolchain@stable
@@ -59,6 +79,11 @@ jobs:
           releaseDraft: false
           prerelease: false
           includeUpdaterJson: true
+      - name: Add the Android app to the release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release upload "$GITHUB_REF_NAME" app/binaries/Switchyard.apk --clobber
       # The public releases repository is where installed copies look for updates. Writing to it
       # needs a token of its own; without one this step is skipped and tools/publish-release.sh
       # is run by hand.

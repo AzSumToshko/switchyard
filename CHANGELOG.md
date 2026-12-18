@@ -1,10 +1,32 @@
 # Changelog
 
+## 0.14.0
+
+Switchyard now keeps itself current, on the computer and on the phone.
+
+- The desktop app installs updates by itself. It looks for a newer release when it starts and
+  every few hours, and installs it when no task is running and its window is closed. Settings >
+  Updates has a switch to be told and asked instead.
+- The installer carries the Android app, and the phone gets it from your computer
+  (`/app.apk`), so the two always match. Releases build it, signed with the project's own key.
+- The Android app has a version of its own, which changes only when the app itself does: what
+  it shows is served by the computer and is current whenever the computer is. When the computer
+  carries a newer app, the phone shows a card with one button and the browser downloads it.
+  The app deliberately cannot install anything itself; Play Protect blocks sideloaded apps
+  that can.
+- The Android app no longer has one computer's address built in. It asks on first start, and
+  the pairing page has "Open in the app", which hands over the address and the code.
+- Notifications open the app (`switchyard://open`) once every paired phone uses it.
+- This version of the Android app is signed with a new key, so the previous one has to be
+  removed from the phone once before installing it.
+- The repository has a licence (MIT), a rewritten README with screenshots of made-up work,
+  and separate pages for features, architecture and development. `spike/` is now `dev/`, with
+  a demo mode for the desktop preview (`DEMO=1 bun dev/ui-dev.ts`).
+
 ## 0.13.1
 
 - Icon polished: the amber track now visibly passes under the ivory one instead of ending in
   two pointed stubs, the mark fills more of the tile, and the tile has a slight gradient.
-  Before and after are in `docs/audit/icons/v3/`.
 
 ## 0.13.0
 

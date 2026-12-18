@@ -1,6 +1,6 @@
 // Checks the paths the happy-path runs do not: routing refusal, follow-up after a
 // daemon restart (session resume), and cancel.
-// Usage: bun spike/lifecycle-test.ts <finished-task-id> <cwd>
+// Usage: bun dev/lifecycle-test.ts <finished-task-id> <cwd>
 import { connect } from "../src/client";
 
 const [taskId, cwd] = process.argv.slice(2);

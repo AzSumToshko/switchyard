@@ -10,7 +10,8 @@ import { ensureHome, type AgentConfig, type Config } from "../src/config";
 import { commit, inspect } from "../src/gitops";
 import type { Hub } from "../src/hub";
 import { parseDraft } from "../src/plans";
-import { Remote } from "../src/remote";
+import { Remote, androidApp } from "../src/remote";
+import { mobileSources, mobileVersion } from "../tools/mobile-version";
 import { Scheduler } from "../src/schedules";
 import { applySuggestion } from "../src/stats";
 import { readJson, writeJson } from "../src/store";
@@ -107,13 +108,14 @@ describe("schedules keep their word", () => {
   });
 });
 
+const remote = () => {
+  const instance = new Remote({} as Hub);
+  instance.status = { url: "http://100.64.0.1:47617" };
+  instance.unpair();
+  return instance;
+};
+
 describe("pairing a phone", () => {
-  const remote = () => {
-    const instance = new Remote({} as Hub);
-    instance.status = { url: "http://100.64.0.1:47617" };
-    instance.unpair();
-    return instance;
-  };
 
   test("a code works once, however it is typed, and never appears in a query string", () => {
     const phone = remote();
@@ -138,6 +140,50 @@ describe("pairing a phone", () => {
     expect(phone.paired).toBe(1);
     phone.unpair();
     expect(phone.paired).toBe(0);
+  });
+});
+
+describe("the Android app", () => {
+  test("its version was raised when its sources last changed", () => {
+    const noted = mobileVersion();
+    expect(noted.version).toMatch(/^\d+\.\d+\.\d+$/);
+    const [major = 0, minor = 0, patch = 0] = noted.version.split(".").map(Number);
+    expect(noted.code).toBe(major * 10000 + minor * 100 + patch);
+    // Fails after a change under mobile/: raise the version in mobile/version.json, then run bun tools/mobile-version.ts
+    expect(noted.sources).toBe(mobileSources());
+  });
+
+  test("an installed copy offers the app it carries; from source, the one that was built", () => {
+    const dir = mkdtempSync(join(tmpdir(), "switchyard-apk-"));
+    const beside = join(dir, "install");
+    const built = join(dir, "built", "Switchyard.apk");
+    mkdirSync(beside);
+    mkdirSync(join(dir, "built"));
+    expect(androidApp(beside, built)).toBeUndefined();
+    // The stand-in an installer is built with when there is no Android SDK is empty: nothing to offer.
+    writeFileSync(join(beside, "Switchyard.apk"), "");
+    expect(androidApp(beside, built)).toBeUndefined();
+    writeFileSync(built, "apk");
+    expect(androidApp(beside, built)).toEqual({ path: built, version: mobileVersion().version, code: mobileVersion().code });
+    writeFileSync(join(beside, "Switchyard.apk"), "apk");
+    expect(androidApp(beside, built)?.path).toBe(join(beside, "Switchyard.apk"));
+  });
+
+  test("notifications open the app only when every paired phone has one that can be opened that way", () => {
+    const phone = remote();
+    expect(phone.opensApp).toBe(false);
+    const first = phone.redeem(phone.pair().code) as { token: string };
+    expect(phone.opensApp).toBe(false);
+    phone.usesApp(first.token, 1301);
+    expect(phone.opensApp).toBe(false);
+    phone.usesApp(first.token, 1400);
+    expect(phone.opensApp).toBe(true);
+    phone.usesApp("someone else", 1400);
+    phone.usesApp(first.token, "1e9" as any);
+    // A second phone that opens the page in a browser needs a link a browser can open.
+    phone.redeem(phone.pair().code);
+    expect(phone.opensApp).toBe(false);
+    expect(JSON.parse(readFileSync(join(process.env.SWITCHYARD_HOME!, "remote.json"), "utf8")).sessions.map((s: any) => s.app)).toEqual([1400, undefined]);
   });
 });
 
