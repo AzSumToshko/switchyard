@@ -10,7 +10,7 @@ function loadToday() {
   today.loading = true;
   drawToday();
   today.error = "";
-  bridge.get(`/digest?date=${today.date}`).then((digest) => { today.digest = digest; }).catch((err) => { today.error = String(err.message ?? err); }).finally(() => { today.loading = false; drawToday(); });
+  bridge.get(`/digest?date=${today.date}`).then((digest) => { today.digest = digest; today.readAt = Date.now(); }).catch((err) => { today.error = String(err.message ?? err); }).finally(() => { today.loading = false; drawToday(); });
 }
 
 function renderToday() {
@@ -50,18 +50,18 @@ function drawToday() {
   $("today-title").textContent = isToday ? "Today" : new Date(y, m - 1, d).toLocaleDateString([], { weekday: "long", day: "numeric", month: "long" });
   const digest = today.digest?.date === today.date ? today.digest : null;
   $("today-count").textContent = digest ? `${digest.totals.sessions} ${digest.totals.sessions === 1 ? "conversation" : "conversations"} · ${digest.totals.tasks} ${digest.totals.tasks === 1 ? "task" : "tasks"} · ${digest.totals.commits} ${digest.totals.commits === 1 ? "commit" : "commits"}${digest.totals.tokens ? ` · ${formatTokens(digest.totals.tokens)} tokens` : ""}` : "";
-  if (today.error) return fill(body, listState("error", "The day could not be put together", today.error, { label: "Try again", icon: "refresh", run: loadToday }));
+  if (today.error && !digest) return fill(body, listState("error", "The day could not be put together", today.error, { label: "Try again", icon: "refresh", run: loadToday }));
   if (!digest) return fill(body, listState("loading", "", "Putting the day together…"));
   if (!digest.projects.length) {
     return fill(body, listState("empty", isToday ? "Nothing yet today" : "Nothing that day", "Conversations with agents, tasks that finished and commits appear here, grouped by project.",
       isToday ? { label: "New task", icon: "plus", run: () => { setView("tasks"); openNewTask(); } } : null));
   }
   const line = (mark, text, sub, onclick) => h("div", { class: `day-line ${onclick ? "link-row" : ""}`, onclick, role: onclick ? "button" : null, tabindex: onclick ? 0 : null },
-    mark, h("span", { class: "grow truncate", title: text }, text), sub ? h("span", { class: "faint num", style: { flex: "none" } }, sub) : null);
-  fill(body, digest.projects.map((project) => h("section", null,
+    mark, h("span", { class: "grow truncate", title: text }, text), sub ? h("span", { class: "faint num flex-none" }, sub) : null);
+  fill(body, today.error ? staleNote(today.readAt, loadToday) : null, digest.projects.map((project) => h("section", null,
     h("div", { class: "section-head" }, h("div", null, h("h2", null, project.name), h("p", { class: "mono truncate" }, project.path)),
       h("button", { class: "small", onclick: () => bridge.invoke("open_in_editor", { path: project.path }).catch(() => {}) }, icon("open", 14), "Open")),
-    project.open.length ? h("div", { class: "suggestion", style: { alignItems: "flex-start" } }, h("span", { class: "status warn" }, icon("alert")),
+    project.open.length ? h("div", { class: "suggestion align-items-flex-start" }, h("span", { class: "status warn" }, icon("alert")),
       h("div", { class: "grow" }, h("b", null, "Still open"), project.open.map((text) => h("p", null, text)))) : null,
     h("div", { class: "table-box day-box" },
       project.sessions.length ? [h("div", { class: "day-label" }, "You asked"),
@@ -70,7 +70,7 @@ function drawToday() {
         project.tasks.map((task) => line(statusIcon(task.status), task.title, `${agentName(task.agent)} · ${formatClock(task.endedAt)}`, state.tasks.some((t) => t.id === task.id) ? () => navigate(`task:${task.id}`) : null))] : null,
       // A busy day has a hundred commits; the summary must not drown in them.
       project.commits.length ? [h("div", { class: "day-label" }, `Commits (${project.commits.length})`),
-        (today.open.has(project.path) ? project.commits : project.commits.slice(0, 5)).map((commit) => line(h("span", { class: "mono faint", style: { flex: "none" } }, commit.hash), commit.subject, formatClock(commit.at))),
+        (today.open.has(project.path) ? project.commits : project.commits.slice(0, 5)).map((commit) => line(h("span", { class: "mono faint flex-none" }, commit.hash), commit.subject, formatClock(commit.at))),
         project.commits.length > 5 ? h("div", { class: "day-line" }, h("button", { class: "small quiet", onclick: () => { today.open.has(project.path) ? today.open.delete(project.path) : today.open.add(project.path); drawToday(); } }, today.open.has(project.path) ? "Show fewer" : `Show all ${project.commits.length}`)) : null] : null))));
 }
 
@@ -83,6 +83,7 @@ function loadCleanup(fresh = false) {
   clearTimeout(cleanup.timer);
   bridge.get(`/leftovers${fresh ? "?fresh=1" : ""}`).then((data) => {
     cleanup.data = data;
+    cleanup.readAt = Date.now();
     cleanup.error = "";
     cleanup.loading = data.scanning;
     drawCleanup();
@@ -120,12 +121,13 @@ function drawCleanup() {
   for (const copy of data.copies) byRepo.set(copy.repo, [...(byRepo.get(copy.repo) ?? []), copy]);
 
   fill(body,
+    cleanup.error ? staleNote(cleanup.readAt, () => loadCleanup(true)) : null,
     h("section", null,
       h("div", { class: "section-head" }, h("div", null, h("h2", null, "Servers still running"),
         h("p", null, "Programs that listen on a port and were started from one of your project folders, often a dev server an agent started and never stopped. Ones whose starter has ended are marked."))),
       data.servers.length ? h("div", { class: "table-box" }, data.servers.map((server) =>
         h("div", { class: "set-row" }, h("div", { class: "text" },
-            h("h2", null, `${server.name.replace(/\.exe$/i, "")} on port ${server.ports.join(", ")}`, server.orphan ? h("span", { class: "kind", style: { marginLeft: "8px" } }, "nothing watching it") : null),
+            h("h2", null, `${server.name.replace(/\.exe$/i, "")} on port ${server.ports.join(", ")}`, server.orphan ? h("span", { class: "kind margin-left-8px" }, "nothing watching it") : null),
             h("p", { class: "truncate" }, `${baseName(server.project)}${server.startedAt ? ` · started ${formatAgo(server.startedAt)}` : ""}`),
             h("p", { class: "mono truncate", title: server.command }, server.command)),
           h("button", { class: "small danger", onclick: () => confirmAction(`Stop ${server.name.replace(/\.exe$/i, "")} on port ${server.ports.join(", ")}?`, `${server.name} (port ${server.ports.join(", ")}) and everything it started will be stopped. If you are using it, you will have to start it again.`, "Stop it",

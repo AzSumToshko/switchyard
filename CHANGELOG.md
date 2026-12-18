@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.12.0
+
+- New app icon: two tracks that cross over, one handing off to the other. Drawn with Codex;
+  the six candidates of this round are in `docs/audit/icons/v2/`.
+- Phone: plans and schedules can be made there. "New plan" asks an agent to read the project
+  and write the steps; you read them and start the plan, or change the goal. "New schedule"
+  takes a task, a project, an agent and a rhythm; a schedule can also be deleted. As with
+  tasks, only in projects the computer already knows.
+- The usage gauge no longer covers the main window while you use it: it slides behind the
+  window and comes back when you leave it. Nothing is shown, hidden or activated to do this.
+- Settings: the save bar counts unsaved changes, and changing a setting back is no longer one.
+- When a refresh fails, Today, Cleanup and History keep what they showed and say since when
+  it is old. The offline banner says the same.
+- Arrow keys move through History and across the cards of the map.
+- Fixed, phone: every action that asks first (Stop task, Discard, Discard plan, Apply what is
+  merged, Stop all, Remove this phone) did nothing inside the Android app, which cannot show
+  a browser's confirmation box. The page now asks itself, and Back cancels the question.
+- Inline styles replaced by classes throughout the interface.
+
 ## 0.11.2
 
 - A Claude session whose turn is over but that left a command running in the background (a

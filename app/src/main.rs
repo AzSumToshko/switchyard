@@ -327,6 +327,76 @@ fn set_gauge(app: &AppHandle, visible: bool) {
     let _ = app.run_on_main_thread(move || apply_gauge(&handle));
 }
 
+/// The few window calls the gauge needs that the toolkit does not offer.
+#[cfg(windows)]
+mod win {
+    #[repr(C)]
+    #[derive(Default, Clone, Copy)]
+    pub struct Rect {
+        pub left: i32,
+        pub top: i32,
+        pub right: i32,
+        pub bottom: i32,
+    }
+    #[link(name = "user32")]
+    extern "system" {
+        pub fn SetWindowPos(window: isize, after: isize, x: i32, y: i32, width: i32, height: i32, flags: u32) -> i32;
+        pub fn GetForegroundWindow() -> isize;
+        pub fn GetWindowRect(window: isize, rect: *mut Rect) -> i32;
+        pub fn IsWindowVisible(window: isize) -> i32;
+        pub fn IsIconic(window: isize) -> i32;
+    }
+    pub const TOPMOST: isize = -1;
+    pub const NOT_TOPMOST: isize = -2;
+    /// Keep its size and place, and above all do not activate anything.
+    pub const ORDER_ONLY: u32 = 0x0001 | 0x0002 | 0x0010;
+}
+
+/// Keeps the gauge from covering the main window while that window is the one being used: the
+/// gauge is slid behind it, and comes back on top of everything when the window is left, moved
+/// away, minimised or closed.
+///
+/// Only the stacking order changes. Nothing is shown, hidden or activated, and nothing here
+/// reacts to a focus event: hiding the gauge from one made the main window lose and regain
+/// focus every second (0.10.0). The order is looked at a few times a second instead.
+#[cfg(windows)]
+fn keep_gauge_off_main(app: AppHandle) {
+    std::thread::spawn(move || {
+        // The gauge window that is currently behind the main window, if any.
+        let mut behind: Option<isize> = None;
+        loop {
+            std::thread::sleep(Duration::from_millis(350));
+            let handle = |label: &str| app.get_webview_window(label).and_then(|window| window.hwnd().ok()).map(|hwnd| hwnd.0 as isize);
+            let Some(gauge) = handle("gauge") else {
+                behind = None;
+                continue;
+            };
+            let main = handle("main");
+            let covering = main.is_some_and(|main| unsafe {
+                let (mut a, mut b) = (win::Rect::default(), win::Rect::default());
+                win::GetForegroundWindow() == main
+                    && win::IsWindowVisible(main) != 0
+                    && win::IsIconic(main) == 0
+                    && win::GetWindowRect(main, &mut a) != 0
+                    && win::GetWindowRect(gauge, &mut b) != 0
+                    && a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom
+            });
+            if covering && behind != Some(gauge) {
+                unsafe {
+                    win::SetWindowPos(gauge, win::NOT_TOPMOST, 0, 0, 0, 0, win::ORDER_ONLY);
+                    win::SetWindowPos(gauge, main.unwrap(), 0, 0, 0, 0, win::ORDER_ONLY);
+                }
+                behind = Some(gauge);
+            } else if !covering && behind.is_some() {
+                unsafe {
+                    win::SetWindowPos(gauge, win::TOPMOST, 0, 0, 0, 0, win::ORDER_ONLY);
+                }
+                behind = None;
+            }
+        }
+    });
+}
+
 /// Makes the gauge window match the setting. Must run on the main thread.
 fn apply_gauge(app: &AppHandle) {
     let wanted = gauge_enabled();
@@ -811,6 +881,8 @@ fn main() {
             register_toast_identity(app.handle());
             build_tray(app.handle())?;
             apply_gauge(app.handle());
+            #[cfg(windows)]
+            keep_gauge_off_main(app.handle().clone());
             watch(app.handle().clone());
             // A quiet look for a newer version a little after start; the user installs it from Settings.
             let handle = app.handle().clone();

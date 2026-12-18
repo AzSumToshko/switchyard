@@ -87,11 +87,16 @@ pre.clip{max-height:126px;overflow:hidden;-webkit-mask-image:linear-gradient(#00
 /* what can be done about the item on a page stays in reach at the bottom, whatever the length of the page */
 .act{display:flex;gap:8px;padding:12px 16px calc(env(safe-area-inset-bottom) + 12px);border-top:1px solid var(--line);background:var(--card)}
 .act:empty{display:none}
+.ask{position:fixed;inset:0;z-index:8;background:rgba(0,0,0,.5);display:flex;align-items:flex-end;padding:16px 16px calc(env(safe-area-inset-bottom) + 16px)}
+.ask .card{width:100%;margin:0;padding:20px 16px 16px}
+.ask .t{font-weight:500;line-height:22px}
 .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
 .seg{flex-wrap:nowrap;overflow-x:auto;margin:8px 0 12px}
 .seg .chip{flex:none}
 .step{display:flex;gap:12px;align-items:center;min-height:48px;padding:6px 0;border-top:1px solid var(--line)}
 .step:first-child{border-top:0}
+.step.top{align-items:flex-start;padding:12px 0}
+.step .num{flex:none;width:24px;height:24px;border-radius:12px;background:var(--line);color:var(--text);font-size:12px;font-weight:600;display:flex;align-items:center;justify-content:center;margin-top:2px}
 </style>
 </head>
 <body>
@@ -157,6 +162,11 @@ let query = "";
 let found = null; // history search results; null until the first search has come back
 let searchTimer = 0;
 let sheetKey = "";
+// A plan being asked for: the goal, then the id of the draft an agent is writing, then what came back.
+let planDraft = { goal: "", cwd: "", id: "", result: null };
+let schedDraft = { name: "", prompt: "", cwd: "", agent: "auto", every: "day", time: "09:00", weekday: 1, hours: 6 };
+// Pages that are being typed in: a refresh must not redraw them.
+const FORMS = new Set(["task", "planform", "schedform"]);
 
 const api = async (method, path, body) => {
   const res = await fetch("/api" + path, { method, headers: { "content-type": "application/json" }, body: method === "POST" ? JSON.stringify(body || {}) : undefined });
@@ -171,6 +181,17 @@ function toast(text) {
   document.body.append(el("div", { class: "toast", role: "status" }, text));
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => document.querySelector(".toast")?.remove(), 3500);
+}
+// Asks before something that cannot be taken back. Drawn by the page: inside the Android app the
+// browser's own confirm() shows nothing and answers no.
+function ask(text, label, run, tone) {
+  document.querySelector(".ask")?.remove();
+  const close = () => box.remove();
+  const cancel = el("button", { class: "b", onclick: close }, "Cancel");
+  const box = el("div", { class: "ask", role: "alertdialog", "aria-modal": "true", "aria-label": text, onclick: (e) => { if (e.target === box) close(); } },
+    el("div", { class: "card" }, el("div", { class: "t" }, text), el("div", { class: "btns" }, cancel, el("button", { class: "b " + (tone || "no"), onclick: () => { close(); run(); } }, label))));
+  document.body.append(box);
+  cancel.focus();
 }
 const act = async (method, path, body, done) => {
   if (busy) return;
@@ -294,12 +315,12 @@ function taskSheet() {
   const again = () => (result) => { if (result !== undefined) openTask(t.id); };
   const follow = el("textarea", { placeholder: "Send a follow-up to " + cap(t.agent), "aria-label": "Follow-up", style: { minHeight: "96px" } });
   const waitingCopy = t.worktree && t.worktree.state === "active" && !active;
-  const stop = el("button", { class: "b no", onclick: () => confirm("Stop this task?") && act("POST", `/tasks/${t.id}/cancel`, {}, "Stopping").then(again()) }, "Stop task");
+  const stop = el("button", { class: "b no", onclick: () => ask("Stop this task?", "Stop task", () => act("POST", `/tasks/${t.id}/cancel`, {}, "Stopping").then(again())) }, "Stop task");
   // The one thing that can be done about the task now, pinned at the bottom.
   const actions = t.canResume ? el("button", { class: "b go", onclick: () => act("POST", `/tasks/${t.id}/resume`, {}, "Continuing").then(again()) }, "Continue the work")
     : t.status === "scheduled" ? [stop, el("button", { class: "b go", onclick: () => act("POST", `/tasks/${t.id}/start`, {}, "Starting now").then(again()) }, "Start now")]
     : waitingCopy ? [
-        el("button", { class: "b no", onclick: () => confirm("Discard this work? It cannot be brought back.") && act("POST", `/tasks/${t.id}/discard`, {}, "Discarded").then(again()) }, "Discard"),
+        el("button", { class: "b no", onclick: () => ask("Discard this work? It cannot be brought back.", "Discard", () => act("POST", `/tasks/${t.id}/discard`, {}, "Discarded").then(again())) }, "Discard"),
         el("button", { class: "b go", onclick: () => act("POST", `/tasks/${t.id}/apply`, {}, "Applied to the project").then(again()) }, "Apply to project")]
     : active ? stop : null;
   return sheet(t.title || "Task", [
@@ -344,10 +365,10 @@ function planSheet() {
   if (!p) { open = null; return null; }
   const run = (action, done) => act("POST", `/plans/${p.id}/${action}`, {}, done);
   const actions = [
-    p.state !== "applied" ? el("button", { class: "b no", onclick: () => confirm("Discard this plan? Everything its steps wrote is deleted. Your project is not touched.") && run("discard", "Plan discarded") }, "Discard") : null,
+    p.state !== "applied" ? el("button", { class: "b no", onclick: () => ask("Discard this plan? Everything its steps wrote is deleted. Your project is not touched.", "Discard plan", () => run("discard", "Plan discarded")) }, "Discard") : null,
     p.state === "running" ? el("button", { class: "b", onclick: () => run("stop", "Plan stopped") }, "Stop") : null,
     p.state === "ready" ? el("button", { class: "b go", onclick: () => run("apply", "Applied to " + p.project) }, "Apply to project")
-      : (p.state === "blocked" || p.state === "stopped") && p.merged ? el("button", { class: "b go", onclick: () => confirm(p.merged + " of " + p.steps.length + " steps are merged. Only those are added to " + p.project + "; the rest are dropped.") && run("apply", "Applied to " + p.project) }, "Apply what is merged") : null];
+      : (p.state === "blocked" || p.state === "stopped") && p.merged ? el("button", { class: "b go", onclick: () => ask(p.merged + " of " + p.steps.length + " steps are merged. Only those are added to " + p.project + "; the rest are dropped.", "Apply what is merged", () => run("apply", "Applied to " + p.project), "go") }, "Apply what is merged") : null];
   return sheet("Plan", [
     el("div", { class: "card" + (p.state === "ready" || p.state === "blocked" ? " attn" : "") }, el("div", { class: "t" }, PLAN[p.state] || p.state), el("div", { class: "m" }, p.project + " · " + p.merged + " of " + p.steps.length + " steps merged"), p.note ? el("div", { class: "m", style: { marginTop: "8px" } }, p.note) : null),
     el("h2", null, "Goal"), el("div", { class: "card" }, clip("goal" + p.id, p.goal)),
@@ -430,18 +451,98 @@ function dayView() {
         p.commits.length > 4 ? el("button", { class: "more", onclick: () => { expanded[key] = !expanded[key]; render(true); } }, expanded[key] ? "Show fewer" : "Show all " + p.commits.length) : null) : null];
   })];
 }
+const projectSelect = (holder) => {
+  if (!holder.cwd && state.projects[0]) holder.cwd = state.projects[0].path;
+  return state.projects.length ? el("select", { "aria-label": "Project", onchange: (e) => (holder.cwd = e.target.value) }, state.projects.map((p) => el("option", { value: p.path, selected: p.path === holder.cwd }, p.name)))
+    : el("div", { class: "m" }, "No project is known yet. Start one task from the computer first.");
+};
+const openForm = (kind) => { open = { kind, id: "new" }; render(); };
 function plansView() {
-  if (!state.plans.length) return el("div", { class: "empty" }, el("div", { class: "t" }, "No plans"), el("div", { class: "m", style: { marginTop: "8px" } }, "A plan breaks a larger goal into steps for several agents. Plans are made on the computer; here you can follow them, and apply or discard the result."));
-  return state.plans.map(planCard);
+  const drafting = planDraft.id ? (planDraft.result?.state === "ready" ? "Your plan is ready to look at" : planDraft.result?.state === "failed" ? "The plan could not be written" : "A plan is being written…") : "";
+  const make = el("div", { class: "btns", style: { marginTop: 0, marginBottom: "12px" } }, el("button", { class: "b" + (drafting ? " go" : ""), disabled: !state.projects.length, onclick: () => openForm("planform") }, drafting || "New plan"));
+  if (!state.plans.length) return [make, el("div", { class: "empty" }, el("div", { class: "t" }, "No plans"), el("div", { class: "m", style: { marginTop: "8px" } }, "A plan breaks a larger goal into steps for several agents, each working in its own copy of the project. You apply the result when it is ready."))];
+  return [make, state.plans.map(planCard)];
+}
+async function pollDraft() {
+  if (!planDraft.id || (planDraft.result && planDraft.result.state !== "working")) return;
+  const asked = planDraft.id;
+  let result;
+  try { result = await api("GET", "/plans/draft/" + asked); } catch (err) { if (offline) return; result = { state: "failed", error: err.message }; }
+  if (planDraft.id !== asked) return;
+  const changed = result.state !== planDraft.result?.state;
+  planDraft.result = result;
+  if (!changed) return;
+  if (result.state === "ready") toast("The plan is ready to look at");
+  if (open?.kind === "planform") render(); else if (tab === "more") render(true);
+}
+function planFormSheet() {
+  const result = planDraft.result;
+  const again = () => { planDraft.id = ""; planDraft.result = null; render(); };
+  if (!planDraft.id) {
+    return sheet("New plan", [
+      el("label", { style: { marginTop: "4px" } }, "What do you want built?"),
+      el("textarea", { placeholder: "The goal, in as much detail as you would give a colleague. An agent reads the project and breaks this into steps; nothing starts until you approve them.", value: planDraft.goal, "aria-label": "Goal", oninput: (e) => (planDraft.goal = e.target.value) }),
+      el("label", null, "Project"), projectSelect(planDraft),
+    ], el("button", { class: "b go", disabled: !state.projects.length, onclick: async () => {
+      if (!planDraft.goal.trim()) return toast("Describe what you want built.");
+      const made = await act("POST", "/plans/draft", { goal: planDraft.goal, cwd: planDraft.cwd });
+      if (made?.id) { planDraft.id = made.id; planDraft.result = { state: "working" }; render(); }
+    } }, "Write the plan"));
+  }
+  if (!result || result.state === "working") {
+    return sheet("New plan", [
+      el("div", { class: "card" }, el("div", { class: "row" }, el("span", { class: "dot working" }), el("div", { class: "grow" }, el("div", { class: "t" }, "An agent is reading the project"), el("div", { class: "m" }, "It writes the steps next. This takes a minute or two. You can leave this page; the plan waits for you under More, Plans.")))),
+      el("h2", null, "Goal"), el("div", { class: "card" }, clip("goalnew", planDraft.goal)),
+    ], el("button", { class: "b", onclick: again }, "Cancel"));
+  }
+  if (result.state === "failed") {
+    return sheet("New plan", [el("div", { class: "card attn", role: "alert" }, el("div", { class: "t" }, "The plan could not be written"), el("div", { class: "m", style: { marginTop: "8px" } }, result.error || "The agent did not return a plan."))],
+      el("button", { class: "b go", onclick: again }, "Change the goal and try again"));
+  }
+  return sheet("New plan", [
+    el("div", { class: "card" }, el("div", { class: "t" }, result.steps.length + (result.steps.length === 1 ? " step" : " steps") + " in " + result.project), el("div", { class: "m", style: { marginTop: "8px" } }, "Each step runs in its own copy of the project. Nothing reaches the project until you apply the finished plan.")),
+    el("h2", null, "Steps"), el("div", { class: "card" }, result.steps.map((step, index) => el("div", { class: "step top" },
+      el("span", { class: "num" }, index + 1), el("div", { class: "grow" }, el("div", { class: "t" }, step.title),
+        el("div", { class: "m" }, [step.agent && step.agent !== "auto" ? (state.agents.find((a) => a.id === step.agent)?.label || cap(step.agent)) : "Automatic", step.kind ? cap(step.kind) : "", step.after?.length ? "after step " + step.after.map((n) => n + 1).join(" and ") : ""].filter(Boolean).join(" · ")),
+        clip("step" + index, step.prompt))))),
+    el("h2", null, "Goal"), el("div", { class: "card" }, clip("goalnew", planDraft.goal)),
+  ], [el("button", { class: "b", onclick: again }, "Change the goal"), el("button", { class: "b go", onclick: async () => {
+    const made = await act("POST", "/plans", { draft: planDraft.id }, "Plan started");
+    if (made?.id) { planDraft = { goal: "", cwd: planDraft.cwd, id: "", result: null }; open = { kind: "plan", id: made.id }; render(); }
+  } }, "Start the plan")]);
+}
+const WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+function schedFormSheet() {
+  const d = schedDraft;
+  const chip = (label, on, click, mark) => el("button", { class: "chip" + (on ? " on" : ""), "aria-pressed": on, onclick: () => { click(); render(); } }, mark && MARKS[mark] ? svg(MARKS[mark]) : null, label);
+  const agents = [["auto", "Automatic"], ...state.agents.filter((a) => a.available).map((a) => [a.id, a.label])];
+  return sheet("New schedule", [
+    el("label", { style: { marginTop: "4px" } }, "Task"),
+    el("textarea", { placeholder: "What should be done each time? The agent starts with no other context.", value: d.prompt, "aria-label": "Task", oninput: (e) => (d.prompt = e.target.value) }),
+    el("label", null, "Name (optional)"), el("input", { type: "text", value: d.name, maxlength: 80, placeholder: "The first line of the task is used", "aria-label": "Name", oninput: (e) => (d.name = e.target.value) }),
+    el("label", null, "Project"), projectSelect(d),
+    el("label", null, "Agent"), el("div", { class: "chips" }, agents.map(([id, label]) => chip(label, d.agent === id, () => (d.agent = id), id))),
+    el("label", null, "How often"), el("div", { class: "chips" }, [["day", "Every day"], ["weekdays", "Monday to Friday"], ["week", "Once a week"], ["hours", "Every few hours"]].map(([id, label]) => chip(label, d.every === id, () => (d.every = id)))),
+    d.every === "week" ? [el("label", null, "Day"), el("select", { "aria-label": "Day", onchange: (e) => (d.weekday = Number(e.target.value)) }, WEEKDAYS.map((day, index) => el("option", { value: index, selected: index === d.weekday }, day)))] : null,
+    d.every === "hours" ? [el("label", null, "Every how many hours"), el("input", { type: "number", inputmode: "numeric", min: 1, max: 168, value: d.hours, "aria-label": "Hours", oninput: (e) => (d.hours = Number(e.target.value)) })]
+      : [el("label", null, "Time"), el("input", { type: "time", value: d.time, "aria-label": "Time", oninput: (e) => (d.time = e.target.value) })],
+  ], el("button", { class: "b go", disabled: !state.projects.length, onclick: async () => {
+    if (!d.prompt.trim()) return toast("Write what should be done.");
+    if (d.every === "hours" && !(d.hours >= 1 && d.hours <= 168)) return toast("Between 1 and 168 hours.");
+    const made = await act("POST", "/schedules", d, "Schedule saved");
+    if (made?.id) { schedDraft = { ...d, name: "", prompt: "" }; open = null; render(true); }
+  } }, "Save schedule"));
 }
 function schedulesView() {
-  if (!state.schedules.length) return el("div", { class: "empty" }, el("div", { class: "t" }, "No schedules"), el("div", { class: "m", style: { marginTop: "8px" } }, "A schedule starts a task on a rhythm. Schedules are made on the computer; here you can run one now, or pause it."));
-  return state.schedules.map((s) => el("div", { class: "card" },
+  const make = el("div", { class: "btns", style: { marginTop: 0, marginBottom: "12px" } }, el("button", { class: "b", disabled: !state.projects.length, onclick: () => openForm("schedform") }, "New schedule"));
+  if (!state.schedules.length) return [make, el("div", { class: "empty" }, el("div", { class: "t" }, "No schedules"), el("div", { class: "m", style: { marginTop: "8px" } }, "A schedule starts a task on a rhythm: every morning, on weekdays, once a week, or every few hours."))];
+  return [make, state.schedules.map((s) => el("div", { class: "card" },
     el("div", { class: "t" }, s.name), el("div", { class: "m" }, s.when + " · " + s.project),
     el("div", { class: "m" }, [s.enabled ? "Next run in " + span(s.nextRunAt - Date.now()) : "Paused", s.lastNote || (s.lastRunAt ? "last ran " + ago(s.lastRunAt) : "")].filter(Boolean).join(" · ")),
     el("div", { class: "btns" },
+      el("button", { class: "b no", onclick: () => ask("Delete the schedule \"" + s.name + "\"? Tasks it already started are kept.", "Delete schedule", () => act("POST", `/schedules/${s.id}/delete`, {}, "Schedule deleted")) }, "Delete"),
       el("button", { class: "b", onclick: () => act("POST", `/schedules/${s.id}/${s.enabled ? "pause" : "resume"}`, {}, s.enabled ? "Paused" : "Resumed") }, s.enabled ? "Pause" : "Resume"),
-      el("button", { class: "b go", onclick: async () => { const made = await act("POST", `/schedules/${s.id}/run`, {}, "Started"); if (made?.id) openTask(made.id); } }, "Run now"))));
+      el("button", { class: "b go", onclick: async () => { const made = await act("POST", `/schedules/${s.id}/run`, {}, "Started"); if (made?.id) openTask(made.id); } }, "Run now"))))];
 }
 function foundNodes() {
   if (found === null) return [el("div", { class: "empty" }, "Searching…")];
@@ -466,13 +567,12 @@ function moreView() {
     el("button", { class: "chip" + (moreTab === id ? " on" : ""), role: "tab", "aria-selected": String(moreTab === id), onclick: () => { moreTab = id; render(true); $("main").scrollTop = 0; } }, label)));
   const working = state.tasks.filter((t) => t.active).length;
   const controls = [el("h2", null, "Controls"),
-    el("div", { class: "btns", style: { marginTop: 0 } }, el("button", { class: "b no", disabled: !working, onclick: () => confirm("Stop every running and queued task?") && act("POST", "/stop-all", {}, "Stopping all tasks") }, working ? "Stop all " + working + " tasks" : "No tasks to stop")),
-    el("div", { class: "btns" }, el("button", { class: "b", onclick: async () => {
-      if (!confirm("Remove this phone? It has to be paired again from the computer before it can open Switchyard.")) return;
+    el("div", { class: "btns", style: { marginTop: 0 } }, el("button", { class: "b no", disabled: !working, onclick: () => ask("Stop every running and queued task?", "Stop all tasks", () => act("POST", "/stop-all", {}, "Stopping all tasks")) }, working ? "Stop all " + working + " tasks" : "No tasks to stop")),
+    el("div", { class: "btns" }, el("button", { class: "b", onclick: () => ask("Remove this phone? It has to be paired again from the computer before it can open Switchyard.", "Remove this phone", async () => {
       try { await api("POST", "/unpair"); } catch (err) { return toast(err.message); }
       location.replace("/pair");
-    } }, "Remove this phone")),
-    el("div", { class: "m", style: { margin: "16px 4px" } }, "Settings, cleanup, and making plans and schedules are on the computer.")];
+    }) }, "Remove this phone")),
+    el("div", { class: "m", style: { margin: "16px 4px" } }, "Settings and cleanup are on the computer.")];
   return [tabs, moreTab === "day" ? dayView() : moreTab === "plans" ? plansView() : moreTab === "schedules" ? schedulesView() : historyView(), moreTab === "day" || moreTab === "plans" ? controls : null];
 }
 
@@ -495,7 +595,7 @@ function render(force) {
   const place = old && key === sheetKey ? old.querySelector("main").scrollTop : 0;
   old?.remove();
   if (open) {
-    const view = open.kind === "live" ? liveSheet() : open.kind === "plan" ? planSheet() : open.kind === "session" ? sessionSheet() : taskSheet();
+    const view = open.kind === "live" ? liveSheet() : open.kind === "plan" ? planSheet() : open.kind === "session" ? sessionSheet() : open.kind === "planform" ? planFormSheet() : open.kind === "schedform" ? schedFormSheet() : taskSheet();
     if (view) {
       document.body.append(view);
       view.querySelector("main").scrollTop = place;
@@ -523,7 +623,8 @@ async function load() {
     $("status").textContent = working ? working + " working" : "Idle";
     $("status").className = "pill";
     if (offline) { offline = false; signature = ""; }
-    if (!open || open.kind !== "task") render();
+    if (!open || !FORMS.has(open.kind)) render();
+    void pollDraft();
   } catch (err) {
     $("status").textContent = "Not connected";
     $("status").className = "pill off";
@@ -534,7 +635,7 @@ load();
 setInterval(() => { if (!document.hidden) load(); }, 4000);
 document.addEventListener("visibilitychange", () => { if (!document.hidden) load(); });
 // The Android app's back button closes an open task before it leaves the app.
-window.switchyardBack = () => { if (open) { open = null; render(); return true; } if (tab !== "now") { go("now"); return true; } return false; };
+window.switchyardBack = () => { const asking = document.querySelector(".ask"); if (asking) { asking.remove(); return true; } if (open) { open = null; render(); return true; } if (tab !== "now") { go("now"); return true; } return false; };
 </script>
 </body>
 </html>

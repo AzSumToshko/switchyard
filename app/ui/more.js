@@ -10,6 +10,7 @@ function loadHistory() {
   if (sessionsView.delegated) params.set("delegated", "1");
   bridge.get(`/sessions?${params}`).then((result) => {
     sessionsView.result = result;
+    sessionsView.readAt = Date.now();
     sessionsView.error = "";
     drawHistory();
     // The first scan of a month of logs takes a little while; fill in when it lands.
@@ -38,6 +39,9 @@ function renderHistory() {
         h("span", { class: "hist-mark" }), h("span", { class: "grow" }, "Asked"), h("span", { class: "hist-meta c-project" }, "Project"),
         h("span", { class: "hist-meta c-num" }, "Prompts"), h("span", { class: "hist-meta c-num" }, "Tokens"), h("span", { class: "hist-meta c-when" }, "Last active")),
       h("div", { class: "page-body", id: "history-list" }));
+    arrowList($("history-list"), ".hist-row[role=button]");
+    // Down from the search box goes into the results.
+    search.addEventListener("keydown", (event) => { if (event.key === "ArrowDown") { event.preventDefault(); $("history-list").querySelector(".hist-row[role=button]")?.focus(); } });
     setTimeout(() => search.focus(), 50);
   }
   loadHistory();
@@ -47,8 +51,8 @@ function drawHistory() {
   const list = $("history-list");
   const result = sessionsView.result;
   if (!list) return;
-  $("history-head").hidden = !result?.sessions.length || Boolean(sessionsView.error);
-  if (sessionsView.error) return fill(list, listState("error", "The history could not be read", sessionsView.error, { label: "Try again", icon: "refresh", run: loadHistory }));
+  $("history-head").hidden = !result?.sessions.length;
+  if (sessionsView.error && !result) return fill(list, listState("error", "The history could not be read", sessionsView.error, { label: "Try again", icon: "refresh", run: loadHistory }));
   if (!result) return fill(list, listState("loading", "", "Reading your session logs…"));
   const select = $("history-project");
   const signature = result.projects.join("|");
@@ -57,7 +61,8 @@ function drawHistory() {
     fill(select, h("option", { value: "" }, "All projects"), result.projects.map((name) => h("option", { value: name, selected: name === sessionsView.project }, name)));
   }
   $("history-count").textContent = result.sessions.length ? `${result.sessions.length}${result.sessions.length >= 100 ? "+" : ""} sessions` : "";
-  const warnings = (result.warnings ?? []).map((text) => h("div", { class: "suggestion", style: { margin: "8px var(--gutter-page)" } }, h("span", { class: "status warn" }, icon("alert")), h("div", { class: "grow" }, h("p", null, text))));
+  const old = sessionsView.error ? staleNote(sessionsView.readAt, loadHistory) : null;
+  const warnings = [old, ...(result.warnings ?? []).map((text) => h("div", { class: "suggestion in-page" }, h("span", { class: "status warn" }, icon("alert")), h("div", { class: "grow" }, h("p", null, text))))];
   if (!result.sessions.length) {
     return fill(list, warnings, h("div", { class: "empty" },
       h("h2", null, result.scanning ? "Reading your session logs" : sessionsView.query ? "No session matches" : "No sessions yet"),
@@ -86,7 +91,7 @@ async function openSession(id) {
         h("span", { class: "sep" }, "·"), h("span", { class: "num" }, new Date(session.startedAt).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })),
         session.tokens ? [h("span", { class: "sep" }, "·"), h("span", { class: "num" }, `${formatTokens(session.tokens)} tokens`)] : null),
       h("div", { class: "stack" }, session.prompts.map((prompt) =>
-        h("div", { class: "entry-user" }, h("div", { class: "who num" }, formatClock(prompt.t)), h("div", { class: "text selectable", style: { maxHeight: "none" } }, prompt.text))))),
+        h("div", { class: "entry-user" }, h("div", { class: "who num" }, formatClock(prompt.t)), h("div", { class: "text selectable max-height-none" }, prompt.text))))),
     h("div", { class: "dialog-foot" },
       h("span", { class: "help grow mono selectable truncate", title: "Run this in the session's folder to continue it" }, resume),
       h("button", { onclick: () => copyText(`cd "${session.cwd}"; ${resume}`, "Command copied") }, icon("copy", 14), "Copy resume command"),
@@ -120,7 +125,7 @@ async function renderSchedules() {
         h("div", { class: "section-head" }, h("div", null, h("h2", null, "Recurring tasks"), h("p", null, "Each one starts a task at its time while Switchyard is running. A run is skipped if the previous one is still working."))),
         h("div", { class: "table-box" }, schedules.map((schedule) => {
           const lastTask = schedule.lastTaskId ? state.tasks.find((t) => t.id === schedule.lastTaskId) : null;
-          return h("div", { class: "set-row", style: { opacity: schedule.enabled ? 1 : 0.6 } },
+          return h("div", { class: `set-row${schedule.enabled ? "" : " is-stale"}` },
             toggle(schedule.enabled, (value) => save(schedules.map((s) => (s.id === schedule.id ? { ...s, enabled: value } : s))), `Enable ${schedule.name}`),
             h("div", { class: "text" },
               h("h2", { class: "truncate" }, schedule.name),
@@ -131,7 +136,7 @@ async function renderSchedules() {
             h("button", { class: "small", onclick: () => openSchedule(schedule, schedules, save) }, "Edit"),
             iconButton("x", "Delete this schedule", () => confirmAction("Delete this schedule?", `"${schedule.name}" will no longer run. Tasks it already started stay in the list.`, "Delete", () => save(schedules.filter((s) => s.id !== schedule.id), "Schedule deleted"))));
         })))
-      : h("div", { class: "empty", style: { marginTop: "48px" } },
+      : h("div", { class: "empty margin-top-48px" },
           h("h2", null, "No schedules yet"),
           h("p", null, "Have an agent do something on a rhythm: review the day's changes every evening, check dependencies every Monday, or run a cleanup every few hours."),
           h("div", { class: "row" }, h("button", { class: "primary", onclick: () => openSchedule(null, schedules, save) }, icon("plus"), "New schedule"))))));
@@ -144,12 +149,12 @@ function openSchedule(existing, all, save) {
   const bind = (key) => ({ value: draft[key] ?? "", spellcheck: false, oninput: (event) => (draft[key] = event.target.value) });
   const cwd = h("input", { ...bind("cwd"), placeholder: "C:\\path\\to\\project", "aria-label": "Folder" });
   const drawWhen = () => fill(when,
-    h("select", { "aria-label": "How often", style: { width: "180px" }, onchange: (event) => { draft.every = event.target.value; drawWhen(); } },
+    h("select", { "aria-label": "How often", class: "width-180px", onchange: (event) => { draft.every = event.target.value; drawWhen(); } },
       [["day", "Every day"], ["weekdays", "Monday to Friday"], ["week", "Once a week"], ["hours", "Every few hours"]].map(([value, label]) => h("option", { value, selected: draft.every === value }, label))),
-    draft.every === "week" ? h("select", { "aria-label": "Day", style: { width: "140px" }, onchange: (event) => (draft.weekday = Number(event.target.value)) }, WEEKDAYS.map((day, index) => h("option", { value: index, selected: draft.weekday === index }, day))) : null,
+    draft.every === "week" ? h("select", { "aria-label": "Day", class: "width-140px", onchange: (event) => (draft.weekday = Number(event.target.value)) }, WEEKDAYS.map((day, index) => h("option", { value: index, selected: draft.weekday === index }, day))) : null,
     draft.every === "hours"
-      ? [h("span", { class: "muted" }, "every"), h("input", { type: "number", min: 1, max: 168, value: draft.hours, style: { width: "80px" }, "aria-label": "Hours", oninput: (event) => (draft.hours = Number(event.target.value)) }), h("span", { class: "muted" }, "hours")]
-      : [h("span", { class: "muted" }, "at"), h("input", { type: "time", value: draft.time, style: { width: "120px" }, "aria-label": "Time", oninput: (event) => (draft.time = event.target.value) })]);
+      ? [h("span", { class: "muted" }, "every"), h("input", { type: "number", min: 1, max: 168, value: draft.hours, class: "width-80px", "aria-label": "Hours", oninput: (event) => (draft.hours = Number(event.target.value)) }), h("span", { class: "muted" }, "hours")]
+      : [h("span", { class: "muted" }, "at"), h("input", { type: "time", value: draft.time, class: "width-120px", "aria-label": "Time", oninput: (event) => (draft.time = event.target.value) })]);
   drawWhen();
   openDialog((close) => [
     h("div", { class: "dialog-head" }, h("h1", { class: "grow", id: "dialog-title" }, existing ? "Edit schedule" : "New schedule"), iconButton("x", "Close (Esc)", close)),
@@ -202,8 +207,8 @@ function planBlocks(renderRow) {
       h("div", { class: "group-head plan-head", title: plan.goal },
         icon("tasks"),
         h("span", { class: "truncate" }, h("b", null, "Plan"), ` ${plan.goal}`),
-        h("span", { class: "count", style: { flex: "none" } }, `${merged} of ${plan.steps.length} merged`),
-        h("span", { class: `status ${tone}`, style: { fontSize: "12px" } }, plan.state === "running" ? h("span", { class: "spinner" }) : null, PLAN_STATE[plan.state] ?? plan.state),
+        h("span", { class: "count flex-none" }, `${merged} of ${plan.steps.length} merged`),
+        h("span", { class: `status ${tone} font-size-12px` }, plan.state === "running" ? h("span", { class: "spinner" }) : null, PLAN_STATE[plan.state] ?? plan.state),
         h("span", { class: "grow" }),
         plan.state === "running" ? h("button", { class: "small", onclick: () => act("stop", "Plan stopped") }, icon("stop", 14), "Stop") : null,
         ["ready", "blocked", "stopped"].includes(plan.state) && merged ? h("button", { class: `small ${plan.state === "ready" ? "primary" : ""}`, title: `Adds the merged steps to ${baseName(plan.projectRoot)} as uncommitted edits`, onclick: () => (plan.state === "ready"
@@ -217,10 +222,10 @@ function planBlocks(renderRow) {
         const stuck = step.state === "failed" || step.state === "conflict";
         const waitingOn = step.dependsOn.map((id) => id.slice(1)).join(", ");
         return [
-          task ? renderRow({ task, guides }) : h("div", { class: "task-row dim", style: { cursor: "default" } },
+          task ? renderRow({ task, guides }) : h("div", { class: "task-row dim cursor-default" },
             h("div", { class: "name" }, h("span", { class: "guides" }, h("span", { class: `guide ${guides[0]}` })), statusIcon("queued"),
               h("span", { class: "title truncate", title: step.prompt }, step.title), step.kind ? h("span", { class: "kind" }, step.kind) : null),
-            h("span", { class: "faint", style: { gridColumn: "2 / -1", fontSize: "12px" } }, step.note ?? (waitingOn ? `Waits for step ${waitingOn}` : "Waiting"))),
+            h("span", { class: "faint step-note" }, step.note ?? (waitingOn ? `Waits for step ${waitingOn}` : "Waiting"))),
           stuck ? h("div", { class: "plan-note" },
             h("span", { class: "guides" }, h("span", { class: `guide ${last ? "blank" : "line"}` })),
             h("span", { class: "status warn" }, icon("alert", 14)),
@@ -248,9 +253,9 @@ function openPlan() {
         h("div", { class: "field" }, h("span", { class: "label" }, "Folder"),
           h("div", { class: "folder" }, cwd, h("button", { onclick: async () => { const picked = await bridge.pickFolder(cwd.value); if (picked) cwd.value = form.cwd = picked; } }, icon("folder"), "Browse")),
           h("span", { class: "help" }, "Needs a git repository. The steps work in copies of it, and nothing reaches the project until you apply the finished plan.")),
-        h("label", { class: "field", style: { maxWidth: "280px" } }, h("span", { class: "label" }, "Planned by"),
+        h("label", { class: "field max-width-280px" }, h("span", { class: "label" }, "Planned by"),
           h("select", { onchange: (event) => (form.planner = event.target.value) }, state.agents.filter((a) => a.enabled && a.available).map((a) => h("option", { value: a.id, selected: a.id === form.planner }, a.label)))));
-      fill(foot, h("span", { class: "help grow" }, form.busy ? [h("span", { class: "spinner", style: { display: "inline-block", verticalAlign: "-3px", marginRight: "8px" } }), `${agentName(form.planner)} is reading the project and drafting the steps. This can take a minute or two.`] : "You can edit every step before anything runs."),
+      fill(foot, h("span", { class: "help grow" }, form.busy ? [h("span", { class: "spinner display-inline-block vertical-align-3px margin-right-8px" }), `${agentName(form.planner)} is reading the project and drafting the steps. This can take a minute or two.`] : "You can edit every step before anything runs."),
         h("button", { onclick: close }, "Cancel"),
         h("button", { class: "primary", disabled: form.busy, onclick: async () => {
           if (!form.goal.trim()) return goal.focus();
@@ -274,8 +279,8 @@ function openPlan() {
           h("div", { class: "row" },
             h("span", { class: "plan-number num" }, index + 1),
             h("input", { value: step.title, "aria-label": `Title of step ${index + 1}`, oninput: (event) => (step.title = event.target.value) }),
-            h("select", { style: { width: "132px", flex: "none" }, "aria-label": "Kind", onchange: (event) => (step.kind = event.target.value) }, h("option", { value: "" }, "Any kind"), kinds.map((k) => h("option", { value: k, selected: step.kind === k }, cap(k)))),
-            h("select", { style: { width: "132px", flex: "none" }, "aria-label": "Agent", onchange: (event) => (step.agent = event.target.value) }, h("option", { value: "auto" }, "Automatic"),
+            h("select", { class: "width-132px flex-none", "aria-label": "Kind", onchange: (event) => (step.kind = event.target.value) }, h("option", { value: "" }, "Any kind"), kinds.map((k) => h("option", { value: k, selected: step.kind === k }, cap(k)))),
+            h("select", { class: "width-132px flex-none", "aria-label": "Agent", onchange: (event) => (step.agent = event.target.value) }, h("option", { value: "auto" }, "Automatic"),
               state.agents.filter((a) => a.enabled && a.available).map((a) => h("option", { value: a.id, selected: step.agent === a.id }, a.label))),
             iconButton(open ? "chevronDown" : "chevronRight", open ? "Hide the instructions" : "Show the instructions", () => { step.open = !open; draw(); }),
             iconButton("x", "Remove this step", () => {
@@ -335,16 +340,16 @@ function performanceSection() {
       h("div", { class: "grow" }, h("b", null, `Route ${suggestion.kind} work to ${agentName(suggestion.to)}?`), h("p", null, suggestion.text)),
       h("button", { class: "small", onclick: async () => { if (await attempt(() => bridge.post("/stats/apply", { kind: suggestion.kind, to: suggestion.to }), `${cap(suggestion.kind)} work now goes to ${agentName(suggestion.to)}`)) { routingStatsAt = 0; renderUsage(true); } } }, "Change routing"))),
     h("div", { class: "table-box" }, h("table", null,
-      h("thead", null, h("tr", null, h("th", null, "Kind of work"), h("th", null, "Agent"), h("th", { style: { width: "26%" } }, "Right first time"), h("th", { class: "r" }, "Tasks"), h("th", { class: "r" }, "Failed"), h("th", { class: "r" }, "Typical time"), h("th", { class: "r" }, "Typical tokens"))),
+      h("thead", null, h("tr", null, h("th", null, "Kind of work"), h("th", null, "Agent"), h("th", { class: "width-26pct" }, "Right first time"), h("th", { class: "r" }, "Tasks"), h("th", { class: "r" }, "Failed"), h("th", { class: "r" }, "Typical time"), h("th", { class: "r" }, "Typical tokens"))),
       h("tbody", null, stats.cells.map((cell) => h("tr", null,
         h("td", null, cell.kind === "unspecified" ? h("span", { class: "faint" }, "Not specified") : cap(cell.kind)),
         h("td", null, agentLabel(cell.agent)),
-        h("td", null, h("div", { class: "row" }, h("div", { class: "share" }, h("i", { style: { width: `${(cell.clean / cell.tasks) * 100}%`, background: "var(--text-2)" } })), h("span", { class: "num faint", style: { width: "72px", textAlign: "right" } }, `${cell.clean} of ${cell.tasks}`))),
+        h("td", null, h("div", { class: "row" }, h("div", { class: "share" }, h("i", { style: { width: `${(cell.clean / cell.tasks) * 100}%`, background: "var(--text-2)" } })), h("span", { class: "num faint width-72px text-align-right" }, `${cell.clean} of ${cell.tasks}`))),
         h("td", { class: "r num" }, cell.tasks),
         h("td", { class: "r num" }, cell.failed || "–"),
         h("td", { class: "r num" }, cell.medianMs ? formatDuration(cell.medianMs) : "–"),
         h("td", { class: "r num" }, formatTokens(cell.medianTokens) || "–")))))),
-    stats.sample < 20 ? h("div", { class: "note", style: { marginTop: "8px" } }, `Based on ${stats.sample} tasks. Suggestions appear once two agents have each done at least four tasks of the same kind.`) : null);
+    stats.sample < 20 ? h("div", { class: "note margin-top-8px" }, `Based on ${stats.sample} tasks. Suggestions appear once two agents have each done at least four tasks of the same kind.`) : null);
 }
 
 // ---------------- phone ----------------
@@ -358,15 +363,15 @@ function phoneSection(config, doctor, dirty) {
     h("div", { class: "table-box" },
       h("div", { class: "set-row" }, h("div", { class: "text" }, h("h2", null, "Phone page"),
           h("p", null, !remote.tailscale ? "Tailscale is not connected on this computer." : config.remote.enabled ? (remote.url ? `On at ${remote.url}. ${pairedText}` : remote.reason ?? "Save to turn it on.") : "Off."),
-          live ? h("div", { class: "row", style: { marginTop: "8px" } },
+          live ? h("div", { class: "row margin-top-8px" },
             h("button", { class: "small", onclick: pairPhone }, icon("plus", 14), "Pair a phone"),
             remote.paired ? h("button", { class: "small", onclick: () => confirmAction("Forget every paired phone?", "Each phone has to be paired again before it can open the page.", "Forget phones", async () => { if (await attempt(() => bridge.post("/remote/unpair"), "Phones forgotten")) void renderSettings(); }) }, "Forget paired phones") : null) : null),
         toggle(config.remote.enabled === true, (value) => { config.remote.enabled = value; dirty(); }, "Phone page")),
       h("div", { class: "set-row" }, h("div", { class: "text" }, h("h2", null, "Push notifications"),
           h("p", null, "The address of an ntfy topic, on your own server or on ntfy.sh. Switchyard posts there when a task finishes, fails or needs approval. Task titles are part of the message, so use a server that asks for a token, or a topic only you know."),
-          h("div", { class: "row", style: { marginTop: "8px" } },
+          h("div", { class: "row margin-top-8px" },
             h("input", { value: config.notify_url ?? "", placeholder: "https://ntfy.example.com/my-topic", spellcheck: false, "aria-label": "Notification address", oninput: (event) => { config.notify_url = event.target.value.trim(); dirty(); } }),
-            h("input", { type: "password", value: config.notify_token ?? "", placeholder: "Access token (optional)", autocomplete: "off", spellcheck: false, style: { maxWidth: "220px" }, "aria-label": "Access token", oninput: (event) => { config.notify_token = event.target.value.trim(); dirty(); } }),
+            h("input", { type: "password", value: config.notify_token ?? "", placeholder: "Access token (optional)", autocomplete: "off", spellcheck: false, class: "max-width-220px", "aria-label": "Access token", oninput: (event) => { config.notify_token = event.target.value.trim(); dirty(); } }),
             h("button", { class: "small", disabled: !config.notify_url, title: "Save first, then send a test", onclick: () => attempt(() => bridge.post("/notify-test"), "Test sent") }, "Send test"))))));
 }
 

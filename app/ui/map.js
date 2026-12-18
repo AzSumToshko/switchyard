@@ -209,10 +209,11 @@ function renderMap(force = false) {
           h("span", null, h("i", { class: "map-dot waiting" }), "Waiting"),
           h("span", null, h("i", { class: "map-dot done" }), "Finished"),
           h("span", null, h("i", { class: "map-line" }), "Started outside Switchyard")),
-        h("label", { class: "row muted", style: { fontSize: "12px", cursor: "pointer" }, title: "Keep agents on the map for ten minutes after they finish" },
+        h("label", { class: "row muted font-size-12px cursor-pointer", title: "Keep agents on the map for ten minutes after they finish" },
           toggle(store.get("mapFinished", true), (value) => { store.set("mapFinished", value); renderMap(true); }, "Show finished"), "Show finished")),
       h("div", { class: "page-body map-body", id: "map-body" }));
     new ResizeObserver(() => renderMap(true)).observe($("map-body"));
+    arrowSurface($("map-body"), ".map-node, .map-hub");
   }
   const body = $("map-body");
   if (!body.clientWidth) return;
@@ -250,7 +251,7 @@ function renderMap(force = false) {
         class: `map-edge ${BUSY.has(node.state) ? "busy" : ""} ${node.agent || node.inferred ? "outside" : ""}` }));
     }
     const working = project.nodes.filter((node) => BUSY.has(node.state)).length;
-    cards.push(h("div", { class: "map-hub", style: { left: `${cx - HUB_W / 2}px`, top: `${cy - HUB_H / 2}px`, width: `${HUB_W}px`, height: `${HUB_H}px` }, title: `${project.path}\nClick to open it in Zed`, role: "button", tabindex: 0,
+    cards.push(h("div", { class: "map-hub", style: { left: `${cx - HUB_W / 2}px`, top: `${cy - HUB_H / 2}px`, width: `${HUB_W}px`, height: `${HUB_H}px` }, title: `${project.path}\nClick to open it in Zed`, role: "button", tabindex: 0, dataset: { key: `hub:${project.path}` },
       onclick: () => bridge.invoke("open_in_editor", { path: project.path }).catch(() => {}) },
       icon("folder"), h("div", { class: "truncate" }, h("b", { class: "truncate" }, project.name),
         h("span", { class: "truncate" }, working ? `${working} working` : `${project.nodes.length} ${project.nodes.length === 1 ? "agent" : "agents"}`))));
@@ -258,7 +259,7 @@ function renderMap(force = false) {
       const meta = MAP_STATE[node.state] ?? MAP_STATE.waiting;
       const open = () => (node.task ? navigate(`task:${node.task.id}`) : openLiveAgent(node.agent));
       cards.push(h("div", { class: `map-node ${node.state} ${node.agent ? "outside" : ""} ${node.clash ? "clash" : ""}`, style: { left: `${cx + x - CARD_W / 2}px`, top: `${cy + y - CARD_H / 2}px`, width: `${CARD_W}px`, height: `${CARD_H}px` },
-        role: "button", tabindex: 0, title: `${node.title}\n${meta.label}${node.detail ? `: ${node.detail}` : ""}\n${SOURCE[node.source] ?? ""}${node.tokens ? `\n${formatTokens(node.tokens)} tokens used` : ""}${node.clash ? `\n${node.clash}` : ""}`, onclick: open, onkeydown: (event) => { if (event.key === "Enter") open(); } },
+        role: "button", tabindex: 0, dataset: { key: node.id }, title: `${node.title}\n${meta.label}${node.detail ? `: ${node.detail}` : ""}\n${SOURCE[node.source] ?? ""}${node.tokens ? `\n${formatTokens(node.tokens)} tokens used` : ""}${node.clash ? `\n${node.clash}` : ""}`, onclick: open, onkeydown: (event) => { if (event.key === "Enter") open(); } },
         agentMark(node.provider, 18),
         h("div", { class: "map-text" },
           h("div", { class: "map-title truncate" }, node.title),
@@ -273,9 +274,12 @@ function renderMap(force = false) {
   const widest = Math.max(...layouts.map((layout) => layout.width)) + 80;
   const scale = Math.max(0.85, Math.min(1, body.clientWidth / widest));
   const scroll = [body.scrollLeft, body.scrollTop];
+  // The map is redrawn as agents move on; whoever was reached with the keyboard stays reached.
+  const focused = body.contains(document.activeElement) ? document.activeElement.dataset.key : undefined;
   fill(body, h("div", { class: "map-canvas", style: { width: `${size.width}px`, height: `${size.height}px`, zoom: scale } },
     h("svg", { svg: true, class: "map-edges", width: size.width, height: size.height, "aria-hidden": "true" }, lines), cards));
   [body.scrollLeft, body.scrollTop] = scroll;
+  if (focused) [...body.querySelectorAll("[data-key]")].find((el) => el.dataset.key === focused)?.focus({ preventScroll: true });
 }
 
 /** Details of an agent Switchyard did not start: what it is doing, where, and how to get to it. */

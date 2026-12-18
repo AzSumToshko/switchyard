@@ -83,7 +83,7 @@ function previewNodes(task) {
     return h("div", { class: "shot-box" }, h("div", { class: "muted" }, label), img);
   };
   const nodes = [view("before", "Before"), view("after", "After")].filter(Boolean);
-  return nodes.length ? nodes : h("div", { class: "empty", style: { padding: "30px 10px" } }, h("p", null, "No screenshots for this task."));
+  return nodes.length ? nodes : h("div", { class: "empty padding-30px-10px" }, h("p", null, "No screenshots for this task."));
 }
 
 // ---------------- commit ----------------
@@ -103,7 +103,7 @@ async function openCommit(task) {
     write.disabled = false;
     fill(write, icon("spark", 14), "Write it for me");
   } }, icon("spark", 14), "Write it for me");
-  const options = h("div", { class: "stack", style: { gap: "10px" } });
+  const options = h("div", { class: "stack gap-10px" });
   const draw = () => {
     if (form.branch === "current") form.pr = false;
     if (form.pr) form.push = true;
@@ -122,7 +122,7 @@ async function openCommit(task) {
     h("div", { class: "dialog-body" },
       h("div", { class: "field" }, h("div", { class: "row" }, h("span", { class: "label grow" }, "Message"), write), message),
       h("div", { class: "field" }, h("span", { class: "label" }, `${info.files.length} ${info.files.length === 1 ? "file" : "files"} in ${baseName(info.root)}`),
-        h("div", { class: "file-list selectable", style: { maxHeight: "110px", overflow: "auto" } }, info.files.map((file) => h("div", null, file))),
+        h("div", { class: "file-list selectable max-height-110px overflow-auto" }, info.files.map((file) => h("div", null, file))),
         h("span", { class: "help" }, "Only these files are committed. Other changes in the folder are left as they are.")),
       options),
     h("div", { class: "dialog-foot" }, h("span", { class: "grow" }), h("button", { onclick: close }, "Cancel"),
@@ -157,7 +157,7 @@ function openCompare(task) {
       const others = full.filter((o) => o && o.id !== t.id && o.worktree?.state === "active");
       return h("div", { class: "compare-col" },
         h("div", { class: "row" }, agentLabel(t.agent, 18), h("span", { class: "mono muted truncate grow" }, taskModel(t) ?? ""), statusIcon(t.status)),
-        h("div", { class: "insp-stats", style: { padding: 0 } },
+        h("div", { class: "insp-stats padding-0" },
           h("div", null, h("b", { class: "num" }, taskElapsed(t)), "Time"),
           h("div", null, h("b", { class: "num" }, copy?.filesChanged ?? t.filesChanged.length), "Files"),
           h("div", null, h("b", { class: "num" }, t.usage?.totalTokens ? formatTokens(t.usage.totalTokens) : "–"), "Tokens"),
@@ -209,7 +209,7 @@ function insightsSection() {
     h("div", { class: "grow" }, h("h2", null, "Where it went"),
       h("p", null, "The last 7 days, read from Claude Code's and Codex's own session logs on this computer. Counts every session, not only tasks started here. Cache reads are left out, since they weigh far less against a limit.")),
     insights?.scannedAt ? h("span", { class: "faint" }, insights.scanning ? "Updating…" : `Updated ${formatAgo(insights.scannedAt)}`) : null);
-  if (!insights?.scannedAt) return h("section", null, head, h("div", { class: "skeleton", style: { padding: 0 } }, [80, 60, 70].map((w) => h("i", { style: { width: `${w}%` } }))));
+  if (!insights?.scannedAt) return h("section", null, head, h("div", { class: "skeleton padding-0" }, [80, 60, 70].map((w) => h("i", { style: { width: `${w}%` } }))));
 
   const total = (count) => count.fresh;
   const dayMax = Math.max(1, ...insights.days.map((d) => total(d.claude) + total(d.codex)));
@@ -228,18 +228,18 @@ function insightsSection() {
   const projectMax = Math.max(1, ...projects.map((p) => total(p.claude) + total(p.codex)));
   const all = insights.projects.reduce((n, p) => n + total(p.claude) + total(p.codex), 0) || 1;
   return h("section", null, head,
-    h("div", { class: "table-box", style: { padding: "16px 16px 12px" } },
-      h("div", { class: "legend", style: { marginBottom: "10px" } }, h("span", null, h("i", { class: "sw claude" }), "Claude"), h("span", null, h("i", { class: "sw codex" }), "Codex"), h("span", { class: "grow" }), h("span", null, "Tokens per day")),
+    h("div", { class: "table-box padding-16px-16px-12px" },
+      h("div", { class: "legend margin-bottom-10px" }, h("span", null, h("i", { class: "sw claude" }), "Claude"), h("span", null, h("i", { class: "sw codex" }), "Codex"), h("span", { class: "grow" }), h("span", null, "Tokens per day")),
       days),
-    h("div", { class: "table-box", style: { marginTop: "14px" } }, h("table", null,
-      h("thead", null, h("tr", null, h("th", null, "Project"), h("th", { style: { width: "34%" } }, "Share"), h("th", { class: "r" }, "Claude"), h("th", { class: "r" }, "Codex"), h("th", { class: "r" }, "Turns"), h("th", { class: "r" }, "Last active"))),
+    h("div", { class: "table-box margin-top-14px" }, h("table", null,
+      h("thead", null, h("tr", null, h("th", null, "Project"), h("th", { class: "width-34pct" }, "Share"), h("th", { class: "r" }, "Claude"), h("th", { class: "r" }, "Codex"), h("th", { class: "r" }, "Turns"), h("th", { class: "r" }, "Last active"))),
       h("tbody", null, projects.map((p) => {
         const sum = total(p.claude) + total(p.codex);
         return h("tr", { title: p.path },
-          h("td", null, h("span", { class: "truncate", style: { display: "block", maxWidth: "220px" } }, p.name)),
+          h("td", null, h("span", { class: "truncate display-block max-width-220px" }, p.name)),
           h("td", null, h("div", { class: "row" }, h("div", { class: "share" },
             h("i", { class: "claude", style: { width: `${(total(p.claude) / projectMax) * 100}%` } }),
-            h("i", { class: "codex", style: { width: `${(total(p.codex) / projectMax) * 100}%` } })), h("span", { class: "num faint", style: { width: "34px", textAlign: "right" } }, `${Math.round((sum / all) * 100)}%`))),
+            h("i", { class: "codex", style: { width: `${(total(p.codex) / projectMax) * 100}%` } })), h("span", { class: "num faint width-34px text-align-right" }, `${Math.round((sum / all) * 100)}%`))),
           h("td", { class: "r num" }, formatTokens(total(p.claude)) || "–"),
           h("td", { class: "r num" }, formatTokens(total(p.codex)) || "–"),
           h("td", { class: "r num" }, (p.claude.turns + p.codex.turns).toLocaleString()),
@@ -271,18 +271,18 @@ function projectBlocks(projects, config, dirty, redraw) {
       const bind = (key) => ({ value: project[key] ?? "", spellcheck: false, oninput: (event) => { project[key] = event.target.value; dirty(); } });
       return h("div", { class: "set-agent" },
         h("div", { class: "set-agent-head" },
-          icon("folder"), h("input", { ...bind("name"), "aria-label": "Project name", style: { maxWidth: "220px", fontWeight: 600 } }),
+          icon("folder"), h("input", { ...bind("name"), "aria-label": "Project name", class: "max-width-220px font-weight-600" }),
           h("span", { class: "mono muted truncate grow", title: project.path }, project.path),
           iconButton("x", "Remove this project", () => { projects.splice(index, 1); dirty(); redraw(); })),
         h("div", { class: "set-agent-body" },
-          h("label", { class: "field", style: { gridColumn: "1 / -1" } }, h("span", { class: "label" }, "Notes for agents"),
+          h("label", { class: "field span-all" }, h("span", { class: "label" }, "Notes for agents"),
             h("textarea", { rows: 4, ...bind("notes"), placeholder: "What every agent working here should know: conventions, how to run things, where credentials and servers are documented, what not to touch." }),
             h("span", { class: "help" }, "Added to the brief of every task in this project.")),
           field("Check command", h("input", { ...bind("check"), class: "mono", placeholder: "npm test" }), "Runs after each task, in the task's folder. Exit code 0 means it passes."),
           field("Preview for screenshots", h("input", { ...bind("preview"), placeholder: "http://localhost:3000 or index.html" }), "Captured before and after UI, frontend and design tasks."),
           field("Default agent", h("select", { onchange: (event) => { project.agent = event.target.value; dirty(); } },
             h("option", { value: "" }, "Route as usual"), agents.map(([id, a]) => h("option", { value: id, selected: project.agent === id }, a.label)))),
-          h("label", { class: "check-row", style: { alignSelf: "end", paddingBottom: "6px" } }, toggle(project.isolate === true, (value) => { project.isolate = value; dirty(); }, "Isolate by default"),
+          h("label", { class: "check-row align-self-end padding-bottom-6px" }, toggle(project.isolate === true, (value) => { project.isolate = value; dirty(); }, "Isolate by default"),
             h("span", { class: "text" }, h("b", null, "Use isolated copies by default")))));
     }),
     h("div", null, h("button", { onclick: async () => {
@@ -304,13 +304,13 @@ function routingExtras(config, dirty) {
       toggle(config.wait_for_reset !== false, (value) => { config.wait_for_reset = value; dirty(); }, "Wait for a limit to reset")),
     h("div", { class: "set-row" }, h("div", { class: "text" }, h("h2", null, "Budget mode"), h("p", null, "Saves one agent's limit: work is routed to the others unless it is one of the kinds kept for that agent. Naming an agent yourself always wins.")),
       toggle(budget.enabled === true, (value) => { budget.enabled = value; dirty(); }, "Budget mode")),
-    h("div", { class: "set-row", style: { alignItems: "flex-start" } },
-      h("div", { class: "set-agent-body", style: { padding: 0, border: "none", flex: 1 } },
+    h("div", { class: "set-row align-items-flex-start" },
+      h("div", { class: "set-agent-body padding-0 border-none flex-1" },
         h("label", { class: "field" }, h("span", { class: "label" }, "Agent to save"),
           h("select", { onchange: (event) => { budget.protect = event.target.value; dirty(); } }, agents.map(([id, a]) => h("option", { value: id, selected: budget.protect === id }, a.label)))),
         h("label", { class: "field" }, h("span", { class: "label" }, "Effort while saving"),
           h("select", { onchange: (event) => { budget.effort = event.target.value; dirty(); } }, [["", "Unchanged"], ["low", "Low"], ["medium", "Medium"], ["high", "High"]].map(([value, label]) => h("option", { value, selected: (budget.effort ?? "") === value }, label)))),
-        h("div", { class: "field", style: { gridColumn: "1 / -1" } }, h("span", { class: "label" }, "Kinds it still receives"), tagInput(budget.keep_kinds, dirty, "Add a kind of work", "Kinds kept for the saved agent")))),
+        h("div", { class: "field span-all" }, h("span", { class: "label" }, "Kinds it still receives"), tagInput(budget.keep_kinds, dirty, "Add a kind of work", "Kinds kept for the saved agent")))),
     h("label", { class: "set-row" }, h("div", { class: "text" }, h("h2", null, "Helper agent"), h("p", null, "Does small jobs such as writing a commit message.")),
       h("select", { onchange: (event) => { config.utility_agent = event.target.value; dirty(); } }, agents.map(([id, a]) => h("option", { value: id, selected: config.utility_agent === id }, a.label)))),
   ];

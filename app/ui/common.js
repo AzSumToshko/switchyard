@@ -83,6 +83,52 @@ function h(tag, props, ...children) {
  * failed. One look for each on every page, so a failure never passes for an empty list.
  * `action` is { label, run, icon? }.
  */
+/** Up and Down move through the rows of a list, Home and End jump to its ends. */
+function arrowList(container, selector) {
+  container.addEventListener("keydown", (event) => {
+    if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key) || event.altKey || event.ctrlKey || event.metaKey) return;
+    const rows = [...container.querySelectorAll(selector)];
+    const at = rows.indexOf(document.activeElement);
+    if (at < 0 || !rows.length) return;
+    const next = event.key === "Home" ? 0 : event.key === "End" ? rows.length - 1 : Math.min(rows.length - 1, Math.max(0, at + (event.key === "ArrowDown" ? 1 : -1)));
+    event.preventDefault();
+    rows[next].focus();
+    rows[next].scrollIntoView({ block: "nearest" });
+  });
+}
+
+/** The arrow keys move to the nearest item in that direction, for things laid out on a surface and not in a list. */
+function arrowSurface(container, selector) {
+  container.addEventListener("keydown", (event) => {
+    const step = { ArrowRight: [1, 0], ArrowLeft: [-1, 0], ArrowDown: [0, 1], ArrowUp: [0, -1] }[event.key];
+    if (!step || event.altKey || event.ctrlKey || event.metaKey) return;
+    const from = document.activeElement;
+    if (!from?.matches?.(selector) || !container.contains(from)) return;
+    const centre = (el) => { const box = el.getBoundingClientRect(); return [box.left + box.width / 2, box.top + box.height / 2]; };
+    const [x, y] = centre(from);
+    let best = null;
+    for (const el of container.querySelectorAll(selector)) {
+      if (el === from) continue;
+      const [ex, ey] = centre(el);
+      const along = (ex - x) * step[0] + (ey - y) * step[1];
+      const across = Math.abs((ex - x) * step[1]) + Math.abs((ey - y) * step[0]);
+      // Only what lies ahead counts, and something straight ahead beats something nearer but off to the side.
+      if (along <= 4 || across > along * 2.5) continue;
+      const cost = along + across * 2;
+      if (!best || cost < best.cost) best = { el, cost };
+    }
+    event.preventDefault();
+    if (best) { best.el.focus(); best.el.scrollIntoView({ block: "nearest", inline: "nearest" }); }
+  });
+}
+
+/** Shown above data that is still on screen although the newest could not be read: what is seen is old, since when, and how to try again. */
+function staleNote(readAt, retry) {
+  return h("div", { class: "stale-note", role: "status" }, icon("alert", 14),
+    h("span", { class: "grow" }, readAt ? `This is what was read at ${formatClock(readAt)}. The newest could not be loaded.` : "The newest could not be loaded; this is the last reading."),
+    retry ? h("button", { class: "small", onclick: retry }, icon("refresh", 14), "Try again") : null);
+}
+
 function listState(kind, title, text, action) {
   return h("div", { class: `empty state-${kind}`, role: kind === "error" ? "alert" : "status" },
     kind === "loading" ? h("span", { class: "spinner" }) : kind === "error" ? h("span", { class: "status bad" }, icon("alert", 20)) : null,

@@ -29,7 +29,7 @@ function renderLimits() {
   $("limits").hidden = !providers.length;
   fill($("limits"), providers.flatMap((snapshot) =>
     snapshot.windows.slice(0, 2).map((window, index) =>
-      h("div", { class: "pop-limit", style: { opacity: snapshot.status === "ok" ? 1 : 0.6 }, title: `${agentName(snapshot.provider)} ${window.label}${snapshot.status === "ok" ? "" : " (last known reading)"}` },
+      h("div", { class: `pop-limit${snapshot.status === "ok" ? "" : " is-stale"}`, title: `${agentName(snapshot.provider)} ${window.label}${snapshot.status === "ok" ? "" : " (last known reading)"}` },
         index === 0 ? agentMark(snapshot.provider, 14) : h("span"),
         h("span", { class: "what truncate" }, window.label),
         meter(window.used, pace(window)?.elapsed, "thin"),

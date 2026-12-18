@@ -686,3 +686,63 @@ button.flip .icon { transform: rotate(180deg); }
 .set-row.compact { min-height: 48px; padding: 6px 16px; gap: 12px; }
 .cleanup-repo { margin-bottom: 16px; }
 
+/* ---------- utilities ---------- */
+/* One-off adjustments that used to be inline styles. They are meant to win over the component they adjust. */
+.align-items-flex-start { align-items: flex-start !important; }
+.align-self-end { align-self: end !important; }
+.border-none { border: none !important; }
+.cursor-default { cursor: default !important; }
+.cursor-pointer { cursor: pointer !important; }
+.display-block { display: block !important; }
+.display-flex { display: flex !important; }
+.display-inline-block { display: inline-block !important; }
+.flex-1 { flex: 1 !important; }
+.flex-none { flex: none !important; }
+.font-size-12px { font-size: 12px !important; }
+.font-weight-600 { font-weight: 600 !important; }
+.gap-10px { gap: 10px !important; }
+.gap-12px { gap: 12px !important; }
+.gap-6px { gap: 6px !important; }
+.justify-content-center { justify-content: center !important; }
+.margin-0 { margin: 0 !important; }
+.margin-bottom-10px { margin-bottom: 10px !important; }
+.margin-left-8px { margin-left: 8px !important; }
+.margin-right-8px { margin-right: 8px !important; }
+.margin-top-14px { margin-top: 14px !important; }
+.margin-top-48px { margin-top: 48px !important; }
+.margin-top-6px { margin-top: 6px !important; }
+.margin-top-8px { margin-top: 8px !important; }
+.max-height-110px { max-height: 110px !important; }
+.max-height-none { max-height: none !important; }
+.max-width-200px { max-width: 200px !important; }
+.max-width-220px { max-width: 220px !important; }
+.max-width-280px { max-width: 280px !important; }
+.max-width-none { max-width: none !important; }
+.overflow-auto { overflow: auto !important; }
+.padding-0 { padding: 0 !important; }
+.padding-16px-16px-12px { padding: 16px 16px 12px !important; }
+.padding-30px-10px { padding: 30px 10px !important; }
+.padding-bottom-6px { padding-bottom: 6px !important; }
+.padding-top-2px { padding-top: 2px !important; }
+.text-align-right { text-align: right !important; }
+.vertical-align-3px { vertical-align: -3px !important; }
+.width-110px { width: 110px !important; }
+.width-120px { width: 120px !important; }
+.width-132px { width: 132px !important; }
+.width-140px { width: 140px !important; }
+.width-150px { width: 150px !important; }
+.width-180px { width: 180px !important; }
+.width-26pct { width: 26% !important; }
+.width-32px { width: 32px !important; }
+.width-34pct { width: 34% !important; }
+.width-34px { width: 34px !important; }
+.width-72px { width: 72px !important; }
+.width-80px { width: 80px !important; }
+.is-stale { opacity: .6; }
+.span-all { grid-column: 1 / -1; }
+.step-note { grid-column: 2 / -1; font-size: 12px; }
+.suggestion.in-page { margin: 8px var(--gutter-page); }
+.diff-text { margin: 0; font: 12px/1.5 var(--mono); white-space: pre-wrap; word-break: break-word; }
+.stale-note { display: flex; align-items: center; gap: 8px; margin: 0 0 12px; padding: 8px 12px; border: 1px solid var(--warn-line); border-radius: var(--r-box); background: var(--warn-bg); color: var(--text-2); font-size: 12px; }
+.stale-note svg { color: var(--warn); flex: none; }
+.help.unsaved { color: var(--text); font-weight: 600; }

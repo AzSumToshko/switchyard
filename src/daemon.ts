@@ -22,7 +22,7 @@ import { UsageService } from "./usage";
 const MAX_WAIT_MS = 15 * 60_000;
 const MAX_LOG_BYTES = 2 * 1024 * 1024;
 const MAX_BODY_BYTES = 2 * 1024 * 1024;
-export const VERSION = "0.11.2";
+export const VERSION = "0.12.0";
 
 /** Keeps one previous log and starts a fresh one, so the log cannot grow without bound. */
 function rotateLog(): void {
@@ -198,6 +198,13 @@ function serve(): void {
     planAction: (id, action) => (action === "apply" ? plans.apply(id) : action === "discard" ? plans.discard(id) : plans.stop(id)),
     schedules: () => scheduler.list(),
     runSchedule: (id) => scheduler.runNow(id),
+    draftPlan: (goal, cwd) => plans.draft(goal, cwd, hub.getConfig().default_agent),
+    startPlan: (input) => plans.start(input),
+    addSchedule: (schedule) => {
+      const before = new Set(scheduler.list().map((known) => known.id));
+      return scheduler.save([...scheduler.list(), schedule]).find((saved) => !before.has(saved.id))!;
+    },
+    removeSchedule: (id) => void scheduler.save(scheduler.list().filter((schedule) => schedule.id !== id)),
     setSchedule: (id, enabled) => void scheduler.save(scheduler.list().map((schedule) => (schedule.id === id ? { ...schedule, enabled } : schedule))),
     sessions: (query) => searchSessions(insights.sessions(), query, { limit: 30 }).map((s) => ({ id: s.id, provider: s.provider, title: s.title, project: s.project, turns: s.turns, lastAt: s.lastAt, match: s.match })),
     live: () => liveView(live.peek()),

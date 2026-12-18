@@ -57,7 +57,7 @@ function render(state) {
       const shown = twoWindows(snapshot);
       const out = runsOut(snapshot);
       const lines = shown.map((w) => `${w.label}: ${percent(w.used)}% used${w.resetsAt ? `, resets in ${formatSpan(w.resetsAt - Date.now())}` : ""}${w.exhaustsAt ? `, at this pace used up in ${formatSpan(w.exhaustsAt - Date.now())}` : ""}`);
-      return h("div", { class: "gauge-agent", style: { opacity: snapshot.status === "ok" ? 1 : 0.55 }, ...DRAG,
+      return h("div", { class: `gauge-agent${snapshot.status === "ok" ? "" : " is-stale"}`, ...DRAG,
         title: `${agentName(snapshot.provider)}${snapshot.status === "ok" ? "" : " (last known reading)"}\n${lines.join("\n")}` },
         agentMark(snapshot.provider, 14), h("div", { class: "gauge-bars", ...DRAG }, shown.map(bar)),
         Number.isFinite(out) ? h("span", { class: "gauge-out num", ...DRAG }, `${formatSpan(out - Date.now())} left`) : null);

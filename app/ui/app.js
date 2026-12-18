@@ -99,7 +99,7 @@ function renderSidebar() {
 
     limits.length ? h("div", { class: "side-label" }, "Limits") : null,
     limits.map(({ provider, worst, stale }) =>
-      h("div", { class: "side-limit", role: "button", tabindex: 0, style: { opacity: stale ? 0.6 : 1 }, title: `${worst.label}: ${percent(worst.used)}% used${stale ? " (last known)" : ""}`, onclick: () => setView("usage"), onkeydown: (event) => { if (event.key === "Enter") setView("usage"); } },
+      h("div", { class: `side-limit${stale ? " is-stale" : ""}`, role: "button", tabindex: 0, title: `${worst.label}: ${percent(worst.used)}% used${stale ? " (last known)" : ""}`, onclick: () => setView("usage"), onkeydown: (event) => { if (event.key === "Enter") setView("usage"); } },
         h("span", null, agentName(provider)), meter(worst.used, null, "thin"), h("span", { class: "num" }, `${percent(worst.used)}%`))),
 
     state.loaded ? budgetToggle() : null,
@@ -371,7 +371,7 @@ function detailNodes(task) {
       row("Duration", taskElapsed(task)),
       row("Turns", task.turns > 1 ? String(task.turns) : null),
       row("Tool calls", String(task.toolCalls)),
-      row("Context", usage.used && usage.size ? [`${formatTokens(usage.used)} of ${formatTokens(usage.size)} tokens`, h("div", { style: { marginTop: "6px", maxWidth: "200px" } }, meter(usage.used / usage.size, null, "thin"))] : null),
+      row("Context", usage.used && usage.size ? [`${formatTokens(usage.used)} of ${formatTokens(usage.size)} tokens`, h("div", { class: "margin-top-6px max-width-200px" }, meter(usage.used / usage.size, null, "thin"))] : null),
       row("Tokens used", usage.totalTokens ? usage.totalTokens.toLocaleString() : null),
       row("Cost", usage.cost ? `$${usage.cost.toFixed(3)} (agent's estimate)` : null),
       row("Folder", h("span", { class: "link mono", role: "button", tabindex: 0, title: "Open in Explorer", onclick: () => openFolder(task.cwd) }, task.cwd)),
@@ -397,14 +397,14 @@ function gitDiffNode(task) {
   }
   const diff = gitDiffs.get(task.id);
   if (diff == null) return h("div", { class: "note" }, "Reading the changes…");
-  return diff ? h("pre", { class: "md selectable", style: { margin: 0, font: "12px/1.5 var(--mono)", whiteSpace: "pre-wrap", wordBreak: "break-word" } }, diff) : null;
+  return diff ? h("pre", { class: "md selectable diff-text" }, diff) : null;
 }
 
 function changesNodes(task) {
   const changes = task.changes ?? [];
   if (changes.length) return changes.map((change, index) => changeView(change, task.cwd, index < 3));
   const fromGit = task.worktree?.state === "active" && !isActive(task) ? gitDiffNode(task) : null;
-  return fromGit ?? h("div", { class: "empty", style: { padding: "30px 10px" } },
+  return fromGit ?? h("div", { class: "empty padding-30px-10px" },
     h("p", null, isActive(task) ? "No file edits yet." : "The agent reported no file edits. Edits made through shell commands are not listed here."));
 }
 
@@ -563,7 +563,7 @@ function renderInspector() {
       const pinned = !sameTask || body.scrollHeight - body.scrollTop - body.clientHeight < 80;
       const top = body.scrollTop;
       bodyKey = key;
-      fill(body, log ? h("div", { class: "timeline" }, activityNodes(task)) : h("div", { class: "skeleton", style: { padding: 0 } }, [70, 90, 55].map((width) => h("i", { style: { width: `${width}%` } }))));
+      fill(body, log ? h("div", { class: "timeline" }, activityNodes(task)) : h("div", { class: "skeleton padding-0" }, [70, 90, 55].map((width) => h("i", { style: { width: `${width}%` } }))));
       body.scrollTop = pinned ? body.scrollHeight : top;
     }
   } else {
@@ -576,7 +576,7 @@ function renderInspector() {
         state.tab === "details" ? detailNodes(task)
         : state.tab === "changes" ? (task.changes ? changesNodes(task) : h("div", { class: "note" }, "Loading…"))
         : state.tab === "preview" ? previewNodes(task)
-        : [h("div", { class: "row", style: { marginBottom: "10px" } }, h("span", { class: "muted grow" }, `What ${agentName(task.manager)} asked for`), h("button", { class: "small", onclick: () => copyText((state.detail ?? task).prompt, "Prompt copied") }, icon("copy", 14), "Copy")),
+        : [h("div", { class: "row margin-bottom-10px" }, h("span", { class: "muted grow" }, `What ${agentName(task.manager)} asked for`), h("button", { class: "small", onclick: () => copyText((state.detail ?? task).prompt, "Prompt copied") }, icon("copy", 14), "Copy")),
            h("div", { class: "prompt-text selectable" }, task.prompt)]);
       body.scrollTop = fresh ? 0 : top;
     }
@@ -730,13 +730,13 @@ function openNewTask(prefill) {
   const prompt = h("textarea", { class: "prompt", "aria-label": "Task", placeholder: "What should be done? The agent starts with no other context: say what you want, which files matter, and what done looks like." });
   const firstFolder = prefill?.cwd || store.get("lastCwd", "") || (state.tasks.at(-1)?.worktree?.repo ?? state.tasks.at(-1)?.cwd ?? "");
   const folders = [firstFolder];
-  const folderBox = h("div", { class: "stack", style: { gap: "6px" } });
+  const folderBox = h("div", { class: "stack gap-6px" });
   const agents = h("div", { class: "choice" });
   const options = h("div", { class: "dialog-grid" });
   const templates = h("div", { class: "templates" });
   const routeHelp = h("div", { class: "help" });
   const profileHelp = h("div", { class: "help" });
-  const more = h("div", { class: "stack", style: { gap: "12px" } });
+  const more = h("div", { class: "stack gap-12px" });
   const startButton = h("button", { class: "primary", onclick: () => submit() }, "Start task");
   const kindBox = h("div", { class: "templates", role: "group", "aria-label": "Kind of work" });
   const kindField = h("div", { class: "field" }, h("span", { class: "label" }, "Kind of work"), kindBox);
@@ -752,7 +752,7 @@ function openNewTask(prefill) {
     return h("div", { class: "folder" }, input,
       h("button", { title: "Choose a folder", onclick: async () => { const picked = await bridge.pickFolder(input.value); if (picked) { folders[index] = picked; drawFolders(); refreshHints(); } } }, icon("folder"), "Browse"),
       // The first folder cannot be removed; an empty slot keeps its field the same width as the others.
-      index ? iconButton("x", "Remove this folder", () => { folders.splice(index, 1); drawFolders(); refreshHints(); }) : folders.length > 1 ? h("span", { style: { width: "32px", flex: "none" } }) : null);
+      index ? iconButton("x", "Remove this folder", () => { folders.splice(index, 1); drawFolders(); refreshHints(); }) : folders.length > 1 ? h("span", { class: "width-32px flex-none" }) : null);
   }));
 
   const useTemplate = (template) => {
@@ -816,7 +816,7 @@ function openNewTask(prefill) {
     const others = usable().filter((a) => a.id !== form.agent);
     if (!others.some((a) => a.id === form.reviewer)) form.reviewer = (others.find((a) => a.kinds.includes("review")) ?? others[0])?.id ?? "";
     if (!others.some((a) => a.id === form.rival)) form.rival = others[0]?.id ?? "";
-    const agentSelect = (value, onChange, label) => h("select", { "aria-label": label, style: { width: "150px" }, onchange: (event) => onChange(event.target.value) }, others.map((a) => h("option", { value: a.id, selected: a.id === value }, a.label)));
+    const agentSelect = (value, onChange, label) => h("select", { "aria-label": label, class: "width-150px", onchange: (event) => onChange(event.target.value) }, others.map((a) => h("option", { value: a.id, selected: a.id === value }, a.label)));
     const active = [form.isolate ? "isolated copy" : "", form.loop ? "review loop" : "", form.compare ? "compare" : "", folders.length > 1 ? `${folders.length} folders` : ""].filter(Boolean);
     fill(more,
       h("button", { class: "quiet disclosure", "aria-expanded": form.more, onclick: () => { form.more = !form.more; refresh(); } },
@@ -828,16 +828,16 @@ function openNewTask(prefill) {
         h("div", { class: "check-row" }, toggle(form.loop, (value) => { form.loop = value; if (value) form.compare = false; refresh(); }, "Review loop"),
           h("span", { class: "text" }, h("b", null, "Review loop"),
             h("div", { class: "help" }, "When the work is done another agent reviews it, and its findings go back for fixing until the reviewer is satisfied. Runs by itself and tells you how it ended."),
-            form.loop ? h("div", { class: "row", style: { marginTop: "8px" } }, h("span", { class: "muted" }, "Reviewed by"), agentSelect(form.reviewer, (v) => (form.reviewer = v), "Reviewer"),
-              h("span", { class: "muted" }, "for up to"), h("select", { "aria-label": "Rounds", style: { width: "110px" }, onchange: (event) => (form.rounds = Number(event.target.value)) }, [1, 2, 3].map((n) => h("option", { value: n, selected: n === form.rounds }, `${n} ${n === 1 ? "round" : "rounds"}`)))) : null)),
+            form.loop ? h("div", { class: "row margin-top-8px" }, h("span", { class: "muted" }, "Reviewed by"), agentSelect(form.reviewer, (v) => (form.reviewer = v), "Reviewer"),
+              h("span", { class: "muted" }, "for up to"), h("select", { "aria-label": "Rounds", class: "width-110px", onchange: (event) => (form.rounds = Number(event.target.value)) }, [1, 2, 3].map((n) => h("option", { value: n, selected: n === form.rounds }, `${n} ${n === 1 ? "round" : "rounds"}`)))) : null)),
         h("div", { class: "check-row" }, toggle(form.compare, (value) => { form.compare = value; if (value) form.loop = false; refresh(); }, "Compare two agents"),
           h("span", { class: "text" }, h("b", null, "Compare two agents"),
             h("div", { class: "help" }, "Both do the same task in isolated copies. You look at the two results side by side and apply the one you prefer."),
-            form.compare ? h("div", { class: "row", style: { marginTop: "8px" } }, h("span", { class: "muted" }, "Against"), agentSelect(form.rival, (v) => (form.rival = v), "Second agent")) : null)),
-        h("div", { class: "check-row" }, h("span", { style: { width: "32px", flex: "none", display: "flex", justifyContent: "center", paddingTop: "2px" } }, icon("folder")),
+            form.compare ? h("div", { class: "row margin-top-8px" }, h("span", { class: "muted" }, "Against"), agentSelect(form.rival, (v) => (form.rival = v), "Second agent")) : null)),
+        h("div", { class: "check-row" }, h("span", { class: "width-32px flex-none display-flex justify-content-center padding-top-2px" }, icon("folder")),
           h("span", { class: "text" }, h("b", null, "Run in several folders"),
             h("div", { class: "help" }, "Starts the same task once per folder, for a change you want in every project."),
-            h("div", { style: { marginTop: "8px" } }, h("button", { class: "small", onclick: () => { folders.push(""); drawFolders(); refreshHints(); refresh(); } }, icon("plus", 14), "Add a folder")))),
+            h("div", { class: "margin-top-8px" }, h("button", { class: "small", onclick: () => { folders.push(""); drawFolders(); refreshHints(); refresh(); } }, icon("plus", 14), "Add a folder")))),
       ] : null);
     refreshHints();
   };
@@ -933,7 +933,7 @@ function renderUsage(force) {
         h("span", { class: "grow" })),
       snapshot.windows.map((window) => {
         const rate = pace(window);
-        return h("div", { class: "limit", style: { opacity: live ? 1 : 0.7 } },
+        return h("div", { class: `limit${live ? "" : " is-stale"}` },
           h("div", null,
             h("div", { class: "name" }, window.label),
             h("div", { class: "sub num" }, window.resetsAt ? `Resets in ${formatSpan(window.resetsAt - Date.now())} · ${formatClock(window.resetsAt)}` : "")),
@@ -990,7 +990,7 @@ function renderUsage(force) {
           ? h("div", { class: "table-box" }, h("table", null,
               h("thead", null, h("tr", null, h("th", null, "Agent"), ["Tasks", "Done", "Failed", "Tool calls", "Tokens", "Cost", "Time working"].map((label) => h("th", { class: "r" }, label)))),
               h("tbody", null, rows)))
-          : h("div", { class: "empty", style: { margin: "0", maxWidth: "none" } },
+          : h("div", { class: "empty margin-0 max-width-none" },
               h("div", { class: "art", style: { "--art": "url('img/empty-usage.svg')" } }), h("p", null, "Totals appear after the first delegated task."))),
     )));
   $("page-usage").querySelector(".page-body").scrollTop = scroll;
@@ -1054,6 +1054,19 @@ function healthRows(doctor) {
   ];
 }
 
+/** How many settings differ between two copies of them. A list counts once, however many of its entries changed. */
+function countChanges(before, after) {
+  const plain = (value) => value && typeof value === "object" && !Array.isArray(value);
+  if (!plain(before) || !plain(after)) {
+    // A setting that is absent and one that is switched off or empty are the same setting.
+    const empty = (value) => value == null || value === "" || (Array.isArray(value) && !value.length) || (plain(value) && !Object.keys(value).length);
+    return (empty(before) && empty(after)) || JSON.stringify(before) === JSON.stringify(after) ? 0 : 1;
+  }
+  let count = 0;
+  for (const key of new Set([...Object.keys(before), ...Object.keys(after)])) count += countChanges(before[key], after[key]);
+  return count;
+}
+
 async function renderSettings() {
   const page = $("page-settings");
   const [config, doctor, loadedProjects] = await Promise.all([attempt(() => bridge.get("/config")), bridge.get("/doctor").catch(() => null), bridge.get("/projects").catch(() => [])]);
@@ -1071,9 +1084,14 @@ async function renderSettings() {
     if (!(await attempt(() => bridge.post("/projects", { projects })))) return;
     if (await attempt(() => bridge.post("/config", config), "Settings saved")) void renderSettings();
   } }, "Save changes");
+  // What was loaded, to tell how many settings differ from it: changing one back is no longer a change.
+  const loaded = JSON.stringify({ config, projects });
   const dirty = () => {
-    save.disabled = false;
-    saveNote.textContent = "You have unsaved changes.";
+    const changes = countChanges(JSON.parse(loaded), { config, projects });
+    save.disabled = !changes;
+    save.textContent = changes > 1 ? `Save ${changes} changes` : "Save changes";
+    saveNote.textContent = changes ? `${changes} unsaved ${changes === 1 ? "change" : "changes"}, used by tasks started after saving.` : "Changes apply to tasks started after saving.";
+    saveNote.classList.toggle("unsaved", changes > 0);
   };
 
   const agentBlocks = Object.entries(config.agents).map(([id, agent]) => {
@@ -1184,6 +1202,7 @@ function onState(next) {
   const activeBefore = state.tasks.filter(isActive).length;
   state.loaded = true;
   state.online = true;
+  state.readAt = Date.now();
   state.agents = next.agents;
   state.tasks = next.tasks;
   state.usage = next.usage;
@@ -1220,7 +1239,7 @@ function onState(next) {
 
 function renderBanner(offlineMessage) {
   const banner = $("offline");
-  const text = offlineMessage ? `The background service is not responding. ${offlineMessage}` : state.notice;
+  const text = offlineMessage ? `The background service is not responding${state.readAt ? `, so this is what was read at ${formatClock(state.readAt)}` : ""}. ${offlineMessage}` : state.notice;
   banner.hidden = !text;
   banner.className = `banner ${offlineMessage ? "" : "info"}`;
   if (text) fill(banner, icon("alert"), h("span", { class: "grow" }, text), !offlineMessage ? h("button", { class: "small", onclick: () => setView("settings") }, "Open settings") : null);

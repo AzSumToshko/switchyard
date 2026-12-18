@@ -358,6 +358,46 @@ describe("the phone", () => {
     expect(other.paired).toBe(before);
   });
 
+  test("it makes a plan and a schedule, only in a project the computer knows", async () => {
+    const known = realpathSync.native((await finished(hub.create({ prompt: "FAKE say seed", cwd: newRepo(), manager: "you" }))).cwd);
+    const calls: string[] = [];
+    const saved: any[] = [];
+    let finish: (steps: any[]) => void = () => {};
+    const other = new Remote(hub, {
+      live: () => [], usage: () => [], alerts: () => [], digest: async () => ({ date: "", projects: [], totals: { sessions: 0, tasks: 0, commits: 0, tokens: 0 } }),
+      draftPlan: (goal, cwd) => { calls.push(`draft ${goal}`); expect(realpathSync.native(cwd)).toBe(known); return new Promise((resolve) => (finish = resolve)); },
+      startPlan: async (input) => { calls.push(`start ${input.steps.length} steps: ${input.steps[0]!.prompt}`); return { id: "p-new" } as any; },
+      schedules: () => saved,
+      addSchedule: (schedule) => { const made = { ...schedule, id: "s-new" }; saved.push(made); return made as any; },
+      removeSchedule: (id) => void saved.splice(saved.findIndex((s) => s.id === id), 1),
+    });
+    const ask = (method: "GET" | "POST", path: string, body: object = {}) => other.api(new URL(`http://phone${path}`), method === "POST", body) as Promise<any>;
+
+    await expect(ask("POST", "/api/plans/draft", { goal: "Ship it", cwd: tmpdir() })).rejects.toThrow(/projects in the list/);
+    await expect(ask("POST", "/api/plans/draft", { goal: " ", cwd: known })).rejects.toThrow(/Describe/);
+    // Writing the plan takes longer than a phone keeps a request open, so it asks until it is there.
+    const { id } = await ask("POST", "/api/plans/draft", { goal: "Ship it", cwd: known });
+    expect(await ask("GET", `/api/plans/draft/${id}`)).toMatchObject({ state: "working" });
+    await expect(ask("POST", "/api/plans", { draft: id })).rejects.toThrow(/gone/);
+    finish([{ title: "Build", prompt: "The whole brief", kind: "backend", agent: "codex", dependsOn: [] }, { title: "Check", prompt: "Review it", kind: "review", agent: "auto", dependsOn: [0] }]);
+    await Bun.sleep(5);
+    expect(await ask("GET", `/api/plans/draft/${id}`)).toMatchObject({ state: "ready", steps: [{ title: "Build", agent: "codex", after: [] }, { title: "Check", after: [0] }] });
+    // The plan that starts is the one that was drafted on the computer, not something the phone sends back.
+    expect(await ask("POST", "/api/plans", { draft: id, steps: [{ title: "x", prompt: "something else" }] })).toEqual({ id: "p-new" });
+    expect(calls).toEqual(["draft Ship it", "start 2 steps: The whole brief"]);
+    await expect(ask("GET", `/api/plans/draft/${id}`)).rejects.toThrow(/gone/);
+
+    await expect(ask("POST", "/api/schedules", { prompt: "Review", cwd: tmpdir() })).rejects.toThrow(/projects in the list/);
+    expect(await ask("POST", "/api/schedules", { id: "mine", prompt: "Review the day", cwd: known, every: "weekdays", time: "18:30", lastRunAt: 5 })).toEqual({ id: "s-new" });
+    // Neither an id nor the scheduler's own bookkeeping is taken from the phone.
+    expect(saved[0]).toMatchObject({ prompt: "Review the day", every: "weekdays", time: "18:30", agent: "auto", enabled: true });
+    expect(saved[0].lastRunAt).toBeUndefined();
+    expect(realpathSync.native(saved[0].cwd)).toBe(known);
+    await ask("POST", "/api/schedules/s-new/delete");
+    expect(saved).toEqual([]);
+    await expect(ask("POST", "/api/schedules/s-new/delete")).rejects.toThrow(/no longer exists/);
+  });
+
   test("it can follow up, answer the question being shown, and apply isolated work", async () => {
     const repo = newRepo();
     const { id } = await call("POST", "/api/tasks", { prompt: "FAKE say first", cwd: (await finished(hub.create({ prompt: "FAKE say seed", cwd: repo, manager: "you" }))).cwd, isolate: true });

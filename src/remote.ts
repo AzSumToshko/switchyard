@@ -18,7 +18,7 @@ import type { LiveAgent } from "./live";
 import MOBILE from "../app/mobile/mobile.html.txt";
 import { projectName, projectRoot } from "./roots";
 import { readJson, writeJson } from "./store";
-import type { Plan } from "./plans";
+import type { Plan, StepDraft } from "./plans";
 import type { Schedule } from "./schedules";
 import type { Task } from "./types";
 import type { UsageSnapshot } from "./usage";
@@ -107,6 +107,11 @@ export interface RemoteSources {
   schedules?: () => Schedule[];
   runSchedule?: (id: string) => Task;
   setSchedule?: (id: string, enabled: boolean) => void;
+  /** Asks an agent to break a goal into steps. Takes as long as the agent needs to read the project. */
+  draftPlan?: (goal: string, cwd: string) => Promise<StepDraft[]>;
+  startPlan?: (input: { goal: string; cwd: string; steps: StepDraft[] }) => Promise<Plan>;
+  addSchedule?: (schedule: Record<string, unknown>) => Schedule;
+  removeSchedule?: (id: string) => void;
   /** Past conversations with agents that match the words given. */
   sessions?: (query: string) => { id: string; provider: string; title: string; project: string; turns: number; lastAt: number; match?: string }[];
 }
@@ -132,6 +137,8 @@ export class Remote {
   private server?: ReturnType<typeof Bun.serve>;
   private sessions: Session[] = [];
   private pairing?: { code: string; expiresAt: number; attempts: number };
+  /** Plans being drafted for a phone. Drafting outlasts what a phone keeps a request open for, so the phone asks again until it is ready. */
+  private drafts = new Map<string, { goal: string; cwd: string; at: number; steps?: StepDraft[]; error?: string }>();
   /** Address of the page, or the reason it is not being served. */
   status: { url?: string; reason?: string } = { reason: "Turned off." };
 
@@ -194,6 +201,13 @@ export class Remote {
   }
 
   /** Answers one call from a paired phone, or returns nothing when the path is not one of its calls. */
+  /** A phone starts work only in projects the computer already knows, whatever folder it names. */
+  private knownProject(cwd: unknown): { path: string; name: string } {
+    const project = this.projects().find((candidate) => pathKey(candidate.path) === pathKey(String(cwd ?? "")));
+    if (!project) throw new Error("Choose one of the projects in the list.");
+    return project;
+  }
+
   async api(url: URL, post: boolean, body: any): Promise<unknown> {
     const path = url.pathname;
     if (path === "/api/state" && !post) {
@@ -234,8 +248,7 @@ export class Remote {
     }
     if (path === "/api/digest" && !post) return this.sources.digest(url.searchParams.get("date") ?? undefined);
     if (path === "/api/tasks" && post) {
-      const project = this.projects().find((candidate) => pathKey(candidate.path) === pathKey(String(body.cwd ?? "")));
-      if (!project) throw new Error("Choose one of the projects in the list.");
+      const project = this.knownProject(body.cwd);
       const prompt = short(body.prompt, 20_000).trim();
       if (!prompt) throw new Error("Write what should be done.");
       const task = this.hub.create({ prompt, cwd: project.path, agent: typeof body.agent === "string" ? body.agent : "auto", kind: typeof body.kind === "string" && body.kind ? body.kind : undefined, isolate: body.isolate === true || undefined, manager: "you" });
@@ -267,11 +280,54 @@ export class Remote {
       await this.sources.planAction(planDo[1]!, planDo[2] as "apply" | "discard" | "stop");
       return { ok: true };
     }
-    // Schedules are made on the computer; from the phone they can be run once, paused and resumed.
-    const scheduleDo = path.match(/^\/api\/schedules\/([\w-]+)\/(run|pause|resume)$/);
+    // A plan is drafted by an agent that first reads the project, then shown for approval, then started.
+    if (path === "/api/plans/draft" && post) {
+      if (!this.sources.draftPlan) throw new Error("Not available.");
+      const project = this.knownProject(body.cwd);
+      const goal = short(body.goal, 8000).trim();
+      if (!goal) throw new Error("Describe what you want built.");
+      for (const [key, draft] of this.drafts) if (Date.now() - draft.at > 60 * 60_000 || this.drafts.size > 8) this.drafts.delete(key);
+      const id = `d${randomBytes(6).toString("hex")}`;
+      const draft: { goal: string; cwd: string; at: number; steps?: StepDraft[]; error?: string } = { goal, cwd: project.path, at: Date.now() };
+      this.drafts.set(id, draft);
+      void this.sources.draftPlan(goal, project.path).then((steps) => { draft.steps = steps; }, (err) => { draft.error = err instanceof Error ? err.message : String(err); });
+      return { id };
+    }
+    const drafted = path.match(/^\/api\/plans\/draft\/([\w-]+)$/);
+    if (drafted && !post) {
+      const draft = this.drafts.get(drafted[1]!);
+      if (!draft) throw new Error("That draft is gone. Ask for the plan again.");
+      return {
+        state: draft.error ? "failed" : draft.steps ? "ready" : "working", error: draft.error, project: this.nameOf(projectRoot(draft.cwd), draft.cwd),
+        steps: draft.steps?.map((step) => ({ title: short(step.title, 120), prompt: short(step.prompt, 600), kind: step.kind, agent: step.agent, after: step.dependsOn })),
+      };
+    }
+    if (path === "/api/plans" && post) {
+      const draft = this.drafts.get(String(body.draft ?? ""));
+      if (!draft?.steps || !this.sources.startPlan) throw new Error("That draft is gone. Ask for the plan again.");
+      const plan = await this.sources.startPlan({ goal: draft.goal, cwd: draft.cwd, steps: draft.steps });
+      this.drafts.delete(String(body.draft));
+      return { id: plan.id };
+    }
+    if (path === "/api/schedules" && post) {
+      if (!this.sources.addSchedule) throw new Error("Not available.");
+      const project = this.knownProject(body.cwd);
+      // Only what a schedule is made of is taken from the phone: never an id, and never what the scheduler keeps track of itself.
+      const made = this.sources.addSchedule({
+        name: short(body.name, 80), prompt: short(body.prompt, 20_000), cwd: project.path, agent: typeof body.agent === "string" ? body.agent : "auto",
+        kind: typeof body.kind === "string" ? body.kind : "", every: body.every, time: body.time, weekday: body.weekday, hours: body.hours, enabled: true,
+      });
+      return { id: made.id };
+    }
+    const scheduleDo = path.match(/^\/api\/schedules\/([\w-]+)\/(run|pause|resume|delete)$/);
     if (scheduleDo && post) {
       const [, id, verb] = scheduleDo as unknown as [string, string, string];
       if (!this.sources.schedules?.().some((s) => s.id === id)) throw new Error("That schedule no longer exists.");
+      if (verb === "delete") {
+        if (!this.sources.removeSchedule) throw new Error("Not available.");
+        this.sources.removeSchedule(id);
+        return { ok: true };
+      }
       if (verb === "run") return { id: this.sources.runSchedule!(id).id };
       this.sources.setSchedule!(id, verb === "resume");
       return { ok: true };
