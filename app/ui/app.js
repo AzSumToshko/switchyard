@@ -1212,6 +1212,7 @@ function onState(next) {
   state.plans = next.plans ?? [];
   state.live = next.live ?? [];
   state.collisions = next.collisions ?? [];
+  state.watches = next.watches ?? [];
   if (state.view === "map") renderMap();
   // Agents working outside Switchyard are not in the task list; say that they exist and where to see them.
   const outsideBusy = outsideAgents().filter((agent) => agent.state === "working").length;

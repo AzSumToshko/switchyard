@@ -87,6 +87,44 @@ describe("two agents in the same file", () => {
   });
 });
 
+describe("an agent the user asked to be told about", () => {
+  test("it is reported the next time it stops, even after a short turn and with the notices off, and only once", () => {
+    const alerts = new Alerts();
+    const watch = new LiveWatch(alerts, () => false);
+    watch.look([agent({ state: "working" })], [], 0);
+    watch.watched.add("claude:s1");
+    watch.look([agent({ state: "waiting" })], [], 5000);
+    expect(alerts.recent().map((a) => a.title)).toEqual(["Claude finished its turn"]);
+    expect(watch.watched.size).toBe(0);
+    watch.look([agent({ state: "working" })], [], 6000);
+    watch.look([agent({ state: "waiting" })], [], 9000);
+    expect(alerts.recent()).toHaveLength(1);
+  });
+
+  test("a pause to wait for its own sub-agents is not the stop; the stop after it is", () => {
+    const alerts = new Alerts();
+    const watch = new LiveWatch(alerts, () => false);
+    const sub = (state: LiveAgent["state"]) => agent({ id: "claude:s1/a", kind: "subagent", parentId: "claude:s1", title: "Payment adapter", state });
+    watch.look([agent({ state: "working" }), sub("working")], [], 0);
+    watch.watched.add("claude:s1");
+    watch.look([agent({ state: "waiting" }), sub("working")], [], 5000);
+    expect(alerts.recent()).toHaveLength(0);
+    expect(watch.watched.has("claude:s1")).toBe(true);
+    watch.look([agent({ state: "waiting" }), sub("done")], [], 9000);
+    expect(alerts.recent().map((a) => a.title)).toEqual(["Claude finished its turn"]);
+  });
+
+  test("one that is simply gone is reported too", () => {
+    const alerts = new Alerts();
+    const watch = new LiveWatch(alerts, () => false);
+    watch.look([agent({ state: "working" })], [], 0);
+    watch.watched.add("claude:s1");
+    watch.look([], [], 5000);
+    expect(alerts.recent().map((a) => a.title)).toEqual(["An agent you asked about is no longer running"]);
+    expect(watch.watched.size).toBe(0);
+  });
+});
+
 describe("limit forecast", () => {
   const minute = 60_000;
   const rising = (perMinute: number, minutes: number, start = 0.3) => Array.from({ length: minutes + 1 }, (_, i) => ({ at: i * minute, used: start + perMinute * i }));

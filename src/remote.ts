@@ -12,7 +12,7 @@ import { networkInterfaces } from "node:os";
 import { join } from "node:path";
 import { HOME, type Config } from "./config";
 import type { Hub } from "./hub";
-import type { Alert } from "./alerts";
+import type { Alert, Collision } from "./alerts";
 import type { Digest } from "./digest";
 import type { LiveAgent } from "./live";
 import MOBILE from "../app/mobile/mobile.html.txt";
@@ -112,6 +112,10 @@ export interface RemoteSources {
   startPlan?: (input: { goal: string; cwd: string; steps: StepDraft[] }) => Promise<Plan>;
   addSchedule?: (schedule: Record<string, unknown>) => Schedule;
   removeSchedule?: (id: string) => void;
+  collisions?: () => Collision[];
+  /** Agents the user asked to be told about. */
+  watches?: () => string[];
+  setWatch?: (id: string, on: boolean) => void;
   /** Past conversations with agents that match the words given. */
   sessions?: (query: string) => { id: string; provider: string; title: string; project: string; turns: number; lastAt: number; match?: string }[];
 }
@@ -121,6 +125,8 @@ const DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", 
 const rhythm = (s: Schedule) => (s.every === "hours" ? `Every ${s.hours === 1 ? "hour" : `${s.hours} hours`}`
   : `${s.every === "day" ? "Every day" : s.every === "weekdays" ? "Monday to Friday" : `Every ${DAYS[s.weekday]}`} at ${s.time}`);
 const DAY_MS = 86_400_000;
+/** A file as the last two parts of its path: enough to recognise it, without the folders above. */
+const fileName = (path: string) => path.split(/[\\/]/).filter(Boolean).slice(-2).join("/");
 
 /** The repository a task belongs to. */
 const taskRoot = (task: { projectRoot?: string; worktree?: { repo: string }; cwd: string }) => projectRoot(task.projectRoot ?? task.worktree?.repo ?? task.cwd);
@@ -219,17 +225,22 @@ export class Remote {
         activity: t.phase === "checking" ? "Running the project's check" : t.status === "queued" ? "Waiting for a free slot" : t.status === "scheduled" ? t.scheduledReason ?? "Scheduled" : undefined,
         pending: t.worktree?.state === "active" && !t.worktree.pending && FINISHED.has(t.status),
         ask: t.pendingPermission?.title, askId: t.pendingPermission?.id,
+        startedAt: t.startedAt, lastAt: this.hub.get(t.id)?.log.at(-1)?.t, tokens: t.usage?.totalTokens, isolated: Boolean(t.worktree), planId: t.planId,
+        files: t.filesChanged.slice(-6).map(fileName),
       }));
       const agents = this.hub.agents().filter((agent) => agent.enabled);
       return {
         tasks,
         live: live.map((agent) => ({
           id: agent.id, provider: agent.provider, kind: agent.kind, parentId: agent.parentId, title: agent.title, state: agent.state,
-          activity: agent.activity, note: agent.note, project: agent.projectName ?? this.nameOf(agent.project || agent.cwd, agent.cwd), source: agent.source, tokens: agent.tokens, lastAt: agent.lastAt,
+          activity: agent.activity, note: agent.note, startedAt: agent.startedAt, files: (agent.files ?? []).slice(-6).map(fileName), project: agent.projectName ?? this.nameOf(agent.project || agent.cwd, agent.cwd), source: agent.source, tokens: agent.tokens, lastAt: agent.lastAt,
           waitingFor: agent.state === "waiting" && live.some((other) => other.parentId === agent.id && other.state === "working"),
         })),
         usage: this.sources.usage().map((u) => ({ provider: u.provider, status: u.status, windows: u.windows.map((w) => ({ label: w.label, used: w.used, resetsAt: w.resetsAt, exhaustsAt: w.exhaustsAt })) })),
         alerts: this.sources.alerts(),
+        // Two agents in one file: which file, and who (a task as "task:<id>", anyone else by its own id).
+        collisions: (this.sources.collisions?.() ?? []).map((c) => ({ file: fileName(c.file), agents: c.agents })),
+        watches: this.sources.watches?.() ?? [],
         agents: agents.map((agent) => ({ id: agent.id, label: agent.label, available: agent.available })),
         kinds: [...new Set(agents.flatMap((agent) => agent.kinds))].sort(),
         projects: this.projects(),
@@ -238,7 +249,7 @@ export class Remote {
           .sort((a, b) => b.createdAt - a.createdAt).slice(0, 10).map((p) => ({
             id: p.id, goal: short(p.goal, 300), state: p.state, note: p.note, project: this.nameOf(projectRoot(p.projectRoot)),
             merged: p.steps.filter((s) => s.state === "done").length,
-            steps: p.steps.map((s) => ({ title: short(s.title, 120), state: s.state, note: s.note ? short(s.note, 200) : undefined, taskId: s.taskId })),
+            steps: p.steps.map((s) => ({ title: short(s.title, 120), state: s.state, note: s.note ? short(s.note, 200) : undefined, taskId: s.taskId, after: (s.dependsOn ?? []).map((id) => p.steps.findIndex((other) => other.id === id)).filter((index) => index >= 0) })),
           })),
         schedules: (this.sources.schedules?.() ?? []).map((s) => ({
           id: s.id, name: s.name, enabled: s.enabled, when: rhythm(s), project: this.nameOf(projectRoot(s.cwd), s.cwd),
@@ -271,6 +282,11 @@ export class Remote {
     if (path === "/api/live/resume" && post) {
       if (!this.sources.resumeOutside) throw new Error("Not available.");
       return { id: this.sources.resumeOutside(String(body.id ?? "")).id };
+    }
+    if (path === "/api/watch" && post) {
+      if (!this.sources.setWatch) throw new Error("Not available.");
+      this.sources.setWatch(String(body.id ?? ""), body.on !== false);
+      return { ok: true };
     }
     if (path === "/api/stop-all" && post) return { stopped: await this.hub.cancelAll() };
     if (path === "/api/sessions" && !post) return { sessions: (this.sources.sessions?.(short(url.searchParams.get("q"), 200)) ?? []).slice(0, 30) };

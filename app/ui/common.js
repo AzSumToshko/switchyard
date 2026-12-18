@@ -146,6 +146,8 @@ function fill(el, ...children) {
 
 // 16x16, 1.5px strokes. Each entry is one or more path strings.
 const ICONS = {
+  minus: ["M3.5 8h9"],
+  bell: ["M4.5 11.5V7.5a3.5 3.5 0 0 1 7 0v4", "M3 11.5h10", "M6.75 13.5h2.5"],
   tasks: ["M2.5 3.5h4", "M7 8h6.5", "M7 12.5h6.5", "M3.5 5.5v7H5", "M3.5 8H5"],
   gauge: ["M2.5 11.5a5.5 5.5 0 1 1 11 0", "M8 11.5l2.6-3.9"],
   sliders: ["M2.5 4.5h5.5", "M11.5 4.5h2", "M2.5 11.5h2", "M8 11.5h5.5", "M9.75 3v3", "M6.25 10v3"],

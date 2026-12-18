@@ -22,7 +22,7 @@ import { UsageService } from "./usage";
 const MAX_WAIT_MS = 15 * 60_000;
 const MAX_LOG_BYTES = 2 * 1024 * 1024;
 const MAX_BODY_BYTES = 2 * 1024 * 1024;
-export const VERSION = "0.12.0";
+export const VERSION = "0.13.0";
 
 /** Keeps one previous log and starts a fresh one, so the log cannot grow without bound. */
 function rotateLog(): void {
@@ -177,7 +177,8 @@ function serve(): void {
   const tasksView = () => hub.list().map((task) => {
     const folder = task.projectRoot ?? task.worktree?.repo ?? task.cwd;
     const root = projectRoot(folder);
-    return { ...task, projectRoot: root, projectName: projectLabel(root, hub.getProjects(), folder) };
+    // When it last did anything, so a task that has gone quiet can be told from one that is busy.
+    return { ...task, projectRoot: root, projectName: projectLabel(root, hub.getProjects(), folder), lastAt: hub.get(task.id)?.log.at(-1)?.t ?? task.startedAt ?? task.createdAt };
   });
   /** Continues, as a Switchyard task, a session that was started elsewhere and then stopped by a usage limit. */
   const resumeOutside = (liveId: string) => {
@@ -198,6 +199,13 @@ function serve(): void {
     planAction: (id, action) => (action === "apply" ? plans.apply(id) : action === "discard" ? plans.discard(id) : plans.stop(id)),
     schedules: () => scheduler.list(),
     runSchedule: (id) => scheduler.runNow(id),
+    collisions: () => watch.collisions,
+    watches: () => [...watch.watched],
+    setWatch: (id, on) => {
+      if (!on) watch.watched.delete(id);
+      else if (live.peek().some((agent) => agent.id === id)) watch.watched.add(id);
+      else throw new Error("That agent is no longer running.");
+    },
     draftPlan: (goal, cwd) => plans.draft(goal, cwd, hub.getConfig().default_agent),
     startPlan: (input) => plans.start(input),
     addSchedule: (schedule) => {
@@ -292,7 +300,7 @@ function serve(): void {
           const taskMatch = path.match(/^\/tasks\/([^/]+)(?:\/([\w-]+))?$/);
 
           if (path === "/agents") return json(hub.agents());
-          if (path === "/state") return json({ agents: hub.agents(), tasks: tasksView(), usage: usage.all(), notice: configProblem ?? (corruptFiles.length ? `A data file was damaged and has been set aside (${corruptFiles.at(-1)}). Switchyard started with that part empty.` : null), draft: hub.draft, budget: hub.getConfig().budget.enabled, setup: !setupDone(), live: liveView(live.peek()), alerts: alerts.recent(), collisions: watch.collisions, plans: plans.list().filter((p) => p.state !== "discarded").slice(-12) });
+          if (path === "/state") return json({ agents: hub.agents(), tasks: tasksView(), usage: usage.all(), notice: configProblem ?? (corruptFiles.length ? `A data file was damaged and has been set aside (${corruptFiles.at(-1)}). Switchyard started with that part empty.` : null), draft: hub.draft, budget: hub.getConfig().budget.enabled, setup: !setupDone(), live: liveView(live.peek()), alerts: alerts.recent(), collisions: watch.collisions, watches: [...watch.watched], plans: plans.list().filter((p) => p.state !== "discarded").slice(-12) });
           if (path === "/usage") return json(usage.all());
           if (path === "/usage/refresh" && post) return json(await usage.refresh());
           if (path === "/config" && !post) return json(hub.getConfig());
@@ -357,6 +365,13 @@ function serve(): void {
             return json(await plans.retry(planId, String(body.step ?? "")));
           }
           if (path === "/live" && !post) return json({ agents: liveView(await live.agents()) });
+          if (path === "/watch" && post) {
+            const id = String(body.id ?? "");
+            if (body.on === false) watch.watched.delete(id);
+            else if (live.peek().some((agent) => agent.id === id)) watch.watched.add(id);
+            else throw new RoutingError("That agent is no longer running.");
+            return json({ watches: [...watch.watched] });
+          }
           if (path === "/live/resume" && post) return json(resumeOutside(String(body.id ?? "")));
           // The list is answered from the last look; `fresh=1` starts a new one in the background.
           if (path === "/leftovers" && !post) return json(leftovers.peek(url.searchParams.get("fresh") === "1" ? 0 : 60_000));

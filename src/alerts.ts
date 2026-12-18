@@ -77,6 +77,8 @@ export class LiveWatch {
   private told = new Set<string>();
   private first = true;
   collisions: Collision[] = [];
+  /** Agents the user asked to be told about: the next time one stops, whatever the reason, they hear of it once. */
+  watched = new Set<string>();
 
   constructor(private alerts: Alerts, private enabled: () => boolean) {}
 
@@ -86,13 +88,18 @@ export class LiveWatch {
     for (const agent of agents) {
       const previous = this.before.get(agent.id);
       const workingSince = agent.state === "working" ? (previous?.state === "working" ? previous.workingSince : now) : previous?.workingSince ?? now;
-      next.set(agent.id, { state: agent.state, workingSince });
-      // Whatever was already going on when Switchyard started is not news.
-      if (this.first || !previous || previous.state === agent.state || !this.enabled()) continue;
-      const worked = now - previous.workingSince;
+      // An agent the user asked about is reported whatever the setting says and however short its turn was.
+      const asked = this.watched.has(agent.id);
       // A session that ended its turn to wait for its own sub-agents is not waiting for the user yet.
       const delegating = agents.some((other) => other.parentId === agent.id && other.state === "working");
-      if (previous.state === "working" && agent.state === "waiting" && agent.kind === "session" && worked >= WORTH_TELLING_MS && !delegating) {
+      // For one that was asked about, that pause counts as still working, so the moment it really stops is not missed.
+      const state = asked && agent.state === "waiting" && delegating ? "working" : agent.state;
+      next.set(agent.id, { state, workingSince });
+      // Whatever was already going on when Switchyard started is not news.
+      if (this.first || !previous || previous.state === state || (!this.enabled() && !asked)) continue;
+      const worked = now - previous.workingSince;
+      if (asked && state !== "working") this.watched.delete(agent.id);
+      if (previous.state === "working" && agent.state === "waiting" && agent.kind === "session" && (asked || worked >= WORTH_TELLING_MS) && !delegating) {
         this.alerts.add("outside", `${name(agent)} finished its turn`, `${agent.title}\n${where(agent)}: it is waiting for you.`);
       } else if (previous.state === "working" && agent.state === "done") {
         this.alerts.add("outside", `Sub-agent finished: ${agent.title}`, `${where(agent)}${agent.branch ? ` · ${agent.branch}` : ""}`);
@@ -101,6 +108,12 @@ export class LiveWatch {
       } else if (agent.state === "stalled") {
         this.alerts.add("outside", `${name(agent)} may be stuck`, `${agent.title}\n${where(agent)}: no activity for a while in the middle of a turn${agent.activity ? ` (last: ${agent.activity})` : ""}.`);
       }
+    }
+    // One that was asked about and is simply gone (its window was closed) is reported too.
+    for (const id of this.watched) {
+      if (next.has(id)) continue;
+      this.watched.delete(id);
+      if (this.before.has(id)) this.alerts.add("outside", "An agent you asked about is no longer running", "It ended, or its window was closed.");
     }
     this.before = next;
     this.first = false;

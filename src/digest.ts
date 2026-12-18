@@ -26,6 +26,7 @@ export interface Digest {
   totals: { sessions: number; tasks: number; commits: number; tokens: number };
 }
 
+const OWN_COPIES = /[\\/]\.switchyard[\\/]worktrees[\\/]/i;
 const key = (path: string) => path.replace(/\//g, "\\").replace(/\\+$/, "").toLowerCase();
 const nameOf = projectName;
 
@@ -78,6 +79,8 @@ export async function buildDigest(input: DigestInput, date?: string): Promise<Di
   for (const session of input.sessions) {
     // Sessions Switchyard started are counted as tasks below.
     if (session.delegated || session.lastAt < from || session.startedAt >= to) continue;
+    // A conversation in one of Switchyard's own working copies (the planner's, say) is its plumbing, not the user's day.
+    if (OWN_COPIES.test(session.cwd)) continue;
     const asked = session.prompts.filter((prompt) => prompt.t >= from && prompt.t < to);
     if (!asked.length) continue;
     const entry = project(session.cwd);

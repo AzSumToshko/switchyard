@@ -398,6 +398,37 @@ describe("the phone", () => {
     await expect(ask("POST", "/api/schedules/s-new/delete")).rejects.toThrow(/no longer exists/);
   });
 
+  test("its map knows the files, the clashes and what is being watched, and can ask to be told", async () => {
+    const dir = newRepo();
+    const task = await finished(hub.create({ prompt: "FAKE write a.txt hi\nFAKE say ok", cwd: dir, manager: "you" }));
+    const watched = new Set<string>();
+    const session = { id: "claude:s9", provider: "claude", kind: "session", sessionId: "s9", cwd: dir, project: dir, title: "Outside work", state: "working", startedAt: 1, lastAt: 2, files: [join(dir, "src", "deep", "cart.ts")] } as any;
+    const other = new Remote(hub, {
+      live: () => [session], usage: () => [], alerts: () => [], digest: async () => ({ date: "", projects: [], totals: { sessions: 0, tasks: 0, commits: 0, tokens: 0 } }),
+      collisions: () => [{ file: join(dir, "src", "deep", "cart.ts"), agents: ["claude:s9", `task:${task.id}`], titles: ["Outside work", task.title] }],
+      watches: () => [...watched],
+      setWatch: (id, on) => { if (id !== "claude:s9") throw new Error("That agent is no longer running."); on ? watched.add(id) : watched.delete(id); },
+    });
+    const ask = (method: "GET" | "POST", path: string, body: object = {}) => other.api(new URL(`http://phone${path}`), method === "POST", body) as Promise<any>;
+
+    const state = await ask("GET", "/api/state");
+    const mine = state.tasks.find((t: any) => t.id === task.id);
+    expect(mine).toMatchObject({ isolated: false });
+    expect(Array.isArray(mine.files)).toBe(true);
+    expect(mine.startedAt).toBeGreaterThan(0);
+    expect(mine.lastAt).toBeGreaterThan(0);
+    // Paths are cut to what a phone can show: the last two parts, never the whole path of the computer.
+    expect(state.live[0]).toMatchObject({ id: "claude:s9", startedAt: 1, files: ["deep/cart.ts"] });
+    expect(state.collisions).toEqual([{ file: "deep/cart.ts", agents: ["claude:s9", `task:${task.id}`] }]);
+    expect(state.watches).toEqual([]);
+
+    await ask("POST", "/api/watch", { id: "claude:s9", on: true });
+    expect((await ask("GET", "/api/state")).watches).toEqual(["claude:s9"]);
+    await ask("POST", "/api/watch", { id: "claude:s9", on: false });
+    expect(watched.size).toBe(0);
+    await expect(ask("POST", "/api/watch", { id: "claude:gone", on: true })).rejects.toThrow(/no longer running/);
+  });
+
   test("it can follow up, answer the question being shown, and apply isolated work", async () => {
     const repo = newRepo();
     const { id } = await call("POST", "/api/tasks", { prompt: "FAKE say first", cwd: (await finished(hub.create({ prompt: "FAKE say seed", cwd: repo, manager: "you" }))).cwd, isolate: true });

@@ -78,12 +78,32 @@ pre.clip{max-height:126px;overflow:hidden;-webkit-mask-image:linear-gradient(#00
 .proj{display:flex;align-items:center;gap:12px;padding:12px 16px;border:1.5px solid var(--faint);border-radius:28px;background:var(--card);margin:24px 0 0}
 .proj:first-child{margin-top:8px}
 .proj svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;flex:none}
-.tree{margin-left:24px;border-left:1.5px solid var(--line);padding:8px 0 0 0}
-.tree .node{position:relative;padding-left:20px;margin-bottom:8px}
-.tree .node::before{content:"";position:absolute;left:0;top:32px;width:20px;border-top:1.5px solid var(--line)}
+.proj.attn{border-color:var(--warn)}
+.proj .dots{flex:none;width:48px;height:48px;margin:-8px -12px -8px 0;border:0;background:none;color:var(--muted);display:flex;align-items:center;justify-content:center}
+.proj .dots svg{stroke-width:2.6}
+.tree{margin-left:24px}
+.tree .node{position:relative;padding:8px 0 0 20px}
+.tree .node::before{content:"";position:absolute;left:0;top:0;width:20px;height:40px;border-left:1.5px solid var(--line);border-bottom:1.5px solid var(--line);border-bottom-left-radius:12px}
+.tree .node::after{content:"";position:absolute;left:0;top:0;bottom:0;border-left:1.5px solid var(--line)}
+.tree .node:last-child::after{display:none}
 .tree .node .card{margin-bottom:0}
-.tree .node.live::before{border-top-style:dashed}
-.tree .tree{margin-left:40px}
+.tree .node.live::before{border-bottom-style:dashed}
+.tree .tree{margin-left:28px}
+.card.map{min-height:56px;padding:10px 12px}
+.card.ghost{background:none;border-style:dashed}
+.card.ghost .t{font-weight:500;color:var(--muted)}
+.card.past{opacity:.6}
+.meta{display:flex;flex-wrap:wrap;gap:4px 12px;font-size:12px;line-height:16px;color:var(--faint);margin-top:2px}
+.meta .bell{display:inline-flex;align-items:center;gap:4px}
+.meta svg{width:12px;height:12px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.limits{display:flex;gap:16px;padding:4px 4px 0}
+.limit{flex:1;display:flex;align-items:center;gap:8px;font-size:12px;line-height:16px;color:var(--muted);min-height:44px}
+.limit .who{width:24px;height:24px;border-radius:8px}.limit .who svg{width:14px;height:14px}
+.limit .bar{margin-top:0;height:6px}
+.seg.back-to{margin-top:-4px}.seg.back-to .chip{flex:1;justify-content:center}
+.menu{gap:8px}.menu .t{margin-bottom:8px}.menu .b{flex:none}
+button.quiet{border-color:transparent;background:none;color:var(--muted)}
+.pull{position:fixed;left:50%;transform:translateX(-50%);top:calc(env(safe-area-inset-top) + 60px);z-index:4;font-size:12px;line-height:16px;color:var(--muted);background:var(--card);border:1px solid var(--line);border-radius:14px;padding:6px 12px;white-space:nowrap;pointer-events:none}
 /* what can be done about the item on a page stays in reach at the bottom, whatever the length of the page */
 .act{display:flex;gap:8px;padding:12px 16px calc(env(safe-area-inset-bottom) + 12px);border-top:1px solid var(--line);background:var(--card)}
 .act:empty{display:none}
@@ -137,6 +157,10 @@ const ICONS = {
   gauge: "M4 17a8 8 0 1 1 16 0M12 17l4-6",
   more: "M5 12h.01M12 12h.01M19 12h.01",
   plan: ["M9 6h11", "M9 12h11", "M9 18h11", "M4 6h.01", "M4 12h.01", "M4 18h.01"],
+  bell: ["M6 16.5V11a6 6 0 0 1 12 0v5.5", "M4 16.5h16", "M10 20h4"],
+  clock: ["M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18z", "M12 7.5V12l3 2"],
+  down: "M6 9l6 6 6-6",
+  right: "M9 6l6 6-6 6",
   folder: "M3 7.5c0-1 .8-1.8 1.8-1.8h4l2 2.3h8.4c1 0 1.8.8 1.8 1.8v7.4c0 1-.8 1.8-1.8 1.8H4.8c-1 0-1.8-.8-1.8-1.8z",
 };
 // The agents' own marks, to tell them apart at a glance. Path data from @lobehub/icons-static-svg (MIT); the marks are trademarks of their owners.
@@ -258,10 +282,64 @@ function nowView() {
 }
 
 // ---- map: every project with the agents on it and who started whom ----
-function mapView() {
+const keep = { get(key, fallback) { try { const v = localStorage.getItem(key); return v === null ? fallback : JSON.parse(v); } catch { return fallback; } }, set(key, value) { try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* the choice lasts until the page closes */ } } };
+const mapUi = { only: "", range: keep.get("mapRange", "now"), shut: keep.get("mapShut", {}), digest: null, digestAt: 0 };
+const RANGES = [["now", "Now"], ["hour", "Last hour"], ["today", "Today"]];
+const QUIET_MS = 120000;
+const SOON_MS = 45 * 60000;
+const clock = (time) => new Date(time).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+/** How long until an agent's limit runs out at this pace, when that is soon. */
+function limitSoon(provider) {
+  const u = state.usage.find((x) => x.provider === provider && x.status === "ok");
+  const ends = (u ? u.windows : []).map((w) => w.exhaustsAt).filter((at) => at && at > Date.now() && at - Date.now() < SOON_MS);
+  return ends.length ? Math.min(...ends) - Date.now() : 0;
+}
+/** The day's summary gives each project its line; it changes slowly, so it is read now and then. */
+function loadMapDigest(force) {
+  if (!force && Date.now() - mapUi.digestAt < 60000) return;
+  mapUi.digestAt = Date.now();
+  api("GET", "/digest").then((d) => { mapUi.digest = d; if (tab === "map" && !open) render(true); }).catch(() => {});
+}
+/** A list of things to do, sliding up from the bottom. Used for what a long press on a card offers. */
+function menu(title, items) {
+  document.querySelector(".ask")?.remove();
+  const close = () => box.remove();
+  const box = el("div", { class: "ask", role: "dialog", "aria-modal": "true", "aria-label": title, onclick: (e) => { if (e.target === box) close(); } },
+    el("div", { class: "card menu" }, el("div", { class: "t one" }, title),
+      items.filter(Boolean).map((item) => el("button", { class: "b " + (item.tone || ""), disabled: Boolean(item.off), onclick: () => { close(); item.run(); } }, item.label)),
+      el("button", { class: "b quiet", onclick: close }, "Close")));
+  document.body.append(box);
+  box.querySelector("button").focus();
+}
+/** A long press (or a right click) on a card opens what can be done with it; the tap that follows is swallowed. */
+function hold(node, run) {
+  let timer = 0;
+  let fired = false;
+  const cancel = () => clearTimeout(timer);
+  node.addEventListener("touchstart", () => { fired = false; cancel(); timer = setTimeout(() => { fired = true; if (navigator.vibrate) navigator.vibrate(12); run(); }, 480); }, { passive: true });
+  node.addEventListener("touchmove", cancel, { passive: true });
+  node.addEventListener("touchend", cancel);
+  node.addEventListener("touchcancel", cancel);
+  node.addEventListener("contextmenu", (e) => { e.preventDefault(); if (!fired) { fired = true; run(); } });
+  node.addEventListener("click", (e) => { if (fired) { fired = false; e.stopPropagation(); e.preventDefault(); } }, true);
+  return node;
+}
+function mapNodes() {
+  const now = Date.now();
+  const since = mapUi.range === "today" ? new Date(now).setHours(0, 0, 0, 0) : now - (mapUi.range === "hour" ? 3600000 : 600000);
   const nodes = new Map();
-  for (const t of state.tasks) if (t.active || t.limitHit || Date.now() - (t.endedAt || 0) < 600000) nodes.set("task:" + t.id, { id: "task:" + t.id, task: t, project: t.project, parent: t.parentId ? "task:" + t.parentId : null, manager: t.manager });
-  for (const a of state.live) nodes.set(a.id, { id: a.id, live: a, project: a.project, parent: a.parentId || null });
+  const watched = new Set(state.watches || []);
+  for (const t of state.tasks) {
+    const ended = t.endedAt || t.createdAt;
+    const waits = t.pending && !t.planId;
+    if (!t.active && ended < since && !waits && !(t.canResume && now - ended < 86400000)) continue;
+    nodes.set("task:" + t.id, { id: "task:" + t.id, task: t, title: t.title, provider: t.agent, project: t.project, parent: t.parentId ? "task:" + t.parentId : null, manager: t.manager,
+      tone: waits ? "asking" : taskTone(t), line: t.ask ? "Asks to: " + t.ask : waits ? "Its work waits to be applied" : taskLine(t), busy: t.active, needs: Boolean(t.ask) || t.canResume || waits,
+      past: !t.active && now - ended > 600000 && !waits && !t.canResume, startedAt: t.startedAt || t.createdAt, lastAt: t.active ? t.lastAt : 0, files: t.files || [], copy: t.isolated && !t.planId, tokens: t.tokens });
+  }
+  for (const a of state.live) nodes.set(a.id, { id: a.id, live: a, title: a.title, provider: a.provider, project: a.project, parent: a.parentId || null,
+    tone: a.state, line: liveLine(a), tag: a.kind === "subagent" ? "Sub-agent" : a.source === "terminal" ? "Terminal" : "Zed", busy: a.state === "working", needs: a.state === "limited" || a.state === "stalled",
+    startedAt: a.kind === "subagent" ? a.startedAt : 0, lastAt: a.lastAt, files: a.files || [], watched: watched.has(a.id), tokens: a.tokens });
   // A task an outside session delegated hangs under that session.
   for (const node of nodes.values()) {
     if (node.parent && !nodes.has(node.parent)) node.parent = null;
@@ -270,20 +348,150 @@ function mapView() {
       if (from) node.parent = from.id;
     }
   }
+  // A plan is a branch of its own: its steps in order, the ones not started yet included.
+  for (const p of state.plans) {
+    if (!["running", "blocked", "ready"].includes(p.state)) continue;
+    const id = "plan:" + p.id;
+    const needs = p.state !== "running";
+    nodes.set(id, { id, plan: p, title: p.goal, project: p.project, parent: null, tone: needs ? "asking" : "working", tag: "Plan", line: p.state === "running" ? p.merged + " of " + p.steps.length + " steps merged" : PLAN[p.state], busy: p.state === "running", needs, files: [] });
+    p.steps.forEach((s, index) => {
+      const made = s.taskId ? nodes.get("task:" + s.taskId) : null;
+      if (made) { if (!made.parent) made.parent = id; made.tag = "Step " + (index + 1); made.order = index; }
+      else if (s.state === "waiting") nodes.set(id + ":" + index, { id: id + ":" + index, step: s, plan: p, ghost: true, title: s.title, project: p.project, parent: id, tone: "", tag: "Step " + (index + 1), order: index,
+        line: s.after && s.after.length ? "Waits for step " + s.after.map((i) => i + 1).join(" and ") : "Starts next", files: [] });
+    });
+  }
+  // What starts by itself within a day.
+  for (const s of state.schedules) {
+    if (!s.enabled || !s.nextRunAt || s.nextRunAt - now > 86400000) continue;
+    nodes.set("sched:" + s.id, { id: "sched:" + s.id, schedule: s, ghost: true, title: s.name, project: s.project, parent: null, tone: "", tag: "Schedule", line: "Runs " + (new Date(s.nextRunAt).getDate() === new Date(now).getDate() ? "at " : "tomorrow at ") + clock(s.nextRunAt), files: [] });
+  }
+  // Conversations of the day that are over, when the map looks further back than now.
+  if (mapUi.range !== "now" && mapUi.digest) for (const day of mapUi.digest.projects) for (const s of day.sessions || []) {
+    if (s.lastAt < since || now - s.lastAt < 20 * 60000) continue;
+    const id = "past:" + day.name + s.provider + s.lastAt;
+    nodes.set(id, { id, session: s, past: true, title: s.title, provider: s.provider, project: [...nodes.values()].find((n) => n.project.toLowerCase() === day.name.toLowerCase())?.project || day.name, parent: null, tone: "", tag: "Ended", line: s.prompts + (s.prompts === 1 ? " prompt" : " prompts") + " · " + ago(s.lastAt), files: [], tokens: s.tokens });
+  }
+  // Two agents in one file: each says so, and with whom.
+  for (const c of state.collisions || []) {
+    const hit = c.agents.map((id) => nodes.get(id)).filter(Boolean);
+    for (const node of hit) {
+      const others = hit.filter((other) => other !== node).map((other) => other.title);
+      node.clash = c.file + (others.length ? ", also edited by " + others.join(", ") : " is being edited by another agent too");
+      node.needs = true;
+    }
+  }
+  return nodes;
+}
+function nodeMenu(n) {
+  const t = n.task;
+  const a = n.live;
+  const items = [];
+  if (t) {
+    if (t.ask) items.push({ label: "Allow", tone: "go", run: () => act("POST", `/tasks/${t.id}/permission`, { allow: true, ask: t.askId }, "Allowed") }, { label: "Deny", tone: "no", run: () => act("POST", `/tasks/${t.id}/permission`, { allow: false, ask: t.askId }, "Denied") });
+    if (t.canResume) items.push({ label: "Continue the work", tone: "go", run: () => act("POST", `/tasks/${t.id}/resume`, {}, "Continuing") });
+    items.push({ label: t.pending && !t.planId ? "Review and apply" : "Open", tone: t.pending && !t.planId ? "go" : "", run: () => openTask(t.id) });
+    if (t.active) items.push({ label: "Stop", tone: "no", run: () => ask("Stop this task?", "Stop task", () => act("POST", `/tasks/${t.id}/cancel`, {}, "Stopping")) });
+  } else if (a) {
+    if (a.state === "limited" && a.kind === "session") items.push({ label: "Continue it from here", tone: "go", run: async () => { const made = await act("POST", "/live/resume", { id: a.id }, "It will continue as a task"); if (made?.id) openTask(made.id); } });
+    if (a.state === "working" || a.state === "stalled") items.push(n.watched
+      ? { label: "Stop telling me about it", run: () => act("POST", "/watch", { id: a.id, on: false }, "You will not be told") }
+      : { label: "Tell me when it stops", tone: "go", run: () => act("POST", "/watch", { id: a.id, on: true }, "You will be told when it stops") });
+    items.push({ label: "Open", run: () => { open = { kind: "live", id: a.id }; render(); } });
+  } else if (n.schedule) {
+    items.push({ label: "Run it now", tone: "go", run: () => act("POST", `/schedules/${n.schedule.id}/run`, {}, "Started") }, { label: "Open schedules", run: () => { moreTab = "schedules"; go("more"); } });
+  } else if (n.plan) {
+    items.push({ label: "Open the plan", tone: n.needs && !n.step ? "go" : "", run: () => { open = { kind: "plan", id: n.plan.id }; render(); } });
+  } else if (n.session) {
+    items.push({ label: "Open", run: () => { open = { kind: "session", ...n.session }; render(); } });
+  }
+  return items;
+}
+function mapCard(n, pinned) {
+  const now = Date.now();
+  const items = nodeMenu(n);
+  const quiet = n.busy && n.lastAt && now - n.lastAt > QUIET_MS && !n.plan;
+  const time = n.ghost || n.past ? "" : quiet ? "quiet " + span(now - n.lastAt) : n.busy && n.startedAt ? span(now - n.startedAt) : n.live && !n.busy && n.lastAt ? ago(n.lastAt) : "";
+  const soon = n.busy && n.provider ? limitSoon(n.provider) : 0;
+  const files = n.files.length ? n.files.length + (n.files.length === 1 ? " file" : " files") : "";
+  const first = items.find((item) => item.label === "Open" || item.label === "Review and apply" || item.label === "Open the plan") || items[0];
+  const card = el("div", { class: "card tap map" + (n.needs ? " attn" : "") + (n.ghost ? " ghost" : "") + (n.past ? " past" : ""), role: "button", tabindex: 0, onclick: () => first && first.run() },
+    el("div", { class: "row" }, n.provider ? who(n.provider) : el("span", { class: "who line" }, svg(n.schedule ? ICONS.clock : ICONS.plan)),
+      el("div", { class: "grow" },
+        el("div", { class: "t one" }, n.title),
+        el("div", { class: "m one" }, [pinned ? n.project : "", n.tag, n.line].filter(Boolean).join(" · ")),
+        time || files || n.copy || soon || n.watched ? el("div", { class: "meta" },
+          time ? el("span", { class: quiet ? "warn" : "" }, time) : null, files ? el("span", null, files) : null, n.copy ? el("span", { title: "Works in its own copy of the project" }, "own copy") : null,
+          soon ? el("span", { class: "warn" }, "limit in " + span(soon)) : null, n.watched ? el("span", { class: "bell", title: "You will be told when it stops" }, svg(ICONS.bell), "watching") : null) : null,
+        n.clash ? el("div", { class: "m bad" }, n.clash) : null),
+      el("span", { class: "dot " + n.tone })),
+    // What it waits for can be answered right on the card.
+    pinned && n.task && n.task.ask ? el("div", { class: "btns" }, items.filter((item) => item.label === "Deny" || item.label === "Allow").reverse().map((item) => el("button", { class: "b " + item.tone, onclick: (e) => { e.stopPropagation(); item.run(); } }, item.label))) : null,
+    pinned && n.task && n.task.canResume ? el("div", { class: "btns" }, el("button", { class: "b go", onclick: (e) => { e.stopPropagation(); items[0].run(); } }, "Continue the work")) : null);
+  return items.length > 1 || (items[0] && items[0].label !== "Open") ? hold(card, () => menu(n.title, items)) : card;
+}
+function mapView() {
+  loadMapDigest();
+  const all = [...mapNodes().values()];
+  const needing = all.filter((n) => n.needs);
+  const providers = [...new Set(all.map((n) => n.provider).filter(Boolean))].sort();
+  if (mapUi.only && mapUi.only !== "needs" && !providers.includes(mapUi.only)) mapUi.only = "";
+  const chip = (label, on, click) => el("button", { class: "chip" + (on ? " on" : ""), "aria-pressed": String(on), onclick: () => { click(); render(true); } }, label);
+  const out = [];
+  // How much of each agent's limit is left, where it matters: next to the agents using it.
+  const limits = state.usage.filter((u) => u.windows.length && (u.status === "ok" || u.status === "stale"));
+  if (limits.length) out.push(el("div", { class: "limits", role: "button", tabindex: 0, "aria-label": "Usage", onclick: () => go("usage") }, limits.map((u) => {
+    const worst = [...u.windows].sort((a, b) => b.used - a.used)[0];
+    const soon = limitSoon(u.provider);
+    const used = Math.round(worst.used * 100);
+    return el("div", { class: "limit" }, who(u.provider), el("div", { class: "grow" }, el("div", { class: "bar" + (used >= 90 ? " bad" : used >= 70 ? " warn" : "") }, el("i", { style: { width: Math.min(100, used) + "%" } }))), el("span", { class: soon ? "warn" : "" }, soon ? span(soon) + " left" : used + "%"));
+  })));
+  out.push(el("div", { class: "chips seg", role: "group", "aria-label": "What the map shows" },
+    chip("All", !mapUi.only, () => { mapUi.only = ""; }),
+    chip(needing.length ? "Needs you (" + needing.length + ")" : "Needs you", mapUi.only === "needs", () => { mapUi.only = "needs"; }),
+    providers.length > 1 ? providers.map((id) => chip(cap(id), mapUi.only === id, () => { mapUi.only = id; })) : null,
+  ), el("div", { class: "chips seg back-to", role: "group", "aria-label": "How far back the map looks" },
+    RANGES.map(([id, label]) => chip(label, mapUi.range === id, () => { mapUi.range = id; keep.set("mapRange", id); loadMapDigest(true); }))));
+  // What waits for you comes first, whatever project it is in.
+  if (needing.length && mapUi.only !== "needs") out.push(el("h2", null, needing.length === 1 ? "1 needs you" : needing.length + " need you"), needing.map((n) => mapCard(n, true)));
+
+  const wanted = (n) => (mapUi.only === "needs" ? n.needs : mapUi.only ? n.provider === mapUi.only : true);
+  // Whoever started a match stays, so it is not left hanging.
+  const shown = new Set();
+  for (const n of all) if (wanted(n)) for (let at = n; at && !shown.has(at.id); at = at.parent ? all.find((other) => other.id === at.parent) : null) shown.add(at.id);
   const projects = new Map();
-  for (const node of nodes.values()) projects.set(node.project, [...(projects.get(node.project) || []), node]);
-  if (!projects.size) return el("div", { class: "empty" }, el("div", { class: "t" }, "No agents are working"), el("div", { class: "m", style: { marginTop: "8px" } }, "Agents appear here while they work, each under the project it is working on, with the agents it started below it."));
-  const busyOf = (list) => list.filter((n) => (n.task ? n.task.active : n.live.state === "working")).length;
+  for (const n of all) if (shown.has(n.id)) projects.set(n.project, [...(projects.get(n.project) || []), n]);
+  if (!projects.size) {
+    out.push(el("div", { class: "empty" }, el("div", { class: "t" }, all.length ? "Nothing matches" : "No agents are working"), el("div", { class: "m", style: { marginTop: "8px" } }, all.length ? "No agent on the map fits what is chosen above." : "Agents appear here while they work, each under the project it is working on, with the agents it started below it.")));
+    return out;
+  }
+  const busyOf = (list) => list.filter((n) => n.busy && !n.plan).length;
+  const weight = (n) => (n.busy || n.needs ? 0 : n.ghost ? 2 : n.past ? 3 : 1);
   const branch = (list, parent) => {
-    const kids = list.filter((n) => n.parent === parent);
+    const kids = list.filter((n) => n.parent === parent).sort((a, b) => (a.order !== undefined && b.order !== undefined ? a.order - b.order : weight(a) - weight(b)));
     if (!kids.length) return null;
-    return el("div", { class: "tree" }, kids.map((n) => el("div", { class: "node" + (n.live ? " live" : "") },
-      n.task ? taskCard(n.task) : liveCard(n.live, n.live.kind === "subagent" ? "Sub-agent" : n.live.source === "terminal" ? "Terminal" : "Zed"),
-      branch(list, n.id))));
+    return el("div", { class: "tree" }, kids.map((n) => el("div", { class: "node" + (n.live || n.ghost ? " live" : "") }, mapCard(n), branch(list, n.id))));
   };
-  return [...projects].sort((a, b) => busyOf(b[1]) - busyOf(a[1])).map(([name, list]) => [
-    el("div", { class: "proj" }, svg(ICONS.folder), el("div", { class: "grow" }, el("div", { class: "t one" }, name), el("div", { class: "m" }, busyOf(list) ? busyOf(list) + " working" : list.length + (list.length === 1 ? " agent" : " agents")))),
-    branch(list, null)]);
+  out.push([...projects].sort((a, b) => busyOf(b[1]) - busyOf(a[1]) || a[0].localeCompare(b[0])).map(([name, list]) => {
+    const shut = Boolean(mapUi.shut[name]);
+    const known = state.projects.find((p) => p.name === name);
+    const running = list.filter((n) => n.task && n.task.active);
+    const need = list.filter((n) => n.needs).length;
+    const day = mapUi.digest ? mapUi.digest.projects.find((p) => p.name.toLowerCase() === name.toLowerCase()) : null;
+    const today = day ? [day.tasks.length ? day.tasks.length + (day.tasks.length === 1 ? " task" : " tasks") : "", day.commits.length ? day.commits.length + (day.commits.length === 1 ? " commit" : " commits") : "", tokens(day.tokens)].filter(Boolean).join(" · ") : "";
+    const toggle = () => { if (shut) delete mapUi.shut[name]; else mapUi.shut[name] = 1; keep.set("mapShut", mapUi.shut); render(true); };
+    const actions = () => menu(name, [
+      known ? { label: "New task here", tone: "go", run: () => { draft.cwd = known.path; go("new"); } } : null,
+      { label: running.length ? "Stop all " + running.length + " here" : "Nothing to stop here", tone: "no", off: !running.length, run: () => ask("Stop the " + running.length + (running.length === 1 ? " task" : " tasks") + " Switchyard started in " + name + "?", "Stop them", async () => { for (const n of running) await api("POST", `/tasks/${n.task.id}/cancel`, {}).catch(() => {}); toast("Stopping"); load(); }) },
+      { label: shut ? "Show its agents" : "Hide its agents", run: toggle }]);
+    const head = hold(el("div", { class: "proj" + (need ? " attn" : ""), role: "button", tabindex: 0, "aria-expanded": String(!shut), onclick: toggle },
+      svg(shut ? ICONS.right : ICONS.down), el("div", { class: "grow" }, el("div", { class: "t one" }, name),
+        el("div", { class: "m one" }, [busyOf(list) ? busyOf(list) + " working" : list.length + (list.length === 1 ? " agent" : " agents"), need ? need + (need === 1 ? " needs you" : " need you") : ""].filter(Boolean).join(" · ")),
+        today ? el("div", { class: "meta" }, el("span", null, "Today " + today)) : null),
+      el("button", { class: "dots", "aria-label": "What can be done in " + name, onclick: (e) => { e.stopPropagation(); actions(); } }, svg(ICONS.more))), actions);
+    return [head, shut ? null : branch(list, null)];
+  }));
+  return out;
 }
 
 // ---- one task ----
@@ -631,6 +839,35 @@ async function load() {
     if (!offline) { offline = true; signature = ""; if (state && !open) render(true); }
   }
 }
+// Pulling the page down from its top reads everything again.
+(() => {
+  const main = $("main");
+  let from = null;
+  let pull = 0;
+  const note = el("div", { class: "pull", "aria-hidden": "true" }, "Pull to refresh");
+  main.addEventListener("touchstart", (e) => { from = main.scrollTop <= 0 && !open && e.touches.length === 1 ? e.touches[0].clientY : null; pull = 0; }, { passive: true });
+  main.addEventListener("touchmove", (e) => {
+    if (from === null) return;
+    pull = e.touches[0].clientY - from;
+    if (pull < 12 || main.scrollTop > 0) { note.remove(); return; }
+    if (!note.isConnected) document.body.append(note);
+    note.textContent = pull > 96 ? "Let go to refresh" : "Pull to refresh";
+    note.style.opacity = String(Math.min(1, pull / 96));
+  }, { passive: true });
+  const end = async () => {
+    const go = from !== null && pull > 96 && main.scrollTop <= 0;
+    from = null;
+    if (!go) { note.remove(); return; }
+    note.textContent = "Refreshing…";
+    if (tab === "map") loadMapDigest(true);
+    await load();
+    signature = "";
+    render(true);
+    note.remove();
+  };
+  main.addEventListener("touchend", end);
+  main.addEventListener("touchcancel", () => { from = null; note.remove(); });
+})();
 load();
 setInterval(() => { if (!document.hidden) load(); }, 4000);
 document.addEventListener("visibilitychange", () => { if (!document.hidden) load(); });

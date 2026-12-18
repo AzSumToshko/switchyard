@@ -16,6 +16,23 @@ const steps = [
   { title: "Add the Export button to the members page", prompt: "Add an Export button to the members page toolbar that downloads the CSV from GET /export.", kind: "frontend", agent: "codex", after: [0] },
   { title: "Review both changes together", prompt: "Review the endpoint and the button as one change. Report bugs only.", kind: "review", agent: "auto", after: [0, 1] },
 ];
+// What the map is drawn from: an approval, two agents in one file, work stopped by a limit, work waiting to be applied, a plan, a watched session.
+const tasks: any[] = [
+  { id: "t1", title: "Add CSV export endpoint", status: "needs_approval", agent: "claude", kind: "backend", active: true, project: "opengym", manager: "you", createdAt: now - 14 * 60_000, startedAt: now - 14 * 60_000, lastAt: now - 20_000, ask: "Run: bun test api", askId: "a1", files: ["api/export.ts", "api/routes.ts"], tokens: 180_000 },
+  { id: "t2", title: "Export button on the members page", status: "running", agent: "codex", kind: "frontend", active: true, project: "opengym", manager: "you", createdAt: now - 9 * 60_000, startedAt: now - 9 * 60_000, lastAt: now - 5 * 60_000, files: ["api/routes.ts"], isolated: true },
+  { id: "t3", title: "Refactor the totals module", status: "done", agent: "claude", active: false, project: "Switchyard", manager: "you", createdAt: now - 50 * 60_000, endedAt: now - 30 * 60_000, limitHit: { at: now - 30 * 60_000 }, canResume: true, files: [] },
+  { id: "t4", title: "Tidy the README", status: "done", agent: "codex", active: false, project: "Switchyard", manager: "you", createdAt: now - 40 * 60_000, endedAt: now - 20 * 60_000, pending: true, isolated: true, files: ["README.md"] },
+  { id: "t5", title: "Schema migration", status: "running", agent: "claude", active: true, project: "opengym", manager: "you", createdAt: now - 3 * 60_000, startedAt: now - 3 * 60_000, lastAt: now - 4000, planId: "pd", files: [] },
+  { id: "t6", title: "Translate the strings", status: "done", agent: "codex", active: false, project: "opengym", manager: "you", createdAt: now - 3 * 3_600_000, endedAt: now - 2 * 3_600_000, files: [] },
+];
+const live: any[] = [
+  { id: "live:1", provider: "claude", kind: "session", title: "Checkout flow rewrite", state: "working", activity: "Edit cart.ts", project: "Switchyard", source: "editor", lastAt: now - 3000, tokens: 420_000, files: ["web/cart.ts"] },
+  { id: "live:2", provider: "claude", kind: "subagent", parentId: "live:1", title: "Independent review of the cart", state: "working", activity: "Read cart.test.ts", project: "Switchyard", source: "editor", startedAt: now - 6 * 60_000, lastAt: now - 2000, files: [] },
+];
+const usage = [{ provider: "claude", status: "ok", windows: [{ label: "5-hour", used: 0.91, exhaustsAt: now + 18 * 60_000 }] }, { provider: "codex", status: "ok", windows: [{ label: "5-hour", used: 0.3 }] }];
+const watches = new Set<string>(["live:1"]);
+const demoPlan = { id: "pd", goal: "Member export end to end", state: "running", project: "opengym", merged: 0, steps: [
+  { title: "Schema migration", state: "running", taskId: "t5", after: [] }, { title: "Backfill job", state: "waiting", after: [0] }, { title: "Review everything", state: "waiting", after: [0, 1] }] };
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 
 Bun.serve({
@@ -30,10 +47,21 @@ Bun.serve({
     if (path === "/api/state") {
       return json({
         agents: [{ id: "claude", label: "Claude", available: true }, { id: "codex", label: "Codex", available: true }], kinds: ["backend", "frontend", "review"], projects,
-        tasks: [], live: [], alerts: [], usage: [], plans, schedules,
+        tasks, live, alerts: [], usage, plans: [...plans, demoPlan], schedules, watches: [...watches],
+        collisions: [{ file: "api/routes.ts", agents: ["task:t1", "task:t2"] }],
       });
     }
-    if (path === "/api/digest") return json({ date: url.searchParams.get("date") ?? "", projects: [], totals: { sessions: 0, tasks: 0, commits: 0, tokens: 0 } });
+    if (path === "/api/digest") return json({ date: url.searchParams.get("date") ?? "", totals: { sessions: 1, tasks: 3, commits: 5, tokens: 1_900_000 }, projects: [
+      { name: "opengym", path: "C:\\work\\opengym", sessions: [{ provider: "claude", title: "Port the nutrition screens", prompts: 7, tokens: 610_000, lastAt: Date.now() - 50 * 60_000 }], tasks: [{}, {}, {}], commits: [{}, {}, {}, {}, {}], open: [], tokens: 1_900_000 }] });
+    if (path === "/api/watch" && post) { body.on ? watches.add(body.id) : watches.delete(body.id); return json({ ok: true }); }
+    const did = path.match(/^\/api\/tasks\/(\w+)\/(permission|cancel|resume)$/);
+    if (did && post) {
+      const task = tasks.find((t) => t.id === did[1]);
+      if (task && did[2] === "permission") { task.ask = undefined; task.status = "running"; }
+      if (task && did[2] === "cancel") { task.active = false; task.status = "cancelled"; task.endedAt = Date.now(); }
+      if (task && did[2] === "resume") { task.canResume = false; task.limitHit = undefined; task.active = true; task.status = "running"; }
+      return json({ ok: true });
+    }
     if (path === "/api/plans/draft" && post) {
       if (!String(body.goal ?? "").trim()) return json({ error: "Describe what you want built." }, 400);
       const id = `d${Date.now().toString(36)}`;

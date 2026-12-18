@@ -1,5 +1,41 @@
 # Changelog
 
+## 0.13.0
+
+The map is now a place to work from, on the computer and on the phone.
+
+- Act from the map. Right-click a card, or use the buttons that appear on it: allow or deny
+  what an agent asks, continue work a limit stopped, review and apply, stop, open in Zed, copy
+  the command that resumes a session. A project offers "New task here" and "Stop all here".
+  On the phone a long press on a card or a project opens the same list.
+- What needs you stands out: a strip above the map counts it, steps through it card by card,
+  and answers a permission request in place. On the phone those cards are pinned to the top.
+  Work that waits to be applied and two agents in one file count as needing you too.
+- Selecting a card opens a panel beside the map instead of a dialog: what it was asked, what
+  it is doing, its latest steps, the files it edited, tokens and times, with a box to send a
+  follow-up. Arrow keys move from agent to agent while it is open; Esc closes it.
+- Files and clashes: a card says how many files its agent edited, a red line joins two agents
+  that edited the same file and names it, and an agent working in its own copy is marked.
+- "Now / Last hour / Today" replaces "Show finished". Finished work and conversations that
+  are over stay as faded cards. Each project says what the day brought: tasks, commits, tokens.
+- Filter by what needs you, by what is working, by agent, or search by title, project or file.
+  A project can be folded away, shown alone, and moved earlier or later; the map remembers.
+- A running plan is a branch of its own with its steps in order, the ones not started yet
+  drawn dotted with an arrow from the step they wait for. A schedule due within a day is shown
+  where it will run.
+- Each agent's limit is shown above the map, and a card says so when its agent's limit will
+  run out within 45 minutes at the current pace.
+- Cards say how long an agent has been working, and turn amber when it has been quiet for
+  two minutes.
+- "Tell me when it stops" on an agent started outside Switchyard: one notification, on the
+  computer and the phone, when it finishes, waits for you, gets stuck or runs out of its
+  limit, whatever the notification settings say. A pause to wait for its own sub-agents does
+  not count as stopping.
+- Zoom with Ctrl and the wheel or the buttons, "Fit all", drag the background to move. Cards
+  slide to their new place instead of the whole map being redrawn.
+- Phone: the map is a tree with connecting lines, projects fold, and pulling down refreshes.
+- Today no longer lists Switchyard's own working copies (the planner's) as projects.
+
 ## 0.12.0
 
 - New app icon: two tracks that cross over, one handing off to the other. Drawn with Codex;
