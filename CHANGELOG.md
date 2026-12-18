@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.13.1
+
+- Icon polished: the amber track now visibly passes under the ivory one instead of ending in
+  two pointed stubs, the mark fills more of the tile, and the tile has a slight gradient.
+  Before and after are in `docs/audit/icons/v3/`.
+
 ## 0.13.0
 
 The map is now a place to work from, on the computer and on the phone.
