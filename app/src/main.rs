@@ -301,7 +301,7 @@ fn keep_updated(app: AppHandle) {
                 if !automatic {
                     if told != update.version {
                         told = update.version.clone();
-                        notify(&app, "Switchyard update available", &format!("Version {} is ready. Open Settings to install it.", update.version));
+                        notify(&app, "Switchyard update available", &format!("Version {} is ready. Open Switchyard to install it.", update.version));
                     }
                 } else if busy || in_use {
                     wait = Duration::from_secs(300);

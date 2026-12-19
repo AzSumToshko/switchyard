@@ -22,7 +22,7 @@ import { UsageService } from "./usage";
 const MAX_WAIT_MS = 15 * 60_000;
 const MAX_LOG_BYTES = 2 * 1024 * 1024;
 const MAX_BODY_BYTES = 2 * 1024 * 1024;
-export const VERSION = "0.14.0";
+export const VERSION = "0.14.1";
 
 /** Keeps one previous log and starts a fresh one, so the log cannot grow without bound. */
 function rotateLog(): void {
@@ -244,6 +244,14 @@ function serve(): void {
   );
   const label = (id: string) => hub.getConfig().agents[id]?.label ?? id;
   const notify = (title: string, text: string) => push(hub.getConfig().notify_url, title, text, { click: remote.opensApp ? "switchyard://open" : remote.status.url, token: hub.getConfig().notify_token });
+  // A phone whose app is older than the one this computer carries is told once, soon after a start
+  // (an update of the computer is what brings a newer app) and whenever it shows up later.
+  const tellPhones = () => {
+    const news = remote.appNews();
+    if (news) void notify("Switchyard app update", `Version ${news.version} of the Android app is ready. Open Switchyard on the phone to get it.`);
+  };
+  const tellSoon = setTimeout(tellPhones, 30_000);
+  const tellTimer = setInterval(tellPhones, 30 * 60_000);
   hub.onEvent = ({ type, task, text }) => {
     const title = type === "needs_approval" ? `${label(task.agent)} needs your approval` : type === "pipeline" ? `Loop ended: ${task.title}` : `${label(task.agent)} ${task.status === "done" ? "finished" : "failed"}: ${task.title}`;
     void notify(title, type === "needs_approval" ? `${task.title}\n${text}` : text);
@@ -264,6 +272,8 @@ function serve(): void {
 
   const stop = () => {
     clearInterval(watchTimer);
+    clearTimeout(tellSoon);
+    clearInterval(tellTimer);
     usage.stop();
     insights.stop();
     scheduler.stop();

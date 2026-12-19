@@ -1313,6 +1313,49 @@ bridge.subscribe(onState, (message) => {
   renderSidebar();
 });
 bridge.listen("navigate", navigate);
+
+// ---------------- a newer version ----------------
+
+/**
+ * Opening the window is when a newer version is offered: a dialog with what changed and a button
+ * that installs it. "Later" holds for a day; the automatic install still happens once the window
+ * is closed and nothing is running.
+ */
+async function offerUpdate() {
+  if (document.querySelector(".overlay")) return;
+  let update = null;
+  try { update = await bridge.invoke("update_check"); } catch { return; }
+  if (!update || document.querySelector(".overlay")) return;
+  const later = store.get("updateLater", null);
+  if (later?.version === update.version && Date.now() - later.at < 86_400_000) return;
+  const notes = String(update.notes ?? "").split("\n").map((line) => line.trim()).filter(Boolean).slice(0, 4).join(" ").slice(0, 320);
+  const working = state.tasks.filter((task) => ["queued", "running", "needs_approval"].includes(task.status)).length;
+  const status = h("p", { class: "muted" }, working
+    ? `${working === 1 ? "A task is" : `${working} tasks are`} still running. Update when ${working === 1 ? "it has" : "they have"} finished.`
+    : "It takes a moment, and Switchyard restarts by itself when it is done.");
+  const { overlay } = openDialog((close) => {
+    const wait = h("button", { onclick: () => { store.set("updateLater", { version: update.version, at: Date.now() }); close(); } }, "Later");
+    const install = h("button", { class: "primary", id: "update-yes", onclick: async () => {
+      install.disabled = wait.disabled = true;
+      status.textContent = "Downloading and installing. Switchyard restarts when it is done.";
+      try {
+        await bridge.invoke("update_install");
+      } catch (err) {
+        status.textContent = String(err?.message ?? err);
+        install.disabled = wait.disabled = false;
+      }
+    } }, "Update now");
+    return [
+      h("div", { class: "dialog-body" }, h("h1", { id: "dialog-title" }, `Version ${update.version} is available`),
+        h("p", { class: "muted" }, `You have ${update.current}.${notes ? ` ${notes}` : ""}`), status),
+      h("div", { class: "dialog-foot" }, h("span", { class: "grow" }), wait, install),
+    ];
+  }, "confirm");
+  overlay.querySelector("#update-yes").focus();
+}
+setTimeout(() => void offerUpdate(), 2500);
+setInterval(() => void offerUpdate(), 4 * 3600_000);
+
 setInterval(() => { if (state.selectedId && state.view === "tasks") void refreshDetail(); }, 1000);
 // Relative times ("5m ago") go stale without a periodic redraw.
 setInterval(() => { treeSignature = ""; renderTree(); }, 60_000);

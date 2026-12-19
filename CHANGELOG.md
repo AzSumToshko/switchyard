@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.14.1
+
+- Opening Switchyard on the computer now offers a newer version in a dialog, with "Update now"
+  and "Later". The automatic install is unchanged.
+- Opening the Android app does the same when the computer carries a newer app, and the phone
+  gets a notification about it once. The card on Now stays until the app is updated.
+- A new icon in black and white: a white track crossing a grey one on a black tile.
+
 ## 0.14.0
 
 Switchyard now keeps itself current, on the computer and on the phone.

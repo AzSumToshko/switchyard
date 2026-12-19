@@ -273,6 +273,25 @@ function updateCard() {
     el("div", { class: "m" }, "Your browser downloads it. Open the file when it is done and choose Update."),
     el("div", { class: "btns" }, el("button", { class: "b go", onclick: () => shell.getUpdate() }, "Get the update")));
 }
+/** Asks once on opening the app, and again a day after "Later"; the card on Now stays either way. */
+function updatePrompt() {
+  const offered = state.app;
+  if (!shell || !offered || offered.code <= appCode || document.hidden || document.querySelector(".ask")) return;
+  if (open && FORMS.has(open.kind)) return;
+  const later = keep.get("appLater", null);
+  if (later && later.code === offered.code && Date.now() - later.at < 86400000) return;
+  const close = () => { keep.set("appLater", { code: offered.code, at: Date.now() }); box.remove(); };
+  const first = el("button", { class: "b", onclick: close }, appCode ? "Later" : "OK");
+  const box = el("div", { class: "ask", role: "alertdialog", "aria-modal": "true", "aria-label": "App update" },
+    el("div", { class: "card" },
+      el("div", { class: "t" }, appCode ? "Update available" : "This app needs replacing once"),
+      el("div", { class: "m", style: { marginTop: "6px" } }, appCode
+        ? "Version " + offered.version + " of the Switchyard app is ready. Your browser downloads it; open the file when it is done and choose Update."
+        : "Remove it from the phone, then open " + location.origin + "/app.apk in the browser and install version " + offered.version + ". Pair again afterwards."),
+      el("div", { class: "btns" }, first, appCode ? el("button", { class: "b go", onclick: () => { close(); shell.getUpdate(); } }, "Update now") : null)));
+  document.body.append(box);
+  first.focus();
+}
 function appCheck() {
   // Tell the computer once that this phone uses the app, so its notifications open the app.
   if (!shell || !appCode || reported) return;
@@ -860,6 +879,7 @@ async function load() {
     $("status").className = "pill";
     if (offline) { offline = false; signature = ""; }
     appCheck();
+    updatePrompt();
     if (!open || !FORMS.has(open.kind)) render();
     void pollDraft();
   } catch (err) {

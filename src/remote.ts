@@ -156,6 +156,8 @@ interface Session {
   createdAt: number;
   /** The version code of the Android app this phone uses, when it uses the app and not a browser. */
   app?: number;
+  /** The newest app version this phone was sent a notification about. */
+  told?: number;
 }
 
 export class Remote {
@@ -189,6 +191,19 @@ export class Remote {
     if (!session || typeof code !== "number" || !Number.isInteger(code) || code <= 0 || code >= 10_000_000 || session.app === code) return;
     session.app = code;
     writeJson(SESSIONS_PATH, { sessions: this.sessions }, { mode: 0o600 });
+  }
+
+  /**
+   * The Android app this computer carries, when a paired phone runs an older one and has not been
+   * told yet. Asking counts as telling: the caller sends the notification.
+   */
+  appNews(offered: { version: string; code: number } | undefined = androidApp()): { version: string; code: number } | undefined {
+    if (!offered) return undefined;
+    const behind = this.sessions.filter((session) => session.app && session.app < offered.code && (session.told ?? 0) < offered.code);
+    if (!behind.length) return undefined;
+    for (const session of behind) session.told = offered.code;
+    writeJson(SESSIONS_PATH, { sessions: this.sessions }, { mode: 0o600 });
+    return { version: offered.version, code: offered.code };
   }
 
   /** How many phones are paired. */

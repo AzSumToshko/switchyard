@@ -4,6 +4,10 @@
 
 Writes the desktop icon (PNG and ICO), the tray icon, the Android launcher icons and, when a
 single-colour SVG is given, the logo the interface draws beside its name.
+
+Android 8 and later draw the launcher icon from the vectors in mobile/app/src/main/res/drawable
+(ic_launcher_background, _foreground, _monochrome), which carry the same mark and are edited by
+hand; the PNG sizes written here are for anything older.
 """
 
 import shutil

@@ -187,6 +187,24 @@ describe("the Android app", () => {
   });
 });
 
+describe("telling a phone about a newer app", () => {
+  test("only a phone on an older app is told, and only once for each version", () => {
+    const phone = remote();
+    const offered = { path: "x", version: "0.15.0", code: 1500 };
+    expect(phone.appNews(offered)).toBeUndefined();
+    const first = phone.redeem(phone.pair().code) as { token: string };
+    // A phone that opens the page in a browser has no app to update.
+    expect(phone.appNews(offered)).toBeUndefined();
+    phone.usesApp(first.token, 1400);
+    expect(phone.appNews(undefined)).toBeUndefined();
+    expect(phone.appNews(offered)).toEqual({ version: "0.15.0", code: 1500 });
+    expect(phone.appNews(offered)).toBeUndefined();
+    expect(phone.appNews({ ...offered, version: "0.16.0", code: 1600 })).toEqual({ version: "0.16.0", code: 1600 });
+    phone.usesApp(first.token, 1600);
+    expect(phone.appNews({ ...offered, version: "0.16.0", code: 1600 })).toBeUndefined();
+  });
+});
+
 describe("git output does not depend on the user's settings", () => {
   test("isolated work applies with diff.noprefix and an external diff tool configured", async () => {
     const repo = newRepo();
