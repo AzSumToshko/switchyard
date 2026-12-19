@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.14.2
+
+- After an update the desktop app could show "not connected" for up to a minute: two copies of
+  the service started at once, and the one that stepped aside took the address file with it.
+  The one that stays now writes it again.
+
 ## 0.14.1
 
 - Opening Switchyard on the computer now offers a newer version in a dialog, with "Update now"

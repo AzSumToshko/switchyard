@@ -22,7 +22,7 @@ import { UsageService } from "./usage";
 const MAX_WAIT_MS = 15 * 60_000;
 const MAX_LOG_BYTES = 2 * 1024 * 1024;
 const MAX_BODY_BYTES = 2 * 1024 * 1024;
-export const VERSION = "0.14.1";
+export const VERSION = "0.14.2";
 
 /** Keeps one previous log and starts a fresh one, so the log cannot grow without bound. */
 function rotateLog(): void {
@@ -500,7 +500,8 @@ function serve(): void {
     }
   }
 
-  writeJson(DAEMON_INFO_PATH, { port: server.port, token, pid: process.pid, version: VERSION }, { mode: 0o600 });
+  const announce = () => writeJson(DAEMON_INFO_PATH, { port: server.port, token, pid: process.pid, version: VERSION }, { mode: 0o600 });
+  announce();
   // Only now is this the one daemon: a second instance must not query the vendors before stepping aside.
   usage.start();
   insights.start();
@@ -527,6 +528,24 @@ function serve(): void {
     } else if (holder !== process.pid) {
       console.error(`[${stamp()}] daemon ${holder} holds the lock now; this one (pid ${process.pid}) stops`);
       stop();
+    }
+    // Two daemons started at the same moment both write their address; the one that then steps
+    // aside may have written last and takes the file with it. The holder puts its own back.
+    if (holder === process.pid) {
+      let named: number | undefined;
+      try {
+        named = Number(JSON.parse(readFileSync(DAEMON_INFO_PATH, "utf8")).pid);
+      } catch {
+        named = undefined;
+      }
+      if (named !== process.pid) {
+        try {
+          announce();
+          console.error(`[${stamp()}] the daemon's address file named ${named ?? "nobody"}; written again`);
+        } catch {
+          // try again on the next look
+        }
+      }
     }
     // The phone page could not start (its port was still held a moment ago): keep trying.
     if (hub.getConfig().remote.enabled && !remote.status.url && tailscaleAddress()) remote.apply(hub.getConfig());
