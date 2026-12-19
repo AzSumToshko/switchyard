@@ -281,12 +281,15 @@ function layoutProject(project, available = 1200) {
   const fits = Math.max(1, Math.floor((available - 80) / (CARD_W + 2 * MAP_INDENT + 48)));
   const count = Math.max(1, Math.min(roots.length, fits, Math.ceil(total / MAP_COLUMN_ROWS)));
   const columns = Array.from({ length: count }, () => ({ roots: [], rows: 0, depth: 0 }));
-  for (const root of roots) {
+  // The largest branches are dealt out first, which keeps the columns close to the same length.
+  for (const root of [...roots].sort((a, b) => rows(b.id) - rows(a.id))) {
     const column = columns.reduce((best, one) => (one.rows < best.rows ? one : best));
     column.roots.push(root);
     column.rows += rows(root.id);
     column.depth = Math.max(column.depth, depth(root.id));
   }
+  // Within a column the order stays the usual one: what is alive first.
+  for (const column of columns) column.roots.sort((a, b) => roots.indexOf(a) - roots.indexOf(b));
   const GAP = 40;
   // A column is as wide as its deepest branch; a clash's file name is written to the right of it.
   for (const column of columns) column.width = 16 + CARD_W + column.depth * MAP_INDENT + (column.roots.some(function clash(node) { return node.clash || (children.get(node.id) ?? []).some(clash); }) ? 104 : 0);
