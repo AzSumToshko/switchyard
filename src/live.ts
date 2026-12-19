@@ -8,6 +8,7 @@
 // every few seconds. Nothing is written and nothing leaves the machine.
 import { open, readFile, readdir, stat } from "node:fs/promises";
 import { homedir } from "node:os";
+import { StringDecoder } from "node:string_decoder";
 import { basename, join } from "node:path";
 import { projectRoot } from "./roots";
 
@@ -53,6 +54,8 @@ export interface LiveAgent {
   source: "editor" | "terminal" | "switchyard" | "desktop";
   /** Kind of sub-agent, as the tool names it. */
   role?: string;
+  /** The file the tool writes this agent's conversation to. Not sent to the windows. */
+  log?: string;
   /** The Switchyard task this session belongs to, when Switchyard started it. */
   taskId?: string;
   /** The project's name as the user knows it. */
@@ -354,7 +357,7 @@ async function claudeAgents(now: number, root: string): Promise<LiveAgent[]> {
         const limited = state.state === "limited";
         if (finished && now - subLast > DONE_KEPT_MS) continue;
         children.push({
-          id: `${id}/${agentId}`, provider: "claude", kind: "subagent", parentId: id, sessionId,
+          id: `${id}/${agentId}`, provider: "claude", kind: "subagent", parentId: id, sessionId, log: subPath,
           cwd: meta.worktreePath ?? state.cwd ?? cwd, project: projectRoot(cwd),
           title: short(meta.description, 90) || "Sub-agent",
           state: finished ? "done" : limited ? "limited" : settle("working", subLast, now), note: state.note,
@@ -367,7 +370,7 @@ async function claudeAgents(now: number, root: string): Promise<LiveAgent[]> {
         });
       }
       out.push({
-        id, provider: "claude", kind: "session", sessionId, cwd, project: projectRoot(cwd),
+        id, provider: "claude", kind: "session", sessionId, log: path, cwd, project: projectRoot(cwd),
         title: seen.title ?? seen.prompt ?? "Claude session", prompt: seen.prompt,
         // A session that is quiet because its sub-agents are busy is not stuck: their activity counts as its own.
         // Nor is one that is quiet because it waits for a command it left running.
@@ -413,7 +416,7 @@ async function codexAgents(now: number, root: string): Promise<LiveAgent[]> {
       const originator = String(meta.originator ?? "").toLowerCase();
       out.push({
         id: `codex:${meta.id}`, provider: "codex", kind: parent ? "subagent" : "session", parentId: parent ? `codex:${parent}` : undefined,
-        sessionId: meta.id, cwd, project: projectRoot(cwd), title: short(meta.agent_nickname, 90) || "Codex session",
+        sessionId: meta.id, log: path, cwd, project: projectRoot(cwd), title: short(meta.agent_nickname, 90) || "Codex session",
         state: settle(seen.state, lastAt, now), note: seen.note, activity: seen.state === "working" ? seen.activity : undefined,
         startedAt: Date.parse(meta.timestamp) || info.birthtimeMs || undefined, lastAt, model: seen.model, branch: meta.git?.branch,
         source: originator === "switchyard" ? "switchyard" : originator.includes("desktop") ? "desktop" : originator.includes("cli") || originator.includes("tui") ? "terminal" : "editor",
@@ -445,6 +448,102 @@ export async function scanLive(options: LiveOptions = {}): Promise<LiveAgent[]> 
 }
 
 /** Keeps a recent scan at hand, so many readers cost one scan. */
+// ---- who delegated a task ----
+// A task that an agent delegated through Switchyard's tools names the kind of agent, not which of
+// its sessions. The session's own log does: it holds the call, and the answer with the task's id.
+
+/** One call of Switchyard's "delegate" tool, as a conversation log records it. */
+export interface Delegation {
+  /** The tool's id for the call, which its answer refers to. */
+  call: string;
+  at: number;
+  /** What the worker was asked. */
+  prompt: string;
+  /** What came back: it names the task that was made. Missing while the call is still waiting. */
+  result?: string;
+}
+
+const DELEGATE = /(^|[_.:/-])delegate$/i;
+const textOf = (content: any): string => (typeof content === "string" ? content : Array.isArray(content) ? content.map((part) => (typeof part === "string" ? part : part?.text ?? "")).join("\n") : content?.text ?? "");
+
+/** Adds to `into` the delegations these lines of a Claude or Codex log hold, and the answers to ones already known. */
+export function readDelegations(lines: string[], into: Map<string, Delegation> = new Map()): Map<string, Delegation> {
+  for (const line of lines) {
+    // Most lines are neither; parsing only the ones that can be keeps a long log quick to read.
+    if (!line.includes("delegate") && ![...into.values()].some((known) => known.result === undefined && line.includes(known.call))) continue;
+    const entry = parse(line);
+    if (!entry) continue;
+    const at = Date.parse(entry.timestamp) || 0;
+    for (const part of Array.isArray(entry.message?.content) ? entry.message.content : []) {
+      if (part?.type === "tool_use" && typeof part.id === "string" && DELEGATE.test(String(part.name)) && typeof part.input?.task === "string") into.set(part.id, { call: part.id, at, prompt: part.input.task });
+      else if (part?.type === "tool_result" && into.has(part.tool_use_id)) into.get(part.tool_use_id)!.result = textOf(part.content);
+    }
+    const payload = entry.payload;
+    if (entry.type !== "response_item" || !payload) continue;
+    const call = payload.call_id ?? payload.id;
+    if (typeof call !== "string") continue;
+    if ((payload.type === "function_call" || payload.type === "custom_tool_call" || payload.type === "mcp_tool_call") && DELEGATE.test(String(payload.name ?? payload.tool))) {
+      let input: any = payload.arguments ?? payload.input;
+      if (typeof input === "string") input = parse(input);
+      if (typeof input?.task === "string") into.set(call, { call, at, prompt: input.task });
+    } else if (/output|result/.test(String(payload.type)) && into.has(call)) {
+      into.get(call)!.result = textOf(payload.output ?? payload.result ?? payload.content);
+    }
+  }
+  return into;
+}
+
+/** Which of these delegations made the task: the one whose answer names it, or one still waiting that asked for exactly this. */
+export function delegationOf(task: { id: string; prompt: string; createdAt: number }, found: Iterable<Delegation>): Delegation | undefined {
+  let waiting: Delegation | undefined;
+  for (const one of found) {
+    if (one.result !== undefined) {
+      if (new RegExp(`\\b${task.id}\\b`).test(one.result)) return one;
+    } else if (one.prompt === task.prompt && one.at <= task.createdAt + 5000 && task.createdAt - one.at < 30 * 60_000 && (!waiting || one.at > waiting.at)) {
+      waiting = one;
+    }
+  }
+  return waiting;
+}
+
+/** Reads logs for delegations, each log only as far as it has grown since the last look. */
+export class DelegationReader {
+  private logs = new Map<string, { offset: number; rest: string; found: Map<string, Delegation> }>();
+
+  async read(path: string): Promise<Delegation[]> {
+    const info = await stat(path).catch(() => undefined);
+    if (!info) return [];
+    let log = this.logs.get(path);
+    // A log that shrank was replaced: start over.
+    if (!log || info.size < log.offset) this.logs.set(path, (log = { offset: 0, rest: "", found: new Map() }));
+    if (info.size > log.offset) {
+      const handle = await open(path, "r");
+      try {
+        const buffer = Buffer.alloc(Math.min(info.size - log.offset, 8 * 1024 * 1024));
+        // A read can end in the middle of a character; the decoder holds the piece until the rest arrives.
+        const decoder = new StringDecoder("utf8");
+        while (log.offset < info.size) {
+          const { bytesRead } = await handle.read(buffer, 0, Math.min(buffer.length, info.size - log.offset), log.offset);
+          if (!bytesRead) break;
+          log.offset += bytesRead;
+          const lines = (log.rest + decoder.write(buffer.subarray(0, bytesRead))).split("\n");
+          // The last piece is a line still being written, or one cut by the end of this read.
+          log.rest = lines.pop() ?? "";
+          readDelegations(lines, log.found);
+        }
+      } finally {
+        await handle.close();
+      }
+    }
+    return [...log.found.values()];
+  }
+
+  /** Forgets logs that are no longer of interest. */
+  keep(paths: Set<string>): void {
+    for (const path of this.logs.keys()) if (!paths.has(path)) this.logs.delete(path);
+  }
+}
+
 export class LiveService {
   private cache: { at: number; agents: LiveAgent[] } = { at: 0, agents: [] };
   private running?: Promise<LiveAgent[]>;

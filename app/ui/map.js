@@ -1,6 +1,6 @@
 // The map: every agent that is working, drawn around the project it works on.
-// A project sits in the middle; the agents working on it directly branch off to either side, and
-// the agents those agents started branch off further out, next to the one that started them.
+// A project sits on top; the agents working on it directly hang below it, and the agents those
+// agents started hang below them, one step further in, like the roots of a tree.
 // It shows Switchyard's own tasks and agents found running outside it (see src/live.ts) alike,
 // and it is a place to work from: every card can be acted on, and what needs the user stands out.
 
@@ -121,16 +121,17 @@ function mapModel() {
       node.projectName = nodes.get(node.parent).projectName;
     }
   }
-  // A task an agent delegated from outside (say Claude in Zed, through the tools) names the agent
-  // but not the session. The session of that agent working on the same project is its parent.
-  const sessions = [...nodes.values()].filter((node) => node.agent?.kind === "session");
+  // A task an agent delegated through the tools hangs under the session that delegated it. The
+  // service reads which one it was from that session's own log; nothing is guessed here. When that
+  // session is gone the task stands on its own under the project.
   for (const node of nodes.values()) {
-    if (!node.task || node.parent || !node.manager || node.manager === "you" || node.manager === "schedule") continue;
-    const from = sessions.filter((s) => s.provider === node.manager && pathKey(s.project) === pathKey(node.project)).sort((a, b) => b.lastAt - a.lastAt)[0];
-    if (from) {
-      node.parent = from.id;
-      node.inferred = true;
-    }
+    const from = node.task?.managerSession;
+    if (!from || node.parent) continue;
+    const session = from.split("/")[0];
+    const parent = [alias.get(from) ?? from, alias.get(session) ?? session].find((id) => id !== node.id && nodes.has(id));
+    if (!parent) continue;
+    node.parent = parent;
+    node.delegated = Boolean(nodes.get(parent).agent);
   }
 
   // A plan is drawn as a card of its own with its steps behind it, the ones not started yet included.
@@ -248,14 +249,20 @@ function filterMap(model) {
   return out;
 }
 
+const MAP_INDENT = 28;
+const MAP_ROW = CARD_H + 12;
+/** How far below the project its first agents start: room for the lines to fan out. */
+const MAP_DROP = 44;
+/** Rows a column may hold before a project's agents are spread over one more column. */
+const MAP_COLUMN_ROWS = 9;
+
 /**
- * Places one project's agents around it like a mind map: the project in the middle, the agents
- * working on it directly in a column on either side, and the agents those started in further
- * columns outward. Every agent gets a row of its own, so cards never overlap however many there are.
+ * Places one project's agents below it like the roots of a tree: the project on top, the agents
+ * working on it directly underneath, and the agents those started below them, one step further
+ * in. Every agent has a row of its own, so cards never overlap however many there are. A project
+ * with many agents is spread over a few columns, each hanging from the project by its own line.
  */
-function layoutProject(project) {
-  const GAP_X = 56;
-  const ROW = CARD_H + 16;
+function layoutProject(project, available = 1200) {
   const children = new Map();
   for (const node of project.nodes) {
     const parent = node.parent && project.nodes.some((other) => other.id === node.parent) ? node.parent : "hub";
@@ -264,43 +271,80 @@ function layoutProject(project) {
   // What is alive comes first, what is over or yet to come after it; a plan's steps keep their order.
   const weight = (node) => (BUSY.has(node.state) || node.needs ? 0 : node.ghost ? 2 : node.past ? 3 : 1);
   for (const list of children.values()) list.sort((a, b) => weight(a) - weight(b) || (a.tag?.startsWith("step") && b.tag?.startsWith("step") ? a.tag.localeCompare(b.tag, undefined, { numeric: true }) : a.title.localeCompare(b.title)));
-  const rows = (id) => Math.max(1, (children.get(id) ?? []).reduce((sum, child) => sum + rows(child.id), 0));
+  const rows = (id) => 1 + (children.get(id) ?? []).reduce((sum, child) => sum + rows(child.id), 0);
+  const depth = (id) => 1 + Math.max(-1, ...(children.get(id) ?? []).map((child) => depth(child.id)));
 
-  // The busiest branches go first, each to the side that is shorter so far, so the two sides balance.
-  const sides = { 1: [], [-1]: [] };
-  const height = { 1: 0, [-1]: 0 };
-  for (const node of [...(children.get("hub") ?? [])].sort((a, b) => rows(b.id) - rows(a.id))) {
-    const side = height[1] <= height[-1] ? 1 : -1;
-    sides[side].push(node);
-    height[side] += rows(node.id);
+  // Each agent that works on the project directly is a root with everything it started below it.
+  // The roots fill as few columns as keep a column readable, each going to the shortest so far.
+  const roots = children.get("hub") ?? [];
+  const total = roots.reduce((sum, root) => sum + rows(root.id), 0);
+  const fits = Math.max(1, Math.floor((available - 80) / (CARD_W + 2 * MAP_INDENT + 48)));
+  const count = Math.max(1, Math.min(roots.length, fits, Math.ceil(total / MAP_COLUMN_ROWS)));
+  const columns = Array.from({ length: count }, () => ({ roots: [], rows: 0, depth: 0 }));
+  for (const root of roots) {
+    const column = columns.reduce((best, one) => (one.rows < best.rows ? one : best));
+    column.roots.push(root);
+    column.rows += rows(root.id);
+    column.depth = Math.max(column.depth, depth(root.id));
   }
+  const GAP = 40;
+  // A column is as wide as its deepest branch; a clash's file name is written to the right of it.
+  for (const column of columns) column.width = 16 + CARD_W + column.depth * MAP_INDENT + (column.roots.some(function clash(node) { return node.clash || (children.get(node.id) ?? []).some(clash); }) ? 104 : 0);
+  const width = columns.reduce((sum, column) => sum + column.width, 0) + GAP * (columns.length - 1);
+
   const placed = [];
   const edges = [];
-  const place = (node, side, depth, top, from) => {
-    const span = rows(node.id) * ROW;
-    const x = side * (HUB_W / 2 + GAP_X + CARD_W / 2 + depth * (CARD_W + GAP_X));
-    const y = top + span / 2;
-    placed.push({ node, x, y });
-    // The line leaves the side of the parent that faces outward and arrives at the side of the card that faces the project.
-    edges.push({ node, x1: from.x + side * from.half, y1: from.y, x2: x - side * (CARD_W / 2), y2: y });
-    let at = top;
-    for (const child of children.get(node.id) ?? []) {
-      place(child, side, depth + 1, at, { x, y, half: CARD_W / 2 });
-      at += rows(child.id) * ROW;
-    }
-  };
-  for (const side of [1, -1]) {
-    let at = -(height[side] * ROW) / 2;
-    for (const node of sides[side]) {
-      place(node, side, 0, at, { x: 0, y: 0, half: HUB_W / 2 });
-      at += rows(node.id) * ROW;
-    }
-  }
-  // A card in a clash has the file's name beside it, on its outer side; that needs room too.
-  const xs = [-HUB_W / 2, HUB_W / 2, ...placed.flatMap((item) => [item.x - CARD_W / 2 - (item.node.clash && item.x < 0 ? 104 : 0), item.x + CARD_W / 2 + (item.node.clash && item.x > 0 ? 104 : 0)])];
-  const ys = [-HUB_H / 2, HUB_H / 2, ...placed.flatMap((item) => [item.y - CARD_H / 2, item.y + CARD_H / 2])];
-  const box = { left: Math.min(...xs), right: Math.max(...xs), top: Math.min(...ys), bottom: Math.max(...ys) };
+  const top = HUB_H / 2 + MAP_DROP;
+  // One column hangs straight down from the project's lower left, like a folder's contents; several are centred under it.
+  const single = columns.length === 1;
+  let left = single ? -HUB_W / 2 + 32 : -width / 2;
+  const first = left;
+  columns.forEach((column, index) => {
+    // The line every root of this column hangs from. It leaves the project's lower edge, spread along it.
+    const trunk = left + 6;
+    // Several columns leave the project side by side and turn towards their own; the outer ones turn first, so no two lines cross.
+    const start = { x: single ? trunk : ((index + 0.5) / columns.length - 0.5) * (HUB_W - 96), y: HUB_H / 2, turn: 12 + Math.min(index, columns.length - 1 - index) * 7 };
+    let y = top;
+    // Brothers share the line they hang from. Each one's piece of it runs from the brother above
+    // (or from whoever started them) down to its own card, so no two pieces lie on top of each other;
+    // a piece counts as busy when anything further down it is working.
+    const hang = (list, level, from) => {
+      let above = null;
+      list.forEach((node, i) => {
+        const x = left + 16 + level * MAP_INDENT + CARD_W / 2;
+        const at = { x, y: y + CARD_H / 2 };
+        placed.push({ node, x, y: at.y, column: index });
+        edges.push({ node, trunk: from.trunk, start: above ?? from, swing: !above && from.hub, to: { x: x - CARD_W / 2, y: at.y }, busy: list.slice(i).some((later) => BUSY.has(later.state)) });
+        above = { x: from.trunk, y: at.y - 8 };
+        y += MAP_ROW;
+        // Its own agents hang from a line that drops from its lower edge, a little in from its left.
+        const drop = x - CARD_W / 2 + 12;
+        hang(children.get(node.id) ?? [], level + 1, { trunk: drop, x: drop, y: at.y + CARD_H / 2 });
+        if (!level) y += 8;
+      });
+    };
+    hang(column.roots, 0, { trunk, ...start, hub: true });
+    column.bottom = y - 8 - (MAP_ROW - CARD_H);
+    left += column.width + GAP;
+  });
+  const bottom = Math.max(HUB_H / 2, ...columns.map((column) => column.bottom ?? 0));
+  const box = { left: Math.min(-HUB_W / 2, first), right: Math.max(HUB_W / 2, first + width), top: -HUB_H / 2, bottom };
   return { project, placed, edges, box, width: box.right - box.left, height: box.bottom - box.top };
+}
+
+/** One agent's piece of the line it hangs from: down the trunk, then a rounded turn into the card's left edge. */
+function edgePath(cx, cy, edge) {
+  const r = 8;
+  const [tx, ty] = [cx + edge.to.x, cy + edge.to.y];
+  const trunk = cx + edge.trunk;
+  const [sx, sy] = [cx + edge.start.x, cy + edge.start.y];
+  const turn = `V${ty - r} Q${trunk},${ty} ${trunk + r},${ty} H${tx}`;
+  if (!edge.swing) return `M${sx},${sy} ${turn}`;
+  // From the project the line first runs out to its column: down a little, across, and down again.
+  if (Math.abs(trunk - sx) < 2 * r) return `M${trunk},${sy} ${turn}`;
+  const across = sy + edge.start.turn;
+  const way = trunk < sx ? -1 : 1;
+  return `M${sx},${sy} V${across - r} Q${sx},${across} ${sx + way * r},${across} H${trunk - way * r} Q${trunk},${across} ${trunk},${across + r} ${turn}`;
 }
 
 /** Lays the projects out next to one another, wrapping to the width that is there. */
@@ -327,7 +371,8 @@ function packProjects(layouts, available) {
     for (const layout of row) {
       // Where the project's own centre lands on the canvas.
       layout.cx = x - layout.box.left;
-      layout.cy = y + (rowHeight - layout.height) / 2 - layout.box.top;
+      // Trees hang from the same height, however long each one is.
+      layout.cy = y - layout.box.top;
       x += layout.width + gap;
     }
     width = Math.max(width, x - gap + 40);
@@ -587,7 +632,7 @@ function renderMap(force = false) {
         : h("button", { class: "primary", onclick: () => navigate("new") }, icon("plus"), "New task"))));
   }
 
-  const layouts = projects.map(layoutProject);
+  const layouts = projects.map((project) => layoutProject(project, body.clientWidth));
   const natural = Math.max(...layouts.map((layout) => layout.width)) + 80;
   // Left alone, the map is never drawn so small that its text falls under the 11px floor; a map wider than that scrolls.
   const scale = mapView.zoom || Math.max(0.85, Math.min(1, body.clientWidth / natural));
@@ -615,11 +660,8 @@ function renderMap(force = false) {
     const { cx, cy, project } = layout;
     for (const edge of layout.edges) {
       const node = edge.node;
-      // A gentle S-curve: level where it leaves and where it arrives, so lines into one column do not cross.
-      const [x1, y1, x2, y2] = [cx + edge.x1, cy + edge.y1, cx + edge.x2, cy + edge.y2];
-      const bend = (x2 - x1) / 2;
-      lines.push(h("path", { svg: true, d: `M${x1},${y1} C${x1 + bend},${y1} ${x2 - bend},${y2} ${x2},${y2}`, fill: "none",
-        class: `map-edge ${BUSY.has(node.state) ? "busy" : ""} ${node.agent || node.inferred || node.ghost ? "outside" : ""} ${node.past ? "past" : ""}` }));
+      lines.push(h("path", { svg: true, d: edgePath(cx, cy, edge), fill: "none",
+        class: `map-edge ${edge.busy ? "busy" : ""} ${node.agent || node.delegated || node.ghost ? "outside" : ""} ${node.past && !edge.busy ? "past" : ""}` }));
     }
     const hubKey = `hub:${project.key}`;
     const working = project.all.filter((node) => BUSY.has(node.state)).length;
@@ -639,7 +681,7 @@ function renderMap(force = false) {
       quickBar(projectActions(project), hub));
     at.set(hubKey, { x: cx, y: cy });
 
-    for (const { node, x, y } of layout.placed) {
+    for (const { node, x, y, column } of layout.placed) {
       const meta = MAP_STATE[node.state] ?? MAP_STATE.waiting;
       const actions = nodeActions(node);
       const quiet = (node.state === "working" || node.state === "asking") && node.lastAt && now - node.lastAt > MAP_QUIET_MS && !node.plan;
@@ -666,16 +708,20 @@ function renderMap(force = false) {
             soon ? h("span", { class: "map-chip warn" }, icon("alert", 12)) : null,
             node.watched ? h("span", { class: "map-chip" }, icon("bell", 12)) : null)),
         quickBar(actions, card));
-      at.set(node.id, { x: cx + x, y: cy + y, side: x < 0 ? -1 : 1 });
+      at.set(node.id, { x: cx + x, y: cy + y, column: `${project.key}:${column}` });
     }
   }
+  const drawn = lines;
+  // The lines into a card come from the left, so what runs between two cards bows around their right.
+  const bow = (a, b, reach) => {
+    const x = Math.max(a.x, b.x) + CARD_W / 2;
+    return { x, d: `M${a.x + CARD_W / 2},${a.y} C${x + reach},${a.y} ${x + reach},${b.y} ${b.x + CARD_W / 2 + 3},${b.y}` };
+  };
   // A step that waits for another: a dotted arrow from the one it waits for.
   for (const wait of model.waits) {
     const [from, to] = [at.get(wait.from), at.get(wait.to)];
     if (!from || !to) continue;
-    const side = to.side;
-    const x = (side > 0 ? Math.max(from.x, to.x) : Math.min(from.x, to.x)) + (CARD_W / 2) * side;
-    lines.push(h("path", { svg: true, class: "map-wait", fill: "none", "marker-end": "url(#map-arrow)", d: `M${x},${from.y} C${x + 28 * side},${from.y} ${x + 28 * side},${to.y} ${x + 3 * side},${to.y}` }));
+    drawn.push(h("path", { svg: true, class: "map-wait", fill: "none", "marker-end": "url(#map-arrow)", d: bow(from, to, 28).d }));
   }
   // Two agents in one file: a red line between them, and the file's name on it.
   const notes = [];
@@ -683,22 +729,25 @@ function renderMap(force = false) {
     const points = clash.ids.map((id) => at.get(id)).filter(Boolean);
     for (let i = 1; i < points.length; i++) {
       const [a, b] = [points[0], points[i]];
-      let [left, anchor] = [(a.x + b.x) / 2, ""];
-      if (a.x === b.x) {
-        // In one column the line bows around the outer edge, where no other line runs.
-        const x = a.x + (CARD_W / 2) * a.side;
-        lines.push(h("path", { svg: true, class: "map-clash", fill: "none", d: `M${x},${a.y} C${x + 26 * a.side},${a.y} ${x + 26 * a.side},${b.y} ${x},${b.y}` }));
+      let [left, top, anchor] = [(a.x + b.x) / 2, (a.y + b.y) / 2, ""];
+      if (a.column === b.column) {
+        const line = bow(a, b, 26);
+        drawn.push(h("path", { svg: true, class: "map-clash", fill: "none", d: line.d }));
         // The name sits on the bow, clear of the cards, reading away from them.
-        left = x + 14 * a.side;
-        anchor = a.side > 0 ? "after" : "before";
+        left = line.x + 14;
+        anchor = "after";
       } else {
-        lines.push(h("path", { svg: true, class: "map-clash", fill: "none", d: `M${a.x},${a.y} L${b.x},${b.y}` }));
+        // In different columns or projects: straight from the right edge of the one to the left edge of the other.
+        const [first, second] = a.x <= b.x ? [a, b] : [b, a];
+        const [x1, x2] = [first.x + CARD_W / 2, second.x - CARD_W / 2];
+        drawn.push(h("path", { svg: true, class: "map-clash", fill: "none", d: `M${x1},${first.y} L${x2},${second.y}` }));
+        left = (x1 + x2) / 2;
       }
-      notes.push(h("div", { class: `map-clash-label ${anchor}`, style: { left: `${left}px`, top: `${(a.y + b.y) / 2}px` }, title: `Both edited ${clash.file} in the last ten minutes` }, clash.file));
+      notes.push(h("div", { class: `map-clash-label ${anchor}`, style: { left: `${left}px`, top: `${top}px` }, title: `Both edited ${clash.file} in the last ten minutes` }, clash.file));
     }
   }
   fill(canvas.querySelector(".map-notes"), notes);
-  fill(svg, h("defs", { svg: true }, h("marker", { svg: true, id: "map-arrow", viewBox: "0 0 8 8", refX: 7, refY: 4, markerWidth: 7, markerHeight: 7, orient: "auto" }, h("path", { svg: true, d: "M0,0 L8,4 L0,8 z", class: "map-arrow" }))), lines);
+  fill(svg, h("defs", { svg: true }, h("marker", { svg: true, id: "map-arrow", viewBox: "0 0 8 8", refX: 7, refY: 4, markerWidth: 7, markerHeight: 7, orient: "auto" }, h("path", { svg: true, d: "M0,0 L8,4 L0,8 z", class: "map-arrow" }))), drawn);
 
   for (const [key, el] of mapView.els) {
     if (seen.has(key)) continue;

@@ -30,6 +30,8 @@ export interface Task {
   status: TaskStatus;
   /** Who handed this task out: an agent id, or the name the MCP client reported. */
   manager: string;
+  /** The live agent that delegated it ("claude:<session>", or "claude:<session>/<sub-agent>"), once its log has shown which one it was. */
+  managerSession?: string;
   parentId?: string;
   depth: number;
   cwd: string;

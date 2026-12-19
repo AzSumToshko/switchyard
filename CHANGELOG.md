@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.14.3
+
+- The map shows who really delegated a task. A task handed out through the tools used to be
+  drawn under whichever session of that agent was active last in the project, which was wrong
+  as soon as two sessions worked there. Switchyard now reads the call in the delegating
+  session's own log, keeps the answer with the task, and guesses nothing: when that session is
+  gone, the task stands under the project.
+- The map grows downwards. A project sits on top with its agents below it and the agents they
+  started one step further in, like the roots of a tree. A project with many agents is spread
+  over a few columns. Lines no longer run on top of one another.
+
 ## 0.14.2
 
 - After an update the desktop app could show "not connected" for up to a minute: two copies of

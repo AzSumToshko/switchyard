@@ -267,10 +267,16 @@ export class Remote {
   async api(url: URL, post: boolean, body: any): Promise<unknown> {
     const path = url.pathname;
     if (path === "/api/state" && !post) {
-      const live = this.sources.live().filter((agent) => !agent.taskId);
+      const everyone = this.sources.live();
+      const live = everyone.filter((agent) => !agent.taskId);
+      // The card a task hangs under: the session that delegated it, or that session's own task when Switchyard started it.
+      const startedBy = (id?: string) => {
+        const agent = id ? everyone.find((one) => one.id === id) ?? everyone.find((one) => one.id === id.split("/")[0]) : undefined;
+        return agent ? (agent.taskId ? `task:${agent.taskId}` : agent.id) : undefined;
+      };
       const tasks = this.hub.list().sort((a, b) => b.createdAt - a.createdAt).slice(0, 40).map((t) => ({
         id: t.id, title: t.title, status: t.status, agent: t.agent, kind: t.kind, active: ACTIVE.has(t.status),
-        project: this.nameOf(taskRoot(t), t.cwd), parentId: t.parentId, manager: t.manager, limitHit: t.limitHit,
+        project: this.nameOf(taskRoot(t), t.cwd), parentId: t.parentId, manager: t.manager, from: startedBy(t.managerSession), limitHit: t.limitHit,
         canResume: Boolean(t.limitHit) && FINISHED.has(t.status) && Boolean(t.sessionId), createdAt: t.createdAt, endedAt: t.endedAt, runAt: t.runAt,
         activity: t.phase === "checking" ? "Running the project's check" : t.status === "queued" ? "Waiting for a free slot" : t.status === "scheduled" ? t.scheduledReason ?? "Scheduled" : undefined,
         pending: t.worktree?.state === "active" && !t.worktree.pending && FINISHED.has(t.status),

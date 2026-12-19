@@ -387,13 +387,10 @@ function mapNodes() {
   for (const a of state.live) nodes.set(a.id, { id: a.id, live: a, title: a.title, provider: a.provider, project: a.project, parent: a.parentId || null,
     tone: a.state, line: liveLine(a), tag: a.kind === "subagent" ? "Sub-agent" : a.source === "terminal" ? "Terminal" : "Zed", busy: a.state === "working", needs: a.state === "limited" || a.state === "stalled",
     startedAt: a.kind === "subagent" ? a.startedAt : 0, lastAt: a.lastAt, files: a.files || [], watched: watched.has(a.id), tokens: a.tokens });
-  // A task an outside session delegated hangs under that session.
+  // A task a session delegated hangs under that session. The computer says which one it was; nothing is guessed.
   for (const node of nodes.values()) {
     if (node.parent && !nodes.has(node.parent)) node.parent = null;
-    if (node.task && !node.parent && node.manager && node.manager !== "you" && node.manager !== "schedule") {
-      const from = [...nodes.values()].find((n) => n.live && n.live.kind === "session" && n.live.provider === node.manager && n.project === node.project);
-      if (from) node.parent = from.id;
-    }
+    if (node.task && !node.parent && node.task.from && node.task.from !== node.id && nodes.get(node.task.from)?.project === node.project) node.parent = node.task.from;
   }
   // A plan is a branch of its own: its steps in order, the ones not started yet included.
   for (const p of state.plans) {

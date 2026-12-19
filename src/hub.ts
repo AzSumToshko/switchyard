@@ -458,6 +458,14 @@ export class Hub {
     return this.tasks.get(id);
   }
 
+  /** Records which live agent delegated a task, once that is known. */
+  delegatedBy(id: string, agent: string): void {
+    const task = this.tasks.get(id);
+    if (!task || task.managerSession === agent) return;
+    task.managerSession = agent;
+    this.persist(task);
+  }
+
   /** The unified diff of an isolated task's work, for review before applying it. */
   async diff(id: string): Promise<string> {
     const task = this.mustGet(id);

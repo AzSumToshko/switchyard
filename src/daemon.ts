@@ -7,7 +7,7 @@ import { Alerts, LiveWatch, type Editor } from "./alerts";
 import { buildDigest } from "./digest";
 import { InsightsService, searchSessions } from "./insights";
 import { LeftoverError, LeftoverService } from "./leftovers";
-import { LiveService, type LiveAgent } from "./live";
+import { DelegationReader, LiveService, delegationOf, type LiveAgent } from "./live";
 import { PlanError, Plans } from "./plans";
 import { Scheduler } from "./schedules";
 import { projectLabel, projectRoot } from "./roots";
@@ -22,7 +22,7 @@ import { UsageService } from "./usage";
 const MAX_WAIT_MS = 15 * 60_000;
 const MAX_LOG_BYTES = 2 * 1024 * 1024;
 const MAX_BODY_BYTES = 2 * 1024 * 1024;
-export const VERSION = "0.14.2";
+export const VERSION = "0.14.3";
 
 /** Keeps one previous log and starts a fresh one, so the log cannot grow without bound. */
 function rotateLog(): void {
@@ -168,7 +168,7 @@ function serve(): void {
     for (const agent of agents) {
       const taskId = bySession.get(agent.sessionId);
       if (!taskId && agent.source === "switchyard") continue;
-      const named = { ...agent, projectName: projectLabel(agent.project, hub.getProjects(), agent.cwd) };
+      const named = { ...agent, log: undefined, projectName: projectLabel(agent.project, hub.getProjects(), agent.cwd) };
       out.push(taskId ? { ...named, taskId, source: "switchyard" } : named);
     }
     return out;
@@ -223,8 +223,32 @@ function serve(): void {
   const alerts = new Alerts();
   const watch = new LiveWatch(alerts, () => hub.getConfig().notify_outside);
   /** Looks at the live agents every few seconds, whether or not a window is open, so nothing they do is missed. */
+  const delegations = new DelegationReader();
+  /**
+   * Finds out which session delegated each task that only names the kind of agent. The logs of
+   * that agent's live sessions are read for the call that made the task; what is found is kept
+   * with the task, so it stays right after the session has moved on.
+   */
+  const findManagers = async (agents: LiveAgent[]) => {
+    const now = Date.now();
+    const open = hub.list().filter((task) => !task.managerSession && !task.parentId && task.manager !== "you" && task.manager !== "schedule" && now - task.createdAt < 86_400_000);
+    const logs = new Set<string>();
+    for (const task of open) {
+      for (const agent of agents) {
+        if (agent.provider !== task.manager || !agent.log || agent.sessionId === task.sessionId) continue;
+        logs.add(agent.log);
+        const made = delegationOf(task, await delegations.read(agent.log).catch(() => []));
+        if (!made) continue;
+        hub.delegatedBy(task.id, agent.id);
+        break;
+      }
+    }
+    delegations.keep(logs);
+  };
   const lookAround = async () => {
-    const agents = liveView(await live.agents());
+    const seen = await live.agents();
+    await findManagers(seen).catch((err) => console.error(`[${stamp()}] could not read who delegated a task:`, err));
+    const agents = liveView(seen);
     const editors = new Map<string, Editor>();
     const editing = (id: string, title: string, files: string[]) => {
       const entry = editors.get(id) ?? { id, title, files: [] };

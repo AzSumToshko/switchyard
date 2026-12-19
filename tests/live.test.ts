@@ -1,10 +1,10 @@
 // Finding agents that Switchyard did not start, from the logs their tools write.
 import "./home";
 import { describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describeTool, readClaudeTail, readCodexTail, scanLive } from "../src/live";
+import { DelegationReader, delegationOf, describeTool, readClaudeTail, readCodexTail, readDelegations, scanLive } from "../src/live";
 
 const lines = (...entries: object[]) => entries.map((entry) => JSON.stringify(entry));
 const at = (seconds: number) => new Date(Date.UTC(2026, 11, 16, 22, 0, seconds)).toISOString();
@@ -183,5 +183,59 @@ describe("scanning for live agents", () => {
     expect(agents).toHaveLength(1);
     expect(agents[0]).toMatchObject({ id: "codex:cx1", provider: "codex", kind: "session", state: "working", cwd: "C:\\work\\shop", source: "terminal", branch: "dev", activity: "shell cargo test" });
     expect(await scanLive({ claudeRoot: join(tmpdir(), "switchyard-none"), codexRoot: join(tmpdir(), "switchyard-none"), now })).toEqual([]);
+  });
+});
+
+describe("who delegated a task", () => {
+  const use = (at: number, id: string, task: string, name = "mcp__switchyard__delegate") => JSON.stringify({ type: "assistant", timestamp: new Date(at).toISOString(), message: { content: [{ type: "tool_use", id, name, input: { task, title: "A title" } }] } });
+  const answer = (at: number, id: string, text: string) => JSON.stringify({ type: "user", timestamp: new Date(at).toISOString(), message: { content: [{ type: "tool_result", tool_use_id: id, content: [{ type: "text", text }] }] } });
+  const task = { id: "tmxum0ioq0", prompt: "Audit the phone screens", createdAt: 10_000 };
+
+  test("the session whose call was answered with the task's id is the one", () => {
+    const found = readDelegations([use(9_000, "call1", "Audit the phone screens"), answer(9_500, "call1", "Task tmxum0ioq0 started on codex (chosen by manager).")]);
+    expect(delegationOf(task, found.values())?.call).toBe("call1");
+    // The same words were asked elsewhere and made another task: not this one.
+    const other = readDelegations([use(9_000, "call2", "Audit the phone screens"), answer(9_500, "call2", "Task tmxother01 [done] - codex")]);
+    expect(delegationOf(task, other.values())).toBeUndefined();
+  });
+
+  test("a call that still waits for its answer counts when it asked for exactly this, at that time", () => {
+    expect(delegationOf(task, readDelegations([use(9_800, "call1", "Audit the phone screens")]).values())?.call).toBe("call1");
+    expect(delegationOf(task, readDelegations([use(9_800, "call1", "Audit the desktop screens")]).values())).toBeUndefined();
+    // Asked long before the task existed, or after it: another delegation of the same words.
+    expect(delegationOf(task, readDelegations([use(10_000 - 31 * 60_000, "call1", "Audit the phone screens")]).values())).toBeUndefined();
+    expect(delegationOf(task, readDelegations([use(60_000, "call1", "Audit the phone screens")]).values())).toBeUndefined();
+  });
+
+  test("a session that only read or listed the task is not taken for the one that delegated it", () => {
+    const lines = [
+      JSON.stringify({ type: "assistant", timestamp: new Date(9_000).toISOString(), message: { content: [{ type: "tool_use", id: "list1", name: "mcp__switchyard__task_list", input: {} }] } }),
+      answer(9_100, "list1", "tmxum0ioq0 [running] claude -> codex: Audit (3m)"),
+      JSON.stringify({ type: "user", timestamp: new Date(9_200).toISOString(), message: { content: "why is tmxum0ioq0 under the wrong session? it was delegated elsewhere" } }),
+    ];
+    expect(delegationOf(task, readDelegations(lines).values())).toBeUndefined();
+  });
+
+  test("a Codex log is read the same way", () => {
+    const lines = [
+      JSON.stringify({ type: "response_item", timestamp: new Date(9_000).toISOString(), payload: { type: "function_call", name: "switchyard__delegate", call_id: "c1", arguments: JSON.stringify({ task: "Audit the phone screens" }) } }),
+      JSON.stringify({ type: "response_item", timestamp: new Date(9_400).toISOString(), payload: { type: "function_call_output", call_id: "c1", output: "Task tmxum0ioq0 [done] - claude" } }),
+    ];
+    expect(delegationOf(task, readDelegations(lines).values())?.call).toBe("c1");
+  });
+
+  test("a log is read once, and only what was added to it after that", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "switchyard-delegations-"));
+    const log = join(dir, "session.jsonl");
+    writeFileSync(log, `${use(9_000, "call1", "Audit the phone screens")}\n`);
+    const reader = new DelegationReader();
+    expect(delegationOf(task, await reader.read(log))?.result).toBeUndefined();
+    // The answer arrives in two writes, the first ending in the middle of the line.
+    const line = `${answer(9_500, "call1", "Task tmxum0ioq0 started on codex — ок")}\n`;
+    appendFileSync(log, line.slice(0, 40));
+    await reader.read(log);
+    appendFileSync(log, line.slice(40));
+    expect(delegationOf(task, await reader.read(log))?.result).toContain("tmxum0ioq0");
+    expect(await reader.read(join(dir, "missing.jsonl"))).toEqual([]);
   });
 });
