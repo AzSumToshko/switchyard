@@ -1,0 +1,122 @@
+package dev.switchyard.mobile;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+import android.webkit.CookieManager;
+
+import org.json.JSONObject;
+
+/**
+ * What the app keeps between runs: which computer it talks to, the pairing cookie (copied out of
+ * the WebView, so the parts that run without a window can use it), the last glance at the computer,
+ * and the user's choices about the live connection.
+ */
+final class Store {
+    private Store() {}
+
+    static SharedPreferences prefs(Context c) {
+        return c.getApplicationContext().getSharedPreferences("switchyard", Context.MODE_PRIVATE);
+    }
+
+    /** The address of the computer, without a trailing slash; empty until one is given. */
+    static String server(Context c) {
+        return prefs(c).getString("server", BuildConfig.DEFAULT_SERVER).trim().replaceAll("/+$", "");
+    }
+
+    /** The cookie that says this phone is paired, as a Cookie header, or null. */
+    static String cookie(Context c) {
+        String saved = prefs(c).getString("cookie", null);
+        if (saved != null && !saved.isEmpty()) return saved;
+        // A pairing made before the app copied it out: the WebView still has it.
+        try {
+            String fromWeb = CookieManager.getInstance().getCookie(server(c));
+            if (fromWeb != null && fromWeb.contains("switchyard_session=")) {
+                prefs(c).edit().putString("cookie", fromWeb).apply();
+                return fromWeb;
+            }
+        } catch (Throwable ignored) {
+            // no WebView in this process yet
+        }
+        return null;
+    }
+
+    /** Copies the WebView's cookie after a page loaded. Returns true when the pairing changed. */
+    static boolean rememberCookie(Context c) {
+        String value;
+        try {
+            value = CookieManager.getInstance().getCookie(server(c));
+        } catch (Throwable e) {
+            return false;
+        }
+        if (value != null && !value.contains("switchyard_session=")) value = null;
+        String before = prefs(c).getString("cookie", null);
+        if (value == null ? before == null : value.equals(before)) return false;
+        SharedPreferences.Editor edit = prefs(c).edit();
+        if (value == null) edit.remove("cookie");
+        else edit.putString("cookie", value).remove("unpaired");
+        edit.apply();
+        return true;
+    }
+
+    static boolean paired(Context c) {
+        String cookie = cookie(c);
+        return !server(c).isEmpty() && cookie != null && !prefs(c).getBoolean("unpaired", false);
+    }
+
+    /** The computer said it does not know this phone any more. */
+    static void unpaired(Context c) {
+        prefs(c).edit().remove("cookie").putBoolean("unpaired", true).apply();
+    }
+
+    /** Whether the app keeps a connection open for notifications and live widgets. On unless turned off. */
+    static boolean live(Context c) {
+        return prefs(c).getBoolean("live", true);
+    }
+
+    static void setLive(Context c, boolean on) {
+        prefs(c).edit().putBoolean("live", on).apply();
+    }
+
+    static JSONObject glance(Context c) {
+        String text = prefs(c).getString("glance", null);
+        if (text == null) return null;
+        try {
+            return new JSONObject(text);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    static void saveGlance(Context c, JSONObject glance) {
+        prefs(c).edit().putString("glance", glance.toString()).putLong("glanceAt", System.currentTimeMillis()).remove("failure").remove("failedAt").apply();
+    }
+
+    static long glanceAt(Context c) {
+        return prefs(c).getLong("glanceAt", 0);
+    }
+
+    /** Why the last attempt to reach the computer failed, when it failed after the last success. */
+    static String failure(Context c) {
+        return prefs(c).getString("failure", null);
+    }
+
+    static void failed(Context c, String why) {
+        prefs(c).edit().putString("failure", why).putLong("failedAt", System.currentTimeMillis()).apply();
+    }
+
+    /** The newest event this phone has seen, so a reconnect asks only for what came after it. */
+    static long lastSeq(Context c) {
+        return prefs(c).getLong("seq", 0);
+    }
+
+    static void setLastSeq(Context c, long seq) {
+        prefs(c).edit().putLong("seq", seq).apply();
+    }
+
+    /** Asks once, then remembers it asked. */
+    static boolean firstTime(Context c, String what) {
+        if (prefs(c).getBoolean("asked." + what, false)) return false;
+        prefs(c).edit().putBoolean("asked." + what, true).apply();
+        return true;
+    }
+}

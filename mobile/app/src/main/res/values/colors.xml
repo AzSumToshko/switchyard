@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The widgets' palette: the same neutral greys as the phone page, with night variants in values-night. -->
+<resources>
+    <color name="w_surface">#FFFFFF</color>
+    <color name="w_raised">#F3F3F5</color>
+    <color name="w_line">#E2E2E7</color>
+    <color name="w_text">#18181B</color>
+    <color name="w_muted">#62626C</color>
+    <color name="w_ink">#18181B</color>
+    <color name="w_on_ink">#FFFFFF</color>
+    <color name="w_track">#E4E4E9</color>
+    <color name="w_ok">#1E8A4C</color>
+    <color name="w_warn">#B26E00</color>
+    <color name="w_bad">#D03A46</color>
+    <color name="w_info">#3E63DD</color>
+    <color name="w_warn_soft">#FFF4E0</color>
+</resources>

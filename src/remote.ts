@@ -133,6 +133,9 @@ export interface RemoteSources {
   /** Agents the user asked to be told about. */
   watches?: () => string[];
   setWatch?: (id: string, on: boolean) => void;
+  /** Sends a test notification the way real ones go. */
+  /** Sends a test notification; true when it reached the phone's app or ntfy took it. */
+  notifyTest?: () => Promise<boolean>;
   /** Past conversations with agents that match the words given. */
   sessions?: (query: string) => { id: string; provider: string; title: string; project: string; turns: number; lastAt: number; match?: string }[];
 }
@@ -151,6 +154,55 @@ const taskRoot = (task: { projectRoot?: string; worktree?: { repo: string }; cwd
 const ACTIVE = new Set(["queued", "scheduled", "running", "needs_approval"]);
 const HTML = { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "referrer-policy": "no-referrer", "x-frame-options": "DENY", "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; form-action 'none'; base-uri 'none'" };
 
+/** The first version of the Android app that shows notifications itself, through /api/events. */
+export const NATIVE_NOTIFICATIONS_SINCE = 1500;
+/** How long a missed event is still worth a notification when a phone reconnects. */
+const CATCH_UP_MS = 2 * 3_600_000;
+/** A stream that says nothing for this long is sent a comment, so the phone can tell a quiet computer from a lost one. */
+const BEAT_MS = 45_000;
+/** Small changes (an agent's latest step) reach the phone's widgets at most this often; anything that needs the user goes at once. */
+const QUIET_CHANGE_MS = 30_000;
+
+/** Something worth a notification on the phone. Kept briefly, so a phone that was away can catch up. */
+export interface PhoneEvent {
+  /** Increases with every event, across restarts (it starts from the clock). */
+  seq: number;
+  at: number;
+  kind: "approval" | "finished" | "failed" | "loop" | "plan" | "alert" | "app" | "test";
+  title: string;
+  body: string;
+  taskId?: string;
+  /** The permission request an approval is for, so the phone can answer exactly that one. */
+  askId?: string;
+  /** The task's own title, for an approval, whose title names the agent. */
+  task?: string;
+  planId?: string;
+  alert?: Alert["kind"];
+  /** Delivered through ntfy as well, so a phone catching up does not show it twice. */
+  pushed?: boolean;
+}
+
+/** What the phone's widgets and its status notification show: everything at a glance, small and ready to draw. */
+export interface Glance {
+  at: number;
+  counts: { working: number; needsYou: number; asks: number; queued: number; doneToday: number; failedToday: number; review: number; live: number };
+  /** Everything waiting for the user, most urgent first. */
+  needs: { type: "ask" | "review" | "limit" | "plan" | "collision" | "session"; id: string; title: string; detail: string; agent?: string; project?: string; askId?: string; at?: number }[];
+  working: { id: string; source: "task" | "live"; title: string; agent: string; project: string; activity?: string; status: string; startedAt?: number; tokens?: number; isolated?: boolean }[];
+  recent: { id: string; title: string; agent: string; project: string; status: string; endedAt?: number; review: boolean; check?: string }[];
+  usage: { provider: string; label: string; status: string; windows: { label: string; used: number; resetsAt?: number; exhaustsAt?: number }[] }[];
+  plans: { id: string; goal: string; state: string; project: string; done: number; total: number; running: number }[];
+  schedules: { id: string; name: string; when: string; project: string; enabled: boolean; nextRunAt?: number; lastRunAt?: number }[];
+  today: { sessions: number; tasks: number; commits: number; tokens: number; projects: { name: string; tasks: number; commits: number; tokens: number; sessions: number }[] };
+  alerts: { title: string; body: string; at: number; kind: string }[];
+}
+
+interface Stream {
+  hash: string;
+  send: (text: string) => void;
+  close: () => void;
+}
+
 interface Session {
   hash: string;
   createdAt: number;
@@ -168,6 +220,19 @@ export class Remote {
   private drafts = new Map<string, { goal: string; cwd: string; at: number; steps?: StepDraft[]; error?: string }>();
   /** Address of the page, or the reason it is not being served. */
   status: { url?: string; reason?: string } = { reason: "Turned off." };
+  /** Recent events, for a phone that reconnects after missing some. */
+  private feed: PhoneEvent[] = [];
+  private seq = Date.now();
+  /** Phones listening right now through /api/events. */
+  private streams = new Set<Stream>();
+  /** Events an app said it showed, and the senders waiting to hear that. */
+  private seen = new Set<number>();
+  private waiting = new Map<number, () => void>();
+  /** What the listening phones were last sent, to send again only when it changed. */
+  private sent = { full: "", urgent: "", at: 0 };
+  /** The day's totals, which take a while to read (git logs), so they are kept for a minute. */
+  private day?: { at: number; totals: Glance["today"] };
+  private reading = false;
 
   constructor(
     private hub: Hub,
@@ -211,6 +276,200 @@ export class Remote {
     return this.sessions.length;
   }
 
+  /** True while a phone's app is connected and shows notifications itself; ntfy would only repeat them. */
+  get listening(): boolean {
+    return this.streams.size > 0;
+  }
+
+  /**
+   * Resolves true once a listening app says it showed the event, or false after `ms` without a
+   * word: a connection can die without either side noticing for minutes, and then ntfy has to step in.
+   */
+  delivered(seq: number, ms: number): Promise<boolean> {
+    if (this.seen.has(seq)) return Promise.resolve(true);
+    if (!this.streams.size) return Promise.resolve(false);
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        this.waiting.delete(seq);
+        resolve(false);
+      }, ms);
+      this.waiting.set(seq, () => {
+        clearTimeout(timer);
+        this.waiting.delete(seq);
+        resolve(true);
+      });
+    });
+  }
+
+  private ack(seq: number): void {
+    if (!Number.isFinite(seq) || !this.feed.some((event) => event.seq === seq)) return;
+    this.seen.add(seq);
+    if (this.seen.size > 200) this.seen = new Set([...this.seen].slice(-100));
+    this.waiting.get(seq)?.();
+  }
+
+  /** Hands an event to every listening phone and keeps it for one that is away. */
+  announce(event: Omit<PhoneEvent, "seq" | "at">): PhoneEvent {
+    const made: PhoneEvent = { ...event, title: short(event.title, 200), body: short(event.body, 1000), seq: ++this.seq, at: Date.now() };
+    this.feed = [...this.feed, made].slice(-100);
+    this.broadcast("notify", made);
+    // Whatever caused the event usually changed what the widgets show too.
+    this.changed(true);
+    return made;
+  }
+
+  private broadcast(name: string, data: unknown): void {
+    const text = `event: ${name}\ndata: ${JSON.stringify(data)}\n\n`;
+    for (const stream of this.streams) stream.send(text);
+  }
+
+  /**
+   * Sends the listening phones a new glance when it changed. What needs the user, and what starts
+   * or stops, goes at once; an agent's latest step at most every half minute, to spare the battery.
+   */
+  changed(soon = false): void {
+    if (!this.streams.size) return;
+    const glance = this.glance();
+    const { at, ...content } = glance;
+    const full = JSON.stringify(content);
+    const urgent = JSON.stringify([content.counts, content.needs.map((n) => n.type + n.id + (n.askId ?? "")), content.working.map((w) => w.id + w.status), content.recent.map((r) => r.id + r.status + r.review), content.plans, content.schedules.map((s) => s.id + s.enabled + s.nextRunAt)]);
+    if (full === this.sent.full) return;
+    if (urgent === this.sent.urgent && !soon && Date.now() - this.sent.at < QUIET_CHANGE_MS) return;
+    this.sent = { full, urgent, at: Date.now() };
+    this.broadcast("glance", glance);
+  }
+
+  /** The day's totals, as last read; reads them again in the background when they are old. */
+  private today(): Glance["today"] {
+    if ((!this.day || Date.now() - this.day.at > 60_000) && !this.reading) {
+      this.reading = true;
+      this.sources.digest().then((digest) => {
+        const projects = [...digest.projects].sort((a, b) => b.tokens - a.tokens || b.tasks.length - a.tasks.length).slice(0, 6)
+          .map((p) => ({ name: p.name, tasks: p.tasks.length, commits: p.commits.length, tokens: p.tokens, sessions: p.sessions.length }));
+        this.day = { at: Date.now(), totals: { ...digest.totals, projects } };
+      }, () => {}).finally(() => { this.reading = false; });
+    }
+    return this.day?.totals ?? { sessions: 0, tasks: 0, commits: 0, tokens: 0, projects: [] };
+  }
+
+  /** Everything the phone's widgets show, in one small answer. */
+  glance(): Glance {
+    const now = Date.now();
+    const midnight = new Date(now).setHours(0, 0, 0, 0);
+    const config = this.hub.getConfig?.();
+    const label = (id: string) => config?.agents?.[id]?.label ?? (id ? id[0]!.toUpperCase() + id.slice(1) : "Agent");
+    const tasks = [...this.hub.list()].sort((a, b) => b.createdAt - a.createdAt);
+    const everyone = this.sources.live();
+    const live = everyone.filter((agent) => !agent.taskId);
+    const plans = (this.sources.plans?.() ?? []).filter((p) => p.state !== "discarded" && (p.state !== "applied" || now - p.createdAt < DAY_MS)).sort((a, b) => b.createdAt - a.createdAt);
+    const collisions = this.sources.collisions?.() ?? [];
+
+    const needs: Glance["needs"] = [];
+    for (const t of tasks) {
+      if (t.pendingPermission) needs.push({ type: "ask", id: t.id, askId: t.pendingPermission.id, title: short(t.pendingPermission.title, 240), detail: short(t.title, 160), agent: label(t.agent), project: this.nameOf(taskRoot(t), t.cwd) });
+    }
+    for (const t of tasks) {
+      if (t.limitHit && FINISHED.has(t.status) && t.sessionId) needs.push({ type: "limit", id: t.id, title: short(t.title, 160), detail: `${label(t.agent)} ran out of its limit. Continue it when you are ready.`, agent: label(t.agent), project: this.nameOf(taskRoot(t), t.cwd), at: t.endedAt });
+      else if (t.worktree?.state === "active" && !t.worktree.pending && FINISHED.has(t.status)) needs.push({ type: "review", id: t.id, title: short(t.title, 160), detail: t.status === "done" ? "Finished in its own copy. Review and apply it." : `Stopped (${t.status}) in its own copy. Review or discard it.`, agent: label(t.agent), project: this.nameOf(taskRoot(t), t.cwd), at: t.endedAt });
+    }
+    for (const p of plans) {
+      if (p.state === "ready" || p.state === "blocked") needs.push({ type: "plan", id: p.id, title: short(p.goal, 160), detail: p.state === "ready" ? "All steps are merged. Review and apply the plan." : p.note ? short(p.note, 200) : "A step needs you.", project: this.nameOf(projectRoot(p.projectRoot)) });
+    }
+    for (const a of live) {
+      if (a.state === "limited" && a.kind === "session") needs.push({ type: "session", id: a.id, title: short(a.title, 160), detail: a.note ? short(a.note, 200) : "Stopped by a usage limit.", agent: label(a.provider), project: a.projectName ?? this.nameOf(a.project || a.cwd, a.cwd), at: a.lastAt });
+    }
+    for (const c of collisions) needs.push({ type: "collision", id: c.file, title: `Two agents in ${fileName(c.file)}`, detail: c.titles.slice(0, 3).join(" and ") });
+
+    const working: Glance["working"] = [
+      ...tasks.filter((t) => ACTIVE.has(t.status)).map((t) => ({
+        id: t.id, source: "task" as const, title: short(t.title, 160), agent: label(t.agent), project: this.nameOf(taskRoot(t), t.cwd), status: t.status,
+        activity: t.pendingPermission ? `Asks: ${short(t.pendingPermission.title, 120)}` : t.phase === "checking" ? "Running the project's check" : t.status === "queued" ? "Waiting for a free slot" : t.status === "scheduled" ? short(t.scheduledReason ?? "Scheduled", 120) : short(this.lastStep(t), 120),
+        startedAt: t.startedAt ?? t.createdAt, tokens: t.usage?.totalTokens, isolated: Boolean(t.worktree),
+      })),
+      ...live.filter((a) => a.state === "working" || a.state === "stalled").map((a) => ({
+        id: a.id, source: "live" as const, title: short(a.title, 160), agent: label(a.provider) + (a.kind === "subagent" ? " · sub-agent" : ""), project: a.projectName ?? this.nameOf(a.project || a.cwd, a.cwd),
+        status: a.state, activity: a.activity ? short(a.activity, 120) : undefined, startedAt: a.startedAt, tokens: a.tokens,
+      })),
+    ].slice(0, 12);
+
+    const ended = tasks.filter((t) => FINISHED.has(t.status) && !t.reviewOf).sort((a, b) => (b.endedAt ?? b.createdAt) - (a.endedAt ?? a.createdAt));
+    const recent: Glance["recent"] = ended.slice(0, 10).map((t) => ({
+      id: t.id, title: short(t.title, 160), agent: label(t.agent), project: this.nameOf(taskRoot(t), t.cwd), status: t.status, endedAt: t.endedAt,
+      review: t.worktree?.state === "active" && !t.worktree.pending, check: t.check?.status,
+    }));
+    const endedToday = ended.filter((t) => (t.endedAt ?? 0) >= midnight);
+
+    return {
+      at: now,
+      counts: {
+        working: working.length,
+        needsYou: needs.length,
+        asks: needs.filter((n) => n.type === "ask").length,
+        queued: tasks.filter((t) => t.status === "queued" || t.status === "scheduled").length,
+        doneToday: endedToday.filter((t) => t.status === "done").length,
+        failedToday: endedToday.filter((t) => t.status === "failed").length,
+        review: needs.filter((n) => n.type === "review").length,
+        live: live.filter((a) => a.kind === "session" && a.state !== "done").length,
+      },
+      needs: needs.slice(0, 12),
+      working,
+      recent,
+      usage: this.sources.usage().filter((u) => u.status !== "absent").map((u) => ({
+        provider: u.provider, label: label(u.provider), status: u.status,
+        windows: u.windows.map((w) => ({ label: w.label, used: w.used, resetsAt: w.resetsAt, exhaustsAt: w.exhaustsAt })),
+      })),
+      plans: plans.slice(0, 8).map((p) => ({
+        id: p.id, goal: short(p.goal, 200), state: p.state, project: this.nameOf(projectRoot(p.projectRoot)),
+        done: p.steps.filter((s) => s.state === "done").length, total: p.steps.length, running: p.steps.filter((s) => s.state === "running").length,
+      })),
+      schedules: [...(this.sources.schedules?.() ?? [])].sort((a, b) => Number(b.enabled) - Number(a.enabled) || (a.nextRunAt ?? Infinity) - (b.nextRunAt ?? Infinity)).slice(0, 8).map((s) => ({
+        id: s.id, name: short(s.name, 120), when: rhythm(s), project: this.nameOf(projectRoot(s.cwd), s.cwd), enabled: s.enabled, nextRunAt: s.enabled ? s.nextRunAt : undefined, lastRunAt: s.lastRunAt,
+      })),
+      today: this.today(),
+      alerts: this.sources.alerts().slice(-6).reverse().map((a) => ({ title: short(a.title, 160), body: short(a.body, 300), at: a.at, kind: a.kind })),
+    };
+  }
+
+  /** The last thing a task did, in a few words. */
+  private lastStep(task: { id: string; status: string }): string {
+    const log = this.hub.get(task.id)?.log ?? [];
+    for (let i = log.length - 1; i >= 0; i--) {
+      const entry = log[i]!;
+      if (entry.type === "tool" || entry.type === "info") return entry.text.split("\n")[0]!;
+    }
+    return task.status === "running" ? "Working" : "";
+  }
+
+  /** Opens an event stream for a paired phone: the glance now, missed events since `after`, then everything as it happens. */
+  private listen(token: string, after: number): Response {
+    const encoder = new TextEncoder();
+    let stream: Stream | undefined;
+    let beat: ReturnType<typeof setInterval> | undefined;
+    const end = () => {
+      if (beat) clearInterval(beat);
+      if (stream) this.streams.delete(stream);
+    };
+    const body = new ReadableStream<Uint8Array>({
+      start: (controller) => {
+        const send = (text: string) => {
+          try {
+            controller.enqueue(encoder.encode(text));
+          } catch {
+            end();
+          }
+        };
+        stream = { hash: hash(token), send, close: () => { end(); try { controller.close(); } catch { /* already closed */ } } };
+        this.streams.add(stream);
+        send(`retry: 5000\nevent: hello\ndata: ${JSON.stringify({ seq: this.seq, glance: this.glance() })}\n\n`);
+        // Events missed while away, except those ntfy already delivered, and none that are stale by now.
+        if (after > 0) for (const event of this.feed) if (event.seq > after && !event.pushed && Date.now() - event.at < CATCH_UP_MS) send(`event: notify\ndata: ${JSON.stringify(event)}\n\n`);
+        beat = setInterval(() => send(`: ${Date.now()}\n\n`), BEAT_MS);
+      },
+      cancel: end,
+    });
+    return new Response(body, { headers: { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-store", "x-accel-buffering": "no" } });
+  }
+
   /** Makes a new pairing code, replacing any earlier one. */
   pair(): { code: string; url: string; expiresAt: number } {
     if (!this.status.url) throw new Error(this.status.reason ?? "The phone page is not running.");
@@ -222,6 +481,7 @@ export class Remote {
 
   /** Forgets every paired phone. */
   unpair(): void {
+    for (const stream of [...this.streams]) stream.close();
     this.sessions = [];
     this.pairing = undefined;
     writeJson(SESSIONS_PATH, { sessions: [] }, { mode: 0o600 });
@@ -317,6 +577,16 @@ export class Remote {
       };
     }
     if (path === "/api/digest" && !post) return this.sources.digest(url.searchParams.get("date") ?? undefined);
+    if (path === "/api/glance" && !post) return this.glance();
+    if (path === "/api/events/ack" && post) {
+      this.ack(Number(body.seq));
+      return { ok: true };
+    }
+    if (path === "/api/notify-test" && post) {
+      if (!this.sources.notifyTest) throw new Error("Not available.");
+      if (!(await this.sources.notifyTest())) throw new Error("The test notification reached neither this phone's app nor ntfy. Check the connection above.");
+      return { ok: true, native: this.listening };
+    }
     if (path === "/api/tasks" && post) {
       const project = this.knownProject(body.cwd);
       const prompt = short(body.prompt, 20_000).trim();
@@ -435,6 +705,7 @@ export class Remote {
   /** Forgets one phone: the one holding this token. The others stay paired. */
   forget(token: string): void {
     const digest = hash(token);
+    for (const stream of [...this.streams]) if (sameText(stream.hash, digest)) stream.close();
     this.sessions = this.sessions.filter((session) => !sameText(session.hash, digest));
     writeJson(SESSIONS_PATH, { sessions: this.sessions }, { mode: 0o600 });
   }
@@ -452,6 +723,7 @@ export class Remote {
 
   /** Starts, restarts or stops the page to match the config. */
   apply(config: Config): void {
+    for (const stream of [...this.streams]) stream.close();
     this.server?.stop(true);
     this.server = undefined;
     if (!config.remote.enabled) return void (this.status = { reason: "Turned off." });
@@ -462,7 +734,7 @@ export class Remote {
       this.server = Bun.serve({
         hostname: address, // never 0.0.0.0: the page is reachable from the tailnet only
         port: config.remote.port,
-        fetch: async (req) => {
+        fetch: async (req, server) => {
           const url = new URL(req.url);
           const post = req.method === "POST";
           // A request another site makes the browser send carries that site as its origin.
@@ -487,6 +759,11 @@ export class Remote {
             return json({ error: "unauthorized" }, 401);
           }
           if (url.pathname === "/" && !post) return new Response(MOBILE, { headers: HTML });
+          if (url.pathname === "/api/events" && !post) {
+            // A stream stays open for as long as the phone listens; the beat keeps it from looking idle.
+            server.timeout(req, 0);
+            return this.listen(this.tokenOf(req)!, Number(url.searchParams.get("after")) || 0);
+          }
           if (url.pathname === "/api/unpair" && post) {
             this.forget(this.tokenOf(req)!);
             return json({ ok: true }, 200, { "set-cookie": `${COOKIE}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0` });
@@ -512,6 +789,7 @@ export class Remote {
   }
 
   stop(): void {
+    for (const stream of [...this.streams]) stream.close();
     this.server?.stop(true);
   }
 }

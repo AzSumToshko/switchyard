@@ -2,6 +2,15 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- Notifications, and the connection to the computer they arrive through, which Android keeps
+         alive only as a foreground service. It starts again after the phone restarts. -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- Lets the app ask once to be left out of battery optimisation, so the connection survives the phone idling. -->
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <!-- Deliberately nothing else. In particular the app cannot install packages: what it shows comes
          from the computer and is current by itself, and a newer app is fetched through the browser. -->
 
@@ -35,5 +44,156 @@
                 <data android:scheme="switchyard" />
             </intent-filter>
         </activity>
+
+        <!-- Asks before a widget button stops work or runs a schedule, over the home screen. -->
+        <activity
+            android:name=".ConfirmActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:launchMode="singleInstance"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@style/ConfirmTheme" />
+
+        <service
+            android:name=".LiveService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Keeps a connection to the user's own computer over their private network (Tailscale) open, to receive notifications from the coding agents running there. There is no push service in between." />
+        </service>
+
+        <service
+            android:name=".RefreshJob"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+
+        <receiver android:name=".ActionReceiver" android:exported="false" />
+
+        <receiver android:name=".BootReceiver" android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+
+        <!-- The widgets: each kind in several sizes, so the size can be picked in the widget list. -->
+        <receiver android:name=".Widgets$OverviewTile" android:exported="false" android:label="@string/w_overview">
+            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_overview_tile" />
+        </receiver>
+        <receiver android:name=".Widgets$OverviewWide" android:exported="false" android:label="@string/w_overview">
+            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_overview_wide" />
+        </receiver>
+        <receiver android:name=".Widgets$Overview" android:exported="false" android:label="@string/w_overview">
+            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_overview" />
+        </receiver>
+        <receiver android:name=".Widgets$OverviewLarge" android:exported="false" android:label="@string/w_overview">
+            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_overview_large" />
+        </receiver>
+        <receiver android:name=".Widgets$Needs" android:exported="false" android:label="@string/w_needs">
+            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_needs" />
+        </receiver>
+        <receiver android:name=".Widgets$NeedsWide" android:exported="false" android:label="@string/w_needs">
+            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_needs_wide" />
+        </receiver>
+        <receiver android:name=".Widgets$NeedsLarge" android:exported="false" android:label="@string/w_needs">
+            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_needs_large" />
+        </receiver>
+        <receiver android:name=".Widgets$Working" android:exported="false" android:label="@string/w_working">
+            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_working" />
+        </receiver>
+        <receiver android:name=".Widgets$WorkingWide" android:exported="false" android:label="@string/w_working">
+            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_working_wide" />
+        </receiver>
+        <receiver android:name=".Widgets$WorkingLarge" android:exported="false" android:label="@string/w_working">
+            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_working_large" />
+        </receiver>
+        <receiver android:name=".Widgets$LimitsTile" android:exported="false" android:label="@string/w_limits">
+            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_limits_tile" />
+        </receiver>
+        <receiver android:name=".Widgets$LimitsWide" android:exported="false" android:label="@string/w_limits">
+            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_limits_wide" />
+        </receiver>
+        <receiver android:name=".Widgets$Limits" android:exported="false" android:label="@string/w_limits">
+            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_limits" />
+        </receiver>
+        <receiver android:name=".Widgets$LimitsLarge" android:exported="false" android:label="@string/w_limits">
+            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_limits_large" />
+        </receiver>
+        <receiver android:name=".Widgets$TodayWide" android:exported="false" android:label="@string/w_today">
+            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_today_wide" />
+        </receiver>
+        <receiver android:name=".Widgets$Today" android:exported="false" android:label="@string/w_today">
+            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_today" />
+        </receiver>
+        <receiver android:name=".Widgets$TodayLarge" android:exported="false" android:label="@string/w_today">
+            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_today_large" />
+        </receiver>
+        <receiver android:name=".Widgets$ActionsTile" android:exported="false" android:label="@string/w_actions">
+            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_actions_tile" />
+        </receiver>
+        <receiver android:name=".Widgets$ActionsWide" android:exported="false" android:label="@string/w_actions">
+            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_actions_wide" />
+        </receiver>
+        <receiver android:name=".Widgets$ActionsBar" android:exported="false" android:label="@string/w_actions">
+            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_actions_bar" />
+        </receiver>
+        <receiver android:name=".Widgets$Actions" android:exported="false" android:label="@string/w_actions">
+            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_actions" />
+        </receiver>
+        <receiver android:name=".Widgets$Plans" android:exported="false" android:label="@string/w_plans">
+            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_plans" />
+        </receiver>
+        <receiver android:name=".Widgets$PlansWide" android:exported="false" android:label="@string/w_plans">
+            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_plans_wide" />
+        </receiver>
+        <receiver android:name=".Widgets$PlansLarge" android:exported="false" android:label="@string/w_plans">
+            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_plans_large" />
+        </receiver>
+        <receiver android:name=".Widgets$Schedules" android:exported="false" android:label="@string/w_schedules">
+            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_schedules" />
+        </receiver>
+        <receiver android:name=".Widgets$SchedulesWide" android:exported="false" android:label="@string/w_schedules">
+            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_schedules_wide" />
+        </receiver>
+        <receiver android:name=".Widgets$Recent" android:exported="false" android:label="@string/w_recent">
+            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_recent" />
+        </receiver>
+        <receiver android:name=".Widgets$RecentWide" android:exported="false" android:label="@string/w_recent">
+            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_recent_wide" />
+        </receiver>
+        <receiver android:name=".Widgets$RecentLarge" android:exported="false" android:label="@string/w_recent">
+            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_recent_large" />
+        </receiver>
     </application>
 </manifest>

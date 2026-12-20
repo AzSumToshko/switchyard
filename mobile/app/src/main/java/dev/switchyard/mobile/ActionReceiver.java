@@ -1,0 +1,108 @@
+package dev.switchyard.mobile;
+
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+import android.os.Handler;
+import android.os.Looper;
+import android.widget.Toast;
+
+import org.json.JSONObject;
+
+/**
+ * Buttons in notifications and on widgets: answers a permission request, continues work a limit
+ * stopped, runs a schedule, stops work, or refreshes. Each goes straight to the computer; the app
+ * does not open. What could not be done is said, in the notification or in a short message.
+ */
+public class ActionReceiver extends BroadcastReceiver {
+    static final String ALLOW = "dev.switchyard.mobile.ALLOW";
+    static final String DENY = "dev.switchyard.mobile.DENY";
+    static final String RESUME = "dev.switchyard.mobile.RESUME";
+    static final String RESUME_SESSION = "dev.switchyard.mobile.RESUME_SESSION";
+    static final String RUN_SCHEDULE = "dev.switchyard.mobile.RUN_SCHEDULE";
+    static final String CANCEL = "dev.switchyard.mobile.CANCEL";
+    static final String STOP_ALL = "dev.switchyard.mobile.STOP_ALL";
+    static final String REFRESH = "dev.switchyard.mobile.REFRESH";
+
+    @Override
+    public void onReceive(Context context, Intent intent) {
+        Context c = context.getApplicationContext();
+        PendingResult pending = goAsync();
+        String action = intent.getAction() == null ? "" : intent.getAction();
+        String task = intent.getStringExtra("task");
+        String ask = intent.getStringExtra("ask");
+        String id = intent.getStringExtra("id");
+        String title = intent.getStringExtra("title");
+        String body = intent.getStringExtra("body");
+        Sync.background(() -> {
+            try {
+                run(c, action, task, ask, id, title, body);
+            } finally {
+                pending.finish();
+            }
+        });
+    }
+
+    /** Does one action and says how it went. Runs off the main thread. */
+    static void run(Context c, String action, String task, String ask, String id, String title, String body) {
+        if (REFRESH.equals(action)) {
+            LiveService.start(c);
+            say(c, Sync.refresh(c) ? null : Store.failure(c));
+            return;
+        }
+        String done;
+        try {
+            switch (action) {
+                case ALLOW:
+                case DENY:
+                    Api.post(c, "/tasks/" + task + "/permission", new JSONObject().put("allow", ALLOW.equals(action)).put("ask", ask));
+                    Notifier.answered(c, task, title, null, true);
+                    done = ALLOW.equals(action) ? "Allowed" : "Denied";
+                    break;
+                case RESUME:
+                    Api.post(c, "/tasks/" + task + "/resume", null);
+                    done = "Continuing the work";
+                    break;
+                case RESUME_SESSION:
+                    Api.post(c, "/live/resume", new JSONObject().put("id", id));
+                    done = "Continuing as a task";
+                    break;
+                case RUN_SCHEDULE:
+                    Api.post(c, "/schedules/" + id + "/run", null);
+                    done = title == null || title.isEmpty() ? "Started" : "Started “" + title + "”";
+                    break;
+                case CANCEL:
+                    Api.post(c, "/tasks/" + task + "/cancel", null);
+                    done = "Stopping it";
+                    break;
+                case STOP_ALL: {
+                    int stopped = Api.post(c, "/stop-all", null).optInt("stopped");
+                    done = stopped == 0 ? "Nothing was running" : "Stopped " + stopped + (stopped == 1 ? " task" : " tasks");
+                    break;
+                }
+                default:
+                    return;
+            }
+        } catch (Api.Failure f) {
+            // A request answered elsewhere in the meantime is not a failure worth a message.
+            if (f.status == 409 && (ALLOW.equals(action) || DENY.equals(action))) {
+                Notifier.answered(c, task, title, null, true);
+                done = "That was already answered";
+            } else {
+                if (ALLOW.equals(action) || DENY.equals(action)) Notifier.answered(c, task, title == null ? "Switchyard" : title, f.getMessage(), false);
+                done = f.getMessage();
+            }
+        } catch (Exception e) {
+            String why = Api.reason(e);
+            if (ALLOW.equals(action) || DENY.equals(action)) Notifier.answered(c, task, title == null ? "Switchyard" : title, why + (body == null ? "" : "\n" + body), false);
+            done = why;
+        }
+        say(c, done);
+        Sync.refresh(c);
+    }
+
+    private static void say(Context c, String text) {
+        if (text == null || text.isEmpty()) return;
+        new Handler(Looper.getMainLooper()).post(() -> Toast.makeText(c, text, Toast.LENGTH_SHORT).show());
+    }
+}

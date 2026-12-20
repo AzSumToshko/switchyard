@@ -1,5 +1,38 @@
 # Changelog
 
+## 0.15.0
+
+The Android app now has home screen widgets, and its own notifications that you can answer.
+
+- Nine widgets, each in several sizes from one cell to a 4×4 block, and each resizable:
+  - **Overview**: what is working, what needs you, done and failed today.
+  - **Needs you**: permission requests with Allow and Deny, work to review, and work a limit
+    stopped, with Continue.
+  - **Working now**: every agent at work, with what it is doing and for how long.
+  - **Limits**: session and weekly limits, with when they reset or run out.
+  - **Today**: tasks, commits, sessions and tokens, per project.
+  - **Quick actions**: new task, new plan, the map, stop all, usage, schedules and history.
+  - **Plans**: step by step, and the ones ready to apply.
+  - **Schedules**: when each runs next, with Run now.
+  - **Recent results**: what finished or failed, and what waits for review.
+
+  Every row opens the matching page in the app. Stopping work and running a schedule ask first,
+  over the home screen. The widgets follow the phone's light and dark mode and its corner
+  radius. When the computer cannot be reached they keep the last state and say since when.
+- Notifications come from the app itself, at once, over a connection the app keeps open to the
+  computer (`/api/events`). A permission request has Allow (after unlocking the phone), Deny
+  and Open; a request answered elsewhere disappears from the phone. Finished and failed work,
+  plans, alerts and new versions each have their own channel, which Android lets you mute
+  separately. A quiet ongoing notification says how many things need you.
+- ntfy is only a fallback now: it is used while no app is connected, and what it delivered is
+  not repeated when the app comes back.
+- The app asks for notifications on first start, and once for permission to run in the
+  background. More > Day has a "This phone" section showing both, the live connection with an
+  off switch, a test notification and a button to add a widget.
+- The widgets and the ongoing notification also refresh every 15 minutes and after the phone
+  restarts.
+- The Android app is now 0.15.0. Phones on 0.14 are offered it.
+
 ## 0.14.3
 
 - The map shows who really delegated a task. A task handed out through the tools used to be

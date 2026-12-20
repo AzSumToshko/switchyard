@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="w_surface">#17171A</color>
+    <color name="w_raised">#222227</color>
+    <color name="w_line">#303037</color>
+    <color name="w_text">#ECECEF</color>
+    <color name="w_muted">#A3A3AD</color>
+    <color name="w_ink">#ECECEF</color>
+    <color name="w_on_ink">#141416</color>
+    <color name="w_track">#2E2E35</color>
+    <color name="w_ok">#4CB873</color>
+    <color name="w_warn">#E0AE4E</color>
+    <color name="w_bad">#EA6B74</color>
+    <color name="w_info">#8EA6FF</color>
+    <color name="w_warn_soft">#33290F</color>
+</resources>

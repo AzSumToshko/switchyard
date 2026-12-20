@@ -15,14 +15,14 @@ import { selfCommand } from "./self";
 import { ZedError, markSetupDone, registerWithZed, setupDone, zedStatus } from "./setup";
 import { applySuggestion, routingStats } from "./stats";
 import { corruptFiles, migrateState, writeJson } from "./store";
-import { Remote, push, tailscaleAddress } from "./remote";
+import { Remote, push, tailscaleAddress, type PhoneEvent } from "./remote";
 import { shotPath } from "./shots";
 import { UsageService } from "./usage";
 
 const MAX_WAIT_MS = 15 * 60_000;
 const MAX_LOG_BYTES = 2 * 1024 * 1024;
 const MAX_BODY_BYTES = 2 * 1024 * 1024;
-export const VERSION = "0.14.3";
+export const VERSION = "0.15.0";
 
 /** Keeps one previous log and starts a fresh one, so the log cannot grow without bound. */
 function rotateLog(): void {
@@ -194,6 +194,7 @@ function serve(): void {
   };
   const remote = new Remote(hub, {
     resumeOutside,
+    notifyTest: () => notify({ kind: "test", title: "Switchyard test", body: "Notifications from Switchyard reach this phone." }),
     label: (root, folder) => projectLabel(root, hub.getProjects(), folder),
     plans: () => plans.list(),
     planAction: (id, action) => (action === "apply" ? plans.apply(id) : action === "discard" ? plans.discard(id) : plans.stop(id)),
@@ -259,6 +260,8 @@ function serve(): void {
     // A task's isolated copy has its own paths, so only tasks working in the project itself can collide.
     for (const task of hub.list()) if (task.status === "running" && !task.worktree && task.filesChanged.length) editing(`task:${task.id}`, task.title, task.filesChanged);
     watch.look(agents.filter((agent) => !agent.taskId), [...editors.values()]);
+    // The phone's widgets follow along while its app listens.
+    remote.changed();
   };
   const watchTimer = setInterval(() => void lookAround().catch(() => {}), 5000);
   const leftovers = new LeftoverService(
@@ -267,21 +270,37 @@ function serve(): void {
     () => [...hub.list().filter((t) => t.worktree?.state === "active").map((t) => t.worktree!.path), ...plans.list().filter((p) => p.state !== "applied" && p.state !== "discarded").map((p) => p.worktree.path)],
   );
   const label = (id: string) => hub.getConfig().agents[id]?.label ?? id;
-  const notify = (title: string, text: string) => push(hub.getConfig().notify_url, title, text, { click: remote.opensApp ? "switchyard://open" : remote.status.url, token: hub.getConfig().notify_token });
+  /**
+   * Tells the phone. A phone whose app is connected shows it as its own notification, with buttons
+   * that act on it, and says so. Otherwise, or when it does not say so within a few seconds, it
+   * goes through ntfy, when an address is set, and the app skips it when it catches up later.
+   */
+  const notify = async (event: Omit<PhoneEvent, "seq" | "at">): Promise<boolean> => {
+    const made = remote.announce(event);
+    if (await remote.delivered(made.seq, 8_000)) return true;
+    const config = hub.getConfig();
+    const sent = await push(config.notify_url, event.title, event.task ? `${event.task}\n${event.body}` : event.body, { click: remote.opensApp ? (event.taskId ? `switchyard://open/task/${event.taskId}` : "switchyard://open") : remote.status.url, token: config.notify_token });
+    if (sent) made.pushed = true;
+    return sent;
+  };
   // A phone whose app is older than the one this computer carries is told once, soon after a start
   // (an update of the computer is what brings a newer app) and whenever it shows up later.
   const tellPhones = () => {
     const news = remote.appNews();
-    if (news) void notify("Switchyard app update", `Version ${news.version} of the Android app is ready. Open Switchyard on the phone to get it.`);
+    if (news) void notify({ kind: "app", title: "Switchyard app update", body: `Version ${news.version} of the Android app is ready. Open Switchyard on the phone to get it.` });
   };
   const tellSoon = setTimeout(tellPhones, 30_000);
   const tellTimer = setInterval(tellPhones, 30 * 60_000);
   hub.onEvent = ({ type, task, text }) => {
-    const title = type === "needs_approval" ? `${label(task.agent)} needs your approval` : type === "pipeline" ? `Loop ended: ${task.title}` : `${label(task.agent)} ${task.status === "done" ? "finished" : "failed"}: ${task.title}`;
-    void notify(title, type === "needs_approval" ? `${task.title}\n${text}` : text);
+    if (type === "needs_approval") {
+      void notify({ kind: "approval", title: `${label(task.agent)} needs your approval`, body: text, task: task.title, taskId: task.id, askId: task.pendingPermission?.id });
+      return;
+    }
+    const title = type === "pipeline" ? `Loop ended: ${task.title}` : `${label(task.agent)} ${task.status === "done" ? "finished" : task.status === "cancelled" ? "stopped" : "failed"}: ${task.title}`;
+    void notify({ kind: type === "pipeline" ? "loop" : task.status === "done" ? "finished" : "failed", title, body: text, taskId: task.id });
   };
-  plans.onEvent = (plan, text) => void notify(`Plan: ${plan.goal.slice(0, 80)}`, text);
-  alerts.onAlert = (alert) => void notify(alert.title, alert.body);
+  plans.onEvent = (plan, text) => void notify({ kind: "plan", title: `Plan: ${plan.goal.slice(0, 80)}`, body: text, planId: plan.id });
+  alerts.onAlert = (alert) => void notify({ kind: "alert", title: alert.title, body: alert.body, alert: alert.kind });
   usage.onForecast = (provider, window) => {
     const minutes = Math.max(1, Math.round(((window.exhaustsAt ?? Date.now()) - Date.now()) / 60_000));
     const reset = window.resetsAt ? ` It resets in ${Math.max(1, Math.round((window.resetsAt - Date.now()) / 60_000))} min.` : "";
@@ -433,8 +452,10 @@ function serve(): void {
             return json({ ok: true });
           }
           if (path === "/notify-test" && post) {
-            if (!hub.getConfig().notify_url) return json({ error: "No notification address is set." }, 400);
-            if (!(await notify("Switchyard test", "Notifications from Switchyard reach this device."))) return json({ error: "The notification server did not accept the message. Check the address and the token." }, 400);
+            if (!hub.getConfig().notify_url && !remote.listening) return json({ error: "No notification address is set, and the phone app is not connected." }, 400);
+            if (!(await notify({ kind: "test", title: "Switchyard test", body: "Notifications from Switchyard reach this device." }))) {
+              return json({ error: hub.getConfig().notify_url ? "The notification server did not accept the message. Check the address and the token." : "The phone app did not confirm the notification. Open Switchyard on the phone and try again." }, 400);
+            }
             return json({ ok: true });
           }
           if (path === "/doctor") {

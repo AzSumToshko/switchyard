@@ -448,6 +448,53 @@ describe("the phone", () => {
     expect((await finished(asking)).output).toBe("allowed");
   });
 
+  test("its glance shows what needs the user, and the app hears events as they happen and those it missed", async () => {
+    const repo = newRepo();
+    const asking = hub.create({ prompt: "FAKE ask Push to main", cwd: repo, manager: "you", agent: "careful" });
+    await until("the question", () => asking.status === "needs_approval");
+    const glance = await call("GET", "/api/glance");
+    const need = glance.needs.find((n: any) => n.type === "ask" && n.id === asking.id);
+    expect(need).toMatchObject({ title: "Push to main", askId: asking.pendingPermission!.id });
+    expect(glance.counts.asks).toBeGreaterThanOrEqual(1);
+    expect(glance.working.some((w: any) => w.id === asking.id)).toBe(true);
+    expect(glance.today).toMatchObject({ tasks: expect.any(Number), projects: expect.any(Array) });
+
+    // One event reached the phone through ntfy while the app was away; one did not.
+    const before = phone.announce({ kind: "finished", title: "earlier", body: "" }).seq - 1;
+    phone.announce({ kind: "finished", title: "pushed already", body: "", pushed: true } as any);
+    const missed = phone.announce({ kind: "failed", title: "missed", body: "x".repeat(2000), taskId: "t1" });
+    expect(missed.body.length).toBeLessThanOrEqual(1000);
+    expect(phone.listening).toBe(false);
+
+    const response: Response = (phone as any).listen("token-a", before + 1);
+    expect(response.headers.get("content-type")).toContain("text/event-stream");
+    const reader = response.body!.getReader();
+    let text = "";
+    const readUntil = async (needle: string) => {
+      while (!text.includes(needle)) text += new TextDecoder().decode((await reader.read()).value);
+    };
+    await readUntil("missed");
+    expect(phone.listening).toBe(true);
+    expect(text).toContain("event: hello");
+    expect(text).not.toContain("pushed already");
+    expect(text).not.toContain("\"earlier\"");
+
+    // A new event goes straight to the open stream.
+    const shown = phone.announce({ kind: "approval", title: "Allow this?", body: "", taskId: asking.id, askId: "a1" });
+    await readUntil("Allow this?");
+    expect(text).toMatch(/event: notify\ndata: \{[^\n]*"kind":"approval"/);
+    // The app says it showed it, so ntfy stays out of it; one it never confirms falls back to ntfy.
+    const waiting = phone.delivered(shown.seq, 2_000);
+    await call("POST", "/api/events/ack", { seq: shown.seq });
+    expect(await waiting).toBe(true);
+    expect(await phone.delivered(phone.announce({ kind: "test", title: "lost", body: "" }).seq, 20)).toBe(false);
+
+    await call("POST", `/api/tasks/${asking.id}/permission`, { allow: true, ask: asking.pendingPermission!.id });
+    await finished(asking);
+    await reader.cancel();
+    expect(phone.listening).toBe(false);
+  });
+
   test("anything that is not one of its calls is not answered", async () => {
     expect(await call("GET", "/api/config")).toBeUndefined();
     expect(await call("POST", "/api/leftovers/remove", {})).toBeUndefined();

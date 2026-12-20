@@ -1,4 +1,22 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Switchyard</string>
+    <string name="w_overview">Switchyard overview</string>
+    <string name="wd_overview">What is working, what needs you, and how the day went.</string>
+    <string name="w_needs">Needs you</string>
+    <string name="wd_needs">Permission requests with Allow and Deny, work to review, and work a limit stopped.</string>
+    <string name="w_working">Working now</string>
+    <string name="wd_working">Every agent at work, yours and Switchyard\'s, with what it is doing and for how long.</string>
+    <string name="w_limits">Limits</string>
+    <string name="wd_limits">Session and weekly limits for Claude, Codex and Cursor, with when they reset.</string>
+    <string name="w_today">Today</string>
+    <string name="wd_today">Tasks, commits, sessions and tokens today, per project.</string>
+    <string name="w_actions">Quick actions</string>
+    <string name="wd_actions">New task, new plan, the map, stop all and more, one tap away.</string>
+    <string name="w_plans">Plans</string>
+    <string name="wd_plans">Larger goals in progress, step by step, and the ones ready to apply.</string>
+    <string name="w_schedules">Schedules</string>
+    <string name="wd_schedules">When each schedule runs next, with a button to run it now.</string>
+    <string name="w_recent">Recent results</string>
+    <string name="wd_recent">What finished or failed lately, and what waits for review.</string>
 </resources>

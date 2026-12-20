@@ -825,7 +825,33 @@ function moreView() {
       location.replace("/pair");
     }) }, "Remove this phone")),
     el("div", { class: "m", style: { margin: "16px 4px" } }, "Settings and cleanup are on the computer.")];
-  return [tabs, moreTab === "day" ? dayView() : moreTab === "plans" ? plansView() : moreTab === "schedules" ? schedulesView() : historyView(), moreTab === "day" || moreTab === "plans" ? controls : null];
+  return [tabs, moreTab === "day" ? dayView() : moreTab === "plans" ? plansView() : moreTab === "schedules" ? schedulesView() : historyView(), moreTab === "day" ? phoneView() : null, moreTab === "day" || moreTab === "plans" ? controls : null];
+}
+
+// ---- this phone (Android app only) ----
+// Notifications and widgets are the app's own: it keeps a connection to the computer open, shows
+// what it hears as notifications with buttons, and keeps the home screen widgets current.
+function phoneInfo() {
+  try { return shell && shell.phone ? JSON.parse(shell.phone()) : null; } catch { return null; }
+}
+function phoneView() {
+  const info = phoneInfo();
+  if (!info) return null;
+  const row = (title, text, good, button) => el("div", { class: "card" },
+    el("div", { class: "t" }, el("span", { class: "s " + (good ? "done" : "needs_approval") }, good ? "● " : "○ "), title),
+    el("div", { class: "m" }, text), button ? el("div", { class: "btns" }, button) : null);
+  const again = (run) => () => { run(); setTimeout(() => render(true), 600); };
+  return [el("h2", null, "This phone"),
+    row("Notifications", info.notifications ? "On. Approvals, finished work and alerts arrive here, with buttons to answer them." : "Off, so nothing from Switchyard can reach this phone.", info.notifications,
+      info.notifications ? null : el("button", { class: "b go", onclick: again(() => shell.allowNotifications()) }, "Turn on")),
+    row("Live connection", !info.live ? "Off. Widgets refresh every 15 minutes and notifications go through ntfy, if it is set up." : info.connected ? "Connected. Notifications arrive at once and widgets follow along." : "Looking for your computer. Check that Tailscale is on.", info.live && info.connected,
+      el("button", { class: "b" + (info.live ? "" : " go"), onclick: again(() => shell.setLive(!info.live)) }, info.live ? "Turn off" : "Turn on")),
+    info.live ? row("Running in the background", info.battery ? "Allowed. Android will not put the connection to sleep." : "Restricted. Android may close the connection when the phone is idle, and notifications then arrive late.", info.battery,
+      info.battery ? null : el("button", { class: "b go", onclick: again(() => shell.batterySettings()) }, "Allow")) : null,
+    el("div", { class: "btns" },
+      el("button", { class: "b", onclick: () => act("POST", "/notify-test", {}, "Test notification sent") }, "Test notification"),
+      info.canPin ? el("button", { class: "b", onclick: () => shell.pinWidget("overview") }, "Add a widget") : null),
+    el("div", { class: "m", style: { margin: "10px 4px 0" } }, info.widgets ? info.widgets + (info.widgets === 1 ? " widget" : " widgets") + " on the home screen. Touch and hold the home screen, then Widgets, Switchyard for more." : "Touch and hold the home screen, then Widgets, Switchyard: overview, what needs you, limits, today and more, each in several sizes.")];
 }
 
 // ---- shell ----
@@ -878,6 +904,7 @@ async function load() {
     appCheck();
     updatePrompt();
     if (!open || !FORMS.has(open.kind)) render();
+    if (pendingRoute) { const route = pendingRoute; pendingRoute = ""; window.switchyardGo(route); }
     void pollDraft();
   } catch (err) {
     $("status").textContent = "Not connected";
@@ -918,6 +945,22 @@ load();
 setInterval(() => { if (!document.hidden) load(); }, 4000);
 document.addEventListener("visibilitychange", () => { if (!document.hidden) load(); });
 // The Android app's back button closes an open task before it leaves the app.
+// Widgets and notifications open a page of their own: "task/<id>", "plan/<id>", "live/<id>", "new", "plan", "schedule", a tab, or "more/<part>".
+window.switchyardGo = (route) => {
+  const [where, ...rest] = String(route || "").replace(/^#/, "").split("/");
+  const id = decodeURIComponent(rest.join("/"));
+  document.querySelector(".ask")?.remove();
+  if (where === "task" && id) { tab = tab === "new" ? "now" : tab; void openTask(id); return true; }
+  if ((where === "live" || where === "plan") && id) { open = { kind: where, id }; signature = ""; render(); return true; }
+  if (where === "plan" || where === "schedule") { if (state) openForm(where === "plan" ? "planform" : "schedform"); else pendingRoute = route; return true; }
+  if (where === "more") { moreTab = ["day", "plans", "schedules", "history"].includes(id) ? id : "day"; go("more"); return true; }
+  if (TITLES[where]) { go(where); return true; }
+  return false;
+};
+// A route given in the address when the page opens, then taken out of it.
+let pendingRoute = location.hash.length > 1 ? location.hash.slice(1) : "";
+if (pendingRoute) history.replaceState(null, "", location.pathname);
+addEventListener("hashchange", () => { if (location.hash.length > 1) { const route = location.hash.slice(1); history.replaceState(null, "", location.pathname); window.switchyardGo(route); } });
 window.switchyardBack = () => { const asking = document.querySelector(".ask"); if (asking) { asking.remove(); return true; } if (open) { open = null; render(); return true; } if (tab !== "now") { go("now"); return true; } return false; };
 </script>
 </body>

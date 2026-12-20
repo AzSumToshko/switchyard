@@ -1,0 +1,250 @@
+package dev.switchyard.mobile;
+
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationChannelGroup;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.content.Context;
+import android.content.Intent;
+import android.graphics.drawable.Icon;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.service.notification.StatusBarNotification;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.util.HashSet;
+import java.util.Set;
+
+/**
+ * The phone's notifications: one channel per kind, so each can be tuned in Android's settings;
+ * buttons that act on the computer (allow, deny, open); and a quiet ongoing one while the app
+ * listens. A request answered anywhere disappears from the phone by itself.
+ */
+final class Notifier {
+    private Notifier() {}
+
+    static final String APPROVALS = "approvals", RESULTS = "results", ALERTS = "alerts", PLANS = "plans", UPDATES = "updates", STATUS = "status";
+    static final int STATUS_ID = 1;
+    static final String TAG_ASK = "ask", TAG_TASK = "task", TAG_PLAN = "plan", TAG_ALERT = "alert", TAG_APP = "app", TAG_TEST = "test";
+
+    private static NotificationManager manager(Context c) {
+        return c.getSystemService(NotificationManager.class);
+    }
+
+    static void channels(Context c) {
+        NotificationManager nm = manager(c);
+        nm.createNotificationChannelGroup(new NotificationChannelGroup("work", "Your agents"));
+        nm.createNotificationChannelGroup(new NotificationChannelGroup("app", "The app"));
+        channel(nm, APPROVALS, "Needs your approval", "An agent asks before it runs a command or edits a file. Allow or deny it from the notification.", NotificationManager.IMPORTANCE_HIGH, "work");
+        channel(nm, RESULTS, "Finished work", "A task finished, failed, or ended its review loop.", NotificationManager.IMPORTANCE_DEFAULT, "work");
+        channel(nm, ALERTS, "Agents and limits", "Agents you started yourself, two agents in one file, and limits that are about to run out.", NotificationManager.IMPORTANCE_DEFAULT, "work");
+        channel(nm, PLANS, "Plans", "A plan is ready to apply, or a step needs you.", NotificationManager.IMPORTANCE_DEFAULT, "work");
+        channel(nm, UPDATES, "App updates", "A newer Switchyard app is ready on your computer.", NotificationManager.IMPORTANCE_LOW, "app");
+        channel(nm, STATUS, "Live connection", "Shown while Switchyard keeps a connection to your computer open. You can hide it here; notifications keep arriving.", NotificationManager.IMPORTANCE_MIN, "app");
+    }
+
+    private static void channel(NotificationManager nm, String id, String name, String description, int importance, String group) {
+        NotificationChannel channel = new NotificationChannel(id, name, importance);
+        channel.setDescription(description);
+        channel.setGroup(group);
+        if (importance <= NotificationManager.IMPORTANCE_LOW) channel.setShowBadge(false);
+        nm.createNotificationChannel(channel);
+    }
+
+    static boolean enabled(Context c) {
+        return manager(c).areNotificationsEnabled();
+    }
+
+    // ---- what opens what ----
+
+    /** Opens the app at a page of its own: "task/<id>", "plan/<id>", "usage", "new"... */
+    static PendingIntent open(Context c, String route) {
+        Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse("switchyard://open/" + (route == null ? "" : route)), c, MainActivity.class);
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        return PendingIntent.getActivity(c, ("open:" + route).hashCode(), intent, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+    }
+
+    /** Does something on the computer without opening the app. */
+    static PendingIntent act(Context c, String action, Bundle extras) {
+        Intent intent = new Intent(action, Uri.parse("switchyard://act/" + action + "/" + extras.toString().hashCode()), c, ActionReceiver.class);
+        intent.putExtras(extras);
+        return PendingIntent.getBroadcast(c, (action + extras).hashCode(), intent, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+    }
+
+    /** Asks first, then does it: for what cannot be taken back. */
+    static PendingIntent confirm(Context c, String action, Bundle extras) {
+        Intent intent = new Intent(action, Uri.parse("switchyard://confirm/" + action + "/" + extras.toString().hashCode()), c, ConfirmActivity.class);
+        intent.putExtras(extras);
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_NO_HISTORY | Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS);
+        return PendingIntent.getActivity(c, ("confirm:" + action + extras).hashCode(), intent, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+    }
+
+    static Bundle extras(String... pairs) {
+        Bundle b = new Bundle();
+        for (int i = 0; i + 1 < pairs.length; i += 2) b.putString(pairs[i], pairs[i + 1]);
+        return b;
+    }
+
+    // ---- events from the computer ----
+
+    private static Notification.Builder base(Context c, String channel, String title, String text, int color) {
+        return new Notification.Builder(c, channel)
+            .setSmallIcon(R.drawable.ic_stat)
+            .setColor(color)
+            .setContentTitle(title)
+            .setContentText(text)
+            .setStyle(new Notification.BigTextStyle().bigText(text))
+            .setAutoCancel(true)
+            .setShowWhen(true);
+    }
+
+    /** Shows one event the computer sent. */
+    static void show(Context c, JSONObject e) {
+        channels(c);
+        String kind = e.optString("kind");
+        String title = e.optString("title", "Switchyard");
+        String body = e.optString("body", "");
+        String taskId = e.optString("taskId", "");
+        long at = e.optLong("at", System.currentTimeMillis());
+        NotificationManager nm = manager(c);
+
+        switch (kind) {
+            case "approval": {
+                String askId = e.optString("askId", "");
+                String task = e.optString("task", "");
+                String text = body + (task.isEmpty() ? "" : "\n" + task);
+                Bundle ids = extras("task", taskId, "ask", askId, "title", title, "body", body);
+                Notification.Action allow = new Notification.Action.Builder(Icon.createWithResource(c, R.drawable.ic_w_check), "Allow", act(c, ActionReceiver.ALLOW, ids)).build();
+                if (Build.VERSION.SDK_INT >= 31) allow = new Notification.Action.Builder(allow).setAuthenticationRequired(true).build();
+                Notification.Action deny = new Notification.Action.Builder(Icon.createWithResource(c, R.drawable.ic_w_close), "Deny", act(c, ActionReceiver.DENY, ids)).build();
+                Bundle keep = new Bundle();
+                keep.putString("askId", askId);
+                keep.putString("taskId", taskId);
+                Notification.Builder b = base(c, APPROVALS, title, body, c.getColor(R.color.w_warn))
+                    .setStyle(new Notification.BigTextStyle().bigText(text))
+                    .setSubText(task.isEmpty() ? null : task)
+                    .setCategory(Notification.CATEGORY_REMINDER)
+                    .setWhen(at)
+                    .setContentIntent(open(c, "task/" + taskId))
+                    .addAction(allow)
+                    .addAction(deny)
+                    .addAction(new Notification.Action.Builder(null, "Open", open(c, "task/" + taskId)).build())
+                    .setAutoCancel(false)
+                    .setExtras(keep)
+                    // The command itself is not shown on the lock screen.
+                    .setVisibility(Notification.VISIBILITY_PRIVATE)
+                    .setPublicVersion(base(c, APPROVALS, title, "Unlock to see what it asks.", c.getColor(R.color.w_warn)).build());
+                nm.notify(TAG_ASK, taskId.hashCode(), b.build());
+                // A newer question replaces an older result for the same task.
+                nm.cancel(TAG_TASK, taskId.hashCode());
+                break;
+            }
+            case "finished":
+            case "failed":
+            case "loop": {
+                int color = c.getColor("failed".equals(kind) ? R.color.w_bad : R.color.w_ok);
+                Notification.Builder b = base(c, RESULTS, title, body, color).setWhen(at).setContentIntent(open(c, "task/" + taskId))
+                    .addAction(new Notification.Action.Builder(null, "failed".equals(kind) ? "See what happened" : "Open", open(c, "task/" + taskId)).build());
+                nm.cancel(TAG_ASK, taskId.hashCode());
+                nm.notify(TAG_TASK, taskId.hashCode(), b.build());
+                break;
+            }
+            case "plan": {
+                String plan = e.optString("planId", "");
+                nm.notify(TAG_PLAN, plan.hashCode(), base(c, PLANS, title, body, c.getColor(R.color.w_info)).setWhen(at)
+                    .setContentIntent(open(c, plan.isEmpty() ? "more/plans" : "plan/" + plan))
+                    .addAction(new Notification.Action.Builder(null, "Open the plan", open(c, plan.isEmpty() ? "more/plans" : "plan/" + plan)).build()).build());
+                break;
+            }
+            case "app":
+                nm.notify(TAG_APP, 1, base(c, UPDATES, title, body, c.getColor(R.color.w_info)).setWhen(at).setContentIntent(open(c, "now")).build());
+                break;
+            case "test":
+                nm.notify(TAG_TEST, 1, base(c, RESULTS, title, body, c.getColor(R.color.w_ok)).setWhen(at).setContentIntent(open(c, "more/day")).build());
+                break;
+            default: {
+                String alert = e.optString("alert", "");
+                String route = "forecast".equals(alert) ? "usage" : "collision".equals(alert) || "outside".equals(alert) ? "map" : "now";
+                int color = c.getColor("collision".equals(alert) ? R.color.w_bad : "forecast".equals(alert) ? R.color.w_warn : R.color.w_info);
+                nm.notify(TAG_ALERT, (int) e.optLong("seq", at), base(c, ALERTS, title, body, color).setWhen(at).setContentIntent(open(c, route)).build());
+            }
+        }
+    }
+
+    /** Takes away requests that were answered somewhere else, or whose task is over. */
+    static void reconcile(Context c, JSONObject glance) {
+        Set<String> waiting = new HashSet<>();
+        JSONArray needs = glance.optJSONArray("needs");
+        for (int i = 0; needs != null && i < needs.length(); i++) {
+            JSONObject need = needs.optJSONObject(i);
+            if (need != null && "ask".equals(need.optString("type"))) waiting.add(need.optString("askId"));
+        }
+        NotificationManager nm = manager(c);
+        try {
+            for (StatusBarNotification shown : nm.getActiveNotifications()) {
+                if (!TAG_ASK.equals(shown.getTag())) continue;
+                String askId = shown.getNotification().extras.getString("askId", "");
+                if (!waiting.contains(askId)) nm.cancel(TAG_ASK, shown.getId());
+            }
+        } catch (Exception ignored) {
+            // the list is only a courtesy
+        }
+    }
+
+    /** After a button in a notification: done, or why not, in place of the buttons. */
+    static void answered(Context c, String taskId, String title, String text, boolean ok) {
+        NotificationManager nm = manager(c);
+        if (ok) {
+            nm.cancel(TAG_ASK, taskId.hashCode());
+            return;
+        }
+        nm.notify(TAG_ASK, taskId.hashCode(), base(c, APPROVALS, title, text, c.getColor(R.color.w_bad))
+            .setOnlyAlertOnce(true).setContentIntent(open(c, "task/" + taskId)).build());
+    }
+
+    // ---- the ongoing one ----
+
+    static Notification statusNotification(Context c) {
+        channels(c);
+        JSONObject glance = Store.glance(c);
+        String title, text;
+        if (!LiveService.connected) {
+            title = "Looking for your computer";
+            text = "Notifications arrive again once Tailscale and Switchyard are reachable.";
+        } else if (glance == null) {
+            title = "Connected";
+            text = "Waiting for news from your computer.";
+        } else {
+            JSONObject counts = glance.optJSONObject("counts");
+            int working = counts == null ? 0 : counts.optInt("working"), needs = counts == null ? 0 : counts.optInt("needsYou");
+            title = needs > 0 ? needs + (needs == 1 ? " thing needs you" : " things need you") : working > 0 ? working + " working" : "All quiet";
+            text = needs > 0 && working > 0 ? working + " working · connected to your computer" : "Connected to your computer";
+        }
+        return new Notification.Builder(c, STATUS)
+            .setSmallIcon(R.drawable.ic_stat)
+            .setColor(c.getColor(R.color.w_ink))
+            .setContentTitle(title)
+            .setContentText(text)
+            .setOngoing(true)
+            .setShowWhen(false)
+            .setOnlyAlertOnce(true)
+            .setCategory(Notification.CATEGORY_SERVICE)
+            .setContentIntent(open(c, "now"))
+            .setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
+            .build();
+    }
+
+    /** Redraws the ongoing notification, while the live connection runs. */
+    static void status(Context c) {
+        if (!LiveService.running) return;
+        try {
+            manager(c).notify(STATUS_ID, statusNotification(c));
+        } catch (Exception ignored) {
+            // not allowed to notify: the service still runs
+        }
+    }
+}

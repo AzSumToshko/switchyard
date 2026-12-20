@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- What the widget picker shows: made-up content, drawn the way the widget draws real content. -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android" android:layout_width="match_parent" android:layout_height="match_parent" android:background="@drawable/w_bg" android:clipToOutline="true" android:orientation="vertical" android:padding="@dimen/w_pad">
+    <LinearLayout android:layout_width="match_parent" android:layout_height="28dp" android:gravity="center_vertical" android:orientation="horizontal">
+        <ImageView android:layout_width="20dp" android:layout_height="20dp" android:src="@drawable/ic_w_bolt" />
+        <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:singleLine="true" android:ellipsize="end" android:text="Working now · 3" android:textColor="@color/w_text" android:textSize="14sp" android:fontFamily="sans-serif-medium" android:layout_marginStart="8dp" android:layout_weight="1"/>
+        <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:singleLine="true" android:ellipsize="end" android:text="Live" android:textColor="@color/w_ok" android:textSize="11sp" />
+    </LinearLayout>
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="8dp" android:orientation="vertical">
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:gravity="center_vertical" android:minHeight="44dp" android:orientation="horizontal">
+        <ImageView android:layout_width="8dp" android:layout_height="8dp" android:layout_marginEnd="10dp" android:src="@drawable/w_dot" android:tint="@color/w_ok" />
+        <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:orientation="vertical">
+            <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:singleLine="true" android:ellipsize="end" android:text="Checkout flow rewrite" android:textColor="@color/w_text" android:textSize="14sp" android:fontFamily="sans-serif-medium" />
+            <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:singleLine="true" android:ellipsize="end" android:text="Claude · Edit cart.ts" android:textColor="@color/w_muted" android:textSize="12sp" />
+        </LinearLayout>
+        <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:singleLine="true" android:ellipsize="end" android:text="12:41" android:textColor="@color/w_muted" android:textSize="12sp" android:layout_marginStart="8dp"/>
+    </LinearLayout><LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:gravity="center_vertical" android:minHeight="44dp" android:orientation="horizontal">
+        <ImageView android:layout_width="8dp" android:layout_height="8dp" android:layout_marginEnd="10dp" android:src="@drawable/w_dot" android:tint="@color/w_ok" />
+        <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:orientation="vertical">
+            <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:singleLine="true" android:ellipsize="end" android:text="Export button" android:textColor="@color/w_text" android:textSize="14sp" android:fontFamily="sans-serif-medium" />
+            <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:singleLine="true" android:ellipsize="end" android:text="Codex · Read routes.ts" android:textColor="@color/w_muted" android:textSize="12sp" />
+        </LinearLayout>
+        <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:singleLine="true" android:ellipsize="end" android:text="4:05" android:textColor="@color/w_muted" android:textSize="12sp" android:layout_marginStart="8dp"/>
+    </LinearLayout><LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:gravity="center_vertical" android:minHeight="44dp" android:orientation="horizontal">
+        <ImageView android:layout_width="8dp" android:layout_height="8dp" android:layout_marginEnd="10dp" android:src="@drawable/w_dot" android:tint="@color/w_warn" />
+        <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:orientation="vertical">
+            <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:singleLine="true" android:ellipsize="end" android:text="CSV export endpoint" android:textColor="@color/w_text" android:textSize="14sp" android:fontFamily="sans-serif-medium" />
+            <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:singleLine="true" android:ellipsize="end" android:text="Claude · Asks: Run bun test" android:textColor="@color/w_muted" android:textSize="12sp" />
+        </LinearLayout>
+        <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:singleLine="true" android:ellipsize="end" android:text="14:20" android:textColor="@color/w_muted" android:textSize="12sp" android:layout_marginStart="8dp"/>
+    </LinearLayout><LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:gravity="center_vertical" android:minHeight="44dp" android:orientation="horizontal">
+        <ImageView android:layout_width="8dp" android:layout_height="8dp" android:layout_marginEnd="10dp" android:src="@drawable/w_dot" android:tint="@color/w_muted" />
+        <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:orientation="vertical">
+            <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:singleLine="true" android:ellipsize="end" android:text="Translate the strings" android:textColor="@color/w_text" android:textSize="14sp" android:fontFamily="sans-serif-medium" />
+            <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:singleLine="true" android:ellipsize="end" android:text="Codex · Waiting for a free slot" android:textColor="@color/w_muted" android:textSize="12sp" />
+        </LinearLayout>
+        <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:singleLine="true" android:ellipsize="end" android:text="Queued" android:textColor="@color/w_muted" android:textSize="12sp" android:layout_marginStart="8dp"/>
+    </LinearLayout>
+    </LinearLayout>
+</LinearLayout>

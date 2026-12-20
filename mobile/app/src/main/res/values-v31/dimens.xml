@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- From Android 12 the launcher says how round widgets are; Samsung's One UI follows it. -->
+<resources>
+    <dimen name="w_radius">@android:dimen/system_app_widget_background_radius</dimen>
+    <dimen name="w_inner_radius">@android:dimen/system_app_widget_inner_radius</dimen>
+    <dimen name="w_pad">14dp</dimen>
+</resources>

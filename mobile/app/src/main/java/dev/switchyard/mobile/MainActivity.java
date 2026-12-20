@@ -34,6 +34,9 @@ public class MainActivity extends Activity {
     private SharedPreferences prefs;
     /** True while the "cannot reach the computer" page is showing. */
     private boolean offline;
+    /** True once the computer's page has loaded, so a route can be handed to it without loading it again. */
+    private boolean pageReady;
+    private static final int ASK_NOTIFICATIONS = 1;
 
     @Override
     protected void onCreate(Bundle saved) {
@@ -88,11 +91,27 @@ public class MainActivity extends Activity {
             }
 
             @Override
+            public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
+                pageReady = false;
+            }
+
+            @Override
             public void onPageFinished(WebView view, String url) {
                 CookieManager.getInstance().flush();
+                pageReady = !offline && url != null && !server().isEmpty() && url.startsWith(server());
+                // The pairing page is where a pairing is made, not where one is known to hold.
+                if (!pageReady || url.contains("/pair")) return;
+                // The parts that run without this window (notifications, widgets) use the same pairing.
+                if (Store.rememberCookie(MainActivity.this)) Sync.refreshSoon(MainActivity.this);
+                if (Store.paired(MainActivity.this)) {
+                    LiveService.start(MainActivity.this);
+                    askForNotifications();
+                }
             }
         });
 
+        Notifier.channels(this);
+        RefreshJob.schedule(this);
         if (connect(getIntent())) return;
         if (server().isEmpty()) askServer();
         else open(getIntent());
@@ -129,7 +148,7 @@ public class MainActivity extends Activity {
             .setTitle("Connect to this computer?")
             .setMessage(value)
             .setPositiveButton("Connect", (dialog, which) -> {
-                prefs.edit().putString(KEY_SERVER, value).apply();
+                changeComputer(value);
                 offline = false;
                 web.loadUrl(value + page);
             })
@@ -146,6 +165,11 @@ public class MainActivity extends Activity {
     private void open(Intent intent) {
         offline = false;
         Uri link = intent == null ? null : intent.getData();
+        String route = routeOf(link);
+        if (route != null) {
+            web.loadUrl(server() + "/" + (route.isEmpty() ? "" : "#" + route));
+            return;
+        }
         Uri home = Uri.parse(server());
         boolean ours = link != null && !"switchyard".equals(link.getScheme()) && link.getHost() != null && link.getHost().equals(home.getHost()) && link.getPort() == home.getPort();
         web.loadUrl(ours ? link.toString() : server() + "/");
@@ -156,9 +180,89 @@ public class MainActivity extends Activity {
         super.onNewIntent(intent);
         setIntent(intent);
         if (connect(intent)) return;
+        String route = routeOf(intent.getData());
+        if (route != null && !server().isEmpty()) {
+            // switchyard://open/<route>: a widget or a notification asks for a page of its own.
+            go(route);
+            return;
+        }
         // switchyard://open only brings the app to the front; what it shows is already current.
         if (intent.getData() != null && !"switchyard".equals(intent.getData().getScheme())) open(intent);
         else if (offline && !server().isEmpty()) open(null);
+    }
+
+    /** The page a switchyard://open/<route> link asks for ("" for the first page), or null for any other link. */
+    private static String routeOf(Uri link) {
+        if (link == null || !"switchyard".equals(link.getScheme()) || !"open".equals(link.getHost())) return null;
+        String path = link.getPath() == null ? "" : link.getPath().replaceAll("^/+|/+$", "");
+        return path.matches("[A-Za-z0-9/:._-]*") ? path : "";
+    }
+
+    /** Shows a page of the app: in place when the page is up, otherwise by loading it there. */
+    private void go(String route) {
+        if (route.isEmpty() && pageReady) return;
+        if (pageReady && !offline) {
+            web.evaluateJavascript("window.switchyardGo ? window.switchyardGo(" + org.json.JSONObject.quote(route) + ") : false", handled -> {
+                if (!"true".equals(handled)) web.loadUrl(server() + "/#" + route);
+            });
+        } else {
+            offline = false;
+            web.loadUrl(server() + "/" + (route.isEmpty() ? "" : "#" + route));
+        }
+    }
+
+    /** Asks once for notifications, the first time the app is paired; the page has a button for later. */
+    private void askForNotifications() {
+        if (android.os.Build.VERSION.SDK_INT < 33) return;
+        if (checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            askForBackground();
+            return;
+        }
+        if (Store.firstTime(this, "notifications")) requestPermissions(new String[] { android.Manifest.permission.POST_NOTIFICATIONS }, ASK_NOTIFICATIONS);
+    }
+
+    /** Asks once to be left out of battery optimisation, without which Android closes the connection when the phone idles. */
+    private void askForBackground() {
+        if (!Store.live(this) || ignoresBattery() || !Store.firstTime(this, "battery")) return;
+        openBatterySettings();
+    }
+
+    private boolean ignoresBattery() {
+        android.os.PowerManager power = getSystemService(android.os.PowerManager.class);
+        return power != null && power.isIgnoringBatteryOptimizations(getPackageName());
+    }
+
+    private void openBatterySettings() {
+        try {
+            startActivity(new Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:" + getPackageName())));
+        } catch (Exception e) {
+            try {
+                startActivity(new Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS));
+            } catch (Exception ignored) {
+                // no settings screen for it on this phone
+            }
+        }
+    }
+
+    private void openNotificationSettings() {
+        try {
+            startActivity(new Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, getPackageName()));
+        } catch (Exception ignored) {
+            // no settings screen for it on this phone
+        }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] results) {
+        super.onRequestPermissionsResult(requestCode, permissions, results);
+        if (requestCode != ASK_NOTIFICATIONS) return;
+        if (results.length > 0 && results[0] == android.content.pm.PackageManager.PERMISSION_GRANTED) askForBackground();
+        redrawPage();
+    }
+
+    /** The page shows the phone's settings; after they change, it draws them again. */
+    private void redrawPage() {
+        if (pageReady) web.evaluateJavascript("typeof render === 'function' && render(true)", null);
     }
 
     @Override
@@ -166,6 +270,8 @@ public class MainActivity extends Activity {
         super.onResume();
         // Coming back to the app is the natural moment to try again: Tailscale may be on now.
         if (offline && !server().isEmpty()) open(null);
+        LiveService.start(this);
+        redrawPage();
     }
 
     @Override
@@ -209,6 +315,14 @@ public class MainActivity extends Activity {
         web.loadDataWithBaseURL(null, page, "text/html", "utf-8", null);
     }
 
+    /** Another computer: what was known about the last one no longer applies. */
+    private void changeComputer(String value) {
+        if (value.equals(server())) return;
+        LiveService.stop(this);
+        prefs.edit().putString(KEY_SERVER, value).remove("cookie").remove("glance").remove("glanceAt").remove("seq").remove("unpaired").apply();
+        Widgets.updateAll(this);
+    }
+
     private void askServer() {
         EditText input = new EditText(this);
         input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
@@ -224,7 +338,7 @@ public class MainActivity extends Activity {
             .setPositiveButton("Connect", (dialog, which) -> {
                 String value = input.getText().toString().trim().replaceAll("/+$", "");
                 if (!value.startsWith("http://") && !value.startsWith("https://")) value = "http://" + value;
-                prefs.edit().putString(KEY_SERVER, value).apply();
+                changeComputer(value);
                 open(null);
             })
             .setNegativeButton("Cancel", (dialog, which) -> {
@@ -268,6 +382,62 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void changeServer() {
             runOnUiThread(MainActivity.this::askServer);
+        }
+
+        /** How notifications and the live connection stand on this phone, for the page's "This phone" section. */
+        @JavascriptInterface
+        public String phone() {
+            try {
+                android.appwidget.AppWidgetManager widgets = android.appwidget.AppWidgetManager.getInstance(MainActivity.this);
+                return new org.json.JSONObject()
+                    .put("notifications", Notifier.enabled(MainActivity.this))
+                    .put("live", Store.live(MainActivity.this))
+                    .put("connected", LiveService.connected)
+                    .put("battery", ignoresBattery())
+                    .put("widgets", Widgets.count(MainActivity.this))
+                    .put("canPin", widgets != null && widgets.isRequestPinAppWidgetSupported())
+                    .toString();
+            } catch (Exception e) {
+                return "{}";
+            }
+        }
+
+        @JavascriptInterface
+        public void allowNotifications() {
+            runOnUiThread(() -> {
+                boolean granted = android.os.Build.VERSION.SDK_INT < 33 || checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) == android.content.pm.PackageManager.PERMISSION_GRANTED;
+                // Android asks only twice; after that, and when they are off in settings, the settings are the way.
+                if (!granted && (Store.firstTime(MainActivity.this, "notifications") || shouldShowRequestPermissionRationale(android.Manifest.permission.POST_NOTIFICATIONS)))
+                    requestPermissions(new String[] { android.Manifest.permission.POST_NOTIFICATIONS }, ASK_NOTIFICATIONS);
+                else openNotificationSettings();
+            });
+        }
+
+        @JavascriptInterface
+        public void setLive(boolean on) {
+            runOnUiThread(() -> {
+                Store.setLive(MainActivity.this, on);
+                if (on) {
+                    LiveService.start(MainActivity.this);
+                    if (!ignoresBattery()) openBatterySettings();
+                } else {
+                    LiveService.stop(MainActivity.this);
+                    Sync.refreshSoon(MainActivity.this);
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void batterySettings() {
+            runOnUiThread(MainActivity.this::openBatterySettings);
+        }
+
+        @JavascriptInterface
+        public void pinWidget(String kind) {
+            runOnUiThread(() -> {
+                if (!Widgets.pin(MainActivity.this))
+                    android.widget.Toast.makeText(MainActivity.this, "Touch and hold the home screen, then Widgets, Switchyard.", android.widget.Toast.LENGTH_LONG).show();
+            });
         }
     }
 }

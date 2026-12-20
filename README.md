@@ -34,7 +34,8 @@ stores no credentials and sends nothing anywhere except the push notifications y
 - **Usage at a glance.** Session and weekly limits for Claude, Codex and Cursor, a forecast
   of when a limit runs out, and tasks that wait for a reset instead of failing.
 - **Your phone.** Watch tasks, answer permission requests, start and stop work from a page
-  served only on your Tailscale address, in a browser or the Android app.
+  served only on your Tailscale address, in a browser or the Android app. The app adds home
+  screen widgets and notifications with Allow and Deny.
 - **Updates by themselves.** See [Updates](#updates).
 
 The full list, with where each lives in the code, is in [docs/features.md](docs/features.md).
@@ -74,6 +75,10 @@ on your tailnet.
 3. For the Android app, tap **Get the Android app** on the same page and install the
    download, then tap **Open in the app**. Android asks once whether your browser may
    install apps.
+4. Allow notifications and running in the background when the app asks. Notifications then
+   arrive at once, and the widgets (touch and hold the home screen, then **Widgets**,
+   **Switchyard**) stay current. On a Samsung phone, also set Settings > Apps > Switchyard >
+   Battery to **Unrestricted**.
 
 ## Updates
 

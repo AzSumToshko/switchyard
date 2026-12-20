@@ -73,11 +73,19 @@ What Switchyard does, with the file to start reading in for each.
   reached; everything else is the page, so the app is current whenever the computer is. The
   installer carries the app and the daemon serves it as `/app.apk`. The shell has a version of
   its own (`mobile/version.json`); when the computer carries a newer one, the app offers it.
+- **Phone widgets** (`mobile/.../Widgets.java`, `Render.java`): nine home screen widgets
+  (overview, needs you, working now, limits, today, quick actions, plans, schedules, recent
+  results), 29 sizes in all, drawn from one small summary the daemon serves (`/api/glance`).
+  Permission requests can be answered and schedules run from the widget itself.
+- **Phone notifications** (`mobile/.../LiveService.java`, `Notifier.java`): the app keeps a
+  connection open to the daemon (`/api/events`) and shows approvals, results, plans and alerts
+  as its own notifications, with Allow and Deny on approvals. It catches up on what it missed
+  while away. ntfy is used only while no app is connected.
 - **Phone** (`src/remote.ts`): a page served only on the Tailscale address that can watch
   tasks, answer permission requests and stop a task. A phone is paired once with a
   ten-minute, single-use code from Settings and then recognised by a cookie; the address
   itself holds nothing secret. Optional ntfy push notifications, with an access token for
-  servers that require one.
+  servers that require one, for a phone without the app.
 - **Updates**: the app looks for a newer signed release when it starts and every few hours,
   and installs it by itself when no task is running and its window is closed. With
   "Install updates automatically" off (Settings) it only tells you, and you install it there.

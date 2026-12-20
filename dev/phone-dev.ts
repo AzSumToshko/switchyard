@@ -41,15 +41,80 @@ const offered = () => {
 };
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 
+// ---- what the Android app's widgets and notifications are fed ----
+// The app keeps GET /api/events open; events can be sent to it from a shell:
+//   curl -X POST "http://127.0.0.1:47618/dev/emit?kind=approval"   (or finished, failed, plan, alert, app, test)
+const label = (id: string) => (id === "claude" ? "Claude" : id === "codex" ? "Codex" : id);
+const streams = new Set<(text: string) => void>();
+let seq = Date.now();
+function glance() {
+  const asks = tasks.filter((t) => t.ask);
+  const needs = [
+    ...asks.map((t) => ({ type: "ask", id: t.id, askId: t.askId, title: t.ask, detail: t.title, agent: label(t.agent), project: t.project })),
+    ...tasks.filter((t) => t.canResume).map((t) => ({ type: "limit", id: t.id, title: t.title, detail: "Ran out of its limit.", agent: label(t.agent), project: t.project })),
+    ...tasks.filter((t) => t.pending).map((t) => ({ type: "review", id: t.id, title: t.title, detail: "Finished in its own copy. Review and apply it.", agent: label(t.agent), project: t.project })),
+    { type: "collision", id: "api/routes.ts", title: "Two agents in api/routes.ts", detail: "Add CSV export endpoint and Export button" },
+  ];
+  const working = [
+    ...tasks.filter((t) => t.active).map((t) => ({ id: t.id, source: "task", title: t.title, agent: label(t.agent), project: t.project, status: t.status, activity: t.ask ? `Asks: ${t.ask}` : "Edit api/export.ts", startedAt: t.startedAt })),
+    ...live.filter((a) => a.state === "working").map((a) => ({ id: a.id, source: "live", title: a.title, agent: label(a.provider) + (a.kind === "subagent" ? " · sub-agent" : ""), project: a.project, status: "working", activity: a.activity, startedAt: a.startedAt ?? now - 25 * 60_000 })),
+  ];
+  const ended = tasks.filter((t) => !t.active);
+  return {
+    at: Date.now(),
+    counts: { working: working.length, needsYou: needs.length, asks: asks.length, queued: 0, doneToday: ended.filter((t) => t.status === "done").length, failedToday: ended.filter((t) => t.status === "failed").length, review: tasks.filter((t) => t.pending).length, live: 1 },
+    needs, working,
+    recent: ended.map((t) => ({ id: t.id, title: t.title, agent: label(t.agent), project: t.project, status: t.status, endedAt: t.endedAt, review: Boolean(t.pending) })),
+    usage: usage.map((u) => ({ provider: u.provider, label: label(u.provider), status: u.status, windows: u.windows.map((w: any) => ({ ...w, resetsAt: w.resetsAt ?? now + 83 * 60_000 })) })).concat([{ provider: "claude", label: "Claude", status: "ok", windows: [{ label: "Weekly", used: 0.44, resetsAt: now + 3 * 86_400_000 }] } as any]),
+    plans: [...plans, demoPlan].map((p) => ({ id: p.id, goal: p.goal, state: p.state, project: p.project, done: p.steps.filter((x: any) => x.state === "done").length, total: p.steps.length, running: p.steps.filter((x: any) => x.state === "running").length })),
+    schedules: schedules.map((x) => ({ id: x.id, name: x.name, when: x.when, project: x.project, enabled: x.enabled, nextRunAt: x.enabled ? x.nextRunAt : undefined })),
+    today: { sessions: 4, tasks: 3, commits: 5, tokens: 1_900_000, projects: [{ name: "billing-api", tasks: 3, commits: 5, tokens: 1_200_000, sessions: 1 }, { name: "storefront", tasks: 2, commits: 0, tokens: 700_000, sessions: 2 }] },
+    alerts: [],
+  };
+}
+const broadcast = (name: string, data: unknown) => { for (const send of streams) send(`event: ${name}\ndata: ${JSON.stringify(data)}\n\n`); };
+const changed = () => broadcast("glance", glance());
+const samples: Record<string, () => any> = {
+  approval: () => { const t = tasks[0]; t.status = "needs_approval"; t.active = true; t.ask = "Run: bun test api"; t.askId = `a${Date.now()}`; return { kind: "approval", title: "Claude needs your approval", body: t.ask, task: t.title, taskId: t.id, askId: t.askId }; },
+  finished: () => ({ kind: "finished", title: "Codex finished: Tidy the README", body: "Finished.", taskId: "t4" }),
+  failed: () => ({ kind: "failed", title: "Claude failed: Schema migration", body: "The check failed: 2 tests do not pass.", taskId: "t5" }),
+  plan: () => ({ kind: "plan", title: "Plan: Invoice export end to end", body: "All steps are merged. Review and apply the plan.", planId: "pd" }),
+  alert: () => ({ kind: "alert", alert: "collision", title: "Two agents in api/routes.ts", body: "Add CSV export endpoint and Export button both edited it." }),
+  app: () => ({ kind: "app", title: "Switchyard app update", body: "Version 0.15.1 of the Android app is ready. Open Switchyard on the phone to get it." }),
+  test: () => ({ kind: "test", title: "Switchyard test", body: "Notifications from Switchyard reach this phone." }),
+};
+const emit = (kind: string) => { const event = { ...(samples[kind] ?? samples.test!)(), seq: ++seq, at: Date.now() }; broadcast("notify", event); changed(); return event; };
+
 Bun.serve({
-  hostname: "127.0.0.1",
+  hostname: process.env.HOST ?? "127.0.0.1",
   port: 47618,
-  fetch: async (req) => {
+  fetch: async (req, server) => {
     const url = new URL(req.url);
     const path = url.pathname;
     const post = req.method === "POST";
     const body: any = post ? await req.json().catch(() => ({})) : {};
-    if (path === "/") return new Response(page(), { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } });
+    // The Android app needs a pairing cookie before its widgets and notifications ask for anything.
+    if (path === "/") return new Response(page(), { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "set-cookie": "switchyard_session=preview; Path=/; HttpOnly" } });
+    if (path === "/api/glance") return json(glance());
+    if (path === "/api/notify-test" && post) { emit("test"); return json({ ok: true, native: streams.size > 0 }); }
+    if (path === "/api/events/ack" && post) { console.log(`ack ${body.seq}`); return json({ ok: true }); }
+    if (path === "/dev/emit" && post) return json(emit(url.searchParams.get("kind") ?? "test"));
+    if (path === "/api/events") {
+      server.timeout(req, 0);
+      let send: (text: string) => void = () => {};
+      let beat: ReturnType<typeof setInterval>;
+      const encoder = new TextEncoder();
+      return new Response(new ReadableStream<Uint8Array>({
+        start(controller) {
+          send = (text) => { try { controller.enqueue(encoder.encode(text)); } catch { streams.delete(send); } };
+          streams.add(send);
+          send(`event: hello\ndata: ${JSON.stringify({ seq, glance: glance() })}\n\n`);
+          beat = setInterval(() => send(`: beat\n\n`), 45_000);
+        },
+        cancel() { streams.delete(send); clearInterval(beat); },
+      }), { headers: { "content-type": "text/event-stream", "cache-control": "no-store" } });
+    }
+    if (path === "/api/stop-all" && post) { const n = tasks.filter((t) => t.active).length; tasks.forEach((t) => { if (t.active) { t.active = false; t.status = "cancelled"; t.endedAt = Date.now(); t.ask = undefined; } }); changed(); return json({ stopped: n }); }
     // Offering a newer Android app can be tried against this server: APK=<file> APK_VERSION=0.14.0 bun dev/phone-dev.ts (or the version in <file>.version)
     if (path === "/app.apk" && process.env.APK) return new Response(Bun.file(process.env.APK), { headers: { "content-type": "application/vnd.android.package-archive" } });
     if (path === "/api/client" && post) return json({ ok: true });
@@ -67,9 +132,10 @@ Bun.serve({
     const did = path.match(/^\/api\/tasks\/(\w+)\/(permission|cancel|resume)$/);
     if (did && post) {
       const task = tasks.find((t) => t.id === did[1]);
-      if (task && did[2] === "permission") { task.ask = undefined; task.status = "running"; }
+      if (task && did[2] === "permission") { if (body.ask !== task.askId) return json({ error: "That request was already answered." }, 409); task.ask = undefined; task.status = "running"; }
       if (task && did[2] === "cancel") { task.active = false; task.status = "cancelled"; task.endedAt = Date.now(); }
       if (task && did[2] === "resume") { task.canResume = false; task.limitHit = undefined; task.active = true; task.status = "running"; }
+      changed();
       return json({ ok: true });
     }
     if (path === "/api/plans/draft" && post) {
