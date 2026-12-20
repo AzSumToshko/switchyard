@@ -77,6 +77,9 @@ public class MainActivity extends Activity {
                 Uri home = Uri.parse(server());
                 // Only the computer's own pages open here; any other link goes to the browser.
                 if (target.getHost() != null && target.getHost().equals(home.getHost()) && target.getPort() == home.getPort()) return false;
+                // Only ordinary web links leave the app; anything else a page might carry is ignored.
+                String scheme = target.getScheme() == null ? "" : target.getScheme().toLowerCase();
+                if (!scheme.equals("https") && !scheme.equals("http")) return true;
                 try {
                     startActivity(new Intent(Intent.ACTION_VIEW, target));
                 } catch (Exception ignored) {
@@ -144,9 +147,10 @@ public class MainActivity extends Activity {
             web.loadUrl(value + page);
             return true;
         }
+        String host = Uri.parse(value).getHost();
         new AlertDialog.Builder(this)
             .setTitle("Connect to this computer?")
-            .setMessage(value)
+            .setMessage(tailnet(host) ? value : value + "\n\nThis address is not on your Tailscale network. What you see and type would travel unencrypted. Connect only if you know this computer.")
             .setPositiveButton("Connect", (dialog, which) -> {
                 changeComputer(value);
                 offline = false;
@@ -159,6 +163,20 @@ public class MainActivity extends Activity {
             .setCancelable(false)
             .show();
         return true;
+    }
+
+    /** True for an address on a Tailscale network: 100.64.0.0/10, or a name under .ts.net. */
+    static boolean tailnet(String host) {
+        if (host == null) return false;
+        if (host.toLowerCase().endsWith(".ts.net")) return true;
+        String[] parts = host.split("\\.");
+        if (parts.length != 4) return false;
+        try {
+            int a = Integer.parseInt(parts[0]), b = Integer.parseInt(parts[1]);
+            return a == 100 && b >= 64 && b <= 127;
+        } catch (NumberFormatException e) {
+            return false;
+        }
     }
 
     /** Opens the computer's page, or the page a link pointed at when it belongs to the computer. */

@@ -94,7 +94,7 @@ async function openSession(id) {
         h("div", { class: "entry-user" }, h("div", { class: "who num" }, formatClock(prompt.t)), h("div", { class: "text selectable max-height-none" }, prompt.text))))),
     h("div", { class: "dialog-foot" },
       h("span", { class: "help grow mono selectable truncate", title: "Run this in the session's folder to continue it" }, resume),
-      h("button", { onclick: () => copyText(`cd "${session.cwd}"; ${resume}`, "Command copied") }, icon("copy", 14), "Copy resume command"),
+      h("button", { onclick: () => copyText(resumeCommand(session.provider, session.id, session.cwd), "Command copied") }, icon("copy", 14), "Copy resume command"),
       h("button", { class: "primary", onclick: () => { close(); setView("tasks"); openNewTask({ prompt: session.prompts.at(-1)?.text ?? "", cwd: session.cwd }); } }, "New task from last prompt")),
   ]);
 }
@@ -359,7 +359,7 @@ function phoneSection(config, doctor, dirty) {
   const live = config.remote.enabled && remote.url;
   const pairedText = remote.paired ? `${remote.paired} ${remote.paired === 1 ? "phone is" : "phones are"} paired.` : "No phone is paired yet.";
   return h("section", null,
-    h("div", { class: "section-head" }, h("div", null, h("h2", null, "Phone"), h("p", null, "Follow tasks away from the desk. The page is served on this computer's Tailscale address only. A paired phone can watch agents and tasks, start a task in a project this computer already knows, continue, stop and apply work, and answer permission requests. It cannot change settings or name a folder of its own."))),
+    h("div", { class: "section-head" }, h("div", null, h("h2", null, "Phone"), h("p", null, "Run your agents from the phone. The page is served on this computer's Tailscale address only, to phones you pair. A paired phone can start, steer, pause, resume, stop and kill tasks, answer permission requests, read the whole conversation, see the changes and pictures, commit, and carry on conversations started elsewhere. It works in projects this computer knows and in the folders you open to it below. It cannot change settings."))),
     h("div", { class: "table-box" },
       h("div", { class: "set-row" }, h("div", { class: "text" }, h("h2", null, "Phone page"),
           h("p", null, !remote.tailscale ? "Tailscale is not connected on this computer." : config.remote.enabled ? (remote.url ? `On at ${remote.url}. ${pairedText}` : remote.reason ?? "Save to turn it on.") : "Off."),
@@ -372,7 +372,46 @@ function phoneSection(config, doctor, dirty) {
           h("div", { class: "row margin-top-8px" },
             h("input", { value: config.notify_url ?? "", placeholder: "https://ntfy.example.com/my-topic", spellcheck: false, "aria-label": "Notification address", oninput: (event) => { config.notify_url = event.target.value.trim(); dirty(); } }),
             h("input", { type: "password", value: config.notify_token ?? "", placeholder: "Access token (optional)", autocomplete: "off", spellcheck: false, class: "max-width-220px", "aria-label": "Access token", oninput: (event) => { config.notify_token = event.target.value.trim(); dirty(); } }),
-            h("button", { class: "small", disabled: !config.notify_url, title: "Save first, then send a test", onclick: () => attempt(() => bridge.post("/notify-test"), "Test sent") }, "Send test"))))));
+            h("button", { class: "small", disabled: !config.notify_url, title: "Save first, then send a test", onclick: () => attempt(() => bridge.post("/notify-test"), "Test sent") }, "Send test")))),
+      h("div", { class: "set-row" }, h("div", { class: "text" }, h("h2", null, "See the screen from the phone"),
+          h("p", null, "Lets a paired phone take a picture of this computer's screens when you ask, and lets tasks photograph the screen when they finish. Nothing is recorded; a picture is taken only on request. Anyone holding a paired phone can see what is on the screen, so leave this off if others use this computer.")),
+        toggle(config.remote.screen === true, (value) => { config.remote.screen = value; dirty(); }, "See the screen from the phone")),
+      h("div", { class: "set-row" }, h("div", { class: "text" }, h("h2", null, "Folders open to the phone"),
+          h("p", null, "Besides the projects Switchyard already knows, a phone may start tasks in these folders and the folders inside them. Nothing outside them can be chosen."),
+          rootList(config, dirty))),
+      h("label", { class: "set-row" }, h("div", { class: "text" }, h("h2", null, "Keep a phone paired for (days)"), h("p", null, "A phone that has not opened the page for this long has to be paired again.")),
+        h("input", { type: "number", min: 1, max: 365, value: config.remote.device_days ?? 30, oninput: (event) => { config.remote.device_days = Math.min(365, Math.max(1, Number(event.target.value) || 30)); dirty(); } })),
+      remote.paired ? deviceList() : null));
+}
+
+/** The folders a phone may start tasks in, each removable, and one more added with the folder picker. */
+function rootList(config, dirty) {
+  config.remote.roots ??= [];
+  const box = h("div", { class: "stack gap-6px margin-top-8px" });
+  const draw = () => fill(box,
+    config.remote.roots.map((path, index) => h("div", { class: "row" }, h("span", { class: "mono grow truncate", title: path }, path),
+      iconButton("x", `Remove ${path}`, () => { config.remote.roots.splice(index, 1); dirty(); draw(); }))),
+    h("div", { class: "row" }, h("button", { class: "small", onclick: async () => {
+      const picked = await bridge.pickFolder("");
+      if (picked && !config.remote.roots.includes(picked)) { config.remote.roots.push(picked); dirty(); draw(); }
+    } }, icon("folder", 14), "Add a folder")));
+  draw();
+  return box;
+}
+
+/** The paired phones, each with when it was last used, and a way to forget just that one. */
+function deviceList() {
+  const box = h("div", { class: "set-row" }, h("div", { class: "text" }, h("h2", null, "Paired phones"), h("p", { class: "muted" }, "Loading…")));
+  const draw = (devices) => fill(box, h("div", { class: "text" }, h("h2", null, "Paired phones"),
+    devices.length ? h("div", { class: "stack gap-6px margin-top-8px" }, devices.map((device) => h("div", { class: "row" },
+      icon("phone", 14), h("span", { class: "grow" }, device.name, device.app ? h("span", { class: "faint" }, " · app") : null, h("span", { class: "faint" }, ` · paired ${formatAgo(device.createdAt)}, last used ${formatAgo(device.lastSeen)}`)),
+      h("button", { class: "small", onclick: () => confirmAction(`Forget ${device.name}?`, "It has to be paired again before it can open the page. Other phones stay paired.", "Forget", async () => {
+        const left = await attempt(() => bridge.post("/remote/devices/forget", { id: device.id }), `${device.name} forgotten`);
+        if (left) draw(left);
+      }) }, "Forget"))))
+      : h("p", null, "No phone is paired.")));
+  bridge.get("/remote/devices").then(draw).catch(() => draw([]));
+  return box;
 }
 
 async function pairPhone() {

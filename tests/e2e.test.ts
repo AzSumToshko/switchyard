@@ -16,10 +16,10 @@ process.env.FAKE_AGENT_STATE = mkdtempSync(join(tmpdir(), "switchyard-fake-"));
 
 const agent = (over: Partial<AgentConfig>): AgentConfig => ({ enabled: true, label: "", description: "", kinds: [], never: [], options: {}, permissions: "allow", command: FAKE, ...over });
 const config: Config = {
-  port: 47997, default_agent: "alpha", max_depth: 2, max_concurrent: 4, idle_minutes: 1, usage_refresh_seconds: 30,
+  port: 47997, default_agent: "alpha", max_depth: 2, max_concurrent: 4, idle_minutes: 1, usage_refresh_seconds: 30, read_usage: false, turn_timeout_minutes: 0, stuck_minutes: 0,
   wait_for_reset: true, notify_outside: true, auto_update: true, auto_resume: false, utility_agent: "alpha", notify_url: "", notify_token: "",
   budget: { enabled: false, protect: "alpha", keep_kinds: [], effort: "" },
-  remote: { enabled: false, port: 47996 },
+  remote: { enabled: false, port: 47996, screen: false, roots: [], device_days: 30 },
   agents: {
     alpha: agent({ label: "Alpha", kinds: ["backend", "review"] }),
     beta: agent({ label: "Beta", kinds: ["ui"] }),

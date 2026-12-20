@@ -1,15 +1,19 @@
 // The phone link: a small page served only on the Tailscale address, plus optional push notifications.
-// A paired phone can see what the agents are doing, start a task in a project the computer already
-// knows, follow up on a task, answer a permission request, stop a task, and apply or discard a
-// task's isolated work. It cannot change settings, name arbitrary folders, or remove anything else.
+// A paired phone runs the agents from wherever the user is: it starts tasks (in projects the
+// computer knows, or below folders the user opened to it in Settings), steers them (pause, resume,
+// interrupt with a message, stop, stop at once, approve or deny what they ask), reviews what they
+// did (answers, diffs, pictures, the screen when allowed), and applies, discards or commits it.
+// It cannot change Switchyard's settings or reach folders outside those it was given.
 //
 // A phone is paired once with a short code shown in the desktop app (valid for ten minutes, usable
-// once). After that it is recognised by a cookie the page's scripts cannot read. Nothing secret is
-// ever part of an address, so nothing secret ends up in browser history or in a notification.
-import { realpathSync, statSync } from "node:fs";
+// once). After that it is recognised by a cookie the page's scripts cannot read. Each phone is a
+// device of its own: the computer lists them, can forget any one of them, and forgets one by itself
+// once it has not been used for `remote.device_days` days. The pairing code travels after the # of
+// a link, which browsers never send anywhere; nothing secret is ever part of a path or a query.
+import { existsSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { createHash, randomBytes, randomInt, timingSafeEqual } from "node:crypto";
 import { networkInterfaces } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { HOME, type Config } from "./config";
 import type { Hub } from "./hub";
 import type { Alert, Collision } from "./alerts";
@@ -18,6 +22,7 @@ import type { LiveAgent } from "./live";
 import MOBILE from "../app/mobile/mobile.html.txt";
 import SHELL from "../mobile/version.json";
 import { projectName, projectRoot } from "./roots";
+import { SHOTS_DIR, captureScreen, inside, shotPath } from "./shots";
 import { compiled } from "./self";
 import { readJson, writeJson } from "./store";
 import type { Plan, StepDraft } from "./plans";
@@ -33,15 +38,54 @@ const COOKIE = "switchyard_session";
 /** No look-alike characters: the code is read off one screen and typed on another. */
 const ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
-/** This machine's address on the tailnet (100.64.0.0/10), if Tailscale is up. */
-export function tailscaleAddress(): string | undefined {
-  for (const list of Object.values(networkInterfaces())) {
-    for (const net of list ?? []) {
-      const [a, b] = net.address.split(".").map(Number);
-      if (net.family === "IPv4" && a === 100 && b! >= 64 && b! <= 127) return net.address;
-    }
+const inCgnat = (address: string) => {
+  const [a, b] = address.split(".").map(Number);
+  return a === 100 && b! >= 64 && b! <= 127;
+};
+
+/** Tailscale's command line, where an installation puts it. */
+function tailscaleCli(): string | undefined {
+  const installed = [process.env.ProgramFiles, process.env["ProgramFiles(x86)"]].filter(Boolean).map((root) => join(root!, "Tailscale", "tailscale.exe"));
+  return installed.find((path) => existsSync(path)) ?? Bun.which("tailscale") ?? undefined;
+}
+
+/**
+ * This machine's address on the tailnet, and only if it really is Tailscale's. Carrier-grade NAT,
+ * phone hotspots and other VPNs hand out addresses in the same range (100.64.0.0/10), and serving
+ * the page on one of those would put it on someone else's network. An address counts when it sits
+ * on the network adapter Tailscale installs, or when Tailscale's own command line names it.
+ * `reason` says why there is none.
+ */
+export function findTailscale(interfaces = networkInterfaces(), cli: () => string[] = cliAddresses): { address?: string; reason?: string } {
+  const candidates = Object.entries(interfaces).flatMap(([name, list]) => (list ?? []).filter((net) => net.family === "IPv4" && inCgnat(net.address)).map((net) => ({ name, address: net.address })));
+  if (!candidates.length) return { reason: "Tailscale is not connected on this computer, so there is no private address to serve the page on." };
+  const named = candidates.find((candidate) => /tailscale/i.test(candidate.name));
+  if (named) return { address: named.address };
+  const own = cli();
+  const confirmed = candidates.find((candidate) => own.includes(candidate.address));
+  if (confirmed) return { address: confirmed.address };
+  return { reason: `This computer has an address in Tailscale's range (${candidates[0]!.address}, on "${candidates[0]!.name}"), but it does not belong to Tailscale, so the phone page is not served on it. Connect Tailscale.` };
+}
+
+function cliAddresses(): string[] {
+  const cli = tailscaleCli();
+  if (!cli) return [];
+  try {
+    const out = Bun.spawnSync([cli, "ip", "-4"], { stdout: "pipe", stderr: "ignore", windowsHide: true, timeout: 5000 });
+    return out.stdout.toString().split(/\s+/).filter((part) => /^\d+\.\d+\.\d+\.\d+$/.test(part));
+  } catch {
+    return [];
   }
-  return undefined;
+}
+
+let tailnet = { at: 0, found: {} as { address?: string; reason?: string } };
+/** This machine's Tailscale address, looked up at most every fifteen seconds. */
+export function tailscaleAddress(): string | undefined {
+  return tailscaleState().address;
+}
+export function tailscaleState(): { address?: string; reason?: string } {
+  if (Date.now() - tailnet.at > 15_000) tailnet = { at: Date.now(), found: process.env.SWITCHYARD_TAILNET_ADDRESS ? { address: process.env.SWITCHYARD_TAILNET_ADDRESS } : findTailscale() };
+  return tailnet.found;
 }
 
 const hash = (value: string) => createHash("sha256").update(value).digest("hex");
@@ -117,6 +161,8 @@ export interface RemoteSources {
   digest: (date?: string) => Promise<Digest>;
   /** Continues a session started elsewhere that a usage limit stopped, as a Switchyard task. */
   resumeOutside?: (liveId: string) => Task;
+  /** Continues a session started elsewhere (in Zed or a terminal) with a message, as a Switchyard task. */
+  continueOutside?: (liveId: string, message: string) => Task;
   /** The project's name as the user knows it. */
   label?: (root: string, folder?: string) => string;
   plans?: () => Plan[];
@@ -151,8 +197,20 @@ const fileName = (path: string) => path.split(/[\\/]/).filter(Boolean).slice(-2)
 /** The repository a task belongs to. */
 const taskRoot = (task: { projectRoot?: string; worktree?: { repo: string }; cwd: string }) => projectRoot(task.projectRoot ?? task.worktree?.repo ?? task.cwd);
 
-const ACTIVE = new Set(["queued", "scheduled", "running", "needs_approval"]);
-const HTML = { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "referrer-policy": "no-referrer", "x-frame-options": "DENY", "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; form-action 'none'; base-uri 'none'" };
+const ACTIVE = new Set(["queued", "scheduled", "running", "needs_approval", "paused"]);
+const HTML = { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "referrer-policy": "no-referrer", "x-frame-options": "DENY", "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data: blob:; form-action 'none'; base-uri 'none'" };
+const DAY = 86_400_000;
+/** A phone's last use is written down at most this often, not on every request. */
+const SEEN_EVERY_MS = 10 * 60_000;
+
+/** A short name for a phone, from what its browser says about itself. */
+export function deviceName(userAgent: string, app?: boolean): string {
+  const ua = userAgent || "";
+  const model = ua.match(/Android [\d.]+; ([^;)]+?)(?: Build|\))/)?.[1]?.trim();
+  const system = /iPhone|iPad/.test(ua) ? "iPhone" : /Android/.test(ua) ? "Android" : /Windows/.test(ua) ? "Windows" : /Mac OS/.test(ua) ? "Mac" : "Phone";
+  const browser = app ? "Switchyard app" : /EdgA?\//.test(ua) ? "Edge" : /SamsungBrowser/.test(ua) ? "Samsung Internet" : /Firefox|FxiOS/.test(ua) ? "Firefox" : /CriOS|Chrome/.test(ua) ? "Chrome" : /Safari/.test(ua) ? "Safari" : "browser";
+  return `${model && model !== "K" ? model : system} · ${browser}`.slice(0, 60);
+}
 
 /** The first version of the Android app that shows notifications itself, through /api/events. */
 export const NATIVE_NOTIFICATIONS_SINCE = 1500;
@@ -204,8 +262,13 @@ interface Stream {
 }
 
 interface Session {
+  /** Names the device in the list on the computer; not secret. */
+  id?: string;
   hash: string;
   createdAt: number;
+  /** When it last used the page. A phone unused for `device_days` has to be paired again. */
+  lastSeen?: number;
+  name?: string;
   /** The version code of the Android app this phone uses, when it uses the app and not a browser. */
   app?: number;
   /** The newest app version this phone was sent a notification about. */
@@ -233,6 +296,12 @@ export class Remote {
   /** The day's totals, which take a while to read (git logs), so they are kept for a minute. */
   private day?: { at: number; totals: Glance["today"] };
   private reading = false;
+  /** The settings the page was last started with. */
+  private config?: Config;
+  /** The address it is served on, to notice when Tailscale gives the computer another. */
+  private served?: string;
+  /** A picture of the screen being taken; one at a time. */
+  private screening?: Promise<boolean>;
 
   constructor(
     private hub: Hub,
@@ -240,6 +309,45 @@ export class Remote {
   ) {
     const stored = readJson<{ sessions?: Session[] }>(SESSIONS_PATH, {});
     this.sessions = Array.isArray(stored.sessions) ? stored.sessions.filter((s) => typeof s?.hash === "string") : [];
+    // Pairings from before phones were listed get a name and an id of their own.
+    for (const session of this.sessions) {
+      session.id ??= randomBytes(6).toString("hex");
+      session.lastSeen ??= session.createdAt;
+      session.name ??= session.app ? "Android · Switchyard app" : "Phone";
+    }
+  }
+
+  private save(): void {
+    writeJson(SESSIONS_PATH, { sessions: this.sessions }, { mode: 0o600 });
+  }
+
+  /** How long an unused phone stays paired. */
+  private get lifetimeMs(): number {
+    return (this.config?.remote.device_days ?? 30) * DAY;
+  }
+
+  /** Forgets phones that have not been used for too long. */
+  private expire(): void {
+    const before = this.sessions.length;
+    this.sessions = this.sessions.filter((session) => Date.now() - (session.lastSeen ?? session.createdAt) < this.lifetimeMs);
+    if (this.sessions.length !== before) this.save();
+  }
+
+  /** The paired phones, for the list on the computer. */
+  devices(): { id: string; name: string; createdAt: number; lastSeen: number; app: boolean; expiresAt: number }[] {
+    this.expire();
+    return this.sessions.map((session) => ({
+      id: session.id!, name: session.name ?? "Phone", createdAt: session.createdAt, lastSeen: session.lastSeen ?? session.createdAt,
+      app: Boolean(session.app), expiresAt: (session.lastSeen ?? session.createdAt) + this.lifetimeMs,
+    }));
+  }
+
+  /** Forgets one phone, chosen on the computer. */
+  forgetDevice(id: string): void {
+    const before = this.sessions.length;
+    this.sessions = this.sessions.filter((session) => session.id !== id);
+    if (this.sessions.length === before) throw new Error("That phone is not paired any more.");
+    this.save();
   }
 
   /**
@@ -255,7 +363,8 @@ export class Remote {
     const session = this.sessions.find((candidate) => candidate.hash === hash(token));
     if (!session || typeof code !== "number" || !Number.isInteger(code) || code <= 0 || code >= 10_000_000 || session.app === code) return;
     session.app = code;
-    writeJson(SESSIONS_PATH, { sessions: this.sessions }, { mode: 0o600 });
+    if (session.name && !session.name.includes("Switchyard app")) session.name = `${session.name.split(" · ")[0]} · Switchyard app`;
+    this.save();
   }
 
   /**
@@ -267,12 +376,13 @@ export class Remote {
     const behind = this.sessions.filter((session) => session.app && session.app < offered.code && (session.told ?? 0) < offered.code);
     if (!behind.length) return undefined;
     for (const session of behind) session.told = offered.code;
-    writeJson(SESSIONS_PATH, { sessions: this.sessions }, { mode: 0o600 });
+    this.save();
     return { version: offered.version, code: offered.code };
   }
 
   /** How many phones are paired. */
   get paired(): number {
+    this.expire();
     return this.sessions.length;
   }
 
@@ -484,11 +594,11 @@ export class Remote {
     for (const stream of [...this.streams]) stream.close();
     this.sessions = [];
     this.pairing = undefined;
-    writeJson(SESSIONS_PATH, { sessions: [] }, { mode: 0o600 });
+    this.save();
   }
 
   /** Exchanges a pairing code for a session token, or says why not. */
-  redeem(given: string): { token: string } | { error: string } {
+  redeem(given: string, name = "Phone"): { token: string } | { error: string } {
     const pairing = this.pairing;
     if (!pairing || Date.now() > pairing.expiresAt) return { error: "There is no valid pairing code. Make a new one in Switchyard on your computer." };
     const normal = (text: string) => text.toUpperCase().replace(/[^A-Z0-9]/g, "");
@@ -499,8 +609,9 @@ export class Remote {
     }
     this.pairing = undefined;
     const token = randomBytes(32).toString("base64url");
-    this.sessions = [...this.sessions, { hash: hash(token), createdAt: Date.now() }].slice(-MAX_PHONES);
-    writeJson(SESSIONS_PATH, { sessions: this.sessions }, { mode: 0o600 });
+    const now = Date.now();
+    this.sessions = [...this.sessions, { id: randomBytes(6).toString("hex"), hash: hash(token), createdAt: now, lastSeen: now, name: name.slice(0, 60) }].slice(-MAX_PHONES);
+    this.save();
     return { token };
   }
 
@@ -516,12 +627,54 @@ export class Remote {
     return [...seen.values()].slice(0, 30);
   }
 
-  /** Answers one call from a paired phone, or returns nothing when the path is not one of its calls. */
-  /** A phone starts work only in projects the computer already knows, whatever folder it names. */
+  /** Folders the user opened to the phone in Settings, that exist. */
+  roots(): { name: string; path: string }[] {
+    return (this.config?.remote.roots ?? []).filter((root) => {
+      try {
+        return statSync(root).isDirectory();
+      } catch {
+        return false;
+      }
+    }).map((root) => ({ name: folderName(root), path: resolve(root) }));
+  }
+
+  /**
+   * A phone starts work only in projects the computer already knows, or in a folder below one the
+   * user opened to it, whatever folder it names.
+   */
   private knownProject(cwd: unknown): { path: string; name: string } {
-    const project = this.projects().find((candidate) => pathKey(candidate.path) === pathKey(String(cwd ?? "")));
-    if (!project) throw new Error("Choose one of the projects in the list.");
-    return project;
+    const asked = String(cwd ?? "");
+    const project = this.projects().find((candidate) => pathKey(candidate.path) === pathKey(asked));
+    if (project) return project;
+    if (asked && this.roots().some((root) => inside(asked, root.path))) {
+      try {
+        if (statSync(asked).isDirectory()) return { path: realName(asked), name: this.nameOf(projectRoot(asked), asked) };
+      } catch {
+        // gone
+      }
+    }
+    throw new Error("Choose one of the projects in the list.");
+  }
+
+  /** The folders inside `path` (a root, or a folder below one), for choosing where a task works. */
+  private browse(path: string): { path: string; name: string; parent?: string; repo: boolean; folders: { name: string; path: string; repo: boolean }[] } {
+    const roots = this.roots();
+    if (!roots.length) throw new Error("No folders are open to the phone. On the computer, add them in Settings, Phone.");
+    const target = path ? resolve(path) : "";
+    if (!target) return { path: "", name: "Folders", repo: false, folders: roots.map((root) => ({ ...root, repo: existsSync(join(root.path, ".git")) })) };
+    const root = roots.find((candidate) => inside(target, candidate.path));
+    if (!root) throw new Error("That folder is not open to the phone.");
+    let entries: import("node:fs").Dirent[] = [];
+    try {
+      entries = readdirSync(target, { withFileTypes: true });
+    } catch (err) {
+      throw new Error(`That folder cannot be read: ${(err as Error).message}`);
+    }
+    const folders = entries.filter((entry) => entry.isDirectory() && !entry.name.startsWith(".") && entry.name !== "node_modules")
+      .map((entry) => ({ name: entry.name, path: join(target, entry.name), repo: existsSync(join(target, entry.name, ".git")) }))
+      .sort((a, b) => a.name.localeCompare(b.name)).slice(0, 300);
+    const parent = pathKey(target) === pathKey(root.path) ? "" : dirname(target);
+    return { path: target, name: folderName(target), parent, repo: existsSync(join(target, ".git")), folders };
   }
 
   async api(url: URL, post: boolean, body: any): Promise<unknown> {
@@ -540,7 +693,9 @@ export class Remote {
         canResume: Boolean(t.limitHit) && FINISHED.has(t.status) && Boolean(t.sessionId), createdAt: t.createdAt, endedAt: t.endedAt, runAt: t.runAt,
         activity: t.phase === "checking" ? "Running the project's check" : t.status === "queued" ? "Waiting for a free slot" : t.status === "scheduled" ? t.scheduledReason ?? "Scheduled" : undefined,
         pending: t.worktree?.state === "active" && !t.worktree.pending && FINISHED.has(t.status),
-        ask: t.pendingPermission?.title, askId: t.pendingPermission?.id,
+        ask: t.pendingPermission?.title, askId: t.pendingPermission?.id, askDetail: t.pendingPermission?.detail,
+        askOptions: t.pendingPermission?.options.map((o) => ({ id: o.optionId, name: o.name, kind: o.kind })),
+        paused: t.status === "paused", images: t.images?.length ?? 0, review: t.pipeline ? t.pipeline.state : undefined,
         startedAt: t.startedAt, lastAt: this.hub.get(t.id)?.log.at(-1)?.t, tokens: t.usage?.totalTokens, isolated: Boolean(t.worktree), planId: t.planId,
         files: t.filesChanged.slice(-6).map(fileName),
       }));
@@ -554,13 +709,22 @@ export class Remote {
           id: agent.id, provider: agent.provider, kind: agent.kind, parentId: agent.parentId, title: agent.title, state: agent.state,
           activity: agent.activity, note: agent.note, startedAt: agent.startedAt, files: (agent.files ?? []).slice(-6).map(fileName), project: agent.projectName ?? this.nameOf(agent.project || agent.cwd, agent.cwd), source: agent.source, tokens: agent.tokens, lastAt: agent.lastAt,
           waitingFor: agent.state === "waiting" && live.some((other) => other.parentId === agent.id && other.state === "working"),
+          // A conversation that is not working right now can be carried on from here, in the same session.
+          canContinue: agent.kind === "session" && agent.state !== "working" && (agent.provider === "claude" || agent.provider === "codex"),
         })),
         usage: this.sources.usage().map((u) => ({ provider: u.provider, status: u.status, windows: u.windows.map((w) => ({ label: w.label, used: w.used, resetsAt: w.resetsAt, exhaustsAt: w.exhaustsAt })) })),
         alerts: this.sources.alerts(),
         // Two agents in one file: which file, and who (a task as "task:<id>", anyone else by its own id).
         collisions: (this.sources.collisions?.() ?? []).map((c) => ({ file: fileName(c.file), agents: c.agents })),
         watches: this.sources.watches?.() ?? [],
-        agents: agents.map((agent) => ({ id: agent.id, label: agent.label, available: agent.available })),
+        agents: agents.map((agent) => ({
+          id: agent.id, label: agent.label, available: agent.available, unavailable: agent.unavailableReason, permissions: agent.permissions, kinds: agent.kinds,
+          limit: agent.limit, defaults: agent.defaults,
+          // Model, effort and mode, as the agent offered them the last time it ran.
+          choices: agent.choices.filter((choice) => ["model", "effort", "reasoning_effort", "mode"].includes(choice.id)),
+        })),
+        folders: this.roots().length > 0,
+        screen: this.config?.remote.screen === true,
         kinds: [...new Set(agents.flatMap((agent) => agent.kinds))].sort(),
         projects: this.projects(),
         // Plans that still matter: not discarded, and applied ones only for a day.
@@ -591,26 +755,107 @@ export class Remote {
       const project = this.knownProject(body.cwd);
       const prompt = short(body.prompt, 20_000).trim();
       if (!prompt) throw new Error("Write what should be done.");
-      const task = this.hub.create({ prompt, cwd: project.path, agent: typeof body.agent === "string" ? body.agent : "auto", kind: typeof body.kind === "string" && body.kind ? body.kind : undefined, isolate: body.isolate === true || undefined, manager: "you" });
-      return { id: task.id };
+      const agent = typeof body.agent === "string" ? body.agent : "auto";
+      // Only model, effort and mode can be set from the phone, and only to values the agent offers.
+      const offered = this.hub.agents().find((candidate) => candidate.id === agent)?.choices ?? [];
+      const options: Record<string, string> = {};
+      for (const [key, value] of Object.entries(body.options && typeof body.options === "object" ? body.options : {})) {
+        if (typeof value === "string" && offered.some((choice) => choice.id === key && choice.values.some((v) => v.value === value))) options[key] = value;
+      }
+      const runAt = Number(body.runAt);
+      const base = {
+        prompt, title: short(body.title, 120).trim() || undefined, cwd: project.path, manager: "you", kind: typeof body.kind === "string" && body.kind ? body.kind : undefined,
+        permissions: body.permissions === "ask" || body.permissions === "allow" ? body.permissions : undefined,
+        capture: body.capture === true || undefined, screenOnFinish: body.screen === true && this.config?.remote.screen === true ? true : undefined,
+        runAt: Number.isFinite(runAt) && runAt > Date.now() ? runAt : undefined,
+      } as const;
+      // The same task for two agents, side by side in copies of their own.
+      if (typeof body.rival === "string" && body.rival && body.rival !== agent) {
+        if (agent === "auto") throw new Error("To compare, choose the first agent yourself.");
+        const group = `g${Date.now().toString(36)}`;
+        const first = this.hub.create({ ...base, agent, options: Object.keys(options).length ? options : undefined, isolate: true, compareId: group });
+        const second = this.hub.create({ ...base, agent: body.rival, isolate: true, compareId: group });
+        return { id: first.id, ids: [first.id, second.id] };
+      }
+      const reviewer = typeof body.reviewer === "string" && body.reviewer ? body.reviewer : undefined;
+      const task = this.hub.create({
+        ...base, agent, options: Object.keys(options).length ? options : undefined, isolate: body.isolate === true || undefined,
+        pipeline: reviewer ? { reviewer, maxRounds: Math.min(Math.max(Number(body.rounds) || 2, 1), 3) } : undefined,
+      });
+      return { id: task.id, status: task.status };
+    }
+    if (path === "/api/folders" && !post) return this.browse(short(url.searchParams.get("path"), 1000));
+    const picture = path.match(/^\/api\/tasks\/([\w-]+)\/(?:images\/([\w.-]+)|shot\/(before|after))$/);
+    if (picture && !post) {
+      // Answered with the picture itself, so the page can show it with an <img>.
+      const [, id, file, which] = picture as unknown as [string, string, string | undefined, string | undefined];
+      if (!this.hub.get(id)) throw new Error("That task is no longer in the list.");
+      const found = file ? this.hub.imageFile(id, file) : { path: shotPath(id, which as "before" | "after"), type: "image/png" };
+      if (!found || !existsSync(found.path)) throw new Error("No such picture.");
+      return new Response(Bun.file(found.path), { headers: { "content-type": found.type, "cache-control": "private, max-age=86400" } });
+    }
+    if (path === "/api/screen" && !post) {
+      if (this.config?.remote.screen !== true) throw new Error("Seeing the screen from the phone is turned off. Turn it on on the computer: Settings, Phone.");
+      const out = join(SHOTS_DIR, `screen-${Date.now().toString(36)}.jpg`);
+      this.screening ??= captureScreen(out).finally(() => (this.screening = undefined));
+      if (!(await this.screening) || !existsSync(out)) throw new Error("The screen could not be captured. It can only be seen while someone is signed in and the computer is not locked.");
+      return new Response(Bun.file(out), { headers: { "content-type": "image/jpeg", "cache-control": "no-store" } });
+    }
+    const diff = path.match(/^\/api\/tasks\/([\w-]+)\/diff$/);
+    if (diff && !post) {
+      const t = this.hub.get(diff[1]!);
+      if (!t) throw new Error("That task is no longer in the list.");
+      // An isolated copy has git's own diff; otherwise the edits the agent reported are shown per file.
+      if (t.worktree?.state === "active" && !t.worktree.pending) return { diff: short(await this.hub.diff(t.id), 400_000) };
+      return { changes: t.changes.slice(0, 40).map((c) => ({ path: fileName(c.path), full: c.path, oldText: c.truncated ? null : short(c.oldText, 60_000), newText: c.truncated ? null : short(c.newText, 60_000), truncated: c.truncated, created: c.oldText === null })) };
     }
     const one = path.match(/^\/api\/tasks\/([\w-]+)$/);
     if (one && !post) {
       const t = this.hub.get(one[1]!);
       if (!t) throw new Error("That task is no longer in the list.");
+      const working = t.status === "running" || t.status === "needs_approval";
+      const open = !t.worktree || t.worktree.state === "active";
+      const label = (id: string) => this.hub.agents().find((agent) => agent.id === id)?.label ?? id;
       return {
-        id: t.id, title: t.title, status: t.status, agent: t.agent, kind: t.kind, project: this.nameOf(taskRoot(t), t.cwd),
+        id: t.id, title: t.title, status: t.status, agent: t.agent, kind: t.kind, project: this.nameOf(taskRoot(t), t.cwd), manager: t.manager,
         limitHit: t.limitHit, canResume: Boolean(t.limitHit) && FINISHED.has(t.status) && Boolean(t.sessionId), scheduledReason: t.scheduledReason, runAt: t.runAt,
-        prompt: short(t.prompt, 4000), output: short(t.output, 12_000), error: t.error,
-        log: t.log.filter((entry) => entry.type === "tool" || entry.type === "info" || entry.type === "error").slice(-25).map((entry) => ({ type: entry.type, text: short(entry.text, 200) })),
-        worktree: t.worktree && !t.worktree.pending ? { state: t.worktree.state, summary: t.worktree.summary } : undefined,
-        check: t.check && t.check.status !== "running" ? { status: t.check.status, command: t.check.command } : undefined,
-        canMessage: FINISHED.has(t.status) && Boolean(t.sessionId) && (!t.worktree || t.worktree.state === "active"),
+        createdAt: t.createdAt, startedAt: t.startedAt, endedAt: t.endedAt, turns: t.turns, toolCalls: t.toolCalls, phase: t.phase,
+        prompt: short(t.prompt, 8000), output: short(t.output, 20_000), error: t.error,
+        // The whole conversation, newest last: what was said to it, what it answered, what it did.
+        log: t.log.slice(-80).map((entry) => ({ type: entry.type, t: entry.t, status: entry.status, text: short(entry.text, entry.type === "text" || entry.type === "user" ? 4000 : 300) })),
+        model: t.settings?.model, effort: t.settings?.effort ?? t.settings?.reasoning_effort, mode: t.settings?.mode,
+        usage: t.usage, files: t.filesChanged.slice(0, 60).map(fileName), changes: t.changes.length,
+        permissions: t.permissions ?? this.hub.getConfig().agents[t.agent]?.permissions ?? "allow",
+        pendingPermission: t.pendingPermission ? { id: t.pendingPermission.id, title: t.pendingPermission.title, detail: t.pendingPermission.detail, options: t.pendingPermission.options.map((o) => ({ id: o.optionId, name: o.name, kind: o.kind })) } : undefined,
+        images: (t.images ?? []).map((image) => ({ file: image.file, caption: image.caption, source: image.source, at: image.at })),
+        shots: t.shots,
+        worktree: t.worktree && !t.worktree.pending ? { state: t.worktree.state, summary: t.worktree.summary, files: t.worktree.files?.length } : undefined,
+        check: t.check && t.check.status !== "running" ? { status: t.check.status, command: t.check.command, output: short(t.check.output, 4000) } : undefined,
+        pipeline: t.pipeline ? { state: t.pipeline.state, reviewer: label(t.pipeline.reviewer), round: t.pipeline.round, maxRounds: t.pipeline.maxRounds, note: t.pipeline.note } : undefined,
+        committed: t.committed,
+        reviewOf: t.reviewOf, parentId: t.parentId,
+        children: this.hub.list().filter((other) => other.parentId === t.id || other.reviewOf === t.id).map((other) => ({ id: other.id, title: other.title, status: other.status, agent: other.agent, review: other.reviewOf === t.id })),
+        compare: t.compareId ? this.hub.list().filter((other) => other.compareId === t.compareId && other.id !== t.id).map((other) => ({ id: other.id, agent: other.agent, status: other.status })) : [],
+        canMessage: FINISHED.has(t.status) && Boolean(t.sessionId) && open,
+        canInterrupt: working,
+        canPause: ["scheduled", "queued", "running", "needs_approval"].includes(t.status),
+        canUnpause: t.status === "paused",
+        canStop: ACTIVE.has(t.status),
+        canRerun: FINISHED.has(t.status),
+        canReview: t.status === "done" && (!t.worktree || t.worktree.state !== "discarded"),
+        canCommit: FINISHED.has(t.status) && t.worktree?.state !== "active" && t.worktree?.state !== "discarded" && !t.committed && (t.filesChanged.length > 0 || Boolean(t.worktree?.files?.length)),
+        canCapture: open,
       };
     }
     if (path === "/api/live/resume" && post) {
       if (!this.sources.resumeOutside) throw new Error("Not available.");
       return { id: this.sources.resumeOutside(String(body.id ?? "")).id };
+    }
+    if (path === "/api/live/continue" && post) {
+      if (!this.sources.continueOutside) throw new Error("Not available.");
+      const message = short(body.message, 20_000).trim();
+      if (!message) throw new Error("Write what it should do next.");
+      return { id: this.sources.continueOutside(String(body.id ?? ""), message).id };
     }
     if (path === "/api/watch" && post) {
       if (!this.sources.setWatch) throw new Error("Not available.");
@@ -677,10 +922,33 @@ export class Remote {
       this.sources.setSchedule!(id, verb === "resume");
       return { ok: true };
     }
-    const action = path.match(/^\/api\/tasks\/([\w-]+)\/(permission|cancel|message|apply|discard|resume|start)$/);
+    const commitInfo = path.match(/^\/api\/tasks\/([\w-]+)\/commit$/);
+    if (commitInfo && !post) return this.hub.commitInfo(commitInfo[1]!);
+    const action = path.match(/^\/api\/tasks\/([\w-]+)\/(permission|cancel|message|apply|discard|resume|start|pause|unpause|kill|interrupt|permissions|rerun|review|capture|commit|commit-message)$/);
     if (action && post) {
       const [, id, verb] = action as unknown as [string, string, string];
+      if (verb === "rerun") return { id: this.hub.rerun(id, { agent: typeof body.agent === "string" ? body.agent : undefined, prompt: typeof body.prompt === "string" ? short(body.prompt, 20_000) : undefined }).id };
+      if (verb === "review") {
+        const t = this.hub.get(id);
+        if (!t) throw new Error("That task is no longer in the list.");
+        const review = this.hub.create({ reviewOf: id, agent: typeof body.agent === "string" ? body.agent : "auto", kind: "review", manager: "you", cwd: t.cwd, note: short(body.note, 2000) || undefined, permissions: body.permissions === "ask" ? "ask" : undefined });
+        return { id: review.id };
+      }
+      if (verb === "capture") {
+        const image = await this.hub.captureFor(id, body.kind === "screen" ? "screen" : "page", typeof body.target === "string" ? short(body.target, 2000) : undefined);
+        return { file: image.file };
+      }
+      if (verb === "commit-message") return { message: await this.hub.commitMessage(id) };
+      if (verb === "commit") {
+        const t = await this.hub.commitTask(id, { message: short(body.message, 5000), newBranch: typeof body.newBranch === "string" && body.newBranch.trim() ? body.newBranch.trim() : undefined, push: body.push === true, pullRequest: body.pullRequest === true });
+        return { committed: t.committed };
+      }
       if (verb === "cancel") await this.hub.cancel(id);
+      else if (verb === "kill") this.hub.kill(id);
+      else if (verb === "pause") this.hub.pause(id);
+      else if (verb === "unpause") this.hub.unpause(id, typeof body.text === "string" ? short(body.text, 20_000) : undefined);
+      else if (verb === "interrupt") this.hub.interrupt(id, short(body.text, 20_000));
+      else if (verb === "permissions") this.hub.setPermissions(id, body.mode);
       else if (verb === "message") this.hub.send(id, short(body.text, 20_000));
       else if (verb === "apply") await this.hub.apply(id);
       else if (verb === "discard") await this.hub.discard(id);
@@ -690,8 +958,11 @@ export class Remote {
         const pending = this.hub.get(id)?.pendingPermission;
         // The answer must name the question it was given for: another one may be showing by now.
         if (!pending || typeof body?.ask !== "string" || body.ask !== pending.id) throw new Conflict("That request was already answered.");
+        // A particular answer ("allow always", say), or simply allow or deny.
+        const chosen = typeof body.option === "string" ? pending.options.find((o) => o.optionId === body.option) : undefined;
+        if (typeof body.option === "string" && !chosen) throw new Conflict("That answer is not offered any more.");
         const wanted = body.allow === true ? ["allow_once", "allow_always"] : ["reject_once", "reject_always"];
-        this.hub.resolvePermission(id, pending.options.find((o) => wanted.includes(o.kind))?.optionId ?? null, pending.id);
+        this.hub.resolvePermission(id, chosen?.optionId ?? pending.options.find((o) => wanted.includes(o.kind))?.optionId ?? null, pending.id);
       }
       return { ok: true };
     }
@@ -714,38 +985,65 @@ export class Remote {
     return req.headers.get("cookie")?.split(";").map((part) => part.trim()).find((part) => part.startsWith(`${COOKIE}=`))?.slice(COOKIE.length + 1);
   }
 
-  private known(req: Request): boolean {
+  /** The paired phone making this request, if it is one. Its use is noted, now and then. */
+  private known(req: Request): Session | undefined {
     const token = this.tokenOf(req);
-    if (!token) return false;
+    if (!token) return undefined;
     const digest = hash(token);
-    return this.sessions.some((session) => sameText(session.hash, digest));
+    const session = this.sessions.find((candidate) => sameText(candidate.hash, digest));
+    if (!session) return undefined;
+    if (Date.now() - (session.lastSeen ?? session.createdAt) >= this.lifetimeMs) {
+      this.expire();
+      return undefined;
+    }
+    if (Date.now() - (session.lastSeen ?? 0) > SEEN_EVERY_MS) {
+      session.lastSeen = Date.now();
+      this.save();
+    }
+    return session;
+  }
+
+  /** True when the page should be started again: it is not running, or Tailscale moved it to another address. */
+  needsRestart(): boolean {
+    const address = tailscaleAddress();
+    return Boolean(address) ? !this.server || this.served !== address : Boolean(this.server);
   }
 
   /** Starts, restarts or stops the page to match the config. */
   apply(config: Config): void {
     for (const stream of [...this.streams]) stream.close();
+    this.config = config;
     this.server?.stop(true);
     this.server = undefined;
+    this.served = undefined;
     if (!config.remote.enabled) return void (this.status = { reason: "Turned off." });
-    const address = tailscaleAddress();
-    if (!address) return void (this.status = { reason: "Tailscale is not connected on this computer, so there is no private address to serve the page on." });
+    tailnet.at = 0; // look again: the address is about to be served
+    const { address, reason } = tailscaleState();
+    if (!address) return void (this.status = { reason: reason ?? "Tailscale is not connected on this computer." });
+    const host = `${address}:${config.remote.port}`;
+    const maxAge = Math.round((config.remote.device_days * DAY) / 1000);
     const json = (body: unknown, status = 200, headers: Record<string, string> = {}) => Response.json(body, { status, headers: { "cache-control": "no-store", ...headers } });
     try {
       this.server = Bun.serve({
         hostname: address, // never 0.0.0.0: the page is reachable from the tailnet only
         port: config.remote.port,
+        // Some calls wait for an agent (a commit message) or for a capture; they get longer than the default.
+        idleTimeout: 120,
         fetch: async (req, server) => {
           const url = new URL(req.url);
           const post = req.method === "POST";
+          // Only requests addressed to this address: a page on another site that rebinds its own name to
+          // this address (DNS rebinding) sends its own name here, and is turned away.
+          if (req.headers.get("host") !== host) return json({ error: "misdirected" }, 421);
           // A request another site makes the browser send carries that site as its origin.
           const origin = req.headers.get("origin");
           if (post && origin && origin !== url.origin) return json({ error: "forbidden" }, 403);
 
           if (url.pathname === "/pair" && !post) return new Response(PAIR_PAGE, { headers: HTML });
           if (url.pathname === "/api/pair" && post) {
-            const result = this.redeem(((await req.json().catch(() => ({}))) as any)?.code);
+            const result = this.redeem(((await req.json().catch(() => ({}))) as any)?.code, deviceName(req.headers.get("user-agent") ?? "", /SwitchyardApp|; wv\)/.test(req.headers.get("user-agent") ?? "")));
             if ("error" in result) return json(result, 400);
-            return json({ ok: true }, 200, { "set-cookie": `${COOKIE}=${result.token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=31536000` });
+            return json({ ok: true }, 200, { "set-cookie": `${COOKIE}=${result.token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${maxAge}` });
           }
           // The Android app, for installing it on the phone. It holds nothing secret, and only the tailnet can reach this.
           if (url.pathname === "/app.apk" && !post) {
@@ -754,10 +1052,13 @@ export class Remote {
               ? new Response(Bun.file(app.path), { headers: { "content-type": "application/vnd.android.package-archive", "content-disposition": 'attachment; filename="Switchyard.apk"', "cache-control": "no-store" } })
               : json({ error: "This computer has no Android app to offer. Install Switchyard from a release, which carries it, or build it with tools/build-mobile.ps1." }, 404);
           }
-          if (!this.known(req)) {
+          const phone = this.known(req);
+          if (!phone) {
             if (url.pathname === "/" && !post) return new Response(null, { status: 302, headers: { location: "/pair", "cache-control": "no-store" } });
             return json({ error: "unauthorized" }, 401);
           }
+          // The page asks for a commit message or a capture and waits for it.
+          if (/\/(commit-message|capture)$|^\/api\/screen$/.test(url.pathname)) server.timeout(req, 0);
           if (url.pathname === "/" && !post) return new Response(MOBILE, { headers: HTML });
           if (url.pathname === "/api/events" && !post) {
             // A stream stays open for as long as the phone listens; the beat keeps it from looking idle.
@@ -775,6 +1076,7 @@ export class Remote {
               return json({ ok: true });
             }
             const answer = await this.api(url, post, body);
+            if (answer instanceof Response) return answer;
             if (answer !== undefined) return json(answer);
           } catch (err) {
             return json({ error: (err as Error).message }, err instanceof Conflict ? 409 : 400);
@@ -782,7 +1084,8 @@ export class Remote {
           return json({ error: "not found" }, 404);
         },
       });
-      this.status = { url: `http://${address}:${config.remote.port}` };
+      this.status = { url: `http://${host}` };
+      this.served = address;
     } catch (err) {
       this.status = { reason: `Could not start on ${address}:${config.remote.port}: ${(err as Error).message}` };
     }

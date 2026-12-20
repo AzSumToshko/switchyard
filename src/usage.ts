@@ -45,7 +45,7 @@ export function forecast(samples: { at: number; used: number }[], now: number, r
 export interface UsageSnapshot {
   provider: string;
   /** absent = the tool is not installed or has never signed in. */
-  status: "ok" | "stale" | "needsAuth" | "error" | "absent";
+  status: "ok" | "stale" | "needsAuth" | "error" | "absent" | "off";
   windows: LimitWindow[];
   plan?: string;
   fetchedAt: number;
@@ -73,9 +73,21 @@ async function getJson(url: string, headers: Record<string, string>): Promise<an
   // A redirect would carry the credential headers to another host, so it is treated as a failure.
   const res = await fetch(url, { headers, redirect: "error", signal: AbortSignal.timeout(15_000) });
   if (res.status === 401 || res.status === 403) throw new NeedsAuth(`HTTP ${res.status}`);
-  if (res.status === 429) throw new RateLimited(Number(res.headers.get("retry-after") ?? 0) * 1000);
+  if (res.status === 429) throw new RateLimited(retryAfterMs(res.headers.get("retry-after")));
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return res.json();
+}
+
+/**
+ * How long a Retry-After header asks to wait, in ms: it is either a number of seconds or an HTTP
+ * date. Anything unreadable counts as no request at all, and no wait is longer than six hours, so a
+ * strange header can never stop the readings for good.
+ */
+export function retryAfterMs(header: string | null, now = Date.now()): number {
+  const value = header?.trim();
+  if (!value) return 0;
+  const seconds = /^\d+(\.\d+)?$/.test(value) ? Number(value) * 1000 : Date.parse(value) - now;
+  return Number.isFinite(seconds) ? Math.min(Math.max(0, seconds), 6 * 3_600_000) : 0;
 }
 
 const clamp = (percent: number) => Math.min(1, Math.max(0, percent / 100));
@@ -274,6 +286,8 @@ export class UsageService {
     private intervalMs: () => number = () => 30_000,
     /** How each provider is read. Replaced in tests. */
     private readers: Record<string, () => Promise<Reading | undefined>> = READERS,
+    /** Whether the user allowed the limits to be read. Asked each time, so the setting applies at once. */
+    private enabled: () => boolean = () => true,
   ) {
     const stored = (() => {
       try {
@@ -319,7 +333,14 @@ export class UsageService {
       for (const provider of Object.keys(this.readers)) if (!this.rateLimitHits[provider]) this.nextDue[provider] = 0;
     }
     this.lastTick = now;
-    const due = Object.keys(this.readers).filter((provider) => Date.now() >= (this.nextDue[provider] ?? 0));
+    if (!this.enabled()) {
+      // Turned off: nothing is read, and nothing old is shown as if it were current.
+      for (const provider of Object.keys(this.readers)) {
+        if (this.snapshots[provider]!.status !== "off") this.snapshots[provider] = { provider, status: "off", windows: [], fetchedAt: 0, note: "Reading the limits is turned off in Settings." };
+      }
+      return;
+    }
+    const due = Object.keys(this.readers).filter((provider) => Date.now() >= (this.nextDue[provider] ?? 0) || this.snapshots[provider]!.status === "off");
     if (!due.length) return;
     await Promise.all(due.map((provider) => this.read(provider)));
     try {
@@ -365,8 +386,9 @@ export class UsageService {
     try {
       const reading = await this.readers[provider]!();
       this.rateLimitHits[provider] = 0;
-      // These are the vendors' private endpoints. An answer with no limits in it means its shape changed.
-      if (reading && !reading.windows.length) throw new Error("The answer was not in a form this version of Switchyard understands. An update is probably needed.");
+      // These are the vendors' private endpoints. An answer with no limits in it means its shape
+      // changed, unless the reader explained why there is nothing to meter (an unlimited plan).
+      if (reading && !reading.windows.length && !reading.note) throw new Error("The answer was not in a form this version of Switchyard understands. An update is probably needed.");
       if (reading) this.project(provider, reading.windows);
       this.snapshots[provider] = reading
         ? { provider, status: "ok", windows: reading.windows, plan: reading.plan, fetchedAt: Date.now(), note: reading.note ?? "" }

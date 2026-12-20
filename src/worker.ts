@@ -2,6 +2,7 @@ import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from "node:chil
 import { Readable, Writable } from "node:stream";
 import * as acp from "@agentclientprotocol/sdk";
 import type { Launch } from "./config";
+import { guard, release } from "./procguard";
 
 export interface WorkerHandlers {
   onUpdate(update: acp.SessionUpdate): void;
@@ -54,6 +55,9 @@ export class Worker {
     let stderrTail = "";
     child.stderr.on("data", (chunk: Buffer) => (stderrTail = (stderrTail + chunk.toString()).slice(-STDERR_TAIL_CHARS)));
     await spawned;
+    // From here the agent and whatever it starts end when the daemon does, even if it crashes.
+    guard(child.pid, `${launch.cmd} (agent)`);
+    child.once("exit", () => release(child.pid));
 
     const stream = acp.ndJsonStream(
       Writable.toWeb(child.stdin) as WritableStream<Uint8Array>,

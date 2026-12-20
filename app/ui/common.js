@@ -180,6 +180,9 @@ const ICONS = {
   image: ["M2.75 3.25h10.5v9.5H2.75z", "M2.75 10.5l3-3 2.5 2.5 2-2 3 3", "M10.25 6.1v.01"],
   phone: ["M5 2.25h6v11.5H5z", "M7.5 11.75h1"],
   play: ["M5.25 3.75v8.5L12 8z"],
+  pause: ["M5.75 3.75v8.5", "M10.25 3.75v8.5"],
+  camera: ["M2.75 5.25h2.5l1-1.5h3.5l1 1.5h2.5v7H2.75z", "M8 10.75a2 2 0 1 0 0-4 2 2 0 0 0 0 4z"],
+  bolt: ["M8.75 2.25L4 9h3.5l-.75 4.75L11.5 7H8z"],
   calendar: ["M2.75 4h10.5v9.25H2.75z", "M2.75 6.75h10.5", "M5.5 2.5v2.5", "M10.5 2.5v2.5"],
   trash: ["M3.25 4.5h9.5", "M6.25 4.5V3h3.5v1.5", "M4.5 4.5l.6 8.5h5.8l.6-8.5", "M6.75 7v3.75", "M9.25 7v3.75"],
   graph: ["M8 6.25a1.75 1.75 0 1 0 0-3.5 1.75 1.75 0 0 0 0 3.5z", "M3.5 13.25a1.75 1.75 0 1 0 0-3.5 1.75 1.75 0 0 0 0 3.5z", "M12.5 13.25a1.75 1.75 0 1 0 0-3.5 1.75 1.75 0 0 0 0 3.5z", "M7.1 6l-2.7 3.9", "M8.9 6l2.7 3.9"],
@@ -209,13 +212,20 @@ function agentMark(id, size = 16) {
 
 const agentLabel = (id, size = 16) => h("span", { class: "agent" }, agentMark(id, size), h("span", { class: "truncate" }, agentName(id)));
 
-const ACTIVE = new Set(["scheduled", "queued", "running", "needs_approval"]);
+/** A command that resumes an agent's session in its folder, safe to paste into PowerShell: the folder is quoted literally, the id kept to the characters ids have. */
+const resumeCommand = (provider, id, cwd) => {
+  const safe = String(id).replace(/[^\w-]/g, "");
+  const run = provider === "claude" ? `claude --resume ${safe}` : `codex resume ${safe}`;
+  return cwd ? `Set-Location -LiteralPath '${String(cwd).replace(/'/g, "''")}'; ${run}` : run;
+};
+const ACTIVE = new Set(["scheduled", "queued", "running", "needs_approval", "paused"]);
 const isActive = (task) => ACTIVE.has(task.status);
 const STATUS = {
   scheduled: { label: "Scheduled", icon: "clock", tone: "idle" },
   queued: { label: "Queued", icon: "clock", tone: "idle" },
   running: { label: "Running", tone: "" },
   needs_approval: { label: "Needs approval", icon: "alert", tone: "warn" },
+  paused: { label: "Paused", icon: "pause", tone: "warn" },
   done: { label: "Done", icon: "checkCircle", tone: "ok" },
   failed: { label: "Failed", icon: "xCircle", tone: "bad" },
   cancelled: { label: "Cancelled", icon: "slashCircle", tone: "idle" },

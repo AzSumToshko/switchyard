@@ -82,8 +82,25 @@ function previewNodes(task) {
     else bridge.get(`/tasks/${task.id}/shot?which=${which}`).then((result) => { shotCache.set(key, result.dataUrl); img.src = result.dataUrl; }).catch(() => img.replaceWith(h("div", { class: "note" }, "The screenshot could not be loaded.")));
     return h("div", { class: "shot-box" }, h("div", { class: "muted" }, label), img);
   };
-  const nodes = [view("before", "Before"), view("after", "After")].filter(Boolean);
-  return nodes.length ? nodes : h("div", { class: "empty padding-30px-10px" }, h("p", null, "No screenshots for this task."));
+  // Pictures the agent attached, ones taken on request, and the images it made: newest first.
+  const picture = (image) => {
+    const key = `${task.id}:${image.file}`;
+    const img = h("img", { alt: image.caption || image.file, class: "shot", title: "Click to open full size", onclick: () => img.src && openPicture(img.src, image.caption || image.file) });
+    if (shotCache.has(key)) img.src = shotCache.get(key);
+    else bridge.get(`/tasks/${task.id}/image?file=${encodeURIComponent(image.file)}`).then((result) => { shotCache.set(key, result.dataUrl); img.src = result.dataUrl; }).catch(() => img.replaceWith(h("div", { class: "note" }, "The picture could not be loaded.")));
+    const from = { agent: "attached by the agent", page: "page", screen: "screen", file: "made by the agent" }[image.source] ?? "";
+    return h("div", { class: "shot-box" }, h("div", { class: "muted" }, image.caption || image.file, h("span", { class: "faint" }, ` · ${[from, formatAgo(image.at)].filter(Boolean).join(" · ")}`)), img);
+  };
+  const nodes = [view("before", "Before"), view("after", "After"), ...(task.images ?? []).slice().reverse().map(picture)].filter(Boolean);
+  return nodes.length ? nodes : h("div", { class: "empty padding-30px-10px" }, h("p", null, "No pictures for this task."));
+}
+
+/** A picture at full size, over everything. */
+function openPicture(src, caption) {
+  openDialog((close) => [
+    h("div", { class: "dialog-head" }, h("h1", { class: "grow truncate", id: "dialog-title" }, caption), iconButton("x", "Close (Esc)", close)),
+    h("div", { class: "dialog-body picture-full" }, h("img", { src, alt: caption })),
+  ], "wide");
 }
 
 // ---------------- commit ----------------
@@ -152,7 +169,9 @@ function openCompare(task) {
   const columns = h("div", { class: "compare" });
   const load = async () => {
     const full = await Promise.all(rivals.map((t) => bridge.get(`/tasks/${t.id}`).catch(() => null)));
-    fill(columns, full.filter(Boolean).map((t) => {
+    // A column that could not be read says so, instead of the comparison quietly showing one side.
+    fill(columns, full.map((t, index) => t ? t : { missing: rivals[index] }).map((t) => {
+      if (t.missing) return h("div", { class: "compare-col" }, h("div", { class: "row" }, agentLabel(t.missing.agent, 18), h("span", { class: "grow" }), statusIcon(t.missing.status)), h("div", { class: "note" }, "This version could not be read. Close and open the comparison again."));
       const copy = t.worktree;
       const others = full.filter((o) => o && o.id !== t.id && o.worktree?.state === "active");
       return h("div", { class: "compare-col" },
@@ -163,6 +182,7 @@ function openCompare(task) {
           h("div", null, h("b", { class: "num" }, t.usage?.totalTokens ? formatTokens(t.usage.totalTokens) : "–"), "Tokens"),
           t.check ? h("div", null, h("b", { class: t.check.status === "passed" ? "status ok" : "status bad" }, t.check.status === "passed" ? "Passed" : t.check.status === "failed" ? "Failed" : "…"), "Check") : null),
         h("div", { class: "muted" }, copy?.summary ?? ""),
+        t.error ? h("div", { class: "note error-text" }, t.error) : null,
         isActive(t) ? h("div", { class: "note" }, activityLabel(t))
           : copy?.state === "active" ? h("div", { class: "row" },
               h("button", { class: "primary", disabled: copy.filesChanged === 0, onclick: () => confirmAction(`Use ${agentName(t.agent)}'s version?`, `Its changes are applied to ${baseName(copy.repo)} as uncommitted edits, and the other ${others.length === 1 ? "version is" : "versions are"} discarded.`, "Apply this one", async () => {
@@ -190,17 +210,27 @@ function openCompare(task) {
 
 let insights = null;
 let insightsAt = 0;
+let insightsError = "";
+let insightsTries = 0;
 
 function loadInsights(force) {
   if (!force && Date.now() - insightsAt < 60_000) return;
   insightsAt = Date.now();
   bridge.get("/insights").then((result) => {
     insights = result;
+    insightsError = "";
     usageSignature = "";
     renderUsage(true);
-    // A first scan takes a few seconds; look again shortly so the page fills in by itself.
-    if (result.scanning || !result.scannedAt) setTimeout(() => loadInsights(true), 4000);
-  }).catch(() => {});
+    // A first scan takes a few seconds; look again shortly so the page fills in by itself,
+    // but give up after about two minutes rather than asking forever.
+    if ((result.scanning || !result.scannedAt) && insightsTries++ < 30) setTimeout(() => loadInsights(true), 4000);
+    else insightsTries = 0;
+  }).catch((error) => {
+    insightsError = error?.message || "The daemon did not answer.";
+    insightsTries = 0;
+    usageSignature = "";
+    renderUsage(true);
+  });
 }
 
 function insightsSection() {
@@ -209,6 +239,9 @@ function insightsSection() {
     h("div", { class: "grow" }, h("h2", null, "Where it went"),
       h("p", null, "The last 7 days, read from Claude Code's and Codex's own session logs on this computer. Counts every session, not only tasks started here. Cache reads are left out, since they weigh far less against a limit.")),
     insights?.scannedAt ? h("span", { class: "faint" }, insights.scanning ? "Updating…" : `Updated ${formatAgo(insights.scannedAt)}`) : null);
+  if (!insights?.scannedAt && insightsError) return h("section", null, head,
+    h("div", { class: "banner-note" }, h("span", { class: "grow" }, `The breakdown could not be read: ${insightsError}`),
+      h("button", { class: "small", onclick: () => { insightsError = ""; loadInsights(true); } }, "Try again")));
   if (!insights?.scannedAt) return h("section", null, head, h("div", { class: "skeleton padding-0" }, [80, 60, 70].map((w) => h("i", { style: { width: `${w}%` } }))));
 
   const total = (count) => count.fresh;

@@ -35,6 +35,15 @@ export interface Config {
   idle_minutes: number;
   /** How often the subscription limits are read again, in seconds. */
   usage_refresh_seconds: number;
+  /**
+   * Read the Claude, Codex and Cursor subscription limits with the sign-ins those tools store.
+   * Off until the user turns it on: it sends their tokens to the vendors' own (undocumented) endpoints.
+   */
+  read_usage: boolean;
+  /** A turn that runs longer than this is stopped. 0 = no limit. */
+  turn_timeout_minutes: number;
+  /** A working task with no activity for this long is reported as possibly stuck. 0 = never. */
+  stuck_minutes: number;
   /** Hold a task until the limit resets when its agent has none left, instead of letting it fail. */
   wait_for_reset: boolean;
   /** Raise a notification when an agent started outside Switchyard finishes, or seems stuck. */
@@ -69,6 +78,12 @@ export interface BudgetConfig {
 export interface RemoteConfig {
   enabled: boolean;
   port: number;
+  /** Paired phones may ask for a picture of this computer's screen. */
+  screen: boolean;
+  /** Folders (with everything below them) a phone may start work in, besides the projects already known. */
+  roots: string[];
+  /** A phone that has not been used for this many days has to be paired again. */
+  device_days: number;
 }
 
 const DEFAULT_TOML = `# Switchyard configuration. Restart the daemon after editing: switchyard stop
@@ -77,7 +92,11 @@ default_agent = "claude"
 max_depth = 2
 max_concurrent = 4
 idle_minutes = 3
-usage_refresh_seconds = 30
+usage_refresh_seconds = 60
+# Reads the Claude, Codex and Cursor limits with the sign-ins those tools store. Off until you turn it on.
+read_usage = false
+turn_timeout_minutes = 0
+stuck_minutes = 15
 wait_for_reset = true
 notify_outside = true
 auto_update = true
@@ -94,10 +113,14 @@ effort = "medium"
 [remote]
 enabled = false
 port = 47617
+screen = false
+roots = []
+device_days = 30
 
 # kinds: work this agent is preferred for.   never: work it must not receive.
 # options: ACP session options applied to its worker sessions.
-# permissions: "allow" auto-approves the worker's prompts, "ask" parks them in the dashboard.
+# permissions: "allow" auto-approves the worker's prompts, "ask" parks them for you (in the app and on the phone).
+# New installs ask: an agent edits files on its own but asks before running commands.
 
 [agents.claude]
 enabled = true
@@ -105,9 +128,9 @@ label = "Claude"
 description = "Architecture, backend logic, refactors, debugging, code review, planning and docs. Cannot generate images."
 kinds = ["architecture", "backend", "refactor", "debugging", "review", "planning", "docs", "general"]
 never = ["image"]
-permissions = "allow"
+permissions = "ask"
 [agents.claude.options]
-mode = "bypassPermissions"
+mode = "acceptEdits"
 effort = "high"
 
 [agents.codex]
@@ -116,9 +139,8 @@ label = "Codex"
 description = "UI and frontend implementation, visual design polish, and image generation."
 kinds = ["ui", "frontend", "design", "image"]
 never = []
-permissions = "allow"
+permissions = "ask"
 [agents.codex.options]
-mode = "agent-full-access"
 reasoning_effort = "high"
 
 [agents.cursor]
@@ -127,7 +149,7 @@ label = "Cursor"
 description = "General coding agent. Used only when installed."
 kinds = ["general"]
 never = []
-permissions = "allow"
+permissions = "ask"
 [agents.cursor.options]
 `;
 
@@ -175,7 +197,10 @@ export function loadConfig(): Config {
     max_depth: number(user.max_depth, defaults.max_depth, 1),
     max_concurrent: number(user.max_concurrent, defaults.max_concurrent, 1),
     idle_minutes: number(user.idle_minutes, defaults.idle_minutes, 1),
-    usage_refresh_seconds: number(user.usage_refresh_seconds, defaults.usage_refresh_seconds ?? 30, 15),
+    usage_refresh_seconds: number(user.usage_refresh_seconds, defaults.usage_refresh_seconds ?? 60, 30),
+    read_usage: user.read_usage === true,
+    turn_timeout_minutes: number(user.turn_timeout_minutes, 0, 0),
+    stuck_minutes: number(user.stuck_minutes, 15, 0),
     wait_for_reset: typeof user.wait_for_reset === "boolean" ? user.wait_for_reset : defaults.wait_for_reset,
     notify_outside: typeof user.notify_outside === "boolean" ? user.notify_outside : true,
     auto_update: typeof user.auto_update === "boolean" ? user.auto_update : true,
@@ -189,7 +214,13 @@ export function loadConfig(): Config {
       keep_kinds: Array.isArray(user.budget?.keep_kinds) ? user.budget.keep_kinds.map(String) : defaults.budget.keep_kinds,
       effort: typeof user.budget?.effort === "string" ? user.budget.effort : defaults.budget.effort,
     },
-    remote: { enabled: user.remote?.enabled === true, port: number(user.remote?.port, defaults.remote.port, 1024) },
+    remote: {
+      enabled: user.remote?.enabled === true,
+      port: number(user.remote?.port, defaults.remote.port, 1024),
+      screen: user.remote?.screen === true,
+      roots: Array.isArray(user.remote?.roots) ? user.remote.roots.map(String).map((r) => r.trim()).filter(Boolean) : [],
+      device_days: number(user.remote?.device_days, 30, 1),
+    },
     agents,
   };
 }
@@ -219,7 +250,10 @@ default_agent = ${str(input.default_agent)}
 max_depth = ${int(input.max_depth, 1, "max_depth")}
 max_concurrent = ${int(input.max_concurrent, 1, "max_concurrent")}
 idle_minutes = ${int(input.idle_minutes, 1, "idle_minutes")}
-usage_refresh_seconds = ${int(input.usage_refresh_seconds ?? 30, 15, "usage_refresh_seconds")}
+usage_refresh_seconds = ${int(input.usage_refresh_seconds ?? 60, 30, "usage_refresh_seconds")}
+read_usage = ${input.read_usage === true}
+turn_timeout_minutes = ${int(input.turn_timeout_minutes ?? 0, 0, "turn_timeout_minutes")}
+stuck_minutes = ${int(input.stuck_minutes ?? 15, 0, "stuck_minutes")}
 wait_for_reset = ${input.wait_for_reset !== false}
 notify_outside = ${input.notify_outside !== false}
 auto_update = ${input.auto_update !== false}
@@ -237,6 +271,9 @@ effort = ${str(String(input.budget?.effort ?? ""))}
 [remote]
 enabled = ${input.remote?.enabled === true}
 port = ${int(input.remote?.port ?? 47617, 1024, "remote.port")}
+screen = ${input.remote?.screen === true}
+roots = [${(Array.isArray(input.remote?.roots) ? input.remote.roots : []).map((root) => String(root).trim()).filter(Boolean).map((root) => str(root)).join(", ")}]
+device_days = ${int(input.remote?.device_days ?? 30, 1, "remote.device_days")}
 `;
   for (const id of ids) {
     if (!/^[a-z0-9_-]+$/.test(id)) throw new Error(`Agent id "${id}" may only contain lowercase letters, digits, - and _.`);

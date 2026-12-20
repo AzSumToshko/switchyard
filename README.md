@@ -14,8 +14,10 @@ An agent you are talking to in Zed (say Claude) can delegate a task to another a
 Codex) that is better at it. You can also start, review, compare and schedule tasks yourself
 from a small app in the tray, and follow all of it from your phone.
 
-It runs entirely on your computer. Agents use the sign-ins you already have; Switchyard
-stores no credentials and sends nothing anywhere except the push notifications you set up.
+It runs on your computer. Agents use the sign-ins you already have, and Switchyard stores
+none of its own. It sends nothing anywhere unless you turn it on: push notifications to the
+address you set, and, if you allow it, a request to each provider for your usage limits. There
+is no telemetry. The details are in [PRIVACY.md](PRIVACY.md).
 
 ## What you get
 
@@ -33,9 +35,16 @@ stores no credentials and sends nothing anywhere except the push notifications y
   as a loop. A project's check command runs before a task counts as done.
 - **Usage at a glance.** Session and weekly limits for Claude, Codex and Cursor, a forecast
   of when a limit runs out, and tasks that wait for a reset instead of failing.
-- **Your phone.** Watch tasks, answer permission requests, start and stop work from a page
-  served only on your Tailscale address, in a browser or the Android app. The app adds home
-  screen widgets and notifications with Allow and Deny.
+- **Your phone, as the remote control.** Start tasks with any agent, model and option; read
+  the whole conversation; interrupt an agent with a new instruction; pause, resume, stop or
+  kill it; answer its permission requests with the exact command in front of you; look at the
+  changes, the pictures it took and, if you allow it, the computer's screen; commit and push;
+  and carry on a conversation you started in Zed or a terminal. Served only on your Tailscale
+  address, to phones you pair, in a browser or the Android app.
+  The app adds home screen widgets and notifications with Allow and Deny.
+- **Pictures to check by eye.** A task can photograph the app it works on before and after,
+  agents can attach screenshots and images they made, and a finished task can photograph the
+  screen. All of it shows with the task, on the computer and on the phone.
 - **Updates by themselves.** See [Updates](#updates).
 
 The full list, with where each lives in the code, is in [docs/features.md](docs/features.md).
@@ -108,6 +117,7 @@ switchyardd stop                       stop the daemon and its agents
 - [Features](docs/features.md): everything it does.
 - [Architecture](docs/architecture.md): the daemon, the apps, routing and security.
 - [Development](docs/development.md): building, testing and releasing.
+- [Privacy](PRIVACY.md): what leaves your computer, and when.
 - [Changelog](CHANGELOG.md)
 
 ## Known limits
@@ -116,6 +126,10 @@ switchyardd stop                       stop the daemon and its agents
 - Windows x64 only.
 - Plans and isolated copies need a git repository with at least one commit.
 - Usage limits and session history depend on the tools' private formats (see Security).
+  Reading usage limits is off until you turn it on.
+- Agents run as you. Switchyard gives each one a key that only reaches its own tasks, but an
+  agent that can run commands can also read anything else your account can, including the
+  service's own address file. Use "Ask me before it acts" for work you do not trust.
 - Not built: a "Conductor" agent selectable in Zed's agent panel, and a Zed extension
   that packages the tools entry.
 

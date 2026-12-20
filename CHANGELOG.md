@@ -2,8 +2,11 @@
 
 ## 0.15.0
 
-The Android app now has home screen widgets, and its own notifications that you can answer.
+Switchyard becomes the remote control for your agents: everything can be done from the phone,
+and every agent can be steered, paused and stopped from both screens. The Android app gets
+home screen widgets and its own notifications that you can answer.
 
+### Widgets and notifications
 - Nine widgets, each in several sizes from one cell to a 4×4 block, and each resizable:
   - **Overview**: what is working, what needs you, done and failed today.
   - **Needs you**: permission requests with Allow and Deny, work to review, and work a limit
@@ -32,6 +35,60 @@ The Android app now has home screen widgets, and its own notifications that you 
 - The widgets and the ongoing notification also refresh every 15 minutes and after the phone
   restarts.
 - The Android app is now 0.15.0. Phones on 0.14 are offered it.
+
+### From the phone
+- A task's page shows the whole conversation and follows it live. While the agent works, you
+  can interrupt it with a new instruction; it stops, reads it and carries on.
+- Pause, resume (optionally with a message), stop, and kill a task that does not stop. Run it
+  again with the same or another agent, have another agent review it, see its changes as a
+  diff, and commit them with a written message, on a new branch, pushed, with a pull request.
+- Permission requests show exactly what the agent wants to do (the command, the file, the
+  address) and every answer it offers, including "always allow".
+- "Ask me before it acts" can be switched on or off for each task while it runs.
+- New task has the agent's models, effort and modes, ask-first, an isolated copy, a review
+  loop, a race between two agents, pictures when it finishes, and a start time. Tasks can also
+  be started in folders you open to the phone in Settings, with a folder browser.
+- A conversation you started in Zed or a terminal can be carried on from the phone once it
+  has stopped, as a task you can steer.
+- Pictures: before and after shots of the app, screenshots and images agents attach, and, if
+  you allow it, a picture of the computer's screen at any moment.
+- A notification about a task opens that task.
+
+### On the computer
+- Pause, resume and kill next to Stop; typing while an agent works interrupts it.
+- Permission requests show their detail, and an answer can no longer land on the next request.
+- A Pictures tab with everything a task photographed or attached.
+- Settings, Phone lists the paired phones with when each was last used, and can forget one.
+  It also has screen sharing, the folders open to the phone, and how long a pairing lasts.
+- Settings, Behaviour: reading usage limits (now off until you turn it on), a limit on how long
+  one turn may run, and when a quiet task is reported as stuck.
+
+### The map
+- Many agents no longer make one tall column. Every group of agents, including the dozens one
+  agent hands out, spreads over as many columns as fit the window's height, and projects fill
+  the room other projects leave free.
+
+### Safer by default
+- New installs ask before agents act, and Claude starts in "accept edits" instead of
+  "bypass permissions". Existing settings are not changed.
+- Agents end with the service: on Windows they run in a job that closes with it, and any left
+  over from a crash are ended at the next start. Checks are stopped with their task.
+- Workers' access to Switchyard is limited to their own tasks, with a key of their own.
+- The phone page checks that it is really on Tailscale, rejects requests for other host names,
+  expires phones unused for 30 days, and keeps a list of them.
+- After a crash, tasks that were running are marked interrupted and their isolated copies are
+  saved.
+- `PRIVACY.md` lists everything that leaves the computer. The README no longer says "nothing".
+
+### Fixes
+- A "Retry-After" date from a provider no longer turns into a wait of NaN.
+- Cursor on an unlimited plan no longer shows as an error.
+- Text that merely mentions a limit is no longer taken for a usage limit being hit.
+- A request that may have been carried out is no longer sent twice when the reply is lost.
+- An MCP call without a folder now says so instead of working in whatever folder the service
+  happened to start in.
+- File names are passed to git literally.
+- The tray polls less often while no window is open; the session scan skips day-old sessions.
 
 ## 0.14.3
 

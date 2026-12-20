@@ -826,3 +826,13 @@ button.flip .icon { transform: rotate(180deg); }
 .map-need > button.small { flex: none; }
 .map-clash-label.before { transform: translate(-100%, -50%); }
 .map-clash-label.after { transform: translate(0, -50%); }
+
+/* What exactly an agent asks to do: the command, the file, the address. */
+.approval-detail { margin: 6px 0 0; padding: 6px 8px; border-radius: 6px; background: var(--bg-2, rgba(127,127,127,.12)); font: 12px/1.5 var(--mono, ui-monospace, Consolas, monospace); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 160px; overflow: auto; }
+.shot { cursor: zoom-in; }
+.picture-full { display: flex; justify-content: center; }
+.picture-full img { max-width: 100%; height: auto; }
+.map-dot.paused { background: var(--warn); }
+.banner-note { display: flex; gap: 16px; align-items: center; padding: 14px 16px; margin-bottom: 18px; border: 1px solid var(--border, rgba(127,127,127,.25)); border-radius: 10px; }
+.banner-note p { margin: 4px 0 0; }
+.error-text { color: var(--bad); }

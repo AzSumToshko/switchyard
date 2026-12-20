@@ -318,6 +318,9 @@ export function readCodexTail(lines: string[]): { state: "working" | "waiting" |
   return out;
 }
 
+/** How long after its last write a Claude session is still looked into for live sub-agents. */
+const SESSION_SCAN_MS = 24 * 60 * 60_000;
+
 const recentFiles = (edits: { file: string; at: number }[], now: number) => [...new Set(edits.filter((edit) => now - edit.at < EDIT_WINDOW_MS).map((edit) => edit.file))];
 
 const settle = (state: "working" | "waiting" | "limited", lastAt: number, now: number): LiveAgent["state"] => (state === "working" && now - lastAt > STALLED_MS ? "stalled" : state);
@@ -332,6 +335,9 @@ async function claudeAgents(now: number, root: string): Promise<LiveAgent[]> {
       const path = join(folder, name);
       const sessionId = basename(name, ".jsonl");
       const info = await stat(path).catch(() => undefined);
+      // A session untouched for a day has no agent still working: its folder of sub-agents is not
+      // read at all. With hundreds of old sessions this keeps each scan to the few that matter.
+      if (!info || now - info.mtimeMs > SESSION_SCAN_MS) return;
       // Sub-agents write to their own files, so a session can look quiet while its agents work.
       const subDir = join(folder, sessionId, "subagents");
       const subFiles = (await readdir(subDir).catch(() => [] as string[])).filter((file) => file.endsWith(".jsonl"));

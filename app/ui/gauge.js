@@ -87,6 +87,18 @@ function fit() {
   void bridge.invoke("gauge_resize", { width: Math.ceil(box.width), height: Math.ceil(box.height) });
 }
 
-bridge.subscribe(render, () => {});
+/** When the daemon stops answering, the strip says so instead of freezing on the last reading. */
+function offline() {
+  if (signature === "offline") return;
+  signature = "offline";
+  expanded = false;
+  panel.hidden = true;
+  fill(strip,
+    h("span", { class: "gauge-empty", ...DRAG, title: "The Switchyard service is not answering. It restarts by itself; open Switchyard to check." }, "Not connected"),
+    h("button", { class: "gauge-open", title: "Open Switchyard", "aria-label": "Open Switchyard", onclick: () => bridge.invoke("open_main", { view: null }) }, icon("open", 14)));
+  fit();
+}
+
+bridge.subscribe(render, offline);
 // A double click on the strip opens Switchyard too.
 strip.addEventListener("dblclick", (event) => { if (!event.target.closest("button")) void bridge.invoke("open_main", { view: null }); });

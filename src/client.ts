@@ -36,8 +36,23 @@ export async function daemonRunning(): Promise<boolean> {
   return healthy(readInfo());
 }
 
+/**
+ * A worker's own MCP server is handed the daemon's address and a token that only reaches that
+ * worker's task and the tasks it delegates (see `scopeToken` in the daemon). It never reads the
+ * daemon's address file and never starts a daemon.
+ */
+function scopedInfo(): { info: DaemonInfo; scope: string } | undefined {
+  const { SWITCHYARD_SCOPE: scope, SWITCHYARD_TOKEN: token, SWITCHYARD_PORT: port } = process.env;
+  return scope && token && Number(port) > 0 ? { info: { port: Number(port), token, pid: 0 }, scope } : undefined;
+}
+
+/** True for an error that means nothing reached the daemon, so sending again cannot do anything twice. */
+const neverArrived = (err: unknown) => /refused|ECONNREFUSED|ConnectionRefused|Unable to connect|ENOENT|socket connection was closed unexpectedly before/i.test(`${(err as { code?: string })?.code ?? ""} ${(err as Error)?.message ?? err}`);
+
 /** Returns a client for the daemon, starting the daemon in the background if needed. */
 export async function connect(options: { autostart?: boolean } = {}): Promise<Client> {
+  const scoped = scopedInfo();
+  if (scoped) return new Client(scoped.info, scoped.scope);
   let info = readInfo();
   if (await healthy(info)) return new Client(info!);
   if (options.autostart === false) throw new Error("The Switchyard daemon is not running.");
@@ -60,12 +75,12 @@ export async function connect(options: { autostart?: boolean } = {}): Promise<Cl
 }
 
 export class Client {
-  constructor(public info: DaemonInfo) {}
+  constructor(public info: DaemonInfo, private scope?: string) {}
 
   private send(method: "GET" | "POST", path: string, body: unknown, timeoutMs: number): Promise<Response> {
     return fetch(`http://127.0.0.1:${this.info.port}${path}`, {
       method,
-      headers: { "x-switchyard-token": this.info.token, "content-type": "application/json" },
+      headers: { "x-switchyard-token": this.info.token, "content-type": "application/json", ...(this.scope ? { "x-switchyard-scope": this.scope } : {}) },
       body: method === "POST" ? JSON.stringify(body ?? {}) : undefined,
       signal: AbortSignal.timeout(timeoutMs),
     });
@@ -74,12 +89,22 @@ export class Client {
   private async call<T>(method: "GET" | "POST", path: string, body?: unknown, timeoutMs = 30_000): Promise<T> {
     // Long-lived clients (MCP servers kept open by Zed) outlive daemon restarts:
     // when the daemon is gone or has a new token, reconnect once and retry.
-    let res = await this.send(method, path, body, timeoutMs).catch(() => undefined);
-    if ((!res || res.status === 401) && path !== "/shutdown") {
+    let failure: unknown;
+    let res = await this.send(method, path, body, timeoutMs).catch((err) => {
+      failure = err;
+      return undefined;
+    });
+    // A request that was sent and then timed out or broke off may have been carried out. Reading is
+    // harmless to repeat; changing something is not (a commit or an apply would happen twice).
+    const safeToRepeat = method === "GET" || res?.status === 401 || (!res && neverArrived(failure));
+    if ((!res || res.status === 401) && path !== "/shutdown" && !this.scope && safeToRepeat) {
       this.info = (await connect()).info;
       res = await this.send(method, path, body, timeoutMs);
     }
-    if (!res) throw new Error("The Switchyard daemon is not running.");
+    if (!res) {
+      if (safeToRepeat) throw new Error("The Switchyard daemon is not running.");
+      throw new Error(`The request did not finish (${(failure as Error)?.message ?? failure}). It may still have been carried out: check the task list before trying again.`);
+    }
     const data = (await res.json()) as any;
     if (!res.ok) throw new Error(data?.error ?? `daemon returned ${res.status}`);
     return data as T;
@@ -125,4 +150,10 @@ doctor = () => this.call<Record<string, any>>("GET", "/doctor");
   config = () => this.call<Config>("GET", "/config");
   stopAll = () => this.call<{ cancelled: number }>("POST", "/stop-all");
   shutdown = () => this.call<{ ok: boolean }>("POST", "/shutdown");
+  pause = (id: string) => this.call<Task>("POST", `/tasks/${id}/pause`);
+  unpause = (id: string, message?: string) => this.call<Task>("POST", `/tasks/${id}/unpause`, { message });
+  kill = (id: string) => this.call<Task>("POST", `/tasks/${id}/kill`);
+  interrupt = (id: string, message: string) => this.call<Task>("POST", `/tasks/${id}/interrupt`, { message });
+  attach = (id: string, path: string, caption?: string) => this.call<{ file: string }>("POST", `/tasks/${id}/attach`, { path, caption });
+  capture = (id: string, target?: string, caption?: string) => this.call<{ file: string }>("POST", `/tasks/${id}/capture`, { kind: "page", target, caption }, 90_000);
 }
