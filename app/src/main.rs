@@ -862,8 +862,19 @@ fn watch(app: AppHandle) {
                 }
             }
             // Each failed attempt may try to start the daemon, so retries back off (1s, 2s, 4s ... 30s).
-            let pause = if failures == 0 { 1000 } else { (1000u64 << failures.min(5)).min(30_000) };
-            std::thread::sleep(Duration::from_millis(pause));
+            // With no window showing, the state is only needed for notifications and the tray's
+            // tooltip, so it is read every 4 seconds instead of every second.
+            let showing = |app: &AppHandle| ["main", "popup", "gauge"].iter().any(|name| app.get_webview_window(name).and_then(|w| w.is_visible().ok()).unwrap_or(false));
+            let pause = if failures > 0 { (1000u64 << failures.min(5)).min(30_000) } else if showing(&app) { 1000 } else { 4000 };
+            // Slept in short steps, so a window that opens meanwhile is brought up to date at once.
+            let mut slept = 0;
+            while slept < pause {
+                std::thread::sleep(Duration::from_millis(250));
+                slept += 250;
+                if failures == 0 && pause > 1000 && showing(&app) {
+                    break;
+                }
+            }
         }
     });
 }

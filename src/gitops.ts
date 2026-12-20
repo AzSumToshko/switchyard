@@ -33,7 +33,7 @@ async function run(cwd: string, argv: string[]): Promise<{ ok: boolean; out: str
 
 /** The uncommitted changes to `files`, as a diff against the last commit. */
 export async function diffOf(root: string, files: string[]): Promise<string> {
-  return (await run(root, ["git", "diff", "--no-ext-diff", "--no-textconv", "--no-color", "HEAD", "--", ...files])).raw;
+  return (await run(root, ["git", "--literal-pathspecs", "diff", "--no-ext-diff", "--no-textconv", "--no-color", "HEAD", "--", ...files])).raw;
 }
 
 async function must(cwd: string, argv: string[], what: string): Promise<string> {
@@ -62,7 +62,7 @@ export async function inspect(cwd: string, paths: string[]): Promise<RepoInfo> {
   // Keep only the task's files that actually differ from HEAD (modified, added, deleted or untracked).
   // Read untrimmed: each line is two status columns, a space, then the path, and the first column may be a space.
   const status = inside.length
-    ? (await run(root, ["git", "status", "--porcelain", "-z", "--untracked-files=all", "--", ...inside])).raw
+    ? (await run(root, ["git", "--literal-pathspecs", "status", "--porcelain", "-z", "--untracked-files=all", "--", ...inside])).raw
     : "";
   // With -z, entries end in NUL and names are never quoted. A rename is followed by its old name as an entry of its own.
   const changed: string[] = [];
@@ -116,9 +116,9 @@ export async function commit(cwd: string, paths: string[], request: CommitReques
     await must(info.root, ["git", "switch", "-c", name], "Could not create the branch");
     branch = name;
   }
-  await must(info.root, ["git", "add", "--", ...info.files], "Could not stage the files");
+  await must(info.root, ["git", "--literal-pathspecs", "add", "--", ...info.files], "Could not stage the files");
   // --only commits exactly these paths, even if the user has other changes staged.
-  await must(info.root, ["git", "commit", "--only", "-m", message, "--", ...info.files], "The commit failed");
+  await must(info.root, ["git", "--literal-pathspecs", "commit", "--only", "-m", message, "--", ...info.files], "The commit failed");
   const result: CommitResult = { sha: await must(info.root, ["git", "rev-parse", "--short", "HEAD"], "Could not read the new commit"), branch, pushed: false };
 
   if (request.push) {

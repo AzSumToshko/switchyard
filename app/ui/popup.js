@@ -40,7 +40,7 @@ function renderLimits() {
 function decide(task, allow) {
   const wanted = allow ? ["allow_once", "allow_always"] : ["reject_once", "reject_always"];
   const option = task.pendingPermission.options.find((o) => wanted.includes(o.kind));
-  void attempt(() => bridge.post(`/tasks/${task.id}/permission`, { optionId: option?.optionId ?? null }));
+  void attempt(() => bridge.post(`/tasks/${task.id}/permission`, { optionId: option?.optionId ?? null, askId: task.pendingPermission.id }));
 }
 
 const stopClick = (run) => (event) => {
@@ -137,5 +137,10 @@ document.addEventListener("keydown", (event) => {
 bridge.subscribe((next) => {
   latest = next;
   render();
+}, () => {
+  // The daemon is not answering: say so rather than keep showing tasks that may have moved on.
+  $("summary").textContent = "Not connected";
+  listSignature = "offline";
+  fill($("tasks"), h("div", { class: "pop-label" }, "Switchyard is not answering. It restarts by itself; open the main window to check."));
 });
 bridge.listen("popup-shown", () => $("quick-prompt").focus());

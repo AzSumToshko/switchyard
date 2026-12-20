@@ -9,10 +9,10 @@ const agent = (over: Partial<AgentConfig>): AgentConfig => ({
 });
 
 const config: Config = {
-  port: 47999, default_agent: "claude", max_depth: 2, max_concurrent: 2, idle_minutes: 1, usage_refresh_seconds: 30,
+  port: 47999, default_agent: "claude", max_depth: 2, max_concurrent: 2, idle_minutes: 1, usage_refresh_seconds: 30, read_usage: false, turn_timeout_minutes: 0, stuck_minutes: 0,
   wait_for_reset: true, notify_outside: true, auto_update: true, auto_resume: false, utility_agent: "codex", notify_url: "", notify_token: "",
   budget: { enabled: false, protect: "claude", keep_kinds: ["review"], effort: "medium" },
-  remote: { enabled: false, port: 47998 },
+  remote: { enabled: false, port: 47998, screen: false, roots: [], device_days: 30 },
   agents: {
     claude: agent({ label: "Claude", kinds: ["backend", "review"], never: ["image"] }),
     codex: agent({ label: "Codex", kinds: ["ui", "image"] }),

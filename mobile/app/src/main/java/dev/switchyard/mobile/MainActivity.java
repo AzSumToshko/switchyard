@@ -74,6 +74,9 @@ public class MainActivity extends Activity {
                 Uri home = Uri.parse(server());
                 // Only the computer's own pages open here; any other link goes to the browser.
                 if (target.getHost() != null && target.getHost().equals(home.getHost()) && target.getPort() == home.getPort()) return false;
+                // Only ordinary web links leave the app; anything else a page might carry is ignored.
+                String scheme = target.getScheme() == null ? "" : target.getScheme().toLowerCase();
+                if (!scheme.equals("https") && !scheme.equals("http")) return true;
                 try {
                     startActivity(new Intent(Intent.ACTION_VIEW, target));
                 } catch (Exception ignored) {
@@ -125,9 +128,10 @@ public class MainActivity extends Activity {
             web.loadUrl(value + page);
             return true;
         }
+        String host = Uri.parse(value).getHost();
         new AlertDialog.Builder(this)
             .setTitle("Connect to this computer?")
-            .setMessage(value)
+            .setMessage(tailnet(host) ? value : value + "\n\nThis address is not on your Tailscale network. What you see and type would travel unencrypted. Connect only if you know this computer.")
             .setPositiveButton("Connect", (dialog, which) -> {
                 prefs.edit().putString(KEY_SERVER, value).apply();
                 offline = false;
@@ -142,11 +146,37 @@ public class MainActivity extends Activity {
         return true;
     }
 
+    /** True for an address on a Tailscale network: 100.64.0.0/10, or a name under .ts.net. */
+    static boolean tailnet(String host) {
+        if (host == null) return false;
+        if (host.toLowerCase().endsWith(".ts.net")) return true;
+        String[] parts = host.split("\\.");
+        if (parts.length != 4) return false;
+        try {
+            int a = Integer.parseInt(parts[0]), b = Integer.parseInt(parts[1]);
+            return a == 100 && b >= 64 && b <= 127;
+        } catch (NumberFormatException e) {
+            return false;
+        }
+    }
+
+    /** The task a switchyard://open?task=<id> link names, if it names one. */
+    private static String taskOf(Uri link) {
+        if (link == null || !"switchyard".equals(link.getScheme()) || !"open".equals(link.getHost())) return null;
+        String id = link.getQueryParameter("task");
+        return id != null && id.matches("[A-Za-z0-9_-]{1,64}") ? id : null;
+    }
+
     /** Opens the computer's page, or the page a link pointed at when it belongs to the computer. */
     private void open(Intent intent) {
         offline = false;
         Uri link = intent == null ? null : intent.getData();
         Uri home = Uri.parse(server());
+        String task = taskOf(link);
+        if (task != null) {
+            web.loadUrl(server() + "/#task=" + task);
+            return;
+        }
         boolean ours = link != null && !"switchyard".equals(link.getScheme()) && link.getHost() != null && link.getHost().equals(home.getHost()) && link.getPort() == home.getPort();
         web.loadUrl(ours ? link.toString() : server() + "/");
     }
@@ -156,8 +186,11 @@ public class MainActivity extends Activity {
         super.onNewIntent(intent);
         setIntent(intent);
         if (connect(intent)) return;
-        // switchyard://open only brings the app to the front; what it shows is already current.
-        if (intent.getData() != null && !"switchyard".equals(intent.getData().getScheme())) open(intent);
+        // switchyard://open brings the app to the front; with ?task=<id> it opens that task on the page already showing.
+        String task = taskOf(intent.getData());
+        if (task != null && !offline && web.getUrl() != null && web.getUrl().startsWith(server())) web.evaluateJavascript("location.hash='task=" + task + "'", null);
+        else if (task != null) open(intent);
+        else if (intent.getData() != null && !"switchyard".equals(intent.getData().getScheme())) open(intent);
         else if (offline && !server().isEmpty()) open(null);
     }
 

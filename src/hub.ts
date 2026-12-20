@@ -1,13 +1,14 @@
-import { existsSync, readFileSync, readdirSync, rmSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { extname, isAbsolute, join, relative } from "node:path";
 import type * as acp from "@agentclientprotocol/sdk";
 import { runCheck } from "./checks";
 import { TASK_DIR, resolveLaunch, type Config } from "./config";
 import { GitError, branchName, commit, diffOf, inspect, type CommitRequest, type RepoInfo } from "./gitops";
 import { loadProjects, profileFor, saveProjects, type ProjectProfile } from "./projects";
-import { capture } from "./shots";
+import { captureScreen, capture, capturePage, imageDir, inside, keepImage, previewTarget, IMAGE_TYPES } from "./shots";
 import { writeJson } from "./store";
-import type { AgentInfo, CreateTaskRequest, FileChange, LogEntry, OptionChoice, Task, TaskSummary } from "./types";
+import type { AgentInfo, CreateTaskRequest, FileChange, LogEntry, OptionChoice, Task, TaskImage, TaskSummary } from "./types";
 import type { UsageSnapshot } from "./usage";
 import { Worker } from "./worker";
 import { WorktreeError, applyWorktree, discardWorktree, materializeWorktree, prepareWorktree, removeWorktree, sealWorktree, sealWorktreeSync, worktreeDiff } from "./worktree";
@@ -24,9 +25,18 @@ const HARD_CANCEL_MS = 5000;
 const LIMIT_EXHAUSTED = 0.995;
 /** How long after a limit's reset time a waiting task starts, to let the provider catch up. */
 const RESET_GRACE_MS = 90_000;
-/** What an agent says, or fails with, when its subscription limit has run out. */
-const LIMIT_TEXT = /you'?ve hit your [\w -]*limit|usage limit|rate[_ ]limit|limit reached|quota exceeded/i;
+/** What an agent fails with when its subscription limit has run out. Errors are short and specific, so this can be broad. */
+const LIMIT_ERROR = /you'?ve hit your [\w -]*limit|usage limit|rate[_ ]limit|limit reached|quota exceeded/i;
+/**
+ * What an agent writes instead of its work when its limit runs out. Its report can mention rate
+ * limits for any number of reasons ("Added rate limit middleware"), so only the notices themselves count.
+ */
+const LIMIT_NOTICE = /you'?ve hit your [\w -]*limit|\b(?:usage|session|weekly|5-hour|five-hour) limit (?:reached|exceeded|hit)\b|\blimit reached\W{0,4}(?:resets?|try again)|\bquota (?:exceeded|exhausted)\b|\brate limit(?:ed)?\W{0,4}(?:try again|resets?) (?:in|at)\b/i;
 const RESUME_TEXT = "Continue where you left off. You were stopped by a usage limit, which has now reset; pick the work up from its current state and finish it.";
+const UNPAUSE_TEXT = "The user paused you and has now resumed you. Continue where you left off: pick the work up from its current state and finish it.";
+/** While an agent works, its task is written to disk at most this often, so a crash loses little. */
+const SAVE_EVERY_MS = 2000;
+const MAX_IMAGES = 24;
 /** An automatic resume that runs into the limit again is tried this many times in all. */
 const MAX_AUTO_RESUMES = 3;
 const ONE_SHOT_TIMEOUT_MS = 120_000;
@@ -35,13 +45,13 @@ const VISUAL_KINDS = new Set(["ui", "frontend", "design"]);
 const FINISHED = new Set(["done", "failed", "cancelled", "interrupted"]);
 
 /** Something the outside world may want to hear about (notifications, the phone page). */
-export type HubEvent = { type: "finished" | "needs_approval" | "pipeline"; task: Task; text: string };
+export type HubEvent = { type: "finished" | "needs_approval" | "pipeline" | "stuck"; task: Task; text: string };
 
 interface Runtime {
   worker?: Worker;
   idleTimer?: ReturnType<typeof setTimeout>;
   /** Permission requests waiting for the user, oldest first. */
-  permissions: { id: string; title: string; options: { optionId: string; name: string; kind: string }[]; resolve: (optionId: string | null) => void }[];
+  permissions: { id: string; title: string; detail?: string; options: { optionId: string; name: string; kind: string }[]; resolve: (optionId: string | null) => void }[];
   cancelRequested?: boolean;
   /** Timer of a scheduled task. */
   startTimer?: ReturnType<typeof setTimeout>;
@@ -51,6 +61,20 @@ interface Runtime {
   finishing?: boolean;
   /** The isolated copy being checked out, including its removal if the task ended meanwhile. */
   materializing?: Promise<void>;
+  /** The user asked to pause: the turn is being stopped, and the task waits instead of ending. */
+  pauseRequested?: boolean;
+  /** The user interrupted the turn to say this instead; it is sent as soon as the agent has stopped. */
+  redirect?: string;
+  /** Stops the project's check when the task is stopped. */
+  checkAbort?: AbortController;
+  /** A pending save of the task (see SAVE_EVERY_MS). */
+  saveTimer?: ReturnType<typeof setTimeout>;
+  /** Watches the turn: stuck reports and the turn time limit. */
+  watchdog?: ReturnType<typeof setInterval>;
+  /** When the agent last reported anything. */
+  lastActivity?: number;
+  /** A stuck report was sent for this turn. */
+  toldStuck?: boolean;
 }
 
 /** A request the caller got wrong; reported back as a 400 with the message. */
@@ -71,6 +95,16 @@ export class Hub {
   onEvent: (event: HubEvent) => void = () => {};
   /** Called whenever a task reaches an end, after its own follow-up (checks, loop) has been decided. */
   onSettled: (task: Task) => void = () => {};
+  /** The address and the token a worker's MCP server uses: valid only for that task and what it delegates. Set by the daemon. */
+  scopeToken: (taskId: string) => { port: number; token: string } | undefined = () => undefined;
+
+  /** True when `id` is `scope` or was delegated, directly or further down, by it. */
+  within(scope: string, id: string): boolean {
+    for (let at = this.tasks.get(id), hops = 0; at && hops < 20; at = at.parentId ? this.tasks.get(at.parentId) : undefined, hops++) {
+      if (at.id === scope) return true;
+    }
+    return false;
+  }
 
   constructor(
     private config: Config,
@@ -104,7 +138,7 @@ export class Hub {
         enabled: agent.enabled,
         available: !unavailableReason,
         unavailableReason,
-        running: [...this.tasks.values()].filter((t) => t.agent === id && !FINISHED.has(t.status) && t.status !== "scheduled").length,
+        running: [...this.tasks.values()].filter((t) => t.agent === id && !FINISHED.has(t.status) && t.status !== "scheduled" && t.status !== "paused").length,
         permissions: agent.permissions,
         defaults: agent.options,
         choices: this.choices[id] ?? [],
@@ -123,7 +157,7 @@ export class Hub {
   }
 
   hasActiveTasks(): boolean {
-    return [...this.tasks.values()].some((t) => !FINISHED.has(t.status) && t.status !== "scheduled");
+    return [...this.tasks.values()].some((t) => !FINISHED.has(t.status) && t.status !== "scheduled" && t.status !== "paused");
   }
 
   /** Picks the agent for a task: explicit choice first, then kind, then the default. */
@@ -241,6 +275,9 @@ export class Hub {
       projectRoot: req.projectRoot ?? reviewed?.projectRoot,
       planId: req.planId,
       stepId: req.stepId,
+      permissions: req.permissions === "ask" || req.permissions === "allow" ? req.permissions : undefined,
+      capture: req.capture === true || undefined,
+      screenOnFinish: req.screenOnFinish === true || undefined,
       pipeline: req.pipeline && !reviewed ? { reviewer: req.pipeline.reviewer, maxRounds: Math.min(Math.max(Math.round(req.pipeline.maxRounds ?? 2), 1), 5), round: 0, state: "building" } : undefined,
     };
     this.tasks.set(id, task);
@@ -370,7 +407,9 @@ export class Hub {
   send(id: string, message: string): Task {
     const task = this.mustGet(id);
     if (!message.trim()) throw new RoutingError("The message is empty.");
-    if (!FINISHED.has(task.status)) throw new RoutingError(`Task ${id} is still ${task.status}; wait for it or cancel it first.`);
+    // A paused task goes on with this message instead of the usual "continue".
+    if (task.status === "paused") return this.unpause(id, message);
+    if (!FINISHED.has(task.status)) throw new RoutingError(`Task ${id} is still ${task.status}; interrupt it to say something now, or wait for it.`);
     if (!task.sessionId) throw new RoutingError(`Task ${id} has no session to continue.`);
     if (task.worktree && task.worktree.state !== "active") throw new RoutingError(`The isolated copy of task ${id} was already ${task.worktree.state}, so it cannot continue.`);
     task.status = "queued";
@@ -384,12 +423,18 @@ export class Hub {
     const task = this.mustGet(id);
     const rt = this.runtime.get(id)!;
     if (FINISHED.has(task.status)) return task;
-    if (task.status === "scheduled") {
+    // A paused task holds no turn (or one that is already being stopped): it simply ends.
+    if (task.status === "scheduled" || (task.status === "paused" && !rt.pauseRequested)) {
       clearTimeout(rt.startTimer);
+      task.paused = undefined;
       this.finish(task, "cancelled");
       return task;
     }
     rt.cancelRequested = true;
+    rt.pauseRequested = false;
+    rt.redirect = undefined;
+    // The check is part of the task: stopping the task stops it too, and frees its slot.
+    rt.checkAbort?.abort();
     for (const pending of rt.permissions.splice(0)) pending.resolve(null);
     // A worker that ignores the cancel is stopped the hard way, but only if this same turn is still running.
     // The timer is armed first: an agent that stopped reading its input must not be able to block the cancel.
@@ -404,10 +449,234 @@ export class Hub {
   }
 
   async cancelAll(): Promise<number> {
-    // Tasks waiting for a limit to reset are not running; "stop all" leaves them scheduled.
-    const active = [...this.tasks.values()].filter((t) => !FINISHED.has(t.status) && t.status !== "scheduled");
+    // Tasks waiting for a limit to reset, or paused, are not running; "stop all" leaves them be.
+    const active = [...this.tasks.values()].filter((t) => !FINISHED.has(t.status) && t.status !== "scheduled" && t.status !== "paused");
     await Promise.all(active.map((t) => this.cancel(t.id)));
     return active.length;
+  }
+
+  /**
+   * Pauses a task. A scheduled one stops counting down; one waiting for a slot stays out of the
+   * queue; a working one is stopped mid-turn, keeping its session, so Resume picks it up where it was.
+   */
+  pause(id: string): Task {
+    const task = this.mustGet(id);
+    const rt = this.runtime.get(id)!;
+    if (FINISHED.has(task.status)) throw new RoutingError(`Task ${id} has already ended.`);
+    if (task.status === "paused") return task;
+    if (task.status === "scheduled") {
+      clearTimeout(rt.startTimer);
+      task.paused = { at: Date.now(), from: "scheduled", runAt: task.runAt };
+      task.status = "paused";
+      this.log(task, { type: "info", text: "Paused by you before it started" });
+      this.persist(task);
+      this.changed(task);
+      return task;
+    }
+    const from = task.status === "queued" ? "queued" : "running";
+    rt.pauseRequested = true;
+    rt.redirect = undefined;
+    task.paused = { at: Date.now(), from };
+    task.status = "paused";
+    task.pendingPermission = undefined;
+    for (const pending of rt.permissions.splice(0)) pending.resolve(null);
+    if (from === "running") {
+      rt.checkAbort?.abort();
+      // An agent that ignores the request is stopped the hard way; its session can still be resumed.
+      const turn = rt.turn;
+      setTimeout(() => {
+        if (rt.turn === turn && rt.pauseRequested) rt.worker?.close();
+      }, HARD_CANCEL_MS);
+      void rt.worker?.cancel();
+    }
+    this.persist(task);
+    this.changed(task);
+    return task;
+  }
+
+  /** Lets a paused task go on: with `message` when given, else with a plain "continue". */
+  unpause(id: string, message?: string): Task {
+    const task = this.mustGet(id);
+    const rt = this.runtime.get(id)!;
+    if (task.status !== "paused") throw new RoutingError(`Task ${id} is not paused.`);
+    if (rt.pauseRequested) throw new RoutingError("It is still being paused; try again in a moment.");
+    const paused = task.paused;
+    task.paused = undefined;
+    task.error = undefined;
+    const said = message?.trim();
+    // Paused before its time came: it goes back to waiting for that time, unless told something now.
+    if (paused?.from === "scheduled" && paused.runAt && paused.runAt > Date.now() + 5000 && !said) {
+      task.status = "scheduled";
+      task.runAt = paused.runAt;
+      this.persist(task);
+      this.changed(task);
+      this.arm(task);
+      return task;
+    }
+    this.log(task, { type: "info", text: "Resumed by you" });
+    // Never started: it starts now, with anything said meanwhile added to the task.
+    if (!task.turns && !task.sessionId && !task.resumePrompt) {
+      if (said) task.prompt = `${task.prompt}\n\nAdded before it started: ${said}`;
+      task.status = "queued";
+      this.persist(task);
+      this.start(task);
+      return task;
+    }
+    // Paused while waiting for a slot: what it was about to be told is still to be said.
+    const pending = task.resumePrompt;
+    task.resumePrompt = undefined;
+    const text = pending ? (said ? `${pending}\n\n${said}` : pending) : said ?? UNPAUSE_TEXT;
+    task.status = "queued";
+    task.endedAt = undefined;
+    this.persist(task);
+    void this.runTurn(task, text, said ?? (pending ? undefined : "Continue where you left off."));
+    return task;
+  }
+
+  /** Stops a task at once: its agent's processes are ended without waiting for the agent to wind down. */
+  kill(id: string): Task {
+    const task = this.mustGet(id);
+    const rt = this.runtime.get(id)!;
+    if (FINISHED.has(task.status)) return task;
+    clearTimeout(rt.startTimer);
+    rt.cancelRequested = true;
+    rt.pauseRequested = false;
+    rt.redirect = undefined;
+    rt.checkAbort?.abort();
+    for (const pending of rt.permissions.splice(0)) pending.resolve(null);
+    task.paused = undefined;
+    this.log(task, { type: "info", text: "Stopped at once by you" });
+    rt.worker?.close();
+    this.finish(task, "cancelled");
+    return task;
+  }
+
+  /**
+   * Stops what the agent is doing and tells it `message` instead, in the same session. A task that
+   * is not working takes the message the usual way: as a follow-up, or as what it resumes with.
+   */
+  interrupt(id: string, message: string): Task {
+    const task = this.mustGet(id);
+    const rt = this.runtime.get(id)!;
+    const text = message.trim();
+    if (!text) throw new RoutingError("The message is empty.");
+    if (task.status === "paused") return this.unpause(id, text);
+    if (FINISHED.has(task.status)) return this.send(id, text);
+    if (task.status === "scheduled" && !task.turns) {
+      task.prompt = `${task.prompt}\n\nAdded later: ${text}`;
+      this.persist(task);
+      this.changed(task);
+      return task;
+    }
+    if (task.status === "scheduled" || task.status === "queued") throw new RoutingError("The task is not working yet. Pause it and resume it with the message, or wait until it works.");
+    rt.redirect = text;
+    rt.pauseRequested = false;
+    rt.checkAbort?.abort();
+    for (const pending of rt.permissions.splice(0)) pending.resolve(null);
+    this.log(task, { type: "info", text: "Interrupted by you" });
+    const turn = rt.turn;
+    setTimeout(() => {
+      if (rt.turn === turn && rt.redirect) rt.worker?.close();
+    }, HARD_CANCEL_MS);
+    void rt.worker?.cancel();
+    this.changed(task);
+    return task;
+  }
+
+  /** Sets whether this task's permission requests wait for you. Switching to "allow" answers any that are waiting. */
+  setPermissions(id: string, mode: "allow" | "ask"): Task {
+    const task = this.mustGet(id);
+    if (mode !== "allow" && mode !== "ask") throw new RoutingError('The mode is "allow" or "ask".');
+    task.permissions = mode;
+    this.log(task, { type: "info", text: mode === "ask" ? "You will be asked before it acts" : "Its requests are approved automatically from now on" });
+    const rt = this.runtime.get(id);
+    if (mode === "allow" && rt?.permissions.length) {
+      for (const pending of rt.permissions.splice(0)) {
+        const allow = pending.options.find((o) => o.kind === "allow_once") ?? pending.options.find((o) => o.kind === "allow_always") ?? pending.options[0];
+        this.log(task, { type: "info", text: `approved: ${pending.title}` });
+        pending.resolve(allow?.optionId ?? null);
+      }
+      this.showNextPermission(task, rt);
+    }
+    this.persist(task);
+    this.changed(task);
+    return task;
+  }
+
+  /** Starts the same task again as a new one, on another agent or with a changed prompt when asked. */
+  rerun(id: string, overrides: { agent?: string; prompt?: string } = {}): Task {
+    const t = this.mustGet(id);
+    const agent = overrides.agent?.trim() || t.agent;
+    if (t.reviewOf && this.tasks.has(t.reviewOf)) return this.create({ reviewOf: t.reviewOf, prompt: overrides.prompt?.trim() || undefined, agent, kind: "review", manager: "you", cwd: t.cwd });
+    // An isolated copy's own folder is gone once the task is settled; the project it came from is not.
+    const inner = t.worktree && t.cwd.toLowerCase().startsWith(t.worktree.path.toLowerCase()) ? t.cwd.slice(t.worktree.path.length).replace(/^[\\/]+/, "") : "";
+    const cwd = t.worktree ? (inner ? join(t.worktree.repo, inner) : t.worktree.repo) : t.cwd;
+    return this.create({
+      prompt: overrides.prompt?.trim() || t.prompt, title: t.title, cwd, manager: "you", agent, kind: t.kind,
+      options: agent === t.agent ? t.options : undefined, isolate: Boolean(t.worktree) || undefined, projectRoot: t.projectRoot,
+      permissions: t.permissions, capture: t.capture, screenOnFinish: t.screenOnFinish,
+      pipeline: t.pipeline ? { reviewer: t.pipeline.reviewer, maxRounds: t.pipeline.maxRounds } : undefined,
+    });
+  }
+
+  /** Attaches an image file to a task: one its agent made, or one in its folder. */
+  attachImage(id: string, path: string, caption = "", source: TaskImage["source"] = "agent"): TaskImage {
+    const task = this.mustGet(id);
+    if ((task.images?.length ?? 0) >= MAX_IMAGES) throw new RoutingError(`A task holds at most ${MAX_IMAGES} pictures.`);
+    const full = isAbsolute(path) ? path : join(task.cwd, path);
+    const allowed = [task.cwd, task.worktree?.path, task.worktree?.repo, task.projectRoot, tmpdir()].filter((folder): folder is string => Boolean(folder));
+    let file: string;
+    try {
+      file = keepImage(task.id, full, allowed, `${source}${Date.now().toString(36)}${(this.seq++).toString(36)}`);
+    } catch (err) {
+      throw new RoutingError((err as Error).message);
+    }
+    const image: TaskImage = { file, caption: caption.trim().slice(0, 300), source, at: Date.now() };
+    task.images = [...(task.images ?? []), image];
+    this.log(task, { type: "info", text: `Picture attached${image.caption ? `: ${image.caption}` : ""}` });
+    this.persist(task);
+    this.changed(task);
+    return image;
+  }
+
+  /**
+   * Takes a picture for a task: of a page (an address, a file in its folder, or its project's
+   * preview when none is given), or of this computer's screen.
+   */
+  async captureFor(id: string, kind: "page" | "screen", target?: string, caption?: string): Promise<TaskImage> {
+    const task = this.mustGet(id);
+    if ((task.images?.length ?? 0) >= MAX_IMAGES) throw new RoutingError(`A task holds at most ${MAX_IMAGES} pictures.`);
+    const dir = imageDir(task.id);
+    if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
+    const name = `${kind}${Date.now().toString(36)}${(this.seq++).toString(36)}`;
+    let file: string;
+    if (kind === "screen") {
+      file = `${name}.jpg`;
+      if (!(await captureScreen(join(dir, file)))) throw new RoutingError("The screen could not be captured. It comes out only while someone is signed in and the computer is not locked.");
+    } else {
+      const given = target?.trim();
+      const profile = profileFor(task.projectRoot ?? task.worktree?.repo ?? task.cwd, this.projects);
+      // Only web addresses and files inside the task's folder: a picture of anything else is not this task's.
+      if (given && !/^https?:\/\//i.test(given) && !inside(isAbsolute(given) ? given : join(task.cwd, given), task.cwd)) throw new RoutingError("Give a web address (http or https), or a file inside the task's folder.");
+      const url = given ? previewTarget(given, task.cwd) : profile?.preview ? previewTarget(profile.preview, task.cwd) : undefined;
+      if (!url) throw new RoutingError("Give the address of the page, or set a preview page in the project's settings.");
+      file = `${name}.png`;
+      if (!(await capturePage(url, join(dir, file)))) throw new RoutingError("The page could not be captured. Is Edge or Chrome installed, and is the page reachable?");
+    }
+    const image: TaskImage = { file, caption: (caption ?? (kind === "screen" ? "The computer's screen" : target?.trim() || "Preview")).slice(0, 300), source: kind, at: Date.now() };
+    task.images = [...(task.images ?? []), image];
+    this.persist(task);
+    this.changed(task);
+    return image;
+  }
+
+  /** The file behind one of a task's pictures, and its type. */
+  imageFile(id: string, file: string): { path: string; type: string } | undefined {
+    const task = this.tasks.get(id);
+    const image = task?.images?.find((candidate) => candidate.file === file);
+    if (!task || !image) return undefined;
+    const path = join(imageDir(task.id), image.file);
+    return existsSync(path) ? { path, type: IMAGE_TYPES[extname(path).toLowerCase()] ?? "application/octet-stream" } : undefined;
   }
 
   /** Answers the request being shown. `askId`, when given, must name that request. */
@@ -429,7 +698,7 @@ export class Hub {
   wait(id: string, timeoutMs: number): Promise<Task> {
     const task = this.mustGet(id);
     // A scheduled task will not move for a while, so a waiter is told at once rather than held.
-    const settled = () => FINISHED.has(task.status) || task.status === "needs_approval" || task.status === "scheduled";
+    const settled = () => FINISHED.has(task.status) || task.status === "needs_approval" || task.status === "scheduled" || task.status === "paused";
     if (settled()) return Promise.resolve(task);
     return new Promise((resolve) => {
       const set = this.waiters.get(id) ?? new Set();
@@ -537,7 +806,8 @@ export class Hub {
   shutdown(): void {
     for (const [id, rt] of this.runtime) {
       const task = this.tasks.get(id);
-      if (task && !FINISHED.has(task.status) && task.status !== "scheduled") this.finish(task, "interrupted", true);
+      if (task && !FINISHED.has(task.status) && task.status !== "scheduled" && task.status !== "paused") this.finish(task, "interrupted", true);
+      if (task?.status === "paused") this.persist(task);
       clearTimeout(rt.idleTimer);
       clearTimeout(rt.startTimer);
       rt.worker?.close();
@@ -772,14 +1042,23 @@ export class Hub {
     else this.active--;
   }
 
-  private async runTurn(task: Task, promptText: string, shownText: string): Promise<void> {
+  private async runTurn(task: Task, promptText: string, shownText: string | undefined): Promise<void> {
     const rt = this.runtime.get(task.id)!;
     const turn = ++rt.turn;
     clearTimeout(rt.idleTimer);
     rt.cancelRequested = false;
-    this.log(task, { type: "user", text: shownText });
+    if (shownText !== undefined) this.log(task, { type: "user", text: shownText });
     await this.acquireSlot();
+    let stopping: ReturnType<typeof setInterval> | undefined;
     try {
+      // Paused while it waited for a slot: what it was to be told waits with it.
+      if (task.status === "paused" && rt.pauseRequested) {
+        rt.pauseRequested = false;
+        task.resumePrompt = promptText;
+        this.persist(task);
+        this.changed(task);
+        return;
+      }
       if (rt.cancelRequested || FINISHED.has(task.status)) {
         this.finish(task, "cancelled");
         return;
@@ -793,7 +1072,7 @@ export class Hub {
       this.changed(task);
 
       const profile = profileFor(task.projectRoot ?? task.worktree?.repo ?? task.cwd, this.projects);
-      const visual = Boolean(profile?.preview) && !task.reviewOf && VISUAL_KINDS.has(task.kind ?? "");
+      const visual = Boolean(profile?.preview) && !task.reviewOf && (VISUAL_KINDS.has(task.kind ?? "") || task.capture === true);
       if (visual && task.turns === 1) {
         task.phase = "capturing";
         this.changed(task);
@@ -827,11 +1106,37 @@ export class Hub {
       }
       task.sessionId = rt.worker.sessionId;
       this.rememberOptions(task, rt.worker.configOptions);
+      // Saved at once: with the session on disk, a task cut off by a crash can still be continued.
+      this.persist(task);
       this.changed(task);
+      // Watches the turn: says once when the agent has gone quiet, and stops a turn that runs past its time limit.
+      const turnStart = Date.now();
+      rt.lastActivity = turnStart;
+      rt.toldStuck = false;
+      stopping = setInterval(() => {
+        if (rt.turn !== turn || task.status !== "running" || task.phase) return;
+        const { turn_timeout_minutes: limit, stuck_minutes: quiet } = this.config;
+        if (limit > 0 && Date.now() - turnStart > limit * 60_000) {
+          task.error = `Stopped: the turn ran longer than ${limit} minutes (the limit set in Settings).`;
+          this.log(task, { type: "error", text: task.error });
+          void this.cancel(task.id);
+          return;
+        }
+        if (quiet > 0 && !rt.toldStuck && Date.now() - (rt.lastActivity ?? turnStart) > quiet * 60_000) {
+          rt.toldStuck = true;
+          const text = `No activity for ${quiet} minutes. It may be stuck: interrupt it with a message, pause it, or stop it.`;
+          this.log(task, { type: "info", text });
+          this.onEvent({ type: "stuck", task, text });
+        }
+      }, 30_000);
+      rt.watchdog = stopping;
       const response = await rt.worker.prompt(promptText);
       task.stopReason = response.stopReason;
       const total = (response as any).usage?.totalTokens;
       if (typeof total === "number") task.usage = { ...task.usage, totalTokens: total };
+      // Paused or interrupted by the user: the task waits, or goes on with what the user said.
+      if (rt.pauseRequested) return this.parkPaused(task, rt);
+      if (rt.redirect) return this.redirectTurn(task, rt);
       // The agent is done; before the task counts as finished, see what it left behind.
       if (response.stopReason !== "cancelled" && response.stopReason !== "refusal" && !task.reviewOf) {
         if (visual) {
@@ -839,31 +1144,71 @@ export class Hub {
           this.changed(task);
           if (await capture(task.id, "after", profile!.preview, task.cwd)) task.shots = { ...task.shots, after: true };
         }
-        if (profile?.check && !rt.cancelRequested) {
+        if (profile?.check && !rt.cancelRequested && !rt.pauseRequested && !rt.redirect) {
           task.phase = "checking";
           task.check = { command: profile.check, status: "running" };
           this.changed(task);
-          task.check = await runCheck(profile.check, task.cwd);
+          rt.checkAbort = new AbortController();
+          task.check = await runCheck(profile.check, task.cwd, undefined, rt.checkAbort.signal);
+          rt.checkAbort = undefined;
           if (task.turns === 1 && task.check.status !== "running") task.firstCheck = task.check.status;
           this.log(task, { type: task.check.status === "passed" ? "info" : "error", text: `Check ${task.check.status}: ${profile.check}` });
         }
         task.phase = undefined;
+        if (rt.pauseRequested) return this.parkPaused(task, rt);
+        if (rt.redirect) return this.redirectTurn(task, rt);
         if (rt.turn !== turn || FINISHED.has(task.status)) return;
       }
       this.finish(task, response.stopReason === "cancelled" ? "cancelled" : response.stopReason === "refusal" ? "failed" : "done");
     } catch (err) {
       if (FINISHED.has(task.status) || rt.finishing) return; // already closed by a hard cancel or an exit
+      // Stopped the hard way to pause it or to say something else: not a failure.
+      if (rt.pauseRequested) return this.parkPaused(task, rt);
+      if (rt.redirect) return this.redirectTurn(task, rt);
       const detail = rt.worker?.stderrTail();
       task.error = `${(err as Error)?.message ?? String(err)}${detail ? ` (${detail})` : ""}`;
       this.log(task, { type: "error", text: task.error });
       this.finish(task, rt.cancelRequested ? "cancelled" : "failed");
     } finally {
+      clearInterval(stopping);
       this.releaseSlot();
       if (rt.turn === turn) {
         clearTimeout(rt.idleTimer);
         rt.idleTimer = setTimeout(() => rt.worker?.close(), this.config.idle_minutes * 60_000);
       }
     }
+  }
+
+  /** Ends a turn the user paused: the task waits, with its session, until it is resumed. */
+  private parkPaused(task: Task, rt: Runtime): void {
+    rt.pauseRequested = false;
+    task.status = "paused";
+    task.paused ??= { at: Date.now(), from: "running" };
+    task.phase = undefined;
+    task.pendingPermission = undefined;
+    if (task.check?.status === "running") task.check = undefined;
+    task.output = task.output.trim() || task.log.findLast((e) => e.type === "text")?.text.trim() || "";
+    for (const entry of task.log) if (entry.type === "tool" && (entry.status === "pending" || entry.status === "in_progress")) entry.status = "failed";
+    this.log(task, { type: "info", text: "Paused. Resume it to go on where it stopped." });
+    this.persist(task);
+    this.changed(task);
+  }
+
+  /** Ends a turn the user interrupted, and starts the next one with what they said. */
+  private redirectTurn(task: Task, rt: Runtime): void {
+    const message = rt.redirect!;
+    rt.redirect = undefined;
+    task.phase = undefined;
+    task.pendingPermission = undefined;
+    if (task.check?.status === "running") task.check = undefined;
+    for (const entry of task.log) if (entry.type === "tool" && (entry.status === "pending" || entry.status === "in_progress")) entry.status = "failed";
+    task.status = "queued";
+    this.persist(task);
+    this.changed(task);
+    // After this turn has given its slot back.
+    setTimeout(() => {
+      if (task.status === "queued") void this.runTurn(task, `The user interrupted you with this message. Follow it; it takes precedence over what you were doing.\n\n${message}`, message);
+    }, 0);
   }
 
   private async startWorker(task: Task, rt: Runtime): Promise<Worker> {
@@ -873,18 +1218,20 @@ export class Hub {
     if ("error" in launch) throw new Error(launch.error);
     if (!existsSync(task.cwd)) throw new Error(`The working directory no longer exists: ${task.cwd}`);
 
-    const mcpServers: acp.McpServer[] =
-      task.depth < this.config.max_depth
-        ? [{
-            name: "switchyard",
-            command: this.mcpCommand.command,
-            args: this.mcpCommand.args,
-            env: [
-              { name: "SWITCHYARD_PARENT_TASK", value: task.id },
-              { name: "SWITCHYARD_AGENT", value: task.agent },
-            ],
-          }]
-        : [];
+    // Every worker gets Switchyard's tools: to attach pictures of its work, and to delegate further
+    // while it is above the depth limit (deeper, delegate is refused). Its server is handed a token
+    // that reaches only this task and what it delegates, never the daemon's own.
+    const scoped = this.scopeToken(task.id);
+    const mcpServers: acp.McpServer[] = [{
+      name: "switchyard",
+      command: this.mcpCommand.command,
+      args: this.mcpCommand.args,
+      env: [
+        { name: "SWITCHYARD_PARENT_TASK", value: task.id },
+        { name: "SWITCHYARD_AGENT", value: task.agent },
+        ...(scoped ? [{ name: "SWITCHYARD_SCOPE", value: task.id }, { name: "SWITCHYARD_TOKEN", value: scoped.token }, { name: "SWITCHYARD_PORT", value: String(scoped.port) }] : []),
+      ],
+    }];
 
     let worker: Worker | undefined;
     worker = await Worker.start({
@@ -900,7 +1247,7 @@ export class Hub {
         onExit: (code) => {
           // Only the task's current worker may fail it; an old one closing is routine.
           // (During startup rt.worker is not set yet; Worker.start rejects and runTurn reports that.)
-          if (rt.worker !== worker || FINISHED.has(task.status) || rt.finishing) return;
+          if (rt.worker !== worker || FINISHED.has(task.status) || rt.finishing || rt.pauseRequested || rt.redirect) return;
           const detail = worker?.stderrTail();
           task.error = `The agent process exited unexpectedly (code ${code})${detail ? `: ${detail}` : ""}`;
           this.log(task, { type: "error", text: task.error });
@@ -962,6 +1309,9 @@ export class Hub {
       default:
         return;
     }
+    const rt = this.runtime.get(task.id);
+    if (rt) rt.lastActivity = Date.now();
+    this.persistSoon(task);
     this.changed(task);
   }
 
@@ -989,7 +1339,11 @@ export class Hub {
     const title = request.toolCall.title ?? "tool call";
     if (!request.options.length) return { outcome: { outcome: "cancelled" } };
     const pick = (kinds: string[]) => request.options.find((o) => kinds.includes(o.kind));
-    if (this.config.agents[task.agent]?.permissions !== "ask") {
+    const rtNow = this.runtime.get(task.id);
+    if (rtNow) rtNow.lastActivity = Date.now();
+    // Being paused or redirected: nothing new is started.
+    if (task.status === "paused" || rtNow?.pauseRequested || rtNow?.redirect) return { outcome: { outcome: "cancelled" } };
+    if ((task.permissions ?? this.config.agents[task.agent]?.permissions) !== "ask") {
       const allow = pick(["allow_once"]) ?? pick(["allow_always"]) ?? request.options[0]!;
       this.log(task, { type: "info", text: `auto-approved: ${title}` });
       return { outcome: { outcome: "selected", optionId: allow.optionId } };
@@ -1000,7 +1354,7 @@ export class Hub {
     // An agent can ask for several things at once. They are answered one at a time, oldest first.
     this.log(task, { type: "info", text: `waiting for approval: ${title}` });
     const optionId = await new Promise<string | null>((resolve) => {
-      rt.permissions.push({ id: `${task.id}.${++this.seq}`, title, options: request.options.map(({ optionId, name, kind }) => ({ optionId, name, kind })), resolve });
+      rt.permissions.push({ id: `${task.id}.${++this.seq}`, title, detail: permissionDetail(request.toolCall), options: request.options.map(({ optionId, name, kind }) => ({ optionId, name, kind })), resolve });
       this.showNextPermission(task, rt);
     });
     return optionId ? { outcome: { outcome: "selected", optionId } } : { outcome: { outcome: "cancelled" } };
@@ -1008,9 +1362,9 @@ export class Hub {
 
   /** Puts the oldest unanswered permission request on the task, or clears it when none is left. */
   private showNextPermission(task: Task, rt: Runtime): void {
-    if (FINISHED.has(task.status)) return;
+    if (FINISHED.has(task.status) || task.status === "paused") return;
     const next = rt.permissions[0];
-    task.pendingPermission = next ? { id: next.id, title: next.title, options: next.options } : undefined;
+    task.pendingPermission = next ? { id: next.id, title: next.title, detail: next.detail, options: next.options } : undefined;
     const asking = next && task.status !== "needs_approval";
     task.status = next ? "needs_approval" : "running";
     this.changed(task);
@@ -1071,7 +1425,11 @@ export class Hub {
     // An agent that ends on a tool call has still written its answer earlier in the turn.
     task.output = task.output.trim() || task.log.findLast((e) => e.type === "text")?.text.trim() || "";
     // An agent out of quota ends its turn with a short notice (or an error) instead of the work.
-    task.limitHit = (status === "done" || status === "failed") && (LIMIT_TEXT.test(task.error ?? "") || (task.output.length < 400 && LIMIT_TEXT.test(task.output))) ? true : undefined;
+    task.limitHit = (status === "done" || status === "failed") && (LIMIT_ERROR.test(task.error ?? "") || (task.output.length < 600 && LIMIT_NOTICE.test(task.output))) ? true : undefined;
+    if (status === "done" || status === "failed") {
+      this.keepChangedImages(task);
+      if (task.screenOnFinish) void this.captureFor(task.id, "screen", undefined, "The screen when it finished").catch((err) => this.log(task, { type: "info", text: (err as Error).message }));
+    }
     if (task.limitHit && this.config.auto_resume && (task.autoResumes ?? 0) < MAX_AUTO_RESUMES && task.sessionId) {
       task.autoResumes = (task.autoResumes ?? 0) + 1;
       queueMicrotask(() => {
@@ -1093,7 +1451,39 @@ export class Hub {
     queueMicrotask(() => this.advance(task));
   }
 
+  /** Saves a working task soon, at most every SAVE_EVERY_MS, so that a crash loses only the last moments. */
+  private persistSoon(task: Task): void {
+    const rt = this.runtime.get(task.id);
+    if (!rt || rt.saveTimer) return;
+    rt.saveTimer = setTimeout(() => {
+      rt.saveTimer = undefined;
+      this.persist(task);
+    }, SAVE_EVERY_MS);
+  }
+
+  /** Images the agent wrote or changed (a screenshot, a generated picture) are kept with the task, so they can be looked at from anywhere. */
+  private keepChangedImages(task: Task): void {
+    const known = new Set((task.images ?? []).map((image) => image.caption));
+    const fromCopy = task.worktree && task.worktree.state === "active" && !task.worktree.pending ? (task.worktree.files ?? []).map((file) => join(task.worktree!.path, file)) : [];
+    const candidates = [...new Set([...task.filesChanged, ...fromCopy])].filter((file) => IMAGE_TYPES[extname(file).toLowerCase()]).slice(0, 8);
+    for (const file of candidates) {
+      const caption = relative(task.worktree?.path && inside(file, task.worktree.path) ? task.worktree.path : task.cwd, file) || file;
+      if (known.has(caption) || (task.images?.length ?? 0) >= MAX_IMAGES) continue;
+      try {
+        this.attachImage(task.id, file, caption, "file");
+        known.add(caption);
+      } catch {
+        // deleted again, too large, or outside the folder: not shown
+      }
+    }
+  }
+
   private persist(task: Task): void {
+    const rt = this.runtime.get(task.id);
+    if (rt?.saveTimer) {
+      clearTimeout(rt.saveTimer);
+      rt.saveTimer = undefined;
+    }
     try {
       writeJson(join(TASK_DIR, `${task.id}.json`), task);
     } catch {
@@ -1107,6 +1497,8 @@ export class Hub {
 
   private loadHistory(): void {
     const all = readdirSync(TASK_DIR);
+    /** Tasks cut off with work in an isolated copy that was never recorded. */
+    const recover: Task[] = [];
     // Left behind by a write that was cut off.
     for (const temp of all.filter((f) => f.endsWith(".tmp"))) rmSync(join(TASK_DIR, temp), { force: true });
     const files = all.filter((f) => f.endsWith(".json")).sort();
@@ -1120,7 +1512,9 @@ export class Hub {
         if (!recent.has(file)) {
           const text = readFileSync(join(TASK_DIR, file), "utf8");
           const owns = /"worktree":\{[^}]*"state":"active"/.test(text) && !/"pending":true/.test(text);
-          if (!owns) {
+          // A task that waits (for its time, or for you to resume it) must not be forgotten either.
+          const waits = /"status":"(?:scheduled|paused)"/.test(text);
+          if (!owns && !waits) {
             if (prunable.has(file)) rmSync(join(TASK_DIR, file), { force: true });
             continue;
           }
@@ -1130,7 +1524,14 @@ export class Hub {
         if (!FINISHED.has(task.status) && task.worktree?.pending) task.worktree.state = "discarded"; // cut off before its copy existed
         // A task that was waiting for its start time is still waiting; anything else that was in flight was cut off.
         const waiting = task.status === "scheduled" && typeof task.runAt === "number";
-        if (!FINISHED.has(task.status) && !waiting) task.status = "interrupted";
+        const paused = task.status === "paused";
+        const cutOff = !FINISHED.has(task.status) && !waiting && !paused;
+        if (cutOff) {
+          task.status = "interrupted";
+          task.endedAt ??= Date.now();
+          task.error ??= task.sessionId ? "The service stopped while this task was working. Send a follow-up to continue it in the same session." : "The service stopped before this task got going. Run it again to start it.";
+          if (task.worktree?.state === "active" && !task.worktree.pending) recover.push(task);
+        }
         task.changes ??= [];
         task.filesChanged ??= [];
         task.pendingPermission = undefined;
@@ -1144,7 +1545,29 @@ export class Hub {
         // skip unreadable history files
       }
     }
+    // The service ended without recording what these agents left in their copies (a crash, a power
+    // cut). Recording it now lets Apply and Discard work as usual, and a follow-up continue it.
+    for (const task of recover) {
+      void sealWorktree(task.worktree!, task.title)
+        .then(() => this.log(task, { type: "info", text: `The work in its isolated copy was recorded after the service restarted: ${task.worktree!.summary ?? "no changes"}.` }))
+        .catch((err) => this.log(task, { type: "error", text: `Could not record its isolated copy after the restart: ${(err as Error).message}. The folder is kept at ${task.worktree!.path}.` }))
+        .finally(() => this.persist(task));
+    }
   }
+}
+
+/**
+ * What a permission request is about, in one or two lines: the command it wants to run, the file
+ * it wants to write, the address it wants to open. Shown with the request, so it can be judged from a phone.
+ */
+export function permissionDetail(toolCall: { rawInput?: unknown; locations?: { path?: string }[] | null; kind?: string | null }): string | undefined {
+  const input = toolCall.rawInput && typeof toolCall.rawInput === "object" ? (toolCall.rawInput as Record<string, unknown>) : {};
+  const pick = (...keys: string[]) => keys.map((key) => input[key]).find((value) => typeof value === "string" && value.trim()) as string | undefined;
+  const command = pick("command", "cmd") ?? (Array.isArray(input.command) ? (input.command as unknown[]).map(String).join(" ") : undefined);
+  const path = pick("file_path", "path", "notebook_path", "filePath") ?? toolCall.locations?.find((l) => l?.path)?.path;
+  const url = pick("url", "uri");
+  const text = [command ? `$ ${command}` : "", path && !command ? path : "", url ?? "", pick("description", "reason") ?? ""].filter(Boolean).join("\n").trim();
+  return text ? (text.length > 600 ? `${text.slice(0, 600)}…` : text) : undefined;
 }
 
 /** A short label for a task: its first sentence or line, cut at a word. */

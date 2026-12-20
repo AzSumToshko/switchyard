@@ -75,7 +75,7 @@ let sidebarSignature = "";
 const working = (agent) => agent.running + outsideAgents().filter((a) => a.provider === agent.id && a.state === "working").length;
 
 function renderSidebar() {
-  const active = state.tasks.filter(isActive).length;
+  const active = state.tasks.filter((t) => isActive(t) && t.status !== "paused").length;
   const limits = state.usage.filter((u) => u.windows.length).map((u) => ({ provider: u.provider, worst: u.windows.reduce((a, b) => (b.used > a.used ? b : a)), stale: u.status !== "ok" }));
   const signature = JSON.stringify([state.view, active, state.online, state.budget, state.agents.map((a) => [a.id, a.enabled, a.available, working(a)]), limits.map((l) => [l.provider, percent(l.worst.used), l.stale])]);
   if (signature === sidebarSignature) return;
@@ -438,7 +438,17 @@ async function settleCopy(task, action) {
 function taskMenu(task, anchor) {
   const finished = !isActive(task);
   const original = task.reviewOf ? state.tasks.find((t) => t.id === task.reviewOf) : null;
+  const steer = (path, body, done) => attempt(() => bridge.post(`/tasks/${task.id}/${path}`, body ?? {}), done).then((ok) => { if (ok) void refreshDetail(); return ok; });
+  const asks = (task.permissions ?? state.agents.find((a) => a.id === task.agent)?.permissions) === "ask";
+  const busy = task.status === "running" || task.status === "needs_approval";
   openMenu(anchor, [
+    task.status === "paused" ? { label: "Resume", icon: "play", run: () => steer("unpause", {}, "Resumed") }
+      : isActive(task) ? { label: "Pause", icon: "pause", hint: "Stops after the step it is on and keeps its session, to resume later", run: () => steer("pause", {}, "Paused") } : null,
+    busy || task.status === "paused" ? { label: "Kill now", icon: "bolt", hint: "Ends the agent and everything it started at once, for when Stop does not work", run: () => confirmAction("Kill this task now?", "Its agent and every process it started are ended at once, mid-step. Files it was writing may be left half done.", "Kill", () => steer("kill", {}, "Killed")) } : null,
+    isActive(task) || task.sessionId ? { label: asks ? "Stop asking before it acts" : "Ask me before it acts", icon: "alert", hint: asks ? "It will run commands and edit files without asking" : "It waits for your answer before commands and edits", run: () => steer("permissions", { mode: asks ? "allow" : "ask" }, asks ? "It will not ask" : "It will ask you first") } : null,
+    { label: "Photograph the page", icon: "camera", hint: "A picture of the app it works on, kept with the task", run: () => steer("capture", { kind: "page" }, "Picture taken").then((ok) => { if (ok) { state.tab = "preview"; renderInspector(); } }) },
+    state.screenShare ? { label: "Photograph the screen", icon: "camera", run: () => steer("capture", { kind: "screen" }, "Picture taken").then((ok) => { if (ok) { state.tab = "preview"; renderInspector(); } }) } : null,
+    "-",
     { label: "Run again as a new task", icon: "refresh", run: () => runAgain(task) },
     { label: "Ask another agent to review", icon: "review", disabled: !finished, hint: finished ? "" : "Available when the task has finished", run: () => openReview(task) },
     original && task.status === "done" && task.output
@@ -531,9 +541,10 @@ function renderInspector() {
     $("insp-approval").dataset.key = approvalKey;
     fill($("insp-approval"), pending
       ? h("div", { class: "approval", role: "alert" },
-          h("div", null, h("div", { class: "what" }, `${agentName(task.agent)} is asking for permission`), h("div", { class: "selectable" }, pending.title)),
+          h("div", null, h("div", { class: "what" }, `${agentName(task.agent)} is asking for permission`), h("div", { class: "selectable" }, pending.title),
+            pending.detail && pending.detail !== pending.title ? h("pre", { class: "approval-detail selectable" }, pending.detail) : null),
           h("div", { class: "row" }, pending.options.map((option) =>
-            h("button", { class: option.kind === "allow_once" ? "primary" : option.kind.startsWith("allow") ? "" : "danger", onclick: () => attempt(() => bridge.post(`/tasks/${task.id}/permission`, { optionId: option.optionId })) }, option.name))))
+            h("button", { class: option.kind === "allow_once" ? "primary" : option.kind.startsWith("allow") ? "" : "danger", onclick: () => attempt(() => bridge.post(`/tasks/${task.id}/permission`, { optionId: option.optionId, askId: pending.id })) }, option.name))))
       : null);
   }
 
@@ -549,9 +560,10 @@ function renderInspector() {
     fill($("insp-banners"), taskBanners(task));
   }
 
-  if (state.tab === "preview" && !task.shots) state.tab = "activity";
+  const pictures = Boolean(task.shots) || Boolean(task.images?.length);
+  if (state.tab === "preview" && !pictures) state.tab = "activity";
   const changeCount = task.changes?.length ?? task.filesChanged.length;
-  fill($("insp-tabs"), [["activity", "Activity"], ["changes", "Changes", changeCount], task.shots ? ["preview", "Preview"] : null, ["details", "Details"], ["prompt", "Prompt"]].filter(Boolean).map(([id, label, count]) =>
+  fill($("insp-tabs"), [["activity", "Activity"], ["changes", "Changes", changeCount], pictures ? ["preview", "Pictures", task.images?.length] : null, ["details", "Details"], ["prompt", "Prompt"]].filter(Boolean).map(([id, label, count]) =>
     h("button", { class: state.tab === id ? "on" : "", role: "tab", "aria-selected": state.tab === id, onclick: () => { state.tab = id; renderInspector(); } }, label, count ? h("span", { class: "count" }, count) : null)));
 
   const body = $("insp-body");
@@ -567,7 +579,7 @@ function renderInspector() {
       body.scrollTop = pinned ? body.scrollHeight : top;
     }
   } else {
-    const key = `${state.tab}:${task.id}:${task.shots?.before}:${task.shots?.after}:${task.committed?.sha}:${task.check?.status}:${task.status}:${task.toolCalls}:${task.filesChanged.length}:${task.changes?.length}:${task.changes?.reduce((n, c) => n + c.newText.length, 0)}:${taskModel(task)}:${task.usage?.used}:${task.plan?.map((p) => p.status).join()}:${gitDiffs.get(task.id)?.length}:${task.worktree?.state}`;
+    const key = `${state.tab}:${task.id}:${task.shots?.before}:${task.shots?.after}:${task.images?.length}:${task.committed?.sha}:${task.check?.status}:${task.status}:${task.toolCalls}:${task.filesChanged.length}:${task.changes?.length}:${task.changes?.reduce((n, c) => n + c.newText.length, 0)}:${taskModel(task)}:${task.usage?.used}:${task.plan?.map((p) => p.status).join()}:${gitDiffs.get(task.id)?.length}:${task.worktree?.state}`;
     if (key !== bodyKey) {
       const fresh = !bodyKey.startsWith(`${state.tab}:${task.id}:`);
       const top = body.scrollTop;
@@ -584,17 +596,25 @@ function renderInspector() {
 
   // A scheduled task has its own banner with its own buttons.
   const working = isActive(task) && task.status !== "scheduled";
+  const paused = task.status === "paused";
+  const busy = task.status === "running" || task.status === "needs_approval";
   const continuable = Boolean(task.sessionId) && (!task.worktree || task.worktree.state === "active");
   $("insp-composer").hidden = !working && !continuable;
   $("insp-working").hidden = !working;
-  $("insp-box").hidden = working || !continuable;
+  // While it works, what is typed interrupts it; while it is paused, it resumes it.
+  $("insp-box").hidden = !(busy || paused || (!working && continuable));
+  $("reply").placeholder = busy ? "Tell it something now: it stops, reads this and carries on" : paused ? "Resume with a message (optional)" : "Reply to continue in the same session";
+  const steer = (path, done) => attempt(() => bridge.post(`/tasks/${task.id}/${path}`), done).then((ok) => { if (ok) void refreshDetail(); });
   const workingKey = working ? `${task.id}:${task.status}:${task.phase}` : "";
   if ($("insp-working").dataset.key !== workingKey) {
     $("insp-working").dataset.key = workingKey;
     fill($("insp-working"), working ? [
-      task.status === "needs_approval" ? h("span", { class: "status warn" }, icon("alert")) : h("span", { class: "spinner" }),
-      h("span", { class: "grow" }, activityLabel(task)),
+      paused ? h("span", { class: "status warn" }, icon("pause")) : task.status === "needs_approval" ? h("span", { class: "status warn" }, icon("alert")) : h("span", { class: "spinner" }),
+      h("span", { class: "grow" }, paused ? "Paused. Its session is kept." : activityLabel(task)),
+      paused ? h("button", { class: "primary small", onclick: () => steer("unpause", "Resumed") }, icon("play", 14), "Resume")
+        : h("button", { class: "small", title: "Stops after the step it is on and keeps the session", onclick: () => steer("pause", "Paused") }, icon("pause", 14), "Pause"),
       h("button", { class: "danger small", onclick: () => attempt(() => bridge.post(`/tasks/${task.id}/cancel`), "Stopping the task") }, icon("stop", 14), "Stop"),
+      busy || paused ? iconButton("bolt", "Kill now: ends it and everything it started at once", () => confirmAction("Kill this task now?", "Its agent and every process it started are ended at once, mid-step. Files it was writing may be left half done.", "Kill", () => steer("kill", "Killed")), "danger") : null,
     ] : null);
   }
 }
@@ -602,8 +622,10 @@ function renderInspector() {
 async function sendReply() {
   const input = $("reply");
   const message = input.value.trim();
-  if (!message || !state.selectedId) return;
-  if (await attempt(() => bridge.post(`/tasks/${state.selectedId}/message`, { message }))) {
+  const task = state.detail ?? state.tasks.find((t) => t.id === state.selectedId);
+  if (!state.selectedId || (!message && task?.status !== "paused")) return;
+  const route = task?.status === "paused" ? "unpause" : task?.status === "running" || task?.status === "needs_approval" ? "interrupt" : "message";
+  if (await attempt(() => bridge.post(`/tasks/${state.selectedId}/${route}`, { message: message || undefined }), route === "interrupt" ? "Sent. It reads it now" : route === "unpause" ? "Resumed" : undefined)) {
     input.value = "";
     input.style.height = "auto";
     void refreshDetail();
@@ -720,7 +742,7 @@ function confirmAction(title, text, actionLabel, run) {
 
 function openNewTask(prefill) {
   if (document.querySelector(".overlay")) return;
-  const form = { agent: "auto", kind: "", options: {}, isolate: store.get("isolate", false), loop: false, reviewer: "", rounds: 2, compare: false, rival: "", more: false };
+  const form = { agent: "auto", kind: "", options: {}, isolate: store.get("isolate", false), loop: false, reviewer: "", rounds: 2, compare: false, rival: "", more: false, permissions: "", capture: false, screen: false };
   const kinds = [...new Set(state.agents.filter((a) => a.enabled).flatMap((a) => [...a.kinds, ...a.never]))].sort();
   const recentDirs = [...new Set(state.tasks.map((t) => t.worktree?.repo ?? t.cwd).reverse())].slice(0, 8);
   const usable = () => state.agents.filter((a) => a.enabled && a.available);
@@ -817,7 +839,8 @@ function openNewTask(prefill) {
     if (!others.some((a) => a.id === form.reviewer)) form.reviewer = (others.find((a) => a.kinds.includes("review")) ?? others[0])?.id ?? "";
     if (!others.some((a) => a.id === form.rival)) form.rival = others[0]?.id ?? "";
     const agentSelect = (value, onChange, label) => h("select", { "aria-label": label, class: "width-150px", onchange: (event) => onChange(event.target.value) }, others.map((a) => h("option", { value: a.id, selected: a.id === value }, a.label)));
-    const active = [form.isolate ? "isolated copy" : "", form.loop ? "review loop" : "", form.compare ? "compare" : "", folders.length > 1 ? `${folders.length} folders` : ""].filter(Boolean);
+    const active = [form.isolate ? "isolated copy" : "", form.loop ? "review loop" : "", form.compare ? "compare" : "", folders.length > 1 ? `${folders.length} folders` : "", form.permissions === "ask" ? "asks first" : form.permissions === "allow" ? "does not ask" : "", form.capture || form.screen ? "pictures" : ""].filter(Boolean);
+    const asksByDefault = (state.agents.find((a) => a.id === form.agent)?.permissions ?? "allow") === "ask";
     fill(more,
       h("button", { class: "quiet disclosure", "aria-expanded": form.more, onclick: () => { form.more = !form.more; refresh(); } },
         icon(form.more ? "chevronDown" : "chevronRight", 14), "More options", active.length ? h("span", { class: "count" }, active.join(", ")) : null),
@@ -834,6 +857,15 @@ function openNewTask(prefill) {
           h("span", { class: "text" }, h("b", null, "Compare two agents"),
             h("div", { class: "help" }, "Both do the same task in isolated copies. You look at the two results side by side and apply the one you prefer."),
             form.compare ? h("div", { class: "row margin-top-8px" }, h("span", { class: "muted" }, "Against"), agentSelect(form.rival, (v) => (form.rival = v), "Second agent")) : null)),
+        h("div", { class: "check-row" }, toggle(form.permissions ? form.permissions === "ask" : asksByDefault, (value) => { form.permissions = value ? "ask" : "allow"; refresh(); }, "Ask me before it acts"),
+          h("span", { class: "text" }, h("b", null, "Ask me before it acts"),
+            h("div", { class: "help" }, "It waits for your answer, here or on the phone, before it runs a command or edits a file. Off: it works without asking."))),
+        h("div", { class: "check-row" }, toggle(form.capture, (value) => { form.capture = value; refresh(); }, "Photograph the app"),
+          h("span", { class: "text" }, h("b", null, "Photograph the app"),
+            h("div", { class: "help" }, "Takes a picture of the page it works on before and after, to check the result by eye."))),
+        state.screenShare ? h("div", { class: "check-row" }, toggle(form.screen, (value) => { form.screen = value; refresh(); }, "Photograph the screen when done"),
+          h("span", { class: "text" }, h("b", null, "Photograph the screen when it is done"),
+            h("div", { class: "help" }, "A picture of this computer's screen, kept with the task."))) : null,
         h("div", { class: "check-row" }, h("span", { class: "width-32px flex-none display-flex justify-content-center padding-top-2px" }, icon("folder")),
           h("span", { class: "text" }, h("b", null, "Run in several folders"),
             h("div", { class: "help" }, "Starts the same task once per folder, for a change you want in every project."),
@@ -854,7 +886,8 @@ function openNewTask(prefill) {
     if (form.compare && !first) return toast("To compare, choose the first agent yourself instead of routing automatically.", "error");
     if ((form.compare && !form.rival) || (form.loop && !form.reviewer)) return toast("There is no second agent available for that.", "error");
     starting = true;
-    const base = { prompt: text, manager: "you", kind: form.kind || undefined, options: Object.keys(form.options).length ? form.options : undefined };
+    const base = { prompt: text, manager: "you", kind: form.kind || undefined, options: Object.keys(form.options).length ? form.options : undefined,
+      permissions: form.permissions || undefined, capture: form.capture || undefined, screenOnFinish: form.screen || undefined };
     const group = `g${Date.now().toString(36)}`;
     const requests = form.compare
       ? [form.agent, form.rival].map((agent) => ({ ...base, cwd: targets[0], agent, isolate: true, compareId: group, options: agent === form.agent ? base.options : undefined }))
@@ -910,7 +943,7 @@ function openNewTask(prefill) {
 
 // ---------------- usage ----------------
 
-const USAGE_STATUS = { ok: "Live", stale: "Last known reading", needsAuth: "Sign-in needed", error: "Unavailable", absent: "Not set up" };
+const USAGE_STATUS = { ok: "Live", stale: "Last known reading", needsAuth: "Sign-in needed", error: "Unavailable", absent: "Not set up", off: "Not read" };
 let usageSignature = "";
 
 function renderUsage(force) {
@@ -977,6 +1010,15 @@ function renderUsage(force) {
         renderSidebar();
       }) }, icon("refresh"), "Refresh")),
     h("div", { class: "page-body padded" }, h("div", { class: "narrow" },
+      state.usage.length && state.usage.every((u) => u.status === "off") ? h("div", { class: "banner-note" },
+        h("div", { class: "grow" }, h("b", null, "Usage limits are not being read"),
+          h("p", { class: "muted" }, "To show them, Switchyard uses the sign-in the agents' own tools saved on this computer and asks each provider for the figures. Nothing else is sent, and the sign-in never leaves this computer.")),
+        h("button", { class: "primary", onclick: async () => {
+          const config = await attempt(() => bridge.get("/config"));
+          if (!config) return;
+          config.read_usage = true;
+          if (await attempt(() => bridge.post("/config", config), "Usage limits will be read")) { state.usage = await bridge.post("/usage/refresh").catch(() => state.usage); renderUsage(true); renderSidebar(); }
+        } }, "Read them")) : null,
       h("section", null,
         h("div", { class: "section-head" },
           h("div", { class: "grow" }, h("h2", null, "Subscription limits"), h("p", null, "Read with each tool's own sign-in on this computer. You are notified when a limit passes 80% and 95%.")),
@@ -1050,7 +1092,9 @@ function healthRows(doctor) {
       doctor.zed.installed && !doctor.zed.configured ? h("button", { class: "small", onclick: () => copyText(doctor.zed.snippet, "Copied. Paste it inside \"context_servers\" in Zed's settings.") }, icon("copy", 14), "Copy entry") : null),
     // An agent that simply is not installed is not a fault; anything else that stops it is.
     doctor.agents.filter((a) => a.enabled).map((agent) => row(agent.ok ? true : /not installed/i.test(agent.detail) ? null : false, `${agent.label} adapter`, agent.ok ? agent.detail : cap(agent.detail))),
-    doctor.usage.map((u) => { const [ok, text] = signIn[u.status] ?? [null, u.status]; return row(ok, `${agentName(u.provider)} sign-in`, text ?? u.note ?? "Could not read the limits."); }),
+    doctor.processGuard ? row(true, "Agent processes", doctor.processGuard) : null,
+    doctor.readUsage === false ? row(null, "Usage limits", "Not read. Turn on \"Read usage limits\" under Behaviour to see them.")
+      : doctor.usage.map((u) => { const [ok, text] = signIn[u.status] ?? [null, u.status]; return row(ok, `${agentName(u.provider)} sign-in`, text ?? u.note ?? "Could not read the limits."); }),
   ];
 }
 
@@ -1070,6 +1114,7 @@ function countChanges(before, after) {
 async function renderSettings() {
   const page = $("page-settings");
   const [config, doctor, loadedProjects] = await Promise.all([attempt(() => bridge.get("/config")), bridge.get("/doctor").catch(() => null), bridge.get("/projects").catch(() => [])]);
+  if (config) state.screenShare = config.remote?.screen === true;
   const projects = loadedProjects.map((project) => ({ ...project }));
   const projectBox = h("div", { class: "stack" });
   const drawProjects = () => fill(projectBox, projectBlocks(projects, config, () => dirty(), drawProjects));
@@ -1131,6 +1176,11 @@ async function renderSettings() {
     h("div", { class: "text" }, h("h2", null, title), h("p", null, text)),
     h("input", { type: "number", min: 1, value: config[key], oninput: (event) => { config[key] = Number(event.target.value); dirty(); } }));
 
+  // Minutes where 0 means "off", so the field accepts it.
+  const minutesRow = (key, title, text) => h("label", { class: "set-row" },
+    h("div", { class: "text" }, h("h2", null, title), h("p", null, text)),
+    h("input", { type: "number", min: 0, value: config[key] ?? 0, oninput: (event) => { config[key] = Math.max(0, Number(event.target.value) || 0); dirty(); } }));
+
   const scroll = page.querySelector(".page-body")?.scrollTop ?? 0;
   const section = (id, title, text, body, actions) => h("section", { id: `set-${id}`, dataset: { title } },
     h("div", { class: "section-head" }, h("div", { class: "grow" }, h("h2", null, title), text ? h("p", null, text) : null), actions ?? null), body);
@@ -1156,7 +1206,11 @@ async function renderSettings() {
         row("Continue after a usage limit", "When a task stops because its agent ran out of quota, continue it in the same session once the limit has reset, without being asked.",
           toggle(config.auto_resume !== false, (value) => { config.auto_resume = value; dirty(); }, "Continue after a usage limit")),
         row("Tell me about agents started elsewhere", "A notification when a session you started in Zed or a terminal finishes its turn, when one of its sub-agents finishes, or when one seems stuck.",
-          toggle(config.notify_outside !== false, (value) => { config.notify_outside = value; dirty(); }, "Tell me about agents started elsewhere")))),
+          toggle(config.notify_outside !== false, (value) => { config.notify_outside = value; dirty(); }, "Tell me about agents started elsewhere")),
+        row("Read usage limits", "Shows how much of each agent's plan is used and routes around agents that ran out. To read it, Switchyard uses the sign-in the agents' own tools saved on this computer and asks each provider for the figures. Nothing else is sent, and the sign-in never leaves this computer. Off until you turn it on.",
+          toggle(config.read_usage === true, (value) => { config.read_usage = value; dirty(); }, "Read usage limits")),
+        minutesRow("stuck_minutes", "Tell me when a task seems stuck after (minutes)", "A task that shows no activity for this long is reported once, here and on the phone. 0 turns this off."),
+        minutesRow("turn_timeout_minutes", "Stop a turn after (minutes)", "A turn that runs longer than this is stopped and marked failed, so a hung agent cannot hold a slot for ever. 0 means no limit."))),
     named(phoneSection(config, doctor, () => dirty()), "phone", "Phone"),
     section("app", "App", "These take effect at once; there is nothing to save.",
       h("div", { class: "table-box" },
@@ -1307,6 +1361,8 @@ document.addEventListener("keydown", (event) => {
 
 setFilter("recent");
 setView("tasks");
+// Whether the screen may be photographed (Settings, Phone): offered in the task menu and the new-task dialog.
+bridge.get("/config").then((config) => { state.screenShare = config?.remote?.screen === true; }).catch(() => {});
 bridge.subscribe(onState, (message) => {
   state.online = false;
   renderBanner(message);

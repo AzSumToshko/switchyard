@@ -1,4 +1,4 @@
-import { randomBytes, timingSafeEqual } from "node:crypto";
+import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { closeSync, existsSync, openSync, readFileSync, renameSync, rmSync, statSync, writeSync } from "node:fs";
 import { join } from "node:path";
 import { CONFIG_PATH, DAEMON_INFO_PATH, DAEMON_LOG_PATH, HOME, configError, loadConfig, resolveLaunch, saveConfig } from "./config";
@@ -16,7 +16,8 @@ import { ZedError, markSetupDone, registerWithZed, setupDone, zedStatus } from "
 import { applySuggestion, routingStats } from "./stats";
 import { corruptFiles, migrateState, writeJson } from "./store";
 import { Remote, push, tailscaleAddress } from "./remote";
-import { shotPath } from "./shots";
+import { pruneScreens, shotPath } from "./shots";
+import { jobActive, reapLeftovers } from "./procguard";
 import { UsageService } from "./usage";
 
 const MAX_WAIT_MS = 15 * 60_000;
@@ -149,11 +150,17 @@ function serve(): void {
     console.error(`[${stamp()}] ${(err as Error).message}`);
     process.exit(1);
   }
+  // Agents a crashed daemon left running (where Windows could not be told to end them with it).
+  const reaped = reapLeftovers();
+  if (reaped) console.error(`[${stamp()}] ended ${reaped} agent process${reaped === 1 ? "" : "es"} left running by the previous daemon`);
   let config = loadConfig();
   let configProblem = configError;
   const token = randomBytes(24).toString("hex");
   const tokenBytes = Buffer.from(token);
-  const usage: UsageService = new UsageService(() => hub.getConfig().usage_refresh_seconds * 1000);
+  /** Signs the tokens handed to workers' MCP servers. Lives as long as this daemon, as do the workers. */
+  const scopeSecret = randomBytes(32);
+  const scopeToken = (taskId: string) => createHmac("sha256", scopeSecret).update(taskId).digest("hex");
+  const usage: UsageService = new UsageService(() => hub.getConfig().usage_refresh_seconds * 1000, undefined, () => hub.getConfig().read_usage);
   const [mcpExe, ...mcpArgs] = selfCommand("mcp") as [string, ...string[]];
   const hub: Hub = new Hub(config, { command: mcpExe, args: mcpArgs }, () => usage.all());
   const plans = new Plans(hub);
@@ -192,8 +199,26 @@ function serve(): void {
       title: `Continue: ${session.title}`.slice(0, 90), agent: session.provider, cwd: session.cwd, manager: "you", resumeSession: session.sessionId,
     });
   };
+  /**
+   * Carries on, as a Switchyard task in the same session, a conversation that was started elsewhere
+   * and is not working right now: from the phone, "do this next" to a Zed or terminal session.
+   */
+  const continueOutside = (liveId: string, message: string) => {
+    const all = liveView(live.peek());
+    const found = all.find((agent) => agent.id === liveId);
+    const session = found?.kind === "subagent" ? all.find((agent) => agent.id === found.parentId) : found;
+    if (!session || session.taskId) throw new RoutingError("That session is no longer live, or it already belongs to a task.");
+    if (session.state === "working") throw new RoutingError("That session is working right now. Wait until it stops, or ask it from where it runs.");
+    if (!session.sessionId) throw new RoutingError("That session cannot be continued from here.");
+    const text = message.trim();
+    if (!text) throw new RoutingError("Write what it should do next.");
+    return hub.create({
+      prompt: text, title: `${session.title}: ${text.split("\n")[0]}`.slice(0, 90), agent: session.provider, cwd: session.cwd, manager: "you", resumeSession: session.sessionId,
+    });
+  };
   const remote = new Remote(hub, {
     resumeOutside,
+    continueOutside,
     label: (root, folder) => projectLabel(root, hub.getProjects(), folder),
     plans: () => plans.list(),
     planAction: (id, action) => (action === "apply" ? plans.apply(id) : action === "discard" ? plans.discard(id) : plans.stop(id)),
@@ -267,7 +292,11 @@ function serve(): void {
     () => [...hub.list().filter((t) => t.worktree?.state === "active").map((t) => t.worktree!.path), ...plans.list().filter((p) => p.state !== "applied" && p.state !== "discarded").map((p) => p.worktree.path)],
   );
   const label = (id: string) => hub.getConfig().agents[id]?.label ?? id;
-  const notify = (title: string, text: string) => push(hub.getConfig().notify_url, title, text, { click: remote.opensApp ? "switchyard://open" : remote.status.url, token: hub.getConfig().notify_token });
+  /** A notification opens the app (or the page) on the task it is about, when it is about one. */
+  const notify = (title: string, text: string, taskId?: string) => push(hub.getConfig().notify_url, title, text, {
+    click: remote.opensApp ? `switchyard://open${taskId ? `?task=${taskId}` : ""}` : remote.status.url ? `${remote.status.url}/${taskId ? `#task=${taskId}` : ""}` : undefined,
+    token: hub.getConfig().notify_token,
+  });
   // A phone whose app is older than the one this computer carries is told once, soon after a start
   // (an update of the computer is what brings a newer app) and whenever it shows up later.
   const tellPhones = () => {
@@ -277,8 +306,11 @@ function serve(): void {
   const tellSoon = setTimeout(tellPhones, 30_000);
   const tellTimer = setInterval(tellPhones, 30 * 60_000);
   hub.onEvent = ({ type, task, text }) => {
-    const title = type === "needs_approval" ? `${label(task.agent)} needs your approval` : type === "pipeline" ? `Loop ended: ${task.title}` : `${label(task.agent)} ${task.status === "done" ? "finished" : "failed"}: ${task.title}`;
-    void notify(title, type === "needs_approval" ? `${task.title}\n${text}` : text);
+    const title = type === "needs_approval" ? `${label(task.agent)} needs your approval` : type === "pipeline" ? `Loop ended: ${task.title}` : type === "stuck" ? `${label(task.agent)} may be stuck: ${task.title}` : `${label(task.agent)} ${task.status === "done" ? "finished" : "failed"}: ${task.title}`;
+    const pictures = type === "finished" && task.images?.length ? `\n${task.images.length} ${task.images.length === 1 ? "picture" : "pictures"} attached.` : "";
+    // A possibly stuck task is an alert like any other: the app and the phone show it, and it is pushed once from there.
+    if (type === "stuck") return void alerts.add("stuck", title, text);
+    void notify(title, type === "needs_approval" ? `${task.title}\n${text}` : `${text}${pictures}`, task.id);
   };
   plans.onEvent = (plan, text) => void notify(`Plan: ${plan.goal.slice(0, 80)}`, text);
   alerts.onAlert = (alert) => void notify(alert.title, alert.body);
@@ -289,9 +321,37 @@ function serve(): void {
   };
 
   const json = (body: unknown, status = 200) => Response.json(body, { status });
-  const authorized = (req: Request) => {
+  /**
+   * Who is calling: "full" with the daemon's own token (the apps, the command line, Zed's MCP
+   * server), the task id for a worker's MCP server with its scoped token, or nobody.
+   */
+  const caller = (req: Request): "full" | { scope: string } | undefined => {
     const given = Buffer.from(req.headers.get("x-switchyard-token") ?? "");
-    return given.length === tokenBytes.length && timingSafeEqual(given, tokenBytes);
+    if (given.length === tokenBytes.length && timingSafeEqual(given, tokenBytes)) return "full";
+    const scope = req.headers.get("x-switchyard-scope") ?? "";
+    if (!scope || !hub.get(scope)) return undefined;
+    const expected = Buffer.from(scopeToken(scope));
+    return given.length === expected.length && timingSafeEqual(given, expected) ? { scope } : undefined;
+  };
+  /**
+   * What a worker may do with its scoped token: see the roster, delegate (as itself), and follow,
+   * message or stop the tasks it delegated; attach pictures to its own task. Nothing else: not the
+   * settings, not other tasks, not applying or committing anything.
+   */
+  const scopedAllows = (scope: string, method: string, path: string, body: any): boolean => {
+    if (path === "/agents" && method === "GET") return true;
+    if (path === "/tasks") {
+      if (method === "GET") return true; // answered with its own tasks only
+      if (body.reviewOf && !hub.within(scope, String(body.reviewOf))) return false;
+      body.parentId = scope;
+      return true;
+    }
+    const match = path.match(/^\/tasks\/([^/]+)(?:\/([\w-]+))?$/);
+    if (!match) return false;
+    const [, id, action] = match as unknown as [string, string, string | undefined];
+    if (action === "attach" || action === "capture") return id === scope && method === "POST";
+    if (!hub.within(scope, id)) return false;
+    return method === "GET" ? !action || action === "wait" : ["message", "cancel", "pause", "unpause", "interrupt", "kill"].includes(action ?? "") && id !== scope;
   };
 
   const stop = () => {
@@ -326,12 +386,17 @@ function serve(): void {
         if (path === "/health") return json({ ok: true, pid: process.pid, version: VERSION, busy: hub.hasActiveTasks(), autoUpdate: hub.getConfig().auto_update });
         // Workers run with broad permissions; a browser page must not be able to start one.
         // A page cannot read the token, and a cross-site request cannot set the header without a preflight we never grant.
-        if (!authorized(req)) return json({ error: "unauthorized" }, 401);
+        const who = caller(req);
+        if (!who) return json({ error: "unauthorized" }, 401);
 
         try {
           const body = req.method === "POST" ? ((await req.json().catch(() => ({}))) as any) ?? {} : {};
           const post = req.method === "POST";
           const taskMatch = path.match(/^\/tasks\/([^/]+)(?:\/([\w-]+))?$/);
+          if (who !== "full") {
+            if (!scopedAllows(who.scope, req.method, path, body)) return json({ error: "A worker's token does not allow this." }, 403);
+            if (path === "/tasks" && !post) return json(hub.list().filter((task) => hub.within(who.scope, task.id) && task.id !== who.scope));
+          }
 
           if (path === "/agents") return json(hub.agents());
           if (path === "/state") return json({ agents: hub.agents(), tasks: tasksView(), usage: usage.all(), notice: configProblem ?? (corruptFiles.length ? `A data file was damaged and has been set aside (${corruptFiles.at(-1)}). Switchyard started with that part empty.` : null), draft: hub.draft, budget: hub.getConfig().budget.enabled, setup: !setupDone(), live: liveView(live.peek()), alerts: alerts.recent(), collisions: watch.collisions, watches: [...watch.watched], plans: plans.list().filter((p) => p.state !== "discarded").slice(-12) });
@@ -354,6 +419,11 @@ function serve(): void {
           if (path === "/projects" && !post) return json(hub.getProjects());
           if (path === "/projects" && post) return json(hub.setProjects(body.projects));
           if (path === "/insights" && !post) return json(insights.read());
+          if (path === "/remote/devices" && !post) return json(remote.devices());
+          if (path === "/remote/devices/forget" && post) {
+            remote.forgetDevice(String(body.id ?? ""));
+            return json(remote.devices());
+          }
           if (path === "/insights/refresh" && post) {
             insights.refresh();
             return json({ ok: true });
@@ -407,6 +477,7 @@ function serve(): void {
             return json({ watches: [...watch.watched] });
           }
           if (path === "/live/resume" && post) return json(resumeOutside(String(body.id ?? "")));
+          if (path === "/live/continue" && post) return json(continueOutside(String(body.id ?? ""), String(body.message ?? "")));
           // The list is answered from the last look; `fresh=1` starts a new one in the background.
           if (path === "/leftovers" && !post) return json(leftovers.peek(url.searchParams.get("fresh") === "1" ? 0 : 60_000));
           if (path === "/leftovers/remove" && post) {
@@ -449,6 +520,8 @@ function serve(): void {
               corruptFiles,
               zed: { ...zedStatus([mcpExe, ...mcpArgs]), snippet: `"switchyard": ${JSON.stringify({ enabled: true, command: mcpExe, args: mcpArgs, env: {} }, null, 2)}` },
               git: Bun.which("git") !== null,
+              processGuard: jobActive() ? "Agents end with the daemon (Windows job object)." : "Agents are recorded and ended by the next daemon if this one stops unexpectedly.",
+              readUsage: hub.getConfig().read_usage,
               gh: Bun.which("gh") !== null,
               remote: { ...remote.status, enabled: hub.getConfig().remote.enabled, tailscale: Boolean(tailscaleAddress()), paired: remote.paired },
               agents: Object.entries(hub.getConfig().agents).map(([id, agent]) => {
@@ -480,7 +553,24 @@ function serve(): void {
             if (action === "diff" && !post) return json({ diff: await hub.diff(id) });
             if (post && action === "message") return json(hub.send(id, String(body.message ?? "")));
             if (post && action === "cancel") return json(await hub.cancel(id));
-            if (post && action === "permission") return json(hub.resolvePermission(id, body.optionId ?? null));
+            // The answer names the question it was given for, so a stale click cannot answer the next one.
+            if (post && action === "permission") return json(hub.resolvePermission(id, body.optionId ?? null, typeof body.askId === "string" ? body.askId : undefined));
+            if (post && action === "pause") return json(hub.pause(id));
+            if (post && action === "unpause") return json(hub.unpause(id, typeof body.message === "string" ? body.message : undefined));
+            if (post && action === "kill") return json(hub.kill(id));
+            if (post && action === "interrupt") return json(hub.interrupt(id, String(body.message ?? "")));
+            if (post && action === "permissions") return json(hub.setPermissions(id, body.mode));
+            if (post && action === "rerun") return json(hub.rerun(id, { agent: typeof body.agent === "string" ? body.agent : undefined, prompt: typeof body.prompt === "string" ? body.prompt : undefined }));
+            if (post && action === "attach") return json(hub.attachImage(id, String(body.path ?? ""), String(body.caption ?? "")));
+            if (post && action === "capture") {
+              server.timeout(req, 0);
+              return json(await hub.captureFor(id, body.kind === "screen" ? "screen" : "page", typeof body.target === "string" ? body.target : undefined, typeof body.caption === "string" ? body.caption : undefined));
+            }
+            if (action === "image" && !post) {
+              const found = hub.imageFile(id, url.searchParams.get("file") ?? "");
+              if (!found) return json({ error: "No such picture." }, 404);
+              return json({ dataUrl: `data:${found.type};base64,${Buffer.from(await Bun.file(found.path).arrayBuffer()).toString("base64")}` });
+            }
             if (post && action === "resume") return json(hub.resume(id));
             if (post && action === "apply") return json(await hub.apply(id));
             if (post && action === "discard") return json(await hub.discard(id));
@@ -525,6 +615,7 @@ function serve(): void {
   }
 
   const announce = () => writeJson(DAEMON_INFO_PATH, { port: server.port, token, pid: process.pid, version: VERSION }, { mode: 0o600 });
+  hub.scopeToken = (taskId) => ({ port: Number(server.port), token: scopeToken(taskId) });
   announce();
   // Only now is this the one daemon: a second instance must not query the vendors before stepping aside.
   usage.start();
@@ -571,8 +662,10 @@ function serve(): void {
         }
       }
     }
-    // The phone page could not start (its port was still held a moment ago): keep trying.
-    if (hub.getConfig().remote.enabled && !remote.status.url && tailscaleAddress()) remote.apply(hub.getConfig());
+    // The phone page could not start (its port was still held a moment ago), or Tailscale came up,
+    // went away or changed this computer's address: serve on the address it has now.
+    if (hub.getConfig().remote.enabled && remote.needsRestart()) remote.apply(hub.getConfig());
+    pruneScreens();
   }, 10_000);
   process.on("SIGINT", stop);
   process.on("SIGTERM", stop);

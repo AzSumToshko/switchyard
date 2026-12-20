@@ -7,6 +7,9 @@ import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { HOME, TASK_DIR } from "./config";
 import { writeJson } from "./store";
+import { guard, release } from "./procguard";
+
+const SCAN_TIMEOUT_MS = 10 * 60_000;
 
 export const INSIGHTS_PATH = join(HOME, "insights.json");
 export const SESSIONS_PATH = join(HOME, "sessions.json");
@@ -204,7 +207,13 @@ export async function scanCodex(path: string): Promise<{ buckets: Buckets; sessi
 
 function recentFiles(root: string, match: (name: string) => boolean, since: number, out: string[] = []): string[] {
   if (!existsSync(root)) return out;
-  for (const entry of readdirSync(root, { withFileTypes: true })) {
+  let entries: import("node:fs").Dirent[];
+  try {
+    entries = readdirSync(root, { withFileTypes: true });
+  } catch {
+    return out; // a folder that cannot be read (permissions, removed meanwhile) is skipped, not fatal
+  }
+  for (const entry of entries) {
     const path = join(root, entry.name);
     if (entry.isDirectory()) recentFiles(path, match, since, out);
     else if (match(entry.name) && (statSync(path, { throwIfNoEntry: false })?.mtimeMs ?? 0) >= since) out.push(path);
@@ -250,10 +259,15 @@ export async function scan(): Promise<Insights> {
   ];
   const next: Record<string, FileEntry> = {};
   for (const { path, read } of files) {
-    const stat = statSync(path, { throwIfNoEntry: false });
-    if (!stat) continue; // deleted since it was listed
-    const known = cache[path];
-    next[path] = known && known.size === stat.size && known.mtime === stat.mtimeMs ? known : { size: stat.size, mtime: stat.mtimeMs, ...(await read(path)) };
+    // One log that is locked, deleted mid-read or malformed must not cost every other one.
+    try {
+      const stat = statSync(path, { throwIfNoEntry: false });
+      if (!stat) continue; // deleted since it was listed
+      const known = cache[path];
+      next[path] = known && known.size === stat.size && known.mtime === stat.mtimeMs ? known : { size: stat.size, mtime: stat.mtimeMs, ...(await read(path)) };
+    } catch {
+      if (cache[path]) next[path] = cache[path]!;
+    }
   }
   writeJson(CACHE_PATH, { version: CACHE_VERSION, files: next });
 
@@ -353,14 +367,26 @@ export class InsightsService {
     clearInterval(this.timer);
   }
 
-  /** Starts a scan unless one is already running. */
+  /** Why the last scan did not finish, if it did not. Shown instead of an endless "scanning". */
+  lastError: string | undefined;
+
+  /** Starts a scan unless one is already running. A scan that hangs is stopped after ten minutes. */
   refresh(): void {
     if (this.running) return;
     this.running = true;
     try {
-      const child = Bun.spawn(this.scanCommand, { stdout: "ignore", stderr: "ignore", stdin: "ignore", windowsHide: true });
-      void child.exited.finally(() => (this.running = false));
-    } catch {
+      const child = Bun.spawn(this.scanCommand, { stdout: "ignore", stderr: "pipe", stdin: "ignore", windowsHide: true });
+      guard(child.pid, "usage scan");
+      const timer = setTimeout(() => child.kill(), SCAN_TIMEOUT_MS);
+      void Promise.all([child.exited, new Response(child.stderr).text().catch(() => "")]).then(([code, err]) => {
+        this.lastError = code === 0 ? undefined : child.signalCode ? "The scan took too long and was stopped." : (err.trim().split(/\r?\n/).pop() || `The scan failed (exit code ${code}).`).slice(0, 300);
+      }).finally(() => {
+        clearTimeout(timer);
+        release(child.pid);
+        this.running = false;
+      });
+    } catch (err) {
+      this.lastError = (err as Error).message;
       this.running = false;
     }
   }
@@ -369,11 +395,11 @@ export class InsightsService {
     return this.running;
   }
 
-  read(): (Insights & { scanning: boolean }) | { scanning: boolean; scannedAt: 0; days: []; projects: [] } {
+  read(): (Insights & { scanning: boolean; error?: string }) | { scanning: boolean; scannedAt: 0; days: []; projects: []; error?: string } {
     try {
-      return { ...(JSON.parse(readFileSync(INSIGHTS_PATH, "utf8")) as Insights), scanning: this.running };
+      return { ...(JSON.parse(readFileSync(INSIGHTS_PATH, "utf8")) as Insights), scanning: this.running, error: this.lastError };
     } catch {
-      return { scanning: this.running, scannedAt: 0, days: [], projects: [] };
+      return { scanning: this.running, scannedAt: 0, days: [], projects: [], error: this.lastError };
     }
   }
 

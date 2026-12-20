@@ -78,7 +78,11 @@ export async function runMcp(): Promise<void> {
     } catch {
       // the client does not expose roots
     }
-    return process.cwd();
+    // A worker's MCP server runs in the worker's folder, which is the right place for its sub-tasks.
+    if (process.env.SWITCHYARD_PARENT_TASK) return process.cwd();
+    // Anywhere else the server's own folder is a guess (often the editor's install folder), and the
+    // worker would get full access there. Better to ask.
+    throw new Error('Switchyard could not tell which project you are working in. Call delegate again with "cwd" set to the absolute path of the project root.');
   };
 
   const guard = async (run: () => Promise<string>) => {
@@ -197,6 +201,40 @@ export async function runMcp(): Promise<void> {
           .join("\n"),
       ),
   );
+
+  // A worker can hand back pictures of its work, which the user sees on the computer and the phone.
+  const ownTask = process.env.SWITCHYARD_PARENT_TASK;
+  if (ownTask) {
+    server.registerTool(
+      "attach_image",
+      {
+        title: "Attach a screenshot or image to your task",
+        description:
+          "Attach an image file (PNG, JPEG, GIF or WebP, up to 12 MB) to the task you are working on, so the user can look at the result from the Switchyard app or their phone. " +
+          "Use it whenever your work has a visible result: take screenshots of the pages or screens you built or changed (with a headless browser, Playwright, or the project's own tooling), save them inside the project folder or the temp folder, and attach each with a caption saying what it shows. " +
+          "Images you create as part of the work are attached automatically when you finish.",
+        inputSchema: {
+          path: z.string().describe("Path of the image file: absolute, or relative to your working folder."),
+          caption: z.string().optional().describe("What the image shows, in a few words."),
+        },
+      },
+      ({ path, caption }) => guard(async () => `Attached ${(await client.attach(ownTask, path, caption)).file}.`),
+    );
+    server.registerTool(
+      "capture_page",
+      {
+        title: "Screenshot a web page for the user",
+        description:
+          "Take a screenshot of a web page (an http(s) address such as your dev server, or an HTML file in your folder) with a headless browser on this computer, and attach it to your task for the user to look at. " +
+          "Use it to show the visible result of UI work once the page is running. Omit the address to capture the project's configured preview page.",
+        inputSchema: {
+          url: z.string().optional().describe("http(s) address, or a path to an HTML file inside your folder."),
+          caption: z.string().optional().describe("What the screenshot shows."),
+        },
+      },
+      ({ url, caption }) => guard(async () => `Captured and attached ${(await client.capture(ownTask, url, caption)).file}.`),
+    );
+  }
 
   // Exit with the agent that started us, so no server process is left behind.
   process.stdin.on("end", () => process.exit(0));

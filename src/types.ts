@@ -2,7 +2,7 @@ import type { CheckResult } from "./checks";
 import type { CommitResult } from "./gitops";
 import type { Worktree } from "./worktree";
 
-export type TaskStatus = "scheduled" | "queued" | "running" | "needs_approval" | "done" | "failed" | "cancelled" | "interrupted";
+export type TaskStatus = "scheduled" | "queued" | "running" | "needs_approval" | "paused" | "done" | "failed" | "cancelled" | "interrupted";
 
 export interface LogEntry {
   t: number;
@@ -17,7 +17,18 @@ export interface PendingPermission {
   /** Identifies this request, so an answer can say which question it is for. */
   id: string;
   title: string;
+  /** What exactly it wants to do: the command, the file, the address. Cut short. */
+  detail?: string;
   options: { optionId: string; name: string; kind: string }[];
+}
+
+/** A picture that belongs to a task: one its agent attached, a capture of a page, or of the screen. */
+export interface TaskImage {
+  /** File name inside the task's image folder. */
+  file: string;
+  caption: string;
+  source: "agent" | "page" | "screen" | "file";
+  at: number;
 }
 
 export interface Task {
@@ -49,6 +60,16 @@ export interface Task {
   stopReason?: string;
   error?: string;
   pendingPermission?: PendingPermission;
+  /** Overrides the agent's setting for this task: "ask" parks every permission request for you. */
+  permissions?: "allow" | "ask";
+  /** Set while the task is paused: what it was doing, so Resume knows how to go on. */
+  paused?: { at: number; from: "scheduled" | "queued" | "running"; runAt?: number };
+  /** Take a picture of the project's preview after each turn, whatever the kind of work. */
+  capture?: boolean;
+  /** Take a picture of this computer's screen when the task finishes. */
+  screenOnFinish?: boolean;
+  /** Pictures of the work. */
+  images?: TaskImage[];
   /** Session options in effect for this task (model, effort, mode...). */
   settings?: Record<string, string>;
   /** Per-task overrides of the agent's default session options. */
@@ -170,4 +191,10 @@ export interface CreateTaskRequest {
   stepId?: string;
   /** Continue this existing session of the agent instead of starting a new one. */
   resumeSession?: string;
+  /** "ask" parks this task's permission requests for you, whatever the agent's own setting. */
+  permissions?: "allow" | "ask";
+  /** Picture the project's preview after each turn, whatever the kind of work. */
+  capture?: boolean;
+  /** Picture this computer's screen when the task finishes. */
+  screenOnFinish?: boolean;
 }
