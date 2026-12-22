@@ -110,6 +110,8 @@ export interface Task {
   /** The plan and step this task carries out. */
   planId?: string;
   stepId?: string;
+  /** The caller's key for the request that created it; the same request again gets this task back. */
+  key?: string;
   log: LogEntry[];
   /** Before and after text of each file the agent edited, as it reported them. */
   changes: FileChange[];
@@ -197,4 +199,9 @@ export interface CreateTaskRequest {
   capture?: boolean;
   /** Picture this computer's screen when the task finishes. */
   screenOnFinish?: boolean;
+  /**
+   * Any string unique to this request. Sending the same request again with the same key (a retry
+   * after a timeout) returns the task the first one started instead of starting another.
+   */
+  key?: string;
 }

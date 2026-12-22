@@ -42,13 +42,18 @@ interface GitResult {
   raw: Uint8Array;
 }
 
-const OPTIONS = { stdout: "pipe", stderr: "pipe", windowsHide: true } as const;
+// Git must never wait for someone to type a password or answer a prompt: nobody is there to do
+// it, and a task would stay "finishing" for ever. A command that still runs after GIT_TIMEOUT_MS
+// (checking out a very large repository takes a while, so it is generous) is stopped.
+const OPTIONS = { stdout: "pipe", stderr: "pipe", windowsHide: true, env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never" } } as const;
+const GIT_TIMEOUT_MS = 10 * 60_000;
 const decode = (bytes: Uint8Array) => new TextDecoder().decode(bytes).trim();
 
 async function git(cwd: string, args: string[]): Promise<GitResult> {
   try {
-    const child = Bun.spawn(["git", ...args], { cwd, ...OPTIONS, stdin: "ignore" });
+    const child = Bun.spawn(["git", ...args], { cwd, ...OPTIONS, stdin: "ignore", timeout: GIT_TIMEOUT_MS });
     const [raw, err, code] = await Promise.all([new Response(child.stdout).bytes(), new Response(child.stderr).text(), child.exited]);
+    if (child.signalCode && code !== 0) return { ok: false, out: decode(raw), err: `git ${args[0]} took longer than ${GIT_TIMEOUT_MS / 60_000} minutes and was stopped`, raw };
     return { ok: code === 0, out: decode(raw), err: err.trim(), raw };
   } catch (err) {
     return { ok: false, out: "", err: (err as Error).message, raw: new Uint8Array() };
@@ -172,15 +177,26 @@ async function remove(worktree: Worktree): Promise<void> {
   if (worktree.pending) return;
   // Run from a folder that still exists: the copy this one was taken from may already be gone.
   const home = existsSync(worktree.repo) ? worktree.repo : worktree.root ?? worktree.repo;
-  await git(home, ["worktree", "remove", "--force", worktree.path]);
-  try {
-    if (existsSync(worktree.path)) await rm(worktree.path, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 });
-  } catch {
-    // left behind; `git worktree prune` forgets it once the folder can be deleted
+  // The agent that worked in the copy has usually just been stopped, and Windows lets go of its
+  // folder only once every process of it has gone. Until then the folder cannot be removed, the
+  // copy stays registered and its branch cannot be deleted; so a failed attempt is tried again a
+  // few times before the copy is left for Cleanup.
+  for (let attempt = 0; ; attempt++) {
+    await git(home, ["worktree", "remove", "--force", worktree.path]);
+    try {
+      if (existsSync(worktree.path)) await rm(worktree.path, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 });
+    } catch {
+      // still held; tried again below
+    }
+    if (!existsSync(worktree.path) || attempt >= REMOVE_ATTEMPTS - 1) break;
+    await Bun.sleep(400 * (attempt + 1));
   }
+  // Forgets a copy whose folder is gone; one that is still there is left for Cleanup.
   await git(home, ["worktree", "prune"]);
   await git(home, ["branch", "-D", worktree.branch]);
 }
+
+const REMOVE_ATTEMPTS = 5;
 
 /** Removes a copy's folder and branch whatever its recorded state: for a copy that was created after its task had already ended. */
 export function removeWorktree(worktree: Worktree): Promise<void> {
