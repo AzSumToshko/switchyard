@@ -26,6 +26,19 @@ its own; every action goes through the daemon's local API.
 - **Main window**: the manager/worker graph, per-task detail (prompt, model, effort, mode,
   tool calls, files, context, cost, live activity), follow-ups, cancel, approvals, a
   new-task form, the usage page and the roster/routing settings.
+- **Terminal** (`app/src/terminal.rs`, `app/ui/terminal.html`): the one part of the app that
+  runs programs itself rather than through the daemon, because it is interactive and belongs to
+  the person at the screen. Each tab is a pseudo-terminal (the `portable-pty` crate; ConPTY on
+  Windows) drawn with xterm.js in a window of its own. A separate window rather than a panel in
+  the main one: it can sit beside the app or on another screen, and the main window, which is
+  destroyed when closed, can come and go without ending what runs in it. Output is decoded and
+  sent as numbered events, and the last 512 KB of each tab is kept, so a window that opens late
+  shows everything once. Only the Claude, Codex and Cursor tools and a shell can be started; the
+  app finds them itself (PATH, then the usual install folders; an npm `.cmd` wrapper is run as
+  `node <script>` to keep cmd.exe's quoting out of the way), and session ids are checked before
+  they reach a command line. Every tab runs in a Windows job object that ends its whole process
+  tree when the tab closes, when the app quits, and when the app dies. The automatic update
+  waits while a tab runs.
 - **Usage** (`src/usage.ts`, served by the daemon): Claude, Codex and Cursor subscription
   limits, read with each tool's own stored login. Nothing is refreshed or written.
 
@@ -91,6 +104,9 @@ Restart the daemon after editing the config: `switchyard stop`.
 - Agents run with the permissions of their own configuration. With "ask" set for an agent,
   its permission requests wait for you in the app; with "allow" they are approved
   automatically.
+- The terminal window runs the agents' own tools and a shell with your permissions, as any
+  terminal would. The app's web content can only name one of those tools and a folder; the
+  executable is chosen by the app.
 - The usage numbers are read with each tool's stored sign-in, from endpoints those tools
   use themselves. These are not public interfaces and can stop working after an update;
   when that happens the app says so instead of showing old numbers as current.

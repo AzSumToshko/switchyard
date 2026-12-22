@@ -54,6 +54,16 @@ What Switchyard does, with the file to start reading in for each.
   the sub-agents with their descriptions and branches. The Map page draws all of it, with
   Switchyard's own tasks, around the project each agent works on. These are the tools'
   private formats; see Security.
+- **Open in terminal** (`app/src/terminal.rs`, `app/ui/terminal.js`, `app/ui/terminal-open.js`):
+  any agent's conversation (a task, a live session on the map, a session in History) opens in
+  Switchyard's own terminal window, in the folder it was held in, to be taken over by hand:
+  `claude --resume <id>`, `codex resume <id>` or Cursor's `agent --resume=<id>`. When the session
+  is still open elsewhere (working in Zed, waiting in another terminal, running as a task) it asks
+  first and offers a copy instead (`claude --resume <id> --fork-session`, `codex fork <id>`), so
+  two programs never write to one conversation. Closing a tab or the window while a program still
+  runs asks first, and ends it with everything it started; quitting the app does the same. A
+  project's menu on the map also has "New terminal here". Outside the desktop app the button shows
+  the command to copy; when the built-in terminal cannot start, Windows Terminal is offered.
 - **Plans** (`src/plans.ts`): describe a larger goal; an agent reads the project and drafts
   steps, which you edit and approve. Steps without a dependency run at the same time, each
   in its own copy taken from the plan's integration copy, and each finished step is merged

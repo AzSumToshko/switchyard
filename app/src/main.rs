@@ -15,6 +15,8 @@ use tauri_plugin_autostart::ManagerExt as _;
 use tauri_plugin_notification::NotificationExt as _;
 use tauri_plugin_window_state::{StateFlags, WindowExt as _};
 
+mod terminal;
+
 /// The daemon's entry point, relative to this crate.
 const CLI_PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../src/cli.ts");
 const POPUP_WIDTH: f64 = 392.0;
@@ -265,6 +267,9 @@ async fn update_install(app: AppHandle) -> Result<(), String> {
     use tauri_plugin_updater::UpdaterExt;
     let update = app.updater().map_err(|e| e.to_string())?.check().await.map_err(|e| e.to_string())?;
     let Some(update) = update else { return Err("This is already the newest version.".into()) };
+    if terminal::any_running(&app) {
+        return Err("Programs are still running in the terminal window. Close them, then update.".into());
+    }
     // The installer stops the daemon and the agents it runs, so it must not start while they work.
     let state = app.state::<AppState>();
     if let Some(info) = state.daemon.lock().unwrap().clone() {
@@ -297,7 +302,8 @@ fn keep_updated(app: AppHandle) {
                 let automatic = state.as_ref().and_then(|h| h.get("autoUpdate").and_then(|v| v.as_bool())).unwrap_or(false);
                 // Without an answer from the daemon it is not known whether agents are working, so nothing is installed.
                 let busy = state.as_ref().and_then(|h| h.get("busy").and_then(|v| v.as_bool())).unwrap_or(true);
-                let in_use = app.get_webview_window("main").and_then(|w| w.is_visible().ok()).unwrap_or(false);
+                // Restarting would also end whatever runs in the terminal window, so that counts as in use too.
+                let in_use = app.get_webview_window("main").and_then(|w| w.is_visible().ok()).unwrap_or(false) || terminal::any_running(&app);
                 if !automatic {
                     if told != update.version {
                         told = update.version.clone();
@@ -889,8 +895,14 @@ fn main() {
         .plugin(tauri_plugin_window_state::Builder::default().with_denylist(&["popup", "gauge"]).skip_initial_state("main").build())
         .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, Some(vec!["--silent"])))
         .manage(AppState::default())
-        .invoke_handler(tauri::generate_handler![api, open_main, hide_popup, autostart_get, autostart_set, open_folder, update_check, update_install, gauge_get, gauge_set, gauge_resize, open_in_editor])
+        .manage(terminal::Terminals::default())
+        .invoke_handler(tauri::generate_handler![api, open_main, hide_popup, autostart_get, autostart_set, open_folder, update_check, update_install, gauge_get, gauge_set, gauge_resize, open_in_editor,
+            terminal::terminal_open, terminal::terminal_resume, terminal::terminal_shell, terminal::terminal_write, terminal::terminal_resize, terminal::terminal_close,
+            terminal::terminal_list, terminal::terminal_snapshot, terminal::terminal_tools, terminal::terminal_window_close, terminal::terminal_external])
         .on_window_event(|window, event| {
+            if window.label() == terminal::WINDOW {
+                terminal::on_window_event(window, event);
+            }
             if window.label() == "gauge" {
                 if let WindowEvent::Moved(position) = event {
                     *window.app_handle().state::<AppState>().gauge_moved.lock().unwrap() = Some((position.x, position.y));
@@ -946,12 +958,11 @@ fn main() {
         .build(tauri::generate_context!())
         .expect("Switchyard failed to start");
 
-    app.run(|_app, event| {
+    app.run(|app, event| match event {
         // Closing the last window leaves the tray app running; only an explicit Quit exits.
-        if let RunEvent::ExitRequested { api, code, .. } = event {
-            if code.is_none() {
-                api.prevent_exit();
-            }
-        }
+        RunEvent::ExitRequested { api, code, .. } if code.is_none() => api.prevent_exit(),
+        // Programs started in the terminal end with the app instead of running on unseen.
+        RunEvent::Exit => terminal::end_all(app),
+        _ => {}
     });
 }
