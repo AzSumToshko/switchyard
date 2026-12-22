@@ -68,6 +68,12 @@ bunx tsc --noEmit     typecheck
 relay itself on localhost, and the Android app's packet builder through `javac`; each of those parts
 is skipped when Python 3 or a JDK is missing.
 
+`tests/coord.test.ts` covers claims, conflicts, messages and the hook answers per tool;
+`tests/hooks.test.ts` runs the hook command against fake daemons (fail-open, time budget) and
+the installer on settings files shaped like real ones in a temporary folder;
+`tests/coord-e2e.test.ts` runs two fake-agent tasks and a Claude Code hook through a real
+daemon in a home folder of its own.
+
 `tests/e2e.test.ts` drives whole flows (tasks, isolated copies, the review loop, plans with
 failing and conflicting steps) through `tests/fake-agent.ts`, a stand-in agent that speaks
 the real protocol and does what directives in the prompt tell it. `tests/hardening.test.ts`
