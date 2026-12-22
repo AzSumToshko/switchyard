@@ -86,6 +86,9 @@ interface Runtime {
   starting?: AbortController;
 }
 
+/** The brief's part about other agents, as its own paragraph. */
+const coordSection = (text: string) => (text.trim() ? `${text.trim()}\n\n` : "");
+
 /** A request the caller got wrong; reported back as a 400 with the message. */
 export class RoutingError extends Error {}
 
@@ -106,6 +109,10 @@ export class Hub {
   onSettled: (task: Task) => void = () => {};
   /** Hears every update an agent sends about a task, as it comes; the task's report keeps the full record (src/report.ts). */
   onActivity: (task: Task, update: acp.SessionUpdate) => void = () => {};
+  /** What a worker is told about the other agents in its project when it starts (src/coord.ts). Set by the daemon. */
+  coordBrief: (task: Task) => string = () => "";
+  /** Messages from other agents that came while a task was not working, told at the start of its next turn. Set by the daemon. */
+  turnNote: (task: Task) => string = () => "";
   /** The address and the token a worker's MCP server uses: valid only for that task and what it delegates. Set by the daemon. */
   scopeToken: (taskId: string) => { port: number; token: string } | undefined = () => undefined;
 
@@ -352,6 +359,7 @@ export class Hub {
       (profile?.notes.trim() ? `About this project (${profile.name}), from its owner:\n${profile.notes.trim()}\n\n` : "") +
       (profile?.check && !task.reviewOf ? `Your work will be checked with: ${profile.check}\n\n` : "") +
       (task.reviewOf ? "" : `${PICTURES_BRIEF}\n\n`) +
+      (task.reviewOf ? "" : coordSection(this.coordBrief(task))) +
       `Task:\n${task.prompt}`;
     // A task that continues an existing session, or one resuming after a limit, gets the message as it is:
     // the agent already has its instructions from before.
@@ -1200,7 +1208,10 @@ export class Hub {
         }
       }, 30_000);
       rt.watchdog = stopping;
-      const response = await rt.worker.prompt(promptText);
+      // What other agents in the project said while this task was not working comes first.
+      const note = task.turns > 1 ? this.turnNote(task) : "";
+      if (note) this.log(task, { type: "info", text: "Told about messages from other agents working on this project." });
+      const response = await rt.worker.prompt(note ? `${note}\n\n${promptText}` : promptText);
       task.stopReason = response.stopReason;
       const total = (response as any).usage?.totalTokens;
       if (typeof total === "number") task.usage = { ...task.usage, totalTokens: total };

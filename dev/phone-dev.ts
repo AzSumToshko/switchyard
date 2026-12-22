@@ -45,6 +45,21 @@ const offered = () => {
   const [x = 0, y = 0, z = 0] = version.split(".").map(Number);
   return process.env.APK && version ? { version, code: x * 10000 + y * 100 + z } : null;
 };
+// ---- coordination: claims, a clash and messages in billing-api ----
+const coord = [{
+  root: "C:\\work\\opengym", name: "billing-api",
+  claims: [
+    { id: "c1", agent: "task:t1", title: "Add CSV export endpoint", shown: "api/export.ts", reason: "the new /export route", until: now + 22 * 60_000 },
+    { id: "c2", agent: "task:t5", title: "Schema migration", shown: "api/limits.ts", reason: "exports need a larger limit", until: now + 27 * 60_000 },
+    { id: "c3", agent: "live:3", title: "Rate limits for the public API", shown: "api/limits.ts", reason: "rate limits", until: now + 12 * 60_000 },
+  ],
+  conflicts: [{ file: "limits.ts", agents: ["task:t5", "live:3"], titles: ["Schema migration", "Rate limits for the public API"], kind: "claimed" }],
+  peers: [{ id: "task:t1", title: "Add CSV export endpoint" }, { id: "task:t2", title: "Export button on the invoices page" }, { id: "task:t5", title: "Schema migration" }, { id: "live:3", title: "Rate limits for the public API" }],
+  messages: [
+    { at: now - 6 * 60_000, from: "Switchyard", to: "Rate limits for the public API", text: "Schema migration (task:t5) wants to change api/limits.ts, which you claimed (\"rate limits\"). Answer it with send.", system: true },
+    { at: now - 5 * 60_000, from: "Rate limits for the public API", to: "Schema migration", text: "I am done with limits.ts in two minutes; I will release it then." },
+  ],
+}];
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 
 // ---- what the Android app's widgets and notifications are fed ----
@@ -138,6 +153,7 @@ Bun.serve({
         agents: [{ id: "claude", label: "Claude", available: true }, { id: "codex", label: "Codex", available: true }], kinds: ["backend", "frontend", "review"], projects,
         tasks, live, alerts: [], usage, plans: [...plans, demoPlan], schedules, watches: [...watches],
         collisions: [{ file: "api/routes.ts", agents: ["task:t1", "task:t2"] }],
+        coord,
         // toolchain: the compact Versions card on the Usage tab
         versions: { auto: true, checkedAt: Date.now() - 4 * 60_000, tools: [
           { id: "claude-agent-acp", label: "Claude adapter", current: "0.119.0", latest: "0.119.1", state: "update-available" },
@@ -179,6 +195,8 @@ Bun.serve({
         } : { state: "none" },
       });
     }
+    if (path === "/api/coord/post" && post) { coord[0]!.messages.push({ at: Date.now(), from: "you", to: body.to === "all" ? "everyone" : coord[0]!.peers.find((p) => p.id === body.to)?.title ?? body.to, text: body.message }); return json({ ok: true }); }
+    if (path === "/api/coord/clear" && post) { coord[0]!.claims = coord[0]!.claims.filter((c) => c.id !== body.id); return json({ ok: true }); }
     if (path === "/api/watch" && post) { body.on ? watches.add(body.id) : watches.delete(body.id); return json({ ok: true }); }
     const did = path.match(/^\/api\/tasks\/(\w+)\/(permission|cancel|resume)$/);
     if (did && post) {
