@@ -50,6 +50,7 @@ export function demoState(real: any): any {
         waits: [{ id: "call_x1", kind: "test", label: "cargo test webhooks", detail: "cargo test webhooks -- --nocapture", since: now - seconds(75) }, { id: "call_x2", kind: "install", label: "cargo fetch", detail: "cargo fetch", since: now - seconds(9) }] },
     ],
     collisions: [{ file: "src/pages/Invoices.tsx", agents: ["task:d2", "task:d5"], titles: ["Export button on the invoices page", "Tidy the checkout copy"] }],
+    coord: { claims: demoClaims(now), conflicts: DEMO_CONFLICTS },
     watches: ["claude:s1"],
     plans: [{ id: "p1", goal: "Invoice export end to end", projectRoot: api, cwd: api, createdAt: now - minutes(8), state: "running", note: "", steps: [
       { id: "a", title: "Schema migration for exports", prompt: "", kind: "backend", agent: "codex", dependsOn: [], state: "running", taskId: "d4" },
@@ -64,6 +65,82 @@ export function demoState(real: any): any {
 }
 
 /** Jarvis as the sidebar and Settings show it: "listening" (the default), "ask" (waiting for a yes) or "off". */
+// ---- coordination (src/coord.ts) ----
+const STORE = "C:\\work\\storefront";
+const BILLING = "C:\\work\\billing-api";
+const TITLES: Record<string, string> = {
+  "claude:s1": "Checkout flow rewrite", "task:d2": "Export button on the invoices page", "task:d1": "Add CSV export to invoices", "codex:s2": "Rate limits for the public API",
+};
+const DEMO_CONFLICTS = [
+  { file: "src/pages/Invoices.tsx", agents: ["claude:s1", "task:d2"], titles: [TITLES["claude:s1"], TITLES["task:d2"]], kind: "claimed" },
+  { file: "src/middleware/limits.ts", agents: ["task:d1", "codex:s2"], titles: [TITLES["task:d1"], TITLES["codex:s2"]], kind: "edited" },
+];
+function demoClaims(now: number) {
+  const claim = (id: string, agent: string, root: string, name: string, shown: string, reason: string, ago: number) => ({
+    id, agent, project: root, top: root, pattern: shown.endsWith("/") ? `${shown}**` : shown, shown, reason, at: now - minutes(ago), until: now + minutes(30 - ago), title: TITLES[agent] ?? agent, projectName: name,
+  });
+  return [
+    claim("c1", "claude:s1", STORE, "storefront", "src/checkout/", "rewriting the checkout around the new cart", 12),
+    claim("c2", "claude:s1", STORE, "storefront", "src/pages/Invoices.tsx", "the checkout link moves to the header", 3),
+    claim("c3", "task:d2", STORE, "storefront", "src/pages/Invoices.tsx", "adding the export button", 8),
+    claim("c4", "task:d1", BILLING, "billing-api", "src/middleware/limits.ts", "exports need a larger limit", 5),
+    claim("c5", "task:d1", BILLING, "billing-api", "src/routes/invoices.ts", "CSV export route", 13),
+  ];
+}
+
+/** The Coordination page: who works on each project, their claims and what they told each other. */
+export function demoCoord(): any {
+  const now = Math.floor(Date.now() / 60_000) * 60_000;
+  const claims = demoClaims(now);
+  const peer = (id: string, tool: string, kind: string, title: string, state: string, activity: string, root: string, files: string[] = [], more: object = {}) => ({
+    id, tool, kind, title, state, activity, project: root, projectName: root === STORE ? "storefront" : "billing-api", cwd: root, top: root, files, claims: claims.filter((c) => c.agent === id), lastAt: now - 4000, ...more,
+  });
+  const message = (id: string, ago: number, from: string, fromName: string, to: string, toName: string, text: string, system = false) => ({ id, at: now - minutes(ago), from, fromName, to, toName, project: STORE, text, delivered: [to], system: system || undefined });
+  return {
+    mode: "warn",
+    projects: [
+      {
+        root: STORE, name: "storefront",
+        peers: [
+          peer("claude:s1", "claude", "session", TITLES["claude:s1"]!, "working", "Edit src/checkout/cart.ts", STORE, ["src/checkout/cart.ts", "src/checkout/copy.ts"]),
+          peer("claude:s1/a1", "claude", "subagent", "Independent review of the cart", "working", "Read tests/cart.test.ts", STORE, [], { parentId: "claude:s1" }),
+          peer("task:d2", "codex", "task", TITLES["task:d2"]!, "working", "Running bun test src/pages", STORE, ["src/pages/Invoices.tsx"]),
+          peer("task:d3", "claude", "task", "Review the export button", "working", "Reading the diff", STORE, [], { parentId: "task:d2" }),
+          peer("task:d7", "codex", "task", "Audit the checkout on phones", "working", "Open localhost:5173/checkout", STORE, [], { parentId: "claude:s1" }),
+        ],
+        conflicts: [DEMO_CONFLICTS[0]],
+        messages: [
+          message("m1", 7, "switchyard", "Switchyard", "claude:s1", TITLES["claude:s1"]!, `${TITLES["task:d2"]} (task:d2) wants to change src/pages/Invoices.tsx, which you claimed ("the checkout link moves to the header"). Answer it with send.`, true),
+          message("m2", 6, "task:d2", TITLES["task:d2"]!, "claude:s1", TITLES["claude:s1"]!, "I only add an Export button to the toolbar of Invoices.tsx (lines 30-40). Fine if I go ahead?"),
+          message("m3", 5, "claude:s1", TITLES["claude:s1"]!, "task:d2", TITLES["task:d2"]!, "Go ahead, I stay out of the toolbar. Tell me when you are done and I will rebase my header change on yours."),
+          message("m4", 2, "you", "you", "all", "everyone", "Please run the whole test suite before you finish."),
+        ],
+      },
+      {
+        root: BILLING, name: "billing-api",
+        peers: [
+          peer("task:d1", "claude", "task", TITLES["task:d1"]!, "asking", "Run: bun test invoices", BILLING, ["src/routes/invoices.ts", "src/export/csv.ts"]),
+          peer("codex:s2", "codex", "session", TITLES["codex:s2"]!, "waiting", "Waits for you", BILLING, ["src/middleware/limits.ts"]),
+        ],
+        conflicts: [DEMO_CONFLICTS[1]],
+        messages: [],
+      },
+    ],
+  };
+}
+
+/** Settings > Agent coordination: hooks in Claude Code, none yet in Codex and Cursor. */
+export function demoCoordSetup(): any {
+  return {
+    mode: "warn",
+    tools: [
+      { tool: "claude", file: "C:\\Users\\you\\.claude\\settings.json", exists: true, state: "installed", found: 6, expected: 6 },
+      { tool: "codex", file: "C:\\Users\\you\\.codex\\hooks.json", exists: true, state: "missing", found: 0, expected: 5, note: "Codex runs new hooks only after you trust them: start Codex, type /hooks and trust Switchyard's." },
+      { tool: "cursor", file: "C:\\Users\\you\\.cursor\\hooks.json", exists: false, state: "missing", found: 0, expected: 5, note: "Cursor shows a warning only after the edit; with \"Stop the edit\" it refuses the edit instead." },
+    ],
+  };
+}
+
 export function demoVoice(mode = "listening"): any {
   const now = Date.now();
   const base = {

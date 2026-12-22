@@ -26,8 +26,8 @@ const state = {
 const $ = (id) => document.getElementById(id);
 const RECENT_ROOTS = 15;
 const TUNABLE_OPTIONS = ["model", "effort", "reasoning_effort", "mode"];
-const VIEWS = [["tasks", "Tasks", "tasks"], ["map", "Map", "graph"], ["today", "Today", "calendar"], ["history", "History", "clock"], ["schedules", "Schedules", "loop"], ["usage", "Usage", "gauge"], ["versions", "Versions", "versions"], ["cleanup", "Cleanup", "trash"], ["settings", "Settings", "sliders"]];
-const NAV_GROUPS = [["", ["tasks", "map"]], ["Activity", ["today", "history"]], ["Automation", ["schedules"]], ["System", ["usage", "versions", "cleanup", "settings"]]];
+const VIEWS = [["tasks", "Tasks", "tasks"], ["map", "Map", "graph"], ["coord", "Coordination", "coord"], ["today", "Today", "calendar"], ["history", "History", "clock"], ["schedules", "Schedules", "loop"], ["usage", "Usage", "gauge"], ["versions", "Versions", "versions"], ["cleanup", "Cleanup", "trash"], ["settings", "Settings", "sliders"]];
+const NAV_GROUPS = [["", ["tasks", "map", "coord"]], ["Activity", ["today", "history"]], ["Automation", ["schedules"]], ["System", ["usage", "versions", "cleanup", "settings"]]];
 const store = {
   get: (key, fallback) => { try { return JSON.parse(localStorage.getItem(key)) ?? fallback; } catch { return fallback; } },
   set: (key, value) => localStorage.setItem(key, JSON.stringify(value)),
@@ -56,6 +56,7 @@ function setView(view) {
   if (view === "today") renderToday();
   if (view === "cleanup") renderCleanup();
   if (view === "versions") renderVersions(); // versions.js
+  if (view === "coord") renderCoord(); // coord.js
 }
 
 function navigate(target) {
@@ -1221,6 +1222,7 @@ async function renderSettings() {
           toggle(config.read_usage === true, (value) => { config.read_usage = value; dirty(); }, "Read usage limits")),
         minutesRow("stuck_minutes", "Tell me when a task seems stuck after (minutes)", "A task that shows no activity for this long is reported once, here and on the phone. 0 turns this off."),
         minutesRow("turn_timeout_minutes", "Stop a turn after (minutes)", "A turn that runs longer than this is stopped and marked failed, so a hung agent cannot hold a slot for ever. 0 means no limit."))),
+    coordSettingsSection(config, () => dirty()), // coord.js
     named(phoneSection(config, doctor, () => dirty()), "phone", "Phone"),
     named(voiceSection(config, () => dirty()), "voice", "Voice"), // Jarvis (app/ui/jarvis.js)
     section("app", "App", "These take effect at once; there is nothing to save.",
@@ -1277,6 +1279,7 @@ function onState(next) {
   state.plans = next.plans ?? [];
   state.live = next.live ?? [];
   state.collisions = next.collisions ?? [];
+  state.coord = next.coord ?? null; // claims and clashes between agents, drawn on the map
   state.watches = next.watches ?? [];
   if (state.view === "map") renderMap();
   // Agents working outside Switchyard are not in the task list; say that they exist and where to see them.
