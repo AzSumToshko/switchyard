@@ -1,0 +1,6 @@
+/*
+ * The small windows (popup, gauge, terminal). React draws into #root, but the stylesheets lay
+ * each window out from <body>: the root makes no box of its own, so what is drawn inside it is
+ * placed as if it were the body's own content.
+ */
+#root { display: contents; }

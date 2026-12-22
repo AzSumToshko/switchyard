@@ -289,7 +289,8 @@ export async function npmLatest(pkg: string, timeoutMs = 10_000): Promise<string
   const response = await fetch(`https://registry.npmjs.org/${pkg}/latest`, { signal: AbortSignal.timeout(timeoutMs), headers: { accept: "application/json" } });
   if (!response.ok) throw new Error(`The npm registry answered ${response.status}.`);
   const version = ((await response.json()) as { version?: string }).version;
-  if (!version) throw new Error("The npm registry did not name a version.");
+  // The answer ends up in a command line and a folder name: only a plain version is taken.
+  if (!version || !/^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/.test(version)) throw new Error("The npm registry did not name a version.");
   return version;
 }
 
@@ -354,7 +355,7 @@ interface ToolMemory {
 
 interface Stored {
   checkedAt?: number;
-  latest: Record<string, { version?: string; error?: string; at: number }>;
+  latest: Record<string, { version?: string; error?: string; at: number; since?: number }>;
   tools: Record<string, ToolMemory>;
   log: LogEntry[];
   modelsAt?: number;
@@ -376,6 +377,8 @@ export interface ToolchainDeps {
 const STATE_PATH = () => join(switchyardHome(), "toolchain.json");
 const LATEST_CACHE_MS = 60 * 60_000;
 const RETRY_MS = 10 * 60_000;
+/** How long a version has to have been the newest before an automatic update installs it. */
+const SETTLE_MS = 48 * 3_600_000;
 const MODELS_EVERY_MS = 24 * 3_600_000;
 const FIRST_CHECK_MS = 45_000;
 const MAX_LOG = 400;
@@ -510,11 +513,12 @@ export class ToolchainService {
     if (!force && cached?.version && Date.now() - cached.at < LATEST_CACHE_MS) return cached;
     try {
       const version = await (this.deps.latest ?? npmLatest)(pkg);
-      this.stored.latest[pkg] = { version, at: Date.now() };
+      // "since" is when this version was first seen as the newest: automatic updates wait on it.
+      this.stored.latest[pkg] = { version, at: Date.now(), since: cached?.version === version ? cached.since ?? cached.at : Date.now() };
     } catch (err) {
       const offline = /fetch|network|timed? ?out|abort|ENOTFOUND|ECONN/i.test(String((err as Error).message ?? err));
       // The last answer still counts for a while when the network is away.
-      this.stored.latest[pkg] = { version: cached?.version, error: offline ? "Could not reach the npm registry (offline?)." : (err as Error).message, at: cached?.at ?? Date.now() };
+      this.stored.latest[pkg] = { version: cached?.version, since: cached?.since, error: offline ? "Could not reach the npm registry (offline?)." : (err as Error).message, at: cached?.at ?? Date.now() };
     }
     return this.stored.latest[pkg]!;
   }
@@ -855,7 +859,14 @@ export class ToolchainService {
     const skipped = Object.fromEntries(Object.entries(this.stored.tools).map(([id, memory]) => [id, memory.skip]));
     const { apply, wait } = planAutomatic(tools.map((tool) => ({ ...tool, auto: updates.tools[tool.id] !== false })), updates, blockers, skipped);
     for (const { id, reason } of wait) this.wait(this.tools.get(id)!, reason);
-    for (const id of apply) void this.enqueue(() => this.apply(id));
+    for (const id of apply) {
+      // A release nobody has had time to look at is not installed unattended: a bad publish to npm
+      // is usually withdrawn within a day or two. Update on the Versions page installs it at once.
+      const pkg = TOOLS.find((tool) => tool.id === id)?.pkg;
+      const seen = pkg ? this.stored.latest[pkg] : undefined;
+      if (seen && Date.now() - (seen.since ?? seen.at) < SETTLE_MS) continue;
+      void this.enqueue(() => this.apply(id));
+    }
   }
 
   private async retryWaiting(): Promise<void> {

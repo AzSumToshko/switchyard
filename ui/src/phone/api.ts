@@ -1,0 +1,133 @@
+// The phone page's way to the computer: same-origin requests to /api with the pairing cookie, and
+// the shapes of what comes back (src/remote.ts, `api`).
+
+/** The message of whatever was thrown. */
+export const message = (err: unknown): string => (err instanceof Error ? err.message : String(err));
+
+export async function api<T = unknown>(method: "GET" | "POST", path: string, body?: unknown): Promise<T> {
+  const res = await fetch("/api" + path, { method, credentials: "same-origin", headers: { "content-type": "application/json" }, body: method === "POST" ? JSON.stringify(body || {}) : undefined });
+  if (res.status === 401) { location.replace("/pair"); throw new Error("This phone is not paired any more."); }
+  const data = (await res.json().catch(() => ({}))) as { error?: string };
+  if (!res.ok) throw new Error(data.error || "That did not work.");
+  return data as T;
+}
+
+/** A picture of the computer's screen, as an address the page can show. */
+export async function screenPicture(): Promise<string> {
+  const res = await fetch("/api/screen", { cache: "no-store", credentials: "same-origin" });
+  if (!res.ok) throw new Error(((await res.json().catch(() => ({}))) as { error?: string }).error || "The screen could not be captured.");
+  return URL.createObjectURL(await res.blob());
+}
+
+/** Asks the computer to sleep. The answer's status matters (409: work is running), so it is given back whole; null when the computer was not reached. */
+export async function sleepRequest(force: boolean): Promise<{ status: number; ok: boolean; error?: string } | null> {
+  const res = await fetch("/api/power/sleep", { method: "POST", credentials: "same-origin", headers: { "content-type": "application/json" }, body: JSON.stringify({ force }) }).catch(() => null);
+  if (!res) return null;
+  const data = (await res.json().catch(() => ({}))) as { error?: string };
+  return { status: res.status, ok: res.ok, error: data.error };
+}
+
+// ---------------- GET /api/state ----------------
+
+export interface AskOption { id?: string; name: string; kind: string }
+export interface Permission { id?: string; title?: string; detail?: string; options?: AskOption[] }
+export interface Wait { id: string; kind: string; label: string; detail?: string; since: number; background?: boolean }
+
+export interface PhoneTask {
+  id: string; title: string; status: string; agent: string; kind?: string; active: boolean; project: string;
+  parentId?: string; manager?: string; from?: string; limitHit?: unknown; canResume?: boolean;
+  createdAt: number; startedAt?: number; endedAt?: number; runAt?: number; lastAt?: number;
+  activity?: string; pending?: boolean; paused?: boolean;
+  ask?: string; askId?: string; askDetail?: string; askOptions?: AskOption[];
+  tokens?: number; isolated?: boolean; planId?: string; files?: string[]; waits?: Wait[];
+}
+
+export interface LiveAgent {
+  id: string; provider: string; kind: "session" | "subagent" | (string & {}); parentId?: string; title: string;
+  state: "working" | "waiting" | "done" | "stalled" | "limited" | (string & {});
+  activity?: string; note?: string; startedAt?: number; files?: string[]; project: string; source?: string; tokens?: number; lastAt: number;
+  waitingFor?: boolean; canContinue?: boolean; waits?: Wait[]; canStop?: boolean; canDismiss?: boolean;
+}
+
+export interface UsageWindow { label: string; used: number; resetsAt?: number; exhaustsAt?: number }
+export interface Usage { provider: string; status: string; windows: UsageWindow[] }
+export interface Choice { id: string; name: string; values?: { value: string; name: string }[] }
+export interface Agent {
+  id: string; label: string; available: boolean; permissions?: string;
+  limit?: { label: string; used: number; resetsAt?: number } | null;
+  defaults?: Record<string, string>; choices?: Choice[];
+}
+export interface PlanStep { title: string; state: string; note?: string; taskId?: string; after?: number[] }
+export interface Plan { id: string; goal: string; state: string; note?: string; project: string; merged: number; steps: PlanStep[] }
+export interface Schedule { id: string; name: string; enabled: boolean; when: string; project: string; nextRunAt?: number; lastRunAt?: number; lastNote?: string }
+export interface Tool { id: string; label: string; current?: string; latest?: string; state: string; detail?: string }
+
+export interface PhoneState {
+  /** The Android app this computer carries. */
+  app: { version: string; code: number } | null;
+  tasks: PhoneTask[];
+  live: LiveAgent[];
+  usage: Usage[];
+  alerts: { title: string; body: string; at: number }[];
+  collisions?: { file: string; agents: string[] }[];
+  watches?: string[];
+  agents: Agent[];
+  folders?: boolean;
+  screen?: boolean;
+  kinds: string[];
+  projects: { name: string; path: string }[];
+  plans: Plan[];
+  schedules: Schedule[];
+  versions?: { auto: boolean; checkedAt?: number; tools: Tool[] } | null;
+}
+
+// ---------------- GET /api/tasks/:id ----------------
+
+export interface LogEntry { type: string; t?: number; status?: string; text: string }
+export interface ReportView {
+  state: string; headline?: string; summary?: string; tryIt?: string[];
+  totals?: { files: number; added: number; removed: number };
+  check?: { status: string } | null;
+  tests?: { outcome: string }[];
+  images?: { name: string; caption: string; source: string }[];
+  failed?: string[];
+}
+export interface TaskDetail {
+  id: string; title: string; status: string; agent: string; kind?: string; project?: string;
+  limitHit?: unknown; canResume?: boolean; scheduledReason?: string; runAt?: number;
+  createdAt: number; startedAt?: number; endedAt?: number; turns?: number; phase?: string;
+  prompt: string; output?: string; error?: string; log?: LogEntry[];
+  model?: string; effort?: string; mode?: string;
+  usage?: { totalTokens?: number }; files?: string[]; changes?: number; permissions?: string;
+  pendingPermission?: Permission;
+  images?: { file: string; caption?: string }[];
+  shots?: { before?: unknown; after?: unknown };
+  worktree?: { state: string; summary?: string };
+  check?: { status: string; command: string; output?: string };
+  pipeline?: { state: string; reviewer: string; round: number; maxRounds: number; note?: string };
+  committed?: { sha: string; branch: string; pushed?: boolean; pullRequest?: string };
+  children?: { id: string; title: string; status: string; agent: string; review?: boolean }[];
+  compare?: { id: string; agent: string; status: string }[];
+  canMessage?: boolean; canPause?: boolean; canStop?: boolean; canRerun?: boolean; canReview?: boolean; canCommit?: boolean; canCapture?: boolean;
+  waits?: Wait[];
+  report?: ReportView | null;
+}
+
+// ---------------- the rest ----------------
+
+export interface DiffData {
+  diff?: string;
+  changes?: { path: string; oldText?: string | null; newText?: string | null; truncated?: boolean; created?: boolean }[];
+}
+export interface CommitInfo { files: string[]; branch: string; remote?: string; gh?: boolean; suggestedBranch?: string }
+export interface Committed { committed?: { sha: string; pushed?: boolean } }
+export interface FolderList { path: string; name: string; parent: string; folders: { name: string; path: string; repo?: boolean }[] }
+export interface DigestSession { provider: string; title: string; prompts: number; tokens?: number; lastAt: number }
+export interface Digest {
+  projects: { name: string; sessions: DigestSession[]; tasks: { title?: string; agent?: string; status?: string }[]; commits: { subject?: string }[]; open: string[]; tokens?: number }[];
+}
+export interface FoundSession { id?: string; provider: string; title: string; project?: string; turns?: number; lastAt: number; match?: string }
+export interface DraftStep { title: string; prompt: string; kind?: string; agent?: string; after?: number[] }
+export interface PlanDraftResult { state: "working" | "ready" | "failed" | (string & {}); error?: string; project?: string; steps?: DraftStep[] }
+/** What starting something answers with: the task or plan that was made. */
+export interface Made { id?: string }

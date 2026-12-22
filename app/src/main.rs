@@ -324,11 +324,17 @@ fn keep_updated(app: AppHandle) {
     });
 }
 
-/// Opens a folder in Explorer. Only existing directories are accepted.
+/// A path on another computer (a UNC path). Looking at one makes Windows sign in to that server
+/// with the user's account, so a path the interface was handed is never followed there.
+fn network_path(path: &str) -> bool {
+    path.starts_with("\\\\") || path.starts_with("//")
+}
+
+/// Opens a folder in Explorer. Only existing directories on this computer are accepted.
 #[tauri::command]
 fn open_folder(path: String) -> Result<(), String> {
     let dir = PathBuf::from(&path);
-    if !dir.is_dir() {
+    if network_path(&path) || !dir.is_dir() {
         return Err(format!("Not a folder: {path}"));
     }
     std::process::Command::new("explorer").arg(dir).spawn().map(|_| ()).map_err(|e| e.to_string())
@@ -522,7 +528,7 @@ fn gauge_resize(app: AppHandle, width: f64, height: f64) {
 #[tauri::command]
 fn open_in_editor(path: String) -> Result<(), String> {
     let dir = PathBuf::from(&path);
-    if !dir.is_dir() {
+    if network_path(&path) || !dir.is_dir() {
         return Err(format!("Not a folder: {path}"));
     }
     let zed = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_default().join("Programs").join("Zed").join("Zed.exe");
@@ -719,8 +725,7 @@ fn tooltip(state: &Value) -> String {
             continue;
         }
         let name = snapshot.get("provider").and_then(|p| p.as_str()).unwrap_or("?");
-        let mut label = name[..1].to_uppercase();
-        label.push_str(&name[1..]);
+        let label = capitalize(name);
         lines.push(format!("{label}: {}", windows.iter().take(2).map(percent).collect::<Vec<_>>().join(" / ")));
     }
     lines.join("\n")
@@ -893,7 +898,10 @@ fn main() {
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
             // `switchyard open <task>` starts the app again with `--open task:<id>`; the running one shows it.
-            let view = args.iter().position(|arg| arg == "--open").and_then(|at| args.get(at + 1)).filter(|view| view.starts_with("task:") && view.len() < 80);
+            let view = args.iter().position(|arg| arg == "--open").and_then(|at| args.get(at + 1)).filter(|view| {
+                // Another program can start the app with any arguments: only a plain task id is taken.
+                view.strip_prefix("task:").is_some_and(|id| !id.is_empty() && id.len() <= 64 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-'))
+            });
             show_main(app, view.map(String::as_str))
         }))
         .plugin(tauri_plugin_notification::init())
@@ -904,7 +912,7 @@ fn main() {
         .manage(AppState::default())
         .manage(terminal::Terminals::default())
         .invoke_handler(tauri::generate_handler![api, open_main, hide_popup, autostart_get, autostart_set, open_folder, update_check, update_install, gauge_get, gauge_set, gauge_resize, open_in_editor,
-            terminal::terminal_open, terminal::terminal_resume, terminal::terminal_shell, terminal::terminal_write, terminal::terminal_resize, terminal::terminal_close,
+            terminal::terminal_resume, terminal::terminal_shell, terminal::terminal_write, terminal::terminal_resize, terminal::terminal_close,
             terminal::terminal_list, terminal::terminal_snapshot, terminal::terminal_tools, terminal::terminal_window_close, terminal::terminal_external])
         .on_window_event(|window, event| {
             if window.label() == terminal::WINDOW {

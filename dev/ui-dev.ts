@@ -1,25 +1,69 @@
-// Serves the app's UI in a normal browser, with /api forwarded to the daemon.
-// Lets the UI be checked without rebuilding the desktop app.
-// Usage: bun dev/ui-dev.ts   then open http://localhost:47616/index.html or /popup.html (PORT=<n> for another port)
+// Serves the desktop interface in a normal browser, with /api forwarded to the daemon.
+// Lets the interface be worked on without rebuilding the desktop app.
+// Usage: bun dev/ui-dev.ts   then open http://127.0.0.1:47616/index.html or /popup.html (PORT=<n> for another port)
 // With DEMO=1 the work shown is made up (dev/demo.ts) and nothing can be changed, which is how
 // the screenshots in the README are taken.
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
+//
+// The interface is built from ui/src into a folder of this server's own, and built again when a
+// page is asked for after a source file changed: edit, then reload.
+//
+// This server adds the daemon's token to what it forwards, so it answers only the browser tab
+// that has it open: a request that names another host (a DNS name pointed at 127.0.0.1) or that
+// another site's page sent is refused.
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, normalize, sep } from "node:path";
 import { DAEMON_INFO_PATH } from "../src/config";
 import { connect } from "../src/client";
 import { scanLive } from "../src/live";
+import { build } from "../ui/build";
 import { demoState, demoTaskApi, demoToolchain, demoVoice } from "./demo";
 
 const demo = process.env.DEMO === "1";
+const port = Number(process.env.PORT || process.env.UI_PORT) || 47616;
 
 await connect(); // make sure the daemon is up
-const ui = join(import.meta.dir, "..", "app", "ui");
+
+const source = join(import.meta.dir, "..", "ui");
+const out = join(tmpdir(), `switchyard-ui-dev-${port}`);
+/** The newest change under ui/ that a build would pick up. */
+function newest(dir: string): number {
+  let latest = 0;
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    if (entry.name === "dist" || entry.name === "node_modules") continue;
+    const path = join(dir, entry.name);
+    latest = Math.max(latest, entry.isDirectory() ? newest(path) : statSync(path).mtimeMs);
+  }
+  return latest;
+}
+let builtAt = 0;
+let building: Promise<unknown> | null = null;
+let buildError = "";
+async function fresh(): Promise<void> {
+  const changed = newest(source);
+  if (changed <= builtAt) return;
+  building ??= build({ dev: true, out }).then(() => { buildError = ""; }, (err) => { buildError = String(err?.message ?? err); }).finally(() => { builtAt = changed; building = null; });
+  await building;
+}
+await fresh();
+const root = join(out, "desktop");
+
+/** Whether the request came from this server's own page, typed into the address bar included. */
+function own(req: Request): boolean {
+  const host = req.headers.get("host");
+  if (host !== `127.0.0.1:${port}` && host !== `localhost:${port}`) return false;
+  const origin = req.headers.get("origin");
+  if (origin && origin !== `http://${host}`) return false;
+  const site = req.headers.get("sec-fetch-site");
+  return !site || site === "same-origin" || site === "none";
+}
 
 const server = Bun.serve({
   hostname: "127.0.0.1",
-  port: Number(process.env.PORT || process.env.UI_PORT) || 47616,
+  port,
   async fetch(req) {
     const url = new URL(req.url);
+    if (!own(req)) return new Response("refused", { status: 403 });
     // Jarvis in the middle of a question, so its block and settings can be looked at (VOICE=off hides it).
     if (demo && url.pathname === "/api/voice") return Response.json(demoVoice(process.env.VOICE));
     if (demo && url.pathname === "/api/toolchain") return Response.json(demoToolchain());
@@ -49,8 +93,14 @@ const server = Bun.serve({
       }
       return response;
     }
-    const file = Bun.file(join(ui, url.pathname === "/" ? "index.html" : url.pathname.replace(/\.\./g, "")));
-    return (await file.exists()) ? new Response(file) : new Response("not found", { status: 404 });
+    const name = url.pathname === "/" ? "index.html" : url.pathname.slice(1);
+    if (name.endsWith(".html")) {
+      await fresh();
+      if (buildError) return new Response(`The interface did not build:\n\n${buildError}`, { status: 500 });
+    }
+    const path = normalize(join(root, name));
+    if (!path.startsWith(root + sep) || !existsSync(path) || !statSync(path).isFile()) return new Response("not found", { status: 404 });
+    return new Response(Bun.file(path), { headers: { "cache-control": "no-store" } });
   },
 });
 console.log(`UI dev server on http://127.0.0.1:${server.port}`);

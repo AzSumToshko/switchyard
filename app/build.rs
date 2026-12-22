@@ -1,3 +1,30 @@
+// Every command the app has is listed here, which makes Tauri refuse a command to any window that
+// was not granted it (app/capabilities). Without the list, every window may call every command.
+const COMMANDS: &[&str] = &[
+    "api",
+    "open_main",
+    "hide_popup",
+    "autostart_get",
+    "autostart_set",
+    "open_folder",
+    "open_in_editor",
+    "update_check",
+    "update_install",
+    "gauge_get",
+    "gauge_set",
+    "gauge_resize",
+    "terminal_resume",
+    "terminal_shell",
+    "terminal_write",
+    "terminal_resize",
+    "terminal_close",
+    "terminal_list",
+    "terminal_snapshot",
+    "terminal_tools",
+    "terminal_window_close",
+    "terminal_external",
+];
+
 fn main() {
-    tauri_build::build()
+    tauri_build::try_build(tauri_build::Attributes::new().app_manifest(tauri_build::AppManifest::new().commands(COMMANDS))).expect("the Tauri build step failed");
 }

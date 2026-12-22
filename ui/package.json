@@ -1,0 +1,17 @@
+{
+  "name": "@switchyard/ui",
+  "description": "Switchyard's interface: one React codebase for the desktop windows and the phone page",
+  "license": "MIT",
+  "type": "module",
+  "private": true,
+  "dependencies": {
+    "@xterm/addon-fit": "0.11.0",
+    "@xterm/xterm": "6.0.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0"
+  }
+}

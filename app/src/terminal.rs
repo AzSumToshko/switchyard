@@ -497,13 +497,6 @@ pub fn on_window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
 
 // ---- commands ----
 
-/// Starts a program in a new tab. `program` is "claude", "codex", "cursor" or "shell"; the path is
-/// found here. Async so the window work is only queued (see open_main).
-#[tauri::command]
-pub async fn terminal_open(app: AppHandle, request: OpenRequest) -> Result<u32, String> {
-    spawn(&app, request)
-}
-
 /// Opens an agent's saved conversation in a new tab, in the folder it was held in.
 #[tauri::command]
 pub async fn terminal_resume(app: AppHandle, provider: String, session_id: String, cwd: String, fork: bool, title: Option<String>) -> Result<u32, String> {
@@ -619,7 +612,7 @@ pub async fn terminal_external(provider: Option<String>, session_id: Option<Stri
         if let Some(wt) = find_program(&["wt"]) {
             let mut cmd = std::process::Command::new(wt);
             // A ";" would start a second tab in Windows Terminal's own command language, so it is escaped.
-            cmd.arg("new-tab").arg("--title").arg(title.unwrap_or_else(|| "Switchyard".into()).replace(';', "\\;")).arg("-d").arg(&dir).arg(&exe);
+            cmd.arg("new-tab").arg("--title").arg(title.unwrap_or_else(|| "Switchyard".into()).replace(';', "\\;")).arg("-d").arg(dir.to_string_lossy().replace(';', r"\;")).arg(exe.to_string_lossy().replace(';', r"\;"));
             cmd.args(args.iter().map(|a| a.replace(';', "\\;")));
             return cmd.spawn().map(|_| ()).map_err(|e| format!("Windows Terminal did not start: {e}"));
         }

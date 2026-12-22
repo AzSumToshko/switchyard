@@ -1,6 +1,10 @@
 {
   "identifier": "terminal",
-  "description": "The terminal window: its output and exit events, and nothing else beyond the core set",
+  "description": "The terminal window: its tabs and their output. It cannot reach the daemon's API.",
   "windows": ["terminal"],
-  "permissions": ["core:default"]
+  "permissions": [
+    "core:default",
+    "allow-terminal-shell", "allow-terminal-write", "allow-terminal-resize", "allow-terminal-close", "allow-terminal-list",
+    "allow-terminal-snapshot", "allow-terminal-tools", "allow-terminal-window-close"
+  ]
 }

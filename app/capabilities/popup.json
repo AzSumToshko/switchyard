@@ -1,0 +1,6 @@
+{
+  "identifier": "popup",
+  "description": "The tray popup: state broadcasts, the daemon's API, opening the main window and hiding itself",
+  "windows": ["popup"],
+  "permissions": ["core:default", "notification:default", "allow-api", "allow-open-main", "allow-hide-popup"]
+}

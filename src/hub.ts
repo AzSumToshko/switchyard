@@ -1214,7 +1214,12 @@ export class Hub {
           this.changed(task);
           if (await capture(task.id, "after", profile!.preview, task.cwd)) task.shots = { ...task.shots, after: true };
         }
-        if (profile?.check && !rt.cancelRequested && !rt.pauseRequested && !rt.redirect) {
+        // The check runs the project's own scripts, which the agent may just have edited. A task
+        // that asks before it acts asks before this too; one whose requests are approved
+        // automatically runs it straight away.
+        const mayCheck = !profile?.check || this.allowsUnasked(task) || (await this.askToCheck(task, rt, profile.check));
+        if (profile?.check && !mayCheck && !rt.cancelRequested) this.log(task, { type: "info", text: `Check not run: ${profile.check}` });
+        if (profile?.check && mayCheck && !rt.cancelRequested && !rt.pauseRequested && !rt.redirect) {
           task.phase = "checking";
           task.check = { command: profile.check, status: "running", startedAt: Date.now() };
           this.changed(task);
@@ -1424,7 +1429,7 @@ export class Hub {
     if (rtNow) rtNow.lastActivity = Date.now();
     // Being paused or redirected: nothing new is started.
     if (task.status === "paused" || rtNow?.pauseRequested || rtNow?.redirect) return { outcome: { outcome: "cancelled" } };
-    if ((task.permissions ?? this.config.agents[task.agent]?.permissions) !== "ask") {
+    if (this.allowsUnasked(task)) {
       const allow = pick(["allow_once"]) ?? pick(["allow_always"]) ?? request.options[0]!;
       this.log(task, { type: "info", text: `auto-approved: ${title}` });
       return { outcome: { outcome: "selected", optionId: allow.optionId } };
@@ -1439,6 +1444,28 @@ export class Hub {
       this.showNextPermission(task, rt);
     });
     return optionId ? { outcome: { outcome: "selected", optionId } } : { outcome: { outcome: "cancelled" } };
+  }
+
+  /** Whether the task's requests are approved without asking. Only the word "allow" does that; anything else asks. */
+  private allowsUnasked(task: Task): boolean {
+    return (task.permissions ?? this.config.agents[task.agent]?.permissions) === "allow";
+  }
+
+  /** Asks, as the agent's own requests are asked, whether the project's check may run. */
+  private async askToCheck(task: Task, rt: Runtime, command: string): Promise<boolean> {
+    if (rt.cancelRequested || rt.pauseRequested || rt.redirect || FINISHED.has(task.status)) return false;
+    this.log(task, { type: "info", text: `waiting for approval: run the check` });
+    const answer = await new Promise<string | null>((resolve) => {
+      rt.permissions.push({
+        id: `${task.id}.${++this.seq}`,
+        title: "Run the project's check",
+        detail: command,
+        options: [{ optionId: "run-check", name: "Run it", kind: "allow_once" }, { optionId: "skip-check", name: "Skip it", kind: "reject_once" }],
+        resolve,
+      });
+      this.showNextPermission(task, rt);
+    });
+    return answer === "run-check";
   }
 
   /** Puts the oldest unanswered permission request on the task, or clears it when none is left. */

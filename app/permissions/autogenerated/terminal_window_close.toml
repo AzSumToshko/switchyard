@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-terminal-window-close"
+description = "Enables the terminal_window_close command without any pre-configured scope."
+commands.allow = ["terminal_window_close"]
+
+[[permission]]
+identifier = "deny-terminal-window-close"
+description = "Denies the terminal_window_close command without any pre-configured scope."
+commands.deny = ["terminal_window_close"]

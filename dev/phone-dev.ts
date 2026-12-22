@@ -1,10 +1,38 @@
 // Serves the phone page against made-up data, for looking at it in a desktop browser:
 //   bun dev/phone-dev.ts   then open http://127.0.0.1:47618/ (PORT=<n> for another port)
 // Nothing here talks to the real service. Plans take a few seconds to "write", schedules are kept in memory.
-import { existsSync, readFileSync } from "node:fs";
+//
+// The page is built from ui/src into a folder of this server's own, and built again when it is
+// asked for after a source file changed: edit, then reload.
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { build } from "../ui/build";
 
-const page = () => readFileSync(join(import.meta.dir, "..", "app", "mobile", "mobile.html.txt"), "utf8");
+const port = Number(process.env.PORT) || 47618;
+const source = join(import.meta.dir, "..", "ui");
+const out = join(tmpdir(), `switchyard-phone-dev-${port}`);
+/** The newest change under ui/ that a build would pick up. */
+function newest(dir: string): number {
+  let latest = 0;
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    if (entry.name === "dist" || entry.name === "node_modules") continue;
+    const path = join(dir, entry.name);
+    latest = Math.max(latest, entry.isDirectory() ? newest(path) : statSync(path).mtimeMs);
+  }
+  return latest;
+}
+let builtAt = 0;
+let building: Promise<unknown> | null = null;
+let buildError = "";
+async function fresh(): Promise<void> {
+  const changed = newest(source);
+  if (changed <= builtAt) return;
+  building ??= build({ dev: true, out }).then(() => { buildError = ""; }, (err) => { buildError = String(err?.message ?? err); }).finally(() => { builtAt = changed; building = null; });
+  await building;
+}
+await fresh();
+const page = () => readFileSync(join(out, "phone", "index.html"), "utf8");
 const now = Date.now();
 const projects = [{ name: "Switchyard", path: "C:\\work\\switchyard" }, { name: "billing-api", path: "C:\\work\\opengym" }];
 const schedules: any[] = [{ id: "s1", name: "Nightly review", enabled: true, when: "Monday to Friday at 18:30", project: "billing-api", nextRunAt: now + 5 * 3_600_000, lastRunAt: now - 19 * 3_600_000 }];
@@ -93,13 +121,17 @@ const emit = (kind: string) => { const event = { ...(samples[kind] ?? samples.te
 
 Bun.serve({
   hostname: process.env.HOST ?? "127.0.0.1",
-  port: Number(process.env.PORT) || 47618,
+  port,
   fetch: async (req, server) => {
     const url = new URL(req.url);
     const path = url.pathname;
     const post = req.method === "POST";
     const body: any = post ? await req.json().catch(() => ({})) : {};
     // The Android app needs a pairing cookie before its widgets and notifications ask for anything.
+    if (path === "/") {
+      await fresh();
+      if (buildError) return new Response(`The interface did not build:\n\n${buildError}`, { status: 500 });
+    }
     if (path === "/") return new Response(page(), { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "set-cookie": "switchyard_session=preview; Path=/; HttpOnly" } });
     if (path === "/api/glance") return json(glance());
     if (path === "/api/notify-test" && post) { emit("test"); return json({ ok: true, native: streams.size > 0 }); }
@@ -228,4 +260,4 @@ Bun.serve({
     return json({ error: "Not part of the preview." }, 400);
   },
 });
-console.log(`phone preview on http://127.0.0.1:${Number(process.env.PORT) || 47618}/`);
+console.log(`phone preview on http://127.0.0.1:${port}/`);

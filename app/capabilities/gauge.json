@@ -1,12 +1,6 @@
 {
   "identifier": "gauge",
-  "description": "The usage gauge: state broadcasts, dragging it, and fitting its size to its content",
-  "windows": [
-    "gauge"
-  ],
-  "permissions": [
-    "core:default",
-    "core:window:allow-start-dragging",
-    "core:window:allow-set-size"
-  ]
+  "description": "The usage gauge: state broadcasts, dragging it, fitting its size to its content, and opening the main window",
+  "windows": ["gauge"],
+  "permissions": ["core:default", "core:window:allow-start-dragging", "core:window:allow-set-size", "allow-api", "allow-open-main", "allow-gauge-resize"]
 }

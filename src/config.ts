@@ -91,6 +91,12 @@ export interface VoiceConfig {
   brain_model: string;
   /** Seconds after a reply in which a follow-up needs no wake word. 0 = always say the name. */
   followup_seconds: number;
+  /**
+   * Ask "shall I?" before a spoken command starts a task or sends one a message. On unless turned
+   * off here: whatever the microphone hears (a video, a call, someone else in the room) would
+   * otherwise be enough to set an agent to work on this computer.
+   */
+  confirm_tasks: boolean;
 }
 // ---- end Jarvis (voice) settings ----
 
@@ -192,6 +198,8 @@ voice_bg = "bg-BG-BorislavNeural"
 voice_en = "en-GB-RyanNeural"
 brain_model = "haiku"
 followup_seconds = 6
+# Ask "shall I?" before a spoken command starts a task or messages one.
+confirm_tasks = true
 # Keeps Claude Code, Codex, the Cursor agent and their ACP adapters current (the Versions page).
 [updates]
 auto = true
@@ -259,7 +267,7 @@ export function loadConfig(): Config {
   const rawAgents = user.agents && typeof user.agents === "object" ? user.agents : defaults.agents;
   for (const [id, raw] of Object.entries(rawAgents)) {
     const base: AgentConfig = defaults.agents[id] ?? {
-      enabled: true, label: id, description: "", kinds: [], never: [], options: {}, permissions: "allow",
+      enabled: true, label: id, description: "", kinds: [], never: [], options: {}, permissions: "ask",
     };
     const list = (value: unknown, fallback: string[]) => (Array.isArray(value) ? value.map(String) : fallback);
     agents[id] = {
@@ -286,7 +294,7 @@ export function loadConfig(): Config {
     auto_update: typeof user.auto_update === "boolean" ? user.auto_update : true,
     auto_resume: typeof user.auto_resume === "boolean" ? user.auto_resume : true,
     utility_agent: typeof user.utility_agent === "string" && user.utility_agent in agents ? user.utility_agent : defaults.utility_agent in agents ? defaults.utility_agent : Object.keys(agents)[0]!,
-    notify_url: typeof user.notify_url === "string" && /^https?:\/\//.test(user.notify_url) ? user.notify_url : "",
+    notify_url: typeof user.notify_url === "string" && notifyAddressOk(user.notify_url) ? user.notify_url : "",
     notify_token: typeof user.notify_token === "string" ? user.notify_token : "",
     budget: {
       enabled: user.budget?.enabled === true,
@@ -329,6 +337,7 @@ export function voiceConfig(raw: Partial<VoiceConfig> | undefined, defaults: Voi
     voice_en: /^[\w-]+$/.test(String(raw?.voice_en ?? "")) ? String(raw!.voice_en) : defaults.voice_en,
     brain_model: /^[\w.\[\]-]+$/.test(String(raw?.brain_model ?? "")) ? String(raw!.brain_model) : defaults.brain_model,
     followup_seconds: Number.isFinite(followup) && followup >= 0 ? Math.min(60, Math.round(followup)) : defaults.followup_seconds,
+    confirm_tasks: raw?.confirm_tasks !== false,
   };
 }
 
@@ -349,6 +358,7 @@ voice_bg = ${str(v.voice_bg)}
 voice_en = ${str(v.voice_en)}
 brain_model = ${str(v.brain_model)}
 followup_seconds = ${v.followup_seconds}
+confirm_tasks = ${v.confirm_tasks}
 `;
 }
 // ---- end Jarvis (voice) settings ----
@@ -367,7 +377,7 @@ export function saveConfig(input: Config): Config {
   };
 
   const notifyUrl = String(input.notify_url ?? "").trim();
-  if (notifyUrl && !/^https?:\/\/\S+$/.test(notifyUrl)) throw new Error("The notification address must start with http:// or https://.");
+  if (notifyUrl && !notifyAddressOk(notifyUrl)) throw new Error("The notification address must start with https://. Plain http:// is taken only for a server on your own network or tailnet.");
 
   const notifyToken = String(input.notify_token ?? "").trim();
   if (/\s/.test(notifyToken)) throw new Error("The notification token must not contain spaces.");
@@ -414,7 +424,7 @@ label = ${str(agent.label || id)}
 description = ${str(agent.description ?? "")}
 kinds = ${list(agent.kinds)}
 never = ${list(agent.never)}
-permissions = ${str(agent.permissions === "ask" ? "ask" : "allow")}
+permissions = ${str(agent.permissions === "allow" ? "allow" : "ask")}
 ${agent.command?.length ? `command = [${agent.command.map((part) => str(part)).join(", ")}]\n` : ""}[agents.${id}.options]
 ${Object.entries(agent.options ?? {}).map(([key, value]) => `${key} = ${typeof value === "boolean" ? value : str(String(value))}`).join("\n")}
 `;
@@ -455,19 +465,37 @@ export function newestSubdir(dir: string): string | undefined {
   }
 }
 
+/**
+ * Where notifications may be sent. The request carries the topic and often a token, so it goes
+ * over https; plain http only to a server on the user's own network or tailnet (a home ntfy).
+ */
+export function notifyAddressOk(address: string): boolean {
+  let url: URL;
+  try {
+    url = new URL(address.trim());
+  } catch {
+    return false;
+  }
+  if (url.protocol === "https:") return true;
+  if (url.protocol !== "http:") return false;
+  const host = url.hostname.toLowerCase();
+  if (host === "localhost" || host.endsWith(".ts.net") || host.endsWith(".local") || !host.includes(".")) return true;
+  const parts = host.split(".").map(Number);
+  if (parts.length !== 4 || parts.some((part) => !Number.isInteger(part))) return false;
+  const [a, b] = parts as [number, number];
+  return a === 10 || a === 127 || (a === 192 && b === 168) || (a === 172 && b >= 16 && b <= 31) || (a === 100 && b >= 64 && b <= 127);
+}
+
 /** Windows cannot exec .cmd shims directly; route them through cmd.exe. */
 export function viaShell(cmd: string, args: string[]): Launch {
   if (!/\.(cmd|bat)$/i.test(cmd)) return { cmd, args };
+  // cmd.exe expands %NAME% even inside quotes and a line break ends the command: nothing can
+  // quote those away, so a command line that carries one is refused, not run.
+  if ([cmd, ...args].some((part) => /[%\r\n]/.test(part))) throw new Error("A command that runs through cmd.exe cannot contain % or a line break.");
   // cmd.exe strips one pair of outer quotes, so the whole command line gets an extra pair
   // and is passed through untouched. Without this a path with a space cannot be launched.
   const quote = (part: string) => (/[\s"&|<>^()]/.test(part) ? `"${part.replace(/"/g, '""')}"` : part);
   return { cmd: "cmd.exe", args: ["/d", "/s", "/c", `""${cmd}" ${args.map(quote).join(" ")}"`], verbatim: true };
-}
-
-/** Without Zed's copy of an adapter, npx fetches and runs the published one (slower on its first start). */
-function viaNpx(pkg: string): Launch | undefined {
-  const npx = Bun.which("npx");
-  return npx ? viaShell(npx, ["-y", pkg]) : undefined;
 }
 
 /**
@@ -475,7 +503,13 @@ function viaNpx(pkg: string): Launch | undefined {
  * manages, so workers run the same versions and logins as the agent panel.
  */
 export function resolveLaunch(id: string, agent: AgentConfig): Launch | { error: string } {
-  if (agent.command?.length) return viaShell(agent.command[0]!, agent.command.slice(1));
+  if (agent.command?.length) {
+    try {
+      return viaShell(agent.command[0]!, agent.command.slice(1));
+    } catch (err) {
+      return { error: (err as Error).message };
+    }
+  }
 
   const registry = join(process.env.LOCALAPPDATA ?? "", "Zed", "external_agents", "registry");
   // ---- toolchain: the newest adapter copy, Zed's or Switchyard's own (src/adapters.ts) ----
@@ -489,10 +523,12 @@ export function resolveLaunch(id: string, agent: AgentConfig): Launch | { error:
   }
   // ---- end toolchain ----
   if (id === "claude") {
-    return viaNpx("@agentclientprotocol/claude-agent-acp") ?? { error: "The Claude adapter was not found. Install it on the Versions page or in Zed (Agent panel > External Agents > Install from Registry), or install Node.js so it can be fetched with npx." };
+    // Never fetched with npx as a task starts: that would run in the task's project folder, where
+    // the project's own .npmrc decides where the code comes from.
+    return { error: "The Claude adapter was not found. Install it on the Versions page, or in Zed (Agent panel > External Agents > Install from Registry)." };
   }
   if (id === "codex") {
-    return viaNpx("@agentclientprotocol/codex-acp") ?? { error: "The Codex adapter needs Node.js, which was not found on PATH. Install Node.js, then try again." };
+    return { error: "The Codex adapter was not found. Install it on the Versions page, or in Zed (Agent panel > External Agents > Install from Registry)." };
   }
   if (id === "cursor") {
     // Cursor's agent CLI speaks ACP itself (`cursor-agent acp`). It comes from Zed's registry or

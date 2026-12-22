@@ -11,6 +11,7 @@ import { DelegationReader, LiveService, delegationOf, type LiveAgent } from "./l
 import { PlanError, Plans } from "./plans";
 import { Scheduler } from "./schedules";
 import { projectLabel, projectRoot } from "./roots";
+import { fromOwnProgram, ownerOnly } from "./peer";
 import { selfCommand } from "./self";
 import { ZedError, markSetupDone, registerWithZed, setupDone, zedStatus } from "./setup";
 import { applySuggestion, routingStats } from "./stats";
@@ -145,6 +146,12 @@ export function runDaemon(): void {
 }
 
 function serve(): void {
+  // Git is run in folders that agents and strangers' repositories have written to. A repository's
+  // own config can name a program for git to start (core.fsmonitor); this turns that off for every
+  // git the daemon runs and for the agents it starts.
+  process.env.GIT_CONFIG_COUNT = "1";
+  process.env.GIT_CONFIG_KEY_0 = "core.fsmonitor";
+  process.env.GIT_CONFIG_VALUE_0 = "false";
   rotateLog();
   const stamp = () => new Date().toISOString();
   // A stray rejection in one task must not take every other task down with it.
@@ -477,18 +484,33 @@ function serve(): void {
    * message or stop the tasks it delegated; attach pictures to its own task. Nothing else: not the
    * settings, not other tasks, not applying or committing anything.
    */
+  const WORKER_FIELDS = ["prompt", "title", "agent", "kind", "cwd", "manager", "isolate", "reviewOf", "note", "pipeline", "key"];
   const scopedAllows = (scope: string, method: string, path: string, body: any): boolean => {
     if (path === "/agents" && method === "GET") return true;
     if (path === "/tasks") {
       if (method === "GET") return true; // answered with its own tasks only
       if (body.reviewOf && !hub.within(scope, String(body.reviewOf))) return false;
+      // A review is not counted against the delegation depth when the user asks for it. A worker's is.
+      if (body.reviewOf && (hub.get(String(body.reviewOf))?.depth ?? 0) + 1 > hub.getConfig().max_depth) return false;
+      // Only what delegating needs gets through. Not the agent's own options or mode, not another
+      // session to continue, not a start time, not a picture of the screen.
+      for (const field of Object.keys(body)) if (!WORKER_FIELDS.includes(field)) delete body[field];
       body.parentId = scope;
+      // Its key answers only for its own tasks, so it cannot be used to look up someone else's.
+      if (typeof body.key === "string" && body.key) body.key = `${scope}:${body.key}`;
+      // What a task that asks before it acts delegates asks too.
+      const own = hub.get(scope);
+      if (own && (own.permissions ?? hub.getConfig().agents[own.agent]?.permissions) !== "allow") body.permissions = "ask";
       return true;
     }
     const match = path.match(/^\/tasks\/([^/]+)(?:\/([\w-]+))?$/);
     if (!match) return false;
     const [, id, action] = match as unknown as [string, string, string | undefined];
-    if (action === "attach" || action === "capture") return id === scope && method === "POST";
+    if (action === "attach" || action === "capture") {
+      // A page it built, never the screen.
+      if (action === "capture") body.kind = "page";
+      return id === scope && method === "POST";
+    }
     if (!hub.within(scope, id)) return false;
     return method === "GET" ? !action || action === "wait" || action === "report" : ["message", "cancel", "pause", "unpause", "interrupt", "kill"].includes(action ?? "") && id !== scope;
   };
@@ -522,9 +544,13 @@ function serve(): void {
       port,
       idleTimeout: 255,
       maxRequestBodySize: MAX_BODY_BYTES,
-      async fetch(req) {
+      async fetch(req, listener) {
         const url = new URL(req.url);
         const path = url.pathname;
+        // Only requests addressed to this computer by its own name: a web page that points a name of
+        // its own at 127.0.0.1 (DNS rebinding) sends that name here, and is turned away.
+        const host = req.headers.get("host");
+        if (host !== `127.0.0.1:${listener.port}` && host !== `localhost:${listener.port}`) return json({ error: "misdirected" }, 421);
         if (path === "/health") return json({ ok: true, pid: process.pid, version: VERSION, busy: hub.hasActiveTasks(), autoUpdate: hub.getConfig().auto_update });
         // Workers run with broad permissions; a browser page must not be able to start one.
         // A page cannot read the token, and a cross-site request cannot set the header without a preflight we never grant.
@@ -535,7 +561,20 @@ function serve(): void {
           const body = req.method === "POST" ? ((await req.json().catch(() => ({}))) as any) ?? {} : {};
           const post = req.method === "POST";
           const taskMatch = path.match(/^\/tasks\/([^/]+)(?:\/([\w-]+))?$/);
-          if (who !== "full") {
+          if (who === "full") {
+            // The token is in a file an agent can read. What keeps agents in check is done only for
+            // Switchyard's own programs (see peer.ts), whoever holds the token.
+            const raises = path === "/tasks" && post && (body.permissions !== undefined || body.options?.mode !== undefined);
+            if ((ownerOnly(req.method, path) || raises) && !fromOwnProgram(listener.requestIP(req)?.port, listener.port ?? 0)) {
+              if (!raises) {
+                console.error(`[${stamp()}] refused ${req.method} ${path}: not from one of Switchyard's own programs`);
+                return json({ error: "Only the Switchyard app and its command line may do this." }, 403);
+              }
+              // Anyone else may start a task, but not choose how much it may do unasked.
+              delete body.permissions;
+              if (body.options) delete body.options.mode;
+            }
+          } else {
             if (!scopedAllows(who.scope, req.method, path, body)) return json({ error: "A worker's token does not allow this." }, 403);
             if (path === "/tasks" && !post) return json(hub.list().filter((task) => hub.within(who.scope, task.id) && task.id !== who.scope));
           }

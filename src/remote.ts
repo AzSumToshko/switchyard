@@ -19,7 +19,11 @@ import type { Hub } from "./hub";
 import type { Alert, Collision } from "./alerts";
 import type { Digest } from "./digest";
 import type { LiveAgent } from "./live";
-import MOBILE from "../app/mobile/mobile.html.txt";
+// The phone's page: one file with its script and styles inside, built from ui/phone by ui/build.ts
+// (bun run build:ui; installing the dependencies builds it too).
+import mobilePage from "../ui/dist/phone/index.html" with { type: "text" };
+// Imported as text it is a string; bun's types only know the other way of importing a page.
+const MOBILE = mobilePage as unknown as string;
 import SHELL from "../mobile/version.json";
 import { projectName, projectRoot } from "./roots";
 import { SHOTS_DIR, captureScreen, inside, shotPath } from "./shots";
@@ -81,13 +85,23 @@ function cliAddresses(): string[] {
   }
 }
 
+/**
+ * Whether an address may carry the phone's page: one of Tailscale's own (100.64.0.0/10) or this
+ * computer alone (127.x, for tests). Never a LAN or public address, whatever the environment says.
+ */
+export function privateAddress(address: string): boolean {
+  const parts = address.split(".").map(Number);
+  if (parts.length !== 4 || parts.some((part) => !Number.isInteger(part) || part < 0 || part > 255) || !/^[\d.]+$/.test(address)) return false;
+  return parts[0] === 127 || (parts[0] === 100 && parts[1]! >= 64 && parts[1]! <= 127);
+}
+
 let tailnet = { at: 0, found: {} as { address?: string; reason?: string } };
 /** This machine's Tailscale address, looked up at most every fifteen seconds. */
 export function tailscaleAddress(): string | undefined {
   return tailscaleState().address;
 }
 export function tailscaleState(): { address?: string; reason?: string } {
-  if (Date.now() - tailnet.at > 15_000) tailnet = { at: Date.now(), found: process.env.SWITCHYARD_TAILNET_ADDRESS ? { address: process.env.SWITCHYARD_TAILNET_ADDRESS } : findTailscale() };
+  if (Date.now() - tailnet.at > 15_000) tailnet = { at: Date.now(), found: process.env.SWITCHYARD_TAILNET_ADDRESS ? (privateAddress(process.env.SWITCHYARD_TAILNET_ADDRESS) ? { address: process.env.SWITCHYARD_TAILNET_ADDRESS } : { reason: "SWITCHYARD_TAILNET_ADDRESS is not a Tailscale address, so the phone's page is not served." }) : findTailscale() };
   return tailnet.found;
 }
 
@@ -222,7 +236,31 @@ const fileName = (path: string) => path.split(/[\\/]/).filter(Boolean).slice(-2)
 const taskRoot = (task: { projectRoot?: string; worktree?: { repo: string }; cwd: string }) => projectRoot(task.projectRoot ?? task.worktree?.repo ?? task.cwd);
 
 const ACTIVE = new Set(["queued", "scheduled", "running", "needs_approval", "paused"]);
-const HTML = { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "referrer-policy": "no-referrer", "x-frame-options": "DENY", "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data: blob:; form-action 'none'; base-uri 'none'" };
+/**
+ * The headers a page of ours is sent with. Its policy names the page's own script and style blocks
+ * by their hashes, so nothing else runs: not a script that found its way into the page, not one
+ * from anywhere else. (Style attributes stay allowed: the page sets widths and colours with them,
+ * and a style cannot run code.)
+ */
+export function pageHeaders(html: string): Record<string, string> {
+  const hashes = (tag: string) => [...html.matchAll(new RegExp(`<${tag}\\b[^>]*>([\\s\\S]*?)</${tag}>`, "g"))].map((found) => `'sha256-${createHash("sha256").update(found[1]!).digest("base64")}'`);
+  const scripts = hashes("script");
+  const styles = hashes("style");
+  const policy = [
+    "default-src 'none'",
+    `script-src ${scripts.length ? scripts.join(" ") : "'none'"}`,
+    `style-src ${styles.length ? styles.join(" ") : "'none'"}`,
+    "style-src-attr 'unsafe-inline'",
+    "connect-src 'self'",
+    "img-src 'self' data: blob:",
+    "form-action 'none'",
+    "base-uri 'none'",
+    "frame-ancestors 'none'",
+  ].join("; ");
+  return { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "referrer-policy": "no-referrer", "x-frame-options": "DENY", "x-content-type-options": "nosniff", "content-security-policy": policy };
+}
+const MOBILE_HEADERS = pageHeaders(MOBILE);
+const PAIR_HEADERS = pageHeaders(PAIR_PAGE);
 const DAY = 86_400_000;
 /** A phone's last use is written down at most this often, not on every request. */
 const SEEN_EVERY_MS = 10 * 60_000;
@@ -354,7 +392,10 @@ export class Remote {
   private expire(): void {
     const before = this.sessions.length;
     this.sessions = this.sessions.filter((session) => Date.now() - (session.lastSeen ?? session.createdAt) < this.lifetimeMs);
-    if (this.sessions.length !== before) this.save();
+    if (this.sessions.length !== before) {
+      this.save();
+      this.closeStrangers();
+    }
   }
 
   /** The paired phones, for the list on the computer. */
@@ -372,6 +413,12 @@ export class Remote {
     this.sessions = this.sessions.filter((session) => session.id !== id);
     if (this.sessions.length === before) throw new Error("That phone is not paired any more.");
     this.save();
+    this.closeStrangers();
+  }
+
+  /** Ends every open connection of a phone that is no longer paired: forgetting it takes effect at once. */
+  private closeStrangers(): void {
+    for (const stream of [...this.streams]) if (!this.sessions.some((session) => sameText(session.hash, stream.hash))) stream.close();
   }
 
   /**
@@ -845,14 +892,14 @@ export class Remote {
       if (!this.hub.get(id)) throw new Error("That task is no longer in the list.");
       const found = file ? this.hub.imageFile(id, file) : { path: shotPath(id, which as "before" | "after"), type: "image/png" };
       if (!found || !existsSync(found.path)) throw new Error("No such picture.");
-      return new Response(Bun.file(found.path), { headers: { "content-type": found.type, "cache-control": "private, max-age=86400" } });
+      return new Response(Bun.file(found.path), { headers: { "content-type": found.type, "cache-control": "private, max-age=86400", "x-content-type-options": "nosniff" } });
     }
     if (path === "/api/screen" && !post) {
       if (this.config?.remote.screen !== true) throw new Error("Seeing the screen from the phone is turned off. Turn it on on the computer: Settings, Phone.");
       const out = join(SHOTS_DIR, `screen-${Date.now().toString(36)}.jpg`);
       this.screening ??= captureScreen(out).finally(() => (this.screening = undefined));
       if (!(await this.screening) || !existsSync(out)) throw new Error("The screen could not be captured. It can only be seen while someone is signed in and the computer is not locked.");
-      return new Response(Bun.file(out), { headers: { "content-type": "image/jpeg", "cache-control": "no-store" } });
+      return new Response(Bun.file(out), { headers: { "content-type": "image/jpeg", "cache-control": "no-store", "x-content-type-options": "nosniff" } });
     }
     // ---- task reports (src/report.ts) ----
     const reportRoute = path.match(/^\/api\/tasks\/([\w-]+)\/report(?:\/(file|regenerate))?$/);
@@ -1042,6 +1089,8 @@ export class Remote {
         return { id: review.id };
       }
       if (verb === "capture") {
+        // What is on the screen may have nothing to do with the task; it leaves the computer only when that is switched on.
+        if (body.kind === "screen" && this.config?.remote.screen !== true) throw new Error("Pictures of the screen are turned off for the phone (Settings, Phone).");
         const image = await this.hub.captureFor(id, body.kind === "screen" ? "screen" : "page", typeof body.target === "string" ? short(body.target, 2000) : undefined);
         return { file: image.file };
       }
@@ -1136,6 +1185,8 @@ export class Remote {
         port: config.remote.port,
         // Some calls wait for an agent (a commit message) or for a capture; they get longer than the default.
         idleTimeout: 120,
+        // The largest thing a phone sends is a prompt; the default (128 MB) is only room for mischief.
+        maxRequestBodySize: 256 * 1024,
         fetch: async (req, server) => {
           const url = new URL(req.url);
           const post = req.method === "POST";
@@ -1146,7 +1197,7 @@ export class Remote {
           const origin = req.headers.get("origin");
           if (post && origin && origin !== url.origin) return json({ error: "forbidden" }, 403);
 
-          if (url.pathname === "/pair" && !post) return new Response(PAIR_PAGE, { headers: HTML });
+          if (url.pathname === "/pair" && !post) return new Response(PAIR_PAGE, { headers: PAIR_HEADERS });
           if (url.pathname === "/api/pair" && post) {
             const result = this.redeem(((await req.json().catch(() => ({}))) as any)?.code, deviceName(req.headers.get("user-agent") ?? "", /SwitchyardApp|; wv\)/.test(req.headers.get("user-agent") ?? "")));
             if ("error" in result) return json(result, 400);
@@ -1167,7 +1218,7 @@ export class Remote {
           // The page asks for a commit message or a capture and waits for it.
           // Stopping an agent started elsewhere first asks Windows about its processes.
           if (/\/(commit-message|capture)$|^\/api\/screen$|^\/api\/live\/stop/.test(url.pathname)) server.timeout(req, 0);
-          if (url.pathname === "/" && !post) return new Response(MOBILE, { headers: HTML });
+          if (url.pathname === "/" && !post) return new Response(MOBILE, { headers: MOBILE_HEADERS });
           if (url.pathname === "/api/events" && !post) {
             // A stream stays open for as long as the phone listens; the beat keeps it from looking idle.
             server.timeout(req, 0);

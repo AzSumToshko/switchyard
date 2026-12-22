@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-terminal-tools"
+description = "Enables the terminal_tools command without any pre-configured scope."
+commands.allow = ["terminal_tools"]
+
+[[permission]]
+identifier = "deny-terminal-tools"
+description = "Denies the terminal_tools command without any pre-configured scope."
+commands.deny = ["terminal_tools"]

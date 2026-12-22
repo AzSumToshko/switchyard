@@ -235,7 +235,7 @@ textarea.mono { font: 12px/20px var(--mono); }
 .sidebar { background: var(--canvas); border-right: 1px solid var(--line); display: flex; flex-direction: column; padding: 12px; min-height: 0; overflow-y: auto; }
 .sidebar nav { display: flex; flex-direction: column; gap: 2px; }
 .brand { display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 8px; margin-bottom: 12px; font: 600 14px/20px var(--display); letter-spacing: -0.01em; }
-.brand .logo { width: 20px; height: 20px; background: var(--text); -webkit-mask: url("img/logo.svg") center / contain no-repeat; mask: url("img/logo.svg") center / contain no-repeat; flex: none; }
+.brand .logo { width: 20px; height: 20px; background: var(--text); -webkit-mask: url("../assets/img/logo.svg") center / contain no-repeat; mask: url("../assets/img/logo.svg") center / contain no-repeat; flex: none; }
 .nav-item { display: flex; align-items: center; gap: 8px; width: 100%; height: var(--control-h); padding: 0 8px; border: none; border-radius: var(--r-control); background: transparent; color: var(--text-2); justify-content: flex-start; }
 .nav-item:hover:not(.on) { background: var(--surface-3); color: var(--text); }
 .nav-item.on { background: var(--surface-3); color: var(--text); font-weight: 600; }
@@ -914,3 +914,6 @@ button.flip .icon { transform: rotate(180deg); }
 .version-log-line .mono { font-size: 11px; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text-2); }
 .version-log-line.is-error > span:last-child { color: var(--bad); }
 .version-log-line.is-ok > span:last-child { color: var(--ok); }
+
+/* Part A (Tasks page): React draws the main window into #root, which must not be a box of its own, or .app loses the window's height and nothing scrolls. */
+#root { display: contents; }
