@@ -11,6 +11,8 @@ export interface LogEntry {
   /** Tool call id, so later status updates can rewrite the same entry. */
   toolId?: string;
   status?: string;
+  /** For a command the agent runs: the whole command, so what a task is waiting on can be named. */
+  detail?: string;
 }
 
 export interface PendingPermission {

@@ -29,6 +29,7 @@ import type { Plan, StepDraft } from "./plans";
 import type { Schedule } from "./schedules";
 import type { Task } from "./types";
 import type { UsageSnapshot } from "./usage";
+import type { Wait } from "./waits";
 
 const SESSIONS_PATH = join(HOME, "remote.json");
 const CODE_TTL_MS = 10 * 60_000;
@@ -184,6 +185,15 @@ export interface RemoteSources {
   notifyTest?: () => Promise<boolean>;
   /** Past conversations with agents that match the words given. */
   sessions?: (query: string) => { id: string; provider: string; title: string; project: string; turns: number; lastAt: number; match?: string }[];
+  // ---- stopping and dismissing agents Switchyard did not start ----
+  /** Ends a session started elsewhere (a sub-agent: its session), after making sure the process is that session's own. */
+  stopOutside?: (id: string) => Promise<{ stopped: true; id: string; session: string }>;
+  /** Ends one command a session started elsewhere is running. */
+  stopWait?: (id: string, waitId: string) => Promise<{ stopped: number }>;
+  /** Takes a waiting session off the map until it is busy again, or puts it back. */
+  dismissOutside?: (id: string, on: boolean) => unknown;
+  /** What one of Switchyard's tasks is waiting on. */
+  taskWaits?: (id: string) => Wait[];
 }
 
 const DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
@@ -698,6 +708,8 @@ export class Remote {
         paused: t.status === "paused", images: t.images?.length ?? 0, review: t.pipeline ? t.pipeline.state : undefined,
         startedAt: t.startedAt, lastAt: this.hub.get(t.id)?.log.at(-1)?.t, tokens: t.usage?.totalTokens, isolated: Boolean(t.worktree), planId: t.planId,
         files: t.filesChanged.slice(-6).map(fileName),
+        // What it is waiting on: a command, the project's check, the reviewer.
+        waits: ACTIVE.has(t.status) ? this.sources.taskWaits?.(t.id) : undefined,
       }));
       const agents = this.hub.agents().filter((agent) => agent.enabled);
       const app = androidApp();
@@ -711,6 +723,10 @@ export class Remote {
           waitingFor: agent.state === "waiting" && live.some((other) => other.parentId === agent.id && other.state === "working"),
           // A conversation that is not working right now can be carried on from here, in the same session.
           canContinue: agent.kind === "session" && agent.state !== "working" && (agent.provider === "claude" || agent.provider === "codex"),
+          // What it is waiting on, and whether it (or, for a sub-agent, its session) can be stopped from here.
+          waits: agent.waits?.map((wait) => ({ ...wait, detail: wait.detail ? short(wait.detail, 600) : undefined })),
+          canStop: agent.provider === "claude" ? Boolean(agent.pid) : agent.source === "terminal",
+          canDismiss: agent.kind === "session" && (agent.state === "waiting" || agent.state === "limited"),
         })),
         usage: this.sources.usage().map((u) => ({ provider: u.provider, status: u.status, windows: u.windows.map((w) => ({ label: w.label, used: w.used, resetsAt: w.resetsAt, exhaustsAt: w.exhaustsAt })) })),
         alerts: this.sources.alerts(),
@@ -845,6 +861,8 @@ export class Remote {
         canReview: t.status === "done" && (!t.worktree || t.worktree.state !== "discarded"),
         canCommit: FINISHED.has(t.status) && t.worktree?.state !== "active" && t.worktree?.state !== "discarded" && !t.committed && (t.filesChanged.length > 0 || Boolean(t.worktree?.files?.length)),
         canCapture: open,
+        // What it is waiting on right now: a command, the project's check, its reviewer.
+        waits: ACTIVE.has(t.status) ? this.sources.taskWaits?.(t.id)?.map((wait) => ({ ...wait, detail: wait.detail ? short(wait.detail, 600) : undefined })) : undefined,
       };
     }
     if (path === "/api/live/resume" && post) {
@@ -856,6 +874,19 @@ export class Remote {
       const message = short(body.message, 20_000).trim();
       if (!message) throw new Error("Write what it should do next.");
       return { id: this.sources.continueOutside(String(body.id ?? ""), message).id };
+    }
+    // ---- stopping and dismissing agents Switchyard did not start ----
+    if (path === "/api/live/stop" && post) {
+      if (!this.sources.stopOutside) throw new Error("Not available.");
+      return this.sources.stopOutside(short(body.id, 300));
+    }
+    if (path === "/api/live/stop-wait" && post) {
+      if (!this.sources.stopWait) throw new Error("Not available.");
+      return this.sources.stopWait(short(body.id, 300), short(body.waitId, 300));
+    }
+    if ((path === "/api/live/dismiss" || path === "/api/live/undismiss") && post) {
+      if (!this.sources.dismissOutside) throw new Error("Not available.");
+      return this.sources.dismissOutside(short(body.id, 300), path === "/api/live/dismiss");
     }
     if (path === "/api/watch" && post) {
       if (!this.sources.setWatch) throw new Error("Not available.");
@@ -1058,7 +1089,8 @@ export class Remote {
             return json({ error: "unauthorized" }, 401);
           }
           // The page asks for a commit message or a capture and waits for it.
-          if (/\/(commit-message|capture)$|^\/api\/screen$/.test(url.pathname)) server.timeout(req, 0);
+          // Stopping an agent started elsewhere first asks Windows about its processes.
+          if (/\/(commit-message|capture)$|^\/api\/screen$|^\/api\/live\/stop/.test(url.pathname)) server.timeout(req, 0);
           if (url.pathname === "/" && !post) return new Response(MOBILE, { headers: HTML });
           if (url.pathname === "/api/events" && !post) {
             // A stream stays open for as long as the phone listens; the beat keeps it from looking idle.

@@ -152,6 +152,9 @@ button.quiet{border-color:transparent;background:none;color:var(--muted)}
 .folder svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;flex:none;color:var(--muted)}
 pre.detail{background:var(--press);border-radius:8px;padding:8px 10px;margin-top:8px;font-size:13px;max-height:200px;overflow:auto}
 .step .num{flex:none;width:24px;height:24px;border-radius:12px;background:var(--line);color:var(--text);font-size:12px;font-weight:600;display:flex;align-items:center;justify-content:center;margin-top:2px}
+/* what an agent waits on: the kind, what it is, how long, and the whole command */
+.wait .tag{margin-top:3px;width:76px;box-sizing:border-box;text-align:center}
+.wait .btns{margin-top:8px}.wait .b{flex:none;min-width:144px}
 </style>
 </head>
 <body>
@@ -529,6 +532,11 @@ function nodeMenu(n) {
       : { label: "Tell me when it stops", tone: "go", run: () => act("POST", "/watch", { id: a.id, on: true }, "You will be told when it stops") });
     if (a.canContinue) items.push({ label: "Tell it what to do next", run: () => { open = { kind: "live", id: a.id }; render(); } });
     items.push({ label: "Open", run: () => { open = { kind: "live", id: a.id }; render(); } });
+    // Stopping and dismissing an agent Switchyard did not start.
+    if (a.canStop && a.state !== "done") items.push(a.kind === "subagent"
+      ? { label: "Stop its session", tone: "no", run: () => ask("Stop the session that started it? A sub-agent cannot be stopped on its own. Its session, all its agents and their commands end. The conversation is kept.", "Stop session", () => act("POST", "/live/stop", { id: a.id }, "Session stopped")) }
+      : { label: "Stop session", tone: "no", run: () => ask("Stop this session? Its process, its sub-agents and every command it runs end. The conversation is kept and can be resumed.", "Stop session", () => act("POST", "/live/stop", { id: a.id }, "Session stopped")) });
+    if (a.canDismiss) items.push({ label: "Dismiss", run: () => ask("Dismiss this session? It leaves the map until it is busy again. It keeps running where it is.", "Dismiss", () => act("POST", "/live/dismiss", { id: a.id }, "Dismissed"), "go") });
   } else if (n.schedule) {
     items.push({ label: "Run it now", tone: "go", run: () => act("POST", `/schedules/${n.schedule.id}/run`, {}, "Started") }, { label: "Open schedules", run: () => { moreTab = "schedules"; go("more"); } });
   } else if (n.plan) {
@@ -541,18 +549,21 @@ function nodeMenu(n) {
 function mapCard(n, pinned) {
   const now = Date.now();
   const items = nodeMenu(n);
-  const quiet = n.busy && n.lastAt && now - n.lastAt > QUIET_MS && !n.plan;
+  // An agent waiting on a long command writes nothing, but it is not stuck.
+  const quiet = n.busy && n.lastAt && now - n.lastAt > QUIET_MS && !n.plan && !firstWait(n.live || n.task);
   const time = n.ghost || n.past ? "" : quiet ? "quiet " + span(now - n.lastAt) : n.busy && n.startedAt ? span(now - n.startedAt) : n.live && !n.busy && n.lastAt ? ago(n.lastAt) : "";
   const soon = n.busy && n.provider ? limitSoon(n.provider) : 0;
   const files = n.files.length ? n.files.length + (n.files.length === 1 ? " file" : " files") : "";
+  const waiting = n.ghost || n.past ? null : firstWait(n.live || n.task);
   const first = items.find((item) => item.label === "Open" || item.label === "Review and apply" || item.label === "Open the plan") || items[0];
   const card = el("div", { class: "card tap map" + (n.needs ? " attn" : "") + (n.ghost ? " ghost" : "") + (n.past ? " past" : ""), role: "button", tabindex: 0, onclick: () => first && first.run() },
     el("div", { class: "row" }, n.provider ? who(n.provider) : el("span", { class: "who line" }, svg(n.schedule ? ICONS.clock : ICONS.plan)),
       el("div", { class: "grow" },
         el("div", { class: "t one" }, n.title),
         el("div", { class: "m one" }, [pinned ? n.project : "", n.tag, n.line].filter(Boolean).join(" · ")),
-        time || files || n.copy || soon || n.watched ? el("div", { class: "meta" },
-          time ? el("span", { class: quiet ? "warn" : "" }, time) : null, files ? el("span", null, files) : null, n.copy ? el("span", { title: "Works in its own copy of the project" }, "own copy") : null,
+        time || files || n.copy || soon || n.watched || waiting ? el("div", { class: "meta" },
+          time ? el("span", { class: quiet ? "warn" : "" }, time) : null,
+          waiting ? el("span", { title: waiting.detail || waiting.label }, waiting.label + " · " + lasted(now - waiting.since)) : null, files ? el("span", null, files) : null, n.copy ? el("span", { title: "Works in its own copy of the project" }, "own copy") : null,
           soon ? el("span", { class: "warn" }, "limit in " + span(soon)) : null, n.watched ? el("span", { class: "bell", title: "You will be told when it stops" }, svg(ICONS.bell), "watching") : null) : null,
         n.clash ? el("div", { class: "m bad" }, n.clash) : null),
       el("span", { class: "dot " + n.tone })),
@@ -731,6 +742,7 @@ function taskSheet() {
       el("span", { class: "dot " + taskTone(t) })),
       paused ? el("div", { class: "m", style: { marginTop: "8px" } }, "Its session is kept. Resume it as it was, or with a message saying what to do differently.") : null),
     t.pendingPermission ? approval(t.id, t.pendingPermission) : null,
+    waitList(t.waits, null),
     t.canResume ? el("div", { class: "card attn" }, el("div", { class: "t" }, cap(t.agent) + " ran out of quota before it finished"), el("div", { class: "m" }, "Continue it in the same session. If the limit has not reset yet, it waits and continues by itself.")) : null,
     t.error ? el("div", { class: "card" }, el("div", { class: "t bad" }, "Error"), el("div", { class: "m" }, t.error)) : null,
     t.pipeline ? el("div", { class: "card" }, el("div", { class: "t" }, "Reviewed by " + t.pipeline.reviewer), el("div", { class: "m" }, "Round " + t.pipeline.round + " of " + t.pipeline.maxRounds + " · " + t.pipeline.state + (t.pipeline.note ? " · " + t.pipeline.note : ""))) : null,
@@ -890,6 +902,36 @@ function foldersSheet() {
   ], f.path ? el("button", { class: "b go", onclick: () => { draft.folder = { path: f.path, name: f.name }; draft.cwd = f.path; open = null; render(true); } }, "Work in " + f.name) : null, back);
 }
 
+// ---- what an agent waits on, and stopping agents Switchyard did not start ----
+const WAIT_KIND = { test: "Tests", build: "Build", lint: "Lint", typecheck: "Types", install: "Install", command: "Command", web: "Web", tool: "Tool", wait: "Waiting", check: "Check" };
+const lasted = (ms) => (ms < 60000 ? Math.max(1, Math.round(ms / 1000)) + " s" : span(ms));
+/** The first thing it waits on in the foreground, for the line on its map card. */
+const firstWait = (item) => (item && item.waits ? item.waits.find((w) => !w.background) : null);
+/** The commands, checks and tools an agent waits on, each with how long it has run. A command an
+ *  agent outside Switchyard runs can be stopped on its own; the agent carries on and sees it fail. */
+function waitList(waits, agent) {
+  if (!waits || !waits.length) return null;
+  const now = Date.now();
+  const stoppable = (w) => agent && agent.canStop && w.detail && !["web", "tool", "wait"].includes(w.kind);
+  return [el("h2", null, "Waiting on"), el("div", { class: "card" }, waits.map((w) => el("div", { class: "step top wait" },
+    el("span", { class: "tag" }, WAIT_KIND[w.kind] || "Command"),
+    el("div", { class: "grow" },
+      el("div", { class: "t" }, w.label),
+      el("div", { class: "m" }, [lasted(now - w.since), w.background ? "in the background" : ""].filter(Boolean).join(" · ")),
+      w.detail && w.detail !== w.label ? el("pre", { class: "detail" }, w.detail) : null,
+      stoppable(w) ? el("div", { class: "btns" }, el("button", { class: "b no", onclick: () => ask("Stop this command? Only the command ends; the agent carries on and sees it fail.", "Stop command", () => act("POST", "/live/stop-wait", { id: agent.id, waitId: w.id }, "Command stopped")) }, "Stop command")) : null))))];
+}
+/** Stop and Dismiss for an agent Switchyard did not start. A sub-agent has no process of its own,
+ *  so stopping it stops the session that started it, and the button says so. */
+function outsideControls(a) {
+  const out = [];
+  if (a.canStop && a.state !== "done") out.push(a.kind === "subagent"
+    ? el("button", { class: "b no", onclick: () => ask("Stop the session that started it? A sub-agent cannot be stopped on its own. Its session, all its agents and their commands end. The conversation is kept.", "Stop session", () => act("POST", "/live/stop", { id: a.id }, "Session stopped")) }, "Stop its session")
+    : el("button", { class: "b no", onclick: () => ask("Stop this session? Its process, its sub-agents and every command it runs end. The conversation is kept and can be resumed.", "Stop session", () => act("POST", "/live/stop", { id: a.id }, "Session stopped")) }, "Stop session"));
+  if (a.canDismiss) out.push(el("button", { class: "b", onclick: () => ask("Dismiss this session? It leaves the map until it is busy again. It keeps running where it is.", "Dismiss", () => act("POST", "/live/dismiss", { id: a.id }, "Dismissed").then((done) => { if (done !== undefined) { open = null; render(); } }), "go") }, "Dismiss"));
+  return out;
+}
+
 function liveSheet() {
   const a = state.live.find((x) => x.id === open.id);
   if (!a) { open = null; return null; }
@@ -903,9 +945,10 @@ function liveSheet() {
         el("div", { class: "m", style: { margin: "8px 4px 0" } }, "Close it where it runs first (Zed or the terminal), or both will write to the same conversation."),
         el("div", { class: "btns" }, el("button", { class: "b go", onclick: async () => { const text = written("live" + a.id); if (!text) return; const made = await act("POST", "/live/continue", { id: a.id, message: text }, "It carries on as a task"); if (made && made.id) { compose["live" + a.id] = ""; openTask(made.id); } } }, "Continue the conversation"))]
       : el("div", { class: "m", style: { margin: "4px 4px 12px" } }, a.state === "working" ? "This agent was not started by Switchyard. While it works it can be watched here; once it stops you can tell it what to do next." : "This agent was not started by Switchyard, so it can be watched here."),
+    waitList(a.waits, a),
     el("div", { class: "card" }, fact("Project", a.project), fact("Doing", a.activity), fact("Used", tokens(a.tokens)), fact("Last active", ago(a.lastAt))),
     kids.length ? [el("h2", null, "Agents it started"), kids.map((k) => liveCard(k))] : null,
-  ], a.state === "limited" ? el("button", { class: "b go", onclick: async () => { const made = await act("POST", "/live/resume", { id: a.id }, "It will continue as a task"); if (made?.id) openTask(made.id); } }, "Continue it from here") : null);
+  ], [outsideControls(a), a.state === "limited" ? el("button", { class: "b go", onclick: async () => { const made = await act("POST", "/live/resume", { id: a.id }, "It will continue as a task"); if (made?.id) openTask(made.id); } }, "Continue it from here") : null]);
 }
 
 // ---- plans ----
