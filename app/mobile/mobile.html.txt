@@ -421,7 +421,7 @@ const SOON_MS = 45 * 60000;
 const clock = (time) => new Date(time).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 /** How long until an agent's limit runs out at this pace, when that is soon. */
 function limitSoon(provider) {
-  const u = state.usage.find((x) => x.provider === provider && x.status === "ok");
+  const u = state.usage.find((x) => x.provider === provider && (x.status === "ok" || x.status === "estimated"));
   const ends = (u ? u.windows : []).map((w) => w.exhaustsAt).filter((at) => at && at > Date.now() && at - Date.now() < SOON_MS);
   return ends.length ? Math.min(...ends) - Date.now() : 0;
 }
@@ -570,7 +570,7 @@ function mapView() {
   const chip = (label, on, click) => el("button", { class: "chip" + (on ? " on" : ""), "aria-pressed": String(on), onclick: () => { click(); render(true); } }, label);
   const out = [];
   // How much of each agent's limit is left, where it matters: next to the agents using it.
-  const limits = state.usage.filter((u) => u.windows.length && (u.status === "ok" || u.status === "stale"));
+  const limits = state.usage.filter((u) => u.windows.length && (u.status === "ok" || u.status === "estimated" || u.status === "stale"));
   if (limits.length) out.push(el("div", { class: "limits", role: "button", tabindex: 0, "aria-label": "Usage", onclick: () => go("usage") }, limits.map((u) => {
     const worst = [...u.windows].sort((a, b) => b.used - a.used)[0];
     const soon = limitSoon(u.provider);
@@ -1003,7 +1003,7 @@ function usageView() {
   const list = state.usage.filter((u) => u.windows.length);
   if (!list.length) return el("div", { class: "empty" }, "No usage readings yet.");
   return list.map((u) => el("div", { class: "card", style: { padding: "16px" } },
-    el("div", { class: "row" }, who(u.provider), el("div", { class: "grow t" }, cap(u.provider)), u.status === "ok" ? null : el("span", { class: "tag" }, "last known reading")),
+    el("div", { class: "row" }, who(u.provider), el("div", { class: "grow t" }, cap(u.provider)), u.status === "ok" ? null : el("span", { class: "tag" }, u.status === "estimated" ? "estimated" : "last known reading")),
     u.windows.map((w) => { const pct = Math.round(w.used * 100); return el("div", { style: { marginTop: "16px" } },
       el("div", { class: "row" }, el("span", { class: "grow m" }, w.label), el("b", null, pct + "%")),
       el("div", { class: "bar " + (w.used >= 0.9 ? "bad" : w.used >= 0.75 ? "warn" : "") }, el("i", { style: { width: Math.min(100, pct) + "%" } })),

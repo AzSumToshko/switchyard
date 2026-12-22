@@ -294,6 +294,10 @@ function formatTokens(count) {
 }
 
 const percent = (used) => Math.round(used * 100);
+/** A usage reading that is current: read just now, or carried forward from one with what this computer used since. */
+const usageLive = (snapshot) => snapshot.status === "ok" || snapshot.status === "estimated";
+/** Says, in a tooltip, that a limit's value is an estimate. */
+const ESTIMATE_NOTE = "Estimated: the last reading plus what this computer used since. Use on other devices shows at the next reading.";
 const level = (used) => (used >= 0.9 ? "bad" : used >= 0.75 ? "warn" : "");
 
 /**

@@ -862,7 +862,7 @@ function drawMapBar(model, everything, needing) {
   $("map-count").textContent = everything.length ? `${busy} working${outside ? ` · ${outside} started outside Switchyard` : ""}` : "";
 
   const now = Date.now();
-  fill($("map-usage"), (state.usage ?? []).filter((u) => (u.status === "ok" || u.status === "stale") && u.windows.length).map((u) => {
+  fill($("map-usage"), (state.usage ?? []).filter((u) => (u.status === "ok" || u.status === "estimated" || u.status === "stale") && u.windows.length).map((u) => {
     const worst = [...u.windows].sort((a, b) => b.used - a.used)[0];
     const soon = limitSoon(u.provider, now);
     return h("div", { class: `map-limit ${u.status === "stale" ? "is-stale" : ""} ${soon ? "warn" : ""}`, role: "button", tabindex: 0, onclick: () => setView("usage"),

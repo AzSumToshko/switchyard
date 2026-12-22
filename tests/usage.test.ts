@@ -118,3 +118,110 @@ describe("refreshing on a schedule", () => {
     expect(calls()).toBe(2);
   });
 });
+
+describe("between readings", () => {
+  const { UsageService } = require("../src/usage") as typeof import("../src/usage");
+  const resetsAt = Date.now() + 3_600_000;
+  const at = (used: number) => [{ id: "session", label: "Session (5h)", used, resetsAt }];
+  const make = () => {
+    let used = 0.1;
+    let fail = false;
+    let counter = 0;
+    const service = new UsageService(() => 1, { claude: async () => { if (fail) throw new Error("rate limited"); return { windows: at(used) }; } }, () => true, { claude: async () => counter });
+    const tick = async () => { (service as any).nextDue = {}; await (service as any).tick(); };
+    const quiet = () => (service as any).estimate("claude") as Promise<boolean>;
+    return { service, tick, quiet, set: (u: number, c: number) => { used = u; counter = c; }, use: (c: number) => { counter = c; }, fail: (on: boolean) => { fail = on; } };
+  };
+
+  test("the limit follows local use once a rate has been learned, and a reading corrects it", async () => {
+    const s = make();
+    await s.tick(); // 10% at 0
+    s.set(0.2, 1000);
+    await s.tick(); // learns 0.1 per 1000
+    s.use(1500);
+    expect(await s.quiet()).toBe(true);
+    expect(s.service.all()[0]!.windows[0]).toMatchObject({ estimated: true });
+    expect(s.service.all()[0]!.windows[0]!.used).toBeCloseTo(0.25, 5);
+    expect(s.service.all()[0]!.status).toBe("ok");
+    s.set(0.22, 1500);
+    await s.tick();
+    expect(s.service.all()[0]!.windows[0]).toMatchObject({ used: 0.22 });
+    expect(s.service.all()[0]!.windows[0]!.estimated).toBeUndefined();
+  });
+
+  test("a provider that asks for a pause is shown as estimated, not as old", async () => {
+    const s = make();
+    await s.tick();
+    s.set(0.2, 1000);
+    await s.tick();
+    s.fail(true);
+    s.use(2000);
+    await s.tick(); // the failed read marks it old
+    expect(s.service.all()[0]!.status).toBe("stale");
+    await s.quiet();
+    expect(s.service.all()[0]!.status).toBe("estimated");
+    expect(s.service.all()[0]!.windows[0]!.used).toBeCloseTo(0.3, 5);
+  });
+
+  test("small rises teach nothing, and nothing is guessed without a rate", async () => {
+    const s = make();
+    await s.tick();
+    s.set(0.11, 1000);
+    await s.tick();
+    s.use(5000);
+    await s.quiet();
+    expect(s.service.all()[0]!.windows[0]).toMatchObject({ used: 0.11 });
+    expect(s.service.all()[0]!.windows[0]!.estimated).toBeUndefined();
+  });
+
+  test("a window that reset starts learning again", async () => {
+    const s = make();
+    await s.tick();
+    s.set(0.5, 1000);
+    await s.tick(); // 0.4 per 1000
+    s.set(0.02, 2000); // went down: reset
+    await s.tick();
+    s.set(0.12, 4000); // 0.1 per 2000 since the reset
+    await s.tick();
+    const rate = (s.service as any).rates["claude|session"];
+    expect(rate).toBeCloseTo(0.0004 * 0.5 + 0.00005 * 0.5, 10);
+  });
+});
+
+describe("local Claude use", () => {
+  const { ClaudeActivity, weighOf } = require("../src/activity") as typeof import("../src/activity");
+  const { mkdtempSync, mkdirSync, appendFileSync, writeFileSync } = require("node:fs") as typeof import("node:fs");
+  const { join } = require("node:path") as typeof import("node:path");
+  const { tmpdir } = require("node:os") as typeof import("node:os");
+  const answer = (id: string, output: number, model = "claude-sonnet-5-5") => JSON.stringify({ type: "assistant", message: { id, model, usage: { input_tokens: 10, output_tokens: output } } }) + "\n";
+
+  test("weighs output and bigger models more", () => {
+    expect(weighOf({ input_tokens: 100 }, "claude-sonnet")).toBe(100);
+    expect(weighOf({ output_tokens: 100 }, "claude-sonnet")).toBe(500);
+    expect(weighOf({ input_tokens: 300 }, "claude-haiku")).toBeCloseTo(100);
+    expect(weighOf(undefined, "x")).toBe(0);
+  });
+
+  test("counts only what is added after it started, once per answer, in sessions and sub-agents", async () => {
+    const root = mkdtempSync(join(tmpdir(), "sy-activity-"));
+    const project = join(root, "proj");
+    mkdirSync(join(project, "s1", "subagents"), { recursive: true });
+    writeFileSync(join(project, "s1.jsonl"), answer("old", 1000)); // before the start: not counted
+    const activity = new ClaudeActivity(root, Date.now() + 1); // files above were born before
+    (activity as any).lastLook = 0;
+    expect(await activity.counter()).toBe(0);
+    appendFileSync(join(project, "s1.jsonl"), answer("a", 10) + answer("a", 20)); // same answer, extended
+    writeFileSync(join(project, "s1", "subagents", "agent-x.jsonl"), answer("b", 2));
+    (activity as any).lastLook = 0;
+    const total = await activity.counter();
+    // The sub-agent log was created after the start, so it counts from its beginning.
+    expect(total).toBe(10 + 5 * 20 + 10 + 5 * 2);
+    // A line still being written is left for later.
+    appendFileSync(join(project, "s1.jsonl"), answer("c", 1).trimEnd());
+    (activity as any).lastLook = 0;
+    expect(await activity.counter()).toBe(total);
+    appendFileSync(join(project, "s1.jsonl"), "\n");
+    (activity as any).lastLook = 0;
+    expect(await activity.counter()).toBe(total + 15);
+  });
+});

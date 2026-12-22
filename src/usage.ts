@@ -7,6 +7,7 @@ import { writeJson } from "./store";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { HOME } from "./config";
+import { ClaudeActivity } from "./activity";
 
 export interface LimitWindow {
   id: string;
@@ -19,6 +20,8 @@ export interface LimitWindow {
   windowMs?: number;
   /** When the limit would be reached at the recent pace, if that is before it resets. */
   exhaustsAt?: number;
+  /** The value is the last reading plus what this computer used since, not a reading of its own. */
+  estimated?: boolean;
 }
 
 /** The pace is measured over this long. */
@@ -44,21 +47,32 @@ export function forecast(samples: { at: number; used: number }[], now: number, r
 
 export interface UsageSnapshot {
   provider: string;
-  /** absent = the tool is not installed or has never signed in. */
-  status: "ok" | "stale" | "needsAuth" | "error" | "absent" | "off";
+  /**
+   * absent = the tool is not installed or has never signed in. estimated = the provider cannot be
+   * asked right now (it asked for a pause), and the last reading is carried forward with what this
+   * computer used since.
+   */
+  status: "ok" | "estimated" | "stale" | "needsAuth" | "error" | "absent" | "off";
   windows: LimitWindow[];
   plan?: string;
   fetchedAt: number;
   note: string;
+  /** When the estimate was last brought up to date. */
+  estimatedAt?: number;
 }
 
 const STORE_PATH = join(HOME, "usage.json");
+/** What a unit of local use costs of each limit, learned from the readings. Kept across restarts. */
+const RATES_PATH = join(HOME, "usage-rates.json");
+/** A rate is learned only from a rise at least this big, so whole-percent readings are not too coarse to say anything. */
+const LEARN_MIN_RISE = 0.02;
 /** How often the service looks whether a reading is due. */
 const TICK_MS = 5000;
 /** A gap this long between two looks means the computer was asleep. */
 const WAKE_GAP_MS = 60_000;
 const BACKOFF_BASE_MS = 60_000;
-const BACKOFF_CAP_MS = 900_000;
+/** The longest pause taken on our own; a provider that names a longer one still gets it. */
+const BACKOFF_CAP_MS = 300_000;
 
 class NeedsAuth extends Error {}
 class RateLimited extends Error {
@@ -263,6 +277,16 @@ async function readCursor(): Promise<Reading | undefined> {
 // ---- service ----
 
 const READERS: Record<string, () => Promise<Reading | undefined>> = { claude: readClaude, codex: readCodex, cursor: readCursor };
+const claudeActivity = new ClaudeActivity();
+/** Codex's and Cursor's readings can be taken often, so only Claude's are carried forward between them. */
+const ACTIVITY: Record<string, () => Promise<number | undefined>> = { claude: () => claudeActivity.counter() };
+
+function readRates(): Record<string, number> {
+  const stored = readJson(RATES_PATH);
+  const rates: Record<string, number> = {};
+  for (const [key, value] of Object.entries(stored ?? {})) if (typeof value === "number" && Number.isFinite(value) && value > 0) rates[key] = value;
+  return rates;
+}
 const AUTH_HINTS: Record<string, string> = {
   claude: "Login expired; run any claude command to refresh it.",
   codex: "Login expired; run codex once to refresh it.",
@@ -280,6 +304,12 @@ export class UsageService {
   /** Called when a limit is on course to run out soon. Once per window and reset. */
   onForecast: (provider: string, window: LimitWindow) => void = () => {};
   private warned = new Set<string>();
+  /** The last reading per provider, with the local use counted at that moment. Estimates start from it. */
+  private anchors: Record<string, { counter: number; windows: LimitWindow[] }> = {};
+  /** Where learning a rate starts from: a reading and the use counted then, per provider and window. */
+  private learnFrom: Record<string, { counter: number; used: number; resetsAt?: number }> = {};
+  private rates: Record<string, number> = {};
+  private activity: Record<string, () => Promise<number | undefined>>;
 
   /** `intervalMs` says how long a reading stays fresh; it is asked each time, so a changed setting applies at once. */
   constructor(
@@ -288,7 +318,11 @@ export class UsageService {
     private readers: Record<string, () => Promise<Reading | undefined>> = READERS,
     /** Whether the user allowed the limits to be read. Asked each time, so the setting applies at once. */
     private enabled: () => boolean = () => true,
+    /** Local use per provider, a counter that only grows. Without one, a provider is never estimated. */
+    activity?: Record<string, () => Promise<number | undefined>>,
   ) {
+    this.activity = activity ?? (readers === READERS ? ACTIVITY : {});
+    if (readers === READERS) this.rates = readRates();
     const stored = (() => {
       try {
         return readJson(STORE_PATH) as Record<string, UsageSnapshot> | undefined;
@@ -302,6 +336,11 @@ export class UsageService {
       this.snapshots[provider] = previous?.windows?.length
         ? { ...previous, status: "stale" }
         : { provider, status: "absent", windows: [], fetchedAt: 0, note: "" };
+      // A reading from just before a restart is a fair start for estimates: local use is counted from
+      // this start on. An older one may have missed too much and waits for a new reading.
+      if (readers === READERS && previous?.windows?.length && this.activity[provider] && Date.now() - previous.fetchedAt < 15 * 60_000) {
+        this.anchors[provider] = { counter: 0, windows: previous.windows.map((window) => ({ ...window, estimated: undefined })) };
+      }
     }
   }
 
@@ -341,8 +380,10 @@ export class UsageService {
       return;
     }
     const due = Object.keys(this.readers).filter((provider) => Date.now() >= (this.nextDue[provider] ?? 0) || this.snapshots[provider]!.status === "off");
-    if (!due.length) return;
     await Promise.all(due.map((provider) => this.read(provider)));
+    // Between readings, the limits move with what this computer uses.
+    const moved = (await Promise.all(Object.keys(this.readers).filter((provider) => !due.includes(provider)).map((provider) => this.estimate(provider).catch(() => false)))).some(Boolean);
+    if (!due.length && !moved) return;
     try {
       writeJson(STORE_PATH, this.snapshots, { pretty: true });
     } catch {
@@ -373,6 +414,73 @@ export class UsageService {
     }
   }
 
+  /** Ties a fresh reading to the local use counted now, and learns from how far each limit moved since the last such point. */
+  private async anchor(provider: string, windows: LimitWindow[]): Promise<void> {
+    const counter = await this.activity[provider]?.();
+    if (counter === undefined) {
+      delete this.anchors[provider];
+      return;
+    }
+    this.anchors[provider] = { counter, windows: windows.map((window) => ({ ...window })) };
+    let learned = false;
+    for (const window of windows) {
+      const key = `${provider}|${window.id}`;
+      const from = this.learnFrom[key];
+      const sameCycle = from && Math.abs((from.resetsAt ?? 0) - (window.resetsAt ?? 0)) < 120_000;
+      if (!from || !sameCycle || window.used < from.used) {
+        // First reading, or the window reset: start over from here.
+        this.learnFrom[key] = { counter, used: window.used, resetsAt: window.resetsAt };
+        continue;
+      }
+      const spent = counter - from.counter;
+      const rise = window.used - from.used;
+      if (rise < LEARN_MIN_RISE || spent <= 0) continue;
+      const sample = rise / spent;
+      const known = this.rates[key];
+      this.rates[key] = known ? known * 0.5 + sample * 0.5 : sample;
+      this.learnFrom[key] = { counter, used: window.used, resetsAt: window.resetsAt };
+      learned = true;
+    }
+    if (learned) {
+      try {
+        writeJson(RATES_PATH, this.rates, { pretty: true });
+      } catch {
+        // learning again after a restart is only slower
+      }
+    }
+  }
+
+  /**
+   * Carries the last reading forward with what was used since. Returns whether anything shown changed.
+   * A provider that cannot be asked right now (it asked for a pause, or the network failed) is shown
+   * as estimated rather than old, because with no local use since, the last reading is still right.
+   */
+  private async estimate(provider: string): Promise<boolean> {
+    const anchor = this.anchors[provider];
+    const snapshot = this.snapshots[provider]!;
+    if (!anchor || !["ok", "stale", "estimated"].includes(snapshot.status)) return false;
+    const counter = await this.activity[provider]?.();
+    if (counter === undefined) return false;
+    const now = Date.now();
+    const spent = Math.max(0, counter - anchor.counter);
+    let changed = false;
+    const windows = anchor.windows.map((window) => {
+      const rate = this.rates[`${provider}|${window.id}`];
+      // After its reset the window starts again from zero, which only a new reading can say.
+      if (!spent || !rate || (window.resetsAt && now >= window.resetsAt)) return window;
+      const used = Math.min(1, window.used + rate * spent);
+      if (used === window.used) return window;
+      changed = true;
+      return { ...window, used, estimated: true };
+    });
+    const before = snapshot.windows.map((window) => window.used).join();
+    const after = windows.map((window) => window.used).join();
+    const status = snapshot.status === "stale" ? "estimated" : snapshot.status;
+    if (before === after && status === snapshot.status) return false;
+    this.snapshots[provider] = { ...snapshot, status, windows, estimatedAt: changed || status === "estimated" ? now : snapshot.estimatedAt };
+    return true;
+  }
+
   private async read(provider: string): Promise<void> {
     const previous = this.snapshots[provider]!;
     // The same interval after a success and after a failure: a read that failed (no network yet
@@ -390,6 +498,7 @@ export class UsageService {
       // changed, unless the reader explained why there is nothing to meter (an unlimited plan).
       if (reading && !reading.windows.length && !reading.note) throw new Error("The answer was not in a form this version of Switchyard understands. An update is probably needed.");
       if (reading) this.project(provider, reading.windows);
+      if (reading) await this.anchor(provider, reading.windows).catch(() => {});
       this.snapshots[provider] = reading
         ? { provider, status: "ok", windows: reading.windows, plan: reading.plan, fetchedAt: Date.now(), note: reading.note ?? "" }
         : { provider, status: "absent", windows: [], fetchedAt: 0, note: "Not installed or not signed in." };

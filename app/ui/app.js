@@ -76,7 +76,7 @@ const working = (agent) => agent.running + outsideAgents().filter((a) => a.provi
 
 function renderSidebar() {
   const active = state.tasks.filter((t) => isActive(t) && t.status !== "paused").length;
-  const limits = state.usage.filter((u) => u.windows.length).map((u) => ({ provider: u.provider, worst: u.windows.reduce((a, b) => (b.used > a.used ? b : a)), stale: u.status !== "ok" }));
+  const limits = state.usage.filter((u) => u.windows.length).map((u) => ({ provider: u.provider, worst: u.windows.reduce((a, b) => (b.used > a.used ? b : a)), stale: !usageLive(u) }));
   const signature = JSON.stringify([state.view, active, state.online, state.budget, state.agents.map((a) => [a.id, a.enabled, a.available, working(a)]), limits.map((l) => [l.provider, percent(l.worst.used), l.stale])]);
   if (signature === sidebarSignature) return;
   sidebarSignature = signature;
@@ -943,7 +943,7 @@ function openNewTask(prefill) {
 
 // ---------------- usage ----------------
 
-const USAGE_STATUS = { ok: "Live", stale: "Last known reading", needsAuth: "Sign-in needed", error: "Unavailable", absent: "Not set up", off: "Not read" };
+const USAGE_STATUS = { ok: "Live", estimated: "Estimated", stale: "Last known reading", needsAuth: "Sign-in needed", error: "Unavailable", absent: "Not set up", off: "Not read" };
 let usageSignature = "";
 
 function renderUsage(force) {
@@ -954,13 +954,15 @@ function renderUsage(force) {
   usageSignature = signature;
 
   const providers = state.usage.map((snapshot) => {
-    const live = snapshot.status === "ok";
+    const live = usageLive(snapshot);
+    const estimated = snapshot.status === "estimated";
     return h("div", { class: "provider" },
       h("div", { class: "provider-head" },
         agentMark(snapshot.provider, 20), h("h2", null, agentName(snapshot.provider)),
         snapshot.plan ? h("span", { class: "badge" }, snapshot.plan) : null,
         // How fresh the reading is sits beside the name, in the same place for every agent.
         h("span", { class: live ? "muted" : "status warn" }, !snapshot.windows.length ? USAGE_STATUS[snapshot.status]
+          : estimated ? `estimated, last read ${formatAgo(snapshot.fetchedAt)}`
           : live ? (snapshot.fetchedAt ? `updated ${formatAgo(snapshot.fetchedAt)}` : "live")
           : `${USAGE_STATUS[snapshot.status]}${snapshot.fetchedAt ? `, from ${formatAgo(snapshot.fetchedAt)}` : ""}`),
         h("span", { class: "grow" })),
@@ -971,7 +973,7 @@ function renderUsage(force) {
             h("div", { class: "name" }, window.label),
             h("div", { class: "sub num" }, window.resetsAt ? `Resets in ${formatSpan(window.resetsAt - Date.now())} · ${formatClock(window.resetsAt)}` : "")),
           meter(window.used, rate?.elapsed),
-          h("div", { class: "pct num" }, percent(window.used), h("small", null, "%")),
+          h("div", { class: "pct num", title: window.estimated ? ESTIMATE_NOTE : null }, window.estimated ? "≈" : null, percent(window.used), h("small", null, "%")),
           rate?.text ? h("div", { class: `pace ${rate.tone}` }, rate.text) : null);
       }),
       snapshot.note || !snapshot.windows.length ? h("div", { class: "provider-note" }, snapshot.note || "No limits reported.") : null,

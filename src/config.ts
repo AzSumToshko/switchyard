@@ -92,7 +92,7 @@ default_agent = "claude"
 max_depth = 2
 max_concurrent = 4
 idle_minutes = 3
-usage_refresh_seconds = 60
+usage_refresh_seconds = 30
 # Reads the Claude, Codex and Cursor limits with the sign-ins those tools store. Off until you turn it on.
 read_usage = false
 turn_timeout_minutes = 0
@@ -197,7 +197,7 @@ export function loadConfig(): Config {
     max_depth: number(user.max_depth, defaults.max_depth, 1),
     max_concurrent: number(user.max_concurrent, defaults.max_concurrent, 1),
     idle_minutes: number(user.idle_minutes, defaults.idle_minutes, 1),
-    usage_refresh_seconds: number(user.usage_refresh_seconds, defaults.usage_refresh_seconds ?? 60, 30),
+    usage_refresh_seconds: number(user.usage_refresh_seconds, defaults.usage_refresh_seconds ?? 30, 15),
     read_usage: user.read_usage === true,
     turn_timeout_minutes: number(user.turn_timeout_minutes, 0, 0),
     stuck_minutes: number(user.stuck_minutes, 15, 0),
@@ -250,7 +250,7 @@ default_agent = ${str(input.default_agent)}
 max_depth = ${int(input.max_depth, 1, "max_depth")}
 max_concurrent = ${int(input.max_concurrent, 1, "max_concurrent")}
 idle_minutes = ${int(input.idle_minutes, 1, "idle_minutes")}
-usage_refresh_seconds = ${int(input.usage_refresh_seconds ?? 60, 30, "usage_refresh_seconds")}
+usage_refresh_seconds = ${int(input.usage_refresh_seconds ?? 30, 15, "usage_refresh_seconds")}
 read_usage = ${input.read_usage === true}
 turn_timeout_minutes = ${int(input.turn_timeout_minutes ?? 0, 0, "turn_timeout_minutes")}
 stuck_minutes = ${int(input.stuck_minutes ?? 15, 0, "stuck_minutes")}

@@ -42,6 +42,11 @@ What Switchyard does, with the file to start reading in for each.
 - **Alerts** (`src/alerts.ts`): the daemon watches the live agents every five seconds and
   raises an alert when one it did not start finishes, gets stuck, or edits the same file as
   another. The app shows alerts as notifications; they also go to the phone.
+- **Usage between readings** (`src/activity.ts`): Anthropic's usage endpoint asks for a pause
+  when it is read often. Between its answers the Claude limits move with what this computer uses,
+  counted from Claude Code's session logs as they grow and converted to percent at a rate learned
+  from the readings themselves. Such values are marked as estimated and replaced by the next
+  reading; use on other devices only shows at that reading.
 - **Forecast** (`forecast` in `src/usage.ts`): when a limit is reached at the pace of the
   last half hour, if that is before it resets.
 - **Cleanup** (`src/leftovers.ts`): leftover working copies, branches and servers. It only
