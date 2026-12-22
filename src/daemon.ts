@@ -19,6 +19,7 @@ import { Remote, push, tailscaleAddress, type PhoneEvent } from "./remote";
 import { pruneScreens, shotPath } from "./shots";
 import { jobActive, reapLeftovers } from "./procguard";
 import { UsageService } from "./usage";
+import { Power, PowerError } from "./power";
 
 const MAX_WAIT_MS = 15 * 60_000;
 const MAX_LOG_BYTES = 2 * 1024 * 1024;
@@ -216,7 +217,18 @@ function serve(): void {
       prompt: text, title: `${session.title}: ${text.split("\n")[0]}`.slice(0, 90), agent: session.provider, cwd: session.cwd, manager: "you", resumeSession: session.sessionId,
     });
   };
+  // ---- Sleep and wake (src/power.ts) ----
+  // Sleep is refused while work would be cut off: Switchyard's own tasks, and sessions started
+  // elsewhere that are working right now. The wake details are read once at the start, since
+  // reading them takes seconds, so the first phone that asks gets them at once.
+  const power = new Power(() => ({
+    tasks: hub.list(),
+    outside: liveView(live.peek()).filter((agent) => !agent.taskId && agent.kind === "session" && agent.state === "working").length,
+  }));
+  void power.info().catch(() => {});
+  // ---- end of sleep and wake ----
   const remote = new Remote(hub, {
+    power: { wake: () => power.phone(), sleep: (options) => power.sleep(options) },
     resumeOutside,
     notifyTest: () => notify({ kind: "test", title: "Switchyard test", body: "Notifications from Switchyard reach this phone." }),
     continueOutside,
@@ -376,6 +388,7 @@ function serve(): void {
     clearTimeout(tellSoon);
     clearInterval(tellTimer);
     usage.stop();
+    power.stop();
     insights.stop();
     scheduler.stop();
     remote.stop();
@@ -550,6 +563,22 @@ function serve(): void {
               usage: usage.all().map(({ provider, status, note, fetchedAt }) => ({ provider, status, note, fetchedAt })),
             });
           }
+          // ---- Sleep and wake (src/power.ts) ----
+          if (path === "/power" && !post) return json(await power.info(url.searchParams.get("fresh") === "1"));
+          if (path === "/power/sleep" && post) {
+            try {
+              return json(power.sleep({ delaySeconds: body.delaySeconds, force: body.force }));
+            } catch (err) {
+              // A refusal the caller can override says so with 409, and why.
+              if (err instanceof PowerError && err.refused) return json({ error: err.message, refused: true }, 409);
+              throw err;
+            }
+          }
+          if (path === "/power/sleep/cancel" && post) return json({ cancelled: power.cancel() });
+          if (path === "/power/relay" && post) return json(power.setRelay(body.url, body.secret));
+          if (path === "/power/relay/test" && post) return json({ message: await power.testRelay() });
+          if (path === "/power/fix" && post) return json({ script: await power.fix() });
+          // ---- end of sleep and wake ----
           if (path === "/stop-all" && post) return json({ cancelled: await hub.cancelAll() });
           if (path === "/tasks" && !post) return json(hub.list());
           if (path === "/tasks" && post) return json(hub.create(body));
@@ -611,7 +640,7 @@ function serve(): void {
           return json({ error: "not found" }, 404);
         } catch (err) {
           // Requests the caller got wrong are answered with the reason; anything else is a fault and is logged.
-          if (err instanceof RoutingError || err instanceof PlanError || err instanceof ZedError || err instanceof LeftoverError || path === "/config" || path.startsWith("/schedules") || path.startsWith("/remote") || path.startsWith("/stats")) return json({ error: (err as Error).message }, 400);
+          if (err instanceof RoutingError || err instanceof PlanError || err instanceof ZedError || err instanceof LeftoverError || err instanceof PowerError || path === "/config" || path.startsWith("/schedules") || path.startsWith("/remote") || path.startsWith("/stats")) return json({ error: (err as Error).message }, 400);
           console.error(`[${stamp()}] ${req.method} ${path} failed:`, err);
           return json({ error: (err as Error).message }, 500);
         }

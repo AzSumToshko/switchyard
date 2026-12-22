@@ -12,7 +12,7 @@
     <string name="w_today">Today</string>
     <string name="wd_today">Tasks, commits, sessions and tokens today, per project.</string>
     <string name="w_actions">Quick actions</string>
-    <string name="wd_actions">New task, new plan, the map, stop all and more, one tap away.</string>
+    <string name="wd_actions">New task, new plan, the map, stop all, sleep and wake the computer, one tap away.</string>
     <string name="w_plans">Plans</string>
     <string name="wd_plans">Larger goals in progress, step by step, and the ones ready to apply.</string>
     <string name="w_schedules">Schedules</string>

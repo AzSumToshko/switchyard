@@ -24,8 +24,8 @@ import android.widget.FrameLayout;
 /**
  * Switchyard on the phone: a full-screen window onto the Switchyard that runs on the computer.
  * Everything it shows comes live from the computer over Tailscale, so there is nothing to keep
- * in sync. What lives here is only: which computer to talk to, the pairing cookie, and a clear
- * message when the computer cannot be reached. Because the page comes from the computer, the app
+ * in sync. What lives here is only: which computer to talk to, the pairing cookie, a clear
+ * message when the computer cannot be reached, and waking it when it sleeps (Wake). Because the page comes from the computer, the app
  * rarely needs replacing; when it does, the page says so and the browser fetches the new one.
  */
 public class MainActivity extends Activity {
@@ -109,6 +109,8 @@ public class MainActivity extends Activity {
                 if (Store.paired(MainActivity.this)) {
                     LiveService.start(MainActivity.this);
                     askForNotifications();
+                    // Notes how to wake the computer, for the day it is asleep and cannot say.
+                    Wake.rememberSoon(MainActivity.this, true);
                 }
             }
         });
@@ -317,6 +319,7 @@ public class MainActivity extends Activity {
 
     private void showOffline() {
         offline = true;
+        boolean wakeable = Wake.known(this);
         boolean night = isNight();
         String bg = night ? "#0e0e10" : "#f4f4f5", text = night ? "#ececef" : "#18181b", muted = night ? "#a3a3ad" : "#5d5d67";
         String ink = night ? "#ececef" : "#18181b", on = night ? "#141416" : "#ffffff", line = night ? "#2c2c33" : "#dedee3";
@@ -324,12 +327,17 @@ public class MainActivity extends Activity {
             + "<style>body{margin:0;background:" + bg + ";color:" + text + ";font:16px/1.45 system-ui,sans-serif;padding:56px 24px}"
             + "h1{font-size:22px;margin:0 0 12px}p,li{color:" + muted + "}ul{padding-left:20px}li{margin:6px 0}code{color:" + text + "}"
             + "button{display:block;width:100%;height:50px;border-radius:12px;font:inherit;font-weight:600;margin-top:12px;border:1px solid " + line + ";background:transparent;color:" + text + "}"
-            + "button.go{background:" + ink + ";color:" + on + ";border-color:" + ink + ";margin-top:28px}</style></head><body>"
+            + "button.go{background:" + ink + ";color:" + on + ";border-color:" + ink + ";margin-top:28px}button:disabled{opacity:.5}"
+            + "#wake{color:" + text + ";white-space:pre-line;min-height:1.45em;margin-top:20px}</style></head><body>"
             + "<h1>Can't reach your computer</h1><p>Switchyard on the phone shows what is happening on your computer, so it needs to reach it:</p>"
             + "<ul><li>Tailscale has to be switched on on this phone.</li><li>The computer has to be on and awake, with Switchyard running.</li>"
             + "<li>The phone page has to be turned on there (Settings, Phone).</li></ul>"
             + "<p>Looking for it at <code>" + android.text.TextUtils.htmlEncode(server()) + "</code></p>"
-            + "<button class='go' onclick='SwitchyardApp.retry()'>Try again</button><button onclick='SwitchyardApp.changeServer()'>Change the address</button></body></html>";
+            // Asleep is the usual reason. Waking it comes first when the phone knows how.
+            + (wakeable ? "<p id='wake' role='status' aria-live='polite'></p><button class='go' id='wakeup' onclick='SwitchyardApp.wake()'>Wake your computer</button><button onclick='SwitchyardApp.retry()'>Try again</button>"
+                : "<button class='go' onclick='SwitchyardApp.retry()'>Try again</button>")
+            + "<button onclick='SwitchyardApp.changeServer()'>Change the address</button>"
+            + "<script>function say(t,busy){document.getElementById('wake').textContent=t;document.getElementById('wakeup').disabled=busy}</script></body></html>";
         web.loadDataWithBaseURL(null, page, "text/html", "utf-8", null);
     }
 
@@ -337,8 +345,18 @@ public class MainActivity extends Activity {
     private void changeComputer(String value) {
         if (value.equals(server())) return;
         LiveService.stop(this);
-        prefs.edit().putString(KEY_SERVER, value).remove("cookie").remove("glance").remove("glanceAt").remove("seq").remove("unpaired").apply();
+        prefs.edit().putString(KEY_SERVER, value).remove("cookie").remove("glance").remove("glanceAt").remove("seq").remove("unpaired").remove("wake").remove("wakeAt").apply();
         Widgets.updateAll(this);
+    }
+
+    /** Wakes the computer from the "can't reach" page, saying there how it goes, and opens its page once it answers. */
+    private void startWaking() {
+        Wake.Progress progress = (text, finished, awake) -> runOnUiThread(() -> {
+            if (!offline) return;
+            web.evaluateJavascript("typeof say === 'function' && say(" + org.json.JSONObject.quote(text) + "," + !finished + ")", null);
+            if (awake) open(null);
+        });
+        if (!Wake.start(this, progress)) progress.update("Already waking your computer. This takes up to two minutes.", true, false);
     }
 
     private void askServer() {
@@ -395,6 +413,12 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void retry() {
             runOnUiThread(() -> open(null));
+        }
+
+        /** Wakes the computer, from the page shown while it cannot be reached. */
+        @JavascriptInterface
+        public void wake() {
+            runOnUiThread(MainActivity.this::startWaking);
         }
 
         @JavascriptInterface

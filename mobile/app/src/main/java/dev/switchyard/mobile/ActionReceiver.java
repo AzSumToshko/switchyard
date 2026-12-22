@@ -11,7 +11,7 @@ import org.json.JSONObject;
 
 /**
  * Buttons in notifications and on widgets: answers a permission request, continues work a limit
- * stopped, runs a schedule, stops work, or refreshes. Each goes straight to the computer; the app
+ * stopped, runs a schedule, stops work, refreshes, or puts the computer to sleep and wakes it. Each goes straight to the computer; the app
  * does not open. What could not be done is said, in the notification or in a short message.
  */
 public class ActionReceiver extends BroadcastReceiver {
@@ -23,6 +23,8 @@ public class ActionReceiver extends BroadcastReceiver {
     static final String CANCEL = "dev.switchyard.mobile.CANCEL";
     static final String STOP_ALL = "dev.switchyard.mobile.STOP_ALL";
     static final String REFRESH = "dev.switchyard.mobile.REFRESH";
+    static final String SLEEP = "dev.switchyard.mobile.SLEEP";
+    static final String WAKE = "dev.switchyard.mobile.WAKE";
 
     @Override
     public void onReceive(Context context, Intent intent) {
@@ -50,6 +52,11 @@ public class ActionReceiver extends BroadcastReceiver {
             say(c, Sync.refresh(c) ? null : Store.failure(c));
             return;
         }
+        if (WAKE.equals(action)) {
+            // Waking takes up to two minutes; a notification shows how it goes.
+            if (!Wake.start(c, (text, finished, awake) -> Notifier.waking(c, text, finished, awake))) say(c, "Already waking your computer");
+            return;
+        }
         String done;
         try {
             switch (action) {
@@ -75,6 +82,10 @@ public class ActionReceiver extends BroadcastReceiver {
                     Api.post(c, "/tasks/" + task + "/cancel", null);
                     done = "Stopping it";
                     break;
+                case SLEEP:
+                    Api.post(c, "/power/sleep", null);
+                    done = "Your computer is going to sleep";
+                    break;
                 case STOP_ALL: {
                     int stopped = Api.post(c, "/stop-all", null).optInt("stopped");
                     done = stopped == 0 ? "Nothing was running" : "Stopped " + stopped + (stopped == 1 ? " task" : " tasks");
@@ -88,6 +99,9 @@ public class ActionReceiver extends BroadcastReceiver {
             if (f.status == 409 && (ALLOW.equals(action) || DENY.equals(action))) {
                 Notifier.answered(c, task, title, null, true);
                 done = "That was already answered";
+            } else if (f.status == 409 && SLEEP.equals(action)) {
+                // Work is running. Going ahead anyway is a choice made in the app, where it can be read in full.
+                done = f.getMessage() + " To sleep anyway, open Switchyard: More, Sleep the computer.";
             } else {
                 if (ALLOW.equals(action) || DENY.equals(action)) Notifier.answered(c, task, title == null ? "Switchyard" : title, f.getMessage(), false);
                 done = f.getMessage();

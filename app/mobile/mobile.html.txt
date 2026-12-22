@@ -1158,12 +1158,32 @@ function moreView() {
   const working = state.tasks.filter((t) => t.active).length;
   const controls = [el("h2", null, "Controls"),
     el("div", { class: "btns", style: { marginTop: 0 } }, el("button", { class: "b no", disabled: !working, onclick: () => ask("Stop every running and queued task?", "Stop all tasks", () => act("POST", "/stop-all", {}, "Stopping all tasks")) }, working ? "Stop all " + working + " tasks" : "No tasks to stop")),
+    sleepControl(),
     el("div", { class: "btns" }, el("button", { class: "b", onclick: () => ask("Remove this phone? It has to be paired again from the computer before it can open Switchyard.", "Remove this phone", async () => {
       try { await api("POST", "/unpair"); } catch (err) { return toast(err.message); }
       location.replace("/pair");
     }) }, "Remove this phone")),
     el("div", { class: "m", style: { margin: "16px 4px" } }, "Settings and cleanup are on the computer.")];
   return [tabs, moreTab === "day" ? dayView() : moreTab === "plans" ? plansView() : moreTab === "schedules" ? schedulesView() : historyView(), moreTab === "day" ? phoneView() : null, moreTab === "day" || moreTab === "plans" ? controls : null];
+}
+
+// ---- sleep and wake (src/power.ts) ----
+// The computer can be put to sleep from here. Waking it is the Android app's work, since a sleeping
+// computer cannot serve this page: the app's "can't reach" screen, its Quick actions widget and its
+// notification have Wake. The app learns how to wake the computer while the computer is on.
+const WAKES_SINCE = 1600;
+function sleepControl() {
+  const after = shell && appCode >= WAKES_SINCE ? "Wake it from this app when you need it." : shell ? "Update this app to wake it from here again." : "The Switchyard Android app can wake it again.";
+  return el("div", { class: "btns" }, el("button", { class: "b", onclick: () => ask("Put the computer to sleep? Switchyard stops answering until it wakes. " + after, "Sleep", () => sleepComputer(false, after), "go") }, "Sleep the computer"));
+}
+async function sleepComputer(force, after) {
+  const res = await fetch("/api/power/sleep", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ force }) }).catch(() => null);
+  if (!res) return toast("Not reachable.");
+  const data = await res.json().catch(() => ({}));
+  // Work is running: say what, and let the user go ahead anyway.
+  if (res.status === 409) return ask(data.error + " Sleep anyway?", "Sleep anyway", () => sleepComputer(true, after));
+  if (!res.ok) return toast(res.status === 404 ? "Update Switchyard on the computer to put it to sleep from here." : data.error || "That did not work.");
+  toast("Going to sleep. " + after);
 }
 
 // ---- this phone (Android app only) ----

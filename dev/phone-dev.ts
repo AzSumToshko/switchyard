@@ -114,6 +114,14 @@ Bun.serve({
         cancel() { streams.delete(send); clearInterval(beat); },
       }), { headers: { "content-type": "text/event-stream", "cache-control": "no-store" } });
     }
+    // Sleep and wake: refused while demo tasks run, as the real one is, and never actually sleeps.
+    if (path === "/api/power") return json({ mac: "00:00:5E:00:53:01", broadcast: "192.168.0.255", ready: true, relay: null });
+    if (path === "/api/power/sleep" && post) {
+      const running = tasks.filter((t) => t.active).length;
+      if (running && body.force !== true) return json({ error: `${running} tasks are running in Switchyard. Sleep would cut them off.` }, 409);
+      console.log("sleep asked for (nothing happens here)");
+      return json({ at: Date.now() + 5000 });
+    }
     if (path === "/api/stop-all" && post) { const n = tasks.filter((t) => t.active).length; tasks.forEach((t) => { if (t.active) { t.active = false; t.status = "cancelled"; t.endedAt = Date.now(); t.ask = undefined; } }); changed(); return json({ stopped: n }); }
     // Offering a newer Android app can be tried against this server: APK=<file> APK_VERSION=0.14.0 bun dev/phone-dev.ts (or the version in <file>.version)
     if (path === "/app.apk" && process.env.APK) return new Response(Bun.file(process.env.APK), { headers: { "content-type": "application/vnd.android.package-archive" } });

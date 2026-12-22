@@ -70,6 +70,13 @@ cannot install packages: Play Protect treats a sideloaded app that can as harmfu
 app does not need it, because what it shows comes from the computer. When the shell itself
 has to be replaced, the page offers the newer one and the phone's browser downloads it.
 
+Waking the computer is the one thing the app does without the page, because a sleeping computer
+cannot serve it. While the computer is on, the app copies what waking needs (`GET /api/power`: the
+wired adapter's MAC and broadcast address, and the wake relay's address and secret). To wake it,
+the app broadcasts a magic packet on the Wi-Fi it is on, and posts to the relay, a small Python
+server on an always-on Linux machine on the home network (`tools/wake-relay`), which broadcasts it
+there. A broadcast cannot cross Tailscale, so the relay is what makes waking work from away.
+
 ## Routing
 
 `~/.switchyard/config.toml` holds the roster. Each agent lists the `kinds` of work it is
@@ -98,6 +105,15 @@ Restart the daemon after editing the config: `switchyard stop`.
 - The phone page is served on the Tailscale address only, so it is reachable from your own
   devices and no others. Pairing codes are single-use, expire after ten minutes and are
   withdrawn after five wrong guesses.
+- The wake relay (`tools/wake-relay`) listens only on its machine's Tailscale address, and the
+  installer stops when there is none. It wakes only the MAC addresses it was installed with, only
+  for a caller with the shared secret (compared in constant time), at most once every few seconds,
+  and locks an address out for a minute after five wrong secrets. The secret is kept in
+  `~/.switchyard/wake.json` and in the relay's own settings file (both readable by their owner
+  only), is never shown by the desktop page, and is given to paired phones only. The worst a stolen
+  secret allows is waking the computer. Allowing the network adapter to wake the computer needs an
+  administrator; Switchyard writes the script (`~/.switchyard/wake-fix.ps1`) and Windows asks before
+  it runs.
 - Updates for the desktop app are verified against the project's key before they are
   installed. Android accepts a newer app only when it is signed with the key the installed
   one was signed with.

@@ -1,0 +1,18 @@
+# Switchyard's wake relay, as a service of the user it runs for (systemctl --user). It starts with
+# the machine only when that user has "lingering" on (loginctl enable-linger). install.sh puts it in
+# ~/.config/systemd/user and the relay itself in ~/.local/share/switchyard-wake-relay.
+[Unit]
+Description=Switchyard wake relay (Wake-on-LAN for Switchyard's phone app)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/bin/env python3 %h/.local/share/switchyard-wake-relay/relay.py --config %h/.local/share/switchyard-wake-relay/relay.json
+# Tailscale may come up after the relay; it waits and tries again rather than giving up.
+Restart=always
+RestartSec=10
+NoNewPrivileges=yes
+UMask=0077
+
+[Install]
+WantedBy=default.target

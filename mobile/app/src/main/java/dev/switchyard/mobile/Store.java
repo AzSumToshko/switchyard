@@ -9,7 +9,7 @@ import org.json.JSONObject;
 /**
  * What the app keeps between runs: which computer it talks to, the pairing cookie (copied out of
  * the WebView, so the parts that run without a window can use it), the last glance at the computer,
- * and the user's choices about the live connection.
+ * how to wake it, and the user's choices about the live connection.
  */
 final class Store {
     private Store() {}
@@ -111,6 +111,28 @@ final class Store {
 
     static void setLastSeq(Context c, long seq) {
         prefs(c).edit().putLong("seq", seq).apply();
+    }
+
+    /**
+     * How to wake the computer, as it last said (GET /api/power): its MAC address, its network's
+     * broadcast address, and the wake relay's address and secret. Kept for when it sleeps and cannot say.
+     */
+    static JSONObject wake(Context c) {
+        String text = prefs(c).getString("wake", null);
+        if (text == null) return null;
+        try {
+            return new JSONObject(text);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    static void saveWake(Context c, JSONObject info) {
+        prefs(c).edit().putString("wake", info.toString()).putLong("wakeAt", System.currentTimeMillis()).apply();
+    }
+
+    static long wakeAt(Context c) {
+        return prefs(c).getLong("wakeAt", 0);
     }
 
     /** Asks once, then remembers it asked. */
