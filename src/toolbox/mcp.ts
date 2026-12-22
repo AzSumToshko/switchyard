@@ -31,7 +31,12 @@ export async function runToolsMcp(only?: string): Promise<void> {
   });
   const session = sessionName();
   let roots: string[] | undefined;
-  const caller = async () => {
+  // The same session the coordination tools know it by (src/mcp.ts): Claude Code names it in the
+  // environment, Codex with every call. Without either, this process is the session.
+  const named = /^mcp-/.test(session) ? undefined : session;
+  const caller = async (meta: Record<string, unknown> = {}) => {
+    const fromCall = typeof meta.sessionId === "string" ? meta.sessionId : typeof meta.threadId === "string" ? meta.threadId : undefined;
+    const id = named ?? (fromCall ? sessionName({ SWITCHYARD_SESSION: fromCall }) : session);
     if (!roots) {
       try {
         roots = (await server.server.listRoots()).roots.filter((root) => root.uri.startsWith("file:")).map((root) => fileURLToPath(root.uri));
@@ -41,14 +46,14 @@ export async function runToolsMcp(only?: string): Promise<void> {
     }
     const client = process.env.SWITCHYARD_AGENT || server.server.getClientVersion()?.name || "agent";
     // The folder the agent works in: its first open folder, or where it started this server.
-    return { id: session, client, cwd: roots[0] ?? process.cwd(), roots };
+    return { id, client, cwd: roots[0] ?? process.cwd(), roots };
   };
 
   for (const tool of TOOLS) {
     if (only && tool.group !== only) continue;
-    server.registerTool(tool.name, { title: tool.title, description: tool.description, inputSchema: tool.schema }, async (args: Record<string, unknown>) => {
+    server.registerTool(tool.name, { title: tool.title, description: tool.description, inputSchema: tool.schema }, async (args: Record<string, unknown>, extra: { _meta?: Record<string, unknown> }) => {
       try {
-        const result = await client.tool(tool.name, args, await caller(), ((tool.maxSeconds ?? 60) + 30) * 1000);
+        const result = await client.tool(tool.name, args, await caller(extra?._meta), ((tool.maxSeconds ?? 60) + 30) * 1000);
         return {
           content: [
             { type: "text" as const, text: result.text },

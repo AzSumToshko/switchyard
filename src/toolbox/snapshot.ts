@@ -294,7 +294,8 @@ export function diffPages(before: PageData | undefined, after: PageData, options
     }
     lines.push(`+ ${"  ".repeat(Math.min(item.depth, 3))}${line(item).slice(0, 200)}`);
   }
-  const goneShown = gone.filter((item) => item.role !== "text" || item.name.length > 3).slice(0, 12);
+  // When much is new, the caller moved to another view: what the old one held is of little use to it.
+  const goneShown = gone.filter((item) => item.role !== "text" || item.name.length > 3).slice(0, added.length > 8 ? 4 : 12);
   for (const item of goneShown) {
     if (lines.length >= maxLines + 8) {
       more++;
