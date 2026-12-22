@@ -139,6 +139,7 @@ daemon running, 124 a wait ran out of time.
 ## Documentation
 
 - [Features](docs/features.md): everything it does.
+- [Tools for agents](docs/browser-mcp.md): the browser and toolbox agents get, and how they map from Playwright's.
 - [Architecture](docs/architecture.md): the daemon, the apps, routing and security.
 - [Development](docs/development.md): building, testing and releasing.
 - [Privacy](PRIVACY.md): what leaves your computer, and when.

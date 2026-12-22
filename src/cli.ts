@@ -15,7 +15,7 @@ if (command === "hook") {
 const { CONFIG_PATH, DAEMON_LOG_PATH } = await import("./config");
 
 /** Flags that take a value; every other flag is a switch. */
-const VALUED = new Set(["agent", "kind", "cwd", "timeout", "title", "file", "selection", "row", "tool"]);
+const VALUED = new Set(["agent", "kind", "cwd", "timeout", "title", "file", "selection", "row", "only", "tool"]);
 const SHORT: Record<string, string> = { f: "follow", j: "json", h: "help" };
 
 /** The command line after the command: words in order, and flags (`--name value`, `--switch`, `-f`). */
@@ -75,6 +75,14 @@ Agents and the daemon
   switchyard shutdown               Stop the background daemon and its workers ("stop" with no id does the same)
   switchyard daemon                 Run the daemon in the foreground
   switchyard mcp                    Run the MCP server (started by agents, not by hand)
+
+Tools for agents (a browser of their own, dev servers, requests, questions to you)
+  switchyard tools status           Where the switchyard-tools server is registered
+  switchyard tools install [claude] [codex] [cursor] [zed]
+                                    Register it with those programs (all that are set up here, when none is named)
+  switchyard tools remove [...]     Take it out again
+  switchyard tools playwright       What replaces each Playwright MCP tool, and how to turn that server off
+  switchyard tools mcp              Run the tools server (started by agents, not by hand)  [--only browser|toolbox]
 
 Agents working on the same project
   switchyard coord status           Whether Switchyard's hooks are in Claude Code's, Codex's and Cursor's settings
@@ -175,6 +183,49 @@ switch (command) {
     await runMcp();
     break;
   }
+  // ---- toolbox (src/toolbox): the tools server, and registering it with the agents' programs ----
+  case "tools": {
+    const sub = words[0] ?? "status";
+    if (sub === "mcp") {
+      const { runToolsMcp } = await import("./toolbox/mcp");
+      await runToolsMcp(flag("only"));
+      break;
+    }
+    const { PLAYWRIGHT_MAP, ToolsetupError, toolsetup } = await import("./toolbox/install");
+    const { selfCommand } = await import("./self");
+    const server = [...selfCommand("tools"), "mcp"];
+    const show = (targets: ReturnType<typeof toolsetup.status>) => {
+      for (const target of targets) {
+        console.log(`${target.label.padEnd(12)} ${!target.present ? "not set up on this computer" : target.error ? target.error : target.current ? "registered" : target.installed ? "registered, but for another copy of Switchyard (install again)" : "not registered"}   ${target.path}`);
+        if (target.playwright) console.log(`${"".padEnd(12)} Playwright's server is registered here as "${target.playwright}". To turn it off: ${target.playwrightHint}`);
+      }
+    };
+    try {
+      if (sub === "status") {
+        const targets = toolsetup.status(server);
+        if (json) console.log(JSON.stringify(targets, null, 2));
+        else show(targets);
+      } else if (sub === "install" || sub === "remove") {
+        const result = sub === "install" ? toolsetup.install(server, words.slice(1)) : toolsetup.remove(words.slice(1), undefined, server);
+        if (json) console.log(JSON.stringify(result, null, 2));
+        else for (const line of result.changes) console.log(line);
+      } else if (sub === "playwright") {
+        console.log("Playwright MCP tool -> Switchyard tool");
+        for (const [from, to] of PLAYWRIGHT_MAP) console.log(`  ${from}\n      -> ${to}`);
+        console.log("\nSwitchyard never turns Playwright's server off for you. Where it is registered:");
+        show(toolsetup.status(server).filter((target) => target.playwright));
+      } else {
+        console.error("Usage: switchyard tools status | install [claude] [codex] [cursor] [zed] | remove [...] | playwright | mcp");
+        process.exit(EXIT.usage);
+      }
+    } catch (err) {
+      if (!(err instanceof ToolsetupError)) throw err;
+      console.error(err.message);
+      process.exit(EXIT.usage);
+    }
+    break;
+  }
+  // ---- end toolbox ----
   case "ui": {
     const { runUi } = await import("./tui");
     await runUi();

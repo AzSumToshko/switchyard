@@ -26,6 +26,9 @@ import { Dismissals, OutsideError, stopOutside, stopWait } from "./outside";
 import { taskWaits } from "./waits";
 import { Jarvis, type Lang } from "./jarvis";
 import { TOOLS, ToolchainError, ToolchainService, type ToolId } from "./toolchain";
+// The browser and tools agents work with (src/toolbox), and registering them with the agents' own programs.
+import { Toolbox } from "./toolbox/service";
+import { PLAYWRIGHT_MAP, ToolsetupError, toolsetup } from "./toolbox/install";
 // Agents of one project seeing each other, claiming files and talking (src/coord.ts), and the hooks that tell them.
 import { CoordError, Coordination, projectKey, type TaskInfo } from "./coord";
 import { HOOK_TOOLS, HookSetupError, hookStatus, installHooks, removeHooks, type HookTool } from "./hooksetup";
@@ -207,7 +210,7 @@ function serve(): void {
     const root = projectRoot(folder);
     const full = hub.get(task.id);
     // When it last did anything, so a task that has gone quiet can be told from one that is busy; and what it is waiting on.
-    const waits = full ? taskWaits(full, (id) => hub.get(id)?.startedAt) : [];
+    const waits = full ? [...taskWaits(full, (id) => hub.get(id)?.startedAt), ...toolbox.waitsFor(task.id) /* toolbox: its dev servers */] : [];
     return { ...task, projectRoot: root, projectName: projectLabel(root, hub.getProjects(), folder), lastAt: full?.log.at(-1)?.t ?? task.startedAt ?? task.createdAt, ...(waits.length ? { waits } : {}), report: reports.brief(task.id) };
   });
   // ---- stopping and dismissing agents Switchyard did not start ----
@@ -332,6 +335,10 @@ function serve(): void {
     hub.setConfig(config);
   };
   // ---- end toolchain ----
+  // ---- toolbox (src/toolbox): every agent's own browser, dev servers and small tools ----
+  // After the plans and the reports: it too listens for tasks ending, to stop what they started.
+  const toolbox = new Toolbox(hub, { notify: (title, body) => void alerts.add("agent", title, body), log: (message) => console.error(`[${stamp()}] ${message}`) });
+  // ---- end toolbox ----
   const watch = new LiveWatch(alerts, () => hub.getConfig().notify_outside);
   // ---- coordination between agents (src/coord.ts) ----
   const coordTasks = (): TaskInfo[] => hub.list().map((task) => {
@@ -589,6 +596,8 @@ function serve(): void {
    */
   const scopedAllows = (scope: string, method: string, path: string, body: any): boolean => {
     if (path === "/agents" && method === "GET") return true;
+    // toolbox: a worker may call the tools; the daemon takes who it is from its token, never from what it says
+    if (path.startsWith("/tools/call/") && method === "POST") return true;
     // Coordinating with the other agents of its project, always as itself.
     if (/^\/coord\/(peers|claim|release|send|inbox)$/.test(path) && method === "POST") return true;
     if (path === "/tasks") {
@@ -617,6 +626,7 @@ function serve(): void {
     scheduler.stop();
     remote.stop();
     jarvis.halt();
+    toolbox.shutdown(); // toolbox: its browsers and servers end with the daemon
     hub.shutdown();
     try {
       // Only remove the file if it is still ours: a newer daemon may have replaced it.
@@ -853,6 +863,40 @@ function serve(): void {
           }
           if (path === "/models" && !post) return json(toolchain.models());
           // ---- end toolchain ----
+          // ---- toolbox (src/toolbox) ----
+          if (path.startsWith("/tools/")) {
+            server.timeout(req, 0); // a tool may wait: for a page, a server coming up, or the user's answer
+            const call = path.match(/^\/tools\/call\/([\w-]+)$/);
+            if (call && post) return json(await toolbox.call(call[1]!, toolbox.caller(who, body.caller), body.args ?? {}));
+            if (path === "/tools/view" && !post) return json(toolbox.view());
+            if (path === "/tools/playwright" && !post) return json(PLAYWRIGHT_MAP);
+            if (path === "/tools/frame" && !post) {
+              const frame = await toolbox.browser.frame(url.searchParams.get("key") ?? "", url.searchParams.get("tab") ?? undefined);
+              return frame ? json({ dataUrl: `data:${frame.mime};base64,${frame.data}`, url: frame.url, title: frame.title, width: frame.width, height: frame.height }) : json({ error: "That browser is no longer open." }, 404);
+            }
+            if (path === "/tools/browser/stop" && post) return json({ stopped: await toolbox.browser.close(String(body.key ?? ""), true) });
+            if (path === "/tools/serve/stop" && post) return json({ stopped: await toolbox.serve.stopById(String(body.id ?? "")) });
+            if (path === "/tools/asks/answer" && post) {
+              try {
+                return json(toolbox.asks.answer(String(body.id ?? ""), String(body.answer ?? "")));
+              } catch (err) {
+                return json({ error: (err as Error).message }, 400);
+              }
+            }
+            const setup = path.match(/^\/tools\/setup(?:\/(install|remove))?$/);
+            if (setup) {
+              try {
+                const command = [mcpExe, ...mcpArgs.slice(0, -1), "tools", "mcp"];
+                if (!setup[1] && !post) return json(toolsetup.status(command));
+                if (setup[1] && post) return json(setup[1] === "install" ? toolsetup.install(command, body.targets) : toolsetup.remove(body.targets));
+              } catch (err) {
+                if (err instanceof ToolsetupError) return json({ error: err.message }, 400);
+                throw err;
+              }
+            }
+            return json({ error: "not found" }, 404);
+          }
+          // ---- end toolbox ----
           // ---- coordination between agents (src/coord.ts) ----
           if (path === "/coord/hook" && post) {
             const tool = String(body.tool ?? "");

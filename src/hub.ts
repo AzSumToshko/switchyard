@@ -8,6 +8,7 @@ import { GitError, branchName, commit, diffOf, inspect, type CommitRequest, type
 import { catalog } from "./models";
 import { loadProjects, profileFor, saveProjects, type ProjectProfile } from "./projects";
 import { PICTURES_BRIEF } from "./report";
+import { TOOLBOX_BRIEF } from "./toolbox/brief";
 import { captureScreen, capture, capturePage, imageDir, inside, keepImage, previewTarget, IMAGE_TYPES } from "./shots";
 import { writeJson } from "./store";
 import type { AgentInfo, CreateTaskRequest, FileChange, LogEntry, OptionChoice, Task, TaskImage, TaskSummary } from "./types";
@@ -359,6 +360,9 @@ export class Hub {
       (profile?.notes.trim() ? `About this project (${profile.name}), from its owner:\n${profile.notes.trim()}\n\n` : "") +
       (profile?.check && !task.reviewOf ? `Your work will be checked with: ${profile.check}\n\n` : "") +
       (task.reviewOf ? "" : `${PICTURES_BRIEF}\n\n`) +
+      // ---- toolbox (src/toolbox): the browser and tools every worker has ----
+      `${TOOLBOX_BRIEF}\n\n` +
+      // ---- end toolbox ----
       (task.reviewOf ? "" : coordSection(this.coordBrief(task))) +
       `Task:\n${task.prompt}`;
     // A task that continues an existing session, or one resuming after a limit, gets the message as it is:
@@ -676,11 +680,11 @@ export class Hub {
   }
 
   /** Attaches an image file to a task: one its agent made, or one in its folder. */
-  attachImage(id: string, path: string, caption = "", source: TaskImage["source"] = "agent"): TaskImage {
+  attachImage(id: string, path: string, caption = "", source: TaskImage["source"] = "agent", alsoFrom: string[] = []): TaskImage {
     const task = this.mustGet(id);
     if ((task.images?.length ?? 0) >= MAX_IMAGES) throw new RoutingError(`A task holds at most ${MAX_IMAGES} pictures.`);
     const full = isAbsolute(path) ? path : join(task.cwd, path);
-    const allowed = [task.cwd, task.worktree?.path, task.worktree?.repo, task.projectRoot, tmpdir()].filter((folder): folder is string => Boolean(folder));
+    const allowed = [task.cwd, task.worktree?.path, task.worktree?.repo, task.projectRoot, tmpdir(), ...alsoFrom /* toolbox: the task's own folder of browser pictures */].filter((folder): folder is string => Boolean(folder));
     let file: string;
     try {
       file = keepImage(task.id, full, allowed, `${source}${Date.now().toString(36)}${(this.seq++).toString(36)}`);
@@ -1317,6 +1321,11 @@ export class Hub {
         ...(scoped ? [{ name: "SWITCHYARD_SCOPE", value: task.id }, { name: "SWITCHYARD_TOKEN", value: scoped.token }, { name: "SWITCHYARD_PORT", value: String(scoped.port) }] : []),
       ],
     }];
+    // ---- toolbox (src/toolbox): the worker's own browser, dev servers and small tools ----
+    // The same program with "tools mcp" in place of "mcp", and the same token: the daemon knows
+    // the caller as this task, so its browser and its files are this task's and nobody else's.
+    if (this.mcpCommand.args.at(-1) === "mcp") mcpServers.push({ ...mcpServers[0]!, name: "switchyard-tools", args: [...this.mcpCommand.args.slice(0, -1), "tools", "mcp"] });
+    // ---- end toolbox ----
 
     let worker: Worker | undefined;
     worker = await Worker.start({

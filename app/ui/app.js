@@ -1225,6 +1225,7 @@ async function renderSettings() {
     coordSettingsSection(config, () => dirty()), // coord.js
     named(phoneSection(config, doctor, () => dirty()), "phone", "Phone"),
     named(voiceSection(config, () => dirty()), "voice", "Voice"), // Jarvis (app/ui/jarvis.js)
+    toolsSection(section), // Tools for agents (app/ui/tools.js)
     section("app", "App", "These take effect at once; there is nothing to save.",
       h("div", { class: "table-box" },
         row("Start with Windows", "Opens in the notification area without a window.",

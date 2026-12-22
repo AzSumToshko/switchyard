@@ -146,6 +146,28 @@ What Switchyard does, with the file to start reading in for each.
   their claims (which you can clear) and their messages, and lets you write to one agent or all
   of them; the phone shows the same in short. Codex runs new hooks only once you trust them
   (`/hooks` in Codex). Cursor's hooks can warn only after an edit; set to stop, they refuse it.
+- **Tools for agents** (`src/toolbox/`, Settings > Tools for agents in `app/ui/tools.js`,
+  [browser-mcp.md](browser-mcp.md)): a second MCP server, `switchyard-tools`, that every worker
+  has and that sessions started elsewhere get with `switchyard tools install` (Claude Code,
+  Codex, Cursor, Zed). **A browser of its own for every agent**: each task and each outside
+  session has its own tabs, cookies and storage in the Edge or Chrome already installed, run
+  without a window; a named profile keeps a sign-in when asked for. Pages are read as a compact
+  snapshot within a budget (a few hundred tokens where Playwright's is a few thousand), elements
+  are named by ref, visible text, role and name, label, placeholder, selector or point, an
+  action waits until its element can be acted on and answers with what changed, and a target
+  that matches several elements, or none, says which or what is closest. One call checks a page
+  (picture, console errors, failed requests); others take screenshots at several sizes and in
+  light and dark, compare before and after pixel by pixel, check accessibility with axe-core,
+  record a flow, read console and network, fill a form, emulate a device, offline or a slow
+  network. Files go to `~/.switchyard/tools/<task or session>/` (and, on request, into the
+  caller's project only), come back inline, and a task's pictures join its report. **Servers**:
+  `serve_start` runs a dev server on a free port, waits until it answers and keeps its output;
+  it shows on the map as one of the agent's waits and stops when the task ends. Also: a free
+  port, an HTTP request, a picture of the screen or a window, the clipboard, opening a file or
+  address for the user, a notification, and **a question with buttons** that waits for the
+  user's answer in the app. Settings lists the browsers and servers running now, lets you look
+  on at an agent's browser (a picture a second; nothing is touched) and stop either. What is
+  open survives a restart of the daemon: tabs and cookies are put back on the next call.
 - **Open in terminal** (`app/src/terminal.rs`, `app/ui/terminal.js`, `app/ui/terminal-open.js`):
   any agent's conversation (a task, a live session on the map, a session in History) opens in
   Switchyard's own terminal window, in the folder it was held in, to be taken over by hand:

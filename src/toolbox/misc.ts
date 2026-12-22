@@ -1,0 +1,255 @@
+// The small tools around the browser: an HTTP request that keeps its answer, a picture of the
+// screen or of one window, the clipboard, opening something for the user, telling the user
+// something, and asking the user a question and waiting for the answer.
+import { existsSync, statSync, writeFileSync } from "node:fs";
+import { extname, isAbsolute, join, resolve } from "node:path";
+import { guard, release } from "../procguard";
+import { captureScreen } from "../shots";
+import { prettyBody } from "./browser";
+import { ToolError, outputPath, saveCopy, type Caller, type ToolResult } from "./outputs";
+
+const kb = (bytes: number) => (bytes < 1024 ? `${bytes} B` : bytes < 1_048_576 ? `${(bytes / 1024).toFixed(1)} KB` : `${(bytes / 1_048_576).toFixed(1)} MB`);
+
+/** Runs a PowerShell script with its inputs in the environment, never in the script text. */
+async function powershell(script: string, env: Record<string, string>, options: { stdin?: string; timeoutMs?: number } = {}): Promise<{ ok: boolean; out: string; err: string }> {
+  if (process.platform !== "win32") return { ok: false, out: "", err: "This needs Windows." };
+  const child = Bun.spawn(["powershell", "-NoProfile", "-NonInteractive", "-STA", "-Command", script], { stdout: "pipe", stderr: "pipe", stdin: options.stdin === undefined ? "ignore" : "pipe", windowsHide: true, env: { ...process.env, ...env } });
+  guard(child.pid, "toolbox");
+  if (options.stdin !== undefined) {
+    const input = child.stdin as unknown as { write(text: string): void; end(): void };
+    input.write(options.stdin);
+    input.end();
+  }
+  const timer = setTimeout(() => child.kill(), options.timeoutMs ?? 20_000);
+  const [out, err] = await Promise.all([new Response(child.stdout as ReadableStream).text(), new Response(child.stderr as ReadableStream).text()]);
+  const code = await child.exited;
+  clearTimeout(timer);
+  release(child.pid);
+  return { ok: code === 0, out, err: err.trim() };
+}
+
+export async function httpRequest(caller: Caller, args: { url: string; method?: string; headers?: Record<string, string>; body?: string; json?: unknown; timeout_seconds?: number; max_chars?: number; save_to?: string; follow_redirects?: boolean }): Promise<ToolResult> {
+  let url: URL;
+  try {
+    url = new URL(/^[a-z]+:\/\//i.test(args.url) ? args.url : `http://${args.url}`);
+  } catch {
+    throw new ToolError(`"${args.url}" is not an address.`);
+  }
+  if (!/^https?:$/.test(url.protocol)) throw new ToolError("Only http and https addresses can be requested.");
+  const method = (args.method ?? (args.body !== undefined || args.json !== undefined ? "POST" : "GET")).toUpperCase();
+  const headers: Record<string, string> = { ...(args.json !== undefined ? { "content-type": "application/json" } : {}), ...args.headers };
+  const body = args.json !== undefined ? JSON.stringify(args.json) : args.body;
+  const started = Date.now();
+  let response: Response;
+  try {
+    response = await fetch(url, { method, headers, body: method === "GET" || method === "HEAD" ? undefined : body, redirect: args.follow_redirects === false ? "manual" : "follow", signal: AbortSignal.timeout(Math.min(Math.max(args.timeout_seconds ?? 30, 1), 300) * 1000) });
+  } catch (err) {
+    const message = String((err as Error).message ?? err);
+    throw new ToolError(`${method} ${url.href} got no answer: ${/refused|ECONNREFUSED|Unable to connect/i.test(message) ? "nothing is listening there (is the server running? serve_start starts one)" : /timed? ?out|abort/i.test(message) ? "it timed out" : message}.`);
+  }
+  const bytes = Buffer.from(await response.arrayBuffer());
+  const ms = Date.now() - started;
+  const type = response.headers.get("content-type") ?? "";
+  const textual = /json|text|xml|javascript|html|csv|urlencoded|yaml|svg/i.test(type) || (!type && !bytes.subarray(0, 512).includes(0));
+  const ext = /json/i.test(type) ? "json" : /html/i.test(type) ? "html" : /xml/i.test(type) ? "xml" : textual ? "txt" : (extname(url.pathname).slice(1) || "bin").slice(0, 8);
+  const path = outputPath(caller, "http", `${url.hostname}${url.pathname}`, ext);
+  writeFileSync(path, bytes);
+  const copy = saveCopy(caller, path, args.save_to);
+  const shownHeaders = ["content-type", "content-length", "location", "set-cookie", "cache-control", "www-authenticate", "retry-after", "x-request-id"].flatMap((name) => (response.headers.get(name) ? [`${name}: ${String(response.headers.get(name)).slice(0, 200)}`] : []));
+  const head = `${response.status} ${response.statusText || ""}`.trim() + ` for ${method} ${response.url || url.href} in ${ms}ms, ${kb(bytes.length)}${response.redirected ? " (after a redirect)" : ""}`;
+  const max = Math.min(Math.max(args.max_chars ?? 4000, 200), 40_000);
+  const shown = !bytes.length ? "(no body)" : textual ? prettyBody(bytes.toString("utf8"), type, max) : `(a ${kb(bytes.length)} ${type || "binary"} body; not shown)`;
+  return { text: [head, ...shownHeaders, "", shown, "", `All of it: ${path}`, copy ? `Copy: ${copy}` : ""].filter((part, index) => part !== "" || index === shownHeaders.length + 1 || index === shownHeaders.length + 3).join("\n"), isError: false };
+}
+
+/** A picture of the whole screen, or of the window whose title holds `window`. */
+export async function screenCapture(caller: Caller, args: { window?: string; caption?: string; save_to?: string; inline?: boolean }, attach?: (taskId: string, path: string, caption: string) => string | undefined): Promise<ToolResult> {
+  if (process.platform !== "win32") throw new ToolError("The screen can only be captured on Windows.");
+  const path = outputPath(caller, "screen", args.window ?? "screen", "jpg");
+  const small = path.replace(/\.jpg$/, ".small.jpg");
+  let note = "";
+  if (args.window) {
+    // The window is brought to the front for a moment, since what is behind another window cannot be read off the screen.
+    const script = [
+      "Add-Type -AssemblyName System.Drawing",
+      "Add-Type @'\nusing System; using System.Runtime.InteropServices;\npublic class SyWin { [DllImport(\"user32.dll\")] public static extern bool GetWindowRect(IntPtr h, out RECT r); [DllImport(\"user32.dll\")] public static extern bool SetForegroundWindow(IntPtr h); [DllImport(\"user32.dll\")] public static extern bool IsIconic(IntPtr h); [DllImport(\"user32.dll\")] public static extern bool ShowWindow(IntPtr h, int c); [DllImport(\"user32.dll\")] public static extern bool SetProcessDPIAware(); public struct RECT { public int L; public int T; public int R; public int B; } }\n'@",
+      "[void][SyWin]::SetProcessDPIAware()",
+      "$want = $env:SY_WINDOW",
+      "$found = Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -and $_.MainWindowTitle -like \"*$want*\" } | Select-Object -First 1",
+      "if (-not $found) { $titles = (Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -and $_.MainWindowTitle } | ForEach-Object { $_.MainWindowTitle } | Select-Object -First 25) -join ' | '; Write-Output \"NOWINDOW $titles\"; exit 0 }",
+      "$h = $found.MainWindowHandle",
+      "if ([SyWin]::IsIconic($h)) { [void][SyWin]::ShowWindow($h, 9) }",
+      "[void][SyWin]::SetForegroundWindow($h); Start-Sleep -Milliseconds 350",
+      "$r = New-Object SyWin+RECT; [void][SyWin]::GetWindowRect($h, [ref]$r)",
+      "$w = $r.R - $r.L; $ht = $r.B - $r.T; if ($w -le 0 -or $ht -le 0) { Write-Output 'NOSIZE'; exit 0 }",
+      "$bmp = New-Object System.Drawing.Bitmap $w, $ht; $g = [System.Drawing.Graphics]::FromImage($bmp); $g.CopyFromScreen($r.L, $r.T, 0, 0, $bmp.Size)",
+      "$bmp.Save($env:SY_OUT, [System.Drawing.Imaging.ImageFormat]::Jpeg)",
+      "Write-Output \"OK $($found.MainWindowTitle)\"; $g.Dispose(); $bmp.Dispose()",
+    ].join("\n");
+    const result = await powershell(script, { SY_WINDOW: args.window, SY_OUT: path });
+    const said = result.out.trim();
+    if (said.startsWith("NOWINDOW")) throw new ToolError(`No window has "${args.window}" in its title. Open windows: ${said.slice(9) || "none"}.`);
+    if (!said.startsWith("OK") || !existsSync(path)) throw new ToolError(`The window could not be captured${result.err ? `: ${result.err.split("\n")[0]}` : ""}. It works only while someone is signed in and the screen is not locked.`);
+    note = ` of the window "${said.slice(3)}"`;
+  } else if (!(await captureScreen(path))) throw new ToolError("The screen could not be captured. It comes out only while someone is signed in and the computer is not locked.");
+  const lines = [`Picture${note || " of the screen"}: ${path} (${kb(statSync(path).size)})`];
+  const copy = saveCopy(caller, path, args.save_to);
+  if (copy) lines.push(`Copy: ${copy}`);
+  let data: string | undefined;
+  if (args.inline !== false) {
+    // A screen is thousands of pixels wide; the agent gets one it can read without the cost.
+    const shrink = "Add-Type -AssemblyName System.Drawing; $src = [System.Drawing.Image]::FromFile($env:SY_IN); $scale = [Math]::Min(1.0, 1400.0 / $src.Width); $w = [int]($src.Width * $scale); $h = [int]($src.Height * $scale); $dst = New-Object System.Drawing.Bitmap $w, $h; $g = [System.Drawing.Graphics]::FromImage($dst); $g.InterpolationMode = 'HighQualityBicubic'; $g.DrawImage($src, 0, 0, $w, $h); $codec = [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object { $_.MimeType -eq 'image/jpeg' }; $p = New-Object System.Drawing.Imaging.EncoderParameters 1; $p.Param[0] = New-Object System.Drawing.Imaging.EncoderParameter ([System.Drawing.Imaging.Encoder]::Quality), 70L; $dst.Save($env:SY_OUT, $codec, $p); $g.Dispose(); $dst.Dispose(); $src.Dispose()";
+    await powershell(shrink, { SY_IN: path, SY_OUT: small });
+    const file = existsSync(small) ? small : statSync(path).size < 1_500_000 ? path : undefined;
+    if (file) data = (await Bun.file(file).bytes().then((bytes) => Buffer.from(bytes))).toString("base64");
+  }
+  if (caller.taskId && attach) {
+    const attached = attach(caller.taskId, path, args.caption ?? (args.window ? `Window: ${args.window}` : "The screen"));
+    if (attached) lines.push(attached);
+  }
+  return { text: lines.join("\n"), images: [{ path, mime: "image/jpeg", data, caption: args.caption }] };
+}
+
+export async function clipboard(args: { action: "read" | "write"; text?: string }): Promise<ToolResult> {
+  if (process.platform !== "win32") throw new ToolError("The clipboard is only reachable on Windows.");
+  if (args.action === "write") {
+    if (args.text === undefined) throw new ToolError("Give the text to put on the clipboard.");
+    // Through a pipe, so nothing in the text is ever read as a command.
+    const result = await powershell("$t = [Console]::In.ReadToEnd(); Set-Clipboard -Value $t", { }, { stdin: args.text });
+    if (!result.ok) throw new ToolError(`The clipboard could not be written${result.err ? `: ${result.err.split("\n")[0]}` : "."}`);
+    return { text: `Put ${args.text.length} characters on the user's clipboard.` };
+  }
+  const result = await powershell("[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; Get-Clipboard -Raw", {});
+  if (!result.ok) throw new ToolError(`The clipboard could not be read${result.err ? `: ${result.err.split("\n")[0]}` : "."}`);
+  const text = result.out.replace(/\r?\n$/, "");
+  if (!text) return { text: "The clipboard holds no text (it may be empty, or hold a picture or files)." };
+  return { text: text.length > 20_000 ? `${text.slice(0, 20_000)}\n… cut at 20000 of ${text.length} characters.` : text };
+}
+
+/** Opens a web address in the user's browser, or a file of the caller's project in the user's editor. */
+export async function openForUser(caller: Caller, args: { target: string; line?: number; with?: "default" | "editor" | "browser" | "folder" }): Promise<ToolResult> {
+  const target = args.target.trim();
+  const start = (command: string[]) => {
+    const child = Bun.spawn(command, { stdout: "ignore", stderr: "ignore", stdin: "ignore", windowsHide: true });
+    child.unref();
+  };
+  if (/^https?:\/\//i.test(target)) {
+    let url: string;
+    try {
+      url = new URL(target).href;
+    } catch {
+      throw new ToolError(`"${target}" is not an address.`);
+    }
+    // Through the system's handler for web addresses, never through a shell that would read & or | in it.
+    if (process.platform === "win32") start(["rundll32", "url.dll,FileProtocolHandler", url]);
+    else start([process.platform === "darwin" ? "open" : "xdg-open", url]);
+    return { text: `Opened ${url} in the user's browser.` };
+  }
+  const base = caller.cwd ?? caller.roots[0];
+  const full = resolve(isAbsolute(target) ? target : join(base ?? ".", target));
+  if (!existsSync(full)) throw new ToolError(`There is no file or folder at ${full}.`);
+  const isDir = statSync(full).isDirectory();
+  if (args.with === "folder" || (isDir && args.with !== "editor")) {
+    if (process.platform === "win32") start(["explorer", isDir ? full : `/select,${full}`]);
+    else start([process.platform === "darwin" ? "open" : "xdg-open", isDir ? full : resolve(full, "..")]);
+    return { text: `Showed ${full} in the user's file manager.` };
+  }
+  if (args.with !== "default" && args.with !== "browser") {
+    // The editor the user has: Zed first (Switchyard lives beside it), then VS Code, then Cursor.
+    const where = args.line ? `${full}:${args.line}` : full;
+    const zed = Bun.which("zed") ?? [join(process.env.LOCALAPPDATA ?? "", "Programs", "Zed", "bin", "zed.exe"), join(process.env.LOCALAPPDATA ?? "", "Zed", "bin", "zed.exe")].find((path) => existsSync(path));
+    if (zed) {
+      start([zed, where]);
+      return { text: `Opened ${where} in Zed.` };
+    }
+    for (const [name, label] of [["code", "VS Code"], ["cursor", "Cursor"]] as const) {
+      const found = Bun.which(name);
+      if (!found) continue;
+      start(process.platform === "win32" ? ["cmd", "/d", "/c", found, "-g", where] : [found, "-g", where]);
+      return { text: `Opened ${where} in ${label}.` };
+    }
+    if (args.with === "editor") throw new ToolError("No editor was found on this computer's PATH (zed, code or cursor).");
+  }
+  if (process.platform === "win32") start(["rundll32", "url.dll,FileProtocolHandler", full]);
+  else start([process.platform === "darwin" ? "open" : "xdg-open", full]);
+  return { text: `Opened ${full} with the program the user has for it.` };
+}
+
+// ---- questions for the user ----
+
+export interface Ask {
+  id: string;
+  owner: string;
+  from: string;
+  taskId?: string;
+  question: string;
+  detail?: string;
+  options: string[];
+  /** The user may also type an answer of their own. */
+  freeText: boolean;
+  at: number;
+  answer?: string;
+  answeredAt?: number;
+}
+
+/** Questions agents have put to the user, and the answers. The app shows the open ones; the agent waits. */
+export class Asks {
+  private list: Ask[] = [];
+  private seq = 0;
+  private waiters = new Map<string, Set<() => void>>();
+  onAsk: (ask: Ask) => void = () => {};
+
+  open(): Ask[] {
+    return this.list.filter((ask) => ask.answer === undefined && Date.now() - ask.at < 86_400_000);
+  }
+
+  create(caller: Caller, args: { question: string; options?: string[]; detail?: string; free_text?: boolean }): Ask {
+    const question = String(args.question ?? "").trim().slice(0, 600);
+    if (!question) throw new ToolError("Write the question.");
+    const options = (args.options ?? []).map((option) => String(option).trim().slice(0, 80)).filter(Boolean).slice(0, 6);
+    if (this.open().filter((ask) => ask.owner === caller.key).length >= 3) throw new ToolError("You already have three questions waiting for the user. Wait for those answers first (ask_user with their id).");
+    const ask: Ask = { id: `q${Date.now().toString(36)}${(this.seq++).toString(36)}`, owner: caller.key, from: caller.label, taskId: caller.taskId, question, detail: args.detail?.trim().slice(0, 2000) || undefined, options, freeText: args.free_text ?? options.length === 0, at: Date.now() };
+    this.list = [...this.list, ask].slice(-50);
+    try {
+      this.onAsk(ask);
+    } catch {
+      // telling the user failed; the question is still shown in the app
+    }
+    return ask;
+  }
+
+  get(id: string): Ask | undefined {
+    return this.list.find((ask) => ask.id === id);
+  }
+
+  answer(id: string, answer: string): Ask {
+    const ask = this.get(id);
+    if (!ask) throw new ToolError("That question is no longer open.");
+    if (ask.answer !== undefined) throw new ToolError("That question was answered already.");
+    const text = String(answer ?? "").trim().slice(0, 4000);
+    if (!text) throw new ToolError("Give an answer.");
+    if (!ask.freeText && ask.options.length && !ask.options.includes(text)) throw new ToolError(`Choose one of: ${ask.options.join(", ")}.`);
+    ask.answer = text;
+    ask.answeredAt = Date.now();
+    for (const wake of this.waiters.get(id) ?? []) wake();
+    this.waiters.delete(id);
+    return ask;
+  }
+
+  /** Waits for the answer, up to `ms`. Returns the question either way; `answer` is set when there is one. */
+  wait(id: string, ms: number): Promise<Ask | undefined> {
+    const ask = this.get(id);
+    if (!ask || ask.answer !== undefined || ms <= 0) return Promise.resolve(ask);
+    return new Promise((done) => {
+      const wake = () => {
+        clearTimeout(timer);
+        this.waiters.get(id)?.delete(wake);
+        done(ask);
+      };
+      const timer = setTimeout(wake, ms);
+      const set = this.waiters.get(id) ?? new Set();
+      set.add(wake);
+      this.waiters.set(id, set);
+    });
+  }
+}
