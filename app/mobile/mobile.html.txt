@@ -125,6 +125,12 @@ button.quiet{border-color:transparent;background:none;color:var(--muted)}
 .grid{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:4px}
 .grid .b{min-width:0;font-size:15px}
 .pics{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+/* a finished task's report (src/report.ts) */
+.report .head{font-weight:600;line-height:22px}
+.report .text{margin-top:8px;font-size:15px;line-height:1.45;white-space:pre-wrap;overflow-wrap:anywhere}
+.report .sub{margin-top:12px;font-size:14px;line-height:20px;font-weight:600}
+.report .try{margin:4px 0 0;padding-left:20px;font-size:14px;line-height:20px;color:var(--muted)}
+.report .pics{margin-top:12px}
 .pic{border:1px solid var(--line);border-radius:12px;overflow:hidden;background:var(--card);padding:0;display:flex;flex-direction:column;text-align:left;font:inherit;color:inherit}
 .pic img{width:100%;aspect-ratio:4/3;object-fit:cover;object-position:top;display:block;background:var(--press)}
 .pic span{font-size:12px;line-height:16px;color:var(--muted);padding:6px 8px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -741,6 +747,7 @@ function taskSheet() {
       working || !paused ? el("div", { class: "btns" }, working
         ? el("button", { class: "b go", onclick: () => { const text = written(t.id); if (text) post("interrupt", { text }, "Sent. It reads it now").then(() => { compose[t.id] = ""; }); } }, "Interrupt and send")
         : el("button", { class: "b go", onclick: () => { const text = written(t.id); if (text) post("message", { text }, "Sent").then(() => { compose[t.id] = ""; }); } }, "Send")) : null] : null,
+    reportCard(t),
     pictures.length ? [el("h2", null, "Pictures (" + pictures.length + ")"), el("div", { class: "pics" }, pictures.map(([src, caption]) => pictureTile(src, caption)))] : null,
     t.output && !hasText ? [el("h2", null, "Answer"), el("div", { class: "card" }, clip("out" + t.id, t.output))] : null,
     log.length ? [el("h2", null, "Conversation"), chat] : [el("h2", null, "Asked"), el("div", { class: "card" }, clip("ask" + t.id, t.prompt))],
@@ -759,6 +766,33 @@ function taskSheet() {
       el("div", { class: "row" }, who(c.agent), el("div", { class: "grow" }, el("div", { class: "t" }, agentName(c.agent)), el("div", { class: "m" }, STATUS[c.status] || c.status)), el("span", { class: "dot " + taskTone(c) }))))] : null,
     log.length ? [el("h2", null, "Asked"), el("div", { class: "card" }, clip("ask" + t.id, t.prompt))] : null,
   ], actions);
+}
+
+// ---- a finished task's report (src/report.ts): its summary, how to try it, and the pictures taken for it ----
+function reportCard(t) {
+  const r = t.report;
+  if (!r) return null;
+  const make = () => act("POST", "/tasks/" + t.id + "/report/regenerate", {}, "Making the report").then((result) => { if (result !== undefined) openTask(t.id, true); });
+  const head = el("h2", null, "Report");
+  if (r.state === "none") return [head, el("div", { class: "card" }, el("div", { class: "m" }, "No report was made for this task. It collects what changed, pictures of the result and the checks."), el("div", { class: "btns" }, el("button", { class: "b", onclick: make }, "Make a report")))];
+  if (r.state === "pending" || r.state === "building") return [head, el("div", { class: "card report" }, el("div", { class: "t" }, "Making the report…"), r.headline ? el("div", { class: "m" }, r.headline) : null)];
+  // The pictures the task page already shows are not repeated; the ones taken for the report are.
+  const own = (r.images || []).filter((image) => image.source === "auto");
+  const totals = r.totals || { files: 0, added: 0, removed: 0 };
+  const failedTests = (r.tests || []).filter((test) => test.outcome === "failed").length;
+  const facts = [
+    totals.files ? totals.files + (totals.files === 1 ? " file" : " files") + " · +" + totals.added + " −" + totals.removed : "No file changes",
+    r.check ? "check " + r.check.status : "",
+    r.tests && r.tests.length ? r.tests.length + (r.tests.length === 1 ? " test run" : " test runs") + (failedTests ? ", " + failedTests + " failed" : "") : "",
+  ].filter(Boolean).join(" · ");
+  return [head, el("div", { class: "card report" },
+    el("div", { class: "head" }, r.headline),
+    el("div", { class: "m" }, facts),
+    r.summary ? el("div", { class: "text" }, r.summary) : null,
+    r.tryIt && r.tryIt.length ? [el("div", { class: "sub" }, "How to try it"), el("ol", { class: "try" }, r.tryIt.map((step) => el("li", null, step)))] : null,
+    (r.failed || []).length ? el("div", { class: "m warn", style: { marginTop: "8px" } }, r.failed.join(" ")) : null,
+    own.length ? el("div", { class: "pics" }, own.map((image) => pictureTile("/api/tasks/" + t.id + "/report/file?name=" + encodeURIComponent(image.name), image.caption))) : null,
+    el("div", { class: "btns" }, el("button", { class: "b", onclick: () => window.open("/api/tasks/" + t.id + "/report/file?name=report.html", "_blank") }, "Full report"), el("button", { class: "b quiet", onclick: make }, "Make again")))];
 }
 
 // ---- what a task changed ----

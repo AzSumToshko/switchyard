@@ -9,6 +9,19 @@ What Switchyard does, with the file to start reading in for each.
   `delegate(isolate: true)`.
 - **Changes**: every file edit an agent reports is kept as before/after text and shown as
   a diff per file.
+- **Reports** (`src/report.ts`, the Report tab in `app/ui/report.js`): every task that ends
+  (done, failed or stopped; a review loop once the loop ends) gets a report in
+  `~/.switchyard/reports/<task id>/`: a short summary and how to try the change, written by the
+  helper agent (Claude when it has quota, made from the facts when no agent can), the changed
+  files with their diffs and commits, the project's check and the test commands the agent ran,
+  the before and after pictures and every picture the agent attached (the preview page is
+  photographed for it when nobody did), and the full activity log, with what each tool was given
+  and gave back and how long it took, as `log.jsonl` and `log.md`. `report.json` lists every part
+  and whether it was made, failed or had nothing to show; `report.html` is the whole report as one
+  file. Reports are made in the background, one at a time, with time and size limits, and never
+  hold up or fail a task; one cut off by a restart is made on the next start. Any finished task,
+  old ones included, can have one made from the Report tab or the phone. Finish notifications
+  carry its one line, and worker briefs ask agents to photograph visible work.
 - **Reviews**: any finished task can be handed to another agent for review; the review is
   listed under the task, and its findings can be sent back to the original agent's session.
 - **Limit-aware routing**: an agent whose subscription limit is used up is skipped when

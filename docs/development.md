@@ -32,7 +32,7 @@ DEMO=1 bun dev/ui-dev.ts      the same with made-up work (dev/demo.ts); nothing 
 bun dev/phone-dev.ts          the phone interface on http://localhost:47618/, with made-up work
 ```
 
-The screenshots in the README are taken from the last two. The other scripts in `dev/` run
+Both take `PORT=<n>` when their usual port is taken. The screenshots in the README are taken from the last two. The other scripts in `dev/` run
 whole flows against real agents, or check the installed app; each says what it needs in its
 first lines.
 

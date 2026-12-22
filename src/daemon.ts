@@ -16,6 +16,7 @@ import { ZedError, markSetupDone, registerWithZed, setupDone, zedStatus } from "
 import { applySuggestion, routingStats } from "./stats";
 import { corruptFiles, migrateState, writeJson } from "./store";
 import { Remote, push, tailscaleAddress, type PhoneEvent } from "./remote";
+import { Reports, reportLine } from "./report";
 import { pruneScreens, shotPath } from "./shots";
 import { jobActive, reapLeftovers } from "./procguard";
 import { UsageService } from "./usage";
@@ -164,6 +165,8 @@ function serve(): void {
   const [mcpExe, ...mcpArgs] = selfCommand("mcp") as [string, ...string[]];
   const hub: Hub = new Hub(config, { command: mcpExe, args: mcpArgs }, () => usage.all());
   const plans = new Plans(hub);
+  // After the plans: both listen for tasks settling, and the reports chain onto what is already there.
+  const reports = new Reports(hub);
   const scheduler = new Scheduler((request) => hub.create(request), (id) => { const status = hub.get(id)?.status; return Boolean(status) && !["done", "failed", "cancelled", "interrupted"].includes(status!); });
 
   const insights = new InsightsService(selfCommand("scan-usage"));
@@ -185,7 +188,7 @@ function serve(): void {
     const folder = task.projectRoot ?? task.worktree?.repo ?? task.cwd;
     const root = projectRoot(folder);
     // When it last did anything, so a task that has gone quiet can be told from one that is busy.
-    return { ...task, projectRoot: root, projectName: projectLabel(root, hub.getProjects(), folder), lastAt: hub.get(task.id)?.log.at(-1)?.t ?? task.startedAt ?? task.createdAt };
+    return { ...task, projectRoot: root, projectName: projectLabel(root, hub.getProjects(), folder), lastAt: hub.get(task.id)?.log.at(-1)?.t ?? task.startedAt ?? task.createdAt, report: reports.brief(task.id) };
   });
   /** Continues, as a Switchyard task, a session that was started elsewhere and then stopped by a usage limit. */
   const resumeOutside = (liveId: string) => {
@@ -245,6 +248,7 @@ function serve(): void {
     usage: () => usage.all(),
     alerts: () => alerts.recent(),
     digest: async (date) => buildDigest({ sessions: insights.sessions(), tasks: hub.history(), live: liveView(await live.agents()) }, date),
+    reports,
   });
   const alerts = new Alerts();
   const watch = new LiveWatch(alerts, () => hub.getConfig().notify_outside);
@@ -327,7 +331,9 @@ function serve(): void {
     }
     const title = type === "pipeline" ? `Loop ended: ${task.title}` : `${label(task.agent)} ${task.status === "done" ? "finished" : task.status === "cancelled" ? "stopped" : "failed"}: ${task.title}`;
     const pictures = type === "finished" && task.images?.length ? `\n${task.images.length} ${task.images.length === 1 ? "picture" : "pictures"} attached.` : "";
-    void notify({ kind: type === "pipeline" ? "loop" : task.status === "done" ? "finished" : "failed", title, body: `${text}${pictures}`, taskId: task.id });
+    // The one line of the task's report: what it did, the files, the check. Made from the task at once, so the notice is not held up.
+    const line = type === "finished" && task.status === "done" ? `\n${reportLine(task)}` : "";
+    void notify({ kind: type === "pipeline" ? "loop" : task.status === "done" ? "finished" : "failed", title, body: `${text}${line}${pictures}`, taskId: task.id });
   };
   plans.onEvent = (plan, text) => void notify({ kind: "plan", title: `Plan: ${plan.goal.slice(0, 80)}`, body: text, planId: plan.id });
   alerts.onAlert = (alert) => void notify({ kind: "alert", title: alert.title, body: alert.body, alert: alert.kind });
@@ -558,6 +564,26 @@ function serve(): void {
             setTimeout(stop, 50);
             return json({ ok: true });
           }
+          // ---- task reports (src/report.ts) ----
+          const reportRoute = path.match(/^\/tasks\/([\w-]+)\/report(?:\/(file|regenerate|export))?$/);
+          if (reportRoute) {
+            const [, id, what] = reportRoute as unknown as [string, string, string | undefined];
+            if (!what && !post) return json(reports.read(id));
+            if (what === "regenerate" && post) return json(reports.regenerate(id));
+            if (what === "export" && post) return json(reports.export(id));
+            if (what === "file" && !post) {
+              const found = reports.file(id, url.searchParams.get("name") ?? "");
+              if (!found) return json({ error: "That part of the report does not exist." }, 404);
+              const file = Bun.file(found.path);
+              // The app reaches the daemon through its own bridge, which carries JSON only.
+              if (url.searchParams.get("as") === "json") {
+                return json(found.type.startsWith("image/") ? { dataUrl: `data:${found.type};base64,${Buffer.from(await file.arrayBuffer()).toString("base64")}` } : { text: await file.text(), type: found.type });
+              }
+              return new Response(file, { headers: { "content-type": found.type, "cache-control": "no-store", "x-content-type-options": "nosniff", "content-security-policy": "default-src 'none'; img-src data:; style-src 'unsafe-inline'" } });
+            }
+            return json({ error: "not found" }, 404);
+          }
+          // ---- end of task reports ----
           if (taskMatch) {
             const [, id, action] = taskMatch as unknown as [string, string, string | undefined];
             if (!action) {
@@ -611,7 +637,7 @@ function serve(): void {
           return json({ error: "not found" }, 404);
         } catch (err) {
           // Requests the caller got wrong are answered with the reason; anything else is a fault and is logged.
-          if (err instanceof RoutingError || err instanceof PlanError || err instanceof ZedError || err instanceof LeftoverError || path === "/config" || path.startsWith("/schedules") || path.startsWith("/remote") || path.startsWith("/stats")) return json({ error: (err as Error).message }, 400);
+          if (err instanceof RoutingError || err instanceof PlanError || /^\/tasks\/[^/]+\/report/.test(path) || err instanceof ZedError || err instanceof LeftoverError || path === "/config" || path.startsWith("/schedules") || path.startsWith("/remote") || path.startsWith("/stats")) return json({ error: (err as Error).message }, 400);
           console.error(`[${stamp()}] ${req.method} ${path} failed:`, err);
           return json({ error: (err as Error).message }, 500);
         }

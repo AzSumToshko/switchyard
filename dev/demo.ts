@@ -1,11 +1,15 @@
 // Made-up work for looking at the desktop UI without anyone's real projects in it: screenshots
 // for the README, and states that are hard to get on demand (a permission request, a clash, a limit
 // about to run out). Used by dev/ui-dev.ts when DEMO=1.
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+
 const minutes = (n: number) => n * 60_000;
 
 /** Replaces everything in the daemon's state that names real work. Who the agents are is kept. */
 export function demoState(real: any): any {
-  const now = Date.now();
+  // Whole minutes, so the made-up times stay put between refreshes and views keyed on them are not redrawn.
+  const now = Math.floor(Date.now() / 60_000) * 60_000;
   const web = "C:\\work\\storefront";
   const api = "C:\\work\\billing-api";
   const task = (id: string, title: string, agent: string, status: string, root: string, name: string, ago: number, more: object = {}) => ({
@@ -45,5 +49,102 @@ export function demoState(real: any): any {
       { provider: "claude", status: "ok", fetchedAt: now, windows: [window("session", "Session (5h)", 0.91, 1.2, { exhaustsAt: now + minutes(18) }), window("week", "Weekly (all models)", 0.47, 80)] },
       { provider: "codex", status: "ok", fetchedAt: now, windows: [window("session", "Session (5h)", 0.3, 3.5), window("week", "Weekly", 0.22, 120)] },
     ],
+  };
+}
+
+// ---- a finished task's report (src/report.ts makes the real ones) ----
+
+const DEMO_DIFF = `diff --git a/src/checkout/copy.ts b/src/checkout/copy.ts
+--- a/src/checkout/copy.ts
++++ b/src/checkout/copy.ts
+@@ -4,9 +4,9 @@ export const copy = {
+   title: "Checkout",
+-  shipping: "Shipping & handling costs",
+-  submit: "Complete your purchase now",
+-  empty: "There are currently no items in your shopping cart.",
++  shipping: "Shipping",
++  submit: "Pay now",
++  empty: "Your cart is empty.",
+   total: "Total",
+   back: "Back to the shop",
+ };
+diff --git a/src/pages/Invoices.tsx b/src/pages/Invoices.tsx
+--- a/src/pages/Invoices.tsx
++++ b/src/pages/Invoices.tsx
+@@ -31,7 +31,7 @@ export function Invoices() {
+       <Toolbar>
+-        <Button onClick={exportAll}>Export all invoices as CSV</Button>
++        <Button onClick={exportAll}>Export CSV</Button>
+       </Toolbar>
+`;
+const DEMO_LOG = `# Activity log: Tidy the checkout copy
+
+- Task: d5
+- Agent: Codex (gpt-5-codex, medium effort)
+- Status: done
+
+## Timeline
+
+- \`14:02:11\` **You / manager:** Tidy the checkout copy: shorter labels, same meaning.
+- \`14:02:19\` **Read src/checkout/copy.ts** (completed in 0.2 s)
+- \`14:03:02\` **Edit src/checkout/copy.ts** (completed in 0.1 s)
+- \`14:03:40\` **bun test checkout** (completed in 6.4 s, exit 0)
+- \`14:04:05\` Agent:
+
+  > Shortened four labels on the checkout page and the export button.
+`;
+
+/** The task as the detail view reads it, and its report, for DEMO=1. Undefined when the path is not one of these. */
+export function demoTaskApi(path: string, search: URLSearchParams): unknown {
+  const tasks = demoState({}).tasks as any[];
+  const detail = path.match(/^\/api\/tasks\/(\w+)$/);
+  if (detail) {
+    const task = tasks.find((t) => t.id === detail[1]);
+    return task && { ...task, log: [], changes: [], output: "" };
+  }
+  const report = path.match(/^\/api\/tasks\/(\w+)\/report(?:\/(\w+))?$/);
+  if (!report) return undefined;
+  const task = tasks.find((t) => t.id === report[1]);
+  if (!task || !["done", "failed"].includes(task.status)) return { report: null, summary: "", canMake: false };
+  if (report[2] === "file") {
+    const name = search.get("name") ?? "";
+    if (name.endsWith(".png")) {
+      const file = name.includes("phone") ? "phone.png" : "desktop-map.png";
+      return { dataUrl: `data:image/png;base64,${readFileSync(join(import.meta.dir, "..", "docs", "images", file)).toString("base64")}` };
+    }
+    return { text: name === "changes.diff" ? DEMO_DIFF : name === "log.md" ? DEMO_LOG : "$ bun test checkout\npassed (exit code 0) after 6 s\n\n 14 pass\n 0 fail\nRan 14 tests across 2 files. [6.12s]", type: "text/plain" };
+  }
+  if (report[2]) return { ok: true, path: "C:\\Users\\you\\Downloads\\Switchyard report.html", folder: "C:\\Users\\you\\Downloads" };
+  const now = Date.now();
+  const files = [
+    { path: "src/checkout/copy.ts", added: 3, removed: 3, change: "modified" },
+    { path: "src/pages/Invoices.tsx", added: 1, removed: 1, change: "modified" },
+  ];
+  const part = (name: string, title: string, list: string[], state = "ok", note?: string) => ({ name, title, state, note, files: list.map((file) => ({ name: file, type: "", size: 4200 })) });
+  return {
+    canMake: true,
+    summary: "",
+    report: {
+      format: 1, taskId: task.id, title: task.title, state: "ready", taskStatus: task.status, taskEndedAt: task.endedAt, createdAt: now - minutes(20), updatedAt: now - minutes(20), attempts: 1,
+      headline: "Shortened the checkout labels and the export button",
+      summary: {
+        text: "Four labels on the checkout page are shorter now, with the same meaning, and the invoices page's export button reads \"Export CSV\". No behaviour changed. The checkout tests pass.",
+        tryIt: ["Open the checkout page with an item in the cart and read the labels.", "Empty the cart and check the empty-cart message.", "Run bun test checkout."],
+        by: "Claude (helper agent)",
+      },
+      agent: "Codex", model: "gpt-5-codex", effort: "medium", prompt: task.prompt, startedAt: task.startedAt, durationMs: minutes(21), tokens: 44_000, turns: 1, toolCalls: 12,
+      files, totals: { files: 2, added: 4, removed: 4 }, commits: [],
+      check: { command: "bun test checkout", status: "passed", exitCode: 0, durationMs: 6100 },
+      tests: [{ command: "bun test checkout", outcome: "passed", at: now - minutes(22), durationMs: 6400 }, { command: "bunx tsc --noEmit", outcome: "passed", at: now - minutes(22), durationMs: 9100 }],
+      images: [
+        { name: "pictures/after-auto.png", caption: "The preview page when it finished", source: "auto", size: 210_000 },
+        { name: "pictures/agent-phone.png", caption: "Checkout on a phone, after the change", source: "agent", size: 180_000 },
+      ],
+      parts: [
+        part("summary", "Summary", ["summary.md"]), part("changes", "Changes", ["changes.diff"]), part("checks", "Checks and tests", ["check.txt", "tests.json"]),
+        part("pictures", "Pictures", ["pictures/after-auto.png", "pictures/agent-phone.png"]), part("log", "Activity log", ["log.jsonl", "log.md"]), part("export", "Single-file report", ["report.html"]),
+      ],
+      dir: "C:\\Users\\you\\.switchyard\\reports\\d5",
+    },
   };
 }

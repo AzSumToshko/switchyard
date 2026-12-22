@@ -1,5 +1,5 @@
 // Serves the phone page against made-up data, for looking at it in a desktop browser:
-//   bun dev/phone-dev.ts   then open http://127.0.0.1:47618/
+//   bun dev/phone-dev.ts   then open http://127.0.0.1:47618/ (PORT=<n> for another port)
 // Nothing here talks to the real service. Plans take a few seconds to "write", schedules are kept in memory.
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -87,7 +87,7 @@ const emit = (kind: string) => { const event = { ...(samples[kind] ?? samples.te
 
 Bun.serve({
   hostname: process.env.HOST ?? "127.0.0.1",
-  port: 47618,
+  port: Number(process.env.PORT) || 47618,
   fetch: async (req, server) => {
     const url = new URL(req.url);
     const path = url.pathname;
@@ -128,6 +128,32 @@ Bun.serve({
     }
     if (path === "/api/digest") return json({ date: url.searchParams.get("date") ?? "", totals: { sessions: 1, tasks: 3, commits: 5, tokens: 1_900_000 }, projects: [
       { name: "billing-api", path: "C:\\work\\opengym", sessions: [{ provider: "claude", title: "Port the nutrition screens", prompts: 7, tokens: 610_000, lastAt: Date.now() - 50 * 60_000 }], tasks: [{}, {}, {}], commits: [{}, {}, {}, {}, {}], open: [], tokens: 1_900_000 }] });
+    // ---- one task's page, with the report of a finished one (src/report.ts) ----
+    const report = path.match(/^\/api\/tasks\/(\w+)\/report\/(file|regenerate)$/);
+    if (report?.[2] === "file") {
+      const name = url.searchParams.get("name") ?? "";
+      if (name.endsWith(".png")) return new Response(Bun.file(join(import.meta.dir, "..", "docs", "images", "desktop-map.png")), { headers: { "content-type": "image/png" } });
+      return new Response("<!doctype html><title>Report</title><h1>Shortened the checkout labels</h1><p>The full report opens here.</p>", { headers: { "content-type": "text/html; charset=utf-8" } });
+    }
+    if (report?.[2] === "regenerate" && post) return json({ report: { state: "building" } });
+    const one = path.match(/^\/api\/tasks\/(\w+)$/);
+    if (one) {
+      const task = tasks.find((t) => t.id === one[1]);
+      if (!task) return json({ error: "That task is no longer in the list." }, 400);
+      const finished = !task.active;
+      return json({
+        ...task, prompt: task.title, output: finished ? "Shortened four labels on the checkout page." : "", log: [], turns: 1, toolCalls: 9, usage: { totalTokens: task.tokens ?? 44_000 },
+        model: "gpt-5-codex", effort: "medium", permissions: "allow", images: [], children: [], compare: [],
+        canStop: !finished, canRerun: finished, canMessage: finished, canReview: finished && task.status === "done", canCapture: true,
+        report: !finished ? null : task.id === "t6" ? {
+          state: "ready", headline: "Shortened the checkout labels and the export button",
+          summary: "Four labels on the checkout page are shorter now, with the same meaning, and the export button reads \"Export CSV\". No behaviour changed.",
+          tryIt: ["Open the checkout page with an item in the cart.", "Empty the cart and read the message.", "Run bun test checkout."],
+          totals: { files: 2, added: 4, removed: 4 }, check: { command: "bun test checkout", status: "passed" },
+          tests: [{ command: "bun test checkout", outcome: "passed" }], images: [{ name: "pictures/after-auto.png", caption: "The preview page when it finished", source: "auto" }], failed: [],
+        } : { state: "none" },
+      });
+    }
     if (path === "/api/watch" && post) { body.on ? watches.add(body.id) : watches.delete(body.id); return json({ ok: true }); }
     const did = path.match(/^\/api\/tasks\/(\w+)\/(permission|cancel|resume)$/);
     if (did && post) {
@@ -177,4 +203,4 @@ Bun.serve({
     return json({ error: "Not part of the preview." }, 400);
   },
 });
-console.log("phone preview on http://127.0.0.1:47618/");
+console.log(`phone preview on http://127.0.0.1:${Number(process.env.PORT) || 47618}/`);
