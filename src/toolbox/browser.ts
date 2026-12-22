@@ -200,6 +200,9 @@ export interface BrowserHooks {
   log?: (message: string) => void;
 }
 
+/** The element went away between being found and being acted on. */
+class GoneError extends ToolError {}
+
 export class BrowserService {
   private procs = new Map<string, Proc>();
   private starting = new Map<string, Promise<Proc>>();
@@ -780,6 +783,25 @@ export class BrowserService {
     return found;
   }
 
+  /**
+   * Finds what was meant and gets it ready, as one step. A page that draws itself again between the
+   * two (an app still loading does) has a new element by the same words: it is looked for again,
+   * so the caller is not told to take a new snapshot for something it named in words.
+   */
+  private async reach(session: Session, tab: Tab, given: string, verb: string, where: Parameters<BrowserService["locate"]>[3] = {}, how: Parameters<BrowserService["prepare"]>[4] = {}): Promise<{ item?: Item; point?: [number, number]; page: PageData; x: number; y: number }> {
+    for (let tries = 0; ; tries++) {
+      const found = await this.locate(session, tab, given, where);
+      if (!found.item) return { ...found, x: found.point![0], y: found.point![1] };
+      try {
+        const at = await this.prepare(session, tab, found.item, verb, how);
+        return { ...found, x: at.x, y: at.y };
+      } catch (err) {
+        if (!(err instanceof GoneError) || tries >= 3 || parseTarget(given).ref) throw err;
+        await Bun.sleep(150);
+      }
+    }
+  }
+
   private label(item: Item | undefined, point?: [number, number]): string {
     if (!item) return `the point ${point?.[0]},${point?.[1]}`;
     return isInteractive(item) ? line(item).split(" [")[0]!.split(" = ")[0]! : `${item.ref} ${item.role === "text" ? "text" : item.role} "${short(item.name, 60)}"`;
@@ -787,7 +809,7 @@ export class BrowserService {
 
   private async prepare(session: Session, tab: Tab, item: Item, verb: string, options: { force?: boolean; timeoutMs?: number; allowDisabled?: boolean; offset?: [number, number] } = {}): Promise<{ x: number; y: number; box: number[]; tag: string; type: string }> {
     const ready = await this.sy<any>(session, tab, "prepare", [item.ref, { timeout: options.timeoutMs ?? 5000, force: options.force, allowDisabled: options.allowDisabled, offset: options.offset }], (options.timeoutMs ?? 5000) + 10_000);
-    if (ready?.error === "gone") throw new ToolError(`Could not ${verb} ${this.label(item)}: it is no longer on the page. Take a new snapshot.`);
+    if (ready?.error === "gone") throw new GoneError(`Could not ${verb} ${this.label(item)}: it is no longer on the page. Take a new snapshot.`);
     if (ready?.error) throw new ToolError(`Could not ${verb} ${this.label(item)}: ${ready.error}.${/covered/.test(ready.error) ? " Close what is in the way first, or pass force to click through it." : ""}`);
     return ready;
   }
@@ -974,10 +996,7 @@ export class BrowserService {
     return this.run(caller, async (session) => {
       const tab = this.tab(session, args.tab);
       const timeoutMs = Math.min(Math.max(args.timeout_seconds ?? 5, 0), 60) * 1000;
-      const { item, point, page } = await this.locate(session, tab, args.target, { nth: args.nth, timeoutMs: Math.min(timeoutMs, 3000) });
-      let x: number, y: number;
-      if (item) ({ x, y } = await this.prepare(session, tab, item, "click", { force: args.force, timeoutMs }));
-      else [x, y] = point!;
+      const { item, point, page, x, y } = await this.reach(session, tab, args.target, "click", { nth: args.nth, timeoutMs: Math.min(timeoutMs, 3000) }, { force: args.force, timeoutMs });
       // Scrolling it into view is not what the caller wants to hear about; what the click did is.
       const before = item ? await this.collect(session, tab).catch(() => page) : page;
       const modifiers = (args.modifiers ?? []).reduce((bits, name) => bits | (MODIFIERS[KEY_ALIASES[name.toLowerCase()] ?? name[0]!.toUpperCase() + name.slice(1)]?.bit ?? 0), 0);
@@ -1069,8 +1088,7 @@ export class BrowserService {
         await this.key(session, tab, "Enter");
         done.push("pressed Enter");
       } else if (typeof args.submit === "string" && args.submit) {
-        const { item, point } = await this.locate(session, tab, args.submit);
-        const at = item ? await this.prepare(session, tab, item, "click") : { x: point![0], y: point![1] };
+        const { item, point, ...at } = await this.reach(session, tab, args.submit, "click");
         await this.mouse(session, tab, at.x, at.y);
         done.push(`clicked ${this.label(item, point)}`);
       }
@@ -1107,8 +1125,7 @@ export class BrowserService {
       };
       switch (args.action) {
         case "hover": {
-          const { item, point } = await this.locate(session, tab, need(), { nth: args.nth });
-          const at = item ? await this.prepare(session, tab, item, "hover over", { allowDisabled: true }) : { x: point![0], y: point![1] };
+          const { item, point, ...at } = await this.reach(session, tab, need(), "hover over", { nth: args.nth }, { allowDisabled: true });
           await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: at.x, y: at.y }, tab.sessionId);
           return this.outcome(session, tab, `Moved the pointer over ${this.label(item, point)}.`, item ? await this.collect(session, tab).catch(() => before) : before, { settleMs: 1500 });
         }

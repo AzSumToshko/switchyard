@@ -28,7 +28,7 @@ import { Jarvis, type Lang } from "./jarvis";
 import { TOOLS, ToolchainError, ToolchainService, type ToolId } from "./toolchain";
 // The browser and tools agents work with (src/toolbox), and registering them with the agents' own programs.
 import { Toolbox } from "./toolbox/service";
-import { ToolsetupError, toolsetup } from "./toolbox/install";
+import { PLAYWRIGHT_MAP, ToolsetupError, toolsetup } from "./toolbox/install";
 
 const MAX_WAIT_MS = 15 * 60_000;
 const MAX_LOG_BYTES = 2 * 1024 * 1024;
@@ -756,6 +756,7 @@ function serve(): void {
             const call = path.match(/^\/tools\/call\/([\w-]+)$/);
             if (call && post) return json(await toolbox.call(call[1]!, toolbox.caller(who, body.caller), body.args ?? {}));
             if (path === "/tools/view" && !post) return json(toolbox.view());
+            if (path === "/tools/playwright" && !post) return json(PLAYWRIGHT_MAP);
             if (path === "/tools/frame" && !post) {
               const frame = await toolbox.browser.frame(url.searchParams.get("key") ?? "", url.searchParams.get("tab") ?? undefined);
               return frame ? json({ dataUrl: `data:${frame.mime};base64,${frame.data}`, url: frame.url, title: frame.title, width: frame.width, height: frame.height }) : json({ error: "That browser is no longer open." }, 404);
