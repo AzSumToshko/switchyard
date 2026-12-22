@@ -1,0 +1,899 @@
+"""Jarvis's speech service for Switchyard.
+
+Listens to the microphone, finds speech with Silero VAD, looks for the wake word in what was
+said, turns the command that follows into text with Whisper (on the GPU when there is one) and
+speaks replies. It talks to the daemon with one JSON object per line:
+
+  stdout (events)  ready, listening, wake, partial, final {text, lang}, speaking, spoken,
+                   muted, unmuted, progress, mics, error, log
+  stdin (commands) mute, unmute, speak {text, lang, listen?}, ptt_start, ptt_stop, listen {seconds},
+                   stop_speaking, shutdown
+
+Audio never touches the disk: it is held in memory for one utterance at a time and dropped
+once it has been transcribed. When stdin closes (the daemon went away) the service ends, so
+it can never keep the microphone open on its own.
+
+Other modes, for installing and testing:
+  --download        fetch the configured model, with progress events, then exit
+  --list-mics       print the input devices, then exit
+  --check-gpu       say whether the GPU can be used, then exit
+  --say TEXT        speak TEXT (or write it to --out FILE), then exit
+  --test-file F...  run WAV files through the same pipeline instead of the microphone
+"""
+
+from __future__ import annotations
+
+import argparse
+import collections
+import difflib
+import glob
+import io
+import json
+import os
+import queue
+import re
+import subprocess
+import sys
+import threading
+import time
+
+SAMPLE_RATE = 16_000
+CHUNK = 512  # 32 ms, the window Silero VAD expects at 16 kHz
+CHUNK_MS = CHUNK * 1000 // SAMPLE_RATE
+
+# Whisper models by the name the settings use, and where they come from.
+MODELS = {
+    "large-v3-turbo": "mobiuslabsgmbh/faster-whisper-large-v3-turbo",
+    "large-v3": "Systran/faster-whisper-large-v3",
+    "medium": "Systran/faster-whisper-medium",
+    "small": "Systran/faster-whisper-small",
+}
+
+# How "Jarvis" comes out of Whisper in either language, including near misses it makes on short clips.
+JARVIS = ["jarvis", "jarvi", "jarviz", "jervis", "jarves", "jarvus", "charvis", "garvis",
+          "джарвис", "джарвиз", "джарвес", "джервис", "жарвис", "джървис", "чарвис", "дарвис", "джарви"]
+
+# What Whisper writes for noise it mistakes for speech (it learned them from subtitles).
+HALLUCINATIONS = ["субтитри", "абонирайте се", "thanks for watching", "thank you for watching", "subtitles by"]
+
+_out_lock = threading.Lock()
+
+
+def emit(event: str, **fields) -> None:
+    """One event per line on stdout. Everything else (library chatter) goes to stderr."""
+    line = json.dumps({"event": event, **fields}, ensure_ascii=False)
+    with _out_lock:
+        sys.stdout.write(line + "\n")
+        sys.stdout.flush()
+
+
+def log(message: str) -> None:
+    emit("log", message=message)
+
+
+# ---------------------------------------------------------------- GPU libraries
+
+
+def add_cuda_dirs() -> None:
+    """CTranslate2 needs cuBLAS 12 and cuDNN 9. They come from the "cuda" extra (pip packages
+    under nvidia/) or from a CUDA and cuDNN install, which puts cuDNN one folder below its bin."""
+    if os.name != "nt":
+        return
+    dirs: list[str] = []
+    try:
+        import nvidia  # type: ignore
+
+        for root in nvidia.__path__:
+            dirs += glob.glob(os.path.join(root, "*", "bin"))
+    except ImportError:
+        pass
+    for base in sorted(glob.glob(r"C:\Program Files\NVIDIA\CUDNN\v9*\bin"), reverse=True):
+        dirs += sorted(glob.glob(os.path.join(base, "12*")), reverse=True) + [base]
+    for name, value in os.environ.items():
+        if name.upper().startswith("CUDA_PATH") and value:
+            dirs.append(os.path.join(value, "bin"))
+    for folder in dirs:
+        if os.path.isdir(folder):
+            try:
+                os.add_dll_directory(folder)
+            except OSError:
+                pass
+            os.environ["PATH"] = folder + os.pathsep + os.environ.get("PATH", "")
+
+
+def gpu_problem() -> str | None:
+    """Why the GPU cannot be used, or None. Checked before loading, because a missing cuDNN
+    makes CTranslate2 end the whole process instead of raising an error."""
+    try:
+        import ctranslate2
+
+        if ctranslate2.get_cuda_device_count() < 1:
+            return "no NVIDIA GPU was found"
+    except Exception as err:  # noqa: BLE001
+        return f"CTranslate2 cannot use CUDA ({err})"
+    if os.name == "nt":
+        import ctypes
+
+        for dll in ("cublas64_12.dll", "cudnn64_9.dll", "cudnn_ops64_9.dll", "cudnn_cnn64_9.dll"):
+            try:
+                ctypes.WinDLL(dll)
+            except OSError:
+                return f"{dll} was not found (install the CUDA libraries with Install voice)"
+    return None
+
+
+# ---------------------------------------------------------------- models
+
+
+def model_path(models_dir: str, name: str) -> str:
+    return os.path.join(models_dir, name)
+
+
+def model_ready(models_dir: str, name: str) -> bool:
+    return os.path.isfile(os.path.join(model_path(models_dir, name), "model.bin"))
+
+
+def folder_size(path: str) -> int:
+    total = 0
+    for root, _dirs, files in os.walk(path):
+        for name in files:
+            try:
+                total += os.path.getsize(os.path.join(root, name))
+            except OSError:
+                pass
+    return total
+
+
+def download_voices(models_dir: str, names: list[str]) -> None:
+    """Fetches Piper's voices (about 60 MB each)."""
+    from pathlib import Path
+
+    from piper_tts.download_voices import download_voice
+
+    target = Path(models_dir) / "piper"
+    target.mkdir(parents=True, exist_ok=True)
+    for name in names:
+        if not (target / f"{name}.onnx").is_file():
+            emit("progress", stage="voice", model=name)
+            download_voice(name, target)
+
+
+def download(models_dir: str, name: str) -> None:
+    """Fetches a model into models_dir/<name>, reporting progress about once a second."""
+    from huggingface_hub import HfApi, snapshot_download
+
+    repo = MODELS.get(name)
+    if not repo:
+        raise SystemExit(f"unknown model {name}")
+    target = model_path(models_dir, name)
+    os.makedirs(target, exist_ok=True)
+    try:
+        info = HfApi().model_info(repo, files_metadata=True)
+        total = sum(int(s.size or 0) for s in info.siblings or [])
+    except Exception:  # noqa: BLE001 - progress is a nicety; the download itself still runs
+        total = 0
+    done = threading.Event()
+
+    def report() -> None:
+        while not done.wait(1.0):
+            emit("progress", stage="model", model=name, done=folder_size(target), total=total)
+
+    threading.Thread(target=report, daemon=True).start()
+    try:
+        snapshot_download(repo, local_dir=target)
+    finally:
+        done.set()
+    emit("progress", stage="model", model=name, done=folder_size(target), total=total, finished=True)
+
+
+class Recognizer:
+    """Whisper through faster-whisper. The GPU when it works, else the CPU."""
+
+    def __init__(self, models_dir: str, name: str, device: str, languages: list[str], compute: str = ""):
+        from faster_whisper import WhisperModel
+        import numpy as np
+
+        self.np = np
+        self.languages = languages
+        path = model_path(models_dir, name)
+        if not model_ready(models_dir, name):
+            raise RuntimeError(f"The speech model {name} is not downloaded. Use Install voice in Settings.")
+        tries: list[tuple[str, str]] = []
+        self.gpu_note = None
+        if device in ("auto", "cuda"):
+            problem = gpu_problem()
+            if problem:
+                self.gpu_note = problem
+            else:
+                # int8 weights with float16 maths: half the memory of float16 and about as accurate.
+                tries.append(("cuda", compute or "int8_float16"))
+        if device in ("auto", "cpu") or not tries:
+            tries.append(("cpu", "int8"))
+        last: Exception | None = None
+        for dev, compute in tries:
+            try:
+                started = time.perf_counter()
+                self.model = WhisperModel(path, device=dev, compute_type=compute, cpu_threads=min(8, os.cpu_count() or 4))
+                # The first run sets up the GPU kernels; do it now rather than on the first command.
+                self.transcribe(np.zeros(SAMPLE_RATE // 2, dtype=np.float32), lang="en", max_length=8)
+                self.device, self.compute = dev, compute
+                self.load_ms = int((time.perf_counter() - started) * 1000)
+                if dev == "cpu" and name.startswith("large"):
+                    self.gpu_note = (self.gpu_note + "; " if self.gpu_note else "") + "on the processor a large model takes seconds per command, so small or medium suits it better"
+                return
+            except Exception as err:  # noqa: BLE001
+                last = err
+                self.gpu_note = f"{dev} failed: {err}"
+        raise RuntimeError(f"The speech model could not be loaded: {last}")
+
+    def transcribe(self, audio, beam: int = 1, lang: str | None = None, max_length: int = 224) -> tuple[str, str]:
+        """Text and language of one utterance (at most 30 s). The audio is encoded once and the
+        same encoding serves both the language choice and the decoding, which halves the time
+        faster-whisper's own transcribe() takes for a short clip."""
+        from faster_whisper.audio import pad_or_trim
+        from faster_whisper.tokenizer import Tokenizer
+
+        model = self.model
+        features = pad_or_trim(model.feature_extractor(audio))
+        encoded = model.encode(features)
+        if not lang:
+            lang = self.languages[0]
+            if len(self.languages) > 1:
+                probs = model.model.detect_language(encoded)[0]
+                allowed = [(p, token[2:-2]) for token, p in probs if token[2:-2] in self.languages]
+                if allowed:
+                    lang = max(allowed)[1]
+        tokenizer = Tokenizer(model.hf_tokenizer, True, task="transcribe", language=lang)
+        prompt = list(tokenizer.sot_sequence) + [tokenizer.no_timestamps]
+        result = model.model.generate(
+            encoded, [prompt], beam_size=beam, max_length=max_length, suppress_blank=True,
+            suppress_tokens=[-1], repetition_penalty=1.05,
+        )[0]
+        text = tokenizer.decode([t for t in result.sequences_ids[0] if t < tokenizer.eot]).strip()
+        if any(junk in text.lower() for junk in HALLUCINATIONS):
+            text = ""
+        return text, lang
+
+
+class Vad:
+    """Silero VAD run one 32 ms window at a time, carrying its state between windows.
+    Uses the copy of the model that ships with faster-whisper."""
+
+    def __init__(self):
+        import numpy as np
+        import onnxruntime
+        import faster_whisper
+
+        self.np = np
+        path = os.path.join(os.path.dirname(faster_whisper.__file__), "assets", "silero_vad_v6.onnx")
+        opts = onnxruntime.SessionOptions()
+        opts.inter_op_num_threads = 1
+        opts.intra_op_num_threads = 1
+        opts.log_severity_level = 4
+        self.session = onnxruntime.InferenceSession(path, providers=["CPUExecutionProvider"], sess_options=opts)
+        self.reset()
+
+    def reset(self) -> None:
+        np = self.np
+        self.h = np.zeros((1, 1, 128), dtype=np.float32)
+        self.c = np.zeros((1, 1, 128), dtype=np.float32)
+        self.context = np.zeros(64, dtype=np.float32)
+
+    def __call__(self, chunk) -> float:
+        np = self.np
+        x = np.concatenate([self.context, chunk]).reshape(1, -1).astype(np.float32)
+        out, self.h, self.c = self.session.run(None, {"input": x, "h": self.h, "c": self.c})
+        self.context = chunk[-64:]
+        return float(np.asarray(out).reshape(-1)[0])
+
+
+# ---------------------------------------------------------------- wake word
+
+
+def normalise(text: str) -> list[str]:
+    return re.findall(r"[\w']+", text.lower())
+
+
+def wake_variants(wake: str) -> list[str]:
+    words = [w.strip().lower() for w in re.split(r"[,;]", wake) if w.strip()]
+    if not words or "jarvis" in words:
+        words = sorted(set(words) | set(JARVIS))
+    return words
+
+
+def find_wake(text: str, variants: list[str]) -> tuple[bool, str]:
+    """Whether the wake word was said, and what was said apart from it. The name counts near the
+    start ("Jarvis, ..." / "Хей Джарвис, ...") or at the very end ("... , Jarvis?")."""
+    words = list(re.finditer(r"[\w']+", text))
+    for index, match in enumerate(words):
+        if 3 <= index < len(words) - 2:
+            continue
+        word = match.group(0).lower()
+        if any(word == v or (len(word) >= 5 and difflib.SequenceMatcher(None, word, v).ratio() >= 0.8) for v in variants):
+            rest = (text[: match.start()] + " " + text[match.end():]).strip()
+            # Drop a greeting before the name and the punctuation around it.
+            rest = re.sub(r"^\s*(hey|hi|ok|okay|хей|ей|абе|ало)\b[\s,.!?]*", "", rest, flags=re.IGNORECASE)
+            rest = re.sub(r"^[\s,.!?;:-]+|[\s,;:-]+$", "", rest)
+            return True, rest
+    return False, text
+
+
+def script_language(text: str, fallback: str) -> str:
+    cyrillic = len(re.findall(r"[\u0400-\u04FF]", text))
+    latin = len(re.findall(r"[A-Za-z]", text))
+    if cyrillic > latin:
+        return "bg"
+    if latin > cyrillic:
+        return "en"
+    return fallback
+
+
+# ---------------------------------------------------------------- speech out
+
+
+class Voice:
+    """Spoken replies. Piper's voices run here, offline; Edge's neural voices sound better but
+    send the text to Microsoft, so they are used only when chosen. Windows' own voices are the
+    last resort."""
+
+    def __init__(self, engine: str, voices: dict[str, str], piper_voices: dict[str, str], models_dir: str):
+        self.engine = engine
+        self.voices = voices
+        self.piper_voices = piper_voices
+        self.piper_dir = os.path.join(models_dir, "piper")
+        self.loaded: dict[str, object] = {}
+        self.stop_flag = threading.Event()
+        self.out_file: str | None = None  # --say --out: write the reply to a file instead of playing it
+
+    def speak(self, text: str, lang: str) -> str:
+        """Speaks and returns the engine that did it, or "" when nothing could."""
+        if self.engine == "off" or not text.strip():
+            return ""
+        self.stop_flag.clear()
+        order = {"edge": ["edge", "piper", "windows"], "piper": ["piper", "windows"], "windows": ["windows"]}.get(self.engine, ["piper"])
+        for engine in order:
+            try:
+                if engine == "edge":
+                    self._edge(text, lang)
+                elif engine == "piper":
+                    self._piper(text, lang)
+                elif os.name == "nt":
+                    self._sapi(text, lang)
+                else:
+                    continue
+                return engine
+            except Exception as err:  # noqa: BLE001 - offline, blocked or not installed: try the next one
+                log(f"{engine} voice failed: {err}")
+        return ""
+
+    def preload(self) -> None:
+        """Loads the offline voices ahead of the first reply, which would otherwise wait for them."""
+        if self.engine in ("piper", "edge"):
+            for lang in ("bg", "en"):
+                try:
+                    self._piper_voice(lang)
+                except Exception as err:  # noqa: BLE001
+                    log(f"offline voice for {lang} not loaded: {err}")
+
+    def _piper_voice(self, lang: str):
+        from piper_tts.voice import PiperVoice
+
+        name = self.piper_voices.get(lang) or self.piper_voices["en"]
+        voice = self.loaded.get(name)
+        if voice is None:
+            path = os.path.join(self.piper_dir, f"{name}.onnx")
+            if not os.path.isfile(path):
+                raise RuntimeError(f"the voice {name} is not downloaded")
+            voice = self.loaded[name] = PiperVoice.load(path)
+        return voice
+
+    def _piper(self, text: str, lang: str) -> None:
+        import numpy as np
+        import sounddevice as sd
+
+        voice = self._piper_voice(lang)
+        audio = np.concatenate([chunk.audio_float_array for chunk in voice.synthesize(text)])  # type: ignore[attr-defined]
+        self._play(sd, audio, voice.config.sample_rate)  # type: ignore[attr-defined]
+
+    def _edge(self, text: str, lang: str) -> None:
+        import asyncio
+
+        import edge_tts
+        import sounddevice as sd
+        import soundfile as sf
+
+        voice = self.voices.get(lang) or self.voices.get("en") or "en-US-GuyNeural"
+
+        async def fetch() -> bytes:
+            data = bytearray()
+            async for chunk in edge_tts.Communicate(text, voice).stream():
+                if chunk["type"] == "audio":
+                    data.extend(chunk["data"])
+            return bytes(data)
+
+        audio, rate = sf.read(io.BytesIO(asyncio.run(fetch())), dtype="float32")
+        self._play(sd, audio, rate)
+
+    def _play(self, sd, audio, rate: int) -> None:
+        if self.out_file:
+            import soundfile as sf
+
+            sf.write(self.out_file, audio, rate)
+            return
+        sd.play(audio, rate)
+        ends = time.monotonic() + len(audio) / rate + 0.2
+        while time.monotonic() < ends:
+            if self.stop_flag.wait(0.05):
+                sd.stop()
+                return
+        sd.wait()
+
+    def _sapi(self, text: str, lang: str) -> None:
+        # Windows' built-in voices through System.Speech, with the text passed on stdin so
+        # nothing in it is ever read as a command.
+        culture = "bg-BG" if lang == "bg" else "en-US"
+        script = (
+            "Add-Type -AssemblyName System.Speech;"
+            "$s = New-Object System.Speech.Synthesis.SpeechSynthesizer;"
+            f"$v = $s.GetInstalledVoices() | Where-Object {{ $_.VoiceInfo.Culture.Name -eq '{culture}' }} | Select-Object -First 1;"
+            "if ($v) { $s.SelectVoice($v.VoiceInfo.Name) };"
+            "[Console]::InputEncoding = [Text.Encoding]::UTF8;"
+            "$s.Speak([Console]::In.ReadToEnd())"
+        )
+        proc = subprocess.Popen(
+            ["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
+            stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        assert proc.stdin
+        proc.stdin.write(text.encode("utf-8"))
+        proc.stdin.close()
+        while proc.poll() is None:
+            if self.stop_flag.wait(0.05):
+                proc.kill()
+                return
+
+    def stop(self) -> None:
+        self.stop_flag.set()
+
+
+# ---------------------------------------------------------------- the listener
+
+
+class Listener:
+    """Cuts the audio into utterances with the VAD and decides what each one is: a wake word
+    with or without a command, a command after the wake word, a follow-up, or nothing."""
+
+    START_CHUNKS = 3  # about 100 ms of speech starts an utterance
+    PRE_ROLL = 10  # 320 ms kept from before the start, so the first syllable is not cut
+    WAKE_PEEK_S = 2.5  # how much of a long utterance is checked for the wake word first
+    SHORT_S = 8  # utterances up to this long are transcribed whole straight away
+
+    def __init__(self, args, recognizer: Recognizer | None, voice: Voice):
+        import numpy as np
+
+        self.np = np
+        self.args = args
+        self.recognizer = recognizer
+        self.voice = voice
+        self.vad = Vad()
+        self.variants = wake_variants(args.wake)
+        self.end_chunks = max(5, args.end_silence_ms // CHUNK_MS)
+        self.max_chunks = args.max_seconds * 1000 // CHUNK_MS
+        self.mode = "wake"  # wake | command | followup
+        self.mode_until = 0.0
+        self.muted = args.muted
+        self.ptt = False
+        self.ptt_audio: list = []
+        self.deaf_until = 0.0
+        self.speaking = False
+        self.work: queue.Queue = queue.Queue()
+        self._reset_segment()
+
+    def _reset_segment(self) -> None:
+        self.pre = collections.deque(maxlen=self.PRE_ROLL)
+        self.segment: list | None = None
+        self.voiced = 0
+        self.silent = 0
+
+    def set_mode(self, mode: str, seconds: float = 0) -> None:
+        self.mode = mode
+        self.mode_until = time.monotonic() + seconds if seconds else 0.0
+        emit("listening", mode=mode)
+
+    # Called for every 32 ms of audio.
+    def feed(self, chunk) -> None:
+        if self.muted:
+            return
+        if self.ptt:
+            self.ptt_audio.append(chunk)
+            return
+        if self.speaking or time.monotonic() < self.deaf_until:
+            # Its own voice must not be taken for a command.
+            self._reset_segment()
+            self.vad.reset()
+            return
+        if self.mode != "wake" and self.mode_until and time.monotonic() > self.mode_until and self.segment is None:
+            self.set_mode("wake")
+        p = self.vad(chunk)
+        if self.segment is None:
+            self.pre.append(chunk)
+            self.voiced = self.voiced + 1 if p >= 0.5 else 0
+            if self.voiced >= self.START_CHUNKS:
+                self.segment = list(self.pre)
+                self.silent = 0
+            return
+        self.segment.append(chunk)
+        self.silent = self.silent + 1 if p < 0.35 else 0
+        if self.silent >= self.end_chunks or len(self.segment) >= self.max_chunks:
+            audio = self.np.concatenate(self.segment)
+            self._reset_segment()
+            if len(audio) >= SAMPLE_RATE * 0.4:
+                self.work.put(("utterance", audio, self.mode))
+
+    def ptt_start(self) -> None:
+        self.ptt = True
+        self.ptt_audio = []
+        self._reset_segment()
+        emit("listening", mode="ptt")
+
+    def ptt_stop(self) -> None:
+        if not self.ptt:
+            return
+        self.ptt = False
+        audio = self.ptt_audio
+        self.ptt_audio = []
+        if audio:
+            self.work.put(("command", self.np.concatenate(audio), "ptt"))
+        else:
+            self.set_mode("wake")
+
+    # Runs on the worker thread: everything that takes time.
+    def handle(self, kind: str, audio, mode: str) -> None:
+        rec = self.recognizer
+        if rec is None:
+            return
+        np = self.np
+        started = time.perf_counter()
+        audio_ms = int(len(audio) * 1000 / SAMPLE_RATE)
+        if kind == "command" or mode in ("command", "followup"):
+            text, lang = rec.transcribe(audio, beam=self.args.beam)
+            if self.args.debug:
+                emit("heard", text=text, lang=lang, ms=int((time.perf_counter() - started) * 1000), audio_ms=audio_ms)
+            if mode == "followup" and not text:
+                return
+            if mode == "command" or kind == "command":
+                found, rest = find_wake(text, self.variants)
+                text = rest if found else text
+            self._final(text, lang, started, audio_ms)
+            return
+        # Listening for the wake word. A short utterance is transcribed once, whole; a long one
+        # is checked on its start (and end) first, so conversations in the room cost little.
+        if len(audio) <= SAMPLE_RATE * self.SHORT_S:
+            text, lang = rec.transcribe(audio, beam=self.args.beam)
+            if self.args.debug:
+                emit("heard", text=text, lang=lang, ms=int((time.perf_counter() - started) * 1000), audio_ms=audio_ms)
+            found, rest = find_wake(text, self.variants)
+            if not found:
+                return
+            emit("wake", text=text)
+        else:
+            peek = audio[: int(SAMPLE_RATE * self.WAKE_PEEK_S)]
+            text, lang = rec.transcribe(peek, beam=1)
+            found, rest = find_wake(text, self.variants)
+            if not found:
+                tail_text, _ = rec.transcribe(audio[-int(SAMPLE_RATE * 2):], beam=1, lang=lang)
+                found, _ = find_wake(tail_text, self.variants)
+            if self.args.debug:
+                emit("heard", text=text, lang=lang, ms=int((time.perf_counter() - started) * 1000), audio_ms=audio_ms)
+            if not found:
+                return
+            emit("wake", text=text)
+            if rest:
+                emit("partial", text=rest, lang=lang)
+            text, lang = rec.transcribe(audio, beam=self.args.beam, lang=lang)
+            _found, rest = find_wake(text, self.variants)
+        if rest and len(normalise(rest)) >= 1:
+            self._final(rest, script_language(rest, lang), started, audio_ms)
+        else:
+            # Only the name: wait for the command.
+            self.set_mode("command", self.args.command_seconds)
+
+    def _final(self, text: str, lang: str, started: float, audio_ms: int) -> None:
+        ms = int((time.perf_counter() - started) * 1000)
+        text = text.strip()
+        if text:
+            emit("final", text=text, lang=script_language(text, lang), ms=ms, audio_ms=audio_ms)
+        self.set_mode("wake")
+
+    def say(self, text: str, lang: str, listen: float | None = None) -> None:
+        self.speaking = True
+        emit("speaking", text=text, lang=lang)
+        try:
+            engine = self.voice.speak(text, lang)
+        finally:
+            self.speaking = False
+            self.deaf_until = time.monotonic() + 0.4
+        emit("spoken", engine=engine)
+        # After a reply the next words need no wake word for a few seconds; a question asks for longer.
+        seconds = listen if listen else self.args.followup_seconds
+        if seconds > 0 and not self.muted:
+            self.set_mode("followup", seconds)
+
+    def worker(self) -> None:
+        while True:
+            item = self.work.get()
+            try:
+                if item is None:
+                    return
+                if item[0] == "say":
+                    self.say(*item[1:])
+                else:
+                    self.handle(*item)
+            except Exception as err:  # noqa: BLE001 - one bad utterance must not end the service
+                emit("error", message=str(err))
+                self.set_mode("wake")
+            finally:
+                self.work.task_done()
+
+
+# ---------------------------------------------------------------- microphone
+
+
+def list_mics() -> list[dict]:
+    import sounddevice as sd
+
+    try:
+        default_in = sd.query_devices(kind="input")["index"]
+    except Exception:  # noqa: BLE001 - no input device at all
+        default_in = -1
+    hostapis = sd.query_hostapis()
+    out = []
+    for index, dev in enumerate(sd.query_devices()):
+        if dev["max_input_channels"] < 1:
+            continue
+        # The same microphone is listed once per Windows audio system; MME's copy is enough.
+        if hostapis[dev["hostapi"]]["name"] != "MME" or dev["name"] == "Microsoft Sound Mapper - Input":
+            continue
+        out.append({"index": index, "name": dev["name"], "default": index == default_in})
+    return out
+
+
+class Microphone:
+    """Opens the input device at 16 kHz mono; a device that will not do 16 kHz is resampled."""
+
+    def __init__(self, device: str, on_chunk):
+        self.device = device
+        self.on_chunk = on_chunk
+        self.stream = None
+        self.name = ""
+        self.buffer = None
+
+    def _device_index(self):
+        if not self.device or self.device == "default":
+            return None
+        if self.device.isdigit():
+            return int(self.device)
+        for mic in list_mics():
+            if self.device.lower() in mic["name"].lower():
+                return mic["index"]
+        return None
+
+    def open(self) -> None:
+        import numpy as np
+        import sounddevice as sd
+
+        index = self._device_index()
+        info = sd.query_devices(index, "input")
+        self.name = info["name"]
+        rate = SAMPLE_RATE
+        try:
+            sd.check_input_settings(device=index, samplerate=SAMPLE_RATE, channels=1, dtype="float32")
+        except Exception:  # noqa: BLE001
+            rate = int(info["default_samplerate"])
+        self.buffer = np.zeros(0, dtype=np.float32)
+
+        def callback(indata, _frames, _time, _status):
+            data = indata[:, 0].astype(np.float32)
+            if rate != SAMPLE_RATE:
+                n = int(len(data) * SAMPLE_RATE / rate)
+                data = np.interp(np.linspace(0, len(data) - 1, n), np.arange(len(data)), data).astype(np.float32)
+            self.buffer = np.concatenate([self.buffer, data])
+            while len(self.buffer) >= CHUNK:
+                self.on_chunk(self.buffer[:CHUNK].copy())
+                self.buffer = self.buffer[CHUNK:]
+
+        self.stream = sd.InputStream(device=index, samplerate=rate, channels=1, dtype="float32",
+                                     blocksize=int(CHUNK * rate / SAMPLE_RATE), callback=callback)
+        self.stream.start()
+
+    def close(self) -> None:
+        if self.stream is not None:
+            try:
+                self.stream.stop()
+                self.stream.close()
+            finally:
+                self.stream = None
+
+
+# ---------------------------------------------------------------- main
+
+
+def read_wav(path: str):
+    import numpy as np
+    import soundfile as sf
+
+    audio, rate = sf.read(path, dtype="float32", always_2d=True)
+    audio = audio.mean(axis=1)
+    if rate != SAMPLE_RATE:
+        n = int(len(audio) * SAMPLE_RATE / rate)
+        audio = np.interp(np.linspace(0, len(audio) - 1, n), np.arange(len(audio)), audio).astype(np.float32)
+    return audio
+
+
+def parse_args(argv=None):
+    p = argparse.ArgumentParser(description="Jarvis speech service for Switchyard")
+    p.add_argument("--models-dir", default=os.path.join(os.path.expanduser("~"), ".switchyard", "voice", "models"))
+    p.add_argument("--model", default="large-v3-turbo", choices=sorted(MODELS))
+    p.add_argument("--device", default="auto", choices=["auto", "cuda", "cpu"])
+    p.add_argument("--languages", default="bg,en")
+    p.add_argument("--compute", default="", help="CTranslate2 compute type on the GPU (default int8_float16)")
+    p.add_argument("--wake", default="jarvis", help="the wake word, or several separated by commas")
+    p.add_argument("--mic", default="default", help="device index or part of its name")
+    p.add_argument("--tts", default="piper", choices=["piper", "edge", "windows", "off"])
+    p.add_argument("--piper-bg", default="bg_BG-dimitar-medium")
+    p.add_argument("--piper-en", default="en_GB-alan-medium")
+    p.add_argument("--voice-bg", default="bg-BG-BorislavNeural")
+    p.add_argument("--voice-en", default="en-GB-RyanNeural")
+    p.add_argument("--end-silence-ms", type=int, default=700)
+    p.add_argument("--max-seconds", type=int, default=20)
+    p.add_argument("--command-seconds", type=float, default=8)
+    p.add_argument("--followup-seconds", type=float, default=6)
+    p.add_argument("--muted", action="store_true")
+    p.add_argument("--beam", type=int, default=1, help="beam size; 1 is fastest, 5 a little more accurate")
+    p.add_argument("--debug", action="store_true", help="also report speech that held no wake word")
+    p.add_argument("--download", action="store_true")
+    p.add_argument("--list-mics", action="store_true")
+    p.add_argument("--check-gpu", action="store_true", help="say whether the GPU can be used, then exit")
+    p.add_argument("--test-file", nargs="+")
+    p.add_argument("--say", help="speak this text and exit")
+    p.add_argument("--lang", help="language of --say (bg or en); guessed from the script when left out")
+    p.add_argument("--out", help="with --say: write a WAV file instead of playing")
+    return p.parse_args(argv)
+
+
+def main(argv=None) -> int:
+    for stream in (sys.stdout, sys.stdin):
+        stream.reconfigure(encoding="utf-8")  # type: ignore[attr-defined]
+    args = parse_args(argv)
+    if args.list_mics:
+        emit("mics", devices=list_mics())
+        return 0
+    if args.download:
+        if not model_ready(args.models_dir, args.model):
+            download(args.models_dir, args.model)
+        download_voices(args.models_dir, [args.piper_bg, args.piper_en])
+        emit("progress", stage="done", model=args.model, size=folder_size(args.models_dir))
+        return 0
+
+    if args.check_gpu:
+        add_cuda_dirs()
+        try:
+            import ctranslate2
+
+            devices = ctranslate2.get_cuda_device_count()
+        except Exception:  # noqa: BLE001
+            devices = 0
+        emit("gpu", devices=devices, problem=gpu_problem() if devices else "no NVIDIA GPU was found")
+        return 0
+    if args.say is not None:
+        voice = Voice(args.tts, {"bg": args.voice_bg, "en": args.voice_en}, {"bg": args.piper_bg, "en": args.piper_en}, args.models_dir)
+        voice.out_file = args.out
+        started = time.perf_counter()
+        engine = voice.speak(args.say, args.lang or script_language(args.say, "en"))
+        emit("spoken", engine=engine, ms=int((time.perf_counter() - started) * 1000))
+        return 0 if engine else 4
+
+    add_cuda_dirs()
+    languages = [lang.strip() for lang in args.languages.split(",") if lang.strip()] or ["bg", "en"]
+    voice = Voice("off" if args.test_file else args.tts, {"bg": args.voice_bg, "en": args.voice_en},
+                  {"bg": args.piper_bg, "en": args.piper_en}, args.models_dir)
+    try:
+        recognizer = Recognizer(args.models_dir, args.model, args.device, languages, args.compute)
+    except Exception as err:  # noqa: BLE001
+        emit("error", message=str(err), fatal=True)
+        return 2
+    listener = Listener(args, recognizer, voice)
+    threading.Thread(target=listener.worker, daemon=True).start()
+
+    if args.test_file:
+        return run_files(args, listener, recognizer)
+
+    mic = Microphone(args.mic, listener.feed)
+    if not args.muted:
+        try:
+            mic.open()
+        except Exception as err:  # noqa: BLE001
+            emit("error", message=f"The microphone could not be opened: {err}", fatal=True)
+            return 3
+    emit("ready", device=recognizer.device, compute=recognizer.compute, model=args.model, mic=mic.name,
+         tts=args.tts, load_ms=recognizer.load_ms, languages=languages, gpu_note=recognizer.gpu_note, muted=args.muted)
+    if not args.muted:
+        listener.set_mode("wake")
+    threading.Thread(target=voice.preload, daemon=True).start()
+
+    for line in sys.stdin:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            msg = json.loads(line) if line.startswith("{") else {"cmd": line}
+        except json.JSONDecodeError:
+            emit("error", message=f"not a command: {line[:80]}")
+            continue
+        cmd = msg.get("cmd")
+        if cmd == "shutdown":
+            break
+        if cmd == "mute":
+            listener.muted = True
+            listener.ptt = False
+            mic.close()  # the microphone is really closed, not just ignored
+            emit("muted")
+        elif cmd == "unmute":
+            try:
+                if mic.stream is None:
+                    mic.open()
+                listener.muted = False
+                emit("unmuted", mic=mic.name)
+                listener.set_mode("wake")
+            except Exception as err:  # noqa: BLE001
+                emit("error", message=f"The microphone could not be opened: {err}")
+        elif cmd == "speak":
+            listen = msg.get("listen")
+            listener.work.put(("say", str(msg.get("text", "")), str(msg.get("lang", "en")), float(listen) if isinstance(listen, (int, float)) else None))
+        elif cmd == "stop_speaking":
+            voice.stop()
+        elif cmd == "ptt_start":
+            if mic.stream is None:
+                try:
+                    mic.open()
+                except Exception as err:  # noqa: BLE001
+                    emit("error", message=f"The microphone could not be opened: {err}")
+                    continue
+            listener.ptt_start()
+        elif cmd == "ptt_stop":
+            listener.ptt_stop()
+            if listener.muted:
+                mic.close()
+        elif cmd == "listen":
+            listener.set_mode("followup", float(msg.get("seconds", args.followup_seconds)))
+        else:
+            emit("error", message=f"unknown command: {cmd}")
+    # stdin closed or shutdown: let go of the microphone before anything else.
+    mic.close()
+    voice.stop()
+    listener.work.put(None)
+    return 0
+
+
+def run_files(args, listener: Listener, recognizer: Recognizer) -> int:
+    """Feeds WAV files through the listener as if they were spoken, each followed by silence."""
+    import numpy as np
+
+    emit("ready", device=recognizer.device, compute=recognizer.compute, model=args.model, mic="file",
+         tts="off", load_ms=recognizer.load_ms, gpu_note=recognizer.gpu_note)
+    silence = np.zeros(SAMPLE_RATE * 2, dtype=np.float32)
+    for path in args.test_file:
+        emit("log", message=f"file {os.path.basename(path)}")
+        audio = np.concatenate([silence[: SAMPLE_RATE // 2], read_wav(path), silence])
+        for start in range(0, len(audio) - CHUNK + 1, CHUNK):
+            listener.feed(audio[start:start + CHUNK])
+        # Each file is finished before the next starts, so the events stay in order. A wake word
+        # alone in one file is followed by the command in the next, as when spoken with a pause.
+        listener.work.join()
+    listener.work.put(None)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

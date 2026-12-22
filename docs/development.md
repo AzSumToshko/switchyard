@@ -29,7 +29,17 @@ Work on the interface in a browser, without rebuilding the desktop app:
 ```
 bun dev/ui-dev.ts             the desktop interface on http://localhost:47616/index.html, against the running daemon
 DEMO=1 bun dev/ui-dev.ts      the same with made-up work (dev/demo.ts); nothing real is shown or changed
+                              (VOICE=ask shows Jarvis waiting for a yes; PORT=... when 47616 is taken)
 bun dev/phone-dev.ts          the phone interface on http://localhost:47618/, with made-up work
+```
+
+Jarvis's speech service (`voice/`) is Python, managed by uv with a lock file. After changing
+its dependencies run `uv lock` in `voice/`; installed copies set themselves up again from
+Settings > Voice. To try it without a microphone:
+
+```
+python voice/jarvis_voice.py --test-file clip.wav          (with the installed venv's python)
+bun dev/voice-test.ts --speak clip.wav ...                 heard, reply, action and timings; acts on nothing
 ```
 
 The screenshots in the README are taken from the last two. The other scripts in `dev/` run

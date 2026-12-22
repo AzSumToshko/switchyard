@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { DAEMON_INFO_PATH } from "../src/config";
 import { connect } from "../src/client";
 import { scanLive } from "../src/live";
-import { demoState } from "./demo";
+import { demoState, demoVoice } from "./demo";
 
 const demo = process.env.DEMO === "1";
 
@@ -17,9 +17,11 @@ const ui = join(import.meta.dir, "..", "app", "ui");
 
 Bun.serve({
   hostname: "127.0.0.1",
-  port: 47616,
+  port: Number(process.env.PORT ?? 47616), // PORT=... when 47616 is taken
   async fetch(req) {
     const url = new URL(req.url);
+    // Jarvis in the middle of a question, so its block and settings can be looked at (VOICE=off hides it).
+    if (demo && url.pathname === "/api/voice") return Response.json(demoVoice(process.env.VOICE));
     if (demo && url.pathname.startsWith("/api/") && url.pathname !== "/api/state") {
       // Nothing real is shown or touched: no history, no schedules, and every action is a no-op.
       return Response.json(url.pathname === "/api/digest" ? { projects: [], sessions: [] } : req.method === "POST" ? { ok: true } : []);
@@ -47,4 +49,4 @@ Bun.serve({
     return (await file.exists()) ? new Response(file) : new Response("not found", { status: 404 });
   },
 });
-console.log("UI dev server on http://127.0.0.1:47616");
+console.log(`UI dev server on http://127.0.0.1:${process.env.PORT ?? 47616}`);

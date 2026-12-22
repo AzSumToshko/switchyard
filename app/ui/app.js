@@ -1212,6 +1212,7 @@ async function renderSettings() {
         minutesRow("stuck_minutes", "Tell me when a task seems stuck after (minutes)", "A task that shows no activity for this long is reported once, here and on the phone. 0 turns this off."),
         minutesRow("turn_timeout_minutes", "Stop a turn after (minutes)", "A turn that runs longer than this is stopped and marked failed, so a hung agent cannot hold a slot for ever. 0 means no limit."))),
     named(phoneSection(config, doctor, () => dirty()), "phone", "Phone"),
+    named(voiceSection(config, () => dirty()), "voice", "Voice"), // Jarvis (app/ui/jarvis.js)
     section("app", "App", "These take effect at once; there is nothing to save.",
       h("div", { class: "table-box" },
         row("Start with Windows", "Opens in the notification area without a window.",
