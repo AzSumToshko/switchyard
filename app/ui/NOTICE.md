@@ -11,6 +11,16 @@ identify the product a task ran on. If this app is ever distributed, check each 
 guidelines; replacing an entry in `AGENT_MARKS` swaps a mark without touching other code,
 and an agent without an entry falls back to a letter.
 
+## Terminal (`vendor/xterm/`)
+
+The terminal window is drawn with xterm.js: `xterm.js` and `xterm.css` from the npm package
+`@xterm/xterm` 6.0.0, and `addon-fit.js` from `@xterm/addon-fit` 0.11.0
+(https://github.com/xtermjs/xterm.js, MIT License, Copyright (c) 2017-2019 The xterm.js
+authors, (c) 2014-2016 SourceLair Private Company, (c) 2012-2013 Christopher Jeffrey). They are
+the packages' prebuilt browser files, unmodified; the licence texts are beside them (`LICENSE`,
+`LICENSE-addon-fit`). To update, replace the three files with the same files from a newer
+release and keep the licences current.
+
 ## Brand mark, icons and illustrations
 
 The brand mark is original work for this project. Its source is `../icons/source/`

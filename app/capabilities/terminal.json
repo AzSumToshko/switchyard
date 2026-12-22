@@ -1,0 +1,6 @@
+{
+  "identifier": "terminal",
+  "description": "The terminal window: its output and exit events, and nothing else beyond the core set",
+  "windows": ["terminal"],
+  "permissions": ["core:default"]
+}

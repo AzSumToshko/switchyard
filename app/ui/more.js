@@ -95,6 +95,7 @@ async function openSession(id) {
     h("div", { class: "dialog-foot" },
       h("span", { class: "help grow mono selectable truncate", title: "Run this in the session's folder to continue it" }, resume),
       h("button", { onclick: () => copyText(resumeCommand(session.provider, session.id, session.cwd), "Command copied") }, icon("copy", 14), "Copy resume command"),
+      h("button", { onclick: () => { close(); openInTerminal({ provider: session.provider, sessionId: session.id, cwd: session.cwd, title: session.prompts[0]?.text }); } }, icon("terminal", 14), "Open in terminal"),
       h("button", { class: "primary", onclick: () => { close(); setView("tasks"); openNewTask({ prompt: session.prompts.at(-1)?.text ?? "", cwd: session.cwd }); } }, "New task from last prompt")),
   ]);
 }

@@ -1,0 +1,756 @@
+//! The terminal built into Switchyard: a real console (ConPTY on Windows) for each tab of the
+//! terminal window, so an agent's conversation can be opened and taken over by hand.
+//!
+//! Each tab is a process on a pseudo-terminal owned here. Its output is decoded as it arrives,
+//! kept (the last part of it) so a window that opens or reloads later can show it, and streamed to
+//! the terminal window as events numbered in order. On Windows every tab runs inside a job object
+//! that ends the whole process tree with it: when its tab is closed, when the app quits, and also
+//! when the app itself dies, because Windows closes the job's handle then.
+//!
+//! Only known programs are started: the Claude, Codex and Cursor command-line tools and a shell,
+//! each found the way a terminal would find it. The web content never names an executable path.
+
+use portable_pty::{native_pty_system, ChildKiller, CommandBuilder, MasterPty, PtySize};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
+
+/// The window's label, as the capabilities and the window events know it.
+pub const WINDOW: &str = "terminal";
+/// How much of a tab's output is kept for a window that attaches late.
+const KEEP_BYTES: usize = 512 * 1024;
+
+/// What a tab has printed so far, and how many pieces of it have been sent.
+#[derive(Default)]
+struct Output {
+    text: String,
+    seq: u64,
+    exit: Option<i32>,
+    ended: bool,
+}
+
+struct Session {
+    title: String,
+    cwd: String,
+    command: String,
+    provider: Option<String>,
+    /// Dropped when the process ends or the tab closes; that closes the pseudo-console.
+    master: Option<Box<dyn MasterPty + Send>>,
+    writer: Option<Box<dyn Write + Send>>,
+    killer: Box<dyn ChildKiller + Send + Sync>,
+    pid: Option<u32>,
+    #[cfg(windows)]
+    job: Option<job::Job>,
+    output: Arc<Mutex<Output>>,
+}
+
+#[derive(Default)]
+pub struct Terminals {
+    sessions: Mutex<HashMap<u32, Session>>,
+    next: AtomicU32,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Info {
+    id: u32,
+    title: String,
+    cwd: String,
+    command: String,
+    provider: Option<String>,
+    alive: bool,
+    exit_code: Option<i32>,
+}
+
+fn info(id: u32, session: &Session) -> Info {
+    let output = session.output.lock().unwrap();
+    Info {
+        id,
+        title: session.title.clone(),
+        cwd: session.cwd.clone(),
+        command: session.command.clone(),
+        provider: session.provider.clone(),
+        alive: !output.ended,
+        exit_code: output.exit,
+    }
+}
+
+// ---- finding the programs ----
+
+/// Folders the usual installers put these tools in. The app is often started at sign-in, before a
+/// tool was installed, and then its PATH does not list the folder yet.
+fn extra_dirs() -> Vec<PathBuf> {
+    let env = |name: &str| std::env::var_os(name).map(PathBuf::from);
+    let home = dirs::home_dir().unwrap_or_default();
+    let mut dirs = vec![home.join(".local").join("bin"), home.join(".bun").join("bin")];
+    if let Some(appdata) = env("APPDATA") {
+        dirs.push(appdata.join("npm"));
+    }
+    if let Some(local) = env("LOCALAPPDATA") {
+        dirs.push(local.join("pnpm"));
+        dirs.push(local.join("cursor-agent"));
+        // Cursor's agent as Zed installs it for its agent panel.
+        let registry = local.join("Zed").join("external_agents").join("registry").join("cursor");
+        if let Ok(entries) = std::fs::read_dir(&registry) {
+            let mut found: Vec<_> = entries.flatten().filter(|e| e.path().is_dir()).collect();
+            found.sort_by_key(|e| std::cmp::Reverse(e.metadata().and_then(|m| m.modified()).ok()));
+            dirs.extend(found.into_iter().map(|e| e.path().join("dist-package")));
+        }
+    }
+    // nvm for Windows keeps the active Node.js, and the tools npm installed with it, here.
+    if let Some(nvm) = env("NVM_SYMLINK") {
+        dirs.push(nvm);
+    }
+    dirs.push(home.join("scoop").join("shims"));
+    dirs
+}
+
+/// The first of `names` found on PATH, then in the usual install folders. On Windows only files
+/// Windows can start count (.exe, .cmd, .bat), so the extensionless scripts npm also writes for
+/// Git Bash are passed over, and a real .exe wins over a .cmd in the same folder.
+pub fn find_program(names: &[&str]) -> Option<PathBuf> {
+    let mut dirs: Vec<PathBuf> = std::env::var_os("PATH").map(|path| std::env::split_paths(&path).collect()).unwrap_or_default();
+    dirs.extend(extra_dirs());
+    let extensions: &[&str] = if cfg!(windows) { &["exe", "cmd", "bat"] } else { &[""] };
+    for name in names {
+        for dir in &dirs {
+            for ext in extensions {
+                let candidate = if ext.is_empty() { dir.join(name) } else { dir.join(format!("{name}.{ext}")) };
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// The script an npm (or pnpm) .cmd wrapper runs with Node.js, and the Node.js to run it with.
+/// Running that directly keeps cmd.exe out of the way: cmd.exe has its own quoting rules, and a
+/// Ctrl+C would make it ask "Terminate batch job (Y/N)?" after the agent has exited.
+fn unwrap_node_shim(shim: &Path) -> Option<(PathBuf, PathBuf)> {
+    let text = std::fs::read_to_string(shim).ok()?;
+    let dir = shim.parent()?;
+    for marker in ["%dp0%\\", "%~dp0\\"] {
+        for (at, _) in text.match_indices(marker) {
+            let rest = &text[at + marker.len()..];
+            let relative = &rest[..rest.find('"')?];
+            let lower = relative.to_ascii_lowercase();
+            if !(lower.ends_with(".js") || lower.ends_with(".cjs") || lower.ends_with(".mjs")) {
+                continue;
+            }
+            let script = dir.join(relative);
+            if !script.is_file() {
+                continue;
+            }
+            let beside = dir.join("node.exe");
+            let node = if beside.is_file() { beside } else { find_program(&["node"])? };
+            return Some((node, script));
+        }
+    }
+    None
+}
+
+/// How to start `program` with `args`: directly, through Node.js for an npm wrapper, or through
+/// cmd.exe for any other batch file (Windows cannot start those by themselves).
+fn launcher(program: &Path, args: &[String]) -> (PathBuf, Vec<String>) {
+    let ext = program.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+    if ext == "cmd" || ext == "bat" {
+        if let Some((node, script)) = unwrap_node_shim(program) {
+            let mut all = vec![script.to_string_lossy().to_string()];
+            all.extend(args.iter().cloned());
+            return (node, all);
+        }
+        let shell = std::env::var_os("ComSpec").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("cmd.exe"));
+        let mut all = vec!["/d".to_string(), "/c".to_string(), program.to_string_lossy().to_string()];
+        all.extend(args.iter().cloned());
+        return (shell, all);
+    }
+    (program.to_path_buf(), args.to_vec())
+}
+
+/// The shell for a plain terminal: PowerShell 7 when it is installed, else Windows PowerShell.
+fn shell() -> (PathBuf, Vec<String>) {
+    if cfg!(windows) {
+        if let Some(pwsh) = find_program(&["pwsh"]) {
+            return (pwsh, vec!["-NoLogo".into()]);
+        }
+        let system = std::env::var_os("SystemRoot").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+        let powershell = system.join("System32").join("WindowsPowerShell").join("v1.0").join("powershell.exe");
+        if powershell.is_file() {
+            return (powershell, vec!["-NoLogo".into()]);
+        }
+        return (std::env::var_os("ComSpec").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("cmd.exe")), vec![]);
+    }
+    (std::env::var_os("SHELL").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/bin/sh")), vec![])
+}
+
+/// The command-line tool for each kind of agent, by the names it is installed under. Cursor's is
+/// now called `agent`; `cursor-agent` is its older name and is tried first because it is unambiguous.
+fn tool_names(provider: &str) -> Option<&'static [&'static str]> {
+    match provider {
+        "claude" => Some(&["claude"]),
+        "codex" => Some(&["codex"]),
+        "cursor" => Some(&["cursor-agent", "agent"]),
+        _ => None,
+    }
+}
+
+/// Session ids are UUIDs or similar; anything else is refused before it reaches a command line.
+fn check_session_id(id: &str) -> Result<(), String> {
+    if id.is_empty() || id.len() > 128 || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+        return Err("That session id does not look right.".into());
+    }
+    Ok(())
+}
+
+/// The arguments that open an agent's saved conversation. With `fork` the conversation is copied
+/// into a new session first, so the original can go on being used where it is open.
+fn resume_args(provider: &str, session: &str, fork: bool) -> Result<Vec<String>, String> {
+    check_session_id(session)?;
+    let id = session.to_string();
+    Ok(match provider {
+        // `--fork-session` makes Claude Code give the resumed conversation a new id.
+        "claude" if fork => vec!["--resume".into(), id, "--fork-session".into()],
+        "claude" => vec!["--resume".into(), id],
+        // Codex has a command of its own for each.
+        "codex" if fork => vec!["fork".into(), id],
+        "codex" => vec!["resume".into(), id],
+        "cursor" if fork => return Err("Cursor cannot open a copy of a chat. Open the chat itself, or wait until it has finished.".into()),
+        "cursor" => vec![format!("--resume={id}")],
+        _ => return Err(format!("Switchyard does not know how to open a {provider} session.")),
+    })
+}
+
+fn label(provider: &str) -> &str {
+    match provider {
+        "claude" => "Claude",
+        "codex" => "Codex",
+        "cursor" => "Cursor",
+        other => other,
+    }
+}
+
+/// The program and arguments for `program` as the windows name it: an agent's tool or "shell".
+fn resolve(program: &str, args: Vec<String>) -> Result<(PathBuf, Vec<String>), String> {
+    if program == "shell" {
+        let (path, mut base) = shell();
+        base.extend(args);
+        return Ok((path, base));
+    }
+    let names = tool_names(program).ok_or_else(|| format!("{program} is not a program Switchyard starts."))?;
+    let path = find_program(names).ok_or_else(|| format!("The {} command-line tool was not found. Install it, or check that it is on PATH.", label(program)))?;
+    Ok((path, args))
+}
+
+/// Shows a command the way it would be typed, for the tab's tooltip.
+fn shown(program: &str, args: &[String]) -> String {
+    let name = if program == "shell" { "shell".to_string() } else { tool_names(program).map(|n| n[0].to_string()).unwrap_or_default() };
+    std::iter::once(name).chain(args.iter().cloned()).collect::<Vec<_>>().join(" ")
+}
+
+// ---- running a tab ----
+
+/// Decodes output that may stop in the middle of a character; the unfinished bytes wait for the next read.
+fn decode(pending: &mut Vec<u8>, chunk: &[u8]) -> String {
+    pending.extend_from_slice(chunk);
+    let mut out = String::new();
+    loop {
+        match std::str::from_utf8(pending) {
+            Ok(text) => {
+                out.push_str(text);
+                pending.clear();
+                return out;
+            }
+            Err(err) => {
+                let good = err.valid_up_to();
+                out.push_str(std::str::from_utf8(&pending[..good]).unwrap_or_default());
+                match err.error_len() {
+                    // Not valid at all: shown as a replacement character and skipped.
+                    Some(bad) => {
+                        out.push('\u{FFFD}');
+                        pending.drain(..good + bad);
+                    }
+                    // Only the end is unfinished.
+                    None => {
+                        pending.drain(..good);
+                        return out;
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Keeps the newest part of the output, cut at a line break so no escape sequence is cut in half.
+fn trim(text: &mut String) {
+    if text.len() <= KEEP_BYTES {
+        return;
+    }
+    let mut cut = text.len() - KEEP_BYTES * 3 / 4;
+    while !text.is_char_boundary(cut) {
+        cut += 1;
+    }
+    let cut = text[cut..].find('\n').map(|at| cut + at + 1).unwrap_or(cut);
+    text.drain(..cut);
+}
+
+/// Variables that would make the tools think they run inside another agent: Claude Code refuses
+/// to start inside one of its own sessions, which is where this app is started from during development.
+const NOT_PASSED_ON: &[&str] = &["CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SSE_PORT", "CODEX_SANDBOX", "CODEX_SANDBOX_NETWORK_DISABLED"];
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenRequest {
+    /// "claude", "codex", "cursor" or "shell".
+    program: String,
+    #[serde(default)]
+    args: Vec<String>,
+    cwd: String,
+    #[serde(default)]
+    env: HashMap<String, String>,
+    cols: Option<u16>,
+    rows: Option<u16>,
+    title: Option<String>,
+}
+
+fn spawn(app: &AppHandle, request: OpenRequest) -> Result<u32, String> {
+    let cwd = PathBuf::from(&request.cwd);
+    if !cwd.is_dir() {
+        return Err(format!("The folder {} does not exist any more.", request.cwd));
+    }
+    let command = shown(&request.program, &request.args);
+    let (program, args) = resolve(&request.program, request.args)?;
+    let (exe, args) = launcher(&program, &args);
+    let size = PtySize { rows: request.rows.unwrap_or(30).clamp(4, 500), cols: request.cols.unwrap_or(120).clamp(10, 1000), pixel_width: 0, pixel_height: 0 };
+    let pair = native_pty_system().openpty(size).map_err(|e| format!("Could not open a terminal: {e}"))?;
+    let mut cmd = CommandBuilder::new(&exe);
+    cmd.args(&args);
+    cmd.cwd(&cwd);
+    for name in NOT_PASSED_ON {
+        cmd.env_remove(name);
+    }
+    cmd.env("TERM", "xterm-256color");
+    cmd.env("COLORTERM", "truecolor");
+    for (key, value) in &request.env {
+        if !key.is_empty() && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+            cmd.env(key, value);
+        }
+    }
+    let mut child = pair.slave.spawn_command(cmd).map_err(|e| format!("Could not start {}: {e}", program.display()))?;
+    // The console side belongs to the child now; keeping it open here would stop the output from ever ending.
+    drop(pair.slave);
+    #[cfg(windows)]
+    let job = child.as_raw_handle().and_then(|handle| job::Job::around(handle as _));
+    let pid = child.process_id();
+    let killer = child.clone_killer();
+    let mut reader = pair.master.try_clone_reader().map_err(|e| e.to_string())?;
+    let writer = pair.master.take_writer().map_err(|e| e.to_string())?;
+
+    let terminals = app.state::<Terminals>();
+    let id = terminals.next.fetch_add(1, Ordering::SeqCst) + 1;
+    let output = Arc::new(Mutex::new(Output::default()));
+    let title = request.title.filter(|t| !t.trim().is_empty()).unwrap_or_else(|| if request.program == "shell" { "Terminal".into() } else { label(&request.program).to_string() });
+    let session = Session {
+        title,
+        cwd: request.cwd.clone(),
+        command,
+        provider: if request.program == "shell" { None } else { Some(request.program.clone()) },
+        master: Some(pair.master),
+        writer: Some(writer),
+        killer,
+        pid,
+        #[cfg(windows)]
+        job,
+        output: output.clone(),
+    };
+    let added = info(id, &session);
+    terminals.sessions.lock().unwrap().insert(id, session);
+
+    // Output: read until the console closes, and pass each piece on, numbered.
+    let (handle, kept) = (app.clone(), output.clone());
+    std::thread::spawn(move || {
+        let mut buffer = [0u8; 16 * 1024];
+        let mut pending = Vec::new();
+        loop {
+            let read = match reader.read(&mut buffer) {
+                Ok(0) | Err(_) => break,
+                Ok(read) => read,
+            };
+            let text = decode(&mut pending, &buffer[..read]);
+            if text.is_empty() {
+                continue;
+            }
+            // Numbered and sent under the lock, so a window reading what was kept sees each piece exactly once.
+            let mut out = kept.lock().unwrap();
+            out.text.push_str(&text);
+            trim(&mut out.text);
+            out.seq += 1;
+            let _ = handle.emit_to(WINDOW, "terminal-output", json!({ "id": id, "seq": out.seq, "data": text }));
+        }
+    });
+
+    // Exit: wait for the process, then close the console so the reader above finishes too.
+    let handle = app.clone();
+    std::thread::spawn(move || {
+        let code = child.wait().ok().map(|status| status.exit_code() as i32);
+        // Give the console a moment to hand over the last of the output.
+        std::thread::sleep(Duration::from_millis(300));
+        {
+            let mut out = output.lock().unwrap();
+            out.exit = code;
+            out.ended = true;
+        }
+        if let Some(session) = handle.state::<Terminals>().sessions.lock().unwrap().get_mut(&id) {
+            session.writer = None;
+            session.master = None;
+        }
+        let _ = handle.emit_to(WINDOW, "terminal-exit", json!({ "id": id, "exitCode": code }));
+    });
+
+    let _ = app.emit_to(WINDOW, "terminal-added", &added);
+    show_window(app);
+    Ok(id)
+}
+
+/// Ends a tab's process and everything it started.
+fn end(session: &mut Session) {
+    let ended = session.output.lock().unwrap().ended;
+    if !ended {
+        // The tree is walked from its root first, while the root still exists: that also finds
+        // processes started before the job could take them in.
+        #[cfg(windows)]
+        if let Some(pid) = session.pid {
+            use std::os::windows::process::CommandExt;
+            let _ = std::process::Command::new("taskkill")
+                .args(["/T", "/F", "/PID", &pid.to_string()])
+                .creation_flags(0x0800_0000)
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status();
+        }
+        let _ = session.killer.kill();
+    }
+    #[cfg(windows)]
+    if let Some(job) = session.job.take() {
+        job.kill();
+    }
+    session.writer = None;
+    session.master = None;
+}
+
+/// Ends every tab. Called when the app quits.
+pub fn end_all(app: &AppHandle) {
+    let Some(terminals) = app.try_state::<Terminals>() else { return };
+    let mut sessions = terminals.sessions.lock().unwrap();
+    for session in sessions.values_mut() {
+        end(session);
+    }
+    sessions.clear();
+}
+
+/// Whether any tab still has its program running: then the app must not restart for an update.
+pub fn any_running(app: &AppHandle) -> bool {
+    app.try_state::<Terminals>().map(|t| t.sessions.lock().unwrap().values().any(|s| !s.output.lock().unwrap().ended)).unwrap_or(false)
+}
+
+/// Opens the terminal window, or brings it forward. Like every window, it is created on the main thread (see show_main).
+fn show_window(app: &AppHandle) {
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if let Some(window) = handle.get_webview_window(WINDOW) {
+            let _ = window.unminimize();
+            let _ = window.show();
+            let _ = window.set_focus();
+            return;
+        }
+        let built = WebviewWindowBuilder::new(&handle, WINDOW, WebviewUrl::App("terminal.html".into()))
+            .title("Switchyard terminal")
+            .inner_size(1000.0, 640.0)
+            .min_inner_size(560.0, 320.0)
+            .center()
+            .build();
+        if let Err(err) = built {
+            eprintln!("could not open the terminal window: {err}");
+        }
+    });
+}
+
+/// Called for the terminal window's events. Closing it while programs still run asks first: the
+/// window is kept and told to ask, and closes through `terminal_window_close` when the answer is yes.
+pub fn on_window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
+    match event {
+        tauri::WindowEvent::CloseRequested { api, .. } if any_running(window.app_handle()) => {
+            api.prevent_close();
+            let _ = window.emit_to(WINDOW, "terminal-close-asked", ());
+        }
+        tauri::WindowEvent::Destroyed => end_all(window.app_handle()),
+        _ => {}
+    }
+}
+
+// ---- commands ----
+
+/// Starts a program in a new tab. `program` is "claude", "codex", "cursor" or "shell"; the path is
+/// found here. Async so the window work is only queued (see open_main).
+#[tauri::command]
+pub async fn terminal_open(app: AppHandle, request: OpenRequest) -> Result<u32, String> {
+    spawn(&app, request)
+}
+
+/// Opens an agent's saved conversation in a new tab, in the folder it was held in.
+#[tauri::command]
+pub async fn terminal_resume(app: AppHandle, provider: String, session_id: String, cwd: String, fork: bool, title: Option<String>) -> Result<u32, String> {
+    let args = resume_args(&provider, &session_id, fork)?;
+    spawn(&app, OpenRequest { program: provider, args, cwd, env: HashMap::new(), cols: None, rows: None, title })
+}
+
+/// A plain shell in a folder.
+#[tauri::command]
+pub async fn terminal_shell(app: AppHandle, cwd: String, title: Option<String>) -> Result<u32, String> {
+    spawn(&app, OpenRequest { program: "shell".into(), args: vec![], cwd, env: HashMap::new(), cols: None, rows: None, title })
+}
+
+#[tauri::command]
+pub fn terminal_write(app: AppHandle, id: u32, data: String) -> Result<(), String> {
+    let terminals = app.state::<Terminals>();
+    let mut sessions = terminals.sessions.lock().unwrap();
+    let writer = sessions.get_mut(&id).and_then(|s| s.writer.as_mut()).ok_or("This terminal has ended.")?;
+    writer.write_all(data.as_bytes()).and_then(|_| writer.flush()).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn terminal_resize(app: AppHandle, id: u32, cols: u16, rows: u16) -> Result<(), String> {
+    let terminals = app.state::<Terminals>();
+    let sessions = terminals.sessions.lock().unwrap();
+    if let Some(master) = sessions.get(&id).and_then(|s| s.master.as_ref()) {
+        master.resize(PtySize { rows: rows.clamp(2, 500), cols: cols.clamp(2, 1000), pixel_width: 0, pixel_height: 0 }).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// Closes a tab, ending its program and everything it started.
+#[tauri::command]
+pub async fn terminal_close(app: AppHandle, id: u32) {
+    let removed = app.state::<Terminals>().sessions.lock().unwrap().remove(&id);
+    if let Some(mut session) = removed {
+        end(&mut session);
+    }
+}
+
+#[tauri::command]
+pub fn terminal_list(app: AppHandle) -> Vec<Info> {
+    let terminals = app.state::<Terminals>();
+    let sessions = terminals.sessions.lock().unwrap();
+    let mut list: Vec<Info> = sessions.iter().map(|(id, s)| info(*id, s)).collect();
+    list.sort_by_key(|i| i.id);
+    list
+}
+
+/// What a tab has printed so far, with the number of the last piece in it; pieces that arrive as
+/// events with a higher number come after it.
+#[tauri::command]
+pub fn terminal_snapshot(app: AppHandle, id: u32) -> Result<Value, String> {
+    let terminals = app.state::<Terminals>();
+    let sessions = terminals.sessions.lock().unwrap();
+    let session = sessions.get(&id).ok_or("This terminal is closed.")?;
+    let out = session.output.lock().unwrap();
+    Ok(json!({ "data": out.text, "seq": out.seq, "alive": !out.ended, "exitCode": out.exit }))
+}
+
+/// Which tools this computer has, so the windows offer only what can work.
+#[tauri::command]
+pub async fn terminal_tools() -> Value {
+    let path = |provider: &str| tool_names(provider).and_then(find_program).map(|p| p.to_string_lossy().to_string());
+    json!({
+        "claude": path("claude"),
+        "codex": path("codex"),
+        "cursor": path("cursor"),
+        "windowsTerminal": cfg!(windows) && find_program(&["wt"]).is_some(),
+        "font": windows_terminal_font(),
+    })
+}
+
+/// The font set in Windows Terminal, so prompts drawn with icon fonts (oh-my-posh, Starship) look
+/// the same here. Its settings may hold comments, which a JSON reader refuses, so the first
+/// "face" is picked out of the text.
+fn windows_terminal_font() -> Option<String> {
+    let packages = PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("Packages");
+    let folder = std::fs::read_dir(packages).ok()?.flatten().find(|e| e.file_name().to_string_lossy().starts_with("Microsoft.WindowsTerminal"))?;
+    let text = std::fs::read_to_string(folder.path().join("LocalState").join("settings.json")).ok()?;
+    let after = &text[text.find("\"face\"")? + 6..];
+    let value = &after[after.find('"')? + 1..];
+    let face = &value[..value.find('"')?];
+    // Only a plain font name is passed on; it ends up in a CSS font list.
+    (!face.is_empty() && face.len() < 80 && face.chars().all(|c| c.is_ascii_alphanumeric() || c == ' ' || c == '-' || c == '_')).then(|| face.to_string())
+}
+
+/// Closes the terminal window after the user agreed to end what still runs in it.
+#[tauri::command]
+pub async fn terminal_window_close(app: AppHandle) {
+    end_all(&app);
+    if let Some(window) = app.get_webview_window(WINDOW) {
+        let _ = window.destroy();
+    }
+}
+
+/// Opens an agent's conversation (or a shell) outside Switchyard: in Windows Terminal when it is
+/// installed, otherwise in a console window of its own. For when the built-in terminal cannot be used.
+#[tauri::command]
+pub async fn terminal_external(provider: Option<String>, session_id: Option<String>, cwd: String, fork: bool, title: Option<String>) -> Result<(), String> {
+    let dir = PathBuf::from(&cwd);
+    if !dir.is_dir() {
+        return Err(format!("The folder {cwd} does not exist any more."));
+    }
+    let (program, args) = match (provider.as_deref(), session_id.as_deref()) {
+        (Some(provider), Some(session)) => resolve(provider, resume_args(provider, session, fork)?)?,
+        _ => resolve("shell", vec![])?,
+    };
+    let (exe, args) = launcher(&program, &args);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        if let Some(wt) = find_program(&["wt"]) {
+            let mut cmd = std::process::Command::new(wt);
+            // A ";" would start a second tab in Windows Terminal's own command language, so it is escaped.
+            cmd.arg("new-tab").arg("--title").arg(title.unwrap_or_else(|| "Switchyard".into()).replace(';', "\\;")).arg("-d").arg(&dir).arg(&exe);
+            cmd.args(args.iter().map(|a| a.replace(';', "\\;")));
+            return cmd.spawn().map(|_| ()).map_err(|e| format!("Windows Terminal did not start: {e}"));
+        }
+        // CREATE_NEW_CONSOLE: a console window of its own, which stays open while the program runs.
+        let mut cmd = std::process::Command::new(&exe);
+        cmd.args(&args).current_dir(&dir).creation_flags(0x0000_0010);
+        cmd.spawn().map(|_| ()).map_err(|e| format!("Could not open a console: {e}"))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = title;
+        std::process::Command::new(&exe).args(&args).current_dir(&dir).spawn().map(|_| ()).map_err(|e| e.to_string())
+    }
+}
+
+// ---- Windows: a job object that takes the whole process tree with it ----
+
+#[cfg(windows)]
+mod job {
+    use std::ffi::c_void;
+    type Handle = *mut c_void;
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct BasicLimits {
+        per_process_user_time_limit: i64,
+        per_job_user_time_limit: i64,
+        limit_flags: u32,
+        minimum_working_set_size: usize,
+        maximum_working_set_size: usize,
+        active_process_limit: u32,
+        affinity: usize,
+        priority_class: u32,
+        scheduling_class: u32,
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct ExtendedLimits {
+        basic: BasicLimits,
+        io_counters: [u64; 6],
+        process_memory_limit: usize,
+        job_memory_limit: usize,
+        peak_process_memory_used: usize,
+        peak_job_memory_used: usize,
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn CreateJobObjectW(attributes: *mut c_void, name: *const u16) -> Handle;
+        fn SetInformationJobObject(job: Handle, class: i32, info: *mut c_void, length: u32) -> i32;
+        fn AssignProcessToJobObject(job: Handle, process: Handle) -> i32;
+        fn TerminateJobObject(job: Handle, exit_code: u32) -> i32;
+        fn CloseHandle(handle: Handle) -> i32;
+    }
+
+    const EXTENDED_LIMIT_INFORMATION: i32 = 9;
+    const KILL_ON_JOB_CLOSE: u32 = 0x2000;
+
+    /// Everything the process starts joins the job, and closing the job's handle ends all of it.
+    pub struct Job(Handle);
+    // The handle is only a number for the kernel; using it from another thread is fine.
+    unsafe impl Send for Job {}
+
+    impl Job {
+        pub fn around(process: Handle) -> Option<Job> {
+            unsafe {
+                let handle = CreateJobObjectW(std::ptr::null_mut(), std::ptr::null());
+                if handle.is_null() {
+                    return None;
+                }
+                let job = Job(handle);
+                let mut limits = ExtendedLimits::default();
+                limits.basic.limit_flags = KILL_ON_JOB_CLOSE;
+                let set = SetInformationJobObject(handle, EXTENDED_LIMIT_INFORMATION, &mut limits as *mut _ as *mut c_void, std::mem::size_of::<ExtendedLimits>() as u32);
+                if set == 0 || AssignProcessToJobObject(handle, process) == 0 {
+                    return None;
+                }
+                Some(job)
+            }
+        }
+
+        pub fn kill(&self) {
+            unsafe {
+                TerminateJobObject(self.0, 1);
+            }
+        }
+    }
+
+    impl Drop for Job {
+        fn drop(&mut self) {
+            unsafe {
+                CloseHandle(self.0);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decodes_characters_split_across_reads() {
+        let mut pending = Vec::new();
+        let text = "é✓";
+        let bytes = text.as_bytes();
+        let first = decode(&mut pending, &bytes[..1]);
+        let rest = decode(&mut pending, &bytes[1..]);
+        assert_eq!(format!("{first}{rest}"), text);
+        assert!(pending.is_empty());
+    }
+
+    #[test]
+    fn resume_arguments_per_tool() {
+        assert_eq!(resume_args("claude", "abc-1", false).unwrap(), ["--resume", "abc-1"]);
+        assert_eq!(resume_args("claude", "abc-1", true).unwrap(), ["--resume", "abc-1", "--fork-session"]);
+        assert_eq!(resume_args("codex", "abc-1", true).unwrap(), ["fork", "abc-1"]);
+        assert_eq!(resume_args("cursor", "abc-1", false).unwrap(), ["--resume=abc-1"]);
+        assert!(resume_args("cursor", "abc-1", true).is_err());
+        assert!(resume_args("claude", "a b", false).is_err());
+        assert!(resume_args("claude", "x\"; calc", false).is_err());
+    }
+
+    #[test]
+    fn keeps_the_newest_output() {
+        let mut text = "line\n".repeat(KEEP_BYTES / 4);
+        text.push_str("last");
+        trim(&mut text);
+        assert!(text.len() <= KEEP_BYTES);
+        assert!(text.ends_with("last"));
+        assert!(text.starts_with("line"));
+    }
+}

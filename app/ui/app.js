@@ -460,6 +460,7 @@ function taskMenu(task, anchor) {
     { label: "Copy the prompt", icon: "copy", run: () => copyText(task.prompt, "Prompt copied") },
     { label: "Save prompt as a template", icon: "plus", run: () => saveTemplate(task.prompt, task.kind) },
     { label: "Open the folder", icon: "folder", run: () => openFolder(task.cwd) },
+    terminalAction(task), // terminal-open.js
   ].filter(Boolean));
 }
 
@@ -505,7 +506,7 @@ function renderInspector() {
   }
 
   const meta = STATUS[task.status] ?? { label: task.status, tone: "idle" };
-  const headKey = JSON.stringify([task.id, task.status, task.compareId, task.title, taskModel(task), effortName(task), task.endedAt, Math.floor(Date.now() / 60000), Boolean(task.output)]);
+  const headKey = JSON.stringify([task.id, task.status, task.compareId, task.title, taskModel(task), effortName(task), task.endedAt, Math.floor(Date.now() / 60000), Boolean(task.output), task.sessionId, task.worktree?.state]);
   if ($("insp-head").dataset.key !== headKey) {
     $("insp-head").dataset.key = headKey;
     const more = iconButton("more", "More actions", () => taskMenu(state.detail ?? task, more));
@@ -516,6 +517,7 @@ function renderInspector() {
         h("span", { class: "grow" }),
         task.compareId ? h("button", { class: "small", onclick: () => openCompare(task) }, icon("columns", 14), "Compare") : null,
         !isActive(task) && task.status === "done" ? h("button", { class: "small", onclick: () => openReview(state.detail ?? task) }, icon("review", 14), "Review") : null,
+        terminalButton(state.detail ?? task),
         more,
         iconButton("x", "Close (Esc)", closeInspector)),
       h("div", { class: "title selectable", title: task.title }, task.title),

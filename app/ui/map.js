@@ -552,6 +552,8 @@ function nodeActions(node) {
   } else if (node.ended) {
     out.push({ label: "Find it in History", icon: "clock", run: () => setView("history") });
   }
+  const terminal = terminalAction(task, task ? null : agent); // terminal-open.js
+  if (terminal) out.push(terminal);
   if (folder) {
     out.push("-");
     out.push({ label: "Open in Zed", icon: "open", run: () => bridge.invoke("open_in_editor", { path: folder }).catch(() => {}) });
@@ -663,6 +665,7 @@ function projectActions(project) {
     "-",
     { label: "Open in Zed", icon: "open", run: () => bridge.invoke("open_in_editor", { path: project.path }).catch(() => {}) },
     { label: "Open the folder", icon: "folder", run: () => bridge.invoke("open_folder", { path: project.path }).catch(() => {}) },
+    { label: "New terminal here", icon: "terminal", run: () => openShellHere(project.path) },
   ];
 }
 
