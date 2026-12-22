@@ -26,6 +26,7 @@ import { SHOTS_DIR, captureScreen, inside, shotPath } from "./shots";
 import { compiled } from "./self";
 import { readJson, writeJson } from "./store";
 import type { Plan, StepDraft } from "./plans";
+import type { Reports } from "./report";
 import type { Schedule } from "./schedules";
 import type { Task } from "./types";
 import type { UsageSnapshot } from "./usage";
@@ -201,6 +202,8 @@ export interface RemoteSources {
   dismissOutside?: (id: string, on: boolean) => unknown;
   /** What one of Switchyard's tasks is waiting on. */
   taskWaits?: (id: string) => Wait[];
+  /** Finished tasks' reports (src/report.ts): the phone reads them and may ask for one to be made again. */
+  reports?: Pick<Reports, "read" | "file" | "regenerate">;
 }
 
 const DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
@@ -694,6 +697,23 @@ export class Remote {
     return { path: target, name: folderName(target), parent, repo: existsSync(join(target, ".git")), folders };
   }
 
+  /** What the phone shows of a task's report: the summary and the pictures, small enough to send with the task. */
+  private reportFor(id: string): { report: Record<string, unknown> | null } | undefined {
+    const read = this.sources.reports?.read(id);
+    if (!read) return undefined;
+    const r = read.report;
+    if (!r) return { report: read.canMake ? { state: "none" } : null };
+    return {
+      report: {
+        state: r.state, headline: r.headline, summary: short(r.summary?.text, 4000), tryIt: (r.summary?.tryIt ?? []).slice(0, 6), by: r.summary?.by,
+        totals: r.totals, files: r.files.slice(0, 30).map((f) => ({ path: f.path, added: f.added, removed: f.removed, change: f.change })),
+        check: r.check, tests: r.tests.slice(-8), commits: r.commits.slice(0, 8), error: r.error, updatedAt: r.updatedAt,
+        images: r.images.map((image) => ({ name: image.name, caption: image.caption, source: image.source })),
+        failed: r.parts.filter((part) => part.state === "failed").map((part) => `${part.title}: ${part.note ?? "failed"}`),
+      },
+    };
+  }
+
   async api(url: URL, post: boolean, body: any): Promise<unknown> {
     const path = url.pathname;
     if (path === "/api/state" && !post) {
@@ -824,6 +844,26 @@ export class Remote {
       if (!(await this.screening) || !existsSync(out)) throw new Error("The screen could not be captured. It can only be seen while someone is signed in and the computer is not locked.");
       return new Response(Bun.file(out), { headers: { "content-type": "image/jpeg", "cache-control": "no-store" } });
     }
+    // ---- task reports (src/report.ts) ----
+    const reportRoute = path.match(/^\/api\/tasks\/([\w-]+)\/report(?:\/(file|regenerate))?$/);
+    if (reportRoute) {
+      const [, id, what] = reportRoute as unknown as [string, string, string | undefined];
+      const reports = this.sources.reports;
+      if (!reports) throw new Error("Reports are not available.");
+      if (!what && !post) return this.reportFor(id) ?? { report: null };
+      if (what === "regenerate" && post) {
+        reports.regenerate(id);
+        return this.reportFor(id) ?? { report: null };
+      }
+      if (what === "file" && !post) {
+        const found = reports.file(id, short(url.searchParams.get("name"), 200));
+        if (!found) throw new Error("That part of the report does not exist.");
+        // A report's HTML holds what agents wrote; it is shown as a document that cannot run anything.
+        return new Response(Bun.file(found.path), { headers: { "content-type": found.type, "cache-control": "private, max-age=300", "x-content-type-options": "nosniff", "content-security-policy": "default-src 'none'; img-src data:; style-src 'unsafe-inline'" } });
+      }
+      throw new Error("not found");
+    }
+    // ---- end of task reports ----
     const diff = path.match(/^\/api\/tasks\/([\w-]+)\/diff$/);
     if (diff && !post) {
       const t = this.hub.get(diff[1]!);
@@ -870,6 +910,7 @@ export class Remote {
         canCapture: open,
         // What it is waiting on right now: a command, the project's check, its reviewer.
         waits: ACTIVE.has(t.status) ? this.sources.taskWaits?.(t.id)?.map((wait) => ({ ...wait, detail: wait.detail ? short(wait.detail, 600) : undefined })) : undefined,
+        report: this.reportFor(t.id)?.report ?? null,
       };
     }
     if (path === "/api/live/resume" && post) {

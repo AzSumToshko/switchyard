@@ -1,5 +1,5 @@
 // Serves the phone page against made-up data, for looking at it in a desktop browser:
-//   bun dev/phone-dev.ts   then open http://127.0.0.1:47618/
+//   bun dev/phone-dev.ts   then open http://127.0.0.1:47618/ (PORT=<n> for another port)
 // Nothing here talks to the real service. Plans take a few seconds to "write", schedules are kept in memory.
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -146,6 +146,32 @@ Bun.serve({
     if (path === "/api/live/stop" && post) { const gone = live.find((a) => a.id === body.id); const session = gone?.parentId ?? gone?.id; for (let i = live.length - 1; i >= 0; i--) if (live[i].id === session || live[i].parentId === session) live.splice(i, 1); changed(); return json({ stopped: true, id: body.id, session }); }
     if (path === "/api/live/stop-wait" && post) { for (const a of live) a.waits = (a.waits ?? []).filter((w: any) => w.id !== body.waitId); changed(); return json({ stopped: 1 }); }
     if (path === "/api/live/dismiss" && post) { const at = live.findIndex((a) => a.id === body.id); if (at >= 0) live.splice(at, 1); changed(); return json({ dismissed: true, id: body.id }); }
+    // ---- one task's page, with the report of a finished one (src/report.ts) ----
+    const report = path.match(/^\/api\/tasks\/(\w+)\/report\/(file|regenerate)$/);
+    if (report?.[2] === "file") {
+      const name = url.searchParams.get("name") ?? "";
+      if (name.endsWith(".png")) return new Response(Bun.file(join(import.meta.dir, "..", "docs", "images", "desktop-map.png")), { headers: { "content-type": "image/png" } });
+      return new Response("<!doctype html><title>Report</title><h1>Shortened the checkout labels</h1><p>The full report opens here.</p>", { headers: { "content-type": "text/html; charset=utf-8" } });
+    }
+    if (report?.[2] === "regenerate" && post) return json({ report: { state: "building" } });
+    const one = path.match(/^\/api\/tasks\/(\w+)$/);
+    if (one) {
+      const task = tasks.find((t) => t.id === one[1]);
+      if (!task) return json({ error: "That task is no longer in the list." }, 400);
+      const finished = !task.active;
+      return json({
+        ...task, prompt: task.title, output: finished ? "Shortened four labels on the checkout page." : "", log: [], turns: 1, toolCalls: 9, usage: { totalTokens: task.tokens ?? 44_000 },
+        model: "gpt-5-codex", effort: "medium", permissions: "allow", images: [], children: [], compare: [],
+        canStop: !finished, canRerun: finished, canMessage: finished, canReview: finished && task.status === "done", canCapture: true,
+        report: !finished ? null : task.id === "t6" ? {
+          state: "ready", headline: "Shortened the checkout labels and the export button",
+          summary: "Four labels on the checkout page are shorter now, with the same meaning, and the export button reads \"Export CSV\". No behaviour changed.",
+          tryIt: ["Open the checkout page with an item in the cart.", "Empty the cart and read the message.", "Run bun test checkout."],
+          totals: { files: 2, added: 4, removed: 4 }, check: { command: "bun test checkout", status: "passed" },
+          tests: [{ command: "bun test checkout", outcome: "passed" }], images: [{ name: "pictures/after-auto.png", caption: "The preview page when it finished", source: "auto" }], failed: [],
+        } : { state: "none" },
+      });
+    }
     if (path === "/api/watch" && post) { body.on ? watches.add(body.id) : watches.delete(body.id); return json({ ok: true }); }
     const did = path.match(/^\/api\/tasks\/(\w+)\/(permission|cancel|resume)$/);
     if (did && post) {

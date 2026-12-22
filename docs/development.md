@@ -43,6 +43,7 @@ bun dev/voice-test.ts --speak clip.wav ...                 heard, reply, action 
 ```
 
 The screenshots in the README are taken from the last two. The other scripts in `dev/` run
+Both take `PORT=<n>` when their usual port is taken. The screenshots in the README are taken from the last two. The other scripts in `dev/` run
 whole flows against real agents, or check the installed app; each says what it needs in its
 first lines.
 

@@ -1,6 +1,6 @@
 // Serves the app's UI in a normal browser, with /api forwarded to the daemon.
 // Lets the UI be checked without rebuilding the desktop app.
-// Usage: bun dev/ui-dev.ts   then open http://localhost:47616/index.html or /popup.html
+// Usage: bun dev/ui-dev.ts   then open http://localhost:47616/index.html or /popup.html (PORT=<n> for another port)
 // With DEMO=1 the work shown is made up (dev/demo.ts) and nothing can be changed, which is how
 // the screenshots in the README are taken.
 import { readFileSync } from "node:fs";
@@ -8,20 +8,23 @@ import { join } from "node:path";
 import { DAEMON_INFO_PATH } from "../src/config";
 import { connect } from "../src/client";
 import { scanLive } from "../src/live";
-import { demoState, demoVoice } from "./demo";
+import { demoState, demoTaskApi, demoVoice } from "./demo";
 
 const demo = process.env.DEMO === "1";
 
 await connect(); // make sure the daemon is up
 const ui = join(import.meta.dir, "..", "app", "ui");
 
-Bun.serve({
+const server = Bun.serve({
   hostname: "127.0.0.1",
   port: Number(process.env.PORT) || 47616,
   async fetch(req) {
     const url = new URL(req.url);
     // Jarvis in the middle of a question, so its block and settings can be looked at (VOICE=off hides it).
     if (demo && url.pathname === "/api/voice") return Response.json(demoVoice(process.env.VOICE));
+    // A made-up task's details and report (dev/demo.ts).
+    const made = demo ? demoTaskApi(url.pathname, url.searchParams) : undefined;
+    if (made !== undefined) return Response.json(made);
     if (demo && url.pathname.startsWith("/api/") && url.pathname !== "/api/state") {
       // Nothing real is shown or touched: no history, no schedules, and every action is a no-op.
       return Response.json(url.pathname === "/api/digest" ? { projects: [], sessions: [] } : req.method === "POST" ? { ok: true } : []);
@@ -49,4 +52,4 @@ Bun.serve({
     return (await file.exists()) ? new Response(file) : new Response("not found", { status: 404 });
   },
 });
-console.log(`UI dev server on http://127.0.0.1:${Number(process.env.PORT) || 47616}`);
+console.log(`UI dev server on http://127.0.0.1:${server.port}`);

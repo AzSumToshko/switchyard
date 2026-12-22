@@ -796,11 +796,14 @@ fn watch(app: AppHandle) {
                         if first || previous.as_deref() == Some(status.as_str()) {
                             continue;
                         }
+                        // The one line of the task's report (src/report.ts): what it did, the files, the check.
+                        let line = task.pointer("/report/headline").and_then(|v| v.as_str()).unwrap_or("");
+                        let body = if line.is_empty() { title.clone() } else { format!("{title}\n{line}") };
                         match status.as_str() {
                             // Inside a loop the builder finishes several times; the loop's own notice is the one that matters.
                             "done" if in_loop => {}
-                            "done" => notify(&app, &format!("{agent} finished"), &title),
-                            "failed" => notify(&app, &format!("{agent} failed"), &title),
+                            "done" => notify(&app, &format!("{agent} finished"), &body),
+                            "failed" => notify(&app, &format!("{agent} failed"), &body),
                             "needs_approval" => notify(&app, &format!("{agent} needs your approval"), &title),
                             _ => {}
                         }

@@ -564,8 +564,10 @@ function renderInspector() {
 
   const pictures = Boolean(task.shots) || Boolean(task.images?.length);
   if (state.tab === "preview" && !pictures) state.tab = "activity";
+  // A finished task has a report (app/ui/report.js).
+  if (state.tab === "report" && isActive(task)) state.tab = "activity";
   const changeCount = task.changes?.length ?? task.filesChanged.length;
-  fill($("insp-tabs"), [["activity", "Activity"], ["changes", "Changes", changeCount], pictures ? ["preview", "Pictures", task.images?.length] : null, ["details", "Details"], ["prompt", "Prompt"]].filter(Boolean).map(([id, label, count]) =>
+  fill($("insp-tabs"), [["activity", "Activity"], ["changes", "Changes", changeCount], pictures ? ["preview", "Pictures", task.images?.length] : null, isActive(task) ? null : ["report", "Report"], ["details", "Details"], ["prompt", "Prompt"]].filter(Boolean).map(([id, label, count]) =>
     h("button", { class: state.tab === id ? "on" : "", role: "tab", "aria-selected": state.tab === id, onclick: () => { state.tab = id; renderInspector(); } }, label, count ? h("span", { class: "count" }, count) : null)));
 
   const body = $("insp-body");
@@ -581,7 +583,7 @@ function renderInspector() {
       body.scrollTop = pinned ? body.scrollHeight : top;
     }
   } else {
-    const key = `${state.tab}:${task.id}:${task.shots?.before}:${task.shots?.after}:${task.images?.length}:${task.committed?.sha}:${task.check?.status}:${task.status}:${task.toolCalls}:${task.filesChanged.length}:${task.changes?.length}:${task.changes?.reduce((n, c) => n + c.newText.length, 0)}:${taskModel(task)}:${task.usage?.used}:${task.plan?.map((p) => p.status).join()}:${gitDiffs.get(task.id)?.length}:${task.worktree?.state}`;
+    const key = state.tab === "report" ? `report:${task.id}:${task.status}:${task.endedAt}` : `${state.tab}:${task.id}:${task.shots?.before}:${task.shots?.after}:${task.images?.length}:${task.committed?.sha}:${task.check?.status}:${task.status}:${task.toolCalls}:${task.filesChanged.length}:${task.changes?.length}:${task.changes?.reduce((n, c) => n + c.newText.length, 0)}:${taskModel(task)}:${task.usage?.used}:${task.plan?.map((p) => p.status).join()}:${gitDiffs.get(task.id)?.length}:${task.worktree?.state}`;
     if (key !== bodyKey) {
       const fresh = !bodyKey.startsWith(`${state.tab}:${task.id}:`);
       const top = body.scrollTop;
@@ -590,6 +592,7 @@ function renderInspector() {
         state.tab === "details" ? detailNodes(task)
         : state.tab === "changes" ? (task.changes ? changesNodes(task) : h("div", { class: "note" }, "Loading…"))
         : state.tab === "preview" ? previewNodes(task)
+        : state.tab === "report" ? reportNodes(task)
         : [h("div", { class: "row margin-bottom-10px" }, h("span", { class: "muted grow" }, `What ${agentName(task.manager)} asked for`), h("button", { class: "small", onclick: () => copyText((state.detail ?? task).prompt, "Prompt copied") }, icon("copy", 14), "Copy")),
            h("div", { class: "prompt-text selectable" }, task.prompt)]);
       body.scrollTop = fresh ? 0 : top;

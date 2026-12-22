@@ -6,6 +6,7 @@ import { runCheck } from "./checks";
 import { TASK_DIR, resolveLaunch, type Config } from "./config";
 import { GitError, branchName, commit, diffOf, inspect, type CommitRequest, type RepoInfo } from "./gitops";
 import { loadProjects, profileFor, saveProjects, type ProjectProfile } from "./projects";
+import { PICTURES_BRIEF } from "./report";
 import { captureScreen, capture, capturePage, imageDir, inside, keepImage, previewTarget, IMAGE_TYPES } from "./shots";
 import { writeJson } from "./store";
 import type { AgentInfo, CreateTaskRequest, FileChange, LogEntry, OptionChoice, Task, TaskImage, TaskSummary } from "./types";
@@ -96,6 +97,8 @@ export class Hub {
   onEvent: (event: HubEvent) => void = () => {};
   /** Called whenever a task reaches an end, after its own follow-up (checks, loop) has been decided. */
   onSettled: (task: Task) => void = () => {};
+  /** Hears every update an agent sends about a task, as it comes; the task's report keeps the full record (src/report.ts). */
+  onActivity: (task: Task, update: acp.SessionUpdate) => void = () => {};
   /** The address and the token a worker's MCP server uses: valid only for that task and what it delegates. Set by the daemon. */
   scopeToken: (taskId: string) => { port: number; token: string } | undefined = () => undefined;
 
@@ -313,6 +316,7 @@ export class Hub {
       `When finished, end with a short report: what you did, files changed, anything left open.\n\n` +
       (profile?.notes.trim() ? `About this project (${profile.name}), from its owner:\n${profile.notes.trim()}\n\n` : "") +
       (profile?.check && !task.reviewOf ? `Your work will be checked with: ${profile.check}\n\n` : "") +
+      (task.reviewOf ? "" : `${PICTURES_BRIEF}\n\n`) +
       `Task:\n${task.prompt}`;
     // A task that continues an existing session, or one resuming after a limit, gets the message as it is:
     // the agent already has its instructions from before.
@@ -1242,7 +1246,10 @@ export class Hub {
       options: { ...agent.options, ...this.budgetOptions(task.agent), ...task.options },
       resumeSessionId: task.sessionId,
       handlers: {
-        onUpdate: (update) => this.onUpdate(task, update),
+        onUpdate: (update) => {
+          this.onUpdate(task, update);
+          this.onActivity(task, update);
+        },
         onPermission: (request) => this.onPermission(task, request),
         onInfo: (line) => this.log(task, { type: "info", text: line }),
         onExit: (code) => {
