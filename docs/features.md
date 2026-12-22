@@ -12,7 +12,31 @@ What Switchyard does, with the file to start reading in for each.
 - **Reviews**: any finished task can be handed to another agent for review; the review is
   listed under the task, and its findings can be sent back to the original agent's session.
 - **Limit-aware routing**: an agent whose subscription limit is used up is skipped when
-  another agent may take the work. `list_agents` tells managers the same.
+  another agent may take the work. `list_agents` tells managers the same. Without a limit
+  reading (reading is off, or failed), an agent whose last task ran into its limit in the
+  last 20 minutes is skipped the same way; named explicitly, it is still used.
+- **Tools for managers** (`src/mcp.ts`, `src/taskview.ts`): the MCP server that Claude Code,
+  Codex, Cursor and Zed's agents use. `delegate` (with `context_files` to read first, and a
+  call repeated after a timeout getting the task already started instead of a second one),
+  `task_wait` on one task or several (any or all; when time runs out it says what each is
+  doing instead of failing, and a question or pause it already reported does not end the next
+  wait), `task_status` (the current command and for how long, quiet time, plan), `task_message`
+  (with `interrupt` to redirect a working task), `task_cancel`, `stop` (a task, `all`, or an
+  agent running outside Switchyard, through `/live/stop`), `list_live`, `list_tasks`,
+  `list_agents`. Results say what changed, how the check went, where isolated work is, what
+  to do next, and link the written report when there is one. The default wait fits each
+  client: about four minutes for Claude Code, 45 seconds for clients that give a tool call a minute.
+- **Command line** (`src/cli.ts`): `run`, `ps`, `status`, `logs -f`, `wait`, `message`,
+  `stop`, `report`, `open`, with `--json` and exit codes scripts can tell apart.
+- **Stopping for real** (`src/procguard.ts`, `src/worker.ts`): on Windows every agent and
+  every check runs in a job object of its own. Stopping a task ends the whole tree at once,
+  including processes whose parent has already exited (which `taskkill /T` cannot find);
+  if the daemon dies, Windows ends the trees with it. A stop while the agent is still starting
+  ends it at once, a cancelled task's agent is not kept waiting for a follow-up (the session
+  is resumed when one comes), and a check that leaves a server running still finishes.
+- **Cursor**: its agent CLI speaks the protocol itself (`cursor-agent acp`) and is found in
+  Zed's registry, in Cursor's own install folder or on PATH. When it is missing, Health and
+  `list_agents` say how to install it, and no work is routed to it.
 - **Limit alerts**: a notification when a limit passes 80% and 95%.
 - **Templates**: reusable task prompts, built in and saved from your own tasks.
 - **Health** (Settings): what Switchyard found on this machine, including whether Zed is

@@ -21,9 +21,10 @@ is no telemetry. The details are in [PRIVACY.md](PRIVACY.md).
 
 ## What you get
 
-- **Delegation between agents.** Tools for Zed's agent panel (`delegate`, `task_wait`,
-  `list_agents` and more) and a roster that says which agent is preferred for which kind of
-  work. Agents whose subscription limit is used up are skipped.
+- **Delegation between agents.** Tools for Claude Code, Codex, Cursor and Zed's agent panel
+  (`delegate`, `task_wait`, `task_status`, `stop` and more) and a roster that says which agent
+  is preferred for which kind of work. Agents whose subscription limit is used up are skipped.
+  Stopping a task ends everything its agent started.
 - **One map of everything running.** Switchyard's own tasks and the agents you started
   yourself in Zed or a terminal, with their sub-agents, drawn around the project each works
   on. It flags two agents editing the same file, and anything that waits for you.
@@ -63,9 +64,11 @@ Windows 10 or 11, 64-bit.
 
 What it needs on the computer:
 
-- **At least one agent**: Claude Code or Codex, installed and signed in. Switchyard starts
-  them through the adapters Zed installs (Agent panel, External Agents). Without Zed it
-  fetches the published adapters with `npx`, which needs Node.js.
+- **At least one agent**: Claude Code, Codex or Cursor, installed and signed in. Switchyard
+  starts them through the adapters Zed installs (Agent panel, External Agents). Without Zed it
+  fetches the published Claude and Codex adapters with `npx`, which needs Node.js; Cursor's
+  own CLI (`cursor-agent`) speaks the protocol itself and is found where Cursor's installer
+  puts it. Settings > Health says which agents were found and what to do about the others.
 - **Git**, for isolated copies, plans, commits and pull requests.
 - **Zed** is optional: the app and the command line work without it.
 
@@ -100,17 +103,38 @@ on your tailnet.
 
 ## Use
 
-- **In Zed**: ask the agent to delegate, for example "have Codex build the settings page".
+- **In Zed, Claude Code, Codex or Cursor**: ask the agent to delegate, for example "have
+  Codex build the settings page". The tools (an MCP server, `switchyardd mcp`):
+
+| Tool | What it does |
+| --- | --- |
+| `delegate` | Hands a task to another agent: routed by `kind` or a named `agent`, optionally `isolate`d in its own copy, reviewed by another agent (`review_by`), with `context_files` to read first. `wait_seconds: 0` returns at once, for parallel work. A call repeated after a timeout gets the task already started. |
+| `task_wait` | Waits for one task or several (`ids`, `mode` any or all). Never fails for lack of time: it says what each task still working is doing. |
+| `task_status` | What a task is doing right now (its current command, how long, whether it waits for approval), or every working task. |
+| `task_message` | A follow-up in the same session; with `interrupt` it stops a working task and redirects it. |
+| `task_cancel`, `stop` | Stop a task with everything it started. `stop` also takes `all`, or the id of an agent running outside Switchyard. |
+| `list_tasks`, `list_agents`, `list_live` | Tasks, the roster with limits, and every agent running on the computer with what it waits on. |
+
 - **In the app**: New task, or Plan for a larger change that several agents work on.
 - **From a shell** (`switchyardd` is in the install folder):
 
 ```
-switchyardd run "<task>" --kind ui     delegate a task
-switchyardd agents                     agents and whether they are available
-switchyardd tasks                      recent tasks
-switchyardd ui                         dashboard in the terminal
-switchyardd stop                       stop the daemon and its agents
+switchyardd run "<task>" --kind ui      delegate a task and follow it (--detach to return at once)
+switchyardd ps                          what is working: tasks and outside agents, with what they wait on
+switchyardd status <id>                 what a task is doing right now
+switchyardd logs <id> -f                follow a task's log until it ends
+switchyardd wait <id...> --timeout 600  wait for tasks to end
+switchyardd message <id> "<text>"       follow up in the same session (--interrupt to redirect it now)
+switchyardd stop <id...|all>            stop tasks with everything they started (--now: at once)
+switchyardd open <id>                   bring up the app for a task, and print where it stands
+switchyardd agents                      agents and whether they are available
+switchyardd tasks                       recent tasks
+switchyardd ui                          dashboard in the terminal
+switchyardd shutdown                    stop the daemon and its agents
 ```
+
+The task commands take `--json`. Exit codes: 0 done, 1 failed or stopped, 2 wrong usage, 3 no
+daemon running, 124 a wait ran out of time.
 
 ## Documentation
 
