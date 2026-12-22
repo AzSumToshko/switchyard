@@ -999,16 +999,30 @@ function newView() {
 }
 
 // ---- usage ----
+// ---- versions (toolchain): the agents' software, read only; Update all is the one action ----
+function versionsView() {
+  const v = state.versions;
+  if (!v || !v.tools.length) return null;
+  const behind = v.tools.filter((t) => t.state === "update-available" || t.state === "failed" || t.state === "waiting").length;
+  const word = { "up-to-date": "Up to date", "update-available": "Update available", updating: "Updating…", waiting: "Waiting", failed: "Update failed", unknown: "Installed" };
+  return [el("h2", null, "Versions"), el("div", { class: "card" },
+    v.tools.map((t) => el("div", { style: { marginBottom: "10px" } },
+      el("div", { class: "row" }, el("span", { class: "grow t" }, t.label), el("span", { class: "m" + (t.state === "failed" ? " warn" : "") }, word[t.state] || t.state)),
+      el("div", { class: "m" }, (t.current ? "In use " + t.current : "Version unknown") + (t.latest ? " · newest " + t.latest : "")),
+      t.detail ? el("div", { class: "m warn" }, t.detail) : null)),
+    el("div", { class: "m" }, (v.auto ? "Updated automatically when nothing uses them." : "Automatic updates are off.") + (v.checkedAt ? " Checked " + ago(v.checkedAt) + "." : "")),
+    behind ? el("div", { class: "btns" }, el("button", { class: "b go", onclick: () => act("POST", "/toolchain/update", {}, "Updating") }, "Update all (" + behind + ")")) : null)];
+}
 function usageView() {
   const list = state.usage.filter((u) => u.windows.length);
-  if (!list.length) return el("div", { class: "empty" }, "No usage readings yet.");
-  return list.map((u) => el("div", { class: "card", style: { padding: "16px" } },
+  if (!list.length) return [el("div", { class: "empty" }, "No usage readings yet."), versionsView()];
+  return [list.map((u) => el("div", { class: "card", style: { padding: "16px" } },
     el("div", { class: "row" }, who(u.provider), el("div", { class: "grow t" }, cap(u.provider)), u.status === "ok" ? null : el("span", { class: "tag" }, "last known reading")),
     u.windows.map((w) => { const pct = Math.round(w.used * 100); return el("div", { style: { marginTop: "16px" } },
       el("div", { class: "row" }, el("span", { class: "grow m" }, w.label), el("b", null, pct + "%")),
       el("div", { class: "bar " + (w.used >= 0.9 ? "bad" : w.used >= 0.75 ? "warn" : "") }, el("i", { style: { width: Math.min(100, pct) + "%" } })),
       el("div", { class: "m", style: { marginTop: "4px" } }, w.resetsAt ? "Resets in " + span(w.resetsAt - Date.now()) : ""),
-      w.exhaustsAt ? el("div", { class: "m warn" }, "At this pace it is used up in " + span(w.exhaustsAt - Date.now())) : null); })));
+      w.exhaustsAt ? el("div", { class: "m warn" }, "At this pace it is used up in " + span(w.exhaustsAt - Date.now())) : null); }))), versionsView()];
 }
 
 // ---- more: the day, and what is rarely needed ----

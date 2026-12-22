@@ -117,7 +117,16 @@ async function handle(message: any): Promise<void> {
     case "session/new": {
       const sessionId = `fake-${process.pid}-${nextId++}`;
       sessions.set(sessionId, { cwd: params.cwd, cancelled: false });
-      return void reply({ sessionId });
+      // FAKE_AGENT_MODELS="id=Name,id2=Name 2" makes the session offer those models (for the model probe).
+      const models = (process.env.FAKE_AGENT_MODELS ?? "").split(",").filter(Boolean).map((pair) => pair.split("="));
+      if (!models.length) return void reply({ sessionId });
+      return void reply({
+        sessionId,
+        configOptions: [
+          { id: "model", name: "Model", category: "model", type: "select", currentValue: models[0]![0], options: models.map(([value, name]) => ({ value, name: name ?? value })) },
+          { id: "effort", name: "Effort", category: "thought_level", type: "select", currentValue: "high", options: [{ value: "medium", name: "Medium" }, { value: "high", name: "High" }] },
+        ],
+      });
     }
     case "session/resume":
       sessions.set(params.sessionId, { cwd: params.cwd, cancelled: false });

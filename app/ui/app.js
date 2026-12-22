@@ -26,8 +26,8 @@ const state = {
 const $ = (id) => document.getElementById(id);
 const RECENT_ROOTS = 15;
 const TUNABLE_OPTIONS = ["model", "effort", "reasoning_effort", "mode"];
-const VIEWS = [["tasks", "Tasks", "tasks"], ["map", "Map", "graph"], ["today", "Today", "calendar"], ["history", "History", "clock"], ["schedules", "Schedules", "loop"], ["usage", "Usage", "gauge"], ["cleanup", "Cleanup", "trash"], ["settings", "Settings", "sliders"]];
-const NAV_GROUPS = [["", ["tasks", "map"]], ["Activity", ["today", "history"]], ["Automation", ["schedules"]], ["System", ["usage", "cleanup", "settings"]]];
+const VIEWS = [["tasks", "Tasks", "tasks"], ["map", "Map", "graph"], ["today", "Today", "calendar"], ["history", "History", "clock"], ["schedules", "Schedules", "loop"], ["usage", "Usage", "gauge"], ["versions", "Versions", "versions"], ["cleanup", "Cleanup", "trash"], ["settings", "Settings", "sliders"]];
+const NAV_GROUPS = [["", ["tasks", "map"]], ["Activity", ["today", "history"]], ["Automation", ["schedules"]], ["System", ["usage", "versions", "cleanup", "settings"]]];
 const store = {
   get: (key, fallback) => { try { return JSON.parse(localStorage.getItem(key)) ?? fallback; } catch { return fallback; } },
   set: (key, value) => localStorage.setItem(key, JSON.stringify(value)),
@@ -55,6 +55,7 @@ function setView(view) {
   if (view === "map") renderMap(true);
   if (view === "today") renderToday();
   if (view === "cleanup") renderCleanup();
+  if (view === "versions") renderVersions(); // versions.js
 }
 
 function navigate(target) {

@@ -124,6 +124,13 @@ Bun.serve({
         agents: [{ id: "claude", label: "Claude", available: true }, { id: "codex", label: "Codex", available: true }], kinds: ["backend", "frontend", "review"], projects,
         tasks, live, alerts: [], usage, plans: [...plans, demoPlan], schedules, watches: [...watches],
         collisions: [{ file: "api/routes.ts", agents: ["task:t1", "task:t2"] }],
+        // toolchain: the compact Versions card on the Usage tab
+        versions: { auto: true, checkedAt: Date.now() - 4 * 60_000, tools: [
+          { id: "claude-agent-acp", label: "Claude adapter", current: "0.119.0", latest: "0.119.1", state: "update-available" },
+          { id: "codex-acp", label: "Codex adapter", current: "2.16.1", latest: "2.16.1", state: "up-to-date" },
+          { id: "claude-code", label: "Claude Code", current: "2.1.352", latest: "2.1.355", state: "waiting", detail: "Waiting: Claude Code is running (4 processes). Tried again every few minutes." },
+          { id: "codex-cli", label: "Codex CLI", current: "0.179.0", latest: "0.179.0", state: "up-to-date" },
+        ] },
       });
     }
     if (path === "/api/digest") return json({ date: url.searchParams.get("date") ?? "", totals: { sessions: 1, tasks: 3, commits: 5, tokens: 1_900_000 }, projects: [

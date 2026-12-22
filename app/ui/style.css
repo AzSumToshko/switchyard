@@ -836,3 +836,20 @@ button.flip .icon { transform: rotate(180deg); }
 .banner-note { display: flex; gap: 16px; align-items: center; padding: 14px 16px; margin-bottom: 18px; border: 1px solid var(--border, rgba(127,127,127,.25)); border-radius: 10px; }
 .banner-note p { margin: 4px 0 0; }
 .error-text { color: var(--bad); }
+
+/* ---------- versions page (versions.js) ---------- */
+.version-row { align-items: flex-start; padding: 12px 16px; gap: 12px; }
+.version-actions { display: grid; grid-template-columns: 72px 24px 72px 72px; gap: 8px; align-items: center; justify-items: end; flex: none; }
+.version-row .text h2 { gap: 12px; }
+.version-row .text .status { font-weight: 400; font-size: 12px; }
+.version-auto { gap: 8px; flex: none; }
+.model-list { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 8px; }
+.model-chip { display: inline-flex; align-items: center; gap: 4px; height: 24px; padding: 0 8px; border: 1px solid var(--line-strong); border-radius: var(--r-chip); font-size: 12px; color: var(--text-2); }
+.model-chip.is-current { color: var(--text); border-color: var(--text-3); }
+.model-chip b { font-size: 11px; line-height: 16px; font-weight: 600; color: var(--ok); }
+.version-log { max-height: 320px; overflow: auto; }
+.version-log-line { display: grid; grid-template-columns: 64px 120px 1fr; gap: 12px; padding: 4px 16px; font-size: 12px; line-height: 16px; }
+.version-log-line + .version-log-line { border-top: 1px solid var(--line); }
+.version-log-line .mono { font-size: 11px; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text-2); }
+.version-log-line.is-error > span:last-child { color: var(--bad); }
+.version-log-line.is-ok > span:last-child { color: var(--ok); }

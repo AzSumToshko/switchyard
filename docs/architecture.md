@@ -7,8 +7,18 @@ Zed terminal tab: switchyard ui ------------------HTTP------^
 
 - **Daemon** (`src/daemon.ts`, `src/hub.ts`): owns the roster, routing, tasks and worker
   processes. Starts on demand, listens on `127.0.0.1` with a per-run token.
-- **Workers** (`src/worker.ts`): each task runs one agent over the Agent Client Protocol,
-  using the adapters Zed already installed (same versions and logins as the agent panel).
+- **Workers** (`src/worker.ts`): each task runs one agent over the Agent Client Protocol.
+  `resolveLaunch` (`src/config.ts`) starts the newest adapter copy it finds among Zed's
+  (`%LOCALAPPDATA%\Zed\external_agents\registry`) and Switchyard's own
+  (`~/.switchyard/adapters`, see `src/adapters.ts`), skipping copies marked broken, honouring
+  a rollback pin in `adapters/state.json`, and falling back to `npx`. An
+  `agents.<id>.command` in the config always wins.
+- **Toolchain** (`src/toolchain.ts`): finds the agents' tools and adapters, checks for newer
+  releases and applies updates when nothing is using the tool (state in
+  `~/.switchyard/toolchain.json`). An adapter update installs into a `.partial` folder that is
+  renamed only once it is complete, and the two newest copies are kept for rollback. Routes:
+  `GET /toolchain`, `POST /toolchain/check`, `/update {tool|"all"}`, `/rollback {tool}`,
+  `/auto {tool, enabled}`, `/models` (ask the adapters again) and `GET /models`.
 - **MCP server** (`src/mcp.ts`): `delegate`, `task_wait`, `task_message`, `task_cancel`,
   `list_tasks`, `list_agents`.
 - **Dashboard** (`src/tui.tsx`): task tree, live activity, approvals, cancel.
@@ -42,8 +52,9 @@ the current user and sets the app to start with Windows in the tray.
 The installer, `app/target/release/bundle/nsis/Switchyard_<version>_x64-setup.exe`, is
 self-contained: the PC it runs on needs neither bun nor this repository. It installs to
 `%LOCALAPPDATA%\Switchyard` (`Switchyard.exe` and the daemon, `switchyardd.exe`, which is
-also the CLI and the MCP server). Agent adapters come from Zed if it is installed, and are
-otherwise fetched with `npx`, which needs Node.js. After installing on a new PC, open
+also the CLI and the MCP server). Agent adapters come from Zed if it is installed or from
+Switchyard's own copies (installed with npm, which needs Node.js), and are otherwise fetched
+with `npx`. After installing on a new PC, open
 Settings > Health and copy the shown entry into Zed's `context_servers`.
 
 The interface follows a written set of layout rules (4px spacing grid, one gutter per
@@ -51,7 +62,8 @@ surface, a five-step type ramp, fixed control heights); they are at the top of
 `app/ui/style.css` and new UI should stay inside them.
 
 Work on the UI in a browser without rebuilding: `bun dev/ui-dev.ts`, then open
-`http://localhost:47616/index.html` or `/popup.html`.
+`http://localhost:47616/index.html` or `/popup.html` (`UI_PORT` picks another port, `DEMO=1`
+shows made-up data).
 
 The app starts the daemon installed beside it. Run from the build folder instead, it
 falls back to this repository's source under bun (override with `SWITCHYARD_CLI`).

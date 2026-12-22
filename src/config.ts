@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { writeText } from "./store";
+import { compareVersions, currentAdapter, parseVersion } from "./adapters";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -61,7 +62,40 @@ export interface Config {
   /** Access token for the ntfy server, when it does not accept anonymous posts. */
   notify_token: string;
   agents: Record<string, AgentConfig>;
+  /** Updates of the agent CLIs and adapters (src/toolchain.ts). Always filled in by loadConfig. */
+  updates?: UpdatesConfig;
 }
+
+// ---- toolchain updates (src/toolchain.ts) ----
+/** Keeping the agents' CLIs and ACP adapters current. */
+export interface UpdatesConfig {
+  /** Install updates by themselves, when nothing is using the tool. */
+  auto: boolean;
+  /** How often to look for newer versions, in hours. */
+  check_hours: number;
+  /** Per tool (claude-code, codex-cli, cursor-cli, claude-agent-acp, codex-acp): false keeps it out of automatic updates. */
+  tools: Record<string, boolean>;
+}
+
+function readUpdates(raw: any): UpdatesConfig {
+  const tools: Record<string, boolean> = {};
+  if (raw?.tools && typeof raw.tools === "object") for (const [id, on] of Object.entries(raw.tools)) if (typeof on === "boolean") tools[id] = on;
+  const hours = Number(raw?.check_hours);
+  return { auto: raw?.auto !== false, check_hours: Number.isFinite(hours) && hours >= 1 ? Math.round(hours) : 6, tools };
+}
+
+function writeUpdates(updates: UpdatesConfig | undefined): string {
+  const value = readUpdates(updates);
+  const ids = Object.keys(value.tools).filter((id) => /^[a-z0-9_-]+$/.test(id));
+  return `
+[updates]
+auto = ${value.auto}
+check_hours = ${value.check_hours}
+[updates.tools]
+${ids.map((id) => `${id} = ${value.tools[id]}`).join("\n")}
+`;
+}
+// ---- end toolchain updates ----
 
 /** Budget mode keeps one agent's subscription limit for the work only it should do. */
 export interface BudgetConfig {
@@ -116,6 +150,11 @@ port = 47617
 screen = false
 roots = []
 device_days = 30
+
+# Keeps Claude Code, Codex, the Cursor agent and their ACP adapters current (the Versions page).
+[updates]
+auto = true
+check_hours = 6
 
 # kinds: work this agent is preferred for.   never: work it must not receive.
 # options: ACP session options applied to its worker sessions.
@@ -222,6 +261,7 @@ export function loadConfig(): Config {
       device_days: number(user.remote?.device_days, 30, 1),
     },
     agents,
+    updates: readUpdates((user as { updates?: unknown }).updates),
   };
 }
 
@@ -274,7 +314,7 @@ port = ${int(input.remote?.port ?? 47617, 1024, "remote.port")}
 screen = ${input.remote?.screen === true}
 roots = [${(Array.isArray(input.remote?.roots) ? input.remote.roots : []).map((root) => String(root).trim()).filter(Boolean).map((root) => str(root)).join(", ")}]
 device_days = ${int(input.remote?.device_days ?? 30, 1, "remote.device_days")}
-`;
+${writeUpdates(input.updates)}`;
   for (const id of ids) {
     if (!/^[a-z0-9_-]+$/.test(id)) throw new Error(`Agent id "${id}" may only contain lowercase letters, digits, - and _.`);
     const agent = input.agents[id]!;
@@ -302,16 +342,20 @@ export interface Launch {
   verbatim?: boolean;
 }
 
-function newestSubdir(dir: string): string | undefined {
+/**
+ * The subfolder with the highest version in its name (v_0.108.1_..., 1.2.3). Compared as numbers,
+ * so 0.108 beats 0.99; folders without a version fall back to the most recently changed.
+ */
+export function newestSubdir(dir: string): string | undefined {
   if (!existsSync(dir)) return undefined;
   return readdirSync(dir)
-    .map((name) => join(dir, name))
-    .filter((p) => statSync(p).isDirectory())
-    .sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs)[0];
+    .map((name) => ({ name, path: join(dir, name), version: parseVersion(name) }))
+    .filter((entry) => statSync(entry.path).isDirectory())
+    .sort((a, b) => (a.version && b.version ? compareVersions(b.version, a.version) : 0) || (a.version ? -1 : 0) || (b.version ? 1 : 0) || statSync(b.path).mtimeMs - statSync(a.path).mtimeMs)[0]?.path;
 }
 
 /** Windows cannot exec .cmd shims directly; route them through cmd.exe. */
-function viaShell(cmd: string, args: string[]): Launch {
+export function viaShell(cmd: string, args: string[]): Launch {
   if (!/\.(cmd|bat)$/i.test(cmd)) return { cmd, args };
   // cmd.exe strips one pair of outer quotes, so the whole command line gets an extra pair
   // and is passed through untouched. Without this a path with a space cannot be launched.
@@ -333,16 +377,20 @@ export function resolveLaunch(id: string, agent: AgentConfig): Launch | { error:
   if (agent.command?.length) return viaShell(agent.command[0]!, agent.command.slice(1));
 
   const registry = join(process.env.LOCALAPPDATA ?? "", "Zed", "external_agents", "registry");
+  // ---- toolchain: the newest adapter copy, Zed's or Switchyard's own (src/adapters.ts) ----
+  // Zed's copies stay the fallback; a copy Switchyard installed is used when it is newer, so new
+  // models arrive without waiting for Zed. A worker that is running keeps the copy it started with.
+  const copy = currentAdapter(id);
+  if (copy) {
+    const node = copy.needsNode ? Bun.which("node") : undefined;
+    if (!copy.needsNode) return { cmd: copy.entry, args: [] };
+    if (node) return { cmd: node, args: [copy.entry] };
+  }
+  // ---- end toolchain ----
   if (id === "claude") {
-    const dir = newestSubdir(join(registry, "claude-acp"));
-    const exe = dir && join(dir, "claude-agent-acp.exe");
-    if (exe && existsSync(exe)) return { cmd: exe, args: [] };
-    return viaNpx("@agentclientprotocol/claude-agent-acp") ?? { error: "The Claude adapter was not found. Install it in Zed (Agent panel > External Agents > Install from Registry), or install Node.js so it can be fetched with npx." };
+    return viaNpx("@agentclientprotocol/claude-agent-acp") ?? { error: "The Claude adapter was not found. Install it on the Versions page or in Zed (Agent panel > External Agents > Install from Registry), or install Node.js so it can be fetched with npx." };
   }
   if (id === "codex") {
-    const entry = join(registry, "npx", "codex-acp", "node_modules", "@agentclientprotocol", "codex-acp", "dist", "index.js");
-    const node = Bun.which("node");
-    if (existsSync(entry) && node) return { cmd: node, args: [entry] };
     return viaNpx("@agentclientprotocol/codex-acp") ?? { error: "The Codex adapter needs Node.js, which was not found on PATH. Install Node.js, then try again." };
   }
   if (id === "cursor") {

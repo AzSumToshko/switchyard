@@ -19,6 +19,7 @@ import { Remote, push, tailscaleAddress, type PhoneEvent } from "./remote";
 import { pruneScreens, shotPath } from "./shots";
 import { jobActive, reapLeftovers } from "./procguard";
 import { UsageService } from "./usage";
+import { TOOLS, ToolchainError, ToolchainService, type ToolId } from "./toolchain";
 
 const MAX_WAIT_MS = 15 * 60_000;
 const MAX_LOG_BYTES = 2 * 1024 * 1024;
@@ -245,8 +246,29 @@ function serve(): void {
     usage: () => usage.all(),
     alerts: () => alerts.recent(),
     digest: async (date) => buildDigest({ sessions: insights.sessions(), tasks: hub.history(), live: liveView(await live.agents()) }, date),
+    // toolchain: the phone's compact Versions card
+    toolchain: () => toolchain.snapshot(),
+    updateAll: () => toolchain.update("all"),
   });
   const alerts = new Alerts();
+  // ---- toolchain: versions, updates and models of the agents' software (src/toolchain.ts) ----
+  const toolchain = new ToolchainService({
+    updates: () => hub.getConfig().updates ?? { auto: true, check_hours: 6, tools: {} },
+    agents: () => Object.entries(hub.getConfig().agents).map(([id, agent]) => ({ id, label: agent.label, enabled: agent.enabled, launch: resolveLaunch(id, agent) })),
+    activeTasks: (agent) => hub.agents().find((info) => info.id === agent)?.running ?? 0,
+    alert: (title, body) => void alerts.add("update", title, body),
+  });
+  /** Turns automatic updates on or off, for one tool or (tool "all") for every one. */
+  const setAutoUpdate = (tool: string, enabled: boolean) => {
+    const current = hub.getConfig();
+    const updates = { auto: true, check_hours: 6, ...current.updates, tools: { ...current.updates?.tools } };
+    if (!tool || tool === "all") updates.auto = enabled;
+    else if (TOOLS.some((known) => known.id === tool)) updates.tools[tool] = enabled;
+    else throw new ToolchainError(`Unknown tool "${tool}".`);
+    config = saveConfig({ ...current, updates });
+    hub.setConfig(config);
+  };
+  // ---- end toolchain ----
   const watch = new LiveWatch(alerts, () => hub.getConfig().notify_outside);
   /** Looks at the live agents every few seconds, whether or not a window is open, so nothing they do is missed. */
   const delegations = new DelegationReader();
@@ -375,6 +397,7 @@ function serve(): void {
     clearInterval(watchTimer);
     clearTimeout(tellSoon);
     clearInterval(tellTimer);
+    toolchain.stop();
     usage.stop();
     insights.stop();
     scheduler.stop();
@@ -550,6 +573,36 @@ function serve(): void {
               usage: usage.all().map(({ provider, status, note, fetchedAt }) => ({ provider, status, note, fetchedAt })),
             });
           }
+          // ---- toolchain (src/toolchain.ts) ----
+          if (path === "/toolchain" && !post) {
+            const snapshot = toolchain.snapshot();
+            if (!snapshot.checkedAt && !snapshot.checking) void toolchain.check();
+            return json(snapshot);
+          }
+          if (path === "/toolchain/check" && post) {
+            server.timeout(req, 0); // reads every tool's version and asks the npm registry
+            await toolchain.check(true);
+            if (body.models === true) void toolchain.probe();
+            return json(toolchain.snapshot());
+          }
+          if (path === "/toolchain/update" && post) {
+            server.timeout(req, 0);
+            return json(await toolchain.update(String(body.tool ?? "all") as ToolId | "all"));
+          }
+          if (path === "/toolchain/rollback" && post) {
+            server.timeout(req, 0);
+            return json(await toolchain.rollback(String(body.tool ?? "") as ToolId));
+          }
+          if (path === "/toolchain/auto" && post) {
+            setAutoUpdate(String(body.tool ?? "all"), body.enabled === true);
+            return json(toolchain.snapshot());
+          }
+          if (path === "/toolchain/models" && post) {
+            void toolchain.probe(typeof body.agent === "string" ? body.agent : undefined);
+            return json({ ok: true });
+          }
+          if (path === "/models" && !post) return json(toolchain.models());
+          // ---- end toolchain ----
           if (path === "/stop-all" && post) return json({ cancelled: await hub.cancelAll() });
           if (path === "/tasks" && !post) return json(hub.list());
           if (path === "/tasks" && post) return json(hub.create(body));
@@ -611,7 +664,7 @@ function serve(): void {
           return json({ error: "not found" }, 404);
         } catch (err) {
           // Requests the caller got wrong are answered with the reason; anything else is a fault and is logged.
-          if (err instanceof RoutingError || err instanceof PlanError || err instanceof ZedError || err instanceof LeftoverError || path === "/config" || path.startsWith("/schedules") || path.startsWith("/remote") || path.startsWith("/stats")) return json({ error: (err as Error).message }, 400);
+          if (err instanceof RoutingError || err instanceof PlanError || err instanceof ZedError || err instanceof LeftoverError || err instanceof ToolchainError || path === "/config" || path.startsWith("/schedules") || path.startsWith("/remote") || path.startsWith("/stats")) return json({ error: (err as Error).message }, 400);
           console.error(`[${stamp()}] ${req.method} ${path} failed:`, err);
           return json({ error: (err as Error).message }, 500);
         }
@@ -640,6 +693,8 @@ function serve(): void {
   usage.start();
   insights.start();
   scheduler.start();
+  // toolchain: looks for updates and new models soon after the start, then every few hours
+  if (process.env.SWITCHYARD_NO_TOOLCHAIN !== "1") toolchain.start();
   remote.apply(config);
   console.log(`[${stamp()}] switchyard ${VERSION} listening on 127.0.0.1:${server.port} (pid ${process.pid})${configProblem ? ` - ${configProblem}` : ""}`);
   // Only the holder of the lock may run. A daemon that finds another one's name on it was taken

@@ -47,3 +47,43 @@ export function demoState(real: any): any {
     ],
   };
 }
+
+/** The Versions page with made-up but typical findings: one adapter just updated, a CLI waiting for its windows to close. */
+export function demoToolchain(): any {
+  const now = Date.now();
+  const zed = "C:\\Users\\you\\AppData\\Local\\Zed\\external_agents\\registry";
+  const mine = "C:\\Users\\you\\.switchyard\\adapters";
+  const tool = (over: object) => ({ installed: [], state: "up-to-date", notes: "", checkedAt: now, auto: true, canUpdate: true, ...over });
+  return {
+    auto: true, checkHours: 6, checkedAt: now - minutes(3), checking: false, probing: false,
+    tools: [
+      tool({ id: "claude-agent-acp", label: "Claude adapter", kind: "adapter", agent: "claude", current: "0.119.1", latest: "0.119.1", notes: "https://github.com/agentclientprotocol/claude-agent-acp/releases", rollbackTo: "0.119.0",
+        detail: "New tasks start 0.119.1 (Switchyard's copy).",
+        installed: [{ path: `${mine}\\claude-agent-acp\\0.119.1`, version: "0.119.1", method: "switchyard", active: true }, { path: `${mine}\\claude-agent-acp\\0.119.0`, version: "0.119.0", method: "switchyard", active: false }, { path: `${zed}\\npx\\claude-acp`, version: "0.118.1", method: "zed-npx", active: false }, { path: `${zed}\\claude-acp\\v_0.108.1`, version: "0.108.1", method: "zed", active: false }] }),
+      tool({ id: "codex-acp", label: "Codex adapter", kind: "adapter", agent: "codex", current: "2.12.1", latest: "2.16.1", state: "update-available", notes: "https://github.com/agentclientprotocol/codex-acp/releases",
+        detail: "New tasks start 2.12.1 (Zed's copy).", command: "npm install @agentclientprotocol/codex-acp@2.16.1 --prefix ...",
+        installed: [{ path: `${zed}\\npx\\codex-acp`, version: "2.12.1", method: "zed-npx", active: true }] }),
+      tool({ id: "cursor-acp", label: "Cursor adapter", kind: "adapter", agent: "cursor", state: "not-installed", canUpdate: false, notes: "https://cursor.com/changelog", detail: "Comes with the Cursor agent." }),
+      tool({ id: "claude-code", label: "Claude Code", kind: "cli", agent: "claude", current: "2.1.352", latest: "2.1.355", state: "waiting", notes: "https://github.com/anthropics/claude-code/blob/main/CHANGELOG.md",
+        installed: [{ path: "C:\\Users\\you\\.local\\bin\\claude.exe", version: "2.1.352", method: "native", active: true }], command: "claude update",
+        detail: "Waiting: Claude Code is running (4 processes); Windows cannot replace a program while it runs. Tried again every few minutes." }),
+      tool({ id: "codex-cli", label: "Codex CLI", kind: "cli", agent: "codex", current: "0.169.0", latest: "0.179.0", state: "update-available", notes: "https://github.com/openai/codex/releases", command: "npm install -g @openai/codex@0.179.0 --prefix C:\\nvm4w\\nodejs",
+        installed: [{ path: "C:\\nvm4w\\nodejs\\codex.cmd", version: "0.169.0", method: "npm", prefix: "C:\\nvm4w\\nodejs", active: true }, { path: "C:\\Users\\you\\AppData\\Roaming\\npm\\codex.cmd", version: "0.42.0", method: "npm", active: false, note: "Not first on PATH, so it is not the one that runs. Left as it is." }] }),
+      tool({ id: "cursor-cli", label: "Cursor agent", kind: "cli", agent: "cursor", state: "not-installed", notes: "https://cursor.com/changelog", command: "powershell -Command irm 'https://cursor.com/install?win32=true' | iex", detail: "Install runs Cursor's official installer for Windows." }),
+    ],
+    models: [
+      { agent: "claude", label: "Claude", adapter: "claude-agent-acp 0.119.1 (Switchyard's copy)", probedAt: now - minutes(2), current: "opus",
+        models: [["default", "Default (recommended)"], ["opus", "Opus 5.6", true], ["claude-opus-5-5", "Opus 5.5"], ["fable", "Fable 5.2"], ["sonnet", "Sonnet 5.6", true], ["claude-sonnet-5-5", "Sonnet 5.5"], ["haiku", "Haiku 5.5"], ["claude-opus-4-8", "Opus 4.8"]].map(([value, name, isNew]) => ({ value, name, isNew: Boolean(isNew) })) },
+      { agent: "codex", label: "Codex", adapter: "codex-acp 2.12.1 (Zed's copy)", probedAt: now - minutes(2), current: "gpt-6.3-astra",
+        models: [["gpt-6.3-astra", "6.3 Astra"], ["gpt-6.2-astra", "6.2 Astra"], ["gpt-6.2-sol", "6.2 Sol"], ["gpt-6.1-terra", "6.1 Terra"], ["gpt-5.6-sol", "5.6 Sol"]].map(([value, name]) => ({ value, name, isNew: false })) },
+      { agent: "cursor", label: "Cursor", models: [] },
+    ],
+    log: [
+      { at: now - minutes(9), tool: "claude-agent-acp", level: "info", text: "Updating Claude adapter from 0.119.0 to 0.119.1: npm install @agentclientprotocol/claude-agent-acp@0.119.1 --prefix ..." },
+      { at: now - minutes(6), tool: "claude-agent-acp", level: "out", text: "added 108 packages in 5m" },
+      { at: now - minutes(6), tool: "claude-agent-acp", level: "ok", text: "Claude adapter: Updated to 0.119.1." },
+      { at: now - minutes(2), tool: "claude", level: "info", text: "Claude offers 15 models: Default (recommended), Opus 5.6, Opus 5.5, Fable 5.2, Sonnet 5.6, Sonnet 5.5, Haiku 5.5, ..." },
+      { at: now - minutes(1), tool: "claude-code", level: "info", text: "Claude Code 2.1.355: waiting, Claude Code is running (4 processes)." },
+    ],
+  };
+}

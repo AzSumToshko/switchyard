@@ -86,6 +86,25 @@ What Switchyard does, with the file to start reading in for each.
   ten-minute, single-use code from Settings and then recognised by a cookie; the address
   itself holds nothing secret. Optional ntfy push notifications, with an access token for
   servers that require one, for a phone without the app.
+- **Versions** (`src/toolchain.ts`, `app/ui/versions.js`): every agent's command-line tool
+  and ACP adapter, where each is installed and how (npm, native installer, Zed, Switchyard),
+  the version in use, the newest release (npm registry, cached for an hour) and its release
+  notes. Works offline and with tools missing; what cannot be read is said, not guessed.
+- **Automatic updates** (`[updates]` in `config.toml`, on by default with a switch per tool):
+  checked when the daemon starts and every 6 hours. An adapter update installs a new copy in
+  `~/.switchyard/adapters/<name>/<version>` beside the one in use, so a running task never
+  loses its adapter; new tasks take the newest. A command-line tool is updated only when no
+  Switchyard task uses it and none of its programs is running (Windows cannot replace a
+  program in use); until then it waits and is tried again every 10 minutes. Every attempt is
+  logged with what the installer printed, and success or failure raises an alert. Update
+  now, Update all and Roll back (to the previous copy, or to Zed's) are on the Versions page;
+  the phone shows the versions and Update all on its Usage tab. Try it from a terminal with
+  `bun dev/toolchain.ts`.
+- **Models** (`src/models.ts`): each adapter is asked which models it offers (initialize and a
+  new session in an empty temporary folder, no prompt) after every adapter update and daily.
+  The answer is kept in `~/.switchyard/models.json` and completes the model lists in the new
+  task form; a model that was not there before is marked New for three days and announced
+  once. `GET /models` returns the list.
 - **Updates**: the app looks for a newer signed release when it starts and every few hours,
   and installs it by itself when no task is running and its window is closed. With
   "Install updates automatically" off (Settings) it only tells you, and you install it there.
