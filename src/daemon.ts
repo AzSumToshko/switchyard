@@ -468,7 +468,7 @@ function serve(): void {
     const [, id, action] = match as unknown as [string, string, string | undefined];
     if (action === "attach" || action === "capture") return id === scope && method === "POST";
     if (!hub.within(scope, id)) return false;
-    return method === "GET" ? !action || action === "wait" : ["message", "cancel", "pause", "unpause", "interrupt", "kill"].includes(action ?? "") && id !== scope;
+    return method === "GET" ? !action || action === "wait" || action === "report" : ["message", "cancel", "pause", "unpause", "interrupt", "kill"].includes(action ?? "") && id !== scope;
   };
 
   const stop = () => {

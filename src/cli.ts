@@ -309,10 +309,13 @@ switch (command) {
       const [id] = words;
       if (!id) usage("switchyard report <task id>");
       const client = await daemon();
-      const report = await client.report(id);
+      const found = await client.report(id);
+      // The daemon answers { report, summary }: the report's manifest and its written summary.
+      const report = found?.report as { headline?: string; dir?: string; state?: string } | null | undefined;
       if (report) {
-        const body = [report.markdown, report.text, report.content].find((value) => typeof value === "string");
-        return void out(report, () => (typeof body === "string" ? body : JSON.stringify(report, null, 2)));
+        const where = report.dir ? `\n\nFull report: ${join(report.dir, "report.html")}` : "";
+        const body = typeof found!.summary === "string" && found!.summary.trim() ? found!.summary.trim() : report.headline ?? `The report is ${report.state ?? "being made"}.`;
+        return void out(found, () => body + where);
       }
       // No written report (or a daemon that keeps none): the agent's own report is the next best thing.
       const { resultText } = await import("./taskview");

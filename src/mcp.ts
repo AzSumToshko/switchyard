@@ -25,10 +25,12 @@ const text = (value: string, isError = false) => ({ content: [{ type: "text" as 
 /** Where the written report of a task is, when the daemon keeps one. */
 async function reportLink(client: Client, task: Task): Promise<string | undefined> {
   if (!isFinished(task)) return undefined;
-  const report = await client.report(task.id);
+  const found = await client.report(task.id);
+  // The daemon answers { report, summary }; a task with no report yet has report: null.
+  const report = found?.report as { headline?: string; dir?: string } | null | undefined;
   if (!report) return undefined;
-  const where = [report.path, report.file, report.url].find((value) => typeof value === "string" && value);
-  return typeof where === "string" ? where : `run "switchyard report ${task.id}" or open the task in the Switchyard app`;
+  const where = report.dir ? join(report.dir, "report.html") : `run "switchyard report ${task.id}" or open the task in the Switchyard app`;
+  return report.headline ? `${report.headline} (${where})` : where;
 }
 
 /** The full answer for a task that has ended (or needs someone), the short one for a task still working. */

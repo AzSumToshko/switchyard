@@ -891,7 +891,11 @@ fn watch(app: AppHandle) {
 fn main() {
     let silent = std::env::args().any(|arg| arg == "--silent");
     let app = tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_main(app, None)))
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            // `switchyard open <task>` starts the app again with `--open task:<id>`; the running one shows it.
+            let view = args.iter().position(|arg| arg == "--open").and_then(|at| args.get(at + 1)).filter(|view| view.starts_with("task:") && view.len() < 80);
+            show_main(app, view.map(String::as_str))
+        }))
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
