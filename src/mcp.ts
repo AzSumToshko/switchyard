@@ -57,7 +57,9 @@ export async function runMcp(): Promise<void> {
         "- To run several tasks at once: delegate each with wait_seconds 0, then collect them with one task_wait call that lists all ids. It returns as soon as one finishes; call it again with the ids still running.\n" +
         "- task_wait never fails because time ran out: it says what each task is doing. Do not poll in a tight loop; each call already waits.\n" +
         "- Use isolate: true when tasks may touch the same files, or when you are editing the project yourself meanwhile.\n" +
-        "- task_status says what a worker is doing right now; stop ends a task (or, outside a worker, an agent from list_live).",
+        "- task_status says what a worker is doing right now; stop ends a task (or, outside a worker, an agent from list_live).\n" +
+        "- Other agents may be working on the same project at the same time. Before changing code, call peers to see who is working on what; claim the files you are about to change; " +
+        "when a file is claimed or was just edited by another agent, message it with send instead of overwriting its work; read inbox when told you have messages.",
     },
   );
 
@@ -326,6 +328,95 @@ export async function runMcp(): Promise<void> {
           .join("\n"),
       ),
   );
+
+  // ---- coordination with the other agents working on the same project (src/coord.ts) ----
+  /**
+   * Who this server speaks for. A worker's server is its task (the daemon knows from its token).
+   * Claude Code gives its MCP servers the session id in CLAUDE_CODE_SESSION_ID; Codex sends it with
+   * every tool call (_meta.sessionId). Anything else is worked out by the daemon from the folder.
+   */
+  const caller = async (given: { cwd?: string; as?: string }, extra: { _meta?: Record<string, unknown> }) => {
+    const manager = managerName();
+    const tool = ["claude", "codex", "cursor"].find((one) => manager.includes(one)) ?? (process.env.CLAUDE_CODE_SESSION_ID ? "claude" : manager);
+    const meta = extra?._meta ?? {};
+    const session = process.env.CLAUDE_CODE_SESSION_ID || (typeof meta.sessionId === "string" ? meta.sessionId : typeof meta.threadId === "string" ? meta.threadId : undefined);
+    let cwd = given.cwd?.trim();
+    if (!cwd) cwd = await resolveCwd().catch(() => process.env.CLAUDE_PROJECT_DIR || process.cwd());
+    return { cwd, tool: session && process.env.CLAUDE_CODE_SESSION_ID ? "claude" : tool, session, as: given.as?.trim() || undefined, pid: process.pid };
+  };
+  const whoParams = {
+    cwd: z.string().optional().describe("Absolute path of the folder you work in. Defaults to your project."),
+    as: z.string().optional().describe("Your own agent id, if Switchyard told you one (for example in a hook message). Usually not needed."),
+  };
+
+  server.registerTool(
+    "peers",
+    {
+      title: "See the other agents working on this project",
+      description:
+        "List the other coding agents working on this project right now (Claude Code, Codex and Cursor sessions, their sub-agents, Switchyard tasks): what each is doing, which files it claimed or just edited, and its id for send. " +
+        "Call it before you start changing code, and before larger edits, so you do not overwrite someone else's work. It also returns messages other agents sent you.",
+      inputSchema: { ...whoParams },
+    },
+    (args, extra) => guard(async () => (await client.coord("peers", await caller(args, extra))).text),
+  );
+
+  server.registerTool(
+    "claim",
+    {
+      title: "Claim files you are about to change",
+      description:
+        "Tell the other agents working on this project which files or folders you are about to change, so they leave them to you. Call it before editing files that others may also touch (shared modules, configuration, anything peers shows as busy). " +
+        "It answers at once with any conflict: who already holds a file, why, and what it is doing. A file someone else holds is not claimed for you: message its holder with send instead of overwriting its work. " +
+        "Claims stay while you work and end when you finish; release them as soon as you are done.",
+      inputSchema: {
+        paths: z.array(z.string()).describe("Files or folders, relative to your folder or absolute. Globs work: src/ui/**, app/*.ts. A folder covers everything in it."),
+        reason: z.string().optional().describe("What you are changing, in a few words; other agents see it."),
+        minutes: z.number().optional().describe("How long the claim lasts without activity (default 30, at most 240). It is renewed while you work."),
+        force: z.boolean().optional().describe("Claim even what another agent holds. Only when the user wants you to go ahead regardless."),
+        ...whoParams,
+      },
+    },
+    (args, extra) => guard(async () => (await client.coord("claim", { ...(await caller(args, extra)), paths: args.paths, reason: args.reason, minutes: args.minutes, force: args.force })).text),
+  );
+
+  server.registerTool(
+    "release",
+    {
+      title: "Release files you claimed",
+      description: "Give up claims on files you have finished with, so other agents may change them. Without paths, releases all of yours.",
+      inputSchema: { paths: z.array(z.string()).optional().describe("The claimed paths to release. Leave it out to release everything you claimed."), ...whoParams },
+    },
+    (args, extra) => guard(async () => (await client.coord("release", { ...(await caller(args, extra)), paths: args.paths })).text),
+  );
+
+  server.registerTool(
+    "send",
+    {
+      title: "Message another agent working on this project",
+      description:
+        'Send a message to another agent working on this project (its id from peers, such as "claude:<session>", "codex:<session>" or a task id), or to "all" of them. ' +
+        "Use it instead of changing a file someone else holds: say what you need changed, ask when it will be free, or tell an agent what you changed in a file it uses. " +
+        "Agents with Switchyard's hooks get it during their turn; others when they next read their inbox.",
+      inputSchema: {
+        to: z.string().describe('An agent id from peers, a task id, or "all" for everyone working on this project.'),
+        message: z.string().describe("The message: short and specific, with file names."),
+        ...whoParams,
+      },
+    },
+    (args, extra) => guard(async () => (await client.coord("send", { ...(await caller(args, extra)), to: args.to, message: args.message })).text),
+  );
+
+  server.registerTool(
+    "inbox",
+    {
+      title: "Read messages from other agents",
+      description: "Read the messages other agents working on this project, or the user, sent you. Each one is delivered once. Check it when told you have messages, while you wait on another agent, and before you finish work in a project others are working on.",
+      inputSchema: { ...whoParams },
+    },
+    (args, extra) => guard(async () => (await client.coord("inbox", await caller(args, extra))).text),
+  );
+  // ---- end coordination ----
 
   // A worker can hand back pictures of its work, which the user sees on the computer and the phone.
   const ownTask = process.env.SWITCHYARD_PARENT_TASK;

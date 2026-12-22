@@ -27,10 +27,15 @@ import { Dismissals, OutsideError, stopOutside, stopWait } from "./outside";
 import { taskWaits } from "./waits";
 import { Jarvis, type Lang } from "./jarvis";
 import { TOOLS, ToolchainError, ToolchainService, type ToolId } from "./toolchain";
+// Agents of one project seeing each other, claiming files and talking (src/coord.ts), and the hooks that tell them.
+import { CoordError, Coordination, projectKey, type TaskInfo } from "./coord";
+import { HOOK_TOOLS, HookSetupError, hookStatus, installHooks, removeHooks, type HookTool } from "./hooksetup";
+import { activity as taskActivity } from "./taskview";
 
 const MAX_WAIT_MS = 15 * 60_000;
 const MAX_LOG_BYTES = 2 * 1024 * 1024;
 const MAX_BODY_BYTES = 2 * 1024 * 1024;
+const FINISHED_STATES = new Set(["done", "failed", "cancelled", "interrupted"]);
 export const VERSION = "0.15.0";
 
 /** Keeps one previous log and starts a fresh one, so the log cannot grow without bound. */
@@ -278,6 +283,11 @@ function serve(): void {
     schedules: () => scheduler.list(),
     runSchedule: (id) => scheduler.runNow(id),
     collisions: () => watch.collisions,
+    // ---- coordination (made further down; only called once the daemon runs) ----
+    coord: () => coord.view(),
+    coordPost: (to, message, project) => coord.send("you", to, message, { project }),
+    coordClear: (id) => coord.clear(id),
+    // ---- end coordination ----
     watches: () => [...watch.watched],
     setWatch: (id, on) => {
       if (!on) watch.watched.delete(id);
@@ -330,6 +340,103 @@ function serve(): void {
   };
   // ---- end toolchain ----
   const watch = new LiveWatch(alerts, () => hub.getConfig().notify_outside);
+  // ---- coordination between agents (src/coord.ts) ----
+  const coordTasks = (): TaskInfo[] => hub.list().map((task) => {
+    const full = FINISHED_STATES.has(task.status) ? undefined : hub.get(task.id);
+    return { ...task, lastAt: full?.log.at(-1)?.t, activity: full && task.status === "running" ? taskActivity(full).now : undefined };
+  });
+  const coord = new Coordination({
+    live: () => liveView(live.peek()),
+    tasks: coordTasks,
+    label: (root, folder) => projectLabel(root, hub.getProjects(), folder),
+    mode: () => hub.getConfig().coordination_mode ?? "warn",
+  });
+  hub.coordBrief = (task) => coord.brief(task.id, task.cwd);
+  hub.turnNote = (task) => coord.turnNote(task.id, task.cwd);
+  // What a worker edits counts as its claim on the file, at the moment it edits it.
+  const activityBefore = hub.onActivity;
+  hub.onActivity = (task, update) => {
+    activityBefore(task, update);
+    const u = update as { sessionUpdate?: string; content?: { type?: string; path?: unknown }[] };
+    if (u.sessionUpdate !== "tool_call" && u.sessionUpdate !== "tool_call_update") return;
+    for (const item of u.content ?? []) if (item?.type === "diff" && typeof item.path === "string") coord.edited(`task:${task.id}`, item.path, task.cwd);
+  };
+  // A task that has ended holds nothing any more.
+  const settledBefore = hub.onSettled;
+  hub.onSettled = (task) => {
+    settledBefore(task);
+    coord.ended(`task:${task.id}`);
+  };
+  /**
+   * Who is calling a coordination route. A worker is its task, whatever it says. Anyone else (an
+   * agent's MCP server, the command line) says who it is: its session id, from which the tool's own
+   * environment tells it, or an id given outright. Failing both, the session of that tool that was
+   * most recently busy in the project is the best guess.
+   */
+  const coordCaller = (who: "full" | { scope: string }, body: any): { id: string; tool: string; cwd: string } => {
+    if (who !== "full") {
+      const task = hub.get(who.scope);
+      return { id: `task:${who.scope}`, tool: task?.agent ?? "task", cwd: task?.cwd ?? "" };
+    }
+    const cwd = String(body.cwd ?? "").trim();
+    const given = String(body.as ?? "").trim();
+    const named = given.match(/^(claude|codex|cursor):([^/\s]+)(?:\/(.+))?$/);
+    // "as" names the tool too ("claude:<session>"); otherwise the MCP server says which tool started it.
+    const tool = named ? named[1]! : /^(claude|codex|cursor)$/.test(String(body.tool)) ? String(body.tool) : "agent";
+    let id = named ? coord.identify(named[1]!, named[2], named[3]) : given ? coord.resolveId(given) : coord.identify(tool, typeof body.session === "string" ? body.session : undefined);
+    if (!id && cwd) {
+      const key = projectKey(projectRoot(cwd));
+      const guess = liveView(live.peek()).filter((agent) => agent.provider === tool && agent.kind === "session" && projectKey(projectRoot(agent.project || agent.cwd)) === key).sort((a, b) => b.lastAt - a.lastAt)[0];
+      id = guess ? (guess.taskId ? `task:${guess.taskId}` : guess.id) : undefined;
+    }
+    if (!id) id = `${tool}:mcp-${String(body.pid ?? "0").replace(/\D/g, "").slice(0, 10) || "0"}`;
+    if (!cwd) throw new CoordError("Pass cwd: the folder you work in, so Switchyard knows which project you mean.");
+    return { id, tool, cwd };
+  };
+  const coordRoute = (path: string, who: "full" | { scope: string }, body: any): unknown => {
+    const me = coordCaller(who, body);
+    coord.seen(me.id, me.tool, me.cwd);
+    const paths = (Array.isArray(body.paths) ? body.paths : typeof body.paths === "string" ? [body.paths] : []).map(String);
+    if (path === "/coord/peers") {
+      const { text, peers, messages } = coord.peersFor(me.id, me.cwd);
+      return { id: me.id, text, peers, messages };
+    }
+    if (path === "/coord/claim") {
+      const result = coord.claim(me.id, me.cwd, paths, { reason: body.reason, minutes: body.minutes, force: body.force === true });
+      const held = result.conflicts.filter((c) => c.kind === "claimed" && !c.separateCopy);
+      const parts = [
+        result.claimed.length ? `Claimed ${result.claimed.map((claim) => claim.shown).join(", ")} for ${Math.round((result.claimed[0]!.until - Date.now()) / 60_000)} minutes (renewed while you work; release them when you are done).` : "Nothing was claimed.",
+        coord.conflictText(result.conflicts),
+        held.length && body.force !== true ? `The files above were not claimed for you. Their holder has been told you asked. Wait for its answer (inbox), or claim again with force: true if the user wants you to go ahead.` : "",
+        coord.messagesText(coord.inbox(me.id, projectRoot(me.cwd))),
+      ];
+      return { id: me.id, claimed: result.claimed, conflicts: result.conflicts.map((c) => ({ ...c, with: { id: c.with.id, title: c.with.title } })), text: parts.filter(Boolean).join("\n\n") };
+    }
+    if (path === "/coord/release") {
+      const count = coord.release(me.id, me.cwd, paths.length ? paths : undefined);
+      return { id: me.id, released: count, text: count ? `Released ${count} claim${count === 1 ? "" : "s"}.` : "You held no such claim." };
+    }
+    if (path === "/coord/send") {
+      const message = coord.send(me.id, String(body.to ?? ""), String(body.message ?? body.text ?? ""), { cwd: me.cwd });
+      return { id: me.id, message, text: `Sent to ${message.to === "all" ? "everyone working on this project" : message.to}. It reaches ${message.to === "all" ? "them" : "it"} during its turn where Switchyard's hooks are installed, through its inbox otherwise.` };
+    }
+    if (path === "/coord/inbox") {
+      const messages = coord.inbox(me.id, projectRoot(me.cwd));
+      return { id: me.id, messages, text: coord.messagesText(messages) || "No new messages." };
+    }
+    throw new RoutingError("not found");
+  };
+  /** The hooks in each tool's settings: what Settings > Agent coordination shows and changes. */
+  const hookSetup = (action?: string, tool?: string) => {
+    if (action) {
+      if (!HOOK_TOOLS.includes(tool as HookTool)) throw new HookSetupError(`Unknown tool "${tool}".`);
+      if (action === "install") installHooks(tool as HookTool);
+      else if (action === "remove") removeHooks(tool as HookTool);
+      else throw new HookSetupError(`Unknown action "${action}".`);
+    }
+    return { tools: HOOK_TOOLS.map((one) => hookStatus(one)), mode: hub.getConfig().coordination_mode ?? "warn" };
+  };
+  // ---- end coordination ----
   /** Looks at the live agents every few seconds, whether or not a window is open, so nothing they do is missed. */
   const delegations = new DelegationReader();
   /**
@@ -367,6 +474,9 @@ function serve(): void {
     // A task's isolated copy has its own paths, so only tasks working in the project itself can collide.
     for (const task of hub.list()) if (task.status === "running" && !task.worktree && task.filesChanged.length) editing(`task:${task.id}`, task.title, task.filesChanged);
     watch.look(agents.filter((agent) => !agent.taskId), [...editors.values()]);
+    // Agents in a collision are told, and claims follow who is still around.
+    for (const collision of watch.collisions) coord.collision(collision.file, collision.agents, collision.titles);
+    coord.tick();
     // The phone's widgets follow along while its app listens.
     remote.changed();
   };
@@ -487,6 +597,8 @@ function serve(): void {
   const WORKER_FIELDS = ["prompt", "title", "agent", "kind", "cwd", "manager", "isolate", "reviewOf", "note", "pipeline", "key"];
   const scopedAllows = (scope: string, method: string, path: string, body: any): boolean => {
     if (path === "/agents" && method === "GET") return true;
+    // Coordinating with the other agents of its project, always as itself.
+    if (/^\/coord\/(peers|claim|release|send|inbox)$/.test(path) && method === "POST") return true;
     if (path === "/tasks") {
       if (method === "GET") return true; // answered with its own tasks only
       if (body.reviewOf && !hub.within(scope, String(body.reviewOf))) return false;
@@ -517,6 +629,7 @@ function serve(): void {
 
   const stop = () => {
     clearInterval(watchTimer);
+    coord.save();
     clearTimeout(tellSoon);
     clearInterval(tellTimer);
     toolchain.stop();
@@ -580,7 +693,7 @@ function serve(): void {
           }
 
           if (path === "/agents") return json(hub.agents());
-          if (path === "/state") return json({ agents: hub.agents(), tasks: tasksView(), usage: usage.all(), notice: configProblem ?? (corruptFiles.length ? `A data file was damaged and has been set aside (${corruptFiles.at(-1)}). Switchyard started with that part empty.` : null), draft: hub.draft, budget: hub.getConfig().budget.enabled, setup: !setupDone(), live: liveView(live.peek()), alerts: alerts.recent(), collisions: watch.collisions, watches: [...watch.watched], plans: plans.list().filter((p) => p.state !== "discarded").slice(-12) });
+          if (path === "/state") return json({ agents: hub.agents(), tasks: tasksView(), usage: usage.all(), notice: configProblem ?? (corruptFiles.length ? `A data file was damaged and has been set aside (${corruptFiles.at(-1)}). Switchyard started with that part empty.` : null), draft: hub.draft, budget: hub.getConfig().budget.enabled, setup: !setupDone(), live: liveView(live.peek()), alerts: alerts.recent(), collisions: watch.collisions, watches: [...watch.watched], plans: plans.list().filter((p) => p.state !== "discarded").slice(-12), coord: coord.overview() });
           if (path === "/usage") return json(usage.all());
           if (path === "/usage/refresh" && post) return json(await usage.refresh());
           if (path === "/config" && !post) return json(hub.getConfig());
@@ -779,6 +892,25 @@ function serve(): void {
           }
           if (path === "/models" && !post) return json(toolchain.models());
           // ---- end toolchain ----
+          // ---- coordination between agents (src/coord.ts) ----
+          if (path === "/coord/hook" && post) {
+            const tool = String(body.tool ?? "");
+            if (!HOOK_TOOLS.includes(tool as HookTool)) return json({ output: null });
+            return json({ output: coord.hook(tool as HookTool, String(body.event ?? ""), body.input ?? {}) ?? null });
+          }
+          if (/^\/coord\/(peers|claim|release|send|inbox)$/.test(path) && post) return json(coordRoute(path, who, body));
+          if (path === "/coord" && !post) return json(coord.view(url.searchParams.get("project") || undefined));
+          if (path === "/coord/post" && post) {
+            // The user writes to one agent, or to everyone working on a project.
+            return json(coord.send("you", String(body.to ?? "all"), String(body.message ?? ""), { project: typeof body.project === "string" ? body.project : undefined }));
+          }
+          if (path === "/coord/clear" && post) {
+            if (!coord.clear(String(body.id ?? ""))) throw new CoordError("That claim is no longer there.");
+            return json({ ok: true });
+          }
+          if (path === "/coord/setup" && !post) return json(hookSetup());
+          if (path === "/coord/setup" && post) return json(hookSetup(String(body.action ?? ""), String(body.tool ?? "")));
+          // ---- end coordination ----
           if (path === "/stop-all" && post) return json({ cancelled: await hub.cancelAll() });
           if (path === "/tasks" && !post) return json(hub.list());
           if (path === "/tasks" && post) return json(hub.create(body));
@@ -860,7 +992,7 @@ function serve(): void {
           return json({ error: "not found" }, 404);
         } catch (err) {
           // Requests the caller got wrong are answered with the reason; anything else is a fault and is logged.
-          if (err instanceof RoutingError || err instanceof PlanError || /^\/tasks\/[^/]+\/report/.test(path) || err instanceof ZedError || err instanceof LeftoverError || err instanceof PowerError || err instanceof OutsideError || err instanceof ToolchainError || path === "/config" || path.startsWith("/schedules") || path.startsWith("/remote") || path.startsWith("/stats")) return json({ error: (err as Error).message }, 400);
+          if (err instanceof RoutingError || err instanceof PlanError || /^\/tasks\/[^/]+\/report/.test(path) || err instanceof ZedError || err instanceof LeftoverError || err instanceof PowerError || err instanceof OutsideError || err instanceof ToolchainError || err instanceof CoordError || err instanceof HookSetupError || path === "/config" || path.startsWith("/schedules") || path.startsWith("/remote") || path.startsWith("/stats")) return json({ error: (err as Error).message }, 400);
           console.error(`[${stamp()}] ${req.method} ${path} failed:`, err);
           return json({ error: (err as Error).message }, 500);
         }

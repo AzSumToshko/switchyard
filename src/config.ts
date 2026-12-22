@@ -49,6 +49,12 @@ export interface Config {
   wait_for_reset: boolean;
   /** Raise a notification when an agent started outside Switchyard finishes, or seems stuck. */
   notify_outside: boolean;
+  /**
+   * What an agent's hook does when it is about to edit a file another agent claimed or just edited:
+   * "warn" tells it who and why and lets it go on; "ask" asks the user (Claude Code only); "block" refuses the edit.
+   * Always filled in by loadConfig.
+   */
+  coordination_mode?: "warn" | "ask" | "block";
   /** Install a newer version by itself, when no task is running and the window is closed. */
   auto_update: boolean;
   /** Continue a task by itself once the limit that stopped it has reset. */
@@ -167,6 +173,8 @@ turn_timeout_minutes = 0
 stuck_minutes = 15
 wait_for_reset = true
 notify_outside = true
+# When an agent is about to edit a file another agent claimed or just edited: warn, ask or block.
+coordination_mode = "warn"
 auto_update = true
 auto_resume = true
 utility_agent = "codex"
@@ -291,6 +299,7 @@ export function loadConfig(): Config {
     stuck_minutes: number(user.stuck_minutes, 15, 0),
     wait_for_reset: typeof user.wait_for_reset === "boolean" ? user.wait_for_reset : defaults.wait_for_reset,
     notify_outside: typeof user.notify_outside === "boolean" ? user.notify_outside : true,
+    coordination_mode: user.coordination_mode === "ask" || user.coordination_mode === "block" ? user.coordination_mode : "warn",
     auto_update: typeof user.auto_update === "boolean" ? user.auto_update : true,
     auto_resume: typeof user.auto_resume === "boolean" ? user.auto_resume : true,
     utility_agent: typeof user.utility_agent === "string" && user.utility_agent in agents ? user.utility_agent : defaults.utility_agent in agents ? defaults.utility_agent : Object.keys(agents)[0]!,
@@ -394,6 +403,7 @@ turn_timeout_minutes = ${int(input.turn_timeout_minutes ?? 0, 0, "turn_timeout_m
 stuck_minutes = ${int(input.stuck_minutes ?? 15, 0, "stuck_minutes")}
 wait_for_reset = ${input.wait_for_reset !== false}
 notify_outside = ${input.notify_outside !== false}
+coordination_mode = ${str(input.coordination_mode === "ask" || input.coordination_mode === "block" ? input.coordination_mode : "warn")}
 auto_update = ${input.auto_update !== false}
 auto_resume = ${input.auto_resume !== false}
 utility_agent = ${str(ids.includes(input.utility_agent) ? input.utility_agent : ids[0])}

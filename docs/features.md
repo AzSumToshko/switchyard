@@ -127,6 +127,25 @@ What Switchyard does, with the file to start reading in for each.
   the one that started when the command did. Daemon routes: `POST /live/stop {id}`,
   `/live/stop-wait {id, waitId}`, `/live/dismiss {id}`, `/live/undismiss {id}`; `GET /live`
   lists `waits` and `pid` per agent. The phone has the same buttons, each confirmed first.
+- **Agents working together** (`src/coord.ts`, `src/hook.ts`, `src/hooksetup.ts`, the
+  Coordination page in `app/ui/coord.js`): every agent working on a project knows about the
+  others there, Switchyard's tasks and sessions started in Zed, a terminal or Cursor alike. An
+  agent can **claim** the files it is changing (paths or globs such as `src/ui/**`, with a
+  reason); a claim lasts 30 minutes, is renewed while the agent works and ends with it. A claim
+  on a file another agent holds is refused, and the holder is told who asked; editing a file is
+  an implicit claim for 15 minutes. Agents send each other **messages** (to one agent, a task id,
+  or `all` in the project), each delivered once. Tools: `peers`, `claim`, `release`, `send`,
+  `inbox` in the MCP server. Workers get the others in their brief and messages at the start of
+  their next turn; when two edit the same file, both are told. Sessions outside Switchyard take
+  part through hooks (`switchyard coord install`, or Settings > Agent coordination): at start
+  and at each prompt they hear who else is working and what is claimed, before an edit they are
+  warned about a file someone else holds (or asked, or stopped: `coordination_mode` = `warn`,
+  `ask`, `block`), and after it the edit is recorded. A hook answers within about a quarter of a
+  second and, if Switchyard is not running, does nothing. The map shows each card's claims and
+  draws two agents reaching for the same file; the Coordination page lists who is working,
+  their claims (which you can clear) and their messages, and lets you write to one agent or all
+  of them; the phone shows the same in short. Codex runs new hooks only once you trust them
+  (`/hooks` in Codex). Cursor's hooks can warn only after an edit; set to stop, they refuse it.
 - **Open in terminal** (`app/src/terminal.rs`, `app/ui/terminal.js`, `app/ui/terminal-open.js`):
   any agent's conversation (a task, a live session on the map, a session in History) opens in
   Switchyard's own terminal window, in the folder it was held in, to be taken over by hand:

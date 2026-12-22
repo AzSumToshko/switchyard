@@ -201,6 +201,25 @@ function mapModel() {
     }
     if (ids.length > 1) clashes.push({ file: shortFile(collision.file), ids });
   }
+  // ---- coordination (src/coord.ts) ----
+  // The files each agent claimed go with its card; two unrelated agents reaching for the same file are
+  // drawn like a collision, and each card says with whom.
+  for (const claim of state.coord?.claims ?? []) {
+    const node = nodes.get(alias.get(claim.agent) ?? claim.agent);
+    if (node) (node.claims ??= []).push(claim);
+  }
+  for (const conflict of state.coord?.conflicts ?? []) {
+    const ids = conflict.agents.map((id) => alias.get(id) ?? id);
+    const file = shortFile(conflict.file);
+    ids.forEach((id, index) => {
+      const node = nodes.get(id);
+      if (!node || node.clash) return;
+      const other = conflict.titles[index === 0 ? 1 : 0];
+      node.clash = conflict.kind === "claimed" ? `Claimed ${file}, as did ${other}` : index === 0 ? `Claimed ${file}, which ${other} just edited` : `Edited ${file}, which ${other} claimed`;
+    });
+    if (ids.every((id) => nodes.has(id)) && !clashes.some((clash) => clash.file === file && ids.every((id) => clash.ids.includes(id)))) clashes.push({ file, ids, claimed: true });
+  }
+  // ---- end coordination ----
   // A session whose own turn is over but whose agents are still at it is waiting for them.
   for (const node of nodes.values()) {
     if (node.state !== "waiting") continue;
@@ -827,7 +846,7 @@ function renderMap(force = false) {
   const needing = everything.filter((node) => node.needs);
   const signature = JSON.stringify([body.clientWidth, body.clientHeight, mapView.zoom, mapView.query, mapView.agent, mapView.only, mapView.focus, mapView.range, [...mapView.collapsed], mapView.order, Math.floor(now / 30_000),
     projects.map((p) => [p.key, p.shown, p.today?.tasks.length, p.today?.commits.length]),
-    all.map((n) => [n.id, n.state, n.detail, n.title, n.parent, n.project, n.clash, n.watched, n.files.length, n.tokens ? Math.round(n.tokens / 10_000) : 0]),
+    all.map((n) => [n.id, n.state, n.detail, n.title, n.parent, n.project, n.clash, n.watched, n.files.length, (n.claims ?? []).map((c) => c.id).join(), n.tokens ? Math.round(n.tokens / 10_000) : 0]),
     needing.map((n) => [n.id, n.state, n.task?.pendingPermission?.title]), (state.usage ?? []).map((u) => [u.provider, u.status, u.windows.map((w) => [percent(w.used), w.exhaustsAt ? Math.round((w.exhaustsAt - now) / 60_000) : 0])])]);
   if (!force && signature === mapSignature) return;
   mapSignature = signature;
@@ -916,7 +935,8 @@ function renderMap(force = false) {
       card.className = `map-node ${node.state} ${node.agent || node.ended ? "outside" : ""} ${node.clash ? "clash" : ""} ${node.needs ? "needs" : ""} ${node.ghost ? "ghost" : ""} ${node.past ? "past" : ""} ${node.id === mapView.selected ? "selected" : ""}`;
       Object.assign(card.style, { left: `${cx + x - CARD_W / 2}px`, top: `${cy + y - CARD_H / 2}px`, width: `${CARD_W}px`, height: `${CARD_H}px` });
       card.title = [node.title, `${meta.label}${node.detail ? `: ${node.detail}` : ""}`, SOURCE[node.source] && !node.ghost ? `Started in ${SOURCE[node.source]}${node.isolated ? ", working in its own copy of the project" : ""}` : "",
-        node.tokens ? `${formatTokens(node.tokens)} tokens used` : "", files ? `Edited: ${node.files.slice(-6).map(shortFile).join(", ")}` : "", node.clash ?? "", soon ? `${agentName(node.provider)}'s limit runs out in about ${shortSpan(soon)} at this pace` : "",
+        node.tokens ? `${formatTokens(node.tokens)} tokens used` : "", files ? `Edited: ${node.files.slice(-6).map(shortFile).join(", ")}` : "",
+        node.claims ? `Claimed: ${node.claims.map((claim) => claim.shown).join(", ")}` : "", node.clash ?? "", soon ? `${agentName(node.provider)}'s limit runs out in about ${shortSpan(soon)} at this pace` : "",
         node.watched ? "You will be told when it stops" : ""].filter(Boolean).join("\n");
       fill(card,
         node.provider ? agentMark(node.provider, 18) : h("span", { class: "map-glyph" }, icon(node.schedule ? "calendar" : "tasks", 16)),
@@ -928,6 +948,7 @@ function renderMap(force = false) {
             node.tag && !(node.needs && node.tag === node.task?.kind) ? h("span", { class: "kind" }, node.tag) : null,
             node.isolated && !node.task?.planId ? h("span", { class: "kind", title: "Works in its own copy of the project, so it cannot overwrite anyone" }, "copy") : null,
             files ? h("span", { class: "map-chip" }, `${files} ${files === 1 ? "file" : "files"}`) : null,
+            node.claims ? h("span", { class: "map-chip claim" }, `claimed ${node.claims[0].shown.split("/").filter(Boolean).pop()}${node.claims.length > 1 ? ` +${node.claims.length - 1}` : ""}`) : null,
             soon ? h("span", { class: "map-chip warn" }, icon("alert", 12)) : null,
             node.watched ? h("span", { class: "map-chip" }, icon("bell", 12)) : null)),
         quickBar(actions, card));
@@ -966,7 +987,7 @@ function renderMap(force = false) {
         drawn.push(h("path", { svg: true, class: "map-clash", fill: "none", d: `M${x1},${first.y} L${x2},${second.y}` }));
         left = (x1 + x2) / 2;
       }
-      notes.push(h("div", { class: `map-clash-label ${anchor}`, style: { left: `${left}px`, top: `${top}px` }, title: `Both edited ${clash.file} in the last ten minutes` }, clash.file));
+      notes.push(h("div", { class: `map-clash-label ${anchor}`, style: { left: `${left}px`, top: `${top}px` }, title: clash.claimed ? `Both reach for ${clash.file}: one claimed it, the other claimed or edited it too` : `Both edited ${clash.file} in the last ten minutes` }, clash.file));
     }
   }
   fill(canvas.querySelector(".map-notes"), notes);
@@ -1125,6 +1146,9 @@ function drawMapPanelBody() {
       row("Folder", agent?.cwd || task?.cwd ? h("span", { class: "link mono", title: "Open in Explorer", onclick: () => bridge.invoke("open_folder", { path: agent?.cwd ?? task.worktree?.path ?? task.cwd }).catch(() => {}) }, agent?.cwd ?? task.worktree?.path ?? task.cwd) : null)),
     waitsPanel(node, now),
     asked ? [h("h3", null, node.plan && !node.step ? "Goal" : "Asked"), h("div", { class: "map-asked selectable" }, asked)] : null,
+    node.claims ? [h("h3", null, "Claimed"), h("div", { class: "map-claims" }, node.claims.map((claim) => h("div", null,
+      h("span", { class: "mono truncate", title: claim.pattern }, claim.shown), h("span", { class: "faint truncate grow" }, claim.reason ?? ""),
+      h("button", { class: "small quiet", title: "Clear this claim if it is no longer true", onclick: () => attempt(() => bridge.post("/coord/clear", { id: claim.id }), "Claim cleared") }, "Clear"))))] : null,
     node.files.length ? [h("h3", null, "Files it edited"), h("div", { class: "map-files" }, node.files.slice(-12).map((file) => h("div", { class: "mono truncate", title: file }, shortFile(file))))] : null,
     steps.length ? [h("h3", null, "Latest steps"), h("div", { class: "map-steps" }, steps.map((entry) => h("div", { class: `map-step ${entry.type}` }, h("span", { class: "faint num" }, formatClock(entry.t)), h("span", { class: "truncate", title: entry.text }, entry.text))))] : null,
     full?.output && !isActive(task) ? [h("h3", null, "Answer"), h("div", { class: "map-asked selectable" }, full.output.length > 1200 ? `${full.output.slice(0, 1200)}…` : full.output)] : null,
