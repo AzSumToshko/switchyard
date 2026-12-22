@@ -28,6 +28,8 @@ let seq = 0;
 const item = (role: string, name: string, extra: Partial<Item> = {}): Item => ({ ref: `e${++seq}`, role, name, depth: 0, box: [0, seq * 20, 100, 18], inView: true, ...(["button", "link", "textbox", "checkbox", "combobox"].includes(role) ? { states: [] } : {}), ...extra });
 const page = (items: Item[], extra: Partial<PageData> = {}): PageData => ({ url: "http://localhost/app", title: "App", items, viewport: [1280, 800], scroll: [0, 0], size: [1280, 800], ...extra });
 
+const browserTest = findBrowser() ? test : test.skip;
+
 describe("reading a page", () => {
   test("controls carry refs, regions indent, text is cut short", () => {
     const data = page([
@@ -279,6 +281,45 @@ describe("servers agents start", () => {
   }, 40_000);
 });
 
+describe("a worker's tools end with its task", () => {
+  const dir = mkdtempSync(join(tmpdir(), "worker-"));
+  writeFileSync(join(dir, "server.ts"), 'const s = Bun.serve({ hostname: "127.0.0.1", port: Number(process.env.PORT), fetch: () => new Response("<h1>Worker page</h1>", { headers: { "content-type": "text/html" } }) }); console.log("up", s.port);');
+  const attached: string[] = [];
+  const earlier: string[] = [];
+  const hub = {
+    onSettled: (task: { id: string }) => void earlier.push(task.id),
+    get: (id: string) => ({ id, title: "Build the page", cwd: dir, agent: "claude" }),
+    attachImage: (id: string, path: string, caption: string) => void attached.push(`${id}:${caption}:${existsSync(path)}`),
+  } as any;
+  const box = new Toolbox(hub, { notify: () => {}, log: () => {} });
+  afterAll(() => box.shutdown());
+
+  browserTest("its server shows as a wait, its screenshot joins its report, and both go when the task is done", async () => {
+    // What the daemon does with a call that carries a worker's token for task w1.
+    const worker = box.caller({ scope: "w1" }, { id: "not-me" });
+    const started = await box.call("serve_start", worker, { command: `${JSON.stringify(process.execPath)} server.ts`, name: "web" });
+    expect(started.isError).toBeFalsy();
+    const url = /http:\/\/127\.0\.0\.1:\d+/.exec(started.text)![0];
+    expect(box.waitsFor("w1")[0]?.label).toMatch(/^Serving web on :\d+$/);
+    const checked = await box.call("browser_check", worker, { url, caption: "The worker's page" });
+    expect(checked.text).toContain("Added to your task's report.");
+    expect(attached).toEqual(["w1:The worker's page:true"]);
+    expect(box.view().browsers.map((view) => view.key)).toEqual(["task-w1"]);
+    // A mistake comes back as an answer the agent can act on, not as a failed request.
+    expect(await box.call("browser_click", worker, { target: "No such thing", timeout_seconds: 0.2 })).toMatchObject({ isError: true });
+    expect((await box.call("nothing_like_it", worker, {})).text).toContain('There is no tool "nothing_like_it"');
+
+    // Still working: nothing is taken away. Done: the server goes at once, and whoever listened before still hears.
+    hub.onSettled({ id: "w1", status: "working" });
+    expect(box.waitsFor("w1")).toHaveLength(1);
+    hub.onSettled({ id: "w1", status: "done" });
+    expect(earlier).toEqual(["w1", "w1"]);
+    await Bun.sleep(1500);
+    expect(box.waitsFor("w1")).toEqual([]);
+    expect(await fetch(url, { signal: AbortSignal.timeout(1500) }).then(() => "up", () => "down")).toBe("down");
+  }, 90_000);
+});
+
 describe("registering the tools server", () => {
   const command = ["C:\\Program Files\\Switchyard\\switchyardd.exe", "tools", "mcp"];
 
@@ -368,8 +409,6 @@ describe("registering the tools server", () => {
     expect(() => toolsetup.install(command, ["emacs"], paths)).toThrow(/not one of/);
   });
 });
-
-const browserTest = findBrowser() ? test : test.skip;
 
 describe("the browser", () => {
   const rows = Array.from({ length: 30 }, (_, i) => `<li><span>Row ${i}</span> <button>Open</button> <button>Delete</button></li>`).join("");
@@ -491,5 +530,20 @@ describe("the browser", () => {
     await browser.tabs(b, { action: "close_all" });
     expect(browser.has("session-b")).toBe(false);
     expect((await browser.snapshot(a, { text: "none" })).text).toContain('button "Save"');
+  }, 90_000);
+  browserTest("after a restart of the service, a caller's page and cookies are there again", async () => {
+    await browser.open(a, { url, snapshot: false });
+    await browser.evaluate(a, { code: "() => { document.cookie = 'kept=yes; max-age=3600'; }" });
+    await Bun.sleep(2500); // what is open is written down a moment after it changes
+    browser.shutdown();
+    const next = new BrowserService({});
+    try {
+      const again = await next.snapshot(a, { text: "none" });
+      expect(again.text).toContain("Switchyard was restarted");
+      expect(again.text).toContain('button "Save"');
+      expect((await next.storage(a, { kind: "cookies" })).text).toContain("kept = yes");
+    } finally {
+      next.shutdown();
+    }
   }, 90_000);
 });
