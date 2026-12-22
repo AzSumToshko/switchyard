@@ -120,7 +120,8 @@ export function repetition(items: Item[], from: number): { period: number; count
 
 const oneGroup = (items: Item[], from: number, period: number) => {
   const group = items[from]!.group;
-  if (group === undefined) return true;
+  // Without a row or card around them, items that merely alternate (a toolbar, a menu) are not a list.
+  if (group === undefined) return false;
   for (let i = 1; i < period; i++) if (items[from + i]!.group !== group) return false;
   return items[from + period]?.group !== group;
 };

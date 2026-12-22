@@ -213,6 +213,15 @@ const parseJsonc = (text: string): any => {
   }
 };
 
+/** Everything in the settings but the one entry, whatever order the keys come in: what an edit must leave as it was. */
+const others = (data: any, key: string, name: string): string => {
+  const rest = { ...(data ?? {}) };
+  const servers = { ...(rest[key] ?? {}) };
+  delete rest[key];
+  delete servers[name];
+  return JSON.stringify([rest, servers]);
+};
+
 /** Zed's settings with `context_servers[name]` set, edited as text so comments and layout stay. */
 export function withJsoncServer(text: string, key: string, name: string, entry: unknown): string {
   const source = text.trim() ? text : "{\n}\n";
@@ -240,8 +249,7 @@ export function withJsoncServer(text: string, key: string, name: string, entry: 
   // The result has to be something the program can read, hold what was asked for, and nothing else may have changed.
   const after = parseJsonc(next);
   if (JSON.stringify(after?.[key]?.[name]) !== JSON.stringify(entry)) throw new ToolsetupError("The settings file could not be edited safely. Copy the entry into it by hand instead.");
-  const strip = (data: any) => JSON.stringify({ ...data, [key]: { ...(data?.[key] ?? {}), [name]: undefined } });
-  if (strip(after) !== strip(before ?? {})) throw new ToolsetupError("The settings file could not be edited safely. Copy the entry into it by hand instead.");
+  if (others(after, key, name) !== others(before, key, name)) throw new ToolsetupError("The settings file could not be edited safely. Copy the entry into it by hand instead.");
   return next;
 }
 
@@ -263,10 +271,12 @@ export function withoutJsoncServer(text: string, key: string, name: string): str
     if (back) start -= back[0].length;
   }
   if (text[start - 1] === "\n") start -= text[start - 2] === "\r" ? 2 : 1;
-  const next = text.slice(0, start) + text.slice(end);
+  let next = text.slice(0, start) + text.slice(end);
+  // A list this emptied is written the short way again, as it was before the entry went in.
+  const left = memberSpan(next, top, key);
+  if (left && next[left.valueStart] === "{" && !next.slice(left.valueStart + 1, left.end - 1).trim()) next = `${next.slice(0, left.valueStart)}{}${next.slice(left.end)}`;
   const after = parseJsonc(next);
-  const strip = (data: any) => JSON.stringify({ ...data, [key]: { ...(data?.[key] ?? {}), [name]: undefined } });
-  if (after?.[key]?.[name] !== undefined || strip(after) !== strip(before)) throw new ToolsetupError("The settings file could not be edited safely. Remove the entry by hand.");
+  if (after?.[key]?.[name] !== undefined || others(after, key, name) !== others(before, key, name)) throw new ToolsetupError("The settings file could not be edited safely. Remove the entry by hand.");
   return next;
 }
 
