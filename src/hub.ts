@@ -5,6 +5,7 @@ import type * as acp from "@agentclientprotocol/sdk";
 import { runCheck } from "./checks";
 import { TASK_DIR, resolveLaunch, type Config } from "./config";
 import { GitError, branchName, commit, diffOf, inspect, type CommitRequest, type RepoInfo } from "./gitops";
+import { catalog } from "./models";
 import { loadProjects, profileFor, saveProjects, type ProjectProfile } from "./projects";
 import { PICTURES_BRIEF } from "./report";
 import { captureScreen, capture, capturePage, imageDir, inside, keepImage, previewTarget, IMAGE_TYPES } from "./shots";
@@ -160,7 +161,8 @@ export class Hub {
         running: [...this.tasks.values()].filter((t) => t.agent === id && !FINISHED.has(t.status) && t.status !== "scheduled" && t.status !== "paused").length,
         permissions: agent.permissions,
         defaults: agent.options,
-        choices: this.choices[id] ?? [],
+        // toolchain: completed with the models the adapter itself reported (src/models.ts)
+        choices: catalog.merge(id, this.choices[id] ?? []),
         limit: this.tightestLimit(id),
       };
     });

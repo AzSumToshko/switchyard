@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { DAEMON_INFO_PATH } from "../src/config";
 import { connect } from "../src/client";
 import { scanLive } from "../src/live";
-import { demoState, demoTaskApi, demoVoice } from "./demo";
+import { demoState, demoTaskApi, demoToolchain, demoVoice } from "./demo";
 
 const demo = process.env.DEMO === "1";
 
@@ -17,11 +17,12 @@ const ui = join(import.meta.dir, "..", "app", "ui");
 
 const server = Bun.serve({
   hostname: "127.0.0.1",
-  port: Number(process.env.PORT) || 47616,
+  port: Number(process.env.PORT || process.env.UI_PORT) || 47616,
   async fetch(req) {
     const url = new URL(req.url);
     // Jarvis in the middle of a question, so its block and settings can be looked at (VOICE=off hides it).
     if (demo && url.pathname === "/api/voice") return Response.json(demoVoice(process.env.VOICE));
+    if (demo && url.pathname === "/api/toolchain") return Response.json(demoToolchain());
     // A made-up task's details and report (dev/demo.ts).
     const made = demo ? demoTaskApi(url.pathname, url.searchParams) : undefined;
     if (made !== undefined) return Response.json(made);

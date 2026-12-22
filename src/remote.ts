@@ -179,6 +179,10 @@ export interface RemoteSources {
   addSchedule?: (schedule: Record<string, unknown>) => Schedule;
   removeSchedule?: (id: string) => void;
   collisions?: () => Collision[];
+  // ---- toolchain (src/toolchain.ts): the phone's compact Versions card ----
+  toolchain?: () => { auto: boolean; checkedAt?: number; tools: { id: string; label: string; current?: string; latest?: string; state: string; detail?: string }[] };
+  updateAll?: () => Promise<unknown>;
+  // ---- end toolchain ----
   /** Agents the user asked to be told about. */
   watches?: () => string[];
   setWatch?: (id: string, on: boolean) => void;
@@ -781,7 +785,13 @@ export class Remote {
           id: s.id, name: s.name, enabled: s.enabled, when: rhythm(s), project: this.nameOf(projectRoot(s.cwd), s.cwd),
           nextRunAt: s.nextRunAt, lastRunAt: s.lastRunAt, lastNote: s.lastNote,
         })),
+        // toolchain: installed and newest versions of the agents' software, read only (Update all is the one action)
+        versions: ((snapshot) => snapshot && { auto: snapshot.auto, checkedAt: snapshot.checkedAt, tools: snapshot.tools.filter((t) => t.state !== "not-installed").map((t) => ({ id: t.id, label: t.label, current: t.current, latest: t.latest, state: t.state, detail: t.state === "waiting" || t.state === "failed" ? short(t.detail, 200) : undefined })) })(this.sources.toolchain?.()),
       };
+    }
+    if (path === "/api/toolchain/update" && post) {
+      if (!this.sources.updateAll) throw new Error("Not available.");
+      return this.sources.updateAll();
     }
     if (path === "/api/digest" && !post) return this.sources.digest(url.searchParams.get("date") ?? undefined);
     if (path === "/api/glance" && !post) return this.glance();
