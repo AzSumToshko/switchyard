@@ -186,5 +186,7 @@ export class Client {
   kill = (id: string) => this.call<Task>("POST", `/tasks/${id}/kill`);
   interrupt = (id: string, message: string) => this.call<Task>("POST", `/tasks/${id}/interrupt`, { message });
   attach = (id: string, path: string, caption?: string) => this.call<{ file: string }>("POST", `/tasks/${id}/attach`, { path, caption });
+  // toolbox (src/toolbox): one call of a tool; the daemon knows a worker by its token, anyone else by `caller`
+  tool = (name: string, args: unknown, caller: unknown, timeoutMs = 120_000) => this.call<{ text: string; images?: { path: string; mime: string; data?: string; caption?: string }[]; isError?: boolean }>("POST", `/tools/call/${name}`, { args, caller }, timeoutMs);
   capture = (id: string, target?: string, caption?: string) => this.call<{ file: string }>("POST", `/tasks/${id}/capture`, { kind: "page", target, caption }, 90_000);
 }
