@@ -71,7 +71,9 @@ is skipped when Python 3 or a JDK is missing.
 `tests/e2e.test.ts` drives whole flows (tasks, isolated copies, the review loop, plans with
 failing and conflicting steps) through `tests/fake-agent.ts`, a stand-in agent that speaks
 the real protocol and does what directives in the prompt tell it. `tests/hardening.test.ts`
-covers state files, schedules, phone pairing and git output.
+covers state files, schedules, phone pairing and git output. `tests/robustness.test.ts`
+covers stopping: whole process trees (the fake agent can start a child and an orphaned
+grandchild), stops while an agent starts, waits that must not spin, and repeated requests.
 
 ## The Android app's version
 

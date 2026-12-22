@@ -392,11 +392,23 @@ export interface Launch {
 }
 
 function newestSubdir(dir: string): string | undefined {
-  if (!existsSync(dir)) return undefined;
-  return readdirSync(dir)
-    .map((name) => join(dir, name))
-    .filter((p) => statSync(p).isDirectory())
-    .sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs)[0];
+  // A folder that cannot be read (a half-finished install, no permission) is no install: it must not break the roster.
+  try {
+    if (!existsSync(dir)) return undefined;
+    const time = (p: string) => {
+      try {
+        return statSync(p).mtimeMs;
+      } catch {
+        return -1;
+      }
+    };
+    return readdirSync(dir)
+      .map((name) => join(dir, name))
+      .filter((p) => time(p) >= 0 && statSync(p).isDirectory())
+      .sort((a, b) => time(b) - time(a))[0];
+  } catch {
+    return undefined;
+  }
 }
 
 /** Windows cannot exec .cmd shims directly; route them through cmd.exe. */
@@ -424,8 +436,8 @@ export function resolveLaunch(id: string, agent: AgentConfig): Launch | { error:
   const registry = join(process.env.LOCALAPPDATA ?? "", "Zed", "external_agents", "registry");
   if (id === "claude") {
     const dir = newestSubdir(join(registry, "claude-acp"));
-    const exe = dir && join(dir, "claude-agent-acp.exe");
-    if (exe && existsSync(exe)) return { cmd: exe, args: [] };
+    const exe = dir && [join(dir, "claude-agent-acp.exe"), join(dir, "claude-agent-acp")].find((path) => existsSync(path));
+    if (exe) return { cmd: exe, args: [] };
     return viaNpx("@agentclientprotocol/claude-agent-acp") ?? { error: "The Claude adapter was not found. Install it in Zed (Agent panel > External Agents > Install from Registry), or install Node.js so it can be fetched with npx." };
   }
   if (id === "codex") {
@@ -435,12 +447,19 @@ export function resolveLaunch(id: string, agent: AgentConfig): Launch | { error:
     return viaNpx("@agentclientprotocol/codex-acp") ?? { error: "The Codex adapter needs Node.js, which was not found on PATH. Install Node.js, then try again." };
   }
   if (id === "cursor") {
+    // Cursor's agent CLI speaks ACP itself (`cursor-agent acp`). It comes from Zed's registry or
+    // from Cursor's own installer, which puts it in its own folder and on PATH, lately also as
+    // `agent`. That name is too common to trust unless it is Cursor's.
     const dir = newestSubdir(join(registry, "cursor"));
-    const shim = dir && join(dir, "dist-package", "cursor-agent.cmd");
-    if (shim && existsSync(shim)) return viaShell(shim, ["acp"]);
-    const onPath = Bun.which("cursor-agent");
+    const shim = dir && [join(dir, "dist-package", "cursor-agent.cmd"), join(dir, "dist-package", "cursor-agent")].find((path) => existsSync(path));
+    if (shim) return viaShell(shim, ["acp"]);
+    const installed = process.env.LOCALAPPDATA ? join(process.env.LOCALAPPDATA, "cursor-agent") : "";
+    const own = [installed && join(installed, "cursor-agent.cmd"), installed && join(installed, "agent.cmd"), join(homedir(), ".local", "bin", "cursor-agent")]
+      .find((path) => path && existsSync(path));
+    const agent = Bun.which("agent");
+    const onPath = Bun.which("cursor-agent") ?? own ?? (agent && /cursor/i.test(agent) ? agent : null);
     if (onPath) return viaShell(onPath, ["acp"]);
-    return { error: "cursor-agent is not installed" };
+    return { error: "Cursor's agent CLI (cursor-agent) was not found. Install Cursor in Zed (Agent panel > External Agents > Cursor) or install the Cursor CLI from cursor.com/cli and sign in with \"cursor-agent login\"; then it is found by itself. Until then tasks are not routed to Cursor." };
   }
   return { error: `no launch command configured for "${id}" (set agents.${id}.command in ${CONFIG_PATH})` };
 }

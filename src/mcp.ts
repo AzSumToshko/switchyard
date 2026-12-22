@@ -1,57 +1,40 @@
+import { createHash } from "node:crypto";
+import { isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
-import { connect } from "./client";
-import type { Task, TaskSummary } from "./types";
+import { connect, type Client } from "./client";
+import { activity, isFinished, liveLine, resultText, span, statusText, taskLine } from "./taskview";
+import type { Task } from "./types";
 
 const MAX_WAIT_S = 840;
-
-function duration(task: TaskSummary): string {
-  const start = task.startedAt ?? task.createdAt;
-  const seconds = Math.round(((task.endedAt ?? Date.now()) - start) / 1000);
-  return seconds < 90 ? `${seconds}s` : `${Math.floor(seconds / 60)}m${seconds % 60}s`;
-}
-
-function describe(task: Task): string {
-  const head = `Task ${task.id} [${task.status}] - ${task.agent} (${task.routeReason}), ${duration(task)}, ${task.toolCalls} tool calls`;
-  const files = task.filesChanged.length ? `\nFiles changed:\n${task.filesChanged.map((f) => `- ${f}`).join("\n")}` : "";
-  switch (task.status) {
-    case "done": {
-      const isolated = task.worktree?.state === "active"
-        ? `\nThe work is in an isolated copy at ${task.worktree.path} (${task.worktree.summary ?? "changes recorded"}), not in the user's working tree yet. Tell the user to review and apply it in the Switchyard app.`
-        : "";
-      const check = task.check && task.check.status !== "running"
-        ? `\nThe project's check (${task.check.command}) ${task.check.status}.${task.check.status === "failed" ? ` End of its output:\n${task.check.output?.slice(-1200) ?? ""}` : ""}`
-        : "";
-      const loop = task.pipeline
-        ? `\nReview loop with ${task.pipeline.reviewer}: ${task.pipeline.state}${task.pipeline.note ? ` (${task.pipeline.note})` : ""}.${["building", "reviewing", "fixing"].includes(task.pipeline.state) ? " The loop is still running; call task_wait again for the final result." : ""}`
-        : "";
-      return `${head}${files}${isolated}${check}${loop}\n\nReport from ${task.agent}:\n${task.output || "(the agent finished without a written report)"}`;
-    }
-    case "scheduled":
-      return `${head}\nNot started: ${task.scheduledReason ?? "scheduled"}. It will start by itself around ${new Date(task.runAt ?? Date.now()).toLocaleString()}. Do not wait for it; tell the user, or pick another agent if the work cannot wait.`;
-    case "failed":
-      return `${head}\nFailed: ${task.error ?? task.stopReason ?? "unknown error"}${files}${task.output ? `\n\nPartial output:\n${task.output}` : ""}`;
-    case "cancelled":
-    case "interrupted":
-      return `${head}${files}${task.output ? `\n\nPartial output:\n${task.output}` : ""}`;
-    case "needs_approval":
-      return `${head}\nThe worker is waiting for the user to approve "${task.pendingPermission?.title}" in the Switchyard dashboard. Tell the user, then call task_wait.`;
-    default: {
-      const last = task.log.findLast((e) => e.type === "tool" || e.type === "text");
-      return `${head}\nStill working${last ? `; latest activity: ${last.text.trim().slice(-200)}` : ""}.\nCall task_wait with id "${task.id}" to keep waiting, or carry on with other work first.`;
-    }
-  }
-}
+/** How long a stop is given to take effect before its answer is written. A cancel turns into a hard stop after five seconds. */
+const STOP_CONFIRM_MS = 8000;
+/** An identical delegate call within this time is taken for a retry of the first one, not for new work. */
+const RETRY_WINDOW_MS = 10 * 60_000;
 
 /**
- * How long a tool call may block by default. Claude Code allows long MCP calls;
- * Codex and Zed's own agent give tools about 60 seconds, so stay inside that.
+ * How long a tool call may block by default. Claude Code allows long MCP calls; Codex and Cursor
+ * give a tool call about 60 seconds, and Zed's own agent about the same, so stay inside that.
  */
 const defaultWait = (manager: string) => (manager === "claude" ? 240 : 45);
 
 const text = (value: string, isError = false) => ({ content: [{ type: "text" as const, text: value }], isError });
+
+/** Where the written report of a task is, when the daemon keeps one. */
+async function reportLink(client: Client, task: Task): Promise<string | undefined> {
+  if (!isFinished(task)) return undefined;
+  const report = await client.report(task.id);
+  if (!report) return undefined;
+  const where = [report.path, report.file, report.url].find((value) => typeof value === "string" && value);
+  return typeof where === "string" ? where : `run "switchyard report ${task.id}" or open the task in the Switchyard app`;
+}
+
+/** The full answer for a task that has ended (or needs someone), the short one for a task still working. */
+async function describe(client: Client, task: Task): Promise<string> {
+  return resultText(task, await reportLink(client, task));
+}
 
 export async function runMcp(): Promise<void> {
   const client = await connect();
@@ -60,14 +43,28 @@ export async function runMcp(): Promise<void> {
     .map((a) => `- ${a.id}: ${a.description}${a.available ? "" : ` (UNAVAILABLE: ${a.unavailableReason})`}`)
     .join("\n");
   const kinds = [...new Set(roster.flatMap((a) => [...a.kinds, ...a.never]))];
+  /** Set for a worker's own server: it may only see and stop what it delegated itself. */
+  const scoped = Boolean(process.env.SWITCHYARD_SCOPE);
 
-  const server = new McpServer({ name: "switchyard", version: "0.1.0" });
+  const server = new McpServer(
+    { name: "switchyard", version: "0.2.0" },
+    {
+      instructions:
+        "Switchyard hands work to other coding agents (Claude, Codex, Cursor) and brings their results back.\n" +
+        "- delegate: give a self-contained brief; the worker knows nothing of your conversation. Name files with context_files instead of pasting them.\n" +
+        "- To run several tasks at once: delegate each with wait_seconds 0, then collect them with one task_wait call that lists all ids. It returns as soon as one finishes; call it again with the ids still running.\n" +
+        "- task_wait never fails because time ran out: it says what each task is doing. Do not poll in a tight loop; each call already waits.\n" +
+        "- Use isolate: true when tasks may touch the same files, or when you are editing the project yourself meanwhile.\n" +
+        "- task_status says what a worker is doing right now; stop ends a task (or, outside a worker, an agent from list_live).",
+    },
+  );
 
   const managerName = (): string => {
     if (process.env.SWITCHYARD_AGENT) return process.env.SWITCHYARD_AGENT;
     const reported = server.server.getClientVersion()?.name?.toLowerCase() ?? "";
     return roster.find((a) => reported.includes(a.id))?.id ?? (reported || "unknown");
   };
+  const waitFor = (seconds?: number) => Math.min(Math.max(0, seconds ?? defaultWait(managerName())), MAX_WAIT_S);
 
   const resolveCwd = async (given?: string): Promise<string> => {
     if (given) return given;
@@ -93,97 +90,223 @@ export async function runMcp(): Promise<void> {
     }
   };
 
+  /** Identical delegate calls in this session, so that a call repeated after a timeout does not start the work twice. */
+  const recent = new Map<string, { id: string; at: number }>();
+
   server.registerTool(
     "delegate",
     {
       title: "Delegate a task to another coding agent",
       description:
-        `Hand a self-contained task to another coding agent and get its report back. Use this when the work fits another agent better than you, or to run work in parallel.\n\n` +
+        `Hand a self-contained task to another coding agent and get its report back. Use it when the work fits another agent better than you, or to run work in parallel while you do something else.\n\n` +
         `Agents:\n${rosterText}\n\n` +
         `Set "kind" so Switchyard can route the task (known kinds: ${kinds.join(", ")}), or name an "agent" yourself. ` +
-        `The worker starts with no knowledge of your conversation: put everything it needs in "task" - goal, relevant file paths, constraints, and what "done" looks like. ` +
-        `The worker edits files directly in the working directory.`,
+        `The worker starts with no knowledge of your conversation: put everything it needs in "task" - the goal, constraints, and what "done" looks like - and list the files it should read first in "context_files". ` +
+        `The worker edits files directly in the working directory unless "isolate" is set.\n\n` +
+        `Waiting: by default the call waits a while for the result and otherwise returns the task id with what it is doing. For parallel work pass wait_seconds: 0 to each delegate, then collect all of them with one task_wait call.`,
       inputSchema: {
-        task: z.string().describe("Complete, self-contained instructions for the worker."),
+        task: z.string().describe("Complete, self-contained instructions for the worker: goal, constraints, what done looks like."),
         kind: z.string().optional().describe(`Type of work, used for routing. One of: ${kinds.join(", ")}.`),
         agent: z.string().optional().describe(`Agent id to use (${roster.map((a) => a.id).join(", ")}), or "auto" (default) to route by kind.`),
         title: z.string().optional().describe("Short label shown in the dashboard."),
         cwd: z.string().optional().describe("Absolute path of the project directory the worker should work in. Pass your current project root."),
+        context_files: z.array(z.string()).optional().describe("Files the worker should read before it starts (absolute, or relative to cwd): the code it changes, specs, notes you wrote for it. Cheaper and more exact than pasting their contents into the task."),
         review_by: z.string().optional().describe("Agent id that should review the result. Switchyard then runs a loop on its own: the worker builds, this agent reviews, findings go back to the worker, up to two rounds. Use it for work that should be checked before you rely on it; pick a different agent than the worker."),
-        isolate: z.boolean().optional().describe("Run the worker in an isolated copy of the git repository (its own branch and folder), so it cannot collide with your edits or with other workers. Use it when delegating several tasks in parallel that touch the same project. The user applies or discards the result in the Switchyard app."),
-        wait_seconds: z.number().optional().describe("How long to wait for the result before returning a still-running status. 0 returns immediately so you can delegate several tasks in parallel and collect them with task_wait."),
+        isolate: z.boolean().optional().describe("Run the worker in an isolated copy of the git repository (its own branch and folder), so it cannot collide with your edits or with other workers. Use it when delegating several tasks in parallel that touch the same project, or when you keep editing the project yourself. The user applies or discards the result in the Switchyard app."),
+        wait_seconds: z.number().optional().describe("How long to wait for the result before returning the task's progress. 0 returns at once, to start several tasks in parallel and collect them with task_wait."),
+        key: z.string().optional().describe("Any string unique to this piece of work. If this call is repeated with the same key (for example after a timeout), Switchyard returns the task already started instead of starting a second one."),
       },
     },
-    ({ task, kind, agent, title, cwd, isolate, review_by, wait_seconds }) =>
+    ({ task, kind, agent, title, cwd, context_files, isolate, review_by, wait_seconds, key }) =>
       guard(async () => {
         const manager = managerName();
+        const folder = await resolveCwd(cwd);
+        const files = (context_files ?? []).map((file) => file.trim()).filter(Boolean).map((file) => (isAbsolute(file) ? file : join(folder, file)));
+        const prompt = files.length ? `${task}\n\nRead these files before you start:\n${files.map((file) => `- ${file}`).join("\n")}` : task;
+        // Without a key of its own, an identical call made a moment ago (one that timed out on the
+        // manager's side, then was sent again) is the same work.
+        const fingerprint = createHash("sha256").update(JSON.stringify([manager, folder, prompt, kind ?? "", agent ?? "", Boolean(isolate), review_by ?? ""])).digest("hex");
+        const earlier = !key ? recent.get(fingerprint) : undefined;
+        if (earlier && Date.now() - earlier.at < RETRY_WINDOW_MS) {
+          const known = await client.task(earlier.id).catch(() => undefined);
+          if (known && !["failed", "cancelled", "interrupted"].includes(known.status)) {
+            const waited = waitFor(wait_seconds) > 0 ? await client.wait(known.id, waitFor(wait_seconds) * 1000) : known;
+            return `The same task was delegated a moment ago, so no second one was started.\n${await describe(client, waited)}`;
+          }
+        }
         const created = await client.create({
-          prompt: task, kind, agent, title, manager, isolate,
+          prompt, kind, agent, title, manager, isolate, key: key ? `${manager}:${key}` : undefined,
           pipeline: review_by ? { reviewer: review_by } : undefined,
-          cwd: await resolveCwd(cwd),
+          cwd: folder,
           parentId: process.env.SWITCHYARD_PARENT_TASK,
         });
-        const waitS = Math.min(wait_seconds ?? defaultWait(manager), MAX_WAIT_S);
+        recent.set(fingerprint, { id: created.id, at: Date.now() });
+        const waitS = waitFor(wait_seconds);
         if (waitS <= 0) return `Task ${created.id} started on ${created.agent} (${created.routeReason}). Collect the result with task_wait.`;
-        return describe(await client.wait(created.id, waitS * 1000));
+        return describe(client, await client.wait(created.id, waitS * 1000));
       }),
   );
 
   server.registerTool(
     "task_wait",
     {
-      title: "Wait for a delegated task",
-      description: "Wait for a delegated task to finish and return its report. Returns early with a status if it is still running when the wait ends.",
+      title: "Wait for delegated tasks",
+      description:
+        "Wait for one or more delegated tasks and return their reports. With several ids it returns as soon as any of them finishes (mode \"any\", the default) or when all have (mode \"all\"). " +
+        "It never fails because time ran out: tasks still working are listed with what they are doing, so call it again with the ids still running. " +
+        "A question for the user, or a pause, is reported once; waiting again then holds until it is answered.",
       inputSchema: {
-        id: z.string().describe("Task id returned by delegate."),
-        wait_seconds: z.number().optional().describe("Maximum time to wait."),
+        id: z.string().optional().describe("Task id returned by delegate."),
+        ids: z.array(z.string()).optional().describe("Several task ids, to collect parallel work in one call."),
+        mode: z.enum(["any", "all"]).optional().describe('"any" (default) returns when one of the tasks finishes; "all" when every one has.'),
+        wait_seconds: z.number().optional().describe("Maximum time to wait. Defaults to what this client allows a tool call."),
       },
     },
-    ({ id, wait_seconds }) =>
-      guard(async () => describe(await client.wait(id, Math.min(wait_seconds ?? defaultWait(managerName()), MAX_WAIT_S) * 1000))),
+    ({ id, ids, mode, wait_seconds }) =>
+      guard(async () => {
+        const wanted = [...new Set([...(ids ?? []), ...(id ? [id] : [])].map((one) => one.trim()).filter(Boolean))];
+        if (!wanted.length) throw new Error('Give the task id ("id"), or several ("ids").');
+        const ms = waitFor(wait_seconds) * 1000;
+        if (wanted.length === 1) return describe(client, await client.wait(wanted[0]!, ms));
+        // Unknown ids are reported, not waited for.
+        const known = await Promise.all(wanted.map((one) => client.task(one).then((task) => task, (err: Error) => err)));
+        const missing = wanted.filter((_, i) => known[i] instanceof Error);
+        const live = wanted.filter((_, i) => !(known[i] instanceof Error));
+        if (!live.length) throw new Error(missing.map((one, i) => `${one}: ${(known[wanted.indexOf(one)] as Error).message}`).join("\n") || "No such tasks.");
+        const stop = new AbortController();
+        const waits = live.map((one) => client.wait(one, ms, stop.signal).catch(() => undefined));
+        if ((mode ?? "any") === "any") await Promise.race(waits);
+        else await Promise.all(waits);
+        stop.abort();
+        const tasks = await Promise.all(live.map((one) => client.task(one)));
+        const ready = tasks.filter((task) => isFinished(task) || task.status === "needs_approval" || task.status === "paused" || task.status === "scheduled");
+        const working = tasks.filter((task) => !ready.includes(task));
+        const parts = await Promise.all(ready.map((task) => describe(client, task)));
+        if (working.length) {
+          parts.push(`Still working (${working.length}):\n${working.map((task) => { const doing = activity(task); return `- ${task.id} on ${task.agent}, ${span(Date.now() - (task.startedAt ?? task.createdAt))}: ${doing.now}`; }).join("\n")}\nCall task_wait with ids ${JSON.stringify(working.map((task) => task.id))} to collect them.`);
+        }
+        if (missing.length) parts.push(`Not found: ${missing.join(", ")}`);
+        return parts.join("\n\n---\n\n");
+      }),
+  );
+
+  server.registerTool(
+    "task_status",
+    {
+      title: "What a delegated task is doing now",
+      description: "Say what a delegated task is doing right now without waiting: its current tool call or command and for how long, whether it waits for approval, how long it has been quiet, its plan. Without an id, covers every task that is still working.",
+      inputSchema: { id: z.string().optional().describe("Task id. Leave it out for all tasks still working.") },
+    },
+    ({ id }) =>
+      guard(async () => {
+        if (id) return statusText(await client.task(id));
+        const active = (await client.tasks()).filter((task) => !isFinished(task));
+        if (!active.length) return "No task is working right now.";
+        const tasks = await Promise.all(active.slice(-12).map((task) => client.task(task.id)));
+        return tasks.map((task) => statusText(task)).join("\n\n");
+      }),
   );
 
   server.registerTool(
     "task_message",
     {
-      title: "Send a follow-up to a finished task",
-      description: "Send a follow-up message to a finished task. The same worker continues in the same session, so it remembers its earlier work. Use it for corrections or next steps.",
+      title: "Send a follow-up to a task",
+      description:
+        "Send a follow-up message to a task. The same worker continues in the same session, so it remembers its earlier work: use it for corrections and next steps instead of delegating again. " +
+        "A task that is still working only takes a message with interrupt: true, which stops what it is doing and tells it this instead.",
       inputSchema: {
         id: z.string().describe("Task id."),
         message: z.string().describe("The follow-up instruction."),
+        interrupt: z.boolean().optional().describe("The task is still working: stop its current step and give it this message now."),
         wait_seconds: z.number().optional().describe("Maximum time to wait for the reply."),
       },
     },
-    ({ id, message, wait_seconds }) =>
+    ({ id, message, interrupt, wait_seconds }) =>
       guard(async () => {
-        await client.message(id, message);
-        const waitS = Math.min(wait_seconds ?? defaultWait(managerName()), MAX_WAIT_S);
-        return describe(await client.wait(id, waitS * 1000));
+        if (interrupt) await client.interrupt(id, message);
+        else await client.message(id, message);
+        const waitS = waitFor(wait_seconds);
+        return describe(client, waitS > 0 ? await client.wait(id, waitS * 1000) : await client.task(id));
       }),
   );
+
+  /** Stops a task and says how it ended, once it has. */
+  const stopTask = async (id: string, now: boolean): Promise<string> => {
+    const before = await client.task(id);
+    if (isFinished(before)) return `Task ${id} had already ended (${before.status}).`;
+    if (now) await client.kill(id);
+    else await client.cancel(id);
+    const after = await client.wait(id, STOP_CONFIRM_MS);
+    return isFinished(after) ? `Task ${id} is stopped (${after.status}).` : `Task ${id} is being stopped (now ${after.status}); it ends within a few seconds.`;
+  };
 
   server.registerTool(
     "task_cancel",
     {
-      title: "Cancel a delegated task",
-      description: "Stop a delegated task that is still running.",
-      inputSchema: { id: z.string().describe("Task id.") },
+      title: "Stop a delegated task",
+      description: "Stop a delegated task that is still working, with everything it started. Its session is kept: task_message starts it again where it was.",
+      inputSchema: {
+        id: z.string().describe("Task id."),
+        now: z.boolean().optional().describe("End its processes at once instead of asking the agent to stop first."),
+      },
     },
-    ({ id }) => guard(async () => `Task ${id} is now ${(await client.cancel(id)).status}.`),
+    ({ id, now }) => guard(() => stopTask(id, now === true)),
   );
+
+  if (!scoped) {
+    server.registerTool(
+      "stop",
+      {
+        title: "Stop a task or a running agent",
+        description:
+          "Stop a Switchyard task (an id like \"t…\"), an agent working outside Switchyard (an id from list_live such as \"claude:<session>\"), or with \"all\" every Switchyard task that is working. " +
+          "With wait_id it stops only one thing a live agent waits on (a sub-agent or a background command), leaving the agent itself running.",
+        inputSchema: {
+          id: z.string().describe('Task id, live agent id, or "all".'),
+          now: z.boolean().optional().describe("For tasks: end the processes at once instead of asking the agent to stop first."),
+          wait_id: z.string().optional().describe("For a live agent: the id of the one wait to stop, from list_live."),
+        },
+      },
+      ({ id, now, wait_id }) =>
+        guard(async () => {
+          const target = id.trim();
+          if (target === "all") return `Stopped ${(await client.stopAll()).cancelled} working task(s). Tasks waiting for a start time or paused are left as they are.`;
+          if (target.includes(":")) {
+            const done = wait_id ? await client.liveStopWait(target, wait_id) : await client.liveStop(target);
+            return done.stopped ? `Stopped ${wait_id ? `${wait_id} of ` : ""}${done.id ?? target}.` : `${target} was not stopped.`;
+          }
+          return stopTask(target, now === true);
+        }),
+    );
+
+    server.registerTool(
+      "list_live",
+      {
+        title: "List running agents",
+        description: "List the coding agents running on this computer right now, also those Switchyard did not start (Claude Code and Codex sessions, their sub-agents): what each is doing, what it waits on, and its id for stop.",
+        inputSchema: {},
+      },
+      () =>
+        guard(async () => {
+          const { agents } = await client.live();
+          const shown = agents.filter((agent) => agent.state !== "done");
+          return shown.length ? shown.map((agent) => liveLine(agent)).join("\n") : "No agent is running right now.";
+        }),
+    );
+  }
 
   server.registerTool(
     "list_tasks",
     {
       title: "List delegated tasks",
-      description: "List recent delegated tasks with their agent, manager and status.",
-      inputSchema: {},
+      description: "List recent delegated tasks with their agent, manager, status and how long they took.",
+      inputSchema: { active: z.boolean().optional().describe("Only tasks that have not ended.") },
     },
-    () =>
+    ({ active }) =>
       guard(async () => {
-        const tasks = await client.tasks();
-        if (!tasks.length) return "No tasks yet.";
-        return tasks.slice(-25).map((t) => `${t.id} [${t.status}] ${t.manager} -> ${t.agent}: ${t.title} (${duration(t)})`).join("\n");
+        const tasks = (await client.tasks()).filter((task) => !active || !isFinished(task));
+        if (!tasks.length) return active ? "No task is working right now." : "No tasks yet.";
+        return tasks.slice(-25).map((task) => taskLine(task)).join("\n");
       }),
   );
 
@@ -191,7 +314,7 @@ export async function runMcp(): Promise<void> {
     "list_agents",
     {
       title: "List agents",
-      description: "List the agents Switchyard can delegate to, what each is best at, and whether it is available right now.",
+      description: "List the agents Switchyard can delegate to, what each is best at, and whether it is available right now (installed, signed in, limit left).",
       inputSchema: {},
     },
     () =>

@@ -98,6 +98,18 @@ describe("isolated copies", () => {
     expect(git(repo, "status", "--porcelain")).toBe("");
   });
 
+  test("a copy still held by a process that is ending (an agent just stopped) is removed once it lets go", async () => {
+    const { worktree } = await createWorktree(nextId(), repo);
+    // A process working inside the copy holds its folder on Windows, as a stopped agent does for a moment.
+    const holder = Bun.spawn([process.execPath, "-e", "setTimeout(() => {}, 900)"], { cwd: join(worktree.path, "src"), stdout: "ignore", stderr: "ignore" });
+    await discardWorktree(worktree);
+    await holder.exited;
+    expect(worktree.state).toBe("discarded");
+    expect(existsSync(worktree.path)).toBe(false);
+    expect(git(repo, "worktree", "list").split("\n")).toHaveLength(1);
+    expect(git(repo, "branch", "--list", worktree.branch)).toBe("");
+  });
+
   test("a folder outside any repository is refused with a clear reason", async () => {
     const plain = mkdtempSync(join(tmpdir(), "switchyard-plain-"));
     expect(createWorktree(nextId(), plain)).rejects.toThrow(/git repository/);

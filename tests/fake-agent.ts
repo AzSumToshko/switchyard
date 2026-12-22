@@ -10,11 +10,24 @@
 //   FAKE limit-once <key>                    the first time, stop with a usage-limit notice
 //   FAKE crash                               exit abruptly
 //   FAKE crash-once <key>                    exit abruptly the first time this key is seen
+//   FAKE spawn-child <name>                  start a long-running child process; its pid goes to <state>/<name>.pid
+//   FAKE spawn-orphan <name>                 start a child that starts a long-running grandchild (detached, as servers
+//                                            and daemons are) and exits at once, leaving the grandchild without a
+//                                            parent; its pid goes to <state>/<name>.pid
+//   FAKE tool <title>                        report a tool call that is still running
 // A review brief is answered with a verdict: NEEDS CHANGES while a file named NEEDS_FIX exists
 // in the folder, READY otherwise. A message that passes on review findings removes NEEDS_FIX,
 // and one that reports a failed check writes fixed.txt.
+//
+// Started with --hang-new, it never answers session/new (an adapter stuck while starting); its own
+// pid goes to <state>/hang-new.pid.
+import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+
+const STATE = () => process.env.FAKE_AGENT_STATE ?? process.cwd();
+/** A process that does nothing for a minute, then ends by itself: long enough for any test, never left behind for good. */
+const IDLE = "setTimeout(() => {}, 60000)";
 
 const sessions = new Map<string, { cwd: string; cancelled: boolean }>();
 let nextId = 1;
@@ -90,6 +103,16 @@ async function prompt(sessionId: string, text: string): Promise<string> {
     } else if (verb === "crash") {
       process.stderr.write("fake agent: crashing as told\n");
       process.exit(3);
+    } else if (verb === "spawn-child") {
+      const child = spawn(process.execPath, ["-e", IDLE], { stdio: "ignore", windowsHide: true });
+      writeFileSync(join(STATE(), `${rest}.pid`), String(child.pid));
+    } else if (verb === "spawn-orphan") {
+      const file = join(STATE(), `${rest}.pid`);
+      const middle = `const c = require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(IDLE)}], { stdio: "ignore", windowsHide: true, detached: true }); require("node:fs").writeFileSync(${JSON.stringify(file)}, String(c.pid)); c.unref(); process.exit(0);`;
+      const child = spawn(process.execPath, ["-e", middle], { stdio: "ignore", windowsHide: true });
+      await new Promise((resolve) => child.once("exit", resolve));
+    } else if (verb === "tool") {
+      update(sessionId, { sessionUpdate: "tool_call", toolCallId: `t${nextId++}`, title: rest || "Run something", kind: "execute", status: "in_progress" });
     } else if (verb === "crash-once") {
       const marker = join(process.env.FAKE_AGENT_STATE ?? cwd, `crashed-${rest}`);
       if (!existsSync(marker)) {
@@ -115,6 +138,10 @@ async function handle(message: any): Promise<void> {
     case "initialize":
       return void reply({ protocolVersion: 1, agentCapabilities: {}, agentInfo: { name: "fake", version: "1" } });
     case "session/new": {
+      if (process.argv.includes("--hang-new")) {
+        writeFileSync(join(STATE(), "hang-new.pid"), String(process.pid));
+        return;
+      }
       const sessionId = `fake-${process.pid}-${nextId++}`;
       sessions.set(sessionId, { cwd: params.cwd, cancelled: false });
       return void reply({ sessionId });

@@ -9,8 +9,13 @@ Zed terminal tab: switchyard ui ------------------HTTP------^
   processes. Starts on demand, listens on `127.0.0.1` with a per-run token.
 - **Workers** (`src/worker.ts`): each task runs one agent over the Agent Client Protocol,
   using the adapters Zed already installed (same versions and logins as the agent panel).
-- **MCP server** (`src/mcp.ts`): `delegate`, `task_wait`, `task_message`, `task_cancel`,
-  `list_tasks`, `list_agents`.
+- **MCP server** (`src/mcp.ts`): `delegate`, `task_wait`, `task_status`, `task_message`,
+  `task_cancel`, `stop`, `list_tasks`, `list_agents`, `list_live`. A worker's own server gets
+  the task tools for what it delegates, `attach_image` and `capture_page`, and no `stop` or
+  `list_live`. What the tools and the command line say about a task is written in one place,
+  `src/taskview.ts`.
+- **Process trees** (`src/procguard.ts`): each agent and check gets a Windows job object of
+  its own, so a stop ends everything it started and a crashed daemon takes them all with it.
 - **Dashboard** (`src/tui.tsx`): task tree, live activity, approvals, cancel.
 
 ## Desktop app
@@ -130,7 +135,7 @@ Other settings: `permissions` (`allow` auto-approves worker prompts, `ask` parks
 the dashboard), `options` (ACP session options such as mode and effort), `max_depth`
 (how deep workers may delegate further), `max_concurrent`, `idle_minutes`.
 
-Restart the daemon after editing the config: `switchyard stop`.
+Restart the daemon after editing the config: `switchyard shutdown`.
 
 ## Security
 

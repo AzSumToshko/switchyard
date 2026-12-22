@@ -11,7 +11,7 @@ import { captureScreen, capture, capturePage, imageDir, inside, keepImage, previ
 import { writeJson } from "./store";
 import type { AgentInfo, CreateTaskRequest, FileChange, LogEntry, OptionChoice, Task, TaskImage, TaskSummary } from "./types";
 import type { UsageSnapshot } from "./usage";
-import { Worker } from "./worker";
+import { StartAborted, Worker } from "./worker";
 import { commandOf } from "./waits";
 import { WorktreeError, applyWorktree, discardWorktree, materializeWorktree, prepareWorktree, removeWorktree, sealWorktree, sealWorktreeSync, worktreeDiff } from "./worktree";
 
@@ -45,6 +45,10 @@ const ONE_SHOT_TIMEOUT_MS = 120_000;
 /** Kinds of work that get before/after screenshots when the project has a preview. */
 const VISUAL_KINDS = new Set(["ui", "frontend", "design"]);
 const FINISHED = new Set(["done", "failed", "cancelled", "interrupted"]);
+/** How long a request key keeps answering with the task it started. */
+const KEY_TTL_MS = 24 * 3_600_000;
+/** With no limit reading, an agent whose task ran into its limit this recently is treated as out of quota. */
+const RECENT_LIMIT_MS = 20 * 60_000;
 
 /** Something the outside world may want to hear about (notifications, the phone page). */
 export type HubEvent = { type: "finished" | "needs_approval" | "pipeline" | "stuck"; task: Task; text: string };
@@ -77,6 +81,8 @@ interface Runtime {
   lastActivity?: number;
   /** A stuck report was sent for this turn. */
   toldStuck?: boolean;
+  /** Stops the agent that is being started for this task, so a stop does not wait for it to come up. */
+  starting?: AbortController;
 }
 
 /** A request the caller got wrong; reported back as a 400 with the message. */
@@ -129,6 +135,15 @@ export class Hub {
     return { label: worst.label, used: worst.used, resetsAt: worst.resetsAt };
   }
 
+  /** True when the agent's latest task to end ran into its limit a short while ago. */
+  private recentlyLimited(agentId: string): boolean {
+    let latest: Task | undefined;
+    for (const task of this.tasks.values()) {
+      if (task.agent === agentId && task.endedAt && FINISHED.has(task.status) && (!latest || task.endedAt > latest.endedAt!)) latest = task;
+    }
+    return Boolean(latest?.limitHit && Date.now() - latest.endedAt! < RECENT_LIMIT_MS);
+  }
+
   agents(): AgentInfo[] {
     return Object.entries(this.config.agents).map(([id, agent]) => {
       const launch = resolveLaunch(id, agent);
@@ -168,10 +183,12 @@ export class Hub {
   route(req: Pick<CreateTaskRequest, "agent" | "kind" | "manager">): { agent: string; reason: string } {
     const roster = this.agents();
     const usable = roster.filter((a) => a.available);
-    const kind = req.kind?.toLowerCase();
+    const kind = req.kind?.trim().toLowerCase() || undefined;
+    // Managers write "Codex" or " claude" as often as the id itself.
+    const named = req.agent?.trim().toLowerCase();
 
-    if (req.agent && req.agent !== "auto") {
-      const chosen = roster.find((a) => a.id === req.agent);
+    if (named && named !== "auto") {
+      const chosen = roster.find((a) => a.id === named) ?? roster.find((a) => a.label.toLowerCase() === named);
       if (!chosen) throw new RoutingError(`Unknown agent "${req.agent}". Available: ${usable.map((a) => a.id).join(", ")}`);
       if (!chosen.available) throw new RoutingError(`Agent "${chosen.id}" is unavailable: ${chosen.unavailableReason}`);
       if (kind && chosen.never.includes(kind)) {
@@ -184,7 +201,9 @@ export class Hub {
     const allowed = usable.filter((a) => !kind || !a.never.includes(kind));
     if (!allowed.length) throw new RoutingError(`No available agent can take ${kind ? `"${kind}"` : "this"} work.`);
     // An agent whose subscription limit is used up would only fail; prefer one that can still work.
-    const withQuota = allowed.filter((a) => !a.limit || a.limit.used < LIMIT_EXHAUSTED);
+    // Without a reading of its limit (reading is off, or failed), a task of it that has just run
+    // into the limit says the same.
+    const withQuota = allowed.filter((a) => (a.limit ? a.limit.used < LIMIT_EXHAUSTED : !this.recentlyLimited(a.id)));
     const pool = withQuota.length ? withQuota : allowed;
     const skipped = (picked: string) => {
       const out = allowed.filter((a) => !pool.includes(a) && a.id !== picked).map((a) => a.label);
@@ -221,6 +240,19 @@ export class Hub {
   // ---- task lifecycle ----
 
   create(req: CreateTaskRequest): Task {
+    // The same request sent again (a retried call, a tool call repeated after a timeout) gets the
+    // task the first one started, not a second one doing the same work.
+    const key = typeof req.key === "string" && req.key.trim() ? req.key.trim().slice(0, 200) : undefined;
+    if (key) {
+      const earlier = [...this.tasks.values()].find((t) => t.key === key && t.manager === (req.manager ?? t.manager) && Date.now() - t.createdAt < KEY_TTL_MS);
+      if (earlier) return earlier;
+    }
+    if (typeof req.agent === "string") req = { ...req, agent: req.agent.trim().toLowerCase() || undefined };
+    if (req.pipeline) {
+      const reviewer = this.agents().find((a) => a.id === String(req.pipeline!.reviewer ?? "").trim().toLowerCase());
+      if (reviewer && !reviewer.available) throw new RoutingError(`The reviewer "${reviewer.id}" is unavailable: ${reviewer.unavailableReason}`);
+      if (reviewer) req = { ...req, pipeline: { ...req.pipeline, reviewer: reviewer.id } };
+    }
     const reviewed = req.reviewOf ? this.mustGet(req.reviewOf) : undefined;
     // A review needs no prompt from the caller: the brief is written from the reviewed task.
     const prompt = reviewed && !req.prompt?.trim() ? this.reviewBrief(reviewed, req.note) : req.prompt;
@@ -282,6 +314,7 @@ export class Hub {
       permissions: req.permissions === "ask" || req.permissions === "allow" ? req.permissions : undefined,
       capture: req.capture === true || undefined,
       screenOnFinish: req.screenOnFinish === true || undefined,
+      key,
       pipeline: req.pipeline && !reviewed ? { reviewer: req.pipeline.reviewer, maxRounds: Math.min(Math.max(Math.round(req.pipeline.maxRounds ?? 2), 1), 5), round: 0, state: "building" } : undefined,
     };
     this.tasks.set(id, task);
@@ -441,6 +474,13 @@ export class Hub {
     // The check is part of the task: stopping the task stops it too, and frees its slot.
     rt.checkAbort?.abort();
     for (const pending of rt.permissions.splice(0)) pending.resolve(null);
+    // Still waiting for a slot, or about to: no agent is working on it, so it ends now rather than in a few seconds.
+    if (task.status === "queued") {
+      this.finish(task, "cancelled");
+      return task;
+    }
+    // An agent that is still starting has not been given anything to stop gracefully: it is ended now.
+    rt.starting?.abort();
     // A worker that ignores the cancel is stopped the hard way, but only if this same turn is still running.
     // The timer is armed first: an agent that stopped reading its input must not be able to block the cancel.
     const turn = rt.turn;
@@ -551,6 +591,7 @@ export class Hub {
     for (const pending of rt.permissions.splice(0)) pending.resolve(null);
     task.paused = undefined;
     this.log(task, { type: "info", text: "Stopped at once by you" });
+    rt.starting?.abort();
     rt.worker?.close();
     this.finish(task, "cancelled");
     return task;
@@ -699,11 +740,25 @@ export class Hub {
     return task;
   }
 
-  /** Resolves when the task finishes or needs approval, or after timeoutMs. */
+  /**
+   * Resolves when the task finishes or needs approval, or after timeoutMs. A question or a pause
+   * the caller has already been told about (it was there when the wait began) does not end the
+   * wait again: a manager that waits in a loop would otherwise be answered at once, every time,
+   * and spend its turns asking.
+   */
   wait(id: string, timeoutMs: number): Promise<Task> {
     const task = this.mustGet(id);
+    const holding = () => (task.status === "needs_approval" ? `ask:${task.pendingPermission?.id}` : task.status === "paused" ? "paused" : undefined);
+    let known = holding();
     // A scheduled task will not move for a while, so a waiter is told at once rather than held.
-    const settled = () => FINISHED.has(task.status) || task.status === "needs_approval" || task.status === "scheduled" || task.status === "paused";
+    const settled = () => {
+      if (FINISHED.has(task.status) || task.status === "scheduled") return true;
+      const now = holding();
+      if (now === known) return false;
+      // Once it has moved on, the same kind of hold later on is news again.
+      known = undefined;
+      return now !== undefined;
+    };
     if (settled()) return Promise.resolve(task);
     return new Promise((resolve) => {
       const set = this.waiters.get(id) ?? new Set();
@@ -815,6 +870,7 @@ export class Hub {
       if (task?.status === "paused") this.persist(task);
       clearTimeout(rt.idleTimer);
       clearTimeout(rt.startTimer);
+      rt.starting?.abort();
       rt.worker?.close();
     }
   }
@@ -1099,7 +1155,8 @@ export class Hub {
         if (superseded()) return;
       }
       if (!rt.worker?.alive) {
-        const started = await this.startWorker(task, rt);
+        const starting = (rt.starting = new AbortController());
+        const started = await this.startWorker(task, rt, starting.signal).finally(() => rt.starting === starting && (rt.starting = undefined));
         // Cancelled, or superseded by a newer turn, while the agent was starting: this worker is not wanted.
         if (rt.turn !== turn || FINISHED.has(task.status)) {
           started.close();
@@ -1108,6 +1165,12 @@ export class Hub {
         rt.worker = started;
         // Stopped while the agent was starting: it must not be handed the work after all.
         if (rt.cancelRequested) return this.finish(task, "cancelled");
+        // Paused while it was starting: it has not been told anything yet, so that is what it waits with.
+        if (rt.pauseRequested) {
+          task.resumePrompt = promptText;
+          task.sessionId = started.sessionId;
+          return this.parkPaused(task, rt);
+        }
       }
       task.sessionId = rt.worker.sessionId;
       this.rememberOptions(task, rt.worker.configOptions);
@@ -1163,6 +1226,8 @@ export class Hub {
         if (rt.pauseRequested) return this.parkPaused(task, rt);
         if (rt.redirect) return this.redirectTurn(task, rt);
         if (rt.turn !== turn || FINISHED.has(task.status)) return;
+        // Stopped while its check or pictures were being made: the task was stopped, not done.
+        if (rt.cancelRequested) return this.finish(task, "cancelled");
       }
       this.finish(task, response.stopReason === "cancelled" ? "cancelled" : response.stopReason === "refusal" ? "failed" : "done");
     } catch (err) {
@@ -1170,6 +1235,8 @@ export class Hub {
       // Stopped the hard way to pause it or to say something else: not a failure.
       if (rt.pauseRequested) return this.parkPaused(task, rt);
       if (rt.redirect) return this.redirectTurn(task, rt);
+      // Stopped by the user while the agent was starting or answering: not a failure, and not worth an error.
+      if (rt.cancelRequested && (err instanceof StartAborted || !rt.worker?.alive)) return this.finish(task, "cancelled");
       const detail = rt.worker?.stderrTail();
       task.error = `${(err as Error)?.message ?? String(err)}${detail ? ` (${detail})` : ""}`;
       this.log(task, { type: "error", text: task.error });
@@ -1216,7 +1283,7 @@ export class Hub {
     }, 0);
   }
 
-  private async startWorker(task: Task, rt: Runtime): Promise<Worker> {
+  private async startWorker(task: Task, rt: Runtime, signal?: AbortSignal): Promise<Worker> {
     const agent = this.config.agents[task.agent];
     if (!agent) throw new Error(`Agent "${task.agent}" is no longer in the config.`);
     const launch = resolveLaunch(task.agent, agent);
@@ -1245,6 +1312,7 @@ export class Hub {
       mcpServers,
       options: { ...agent.options, ...this.budgetOptions(task.agent), ...task.options },
       resumeSessionId: task.sessionId,
+      signal,
       handlers: {
         onUpdate: (update) => {
           this.onUpdate(task, update);
@@ -1253,9 +1321,10 @@ export class Hub {
         onPermission: (request) => this.onPermission(task, request),
         onInfo: (line) => this.log(task, { type: "info", text: line }),
         onExit: (code) => {
-          // Only the task's current worker may fail it; an old one closing is routine.
+          // Only the task's current worker may fail it; an old one closing is routine, and so is
+          // one closed on purpose whose process ends a moment later, when a new turn may already be starting.
           // (During startup rt.worker is not set yet; Worker.start rejects and runTurn reports that.)
-          if (rt.worker !== worker || FINISHED.has(task.status) || rt.finishing || rt.pauseRequested || rt.redirect) return;
+          if (rt.worker !== worker || worker?.closedOnPurpose || FINISHED.has(task.status) || rt.finishing || rt.pauseRequested || rt.redirect) return;
           const detail = worker?.stderrTail();
           task.error = `The agent process exited unexpectedly (code ${code})${detail ? `: ${detail}` : ""}`;
           this.log(task, { type: "error", text: task.error });
@@ -1432,6 +1501,9 @@ export class Hub {
     task.runAt = undefined;
     if (task.check?.status === "running") task.check = undefined;
     for (const pending of this.runtime.get(task.id)?.permissions.splice(0) ?? []) pending.resolve(null);
+    // A stopped task's agent is not kept waiting for a follow-up: whatever it started (a test run,
+    // a server, a build) would go on running with it. A follow-up starts it again in the same session.
+    if (status === "cancelled") this.runtime.get(task.id)?.worker?.close();
     // An agent that ends on a tool call has still written its answer earlier in the turn.
     task.output = task.output.trim() || task.log.findLast((e) => e.type === "text")?.text.trim() || "";
     // An agent out of quota ends its turn with a short notice (or an error) instead of the work.

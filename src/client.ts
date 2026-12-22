@@ -1,9 +1,11 @@
 import { spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { existsSync, openSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DAEMON_INFO_PATH, DAEMON_LOG_PATH, ensureHome } from "./config";
 import { selfCommand } from "./self";
 import type { Config } from "./config";
+import type { LiveView } from "./taskview";
 import type { AgentInfo, CreateTaskRequest, Task, TaskSummary } from "./types";
 import type { UsageSnapshot } from "./usage";
 
@@ -49,6 +51,19 @@ function scopedInfo(): { info: DaemonInfo; scope: string } | undefined {
 /** True for an error that means nothing reached the daemon, so sending again cannot do anything twice. */
 const neverArrived = (err: unknown) => /refused|ECONNREFUSED|ConnectionRefused|Unable to connect|ENOENT|socket connection was closed unexpectedly before/i.test(`${(err as { code?: string })?.code ?? ""} ${(err as Error)?.message ?? err}`);
 
+/** The daemon answered, and refused: `status` is its HTTP status (400 for a request it could not carry out, 404 for an unknown id). */
+export class DaemonError extends Error {
+  constructor(public status: number, message: string) {
+    super(message);
+  }
+}
+
+/** An older daemon has no way to stop agents it did not start. */
+const liveUnsupported = (err: unknown): never => {
+  if (err instanceof DaemonError && err.status === 404 && err.message === "not found") throw new Error("This Switchyard daemon cannot stop agents it did not start. Update Switchyard, or stop the agent where it runs.");
+  throw err;
+};
+
 /** Returns a client for the daemon, starting the daemon in the background if needed. */
 export async function connect(options: { autostart?: boolean } = {}): Promise<Client> {
   const scoped = scopedInfo();
@@ -77,44 +92,60 @@ export async function connect(options: { autostart?: boolean } = {}): Promise<Cl
 export class Client {
   constructor(public info: DaemonInfo, private scope?: string) {}
 
-  private send(method: "GET" | "POST", path: string, body: unknown, timeoutMs: number): Promise<Response> {
+  private send(method: "GET" | "POST", path: string, body: unknown, timeoutMs: number, signal?: AbortSignal): Promise<Response> {
+    const timeout = AbortSignal.timeout(timeoutMs);
     return fetch(`http://127.0.0.1:${this.info.port}${path}`, {
       method,
       headers: { "x-switchyard-token": this.info.token, "content-type": "application/json", ...(this.scope ? { "x-switchyard-scope": this.scope } : {}) },
       body: method === "POST" ? JSON.stringify(body ?? {}) : undefined,
-      signal: AbortSignal.timeout(timeoutMs),
+      signal: signal ? AbortSignal.any([timeout, signal]) : timeout,
     });
   }
 
-  private async call<T>(method: "GET" | "POST", path: string, body?: unknown, timeoutMs = 30_000): Promise<T> {
+  private async call<T>(method: "GET" | "POST", path: string, body?: unknown, timeoutMs = 30_000, signal?: AbortSignal): Promise<T> {
     // Long-lived clients (MCP servers kept open by Zed) outlive daemon restarts:
     // when the daemon is gone or has a new token, reconnect once and retry.
     let failure: unknown;
-    let res = await this.send(method, path, body, timeoutMs).catch((err) => {
+    let res = await this.send(method, path, body, timeoutMs, signal).catch((err) => {
       failure = err;
       return undefined;
     });
+    if (signal?.aborted) throw new Error("Stopped waiting.");
     // A request that was sent and then timed out or broke off may have been carried out. Reading is
     // harmless to repeat; changing something is not (a commit or an apply would happen twice).
-    const safeToRepeat = method === "GET" || res?.status === 401 || (!res && neverArrived(failure));
-    if ((!res || res.status === 401) && path !== "/shutdown" && !this.scope && safeToRepeat) {
-      this.info = (await connect()).info;
-      res = await this.send(method, path, body, timeoutMs);
+    // A new task sent with its key is the exception: the daemon answers a repeat with the task the first one made.
+    const keyed = method === "POST" && path === "/tasks" && typeof (body as { key?: unknown } | undefined)?.key === "string";
+    const safeToRepeat = method === "GET" || keyed || res?.status === 401 || (!res && neverArrived(failure));
+    if ((!res || res.status === 401) && path !== "/shutdown" && safeToRepeat) {
+      // A worker's server cannot start a daemon or read its address, but it can try the same one again once.
+      if (!this.scope) this.info = (await connect()).info;
+      res = await this.send(method, path, body, timeoutMs, signal).catch((err) => {
+        failure = err;
+        return undefined;
+      });
     }
     if (!res) {
-      if (safeToRepeat) throw new Error("The Switchyard daemon is not running.");
+      if (safeToRepeat && neverArrived(failure)) throw new Error("The Switchyard daemon is not running.");
+      if (safeToRepeat) throw new Error(`The daemon did not answer (${(failure as Error)?.message ?? failure}).`);
       throw new Error(`The request did not finish (${(failure as Error)?.message ?? failure}). It may still have been carried out: check the task list before trying again.`);
     }
-    const data = (await res.json()) as any;
-    if (!res.ok) throw new Error(data?.error ?? `daemon returned ${res.status}`);
+    const data = (await res.json().catch(() => ({}))) as any;
+    if (!res.ok) throw new DaemonError(res.status, data?.error ?? `daemon returned ${res.status}`);
     return data as T;
   }
 
   agents = () => this.call<AgentInfo[]>("GET", "/agents");
   tasks = () => this.call<TaskSummary[]>("GET", "/tasks");
-  task = (id: string) => this.call<Task>("GET", `/tasks/${id}`);
-  create = (req: CreateTaskRequest) => this.call<Task>("POST", "/tasks", req);
-  wait = (id: string, ms: number) => this.call<Task>("GET", `/tasks/${id}/wait?ms=${ms}`, undefined, ms + 10_000);
+  task = (id: string) => this.call<Task>("GET", `/tasks/${encodeURIComponent(id)}`);
+  /** Starts a task. It carries a key, so a request that broke off can be sent again without starting the work twice. */
+  create = (req: CreateTaskRequest) => this.call<Task>("POST", "/tasks", { ...req, key: req.key ?? `k${Date.now().toString(36)}${randomBytes(6).toString("hex")}` });
+  /** Waits for a task to finish or to need someone; `signal` gives up early. */
+  wait = (id: string, ms: number, signal?: AbortSignal) => this.call<Task>("GET", `/tasks/${encodeURIComponent(id)}/wait?ms=${Math.max(0, Math.round(ms))}`, undefined, ms + 10_000, signal);
+  /** The written report of a task, when the daemon keeps one (undefined otherwise, or for a worker's token). */
+  report = (id: string) => this.call<Record<string, unknown>>("GET", `/tasks/${encodeURIComponent(id)}/report`, undefined, 5_000).catch(() => undefined);
+  /** Stops an agent Switchyard did not start (an id such as "claude:<session>"), or one thing it waits on. */
+  liveStop = (id: string) => this.call<{ stopped: boolean; id: string }>("POST", "/live/stop", { id }).catch(liveUnsupported);
+  liveStopWait = (id: string, waitId: string) => this.call<{ stopped: boolean; id: string }>("POST", "/live/stop-wait", { id, waitId }).catch(liveUnsupported);
   message = (id: string, message: string) => this.call<Task>("POST", `/tasks/${id}/message`, { message });
   cancel = (id: string) => this.call<Task>("POST", `/tasks/${id}/cancel`);
   permission = (id: string, optionId: string | null) => this.call<Task>("POST", `/tasks/${id}/permission`, { optionId });
@@ -122,13 +153,13 @@ export class Client {
   apply = (id: string) => this.call<Task>("POST", `/tasks/${id}/apply`);
   discard = (id: string) => this.call<Task>("POST", `/tasks/${id}/discard`);
   diff = (id: string) => this.call<{ diff: string }>("GET", `/tasks/${id}/diff`);
-doctor = () => this.call<Record<string, any>>("GET", "/doctor");
+  doctor = () => this.call<Record<string, any>>("GET", "/doctor");
   draft = (prompt: string, cwd: string) => this.call<{ ok: boolean }>("POST", "/draft", { prompt, cwd });
   insights = () => this.call<Record<string, any>>("GET", "/insights");
   projects = () => this.call<any[]>("GET", "/projects");
   saveProjects = (projects: unknown[]) => this.call<any[]>("POST", "/projects", { projects });
   sessions = (query = "") => this.call<{ scanning: boolean; sessions: any[]; projects: string[] }>("GET", `/sessions?q=${encodeURIComponent(query)}`);
-  live = () => this.call<{ agents: any[] }>("GET", "/live");
+  live = () => this.call<{ agents: LiveView[] }>("GET", "/live");
   stats = () => this.call<Record<string, any>>("GET", "/stats");
   schedules = () => this.call<any[]>("GET", "/schedules");
   saveSchedules = (schedules: unknown[]) => this.call<any[]>("POST", "/schedules", { schedules });

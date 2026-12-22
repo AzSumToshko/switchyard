@@ -1,27 +1,154 @@
 #!/usr/bin/env bun
+import { existsSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { CONFIG_PATH, DAEMON_LOG_PATH } from "./config";
+import type { Client } from "./client";
+import type { LogEntry, Task } from "./types";
 
-const [command = "help", ...rest] = process.argv.slice(2);
+const [command = "help", ...argv] = process.argv.slice(2);
 
-function flag(name: string): string | undefined {
-  const index = rest.indexOf(`--${name}`);
-  return index >= 0 ? rest[index + 1] : undefined;
+/** Flags that take a value; every other flag is a switch. */
+const VALUED = new Set(["agent", "kind", "cwd", "timeout", "title", "file", "selection", "row"]);
+const SHORT: Record<string, string> = { f: "follow", j: "json", h: "help" };
+
+/** The command line after the command: words in order, and flags (`--name value`, `--switch`, `-f`). */
+function parse(args: string[]): { words: string[]; flags: Map<string, string | true> } {
+  const words: string[] = [];
+  const flags = new Map<string, string | true>();
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]!;
+    if (arg === "--") {
+      words.push(...args.slice(i + 1));
+      break;
+    }
+    const long = arg.match(/^--([\w-]+)(?:=(.*))?$/);
+    const short = arg.match(/^-([a-z])$/i);
+    if (long) {
+      const [, name, inline] = long as unknown as [string, string, string | undefined];
+      if (inline !== undefined) flags.set(name, inline);
+      else if (VALUED.has(name) && i + 1 < args.length) flags.set(name, args[++i]!);
+      else flags.set(name, true);
+    } else if (short) flags.set(SHORT[short[1]!] ?? short[1]!, true);
+    else words.push(arg);
+  }
+  return { words, flags };
 }
+
+const { words, flags } = parse(argv);
+const flag = (name: string): string | undefined => {
+  const value = flags.get(name);
+  return typeof value === "string" ? value : undefined;
+};
+const json = flags.has("json");
+
+/** Exit codes, so scripts and agents running these commands can tell outcomes apart. */
+const EXIT = { ok: 0, failed: 1, usage: 2, daemon: 3, timeout: 124 } as const;
 
 const HELP = `Switchyard - routes tasks between coding agents
 
-  switchyard ui                 Open the dashboard (run it in a Zed terminal tab)
-  switchyard run "<task>"       Delegate a task from the shell
-        [--agent <id>] [--kind <kind>] [--cwd <dir>]
-  switchyard agents             Show the roster and what is available
-  switchyard tasks              List recent tasks
-  switchyard send               Hand the editor's current file or selection to the app as a new task
-  switchyard stop               Stop the background daemon and its workers
-  switchyard daemon             Run the daemon in the foreground
-  switchyard mcp                Run the MCP server (started by agents, not by hand)
+Tasks
+  switchyard run "<task>"           Delegate a task from the shell and follow it to the end
+        [--agent <id>] [--kind <kind>] [--cwd <dir>] [--title <text>] [--isolate] [--detach]
+  switchyard ps [--all]             Tasks that are working or waiting, and agents running outside
+                                    Switchyard, with what each is doing and waits on
+  switchyard tasks                  List recent tasks
+  switchyard status <id>            What a task is doing right now
+  switchyard logs <id> [-f]         A task's log; -f follows it until the task ends
+  switchyard wait <id...>           Wait for tasks to end  [--any] [--timeout <seconds>]
+  switchyard message <id> "<text>"  Follow up in the task's session  [--interrupt: stop what it does now]
+  switchyard stop <id...|all>       Stop tasks (with everything they started), or agents running
+                                    outside Switchyard by their id from "ps" (claude:<session>)  [--now]
+  switchyard report <id>            The task's written report
+  switchyard open <id>              Bring up the Switchyard app for a task, and print where it stands
+
+Agents and the daemon
+  switchyard agents                 Show the roster and what is available
+  switchyard ui                     Open the dashboard (run it in a Zed terminal tab)
+  switchyard send                   Hand the editor's current file or selection to the app as a new task
+  switchyard shutdown               Stop the background daemon and its workers ("stop" with no id does the same)
+  switchyard daemon                 Run the daemon in the foreground
+  switchyard mcp                    Run the MCP server (started by agents, not by hand)
+
+  --json prints the result as JSON. Exit codes: 0 done, 1 failed or stopped, 2 wrong usage,
+  3 the daemon is not running, 124 a wait ran out of time.
 
 Config: ${CONFIG_PATH}
 Log:    ${DAEMON_LOG_PATH}`;
+
+function fail(message: string, code: number = EXIT.failed): never {
+  if (json) console.log(JSON.stringify({ error: message }));
+  else console.error(message);
+  process.exit(code);
+}
+
+function usage(line: string): never {
+  fail(`Usage: ${line}`, EXIT.usage);
+}
+
+/** The daemon, started when needed. Stopping things never starts a daemon: with none running, nothing is running. */
+async function daemon(autostart = true): Promise<Client> {
+  const { connect } = await import("./client");
+  try {
+    return await connect({ autostart });
+  } catch (err) {
+    fail((err as Error).message, EXIT.daemon);
+  }
+}
+
+/** Runs a command; an error from the daemon is printed as it is, without a stack. */
+async function run(body: () => Promise<number | void>): Promise<void> {
+  try {
+    process.exit((await body()) ?? EXIT.ok);
+  } catch (err) {
+    fail((err as Error).message);
+  }
+}
+
+const out = (value: unknown, text: () => string) => console.log(json ? JSON.stringify(value, null, 2) : text());
+const isDone = (task: Pick<Task, "status">) => ["done", "failed", "cancelled", "interrupted"].includes(task.status);
+const outcome = (task: Pick<Task, "status">) => (task.status === "done" ? EXIT.ok : EXIT.failed);
+
+function entryText(entry: LogEntry): string {
+  const at = new Date(entry.t).toLocaleTimeString();
+  switch (entry.type) {
+    case "user":
+      return `${at}  > ${entry.text}`;
+    case "tool":
+      return `${at}  [tool${entry.status ? ` ${entry.status}` : ""}] ${entry.text}`;
+    case "thought":
+      return `${at}  (thinking) ${entry.text}`;
+    case "info":
+    case "error":
+      return `${at}  [${entry.type}] ${entry.text}`;
+    default:
+      return entry.text;
+  }
+}
+
+/** Prints a task's log as it grows. Text entries grow in place while the agent writes, so only what was added is printed. */
+async function follow(client: Client, id: string, print: (text: string) => void): Promise<Task> {
+  let last = { t: 0, type: "", length: 0 };
+  for (;;) {
+    const task = await client.task(id);
+    // Entries are in time order; an entry counts as new when it is later than the last one printed.
+    const fresh = task.log.filter((entry) => entry.t > last.t || (entry.t === last.t && entry.type === last.type));
+    for (const entry of fresh) {
+      if (entry.t === last.t && entry.type === last.type) {
+        if (entry.text.length > last.length) process.stdout.write(entry.text.slice(last.length));
+      } else {
+        if (last.type === "text" || last.type === "thought") print("");
+        if (entry.type === "text") process.stdout.write(entry.text);
+        else print(entryText(entry));
+      }
+      last = { t: entry.t, type: entry.type, length: entry.text.length };
+    }
+    if (isDone(task)) {
+      if (last.type === "text") print("");
+      return task;
+    }
+    await client.wait(id, 1500).catch(() => undefined);
+  }
+}
 
 switch (command) {
   case "daemon": {
@@ -39,58 +166,200 @@ switch (command) {
     await runUi();
     break;
   }
-  case "agents": {
-    const { connect } = await import("./client");
-    for (const a of await (await connect()).agents()) {
-      console.log(`${a.available ? "+" : "-"} ${a.id.padEnd(8)} ${a.available ? "available" : a.unavailableReason}`);
-      console.log(`    best for: ${a.kinds.join(", ") || "-"}${a.never.length ? `   never: ${a.never.join(", ")}` : ""}`);
-    }
-    break;
-  }
-  case "tasks": {
-    const { connect } = await import("./client");
-    const tasks = await (await connect()).tasks();
-    if (!tasks.length) console.log("No tasks yet.");
-    for (const t of tasks) console.log(`${t.id}  ${t.status.padEnd(14)} ${t.manager} -> ${t.agent}  ${t.title}`);
-    break;
-  }
-  case "run": {
-    const prompt = rest.find((arg, i) => !arg.startsWith("--") && !rest[i - 1]?.startsWith("--"));
-    if (!prompt) {
-      console.error('Usage: switchyard run "<task>" [--agent <id>] [--kind <kind>] [--cwd <dir>]');
-      process.exit(1);
-    }
-    const { connect } = await import("./client");
-    const client = await connect();
-    let task = await client.create({
-      prompt, agent: flag("agent"), kind: flag("kind"), cwd: flag("cwd") ?? process.cwd(), manager: "you",
+  case "agents":
+    await run(async () => {
+      const agents = await (await daemon()).agents();
+      out(agents, () => agents.map((a) => `${a.available ? "+" : "-"} ${a.id.padEnd(8)} ${a.available ? `available, ${a.running} running` : a.unavailableReason}\n    best for: ${a.kinds.join(", ") || "-"}${a.never.length ? `   never: ${a.never.join(", ")}` : ""}`).join("\n"));
     });
-    console.log(`[${task.id}] ${task.agent} - ${task.routeReason}`);
-    let printed = 0;
-    let waitingShown = false;
-    for (;;) {
-      task = await client.wait(task.id, 2000);
-      task = await client.task(task.id);
-      for (const entry of task.log.slice(printed)) {
-        if (entry.type === "tool") console.log(`  > ${entry.text}`);
-        else if (entry.type === "info" || entry.type === "error") console.log(`  [${entry.type}] ${entry.text}`);
+    break;
+  case "tasks":
+    await run(async () => {
+      const { taskLine } = await import("./taskview");
+      const tasks = await (await daemon()).tasks();
+      out(tasks, () => (tasks.length ? tasks.map((t) => taskLine(t)).join("\n") : "No tasks yet."));
+    });
+    break;
+  case "ps":
+    await run(async () => {
+      const { liveLine, taskLine, statusText } = await import("./taskview");
+      const client = await daemon();
+      const [tasks, live] = await Promise.all([client.tasks(), client.live().then((r) => r.agents, () => [])]);
+      const shown = flags.has("all") ? tasks : tasks.filter((t) => !isDone(t));
+      const outside = live.filter((agent) => !agent.taskId && agent.state !== "done");
+      const detail = await Promise.all(shown.filter((t) => !isDone(t)).slice(-20).map((t) => client.task(t.id).catch(() => undefined)));
+      out({ tasks: shown, live: outside }, () => {
+        const lines: string[] = [];
+        lines.push(shown.length ? `Switchyard tasks${flags.has("all") ? "" : " working or waiting"}:` : "No Switchyard task is working.");
+        for (const task of shown) {
+          const full = detail.find((d) => d?.id === task.id);
+          lines.push(full ? statusText(full).split("\n").map((line, i) => (i ? `    ${line}` : `  ${line}`)).join("\n") : `  ${taskLine(task)}`);
+        }
+        lines.push("", outside.length ? "Agents running outside Switchyard:" : "No agent is running outside Switchyard.");
+        for (const agent of outside) lines.push(liveLine(agent).split("\n").map((line) => `  ${line}`).join("\n"));
+        return lines.join("\n");
+      });
+    });
+    break;
+  case "status":
+    await run(async () => {
+      const [id] = words;
+      if (!id) usage("switchyard status <task id>");
+      const { statusText } = await import("./taskview");
+      const task = await (await daemon()).task(id);
+      out(task, () => statusText(task));
+    });
+    break;
+  case "logs":
+    await run(async () => {
+      const [id] = words;
+      if (!id) usage("switchyard logs <task id> [-f]");
+      const client = await daemon();
+      if (flags.has("follow") && !json) return outcome(await follow(client, id, (line) => console.log(line)));
+      const task = await client.task(id);
+      out(task.log, () => `${task.log.map(entryText).join("\n")}\n[${task.status}]${task.error ? ` ${task.error}` : ""}`);
+      return isDone(task) ? outcome(task) : EXIT.ok;
+    });
+    break;
+  case "wait":
+    await run(async () => {
+      if (!words.length) usage("switchyard wait <task id...> [--any] [--timeout <seconds>]");
+      const client = await daemon();
+      const seconds = Number(flag("timeout") ?? 0);
+      if (!Number.isFinite(seconds) || seconds < 0) usage("--timeout takes a number of seconds");
+      const deadline = seconds ? Date.now() + seconds * 1000 : Infinity;
+      // Waits are made in steps the daemon allows, until every task (or with --any, one) has ended.
+      let tasks = await Promise.all(words.map((id) => client.task(id)));
+      for (;;) {
+        const ended = tasks.filter(isDone);
+        if (flags.has("any") ? ended.length > 0 : ended.length === tasks.length) break;
+        const left = deadline - Date.now();
+        if (left <= 0) {
+          out(tasks.map(({ id, status }) => ({ id, status })), () => `Timed out. Still working: ${tasks.filter((t) => !isDone(t)).map((t) => `${t.id} [${t.status}]`).join(", ")}`);
+          return EXIT.timeout;
+        }
+        const step = Math.min(left, 10 * 60_000);
+        const stop = new AbortController();
+        const waits = tasks.filter((t) => !isDone(t)).map((t) => client.wait(t.id, step, stop.signal).catch(() => undefined));
+        await (flags.has("any") ? Promise.race(waits) : Promise.all(waits));
+        stop.abort();
+        tasks = await Promise.all(words.map((id) => client.task(id)));
+        // A task that waits for approval or is paused does not end the wait; it is said once.
+        for (const task of tasks) if (task.status === "needs_approval" && !json) console.error(`${task.id} waits for approval: ${task.pendingPermission?.title}`);
       }
-      printed = task.log.length;
-      if (task.status === "needs_approval") {
-        if (!waitingShown) console.log(`  waiting for approval in the dashboard: ${task.pendingPermission?.title}`);
-        await Bun.sleep(1500);
-      }
-      waitingShown = task.status === "needs_approval";
-      if (task.status === "scheduled") {
-        console.log(`  ${task.scheduledReason ?? "Scheduled"}; it starts ${new Date(task.runAt ?? Date.now()).toLocaleString()}. Follow it in the app.`);
-        process.exit(0);
-      }
-      if (["done", "failed", "cancelled", "interrupted"].includes(task.status)) break;
+      out(tasks.map(({ id, status, error }) => ({ id, status, error })), () => tasks.map((t) => `${t.id} [${t.status}]${t.error ? ` ${t.error}` : ""}`).join("\n"));
+      return tasks.filter(isDone).every((t) => t.status === "done") ? EXIT.ok : EXIT.failed;
+    });
+    break;
+  case "message":
+    await run(async () => {
+      const [id, ...rest] = words;
+      const text = rest.join(" ").trim();
+      if (!id || !text) usage('switchyard message <task id> "<text>" [--interrupt]');
+      const client = await daemon();
+      const task = flags.has("interrupt") ? await client.interrupt(id, text) : await client.message(id, text);
+      out(task, () => `Sent to ${task.id} (now ${task.status}). Follow it with: switchyard logs ${task.id} -f`);
+    });
+    break;
+  case "stop":
+  case "shutdown": {
+    const { daemonRunning } = await import("./client");
+    // With no id, "stop" stops the daemon, as it always has.
+    if (command === "shutdown" || !words.length) {
+      await run(async () => {
+        if (!(await daemonRunning())) return void out({ stopped: false }, () => "The daemon is not running.");
+        await (await daemon(false)).shutdown();
+        out({ stopped: true }, () => `Daemon stopped.${command === "stop" ? ' (To stop a task instead: switchyard stop <task id>, or "all".)' : ""}`);
+      });
+      break;
     }
-    console.log(`\n[${task.status}] ${task.error ?? ""}\n${task.output}`);
-    if (task.filesChanged.length) console.log(`\nFiles changed:\n${task.filesChanged.map((f) => `  ${f}`).join("\n")}`);
-    process.exit(task.status === "done" ? 0 : 1);
+    await run(async () => {
+      if (!(await daemonRunning())) fail("The Switchyard daemon is not running, so nothing of it is running either.", EXIT.daemon);
+      const client = await daemon(false);
+      const now = flags.has("now");
+      const results: { id: string; stopped: boolean; status?: string; error?: string }[] = [];
+      for (const id of words) {
+        try {
+          if (id === "all") {
+            results.push({ id, stopped: true, status: `${(await client.stopAll()).cancelled} tasks stopped` });
+          } else if (id.includes(":")) {
+            const done = await client.liveStop(id);
+            results.push({ id, stopped: done.stopped });
+          } else {
+            const before = await client.task(id);
+            if (isDone(before)) {
+              results.push({ id, stopped: false, status: before.status, error: "had already ended" });
+              continue;
+            }
+            if (now) await client.kill(id);
+            else await client.cancel(id);
+            const after = await client.wait(id, 8000);
+            results.push({ id, stopped: isDone(after), status: after.status });
+          }
+        } catch (err) {
+          results.push({ id, stopped: false, error: (err as Error).message });
+        }
+      }
+      out(results, () => results.map((r) => `${r.id}: ${r.error ? r.error : r.stopped ? `stopped${r.status ? ` (${r.status})` : ""}` : `being stopped (now ${r.status})`}`).join("\n"));
+      return results.some((r) => r.error && r.error !== "had already ended") ? EXIT.failed : EXIT.ok;
+    });
+    break;
   }
+  case "report":
+    await run(async () => {
+      const [id] = words;
+      if (!id) usage("switchyard report <task id>");
+      const client = await daemon();
+      const report = await client.report(id);
+      if (report) {
+        const body = [report.markdown, report.text, report.content].find((value) => typeof value === "string");
+        return void out(report, () => (typeof body === "string" ? body : JSON.stringify(report, null, 2)));
+      }
+      // No written report (or a daemon that keeps none): the agent's own report is the next best thing.
+      const { resultText } = await import("./taskview");
+      const task = await client.task(id);
+      out({ id: task.id, status: task.status, output: task.output }, () => resultText(task));
+    });
+    break;
+  case "open":
+    await run(async () => {
+      const [id] = words;
+      if (!id) usage("switchyard open <task id>");
+      const client = await daemon();
+      const task = await client.task(id);
+      // The installed app; it shows its window when it is already running. It is told which task is meant.
+      const app = [process.env.SWITCHYARD_APP, process.env.LOCALAPPDATA && join(process.env.LOCALAPPDATA, "Switchyard", "Switchyard.exe")].find((path): path is string => Boolean(path && existsSync(path)));
+      if (app) {
+        const { spawn } = await import("node:child_process");
+        spawn(app, ["--open", `task:${task.id}`], { detached: true, stdio: "ignore", windowsHide: false }).unref();
+      }
+      const { statusText } = await import("./taskview");
+      out({ id: task.id, app: app ?? null }, () => `${app ? "Opened the Switchyard app." : "The Switchyard app is not installed here; the task is:"}\n${statusText(task)}`);
+    });
+    break;
+  case "run":
+    await run(async () => {
+      const prompt = words.join(" ").trim();
+      if (!prompt) usage('switchyard run "<task>" [--agent <id>] [--kind <kind>] [--cwd <dir>] [--title <text>] [--isolate] [--detach]');
+      const client = await daemon();
+      // Relative to where the command runs, not to wherever the daemon happens to run.
+      const cwd = resolve(flag("cwd") ?? process.cwd());
+      let task = await client.create({ prompt, agent: flag("agent"), kind: flag("kind"), title: flag("title"), cwd, manager: "you", isolate: flags.has("isolate") || undefined });
+      if (flags.has("detach")) return void out(task, () => `[${task.id}] ${task.agent} - ${task.routeReason}\nFollow it with: switchyard logs ${task.id} -f`);
+      if (!json) console.log(`[${task.id}] ${task.agent} - ${task.routeReason}`);
+      if (task.status === "scheduled") {
+        out(task, () => `  ${task.scheduledReason ?? "Scheduled"}; it starts ${new Date(task.runAt ?? Date.now()).toLocaleString()}. Follow it in the app.`);
+        return EXIT.ok;
+      }
+      // Ctrl+C stops the task too, rather than leaving it running unseen.
+      process.once("SIGINT", () => {
+        console.error(`\nStopping ${task.id}...`);
+        void client.cancel(task.id).finally(() => process.exit(EXIT.failed));
+      });
+      task = json ? await (async () => { for (;;) { const t = await client.wait(task.id, 600_000); if (isDone(t) || t.status === "scheduled") return client.task(t.id); } })() : await follow(client, task.id, (line) => console.log(`  ${line}`));
+      out(task, () => `\n[${task.status}]${task.error ? ` ${task.error}` : ""}${task.filesChanged.length ? `\n\nFiles changed:\n${task.filesChanged.map((f) => `  ${f}`).join("\n")}` : ""}`);
+      return outcome(task);
+    });
+    break;
   case "scan-usage": {
     // Started by the daemon in its own process, because the session logs are large.
     const { scan } = await import("./insights");
@@ -116,15 +385,13 @@ switch (command) {
     console.log("Sent to Switchyard. Finish the task in the app.");
     break;
   }
-  case "stop": {
-    const { connect, daemonRunning } = await import("./client");
-    if (!(await daemonRunning())) console.log("The daemon is not running.");
-    else {
-      await (await connect({ autostart: false })).shutdown();
-      console.log("Daemon stopped.");
-    }
-    break;
-  }
-  default:
+  case "help":
+  case "--help":
+  case "-h":
     console.log(HELP);
+    break;
+  default:
+    console.error(`Unknown command "${command}".\n`);
+    console.log(HELP);
+    process.exit(EXIT.usage);
 }
