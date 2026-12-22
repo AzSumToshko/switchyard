@@ -19,15 +19,21 @@ const steps = [
 // What the map is drawn from: an approval, two agents in one file, work stopped by a limit, work waiting to be applied, a plan, a watched session.
 const tasks: any[] = [
   { id: "t1", title: "Add CSV export endpoint", status: "needs_approval", agent: "claude", kind: "backend", active: true, project: "billing-api", manager: "you", createdAt: now - 14 * 60_000, startedAt: now - 14 * 60_000, lastAt: now - 20_000, ask: "Run: bun test api", askId: "a1", files: ["api/export.ts", "api/routes.ts"], tokens: 180_000 },
-  { id: "t2", title: "Export button on the invoices page", status: "running", agent: "codex", kind: "frontend", active: true, project: "billing-api", manager: "you", createdAt: now - 9 * 60_000, startedAt: now - 9 * 60_000, lastAt: now - 5 * 60_000, files: ["api/routes.ts"], isolated: true },
+  { id: "t2", title: "Export button on the invoices page", status: "running", agent: "codex", kind: "frontend", active: true, project: "billing-api", manager: "you", createdAt: now - 9 * 60_000, startedAt: now - 9 * 60_000, lastAt: now - 5 * 60_000, files: ["api/routes.ts"], isolated: true, activity: "Running the project's check", waits: [{ id: "t2:check", kind: "check", label: "Check: bun test", detail: "bun run typecheck && bun test", since: now - 41_000 }] },
   { id: "t3", title: "Refactor the totals module", status: "done", agent: "claude", active: false, project: "storefront", manager: "you", createdAt: now - 50 * 60_000, endedAt: now - 30 * 60_000, limitHit: { at: now - 30 * 60_000 }, canResume: true, files: [] },
   { id: "t4", title: "Tidy the README", status: "done", agent: "codex", active: false, project: "storefront", manager: "you", createdAt: now - 40 * 60_000, endedAt: now - 20 * 60_000, pending: true, isolated: true, files: ["README.md"] },
   { id: "t5", title: "Schema migration", status: "running", agent: "claude", active: true, project: "billing-api", manager: "you", createdAt: now - 3 * 60_000, startedAt: now - 3 * 60_000, lastAt: now - 4000, planId: "pd", files: [] },
   { id: "t6", title: "Translate the strings", status: "done", agent: "codex", active: false, project: "billing-api", manager: "you", createdAt: now - 3 * 3_600_000, endedAt: now - 2 * 3_600_000, files: [] },
 ];
 const live: any[] = [
-  { id: "live:1", provider: "claude", kind: "session", title: "Checkout flow rewrite", state: "working", activity: "Edit cart.ts", project: "storefront", source: "editor", lastAt: now - 3000, tokens: 420_000, files: ["web/cart.ts"] },
-  { id: "live:2", provider: "claude", kind: "subagent", parentId: "live:1", title: "Independent review of the cart", state: "working", activity: "Read cart.test.ts", project: "storefront", source: "editor", startedAt: now - 6 * 60_000, lastAt: now - 2000, files: [] },
+  { id: "live:1", provider: "claude", kind: "session", title: "Checkout flow rewrite", state: "working", activity: "Edit cart.ts", project: "storefront", source: "editor", lastAt: now - 3000, tokens: 420_000, files: ["web/cart.ts"], canStop: true,
+    waits: [
+      { id: "w1", kind: "build", label: "Build the storefront", detail: "cd web && npm run build 2>&1 | tail -40", since: now - 188_000 },
+      { id: "w2", kind: "command", label: "Dev server for screenshots", detail: "npm run dev -- --port 5173", since: now - 9 * 60_000, background: true },
+    ] },
+  { id: "live:2", provider: "claude", kind: "subagent", parentId: "live:1", title: "Independent review of the cart", state: "working", activity: "Read cart.test.ts", project: "storefront", source: "editor", startedAt: now - 6 * 60_000, lastAt: now - 2000, files: [], canStop: true,
+    waits: [{ id: "w3", kind: "test", label: "bun test cart", detail: "bun test tests/cart.test.ts", since: now - 52_000 }] },
+  { id: "live:3", provider: "codex", kind: "session", title: "Rate limits for the public API", state: "waiting", project: "billing-api", source: "terminal", lastAt: now - 4 * 60_000, tokens: 151_000, files: [], canStop: true, canDismiss: true, canContinue: true },
 ];
 const usage = [{ provider: "claude", status: "ok", windows: [{ label: "5-hour", used: 0.91, exhaustsAt: now + 18 * 60_000 }] }, { provider: "codex", status: "ok", windows: [{ label: "5-hour", used: 0.3 }] }];
 const watches = new Set<string>(["live:1"]);
@@ -87,7 +93,7 @@ const emit = (kind: string) => { const event = { ...(samples[kind] ?? samples.te
 
 Bun.serve({
   hostname: process.env.HOST ?? "127.0.0.1",
-  port: 47618,
+  port: Number(process.env.PORT) || 47618,
   fetch: async (req, server) => {
     const url = new URL(req.url);
     const path = url.pathname;
@@ -136,6 +142,10 @@ Bun.serve({
     }
     if (path === "/api/digest") return json({ date: url.searchParams.get("date") ?? "", totals: { sessions: 1, tasks: 3, commits: 5, tokens: 1_900_000 }, projects: [
       { name: "billing-api", path: "C:\\work\\opengym", sessions: [{ provider: "claude", title: "Port the nutrition screens", prompts: 7, tokens: 610_000, lastAt: Date.now() - 50 * 60_000 }], tasks: [{}, {}, {}], commits: [{}, {}, {}, {}, {}], open: [], tokens: 1_900_000 }] });
+    // Stopping and dismissing agents started elsewhere: the preview just forgets them.
+    if (path === "/api/live/stop" && post) { const gone = live.find((a) => a.id === body.id); const session = gone?.parentId ?? gone?.id; for (let i = live.length - 1; i >= 0; i--) if (live[i].id === session || live[i].parentId === session) live.splice(i, 1); changed(); return json({ stopped: true, id: body.id, session }); }
+    if (path === "/api/live/stop-wait" && post) { for (const a of live) a.waits = (a.waits ?? []).filter((w: any) => w.id !== body.waitId); changed(); return json({ stopped: 1 }); }
+    if (path === "/api/live/dismiss" && post) { const at = live.findIndex((a) => a.id === body.id); if (at >= 0) live.splice(at, 1); changed(); return json({ dismissed: true, id: body.id }); }
     if (path === "/api/watch" && post) { body.on ? watches.add(body.id) : watches.delete(body.id); return json({ ok: true }); }
     const did = path.match(/^\/api\/tasks\/(\w+)\/(permission|cancel|resume)$/);
     if (did && post) {
@@ -185,4 +195,4 @@ Bun.serve({
     return json({ error: "Not part of the preview." }, 400);
   },
 });
-console.log("phone preview on http://127.0.0.1:47618/");
+console.log(`phone preview on http://127.0.0.1:${Number(process.env.PORT) || 47618}/`);

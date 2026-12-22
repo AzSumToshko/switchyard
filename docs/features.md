@@ -59,6 +59,37 @@ What Switchyard does, with the file to start reading in for each.
   the sub-agents with their descriptions and branches. The Map page draws all of it, with
   Switchyard's own tasks, around the project each agent works on. These are the tools'
   private formats; see Security.
+- **Which sessions are really open** (`src/live.ts`, `src/procs.ts`): a fresh log is not
+  enough. Claude Code writes a file per running session (`~/.claude/sessions/<pid>.json`)
+  with its process id, start time and whether a turn is in progress; a session whose process
+  has ended is dropped with its sub-agents, and that busy or idle beats a guess from the log.
+  The pid is only believed when the process started exactly when the file says (a reused pid
+  started later). A session with no such file counts only while its log is under two minutes
+  old; where the folder does not exist the logs alone decide, as before. A thread closed in
+  Zed (`sidebar_threads.archived` in Zed's database) leaves at once; Codex threads archived in
+  `~/.codex/state_*.sqlite`, and every Codex session when no Codex program runs, leave too.
+  Both databases are opened read-only. A session waiting for you leaves the map after ten
+  minutes without activity (the time a short break takes; it stays in History). **Dismiss**
+  takes one off the map sooner; it comes back as soon as it is busy again (kept in
+  `~/.switchyard/dismissed.json`). The session of a task that was cleared away is not shown as
+  an agent of yours while it waits.
+- **What an agent waits on** (`src/waits.ts`): the tool calls an agent started that have not
+  come back (Claude Code `tool_use` without its result, Codex calls without their output, the
+  commands it left running in the background, a Switchyard task's unfinished commands, its
+  project check and its reviewer) are drawn on the map as small cards under the agent, each
+  named by its command, marked test, build, lint, typecheck, install, web and so on, with how
+  long it has run. An agent waiting on a long command is not called quiet. The agent's panel
+  and the phone list the whole commands.
+- **Stopping agents Switchyard did not start** (`src/outside.ts`): **Stop session** ends a
+  Claude Code session's process and everything under it (`taskkill /T`), after checking the
+  pid against the session's file and its start time; when that cannot be confirmed nothing is
+  ended and the answer says why. A sub-agent has no process of its own, so stopping it stops
+  its session, and the button says so. A Codex session can be stopped when it runs in a
+  terminal and one Codex program can be told to run it. **Stop command** ends one command
+  only: the shell under the session's process whose command line matches it, or failing that
+  the one that started when the command did. Daemon routes: `POST /live/stop {id}`,
+  `/live/stop-wait {id, waitId}`, `/live/dismiss {id}`, `/live/undismiss {id}`; `GET /live`
+  lists `waits` and `pid` per agent. The phone has the same buttons, each confirmed first.
 - **Plans** (`src/plans.ts`): describe a larger goal; an agent reads the project and drafts
   steps, which you edit and approve. Steps without a dependency run at the same time, each
   in its own copy taken from the plan's integration copy, and each finished step is merged

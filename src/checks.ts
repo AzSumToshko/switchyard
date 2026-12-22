@@ -11,6 +11,8 @@ export interface CheckResult {
   /** The last part of the command's combined output. */
   output?: string;
   durationMs?: number;
+  /** When it started, while it runs: what the task is waiting on, and for how long. */
+  startedAt?: number;
 }
 
 /**

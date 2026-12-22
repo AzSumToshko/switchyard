@@ -20,6 +20,9 @@ import { pruneScreens, shotPath } from "./shots";
 import { jobActive, reapLeftovers } from "./procguard";
 import { UsageService } from "./usage";
 import { Power, PowerError } from "./power";
+// Stopping and dismissing agents Switchyard did not start, and what every agent is waiting on.
+import { Dismissals, OutsideError, stopOutside, stopWait } from "./outside";
+import { taskWaits } from "./waits";
 
 const MAX_WAIT_MS = 15 * 60_000;
 const MAX_LOG_BYTES = 2 * 1024 * 1024;
@@ -169,14 +172,21 @@ function serve(): void {
 
   const insights = new InsightsService(selfCommand("scan-usage"));
   const live = new LiveService((sessionId) => insights.sessions().find((session) => session.id === sessionId)?.prompts[0]?.text);
-  /** Live agents with the ones Switchyard started tied to their tasks. Helper jobs Switchyard ran itself are left out. */
+  /** Idle sessions the user took off the map. */
+  const dismissals = new Dismissals();
+  /** Live agents with the ones Switchyard started tied to their tasks. Helper jobs Switchyard ran itself, and dismissed sessions, are left out. */
   const liveView = (agents: LiveAgent[]): LiveAgent[] => {
     const bySession = new Map(hub.list().filter((task) => task.sessionId).map((task) => [task.sessionId!, task.id]));
+    // The session of a task that was cleared away is Switchyard's own leftover, not an agent of the
+    // user's: it is not shown as one waiting for them. Picked up and at work again (resumed in a
+    // terminal, say), it is shown like any other.
+    const leftovers = new Set(hub.history().filter((task) => task.sessionId && !bySession.has(task.sessionId)).map((task) => task.sessionId!));
     const out: LiveAgent[] = [];
-    for (const agent of agents) {
+    for (const agent of dismissals.filter(agents)) {
       const taskId = bySession.get(agent.sessionId);
       if (!taskId && agent.source === "switchyard") continue;
-      const named = { ...agent, log: undefined, projectName: projectLabel(agent.project, hub.getProjects(), agent.cwd) };
+      if (!taskId && leftovers.has(agent.sessionId) && agent.state !== "working" && agent.state !== "stalled") continue;
+      const named = { ...agent, log: undefined, procStart: undefined, projectName: projectLabel(agent.project, hub.getProjects(), agent.cwd) };
       out.push(taskId ? { ...named, taskId, source: "switchyard" } : named);
     }
     return out;
@@ -185,9 +195,27 @@ function serve(): void {
   const tasksView = () => hub.list().map((task) => {
     const folder = task.projectRoot ?? task.worktree?.repo ?? task.cwd;
     const root = projectRoot(folder);
-    // When it last did anything, so a task that has gone quiet can be told from one that is busy.
-    return { ...task, projectRoot: root, projectName: projectLabel(root, hub.getProjects(), folder), lastAt: hub.get(task.id)?.log.at(-1)?.t ?? task.startedAt ?? task.createdAt };
+    const full = hub.get(task.id);
+    // When it last did anything, so a task that has gone quiet can be told from one that is busy; and what it is waiting on.
+    const waits = full ? taskWaits(full, (id) => hub.get(id)?.startedAt) : [];
+    return { ...task, projectRoot: root, projectName: projectLabel(root, hub.getProjects(), folder), lastAt: full?.log.at(-1)?.t ?? task.startedAt ?? task.createdAt, ...(waits.length ? { waits } : {}) };
   });
+  // ---- stopping and dismissing agents Switchyard did not start ----
+  // Asked of the latest look at the live agents, which still knows each session's process.
+  const stopLive = (id: string) => stopOutside(id, live.peek());
+  const stopLiveWait = (id: string, waitId: string) => stopWait(id, waitId, live.peek());
+  const dismissLive = (id: string, on: boolean) => {
+    if (!on) {
+      dismissals.undismiss(id);
+      return { dismissed: false, id };
+    }
+    const agent = live.peek().find((one) => one.id === id);
+    if (!agent) throw new OutsideError("That agent is no longer running.");
+    if (agent.state === "working" || agent.state === "stalled") throw new OutsideError("It is working right now. Only an agent that waits can be dismissed; it comes back when it is busy again.");
+    dismissals.dismiss(id);
+    watch.watched.delete(id);
+    return { dismissed: true, id };
+  };
   /** Continues, as a Switchyard task, a session that was started elsewhere and then stopped by a usage limit. */
   const resumeOutside = (liveId: string) => {
     const all = liveView(live.peek());
@@ -257,6 +285,14 @@ function serve(): void {
     usage: () => usage.all(),
     alerts: () => alerts.recent(),
     digest: async (date) => buildDigest({ sessions: insights.sessions(), tasks: hub.history(), live: liveView(await live.agents()) }, date),
+    // ---- stopping and dismissing agents Switchyard did not start ----
+    stopOutside: stopLive,
+    stopWait: stopLiveWait,
+    dismissOutside: dismissLive,
+    taskWaits: (id) => {
+      const task = hub.get(id);
+      return task ? taskWaits(task, (other) => hub.get(other)?.startedAt) : [];
+    },
   });
   const alerts = new Alerts();
   const watch = new LiveWatch(alerts, () => hub.getConfig().notify_outside);
@@ -498,7 +534,18 @@ function serve(): void {
             if (action === "stop") return json(await plans.stop(planId));
             return json(await plans.retry(planId, String(body.step ?? "")));
           }
-          if (path === "/live" && !post) return json({ agents: liveView(await live.agents()) });
+          if (path === "/live" && !post) return json({ agents: liveView(await live.agents()), dismissed: dismissals.list() });
+          // ---- stopping and dismissing agents Switchyard did not start ----
+          if (path === "/live/stop" && post) {
+            server.timeout(req, 0);
+            return json(await stopLive(String(body.id ?? "")));
+          }
+          if (path === "/live/stop-wait" && post) {
+            server.timeout(req, 0); // finding the command's process asks Windows for command lines
+            return json(await stopLiveWait(String(body.id ?? ""), String(body.waitId ?? "")));
+          }
+          if (path === "/live/dismiss" && post) return json(dismissLive(String(body.id ?? ""), true));
+          if (path === "/live/undismiss" && post) return json(dismissLive(String(body.id ?? ""), false));
           if (path === "/watch" && post) {
             const id = String(body.id ?? "");
             if (body.on === false) watch.watched.delete(id);
@@ -640,7 +687,7 @@ function serve(): void {
           return json({ error: "not found" }, 404);
         } catch (err) {
           // Requests the caller got wrong are answered with the reason; anything else is a fault and is logged.
-          if (err instanceof RoutingError || err instanceof PlanError || err instanceof ZedError || err instanceof LeftoverError || err instanceof PowerError || path === "/config" || path.startsWith("/schedules") || path.startsWith("/remote") || path.startsWith("/stats")) return json({ error: (err as Error).message }, 400);
+          if (err instanceof RoutingError || err instanceof PlanError || err instanceof ZedError || err instanceof LeftoverError || err instanceof PowerError || err instanceof OutsideError || path === "/config" || path.startsWith("/schedules") || path.startsWith("/remote") || path.startsWith("/stats")) return json({ error: (err as Error).message }, 400);
           console.error(`[${stamp()}] ${req.method} ${path} failed:`, err);
           return json({ error: (err as Error).message }, 500);
         }

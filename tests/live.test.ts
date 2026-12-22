@@ -4,7 +4,8 @@ import { describe, expect, test } from "bun:test";
 import { appendFileSync, mkdirSync, mkdtempSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { DelegationReader, delegationOf, describeTool, readClaudeTail, readCodexTail, readDelegations, scanLive } from "../src/live";
+import { Database } from "bun:sqlite";
+import { archivedIn, DelegationReader, delegationOf, describeTool, readClaudeTail, readCodexTail, readDelegations, scanLive } from "../src/live";
 
 const lines = (...entries: object[]) => entries.map((entry) => JSON.stringify(entry));
 const at = (seconds: number) => new Date(Date.UTC(2026, 11, 16, 22, 0, seconds)).toISOString();
@@ -51,6 +52,10 @@ describe("reading the end of a Claude Code log", () => {
     // A command that outran its time limit was moved to the background without being asked to.
     const moved = readClaudeTail(lines(assistant(1, "tool_use", [{ type: "tool_use", id: "toolu_slow", name: "Bash", input: { command: "install" } }]), user(2, [{ type: "tool_result", tool_use_id: "toolu_slow", content: "Command did not complete within its 600s timeout and was moved to the background (ID: b2)." }]), assistant(3, "end_turn", [{ type: "text", text: "Still installing." }])));
     expect(moved).toMatchObject({ state: "working", background: 1 });
+    // A long result that only mentions those words (a file being printed) is not such a notice.
+    const printed = readClaudeTail(lines(assistant(1, "tool_use", [{ type: "tool_use", id: "toolu_cat", name: "Bash", input: { command: "cat src/live.ts" } }]), user(2, [{ type: "tool_result", tool_use_id: "toolu_cat", content: "// when a command was moved to the background\n" + "x".repeat(4000) }]), assistant(3, "end_turn", [{ type: "text", text: "Read it." }])));
+    expect(printed).toMatchObject({ state: "waiting" });
+    expect(printed.background).toBeUndefined();
   });
 
   test("a line still being written, or an empty log, does not break the reading", () => {
@@ -237,5 +242,136 @@ describe("who delegated a task", () => {
     appendFileSync(log, line.slice(40));
     expect(delegationOf(task, await reader.read(log))?.result).toContain("tmxum0ioq0");
     expect(await reader.read(join(dir, "missing.jsonl"))).toEqual([]);
+  });
+});
+
+describe("what says a session is still running", () => {
+  const now = Date.parse(at(1200));
+  const touch = (path: string, secondsAgo: number) => utimesSync(path, new Date(now - secondsAgo * 1000), new Date(now - secondsAgo * 1000));
+  const none = join(tmpdir(), "switchyard-none");
+
+  /** A Claude home with one session (and a busy sub-agent), and Claude Code's folder of running sessions. */
+  function home(options: { sessionAgo?: number; entries?: object[]; sub?: boolean } = {}) {
+    const root = mkdtempSync(join(tmpdir(), "switchyard-live-"));
+    const projects = join(root, "projects");
+    const sessions = join(root, "sessions");
+    mkdirSync(join(projects, "p", "s1", "subagents"), { recursive: true });
+    mkdirSync(sessions);
+    const main = join(projects, "p", "s1.jsonl");
+    writeFileSync(main, lines(...(options.entries ?? [user(1100, "Ship it"), assistant(1110, "end_turn", [{ type: "text", text: "Shipped." }])])).join("\n"));
+    touch(main, options.sessionAgo ?? 60);
+    if (options.sub) {
+      const sub = join(projects, "p", "s1", "subagents", "agent-x.jsonl");
+      writeFileSync(sub, lines(assistant(1190, "tool_use", [{ type: "tool_use", id: "toolu_x", name: "Bash", input: { command: "bun test" } }])).join("\n"));
+      touch(sub, 5);
+    }
+    const record = (pid: number, status: string, statusAgo = 1) =>
+      writeFileSync(join(sessions, `${pid}.json`), JSON.stringify({ pid, sessionId: "s1", cwd: "C:\\work\\shop", procStart: "134097512345678901", status, statusUpdatedAt: now - statusAgo * 1000, kind: "interactive" }));
+    return { projects, sessions, record };
+  }
+  const scan = (projects: string, sessions: string | null, more: Partial<Parameters<typeof scanLive>[0]> = {}) =>
+    scanLive({ claudeRoot: projects, codexRoot: none, sessionsRoot: sessions, now, ...more });
+
+  test("a session whose process has ended is gone, with its sub-agents, however fresh its log", async () => {
+    const { projects, sessions, record } = home({ sub: true });
+    record(4242, "busy");
+    expect(await scan(projects, sessions, { alive: () => false })).toEqual([]);
+    const alive = await scan(projects, sessions, { alive: (pid, start) => pid === 4242 && start === "134097512345678901" });
+    expect(alive.map((agent) => agent.id).sort()).toEqual(["claude:s1", "claude:s1/x"]);
+    expect(alive.find((agent) => agent.id === "claude:s1")).toMatchObject({ pid: 4242, state: "working" });
+    // The sub-agent runs inside its session's process.
+    expect(alive.find((agent) => agent.id === "claude:s1/x")).toMatchObject({ pid: 4242 });
+  });
+
+  test("with no record for it, a session counts only while its log is fresh; without the folder the logs alone decide", async () => {
+    const fresh = home({ sessionAgo: 30 });
+    expect((await scan(fresh.projects, fresh.sessions, { alive: () => true })).map((agent) => agent.id)).toEqual(["claude:s1"]);
+    const stale = home({ sessionAgo: 5 * 60 });
+    expect(await scan(stale.projects, stale.sessions, { alive: () => true })).toEqual([]);
+    expect((await scan(stale.projects, join(tmpdir(), "switchyard-no-sessions"), { alive: () => true })).map((agent) => agent.id)).toEqual(["claude:s1"]);
+    expect((await scan(stale.projects, null)).map((agent) => agent.id)).toEqual(["claude:s1"]);
+  });
+
+  test("the process's own busy or idle beats a guess from the log", async () => {
+    // The log ends in a finished answer, but Claude Code says a turn is in progress (it is thinking before writing).
+    const busy = home({ sessionAgo: 15 * 60 });
+    busy.record(10, "busy");
+    expect((await scan(busy.projects, busy.sessions, { alive: () => true }))[0]).toMatchObject({ state: "working" });
+    // The log ends in a tool call that never got an answer, but the session is idle: it was interrupted.
+    const idle = home({ entries: [user(1100, "Run it"), assistant(1110, "tool_use", [{ type: "tool_use", id: "toolu_1", name: "Bash", input: { command: "bun test" } }])] });
+    idle.record(11, "idle");
+    const [agent] = await scan(idle.projects, idle.sessions, { alive: () => true });
+    expect(agent).toMatchObject({ state: "waiting" });
+    expect(agent!.waits).toBeUndefined();
+  });
+
+  test("a session that has waited for its user a while leaves the map, and one whose thread was closed leaves at once", async () => {
+    const old = home({ sessionAgo: 15 * 60, entries: [user(100, "Hi"), assistant(110, "end_turn", [{ type: "text", text: "Hello." }])] });
+    old.record(12, "idle", 15 * 60);
+    expect(await scan(old.projects, old.sessions, { alive: () => true })).toEqual([]);
+
+    const closed = home({ sessionAgo: 60 });
+    closed.record(13, "idle", 60);
+    const dir = mkdtempSync(join(tmpdir(), "switchyard-zed-"));
+    const path = join(dir, "db.sqlite");
+    const db = new Database(path);
+    db.run("create table sidebar_threads (session_id text, archived integer)");
+    db.run("insert into sidebar_threads values ('s1', 0), ('other', 1)");
+    db.close();
+    expect((await scan(closed.projects, closed.sessions, { alive: () => true, zedDatabases: [path] })).map((agent) => agent.id)).toEqual(["claude:s1"]);
+    const reopen = new Database(path);
+    reopen.run("update sidebar_threads set archived = 1 where session_id = 's1'");
+    reopen.close();
+    expect(await scan(closed.projects, closed.sessions, { alive: () => true, zedDatabases: [path] })).toEqual([]);
+    expect(archivedIn(join(dir, "missing.sqlite"), "zed", ["s1"]).size).toBe(0);
+  });
+
+  test("what a session waits on: its tool calls without an answer, and the commands it left running", async () => {
+    const { projects, sessions, record } = home({ entries: [
+      user(1100, "Check it"),
+      assistant(1101, "tool_use", [{ type: "tool_use", id: "toolu_dev", name: "Bash", input: { command: "bun run dev", description: "Start the dev server", run_in_background: true } }]),
+      user(1102, [{ type: "tool_result", tool_use_id: "toolu_dev", content: "Command running in background with ID: b1" }]),
+      assistant(1150, "tool_use", [{ type: "tool_use", id: "toolu_read", name: "Read", input: { file_path: "a.ts" } }, { type: "tool_use", id: "toolu_test", name: "Bash", input: { command: "cd C:/work/shop && bun test tests/cart.test.ts" } }]),
+      user(1151, [{ type: "tool_result", tool_use_id: "toolu_read", content: "x" }]),
+    ] });
+    record(14, "busy");
+    const [agent] = await scan(projects, sessions, { alive: () => true });
+    expect(agent!.waits).toEqual([
+      { id: "toolu_test", kind: "test", label: "bun test tests/cart.test.ts", detail: "cd C:/work/shop && bun test tests/cart.test.ts", since: Date.parse(at(1150)) },
+      expect.objectContaining({ id: "toolu_dev", kind: "command", label: "Start the dev server", background: true }),
+    ]);
+  });
+
+  test("a Codex call without its output is a wait; with no Codex running, or its thread archived, the session is gone", async () => {
+    const root = mkdtempSync(join(tmpdir(), "switchyard-live-"));
+    const day = new Date(now);
+    const folder = join(root, String(day.getFullYear()), String(day.getMonth() + 1).padStart(2, "0"), String(day.getDate()).padStart(2, "0"));
+    mkdirSync(folder, { recursive: true });
+    const file = join(folder, "rollout-2026-12-16T22-00-00-cx9.jsonl");
+    writeFileSync(file, lines(
+      { type: "session_meta", timestamp: at(1000), payload: { id: "cx9", cwd: "C:\\work\\shop", originator: "codex_cli_rs" } },
+      { type: "event_msg", timestamp: at(1001), payload: { type: "task_started" } },
+      { type: "response_item", timestamp: at(1002), payload: { type: "function_call", name: "shell", call_id: "c1", arguments: JSON.stringify({ command: ["powershell", "-Command", "cargo build --release"] }) } },
+      { type: "response_item", timestamp: at(1003), payload: { type: "function_call_output", call_id: "c1", output: "ok" } },
+      { type: "response_item", timestamp: at(1100), payload: { type: "function_call", name: "shell", call_id: "c2", arguments: JSON.stringify({ command: ["powershell", "-Command", "cargo test --workspace"] }) } },
+    ).join("\n"));
+    touch(file, 60);
+    const codex = (more: Partial<Parameters<typeof scanLive>[0]> = {}) => scanLive({ claudeRoot: none, codexRoot: root, now, ...more });
+    const [agent] = await codex({ codexRunning: () => true });
+    expect(agent).toMatchObject({ id: "codex:cx9", state: "working", waits: [{ id: "c2", kind: "test", label: "cargo test --workspace", detail: "cargo test --workspace", since: Date.parse(at(1100)) }] });
+    expect(await codex({ codexRunning: () => false })).toEqual([]);
+    // Not knowing whether Codex runs is not the same as knowing it does not.
+    expect(await codex({ codexRunning: () => undefined })).toHaveLength(1);
+    // Archived, and its turn over: gone. Archived mid-turn: still at work, so still shown.
+    const dir = mkdtempSync(join(tmpdir(), "switchyard-codexdb-"));
+    const path = join(dir, "state_5.sqlite");
+    const db = new Database(path);
+    db.run("create table threads (id text, archived integer)");
+    db.run("insert into threads values ('cx9', 1)");
+    db.close();
+    expect(await codex({ codexRunning: () => true, codexDatabase: path })).toHaveLength(1);
+    appendFileSync(file, "\n" + lines({ type: "event_msg", timestamp: at(1110), payload: { type: "task_complete" } }).join("\n"));
+    touch(file, 60);
+    expect(await codex({ codexRunning: () => true, codexDatabase: path })).toEqual([]);
   });
 });

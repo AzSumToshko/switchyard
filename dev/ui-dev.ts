@@ -17,7 +17,7 @@ const ui = join(import.meta.dir, "..", "app", "ui");
 
 Bun.serve({
   hostname: "127.0.0.1",
-  port: 47616,
+  port: Number(process.env.PORT) || 47616,
   async fetch(req) {
     const url = new URL(req.url);
     if (demo && url.pathname.startsWith("/api/") && url.pathname !== "/api/state") {
@@ -47,4 +47,4 @@ Bun.serve({
     return (await file.exists()) ? new Response(file) : new Response("not found", { status: 404 });
   },
 });
-console.log("UI dev server on http://127.0.0.1:47616");
+console.log(`UI dev server on http://127.0.0.1:${Number(process.env.PORT) || 47616}`);

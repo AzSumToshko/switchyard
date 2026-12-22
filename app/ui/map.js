@@ -14,6 +14,30 @@ const CARD_W = 248;
 const CARD_H = 56;
 const HUB_W = 216;
 const HUB_H = 76;
+/** A command or check an agent waits on is drawn as a smaller card under it. */
+const WAIT_W = 208;
+const WAIT_H = 32;
+/** At most this many of an agent's waits are drawn; the panel lists them all. */
+const MAP_WAITS_SHOWN = 4;
+/** A command running longer than this is marked, as it may be stuck. */
+const MAP_WAIT_LONG_MS = 15 * 60_000;
+const cardW = (node) => (node.wait ? WAIT_W : CARD_W);
+const cardH = (node) => (node.wait ? WAIT_H : CARD_H);
+/** What each kind of wait is drawn with. */
+const WAIT_KIND = {
+  test: { icon: "flask", label: "Tests" }, build: { icon: "box", label: "Build" }, lint: { icon: "listCheck", label: "Lint" },
+  typecheck: { icon: "braces", label: "Type check" }, install: { icon: "download", label: "Install" }, command: { icon: "terminal", label: "Command" },
+  web: { icon: "globe", label: "Web" }, tool: { icon: "sliders", label: "Tool" }, wait: { icon: "clock", label: "Waiting" }, check: { icon: "checkCircle", label: "Project check" },
+};
+// The icons for kinds of waits that the rest of the app has no use for.
+Object.assign(ICONS, {
+  flask: ["M6.25 2.5h3.5", "M6.75 2.5v4L3.4 12.1a.9.9 0 0 0 .8 1.4h7.6a.9.9 0 0 0 .8-1.4L9.25 6.5v-4", "M4.75 10h6.5"],
+  box: ["M2.75 5L8 2.5 13.25 5v6L8 13.5 2.75 11z", "M2.75 5L8 7.5l5.25-2.5", "M8 7.5v6"],
+  listCheck: ["M2.5 4.5h6", "M2.5 8h6", "M2.5 11.5h4", "M9.75 10.75l1.5 1.5 2.5-3"],
+  braces: ["M6 2.75c-1.5 0-2 .5-2 1.75v1.5c0 .9-.6 1.5-1.5 1.5.9 0 1.5.6 1.5 1.5v1.75c0 1.25.5 1.75 2 1.75", "M10 2.75c1.5 0 2 .5 2 1.75v1.5c0 .9.6 1.5 1.5 1.5-.9 0-1.5.6-1.5 1.5v1.75c0 1.25-.5 1.75-2 1.75"],
+  download: ["M8 2.5v7.5", "M4.75 7L8 10.25 11.25 7", "M3 13.25h10"],
+  globe: ["M8 14A6 6 0 1 0 8 2a6 6 0 0 0 0 12z", "M2 8h12", "M8 2c1.6 1.7 2.4 3.7 2.4 6S9.6 12.3 8 14", "M8 2C6.4 3.7 5.6 5.7 5.6 8s.8 4.3 2.4 6"],
+});
 
 const MAP_STATE = {
   working: { label: "Working", tone: "" },
@@ -184,6 +208,20 @@ function mapModel() {
     if (busy) node.detail = `Waiting for ${busy} ${busy === 1 ? "agent" : "agents"}`;
   }
 
+  // ---- what each agent is waiting on ----
+  // The commands, checks and tool calls an agent started that have not come back yet hang under it
+  // as small cards of their own, each with how long it has been running.
+  for (const node of [...nodes.values()]) {
+    const list = node.task ? (isActive(node.task) ? node.task.waits : null) : node.agent && node.state !== "done" ? node.agent.waits : null;
+    for (const wait of (list ?? []).slice(0, MAP_WAITS_SHOWN)) {
+      const id = `wait:${node.id}:${wait.id}`;
+      nodes.set(id, {
+        id, wait, owner: node, provider: null, title: wait.label, state: "working", parent: node.id, project: node.project, projectName: node.projectName,
+        detail: wait.background ? "In the background" : null, source: node.source, startedAt: wait.since, lastAt: now, files: [],
+      });
+    }
+  }
+
   const projects = new Map();
   const projectOfPath = (path, name) => {
     const key = pathKey(path) || "(unknown)";
@@ -281,8 +319,9 @@ function layoutProject(project, available = 1200, tall = 800, rows = 0) {
     children.set(parent, [...(children.get(parent) ?? []), node]);
   }
   // What is alive comes first, what is over or yet to come after it; a plan's steps keep their order.
-  const weight = (node) => (BUSY.has(node.state) || node.needs ? 0 : node.ghost ? 2 : node.past ? 3 : 1);
-  for (const list of children.values()) list.sort((a, b) => weight(a) - weight(b) || (a.tag?.startsWith("step") && b.tag?.startsWith("step") ? a.tag.localeCompare(b.tag, undefined, { numeric: true }) : a.title.localeCompare(b.title)));
+  // What it waits on hangs right under it, oldest first.
+  const weight = (node) => (node.wait ? -1 : BUSY.has(node.state) || node.needs ? 0 : node.ghost ? 2 : node.past ? 3 : 1);
+  for (const list of children.values()) list.sort((a, b) => weight(a) - weight(b) || (a.wait && b.wait ? a.wait.since - b.wait.since : 0) || (a.tag?.startsWith("step") && b.tag?.startsWith("step") ? a.tag.localeCompare(b.tag, undefined, { numeric: true }) : a.title.localeCompare(b.title)));
 
   // How tall a column may grow: as far as the window reaches below the project, never fewer than a
   // few rows; or, for a shorter and wider version that may fit into a gap, the rows asked for.
@@ -328,14 +367,14 @@ function layoutProject(project, available = 1200, tall = 800, rows = 0) {
   };
   const measure = (node, room, limit) => {
     const kids = children.get(node.id) ?? [];
-    const below = Math.max(MAP_COLUMN_ROWS * MAP_ROW, limit - CARD_H - MAP_STACK);
+    const below = Math.max(MAP_COLUMN_ROWS * MAP_ROW, limit - cardH(node) - MAP_STACK);
     for (const kid of kids) measure(kid, room - MAP_INDENT, below);
     const group = arrange(kids, room - MAP_INDENT, below, MAP_STACK);
     groups.set(node.id, group);
     sizes.set(node.id, {
       // A clash's file name is written to the right of the card.
-      w: Math.max(CARD_W + (node.clash ? 104 : 0), group ? MAP_INDENT - 16 + group.width : 0),
-      h: CARD_H + (group ? mapFan(group.columns.length) + group.height : 0),
+      w: Math.max(cardW(node) + (node.clash ? 104 : 0), group ? MAP_INDENT - 16 + group.width : 0),
+      h: cardH(node) + (group ? mapFan(group.columns.length) + group.height : 0),
     });
   };
   const roots = children.get("hub") ?? [];
@@ -360,7 +399,7 @@ function layoutProject(project, available = 1200, tall = 800, rows = 0) {
       let above = null;
       column.items.forEach((node, i) => {
         const cardLeft = left + 16;
-        const at = { x: cardLeft + CARD_W / 2, y: y + CARD_H / 2 };
+        const at = { x: cardLeft + cardW(node) / 2, y: y + cardH(node) / 2 };
         placed.push({ node, x: at.x, y: at.y, column: id });
         edges.push({ node, trunk, start: above ?? from, swing: !above && Boolean(from.swing), to: { x: cardLeft, y: at.y }, busy: column.items.slice(i).some((later) => BUSY.has(later.state)) });
         above = { x: trunk, y: at.y - 8 };
@@ -370,7 +409,7 @@ function layoutProject(project, available = 1200, tall = 800, rows = 0) {
           // The first column hangs straight down; the others leave side by side and turn right,
           // the outer ones first, so no two lines cross.
           const k = kids.columns.length;
-          const bottom = y + CARD_H;
+          const bottom = y + cardH(node);
           const step = k > 1 ? Math.min(22, (CARD_W - 60) / (k - 1)) : 0;
           place(kids, cardLeft + MAP_INDENT - 16, bottom + mapFan(k), (j, t) => (j === 0 ? { x: t, y: bottom } : { x: cardLeft + MAP_INDENT - 10 + j * step, y: bottom, swing: true, turn: 8 + (k - 1 - j) * 7 }));
         }
@@ -390,13 +429,13 @@ function layoutProject(project, available = 1200, tall = 800, rows = 0) {
   }
   const box = { left: -HUB_W / 2, right: HUB_W / 2, top: -HUB_H / 2, bottom: HUB_H / 2 };
   for (const { node, x, y } of placed) {
-    box.left = Math.min(box.left, x - CARD_W / 2 - 16);
-    box.right = Math.max(box.right, x + CARD_W / 2 + (node.clash ? 104 : 0));
-    box.bottom = Math.max(box.bottom, y + CARD_H / 2);
+    box.left = Math.min(box.left, x - cardW(node) / 2 - 16);
+    box.right = Math.max(box.right, x + cardW(node) / 2 + (node.clash ? 104 : 0));
+    box.bottom = Math.max(box.bottom, y + cardH(node) / 2);
   }
   // What the project really covers: its cards and its lines. Another project may sit in the room left between them.
   const shapes = [{ left: -HUB_W / 2, right: HUB_W / 2, top: -HUB_H / 2, bottom: HUB_H / 2 }];
-  for (const { node, x, y } of placed) shapes.push({ left: x - CARD_W / 2, right: x + CARD_W / 2 + (node.clash ? 104 : 0), top: y - CARD_H / 2, bottom: y + CARD_H / 2 });
+  for (const { node, x, y } of placed) shapes.push({ left: x - cardW(node) / 2, right: x + cardW(node) / 2 + (node.clash ? 104 : 0), top: y - cardH(node) / 2, bottom: y + cardH(node) / 2 });
   for (const edge of edges) {
     const xs = [edge.start.x, edge.trunk, edge.to.x];
     shapes.push({ left: Math.min(...xs) - 2, right: Math.max(...xs) + 2, top: Math.min(edge.start.y, edge.to.y), bottom: Math.max(edge.start.y, edge.to.y) });
@@ -491,6 +530,7 @@ function nodeActions(node) {
     if (task.status === "paused") out.push({ label: "Resume", icon: "play", primary: true, quick: true, run: () => mapPost(`/tasks/${task.id}/unpause`, {}, "Resumed") });
     else if (isActive(task)) out.push({ label: "Pause", icon: "pause", quick: true, hint: "Stops after the step it is on and keeps its session, to resume later.", run: () => mapPost(`/tasks/${task.id}/pause`, {}, "Paused") });
     if (isActive(task)) out.push({ label: "Stop", icon: "stop", danger: true, quick: true, run: () => confirmAction("Stop this task?", task.title, "Stop task", () => mapPost(`/tasks/${task.id}/cancel`, {}, "Stopping")) });
+    if (["running", "needs_approval", "paused"].includes(task.status)) out.push({ label: "Kill now", icon: "xCircle", danger: true, hint: "Ends its agent and everything it started at once, mid-step. For when Stop does not work.", run: () => confirmAction("Kill this task now?", `${task.title}\nIts agent and everything it started end at once, in the middle of what they are doing. Use this when Stop does not work.`, "Kill now", () => mapPost(`/tasks/${task.id}/kill`, {}, "Killed")) });
     folder = task.worktree?.path ?? task.cwd;
   } else if (agent) {
     if (agent.state === "limited") out.push({ label: "Continue in Switchyard", icon: "play", primary: true, quick: true, hint: "Picks the same session up as a Switchyard task.", run: async () => { const made = await mapPost("/live/resume", { id: agent.id }, "It will continue as a task"); if (made?.id) navigate(`task:${made.id}`); } });
@@ -502,6 +542,7 @@ function nodeActions(node) {
     if (agent.kind === "session") {
       out.push({ label: "Copy the command that resumes it", icon: "copy", run: () => copyText(resumeCommand(agent.provider, agent.sessionId, agent.cwd), "Command copied") });
     }
+    out.push(...outsideControls(agent));
     folder = agent.cwd;
   } else if (node.plan && !node.step) {
     out.push({ label: "Open the plan", icon: "arrowRight", primary: node.needs, quick: node.needs, run: () => setView("tasks") });
@@ -517,6 +558,78 @@ function nodeActions(node) {
     out.push({ label: "Open the folder", icon: "folder", run: () => bridge.invoke("open_folder", { path: folder }).catch(() => {}) });
   }
   return out;
+}
+
+// ---- stopping and dismissing agents Switchyard did not start ----
+
+/** Whether Switchyard can end this agent's session: it knows the process (Claude Code says which), or it is Codex run from a terminal. */
+const canStopOutside = (agent) => (agent.provider === "claude" ? Boolean(agent.pid) : agent.provider === "codex" && agent.source === "terminal");
+
+/** Stop and Dismiss for an agent Switchyard did not start. */
+function outsideControls(agent) {
+  const out = [];
+  const session = agent.kind === "subagent" ? (state.live ?? []).find((one) => one.id === agent.parentId) : null;
+  if (canStopOutside(agent) && agent.state !== "done") {
+    out.push(agent.kind === "subagent"
+      ? { label: "Stop its session", icon: "stop", danger: true, hint: "A sub-agent cannot be stopped on its own: this stops the session that started it.",
+        run: () => confirmAction("Stop the session that started it?", `A sub-agent cannot be stopped on its own. This ends "${session?.title ?? "its session"}" with all of its agents and the commands they run. The conversation is kept and can be resumed.`, "Stop session", () => mapPost("/live/stop", { id: agent.id }, "Session stopped")) }
+      : { label: "Stop session", icon: "stop", danger: true, quick: agent.state === "working" || agent.state === "stalled",
+        run: () => confirmAction("Stop this session?", `This ends "${agent.title}": its ${agentName(agent.provider)} process, its sub-agents and every command it is running. The conversation is kept and can be resumed.`, "Stop session", () => mapPost("/live/stop", { id: agent.id }, "Session stopped")) });
+  }
+  if (agent.kind === "session" && (agent.state === "waiting" || agent.state === "limited")) {
+    out.push({ label: "Dismiss", icon: "x", quick: true, hint: "Takes it off the map until it is busy again. It stays in History.",
+      run: () => confirmAction("Dismiss this session?", `"${agent.title}" leaves the map until it is busy again. It keeps running where it is, and it stays in History.`, "Dismiss", async () => { await mapPost("/live/dismiss", { id: agent.id }, "Dismissed"); if (mapView.selected === agent.id) selectOnMap(null); }) });
+  }
+  return out;
+}
+
+/** The kinds of wait that are a process of their own, which can be stopped without stopping the agent. */
+const stoppableWait = (wait) => Boolean(wait.detail) && !["web", "tool", "wait"].includes(wait.kind);
+
+/** What can be done with a command or check an agent waits on. */
+function waitActions(node) {
+  const { wait, owner } = node;
+  const out = [];
+  if (owner.agent && canStopOutside(owner.agent) && stoppableWait(wait)) {
+    out.push({ label: "Stop this command", icon: "stop", danger: true, quick: true, hint: "Ends this command only. The agent carries on and sees it fail.",
+      run: () => confirmAction("Stop this command?", `Only "${wait.label}" ends. ${owner.title} carries on and sees it fail.`, "Stop command", () => mapPost("/live/stop-wait", { id: owner.agent.id, waitId: wait.id }, "Command stopped")) });
+  }
+  if (owner.task && isActive(owner.task)) {
+    out.push({ label: "Stop the task", icon: "stop", danger: true, quick: !owner.agent, hint: "A task's single command cannot be stopped on its own; this stops the task.",
+      run: () => confirmAction("Stop this task?", owner.task.title, "Stop task", () => mapPost(`/tasks/${owner.task.id}/cancel`, {}, "Stopping")) });
+  }
+  if (wait.detail) out.push({ label: "Copy the command", icon: "copy", run: () => copyText(wait.detail, "Command copied") });
+  out.push({ label: owner.task ? "Show the task" : "Show the agent", icon: "arrowRight", run: () => selectOnMap(owner.id, true) });
+  return out;
+}
+
+/** A command or check an agent waits on: a small card under it, with how long it has been running. */
+function drawWaitCard(node, x, y, seen, now) {
+  const wait = node.wait;
+  const kind = WAIT_KIND[wait.kind] ?? WAIT_KIND.command;
+  const long = now - wait.since > MAP_WAIT_LONG_MS;
+  const card = mapCard(node.id, "wait", seen);
+  mapView.byKey.set(node.id, node);
+  card.className = `map-node map-wait-card ${wait.background ? "background" : ""} ${long ? "long" : ""} ${node.owner.id === mapView.selected ? "owner" : ""}`;
+  Object.assign(card.style, { left: `${x - WAIT_W / 2}px`, top: `${y - WAIT_H / 2}px`, width: `${WAIT_W}px`, height: `${WAIT_H}px` });
+  card.title = [`${kind.label}${wait.background ? ", running in the background" : ""}: ${wait.label}`, wait.detail && wait.detail !== wait.label ? wait.detail : "",
+    `Running for ${formatDuration(now - wait.since)}`, long ? "It has been running a long time and may be stuck." : ""].filter(Boolean).join("\n");
+  fill(card,
+    h("span", { class: "map-glyph" }, icon(kind.icon, 14)),
+    h("span", { class: "map-wait-label truncate" }, wait.label),
+    h("span", { class: `map-time num ${long ? "warn" : ""}`, dataset: { since: String(wait.since) } }, formatDuration(now - wait.since)),
+    quickBar(waitActions(node), card));
+}
+
+/** Moves every running clock on the map on by a second, without drawing the map again. */
+function tickMapClocks() {
+  const now = Date.now();
+  for (const el of document.querySelectorAll("#page-map [data-since]")) {
+    const since = Number(el.dataset.since);
+    if (!since) continue;
+    el.textContent = formatDuration(now - since);
+    el.classList.toggle("warn", now - since > MAP_WAIT_LONG_MS);
+  }
 }
 
 function saveMapChoices() {
@@ -579,7 +692,11 @@ function loadMapExtras(force) {
 
 function selectOnMap(id, reveal) {
   mapView.selected = id;
-  for (const [key, el] of mapView.els) el.classList.toggle("selected", key === id);
+  for (const [key, el] of mapView.els) {
+    el.classList.toggle("selected", key === id);
+    // What the selected agent waits on is marked with it.
+    el.classList.toggle("owner", Boolean(id) && mapView.byKey.get(key)?.owner?.id === id);
+  }
   if (reveal) {
     const el = mapView.els.get(id);
     el?.scrollIntoView({ block: "center", inline: "center", behavior: "smooth" });
@@ -638,7 +755,8 @@ function buildMapPage(page) {
   arrowSurface(body, ".map-node, .map-hub");
   // With the panel open, moving with the keyboard shows each agent as it is reached.
   body.addEventListener("focusin", (event) => {
-    const key = event.target?.dataset?.key;
+    const found = mapView.byKey.get(event.target?.dataset?.key);
+    const key = found?.wait ? found.owner.id : event.target?.dataset?.key;
     if (key && mapView.selected && mapView.byKey.has(key) && key !== mapView.selected && !key.startsWith("hub:")) selectOnMap(key);
   });
   body.addEventListener("keydown", (event) => { if (event.key === "Escape" && mapView.selected) { event.stopPropagation(); selectOnMap(null); } });
@@ -667,6 +785,8 @@ function buildMapPage(page) {
     body.classList.remove("dragging");
   });
   setInterval(() => { if (state.view === "map") { loadMapExtras(); renderMap(); void refreshMapDetail(); } }, 2000);
+  // The clocks of running commands move every second; the map itself only when something changed.
+  setInterval(() => { if (state.view === "map") tickMapClocks(); }, 1000);
 }
 
 /** One card of the map, made once and then only moved and refilled, so it slides to a new place instead of jumping. */
@@ -676,9 +796,10 @@ function mapCard(key, kind, seen) {
     const node = () => mapView.byKey.get(key);
     el = h("div", {
       role: "button", tabindex: 0, dataset: { key },
-      onclick: () => { const it = node(); if (!it) return; it.hub ? openMenu(el, projectActions(it.project)) : selectOnMap(key); },
-      ondblclick: () => { const it = node(); if (it?.task) navigate(`task:${it.task.id}`); },
-      oncontextmenu: (event) => { const it = node(); if (!it) return; event.preventDefault(); openMenu(el, it.hub ? projectActions(it.project) : nodeActions(it)); },
+      // A command an agent waits on is shown with its agent: clicking it selects the agent, whose panel lists it in full.
+      onclick: () => { const it = node(); if (!it) return; it.hub ? openMenu(el, projectActions(it.project)) : selectOnMap(it.wait ? it.owner.id : key); },
+      ondblclick: () => { const it = node(); const task = it?.task ?? it?.owner?.task; if (task) navigate(`task:${task.id}`); },
+      oncontextmenu: (event) => { const it = node(); if (!it) return; event.preventDefault(); openMenu(el, it.hub ? projectActions(it.project) : it.wait ? waitActions(it) : nodeActions(it)); },
     });
     el.dataset.fresh = "1";
     mapView.els.set(key, el);
@@ -755,7 +876,8 @@ function renderMap(force = false) {
         class: `map-edge ${edge.busy ? "busy" : ""} ${node.agent || node.delegated || node.ghost ? "outside" : ""} ${node.past && !edge.busy ? "past" : ""}` }));
     }
     const hubKey = `hub:${project.key}`;
-    const working = project.all.filter((node) => BUSY.has(node.state)).length;
+    const agents = project.all.filter((node) => !node.wait);
+    const working = agents.filter((node) => BUSY.has(node.state)).length;
     const waiting = project.all.filter((node) => node.needs).length;
     const collapsed = mapView.collapsed.has(project.key);
     const today = project.today;
@@ -767,15 +889,22 @@ function renderMap(force = false) {
     hub.title = `${project.path}\nClick for what can be done here`;
     fill(hub, icon(collapsed ? "chevronRight" : "folder"),
       h("div", { class: "truncate" }, h("b", { class: "truncate" }, project.name),
-        h("span", { class: "truncate" }, [working ? `${working} working` : `${project.all.length} ${project.all.length === 1 ? "agent" : "agents"}`, waiting ? `${waiting} ${waiting === 1 ? "needs" : "need"} you` : "", collapsed ? "hidden" : ""].filter(Boolean).join(" · ")),
+        h("span", { class: "truncate" }, [working ? `${working} working` : `${agents.length} ${agents.length === 1 ? "agent" : "agents"}`, waiting ? `${waiting} ${waiting === 1 ? "needs" : "need"} you` : "", collapsed ? "hidden" : ""].filter(Boolean).join(" · ")),
         todayText ? h("span", { class: "truncate map-today", title: "Today in this project: tasks that ended, commits, tokens used" }, `Today ${todayText}`) : null),
       quickBar(projectActions(project), hub));
     at.set(hubKey, { x: cx, y: cy });
 
     for (const { node, x, y, column } of layout.placed) {
+      if (node.wait) {
+        drawWaitCard(node, cx + x, cy + y, seen, now);
+        at.set(node.id, { x: cx + x, y: cy + y, column: `${project.key}:${column}` });
+        continue;
+      }
       const meta = MAP_STATE[node.state] ?? MAP_STATE.waiting;
       const actions = nodeActions(node);
-      const quiet = (node.state === "working" || node.state === "asking") && node.lastAt && now - node.lastAt > MAP_QUIET_MS && !node.plan;
+      // An agent that is silent because a command it started is still running is not quiet: the command is shown under it.
+      const blocked = (node.task?.waits ?? node.agent?.waits ?? []).some((wait) => !wait.background);
+      const quiet = (node.state === "working" || node.state === "asking") && node.lastAt && now - node.lastAt > MAP_QUIET_MS && !node.plan && !blocked;
       const time = node.ghost ? "" : quiet ? `quiet ${shortSpan(now - node.lastAt)}` : BUSY.has(node.state) || node.state === "stalled" ? (node.startedAt ? shortSpan(now - node.startedAt) : "") : node.lastAt ? formatAgo(node.lastAt) : "";
       const soon = BUSY.has(node.state) && node.provider ? limitSoon(node.provider, now) : null;
       const files = node.files.length;
@@ -857,7 +986,7 @@ function renderMap(force = false) {
 
 /** The filters, the usage of each agent, and the strip of what waits for the user. */
 function drawMapBar(model, everything, needing) {
-  const busy = everything.filter((node) => BUSY.has(node.state) && !node.ghost).length;
+  const busy = everything.filter((node) => BUSY.has(node.state) && !node.ghost && !node.wait).length;
   const outside = everything.filter((node) => node.agent).length;
   $("map-count").textContent = everything.length ? `${busy} working${outside ? ` · ${outside} started outside Switchyard` : ""}` : "";
 
@@ -991,17 +1120,46 @@ function drawMapPanelBody() {
       row("Model", agent?.model ?? task?.model ? h("span", { class: "mono" }, agent?.model ?? task?.model) : null),
       row("Branch", (agent?.branch && agent.branch !== "HEAD") || task?.worktree?.branch ? h("span", { class: "mono" }, agent?.branch ?? task.worktree.branch) : null),
       row("Folder", agent?.cwd || task?.cwd ? h("span", { class: "link mono", title: "Open in Explorer", onclick: () => bridge.invoke("open_folder", { path: agent?.cwd ?? task.worktree?.path ?? task.cwd }).catch(() => {}) }, agent?.cwd ?? task.worktree?.path ?? task.cwd) : null)),
+    waitsPanel(node, now),
     asked ? [h("h3", null, node.plan && !node.step ? "Goal" : "Asked"), h("div", { class: "map-asked selectable" }, asked)] : null,
     node.files.length ? [h("h3", null, "Files it edited"), h("div", { class: "map-files" }, node.files.slice(-12).map((file) => h("div", { class: "mono truncate", title: file }, shortFile(file))))] : null,
     steps.length ? [h("h3", null, "Latest steps"), h("div", { class: "map-steps" }, steps.map((entry) => h("div", { class: `map-step ${entry.type}` }, h("span", { class: "faint num" }, formatClock(entry.t)), h("span", { class: "truncate", title: entry.text }, entry.text))))] : null,
     full?.output && !isActive(task) ? [h("h3", null, "Answer"), h("div", { class: "map-asked selectable" }, full.output.length > 1200 ? `${full.output.slice(0, 1200)}…` : full.output)] : null,
-    agent ? h("p", { class: "help" }, agent.kind === "subagent" ? "A sub-agent started by another agent. Switchyard did not start it, so it can show it but not stop or message it." : `Started outside Switchyard, so it can be watched from here but not stopped or messaged.`) : null);
+    agent ? h("p", { class: "help" }, outsideHelp(agent)) : null);
   body.scrollTop = scroll;
   // A finished task with a session can be given a follow-up from here.
   const say = $("map-panel-say");
   if (say) say.hidden = !(task && !isActive(task) && task.sessionId && (!task.worktree || task.worktree.state === "active"));
   fill($("map-panel-foot"), nodeActions(node).filter((action) => action !== "-").slice(0, 5).map((action) =>
     h("button", { class: `small ${action.primary ? "primary" : action.danger ? "danger" : ""}`, title: action.hint ?? "", disabled: action.disabled, onclick: action.run }, icon(action.icon, 14), action.label)));
+}
+
+/** What can and cannot be done from here with an agent Switchyard did not start. */
+function outsideHelp(agent) {
+  const stoppable = canStopOutside(agent);
+  if (agent.kind === "subagent") return stoppable ? "A sub-agent started by another agent. It cannot be stopped on its own: Stop its session ends the session that started it." : "A sub-agent started by another agent. Switchyard can show it but not stop or message it.";
+  if (stoppable) return "Started outside Switchyard. It can be stopped from here, which ends its process; to talk to it, use the window it runs in.";
+  return agent.provider === "codex" ? "Started outside Switchyard, inside the Codex app or an editor with other conversations, so it is stopped there." : "Started outside Switchyard, so it can be watched from here but not stopped or messaged.";
+}
+
+/** The panel's list of what an agent or task waits on, with the whole command and a way to stop each. */
+function waitsPanel(node, now) {
+  const list = node.task ? (isActive(node.task) ? node.task.waits ?? [] : []) : node.agent && node.state !== "done" ? node.agent.waits ?? [] : [];
+  if (!list.length) return null;
+  const stoppable = node.agent && canStopOutside(node.agent);
+  return [h("h3", null, "Waiting on"), h("div", { class: "map-waits" }, list.map((wait) => {
+    const kind = WAIT_KIND[wait.kind] ?? WAIT_KIND.command;
+    const long = now - wait.since > MAP_WAIT_LONG_MS;
+    const fake = { wait, owner: node };
+    return h("div", { class: "map-wait-row" },
+      h("div", { class: "map-wait-head" },
+        h("span", { class: "map-glyph", title: kind.label }, icon(kind.icon, 14)),
+        h("span", { class: "truncate grow", title: wait.label }, wait.label),
+        wait.background ? h("span", { class: "kind", title: "The agent's turn goes on without waiting for it" }, "background") : null,
+        h("span", { class: `map-time num ${long ? "warn" : ""}`, dataset: { since: String(wait.since) } }, formatDuration(now - wait.since)),
+        stoppable && stoppableWait(wait) ? h("button", { class: "small danger", title: "Ends this command only; the agent carries on", onclick: () => waitActions(fake)[0].run() }, "Stop") : null),
+      wait.detail && wait.detail !== wait.label ? h("div", { class: "map-wait-command mono selectable" }, wait.detail) : null);
+  }))];
 }
 
 /** Details of an agent Switchyard did not start. Kept for the places that still open one by name: it selects it on the map. */
