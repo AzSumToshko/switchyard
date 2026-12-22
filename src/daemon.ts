@@ -23,6 +23,7 @@ import { Power, PowerError } from "./power";
 // Stopping and dismissing agents Switchyard did not start, and what every agent is waiting on.
 import { Dismissals, OutsideError, stopOutside, stopWait } from "./outside";
 import { taskWaits } from "./waits";
+import { Jarvis, type Lang } from "./jarvis";
 
 const MAX_WAIT_MS = 15 * 60_000;
 const MAX_LOG_BYTES = 2 * 1024 * 1024;
@@ -378,12 +379,57 @@ function serve(): void {
     void notify({ kind: type === "pipeline" ? "loop" : task.status === "done" ? "finished" : "failed", title, body: `${text}${pictures}`, taskId: task.id });
   };
   plans.onEvent = (plan, text) => void notify({ kind: "plan", title: `Plan: ${plan.goal.slice(0, 80)}`, body: text, planId: plan.id });
-  alerts.onAlert = (alert) => void notify({ kind: "alert", title: alert.title, body: alert.body, alert: alert.kind });
+  // Jarvis's replies are shown on this computer only; the phone is not told about them.
+  alerts.onAlert = (alert) => void (alert.kind === "voice" ? undefined : notify({ kind: "alert", title: alert.title, body: alert.body, alert: alert.kind }));
   usage.onForecast = (provider, window) => {
     const minutes = Math.max(1, Math.round(((window.exhaustsAt ?? Date.now()) - Date.now()) / 60_000));
     const reset = window.resetsAt ? ` It resets in ${Math.max(1, Math.round((window.resetsAt - Date.now()) / 60_000))} min.` : "";
     alerts.add("forecast", `${label(provider)}'s ${window.label.toLowerCase()} limit is running out`, `At the pace of the last half hour it is used up in about ${minutes} min.${reset}`);
   };
+
+  // ---- Jarvis (voice) ----
+  // The voice assistant acts through this same API, with the daemon's own token, so it can do
+  // nothing a window could not. Its service is started once the server listens (see below).
+  const jarvis = new Jarvis({
+    config: () => hub.getConfig().voice!,
+    call: async (method, path, body) => {
+      const res = await fetch(`http://127.0.0.1:${server.port}${path}`, { method, headers: { "x-switchyard-token": token, "content-type": "application/json" }, body: method === "POST" ? JSON.stringify(body ?? {}) : undefined });
+      return { status: res.status, data: await res.json().catch(() => ({})) };
+    },
+    notify: (title, body) => void alerts.add("voice", title, body),
+    log: (message) => console.error(`[${stamp()}] ${message}`),
+  });
+  const voiceRoute = async (path: string, body: any): Promise<unknown> => {
+    const setEnabled = (enabled: boolean) => {
+      config = saveConfig({ ...hub.getConfig(), voice: { ...hub.getConfig().voice!, enabled } });
+      hub.setConfig(config);
+    };
+    if (path === "/voice/enable") setEnabled(true);
+    else if (path === "/voice/disable") setEnabled(false);
+    else if (path === "/voice/mute") return { sent: jarvis.setMuted(true), ...jarvis.status() };
+    else if (path === "/voice/unmute") return { sent: jarvis.setMuted(false), ...jarvis.status() };
+    else if (path === "/voice/ptt") return { sent: jarvis.pushToTalk(body.on !== false) };
+    else if (path === "/voice/say") {
+      const text = String(body.text ?? "").trim().slice(0, 2000);
+      if (!text) throw new RoutingError("Nothing to say.");
+      if (!jarvis.say(text, body.lang === "bg" || body.lang === "en" ? (body.lang as Lang) : undefined)) throw new RoutingError("Jarvis is not running.");
+      return { ok: true };
+    } else if (path === "/voice/command") {
+      const text = String(body.text ?? "").trim().slice(0, 2000);
+      if (!text) throw new RoutingError("Write a command.");
+      void jarvis.command(text, body.lang === "bg" || body.lang === "en" ? (body.lang as Lang) : undefined);
+      return { ok: true };
+    } else if (path === "/voice/confirm") {
+      await jarvis.confirm(body.yes === true);
+      return jarvis.status();
+    } else if (path === "/voice/install") {
+      void jarvis.runInstall();
+      return jarvis.status();
+    } else throw new RoutingError("not found");
+    await jarvis.apply();
+    return jarvis.status();
+  };
+  // ---- end Jarvis (voice) ----
 
   const json = (body: unknown, status = 200) => Response.json(body, { status });
   /**
@@ -428,6 +474,7 @@ function serve(): void {
     insights.stop();
     scheduler.stop();
     remote.stop();
+    jarvis.halt();
     hub.shutdown();
     try {
       // Only remove the file if it is still ours: a newer daemon may have replaced it.
@@ -470,10 +517,13 @@ function serve(): void {
           if (path === "/usage/refresh" && post) return json(await usage.refresh());
           if (path === "/config" && !post) return json(hub.getConfig());
           if (path === "/config" && post) {
+            const voiceBefore = JSON.stringify(hub.getConfig().voice);
             config = saveConfig(body);
             configProblem = undefined;
             hub.setConfig(config);
             remote.apply(config);
+            // Restarting the speech service reloads its model, so only a change to its own settings does.
+            if (JSON.stringify(config.voice) !== voiceBefore) void jarvis.apply().catch(() => {});
             return json(config);
           }
           if (path === "/budget" && post) {
@@ -626,6 +676,11 @@ function serve(): void {
           if (path === "/power/relay/test" && post) return json({ message: await power.testRelay() });
           if (path === "/power/fix" && post) return json({ script: await power.fix() });
           // ---- end of sleep and wake ----
+          // ---- Jarvis (voice) ----
+          if (path === "/voice" && !post) return json(jarvis.status());
+          if (path === "/voice/mics" && !post) return json(await jarvis.mics());
+          if (path.startsWith("/voice/") && post) return json(await voiceRoute(path, body));
+          // ---- end Jarvis (voice) ----
           if (path === "/stop-all" && post) return json({ cancelled: await hub.cancelAll() });
           if (path === "/tasks" && !post) return json(hub.list());
           if (path === "/tasks" && post) return json(hub.create(body));
@@ -717,6 +772,8 @@ function serve(): void {
   insights.start();
   scheduler.start();
   remote.apply(config);
+  // Jarvis starts only when it is turned on and installed; a failure is shown in the app, never fatal.
+  void jarvis.apply().catch((err) => console.error(`[${stamp()}] voice could not start:`, err));
   console.log(`[${stamp()}] switchyard ${VERSION} listening on 127.0.0.1:${server.port} (pid ${process.pid})${configProblem ? ` - ${configProblem}` : ""}`);
   // Only the holder of the lock may run. A daemon that finds another one's name on it was taken
   // over from (it did not answer in time, or an update replaced it) and ends itself, so there

@@ -58,3 +58,21 @@ export function demoState(real: any): any {
     ],
   };
 }
+
+/** Jarvis as the sidebar and Settings show it: "listening" (the default), "ask" (waiting for a yes) or "off". */
+export function demoVoice(mode = "listening"): any {
+  const now = Date.now();
+  const base = {
+    enabled: mode !== "off", muted: false, mode: "wake", installed: true, problem: null, error: null, device: "cuda", compute: "int8_float16",
+    model: "large-v3-turbo", mic: "Microphone (USB Audio)", gpuNote: null, tts: "piper", partial: null, restarts: 0,
+    install: { state: "idle", step: "", progress: null, message: "" }, dir: "C:\\Users\\you\\.switchyard\\voice",
+  };
+  if (mode === "off") return { ...base, state: "off" };
+  if (mode === "ask") {
+    return { ...base, state: "listening", mode: "followup", heard: { text: "спри експорта на фактурите", lang: "bg", at: now - 4000 },
+      reply: { text: "Да спра ли задачата „Add CSV export to invoices“?", lang: "bg", at: now - 2500, action: "stop_task" },
+      pending: { question: "Да спра ли задачата „Add CSV export to invoices“?", action: "stop_task", expiresAt: now + 25_000 } };
+  }
+  return { ...base, state: "listening", heard: { text: "какво работи в момента?", lang: "bg", at: now - 9000 },
+    reply: { text: "Работят три задачи: експортът на фактури чака одобрение, бутонът за експорт и прегледът му вървят.", lang: "bg", at: now - 6000, action: "none" }, pending: null };
+}

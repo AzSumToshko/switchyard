@@ -1,0 +1,350 @@
+import "./home";
+import { describe, expect, test } from "bun:test";
+import { join } from "node:path";
+import * as config from "../src/config";
+import {
+  Jarvis, Supervisor, confirmation, findProject, knownProjects, lineReader, normaliseReply, parseEvent, routeAction, summarize,
+  type ApiCall, type BrainReply, type ServiceHandle, type Spawner, type VoiceEvent,
+} from "../src/jarvis";
+
+const FAKE = join(import.meta.dir, "fake-voice.ts");
+
+/** Starts tests/fake-voice.ts the way the daemon starts the real service. */
+function fakeProcess(mode: string): Spawner {
+  return (onLine, onError) => {
+    const child = Bun.spawn([process.execPath, FAKE, mode], { stdin: "pipe", stdout: "pipe", stderr: "pipe" });
+    const pump = async (stream: ReadableStream<Uint8Array>, each: (line: string) => void) => {
+      const reader = lineReader(each);
+      for await (const chunk of stream) reader.push(chunk);
+      reader.end();
+    };
+    void pump(child.stdout, onLine);
+    void pump(child.stderr, onError);
+    return { pid: child.pid, write: (line) => { child.stdin.write(`${line}\n`); void child.stdin.flush(); }, kill: () => child.kill(), exited: child.exited };
+  };
+}
+
+const until = async (check: () => boolean, ms = 5000) => {
+  const end = Date.now() + ms;
+  while (!check()) {
+    if (Date.now() > end) throw new Error("timed out");
+    await Bun.sleep(10);
+  }
+};
+
+describe("the speech service's protocol", () => {
+  test("reads each kind of event and keeps only known fields", () => {
+    expect(parseEvent('{"event":"final","text":" Какво работи? ","lang":"bg","ms":412,"audio_ms":2900,"extra":1}')).toEqual({ event: "final", text: "Какво работи?", lang: "bg", ms: 412, audio_ms: 2900 });
+    expect(parseEvent('{"event":"listening","mode":"followup"}')).toEqual({ event: "listening", mode: "followup" });
+    expect(parseEvent('{"event":"error","message":"no mic","fatal":true}')).toEqual({ event: "error", message: "no mic", fatal: true });
+    expect(parseEvent('{"event":"ready","device":"cuda","compute":"int8_float16","model":"large-v3-turbo","mic":"Mic","tts":"piper","load_ms":9000}')).toMatchObject({ event: "ready", device: "cuda", gpu_note: null, muted: false });
+    // An unknown language is not passed on as one.
+    expect(parseEvent('{"event":"final","text":"hi","lang":"ru"}')).toMatchObject({ lang: "en" });
+  });
+
+  test("ignores what is not an event", () => {
+    for (const line of ["Loading model...", "{not json", "[]", "null", '{"event":"dance"}', '{"event":"listening","mode":"sleep"}', '{"event":"final","text":"   "}', '{"text":"no event"}']) {
+      expect(parseEvent(line)).toBeNull();
+    }
+  });
+
+  test("splits a stream into lines, even inside a multi-byte character", () => {
+    const lines: string[] = [];
+    const reader = lineReader((line) => lines.push(line));
+    const bytes = Buffer.from('{"event":"wake","text":"Джарвис"}\r\n\n{"event":"muted"}\n{"event":"unmuted","mic":"Mic"}');
+    for (let i = 0; i < bytes.length; i += 3) reader.push(bytes.subarray(i, i + 3));
+    reader.end();
+    expect(lines).toEqual(['{"event":"wake","text":"Джарвис"}', '{"event":"muted"}', '{"event":"unmuted","mic":"Mic"}']);
+  });
+});
+
+describe("supervising the speech service", () => {
+  test("starts it, hears its events, and stops it cleanly", async () => {
+    const events: VoiceEvent[] = [];
+    const supervisor = new Supervisor(fakeProcess("junk"), (event) => events.push(event));
+    supervisor.start();
+    await until(() => events.some((e) => e.event === "listening"));
+    // Lines that were not events were skipped; the Cyrillic one split mid-character arrived whole.
+    expect(events.map((e) => e.event)).toEqual(["final", "ready", "listening"]);
+    expect(events[0]).toMatchObject({ text: "Джарвис, какво работи?" });
+    expect(supervisor.send({ cmd: "speak", text: "Здравей", lang: "bg" })).toBe(true);
+    await until(() => events.some((e) => e.event === "spoken"));
+    await supervisor.stop();
+    expect(supervisor.running).toBe(false);
+    expect(supervisor.restarts).toBe(0);
+    expect(supervisor.send({ cmd: "mute" })).toBe(false);
+  });
+
+  test("restarts a crashing service with a pause that doubles", async () => {
+    const waits: number[] = [];
+    const supervisor = new Supervisor(fakeProcess("crash"), () => {}, (_code, again, inMs) => { if (again) waits.push(inMs); }, { minBackoffMs: 20, maxBackoffMs: 80 });
+    supervisor.start();
+    await until(() => waits.length >= 4, 15_000);
+    await supervisor.stop();
+    expect(waits.slice(0, 4)).toEqual([20, 40, 80, 80]);
+    const restarts = supervisor.restarts;
+    await Bun.sleep(200);
+    expect(supervisor.restarts).toBe(restarts); // stopped means stopped
+  }, 30_000);
+
+  test("does not keep restarting after a fatal error", async () => {
+    const exits: boolean[] = [];
+    const supervisor = new Supervisor(fakeProcess("fatal"), () => {}, (_code, again) => exits.push(again), { minBackoffMs: 10 });
+    supervisor.start();
+    await until(() => exits.length > 0);
+    await Bun.sleep(100);
+    expect(exits).toEqual([false]);
+    expect(supervisor.gaveUp).toBe(true);
+    expect(supervisor.lastError).toContain("not downloaded");
+  });
+
+  test("a spawner that throws is retried, not fatal to the caller", async () => {
+    let tries = 0;
+    const supervisor = new Supervisor(() => { tries++; throw new Error("python missing"); }, () => {}, undefined, { minBackoffMs: 10, maxBackoffMs: 20 });
+    supervisor.start();
+    await until(() => tries >= 3);
+    await supervisor.stop();
+    expect(supervisor.lastError).toBe("python missing");
+  });
+});
+
+describe("understanding answers and routing actions", () => {
+  test("tells yes from no in both languages", () => {
+    for (const yes of ["Да", "да, спри я", "Давай!", "Yes please", "go ahead", "Jarvis, yes", "Джарвис, да."]) expect(confirmation(yes)).toBe("yes");
+    for (const no of ["Не", "не, остави", "Недей.", "No", "never mind", "Cancel that"]) expect(confirmation(no)).toBe("no");
+    for (const other of ["Какво работи?", "дай ми статуса", "yesterday's task", "nobody knows"]) expect(confirmation(other)).toBeNull();
+  });
+
+  const recorder = (answers: Record<string, { status: number; data: any }> = {}) => {
+    const calls: { method: string; path: string; body: any }[] = [];
+    const call: ApiCall = async (method, path, body) => {
+      calls.push({ method, path, body });
+      return answers[path] ?? { status: 200, data: { ok: true } };
+    };
+    return { calls, call };
+  };
+  const projects = [{ name: "storefront", path: "C:\\work\\storefront" }, { name: "billing-api", path: "C:\\work\\billing-api" }];
+  const reply = (over: Partial<BrainReply>): BrainReply => ({ say: "", action: "none", ...over });
+
+  test("stopping waits for a yes, then calls the API", async () => {
+    const { calls, call } = recorder();
+    expect(await routeAction(reply({ action: "stop_task", task_id: "t1" }), "bg", call, projects)).toEqual({ confirm: true });
+    expect(calls).toEqual([]);
+    expect(await routeAction(reply({ action: "stop_task", task_id: "t1" }), "bg", call, projects, true)).toEqual({ say: "Спрях я." });
+    expect(calls).toEqual([{ method: "POST", path: "/tasks/t1/cancel", body: {} }]);
+  });
+
+  test("an endpoint this version does not have is said plainly", async () => {
+    const { call } = recorder({ "/power/sleep": { status: 404, data: { error: "not found" } }, "/live/stop": { status: 404, data: { error: "not found" } } });
+    expect(await routeAction(reply({ action: "sleep" }), "en", call, projects, true)).toEqual({ say: "That is not available in this version of Switchyard.", replace: true });
+    expect(await routeAction(reply({ action: "stop_live", live_id: "claude:s1" }), "bg", call, projects, true)).toMatchObject({ replace: true, say: expect.stringContaining("не е достъпно") });
+  });
+
+  test("delegating needs a project it can find", async () => {
+    const { calls, call } = recorder();
+    expect(await routeAction(reply({ action: "delegate", prompt: "Fix the flaky cart test", project: "Storefront", agent: "claude" }), "en", call, projects)).toEqual({});
+    expect(calls[0]).toEqual({ method: "POST", path: "/tasks", body: { prompt: "Fix the flaky cart test", cwd: "C:\\work\\storefront", manager: "you", agent: "claude" } });
+    expect(await routeAction(reply({ action: "delegate", prompt: "x", project: "nowhere" }), "bg", call, projects)).toEqual({ say: "В кой проект да я пусна?", replace: true });
+    // An agent name that is not one of ours is left to routing.
+    await routeAction(reply({ action: "delegate", prompt: "x", project: "billing", agent: "gemini" }), "en", call, projects);
+    expect(calls.at(-1)!.body.agent).toBeUndefined();
+  });
+
+  test("a refused request says why", async () => {
+    const { call } = recorder({ "/tasks/t9/message": { status: 400, data: { error: "That task has finished." } } });
+    expect(await routeAction(reply({ action: "message_task", task_id: "t9", message: "also add tests" }), "en", call, projects)).toEqual({ say: "That did not work: That task has finished.", replace: true });
+  });
+
+  test("the brain's answer is cleaned before use", () => {
+    expect(normaliseReply({ say: "  Hi  ", action: "format_disk", agent: "Claude" })).toMatchObject({ say: "Hi", action: "none", agent: "claude" });
+    expect(normaliseReply(null)).toMatchObject({ say: "", action: "none" });
+  });
+
+  test("projects are found by name, loosely but not ambiguously", () => {
+    expect(findProject("STOREFRONT", projects)?.path).toBe("C:\\work\\storefront");
+    expect(findProject("billing", projects)?.name).toBe("billing-api");
+    expect(findProject("a", projects)).toBeUndefined();
+    expect(findProject(undefined, projects)).toBeUndefined();
+  });
+});
+
+describe("what the brain is told", () => {
+  const now = Date.now();
+  const state = {
+    tasks: [
+      { id: "d1", title: "Add CSV export", agent: "claude", status: "needs_approval", projectName: "billing-api", projectRoot: "C:\\work\\billing-api", createdAt: now - 600_000 },
+      { id: "d6", title: "Fix the flaky cart test", agent: "codex", status: "done", projectName: "storefront", projectRoot: "C:\\work\\storefront", endedAt: now - 120_000 },
+    ],
+    live: [{ id: "claude:s1", provider: "claude", kind: "session", title: "Checkout rewrite", state: "working", projectName: "storefront", project: "C:\\work\\storefront" }],
+    usage: [{ provider: "claude", windows: [{ label: "Session (5h)", used: 0.91, resetsAt: now + 3_600_000 }] }],
+    agents: [{ id: "claude", enabled: true, available: true }, { id: "cursor", enabled: true, available: false }],
+  };
+
+  test("a short summary with the ids it may act on", () => {
+    const projects = knownProjects(state, [{ name: "docs", path: "C:\\work\\docs" }]);
+    expect(projects.map((p) => p.name)).toEqual(["docs", "storefront", "billing-api"]);
+    const text = summarize(state, projects, now);
+    expect(text).toContain('id d1: "Add CSV export" by claude, waiting for the user\'s approval, project billing-api, for 10 min');
+    expect(text).toContain('id d6: "Fix the flaky cart test" by codex, done 2 min ago');
+    expect(text).toContain('live_id claude:s1: claude, "Checkout rewrite", working');
+    expect(text).toContain("claude limits: Session (5h) 91% used, resets in 60 min.");
+    expect(text).toContain("Agents: claude, cursor (not installed).");
+    expect(text).toContain("Known projects: docs, storefront, billing-api.");
+  });
+
+  test("an empty state is said as such", () => {
+    expect(summarize({}, [])).toBe("No Switchyard task is running.");
+  });
+});
+
+describe("Jarvis end to end, with a fake service and a fake brain", () => {
+  const voice = (over: Partial<config.VoiceConfig> = {}): config.VoiceConfig => ({ ...config.loadConfig().voice!, enabled: true, ...over });
+
+  function harness(brain: (prompt: string, system: string) => BrainReply, answers: Record<string, { status: number; data: any }> = {}) {
+    const sent: any[] = [];
+    const calls: { method: string; path: string; body: any }[] = [];
+    const notes: string[] = [];
+    let emit: (event: object) => void = () => {};
+    const prompts: { prompt: string; system: string }[] = [];
+    const jarvis = new Jarvis({
+      config: () => voice(),
+      call: async (method, path, body) => {
+        calls.push({ method, path, body });
+        if (path === "/state") return { status: 200, data: { tasks: [{ id: "t1", title: "Invoice export", agent: "codex", status: "running", projectName: "billing-api", projectRoot: "C:\\work\\billing-api" }] } };
+        if (path === "/projects") return { status: 200, data: [] };
+        return answers[path] ?? { status: 200, data: { ok: true } };
+      },
+      ask: async (prompt, system) => {
+        prompts.push({ prompt, system });
+        return brain(prompt, system);
+      },
+      notify: (_title, body) => notes.push(body),
+      spawn: () => (onLine) => {
+        emit = (event) => onLine(JSON.stringify(event));
+        let done!: (code: number) => void;
+        const handle: ServiceHandle = {
+          write: (line) => {
+            const msg = JSON.parse(line);
+            sent.push(msg);
+            if (msg.cmd === "shutdown") done(0);
+          },
+          kill: () => done(1),
+          exited: new Promise((resolve) => (done = resolve)),
+        };
+        queueMicrotask(() => emit({ event: "ready", device: "cuda", compute: "int8_float16", model: "large-v3-turbo", mic: "Mic", tts: "piper", load_ms: 1 }));
+        return handle;
+      },
+    });
+    return { jarvis, sent, calls, notes, prompts, say: (text: string, lang = "bg") => emit({ event: "final", text, lang, ms: 300, audio_ms: 2000 }) };
+  }
+
+  test("answers a question in the language it was asked in", async () => {
+    const h = harness((prompt) => ({ say: prompt.includes("Invoice export") ? "Работи една задача: експортът на фактури." : "?", action: "none" }));
+    await h.jarvis.apply();
+    await until(() => h.jarvis.state === "listening");
+    h.say("какво работи в момента?");
+    await until(() => h.sent.some((m) => m.cmd === "speak"));
+    expect(h.prompts[0]!.system).toContain("Ти си Джарвис");
+    expect(h.prompts[0]!.prompt).toContain('The user just said (in Bulgarian): "какво работи в момента?"');
+    expect(h.sent.find((m) => m.cmd === "speak")).toEqual({ cmd: "speak", text: "Работи една задача: експортът на фактури.", lang: "bg" });
+    expect(h.notes).toEqual(["Работи една задача: експортът на фактури."]);
+    expect(h.jarvis.status().reply?.text).toBe("Работи една задача: експортът на фактури.");
+    await h.jarvis.stop();
+  });
+
+  test("asks before stopping, and stops on a spoken yes", async () => {
+    const h = harness(() => ({ say: "Да спра ли експорта на фактури?", action: "stop_task", task_id: "t1" }));
+    await h.jarvis.apply();
+    await until(() => h.jarvis.state === "listening");
+    h.say("спри експорта");
+    await until(() => h.jarvis.status().pending !== null);
+    // The question keeps the microphone open longer for the answer.
+    expect(h.sent.at(-1)).toEqual({ cmd: "speak", text: "Да спра ли експорта на фактури?", lang: "bg", listen: 12 });
+    expect(h.calls.some((c) => c.path.endsWith("/cancel"))).toBe(false);
+    h.say("Да.");
+    await until(() => h.calls.some((c) => c.path === "/tasks/t1/cancel"));
+    await until(() => h.sent.at(-1)?.text === "Спрях я.");
+    expect(h.prompts.length).toBe(1); // the yes was understood without asking the brain again
+    expect(h.jarvis.status().pending).toBeNull();
+    await h.jarvis.stop();
+  });
+
+  test("a no, or an on-screen cancel, stops nothing", async () => {
+    const h = harness(() => ({ say: "Put the computer to sleep?", action: "sleep" }));
+    await h.jarvis.apply();
+    await until(() => h.jarvis.state === "listening");
+    h.say("go to sleep", "en");
+    await until(() => h.jarvis.status().pending !== null);
+    h.say("no", "en");
+    await until(() => h.sent.at(-1)?.text === "Okay, I won't.");
+    h.say("sleep now", "en");
+    await until(() => h.jarvis.status().pending !== null);
+    await h.jarvis.confirm(false);
+    expect(h.calls.some((c) => c.path === "/power/sleep")).toBe(false);
+    await h.jarvis.stop();
+  });
+
+  test("an on-screen yes for sleep on a daemon without it says so", async () => {
+    const h = harness(() => ({ say: "Put the computer to sleep?", action: "sleep" }), { "/power/sleep": { status: 404, data: { error: "not found" } } });
+    await h.jarvis.apply();
+    await until(() => h.jarvis.state === "listening");
+    h.say("sleep", "en");
+    await until(() => h.jarvis.status().pending !== null);
+    await h.jarvis.confirm(true);
+    expect(h.calls.at(-1)?.path).toBe("/power/sleep");
+    expect(h.sent.at(-1)?.text).toBe("That is not available in this version of Switchyard.");
+    await h.jarvis.stop();
+  });
+
+  test("remembers the last few exchanges for follow-ups", async () => {
+    let n = 0;
+    const h = harness(() => ({ say: `answer ${++n}`, action: "none" }));
+    await h.jarvis.apply();
+    await until(() => h.jarvis.state === "listening");
+    h.say("what is running?", "en");
+    await until(() => n === 1);
+    h.say("and the other one?", "en");
+    await until(() => n === 2);
+    expect(h.prompts[1]!.prompt).toContain("User: what is running?\nJarvis: answer 1");
+    await h.jarvis.stop();
+  });
+
+  test("a brain that fails is reported, and Jarvis keeps listening", async () => {
+    const h = harness(() => { throw new Error("not signed in"); });
+    await h.jarvis.apply();
+    await until(() => h.jarvis.state === "listening");
+    h.say("hello", "en");
+    await until(() => h.sent.some((m) => m.cmd === "speak"));
+    expect(h.sent.find((m) => m.cmd === "speak").text).toBe("I could not reach Claude: not signed in");
+    expect(h.jarvis.state).toBe("listening");
+    await h.jarvis.stop();
+  });
+
+  test("mute and push-to-talk go to the service", async () => {
+    const h = harness(() => ({ say: "", action: "none" }));
+    await h.jarvis.apply();
+    await until(() => h.jarvis.state === "listening");
+    expect(h.jarvis.setMuted(true)).toBe(true);
+    expect(h.jarvis.state).toBe("muted");
+    expect(h.jarvis.pushToTalk(true)).toBe(true);
+    expect(h.sent.map((m) => m.cmd)).toEqual(["mute", "ptt_start"]);
+    await h.jarvis.stop();
+  });
+});
+
+describe("voice settings", () => {
+  test("default off, and saved and loaded with the rest", () => {
+    const loaded = config.loadConfig();
+    expect(loaded.voice).toMatchObject({ enabled: false, wake_word: "jarvis", model: "large-v3-turbo", tts: "piper", languages: ["bg", "en"], brain_model: "haiku" });
+    loaded.voice = { ...loaded.voice!, enabled: true, tts: "edge", languages: ["en"], followup_seconds: 0 };
+    const saved = config.saveConfig(loaded);
+    expect(saved.voice).toMatchObject({ enabled: true, tts: "edge", languages: ["en"], followup_seconds: 0 });
+    expect(config.loadConfig()).toEqual(saved);
+  });
+
+  test("unknown values fall back to the defaults", () => {
+    const defaults = config.loadConfig().voice!;
+    const v = config.voiceConfig({ model: "huge", device: "tpu" as any, tts: "robot" as any, languages: ["de"], voice_bg: "x; rm -rf", followup_seconds: -3 }, defaults);
+    expect(v).toMatchObject({ model: defaults.model, device: defaults.device, tts: defaults.tts, languages: defaults.languages, voice_bg: defaults.voice_bg, followup_seconds: defaults.followup_seconds });
+  });
+});

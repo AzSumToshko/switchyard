@@ -1,0 +1,1046 @@
+// Jarvis, the voice assistant.
+//
+// Two halves. The speech service (voice/jarvis_voice.py) runs on this computer: it listens for
+// the wake word, turns the command into text and speaks replies. It is a Python process because
+// the speech models are Python's; this file starts it, restarts it with a growing pause when it
+// fails, and stops it with the daemon. It never takes the daemon down: whatever the service does,
+// the worst outcome is that Jarvis shows "failed".
+//
+// The brain is Claude Code run headless (`claude -p`) with a fast model. It gets what was said and
+// a short summary of Switchyard's state, and answers with what to say and, optionally, one action.
+// The actions are carried out here through the daemon's own local API, so Jarvis can do nothing a
+// window could not. Anything that stops work or puts the computer to sleep is only done after a
+// spoken or on-screen yes.
+//
+// Privacy: audio stays in the speech service's memory and is never written to disk. What leaves
+// the computer is the text of a command (to Claude) and, when the online voice is chosen, the
+// text of the reply (to Microsoft's speech service).
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { basename, join } from "node:path";
+import { HOME, type VoiceConfig } from "./config";
+import { guard, release } from "./procguard";
+import SERVICE from "../voice/jarvis_voice.py" with { type: "text" };
+import PYPROJECT from "../voice/pyproject.toml" with { type: "text" };
+import LOCK from "../voice/uv.lock" with { type: "text" };
+
+export const VOICE_DIR = join(HOME, "voice");
+const APP_DIR = join(VOICE_DIR, "app");
+const VENV_DIR = join(VOICE_DIR, "venv");
+export const MODELS_DIR = join(VOICE_DIR, "models");
+const INSTALLED_PATH = join(VOICE_DIR, "installed.json");
+const PYTHON = process.platform === "win32" ? join(VENV_DIR, "Scripts", "python.exe") : join(VENV_DIR, "bin", "python");
+const lockHash = () => createHash("sha256").update(String(LOCK)).digest("hex").slice(0, 16);
+
+// ---------------------------------------------------------------- the protocol
+
+export type ListenMode = "wake" | "command" | "followup" | "ptt";
+
+/** What the speech service reports, one JSON object per line on its stdout. */
+export type VoiceEvent =
+  | { event: "ready"; device: string; compute: string; model: string; mic: string; tts: string; load_ms: number; gpu_note: string | null; muted: boolean }
+  | { event: "listening"; mode: ListenMode }
+  | { event: "wake"; text: string }
+  | { event: "partial"; text: string }
+  | { event: "final"; text: string; lang: string; ms: number; audio_ms: number }
+  | { event: "heard"; text: string; lang: string }
+  | { event: "speaking"; text: string }
+  | { event: "spoken"; engine: string }
+  | { event: "muted" }
+  | { event: "unmuted"; mic: string }
+  | { event: "progress"; stage: string; model: string; done: number; total: number; finished: boolean; size: number }
+  | { event: "gpu"; devices: number; problem: string | null }
+  | { event: "mics"; devices: { index: number; name: string; default: boolean }[] }
+  | { event: "error"; message: string; fatal: boolean }
+  | { event: "log"; message: string };
+
+const MODES: ListenMode[] = ["wake", "command", "followup", "ptt"];
+
+/**
+ * Reads one line from the service. Anything that is not a known event (a stray print from a
+ * library, a half-written line) is ignored rather than trusted: null.
+ */
+export function parseEvent(line: string): VoiceEvent | null {
+  let raw: any;
+  try {
+    raw = JSON.parse(line.trim());
+  } catch {
+    return null;
+  }
+  if (!raw || typeof raw !== "object" || typeof raw.event !== "string") return null;
+  const str = (value: unknown, max = 2000) => (typeof value === "string" ? value.slice(0, max) : "");
+  const num = (value: unknown) => (typeof value === "number" && Number.isFinite(value) ? value : 0);
+  switch (raw.event) {
+    case "ready":
+      return { event: "ready", device: str(raw.device, 20), compute: str(raw.compute, 40), model: str(raw.model, 60), mic: str(raw.mic, 200), tts: str(raw.tts, 20), load_ms: num(raw.load_ms), gpu_note: typeof raw.gpu_note === "string" ? raw.gpu_note.slice(0, 400) : null, muted: raw.muted === true };
+    case "listening":
+      return MODES.includes(raw.mode) ? { event: "listening", mode: raw.mode } : null;
+    case "wake":
+    case "partial":
+    case "speaking":
+      return { event: raw.event, text: str(raw.text) };
+    case "final":
+    case "heard": {
+      const text = str(raw.text).trim();
+      if (raw.event === "final" && !text) return null;
+      const lang = raw.lang === "bg" ? "bg" : "en";
+      return raw.event === "final" ? { event: "final", text, lang, ms: num(raw.ms), audio_ms: num(raw.audio_ms) } : { event: "heard", text, lang };
+    }
+    case "spoken":
+      return { event: "spoken", engine: str(raw.engine, 20) };
+    case "muted":
+      return { event: "muted" };
+    case "unmuted":
+      return { event: "unmuted", mic: str(raw.mic, 200) };
+    case "progress":
+      return { event: "progress", stage: str(raw.stage, 20), model: str(raw.model, 80), done: num(raw.done), total: num(raw.total), finished: raw.finished === true, size: num(raw.size) };
+    case "gpu":
+      return { event: "gpu", devices: num(raw.devices), problem: typeof raw.problem === "string" ? raw.problem : null };
+    case "mics":
+      return { event: "mics", devices: Array.isArray(raw.devices) ? raw.devices.map((d: any) => ({ index: num(d?.index), name: str(d?.name, 200), default: d?.default === true })) : [] };
+    case "error":
+      return { event: "error", message: str(raw.message, 600) || "unknown error", fatal: raw.fatal === true };
+    case "log":
+      return { event: "log", message: str(raw.message, 600) };
+  }
+  return null;
+}
+
+/** Splits a byte stream into lines, keeping a multi-byte character that spans two reads intact. */
+export function lineReader(onLine: (line: string) => void): { push(chunk: Uint8Array): void; end(): void } {
+  const decoder = new TextDecoder();
+  let rest = "";
+  return {
+    push(chunk) {
+      rest += decoder.decode(chunk, { stream: true });
+      let at: number;
+      while ((at = rest.indexOf("\n")) >= 0) {
+        const line = rest.slice(0, at).replace(/\r$/, "");
+        rest = rest.slice(at + 1);
+        if (line.trim()) onLine(line);
+      }
+      // A line with no end in sight is not a protocol line; do not let it grow without bound.
+      if (rest.length > 1_000_000) rest = "";
+    },
+    end() {
+      rest += decoder.decode();
+      if (rest.trim()) onLine(rest);
+      rest = "";
+    },
+  };
+}
+
+// ---------------------------------------------------------------- supervision
+
+/** A running service, as the supervisor sees it. */
+export interface ServiceHandle {
+  pid?: number;
+  write(line: string): void;
+  kill(): void;
+  exited: Promise<number>;
+}
+
+/** Starts the service; lines from stdout and stderr go to the two callbacks. */
+export type Spawner = (onLine: (line: string) => void, onError: (line: string) => void) => ServiceHandle;
+
+export interface SupervisorOptions {
+  minBackoffMs: number;
+  maxBackoffMs: number;
+  /** A service that ran at least this long before failing starts again after the shortest pause. */
+  stableMs: number;
+  /** How long a service asked to stop gets before it is ended. */
+  stopGraceMs: number;
+}
+
+/**
+ * Keeps one service process running while it is wanted. A crash is followed by a pause that
+ * doubles each time (1 s, 2 s, 4 s ... up to a minute) and goes back to the shortest once the
+ * service has stayed up for a while. A fatal error (no model, no microphone) is not retried until
+ * start() is called again: trying once a minute would not fix it.
+ */
+export class Supervisor {
+  wanted = false;
+  restarts = 0;
+  lastError: string | undefined;
+  /** The service reported something it cannot get past by restarting. */
+  gaveUp = false;
+  private handle: ServiceHandle | undefined;
+  private startedAt = 0;
+  private backoff: number;
+  private timer: ReturnType<typeof setTimeout> | undefined;
+  private readonly opts: SupervisorOptions;
+
+  constructor(private readonly spawn: Spawner, private readonly onEvent: (event: VoiceEvent) => void, private readonly onExit: (code: number, willRestart: boolean, inMs: number) => void = () => {}, opts: Partial<SupervisorOptions> = {}) {
+    this.opts = { minBackoffMs: 1000, maxBackoffMs: 60_000, stableMs: 60_000, stopGraceMs: 3000, ...opts };
+    this.backoff = this.opts.minBackoffMs;
+  }
+
+  get running(): boolean {
+    return this.handle !== undefined;
+  }
+
+  get pid(): number | undefined {
+    return this.handle?.pid;
+  }
+
+  start(): void {
+    this.wanted = true;
+    this.gaveUp = false;
+    if (this.handle || this.timer) return;
+    this.launch();
+  }
+
+  /** Asks the service to stop, and ends it if it has not after a few seconds. */
+  async stop(): Promise<void> {
+    this.wanted = false;
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = undefined;
+    const handle = this.handle;
+    if (!handle) return;
+    try {
+      handle.write(JSON.stringify({ cmd: "shutdown" }));
+    } catch {
+      // already gone
+    }
+    const ended = await Promise.race([handle.exited.then(() => true), new Promise<boolean>((resolve) => setTimeout(() => resolve(false), this.opts.stopGraceMs))]);
+    if (!ended) handle.kill();
+  }
+
+  /** For a daemon that is exiting now: no waiting, the service is ended at once. */
+  halt(): void {
+    this.wanted = false;
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = undefined;
+    const handle = this.handle;
+    this.handle = undefined;
+    if (!handle) return;
+    try {
+      handle.write(JSON.stringify({ cmd: "shutdown" }));
+    } catch {
+      // already gone
+    }
+    handle.kill();
+  }
+
+  /** Sends a command; false when no service is running to take it. */
+  send(command: Record<string, unknown>): boolean {
+    if (!this.handle) return false;
+    try {
+      this.handle.write(JSON.stringify(command));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  private launch(): void {
+    this.timer = undefined;
+    if (!this.wanted) return;
+    let handle: ServiceHandle;
+    try {
+      handle = this.spawn((line) => this.line(line), (line) => this.stderr(line));
+    } catch (err) {
+      this.lastError = (err as Error).message;
+      this.onEvent({ event: "error", message: this.lastError, fatal: false });
+      this.scheduleRestart(-1);
+      return;
+    }
+    this.handle = handle;
+    this.startedAt = Date.now();
+    void handle.exited.then((code) => {
+      if (this.handle !== handle) return;
+      this.handle = undefined;
+      this.scheduleRestart(code);
+    });
+  }
+
+  private scheduleRestart(code: number): void {
+    if (!this.wanted || this.gaveUp) {
+      this.onExit(code, false, 0);
+      return;
+    }
+    if (this.startedAt && Date.now() - this.startedAt >= this.opts.stableMs) this.backoff = this.opts.minBackoffMs;
+    const wait = this.backoff;
+    this.backoff = Math.min(this.backoff * 2, this.opts.maxBackoffMs);
+    this.restarts++;
+    this.onExit(code, true, wait);
+    this.timer = setTimeout(() => this.launch(), wait);
+  }
+
+  private line(line: string): void {
+    const event = parseEvent(line);
+    if (!event) return;
+    if (event.event === "error") {
+      this.lastError = event.message;
+      if (event.fatal) this.gaveUp = true;
+    }
+    if (event.event === "ready") this.lastError = undefined;
+    this.onEvent(event);
+  }
+
+  private stderrTail: string[] = [];
+  private stderr(line: string): void {
+    this.stderrTail = [...this.stderrTail, line].slice(-20);
+  }
+
+  /** The last lines the service wrote to stderr, for when it fails without saying why. */
+  get errorTail(): string[] {
+    return this.stderrTail;
+  }
+}
+
+// ---------------------------------------------------------------- installing
+
+export interface InstallStatus {
+  state: "idle" | "running" | "done" | "failed";
+  step: string;
+  /** 0..1 while a model downloads. */
+  progress: number | null;
+  message: string;
+  startedAt?: number;
+  endedAt?: number;
+}
+
+interface Installed {
+  at: number;
+  lock: string;
+  cuda: boolean;
+}
+
+function readInstalled(): Installed | undefined {
+  try {
+    return JSON.parse(readFileSync(INSTALLED_PATH, "utf8")) as Installed;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Why the voice cannot start yet, or null when it is ready. */
+export function installProblem(config: VoiceConfig): string | null {
+  const installed = readInstalled();
+  if (!installed || !existsSync(PYTHON)) return "Voice is not installed yet.";
+  if (installed.lock !== lockHash()) return "This version of Switchyard needs a newer speech service. Install voice again.";
+  if (!existsSync(join(MODELS_DIR, config.model, "model.bin"))) return `The speech model ${config.model} is not downloaded yet. Install voice to get it.`;
+  return null;
+}
+
+/** uv sets up Python and the packages. It is a single program, and needed only for installing. */
+function findUv(): string | undefined {
+  const found = Bun.which("uv");
+  if (found) return found;
+  const exe = process.platform === "win32" ? "uv.exe" : "uv";
+  return [join(homedir(), ".local", "bin", exe), join(homedir(), ".cargo", "bin", exe)].find((path) => existsSync(path));
+}
+
+/** The service's files, written next to its environment. Rewritten when this daemon carries a different version. */
+export function writeServiceFiles(): string {
+  mkdirSync(APP_DIR, { recursive: true });
+  const files: [string, string][] = [["jarvis_voice.py", String(SERVICE)], ["pyproject.toml", String(PYPROJECT)], ["uv.lock", String(LOCK)]];
+  for (const [name, text] of files) {
+    const path = join(APP_DIR, name);
+    const current = existsSync(path) ? readFileSync(path, "utf8") : undefined;
+    if (current !== text) writeFileSync(path, text);
+  }
+  return join(APP_DIR, "jarvis_voice.py");
+}
+
+async function run(argv: string[], env: Record<string, string>, onLine: (line: string) => void, cwd = APP_DIR): Promise<{ code: number; tail: string[] }> {
+  const child = Bun.spawn(argv, { cwd, env: { ...process.env, ...env }, stdout: "pipe", stderr: "pipe", stdin: "ignore", windowsHide: true });
+  guard(child.pid, "voice install");
+  const tail: string[] = [];
+  const keep = (line: string) => { tail.push(line); if (tail.length > 30) tail.shift(); };
+  const pump = async (stream: ReadableStream<Uint8Array>, each: (line: string) => void) => {
+    const reader = lineReader(each);
+    for await (const chunk of stream) reader.push(chunk);
+    reader.end();
+  };
+  await Promise.all([pump(child.stdout, (line) => { keep(line); onLine(line); }), pump(child.stderr, keep)]);
+  const code = await child.exited;
+  release(child.pid);
+  return { code, tail };
+}
+
+/**
+ * Sets the speech service up in ~/.switchyard/voice: a Python environment made by uv from the
+ * lock file this daemon carries, the CUDA libraries when there is an NVIDIA card whose own ones
+ * cannot be found, the speech model and the two offline voices. Running it again repairs or
+ * updates whatever is missing; what is already there is kept.
+ */
+export async function installVoice(config: VoiceConfig, status: InstallStatus, log: (line: string) => void = () => {}): Promise<void> {
+  const step = (name: string, message: string, progress: number | null = null) => Object.assign(status, { step: name, message, progress });
+  Object.assign(status, { state: "running", startedAt: Date.now(), endedAt: undefined });
+  try {
+    const uv = findUv();
+    if (!uv) throw new Error("Installing voice needs uv, which was not found. Install it from https://docs.astral.sh/uv/ and try again.");
+    const script = writeServiceFiles();
+    const env = { UV_PROJECT_ENVIRONMENT: VENV_DIR, PYTHONIOENCODING: "utf-8", UV_PYTHON: "3.12" };
+    step("python", "Setting up Python and the speech packages. The first time this downloads about 300 MB.");
+    let result = await run([uv, "sync", "--frozen", "--no-dev"], env, log);
+    if (result.code !== 0) throw new Error(`Setting up Python failed: ${result.tail.slice(-3).join(" ")}`);
+
+    step("gpu", "Checking the graphics card.");
+    let gpu: VoiceEvent | null = null;
+    await run([PYTHON, script, "--check-gpu"], env, (line) => { gpu = parseEvent(line) ?? gpu; });
+    let cuda = false;
+    const problem = (gpu as { event: string; devices?: number; problem?: string | null } | null);
+    if (problem?.event === "gpu" && (problem.devices ?? 0) > 0 && problem.problem && /dll/i.test(problem.problem)) {
+      step("cuda", "Downloading the CUDA libraries for the graphics card (about 1 GB).");
+      result = await run([uv, "sync", "--frozen", "--no-dev", "--extra", "cuda"], env, log);
+      if (result.code !== 0) throw new Error(`Getting the CUDA libraries failed: ${result.tail.slice(-3).join(" ")}`);
+      cuda = true;
+    }
+
+    step("model", `Downloading the speech model (${config.model}).`, 0);
+    result = await run([PYTHON, script, "--download", "--models-dir", MODELS_DIR, "--model", config.model], { ...env }, (line) => {
+      const event = parseEvent(line);
+      if (event?.event !== "progress") return;
+      if (event.stage === "model" && event.total) step("model", `Downloading the speech model (${config.model}): ${Math.round(event.done / 1_048_576)} of ${Math.round(event.total / 1_048_576)} MB.`, Math.min(1, event.done / event.total));
+      if (event.stage === "voice") step("voices", "Downloading the offline voices.");
+    });
+    if (result.code !== 0) throw new Error(`Downloading the model failed: ${result.tail.slice(-3).join(" ")}`);
+    writeFileSync(INSTALLED_PATH, JSON.stringify({ at: Date.now(), lock: lockHash(), cuda } satisfies Installed, null, 2));
+    Object.assign(status, { state: "done", step: "done", progress: 1, message: "Voice is installed.", endedAt: Date.now() });
+  } catch (err) {
+    Object.assign(status, { state: "failed", message: (err as Error).message, progress: null, endedAt: Date.now() });
+  }
+}
+
+/** Starts the real service with the settings as arguments. */
+export function serviceSpawner(config: VoiceConfig, muted: boolean): Spawner {
+  return (onLine, onError) => {
+    const script = writeServiceFiles();
+    const args = [
+      PYTHON, script, "--models-dir", MODELS_DIR, "--model", config.model, "--device", config.device,
+      "--languages", config.languages.join(","), "--wake", config.wake_word, "--mic", config.mic, "--tts", config.tts,
+      "--voice-bg", config.voice_bg, "--voice-en", config.voice_en, "--followup-seconds", String(config.followup_seconds),
+      ...(muted ? ["--muted"] : []),
+    ];
+    // HF_HUB_OFFLINE: the models are already here; the running service has no reason to go online.
+    const child = Bun.spawn(args, { cwd: APP_DIR, env: { ...process.env, PYTHONIOENCODING: "utf-8", HF_HUB_OFFLINE: "1" }, stdin: "pipe", stdout: "pipe", stderr: "pipe", windowsHide: true });
+    guard(child.pid, "voice");
+    const pump = async (stream: ReadableStream<Uint8Array>, each: (line: string) => void) => {
+      const reader = lineReader(each);
+      try {
+        for await (const chunk of stream) reader.push(chunk);
+      } catch {
+        // the process went away mid-read
+      }
+      reader.end();
+    };
+    void pump(child.stdout, onLine);
+    void pump(child.stderr, onError);
+    return {
+      pid: child.pid,
+      write: (line) => {
+        child.stdin.write(`${line}\n`);
+        void child.stdin.flush();
+      },
+      kill: () => {
+        if (process.platform === "win32") Bun.spawnSync(["taskkill", "/pid", String(child.pid), "/T", "/F"], { windowsHide: true });
+        else child.kill();
+      },
+      exited: child.exited.then((code) => {
+        release(child.pid);
+        return code;
+      }),
+    };
+  };
+}
+
+// ---------------------------------------------------------------- the brain
+
+export type Lang = "bg" | "en";
+export type ActionKind = "none" | "delegate" | "message_task" | "stop_task" | "stop_live" | "stop_all" | "sleep" | "mute";
+const ACTIONS: ActionKind[] = ["none", "delegate", "message_task", "stop_task", "stop_live", "stop_all", "sleep", "mute"];
+/** Actions that stop work or the computer: carried out only after a yes. */
+export const NEEDS_CONFIRMATION: ActionKind[] = ["stop_task", "stop_live", "stop_all", "sleep"];
+
+/** What the brain decided. */
+export interface BrainReply {
+  say: string;
+  action: ActionKind;
+  task_id?: string;
+  live_id?: string;
+  prompt?: string;
+  agent?: string;
+  project?: string;
+  message?: string;
+}
+
+export const BRAIN_SCHEMA = {
+  type: "object",
+  properties: {
+    say: { type: "string", description: "What Jarvis says out loud: one or two short sentences." },
+    action: { type: "string", enum: ACTIONS },
+    task_id: { type: "string" },
+    live_id: { type: "string" },
+    prompt: { type: "string" },
+    agent: { type: "string" },
+    project: { type: "string" },
+    message: { type: "string" },
+  },
+  required: ["say", "action"],
+  additionalProperties: false,
+};
+
+/** The brain's instructions, in the language the user spoke, so it answers in it. */
+export const SYSTEM_PROMPTS: Record<Lang, string> = {
+  en: `You are Jarvis, the voice assistant of Switchyard, an app on this computer that runs coding agents (Claude, Codex, Cursor) on tasks. The user speaks to you and your reply is read aloud, so answer in English, in one or two short sentences of plain speech (under 25 words; say only what was asked): no markdown, no lists, no code, no ids or file paths.
+
+Below the user's words you get the current state of Switchyard. Pick exactly one action:
+- none: just answer. Questions, small talk, and status (what is running, what finished, what waits for approval, how much of a limit is left) are answered from the state.
+- delegate: start a new task. Set prompt to a clear, complete instruction for the coding agent, project to one of the known project names, and agent (claude, codex or cursor) only if the user named one. If you cannot tell which project, use none and ask.
+- message_task: send a follow-up to a Switchyard task. Set task_id and message.
+- stop_task: stop a Switchyard task. Set task_id.
+- stop_live: stop an agent started outside Switchyard. Set live_id.
+- stop_all: stop every Switchyard task.
+- sleep: put the computer to sleep.
+- mute: stop listening until the user turns Jarvis back on in the app.
+
+For stop_task, stop_live, stop_all and sleep, say must be a short question that asks the user to confirm, naming what will be stopped; nothing happens until they say yes. Only use ids that appear in the state. When the request is unclear, ask a short question with action none. Speech recognition makes mistakes, so read generously: "Клод" or "cloud" means Claude, "Кодекс" means Codex.`,
+  bg: `Ти си Джарвис, гласовият асистент на Switchyard – приложение на този компютър, което пуска агенти за програмиране (Claude, Codex, Cursor) да работят по задачи. Потребителят ти говори, а отговорът ти се чете на глас, затова отговаряй на български, с едно-две кратки изречения, както се говори (до 25 думи; казвай само каквото е питано): без markdown, без списъци, без код, без идентификатори и пътища до файлове.
+
+Под думите на потребителя получаваш текущото състояние на Switchyard. Избери точно едно действие (action):
+- none: само отговаряш. Въпроси, разговор и състояние (какво работи, какво е готово, какво чака одобрение, колко остава от лимита) се отговарят от състоянието.
+- delegate: пускаш нова задача. В prompt напиши ясна и пълна инструкция за агента (може на английски), в project – едно от имената на известните проекти, а agent (claude, codex или cursor) – само ако потребителят е назовал агент. Ако не е ясно кой проект, използвай none и попитай.
+- message_task: изпращаш допълнително съобщение до задача в Switchyard. Попълни task_id и message.
+- stop_task: спираш задача в Switchyard. Попълни task_id.
+- stop_live: спираш агент, пуснат извън Switchyard. Попълни live_id.
+- stop_all: спираш всички задачи в Switchyard.
+- sleep: приспиваш компютъра.
+- mute: спираш да слушаш, докато потребителят не те включи отново от приложението.
+
+При stop_task, stop_live, stop_all и sleep в say задай кратък въпрос за потвърждение и кажи какво ще спреш; нищо не се случва, докато потребителят не каже „да“. Използвай само идентификатори от състоянието. Ако не е ясно какво се иска, задай кратък въпрос с действие none. Разпознаването на реч греши, затова тълкувай разумно: „Клод“ или „cloud“ значи Claude, „Кодекс“ значи Codex.`,
+};
+
+/**
+ * Claude Code, headless: no tools, no MCP servers, no settings (so no hooks fire for a voice
+ * command), no saved session, low effort, and the answer as JSON in the brain's schema. About
+ * 3 to 4 seconds, half of which is Claude Code starting.
+ */
+export async function askClaude(prompt: string, system: string, model: string, timeoutMs = 60_000): Promise<BrainReply> {
+  const claude = Bun.which("claude") ?? [join(homedir(), ".local", "bin", "claude.exe"), join(homedir(), ".local", "bin", "claude")].find((path) => existsSync(path));
+  if (!claude) throw new Error("Claude Code was not found, and Jarvis needs it to understand commands.");
+  mkdirSync(VOICE_DIR, { recursive: true });
+  const args = [claude, "-p", "--model", model, "--output-format", "json", "--tools", "", "--strict-mcp-config", "--no-session-persistence", "--disable-slash-commands", "--setting-sources", "", "--effort", "low", "--system-prompt", system, "--json-schema", JSON.stringify(BRAIN_SCHEMA)];
+  // A .cmd shim cannot take these arguments safely through cmd.exe; the real executable can.
+  if (/\.(cmd|bat)$/i.test(claude)) throw new Error("Claude Code is installed as a script shim; install the native build (claude.exe) for Jarvis.");
+  // Run in Jarvis's own folder, so no project's CLAUDE.md is read into a voice command.
+  const child = Bun.spawn(args, { cwd: VOICE_DIR, stdin: new Blob([prompt]), stdout: "pipe", stderr: "pipe", windowsHide: true });
+  guard(child.pid, "jarvis brain");
+  const timer = setTimeout(() => child.kill(), timeoutMs);
+  const [out, err, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
+  clearTimeout(timer);
+  release(child.pid);
+  let parsed: any;
+  try {
+    parsed = JSON.parse(out);
+  } catch {
+    throw new Error(code === 0 ? "Claude's answer could not be read." : `Claude did not answer (${(err || out).trim().split("\n").at(-1)?.slice(0, 200) ?? code}).`);
+  }
+  if (parsed.is_error) throw new Error(String(parsed.result ?? "Claude reported an error.").slice(0, 300));
+  let reply = parsed.structured_output;
+  if (!reply && typeof parsed.result === "string") {
+    try {
+      reply = JSON.parse(parsed.result);
+    } catch {
+      reply = { say: parsed.result, action: "none" };
+    }
+  }
+  return normaliseReply(reply);
+}
+
+export function normaliseReply(raw: any): BrainReply {
+  const str = (value: unknown, max: number) => (typeof value === "string" && value.trim() ? value.trim().slice(0, max) : undefined);
+  const action: ActionKind = ACTIONS.includes(raw?.action) ? raw.action : "none";
+  return {
+    say: str(raw?.say, 600) ?? "",
+    action,
+    task_id: str(raw?.task_id, 80),
+    live_id: str(raw?.live_id, 200),
+    prompt: str(raw?.prompt, 8000),
+    agent: str(raw?.agent, 40)?.toLowerCase(),
+    project: str(raw?.project, 200),
+    message: str(raw?.message, 8000),
+  };
+}
+
+// ---------------------------------------------------------------- what the brain is told
+
+const ago = (ms: number) => (ms < 90_000 ? `${Math.max(1, Math.round(ms / 1000))} s` : ms < 5_400_000 ? `${Math.round(ms / 60_000)} min` : `${Math.round(ms / 3_600_000)} h`);
+
+/** Projects Jarvis can start work in, by name: the profiles, then wherever recent work happened. */
+export function knownProjects(state: any, profiles: { name: string; path: string }[] = []): { name: string; path: string }[] {
+  const out = new Map<string, { name: string; path: string }>();
+  const add = (name: unknown, path: unknown) => {
+    if (typeof path !== "string" || !path) return;
+    const label = typeof name === "string" && name ? name : basename(path);
+    const key = path.toLowerCase();
+    if (!out.has(key)) out.set(key, { name: label, path });
+  };
+  for (const profile of profiles) add(profile.name, profile.path);
+  for (const task of [...(state?.tasks ?? [])].reverse()) add(task.projectName, task.projectRoot ?? task.cwd);
+  for (const agent of state?.live ?? []) add(agent.projectName, agent.project ?? agent.cwd);
+  return [...out.values()].slice(0, 25);
+}
+
+/** Switchyard's state in a few lines a voice model can work from. */
+export function summarize(state: any, projects: { name: string; path: string }[], now = Date.now()): string {
+  const lines: string[] = [];
+  const tasks: any[] = Array.isArray(state?.tasks) ? state.tasks : [];
+  const active = tasks.filter((t) => ["queued", "scheduled", "running", "needs_approval", "paused"].includes(t.status));
+  lines.push(active.length ? "Switchyard tasks now:" : "No Switchyard task is running.");
+  for (const t of active.slice(0, 15)) {
+    lines.push(`- id ${t.id}: "${t.title}" by ${t.agent}, ${t.status === "needs_approval" ? "waiting for the user's approval" : t.status}, project ${t.projectName ?? basename(t.cwd ?? "")}, for ${ago(now - (t.startedAt ?? t.createdAt ?? now))}`);
+  }
+  const finished = tasks.filter((t) => ["done", "failed", "cancelled", "interrupted"].includes(t.status)).sort((a, b) => (b.endedAt ?? 0) - (a.endedAt ?? 0)).slice(0, 5);
+  if (finished.length) {
+    lines.push("Recently finished:");
+    for (const t of finished) lines.push(`- id ${t.id}: "${t.title}" by ${t.agent}, ${t.status}${t.endedAt ? ` ${ago(now - t.endedAt)} ago` : ""}`);
+  }
+  const live = (Array.isArray(state?.live) ? state.live : []).filter((a: any) => !a.taskId && a.kind !== "subagent" && a.state !== "done");
+  if (live.length) {
+    lines.push("Agents started outside Switchyard (in Zed or a terminal):");
+    for (const a of live.slice(0, 10)) lines.push(`- live_id ${a.id}: ${a.provider}, "${a.title}", ${a.state}, project ${a.projectName ?? basename(a.cwd ?? "")}`);
+  }
+  for (const u of Array.isArray(state?.usage) ? state.usage : []) {
+    const windows = (u.windows ?? []).map((w: any) => `${w.label} ${Math.round((w.used ?? 0) * 100)}% used${w.resetsAt ? `, resets in ${ago(Math.max(0, w.resetsAt - now))}` : ""}`);
+    if (windows.length) lines.push(`${u.provider} limits: ${windows.join("; ")}.`);
+  }
+  const agents = (Array.isArray(state?.agents) ? state.agents : []).filter((a: any) => a.enabled !== false).map((a: any) => `${a.id}${a.available === false ? " (not installed)" : ""}`);
+  if (agents.length) lines.push(`Agents: ${agents.join(", ")}.`);
+  if (projects.length) lines.push(`Known projects: ${projects.map((p) => p.name).join(", ")}.`);
+  return lines.join("\n");
+}
+
+/** The project the brain named, matched to a folder. */
+export function findProject(name: string | undefined, projects: { name: string; path: string }[]): { name: string; path: string } | undefined {
+  if (!name) return undefined;
+  const want = name.trim().toLowerCase();
+  const exact = projects.find((p) => p.name.toLowerCase() === want || basename(p.path).toLowerCase() === want);
+  if (exact || want.length < 3) return exact;
+  const loose = projects.filter((p) => p.name.toLowerCase().includes(want) || want.includes(p.name.toLowerCase()));
+  return loose.length === 1 ? loose[0] : undefined;
+}
+
+const words = (text: string) => text.toLowerCase().match(/[\p{L}\p{N}']+/gu) ?? [];
+const YES = ["да", "давай", "добре", "потвърждавам", "потвърди", "разбира се", "със сигурност", "yes", "yeah", "yep", "yup", "sure", "confirm", "confirmed", "do it", "go ahead", "ok", "okay", "please do"];
+const NO = ["не", "недей", "отказ", "откажи", "няма нужда", "остави", "no", "nope", "cancel", "don't", "do not", "never mind", "nevermind", "leave it"];
+
+/** Whether an answer to "are you sure?" was yes, no, or something else. Only its first words count. */
+export function confirmation(text: string): "yes" | "no" | null {
+  const said = words(text).filter((w) => !["jarvis", "джарвис"].includes(w));
+  const starts = (phrase: string) => {
+    const want = phrase.split(" ");
+    return want.every((w, i) => said[i] === w);
+  };
+  if (NO.some(starts)) return "no";
+  if (YES.some(starts)) return "yes";
+  return null;
+}
+
+// Short replies Jarvis says itself, without asking the brain.
+export const PHRASES: Record<Lang, Record<string, string>> = {
+  en: {
+    cancelled: "Okay, I won't.",
+    done: "Done.",
+    stopped: "Stopped.",
+    started: "Started.",
+    missing: "That is not available in this version of Switchyard.",
+    noProject: "Which project should it go to?",
+    failed: "That did not work: ",
+    brainDown: "I could not reach Claude: ",
+    expired: "That question has expired. Ask me again.",
+    muted: "I'll stop listening. Turn me back on in Switchyard.",
+  },
+  bg: {
+    cancelled: "Добре, няма.",
+    done: "Готово.",
+    stopped: "Спрях я.",
+    started: "Пуснах я.",
+    missing: "Това още не е достъпно в тази версия на Switchyard.",
+    noProject: "В кой проект да я пусна?",
+    failed: "Не успях: ",
+    brainDown: "Не мога да се свържа с Claude: ",
+    expired: "Въпросът изтече. Кажи ми отново.",
+    muted: "Спирам да слушам. Включи ме отново от Switchyard.",
+  },
+};
+
+/** One call into the daemon's local API. */
+export type ApiCall = (method: "GET" | "POST", path: string, body?: unknown) => Promise<{ status: number; data: any }>;
+
+export interface ActionResult {
+  /** Said after (or instead of) the brain's words. */
+  say?: string;
+  /** Replaces the brain's words: they described something that did not happen. */
+  replace?: boolean;
+  /** The action waits for a yes. */
+  confirm?: boolean;
+  /** Turn the microphone off. */
+  mute?: boolean;
+}
+
+/**
+ * Carries out what the brain decided. Stopping and sleeping come back as "confirm" unless
+ * `confirmed` is set: they happen only after a yes.
+ */
+export async function routeAction(reply: BrainReply, lang: Lang, call: ApiCall, projects: { name: string; path: string }[], confirmed = false): Promise<ActionResult> {
+  const t = PHRASES[lang];
+  if (NEEDS_CONFIRMATION.includes(reply.action) && !confirmed) return { confirm: true };
+  const outcome = async (method: "POST", path: string, body: unknown, ok: string): Promise<ActionResult> => {
+    const res = await call(method, path, body);
+    if (res.status === 404 && (res.data?.error === "not found" || !res.data?.error)) return { say: t.missing!, replace: true };
+    if (res.status >= 400) return { say: `${t.failed}${String(res.data?.error ?? res.status)}`, replace: true };
+    return { say: ok };
+  };
+  switch (reply.action) {
+    case "none":
+      return {};
+    case "mute":
+      return { mute: true };
+    case "delegate": {
+      const project = findProject(reply.project, projects);
+      if (!project || !reply.prompt) return { say: t.noProject!, replace: true };
+      const res = await call("POST", "/tasks", { prompt: reply.prompt, cwd: project.path, manager: "you", ...(reply.agent && ["claude", "codex", "cursor"].includes(reply.agent) ? { agent: reply.agent } : {}) });
+      if (res.status >= 400) return { say: `${t.failed}${String(res.data?.error ?? res.status)}`, replace: true };
+      return {};
+    }
+    case "message_task":
+      if (!reply.task_id || !reply.message) return { say: t.failed! + "no task", replace: true };
+      return outcome("POST", `/tasks/${encodeURIComponent(reply.task_id)}/message`, { message: reply.message }, "");
+    case "stop_task":
+      if (!reply.task_id) return { say: t.failed! + "no task", replace: true };
+      return outcome("POST", `/tasks/${encodeURIComponent(reply.task_id)}/cancel`, {}, t.stopped!);
+    case "stop_live":
+      if (!reply.live_id) return { say: t.failed! + "no agent", replace: true };
+      return outcome("POST", "/live/stop", { id: reply.live_id }, t.stopped!);
+    case "stop_all":
+      return outcome("POST", "/stop-all", {}, t.done!);
+    case "sleep":
+      return outcome("POST", "/power/sleep", {}, t.done!);
+  }
+  return {};
+}
+
+// ---------------------------------------------------------------- Jarvis
+
+export type JarvisState = "off" | "not_installed" | "installing" | "starting" | "listening" | "heard" | "thinking" | "speaking" | "muted" | "failed";
+
+export interface Exchange {
+  at: number;
+  heard: string;
+  lang: Lang;
+  reply: string;
+  action?: ActionKind;
+}
+
+export interface Pending {
+  reply: BrainReply;
+  lang: Lang;
+  question: string;
+  expiresAt: number;
+}
+
+export interface JarvisDeps {
+  config(): VoiceConfig;
+  call: ApiCall;
+  /** Defaults to the profiles' and recent work's projects read through the API. */
+  ask?: (prompt: string, system: string, model: string) => Promise<BrainReply>;
+  spawn?: (config: VoiceConfig, muted: boolean) => Spawner;
+  /** Shows a reply as a notification. */
+  notify?: (title: string, body: string) => void;
+  log?: (message: string) => void;
+  supervisor?: Partial<SupervisorOptions>;
+}
+
+const CONTEXT_MS = 5 * 60_000;
+const CONFIRM_MS = 30_000;
+
+export class Jarvis {
+  state: JarvisState = "off";
+  muted = false;
+  mode: ListenMode | undefined;
+  ready: Extract<VoiceEvent, { event: "ready" }> | undefined;
+  heard: { text: string; lang: Lang; at: number; ms?: number } | undefined;
+  partial: string | undefined;
+  reply: { text: string; lang: Lang; at: number; action?: ActionKind; brainMs?: number } | undefined;
+  pending: Pending | undefined;
+  history: Exchange[] = [];
+  error: string | undefined;
+  install: InstallStatus = { state: "idle", step: "", progress: null, message: "" };
+  private supervisor: Supervisor | undefined;
+  private queue: Promise<void> = Promise.resolve();
+  private speakingNow = false;
+
+  constructor(private readonly deps: JarvisDeps) {}
+
+  private get config(): VoiceConfig {
+    return this.deps.config();
+  }
+
+  /** Brings the service in line with the settings: started when enabled and installed, stopped otherwise. */
+  async apply(): Promise<void> {
+    const config = this.config;
+    if (!config.enabled) {
+      await this.supervisor?.stop();
+      this.supervisor = undefined;
+      this.state = this.install.state === "running" ? "installing" : "off";
+      return;
+    }
+    if (this.install.state === "running") {
+      this.state = "installing";
+      return;
+    }
+    const problem = this.deps.spawn ? null : installProblem(config);
+    if (problem) {
+      await this.supervisor?.stop();
+      this.supervisor = undefined;
+      this.state = "not_installed";
+      this.error = problem;
+      return;
+    }
+    // Settings change what the service is started with, so a running one is replaced.
+    await this.supervisor?.stop();
+    const spawn = (this.deps.spawn ?? serviceSpawner)(config, this.muted);
+    this.supervisor = new Supervisor(spawn, (event) => this.onEvent(event), (code, again, inMs) => {
+      this.mode = undefined;
+      this.speakingNow = false;
+      if (!this.config.enabled) return;
+      const tail = this.supervisor?.errorTail.slice(-2).join(" ") ?? "";
+      this.error = this.supervisor?.lastError ?? (code ? `The speech service stopped (code ${code}). ${tail}`.trim() : undefined);
+      this.state = again ? "starting" : "failed";
+      if (again) this.deps.log?.(`voice service ended (code ${code}); starting it again in ${Math.round(inMs / 1000)} s`);
+    }, this.deps.supervisor);
+    this.state = "starting";
+    this.error = undefined;
+    this.supervisor.start();
+  }
+
+  async stop(): Promise<void> {
+    await this.supervisor?.stop();
+    this.supervisor = undefined;
+  }
+
+  /** The daemon is exiting: end the service now. */
+  halt(): void {
+    this.supervisor?.halt();
+    this.supervisor = undefined;
+  }
+
+  get pid(): number | undefined {
+    return this.supervisor?.pid;
+  }
+
+  status() {
+    const config = this.config;
+    if (this.pending && this.pending.expiresAt < Date.now()) this.pending = undefined;
+    return {
+      state: this.state,
+      enabled: config.enabled,
+      muted: this.muted,
+      mode: this.mode ?? null,
+      installed: !installProblem(config),
+      problem: installProblem(config),
+      error: this.error ?? null,
+      device: this.ready?.device ?? null,
+      compute: this.ready?.compute ?? null,
+      model: this.ready?.model ?? config.model,
+      mic: this.ready?.mic ?? null,
+      gpuNote: this.ready?.gpu_note ?? null,
+      tts: config.tts,
+      heard: this.heard ?? null,
+      partial: this.partial ?? null,
+      reply: this.reply ?? null,
+      pending: this.pending ? { question: this.pending.question, action: this.pending.reply.action, expiresAt: this.pending.expiresAt } : null,
+      restarts: this.supervisor?.restarts ?? 0,
+      install: this.install,
+      dir: VOICE_DIR,
+    };
+  }
+
+  // -- commands from the app
+
+  setMuted(muted: boolean): boolean {
+    this.muted = muted;
+    if (this.state === "listening" || this.state === "muted" || this.state === "heard") this.state = muted ? "muted" : "listening";
+    return this.supervisor?.send({ cmd: muted ? "mute" : "unmute" }) ?? false;
+  }
+
+  pushToTalk(on: boolean): boolean {
+    return this.supervisor?.send({ cmd: on ? "ptt_start" : "ptt_stop" }) ?? false;
+  }
+
+  /** Speaks a text as if it were a reply (Settings' test button, and replies of its own). */
+  say(text: string, lang?: Lang): boolean {
+    const language = lang ?? (/[Ѐ-ӿ]/.test(text) ? "bg" : "en");
+    return this.supervisor?.send({ cmd: "speak", text, lang: language }) ?? false;
+  }
+
+  /** The on-screen answer to a pending "are you sure?". */
+  async confirm(yes: boolean): Promise<void> {
+    const pending = this.pending;
+    if (!pending) return;
+    this.pending = undefined;
+    await this.finishPending(pending, yes);
+  }
+
+  /** Text typed or sent instead of spoken: handled exactly like a final transcript. */
+  command(text: string, lang?: Lang): Promise<void> {
+    const language = lang ?? (/[Ѐ-ӿ]/.test(text) ? "bg" : "en");
+    return this.enqueue(text, language);
+  }
+
+  /** The microphones the service can open, for the settings. Empty until voice is installed. */
+  async mics(): Promise<{ index: number; name: string; default: boolean }[]> {
+    if (!existsSync(PYTHON)) return [];
+    let found: { index: number; name: string; default: boolean }[] = [];
+    await run([PYTHON, writeServiceFiles(), "--list-mics"], { PYTHONIOENCODING: "utf-8" }, (line) => {
+      const event = parseEvent(line);
+      if (event?.event === "mics") found = event.devices;
+    }).catch(() => undefined);
+    return found;
+  }
+
+  async runInstall(): Promise<void> {
+    if (this.install.state === "running") return;
+    await this.supervisor?.stop();
+    this.supervisor = undefined;
+    this.state = "installing";
+    await installVoice(this.config, this.install, (line) => this.deps.log?.(`voice install: ${line}`));
+    this.error = this.install.state === "failed" ? this.install.message : undefined;
+    await this.apply();
+  }
+
+  // -- events from the service
+
+  private onEvent(event: VoiceEvent): void {
+    switch (event.event) {
+      case "ready":
+        this.ready = event;
+        this.error = undefined;
+        this.state = event.muted || this.muted ? "muted" : "listening";
+        if (this.muted && !event.muted) this.supervisor?.send({ cmd: "mute" });
+        break;
+      case "listening":
+        this.mode = event.mode;
+        if (!this.speakingNow && this.state !== "thinking") this.state = event.mode === "wake" ? "listening" : "heard";
+        break;
+      case "wake":
+        this.state = "heard";
+        this.partial = undefined;
+        break;
+      case "partial":
+        this.partial = event.text;
+        break;
+      case "final":
+        this.partial = undefined;
+        this.heard = { text: event.text, lang: event.lang as Lang, at: Date.now(), ms: event.ms };
+        void this.enqueue(event.text, event.lang as Lang);
+        break;
+      case "speaking":
+        this.speakingNow = true;
+        this.state = "speaking";
+        break;
+      case "spoken":
+        this.speakingNow = false;
+        this.state = this.muted ? "muted" : "listening";
+        break;
+      case "muted":
+        this.state = "muted";
+        break;
+      case "unmuted":
+        this.state = "listening";
+        if (this.ready && event.mic) this.ready = { ...this.ready, mic: event.mic };
+        break;
+      case "error":
+        this.error = event.message;
+        this.deps.log?.(`voice: ${event.message}`);
+        if (event.fatal) this.state = "failed";
+        break;
+    }
+  }
+
+  private enqueue(text: string, lang: Lang): Promise<void> {
+    this.queue = this.queue.then(() => this.handle(text, lang)).catch((err) => this.deps.log?.(`jarvis: ${(err as Error).message}`));
+    return this.queue;
+  }
+
+  /** One command, start to finish: confirmation, brain, action, reply. */
+  private async handle(text: string, lang: Lang): Promise<void> {
+    const t = PHRASES[lang];
+    const pending = this.pending;
+    if (pending) {
+      this.pending = undefined;
+      const answer = confirmation(text);
+      if (pending.expiresAt < Date.now()) {
+        if (answer) return this.respond(text, PHRASES[pending.lang].expired!, pending.lang);
+      } else if (answer) {
+        return this.finishPending(pending, answer === "yes", text);
+      }
+      // Anything else is a new command, and the question lapses.
+    }
+    this.state = "thinking";
+    const started = Date.now();
+    let reply: BrainReply;
+    const [state, profiles] = await Promise.all([
+      this.deps.call("GET", "/state").then((r) => r.data).catch(() => ({})),
+      this.deps.call("GET", "/projects").then((r) => (Array.isArray(r.data) ? r.data : [])).catch(() => []),
+    ]);
+    const projects = knownProjects(state, profiles);
+    try {
+      reply = await (this.deps.ask ?? askClaude)(this.prompt(text, lang, state, projects), SYSTEM_PROMPTS[lang], this.config.brain_model);
+    } catch (err) {
+      return this.respond(text, `${t.brainDown}${(err as Error).message}`, lang);
+    }
+    const brainMs = Date.now() - started;
+    let result: ActionResult;
+    try {
+      result = await routeAction(reply, lang, this.deps.call, projects);
+    } catch (err) {
+      result = { say: `${t.failed}${(err as Error).message}`, replace: true };
+    }
+    if (result.confirm) {
+      const question = reply.say || (lang === "bg" ? "Сигурен ли си?" : "Are you sure?");
+      this.pending = { reply, lang, question, expiresAt: Date.now() + CONFIRM_MS };
+      return this.respond(text, question, lang, reply.action, brainMs, 12);
+    }
+    if (result.mute) {
+      await this.respond(text, reply.say || t.muted!, lang, reply.action, brainMs);
+      this.setMuted(true);
+      return;
+    }
+    const spoken = result.replace ? result.say! : [reply.say, result.say].filter(Boolean).join(" ");
+    return this.respond(text, spoken || t.done!, lang, reply.action, brainMs);
+  }
+
+  private async finishPending(pending: Pending, yes: boolean, heard = yes ? "yes" : "no"): Promise<void> {
+    const t = PHRASES[pending.lang];
+    if (!yes) return this.respond(heard, t.cancelled!, pending.lang);
+    let result: ActionResult;
+    try {
+      result = await routeAction(pending.reply, pending.lang, this.deps.call, [], true);
+    } catch (err) {
+      result = { say: `${t.failed}${(err as Error).message}`, replace: true };
+    }
+    return this.respond(heard, result.say || t.done!, pending.lang, pending.reply.action);
+  }
+
+  private prompt(text: string, lang: Lang, state: any, projects: { name: string; path: string }[]): string {
+    const now = Date.now();
+    this.history = this.history.filter((h) => now - h.at < CONTEXT_MS).slice(-6);
+    const earlier = this.history.length ? `\n\nEarlier in this conversation (last few minutes):\n${this.history.map((h) => `User: ${h.heard}\nJarvis: ${h.reply}`).join("\n")}` : "";
+    const clock = new Date(now).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
+    return `State of Switchyard at ${clock}:\n${summarize(state, projects, now)}${earlier}\n\nThe user just said (${lang === "bg" ? "in Bulgarian" : "in English"}): "${text}"`;
+  }
+
+  private async respond(heard: string, text: string, lang: Lang, action?: ActionKind, brainMs?: number, listenSeconds?: number): Promise<void> {
+    this.reply = { text, lang, at: Date.now(), action, brainMs };
+    this.history = [...this.history, { at: Date.now(), heard, lang, reply: text, action }].slice(-6);
+    if (this.state === "thinking") this.state = this.muted ? "muted" : "listening";
+    this.deps.notify?.("Jarvis", text);
+    // A question waits longer for its answer than an ordinary follow-up does.
+    this.supervisor?.send({ cmd: "speak", text, lang, ...(listenSeconds ? { listen: listenSeconds } : {}) });
+  }
+}

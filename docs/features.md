@@ -145,3 +145,16 @@ What Switchyard does, with the file to start reading in for each.
 - **Updates**: the app looks for a newer signed release when it starts and every few hours,
   and installs it by itself when no task is running and its window is closed. With
   "Install updates automatically" off (Settings) it only tells you, and you install it there.
+- **Jarvis** (`src/jarvis.ts`, `voice/jarvis_voice.py`, `app/ui/jarvis.js`): a voice assistant
+  in Bulgarian and English. Say "Jarvis" (or "Джарвис") and a command: what is running, start
+  a task in a project, send a running task a follow-up, stop a task or an agent started
+  elsewhere, stop everything, put the computer to sleep. Listening, the wake word and speech
+  recognition (Whisper large-v3-turbo, on the graphics card when there is one) happen on this
+  computer and nothing is recorded; the words after the name go to Claude Code (`claude -p`,
+  Haiku) to be understood. Replies are spoken (Piper offline by default, Microsoft's online
+  voices if chosen) and shown in the sidebar and as a notification. Stopping work and sleeping
+  always ask first, by voice or with Yes and No in the sidebar. A follow-up within a few
+  seconds needs no name, and the last few minutes of conversation are kept for it. The sidebar
+  also has mute and hold-to-talk. Installed from Settings > Voice into `~/.switchyard/voice`
+  (Python by uv, the model and two voices, about 2 GB). Why these models:
+  [voice research](voice-research.md).

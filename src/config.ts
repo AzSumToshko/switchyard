@@ -61,7 +61,35 @@ export interface Config {
   /** Access token for the ntfy server, when it does not accept anonymous posts. */
   notify_token: string;
   agents: Record<string, AgentConfig>;
+  /** Jarvis, the voice assistant (src/jarvis.ts). Always filled in by loadConfig. */
+  voice?: VoiceConfig;
 }
+
+// ---- Jarvis (voice) settings ----
+/** Jarvis: a speech service on this computer that listens for its name, and a brain that acts on what it hears. */
+export interface VoiceConfig {
+  enabled: boolean;
+  /** The name it answers to; several may be given, separated by commas. "jarvis" also matches "Джарвис". */
+  wake_word: string;
+  /** Whisper model: large-v3-turbo, large-v3, medium or small. */
+  model: string;
+  /** Where the model runs: auto (the GPU when it works), cuda or cpu. */
+  device: "auto" | "cuda" | "cpu";
+  /** Input device: "default", its number, or part of its name. */
+  mic: string;
+  /** Languages it listens for; the first is used when it cannot tell. */
+  languages: string[];
+  /** Spoken replies: piper (offline), edge (online, better), windows, or off (shown only). */
+  tts: "piper" | "edge" | "windows" | "off";
+  /** Edge voices, used when tts = "edge". */
+  voice_bg: string;
+  voice_en: string;
+  /** Claude model that answers and decides what to do. */
+  brain_model: string;
+  /** Seconds after a reply in which a follow-up needs no wake word. 0 = always say the name. */
+  followup_seconds: number;
+}
+// ---- end Jarvis (voice) settings ----
 
 /** Budget mode keeps one agent's subscription limit for the work only it should do. */
 export interface BudgetConfig {
@@ -116,6 +144,20 @@ port = 47617
 screen = false
 roots = []
 device_days = 30
+
+# Jarvis, the voice assistant. Install it in Settings > Voice before turning it on.
+[voice]
+enabled = false
+wake_word = "jarvis"
+model = "large-v3-turbo"
+device = "auto"
+mic = "default"
+languages = ["bg", "en"]
+tts = "piper"
+voice_bg = "bg-BG-BorislavNeural"
+voice_en = "en-GB-RyanNeural"
+brain_model = "haiku"
+followup_seconds = 6
 
 # kinds: work this agent is preferred for.   never: work it must not receive.
 # options: ACP session options applied to its worker sessions.
@@ -222,8 +264,55 @@ export function loadConfig(): Config {
       device_days: number(user.remote?.device_days, 30, 1),
     },
     agents,
+    voice: voiceConfig(user.voice, defaults.voice!),
   };
 }
+
+// ---- Jarvis (voice) settings ----
+const VOICE_MODELS = ["large-v3-turbo", "large-v3", "medium", "small"];
+const VOICE_LANGUAGES = ["bg", "en"];
+
+/** The voice settings with anything missing or unknown replaced by its default. */
+export function voiceConfig(raw: Partial<VoiceConfig> | undefined, defaults: VoiceConfig): VoiceConfig {
+  const text = (value: unknown, fallback: string) => (typeof value === "string" && value.trim() ? value.trim() : fallback);
+  const one = <T extends string>(value: unknown, allowed: readonly T[], fallback: T): T => (allowed.includes(value as T) ? (value as T) : fallback);
+  const languages = Array.isArray(raw?.languages) ? raw.languages.map((l) => String(l).trim().toLowerCase()).filter((l) => VOICE_LANGUAGES.includes(l)) : [];
+  const followup = Number(raw?.followup_seconds);
+  return {
+    enabled: raw?.enabled === true,
+    wake_word: text(raw?.wake_word, defaults.wake_word).slice(0, 80),
+    model: one(raw?.model, VOICE_MODELS, defaults.model),
+    device: one(raw?.device, ["auto", "cuda", "cpu"] as const, defaults.device),
+    mic: text(raw?.mic, defaults.mic).slice(0, 200),
+    languages: languages.length ? [...new Set(languages)] : defaults.languages,
+    tts: one(raw?.tts, ["piper", "edge", "windows", "off"] as const, defaults.tts),
+    voice_bg: /^[\w-]+$/.test(String(raw?.voice_bg ?? "")) ? String(raw!.voice_bg) : defaults.voice_bg,
+    voice_en: /^[\w-]+$/.test(String(raw?.voice_en ?? "")) ? String(raw!.voice_en) : defaults.voice_en,
+    brain_model: /^[\w.\[\]-]+$/.test(String(raw?.brain_model ?? "")) ? String(raw!.brain_model) : defaults.brain_model,
+    followup_seconds: Number.isFinite(followup) && followup >= 0 ? Math.min(60, Math.round(followup)) : defaults.followup_seconds,
+  };
+}
+
+function voiceToml(input: Partial<VoiceConfig> | undefined): string {
+  const defaults = (Bun.TOML.parse(DEFAULT_TOML) as unknown as Config).voice!;
+  const v = voiceConfig(input, defaults);
+  const str = JSON.stringify;
+  return `
+[voice]
+enabled = ${v.enabled}
+wake_word = ${str(v.wake_word)}
+model = ${str(v.model)}
+device = ${str(v.device)}
+mic = ${str(v.mic)}
+languages = [${v.languages.map((l) => str(l)).join(", ")}]
+tts = ${str(v.tts)}
+voice_bg = ${str(v.voice_bg)}
+voice_en = ${str(v.voice_en)}
+brain_model = ${str(v.brain_model)}
+followup_seconds = ${v.followup_seconds}
+`;
+}
+// ---- end Jarvis (voice) settings ----
 
 /** Checks a config edited in the app and writes it back as TOML. Throws on invalid input. */
 export function saveConfig(input: Config): Config {
@@ -274,7 +363,7 @@ port = ${int(input.remote?.port ?? 47617, 1024, "remote.port")}
 screen = ${input.remote?.screen === true}
 roots = [${(Array.isArray(input.remote?.roots) ? input.remote.roots : []).map((root) => String(root).trim()).filter(Boolean).map((root) => str(root)).join(", ")}]
 device_days = ${int(input.remote?.device_days ?? 30, 1, "remote.device_days")}
-`;
+${voiceToml(input.voice)}`;
   for (const id of ids) {
     if (!/^[a-z0-9_-]+$/.test(id)) throw new Error(`Agent id "${id}" may only contain lowercase letters, digits, - and _.`);
     const agent = input.agents[id]!;

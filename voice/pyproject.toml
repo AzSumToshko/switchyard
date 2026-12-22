@@ -1,0 +1,25 @@
+# Jarvis's speech service: microphone, voice activity, wake word, speech to text and spoken replies.
+# Installed by Switchyard into ~/.switchyard/voice with uv; nothing here is run from the repository.
+[project]
+name = "switchyard-voice"
+version = "0.1.0"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+  "faster-whisper>=1.2",
+  "sounddevice>=0.5",
+  "soundfile>=0.13",
+  "numpy>=2",
+  "onnxruntime>=1.20",
+  "edge-tts>=7",
+  "piper-tts>=1.3",
+]
+
+[project.optional-dependencies]
+# The CUDA libraries CTranslate2 needs, for a computer with an NVIDIA card but no CUDA toolkit.
+cuda = [
+  "nvidia-cublas-cu12>=12.4",
+  "nvidia-cudnn-cu12>=9.1,<10",
+]
+
+[tool.uv]
+package = false
