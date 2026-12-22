@@ -188,5 +188,7 @@ export class Client {
   attach = (id: string, path: string, caption?: string) => this.call<{ file: string }>("POST", `/tasks/${id}/attach`, { path, caption });
   // toolbox (src/toolbox): one call of a tool; the daemon knows a worker by its token, anyone else by `caller`
   tool = (name: string, args: unknown, caller: unknown, timeoutMs = 120_000) => this.call<{ text: string; images?: { path: string; mime: string; data?: string; caption?: string }[]; isError?: boolean }>("POST", `/tools/call/${name}`, { args, caller }, timeoutMs);
+  /** Coordination with the other agents of a project (src/coord.ts): peers, claim, release, send, inbox. Each answers with `text` for the agent. */
+  coord = (action: "peers" | "claim" | "release" | "send" | "inbox", body: Record<string, unknown>) => this.call<{ id: string; text: string } & Record<string, unknown>>("POST", `/coord/${action}`, body, 10_000);
   capture = (id: string, target?: string, caption?: string) => this.call<{ file: string }>("POST", `/tasks/${id}/capture`, { kind: "page", target, caption }, 90_000);
 }

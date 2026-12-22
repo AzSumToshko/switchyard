@@ -72,6 +72,36 @@ function find(folder: string): string {
   return folder;
 }
 
+const tops = new Map<string, { at: number; top: string }>();
+
+/**
+ * The top of the working copy that holds `folder`: the folder with the `.git` entry, which for a
+ * linked copy is the copy itself, not the main repository. Paths inside a project are named
+ * relative to this, so "src/app.ts" means the same file to an agent in the project and to one in
+ * a copy of it. A folder that does not exist yet (a file about to be written) is looked up from
+ * its nearest existing parent. Outside any repository, the folder itself.
+ */
+export function workingTop(folder: string): string {
+  if (!folder) return folder;
+  const key = folder.toLowerCase();
+  const known = tops.get(key);
+  if (known && Date.now() - known.at < TTL_MS) return known.top;
+  let dir = resolve(folder);
+  let top = dir;
+  for (let depth = 0; depth < 40; depth++) {
+    if (existsSync(join(dir, ".git"))) {
+      top = dir;
+      break;
+    }
+    const parent = dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  if (tops.size > 2000) tops.clear();
+  tops.set(key, { at: Date.now(), top });
+  return top;
+}
+
 const same = (a: string, b: string) => a.replace(/[\\/]+$/, "").toLowerCase() === b.replace(/[\\/]+$/, "").toLowerCase();
 
 /** The name people use for a project: its folder's name. Work started in the home folder itself would otherwise carry the account's name. */

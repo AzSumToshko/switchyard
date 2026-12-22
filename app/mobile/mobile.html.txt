@@ -518,6 +518,18 @@ function mapNodes() {
       node.needs = true;
     }
   }
+  // ---- coordination: the files each agent claimed, and two agents reaching for the same one ----
+  for (const p of state.coord || []) {
+    for (const c of p.claims) { const node = nodes.get(c.agent); if (node) (node.claims = node.claims || []).push(c.shown); }
+    for (const c of p.conflicts) c.agents.forEach((id, i) => {
+      const node = nodes.get(id);
+      if (!node || node.clash) return;
+      const other = c.titles[i ? 0 : 1];
+      node.clash = c.kind === "claimed" ? "Claimed " + c.file + ", as did " + other : i === 0 ? "Claimed " + c.file + ", which " + other + " just edited" : "Edited " + c.file + ", which " + other + " claimed";
+      node.needs = true;
+    });
+  }
+  // ---- end coordination ----
   return nodes;
 }
 function nodeMenu(n) {
@@ -567,9 +579,10 @@ function mapCard(n, pinned) {
       el("div", { class: "grow" },
         el("div", { class: "t one" }, n.title),
         el("div", { class: "m one" }, [pinned ? n.project : "", n.tag, n.line].filter(Boolean).join(" · ")),
-        time || files || n.copy || soon || n.watched || waiting ? el("div", { class: "meta" },
+        time || files || n.copy || soon || n.watched || waiting || n.claims ? el("div", { class: "meta" },
           time ? el("span", { class: quiet ? "warn" : "" }, time) : null,
-          waiting ? el("span", { title: waiting.detail || waiting.label }, waiting.label + " · " + lasted(now - waiting.since)) : null, files ? el("span", null, files) : null, n.copy ? el("span", { title: "Works in its own copy of the project" }, "own copy") : null,
+          waiting ? el("span", { title: waiting.detail || waiting.label }, waiting.label + " · " + lasted(now - waiting.since)) : null, files ? el("span", null, files) : null,
+          n.claims ? el("span", { title: "Claimed: " + n.claims.join(", ") }, "claimed " + n.claims[0].split("/").filter(Boolean).pop() + (n.claims.length > 1 ? " +" + (n.claims.length - 1) : "")) : null, n.copy ? el("span", { title: "Works in its own copy of the project" }, "own copy") : null,
           soon ? el("span", { class: "warn" }, "limit in " + span(soon)) : null, n.watched ? el("span", { class: "bell", title: "You will be told when it stops" }, svg(ICONS.bell), "watching") : null) : null,
         n.clash ? el("div", { class: "m bad" }, n.clash) : null),
       el("span", { class: "dot " + n.tone })),
@@ -637,9 +650,47 @@ function mapView() {
         el("div", { class: "m one" }, [busyOf(list) ? busyOf(list) + " working" : list.length + (list.length === 1 ? " agent" : " agents"), need ? need + (need === 1 ? " needs you" : " need you") : ""].filter(Boolean).join(" · ")),
         today ? el("div", { class: "meta" }, el("span", null, "Today " + today)) : null),
       el("button", { class: "dots", "aria-label": "What can be done in " + name, onclick: (e) => { e.stopPropagation(); actions(); } }, svg(ICONS.more))), actions);
-    return [head, shut ? null : branch(list, null)];
+    return [head, shut ? null : branch(list, null), shut ? null : coordBlock(name)];
   }));
   return out;
+}
+
+// ---- coordination: agents of one project working together ----
+/** Under a project on the map: how many files are claimed, any clash, and the last message. Opens the whole of it. */
+function coordBlock(name) {
+  const p = (state.coord || []).find((one) => one.name === name);
+  if (!p || (!p.claims.length && !p.messages.length)) return null;
+  const last = p.messages[p.messages.length - 1];
+  return el("div", { class: "card tap" + (p.conflicts.length ? " attn" : ""), role: "button", tabindex: 0, onclick: () => { open = { kind: "coord", id: p.root }; render(); } },
+    el("div", { class: "t" }, "Working together"),
+    el("div", { class: "m" }, [p.claims.length ? p.claims.length + (p.claims.length === 1 ? " file claimed" : " files claimed") : "", p.conflicts.length ? p.conflicts.length + (p.conflicts.length === 1 ? " clash" : " clashes") : "", p.messages.length ? p.messages.length + (p.messages.length === 1 ? " message" : " messages") : ""].filter(Boolean).join(" · ")),
+    last ? el("div", { class: "m one" }, last.from + " → " + last.to + ": " + last.text) : null);
+}
+function coordSheet() {
+  const p = (state.coord || []).find((one) => one.root === open.id);
+  if (!p) return sheet("Working together", [el("div", { class: "empty" }, "Nobody is working on this project any more.")]);
+  const key = "coord:" + p.root;
+  const to = compose[key + ":to"] || "all";
+  const send = async () => {
+    const text = written(key);
+    if (!text) return;
+    if (await act("POST", "/coord/post", { to, message: text, project: p.root }, "Sent")) { compose[key] = ""; render(true); }
+  };
+  return sheet("Working together · " + p.name, [
+    p.conflicts.map((c) => el("div", { class: "card attn" }, el("div", { class: "t" }, c.file),
+      el("div", { class: "m" }, c.kind === "claimed" ? c.titles.join(" and ") + " both claimed it. Each has been told." : c.titles[0] + " claimed it; " + c.titles[1] + " just edited it. Each has been told."))),
+    el("h2", null, "Claimed"),
+    p.claims.length ? p.claims.map((c) => el("div", { class: "card" }, el("div", { class: "row" },
+      el("div", { class: "grow" }, el("div", { class: "t one" }, c.shown), el("div", { class: "m one" }, c.title + (c.reason ? " · " + c.reason : ""))),
+      el("button", { class: "b", style: { flex: "none", minWidth: "88px" }, onclick: () => ask("Clear the claim on " + c.shown + "? Use this when it is stale.", "Clear", () => act("POST", "/coord/clear", { id: c.id }, "Claim cleared")) }, "Clear")))) : el("div", { class: "m" }, "Nothing is claimed."),
+    el("h2", null, "Messages"),
+    p.messages.length ? el("div", { class: "card" }, p.messages.slice().reverse().map((m) => el("div", { style: { marginBottom: "12px" } },
+      el("div", { class: "m" }, clock(m.at) + " · " + m.from + " → " + m.to), el("div", null, m.text)))) : el("div", { class: "m" }, "None yet."),
+    el("h2", null, "Write to them"),
+    el("select", { "aria-label": "To", onchange: (e) => (compose[key + ":to"] = e.target.value), style: { marginBottom: "8px" } },
+      el("option", { value: "all", selected: to === "all" }, "Everyone here"), p.peers.map((peer) => el("option", { value: peer.id, selected: peer.id === to }, peer.title))),
+    composer(key, "What should they know? They read it at their next step."),
+  ], el("button", { class: "b go", onclick: send }, "Send"));
 }
 
 // ---- one task ----
@@ -1324,7 +1375,7 @@ function render(force) {
   const place = old && key === sheetKey ? old.querySelector("main").scrollTop : 0;
   old?.remove();
   if (open) {
-    const view = open.kind === "live" ? liveSheet() : open.kind === "plan" ? planSheet() : open.kind === "session" ? sessionSheet() : open.kind === "planform" ? planFormSheet() : open.kind === "schedform" ? schedFormSheet()
+    const view = open.kind === "coord" ? coordSheet() : open.kind === "live" ? liveSheet() : open.kind === "plan" ? planSheet() : open.kind === "session" ? sessionSheet() : open.kind === "planform" ? planFormSheet() : open.kind === "schedform" ? schedFormSheet()
       : open.kind === "diff" ? diffSheet() : open.kind === "commit" ? commitSheet() : open.kind === "screen" ? screenSheet() : open.kind === "folders" ? foldersSheet() : taskSheet();
     if (view) {
       document.body.append(view);

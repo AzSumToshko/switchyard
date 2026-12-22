@@ -920,3 +920,22 @@ button.flip .icon { transform: rotate(180deg); }
 .tools-watch { display: block; max-width: 100%; max-height: 60vh; object-fit: contain; align-self: flex-start; border: 1px solid var(--line); border-radius: var(--r-box); background: var(--surface-2); }
 .tools-map-from { color: var(--text-2); }
 .tools-ask-detail { white-space: pre-wrap; }
+/* Coordination page (coord.js) */
+.coord-peer { align-items: flex-start; padding: 12px 16px; gap: 12px; }
+.coord-peer > .mark { margin-top: 2px; }
+.coord-peer .text h2 { gap: 8px; min-width: 0; }
+.coord-peer .text .status { font-weight: 400; font-size: 12px; }
+.coord-peer .text p.status { display: flex; margin-top: 4px; }
+.coord-peer.is-clash { background: var(--warn-bg); }
+.coord-peer .kind { flex: none; font: 400 11px/16px var(--sans); color: var(--text-3); border: 1px solid var(--line-strong); border-radius: var(--r-chip); padding: 0 6px; }
+.coord-claims { display: flex; flex-direction: column; gap: 4px; margin-top: 8px; }
+.coord-claim { display: grid; grid-template-columns: minmax(0, 240px) minmax(0, 1fr) auto auto; align-items: center; gap: 12px; font-size: 12px; line-height: 16px; }
+.coord-claim .mono { font-size: 12px; }
+.coord-msgs { max-height: 420px; overflow: auto; }
+.coord-msg { display: grid; grid-template-columns: 64px 200px 1fr; gap: 12px; padding: 8px 16px; font-size: 12px; line-height: 16px; }
+.coord-msg + .coord-msg { border-top: 1px solid var(--line); }
+.coord-msg.is-system > span:last-child { color: var(--text-2); }
+.coord-text input { width: 100%; }
+.map-chip.claim { display: block; flex: 0 1 auto; min-width: 32px; max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.map-claims { display: flex; flex-direction: column; gap: 4px; font-size: 12px; }
+.map-claims > div { display: flex; align-items: center; gap: 8px; min-width: 0; }

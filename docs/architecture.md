@@ -140,6 +140,48 @@ microphone -> speech service (Python) --JSON lines--> daemon (src/jarvis.ts) --c
 - Measure it without a microphone: `bun dev/voice-test.ts --speak clip.wav ...` runs recorded
   commands through the service and the brain and reports times, without acting on anything.
 
+## Coordination
+
+`src/coord.ts` keeps, per project (`projectRoot` in `src/roots.ts`), who is working there, the
+files each one claimed, and the messages between them; the daemon serializes every change, so
+there are no races between agents. State is in `~/.switchyard/coord.json` and bounded: 500
+claims, 300 messages (a day at most), 300 agents heard of by their hooks.
+
+- **Who is who.** A task is `task:<id>`, recognised by its scoped token. A session started
+  elsewhere is `claude:<session id>`, `codex:<thread id>` or `cursor:<conversation id>`, and a
+  sub-agent `claude:<session>/<agent id>`. Claude Code tells its MCP servers the session in
+  `CLAUDE_CODE_SESSION_ID`; Codex sends it with each tool call (`_meta`). Without either, a
+  tool call may say who it is with `as`, else it is taken to be the newest live session of
+  that tool in the project. A session and its sub-agents, and a task and whoever delegated it,
+  count as one team: their claims never clash.
+- **Claims** last 30 minutes (up to 4 hours when asked), are renewed every few seconds while
+  their agent works, and end when it ends: a task when it settles, a session at its
+  `SessionEnd` hook or when its log shows it gone. A file an agent edits is an implicit claim
+  for 15 minutes. Claims in two copies of a project (isolated worktrees) are shown but do not
+  refuse each other.
+- **Messages** are delivered once per recipient: through the `inbox` tool, in hook output, and
+  at the start of a task's next turn. Broadcasts to a project last an hour.
+- **Routes.** `POST /coord/peers|claim|release|send|inbox` (MCP tools; a worker's scoped token
+  may call these, as itself), `POST /coord/hook {tool, event, input}` (full token only),
+  `GET /coord[?project=]`, `POST /coord/post {to, message, project}` (from you),
+  `POST /coord/clear {id}`, `GET|POST /coord/setup {action, tool}`. `/state` carries
+  `coord: {claims, conflicts}` for the map.
+- **Hooks.** `switchyard hook <tool> [event]` (`src/hook.ts`) reads the event from stdin,
+  asks the daemon within 220 ms (`SWITCHYARD_HOOK_MS`), prints what the daemon answers and exits
+  0. Any failure (no daemon, a slow one, bad input) prints nothing: the agent goes on as if
+  there were no hook. It is started before the rest of the command line is loaded, so it costs
+  about a Bun start. The answer per tool: Claude Code gets `additionalContext` (and
+  `permissionDecision` `ask` or `deny` in the stricter modes); Codex the same without `ask`;
+  Cursor `additional_context` after an edit and `permission: deny` before one only when the
+  mode is `block`, since its `preToolUse` cannot show text otherwise.
+- **Installer** (`src/hooksetup.ts`, `switchyard coord install|remove|status [--tool]
+  [--dry-run]`): reads the settings file, adds or replaces only Switchyard's entries (those
+  that run `switchyard … hook <tool>`), keeps every other key and hook, the file's indentation
+  and final newline, writes a dated copy beside it first (the newest five are kept) and writes
+  atomically. A file it cannot parse is left alone. Files: Claude Code
+  `%CLAUDE_CONFIG_DIR%\settings.json` or `~/.claude/settings.json`; Codex `%CODEX_HOME%\hooks.json`
+  or `~/.codex/hooks.json`; Cursor `~/.cursor/hooks.json`.
+
 ## Routing
 
 `~/.switchyard/config.toml` holds the roster. Each agent lists the `kinds` of work it is
@@ -171,6 +213,15 @@ Restart the daemon after editing the config: `switchyard shutdown`.
   chosen, the reply's text to Microsoft. The microphone's audio is never written to disk, and
   muting closes the microphone.
 - To report a problem privately, open a security advisory on the repository.
+- Coordination hooks run in the agents' own processes with your permissions. The hook command
+  only talks to the daemon on `127.0.0.1`, with the token from `~/.switchyard/daemon.json`;
+  `/coord/hook` needs that full token, so a worker's scoped token cannot speak for another
+  agent, and a worker's coordination calls are always taken as its own task. What a hook prints
+  is text Switchyard wrote from the agents' claims and messages; messages are clipped and shown
+  as a message from that agent, not as an instruction from you. Hooks fail open: they never
+  stop an agent unless you chose `block` (or `ask`, which asks you). Installing and removing
+  touch only Switchyard's own entries and keep a copy of the file; Codex additionally asks you to
+  trust new hooks.
 - The phone page is served on the Tailscale address only, so it is reachable from your own
   devices and no others. Pairing codes are single-use, expire after ten minutes and are
   withdrawn after five wrong guesses.

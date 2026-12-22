@@ -179,6 +179,11 @@ export interface RemoteSources {
   addSchedule?: (schedule: Record<string, unknown>) => Schedule;
   removeSchedule?: (id: string) => void;
   collisions?: () => Collision[];
+  // ---- coordination (src/coord.ts): who works on each project, their claims and messages ----
+  coord?: () => { projects: { root: string; name: string; peers: { id: string; tool: string; title: string; claims: { id: string; shown: string; reason?: string; until: number }[] }[]; conflicts: { file: string; agents: string[]; titles: string[]; kind: string }[]; messages: { at: number; fromName: string; toName: string; text: string; system?: boolean }[] }[] };
+  coordPost?: (to: string, message: string, project: string) => unknown;
+  coordClear?: (id: string) => boolean;
+  // ---- end coordination ----
   // ---- toolchain (src/toolchain.ts): the phone's compact Versions card ----
   toolchain?: () => { auto: boolean; checkedAt?: number; tools: { id: string; label: string; current?: string; latest?: string; state: string; detail?: string }[] };
   updateAll?: () => Promise<unknown>;
@@ -763,6 +768,14 @@ export class Remote {
         alerts: this.sources.alerts(),
         // Two agents in one file: which file, and who (a task as "task:<id>", anyone else by its own id).
         collisions: (this.sources.collisions?.() ?? []).map((c) => ({ file: fileName(c.file), agents: c.agents })),
+        // Coordination, compact: per project, the claims of each agent, who reaches for the same file, the last messages.
+        coord: (this.sources.coord?.().projects ?? []).map((p) => ({
+          root: p.root, name: p.name,
+          claims: p.peers.flatMap((peer) => peer.claims.map((c) => ({ id: c.id, agent: peer.id, title: short(peer.title, 120), shown: short(c.shown, 200), reason: c.reason ? short(c.reason, 200) : undefined, until: c.until }))),
+          conflicts: p.conflicts.map((c) => ({ file: fileName(c.file), agents: c.agents, titles: c.titles.map((t) => short(t, 120)), kind: c.kind })),
+          peers: p.peers.map((peer) => ({ id: peer.id, title: short(peer.title, 120) })),
+          messages: p.messages.slice(-8).map((m) => ({ at: m.at, from: short(m.fromName, 120), to: short(m.toName, 120), text: short(m.text, 600), system: m.system || undefined })),
+        })),
         watches: this.sources.watches?.() ?? [],
         agents: agents.map((agent) => ({
           id: agent.id, label: agent.label, available: agent.available, unavailable: agent.unavailableReason, permissions: agent.permissions, kinds: agent.kinds,
@@ -789,6 +802,16 @@ export class Remote {
         versions: ((snapshot) => snapshot && { auto: snapshot.auto, checkedAt: snapshot.checkedAt, tools: snapshot.tools.filter((t) => t.state !== "not-installed").map((t) => ({ id: t.id, label: t.label, current: t.current, latest: t.latest, state: t.state, detail: t.state === "waiting" || t.state === "failed" ? short(t.detail, 200) : undefined })) })(this.sources.toolchain?.()),
       };
     }
+    // ---- coordination ----
+    if (path === "/api/coord/post" && post) {
+      if (!this.sources.coordPost) throw new Error("Not available.");
+      return this.sources.coordPost(short(body.to, 300) || "all", short(body.message, 2000), short(body.project, 1000));
+    }
+    if (path === "/api/coord/clear" && post) {
+      if (!this.sources.coordClear?.(short(body.id, 100))) throw new Error("That claim is no longer there.");
+      return { ok: true };
+    }
+    // ---- end coordination ----
     if (path === "/api/toolchain/update" && post) {
       if (!this.sources.updateAll) throw new Error("Not available.");
       return this.sources.updateAll();

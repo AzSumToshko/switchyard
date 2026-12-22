@@ -1,14 +1,21 @@
 #!/usr/bin/env bun
 import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { CONFIG_PATH, DAEMON_LOG_PATH } from "./config";
 import type { Client } from "./client";
 import type { LogEntry, Task } from "./types";
 
 const [command = "help", ...argv] = process.argv.slice(2);
 
+// Agents run the hook before and after every file edit, so nothing else is loaded for it.
+if (command === "hook") {
+  const { runHook } = await import("./hook");
+  await runHook(argv[0] ?? "", argv[1]);
+  process.exit(0);
+}
+const { CONFIG_PATH, DAEMON_LOG_PATH } = await import("./config");
+
 /** Flags that take a value; every other flag is a switch. */
-const VALUED = new Set(["agent", "kind", "cwd", "timeout", "title", "file", "selection", "row", "only"]);
+const VALUED = new Set(["agent", "kind", "cwd", "timeout", "title", "file", "selection", "row", "only", "tool"]);
 const SHORT: Record<string, string> = { f: "follow", j: "json", h: "help" };
 
 /** The command line after the command: words in order, and flags (`--name value`, `--switch`, `-f`). */
@@ -76,6 +83,13 @@ Tools for agents (a browser of their own, dev servers, requests, questions to yo
   switchyard tools remove [...]     Take it out again
   switchyard tools playwright       What replaces each Playwright MCP tool, and how to turn that server off
   switchyard tools mcp              Run the tools server (started by agents, not by hand)  [--only browser|toolbox]
+
+Agents working on the same project
+  switchyard coord status           Whether Switchyard's hooks are in Claude Code's, Codex's and Cursor's settings
+  switchyard coord install          Add them (only Switchyard's entries; a dated copy of each file is kept)
+  switchyard coord remove           Take them out again
+        [--tool claude|codex|cursor] [--dry-run: show the entries, change nothing]
+  switchyard hook <tool> [event]    Run by those hooks, not by hand
 
   --json prints the result as JSON. Exit codes: 0 done, 1 failed or stopped, 2 wrong usage,
   3 the daemon is not running, 124 a wait ran out of time.
@@ -437,6 +451,33 @@ switch (command) {
     ].filter(Boolean).join("\n\n");
     await (await connect()).draft(`\n\n${context}`.trimEnd(), cwd);
     console.log("Sent to Switchyard. Finish the task in the app.");
+    break;
+  }
+  case "coord": {
+    const setup = await import("./hooksetup");
+    const action = words[0] ?? "status";
+    const chosen = flag("tool") ?? "all";
+    if (chosen !== "all" && !setup.HOOK_TOOLS.includes(chosen as never)) usage("switchyard coord status|install|remove [--tool claude|codex|cursor]");
+    const tools = chosen === "all" ? setup.HOOK_TOOLS : [chosen as (typeof setup.HOOK_TOOLS)[number]];
+    if (!["status", "install", "remove"].includes(action)) usage("switchyard coord status|install|remove [--tool claude|codex|cursor] [--dry-run]");
+    const line = (state: { tool: string; file: string; state: string; found: number; expected: number; note?: string }) =>
+      `${state.tool.padEnd(7)} ${state.state.padEnd(10)} ${state.file}${state.state === "outdated" ? ` (${state.found} of ${state.expected} entries, or another copy of Switchyard)` : ""}${state.note ? `\n        ${state.note}` : ""}`;
+    if (action === "status" || flags.has("dry-run")) {
+      const states = tools.map((tool) => ({ ...setup.hookStatus(tool), ...(flags.has("dry-run") ? { adds: setup.entriesFor(tool) } : {}) }));
+      out(states, () => states.map((state) => `${line(state)}${"adds" in state ? `\n${action === "remove" ? "Would remove Switchyard's entries of" : "Would add, under \"hooks\""}:\n${JSON.stringify(state.adds, null, 2)}` : ""}`).join("\n"));
+      break;
+    }
+    await run(async () => {
+      const results = tools.map((tool) => {
+        try {
+          return action === "install" ? setup.installHooks(tool) : setup.removeHooks(tool);
+        } catch (err) {
+          return { tool, file: setup.hookFile(tool), state: "unreadable", found: 0, expected: 0, changed: false, note: (err as Error).message };
+        }
+      });
+      out(results, () => results.map((result) => `${line(result)}${result.changed ? "\n        changed" : "\n        nothing to change"}${"backup" in result && result.backup ? `; the old file is kept as ${result.backup}` : ""}`).join("\n"));
+      return results.some((result) => result.state === "unreadable") ? EXIT.failed : EXIT.ok;
+    });
     break;
   }
   case "help":
