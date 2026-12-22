@@ -8,7 +8,7 @@ import type { LogEntry, Task } from "./types";
 const [command = "help", ...argv] = process.argv.slice(2);
 
 /** Flags that take a value; every other flag is a switch. */
-const VALUED = new Set(["agent", "kind", "cwd", "timeout", "title", "file", "selection", "row"]);
+const VALUED = new Set(["agent", "kind", "cwd", "timeout", "title", "file", "selection", "row", "only"]);
 const SHORT: Record<string, string> = { f: "follow", j: "json", h: "help" };
 
 /** The command line after the command: words in order, and flags (`--name value`, `--switch`, `-f`). */

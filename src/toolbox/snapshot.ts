@@ -112,7 +112,8 @@ export function repetition(items: Item[], from: number): { period: number; count
     }
     if (period > 1 && !oneGroup(items, from, period)) continue;
     // A single link repeated five times is a short menu, not a long list: only bother when it saves real room.
-    if (count >= 5 && count * period >= 10) return { period, count };
+    // A toolbar of ten different buttons is not a list; one kind of thing fifteen times over is.
+    if (period === 1 ? count >= 15 : count >= 5) return { period, count };
   }
   return undefined;
 }
@@ -178,8 +179,9 @@ export function formatSnapshot(page: PageData, options: SnapshotOptions = {}): S
       continue;
     }
     const repeat = textMode === "full" ? undefined : repetition(all, i);
-    if (repeat && repeat.count > SHOWN_REPEATS + 1) {
-      const first = SHOWN_REPEATS * repeat.period;
+    const keep = repeat ? (repeat.period === 1 ? 6 : SHOWN_REPEATS) : 0;
+    if (repeat && repeat.count > keep + 1) {
+      const first = keep * repeat.period;
       let ok = true;
       for (let k = 0; k < first && ok; k++) if (wanted(all[i + k]!)) ok = add(all[i + k]!);
       if (!ok || !flush()) {
@@ -188,7 +190,7 @@ export function formatSnapshot(page: PageData, options: SnapshotOptions = {}): S
       }
       const rest = all.slice(i + first, i + repeat.count * repeat.period);
       const controls = rest.filter(isInteractive);
-      const note = `${"  ".repeat(item.depth)}… ${repeat.count - SHOWN_REPEATS} more like these${controls.length ? ` (${controls[0]!.ref} to ${controls.at(-1)!.ref})` : ""}; browser_find lists them, or snapshot with offset=${i + first}`;
+      const note = `${"  ".repeat(item.depth)}… ${repeat.count - keep} more like these${controls.length ? ` (${controls[0]!.ref} to ${controls.at(-1)!.ref})` : ""}; browser_find lists them, or snapshot with offset=${i + first}`;
       lines.push(note);
       used += note.length + 1;
       shown += first;
@@ -232,8 +234,29 @@ export function diffPages(before: PageData | undefined, after: PageData, options
   if (before.title !== after.title) lines.push(`Title: ${quote(before.title)} -> ${quote(after.title)}`);
   const old = new Map(before.items.map((item) => [item.ref, item]));
   const now = new Map(after.items.map((item) => [item.ref, item]));
-  const added = after.items.filter((item) => !old.has(item.ref));
-  const removed = before.items.filter((item) => !now.has(item.ref));
+  let added = after.items.filter((item) => !old.has(item.ref));
+  let removed = before.items.filter((item) => !now.has(item.ref));
+  // A page that draws itself again from scratch hands out new elements for the same things. What
+  // reads the same in the same place is the same thing, whatever element it is now.
+  if (added.length && removed.length) {
+    const same = (item: Item) => `${key(item)}|${item.depth}`;
+    const pool = new Map<string, number>();
+    for (const item of removed) pool.set(same(item), (pool.get(same(item)) ?? 0) + 1);
+    const matched = new Map<string, number>();
+    added = added.filter((item) => {
+      const left = pool.get(same(item)) ?? 0;
+      if (!left) return true;
+      pool.set(same(item), left - 1);
+      matched.set(same(item), (matched.get(same(item)) ?? 0) + 1);
+      return false;
+    });
+    removed = removed.filter((item) => {
+      const taken = matched.get(same(item)) ?? 0;
+      if (!taken) return true;
+      matched.set(same(item), taken - 1);
+      return false;
+    });
+  }
   const changed = after.items.filter((item) => old.has(item.ref) && key(old.get(item.ref)!) !== key(item));
   const kept = after.items.length - added.length;
   // Another document, or nearly everything swapped out: a list of changes would say less than the page itself.

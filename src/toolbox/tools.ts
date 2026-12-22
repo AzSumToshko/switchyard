@@ -19,7 +19,8 @@ export interface ToolDef {
 const TARGET =
   'Which element: a ref from a snapshot ("e12"); its visible text or accessible name ("Save"); a line copied from a snapshot (button "Save"); label=Email; placeholder=Search; css=.selector; or a point "x,y". ' +
   "When several match you are told which, and pick one by ref or nth.";
-const target = () => z.string().describe(TARGET);
+const SAME = "The element, named as for browser_click: a ref, its text, role \"name\", label=…, css=…, or x,y.";
+const target = (full = false) => z.string().describe(full ? TARGET : SAME);
 const nth = () => z.number().int().min(1).optional().describe("Which of several matches, counted from 1.");
 const tab = () => z.string().optional().describe("A tab id from browser_tabs. Default: the tab you are in.");
 const saveTo = () => z.string().optional().describe("Also save a copy at this path inside your project (relative to your working folder, or absolute).");
@@ -91,7 +92,7 @@ export const TOOLS: ToolDef[] = [
     name: "browser_click", group: "browser", title: "Click",
     description: "Click an element with a real mouse click. It is scrolled into view and waited for until it is visible, enabled, still and not covered; if it cannot be clicked you are told what is in the way. Answers with what changed on the page.",
     schema: {
-      target: target(), nth: nth(),
+      target: target(true), nth: nth(),
       button: z.enum(["left", "right", "middle"]).optional(),
       double: z.boolean().optional().describe("Double-click."),
       modifiers: z.array(z.string()).optional().describe('Keys held meanwhile, e.g. ["Control"].'),
@@ -138,7 +139,7 @@ export const TOOLS: ToolDef[] = [
     description: 'The less common ways to act on an element. hover: move the pointer over it (menus, tooltips). select: choose an option by its text. check / uncheck. scroll: to an element, or target "top", "bottom", "down", "up". drag: from target to `to`. upload: give a file input its file(s). focus.',
     schema: {
       action: z.enum(["hover", "select", "check", "uncheck", "scroll", "drag", "upload", "focus"]),
-      target: z.string().optional().describe(`${TARGET} For scroll also: top, bottom, down, up.`), nth: nth(),
+      target: z.string().optional().describe(`${SAME} For scroll also: top, bottom, down, up.`), nth: nth(),
       value: z.union([z.string(), z.array(z.string())]).optional().describe("select: the option's text or value. upload: file path(s)."),
       to: z.string().optional().describe("drag: where to drop, a target or x,y."),
       by: z.number().optional().describe("scroll down/up: how many pixels (default most of a window)."),
