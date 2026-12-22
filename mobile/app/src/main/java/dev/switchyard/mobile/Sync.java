@@ -54,6 +54,8 @@ public final class Sync {
     /** A glance arrived, by asking or through the live connection. */
     static void apply(Context c, JSONObject glance) {
         Store.saveGlance(c, glance);
+        // The computer is reachable: a good moment to note how to wake it, for when it sleeps.
+        Wake.rememberSoon(c, false);
         Widgets.updateAll(c);
         Notifier.reconcile(c, glance);
         Notifier.status(c);

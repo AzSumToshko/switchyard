@@ -99,8 +99,9 @@ final class Render {
         }
         if (k.g == null) {
             String failure = Store.failure(c);
-            return failure == null ? message(k, family, "Loading", "Asking your computer…", null, null)
-                : message(k, family, "Offline", failure, "Try again", refresh(c));
+            if (failure == null) return message(k, family, "Loading", "Asking your computer…", null, null);
+            // Out of reach is often asleep: wake it, when the phone knows how.
+            return Wake.known(c) ? message(k, family, "Offline", failure, "Wake computer", wake(c)) : message(k, family, "Offline", failure, "Try again", refresh(c));
         }
         switch (family) {
             case OVERVIEW: return overview(k);
@@ -140,6 +141,10 @@ final class Render {
 
     private static PendingIntent refresh(Context c) {
         return Notifier.act(c, ActionReceiver.REFRESH, new Bundle());
+    }
+
+    private static PendingIntent wake(Context c) {
+        return Notifier.act(c, ActionReceiver.WAKE, new Bundle());
     }
 
     /** The frame with a header, or without one when the widget is a single row. */
@@ -686,7 +691,10 @@ final class Render {
         JSONArray busy = k.list("working");
         for (int i = 0; i < busy.length(); i++) if ("task".equals(busy.optJSONObject(i).optString("source"))) working++;
         List<RemoteViews> all = new ArrayList<>();
-        all.add(action(c, R.drawable.ic_w_add, R.drawable.ic_w_add_on, "New task", Notifier.open(c, "new"), true));
+        // Out of reach and known how to wake: waking comes first, in the main action's place.
+        boolean asleep = Store.failure(c) != null && Wake.known(c);
+        if (asleep) all.add(action(c, R.drawable.ic_w_power, R.drawable.ic_w_power_on, "Wake", wake(c), true));
+        all.add(action(c, R.drawable.ic_w_add, R.drawable.ic_w_add_on, "New task", Notifier.open(c, "new"), !asleep));
         all.add(action(c, R.drawable.ic_w_plan, 0, "New plan", Notifier.open(c, "plan"), false));
         all.add(action(c, R.drawable.ic_w_map, 0, "Map", Notifier.open(c, "map"), false));
         all.add(action(c, R.drawable.ic_w_stop, 0, working > 0 ? "Stop all " + working : "Stop all", Notifier.confirm(c, ActionReceiver.STOP_ALL, new Bundle()), false));
@@ -694,6 +702,7 @@ final class Render {
         all.add(action(c, R.drawable.ic_w_today, 0, "Today", Notifier.open(c, "more/day"), false));
         all.add(action(c, R.drawable.ic_w_clock, 0, "Schedule", Notifier.open(c, "schedule"), false));
         all.add(action(c, R.drawable.ic_w_history, 0, "History", Notifier.open(c, "more/history"), false));
+        if (!asleep) all.add(action(c, R.drawable.ic_w_sleep, 0, "Sleep", Notifier.confirm(c, ActionReceiver.SLEEP, new Bundle()), false));
         RemoteViews rv = new RemoteViews(c.getPackageName(), R.layout.w_grid);
         rv.removeAllViews(R.id.body);
         int cols = Math.max(1, Math.min(5, (int) (k.w / 76)));

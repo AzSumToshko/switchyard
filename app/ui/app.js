@@ -1095,6 +1095,8 @@ function healthRows(doctor) {
     // An agent that simply is not installed is not a fault; anything else that stops it is.
     doctor.agents.filter((a) => a.enabled).map((agent) => row(agent.ok ? true : /not installed/i.test(agent.detail) ? null : false, `${agent.label} adapter`, agent.ok ? agent.detail : cap(agent.detail))),
     doctor.processGuard ? row(true, "Agent processes", doctor.processGuard) : null,
+    // Sleep and wake (power.js): fills itself in, since Windows takes a few seconds to say.
+    wakeHealthRow(row),
     doctor.readUsage === false ? row(null, "Usage limits", "Not read. Turn on \"Read usage limits\" under Behaviour to see them.")
       : doctor.usage.map((u) => { const [ok, text] = signIn[u.status] ?? [null, u.status]; return row(ok, `${agentName(u.provider)} sign-in`, text ?? u.note ?? "Could not read the limits."); }),
   ];

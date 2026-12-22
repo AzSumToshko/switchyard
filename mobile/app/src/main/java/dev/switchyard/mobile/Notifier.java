@@ -27,9 +27,9 @@ import java.util.Set;
 final class Notifier {
     private Notifier() {}
 
-    static final String APPROVALS = "approvals", RESULTS = "results", ALERTS = "alerts", PLANS = "plans", UPDATES = "updates", STATUS = "status";
+    static final String APPROVALS = "approvals", RESULTS = "results", ALERTS = "alerts", PLANS = "plans", UPDATES = "updates", STATUS = "status", WAKING = "waking";
     static final int STATUS_ID = 1;
-    static final String TAG_ASK = "ask", TAG_TASK = "task", TAG_PLAN = "plan", TAG_ALERT = "alert", TAG_APP = "app", TAG_TEST = "test";
+    static final String TAG_ASK = "ask", TAG_TASK = "task", TAG_PLAN = "plan", TAG_ALERT = "alert", TAG_APP = "app", TAG_TEST = "test", TAG_WAKE = "wake";
 
     private static NotificationManager manager(Context c) {
         return c.getSystemService(NotificationManager.class);
@@ -44,6 +44,7 @@ final class Notifier {
         channel(nm, ALERTS, "Agents and limits", "Agents you started yourself, two agents in one file, and limits that are about to run out.", NotificationManager.IMPORTANCE_DEFAULT, "work");
         channel(nm, PLANS, "Plans", "A plan is ready to apply, or a step needs you.", NotificationManager.IMPORTANCE_DEFAULT, "work");
         channel(nm, UPDATES, "App updates", "A newer Switchyard app is ready on your computer.", NotificationManager.IMPORTANCE_LOW, "app");
+        channel(nm, WAKING, "Waking your computer", "How waking the computer from a widget or a notification is going.", NotificationManager.IMPORTANCE_LOW, "app");
         channel(nm, STATUS, "Live connection", "Shown while Switchyard keeps a connection to your computer open. You can hide it here; notifications keep arriving.", NotificationManager.IMPORTANCE_MIN, "app");
     }
 
@@ -206,6 +207,26 @@ final class Notifier {
             .setOnlyAlertOnce(true).setContentIntent(open(c, "task/" + taskId)).build());
     }
 
+    // ---- waking the computer ----
+
+    /** How waking the computer is going, for a wake started outside the app. Done goes away by itself; a failure stays, with Try again. */
+    static void waking(Context c, String text, boolean finished, boolean awake) {
+        channels(c);
+        String title = !finished ? "Waking your computer" : awake ? "Your computer is awake" : "Your computer did not wake";
+        String body = finished && awake && text.equals("Your computer is awake.") ? "Notifications and widgets follow it again." : text;
+        Notification.Builder b = base(c, WAKING, title, body, c.getColor(awake ? R.color.w_ok : finished ? R.color.w_warn : R.color.w_ink))
+            .setOnlyAlertOnce(true)
+            .setContentIntent(open(c, "now"));
+        if (!finished) b.setOngoing(true).setAutoCancel(false).setProgress(0, 0, true);
+        else if (awake) b.setTimeoutAfter(15_000);
+        else b.addAction(new Notification.Action.Builder(Icon.createWithResource(c, R.drawable.ic_w_power), "Try again", act(c, ActionReceiver.WAKE, new Bundle())).build());
+        try {
+            manager(c).notify(TAG_WAKE, 1, b.build());
+        } catch (Exception ignored) {
+            // notifications are off; the widget shows the outcome once the computer answers
+        }
+    }
+
     // ---- the ongoing one ----
 
     static Notification statusNotification(Context c) {
@@ -224,7 +245,11 @@ final class Notifier {
             title = needs > 0 ? needs + (needs == 1 ? " thing needs you" : " things need you") : working > 0 ? working + " working" : "All quiet";
             text = needs > 0 && working > 0 ? working + " working · connected to your computer" : "Connected to your computer";
         }
-        return new Notification.Builder(c, STATUS)
+        Notification.Builder b = new Notification.Builder(c, STATUS);
+        // Out of reach is often asleep: the computer can be woken from here.
+        if (!LiveService.connected && Wake.known(c))
+            b.addAction(new Notification.Action.Builder(Icon.createWithResource(c, R.drawable.ic_w_power), "Wake computer", act(c, ActionReceiver.WAKE, new Bundle())).build());
+        return b
             .setSmallIcon(R.drawable.ic_stat)
             .setColor(c.getColor(R.color.w_ink))
             .setContentTitle(title)

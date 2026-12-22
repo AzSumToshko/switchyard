@@ -53,6 +53,10 @@ bun run test          unit tests and end-to-end flows (about 40 seconds)
 bunx tsc --noEmit     typecheck
 ```
 
+`tests/power.test.ts` covers sleep and wake, and also runs the wake relay's own Python tests, the
+relay itself on localhost, and the Android app's packet builder through `javac`; each of those parts
+is skipped when Python 3 or a JDK is missing.
+
 `tests/e2e.test.ts` drives whole flows (tasks, isolated copies, the review loop, plans with
 failing and conflicting steps) through `tests/fake-agent.ts`, a stand-in agent that speaks
 the real protocol and does what directives in the prompt tell it. `tests/hardening.test.ts`

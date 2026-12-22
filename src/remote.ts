@@ -29,6 +29,7 @@ import type { Plan, StepDraft } from "./plans";
 import type { Schedule } from "./schedules";
 import type { Task } from "./types";
 import type { UsageSnapshot } from "./usage";
+import { PowerError, type PhoneWake } from "./power";
 
 const SESSIONS_PATH = join(HOME, "remote.json");
 const CODE_TTL_MS = 10 * 60_000;
@@ -184,6 +185,12 @@ export interface RemoteSources {
   notifyTest?: () => Promise<boolean>;
   /** Past conversations with agents that match the words given. */
   sessions?: (query: string) => { id: string; provider: string; title: string; project: string; turns: number; lastAt: number; match?: string }[];
+  /** Sleep and wake (src/power.ts): what the phone keeps to wake this computer, and putting it to sleep. */
+  power?: {
+    wake: () => Promise<PhoneWake>;
+    /** Throws a PowerError marked `refused` when work would be cut off and `force` is not set. */
+    sleep: (options: { delaySeconds?: unknown; force?: unknown }) => { at: number };
+  };
 }
 
 const DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
@@ -863,6 +870,24 @@ export class Remote {
       return { ok: true };
     }
     if (path === "/api/stop-all" && post) return { stopped: await this.hub.cancelAll() };
+    // ---- Sleep and wake (src/power.ts) ----
+    // The app keeps what /api/power answers, so it can wake the computer once it is asleep and this
+    // page cannot be reached. It holds the relay's secret: only a paired phone ever gets here.
+    if (path === "/api/power" && !post) {
+      if (!this.sources.power) throw new Error("Not available.");
+      return this.sources.power.wake();
+    }
+    if (path === "/api/power/sleep" && post) {
+      if (!this.sources.power) throw new Error("Not available.");
+      try {
+        return this.sources.power.sleep({ delaySeconds: body.delaySeconds, force: body.force === true });
+      } catch (err) {
+        // Work would be cut off: the page asks whether to go ahead anyway.
+        if (err instanceof PowerError && err.refused) throw new Conflict(err.message);
+        throw err;
+      }
+    }
+    // ---- end of sleep and wake ----
     if (path === "/api/sessions" && !post) return { sessions: (this.sources.sessions?.(short(url.searchParams.get("q"), 200)) ?? []).slice(0, 30) };
     const planDo = path.match(/^\/api\/plans\/([\w-]+)\/(apply|discard|stop)$/);
     if (planDo && post) {

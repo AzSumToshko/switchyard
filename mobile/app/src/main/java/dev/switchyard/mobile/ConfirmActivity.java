@@ -6,8 +6,8 @@ import android.content.Intent;
 import android.os.Bundle;
 
 /**
- * A question before a widget button does something that cannot be taken back: stopping work or
- * starting a schedule. Shown over the home screen, without opening the app.
+ * A question before a widget button does something that cannot be taken back: stopping work,
+ * starting a schedule, or putting the computer to sleep. Shown over the home screen, without opening the app.
  */
 public class ConfirmActivity extends Activity {
     @Override
@@ -25,6 +25,10 @@ public class ConfirmActivity extends Activity {
             case ActionReceiver.CANCEL:
                 question = "Stop " + (name == null ? "this task" : "“" + name + "”") + "?";
                 button = "Stop";
+                break;
+            case ActionReceiver.SLEEP:
+                question = "Put your computer to sleep?";
+                button = "Sleep";
                 break;
             case ActionReceiver.RUN_SCHEDULE:
                 question = "Run " + (name == null ? "this schedule" : "“" + name + "”") + " now?";

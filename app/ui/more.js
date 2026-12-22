@@ -381,6 +381,8 @@ function phoneSection(config, doctor, dirty) {
           rootList(config, dirty))),
       h("label", { class: "set-row" }, h("div", { class: "text" }, h("h2", null, "Keep a phone paired for (days)"), h("p", null, "A phone that has not opened the page for this long has to be paired again.")),
         h("input", { type: "number", min: 1, max: 365, value: config.remote.device_days ?? 30, oninput: (event) => { config.remote.device_days = Math.min(365, Math.max(1, Number(event.target.value) || 30)); dirty(); } })),
+      // Sleep and wake, and the wake relay (power.js). Saved on their own, not with Save changes.
+      wakeRows(),
       remote.paired ? deviceList() : null));
 }
 

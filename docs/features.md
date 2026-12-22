@@ -86,6 +86,16 @@ What Switchyard does, with the file to start reading in for each.
   connection open to the daemon (`/api/events`) and shows approvals, results, plans and alerts
   as its own notifications, with Allow and Deny on approvals. It catches up on what it missed
   while away. ntfy is used only while no app is connected.
+- **Sleep and wake from the phone** (`src/power.ts`, `mobile/.../Wake.java`, `tools/wake-relay`):
+  the phone page and the Quick actions widget put the computer to sleep, after asking, and say so
+  when work would be cut off. Waking is the Android app's own work, since a sleeping computer
+  cannot answer: its "can't reach" screen, the widget and the ongoing notification send a
+  Wake-on-LAN magic packet on the home Wi-Fi, and ask the wake relay to send one when the phone is
+  away, then wait until the computer answers. The app copies the computer's MAC and broadcast
+  address and the relay's address while the computer is on. Settings, Health says whether the
+  wired adapter may wake the computer and fixes it with one administrator prompt; the relay is a
+  Python script for an always-on Linux machine at home, installed over ssh with
+  `tools/wake-relay/install.sh` as a user service.
 - **Phone** (`src/remote.ts`): a page served only on the Tailscale address that can watch
   tasks, answer permission requests and stop a task. A phone is paired once with a
   ten-minute, single-use code from Settings and then recognised by a cookie; the address
