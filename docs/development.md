@@ -1,7 +1,8 @@
 # Development
 
-Switchyard is a Bun/TypeScript daemon (`src/`), a Tauri tray app with a plain-JavaScript
-interface (`app/`), and a small Android app (`mobile/`). [Architecture](architecture.md)
+Switchyard is a Bun/TypeScript daemon (`src/`), a Tauri tray app (`app/`), one React and
+TypeScript interface for the desktop app and the phone (`ui/`), and a small Android app
+(`mobile/`). [Architecture](architecture.md)
 describes how they fit together.
 
 ## Setting up
@@ -11,10 +12,21 @@ Android app additionally needs the Android SDK, a JDK and Gradle 8.13 or newer; 
 everything else still builds.
 
 ```
-bun install
-bunx tsc --noEmit
+bun install            also builds the interface into ui/dist (the daemon carries the phone's page)
+bun run typecheck      the daemon and the interface
 bun run test
 ```
+
+| Folder | What it is |
+| --- | --- |
+| `src/` | The daemon, the command line, the MCP server and the terminal dashboard. |
+| `ui/` | The interface: `ui/src/desktop` (main window), `ui/src/windows` (tray popup, gauge, terminal), `ui/src/phone` (the phone's page), and what they share in `ui/src/lib` and `ui/src/components`. [ui/README.md](../ui/README.md) has its conventions. |
+| `app/` | The Tauri app (Rust): tray, windows, terminal, updater. It shows `ui/dist/desktop`. |
+| `mobile/` | The Android app: a WebView around the phone's page, plus waking and notifications. |
+| `voice/` | Jarvis's speech service (Python, managed by uv). |
+| `tools/` | Build and release scripts. `tools/wake-relay` is the small server that wakes the computer from away. |
+| `dev/` | Development servers with made-up data, and scripts that try whole flows. |
+| `tests/` | `bun test`. |
 
 ## Running from source
 
@@ -27,11 +39,16 @@ bun dev/manager-test.ts claude <dir> "<prompt>"   run a manager with the MCP too
 Work on the interface in a browser, without rebuilding the desktop app:
 
 ```
-bun dev/ui-dev.ts             the desktop interface on http://localhost:47616/index.html, against the running daemon
+bun dev/ui-dev.ts             the desktop interface on http://127.0.0.1:47616/index.html, against the running daemon
 DEMO=1 bun dev/ui-dev.ts      the same with made-up work (dev/demo.ts); nothing real is shown or changed
                               (VOICE=ask shows Jarvis waiting for a yes; PORT=... when 47616 is taken)
-bun dev/phone-dev.ts          the phone interface on http://localhost:47618/, with made-up work
+bun dev/phone-dev.ts          the phone interface on http://127.0.0.1:47618/, with made-up work
+bun dev/shot.ts <url> <png>   a picture of a page, taken with a headless Edge or Chrome
 ```
+
+Both servers build the interface again when a source file changed and the page is reloaded,
+and show the error in the page when the build fails. `bun run build:ui` writes `ui/dist`, which
+is what the desktop app and the compiled daemon carry.
 
 Jarvis's speech service (`voice/`) is Python, managed by uv with a lock file. After changing
 its dependencies run `uv lock` in `voice/`; installed copies set themselves up again from
@@ -42,7 +59,6 @@ python voice/jarvis_voice.py --test-file clip.wav          (with the installed v
 bun dev/voice-test.ts --speak clip.wav ...                 heard, reply, action and timings; acts on nothing
 ```
 
-The screenshots in the README are taken from the last two. The other scripts in `dev/` run
 Both take `PORT=<n>` when their usual port is taken. The screenshots in the README are taken from the last two. The other scripts in `dev/` run
 whole flows against real agents, or check the installed app; each says what it needs in its
 first lines.
@@ -60,8 +76,8 @@ the app in the tray. It needs the update signing key (see Releasing).
 ## Tests
 
 ```
-bun run test          unit tests and end-to-end flows (about 40 seconds)
-bunx tsc --noEmit     typecheck
+bun run test          builds the interface, then unit tests and end-to-end flows (about two minutes)
+bun run typecheck     the daemon (tsc) and the interface (tsc -p ui)
 ```
 
 `tests/power.test.ts` covers sleep and wake, and also runs the wake relay's own Python tests, the

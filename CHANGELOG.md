@@ -1,5 +1,39 @@
 # Changelog
 
+## Unreleased
+
+Groundwork for Switchyard as a whole development environment: one interface codebase, a
+toolchain that is all Bun, and a security pass over everything.
+
+### Interface
+- The desktop app's windows and the phone's page are one React and TypeScript codebase (`ui/`),
+  typechecked against the daemon's own types and bundled by Bun. It looks and behaves as before.
+  The plain-JavaScript files under `app/ui` and `app/mobile` are gone.
+- The two Python scripts that drew the icons and illustrations are Bun scripts now
+  (`tools/build-assets.ts`, `tools/apply-icon.ts`); building needs no Python.
+
+### Security
+A full audit is in `docs/security-audit.md`, with what was fixed and what is open. In short:
+- The key in `daemon.json` is no longer enough to change the settings, answer an agent's
+  permission request, apply or commit its work, pair a phone, install tools or speak as you to
+  other agents: the daemon does those only for the desktop app. An agent that reads the key and
+  calls the API is refused. The terminal dashboard can therefore no longer answer permission
+  requests; use the app or the phone.
+- An adapter is never fetched with `npx` as a task starts (it ran in the task's project
+  folder). Install adapters on the Versions page or in Zed.
+- Jarvis asks "shall I?" before a spoken command starts a task or messages one (Settings,
+  Voice, to turn that off), and treats titles as data.
+- "Ask before it acts" now also asks before the project's check runs. Only the word `allow`
+  approves automatically; anything else asks.
+- A worker can pass only a fixed list of fields when it delegates, and cannot give a sub-task
+  more freedom than it has.
+- Each window of the app may call only the commands it uses. The phone's page runs only its
+  own script (hashes in its content policy). A forgotten phone is disconnected at once, and
+  cannot photograph the screen unless that is switched on.
+- Automatic tool updates wait until a version has been the newest for two days.
+- The wake fix runs elevated only if the script still has the hash Switchyard wrote.
+- GitHub Actions are pinned to commits.
+
 ## 0.15.0
 
 Switchyard becomes the remote control for your agents: everything can be done from the phone,

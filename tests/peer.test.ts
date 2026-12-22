@@ -1,0 +1,57 @@
+// Telling Switchyard's own programs from everything else that holds the daemon's token (src/peer.ts).
+import { describe, expect, test } from "bun:test";
+import { appProgram, connectionOwner, fromOwnProgram, ownerOnly, processImage } from "../src/peer";
+
+const windows = process.platform === "win32";
+
+describe("what only Switchyard's own programs may do", () => {
+  test("changing the settings, answering for an agent, pairing a phone, applying work", () => {
+    for (const path of ["/config", "/budget", "/projects", "/schedules", "/stats/apply", "/setup/zed", "/remote/pair", "/remote/devices/forget", "/power/fix", "/power/sleep", "/toolchain/update", "/voice/command",
+      "/tasks/t1/permission", "/tasks/t1/permissions", "/tasks/t1/apply", "/tasks/t1/commit", "/coord/post", "/coord/clear", "/coord/setup"]) {
+      expect([path, ownerOnly("POST", path)]).toEqual([path, true]);
+    }
+  });
+
+  test("what agents and their tools need stays open to the token", () => {
+    for (const path of ["/tasks", "/tasks/t1/message", "/tasks/t1/cancel", "/tasks/t1/wait", "/coord/hook", "/coord/claim", "/coord/peers", "/schedules/s1/run", "/stop-all", "/usage/refresh"]) {
+      expect([path, ownerOnly("POST", path)]).toEqual([path, false]);
+    }
+    // Reading is never held back here.
+    expect(ownerOnly("GET", "/config")).toBe(false);
+  });
+
+  test("run from source, every holder of the token counts as Switchyard", () => {
+    expect(fromOwnProgram(undefined, 1)).toBe(true);
+    expect(appProgram().endsWith("Switchyard.exe")).toBe(true);
+  });
+});
+
+describe.if(windows)("who holds the other end of a connection", () => {
+  test("a process is found by its executable", () => {
+    expect(processImage(process.pid)?.toLowerCase()).toBe(process.execPath.toLowerCase());
+    expect(processImage(0)).toBeUndefined();
+    expect(processImage(-5)).toBeUndefined();
+  });
+
+  test("the caller of a loopback request is found by its port", async () => {
+    let seen: { client?: number; owner?: number } = {};
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch(req, self) {
+        const client = self.requestIP(req)?.port;
+        seen = { client, owner: client ? connectionOwner(client, self.port!) : undefined };
+        return new Response("ok");
+      },
+    });
+    try {
+      await fetch(`http://127.0.0.1:${server.port}/`);
+      expect(seen.client).toBeGreaterThan(0);
+      expect(seen.owner).toBe(process.pid);
+      // A port nobody is connected from belongs to nobody.
+      expect(connectionOwner(1, server.port!)).toBeUndefined();
+    } finally {
+      server.stop(true);
+    }
+  });
+});

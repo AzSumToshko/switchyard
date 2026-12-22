@@ -8,7 +8,7 @@ import { NewView } from "./NewTask";
 import { NowView } from "./Now";
 import { Overlays, pullNote } from "./overlays";
 import { Glyph, ICONS } from "./parts";
-import { CommitSheet, DiffSheet, FoldersSheet, LiveSheet, PlanFormSheet, PlanSheet, SchedFormSheet, ScreenSheet, SessionSheet } from "./sheets";
+import { CommitSheet, CoordSheet, DiffSheet, FoldersSheet, LiveSheet, PlanFormSheet, PlanSheet, SchedFormSheet, ScreenSheet, SessionSheet } from "./sheets";
 import { go, load, loadMapDigest, redraw, seenKind, TITLES, ui, type Tab, type Ui } from "./state";
 import { TaskSheet } from "./TaskSheet";
 import { UsageView } from "./Usage";
@@ -21,6 +21,7 @@ function OpenSheet({ s }: { s: Ui }) {
   if (!open) return null;
   const key = seenKind(open) + ":" + open.id;
   switch (open.kind) {
+    case "coord": return <CoordSheet key={key} s={s} id={open.id} />;
     case "live": return <LiveSheet key={key} s={s} id={open.id} />;
     case "plan": return <PlanSheet key={key} s={s} id={open.id} />;
     case "session": return <SessionSheet key={key} open={open} />;

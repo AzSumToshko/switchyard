@@ -272,10 +272,10 @@ export function bow(a: Point, b: Point, reach: number): { x: number; d: string }
 }
 
 /** Where the name of the file two agents both edited is written. `anchor` says which way it reads from that point. */
-export interface ClashNote { left: number; top: number; anchor: "" | "after"; file: string }
+export interface ClashNote { left: number; top: number; anchor: "" | "after"; file: string; claimed?: boolean }
 
 /** Two agents in one file: a red line between them, and the file's name on it. */
-export function clashLines(clashes: { file: string; ids: string[] }[], at: Map<string, Spot>): { paths: string[]; notes: ClashNote[] } {
+export function clashLines(clashes: { file: string; ids: string[]; claimed?: boolean }[], at: Map<string, Spot>): { paths: string[]; notes: ClashNote[] } {
   const paths: string[] = [];
   const notes: ClashNote[] = [];
   for (const clash of clashes) {
@@ -299,7 +299,7 @@ export function clashLines(clashes: { file: string; ids: string[] }[], at: Map<s
         paths.push(`M${x1},${first.y} L${x2},${second.y}`);
         left = (x1 + x2) / 2;
       }
-      notes.push({ left, top, anchor, file: clash.file });
+      notes.push({ left, top, anchor, file: clash.file, claimed: clash.claimed });
     }
   }
   return { paths, notes };

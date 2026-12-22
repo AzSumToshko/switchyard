@@ -4,12 +4,18 @@
 import type { AgentInfo, FileChange, LogEntry, OptionChoice, PendingPermission, Pipeline, Task, TaskImage, TaskStatus, TaskSummary, CreateTaskRequest } from "../../../src/types";
 import type { Alert, Collision } from "../../../src/alerts";
 import type { Config } from "../../../src/config";
+import type { Coordination } from "../../../src/coord";
 import type { LiveAgent } from "../../../src/live";
 import type { Plan, PlanStep } from "../../../src/plans";
 import type { Report, ReportBrief } from "../../../src/report";
 import type { LimitWindow, UsageSnapshot } from "../../../src/usage";
 import type { Wait } from "../../../src/waits";
 import type { Worktree } from "../../../src/worktree";
+
+/** Claims and clashes between agents, as GET /state carries them for the map (src/coord.ts). */
+export type CoordOverview = ReturnType<Coordination["overview"]>;
+/** GET /coord: everything about each project with someone in it, for the Coordination page. */
+export type CoordView = ReturnType<Coordination["view"]>;
 
 export type { AgentInfo, Alert, Collision, Config, CreateTaskRequest, FileChange, LimitWindow, LiveAgent, LogEntry, OptionChoice, PendingPermission, Pipeline, Plan, PlanStep, Report, ReportBrief, Task, TaskImage, TaskStatus, TaskSummary, UsageSnapshot, Wait, Worktree };
 
@@ -42,4 +48,5 @@ export interface DaemonState {
   collisions: Collision[];
   watches: string[];
   plans: Plan[];
+  coord?: CoordOverview | null;
 }

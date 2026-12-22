@@ -55,7 +55,7 @@ export type OpenSession = { kind: "session" } & FoundSession;
 /** The page whose details are showing over the tabs. */
 export type Open =
   | OpenTask
-  | { kind: "live" | "plan"; id: string }
+  | { kind: "live" | "plan" | "coord"; id: string }
   | OpenSession
   | { kind: "planform" | "schedform"; id: "new" }
   | { kind: "diff"; id: string; title: string; data: DiffData | null }
@@ -130,13 +130,11 @@ export const ui = createStore<Ui>({
 const FORMS = new Set(["task", "planform", "schedform", "commit", "diff", "screen", "folders"]);
 
 /**
- * The kind the old page saw on what is open. It kept an open task as `{ kind: "task", ...task }`,
- * so a task with a kind of work of its own ("backend", "review") carried that instead, and
- * everything that asked "is a task open?" answered no for it: such a task's page is not read
- * again while it is open, nor after something was done to it. Kept as it was (and reported);
- * returning `open.kind` here is the whole fix.
+ * Which kind of page is open. (The old page let a task's own kind of work, "backend" or "review",
+ * stand in for this, so such a task was not read again while open and a request already answered
+ * could be answered twice. That is fixed here.)
  */
-export const seenKind = (open: Open): string => (open.kind === "task" && !open.loading ? open.task.kind ?? "task" : open.kind);
+export const seenKind = (open: Open): string => open.kind;
 const taskOpen = (open: Open | null, id: string): boolean => Boolean(open && seenKind(open) === "task" && open.id === id);
 
 export const redraw = (): void => ui.set((s) => ({ beat: s.beat + 1 }));

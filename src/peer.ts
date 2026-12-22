@@ -3,14 +3,15 @@
 // The daemon's token is in a file any program of the user's can read (~/.switchyard/daemon.json):
 // the command line and the MCP server need it. An agent can read that file too. So the token
 // alone must not be enough to change what keeps agents in check: the settings, the answers to
-// their permission requests, pairing a phone. Those are done only for Switchyard's own programs,
-// and this is how the daemon tells: it looks up which process holds the other end of the
+// their permission requests, pairing a phone. Those are done only for the desktop app (and the
+// daemon itself), and this is how the daemon tells: it looks up which process holds the other end of the
 // connection and where that process's executable is.
 //
 // This holds against an agent that calls the API with the token. It does not hold against a
-// program that takes over one of Switchyard's own processes; nothing running as the same user can.
+// program that takes over the app's own process, or that rewrites Switchyard's files on disk:
+// nothing can, between programs of one Windows user. See docs/security-audit.md (H3).
 import { existsSync } from "node:fs";
-import { basename, dirname, join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { compiled } from "./self";
 
 interface Kernel {
@@ -75,29 +76,28 @@ export function connectionOwner(clientPort: number, serverPort: number): number 
 
 const sameFile = (a: string, b: string) => resolve(a).toLowerCase() === resolve(b).toLowerCase();
 
-/**
- * Switchyard's own programs: this executable (the daemon, which is also the command line and the
- * MCP server), a copy of it an update moved aside, and the desktop app installed beside it.
- */
-export function ownPrograms(): string[] {
-  const dir = dirname(process.execPath);
-  return [process.execPath, join(dir, "switchyardd.exe"), join(dir, "Switchyard.exe")];
+/** The desktop app, installed beside the daemon. */
+export function appProgram(): string {
+  return join(dirname(process.execPath), "Switchyard.exe");
 }
 
 /**
- * Whether a request came from one of Switchyard's own programs. Run from source (under bun) there
- * are no programs of its own to tell apart, and every holder of the token counts: that is a
- * developer's setup, not an installed one.
+ * Whether a request came from the desktop app or from the daemon itself (the voice assistant calls
+ * its own API). Not the command line, although it is the same executable as the daemon: a compiled
+ * bun program can be started as plain bun (BUN_BE_BUN=1) and made to run any script, so "it is
+ * switchyardd.exe" says nothing about what is asking. The app is not a script runner.
+ *
+ * Run from source (under bun) there is no installed app to tell apart, and every holder of the
+ * token counts: that is a developer's setup, not an installed one.
  */
 export function fromOwnProgram(clientPort: number | undefined, serverPort: number): boolean {
   if (!compiled || process.platform !== "win32") return true;
   if (!clientPort) return false;
   const pid = connectionOwner(clientPort, serverPort);
-  const image = pid ? processImage(pid) : undefined;
-  if (!image) return false;
-  if (ownPrograms().some((own) => sameFile(own, image))) return true;
-  // An update renames the running daemon to switchyardd.old-<n>.exe in the same folder.
-  return sameFile(dirname(image), dirname(process.execPath)) && /^switchyardd\.old-\d+\.exe$/i.test(basename(image));
+  if (!pid) return false;
+  if (pid === process.pid) return true;
+  const image = processImage(pid);
+  return Boolean(image) && sameFile(image!, appProgram());
 }
 
 /**
@@ -109,6 +109,8 @@ export function ownerOnly(method: string, path: string): boolean {
   if (method !== "POST") return false;
   if (["/config", "/budget", "/projects", "/stats/apply", "/schedules", "/setup/zed", "/notify-test"].includes(path)) return true;
   if (/^\/(remote|power|toolchain|voice)\//.test(path)) return true;
+  // Writing to the agents as the user, clearing their claims, and putting hooks into the tools' own settings.
+  if (["/coord/post", "/coord/clear", "/coord/setup"].includes(path)) return true;
   // Applying or committing an agent's work is the review the person does; an agent must not do it for itself.
   return /^\/tasks\/[^/]+\/(permission|permissions|apply|commit)$/.test(path);
 }

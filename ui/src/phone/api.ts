@@ -62,6 +62,15 @@ export interface Plan { id: string; goal: string; state: string; note?: string; 
 export interface Schedule { id: string; name: string; enabled: boolean; when: string; project: string; nextRunAt?: number; lastRunAt?: number; lastNote?: string }
 export interface Tool { id: string; label: string; current?: string; latest?: string; state: string; detail?: string }
 
+/** Coordination in one project, compact: the claims of each agent, who reaches for the same file, the last messages. */
+export interface CoordProject {
+  root: string; name: string;
+  claims: { id: string; agent: string; title: string; shown: string; reason?: string; until: number }[];
+  conflicts: { file: string; agents: string[]; titles: string[]; kind: string }[];
+  peers: { id: string; title: string }[];
+  messages: { at: number; from: string; to: string; text: string; system?: boolean }[];
+}
+
 export interface PhoneState {
   /** The Android app this computer carries. */
   app: { version: string; code: number } | null;
@@ -70,6 +79,7 @@ export interface PhoneState {
   usage: Usage[];
   alerts: { title: string; body: string; at: number }[];
   collisions?: { file: string; agents: string[] }[];
+  coord?: CoordProject[];
   watches?: string[];
   agents: Agent[];
   folders?: boolean;

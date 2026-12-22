@@ -126,6 +126,39 @@ export function LiveSheet({ s, id }: { s: Ui; id: string }) {
   );
 }
 
+// ---- coordination: agents of one project working together ----
+/** The claims and clashes of one project, what its agents told each other, and a box to write to them. */
+export function CoordSheet({ s, id }: { s: Ui; id: string }) {
+  const p = (s.state!.coord || []).find((one) => one.root === id);
+  if (!p) return <Sheet title="Working together"><div className="empty">Nobody is working on this project any more.</div></Sheet>;
+  const key = "coord:" + p.root;
+  const to = s.compose[key + ":to"] || "all";
+  const send = async () => {
+    const text = written(key);
+    if (!text) return;
+    if (await act("POST", "/coord/post", { to, message: text, project: p.root }, "Sent")) setCompose(key, "");
+  };
+  return (
+    <Sheet title={"Working together · " + p.name} actions={<button className="b go" onClick={() => void send()}>Send</button>}>
+      {p.conflicts.map((c, index) => <div key={index} className="card attn"><div className="t">{c.file}</div>
+        <div className="m">{c.kind === "claimed" ? c.titles.join(" and ") + " both claimed it. Each has been told." : c.titles[0] + " claimed it; " + c.titles[1] + " just edited it. Each has been told."}</div></div>)}
+      <h2>Claimed</h2>
+      {p.claims.length ? p.claims.map((c) => <div key={c.id} className="card"><div className="row">
+        <div className="grow"><div className="t one">{c.shown}</div><div className="m one">{c.title + (c.reason ? " · " + c.reason : "")}</div></div>
+        <button className="b" style={{ flex: "none", minWidth: "88px" }} onClick={() => ask("Clear the claim on " + c.shown + "? Use this when it is stale.", "Clear", () => act("POST", "/coord/clear", { id: c.id }, "Claim cleared"))}>Clear</button></div></div>) : <div className="m">Nothing is claimed.</div>}
+      <h2>Messages</h2>
+      {p.messages.length ? <div className="card">{p.messages.slice().reverse().map((m, index) => <div key={index} style={{ marginBottom: "12px" }}>
+        <div className="m">{clock(m.at) + " · " + m.from + " → " + m.to}</div><div>{m.text}</div></div>)}</div> : <div className="m">None yet.</div>}
+      <h2>Write to them</h2>
+      {/* Whoever was picked is kept with what is being written; one who has left shows as everyone, as the page always did. */}
+      <select aria-label="To" value={p.peers.some((peer) => peer.id === to) ? to : "all"} style={{ marginBottom: "8px" }} onChange={(event) => setCompose(key + ":to", event.target.value)}>
+        <option value="all">Everyone here</option>{p.peers.map((peer) => <option key={peer.id} value={peer.id}>{peer.title}</option>)}
+      </select>
+      <Composer s={s} name={key} placeholder="What should they know? They read it at their next step." />
+    </Sheet>
+  );
+}
+
 // ---- plans ----
 export function PlanSheet({ s, id }: { s: Ui; id: string }) {
   const p = s.state!.plans.find((x) => x.id === id);

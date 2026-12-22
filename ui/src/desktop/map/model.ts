@@ -6,7 +6,7 @@
 // out is plain data, so it can be tested by itself.
 import type { IconName } from "../../components/icons";
 import { activityLabel, baseName, formatClock, isActive } from "../../lib/format";
-import type { Collision, LiveAgent, Plan, PlanStep, TaskRow, UsageSnapshot, Wait } from "../../lib/types";
+import type { Collision, CoordOverview, LiveAgent, Plan, PlanStep, TaskRow, UsageSnapshot, Wait } from "../../lib/types";
 
 /** A finished task or sub-agent stays on the map this long when the map shows "Now". */
 export const MAP_DONE_MS = 10 * 60_000;
@@ -133,6 +133,8 @@ export interface MapNode {
   watched?: boolean;
   /** A task an agent started elsewhere handed out through the tools. */
   delegated?: boolean;
+  /** The files it claimed (src/coord.ts). */
+  claims?: CoordOverview["claims"];
   /** With whom it edits the same file, in words. */
   clash?: string;
   /** It waits for the user. */
@@ -157,11 +159,11 @@ export interface MapModel {
   /** A step that waits for another: from the one it waits for, to it. */
   waits: { from: string; to: string }[];
   /** Agents that edited the same file a moment ago. */
-  clashes: { file: string; ids: string[] }[];
+  clashes: { file: string; ids: string[]; claimed?: boolean }[];
 }
 
 /** The part of the daemon's state the map is drawn from. */
-export interface MapSources { tasks: TaskRow[]; live: LiveAgent[]; plans: Plan[]; collisions: Collision[]; watches: string[] }
+export interface MapSources { tasks: TaskRow[]; live: LiveAgent[]; plans: Plan[]; collisions: Collision[]; coord: CoordOverview | null; watches: string[] }
 /** The user's choices, and what is fetched now and then, that decide what is on the map. */
 export interface MapChoices { range: MapRange; digest: MapDigest | null; schedules: MapSchedule[]; order: string[] }
 /** The search box and the filters. */
@@ -287,6 +289,25 @@ export function mapModel(state: MapSources, view: MapChoices, now = Date.now()):
     }
     if (ids.length > 1) clashes.push({ file: shortFile(collision.file), ids });
   }
+  // ---- coordination (src/coord.ts) ----
+  // The files each agent claimed go with its card; two unrelated agents reaching for the same file are
+  // drawn like a collision, and each card says with whom.
+  for (const claim of state.coord?.claims ?? []) {
+    const node = nodes.get(alias.get(claim.agent) ?? claim.agent);
+    if (node) (node.claims ??= []).push(claim);
+  }
+  for (const conflict of state.coord?.conflicts ?? []) {
+    const ids = conflict.agents.map((id) => alias.get(id) ?? id);
+    const file = shortFile(conflict.file);
+    ids.forEach((id, index) => {
+      const node = nodes.get(id);
+      if (!node || node.clash) return;
+      const other = conflict.titles[index === 0 ? 1 : 0];
+      node.clash = conflict.kind === "claimed" ? `Claimed ${file}, as did ${other}` : index === 0 ? `Claimed ${file}, which ${other} just edited` : `Edited ${file}, which ${other} claimed`;
+    });
+    if (ids.every((id) => nodes.has(id)) && !clashes.some((clash) => clash.file === file && ids.every((id) => clash.ids.includes(id)))) clashes.push({ file, ids, claimed: true });
+  }
+  // ---- end coordination ----
   // A session whose own turn is over but whose agents are still at it is waiting for them.
   for (const node of nodes.values()) {
     if (node.state !== "waiting") continue;

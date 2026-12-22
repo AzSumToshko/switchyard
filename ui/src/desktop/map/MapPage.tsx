@@ -25,7 +25,7 @@ function zoomBy(factor: number): void {
 }
 
 export function MapPage() {
-  const [tasks, live, plans, collisions, watches, usage] = useApp((s) => [s.tasks, s.live, s.plans, s.collisions, s.watches, s.usage] as const);
+  const [tasks, live, plans, collisions, coord, watches, usage] = useApp((s) => [s.tasks, s.live, s.plans, s.collisions, s.coord, s.watches, s.usage] as const);
   const view = useMapView((v) => v);
   // The times on the cards ("12m", "quiet 3m") move on even when nothing else changes.
   useNow(30_000);
@@ -104,7 +104,7 @@ export function MapPage() {
   }, []);
 
   const now = Date.now();
-  const model = mapModel({ tasks, live, plans, collisions, watches }, view, now);
+  const model = mapModel({ tasks, live, plans, collisions, coord, watches }, view, now);
   const projects = filterMap(model, view);
   const all = projects.flatMap((project) => project.nodes);
   const everything = [...model.nodes.values()];
@@ -188,7 +188,7 @@ export function MapPage() {
         </svg>
         <div className="map-cards">{cards.map((entry) => entry.card)}</div>
         <div className="map-notes">
-          {clashes.notes.map((note, index) => <div key={index} className={`map-clash-label ${note.anchor}`} style={{ left: `${note.left}px`, top: `${note.top}px` }} title={`Both edited ${note.file} in the last ten minutes`}>{note.file}</div>)}
+          {clashes.notes.map((note, index) => <div key={index} className={`map-clash-label ${note.anchor}`} style={{ left: `${note.left}px`, top: `${note.top}px` }} title={note.claimed ? `Both reach for ${note.file}: one claimed it, the other claimed or edited it too` : `Both edited ${note.file} in the last ten minutes`}>{note.file}</div>)}
         </div>
       </div>
     );

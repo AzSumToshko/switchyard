@@ -3,6 +3,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { AgentMark, IconButton } from "../../components/basics";
 import { Icon } from "../../components/icons";
+import { attempt } from "../../components/overlay";
 import { bridge } from "../../lib/bridge";
 import { agentName, baseName, formatAgo, formatClock, formatDuration, formatTokens, isActive } from "../../lib/format";
 import type { LiveAgent, TaskDetail } from "../../lib/types";
@@ -120,6 +121,17 @@ function PanelFrame({ node, now }: { node: MapNode; now: number }) {
         </div>
         <WaitsPanel node={node} now={now} />
         {asked ? <><h3>{node.plan && !node.step ? "Goal" : "Asked"}</h3><div className="map-asked selectable">{asked}</div></> : null}
+        {node.claims ? (
+          <>
+            <h3>Claimed</h3>
+            <div className="map-claims">
+              {node.claims.map((claim) => (
+                <div key={claim.id}><span className="mono truncate" title={claim.pattern}>{claim.shown}</span><span className="faint truncate grow">{claim.reason ?? ""}</span>
+                  <button className="small quiet" title="Clear this claim if it is no longer true" onClick={() => void attempt(() => bridge.post("/coord/clear", { id: claim.id }), "Claim cleared")}>Clear</button></div>
+              ))}
+            </div>
+          </>
+        ) : null}
         {node.files.length ? <><h3>Files it edited</h3><div className="map-files">{node.files.slice(-12).map((file, index) => <div key={index} className="mono truncate" title={file}>{shortFile(file)}</div>)}</div></> : null}
         {steps.length ? <><h3>Latest steps</h3><div className="map-steps">{steps.map((entry, index) => <div key={index} className={`map-step ${entry.type}`}><span className="faint num">{formatClock(entry.t)}</span><span className="truncate" title={entry.text}>{entry.text}</span></div>)}</div></> : null}
         {full?.output && task && !isActive(task) ? <><h3>Answer</h3><div className="map-asked selectable">{full.output.length > 1200 ? `${full.output.slice(0, 1200)}…` : full.output}</div></> : null}

@@ -676,12 +676,12 @@ function serve(): void {
           const taskMatch = path.match(/^\/tasks\/([^/]+)(?:\/([\w-]+))?$/);
           if (who === "full") {
             // The token is in a file an agent can read. What keeps agents in check is done only for
-            // Switchyard's own programs (see peer.ts), whoever holds the token.
+            // the desktop app (see peer.ts), whoever holds the token.
             const raises = path === "/tasks" && post && (body.permissions !== undefined || body.options?.mode !== undefined);
             if ((ownerOnly(req.method, path) || raises) && !fromOwnProgram(listener.requestIP(req)?.port, listener.port ?? 0)) {
               if (!raises) {
                 console.error(`[${stamp()}] refused ${req.method} ${path}: not from one of Switchyard's own programs`);
-                return json({ error: "Only the Switchyard app and its command line may do this." }, 403);
+                return json({ error: "Only the Switchyard app may do this. Do it there, or on your phone." }, 403);
               }
               // Anyone else may start a task, but not choose how much it may do unasked.
               delete body.permissions;

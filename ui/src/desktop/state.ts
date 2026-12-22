@@ -4,9 +4,9 @@ import { attempt } from "../components/overlay";
 import { bridge } from "../lib/bridge";
 import { baseName } from "../lib/format";
 import { createStore, useStore } from "../lib/store";
-import type { AgentInfo, Alert, AnyTask, Collision, DaemonState, LiveAgent, Plan, TaskDetail, TaskRow, UsageSnapshot } from "../lib/types";
+import type { AgentInfo, Alert, AnyTask, Collision, CoordOverview, DaemonState, LiveAgent, Plan, TaskDetail, TaskRow, UsageSnapshot } from "../lib/types";
 
-export type ViewId = "tasks" | "map" | "today" | "history" | "schedules" | "usage" | "versions" | "cleanup" | "settings";
+export type ViewId = "tasks" | "map" | "coord" | "today" | "history" | "schedules" | "usage" | "versions" | "cleanup" | "settings";
 export type TaskFilter = "active" | "recent" | "all";
 export type InspectorTab = "activity" | "changes" | "preview" | "report" | "details" | "prompt";
 
@@ -26,6 +26,8 @@ export interface AppState {
   live: LiveAgent[];
   alerts: Alert[];
   collisions: Collision[];
+  /** Claims and clashes between agents, drawn on the map. */
+  coord: CoordOverview | null;
   watches: string[];
   budget: boolean;
   /** Whether the screen may be photographed (Settings, Phone): offered in the task menu and the new-task dialog. */
@@ -44,7 +46,7 @@ export interface AppState {
 
 export const app = createStore<AppState>({
   loaded: false, online: true, offlineMessage: null, readAt: null, notice: null,
-  agents: [], tasks: [], usage: [], plans: [], live: [], alerts: [], collisions: [], watches: [],
+  agents: [], tasks: [], usage: [], plans: [], live: [], alerts: [], collisions: [], coord: null, watches: [],
   budget: false, screenShare: false,
   view: "tasks", filter: "recent", project: "", query: "",
   selectedId: null, detail: null, tab: "activity",
@@ -53,7 +55,7 @@ export const app = createStore<AppState>({
 /** Reads part of the state and redraws when it changes: const tasks = useApp((s) => s.tasks). */
 export const useApp = <R,>(select: (state: AppState) => R): R => useStore(app, select);
 
-export const VIEWS: [ViewId, string, string][] = [["tasks", "Tasks", "tasks"], ["map", "Map", "graph"], ["today", "Today", "calendar"], ["history", "History", "clock"], ["schedules", "Schedules", "loop"], ["usage", "Usage", "gauge"], ["versions", "Versions", "versions"], ["cleanup", "Cleanup", "trash"], ["settings", "Settings", "sliders"]];
+export const VIEWS: [ViewId, string, string][] = [["tasks", "Tasks", "tasks"], ["map", "Map", "graph"], ["coord", "Coordination", "coord"], ["today", "Today", "calendar"], ["history", "History", "clock"], ["schedules", "Schedules", "loop"], ["usage", "Usage", "gauge"], ["versions", "Versions", "versions"], ["cleanup", "Cleanup", "trash"], ["settings", "Settings", "sliders"]];
 export const isView = (id: string): id is ViewId => VIEWS.some(([view]) => view === id);
 
 // ---------------- what the daemon sent ----------------
@@ -65,7 +67,7 @@ export function applyState(next: DaemonState): void {
   app.set({
     loaded: true, online: true, offlineMessage: null, readAt: Date.now(),
     agents: next.agents, tasks: next.tasks, usage: next.usage, notice: next.notice ?? null, budget: Boolean(next.budget),
-    plans: next.plans ?? [], live: next.live ?? [], alerts: next.alerts ?? [], collisions: next.collisions ?? [], watches: next.watches ?? [],
+    plans: next.plans ?? [], live: next.live ?? [], alerts: next.alerts ?? [], collisions: next.collisions ?? [], coord: next.coord ?? null, watches: next.watches ?? [],
     ...(gone ? { selectedId: null, detail: null } : {}),
   });
 }

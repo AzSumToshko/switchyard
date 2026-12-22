@@ -894,6 +894,12 @@ fn watch(app: AppHandle) {
 }
 
 fn main() {
+    // The web view reads these from the environment of whoever started the app. Left in, a program
+    // could start Switchyard with a debugging port open, with its own browser in place of the
+    // system's, or with a profile folder it prepared, and drive the interface from outside.
+    for name in ["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", "WEBVIEW2_BROWSER_EXECUTABLE_FOLDER", "WEBVIEW2_USER_DATA_FOLDER", "WEBVIEW2_RELEASE_CHANNEL_PREFERENCE", "WEBVIEW2_CHANNEL_SEARCH_KIND"] {
+        std::env::remove_var(name);
+    }
     let silent = std::env::args().any(|arg| arg == "--silent");
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {

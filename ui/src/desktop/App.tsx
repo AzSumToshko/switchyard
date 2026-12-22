@@ -1,5 +1,7 @@
 // The main window: the sidebar, the page that is open, and the wiring to the daemon.
 import { useEffect, type ReactNode } from "react";
+import { ListState } from "../components/basics";
+import { ErrorBoundary } from "../components/ErrorBoundary";
 import { Icon } from "../components/icons";
 import { closeDialogs, dialogOpen, OverlayHost } from "../components/overlay";
 import { bridge } from "../lib/bridge";
@@ -8,6 +10,7 @@ import type { Config, DaemonState } from "../lib/types";
 import { MapPage } from "./map/MapPage";
 import { navigate, setView } from "./navigate";
 import { CleanupPage } from "./pages/CleanupPage";
+import { CoordPage } from "./pages/CoordPage";
 import { HistoryPage } from "./pages/HistoryPage";
 import { SchedulesPage } from "./pages/SchedulesPage";
 import { TodayPage } from "./pages/TodayPage";
@@ -53,8 +56,11 @@ function Banner() {
 }
 
 const PAGES: Record<Exclude<ViewId, "tasks">, () => ReactNode> = {
-  map: MapPage, today: TodayPage, history: HistoryPage, schedules: SchedulesPage, usage: UsagePage, versions: VersionsPage, cleanup: CleanupPage, settings: SettingsPage,
+  map: MapPage, coord: CoordPage, today: TodayPage, history: HistoryPage, schedules: SchedulesPage, usage: UsagePage, versions: VersionsPage, cleanup: CleanupPage, settings: SettingsPage,
 };
+
+/** In place of a page that threw while drawing: the rest of the window stays usable. */
+const pageFailed = (retry: () => void) => <ListState kind="error" title="This page could not be shown" text="Something it was given was not what it expected. The rest of Switchyard still works." action={{ label: "Try again", icon: "refresh", run: retry }} />;
 
 export function App() {
   const view = useApp((s) => s.view);
@@ -95,8 +101,8 @@ export function App() {
       <div className="main">
         <Banner />
         {/* The task list stays in the page while another one is open, so a half-written reply is still there on the way back. */}
-        <section className={`page ${view === "tasks" ? "on" : ""}`} id="page-tasks"><TasksPage /></section>
-        {Page ? <section className="page on" id={`page-${view}`} key={view}><Page /></section> : null}
+        <section className={`page ${view === "tasks" ? "on" : ""}`} id="page-tasks"><ErrorBoundary fallback={pageFailed}><TasksPage /></ErrorBoundary></section>
+        {Page ? <section className="page on" id={`page-${view}`} key={view}><ErrorBoundary fallback={pageFailed}><Page /></ErrorBoundary></section> : null}
       </div>
       <OverlayHost />
     </div>

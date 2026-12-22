@@ -7,6 +7,7 @@ import { bridge } from "../../lib/bridge";
 import type { Config } from "../../lib/types";
 import { app } from "../state";
 import { AgentsSection } from "./agents";
+import { CoordSection } from "./coord";
 import { countChanges, SettingsContext, type Doctor, type Project, type Settings, type SettingsPageContext } from "./draft";
 import { AppSection, MaintenanceSection } from "./general";
 import { HealthSection } from "./health";
@@ -42,7 +43,7 @@ function workingCopy(settings: Settings): Settings {
   return copy;
 }
 
-const SECTIONS: [string, string][] = [["agents", "Agents"], ["projects", "Projects"], ["routing", "Routing"], ["behaviour", "Behaviour"], ["phone", "Phone"], ["voice", "Voice"], ["app", "App"], ["updates", "Updates"], ["maintenance", "Maintenance"], ["health", "Health"]];
+const SECTIONS: [string, string][] = [["agents", "Agents"], ["projects", "Projects"], ["routing", "Routing"], ["behaviour", "Behaviour"], ["coord", "Agent coordination"], ["phone", "Phone"], ["voice", "Voice"], ["app", "App"], ["updates", "Updates"], ["maintenance", "Maintenance"], ["health", "Health"]];
 
 export function SettingsPage() {
   const [reading, setReading] = useState<Reading | null>(last);
@@ -132,6 +133,7 @@ export function SettingsPage() {
             <ProjectsSection />
             <RoutingSection />
             <BehaviourSection />
+            <CoordSection />
             <PhoneSection />
             <VoiceSection />{/* Jarvis (voice.tsx) */}
             <AppSection autostart={reading.autostart} gaugeOn={reading.gaugeOn} />

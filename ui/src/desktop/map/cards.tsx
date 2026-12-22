@@ -122,7 +122,8 @@ export function NodeCard({ node, x, y, now, selected, soon }: { node: MapNode; x
       className={`map-node ${node.state} ${node.agent || node.ended ? "outside" : ""} ${node.clash ? "clash" : ""} ${node.needs ? "needs" : ""} ${node.ghost ? "ghost" : ""} ${node.past ? "past" : ""} ${node.id === selected ? "selected" : ""} ${card.enter}`}
       style={{ left: `${x - CARD_W / 2}px`, top: `${y - CARD_H / 2}px`, width: `${CARD_W}px`, height: `${CARD_H}px` }}
       title={[node.title, `${meta.label}${node.detail ? `: ${node.detail}` : ""}`, SOURCE[node.source] && !node.ghost ? `Started in ${SOURCE[node.source]}${node.isolated ? ", working in its own copy of the project" : ""}` : "",
-        node.tokens ? `${formatTokens(node.tokens)} tokens used` : "", files ? `Edited: ${node.files.slice(-6).map(shortFile).join(", ")}` : "", node.clash ?? "", soon && node.provider ? `${agentName(node.provider)}'s limit runs out in about ${shortSpan(soon)} at this pace` : "",
+        node.tokens ? `${formatTokens(node.tokens)} tokens used` : "", files ? `Edited: ${node.files.slice(-6).map(shortFile).join(", ")}` : "",
+        node.claims ? `Claimed: ${node.claims.map((claim) => claim.shown).join(", ")}` : "", node.clash ?? "", soon && node.provider ? `${agentName(node.provider)}'s limit runs out in about ${shortSpan(soon)} at this pace` : "",
         node.watched ? "You will be told when it stops" : ""].filter(Boolean).join("\n")}
       onClick={() => selectOnMap(node.id)}
       onDoubleClick={() => { if (task) navigate(`task:${task.id}`); }}
@@ -136,6 +137,7 @@ export function NodeCard({ node, x, y, now, selected, soon }: { node: MapNode; x
           {node.tag && !(node.needs && node.tag === task?.kind) ? <span className="kind">{node.tag}</span> : null}
           {node.isolated && !task?.planId ? <span className="kind" title="Works in its own copy of the project, so it cannot overwrite anyone">copy</span> : null}
           {files ? <span className="map-chip">{`${files} ${files === 1 ? "file" : "files"}`}</span> : null}
+          {node.claims?.[0] ? <span className="map-chip claim">{`claimed ${node.claims[0].shown.split("/").filter(Boolean).pop()}${node.claims.length > 1 ? ` +${node.claims.length - 1}` : ""}`}</span> : null}
           {soon ? <span className="map-chip warn"><Icon name="alert" size={12} /></span> : null}
           {node.watched ? <span className="map-chip"><Icon name="bell" size={12} /></span> : null}
         </div>

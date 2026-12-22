@@ -15,7 +15,7 @@ interface MapNode {
   id: string; title: string; project: string; parent: string | null; tone: string; line: string; files: string[];
   task?: PhoneTask; live?: LiveAgent; plan?: Plan; step?: PlanStep; schedule?: Schedule; session?: DigestSession;
   provider?: string; manager?: string; tag?: string; busy?: boolean; needs?: boolean; ghost?: boolean; past?: boolean;
-  startedAt?: number; lastAt?: number; copy?: boolean; tokens?: number; watched?: boolean; order?: number; clash?: string;
+  startedAt?: number; lastAt?: number; copy?: boolean; tokens?: number; watched?: boolean; order?: number; clash?: string; claims?: string[];
 }
 
 function mapNodes(s: Ui): Map<string, MapNode> {
@@ -73,6 +73,18 @@ function mapNodes(s: Ui): Map<string, MapNode> {
       node.needs = true;
     }
   }
+  // ---- coordination: the files each agent claimed, and two agents reaching for the same one ----
+  for (const p of state.coord || []) {
+    for (const c of p.claims) { const node = nodes.get(c.agent); if (node) (node.claims = node.claims || []).push(c.shown); }
+    for (const c of p.conflicts) c.agents.forEach((id, i) => {
+      const node = nodes.get(id);
+      if (!node || node.clash) return;
+      const other = c.titles[i ? 0 : 1];
+      node.clash = c.kind === "claimed" ? "Claimed " + c.file + ", as did " + other : i === 0 ? "Claimed " + c.file + ", which " + other + " just edited" : "Edited " + c.file + ", which " + other + " claimed";
+      node.needs = true;
+    });
+  }
+  // ---- end coordination ----
   return nodes;
 }
 
@@ -132,9 +144,10 @@ function MapCard({ n, state, pinned }: { n: MapNode; state: PhoneState; pinned?:
         <div className="grow">
           <div className="t one">{n.title}</div>
           <div className="m one">{join([pinned ? n.project : "", n.tag, n.line])}</div>
-          {time || files || n.copy || soon || n.watched || waiting ? <div className="meta">
+          {time || files || n.copy || soon || n.watched || waiting || n.claims ? <div className="meta">
             {time ? <span className={quiet ? "warn" : ""}>{time}</span> : null}
-            {waiting ? <span title={waiting.detail || waiting.label}>{waiting.label + " · " + lasted(now - waiting.since)}</span> : null}{files ? <span>{files}</span> : null}{n.copy ? <span title="Works in its own copy of the project">own copy</span> : null}
+            {waiting ? <span title={waiting.detail || waiting.label}>{waiting.label + " · " + lasted(now - waiting.since)}</span> : null}{files ? <span>{files}</span> : null}
+            {n.claims ? <span title={"Claimed: " + n.claims.join(", ")}>{"claimed " + n.claims[0]!.split("/").filter(Boolean).pop() + (n.claims.length > 1 ? " +" + (n.claims.length - 1) : "")}</span> : null}{n.copy ? <span title="Works in its own copy of the project">own copy</span> : null}
             {soon ? <span className="warn">{"limit in " + span(soon)}</span> : null}{n.watched ? <span className="bell" title="You will be told when it stops"><Glyph paths={ICONS.bell} />watching</span> : null}
           </div> : null}
           {n.clash ? <div className="m bad">{n.clash}</div> : null}
@@ -166,6 +179,21 @@ function ProjectHead({ name, list, s, shut, toggle }: { name: string; list: MapN
         <div className="m one">{join([busy ? busy + " working" : count(list.length, "agent"), need ? need + (need === 1 ? " needs you" : " need you") : ""])}</div>
         {today ? <div className="meta"><span>{"Today " + today}</span></div> : null}</div>
       <button className="dots" aria-label={"What can be done in " + name} onClick={(event) => { event.stopPropagation(); actions(); }}><Glyph paths={ICONS.more} /></button>
+    </div>
+  );
+}
+
+// ---- coordination: agents of one project working together ----
+/** Under a project on the map: how many files are claimed, any clash, and the last message. Opens the whole of it. */
+function CoordBlock({ name, state }: { name: string; state: PhoneState }) {
+  const p = (state.coord || []).find((one) => one.name === name);
+  if (!p || (!p.claims.length && !p.messages.length)) return null;
+  const last = p.messages[p.messages.length - 1];
+  return (
+    <div className={"card tap" + (p.conflicts.length ? " attn" : "")} role="button" tabIndex={0} onClick={() => setOpen({ kind: "coord", id: p.root })}>
+      <div className="t">Working together</div>
+      <div className="m">{[p.claims.length ? p.claims.length + (p.claims.length === 1 ? " file claimed" : " files claimed") : "", p.conflicts.length ? p.conflicts.length + (p.conflicts.length === 1 ? " clash" : " clashes") : "", p.messages.length ? p.messages.length + (p.messages.length === 1 ? " message" : " messages") : ""].filter(Boolean).join(" · ")}</div>
+      {last ? <div className="m one">{last.from + " → " + last.to + ": " + last.text}</div> : null}
     </div>
   );
 }
@@ -228,7 +256,7 @@ export function MapView({ s }: { s: Ui }) {
         ? <div className="empty"><div className="t">{all.length ? "Nothing matches" : "No agents are working"}</div><div className="m" style={{ marginTop: "8px" }}>{all.length ? "No agent on the map fits what is chosen above." : "Agents appear here while they work, each under the project it is working on, with the agents it started below it."}</div></div>
         : [...projects].sort((a, b) => busyOf(b[1]) - busyOf(a[1]) || a[0].localeCompare(b[0])).map(([name, list]) => {
           const shut = Boolean(s.mapShut[name]);
-          return [<ProjectHead key={"p:" + name} name={name} list={list} s={s} shut={shut} toggle={() => toggle(name)} />, shut ? null : <Branch key={"b:" + name} list={list} parent={null} state={state} />];
+          return [<ProjectHead key={"p:" + name} name={name} list={list} s={s} shut={shut} toggle={() => toggle(name)} />, shut ? null : <Branch key={"b:" + name} list={list} parent={null} state={state} />, shut ? null : <CoordBlock key={"c:" + name} name={name} state={state} />];
         })}
     </>
   );
