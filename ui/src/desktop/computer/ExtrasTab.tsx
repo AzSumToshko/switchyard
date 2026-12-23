@@ -40,7 +40,7 @@ function describeTrigger(trigger: Trigger): string {
   switch (trigger.type) {
     case "file": return `When a file ${trigger.on === "change" ? "changes" : trigger.on === "any" ? "appears or changes" : "appears"}: ${trigger.path}`;
     case "webhook": return "When its web address is called";
-    case "check": return `When this fails${trigger.once ? " after it passed" : ""}, tried every ${trigger.minutes} min: ${trigger.command}`;
+    case "check": return `When this check ${trigger.once ? "starts to fail" : "fails"} (every ${trigger.minutes} min): ${trigger.command}`;
     case "process": return `When ${trigger.name} starts`;
     case "window": return `When a window opens with "${trigger.title}" in its title`;
     default: return "When something happens";

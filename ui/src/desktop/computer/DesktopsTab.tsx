@@ -212,7 +212,7 @@ export function DesktopsTab() {
   if (!desktop) return <ListState kind="empty" title="Agents' desktops are not available" text="The background service is older than this window, or this part of it did not start." />;
   return (
     <>
-      <Group title="On your desktop" text="Agents that use windows and programs. Each has a cursor of its own and waits while you use the window it needs.">
+      <Group title="Working on a desktop" text="Agents that use windows and programs. On your desktop each has a cursor of its own, and waits while you use the window it needs.">
         {desktop.cursors.length ? (
           <div className="stack">
             {placed.length && screens.length ? <ScreenMap screens={screens} cursors={placed} /> : null}

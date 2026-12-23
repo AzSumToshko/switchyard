@@ -5,6 +5,7 @@
 .computer .set-row > select { width: 172px; }
 .computer .set-row p.row { gap: 8px; }
 .computer .set-row p.status { display: flex; }
+.computer .set-row p.status.warn, .computer .set-row h2.status.warn { color: var(--warn); }
 .computer-regular { font-weight: 400; font-size: 12px; min-width: 0; }
 .computer h2.status, .computer h2.row { min-width: 0; }
 .computer-ended .text { color: var(--text-2); }
@@ -12,7 +13,7 @@
 
 /* Whose something is: a mark and a name; the name of a task opens it. */
 .computer-who { display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 320px; }
-button.computer-link { display: inline-block; height: auto; padding: 0; border: none; background: none; min-width: 0; flex: 0 1 auto; font: inherit; color: inherit; text-align: left; text-decoration: underline; text-decoration-color: var(--line-strong); text-underline-offset: 2px; }
+button.computer-link { display: inline-block; height: auto; padding: 0; border: none; background: none; min-width: 0; flex: 0 1 auto; font: inherit; color: inherit; text-align: left; text-decoration: underline; text-decoration-color: var(--line-strong); text-underline-offset: 2px; padding-bottom: 1px; }
 button.computer-link:hover:not(:disabled) { background: none; text-decoration-color: currentColor; }
 
 /* ---------- desktops ---------- */
@@ -36,7 +37,7 @@ button.computer-link:hover:not(:disabled) { background: none; text-decoration-co
 .computer-action .line:hover:not(:disabled), .computer-action.open .line { background: var(--surface-2); }
 .computer-action .line:focus-visible { outline-offset: -2px; }
 .computer-action .line b { font-weight: 600; }
-.computer-action .more { padding: 4px 16px 12px 42px; background: var(--surface-2); font-size: 12px; line-height: 16px; }
+.computer-action .details { padding: 4px 16px 12px 42px; background: var(--surface-2); font-size: 12px; line-height: 16px; }
 .computer-action dl { display: grid; grid-template-columns: 80px minmax(0, 1fr); gap: 6px 12px; }
 .computer-action dt { color: var(--text-3); }
 .computer-action .text { white-space: pre-wrap; overflow-wrap: anywhere; }

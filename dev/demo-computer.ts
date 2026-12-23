@@ -1,6 +1,8 @@
 // Made-up answers for the Computer page (ui/src/desktop/computer), so DEMO=1 shows every part of it
 // filled in: cursors on two screens, a desktop of an agent's own, the action log, terminals,
 // browsers, a tab that waits for the user, triggers and the machine profile. Nothing real is read or done.
+import type { Config } from "../src/config";
+
 const HOME = "C:\\Users\\you";
 const WEB = "C:\\work\\storefront";
 const API = "C:\\work\\billing-api";
@@ -105,6 +107,19 @@ const health = () => process.env.SANDBOX === "off"
   ? { ready: false, route: "none", feature: "off", message: "The Windows feature Windows Sandbox is off.", command: 'Enable-WindowsOptionalFeature -Online -FeatureName "Containers-DisposableClientVM" -All', steps: ['Open Start, type "Turn Windows features on or off" and open it.', 'Tick "Windows Sandbox" and press OK.', "Restart the computer when Windows asks for it.", "Open Windows Sandbox once from the Start menu, let it update itself, and close it."] }
   : { ready: true, route: "cli", feature: "on", message: "Windows Sandbox is ready.", steps: [] };
 
+const agent = (label: string, kinds: string[]): Config["agents"][string] => ({ enabled: true, label, description: "", kinds, never: [], options: {}, permissions: "ask" });
+/** The settings: all of them, as the Settings page reads the same answer. */
+let config: Config = {
+  port: 47615, default_agent: "claude", max_depth: 2, max_concurrent: 4, idle_minutes: 3, usage_refresh_seconds: 30, read_usage: false, turn_timeout_minutes: 0, stuck_minutes: 15,
+  wait_for_reset: true, notify_outside: true, coordination_mode: "warn", auto_update: true, auto_resume: true, utility_agent: "codex", notify_url: "", notify_token: "",
+  budget: { enabled: false, protect: "claude", keep_kinds: ["review", "planning"], effort: "medium" },
+  remote: { enabled: false, port: 47617, screen: false, roots: [], device_days: 30 },
+  agents: { claude: agent("Claude", ["backend", "review", "planning"]), codex: agent("Codex", ["ui", "design"]), cursor: agent("Cursor", ["general"]) },
+  voice: { enabled: false, wake_word: "jarvis", model: "large-v3-turbo", device: "auto", mic: "default", languages: ["en"], tts: "piper", voice_bg: "bg-BG-BorislavNeural", voice_en: "en-GB-RyanNeural", brain_model: "haiku", followup_seconds: 6, confirm_tasks: true },
+  updates: { auto: true, check_hours: 6, tools: {} }, custom_models: {},
+  desktop: { mode: "shared", agents: { codex: "own" }, memory_mb: 4096, vgpu: false },
+};
+
 /** Whether the user has "taken over" the demo's browser. */
 let taken = false;
 
@@ -125,7 +140,9 @@ export function demoComputer(path: string, query: URLSearchParams, method: strin
     case "/api/tools/area/extras/profile/refresh": return { ...PROFILE, notes, text: notes ? `${notes}\n\n${PROFILE.text}` : PROFILE.text };
     case "/api/tools/area/extras/notes": if (post) notes = String(body?.notes ?? ""); return { notes };
     case "/api/schedules": if (post && Array.isArray(body?.schedules)) schedules = body.schedules; return schedules;
-    case "/api/config": return post ? body : { default_agent: "claude", agents: { claude: { enabled: true, label: "Claude", kinds: [], never: [] }, codex: { enabled: true, label: "Codex", kinds: [], never: [] } }, desktop: { mode: "shared", agents: { codex: "own" }, memory_mb: 4096, vgpu: false } };
+    // What Settings reads beside the config; without it that page cannot be drawn.
+    case "/api/doctor": return { version: "0.0.0", port: 47615, home: `${HOME}\\.switchyard`, configError: null, zed: { installed: false, configured: false, snippet: "" }, git: true, agents: Object.entries(config.agents).map(([id, one]) => ({ id, label: one.label, enabled: one.enabled, ok: true, detail: "Ready" })), usage: [] };
+    case "/api/config": if (post && body?.agents) config = body; return config;
   }
   return undefined;
 }

@@ -120,7 +120,7 @@ function ActionRow({ action, who }: { action: Action; who: Who }) {
         <span className={`status ${outcome.tone}`}>{outcome.label}</span>
       </button>
       {open ? (
-        <div className="more selectable">
+        <div className="details selectable">
           <dl>
             <dt>Who</dt><dd><WhoLabel who={who} /></dd>
             <dt>Tool</dt><dd className="mono">{action.tool}</dd>

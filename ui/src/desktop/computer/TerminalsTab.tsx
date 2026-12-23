@@ -75,7 +75,7 @@ export function TerminalsTab() {
   if (terminals && !terminals.length && !servers.length) return <ListState kind="empty" title="No terminals or processes" text="Terminals, long-running commands and servers that agents start show up here until their task ends." />;
   return (
     <>
-      <Group title="Terminals" text="Terminals agents keep open. What is on them stays between the agent and the terminal; open the conversation to take over.">
+      <Group title="Terminals" text="Terminals agents keep open. What is on them is not shown in this window. Open the conversation to carry on with it yourself.">
         {!terminals ? <Missing what="Terminals are" /> : terms.length ? <div className="table-box">{terms.map((row) => <Row key={row.id} row={row} />)}</div> : <div className="note">No agent has a terminal open.</div>}
       </Group>
       <Group title="Processes" text="Commands left running in the background: watchers, builds, tunnels.">
