@@ -192,7 +192,7 @@ What Switchyard does, with the file to start reading in for each.
   user's answer in the app. Settings lists the browsers and servers running now, lets you look
   on at an agent's browser (a picture a second; nothing is touched) and stop either. What is
   open survives a restart of the daemon: tabs and cookies are put back on the next call.
-- **Custom models** (`src/custom.ts`, Settings > Custom models; its React settings section is still to be ported): model
+- **Custom models** (`src/custom.ts`, Settings > Custom models in `ui/src/desktop/settings/custom-models.tsx`): model
   servers you run yourself (Ollama, LM Studio, llama.cpp, vLLM, on this computer or another one
   on the network or Tailscale) become agents. Each has a name, the kind of API it speaks
   (OpenAI-compatible, Anthropic-compatible or Ollama's own), an address, an optional key, its

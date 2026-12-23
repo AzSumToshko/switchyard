@@ -45,7 +45,7 @@ export function Sidebar() {
       {agents.filter((a) => a.enabled).map((agent) => (
         <div key={agent.id} className={`side-agent ${agent.available ? "" : "off"}`} title={agent.available ? agent.description : agent.unavailableReason}>
           <AgentMark id={agent.id} /><span className="truncate">{agent.label}</span>
-          <span className="state">{working(agent) ? `${working(agent)} working` : !agent.available ? "Not installed" : "Idle"}</span>
+          <span className="state">{working(agent) ? `${working(agent)} working` : !agent.available ? (agent.custom ? "Not answering" : "Not installed") : "Idle"}</span>
           {working(agent) ? <span className="spinner" /> : null}
         </div>
       ))}

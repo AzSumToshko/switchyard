@@ -7,7 +7,7 @@ import type { Config } from "../../../src/config";
 import type { Coordination } from "../../../src/coord";
 import type { LiveAgent } from "../../../src/live";
 import type { Plan, PlanStep } from "../../../src/plans";
-import type { Report, ReportBrief } from "../../../src/report";
+import type { Report, ReportBrief, SessionReportBrief } from "../../../src/report";
 import type { LimitWindow, UsageSnapshot } from "../../../src/usage";
 import type { Wait } from "../../../src/waits";
 import type { Worktree } from "../../../src/worktree";
@@ -17,7 +17,7 @@ export type CoordOverview = ReturnType<Coordination["overview"]>;
 /** GET /coord: everything about each project with someone in it, for the Coordination page. */
 export type CoordView = ReturnType<Coordination["view"]>;
 
-export type { AgentInfo, Alert, Collision, Config, CreateTaskRequest, FileChange, LimitWindow, LiveAgent, LogEntry, OptionChoice, PendingPermission, Pipeline, Plan, PlanStep, Report, ReportBrief, Task, TaskImage, TaskStatus, TaskSummary, UsageSnapshot, Wait, Worktree };
+export type { AgentInfo, Alert, Collision, Config, CreateTaskRequest, FileChange, LimitWindow, LiveAgent, LogEntry, OptionChoice, PendingPermission, Pipeline, Plan, PlanStep, Report, ReportBrief, SessionReportBrief, Task, TaskImage, TaskStatus, TaskSummary, UsageSnapshot, Wait, Worktree };
 
 /** A task as lists carry it (GET /state): the summary, plus what the daemon works out for showing it. */
 export type TaskRow = TaskSummary & {

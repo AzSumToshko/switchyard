@@ -1,22 +1,38 @@
 // One task: what it is doing, what it asks, the conversation, its report and pictures, and
 // everything that can be done to it.
 import { cap } from "../lib/format";
+import { canOpenLink, linesOf, placesByFile, WORK_KIND } from "../lib/report";
 import type { Made, ReportView, TaskDetail } from "./api";
-import { Approval, Clip, Composer, Fact, join, PictureTile, Sheet, ToggleRow, WaitList, Who } from "./parts";
-import { act, ask, flipExpanded, menu, openCommit, openDiff, openTask, setCompose, written, type OpenTask, type Ui } from "./state";
+import { Approval, Clip, Composer, Fact, gap8, join, PictureTile, Sheet, ToggleRow, WaitList, Who } from "./parts";
+import { act, ask, flipExpanded, menu, openCommit, openDiff, openTask, setCompose, written, type Open, type OpenTask, type Ui } from "./state";
 import { ago, count, span, STATUS, taskTone, tokens } from "./words";
 
 const opened = (made: Made | undefined) => { if (made && made.id) void openTask(made.id); };
 
-// ---- a finished task's report (src/report.ts): its summary, how to try it, and the pictures taken for it ----
-function ReportCard({ t }: { t: TaskDetail }) {
-  const r: ReportView | null | undefined = t.report;
+// ---- a finished task's report (src/report.ts): what it did, its links, the screenshots taken for it, how to try it ----
+const LINK: Record<string, string> = { live: "Live", release: "Release", pr: "Pull request", preview: "On the computer", other: "Link", commit: "Commit" };
+
+/** One link: a button that opens the browser, or only its text when it is not a secure address. A dev server's (localhost) runs on the computer, not here. */
+function ReportLink({ link }: { link: NonNullable<ReportView["links"]>[number] }) {
+  const lines = <><small>{LINK[link.kind] ?? "Link"}</small><b>{link.label || link.url}</b><small>{link.url}</small></>;
+  const className = "link" + (link.kind === "live" ? " live" : "");
+  return link.url.startsWith("https://") && canOpenLink(link.url) ? <button className={className} onClick={() => window.open(link.url, "_blank", "noopener")}>{lines}</button> : <div className={className}>{lines}</div>;
+}
+
+const Steps = ({ title, items }: { title: string; items?: string[] }) => (items?.length ? <><div className="sub">{title}</div><ol className="try">{items.map((item, index) => <li key={index}>{item}</li>)}</ol></> : null);
+
+/** `own`: the report is the whole page (an outside session's), so it has no heading and shows every picture. */
+function ReportCard({ s, t, own }: { s: Ui; t: { id: string; report?: ReportView | null }; own?: boolean }) {
+  const r = t.report;
   if (!r) return null;
+  const head = own ? null : <h2>Report</h2>;
   const make = () => void act("POST", "/tasks/" + t.id + "/report/regenerate", {}, "Making the report").then((result) => { if (result !== undefined) void openTask(t.id, true); });
-  if (r.state === "none") return <><h2>Report</h2><div className="card"><div className="m">No report was made for this task. It collects what changed, pictures of the result and the checks.</div><div className="btns"><button className="b" onClick={make}>Make a report</button></div></div></>;
-  if (r.state === "pending" || r.state === "building") return <><h2>Report</h2><div className="card report"><div className="t">Making the report…</div>{r.headline ? <div className="m">{r.headline}</div> : null}</div></>;
+  if (r.state === "none") return <>{head}<div className="card"><div className="m">No report was made for this task. It collects what changed, pictures of the result and the checks.</div><div className="btns"><button className="b" onClick={make}>Make a report</button></div></div></>;
+  if (r.state === "pending" || r.state === "building") return <>{head}<div className="card report"><div className="t">Making the report…</div>{r.headline ? <div className="m">{r.headline}</div> : null}</div></>;
   // The pictures the task page already shows are not repeated; the ones taken for the report are.
-  const own = (r.images || []).filter((image) => image.source === "auto");
+  const pictures = (r.images || []).filter((image) => own || image.source === "auto");
+  const deploy = r.deploy && (r.deploy.where?.length || r.deploy.tags?.length || r.deploy.version || r.deploy.check?.length) ? r.deploy : null;
+  const places = r.work === "bugfix" || r.work === "refactor" ? placesByFile(r.locations) : [];
   const totals = r.totals || { files: 0, added: 0, removed: 0 };
   const failedTests = (r.tests || []).filter((test) => test.outcome === "failed").length;
   const facts = join([
@@ -25,17 +41,34 @@ function ReportCard({ t }: { t: TaskDetail }) {
     r.tests && r.tests.length ? count(r.tests.length, "test run") + (failedTests ? ", " + failedTests + " failed" : "") : "",
   ]);
   return (
-    <><h2>Report</h2>
+    <>{head}
       <div className="card report">
+        {r.work ? <span className="kind">{WORK_KIND[r.work]}</span> : null}
         <div className="head">{r.headline}</div>
         <div className="m">{facts}</div>
+        {r.links?.length ? <div className="links">{r.links.map((link) => <ReportLink key={link.url} link={link} />)}</div> : null}
+        {pictures.length ? <div className="pics">{pictures.map((image) => <PictureTile key={image.name} src={"/api/tasks/" + t.id + "/report/file?name=" + encodeURIComponent(image.name)} caption={image.caption} />)}</div>
+          : r.shots?.state === "none" ? <div className="m" style={gap8}>{r.shots.note}</div> : null}
         {r.summary ? <div className="text">{r.summary}</div> : null}
-        {r.tryIt && r.tryIt.length ? <><div className="sub">How to try it</div><ol className="try">{r.tryIt.map((step, index) => <li key={index}>{step}</li>)}</ol></> : null}
+        {r.cause ? <><div className="sub">Cause</div><div className="text">{r.cause}</div></> : null}
+        {places.length ? <><div className="sub">Where it changed</div><div className="m places">{places.map(([path, list]) => <div key={path}>{path + ":" + list.map(linesOf).join(", ")}</div>)}</div></> : null}
+        {deploy ? <><div className="sub">Where it runs</div><div className="m">{join([deploy.version ? "Version " + deploy.version : "", (deploy.tags || []).join(", "), (deploy.where || []).join("; ")])}</div><Steps title="How to check it is live" items={deploy.check} /></> : null}
+        <Steps title="What to test" items={r.tryIt} />
+        <Steps title="Left open" items={r.open} />
+        {r.finalMessage ? <><div className="sub">{"In " + (r.agent || "the agent") + "'s own words"}</div><div className="own"><Clip s={s} name={"own" + t.id} text={r.finalMessage} /></div></> : null}
+        {r.helpers?.length ? <><div className="sub">Helpers</div><div className="m">{r.helpers.map((helper, index) => <div key={index}>{helper.title + (helper.headline ? ": " + helper.headline : "")}</div>)}</div></> : null}
         {(r.failed || []).length ? <div className="m warn" style={{ marginTop: "8px" }}>{(r.failed || []).join(" ")}</div> : null}
-        {own.length ? <div className="pics">{own.map((image) => <PictureTile key={image.name} src={"/api/tasks/" + t.id + "/report/file?name=" + encodeURIComponent(image.name)} caption={image.caption} />)}</div> : null}
         <div className="btns"><button className="b" onClick={() => window.open("/api/tasks/" + t.id + "/report/file?name=report.html", "_blank")}>Full report</button><button className="b quiet" onClick={make}>Make again</button></div>
       </div></>
   );
+}
+
+/** The report of a session started outside Switchyard, which has no task to show it under. */
+export function ReportSheet({ s, open }: { s: Ui; open: Open & { kind: "report" } }) {
+  const r = open.report;
+  if (r === "loading") return <Sheet title="Report"><div className="empty">Loading…</div></Sheet>;
+  if (!r) return <Sheet title="Report"><div className="empty">This report is no longer kept.</div></Sheet>;
+  return <Sheet title={r.title || "Report"}><ReportCard s={s} t={{ id: open.id, report: r }} own /></Sheet>;
 }
 
 export function TaskSheet({ s, open }: { s: Ui; open: OpenTask }) {
@@ -128,7 +161,7 @@ export function TaskSheet({ s, open }: { s: Ui; open: OpenTask }) {
         {working || !paused ? <div className="btns">{working
           ? <button className="b go" onClick={() => send("interrupt", "Sent. It reads it now")}>Interrupt and send</button>
           : <button className="b go" onClick={() => send("message", "Sent")}>Send</button>}</div> : null}</> : null}
-      <ReportCard t={t} />
+      <ReportCard s={s} t={t} />
       {pictures.length ? <><h2>{"Pictures (" + pictures.length + ")"}</h2><div className="pics">{pictures.map(([src, caption]) => <PictureTile key={src} src={src} caption={caption} />)}</div></> : null}
       {t.output && !hasText ? <><h2>Answer</h2><div className="card"><Clip s={s} name={"out" + t.id} text={t.output} /></div></> : null}
       {log.length ? <><h2>Conversation</h2>{chat}</> : <><h2>Asked</h2>{asked}</>}

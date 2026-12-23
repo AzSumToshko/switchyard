@@ -19,6 +19,7 @@ import { connect } from "../src/client";
 import { scanLive } from "../src/live";
 import { build } from "../ui/build";
 import { demoCoord, demoCoordSetup, demoJarvis, DEMO_JARVIS, demoState, demoTaskApi, demoToolchain, demoVoice } from "./demo";
+import { demoSettings } from "./demo-settings";
 import { demoDigest, demoEditor, demoInsights, demoStats } from "./demo-pages";
 
 const demo = process.env.DEMO === "1";
@@ -99,6 +100,12 @@ const server = Bun.serve({
     if (demo && url.pathname === "/api/tools/playwright") return Response.json((await import("../src/toolbox/install")).PLAYWRIGHT_MAP);
     if (demo && url.pathname === "/api/coord") return Response.json(demoCoord());
     if (demo && url.pathname === "/api/coord/setup" && req.method === "GET") return Response.json(demoCoordSetup());
+    // Settings, and the user's own model servers in it (dev/demo-settings.ts).
+    if (demo && /^\/api\/(config|doctor|custom-models(\/\w+)?)$/.test(url.pathname)) {
+      const post = req.method === "POST";
+      const answer = demoSettings(url.pathname, post, post ? ((await req.json().catch(() => ({}))) as Record<string, unknown>) : {});
+      if (answer !== undefined) return Response.json(answer);
+    }
     // The pages that read their own figures (dev/demo-pages.ts).
     if (demo && url.pathname === "/api/insights") return Response.json(demoInsights());
     if (demo && url.pathname === "/api/stats") return Response.json(demoStats());

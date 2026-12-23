@@ -2,7 +2,7 @@
 // reads from here with useApp, and changes go through the functions below.
 import { attempt } from "../components/overlay";
 import { bridge } from "../lib/bridge";
-import { baseName } from "../lib/format";
+import { baseName, isActive } from "../lib/format";
 import { createStore, useStore } from "../lib/store";
 import type { AgentInfo, Alert, AnyTask, Collision, CoordOverview, DaemonState, LiveAgent, Plan, TaskDetail, TaskRow, UsageSnapshot } from "../lib/types";
 
@@ -79,7 +79,12 @@ export function applyOffline(message: string): void {
 // ---------------- the selected task ----------------
 
 export function select(id: string): void {
-  if (app.get().selectedId !== id) app.set({ selectedId: id, detail: null });
+  const { selectedId, tasks, tab } = app.get();
+  if (selectedId !== id) {
+    // A finished task opens on its report: what was done is what is looked for first.
+    const task = tasks.find((one) => one.id === id);
+    app.set({ selectedId: id, detail: null, tab: task && !isActive(task) ? "report" : tab === "report" ? "activity" : tab });
+  }
   void refreshDetail();
 }
 

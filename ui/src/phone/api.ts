@@ -1,5 +1,6 @@
 // The phone page's way to the computer: same-origin requests to /api with the pairing cookie, and
 // the shapes of what comes back (src/remote.ts, `api`).
+import type { Report, SessionReportBrief } from "../lib/types";
 
 /** The message of whatever was thrown. */
 export const message = (err: unknown): string => (err instanceof Error ? err.message : String(err));
@@ -94,13 +95,19 @@ export interface PhoneState {
 // ---------------- GET /api/tasks/:id ----------------
 
 export interface LogEntry { type: string; t?: number; status?: string; text: string }
+type WorkKind = NonNullable<Report["work"]>["kind"];
+/** One line of GET /api/reports/sessions. */
+export type SessionReport = SessionReportBrief;
+/** What the phone gets of a report (reportFor in src/remote.ts). */
 export interface ReportView {
-  state: string; headline?: string; summary?: string; tryIt?: string[];
+  state: string; title?: string; agent?: string; work?: WorkKind; headline?: string; summary?: string; tryIt?: string[];
   totals?: { files: number; added: number; removed: number };
   check?: { status: string } | null;
   tests?: { outcome: string }[];
   images?: { name: string; caption: string; source: string }[];
   failed?: string[];
+  links?: Report["links"]; cause?: string; open?: string[]; locations?: Report["locations"]; deploy?: Report["deploy"];
+  shots?: Report["shots"]; finalMessage?: string; helpers?: Report["helpers"];
 }
 export interface TaskDetail {
   id: string; title: string; status: string; agent: string; kind?: string; project?: string;

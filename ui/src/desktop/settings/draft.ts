@@ -19,6 +19,8 @@ export interface Doctor {
   remote?: { url?: string; reason?: string; tailscale?: boolean; paired?: number };
   agents: { id: string; label: string; enabled: boolean; ok: boolean; detail: string }[];
   usage: { provider: string; status: string; note?: string; fetchedAt?: number }[];
+  /** The user's own model servers, as the last check found them. A service older than this window does not say. */
+  customModels?: { id: string; label: string; enabled: boolean; base_url: string; model: string; state: "ok" | "down" | "unknown"; checkedAt: number | null; latencyMs: number | null; error: string | null }[];
 }
 
 export interface Settings { config: Config; projects: Project[] }

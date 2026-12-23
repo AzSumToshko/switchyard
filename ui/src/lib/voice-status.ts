@@ -19,6 +19,8 @@ export interface VoiceStatus {
   partial?: string | null;
   reply?: Said | null;
   pending?: { question: string; expiresAt?: number } | null;
+  /** Why Claude answered last time instead of the custom model that was chosen. */
+  brainNote?: string | null;
   install?: { state?: string; progress?: number | null; message?: string };
   dir?: string;
   /** Goes up with every change; a daemon older than this page sends neither this nor signals. */

@@ -40,7 +40,8 @@ reloaded. `bun dev/shot.ts <url> <out.png> [WxH]` takes a picture of a page.
   browser setting. `noUncheckedIndexedAccess` is on. No `any` for convenience, no `@ts-ignore`.
 - **Text from tasks, agents, files and git is untrusted.** It goes in as React text children
   only. No `dangerouslySetInnerHTML`, no HTML built from strings, and never into `href` or `src`.
-  A link is opened only when it starts with `https://`. The markdown renderer makes no links.
+  A link is opened only when it starts with `https://`; a report's may also be `http://` on this
+  computer, a dev server (`canOpenLink` in `lib/report.ts`). The markdown renderer makes no links.
 - **Everything goes through the bridge** (`src/lib/bridge.ts`): `bridge.get/post` for the
   daemon's API, `bridge.invoke` for the app's own commands, `bridge.subscribe` for state. The
   page never sees the daemon's token. A new Tauri command has to be listed in `app/build.rs`

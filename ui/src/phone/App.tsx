@@ -10,7 +10,7 @@ import { Overlays, pullNote } from "./overlays";
 import { Glyph, ICONS } from "./parts";
 import { CommitSheet, CoordSheet, DiffSheet, FoldersSheet, LiveSheet, PlanFormSheet, PlanSheet, SchedFormSheet, ScreenSheet, SessionSheet } from "./sheets";
 import { go, load, loadMapDigest, redraw, seenKind, TITLES, ui, type Tab, type Ui } from "./state";
-import { TaskSheet } from "./TaskSheet";
+import { ReportSheet, TaskSheet } from "./TaskSheet";
 import { UsageView } from "./Usage";
 
 const TABS: [Tab, string, keyof typeof ICONS][] = [["now", "Now", "now"], ["map", "Map", "map"], ["new", "New task", "plus"], ["usage", "Usage", "gauge"], ["more", "More", "more"]];
@@ -22,6 +22,7 @@ function OpenSheet({ s }: { s: Ui }) {
   const key = seenKind(open) + ":" + open.id;
   switch (open.kind) {
     case "coord": return <CoordSheet key={key} s={s} id={open.id} />;
+    case "report": return <ReportSheet key={key} s={s} open={open} />;
     case "live": return <LiveSheet key={key} s={s} id={open.id} />;
     case "plan": return <PlanSheet key={key} s={s} id={open.id} />;
     case "session": return <SessionSheet key={key} open={open} />;
