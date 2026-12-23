@@ -35,6 +35,14 @@ const live: any[] = [
     waits: [{ id: "w3", kind: "test", label: "bun test cart", detail: "bun test tests/cart.test.ts", since: now - 52_000 }] },
   { id: "live:3", provider: "codex", kind: "session", title: "Rate limits for the public API", state: "waiting", project: "billing-api", source: "terminal", lastAt: now - 4 * 60_000, tokens: 151_000, files: [], canStop: true, canDismiss: true, canContinue: true },
 ];
+const SESSION_REPORT = {
+  state: "ready", title: "Ship the rate limits", work: "deploy", agent: "Codex", headline: "Rate limits are live on the public API",
+  summary: "The public API now allows 120 requests a minute per key; the limit is deployed to fly.io.",
+  links: [{ url: "https://billing-api.fly.dev", label: "billing-api.fly.dev", kind: "live" }],
+  deploy: { version: "2.4.1", tags: [], where: ["Fly.io"], check: ["curl -sI https://billing-api.fly.dev (expect 200)"] },
+  tryIt: ["curl -sI https://billing-api.fly.dev/v1/invoices and look for x-ratelimit-limit: 120."], finalMessage: "Deployed the rate limits: https://billing-api.fly.dev",
+  totals: { files: 1, added: 48, removed: 0 }, tests: [], images: [], failed: [], shots: { state: "none", note: "No screenshot could be taken: the API answers with JSON only, not a page." },
+};
 const usage = [{ provider: "claude", status: "ok", windows: [{ label: "5-hour", used: 0.91, exhaustsAt: now + 18 * 60_000 }] }, { provider: "codex", status: "ok", windows: [{ label: "5-hour", used: 0.3 }] }];
 const watches = new Set<string>(["live:1"]);
 const demoPlan = { id: "pd", goal: "Invoice export end to end", state: "running", project: "billing-api", merged: 0, steps: [
@@ -170,10 +178,13 @@ Bun.serve({
     if (path === "/api/live/stop-wait" && post) { for (const a of live) a.waits = (a.waits ?? []).filter((w: any) => w.id !== body.waitId); changed(); return json({ stopped: 1 }); }
     if (path === "/api/live/dismiss" && post) { const at = live.findIndex((a) => a.id === body.id); if (at >= 0) live.splice(at, 1); changed(); return json({ dismissed: true, id: body.id }); }
     // ---- one task's page, with the report of a finished one (src/report.ts) ----
-    const report = path.match(/^\/api\/tasks\/(\w+)\/report\/(file|regenerate)$/);
+    // A session started outside Switchyard has reports of its own turns (src/turnlog.ts).
+    if (path === "/api/reports/sessions") return json({ reports: url.searchParams.get("live") === "live:3" ? [{ id: "out-x2", liveId: "live:3", title: "Ship the rate limits", headline: SESSION_REPORT.headline, kind: "deploy", at: now - 3 * 60_000, links: SESSION_REPORT.links, pictures: 0, files: 1 }] : [] });
+    if (path === "/api/tasks/out-x2/report") return json({ report: SESSION_REPORT });
+    const report = path.match(/^\/api\/tasks\/([\w-]+)\/report\/(file|regenerate)$/);
     if (report?.[2] === "file") {
       const name = url.searchParams.get("name") ?? "";
-      if (name.endsWith(".png")) return new Response(Bun.file(join(import.meta.dir, "..", "docs", "images", "desktop-map.png")), { headers: { "content-type": "image/png" } });
+      if (name.endsWith(".png")) return new Response(Bun.file(join(import.meta.dir, "demo-shots", name.includes("phone") ? "hangout-phone.png" : "hangout-desktop.png")), { headers: { "content-type": "image/png" } });
       return new Response("<!doctype html><title>Report</title><h1>Shortened the checkout labels</h1><p>The full report opens here.</p>", { headers: { "content-type": "text/html; charset=utf-8" } });
     }
     if (report?.[2] === "regenerate" && post) return json({ report: { state: "building" } });
@@ -187,11 +198,15 @@ Bun.serve({
         model: "gpt-5-codex", effort: "medium", permissions: "allow", images: [], children: [], compare: [],
         canStop: !finished, canRerun: finished, canMessage: finished, canReview: finished && task.status === "done", canCapture: true,
         report: !finished ? null : task.id === "t6" ? {
-          state: "ready", headline: "Shortened the checkout labels and the export button",
-          summary: "Four labels on the checkout page are shorter now, with the same meaning, and the export button reads \"Export CSV\". No behaviour changed.",
-          tryIt: ["Open the checkout page with an item in the cart.", "Empty the cart and read the message.", "Run bun test checkout."],
-          totals: { files: 2, added: 4, removed: 4 }, check: { command: "bun test checkout", status: "passed" },
-          tests: [{ command: "bun test checkout", outcome: "passed" }], images: [{ name: "pictures/after-auto.png", caption: "The preview page when it finished", source: "auto" }], failed: [],
+          state: "ready", work: "feature", headline: "A hangout planner that installs as an app: pick a day, invite friends, vote on a place", agent: "Claude",
+          summary: "A new installable web app for planning hangouts. The start page lists upcoming plans; New plan picks a day, invites friends by link and lets everyone vote on a place.",
+          tryIt: ["Run npm run dev and open http://localhost:5173.", "Make a plan for Saturday and vote on a place.", "On the phone, choose Add to Home screen."],
+          links: [{ url: "https://hangout-pwa.vercel.app", label: "hangout-pwa.vercel.app", kind: "live" }, { url: "https://github.com/you/hangout-pwa/pull/3", label: "Pull request #3", kind: "pr" }],
+          open: ["Plans live in the browser only; friends on other phones do not see each other's votes yet."],
+          finalMessage: "Built the hangout planner as a PWA and deployed it to https://hangout-pwa.vercel.app.\n\nPlans are kept in the browser for now; there is no server yet.",
+          totals: { files: 6, added: 493, removed: 0 }, check: { command: "npm run build", status: "passed" },
+          tests: [{ command: "npx vitest run", outcome: "passed" }], failed: [],
+          images: [{ name: "pictures/auto-desktop.png", caption: "The deployed site: Desktop, 1280 px wide", source: "auto" }, { name: "pictures/auto-phone.png", caption: "The deployed site: Phone, 390 px wide", source: "auto" }],
         } : { state: "none" },
       });
     }
