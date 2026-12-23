@@ -19,6 +19,7 @@ import { connect } from "../src/client";
 import { scanLive } from "../src/live";
 import { build } from "../ui/build";
 import { demoCoord, demoCoordSetup, demoJarvis, DEMO_JARVIS, demoState, demoTaskApi, demoToolchain, demoVoice } from "./demo";
+import { demoAccess } from "./demo-access";
 import { demoDigest, demoEditor, demoInsights, demoStats } from "./demo-pages";
 
 const demo = process.env.DEMO === "1";
@@ -85,6 +86,9 @@ const server = Bun.serve({
       { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } });
     if (demo && url.pathname === "/api/voice") return Response.json(demoVoice(process.env.VOICE));
     if (demo && url.pathname === "/api/toolchain") return Response.json(demoToolchain());
+    // Tool permissions, MCP servers, secrets and the kill switch (dev/demo-access.ts).
+    const access = demo ? await demoAccess(req, url, port) : undefined;
+    if (access) return access;
     // Tools for agents (ui/src/desktop/settings/tools.tsx): two programs to register with, a browser and a server running, one question.
     if (demo && url.pathname === "/api/tools/setup") return Response.json([
       { id: "claude", label: "Claude Code", path: "C:\\Users\\you\\.claude.json", present: true, installed: true, current: true, playwright: "playwright", playwrightHint: "claude mcp remove playwright --scope user", entry: "" },

@@ -11,9 +11,13 @@ import { CoordSection } from "./coord";
 import { countChanges, SettingsContext, type Doctor, type Project, type Settings, type SettingsPageContext } from "./draft";
 import { AppSection, MaintenanceSection } from "./general";
 import { HealthSection } from "./health";
+import { McpSection } from "./mcp";
+import { PermissionsSection } from "./permissions";
 import { PhoneSection } from "./phone";
 import { ProjectsSection } from "./projects";
 import { BehaviourSection, RoutingSection } from "./routing";
+import { SecretsSection } from "./secrets";
+import { StopSection } from "./stop";
 import { ToolsSection } from "./tools";
 import { UpdateSection } from "./updates";
 import { VoiceSection } from "./voice";
@@ -44,7 +48,7 @@ function workingCopy(settings: Settings): Settings {
   return copy;
 }
 
-const SECTIONS: [string, string][] = [["agents", "Agents"], ["projects", "Projects"], ["routing", "Routing"], ["behaviour", "Behaviour"], ["coord", "Agent coordination"], ["phone", "Phone"], ["voice", "Voice"], ["tools", "Tools for agents"], ["app", "App"], ["updates", "Updates"], ["maintenance", "Maintenance"], ["health", "Health"]];
+const SECTIONS: [string, string][] = [["agents", "Agents"], ["projects", "Projects"], ["routing", "Routing"], ["behaviour", "Behaviour"], ["coord", "Agent coordination"], ["phone", "Phone"], ["voice", "Voice"], ["tools", "Tools for agents"], ["permissions", "Tool permissions"], ["mcp", "MCP servers"], ["secrets", "Secrets"], ["stop", "Stop all agents"], ["app", "App"], ["updates", "Updates"], ["maintenance", "Maintenance"], ["health", "Health"]];
 
 export function SettingsPage() {
   const [reading, setReading] = useState<Reading | null>(last);
@@ -138,6 +142,10 @@ export function SettingsPage() {
             <PhoneSection />
             <VoiceSection />{/* Jarvis (voice.tsx) */}
             <ToolsSection />{/* Tools for agents (tools.tsx) */}
+            <PermissionsSection />
+            <McpSection />
+            <SecretsSection />
+            <StopSection />
             <AppSection autostart={reading.autostart} gaugeOn={reading.gaugeOn} />
             <UpdateSection />
             <MaintenanceSection />
