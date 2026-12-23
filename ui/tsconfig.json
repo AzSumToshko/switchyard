@@ -3,7 +3,7 @@
   // against the DOM. Types of what the daemon sends are imported from ../src, as types only.
   // The last one says what axe-core's script is to the daemon's browser (src/toolbox/browser.ts),
   // which the types of the tools for agents lead to.
-  "include": ["src", "build.ts", "../src/toolbox/axe.d.ts"],
+  "include": ["src", "zed", "build.ts", "../src/toolbox/axe.d.ts"],
   "compilerOptions": {
     "lib": ["ESNext", "DOM", "DOM.Iterable"],
     "target": "ESNext",

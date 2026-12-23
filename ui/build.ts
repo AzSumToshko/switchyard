@@ -54,6 +54,33 @@ function inline(dir: string): string {
   return html;
 }
 
+/**
+ * What the editor loads by address while it runs: the grammars (tree-sitter parsers compiled to
+ * WebAssembly, from the npm packages in ui/package.json and from ui/zed/grammars), tree-sitter's
+ * own runtime, and Zed's file icons. Each grammar is named by the file a language asks for
+ * (ui/zed/index.ts, `wasm`).
+ */
+function copyEditorFiles(desktop: string): void {
+  const modules = [join(root, "node_modules"), join(root, "..", "node_modules")];
+  const find = (path: string): string => {
+    const found = modules.map((dir) => join(dir, path)).find((candidate) => existsSync(candidate));
+    if (!found) throw new Error(`The editor needs ${path}, which is not installed. Run bun install.`);
+    return found;
+  };
+  const grammars = join(desktop, "grammars");
+  mkdirSync(grammars, { recursive: true });
+  cpSync(find("web-tree-sitter/web-tree-sitter.wasm"), join(grammars, "web-tree-sitter.wasm"));
+  const packaged: Record<string, string> = {
+    "tree-sitter-bash": "tree-sitter-bash", "tree-sitter-c": "tree-sitter-c", "tree-sitter-cpp": "tree-sitter-cpp", "tree-sitter-css": "tree-sitter-css",
+    "tree-sitter-go": "tree-sitter-go", "tree-sitter-html": "tree-sitter-html", "tree-sitter-javascript": "tree-sitter-javascript", "tree-sitter-jsdoc": "tree-sitter-jsdoc",
+    "tree-sitter-json": "tree-sitter-json", "tree-sitter-python": "tree-sitter-python", "tree-sitter-regex": "tree-sitter-regex", "tree-sitter-rust": "tree-sitter-rust",
+    "tree-sitter-tsx": "tree-sitter-typescript", "tree-sitter-typescript": "tree-sitter-typescript", "tree-sitter-yaml": "@tree-sitter-grammars/tree-sitter-yaml",
+  };
+  for (const [grammar, pkg] of Object.entries(packaged)) cpSync(find(`${pkg}/${grammar}.wasm`), join(grammars, `${grammar}.wasm`));
+  for (const name of readdirSync(join(root, "zed", "grammars"))) if (name.endsWith(".wasm")) cpSync(join(root, "zed", "grammars", name), join(grammars, name));
+  cpSync(join(root, "zed", "icons", "file_icons"), join(desktop, "file-icons"), { recursive: true });
+}
+
 export async function build(options: BuildOptions = {}): Promise<{ desktop: string; phone: string }> {
   const dev = options.dev === true;
   const out = options.out ?? dist;
@@ -62,6 +89,7 @@ export async function build(options: BuildOptions = {}): Promise<{ desktop: stri
   await bundle(pages, desktop, dev);
   // Files the pages name by address (pictures drawn through CSS, the window icon) are copied as they are.
   if (existsSync(join(root, "public"))) cpSync(join(root, "public"), desktop, { recursive: true });
+  copyEditorFiles(desktop);
 
   const staging = join(out, ".phone");
   await bundle([join(root, "phone", "index.html")], staging, dev);
