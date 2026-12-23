@@ -15,7 +15,6 @@ import { OutlinePanel, ProblemsPanel, StatusBar } from "./panels";
 import { openPicker } from "./Picker";
 import { SearchPanel } from "./SearchPanel";
 import { code, useCode, type SidePanel } from "./state";
-import { applyTheme, pickTheme } from "./theme";
 import { addFolders, closeFolder, loadWorkspace, pickFolder, restoreTabs, startEvents } from "./workbench";
 
 const PANELS: [SidePanel, string, IconName, string][] = [["files", "Files", "folder", "project_panel::ToggleFocus"], ["search", "Search", "search", "pane::DeploySearch"], ["git", "Git", "branch", "git_panel::ToggleFocus"], ["outline", "Outline", "list", "outline_panel::ToggleFocus"]];
@@ -77,7 +76,6 @@ export function CodePage() {
   const side = useCode((s) => s.side);
   const sideWidth = useCode((s) => s.sideWidth);
   const bottom = useCode((s) => s.bottom);
-  const theme = useCode((s) => s.settings.theme);
   const fontSize = useCode((s) => s.settings.fontSize);
   const [focusKey, setFocusKey] = useState(0);
 
@@ -91,15 +89,7 @@ export function CodePage() {
     };
   }, []);
 
-  // The theme is put on the page, and again when the system goes between light and dark.
-  useEffect(() => {
-    const put = () => { if (root.current) { applyTheme(root.current, pickTheme(theme)); applyEditorSettings(); } };
-    put();
-    if (theme) return;
-    const media = matchMedia("(prefers-color-scheme: dark)");
-    media.addEventListener("change", put);
-    return () => media.removeEventListener("change", put);
-  }, [theme]);
+
   useEffect(() => { root.current?.style.setProperty("--code-font-size", `${fontSize}px`); }, [fontSize]);
 
   // Zed's keys, wherever on the page the focus is; not while a dialog or a menu is open over it.

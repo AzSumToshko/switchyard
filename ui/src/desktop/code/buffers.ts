@@ -9,6 +9,7 @@ import { darkSlot, editorExtensions, indentFor, indentSlot, languageData, langua
 import { highlighting } from "./highlight";
 import { languageForPath, loadExtensionLanguages, lspLanguageId, type LanguageDef } from "./languages";
 import { clientOf, serverExtension } from "./lsp";
+import { isDark } from "../../lib/themed";
 import { code, rootFor, setMark } from "./state";
 import { loadLanguage } from "./treesitter";
 
@@ -91,7 +92,7 @@ function makeView(buffer: Buffer, text: string): EditorView {
       indentSlot.reconfigure(indentFor(state.doc, buffer.language?.config)),
       languageSlot.reconfigure(languageData(buffer.language?.config)),
       wrapSlot.reconfigure(settings.wrap ? EditorView.lineWrapping : []),
-      darkSlot.reconfigure(EditorView.darkTheme.of(document.querySelector<HTMLElement>(".code")?.dataset.appearance !== "light")),
+      darkSlot.reconfigure(EditorView.darkTheme.of(isDark())),
     ],
   });
   return view;
@@ -287,7 +288,7 @@ export async function reloadBuffer(path: string, options: { discard?: boolean } 
 /** Changes how every open editor is set: line wrapping, and light or dark. */
 export function applyEditorSettings(): void {
   const settings = code.get().settings;
-  const dark = document.querySelector<HTMLElement>(".code")?.dataset.appearance !== "light";
+  const dark = isDark();
   for (const buffer of buffers.values()) {
     buffer.view?.dispatch({ effects: [wrapSlot.reconfigure(settings.wrap ? EditorView.lineWrapping : []), darkSlot.reconfigure(EditorView.darkTheme.of(dark))] });
   }

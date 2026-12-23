@@ -1,7 +1,9 @@
-// Zed's themes on the editor: a theme's colours become CSS variables on the Code page (so the
-// rest of Switchyard keeps its own look), and its syntax map becomes the rules that colour code.
+// Zed's themes on Switchyard: a theme's colours become CSS variables on the page, which every
+// surface's own tokens point at (lib/themed.ts, styles/desktop.css), and its syntax map becomes
+// the rules that colour code.
 import { THEME_FAMILIES } from "../../../zed";
 import type { Theme } from "../../../zed/types";
+import { putColours, rememberColours, type ThemeColours } from "../../lib/themed";
 
 export const THEMES: Theme[] = THEME_FAMILIES.flatMap((family) => family.themes);
 export const DEFAULT_DARK = "One Dark";
@@ -47,21 +49,28 @@ const colour = (value: unknown): string | null => (typeof value === "string" && 
 
 let sheet: HTMLStyleElement | null = null;
 
-/**
- * Puts a theme on the Code page: `--z-editor-background` and the like on `root`, and one rule
- * per syntax name in a stylesheet of its own.
- */
-export function applyTheme(root: HTMLElement, theme: Theme): void {
-  // The variables of the theme before are taken off first: a theme need not name every colour.
-  for (const name of [...root.style]) if (name.startsWith("--z-")) root.style.removeProperty(name);
+/** A theme's colours by the names the stylesheets know them by: "editor.background" is "--z-editor-background". */
+export function coloursOf(theme: Theme): ThemeColours {
+  const vars: Record<string, string> = {};
   for (const [key, value] of Object.entries(theme.style)) {
     const hex = colour(value);
-    if (hex) root.style.setProperty(`--z-${key.split(".").join("-").split("_").join("-")}`, hex);
+    if (hex) vars[`--z-${key.split(".").join("-").split("_").join("-")}`] = hex;
   }
   const player = theme.style.players?.[0];
-  if (colour(player?.cursor)) root.style.setProperty("--z-cursor", colour(player?.cursor)!);
-  if (colour(player?.selection)) root.style.setProperty("--z-selection", colour(player?.selection)!);
-  root.dataset.appearance = theme.appearance;
+  if (colour(player?.cursor)) vars["--z-cursor"] = colour(player?.cursor)!;
+  if (colour(player?.selection)) vars["--z-selection"] = colour(player?.selection)!;
+  return { name: theme.name, appearance: theme.appearance === "light" ? "light" : "dark", vars };
+}
+
+/**
+ * Puts a theme on the whole window: its colours as variables on the page, and one rule per
+ * syntax name in a stylesheet of its own. `remember` also makes it the look the other windows
+ * take and the one the next start begins with; a theme that is only being tried is not remembered.
+ */
+export function applyTheme(theme: Theme, remember = false): void {
+  const colours = coloursOf(theme);
+  putColours(colours);
+  if (remember) rememberColours(colours);
 
   const rules: string[] = [];
   for (const key of SYNTAX_KEYS) {

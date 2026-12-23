@@ -1,6 +1,11 @@
+// Entry of the main window (index.html).
 import { createRoot } from "react-dom/client";
 import "../styles/desktop.css";
 import "../styles/code.css";
+import { restoreColours } from "../lib/themed";
 import { App } from "./App";
 
+// The theme of the last run is on the page before anything is drawn, so the window does not
+// start in one look and change to another.
+restoreColours();
 createRoot(document.getElementById("root")!).render(<App />);

@@ -1,6 +1,6 @@
-/* The Code page (ui/src/desktop/code). Its colours are a Zed theme's, put on the page as
-   --z-* variables by theme.ts; Switchyard's own tokens are pointed at them inside .code, so the
-   buttons, fields and lists it shares with the other pages take the theme too. */
+/* The Code page (ui/src/desktop/code). Its colours are a Zed theme's, put on the whole window
+   as --z-* variables (lib/themed.ts); desktop.css points Switchyard's own tokens at them, so the
+   buttons, fields and lists shared with the other pages have the same look. */
 
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
@@ -13,27 +13,6 @@
 .app.code-open .side-foot { justify-content: center; padding-inline: 0; }
 
 .code {
-  --canvas: var(--z-background);
-  --surface: var(--z-editor-background);
-  --surface-2: var(--z-panel-background);
-  --surface-3: var(--z-element-hover);
-  --line: var(--z-border-variant);
-  --line-strong: var(--z-border);
-  --text: var(--z-text);
-  --text-2: var(--z-text-muted);
-  --text-3: var(--z-text-placeholder);
-  --ink: var(--z-text);
-  --ink-hover: var(--z-text);
-  --on-ink: var(--z-editor-background);
-  --focus: var(--z-border-focused);
-  --ok: var(--z-created);
-  --warn: var(--z-warning);
-  --bad: var(--z-error);
-  --warn-bg: var(--z-warning-background);
-  --warn-line: var(--z-warning-border);
-  --bad-bg: var(--z-error-background);
-  --control: var(--z-text-muted);
-  --track: var(--z-border);
   display: flex; flex-direction: column; flex: 1; min-height: 0; min-width: 0;
   background: var(--z-background); color: var(--z-text); font-size: 13px;
 }

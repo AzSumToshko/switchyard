@@ -91,6 +91,48 @@
   }
 }
 
+/* A theme chosen in the app (lib/themed.ts) puts its colours on the page as --z-* and says
+   whether it is light or dark. The tokens above are then the theme's, whatever the system is
+   set to, so every page, dialog and window has the one look. */
+:root[data-appearance] {
+  --canvas: var(--z-background);
+  --surface: var(--z-editor-background);
+  --surface-2: var(--z-panel-background);
+  --surface-3: var(--z-element-hover);
+  --line: var(--z-border-variant);
+  --line-strong: var(--z-border);
+  --control: var(--z-text-muted);
+  --track: var(--z-border);
+  --text: var(--z-text);
+  --text-2: var(--z-text-muted);
+  --text-3: var(--z-text-placeholder);
+  --ink: var(--z-text);
+  --ink-hover: var(--z-text);
+  --on-ink: var(--z-editor-background);
+  --ok: var(--z-created);
+  --warn: var(--z-warning);
+  --warn-bg: var(--z-warning-background);
+  --warn-line: var(--z-warning-border);
+  --bad: var(--z-error);
+  --bad-bg: var(--z-error-background);
+  --focus: var(--z-border-focused);
+}
+/* What a theme has no colour for is taken by its kind, light or dark. */
+:root[data-appearance="light"] {
+  --a-claude: #c9623f;
+  --a-codex: #2f6fed;
+  --a-cursor: #7c4dda;
+  --shadow: 0 16px 48px rgba(20, 20, 30, 0.16), 0 2px 8px rgba(20, 20, 30, 0.08);
+  color-scheme: light;
+}
+:root[data-appearance="dark"] {
+  --a-claude: #e08a66;
+  --a-codex: #6b9bff;
+  --a-cursor: #b193f5;
+  --shadow: 0 20px 60px rgba(0, 0, 0, 0.55), 0 2px 10px rgba(0, 0, 0, 0.4);
+  color-scheme: dark;
+}
+
 /* ---------- base ---------- */
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }

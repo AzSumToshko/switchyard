@@ -7,7 +7,10 @@ import { closeDialogs, dialogOpen, OverlayHost } from "../components/overlay";
 import { bridge } from "../lib/bridge";
 import { formatClock } from "../lib/format";
 import type { Config, DaemonState } from "../lib/types";
+import { applyEditorSettings } from "./code/buffers";
 import { CodePage } from "./code/CodePage";
+import { useCode } from "./code/state";
+import { applyTheme, pickTheme } from "./code/theme";
 import { MapPage } from "./map/MapPage";
 import { navigate, setView } from "./navigate";
 import { CleanupPage } from "./pages/CleanupPage";
@@ -97,6 +100,18 @@ export function App() {
     const timer = setInterval(() => void refreshDetail(), 1000);
     return () => clearInterval(timer);
   }, [inspecting]);
+
+  // The theme colours the whole window, and is put on again when the system goes between light
+  // and dark while no theme was chosen.
+  const theme = useCode((s) => s.settings.theme);
+  useEffect(() => {
+    const put = () => { applyTheme(pickTheme(theme), true); applyEditorSettings(); };
+    put();
+    if (theme) return;
+    const media = matchMedia("(prefers-color-scheme: dark)");
+    media.addEventListener("change", put);
+    return () => media.removeEventListener("change", put);
+  }, [theme]);
 
   // The editor is drawn the first time it is asked for, and then stays: open files keep their place.
   const [codeSeen, setCodeSeen] = useState(view === "code");

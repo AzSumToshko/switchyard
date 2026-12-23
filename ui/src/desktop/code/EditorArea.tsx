@@ -13,6 +13,7 @@ import { keysFor } from "./commands";
 import { FileIcon } from "./FileIcon";
 import { highlighting } from "./highlight";
 import { languageForPath } from "./languages";
+import { isDark } from "../../lib/themed";
 import { code, rootFor, useCode, type Pane, type Tab } from "./state";
 import { loadLanguage } from "./treesitter";
 import { activateTab, addFolders, closeTab, closeTabs, diskCompare, keepTab, moveTab, openDiff, openFile, pickFolder, refreshGit, splitRight } from "./workbench";
@@ -184,7 +185,7 @@ function DiffView({ tab }: { tab: Tab }) {
         const language = languageForPath(tab.path);
         const loaded = language ? await loadLanguage(language) : null;
         if (gone || !host.current) return;
-        const shared = [lineNumbers(), EditorState.readOnly.of(true), EditorView.editable.of(false), EditorView.darkTheme.of(document.querySelector<HTMLElement>(".code")?.dataset.appearance !== "light"), loaded ? highlighting(loaded) : []];
+        const shared = [lineNumbers(), EditorState.readOnly.of(true), EditorView.editable.of(false), EditorView.darkTheme.of(isDark()), loaded ? highlighting(loaded) : []];
         host.current.textContent = "";
         merge = new MergeView({ a: { doc: before, extensions: shared }, b: { doc: after, extensions: shared }, parent: host.current, gutter: true, highlightChanges: true, collapseUnchanged: { margin: 3, minSize: 6 } });
         setState({ labels, empty: before === after });

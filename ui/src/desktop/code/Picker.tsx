@@ -135,8 +135,7 @@ function symbolSource(): Source {
 function themeSource(): Source {
   const before = code.get().settings.theme;
   const put = (name: string | null) => {
-    const root = document.querySelector<HTMLElement>(".code");
-    if (root) applyTheme(root, pickTheme(name));
+    applyTheme(pickTheme(name));
     applyEditorSettings();
   };
   return {
