@@ -1,12 +1,14 @@
 // Git for the editor's own panel: what changed, staging (whole files, or one changed part of a
 // file), committing, branches, who last changed each line, and the text a file had at the last
-// commit (for the marks beside changed lines and the side-by-side view).
+// commit (for the marks beside changed lines and the side-by-side view). Also the past: the
+// commits that touched a file, what one commit changed, a file as it was at a commit, and the
+// stashes.
 //
 // Every command is an argument list with "--" before paths, never a shell line. The daemon turns
 // off core.fsmonitor for every git it starts (src/daemon.ts), so a repository cannot name a
 // program for these commands to run.
 import { existsSync, rmSync, statSync } from "node:fs";
-import { join, relative, sep } from "node:path";
+import { dirname, join, relative, sep } from "node:path";
 import { canonical } from "../gitops";
 import { MAX_TEXT_BYTES } from "./files";
 import { IdeError, within, type Workspace } from "./workspace";
@@ -20,6 +22,8 @@ export interface GitFile {
   worktree: string;
   /** Where a renamed file came from. */
   from?: string;
+  /** For a file in a merge conflict: git's two letters for it ("UU" both changed it, "AA" both added it, "DU", "UD", "AU", "UA", "DD"). */
+  conflict?: string;
 }
 
 export interface GitStatus {
@@ -40,6 +44,69 @@ export interface Blame {
   lines: string[];
   commits: Record<string, { author: string; at: number; summary: string }>;
 }
+
+/** One commit among those that touched a file. */
+export interface FileCommit {
+  hash: string;
+  /** The commit before it; null for the first commit of the repository. */
+  parent: string | null;
+  author: string;
+  at: number;
+  subject: string;
+  /** Where the file was in the repository at this commit, and where before it when this commit renamed it. */
+  path: string;
+  from?: string;
+  /** What the commit did to the file: "A" added, "M" changed, "D" deleted, "R" renamed; empty when git does not say. */
+  status: string;
+}
+
+export interface FileHistory {
+  repo: string;
+  /** The file's path inside the repository today. */
+  path: string;
+  commits: FileCommit[];
+  /** True when there are older commits after these. */
+  more: boolean;
+}
+
+/** One file of a commit, with how many lines it added and took out; both null for a file that is not text. */
+export interface CommitFile { path: string; from?: string; status: string; added: number | null; removed: number | null }
+
+export interface CommitDetail {
+  repo: string;
+  hash: string;
+  /** The first commit before it, which its files are compared with; null for the first commit of the repository. */
+  parent: string | null;
+  /** How many commits it was made from: two or more for a merge. */
+  parents: number;
+  author: string;
+  at: number;
+  subject: string;
+  /** The whole message, first line included. */
+  message: string;
+  files: CommitFile[];
+  /** How many more files the commit changed than are listed. */
+  left: number;
+}
+
+/** A file as it was at a commit; `text` is null when the commit has no such file. */
+export interface FileAtCommit { repo: string; path: string; rev: string; text: string | null }
+
+export interface Stash {
+  /** Its place in git's list: 0 is the newest. */
+  index: number;
+  hash: string;
+  subject: string;
+  at: number;
+}
+
+/** A commit named by the page: its hash or the start of one, and nothing that git could read as an option or as another kind of name. */
+const REV = /^[0-9a-f]{7,40}$/;
+const HASH = /^[0-9a-f]{40,64}$/;
+/** How many files of one commit are listed. */
+const MAX_COMMIT_FILES = 300;
+const MAX_MESSAGE_CHARS = 20_000;
+const MAX_STASHES = 200;
 
 interface Ran { ok: boolean; out: string; err: string }
 
@@ -126,7 +193,8 @@ export class Git {
         // A rename's old name is the next NUL-separated piece.
         status.files.push({ path: fields.slice(9).join(" "), index: fields[1]![0]!, worktree: fields[1]![1]!, from: parts[++i] });
       } else if (line.startsWith("u ")) {
-        status.files.push({ path: line.split(" ").slice(10).join(" "), index: "U", worktree: "U" });
+        const fields = line.split(" ");
+        status.files.push({ path: fields.slice(10).join(" "), index: "U", worktree: "U", conflict: fields[1]! });
       } else if (line.startsWith("? ")) status.files.push({ path: line.slice(2), index: "?", worktree: "?" });
     }
     return status;
@@ -291,5 +359,194 @@ export class Git {
       const [hash, author, at, subject] = line.split("\0");
       return { hash: hash!, author: author ?? "", at: Number(at) * 1000, subject: subject ?? "" };
     });
+  }
+
+  // ---- the past: a file's commits, a commit's files, a file at a commit ----
+
+  /** The repository a path is in, for a path whose folder may be gone by now (a file as it was before its folder was deleted). */
+  private async repoAbove(path: string): Promise<string> {
+    let folder = existsSync(path) && statSync(path).isDirectory() ? path : dirname(path);
+    while (!existsSync(folder) && dirname(folder) !== folder) folder = dirname(folder);
+    const top = await git(folder, ["rev-parse", "--show-toplevel"]);
+    if (!top.ok) throw new IdeError("This folder is not in a git repository.", 404);
+    return canonical(top.out.trim());
+  }
+
+  /** A checked path as git names it inside `repo`. */
+  private relIn(repo: string, path: string): string {
+    const rel = relative(repo, path).split(sep).join("/");
+    if (!within(repo, path) || !rel || rel.startsWith("../")) throw new IdeError("That is not a file of this repository.");
+    return rel;
+  }
+
+  /** The full hash of the commit the page named. The name is held to the letters of a hash, so git reads it as nothing else. */
+  private async commitOf(repo: string, given: unknown): Promise<string> {
+    if (typeof given !== "string" || !REV.test(given)) throw new IdeError("That is not a commit.");
+    const ran = await git(repo, ["rev-parse", "--verify", "--quiet", `${given}^{commit}`]);
+    const hash = ran.out.trim();
+    if (!ran.ok || !HASH.test(hash)) throw new IdeError("That commit is not in this repository.", 404);
+    return hash;
+  }
+
+  /**
+   * The commits that touched a file, newest first, following it through renames. `skip` and
+   * `limit` page through them; each commit says where the file was then, so that version can be asked for.
+   */
+  async fileLog(body: { path?: unknown; skip?: unknown; limit?: unknown }): Promise<FileHistory> {
+    const { path } = this.workspace.resolve(body.path);
+    if (existsSync(path) && statSync(path).isDirectory()) throw new IdeError("That is a folder.");
+    const repo = await this.repoAbove(path);
+    const rel = this.relIn(repo, path);
+    const whole = (value: unknown, least: number, most: number, otherwise: number) => (typeof value === "number" && Number.isFinite(value) ? Math.min(Math.max(Math.floor(value), least), most) : otherwise);
+    const limit = whole(body.limit, 1, 200, 50);
+    const skip = whole(body.skip, 0, 20_000, 0);
+    // One more than asked for, to know whether there are older ones. The commits to pass over are read too and
+    // dropped below: git loses a renamed file's trail when it is told to skip them itself. Each commit starts with
+    // a byte no hash has; the names come apart at NUL bytes, so a name with a space, a quote or a line break in it
+    // is still one name.
+    const ran = await git(repo, ["--literal-pathspecs", "log", "--follow", `-n${skip + limit + 1}`, "-z", "--name-status", "--no-ext-diff", "--no-textconv", "--format=%x01%H%x00%P%x00%at%x00%an%x00%s%x00", "--", rel], { timeoutMs: 30_000 });
+    if (!ran.ok) {
+      // A repository without commits has no history to read, which is not a failure.
+      if (/does not have any commits|bad default revision|unknown revision/i.test(ran.err)) return { repo, path: rel, commits: [], more: false };
+      throw new IdeError(`Could not read the history of this file: ${ran.err || "git took too long"}`);
+    }
+    const commits: FileCommit[] = [];
+    const parts = ran.out.split("\0");
+    // The name the file has in the commit being read: it changes on the way back through a rename.
+    let name = rel;
+    for (let i = 0; i < parts.length; i++) {
+      const start = parts[i]!.replace(/^\n+/, "");
+      const hash = start.startsWith("\x01") ? start.slice(1) : "";
+      if (!HASH.test(hash) || i + 4 >= parts.length) continue;
+      const commit: FileCommit = { hash, parent: parts[i + 1]!.split(" ")[0] || null, at: Number(parts[i + 2]) * 1000, author: parts[i + 3]!, subject: parts[i + 4]!, path: name, status: "" };
+      i += 4;
+      // What the commit did to the file follows, unless the next commit does (git says nothing for a merge).
+      while (i + 1 < parts.length && !parts[i + 1]!.replace(/^\n+/, "")) i++;
+      const status = (parts[i + 1] ?? "").replace(/^\n+/, "");
+      if (/^[ACDMRT]\d*$/.test(status)) {
+        commit.status = status[0]!;
+        if ((status[0] === "R" || status[0] === "C") && i + 3 < parts.length) {
+          commit.from = parts[i + 2]!;
+          commit.path = parts[i + 3]!;
+          i += 3;
+        } else if (i + 2 < parts.length) {
+          commit.path = parts[i + 2]!;
+          i += 2;
+        }
+      }
+      name = commit.from ?? commit.path;
+      commits.push(commit);
+    }
+    return { repo, path: rel, commits: commits.slice(skip, skip + limit), more: commits.length > skip + limit };
+  }
+
+  /**
+   * A file as it was at a commit. The path is where the file was then, which may be a name it no
+   * longer has; it is held to the open folders like any other. A file the commit does not have
+   * is answered with no text (one side of an added or a deleted file); one that is not text, or
+   * is larger than the editor opens, is refused.
+   */
+  async fileAt(body: { path?: unknown; rev?: unknown }): Promise<FileAtCommit> {
+    const { path } = this.workspace.resolve(body.path);
+    const repo = await this.repoAbove(path);
+    const rel = this.relIn(repo, path);
+    const rev = await this.commitOf(repo, body.rev);
+    const spec = `${rev}:${rel}`;
+    const kind = await git(repo, ["cat-file", "-t", spec]);
+    if (!kind.ok || kind.out.trim() !== "blob") return { repo, path: rel, rev, text: null };
+    const size = await git(repo, ["cat-file", "-s", spec]);
+    if (!size.ok || !(Number(size.out.trim()) <= MAX_TEXT_BYTES)) throw new IdeError("This version of the file is too large to show here.", 413);
+    const bytes = await blob(repo, spec);
+    if (!bytes) throw new IdeError("Could not read this version of the file.");
+    const utf16 = bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0xfe;
+    // The same test as for a file on disk (files.ts): a zero byte does not occur in text.
+    if (!utf16 && bytes.subarray(0, 8192).includes(0)) throw new IdeError("This version of the file is not text.", 415);
+    const bom = utf16 || (bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf);
+    const raw = utf16 ? new TextDecoder("utf-16le").decode(bytes.subarray(2)) : new TextDecoder("utf-8").decode(bom ? bytes.subarray(3) : bytes);
+    return { repo, path: rel, rev, text: raw.replace(/\r\n?/g, "\n") };
+  }
+
+  /** What one commit is: who made it, when, its message, and the files it changed against the commit before it. */
+  async show(body: { root?: unknown; rev?: unknown }): Promise<CommitDetail> {
+    const repo = await this.repo(body.root);
+    const hash = await this.commitOf(repo, body.rev);
+    const head = (await must(repo, ["show", "--no-patch", "--format=%P%x00%an%x00%at%x00%B", hash], "Could not read the commit")).split("\0");
+    const parents = (head[0] ?? "").split(" ").filter((parent) => HASH.test(parent));
+    const message = (head.slice(3).join("\0")).trim().slice(0, MAX_MESSAGE_CHARS);
+    const detail: CommitDetail = { repo, hash, parent: parents[0] ?? null, parents: parents.length, author: head[1] ?? "", at: Number(head[2]) * 1000, subject: message.split("\n")[0] ?? "", message, files: [], left: 0 };
+    // Against the first parent, so a merge shows what it brought in; the first commit against nothing.
+    const range = detail.parent ? [detail.parent, hash] : ["--root", "--no-commit-id", hash];
+    const diff = (how: string) => git(repo, ["diff-tree", "-r", "-M", "-z", how, "--no-ext-diff", "--no-textconv", ...range], { timeoutMs: 30_000 });
+    const [names, counts] = await Promise.all([diff("--name-status"), diff("--numstat")]);
+    if (!names.ok || !counts.ok) throw new IdeError(`Could not read what the commit changed: ${names.err || counts.err || "git took too long"}`);
+    const byPath = new Map<string, CommitFile>();
+    const listed = names.out.split("\0");
+    for (let i = 0; i + 1 < listed.length; i++) {
+      const status = listed[i]!;
+      if (!/^[ACDMRTUX]\d*$/.test(status)) continue;
+      const renamed = (status[0] === "R" || status[0] === "C") && i + 2 < listed.length;
+      const file: CommitFile = renamed ? { path: listed[i + 2]!, from: listed[i + 1]!, status: status[0]!, added: null, removed: null } : { path: listed[i + 1]!, status: status[0]!, added: null, removed: null };
+      i += renamed ? 2 : 1;
+      detail.files.push(file);
+      byPath.set(file.path, file);
+    }
+    // "added <tab> removed <tab> path", or for a renamed file an empty path followed by the old name and the new.
+    const counted = counts.out.split("\0");
+    for (let i = 0; i < counted.length; i++) {
+      const fields = /^(\d+|-)\t(\d+|-)\t([\s\S]*)$/.exec(counted[i]!);
+      if (!fields) continue;
+      let path = fields[3]!;
+      if (!path && i + 2 < counted.length) { path = counted[i + 2]!; i += 2; }
+      const file = byPath.get(path);
+      if (file && fields[1] !== "-") { file.added = Number(fields[1]); file.removed = Number(fields[2]); }
+    }
+    detail.left = Math.max(0, detail.files.length - MAX_COMMIT_FILES);
+    detail.files = detail.files.slice(0, MAX_COMMIT_FILES);
+    return detail;
+  }
+
+  // ---- stashes ----
+
+  private async stashes(repo: string): Promise<Stash[]> {
+    const ran = await git(repo, ["stash", "list", `-n${MAX_STASHES}`, "--format=%H%x00%ct%x00%gs"]);
+    if (!ran.ok) return [];
+    return ran.out.split("\n").filter(Boolean).map((line, index) => {
+      const [hash, at, ...subject] = line.split("\0");
+      return { index, hash: hash ?? "", at: Number(at) * 1000, subject: subject.join(" ").slice(0, 300) };
+    });
+  }
+
+  /**
+   * The stashes of a repository: listing them, putting the changes away (`push`, new files
+   * included), bringing one back (`apply`, or `pop` which also takes it off the list) and
+   * throwing one away (`drop`). A stash is named by its place in the list as a number, which is
+   * made into git's own name for it here; with `hash` the daemon first checks that this place
+   * still holds the stash the page was looking at, since anything else that stashes moves them all.
+   */
+  async stash(body: { root?: unknown; action?: unknown; index?: unknown; hash?: unknown; message?: unknown }): Promise<{ stashes: Stash[]; status?: GitStatus; conflicts?: true }> {
+    const repo = await this.repo(body.root);
+    const action = body.action;
+    if (action === "list") return { stashes: await this.stashes(repo) };
+    if (action === "push") {
+      const message = typeof body.message === "string" ? body.message.replace(/\s+/g, " ").trim().slice(0, 200) : "";
+      if (!(await this.status(body.root)).files.length) throw new IdeError("There is nothing to stash.");
+      // The note is one argument joined to its option, so a note that starts with a dash is still a note.
+      const ran = await git(repo, ["stash", "push", "--include-untracked", ...(message ? [`--message=${message}`] : [])]);
+      if (!ran.ok) throw new IdeError(`The changes were not stashed: ${ran.err || ran.out.trim() || "git failed"}`);
+      return { stashes: await this.stashes(repo), status: await this.status(body.root) };
+    }
+    if (action !== "apply" && action !== "pop" && action !== "drop") throw new IdeError("Unknown action.");
+    const index = body.index;
+    if (typeof index !== "number" || !Number.isInteger(index) || index < 0 || index >= 100_000) throw new IdeError("That is not a stash.");
+    const name = `stash@{${index}}`;
+    const there = await git(repo, ["rev-parse", "--verify", "--quiet", name]);
+    if (!there.ok) throw new IdeError("That stash is no longer there.", 404);
+    if (body.hash !== undefined && (typeof body.hash !== "string" || !HASH.test(body.hash) || there.out.trim() !== body.hash)) throw new IdeError("The list of stashes has changed. Look at it again.", 409);
+    const ran = await git(repo, ["stash", action, name]);
+    // Changes that do not fit on top of what is there now come back as conflicts in the files. That is
+    // an answer, not a failure: the files are marked, and git keeps the stash on the list.
+    const conflicts = !ran.ok && action !== "drop" && /CONFLICT/.test(`${ran.out}\n${ran.err}`);
+    if (!ran.ok && !conflicts) throw new IdeError(`${action === "drop" ? "The stash was not dropped" : "The stash could not be brought back"}: ${(ran.err || ran.out.trim() || "git failed").slice(0, 2000)}`, 409);
+    return { stashes: await this.stashes(repo), status: await this.status(body.root), ...(conflicts ? { conflicts: true as const } : {}) };
   }
 }
