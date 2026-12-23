@@ -12,7 +12,7 @@
 // Nothing here blocks an edit by itself. The hooks (src/hook.ts) and the tools (src/mcp.ts) ask,
 // and tell the agent what was found; only the user's strict setting turns a warning into a question
 // or a refusal.
-import { existsSync, statSync } from "node:fs";
+import { existsSync, realpathSync, statSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { HOME } from "./config";
 import { projectRoot, workingTop } from "./roots";
@@ -161,7 +161,27 @@ const windows = process.platform === "win32";
 const slashes = (path: string) => path.replace(/\\/g, "/").replace(/\/+$/, "");
 const fold = (path: string) => (windows ? path.toLowerCase() : path);
 /** A project's key: its root folder, spelled one way. */
-export const projectKey = (root: string) => fold(slashes(root));
+/**
+ * One spelling per folder. Windows can name a folder two ways (RUNNER~1 and runneradmin): git and
+ * projectRoot give the long one, while a cwd an agent passes may have the short one, and the two
+ * must be the same project or a message to everyone, or a claim, misses agents that are there.
+ */
+const spellings = new Map<string, string>();
+function longName(path: string): string {
+  if (!windows || !path.includes("~")) return path;
+  let known = spellings.get(path);
+  if (known === undefined) {
+    try {
+      known = realpathSync.native(path);
+    } catch {
+      known = path; // a folder that is gone keeps the name it was given
+    }
+    if (spellings.size > 2000) spellings.clear();
+    spellings.set(path, known);
+  }
+  return known;
+}
+export const projectKey = (root: string) => fold(slashes(longName(root)));
 const clip = (text: string, max: number) => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
 const ago = (ms: number) => {
   const minutes = Math.round(ms / 60_000);

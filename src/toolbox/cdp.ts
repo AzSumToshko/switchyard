@@ -129,6 +129,23 @@ export interface BrowserProcess {
  * the protocol on a port of its own choosing on 127.0.0.1, which it writes into its profile folder.
  */
 export async function launchBrowser(dir: string, options: { headed?: boolean; timeoutMs?: number } = {}): Promise<BrowserProcess> {
+  // A browser that was just closed on the same profile can take a few seconds to let go of it (a
+  // restart of the service, a slow machine). Until it has, a new one hands over to it and ends at
+  // once, so that is tried again for a while before it counts as a failure.
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await startBrowser(dir, options);
+    } catch (err) {
+      if (!(err instanceof ProfileBusy) || attempt >= 5) throw err;
+      await Bun.sleep(500 * attempt);
+    }
+  }
+}
+
+/** The browser ended right after it started: most likely another one still holds the profile. */
+class ProfileBusy extends CdpError {}
+
+async function startBrowser(dir: string, options: { headed?: boolean; timeoutMs?: number }): Promise<BrowserProcess> {
   const exe = findBrowser();
   if (!exe) throw new CdpError("No browser was found. Switchyard drives the Microsoft Edge or Google Chrome installed on this computer; install one, or set SWITCHYARD_BROWSER to its path.");
   mkdirSync(dir, { recursive: true });
@@ -174,7 +191,7 @@ export async function launchBrowser(dir: string, options: { headed?: boolean; ti
         }
       }
     }
-    if (exited) throw new CdpError("The browser ended as soon as it started. Another browser may be using the same profile folder.");
+    if (exited) throw new ProfileBusy("The browser ended as soon as it started. Another browser may be using the same profile folder.");
     if (Date.now() > deadline) {
       kill();
       throw new CdpError("The browser did not start in time.");
