@@ -76,7 +76,41 @@ export interface Config {
   updates?: UpdatesConfig;
   /** Model servers of the user's own (src/custom.ts), by id. Each enabled one is also in `agents`. Always filled in by loadConfig. */
   custom_models?: Record<string, CustomModelConfig>;
+  /** Which desktop agents work on, and what their own one gets (src/toolbox/desktop/). Always filled in by loadConfig. */
+  desktop?: DesktopConfig;
 }
+
+// ---- agents' desktops (src/toolbox/desktop/) ----
+export interface DesktopConfig {
+  /** Where an agent's desktop tools work unless it or the user chooses: the user's desktop, or a sandbox of its own. */
+  mode: "shared" | "own";
+  /** The same for one agent ("codex" = "own"), before `mode`. */
+  agents: Record<string, "shared" | "own">;
+  /** Memory of an agent's own desktop, in MB. Windows gives it at least 2048. */
+  memory_mb: number;
+  /** Give it the graphics card. Faster drawing, and a wider way out of the sandbox. */
+  vgpu: boolean;
+}
+
+export function readDesktop(raw: any): DesktopConfig {
+  const agents: DesktopConfig["agents"] = {};
+  if (raw?.agents && typeof raw.agents === "object") for (const [id, mode] of Object.entries(raw.agents)) if (/^[a-z0-9_-]+$/.test(id) && (mode === "own" || mode === "shared")) agents[id] = mode;
+  const memory = Number(raw?.memory_mb);
+  return { mode: raw?.mode === "own" ? "own" : "shared", agents, memory_mb: Number.isFinite(memory) && memory >= 2048 ? Math.min(65_536, Math.round(memory)) : 4096, vgpu: raw?.vgpu === true };
+}
+
+function writeDesktop(desktop: DesktopConfig | undefined): string {
+  const value = readDesktop(desktop);
+  return `
+[desktop]
+mode = "${value.mode}"
+memory_mb = ${value.memory_mb}
+vgpu = ${value.vgpu}
+[desktop.agents]
+${Object.entries(value.agents).map(([id, mode]) => `${id} = "${mode}"`).join("\n")}
+`;
+}
+// ---- end agents' desktops ----
 
 // ---- Jarvis (voice) settings ----
 /** Jarvis: a speech service on this computer that listens for its name, and a brain that acts on what it hears. */
@@ -347,6 +381,12 @@ brain_model = "haiku"
 followup_seconds = 6
 # Ask "shall I?" before a spoken command starts a task or messages one.
 confirm_tasks = true
+# Which desktop agents work on: "shared" (yours, beside you) or "own" (a Windows Sandbox of their own).
+# For one kind of agent, under [desktop.agents]: codex = "own"
+[desktop]
+mode = "shared"
+memory_mb = 4096
+vgpu = false
 # Keeps Claude Code, Codex, the Cursor agent and their ACP adapters current (the Versions page).
 [updates]
 auto = true
@@ -464,6 +504,7 @@ export function loadConfig(): Config {
     agents,
     voice: voiceConfig(user.voice, defaults.voice!),
     updates: readUpdates((user as { updates?: unknown }).updates),
+    desktop: readDesktop((user as { desktop?: unknown }).desktop),
     custom_models: customModels,
   };
 }
@@ -570,7 +611,7 @@ screen = ${input.remote?.screen === true}
 roots = [${(Array.isArray(input.remote?.roots) ? input.remote.roots : []).map((root) => String(root).trim()).filter(Boolean).map((root) => str(root)).join(", ")}]
 device_days = ${int(input.remote?.device_days ?? 30, 1, "remote.device_days")}
 ${voiceToml(input.voice)}
-${writeUpdates(input.updates)}${customModelsToml(input.custom_models, input.agents)}`;
+${writeUpdates(input.updates)}${writeDesktop(input.desktop)}${customModelsToml(input.custom_models, input.agents)}`;
   for (const id of ids) {
     if (!/^[a-z0-9_-]+$/.test(id)) throw new Error(`Agent id "${id}" may only contain lowercase letters, digits, - and _.`);
     const agent = input.agents[id]!;
