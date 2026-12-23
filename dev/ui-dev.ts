@@ -18,6 +18,7 @@ import { connect } from "../src/client";
 import { scanLive } from "../src/live";
 import { build } from "../ui/build";
 import { demoCoord, demoCoordSetup, demoState, demoTaskApi, demoToolchain, demoVoice } from "./demo";
+import { demoDigest, demoEditor, demoInsights, demoStats } from "./demo-pages";
 
 const demo = process.env.DEMO === "1";
 const port = Number(process.env.PORT || process.env.UI_PORT) || 47616;
@@ -89,12 +90,20 @@ const server = Bun.serve({
     if (demo && url.pathname === "/api/tools/playwright") return Response.json((await import("../src/toolbox/install")).PLAYWRIGHT_MAP);
     if (demo && url.pathname === "/api/coord") return Response.json(demoCoord());
     if (demo && url.pathname === "/api/coord/setup" && req.method === "GET") return Response.json(demoCoordSetup());
+    // The pages that read their own figures (dev/demo-pages.ts).
+    if (demo && url.pathname === "/api/insights") return Response.json(demoInsights());
+    if (demo && url.pathname === "/api/stats") return Response.json(demoStats());
+    if (demo && url.pathname === "/api/digest") return Response.json(demoDigest(url.searchParams.get("date")));
+    // News of changed files is asked for again as soon as it is answered: there is none, slowly.
+    if (demo && url.pathname === "/api/ide/events") return Bun.sleep(15_000).then(() => Response.json({ next: 0, events: [] }));
+    const editor = demo ? demoEditor(url.pathname) : undefined;
+    if (editor !== undefined) return Response.json(editor);
     // A made-up task's details and report (dev/demo.ts).
     const made = demo ? demoTaskApi(url.pathname, url.searchParams) : undefined;
     if (made !== undefined) return Response.json(made);
     if (demo && url.pathname.startsWith("/api/") && url.pathname !== "/api/state") {
       // Nothing real is shown or touched: no history, no schedules, and every action is a no-op.
-      return Response.json(url.pathname === "/api/digest" ? { projects: [], sessions: [] } : req.method === "POST" ? { ok: true } : []);
+      return Response.json(req.method === "POST" ? { ok: true } : []);
     }
     if (url.pathname.startsWith("/api/")) {
       const info = JSON.parse(readFileSync(DAEMON_INFO_PATH, "utf8"));
