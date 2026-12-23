@@ -19,8 +19,19 @@ describe("what only Switchyard's own programs may do", () => {
       "/tools/call/browser_open", "/tools/call/ask_user", "/tools/browser/stop", "/tools/serve/stop"]) {
       expect([path, ownerOnly("POST", path)]).toEqual([path, false]);
     }
-    // Reading is never held back here.
+    // Reading is held back only where it shows the user's own things.
     expect(ownerOnly("GET", "/config")).toBe(false);
+    expect(ownerOnly("GET", "/tools/browser/extension")).toBe(false); // the steps; the pairing code is left out for anyone but the app
+  });
+
+  test("computer control: the app's own views and changes", () => {
+    for (const path of ["/tools/area/secrets/list", "/tools/area/desktop/own", "/tools/browser/stream", "/voice/memory", "/voice/reminders", "/voice/owner"]) {
+      expect([path, ownerOnly("GET", path)]).toEqual([path, true]);
+    }
+    for (const path of ["/policy/set", "/policy/reset", "/policy/mcp/save", "/tools/browser/input", "/tools/browser/extension", "/tools/browser/extension/open", "/custom-models/save"]) {
+      expect([path, ownerOnly("POST", path)]).toEqual([path, true]);
+    }
+    for (const path of ["/policy/check", "/tools/freeze"]) expect([path, ownerOnly("POST", path)]).toEqual([path, false]);
   });
 
   test("run from source, every holder of the token counts as Switchyard", () => {

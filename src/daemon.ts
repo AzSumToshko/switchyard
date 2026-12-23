@@ -905,6 +905,7 @@ function serve(): void {
         // Workers run with broad permissions; a browser page must not be able to start one.
         // A page cannot read the token, and a cross-site request cannot set the header without a preflight we never grant.
         const who = caller(req);
+        let fromApp: () => boolean = () => false; // set below to the app check, which runs only when asked
         if (!who) return json({ error: "unauthorized" }, 401);
         // ---- extras: a schedule started by a web request (src/toolbox/extras/triggers.ts) ----
         // Like every route, it needs the daemon's token (CLAUDE.md: no route works without it); the
@@ -935,6 +936,7 @@ function serve(): void {
             const proven = proof !== null && proof.length === ownerSecret.length && timingSafeEqual(Buffer.from(proof), ownerSecret);
             if (proof !== null && !proven) return json({ error: "unauthorized" }, 401);
             const own = () => proven || fromOwnProgram(listener.requestIP(req)?.port, listener.port ?? 0);
+            fromApp = own;
             if (path === "/owner/session" && post) return own() ? json({ owner: ownerSecret.toString() }) : json({ error: "Only the Switchyard app may do this." }, 403);
             // The kill switch: anyone holding the token may press it (the command line, Jarvis); only
             // the app may let the agents go on again.
@@ -1199,7 +1201,7 @@ function serve(): void {
               return frame ? json({ dataUrl: `data:${frame.mime};base64,${frame.data}`, url: frame.url, title: frame.title, width: frame.width, height: frame.height, page: frame.page, user: frame.user }) : json({ error: "That browser is no longer open." }, 404);
             }
             // The live view, the user's clicks in it, and pairing the user's own browser (browser-routes.ts).
-            const browserAnswer = await browserRoute(toolbox, { path, method: req.method, body, query: url.searchParams, port: Number(server.port) });
+            const browserAnswer = await browserRoute(toolbox, { path, method: req.method, body, query: url.searchParams, port: Number(server.port), owner: fromApp() });
             if (browserAnswer) return browserAnswer;
             if (path === "/tools/browser/stop" && post) return json({ stopped: await toolbox.browser.close(String(body.key ?? ""), true) });
             if (path === "/tools/serve/stop" && post) return json({ stopped: await toolbox.serve.stopById(String(body.id ?? "")) });

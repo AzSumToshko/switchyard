@@ -93,7 +93,7 @@ Tools for agents (a browser of their own, dev servers, requests, questions to yo
   switchyard tools browser [edge|chrome]
                                     Connect your own browser, so an agent can work in tabs there: the steps and the
                                     pairing code. With a name, opens that browser and the extension's folder too.
-  switchyard tools browser new-code Make a new pairing code; browsers paired with the old one are disconnected
+  switchyard tools browser new-code Make a new pairing code (the app's alone; from source only); paired browsers are disconnected
   switchyard tools playwright       What replaces each Playwright MCP tool, and how to turn that server off
   switchyard tools list             Every tool and MCP server, and whether you let it be used in this folder  [--agent <id>]
   switchyard tools call <tool>      Use one of Switchyard's tools from here  [--json '{"url":"..."}', or --json - to read
@@ -270,7 +270,7 @@ switch (command) {
       else {
         console.log(info.connected.length ? `Connected now: ${info.connected.map((one) => one.browser).join(", ")}` : "No browser of yours is connected yet.");
         for (const browser of info.browsers) if (!what || what === "new-code" || browser.name === what) console.log(`\n${browser.name === "edge" ? "Edge" : "Chrome"}:\n${browser.steps.map((step, index) => `  ${index + 1}. ${step}`).join("\n")}`);
-        console.log(`\nPairing code (keep it to yourself): ${info.code}`);
+        console.log(info.code ? `\nPairing code (keep it to yourself): ${info.code}` : "\nThe pairing code is shown in the Switchyard app only: Computer, then Browser.");
       }
       break;
     }

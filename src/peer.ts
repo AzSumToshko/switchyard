@@ -114,10 +114,12 @@ export function ownerOnly(method: string, path: string): boolean {
   // screen, the use of stored secrets, its desktop (src/toolbox/<area>/). So does the live picture
   // of an agent's browser.
   if (path.startsWith("/tools/area/") || path === "/tools/browser/stream") return true;
+  // What Jarvis remembers, the reminders it keeps and the owner's voice print are the user's to read.
+  if (/^\/voice\/(memory|reminders|owner)$/.test(path)) return true;
   if (method !== "POST") return false;
   // The user's tool permissions and MCP servers; typing into an agent's browser as the user; opening
-  // the extension page; their own model servers (custom models), which run agents and hold keys.
-  if (["/policy/set", "/policy/reset", "/tools/browser/input", "/tools/browser/extension/open"].includes(path)) return true;
+  // the extension page or making a new pairing code (it disconnects the user's browsers); their own model servers (custom models), which run agents and hold keys.
+  if (["/policy/set", "/policy/reset", "/tools/browser/input", "/tools/browser/extension", "/tools/browser/extension/open"].includes(path)) return true;
   if (/^\/policy\/mcp\//.test(path)) return true;
   if (/^\/custom-models\/(save|remove|enable|test|list)$/.test(path)) return true;
   // ---- end computer control ----
