@@ -1,0 +1,258 @@
+// Everything the Code page can be told to do, by the name Zed gives the same action
+// ("workspace::Save", "editor::GoToDefinition"), and the keys for it: Zed's own default keymap
+// for Windows (ui/zed/keymaps) is read, and each binding to an action that exists here is used.
+// So the shortcuts are the ones a Zed user's hands already know.
+import { addCursorAbove, addCursorBelow, copyLineDown, copyLineUp, cursorMatchingBracket, deleteLine, indentLess, indentMore, moveLineDown, moveLineUp, redo, selectAll, selectLine, toggleBlockComment, toggleComment, undo } from "@codemirror/commands";
+import { foldAll, foldCode, unfoldAll, unfoldCode } from "@codemirror/language";
+import { nextDiagnostic, previousDiagnostic } from "@codemirror/lint";
+import { findReferences, formatDocument, jumpToDeclaration, jumpToDefinition, jumpToImplementation, jumpToTypeDefinition, renameSymbol, showSignatureHelp } from "@codemirror/lsp-client";
+import { openSearchPanel, selectNextOccurrence, selectSelectionMatches } from "@codemirror/search";
+import type { EditorView } from "@codemirror/view";
+import { KEYMAP_WINDOWS } from "../../../zed";
+import { toast } from "../../components/overlay";
+import { applyEditorSettings } from "./buffers";
+import { clientOf } from "./lsp";
+import { activePane, activeTab, code, updateSettings, type SidePanel } from "./state";
+import { activeView, closeFolder, closeTab, closeTabs, currentRoot, focusPane, newTaskHere, pickFolder, reopenClosed, restartServers, revertFile, saveActive, saveAll, splitRight, stepTab, terminalHere } from "./workbench";
+
+export interface CodeCommand {
+  /** Zed's name for the action; "switchyard::…" for what only Switchyard has. */
+  id: string;
+  title: string;
+  run(): unknown;
+  /** Only offered (and only answers to its keys) while an editor is the active tab. */
+  editor?: boolean;
+}
+
+/** Things the page itself provides (the pickers and panels are components): set by CodePage. */
+export const ui = {
+  openPicker: (_mode: "files" | "commands" | "line" | "symbols" | "themes" | "branches" | "projects"): void => {},
+  focusPanel: (_panel: SidePanel): void => {},
+  newFile: (): void => {},
+};
+
+const inEditor = (command: (view: EditorView) => boolean) => () => {
+  const view = activeView();
+  if (!view) return false;
+  view.focus();
+  return command(view);
+};
+/** A command that needs the language server: says so when the file has none. */
+const withServer = (command: (view: EditorView) => boolean) => () => {
+  const view = activeView();
+  if (!view) return false;
+  if (!clientOf(view)) { toast("There is no language server for this file."); return true; }
+  view.focus();
+  return command(view);
+};
+
+const toggleSide = (panel: SidePanel) => () => {
+  if (code.get().side === panel && document.querySelector(".code-side")?.contains(document.activeElement)) {
+    code.set({ side: null });
+    activeView()?.focus();
+  } else {
+    code.set({ side: panel });
+    ui.focusPanel(panel);
+  }
+};
+const fontSize = (change: number | null) => () => updateSettings({ fontSize: change === null ? 13 : Math.min(28, Math.max(9, code.get().settings.fontSize + change)) });
+
+export const COMMANDS: CodeCommand[] = [
+  { id: "file_finder::Toggle", title: "Go to file", run: () => ui.openPicker("files") },
+  { id: "command_palette::Toggle", title: "Show all commands", run: () => ui.openPicker("commands") },
+  { id: "go_to_line::Toggle", title: "Go to line", editor: true, run: () => ui.openPicker("line") },
+  { id: "outline::Toggle", title: "Go to symbol in this file", editor: true, run: () => ui.openPicker("symbols") },
+  { id: "theme_selector::Toggle", title: "Choose a theme", run: () => ui.openPicker("themes") },
+  { id: "git::Branch", title: "Git: switch branch", run: () => ui.openPicker("branches") },
+  { id: "projects::OpenRecent", title: "Open a recent project", run: () => ui.openPicker("projects") },
+  { id: "workspace::Open", title: "Open a folder", run: pickFolder },
+  { id: "workspace::AddFolderToProject", title: "Add a folder to the workspace", run: pickFolder },
+  { id: "switchyard::CloseFolder", title: "Close the current folder", run: () => { const root = currentRoot(); if (root) void closeFolder(root); } },
+  { id: "workspace::NewFile", title: "New file", run: () => ui.newFile() },
+
+  { id: "workspace::Save", title: "Save", editor: true, run: saveActive },
+  { id: "workspace::SaveAll", title: "Save all", run: saveAll },
+  { id: "editor::ReloadFile", title: "Revert file to what is on disk", editor: true, run: () => { const tab = activeTab(); if (tab) revertFile(tab.path); } },
+  { id: "pane::CloseActiveItem", title: "Close tab", run: () => { const pane = activePane(); if (pane.active) void closeTab(pane.id, pane.active); } },
+  { id: "pane::CloseOtherItems", title: "Close other tabs", run: () => { const pane = activePane(); void closeTabs(pane.id, (tab) => tab.id !== pane.active); } },
+  { id: "pane::CloseAllItems", title: "Close all tabs", run: () => closeTabs(activePane().id, () => true) },
+  { id: "pane::ReopenClosedItem", title: "Reopen closed tab", run: reopenClosed },
+  { id: "pane::ActivateNextItem", title: "Next tab", run: () => stepTab(1) },
+  { id: "pane::ActivatePreviousItem", title: "Previous tab", run: () => stepTab(-1) },
+  { id: "pane::SplitRight", title: "Split: move tab to the other side", run: splitRight },
+  { id: "workspace::ActivatePaneLeft", title: "Focus left pane", run: () => focusPane(code.get().panes[0]!.id) },
+  { id: "workspace::ActivatePaneRight", title: "Focus right pane", run: () => focusPane(code.get().panes[code.get().panes.length - 1]!.id) },
+
+  { id: "project_panel::ToggleFocus", title: "Show files", run: toggleSide("files") },
+  { id: "pane::DeploySearch", title: "Search in all files", run: () => { code.set({ side: "search" }); ui.focusPanel("search"); } },
+  { id: "git_panel::ToggleFocus", title: "Show git changes", run: toggleSide("git") },
+  { id: "outline_panel::ToggleFocus", title: "Show outline", run: toggleSide("outline") },
+  { id: "diagnostics::Deploy", title: "Show problems", run: () => code.set((state) => ({ bottom: state.bottom === "problems" ? null : "problems" })) },
+  { id: "workspace::ToggleLeftDock", title: "Show or hide the side panel", run: () => code.set((state) => ({ side: state.side ? null : "files" })) },
+  { id: "workspace::ToggleBottomDock", title: "Show or hide the bottom panel", run: () => code.set((state) => ({ bottom: state.bottom ? null : "problems" })) },
+  { id: "terminal_panel::Toggle", title: "Open a terminal in this folder", run: terminalHere },
+  { id: "workspace::NewTerminal", title: "New terminal in this folder", run: terminalHere },
+  { id: "switchyard::NewTaskHere", title: "New agent task about this file", run: newTaskHere },
+
+  { id: "buffer_search::Deploy", title: "Find in this file", editor: true, run: inEditor(openSearchPanel) },
+  { id: "editor::Format", title: "Format file", editor: true, run: withServer(formatDocument) },
+  { id: "editor::GoToDefinition", title: "Go to definition", editor: true, run: withServer(jumpToDefinition) },
+  { id: "editor::GoToDeclaration", title: "Go to declaration", editor: true, run: withServer(jumpToDeclaration) },
+  { id: "editor::GoToTypeDefinition", title: "Go to type definition", editor: true, run: withServer(jumpToTypeDefinition) },
+  { id: "editor::GoToImplementation", title: "Go to implementation", editor: true, run: withServer(jumpToImplementation) },
+  { id: "editor::FindAllReferences", title: "Find all references", editor: true, run: withServer(findReferences) },
+  { id: "editor::Rename", title: "Rename symbol", editor: true, run: withServer(renameSymbol) },
+  { id: "editor::ShowSignatureHelp", title: "Show signature help", editor: true, run: withServer(showSignatureHelp) },
+  { id: "editor::GoToDiagnostic", title: "Go to next problem", editor: true, run: inEditor(nextDiagnostic) },
+  { id: "editor::GoToPreviousDiagnostic", title: "Go to previous problem", editor: true, run: inEditor(previousDiagnostic) },
+  { id: "editor::RestartLanguageServer", title: "Restart language servers", run: restartServers },
+
+  { id: "editor::ToggleComments", title: "Toggle comment", editor: true, run: inEditor(toggleComment) },
+  { id: "editor::ToggleBlockComments", title: "Toggle block comment", editor: true, run: inEditor(toggleBlockComment) },
+  { id: "editor::SelectNext", title: "Select next occurrence", editor: true, run: inEditor(selectNextOccurrence) },
+  { id: "editor::SelectAllMatches", title: "Select all occurrences", editor: true, run: inEditor(selectSelectionMatches) },
+  { id: "editor::AddSelectionAbove", title: "Add cursor above", editor: true, run: inEditor(addCursorAbove) },
+  { id: "editor::AddSelectionBelow", title: "Add cursor below", editor: true, run: inEditor(addCursorBelow) },
+  { id: "editor::MoveLineUp", title: "Move line up", editor: true, run: inEditor(moveLineUp) },
+  { id: "editor::MoveLineDown", title: "Move line down", editor: true, run: inEditor(moveLineDown) },
+  { id: "editor::DuplicateLineUp", title: "Duplicate line up", editor: true, run: inEditor(copyLineUp) },
+  { id: "editor::DuplicateLineDown", title: "Duplicate line down", editor: true, run: inEditor(copyLineDown) },
+  { id: "editor::DeleteLine", title: "Delete line", editor: true, run: inEditor(deleteLine) },
+  { id: "editor::SelectLine", title: "Select line", editor: true, run: inEditor(selectLine) },
+  { id: "editor::SelectAll", title: "Select all", editor: true, run: inEditor(selectAll) },
+  { id: "editor::Indent", title: "Indent", editor: true, run: inEditor(indentMore) },
+  { id: "editor::Outdent", title: "Outdent", editor: true, run: inEditor(indentLess) },
+  { id: "editor::MoveToEnclosingBracket", title: "Go to matching bracket", editor: true, run: inEditor(cursorMatchingBracket) },
+  { id: "editor::Fold", title: "Fold", editor: true, run: inEditor(foldCode) },
+  { id: "editor::UnfoldLines", title: "Unfold", editor: true, run: inEditor(unfoldCode) },
+  { id: "editor::FoldAll", title: "Fold all", editor: true, run: inEditor(foldAll) },
+  { id: "editor::UnfoldAll", title: "Unfold all", editor: true, run: inEditor(unfoldAll) },
+  { id: "editor::Undo", title: "Undo", editor: true, run: inEditor(undo) },
+  { id: "editor::Redo", title: "Redo", editor: true, run: inEditor(redo) },
+
+  { id: "editor::ToggleSoftWrap", title: "Toggle line wrapping", run: () => { updateSettings({ wrap: !code.get().settings.wrap }); applyEditorSettings(); } },
+  { id: "zed::IncreaseBufferFontSize", title: "Larger text", run: fontSize(1) },
+  { id: "zed::DecreaseBufferFontSize", title: "Smaller text", run: fontSize(-1) },
+  { id: "zed::ResetBufferFontSize", title: "Reset text size", run: fontSize(null) },
+  { id: "switchyard::ToggleAutosave", title: "Toggle saving automatically", run: () => { updateSettings({ autosave: !code.get().settings.autosave }); toast(code.get().settings.autosave ? "Files are saved a moment after you stop typing" : "Files are saved when you ask"); } },
+  { id: "switchyard::ToggleFormatOnSave", title: "Toggle formatting on save", run: () => { updateSettings({ formatOnSave: !code.get().settings.formatOnSave }); toast(code.get().settings.formatOnSave ? "Files are formatted when saved" : "Files are saved as typed"); } },
+  { id: "switchyard::ToggleIgnored", title: "Show or hide files git ignores", run: () => updateSettings({ showIgnored: !code.get().settings.showIgnored }) },
+];
+
+const byId = new Map(COMMANDS.map((command) => [command.id, command]));
+export const commandById = (id: string): CodeCommand | undefined => byId.get(id);
+
+/** Runs a command. Returns false when it did not apply (no editor for an editor command). */
+export function runCommand(id: string): boolean {
+  const command = byId.get(id);
+  if (!command || (command.editor && !activeView())) return false;
+  try {
+    const result = command.run();
+    if (result instanceof Promise) result.catch((err) => toast(String((err as Error)?.message ?? err), "error"));
+    return result !== false;
+  } catch (err) {
+    toast(String((err as Error)?.message ?? err), "error");
+    return true;
+  }
+}
+
+// ---- keys ----
+
+const MODIFIERS = ["ctrl", "alt", "shift", "cmd"] as const;
+
+/** "shift-ctrl-P" and "ctrl-shift-p" are the same keystroke: this is the one way it is written here. */
+function canonical(stroke: string): string {
+  const parts = stroke.toLowerCase().split("-");
+  // A keystroke that ends in "-" is the minus key itself ("ctrl--").
+  let key = parts.pop() ?? "";
+  if (key === "" && parts.length && parts[parts.length - 1] === "") { parts.pop(); key = "-"; }
+  const names = parts.map((part) => (part === "control" ? "ctrl" : part === "super" || part === "win" || part === "secondary" ? "ctrl" : part));
+  return [...MODIFIERS.filter((modifier) => names.includes(modifier)), key].join("-");
+}
+
+const CODE_KEYS: Record<string, string> = {
+  BracketLeft: "[", BracketRight: "]", Backslash: "\\", Slash: "/", Backquote: "`", Minus: "-", Equal: "=", Comma: ",", Period: ".", Semicolon: ";", Quote: "'",
+  ArrowLeft: "left", ArrowRight: "right", ArrowUp: "up", ArrowDown: "down", Escape: "escape", Enter: "enter", NumpadEnter: "enter", Backspace: "backspace", Delete: "delete",
+  PageUp: "pageup", PageDown: "pagedown", Home: "home", End: "end", Tab: "tab", Space: "space", Insert: "insert",
+};
+
+/**
+ * The keystroke of a key event, written as Zed's keymap writes it. Letters and signs are taken
+ * from where the key is on the keyboard, not from what it types, so the shortcuts are the same
+ * on a Cyrillic layout as on a Latin one.
+ */
+export function strokeOf(event: KeyboardEvent): string | null {
+  const { code: at } = event;
+  let key: string | undefined;
+  if (/^Key[A-Z]$/.test(at)) key = at.slice(3).toLowerCase();
+  else if (/^Digit\d$/.test(at)) key = at.slice(5);
+  else if (/^F\d{1,2}$/.test(at)) key = at.toLowerCase();
+  else key = CODE_KEYS[at];
+  if (!key) return null;
+  return [event.ctrlKey || event.metaKey ? "ctrl" : "", event.altKey ? "alt" : "", event.shiftKey ? "shift" : "", key].filter(Boolean).join("-");
+}
+
+type Scope = "page" | "editor";
+interface Binding { strokes: string[]; id: string; scope: Scope }
+
+// Zed's contexts that mean something here. A binding in any other context (the agent panel, the
+// debugger, the terminal) is for a part of Zed this page does not have.
+const SCOPES: Record<string, Scope> = { "": "page", Workspace: "page", Pane: "page", Editor: "editor", "Editor && mode == full": "editor", "!Terminal": "page" };
+// Keys that stay with Switchyard or with the text field they are typed in.
+const NOT_TAKEN = new Set(["ctrl-n"]);
+
+const bindings: Binding[] = [];
+for (const section of KEYMAP_WINDOWS) {
+  const scope = SCOPES[section.context ?? ""];
+  if (!scope) continue;
+  for (const [keys, action] of Object.entries(section.bindings)) {
+    const id = typeof action === "string" ? action : Array.isArray(action) ? action[0] : null;
+    if (!id || !byId.has(id)) continue;
+    const strokes = keys.trim().split(/\s+/).map(canonical);
+    if (strokes.length > 2 || NOT_TAKEN.has(strokes[0]!)) continue;
+    bindings.push({ strokes, id, scope });
+  }
+}
+// What Zed leaves to its menus and this page has no menu for.
+for (const [keys, id] of [["ctrl-alt-n", "switchyard::NewTaskHere"], ["ctrl-shift-alt-s", "workspace::SaveAll"]] as const) {
+  if (!bindings.some((binding) => binding.id === id)) bindings.push({ strokes: [keys], id, scope: "page" });
+}
+
+/** The keys for a command, as shown beside it: "Ctrl+K Ctrl+S". */
+export function keysFor(id: string): string {
+  const binding = bindings.find((candidate) => candidate.id === id);
+  if (!binding) return "";
+  return binding.strokes.map((stroke) => stroke.split("-").map((part, index, all) => (index === all.length - 1 && part === "" ? "-" : part.length === 1 ? part.toUpperCase() : part[0]!.toUpperCase() + part.slice(1))).join("+").replace("++", "+-")).join(" ");
+}
+
+/** The first keystroke of a two-key shortcut that was pressed, waiting for the second. */
+let pending: { stroke: string; until: number } | null = null;
+// Keys a text field needs for itself, whatever the keymap says.
+const FIELD_KEYS = new Set(["ctrl-a", "ctrl-c", "ctrl-v", "ctrl-x", "ctrl-z", "ctrl-y", "ctrl-shift-z", "ctrl-left", "ctrl-right", "ctrl-backspace", "ctrl-delete", "ctrl-shift-left", "ctrl-shift-right", "ctrl-home", "ctrl-end"]);
+
+/**
+ * Looks at a key pressed somewhere on the Code page and runs the command Zed's keymap has for
+ * it. Returns true when the key was used (the caller then keeps it from doing anything else).
+ */
+export function handleKey(event: KeyboardEvent): boolean {
+  if (event.isComposing) return false;
+  const stroke = strokeOf(event);
+  if (!stroke) return false;
+  const target = event.target as HTMLElement | null;
+  const inCode = Boolean(target?.closest?.(".code-editor .cm-content"));
+  const inField = !inCode && Boolean(target?.closest?.("input, textarea, select, [contenteditable=true], .cm-content, .cm-panel"));
+  if (inField && (FIELD_KEYS.has(stroke) || !/^(ctrl|alt|f\d)/.test(stroke))) { pending = null; return false; }
+  const scopes: Scope[] = inCode ? ["editor", "page"] : ["page"];
+  const first = pending && pending.until > Date.now() ? pending.stroke : null;
+  pending = null;
+  for (const scope of scopes) {
+    const found = bindings.find((binding) => binding.scope === scope && (first ? binding.strokes.length === 2 && binding.strokes[0] === first && binding.strokes[1] === stroke : binding.strokes.length === 1 && binding.strokes[0] === stroke));
+    if (found && runCommand(found.id)) return true;
+  }
+  if (first) return true;
+  if (bindings.some((binding) => binding.strokes.length === 2 && binding.strokes[0] === stroke && (inCode || binding.scope === "page"))) {
+    pending = { stroke, until: Date.now() + 2500 };
+    return true;
+  }
+  return false;
+}

@@ -1,0 +1,148 @@
+// The Code page: Switchyard as an editor. Open folders along the top, a panel on the left (files,
+// search, git, outline), the editor in the middle, problems below, a status bar at the bottom.
+// The editor is CodeMirror; languages, themes, icons and keys are Zed's (ui/zed).
+import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { ListState } from "../../components/basics";
+import { Icon, type IconName } from "../../components/icons";
+import { dialogOpen, menuOpen, openMenu } from "../../components/overlay";
+import { fileName, pathKey } from "./api";
+import { applyEditorSettings } from "./buffers";
+import { handleKey, keysFor, ui } from "./commands";
+import { EditorArea } from "./EditorArea";
+import { Explorer, newInTree } from "./Explorer";
+import { GitPanel } from "./GitPanel";
+import { OutlinePanel, ProblemsPanel, StatusBar } from "./panels";
+import { openPicker } from "./Picker";
+import { SearchPanel } from "./SearchPanel";
+import { code, useCode, type SidePanel } from "./state";
+import { applyTheme, pickTheme } from "./theme";
+import { addFolders, closeFolder, loadWorkspace, pickFolder, restoreTabs, startEvents } from "./workbench";
+
+const PANELS: [SidePanel, string, IconName, string][] = [["files", "Files", "folder", "project_panel::ToggleFocus"], ["search", "Search", "search", "pane::DeploySearch"], ["git", "Git", "branch", "git_panel::ToggleFocus"], ["outline", "Outline", "list", "outline_panel::ToggleFocus"]];
+
+/** The open folders, and the way to open more: this is where several projects are chosen. */
+function ProjectBar() {
+  const roots = useCode((s) => s.roots);
+  const projects = useCode((s) => s.projects);
+  const recent = useCode((s) => s.recent);
+  const git = useCode((s) => s.git);
+  const open = new Set(roots.map((root) => pathKey(root.path)));
+  const more = [...projects.map((project) => ({ path: project.path, name: project.name })), ...recent.map((path) => ({ path, name: fileName(path) }))]
+    .filter((entry, index, all) => all.findIndex((other) => pathKey(other.path) === pathKey(entry.path)) === index && !open.has(pathKey(entry.path)));
+  return (
+    <header className="code-bar">
+      <div className="code-roots" role="list" aria-label="Open folders">
+        {roots.map((root) => (
+          <span key={root.path} className="code-root" role="listitem" title={root.path}>
+            <Icon name="folder" /><span className="truncate">{root.name}</span>
+            {git[root.path] ? <span className="muted truncate branch">{git[root.path]!.branch}</span> : null}
+            <button className="tab-close" aria-label={`Close ${root.name}`} title="Close this folder" onClick={() => void closeFolder(root.path)}><Icon name="x" /></button>
+          </span>
+        ))}
+        <button className="small quiet" title="Open another project beside these" onClick={(event) => openMenu(event.currentTarget, [
+          ...more.slice(0, 12).map((entry) => ({ label: entry.name, hint: entry.path, icon: "folder" as IconName, run: () => void addFolders([entry.path]) })),
+          more.length ? "-" : null,
+          { label: "Choose a folder…", icon: "plus" as IconName, run: () => void pickFolder() },
+        ])}><Icon name="plus" />{roots.length ? "Add project" : "Open project"}</button>
+      </div>
+      <button className="code-find quiet" title={`Go to file (${keysFor("file_finder::Toggle")})`} onClick={() => openPicker("files")}><Icon name="search" /><span className="grow">Go to file</span><kbd>{keysFor("file_finder::Toggle")}</kbd></button>
+      <button className="small quiet" title={`All commands (${keysFor("command_palette::Toggle")})`} onClick={() => openPicker("commands")}><Icon name="more" />Commands</button>
+    </header>
+  );
+}
+
+function Side({ panel, focusKey }: { panel: SidePanel; focusKey: number }) {
+  const showIgnored = useCode((s) => s.settings.showIgnored);
+  return (
+    <aside className="code-side" aria-label={PANELS.find(([id]) => id === panel)?.[1]}>
+      <div className="side-head">
+        <strong>{PANELS.find(([id]) => id === panel)?.[1]}</strong><span className="grow" />
+        {panel === "files" ? (
+          <>
+            <button className="small quiet icon-button" title="New file" aria-label="New file" onClick={() => newInTree("file")}><Icon name="plus" /></button>
+            <button className="small quiet icon-button" title="New folder" aria-label="New folder" onClick={() => newInTree("dir")}><Icon name="folder" /></button>
+            <button className={`small quiet icon-button ${showIgnored ? "" : "on"}`} title={showIgnored ? "Hide files git ignores" : "Show files git ignores"} aria-label="Files git ignores" aria-pressed={!showIgnored} onClick={() => code.set((s) => ({ settings: { ...s.settings, showIgnored: !s.settings.showIgnored } }))}><Icon name="slashCircle" /></button>
+          </>
+        ) : null}
+      </div>
+      {panel === "files" ? <Explorer /> : panel === "search" ? <SearchPanel focusKey={focusKey} /> : panel === "git" ? <GitPanel /> : <OutlinePanel />}
+    </aside>
+  );
+}
+
+export function CodePage() {
+  const root = useRef<HTMLDivElement>(null);
+  const loaded = useCode((s) => s.loaded);
+  const error = useCode((s) => s.error);
+  const side = useCode((s) => s.side);
+  const sideWidth = useCode((s) => s.sideWidth);
+  const bottom = useCode((s) => s.bottom);
+  const theme = useCode((s) => s.settings.theme);
+  const fontSize = useCode((s) => s.settings.fontSize);
+  const [focusKey, setFocusKey] = useState(0);
+
+  useEffect(() => {
+    void loadWorkspace().then(() => { restoreTabs(); startEvents(); });
+    ui.openPicker = openPicker;
+    ui.newFile = () => newInTree("file");
+    ui.focusPanel = (panel) => {
+      setFocusKey((key) => key + 1);
+      if (panel !== "search") setTimeout(() => document.querySelector<HTMLElement>(".code-side .side-body, .code-side input")?.focus(), 30);
+    };
+  }, []);
+
+  // The theme is put on the page, and again when the system goes between light and dark.
+  useEffect(() => {
+    const put = () => { if (root.current) { applyTheme(root.current, pickTheme(theme)); applyEditorSettings(); } };
+    put();
+    if (theme) return;
+    const media = matchMedia("(prefers-color-scheme: dark)");
+    media.addEventListener("change", put);
+    return () => media.removeEventListener("change", put);
+  }, [theme]);
+  useEffect(() => { root.current?.style.setProperty("--code-font-size", `${fontSize}px`); }, [fontSize]);
+
+  // Zed's keys, wherever on the page the focus is; not while a dialog or a menu is open over it.
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (code.get().loaded && !dialogOpen() && !menuOpen() && root.current?.offsetParent && handleKey(event)) { event.preventDefault(); event.stopPropagation(); }
+    };
+    document.addEventListener("keydown", onKey, true);
+    return () => document.removeEventListener("keydown", onKey, true);
+  }, []);
+
+  const resize = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const startX = event.clientX;
+    const startWidth = code.get().sideWidth;
+    const handle = event.currentTarget;
+    handle.setPointerCapture(event.pointerId);
+    const move = (moved: PointerEvent) => code.set({ sideWidth: Math.min(640, Math.max(180, startWidth + moved.clientX - startX)) });
+    const stop = () => { handle.removeEventListener("pointermove", move); handle.removeEventListener("pointerup", stop); };
+    handle.addEventListener("pointermove", move);
+    handle.addEventListener("pointerup", stop);
+  };
+
+  return (
+    <div className="code" ref={root}>
+      {error ? <ListState kind="error" title="The editor could not reach the background service" text={error} action={{ label: "Try again", icon: "refresh", run: () => void loadWorkspace() }} /> : !loaded ? <ListState kind="loading" /> : (
+        <>
+          <ProjectBar />
+          <div className="code-body">
+            <nav className="code-rail" aria-label="Panels">
+              {PANELS.map(([id, label, icon, command]) => (
+                <button key={id} className={`quiet ${side === id ? "on" : ""}`} aria-pressed={side === id} title={`${label}${keysFor(command) ? ` (${keysFor(command)})` : ""}`} aria-label={label}
+                  onClick={() => { code.set({ side: side === id ? null : id }); if (side !== id) setFocusKey((key) => key + 1); }}><Icon name={icon} /></button>
+              ))}
+            </nav>
+            {side ? <div className="code-side-wrap" style={{ width: sideWidth }}><Side panel={side} focusKey={focusKey} /><div className="code-resize" role="separator" aria-orientation="vertical" aria-label="Resize the panel" onPointerDown={resize} /></div> : null}
+            <div className="code-center">
+              <EditorArea />
+              {bottom === "problems" ? <ProblemsPanel /> : null}
+            </div>
+          </div>
+          <StatusBar />
+        </>
+      )}
+    </div>
+  );
+}

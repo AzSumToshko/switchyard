@@ -1,5 +1,5 @@
 // The main window: the sidebar, the page that is open, and the wiring to the daemon.
-import { useEffect, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { ListState } from "../components/basics";
 import { ErrorBoundary } from "../components/ErrorBoundary";
 import { Icon } from "../components/icons";
@@ -7,6 +7,7 @@ import { closeDialogs, dialogOpen, OverlayHost } from "../components/overlay";
 import { bridge } from "../lib/bridge";
 import { formatClock } from "../lib/format";
 import type { Config, DaemonState } from "../lib/types";
+import { CodePage } from "./code/CodePage";
 import { MapPage } from "./map/MapPage";
 import { navigate, setView } from "./navigate";
 import { CleanupPage } from "./pages/CleanupPage";
@@ -56,7 +57,7 @@ function Banner() {
   );
 }
 
-const PAGES: Record<Exclude<ViewId, "tasks">, () => ReactNode> = {
+const PAGES: Record<Exclude<ViewId, "tasks" | "code">, () => ReactNode> = {
   map: MapPage, coord: CoordPage, today: TodayPage, history: HistoryPage, schedules: SchedulesPage, usage: UsagePage, versions: VersionsPage, cleanup: CleanupPage, settings: SettingsPage,
 };
 
@@ -97,14 +98,19 @@ export function App() {
     return () => clearInterval(timer);
   }, [inspecting]);
 
-  const Page = view === "tasks" ? null : PAGES[view];
+  // The editor is drawn the first time it is asked for, and then stays: open files keep their place.
+  const [codeSeen, setCodeSeen] = useState(view === "code");
+  useEffect(() => { if (view === "code") setCodeSeen(true); }, [view]);
+
+  const Page = view === "tasks" || view === "code" ? null : PAGES[view];
   return (
-    <div className="app">
+    <div className={`app ${view === "code" ? "code-open" : ""}`}>
       <Sidebar />
       <div className="main">
         <Banner />
         {/* The task list stays in the page while another one is open, so a half-written reply is still there on the way back. */}
         <section className={`page ${view === "tasks" ? "on" : ""}`} id="page-tasks"><ErrorBoundary fallback={pageFailed}><TasksPage /></ErrorBoundary></section>
+        <section className={`page ${view === "code" ? "on" : ""}`} id="page-code">{codeSeen || view === "code" ? <ErrorBoundary fallback={pageFailed}><CodePage /></ErrorBoundary> : null}</section>
         {Page ? <section className="page on" id={`page-${view}`} key={view}><ErrorBoundary fallback={pageFailed}><Page /></ErrorBoundary></section> : null}
       </div>
       <OverlayHost />

@@ -56,6 +56,7 @@ function walk(root: string): string[] {
 
 export class Finder {
   private lists = new Map<string, { files: string[]; at: number; stale: boolean; loading?: Promise<string[]> }>();
+  private timers = new Map<string, ReturnType<typeof setTimeout>>();
 
   /** The files of a root. Read again when something in the root changed, at most every two seconds. */
   async files(root: string): Promise<string[]> {
@@ -72,9 +73,21 @@ export class Finder {
     return known?.files.length ? known.files : loading;
   }
 
+  /**
+   * Something in a root changed. Its list is read again once the changes have stopped for a
+   * moment, so a file that was just made is found by the first search for it.
+   */
   changed(root: string): void {
     const known = this.lists.get(root);
-    if (known) known.stale = true;
+    if (!known) return;
+    known.stale = true;
+    clearTimeout(this.timers.get(root));
+    const timer = setTimeout(() => {
+      this.timers.delete(root);
+      if (this.lists.has(root)) void this.files(root).catch(() => {});
+    }, 1500);
+    timer.unref?.();
+    this.timers.set(root, timer);
   }
 
   keep(roots: string[]): void {

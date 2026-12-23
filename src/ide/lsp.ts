@@ -217,7 +217,7 @@ export class LanguageServers {
   private async read(session: Session, spec: ServerSpec): Promise<void> {
     let buffer = Buffer.alloc(0);
     try {
-      for await (const chunk of session.child.stdout as ReadableStream<Uint8Array>) {
+      for await (const chunk of session.child.stdout as unknown as AsyncIterable<Uint8Array>) {
         buffer = buffer.length ? Buffer.concat([buffer, chunk]) : Buffer.from(chunk);
         for (;;) {
           const headerEnd = buffer.indexOf("\r\n\r\n");
@@ -245,7 +245,7 @@ export class LanguageServers {
   private async readErrors(session: Session): Promise<void> {
     const decoder = new TextDecoder();
     try {
-      for await (const chunk of session.child.stderr as ReadableStream<Uint8Array>) {
+      for await (const chunk of session.child.stderr as unknown as AsyncIterable<Uint8Array>) {
         for (const line of decoder.decode(chunk, { stream: true }).split("\n")) if (line.trim()) session.log.push(line.trim().slice(0, 500));
         if (session.log.length > 50) session.log.splice(0, session.log.length - 50);
       }

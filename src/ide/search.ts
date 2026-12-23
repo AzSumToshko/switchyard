@@ -122,7 +122,7 @@ export class Search {
       list.push({ line: event.data.line_number, ...shown(text, ranges), ranges });
       result.matches += ranges.length;
     };
-    for await (const chunk of child.stdout) {
+    for await (const chunk of child.stdout as unknown as AsyncIterable<Uint8Array>) {
       rest += decoder.decode(chunk, { stream: true });
       const lines = rest.split("\n");
       rest = lines.pop() ?? "";

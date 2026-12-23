@@ -61,6 +61,8 @@ function own(req: Request): boolean {
 const server = Bun.serve({
   hostname: "127.0.0.1",
   port,
+  // The editor waits up to twenty seconds on a call for news of changed files; the default of ten would cut it off.
+  idleTimeout: 60,
   async fetch(req) {
     const url = new URL(req.url);
     if (!own(req)) return new Response("refused", { status: 403 });

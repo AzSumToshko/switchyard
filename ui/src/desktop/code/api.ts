@@ -1,0 +1,95 @@
+// The editor's calls to the daemon (src/ide), each with the type of its answer.
+import { bridge } from "../../lib/bridge";
+import type { Entry, FileContent } from "../../../../src/ide/files";
+import type { FoundFile } from "../../../../src/ide/finder";
+import type { GitStatus } from "../../../../src/ide/git";
+import type { ExtensionLanguage } from "../../../../src/ide/languages";
+import type { ServerInfo } from "../../../../src/ide/lsp";
+import type { SearchQuery, SearchResult } from "../../../../src/ide/search";
+import type { IdeEvent } from "../../../../src/ide/watch";
+import type { Root } from "../../../../src/ide/workspace";
+
+export type { Entry, FileContent, FoundFile, GitStatus, ExtensionLanguage, ServerInfo, SearchQuery, SearchResult, IdeEvent, Root };
+export type { FileText } from "../../../../src/ide/files";
+export type { GitFile } from "../../../../src/ide/git";
+export type { SearchMatch } from "../../../../src/ide/search";
+
+export interface WorkspaceView { roots: Root[]; recent: string[]; projects: { path: string; name: string }[] }
+export type LspSession = { id: string; server: string; name: string; rootUri: string; initializationOptions?: unknown } | { missing: true; name: string; hint: string };
+
+const q = (params: Record<string, string | number | undefined>) => {
+  const parts = Object.entries(params).filter(([, value]) => value !== undefined).map(([key, value]) => `${key}=${encodeURIComponent(String(value))}`);
+  return parts.length ? `?${parts.join("&")}` : "";
+};
+
+export const ide = {
+  workspace: () => bridge.get<WorkspaceView>("/ide/workspace"),
+  setRoots: (roots: string[]) => bridge.post<WorkspaceView>("/ide/workspace", { roots }),
+  openRoots: (paths: string[]) => bridge.post<WorkspaceView>("/ide/workspace/open", { paths }),
+  closeRoot: (path: string) => bridge.post<WorkspaceView>("/ide/workspace/close", { path }),
+  events: (after: number, wait: number) => bridge.get<{ next: number; events: IdeEvent[]; reset?: true }>(`/ide/events${q({ after, wait })}`),
+
+  list: (path: string) => bridge.get<{ path: string; entries: Entry[] }>(`/ide/fs/list${q({ path })}`),
+  read: (path: string) => bridge.get<FileContent & { path: string }>(`/ide/fs/read${q({ path })}`),
+  write: (body: { path: string; text: string; expect?: string; force?: boolean; eol?: string; bom?: boolean; encoding?: string }) => bridge.post<{ path: string; version: string }>("/ide/fs/write", body),
+  create: (parent: string, name: string, kind: "file" | "dir") => bridge.post<{ path: string }>("/ide/fs/create", { parent, name, kind }),
+  rename: (path: string, target: { name: string } | { to: string }) => bridge.post<{ path: string }>("/ide/fs/rename", { path, ...target }),
+  copy: (path: string, to?: string) => bridge.post<{ path: string }>("/ide/fs/copy", { path, to }),
+  remove: (path: string) => bridge.post<{ removed: string }>("/ide/fs/delete", { path }),
+
+  find: (query: string, limit = 60) => bridge.get<FoundFile[]>(`/ide/find${q({ q: query, limit })}`),
+  search: (query: SearchQuery) => bridge.post<SearchResult>("/ide/search", query),
+  replace: (query: SearchQuery & { replacement: string; files?: string[] }) => bridge.post<{ files: number; replacements: number }>("/ide/replace", query),
+
+  gitStatus: (root: string) => bridge.get<GitStatus>(`/ide/git/status${q({ root })}`),
+  gitVersions: (path: string) => bridge.get<{ repo: string; path: string; head: string | null; index: string | null }>(`/ide/git/versions${q({ path })}`),
+  gitBranches: (root: string) => bridge.get<{ current: string; branches: { name: string; current: boolean; upstream?: string; at: number }[] }>(`/ide/git/branches${q({ root })}`),
+  gitLog: (root: string, limit = 50) => bridge.get<{ hash: string; author: string; at: number; subject: string }[]>(`/ide/git/log${q({ root, limit })}`),
+  gitStage: (root: string, paths: string[]) => bridge.post<GitStatus>("/ide/git/stage", { root, paths }),
+  gitUnstage: (root: string, paths: string[]) => bridge.post<GitStatus>("/ide/git/unstage", { root, paths }),
+  gitDiscard: (root: string, paths: string[]) => bridge.post<GitStatus>("/ide/git/discard", { root, paths }),
+  gitCommit: (root: string, message: string, options: { all?: boolean; amend?: boolean } = {}) => bridge.post<GitStatus & { committed: string }>("/ide/git/commit", { root, message, ...options }),
+  gitSwitch: (root: string, branch: string, create = false) => bridge.post<GitStatus>("/ide/git/switch", { root, branch, create }),
+  gitSync: (root: string, action: "fetch" | "pull" | "push") => bridge.post<GitStatus & { output: string }>("/ide/git/sync", { root, action }),
+
+  lspServers: (language?: string) => bridge.get<ServerInfo[]>(`/ide/lsp/servers${q({ language })}`),
+  lspOpen: (root: string, language: string) => bridge.post<LspSession>("/ide/lsp/open", { root, language }),
+  lspSend: (id: string, message: string) => bridge.post<{ ok: true }>("/ide/lsp/send", { id, message }),
+  lspReceive: (id: string, after: number, wait: number) => bridge.get<{ next: number; messages: string[]; closed?: string }>(`/ide/lsp/receive${q({ id, after, wait })}`),
+  lspClose: (id: string) => bridge.post<{ ok: true }>("/ide/lsp/close", { id }),
+
+  languages: () => bridge.get<ExtensionLanguage[]>("/ide/languages"),
+  grammar: (name: string) => bridge.get<{ name: string; wasm: string }>(`/ide/languages/grammar${q({ name })}`),
+};
+
+// ---- paths, as the interface shows and compares them ----
+
+/** The last part of a path. */
+export const fileName = (path: string): string => path.replace(/[\\/]+$/, "").split(/[\\/]/).pop() ?? path;
+/** The folder a path is in. */
+export const parentOf = (path: string): string => path.replace(/[\\/]+$/, "").replace(/[\\/][^\\/]*$/, "");
+/** A child of a folder, joined the way Windows writes it. */
+export const joinPath = (folder: string, name: string): string => `${folder.replace(/[\\/]+$/, "")}\\${name.split("/").join("\\")}`;
+/** The same file may be written with either slash and any case; this is the one spelling used to compare. */
+export const pathKey = (path: string): string => path.split("/").join("\\").replace(/\\+$/, "").toLowerCase();
+/** A path inside `root`, with "/" between folders; undefined when it is not inside. */
+export function relativeTo(root: string, path: string): string | undefined {
+  const base = pathKey(root);
+  const key = pathKey(path);
+  if (key === base) return "";
+  return key.startsWith(`${base}\\`) ? path.split("/").join("\\").replace(/\\+$/, "").slice(base.length + 1).split("\\").join("/") : undefined;
+}
+/** A file's address as language servers name it: file:///c%3A/code/app.ts is also understood, this is the usual spelling. */
+export function pathToUri(path: string): string {
+  const parts = path.split("\\").join("/").split("/");
+  return `file:///${parts.map((part, index) => (index === 0 && /^[A-Za-z]:$/.test(part) ? part : encodeURIComponent(part))).join("/")}`;
+}
+/** The path a file: address names, or undefined for any other kind of address. */
+export function uriToPath(uri: string): string | undefined {
+  if (!/^file:\/\/\//i.test(uri)) return undefined;
+  try {
+    return decodeURIComponent(uri.slice(8)).split("/").join("\\").replace(/^([a-z]):/, (_all, drive: string) => `${drive.toUpperCase()}:`);
+  } catch {
+    return undefined;
+  }
+}
