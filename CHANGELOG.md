@@ -62,6 +62,9 @@ Bulgarian and English.
   of freezing while the provider asks Switchyard to wait. Estimated values are marked.
 
 ### Fixes
+- Cursor's agent installed by Zed shows on the Versions page, and Cursor's usage and sign-in come
+  from the agent's own sign-in, so the Cursor editor is no longer needed for them.
+- "Allow waking" in Health turns green by itself once Windows has the change.
 - Tests no longer leave thousands of temporary folders behind.
 - `switchyard tools install --help` printed nothing and installed instead; a flag a command does
   not know now stops it.
