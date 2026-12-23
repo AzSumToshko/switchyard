@@ -40,6 +40,10 @@ Everything is under `%USERPROFILE%\.switchyard` on your computer:
   the brain with each command, as the table above says. You can see, change and remove them, or
   say "forget …".
 
+- **Reminders** (`jarvis-reminders.json`): those you asked Jarvis for, until they are said or
+  cancelled. Reminders and spoken news of tasks are off by default; when on, titles are read out
+  loud, so set the quiet hours if others are around.
+
 Jarvis keeps no sound. What the microphone hears is held in memory for one utterance and dropped.
 
 Switchyard reads, but does not copy, the session files the agents' own tools write (for the

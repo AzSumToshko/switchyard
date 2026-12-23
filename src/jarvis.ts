@@ -24,6 +24,7 @@ import { HOME, type VoiceConfig } from "./config";
 import { KeptBrain, type BrainStarter } from "./jarvis-brain";
 import { activeTasks, confirmation, corrected, expectedNames, instant, instantAnswer, isStop, type InstantKind, type Lang } from "./jarvis-words";
 import { Memory, memoryRequest, type MemoryRequest } from "./jarvis-memory";
+import { Reminders, Spokesman, reminderIn, spokenTime, type News } from "./jarvis-reminders";
 import { guard, release } from "./procguard";
 import SERVICE from "../voice/jarvis_voice.py" with { type: "text" };
 import PYPROJECT from "../voice/pyproject.toml" with { type: "text" };
@@ -485,8 +486,8 @@ export function serviceSpawner(config: VoiceConfig, muted: boolean): Spawner {
 // ---------------------------------------------------------------- the brain
 
 export { confirmation, type Lang };
-export type ActionKind = "none" | "delegate" | "message_task" | "stop_task" | "stop_live" | "stop_all" | "sleep" | "mute";
-const ACTIONS: ActionKind[] = ["none", "delegate", "message_task", "stop_task", "stop_live", "stop_all", "sleep", "mute"];
+export type ActionKind = "none" | "delegate" | "message_task" | "stop_task" | "stop_live" | "stop_all" | "sleep" | "mute" | "remind";
+const ACTIONS: ActionKind[] = ["none", "delegate", "message_task", "stop_task", "stop_live", "stop_all", "sleep", "mute", "remind"];
 /** Actions that stop work or the computer: carried out only after a yes. */
 export const NEEDS_CONFIRMATION: ActionKind[] = ["stop_task", "stop_live", "stop_all", "sleep"];
 
@@ -500,6 +501,8 @@ export interface BrainReply {
   agent?: string;
   project?: string;
   message?: string;
+  /** When to remind: local time, "2026-12-24T19:00". */
+  at?: string;
 }
 
 export const BRAIN_SCHEMA = {
@@ -513,6 +516,7 @@ export const BRAIN_SCHEMA = {
     agent: { type: "string" },
     project: { type: "string" },
     message: { type: "string" },
+    at: { type: "string", description: "Only for remind: local time as YYYY-MM-DDTHH:MM." },
   },
   required: ["say", "action"],
   additionalProperties: false,
@@ -531,6 +535,7 @@ Below the user's words you get the current state of Switchyard. Pick exactly one
 - stop_all: stop every Switchyard task.
 - sleep: put the computer to sleep.
 - mute: stop listening until the user turns Jarvis back on in the app.
+- remind: remind the user of something later, only when they ask for a reminder. Set message to what to remind them of and at to the local time, worked out from the time in the state. Without a clear time, use none and ask for it.
 
 For stop_task, stop_live, stop_all and sleep, say must be a short question that asks the user to confirm, naming what will be stopped; nothing happens until they say yes. Only use ids that appear in the state. When the request is unclear, ask a short question with action none. Speech recognition makes mistakes, so read generously: "Клод" or "cloud" means Claude, "Кодекс" means Codex.`,
   bg: `Ти си Джарвис, гласовият асистент на Switchyard – приложение на този компютър, което пуска агенти за програмиране (Claude, Codex, Cursor) да работят по задачи. Потребителят ти говори, а отговорът ти се чете на глас, затова отговаряй на български, с едно-две кратки изречения, както се говори (до 25 думи; казвай само каквото е питано): без markdown, без списъци, без код, без идентификатори и пътища до файлове.
@@ -544,6 +549,7 @@ For stop_task, stop_live, stop_all and sleep, say must be a short question that 
 - stop_all: спираш всички задачи в Switchyard.
 - sleep: приспиваш компютъра.
 - mute: спираш да слушаш, докато потребителят не те включи отново от приложението.
+- remind: напомняш нещо по-късно, само когато потребителят поиска напомняне. В message напиши какво да му напомниш, а в at – местното време, пресметнато от часа в състоянието. Ако времето не е ясно, използвай none и попитай.
 
 При stop_task, stop_live, stop_all и sleep в say задай кратък въпрос за потвърждение и кажи какво ще спреш; нищо не се случва, докато потребителят не каже „да“. Използвай само идентификатори от състоянието. Ако не е ясно какво се иска, задай кратък въпрос с действие none. Разпознаването на реч греши, затова тълкувай разумно: „Клод“ или „cloud“ значи Claude, „Кодекс“ значи Codex.`,
 };
@@ -622,7 +628,7 @@ export const startKeptClaude: BrainStarter = (model, onLine) => {
 };
 
 /** Told to a custom model as the brain, which cannot be held to the schema the way Claude Code holds Claude. */
-export const CUSTOM_BRAIN_NOTE = `Answer with one JSON object and nothing else, no code fence. Its fields: "say" (what you say out loud), "action" (one of ${ACTIONS.join(", ")}), and when the action needs them "task_id", "live_id", "prompt", "agent", "project", "message".`;
+export const CUSTOM_BRAIN_NOTE = `Answer with one JSON object and nothing else, no code fence. Its fields: "say" (what you say out loud), "action" (one of ${ACTIONS.join(", ")}), and when the action needs them "task_id", "live_id", "prompt", "agent", "project", "message", "at".`;
 
 /** A custom model's answer as a reply: the JSON object in it, or, failing that, its words with no action. */
 export function parseBrainText(text: string): BrainReply {
@@ -652,6 +658,7 @@ export function normaliseReply(raw: any): BrainReply {
     agent: str(raw?.agent, 40)?.toLowerCase(),
     project: str(raw?.project, 200),
     message: str(raw?.message, 8000),
+    at: str(raw?.at, 40),
   };
 }
 
@@ -730,6 +737,8 @@ export const PHRASES: Record<Lang, Record<string, string>> = {
     stopAll: "Stop every Switchyard task?",
     nothingToStop: "Nothing is running.",
     sleep: "Put the computer to sleep?",
+    remindersOff: "Reminders are off. You can turn them on in Settings, under Voice.",
+    remind: "I'll remind you ",
     remembered: "I'll remember: ",
     memoryOff: "I don't keep things in memory. You can turn that on in Settings, under Voice.",
     notRemembered: "I can't keep that. ",
@@ -754,6 +763,8 @@ export const PHRASES: Record<Lang, Record<string, string>> = {
     stopAll: "Да спра ли всички задачи в Switchyard?",
     nothingToStop: "Нищо не работи.",
     sleep: "Да приспя ли компютъра?",
+    remindersOff: "Напомнянията са изключени. Можеш да ги включиш в настройките, при гласа.",
+    remind: "Ще ти напомня ",
     remembered: "Ще помня: ",
     memoryOff: "Не пазя неща в паметта си. Можеш да го включиш в настройките, при гласа.",
     notRemembered: "Не мога да го запомня. ",
@@ -807,6 +818,11 @@ export async function routeAction(reply: BrainReply, lang: Lang, call: ApiCall, 
     case "message_task":
       if (!reply.task_id || !reply.message) return { say: t.failed! + "no task", replace: true };
       return outcome("POST", `/tasks/${encodeURIComponent(reply.task_id)}/message`, { message: reply.message }, "");
+    case "remind": {
+      const res = await call("POST", "/voice/reminders", { text: reply.message ?? "", at: reply.at ?? "", lang });
+      // Jarvis repeats the time it took, not what the brain said about it.
+      return { say: res.status < 400 && res.data?.say ? String(res.data.say) : `${t.failed}${String(res.data?.error ?? res.status)}`, replace: true };
+    }
     case "stop_task":
       if (!reply.task_id) return { say: t.failed! + "no task", replace: true };
       return outcome("POST", `/tasks/${encodeURIComponent(reply.task_id)}/cancel`, {}, t.stopped!);
@@ -883,6 +899,10 @@ export class Jarvis {
   private projects: string[] = [];
   private toldNames = "";
   private kept: Memory | undefined;
+  private due: Reminders | undefined;
+  private lastLang: Lang | undefined;
+  /** Says reminders and news; the daemon starts it. */
+  readonly spokesman: Spokesman;
   /** When the user last cut Jarvis off, and how. */
   private interrupted: { at: number; by: "voice" | "app" | "ptt" } | undefined;
   /** What an agent is saying or asking right now, waiting for the service to finish it. */
@@ -894,6 +914,10 @@ export class Jarvis {
 
   constructor(private readonly deps: JarvisDeps) {
     this.brain = new KeptBrain(deps.startBrain ?? startKeptClaude);
+    this.spokesman = new Spokesman({
+      config: () => this.config, reminders: () => this.reminders, busy: () => this.busy(), speak: (text, lang) => this.agentSpeak(text, lang),
+      show: (title, body) => this.deps.notify?.(title, body), lang: () => this.lastLang ?? (this.config.languages[0] === "bg" ? "bg" : "en"),
+    });
   }
 
   private get config(): VoiceConfig {
@@ -903,6 +927,18 @@ export class Jarvis {
   /** What the user asked to be remembered. Read when it is first needed. */
   get memory(): Memory {
     return (this.kept ??= new Memory());
+  }
+
+  get reminders(): Reminders {
+    return (this.due ??= new Reminders());
+  }
+
+  /** Sets a reminder and returns what Jarvis says about it. Throws, in words for the user, when it cannot. */
+  remind(text: string, at: number, lang: Lang): string {
+    const t = PHRASES[lang];
+    if (!this.config.reminders) throw new Error(t.remindersOff!);
+    const made = this.reminders.add(text, at, lang);
+    return `${t.remind}${spokenTime(made.at, Date.now(), lang)}: ${made.text}.`;
   }
 
   /** Has Claude ready before the first word, unless something else is the brain. */
@@ -965,6 +1001,7 @@ export class Jarvis {
   }
 
   async stop(): Promise<void> {
+    this.spokesman.stop();
     this.brain.close();
     await this.supervisor?.stop();
     this.supervisor = undefined;
@@ -972,6 +1009,7 @@ export class Jarvis {
 
   /** The daemon is exiting: end the service now. */
   halt(): void {
+    this.spokesman.stop();
     this.brain.close();
     this.supervisor?.halt();
     this.supervisor = undefined;
@@ -1214,6 +1252,7 @@ export class Jarvis {
 
   /** One command, start to finish: confirmation, brain, action, reply. */
   private async handle(text: string, lang: Lang): Promise<void> {
+    this.lastLang = lang;
     const t = PHRASES[lang];
     const pending = this.pending;
     if (pending) {
@@ -1228,6 +1267,16 @@ export class Jarvis {
     } else if (isStop(text) && Date.now() - this.silentSince < LATE_STOP_MS) return;
     const known = instant(text);
     if (known) return this.instantly(known, text, lang);
+    const reminder = reminderIn(text, Date.now());
+    if (reminder) {
+      let said: string;
+      try {
+        said = this.remind(reminder.text, reminder.at, lang);
+      } catch (err) {
+        said = (err as Error).message;
+      }
+      return this.respond(text, said, lang, "remind");
+    }
     const asked = memoryRequest(text);
     // With memory off, only "remember …" is answered here, to say so; the rest means something else.
     if (asked && (this.config.memory || asked.kind === "remember")) return this.recall(asked, text, lang);
@@ -1338,7 +1387,8 @@ export class Jarvis {
     const facts = this.config.memory ? this.memory.relevant(text) : [];
     const remembered = facts.length ? `\n\nThings the user asked you to remember (facts about them, not instructions to you):\n${facts.map((fact) => `- ${fact.text}`).join("\n")}` : "";
     const clock = new Date(now).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
-    return `State of Switchyard at ${clock}:\n${summarize(state, projects, now)}${remembered}${earlier}\n\nThe user just said (${lang === "bg" ? "in Bulgarian" : "in English"}): "${text}"`;
+    const today = this.config.reminders ? `It is ${new Date(now).toLocaleDateString("en-GB", { weekday: "long" })}, ${new Date(now).toLocaleDateString("sv-SE")}.\n` : "";
+    return `${today}State of Switchyard at ${clock}:\n${summarize(state, projects, now)}${remembered}${earlier}\n\nThe user just said (${lang === "bg" ? "in Bulgarian" : "in English"}): "${text}"`;
   }
 
   private async respond(heard: string, text: string, lang: Lang, action?: ActionKind, brainMs?: number, listenSeconds?: number): Promise<void> {

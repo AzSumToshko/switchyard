@@ -63,6 +63,20 @@ test("what Jarvis remembers is listed, changed and forgotten; secrets are refuse
   expect((await call("POST", "/voice/memory/forget", { id })).data.facts).toEqual([]);
 });
 
+test("reminders are set only once they are turned on, and can be cancelled", async () => {
+  const at = Date.now() + 3_600_000;
+  const off = await call("POST", "/voice/reminders", { text: "call Ivan", at });
+  expect([off.status, off.data.error]).toEqual([400, expect.stringContaining("Reminders are off")]);
+  const settings = (await call("GET", "/config")).data;
+  await call("POST", "/config", { ...settings, voice: { ...settings.voice, reminders: true } });
+  const made = (await call("POST", "/voice/reminders", { text: "call Ivan", at })).data;
+  expect(made.say).toContain("call Ivan");
+  expect((await call("POST", "/voice/reminders", { text: "call Ivan", at: "2020-01-01T10:00" })).data.error).toContain("passed");
+  const listed = (await call("GET", "/voice/reminders")).data;
+  expect(listed).toEqual({ enabled: true, reminders: [{ id: expect.any(String), text: "call Ivan", at, lang: "en" }] });
+  expect((await call("POST", "/voice/reminders/cancel", { id: listed.reminders[0].id })).data.reminders).toEqual([]);
+});
+
 test("an agent's token reaches none of it", async () => {
   // The stand-in agent asks with the token a worker is really given; "../" leaves its own /coord routes.
   const { id } = (await call("POST", "/tasks", { prompt: ["FAKE coord peers {}", ...POSTS.map((path) => `FAKE coord ..${path} {}`)].join("\n"), cwd: work, agent: "alpha" })).data;
@@ -76,4 +90,4 @@ test("an agent's token reaches none of it", async () => {
   expect(task.output).not.toContain("[coord peers] A worker"); // the token itself is good
   for (const path of POSTS) expect([path, (await call("POST", path, {}, {})).status]).toEqual([path, 401]);
 });
-const POSTS = ["/voice/stop", "/voice/confirm", "/voice/command", "/voice/memory", "/voice/memory/forget"];
+const POSTS = ["/voice/stop", "/voice/confirm", "/voice/command", "/voice/memory", "/voice/memory/forget", "/voice/reminders", "/voice/reminders/cancel"];

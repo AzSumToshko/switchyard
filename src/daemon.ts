@@ -635,12 +635,14 @@ function serve(): void {
     // A possibly stuck task is an alert like any other: the app and the phone show it, and it is pushed once from there.
     if (type === "stuck") return void alerts.add("stuck", `${label(task.agent)} may be stuck: ${task.title}`, text);
     if (type === "needs_approval") {
+      jarvis.spokesman.tell({ kind: "approval", title: task.title, still: () => hub.get(task.id)?.status === "needs_approval" });
       void notify({ kind: "approval", title: `${label(task.agent)} needs your approval`, body: text, task: task.title, taskId: task.id, askId: task.pendingPermission?.id });
       return;
     }
     // A task another task started is part of that one's work: its end is told with the parent's report, not on its own.
     const parent = task.parentId ? hub.get(task.parentId) : undefined;
     if (type === "finished" && parent && !["done", "failed", "cancelled", "interrupted"].includes(parent.status)) return;
+    if (task.status === "done" || task.status === "failed") jarvis.spokesman.tell({ kind: task.status, title: task.title });
     const title = type === "pipeline" ? `Loop ended: ${task.title}` : `${label(task.agent)} ${task.status === "done" ? "finished" : task.status === "cancelled" ? "stopped" : "failed"}: ${task.title}`;
     const pictures = type === "finished" && task.images?.length ? `\n${task.images.length} ${task.images.length === 1 ? "picture" : "pictures"} attached.` : "";
     // The one line of the task's report: what it did, the files, the check. Made from the task at once, so the notice is not held up.
@@ -701,6 +703,7 @@ function serve(): void {
   });
   agentVoice(toolbox).jarvis = jarvis; // extras: agents speak and ask out loud through the same voice
   const memoryView = () => ({ enabled: hub.getConfig().voice!.memory === true, max: MAX_FACTS, sent: SENT_FACTS, facts: jarvis.memory.list() });
+  const remindersView = () => ({ enabled: hub.getConfig().voice!.reminders === true, reminders: jarvis.reminders.list() });
   const voiceRoute = async (path: string, body: any): Promise<unknown> => {
     const setEnabled = (enabled: boolean) => {
       config = saveConfig({ ...hub.getConfig(), voice: { ...hub.getConfig().voice!, enabled } });
@@ -739,6 +742,17 @@ function serve(): void {
       if (body.all === true) jarvis.memory.clear();
       else if (!jarvis.memory.forget(String(body.id ?? ""))) throw new RoutingError("Jarvis no longer remembers that.");
       return memoryView();
+    } else if (path === "/voice/reminders") {
+      // A time as the brain gives it ("2026-12-24T19:00", local) or in milliseconds.
+      const at = typeof body.at === "number" ? body.at : Date.parse(String(body.at ?? ""));
+      try {
+        return { say: jarvis.remind(String(body.text ?? ""), at, body.lang === "bg" ? "bg" : "en"), ...remindersView() };
+      } catch (err) {
+        throw new RoutingError((err as Error).message);
+      }
+    } else if (path === "/voice/reminders/cancel") {
+      if (!jarvis.reminders.cancel(String(body.id ?? ""))) throw new RoutingError("That reminder is no longer there.");
+      return remindersView();
     } else if (path === "/voice/install") {
       void jarvis.runInstall();
       return jarvis.status();
@@ -1040,6 +1054,7 @@ function serve(): void {
           // ---- Jarvis (voice) ----
           if (path === "/voice" && !post) return json(jarvis.status());
           if (path === "/voice/memory" && !post) return json(memoryView());
+          if (path === "/voice/reminders" && !post) return json(remindersView());
           if (path === "/voice/mics" && !post) return json(await jarvis.mics());
           if (path.startsWith("/voice/") && post) return json(await voiceRoute(path, body));
           // ---- end Jarvis (voice) ----
@@ -1282,6 +1297,7 @@ function serve(): void {
   if (process.env.SWITCHYARD_NO_TOOLCHAIN !== "1") toolchain.start();
   remote.apply(config);
   // Jarvis starts only when it is turned on and installed; a failure is shown in the app, never fatal.
+  jarvis.spokesman.start(); // reminders and news, for whoever turned them on
   void jarvis.apply().catch((err) => console.error(`[${stamp()}] voice could not start:`, err));
   console.log(`[${stamp()}] switchyard ${VERSION} listening on 127.0.0.1:${server.port} (pid ${process.pid})${configProblem ? ` - ${configProblem}` : ""}`);
   // Only the holder of the lock may run. A daemon that finds another one's name on it was taken
