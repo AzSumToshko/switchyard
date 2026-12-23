@@ -10,6 +10,8 @@ This page lists everything that can leave your computer because of it, and what 
 | The agents' own work | Anthropic, OpenAI, Cursor, through the agents' own tools | Whenever an agent works | Whatever that agent sends. Switchyard starts the tool; it does not see or change that traffic. |
 | Update check | `github.com/AzSumToshko/switchyard-releases` | At start and every few hours, unless updates are turned off | An ordinary download request. Nothing about you or your tasks. |
 | Usage limits | `api.anthropic.com/api/oauth/usage`, `chatgpt.com/backend-api/wham/usage`, `cursor.com/api/usage-summary` | Only after you turn on **Read usage limits** (Settings, Behaviour). Off by default. | A request for your plan's usage, signed with the sign-in the agent's own tool saved on this computer. The sign-in goes only to the provider that issued it. |
+| Commands to Jarvis | Anthropic, through Claude Code (or your own model, when you chose one as Jarvis's brain) | Only while Jarvis, the voice assistant, is on, for each command it cannot answer by itself | The words of the command as text, a short summary of your tasks and projects, the last few minutes of the conversation, and, **if you turned memory on, the facts you asked Jarvis to remember** (the 40 that fit the command best). Never sound: speech is turned into text on this computer. |
+| Jarvis's replies | Microsoft's speech service | Only when you choose the online voice (the offline one is the default) | The text of the reply. |
 | Push notifications | The ntfy address you enter | Only when you enter one | The title of the task or alert and a line about it: which agent, what happened. |
 | The phone page | Phones you paired, over your Tailscale network | Only while **Phone page** is on | What the page shows: tasks, their conversations, changes, pictures, and, if you allow it, a picture of the screen. |
 
@@ -31,6 +33,14 @@ Everything is under `%USERPROFILE%\.switchyard` on your computer:
   days (configurable) has to be paired again.
 - **The service's address file** (`daemon.json`): the local port and a key that changes on
   every start. Any program running as you can read it; see the note below.
+
+- **What Jarvis remembers** (`jarvis-memory.json`): only what you asked it to with "remember
+  that …" or typed in the settings, at most 200 facts, and only while memory is on (off by
+  default). What looks like a password, a key or a card number is refused. Remembered facts go to
+  the brain with each command, as the table above says. You can see, change and remove them, or
+  say "forget …".
+
+Jarvis keeps no sound. What the microphone hears is held in memory for one utterance and dropped.
 
 Switchyard reads, but does not copy, the session files the agents' own tools write (for the
 map and history), and, when usage reading is on, their saved sign-ins.

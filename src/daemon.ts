@@ -29,6 +29,7 @@ import { Power, PowerError } from "./power";
 import { Dismissals, OutsideError, stopOutside, stopWait } from "./outside";
 import { taskWaits } from "./waits";
 import { BRAIN_SCHEMA, CUSTOM_BRAIN_NOTE, Jarvis, parseBrainText, type Lang } from "./jarvis";
+import { MAX_FACTS, SENT_FACTS } from "./jarvis-memory";
 import { TOOLS, ToolchainError, ToolchainService, type ToolId } from "./toolchain";
 // The browser and tools agents work with (src/toolbox), and registering them with the agents' own programs.
 import { Toolbox } from "./toolbox/service";
@@ -699,6 +700,7 @@ function serve(): void {
     },
   });
   agentVoice(toolbox).jarvis = jarvis; // extras: agents speak and ask out loud through the same voice
+  const memoryView = () => ({ enabled: hub.getConfig().voice!.memory === true, max: MAX_FACTS, sent: SENT_FACTS, facts: jarvis.memory.list() });
   const voiceRoute = async (path: string, body: any): Promise<unknown> => {
     const setEnabled = (enabled: boolean) => {
       config = saveConfig({ ...hub.getConfig(), voice: { ...hub.getConfig().voice!, enabled } });
@@ -723,6 +725,20 @@ function serve(): void {
     } else if (path === "/voice/confirm") {
       await jarvis.confirm(body.yes === true);
       return jarvis.status();
+    } else if (path === "/voice/memory") {
+      // Without an id it is a new fact; with one, that fact in other words.
+      const text = String(body.text ?? "");
+      try {
+        if (body.id) jarvis.memory.edit(String(body.id), text);
+        else jarvis.memory.add(text);
+      } catch (err) {
+        throw new RoutingError((err as Error).message);
+      }
+      return memoryView();
+    } else if (path === "/voice/memory/forget") {
+      if (body.all === true) jarvis.memory.clear();
+      else if (!jarvis.memory.forget(String(body.id ?? ""))) throw new RoutingError("Jarvis no longer remembers that.");
+      return memoryView();
     } else if (path === "/voice/install") {
       void jarvis.runInstall();
       return jarvis.status();
@@ -1023,6 +1039,7 @@ function serve(): void {
           // ---- end of sleep and wake ----
           // ---- Jarvis (voice) ----
           if (path === "/voice" && !post) return json(jarvis.status());
+          if (path === "/voice/memory" && !post) return json(memoryView());
           if (path === "/voice/mics" && !post) return json(await jarvis.mics());
           if (path.startsWith("/voice/") && post) return json(await voiceRoute(path, body));
           // ---- end Jarvis (voice) ----

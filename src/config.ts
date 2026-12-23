@@ -107,6 +107,8 @@ export interface VoiceConfig {
   interrupt?: boolean;
   /** A short sound when it heard its name and waits for a command, and when it stops listening. Left out = yes. */
   chimes?: boolean;
+  /** "Remember that …" keeps a fact (src/jarvis-memory.ts), and the facts that fit go to the brain with each command. */
+  memory?: boolean;
 }
 // ---- end Jarvis (voice) settings ----
 
@@ -345,6 +347,7 @@ brain_model = "haiku"
 followup_seconds = 6
 interrupt = true
 chimes = true
+memory = false
 # Keeps Claude Code, Codex, the Cursor agent and their ACP adapters current (the Versions page).
 [updates]
 auto = true
@@ -492,6 +495,7 @@ export function voiceConfig(raw: Partial<VoiceConfig> | undefined, defaults: Voi
     followup_seconds: Number.isFinite(followup) && followup >= 0 ? Math.min(60, Math.round(followup)) : defaults.followup_seconds,
     interrupt: raw?.interrupt !== false,
     chimes: raw?.chimes !== false,
+    memory: raw?.memory === true,
   };
 }
 
@@ -515,6 +519,7 @@ brain_custom = ${str(v.brain_custom ?? "")}
 followup_seconds = ${v.followup_seconds}
 interrupt = ${v.interrupt !== false}
 chimes = ${v.chimes !== false}
+memory = ${v.memory === true}
 `;
 }
 // ---- end Jarvis (voice) settings ----
