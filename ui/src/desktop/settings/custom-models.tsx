@@ -176,7 +176,7 @@ function ModelDialog({ existing, close, done }: { existing: CustomModel | null; 
         <div className="field">
           <Field title="API key" help={existing?.key ? undefined : "Kept in its own file in Switchyard's folder, not in the settings, and never shown again in full."}>
             <input type="password" autoComplete="off" spellCheck={false} disabled={form.clearKey} placeholder={existing?.key ? `Saved (${existing.key}). Type a new one to replace it.` : "Only if the server asks for one"} value={form.apiKey} onChange={(event) => set({ apiKey: event.target.value })} /></Field>
-          {existing?.key ? <label className="row help custom-model-pick"><input type="checkbox" checked={form.clearKey} onChange={(event) => set({ clearKey: event.target.checked, apiKey: "" })} />Remove the saved key</label> : null}
+          {existing?.key ? <div className="row"><label className="row help custom-model-pick"><input type="checkbox" checked={form.clearKey} onChange={(event) => set({ clearKey: event.target.checked, apiKey: "" })} />Remove the saved key</label></div> : null}
         </div>
         <div className="field">
           <span className="label">Model</span>
