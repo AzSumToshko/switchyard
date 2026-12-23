@@ -1,0 +1,323 @@
+// The editor's side of the daemon (src/ide): open folders, files, the finder, search, git, the
+// news of what changed, and the line to a language server. Everything goes through the service
+// the way a request from the app does.
+import "./home";
+import { afterAll, describe, expect, test } from "bun:test";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { matchPaths } from "../src/ide/fuzzy";
+import { IdeService } from "../src/ide/service";
+import { IdeError } from "../src/ide/workspace";
+import { ownerOnly } from "../src/peer";
+
+const services: IdeService[] = [];
+afterAll(() => { for (const service of services) service.stop(); });
+
+function project(files: Record<string, string>): string {
+  const folder = mkdtempSync(join(tmpdir(), "switchyard-ide-"));
+  for (const [name, text] of Object.entries(files)) {
+    mkdirSync(join(folder, name, ".."), { recursive: true });
+    writeFileSync(join(folder, name), text);
+  }
+  return folder;
+}
+
+function service(...roots: string[]): { ide: IdeService; get: (path: string, query?: Record<string, string | number>) => Promise<any>; post: (path: string, body?: unknown) => Promise<any> } {
+  const state = join(mkdtempSync(join(tmpdir(), "switchyard-ide-state-")), "ide.json");
+  // The built-in search is used: these tests are to pass on a machine without ripgrep too.
+  const ide = new IdeService(() => [], { statePath: state, extensionsDir: join(state, "..", "none"), ripgrep: false });
+  services.push(ide);
+  const call = (method: "GET" | "POST") => (path: string, extra?: unknown) =>
+    ide.handle({ method, path, query: new URLSearchParams(method === "GET" ? Object.entries((extra as Record<string, string | number>) ?? {}).map(([key, value]): [string, string] => [key, String(value)]) : []), body: method === "POST" ? (extra ?? {}) : undefined });
+  const made = { ide, get: call("GET") as any, post: call("POST") as any };
+  if (roots.length) ide.handle({ method: "POST", path: "/workspace", query: new URLSearchParams(), body: { roots } });
+  return made;
+}
+
+const status = async (run: Promise<unknown>): Promise<number> => run.then(() => 200, (err) => (err instanceof IdeError ? err.status : -1));
+
+const git = (cwd: string, ...args: string[]): string => {
+  const ran = Bun.spawnSync(["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "-c", "core.autocrlf=false", ...args], { cwd, stdout: "pipe", stderr: "pipe" });
+  if (ran.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${ran.stderr.toString()}`);
+  return ran.stdout.toString();
+};
+
+describe("open folders", () => {
+  test("several folders are open at once, and one can be closed", async () => {
+    const a = project({ "a.txt": "a" });
+    const b = project({ "b.txt": "b" });
+    const { get, post } = service();
+    expect((await get("/workspace")).roots).toEqual([]);
+    const view = await post("/workspace/open", { paths: [a, b] });
+    expect(view.roots.map((root: { name: string }) => root.name).length).toBe(2);
+    const after = await post("/workspace/close", { path: view.roots[0].path });
+    expect(after.roots.length).toBe(1);
+    // A folder that was open is offered again.
+    expect(after.recent.length).toBeGreaterThan(0);
+  });
+
+  test("nothing outside the open folders can be read, written or listed", async () => {
+    const open = project({ "in.txt": "inside" });
+    const other = project({ "secret.txt": "outside" });
+    const { get, post } = service(open);
+    expect(await status(get("/fs/read", { path: join(other, "secret.txt") }))).toBe(403);
+    expect(await status(get("/fs/read", { path: join(open, "..", "elsewhere.txt") }))).toBe(403);
+    expect(await status(get("/fs/list", { path: other }))).toBe(403);
+    expect(await status(post("/fs/write", { path: join(other, "new.txt"), text: "x", force: true }))).toBe(403);
+    expect(await status(post("/fs/rename", { path: join(open, "in.txt"), to: join(other, "moved.txt") }))).toBe(403);
+    expect(existsSync(join(other, "new.txt"))).toBe(false);
+    expect(existsSync(join(open, "in.txt"))).toBe(true);
+    expect((await get("/fs/read", { path: join(open, "in.txt") })).text).toBe("inside");
+  });
+
+  test("a folder that is not there cannot be opened", async () => {
+    const { post } = service();
+    expect(await status(post("/workspace/open", { paths: [join(tmpdir(), "no-such-folder-here")] }))).not.toBe(200);
+  });
+});
+
+describe("files", () => {
+  test("a folder lists its folders first, and leaves git's own folder out", async () => {
+    const root = project({ "b.txt": "", "a/inner.txt": "", ".git/HEAD": "ref: refs/heads/main\n", "Z.md": "" });
+    const { get } = service(root);
+    const { entries } = await get("/fs/list", { path: root });
+    expect(entries.map((entry: { name: string }) => entry.name)).toEqual(["a", "b.txt", "Z.md"]);
+    expect(entries[0].kind).toBe("dir");
+  });
+
+  test("a save keeps the file's line endings and its byte order mark", async () => {
+    const root = project({});
+    writeFileSync(join(root, "win.txt"), "﻿one\r\ntwo\r\n");
+    const { get, post } = service(root);
+    const file = await get("/fs/read", { path: join(root, "win.txt") });
+    expect(file).toMatchObject({ kind: "text", text: "one\ntwo\n", eol: "crlf", bom: true });
+    await post("/fs/write", { path: file.path, text: "one\ntwo\nthree\n", expect: file.version, eol: file.eol, bom: file.bom, encoding: file.encoding });
+    expect(readFileSync(join(root, "win.txt"), "utf8")).toBe("﻿one\r\ntwo\r\nthree\r\n");
+  });
+
+  test("a save is refused when the file changed on disk since it was read", async () => {
+    const root = project({ "note.txt": "first" });
+    const { get, post } = service(root);
+    const path = join(root, "note.txt");
+    const file = await get("/fs/read", { path });
+    // An agent writes the file meanwhile.
+    writeFileSync(path, "written by someone else, and longer");
+    expect(await status(post("/fs/write", { path, text: "mine", expect: file.version }))).toBe(409);
+    expect(readFileSync(path, "utf8")).toBe("written by someone else, and longer");
+    await post("/fs/write", { path, text: "mine", force: true });
+    expect(readFileSync(path, "utf8")).toBe("mine");
+  });
+
+  test("files are made, renamed, copied and deleted", async () => {
+    const root = project({ "keep.txt": "k" });
+    const { post } = service(root);
+    const made = await post("/fs/create", { parent: root, name: "src/new.ts", kind: "file" });
+    expect(existsSync(made.path)).toBe(true);
+    expect(await status(post("/fs/create", { parent: root, name: "src/new.ts", kind: "file" }))).toBe(409);
+    expect(await status(post("/fs/create", { parent: root, name: "../escape.txt", kind: "file" }))).not.toBe(200);
+    const renamed = await post("/fs/rename", { path: made.path, name: "renamed.ts" });
+    expect(existsSync(made.path)).toBe(false);
+    expect(renamed.path.endsWith("renamed.ts")).toBe(true);
+    const copy = await post("/fs/copy", { path: renamed.path });
+    expect(existsSync(copy.path)).toBe(true);
+    expect(copy.path).not.toBe(renamed.path);
+    await post("/fs/delete", { path: copy.path });
+    expect(existsSync(copy.path)).toBe(false);
+    // An open folder itself is closed, not deleted.
+    expect(await status(post("/fs/delete", { path: root }))).not.toBe(200);
+    expect(existsSync(join(root, "keep.txt"))).toBe(true);
+  });
+
+  test("a file that is not text is not sent as text", async () => {
+    const root = project({});
+    writeFileSync(join(root, "blob.bin"), Buffer.from([0, 1, 2, 3, 0, 255, 254, 0]));
+    const { get } = service(root);
+    expect((await get("/fs/read", { path: join(root, "blob.bin") })).kind).toBe("binary");
+  });
+});
+
+describe("finding files", () => {
+  test("letters typed in order find a file, and a name beats a folder", () => {
+    const same = (path: string) => path;
+    const found = matchPaths(["src/hub.ts", "src/github/sync.ts", "docs/hubs.md", "app/src/main.rs"], "hub", same, 10, "");
+    expect(found[0]!.item).toBe("src/hub.ts");
+    expect(matchPaths(["app/src/main.rs", "ui/src/desktop/main.tsx"], "mainrs", same, 10, "")[0]!.item).toBe("app/src/main.rs");
+    expect(matchPaths(["a/b.ts"], "xyz", same, 10, "")).toEqual([]);
+  });
+
+  test("the finder looks in every open folder", async () => {
+    const a = project({ "src/alpha.ts": "", "readme.md": "" });
+    const b = project({ "lib/beta.ts": "" });
+    const { get } = service(a, b);
+    const found = await get("/find", { q: "beta" });
+    expect(found[0].path.endsWith("lib/beta.ts")).toBe(true);
+    expect(found[0].root.toLowerCase()).toBe((await get("/workspace")).roots[1].path.toLowerCase());
+    expect((await get("/find", { q: "alphats" }))[0].path.endsWith("src/alpha.ts")).toBe(true);
+  });
+});
+
+describe("search and replace", () => {
+  const files = { "src/one.ts": "const total = 1;\nconst Total = 2;\n", "src/two.ts": "// total of totals\n", "notes/readme.md": "nothing here\n" };
+
+  test("text is found with its line and place", async () => {
+    const { post } = service(project(files));
+    const result = await post("/search", { query: "total" });
+    expect(result.engine).toBe("builtin");
+    expect(result.files.map((file: { path: string }) => file.path).sort()).toEqual(["src/one.ts", "src/two.ts"]);
+    const one = result.files.find((file: { path: string }) => file.path === "src/one.ts");
+    expect(one.matches[0]).toMatchObject({ line: 1, ranges: [[6, 11]] });
+    // Without "match case", Total on line 2 counts too.
+    expect(one.matches.length).toBe(2);
+  });
+
+  test("match case, whole word, a pattern, and a filter on files", async () => {
+    const { post } = service(project(files));
+    expect((await post("/search", { query: "Total", caseSensitive: true })).matches).toBe(1);
+    expect((await post("/search", { query: "total", wholeWord: true, caseSensitive: true })).matches).toBe(2);
+    expect((await post("/search", { query: "t[oa]tals?\\b", regex: true, caseSensitive: true })).matches).toBe(3);
+    expect((await post("/search", { query: "total", include: "src/two.*" })).files.length).toBe(1);
+    expect((await post("/search", { query: "total", exclude: "src/two.*" })).files.length).toBe(1);
+    expect(await status(post("/search", { query: "(", regex: true }))).not.toBe(200);
+  });
+
+  test("replace changes the files on disk", async () => {
+    const root = project(files);
+    const { post } = service(root);
+    const done = await post("/replace", { query: "total", caseSensitive: true, replacement: "sum" });
+    expect(done).toEqual({ files: 2, replacements: 3 });
+    expect(readFileSync(join(root, "src/one.ts"), "utf8")).toBe("const sum = 1;\nconst Total = 2;\n");
+    expect(readFileSync(join(root, "src/two.ts"), "utf8")).toBe("// sum of sums\n");
+  });
+});
+
+describe("git", () => {
+  function repo(): string {
+    const root = project({ "a.txt": "one\n", "b.txt": "two\n" });
+    git(root, "init", "-q", "-b", "main");
+    git(root, "add", "-A");
+    git(root, "commit", "-q", "-m", "first");
+    return root;
+  }
+
+  test("changes are listed, staged, committed and discarded", async () => {
+    const root = repo();
+    const { get, post } = service(root);
+    writeFileSync(join(root, "a.txt"), "one changed\n");
+    writeFileSync(join(root, "new.txt"), "new\n");
+    let state = await get("/git/status", { root });
+    expect(state.branch).toBe("main");
+    expect(state.files.map((file: { path: string; index: string; worktree: string }) => `${file.path}:${file.index}${file.worktree}`).sort()).toEqual(["a.txt:.M", "new.txt:??"]);
+
+    const versions = await get("/git/versions", { path: join(root, "a.txt") });
+    expect(versions).toMatchObject({ head: "one\n", index: "one\n" });
+
+    state = await post("/git/stage", { root, paths: ["a.txt"] });
+    expect(state.files.find((file: { path: string }) => file.path === "a.txt")).toMatchObject({ index: "M", worktree: "." });
+    state = await post("/git/unstage", { root, paths: ["a.txt"] });
+    expect(state.files.find((file: { path: string }) => file.path === "a.txt")).toMatchObject({ index: ".", worktree: "M" });
+
+    await post("/git/stage", { root, paths: ["a.txt"] });
+    // A message that looks like an option is still only a message.
+    const committed = await post("/git/commit", { root, message: "--amend is just text here" });
+    expect(committed.files.map((file: { path: string }) => file.path)).toEqual(["new.txt"]);
+    expect(git(root, "log", "--format=%s", "-1").trim()).toBe("--amend is just text here");
+    expect((await get("/git/log", { root, limit: 5 })).length).toBe(2);
+
+    // Discarding a file git does not know deletes it; discarding a changed one restores it.
+    writeFileSync(join(root, "b.txt"), "two changed\n");
+    state = await post("/git/discard", { root, paths: ["b.txt", "new.txt"] });
+    expect(state.files).toEqual([]);
+    // Git may write the file back with this computer's line endings (core.autocrlf).
+    expect(readFileSync(join(root, "b.txt"), "utf8").replace(/\r\n/g, "\n")).toBe("two\n");
+    expect(existsSync(join(root, "new.txt"))).toBe(false);
+  });
+
+  test("branches are listed, made and switched to", async () => {
+    const root = repo();
+    const { get, post } = service(root);
+    const made = await post("/git/switch", { root, branch: "feature/x", create: true });
+    expect(made.branch).toBe("feature/x");
+    const { branches, current } = await get("/git/branches", { root });
+    expect(current).toBe("feature/x");
+    expect(branches.map((branch: { name: string }) => branch.name).sort()).toEqual(["feature/x", "main"]);
+    expect((await post("/git/switch", { root, branch: "main" })).branch).toBe("main");
+    expect(await status(post("/git/switch", { root, branch: "--orphan" }))).not.toBe(200);
+  });
+
+  test("files outside the open folder are not git's to touch", async () => {
+    const root = repo();
+    const { post } = service(root);
+    expect(await status(post("/git/stage", { root, paths: ["../elsewhere.txt"] }))).toBe(403);
+    expect(await status(post("/git/discard", { root, paths: ["..\\..\\elsewhere.txt"] }))).toBe(403);
+  });
+});
+
+describe("news of what changed", () => {
+  test("a file written in an open folder is reported", async () => {
+    const root = project({ "seen.txt": "1" });
+    const { get } = service(root);
+    const first = await get("/events", { after: 0, wait: 0 });
+    setTimeout(() => writeFileSync(join(root, "seen.txt"), "2"), 150);
+    const news = await get("/events", { after: first.next, wait: 5000 });
+    const paths = news.events.flatMap((event: { type: string; paths?: string[] }) => (event.type === "fs" ? (event.paths ?? []) : []));
+    expect(paths).toContain("seen.txt");
+    expect(news.next).toBeGreaterThan(first.next);
+  });
+});
+
+describe("language servers", () => {
+  test("messages go to a server and come back, and the daemon answers what a server asks", async () => {
+    const root = project({ "a.fake": "x" });
+    const { ide, get, post } = service(root);
+    ide.servers.specs = [{ id: "fake", name: "Fake server", languages: ["fake"], hint: "It ships with the tests.", settings: { fake: { answer: 42 } }, find: () => ({ cmd: process.execPath, args: [join(import.meta.dir, "fake-language-server.ts")] }) }];
+    expect(await get("/lsp/servers", { language: "fake" })).toMatchObject([{ id: "fake", available: true }]);
+
+    const session = await post("/lsp/open", { root, language: "fake" });
+    expect(session.rootUri.startsWith("file:///")).toBe(true);
+    const send = (message: unknown) => post("/lsp/send", { id: session.id, message: JSON.stringify(message) });
+    await send({ jsonrpc: "2.0", id: 1, method: "initialize", params: { rootUri: session.rootUri, capabilities: {} } });
+    await send({ jsonrpc: "2.0", method: "textDocument/didOpen", params: { textDocument: { uri: `${session.rootUri}/a.fake`, languageId: "fake", version: 1, text: "x" } } });
+
+    const seen: any[] = [];
+    let after = 0;
+    for (let round = 0; round < 20 && !seen.some((message) => message.method === "textDocument/publishDiagnostics" ) || !seen.some((message) => message.method === "fake/configuration"); round++) {
+      const answer = await get("/lsp/receive", { id: session.id, after, wait: 3000 });
+      after = answer.next;
+      seen.push(...answer.messages.map((message: string) => JSON.parse(message)));
+      if (answer.closed !== undefined || round > 20) break;
+    }
+    expect(seen.find((message) => message.id === 1)?.result.serverInfo.name).toBe("fake");
+    expect(seen.find((message) => message.method === "textDocument/publishDiagnostics")?.params.diagnostics[0].message).toBe("seen by the fake server");
+    // The server's own question never reaches the editor: the daemon answered it, with the server's settings.
+    expect(seen.some((message) => message.method === "workspace/configuration")).toBe(false);
+    expect(seen.find((message) => message.method === "fake/configuration")?.params.result).toEqual([{ answer: 42 }]);
+
+    await post("/lsp/close", { id: session.id });
+    const ended = await get("/lsp/receive", { id: session.id, after, wait: 0 }).catch((err: unknown) => err);
+    expect(ended instanceof IdeError || ended.closed !== undefined).toBe(true);
+  });
+
+  test("a server that is not installed is named, with how to get it", async () => {
+    const root = project({});
+    const { ide, post } = service(root);
+    ide.servers.specs = [{ id: "absent", name: "Absent server", languages: ["absent"], hint: "Install it first.", find: () => undefined }];
+    expect(await post("/lsp/open", { root, language: "absent" })).toEqual({ missing: true, name: "Absent server", hint: "Install it first." });
+    expect(await status(post("/lsp/open", { root, language: "no-such-language" }))).toBe(404);
+  });
+});
+
+describe("who may use the editor's routes", () => {
+  test("only Switchyard's own programs, for reading as well as writing", () => {
+    for (const path of ["/ide/workspace", "/ide/fs/read", "/ide/fs/list", "/ide/find", "/ide/git/status", "/ide/lsp/receive", "/ide/events"]) expect([path, ownerOnly("GET", path)]).toEqual([path, true]);
+    for (const path of ["/ide/fs/write", "/ide/fs/delete", "/ide/git/commit", "/ide/git/sync", "/ide/lsp/open", "/ide/replace"]) expect([path, ownerOnly("POST", path)]).toEqual([path, true]);
+    // A path that only starts with the same letters is not one of them.
+    expect(ownerOnly("GET", "/ideas")).toBe(false);
+  });
+
+  test("a request for something the editor does not have is not found", async () => {
+    const { get, post } = service();
+    expect(await status(get("/nothing"))).toBe(404);
+    expect(await status(post("/fs/read", {}))).toBe(404);
+  });
+});
