@@ -47,9 +47,14 @@ ui/src/desktop/code/     the Code page
   state.ts, workbench.tsx   what is open, and everything that changes it
   buffers.ts, editing.ts    one CodeMirror editor per open file; saving, reloading
   treesitter.ts, highlight.ts, languages.ts, theme.ts   syntax trees, Zed's queries and themes
-  lsp.ts                 CodeMirror's language-server client over the daemon
+  lsp.ts, lspmore.ts     CodeMirror's language-server client over the daemon; code actions and inlay hints
+  hunks.ts, blame.ts     the changed parts of a file against git, and who last changed each line
   commands.ts            every command by Zed's action name, and Zed's keymap
+  agent.ts, AgentPanel   the agent panel: a conversation that is an ordinary task
+  terminal.ts, TerminalPanel   the shells docked under the editor
+  MarkdownPreview        a Markdown file as it reads
   CodePage, Explorer, EditorArea, Picker, SearchPanel, GitPanel, panels   what is drawn
+ui/src/lib/places.ts     where the cursor has been, for going back and forward
 ui/zed/                  what comes from Zed
 ```
 
@@ -107,6 +112,15 @@ file changed since it was read, for the same reason.
 - **Inlay hints.** The names of parameters and the types the server worked out, written small
   between the code (TypeScript, JavaScript, Rust, Go and any other server that has them).
   Ctrl+Shift+; hides and shows them.
+- **Markdown preview** (Ctrl+Shift+V; Ctrl+K V puts it beside the text). Headings, lists, task
+  lists, tables, quotes, code in the editor's colours, and pictures from the open folders. It
+  follows the text as it is typed. A link to a file opens the file (`#L12` goes to the line), a
+  link to a heading scrolls there, and a web link names its address and opens it in the browser
+  only when that is chosen. Pictures on the internet are not fetched, and HTML written in the
+  file is not run: its pictures and line breaks are kept and its other tags dropped.
+- **Back and forward** (Alt+Left and Alt+Right, Alt+- and Alt+=, or the mouse's side buttons).
+  Back to where the cursor was before a jump: another file, a definition, a search result, or
+  more than ten lines away in the same file.
 - **Terminal** (Ctrl+`). Shells docked under the editor, one tab each, in the open folder or
   the folder picked in the tree; Ctrl+Shift+` opens another. They are real consoles run by the
   desktop app, with your own shell profile and prompt, coloured by the editor's theme. They
@@ -157,7 +171,8 @@ the command palette and the tree).
 | Extensions and their store, theme and icon extensions, snippets | reads the languages of installed Zed extensions only |
 | Vim and Helix modes, a keymap file of your own, a settings file | Zed's default keys; a few settings as commands |
 | Edit predictions, inline assistant | not yet; the agent panel is Switchyard's own, with its tasks and agents |
-| Markdown preview, minimap, sticky scroll, navigation history | not yet |
+| Minimap, sticky scroll | not yet |
+| Markdown preview: Mermaid diagrams, maths, HTML layout, scrolling together with the text | not yet |
 | The Code page on the phone | not yet |
 
 ## Licences

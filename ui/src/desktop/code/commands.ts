@@ -18,7 +18,8 @@ import { toggleBlameColumn } from "./blame";
 import { goToHunk, hunkAt, hunkCount, restoreHunk, stageHunk, toggleAllHunks, toggleHunk } from "./hunks";
 import { actionTitle, codeActions, runCodeAction } from "./lspmore";
 import { newTerminal, terminalKey, toggleTerminal } from "./terminal";
-import { activeView, closeFolder, closeTab, closeTabs, currentRoot, focusPane, newTaskHere, pickFolder, reopenClosed, restartServers, revertFile, saveActive, saveAll, splitRight, stepTab, terminalHere } from "./workbench";
+import { forget, step } from "../../lib/places";
+import { activeView, closeFolder, closeTab, closeTabs, currentRoot, focusPane, newTaskHere, openFile, openPreview, pickFolder, reopenClosed, restartServers, revertFile, saveActive, saveAll, splitRight, stepTab, terminalHere } from "./workbench";
 
 export interface CodeCommand {
   /** Zed's name for the action; "switchyard::…" for what only Switchyard has. */
@@ -77,6 +78,25 @@ async function showCodeActions(): Promise<void> {
     label: actionTitle(action),
     run: () => void attempt(() => runCodeAction(view, action, openForServer)),
   })), { start: true });
+}
+
+/** Back (-1) or forward (1) to where the cursor was (lib/places.ts). A file that no longer opens is passed over. */
+export async function goPlace(direction: -1 | 1): Promise<void> {
+  for (;;) {
+    const place = step(direction);
+    if (!place) return void toast(direction < 0 ? "There is nowhere to go back to." : "There is nowhere to go forward to.");
+    if (await openFile(place.path, { line: place.line, column: place.column })) return;
+    forget(place.path);
+  }
+}
+
+export const isMarkdown = (path: string): boolean => /\.(md|markdown|mdx|mdown)$/i.test(path);
+/** Shows the Markdown file of the active tab as it reads. False (the key is left alone) for any other file. */
+function preview(beside: boolean): boolean {
+  const tab = activeTab();
+  if (!tab || tab.kind !== "file" || !isMarkdown(tab.path)) return false;
+  openPreview(tab.path, beside);
+  return true;
 }
 
 /** A command that needs the language server: says so when the file has none. */
@@ -138,6 +158,10 @@ export const COMMANDS: CodeCommand[] = [
   { id: "pane::ActivateNextItem", title: "Next tab", run: () => stepTab(1) },
   { id: "pane::ActivatePreviousItem", title: "Previous tab", run: () => stepTab(-1) },
   { id: "pane::SplitRight", title: "Split: move tab to the other side", run: splitRight },
+  { id: "pane::GoBack", title: "Go back to where the cursor was", run: () => void goPlace(-1) },
+  { id: "pane::GoForward", title: "Go forward again", run: () => void goPlace(1) },
+  { id: "markdown::OpenPreview", title: "Markdown: show this file as it reads", run: () => preview(false) },
+  { id: "markdown::OpenPreviewToTheSide", title: "Markdown: show this file as it reads, beside its text", run: () => preview(true) },
   { id: "workspace::ActivatePaneLeft", title: "Focus left pane", run: () => focusPane(code.get().panes[0]!.id) },
   { id: "workspace::ActivatePaneRight", title: "Focus right pane", run: () => focusPane(code.get().panes[code.get().panes.length - 1]!.id) },
 

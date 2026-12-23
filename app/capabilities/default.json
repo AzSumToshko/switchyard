@@ -4,7 +4,7 @@
   "windows": ["main"],
   "permissions": [
     "core:default", "dialog:allow-open", "notification:default",
-    "allow-api", "allow-open-main", "allow-autostart-get", "allow-autostart-set", "allow-open-folder", "allow-open-in-editor",
+    "allow-api", "allow-open-main", "allow-autostart-get", "allow-autostart-set", "allow-open-folder", "allow-open-link", "allow-open-in-editor",
     "allow-update-check", "allow-update-install", "allow-gauge-get", "allow-gauge-set",
     "allow-terminal-resume", "allow-terminal-shell", "allow-terminal-external", "allow-terminal-tools",
     "allow-terminal-dock", "allow-terminal-write", "allow-terminal-resize", "allow-terminal-close", "allow-terminal-list", "allow-terminal-snapshot"

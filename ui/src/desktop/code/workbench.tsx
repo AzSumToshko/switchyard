@@ -12,7 +12,7 @@ import { openShellHere } from "../terminal-open";
 import { fileName, ide, joinPath, parentOf, pathKey, relativeTo, type IdeEvent, type WorkspaceView } from "./api";
 import { allBuffers, bufferFor, dropBuffer, ensureBuffer, hooks, refreshOriginal, reloadBuffer, saveBuffer, attachServer } from "./buffers";
 import { setFileOpener, stopServers, stopServersIn } from "./lsp";
-import { activePane, activeTab, code, diffTabId, fileTabId, findFileTab, markOf, paneById, rootFor, setPanes, type Pane, type Tab } from "./state";
+import { activePane, activeTab, code, diffTabId, fileTabId, findFileTab, markOf, paneById, previewTabId, rootFor, setPanes, type Pane, type Tab } from "./state";
 
 // ---- folders ----
 
@@ -155,6 +155,23 @@ export function openDiff(path: string, staged = false): void {
   const id = diffTabId(path, staged);
   const target = code.get().panes.find((pane) => pane.tabs.some((tab) => tab.id === id)) ?? activePane();
   setPanes((panes) => panes.map((pane) => (pane.id !== target.id ? pane : { ...pane, active: id, tabs: pane.tabs.some((tab) => tab.id === id) ? pane.tabs : [...pane.tabs, { id, kind: "diff", path, staged }] })), target.id);
+}
+
+/**
+ * Shows a Markdown file as it reads: in the pane the file is in, or (`beside`) in the other
+ * pane, which is made when there is only one, so the text and the preview stand side by side.
+ */
+export function openPreview(path: string, beside = false): void {
+  const id = previewTabId(path);
+  const { panes } = code.get();
+  const have = panes.find((pane) => pane.tabs.some((tab) => tab.id === id));
+  if (have) return setPanes((all) => all.map((pane) => (pane.id === have.id ? { ...pane, active: id } : pane)), have.id);
+  const tab: Tab = { id, kind: "preview", path };
+  const from = activePane();
+  if (beside && panes.length === 1) return setPanes(() => [from, { id: from.id === 1 ? 2 : 1, tabs: [tab], active: id }], from.id);
+  const target = beside ? panes.find((pane) => pane.id !== from.id)! : from;
+  // Beside: the keyboard stays with the text.
+  setPanes((all) => all.map((pane) => (pane.id === target.id ? { ...pane, tabs: [...pane.tabs, tab], active: id } : pane)), beside ? from.id : target.id);
 }
 
 export function activateTab(paneId: number, tabId: string): void {
@@ -411,7 +428,7 @@ function showForAgent(show: NonNullable<IdeEvent["show"]>): void {
   if (show.changes) openDiff(show.path, false);
   else void openFile(show.path, { line: show.line, preview: true, focus: false });
   const what = `${fileName(show.path)}${show.line && !show.changes ? `:${show.line}` : ""}`;
-  // A task is named by its agent ("Claude opened…"); an agent started elsewhere by the label the daemon gave it.
+  // A task is named by its agent ("Claude openedâ€¦"); an agent started elsewhere by the label the daemon gave it.
   const task = show.taskId ? app.get().tasks.find((candidate) => candidate.id === show.taskId) : undefined;
   const who = task ? agentName(task.agent) : show.from;
   toast(`${who} ${show.changes ? `shows you the changes in ${what}` : `opened ${what}`}${app.get().view === "code" ? "" : " on the Code page"}`);

@@ -7,6 +7,7 @@ const COMMANDS: &[&str] = &[
     "autostart_get",
     "autostart_set",
     "open_folder",
+    "open_link",
     "open_in_editor",
     "update_check",
     "update_install",

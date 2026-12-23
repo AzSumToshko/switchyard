@@ -31,6 +31,11 @@ toolchain that is all Bun, and a security pass over everything.
   changed it and when; Alt+G B shows that for every line.
 - **Quick fixes and refactorings** from the language server (Ctrl+.), and **inlay hints**:
   parameter names and worked-out types written small between the code (Ctrl+Shift+; hides them).
+- **Markdown preview** (Ctrl+Shift+V, or Ctrl+K V for beside the text), following the text as
+  you type. Links to files open them; a web link shows its address before it opens in the
+  browser; pictures on the internet are not fetched.
+- **Back and forward** through the places the cursor has been (Alt+Left, Alt+Right, or the
+  mouse's side buttons).
 - A **terminal docked under the editor** (Ctrl+`): your own shell and prompt, several tabs,
   coloured by the theme. This changes an earlier rule: the main window may now write to the
   shells it docked (and only those; see E11 in the security audit).
