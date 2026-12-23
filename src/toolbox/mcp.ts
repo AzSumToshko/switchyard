@@ -67,6 +67,15 @@ export async function runToolsMcp(only?: string): Promise<void> {
     });
   }
 
+  // ---- extras: the machine profile, for clients that read resources (src/toolbox/extras/machine.ts) ----
+  if (!only || only === "extras") {
+    server.registerResource("machine", "switchyard://machine", { title: "This computer", description: "What this computer is and has: system, screens, developer tools, ssh hosts, projects, browsers, Office, and the user's notes about it.", mimeType: "text/markdown" }, async (uri) => {
+      const result = await client.tool("machine_profile", {}, await caller(), 120_000);
+      return { contents: [{ uri: uri.href, mimeType: "text/markdown", text: result.text }] };
+    });
+  }
+  // ---- end extras ----
+
   // Exit with the agent that started us, so no server process is left behind.
   process.stdin.on("end", () => process.exit(0));
   process.stdin.on("close", () => process.exit(0));

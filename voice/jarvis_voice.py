@@ -5,8 +5,9 @@ said, turns the command that follows into text with Whisper (on the GPU when the
 speaks replies. It talks to the daemon with one JSON object per line:
 
   stdout (events)  ready, listening, wake, partial, final {text, lang}, speaking, spoken,
-                   muted, unmuted, progress, mics, error, log
-  stdin (commands) mute, unmute, speak {text, lang, listen?}, ptt_start, ptt_stop, listen {seconds},
+                   muted, unmuted, progress, mics, answer {id, text, lang, reason}, error, log
+  stdin (commands) mute, unmute, speak {text, lang, listen?, id?}, ptt_start, ptt_stop,
+                   listen {seconds}, ask {id, text, lang, seconds, language?}, cancel_ask {id},
                    stop_speaking, shutdown
 
 Audio never touches the disk: it is held in memory for one utterance at a time and dropped
@@ -467,6 +468,8 @@ class Listener:
     START_CHUNKS = 3  # about 100 ms of speech starts an utterance
     PRE_ROLL = 10  # 320 ms kept from before the start, so the first syllable is not cut
     WAKE_PEEK_S = 2.5  # how much of a long utterance is checked for the wake word first
+    ANSWER_END_MS = 1300  # someone answering an agent stops to think; a command does not
+    ANSWER_MAX_S = 28  # Whisper hears at most 30 s at a time
     SHORT_S = 8  # utterances up to this long are transcribed whole straight away
 
     def __init__(self, args, recognizer: Recognizer | None, voice: Voice):
@@ -480,7 +483,11 @@ class Listener:
         self.variants = wake_variants(args.wake)
         self.end_chunks = max(5, args.end_silence_ms // CHUNK_MS)
         self.max_chunks = args.max_seconds * 1000 // CHUNK_MS
-        self.mode = "wake"  # wake | command | followup
+        self.mode = "wake"  # wake | command | followup | answer | hold
+        # The question an agent asked out loud: {id, until, language}. While it is there, what is
+        # said next is the answer to it and not a command ("hold": it is being transcribed).
+        self.answer: dict | None = None
+        self.cancelled: set[str] = set()
         self.mode_until = 0.0
         self.muted = args.muted
         self.ptt = False
@@ -513,6 +520,12 @@ class Listener:
             self._reset_segment()
             self.vad.reset()
             return
+        if self.mode == "hold":
+            self._reset_segment()
+            return
+        if self.mode == "answer" and self.segment is None and time.monotonic() > self.mode_until:
+            self._answered("", "en", "silence")
+            return
         if self.mode != "wake" and self.mode_until and time.monotonic() > self.mode_until and self.segment is None:
             self.set_mode("wake")
         p = self.vad(chunk)
@@ -525,13 +538,50 @@ class Listener:
             return
         self.segment.append(chunk)
         self.silent = self.silent + 1 if p < 0.35 else 0
-        if self.silent >= self.end_chunks or len(self.segment) >= self.max_chunks:
+        answering = self.mode == "answer"
+        end_chunks = self.ANSWER_END_MS // CHUNK_MS if answering else self.end_chunks
+        max_chunks = self.ANSWER_MAX_S * 1000 // CHUNK_MS if answering else self.max_chunks
+        if self.silent >= end_chunks or len(self.segment) >= max_chunks:
             audio = self.np.concatenate(self.segment)
             self._reset_segment()
             if len(audio) >= SAMPLE_RATE * 0.4:
                 self.work.put(("utterance", audio, self.mode))
+                if answering:
+                    self.mode = "hold"
+
+    # An agent's question: spoken, then the next thing said is the answer. Runs on the worker thread.
+    def ask(self, ask_id: str, text: str, lang: str, seconds: float, language: str | None) -> None:
+        self.answer = {"id": ask_id, "language": language}
+        if text.strip() and ask_id not in self.cancelled:
+            self.say(text, lang, 0)
+        if ask_id in self.cancelled:
+            self.cancelled.discard(ask_id)
+            self._answered("", lang, "cancelled")
+        elif self.muted or self.ptt:
+            self._answered("", lang, "muted" if self.muted else "interrupted")
+        elif self.answer:
+            self.set_mode("answer", seconds + 0.4)
+
+    def cancel_ask(self, ask_id: str) -> None:
+        self.voice.stop()
+        if self.answer and self.answer["id"] == ask_id and self.mode in ("answer", "hold"):
+            self._answered("", "en", "cancelled")
+        else:
+            self.cancelled.add(ask_id)
+
+    def _answered(self, text: str, lang: str, reason: str) -> None:
+        answer, self.answer = self.answer, None
+        if answer is None:
+            return
+        self._reset_segment()
+        if not self.muted and not self.ptt:
+            self.set_mode("wake")
+        emit("answer", id=answer["id"], text=text, lang=lang, reason=reason)
 
     def ptt_start(self) -> None:
+        # Whoever holds the button speaks to Jarvis, not to the agent that asked.
+        if self.mode in ("answer", "hold"):
+            self._answered("", "en", "interrupted")
         self.ptt = True
         self.ptt_audio = []
         self._reset_segment()
@@ -556,6 +606,20 @@ class Listener:
         np = self.np
         started = time.perf_counter()
         audio_ms = int(len(audio) * 1000 / SAMPLE_RATE)
+        if mode == "answer":
+            asked = self.answer
+            if asked is None:
+                return  # called off while it was being said
+            text, lang = rec.transcribe(audio, beam=self.args.beam, lang=asked["language"])
+            if self.answer is not asked:
+                return
+            if text.strip():
+                self._answered(text.strip(), script_language(text, lang), "answered")
+            elif time.monotonic() < self.mode_until:
+                self.mode = "answer"  # a cough or a door: keep listening for the rest of the time
+            else:
+                self._answered("", lang, "silence")
+            return
         if kind == "command" or mode in ("command", "followup"):
             text, lang = rec.transcribe(audio, beam=self.args.beam)
             if self.args.debug:
@@ -606,7 +670,7 @@ class Listener:
             emit("final", text=text, lang=script_language(text, lang), ms=ms, audio_ms=audio_ms)
         self.set_mode("wake")
 
-    def say(self, text: str, lang: str, listen: float | None = None) -> None:
+    def say(self, text: str, lang: str, listen: float | None = None, say_id: str | None = None) -> None:
         self.speaking = True
         emit("speaking", text=text, lang=lang)
         try:
@@ -614,10 +678,11 @@ class Listener:
         finally:
             self.speaking = False
             self.deaf_until = time.monotonic() + 0.4
-        emit("spoken", engine=engine)
+        emit("spoken", engine=engine, **({"id": say_id} if say_id else {}))
         # After a reply the next words need no wake word for a few seconds; a question asks for longer.
-        seconds = listen if listen else self.args.followup_seconds
-        if seconds > 0 and not self.muted:
+        # listen 0 is an agent speaking: what is said next was not said to Jarvis.
+        seconds = self.args.followup_seconds if listen is None else listen
+        if seconds > 0 and not self.muted and self.answer is None:
             self.set_mode("followup", seconds)
 
     def worker(self) -> None:
@@ -627,11 +692,17 @@ class Listener:
                 if item is None:
                     return
                 if item[0] == "say":
-                    self.say(*item[1:])
+                    if item[4] and item[4] in self.cancelled:
+                        self.cancelled.discard(item[4])
+                    else:
+                        self.say(*item[1:])
+                elif item[0] == "ask":
+                    self.ask(*item[1:])
                 else:
                     self.handle(*item)
             except Exception as err:  # noqa: BLE001 - one bad utterance must not end the service
                 emit("error", message=str(err))
+                self._answered("", "en", "error")
                 self.set_mode("wake")
             finally:
                 self.work.task_done()
@@ -837,6 +908,7 @@ def main(argv=None) -> int:
         if cmd == "mute":
             listener.muted = True
             listener.ptt = False
+            listener._answered("", "en", "muted")
             mic.close()  # the microphone is really closed, not just ignored
             emit("muted")
         elif cmd == "unmute":
@@ -850,7 +922,11 @@ def main(argv=None) -> int:
                 emit("error", message=f"The microphone could not be opened: {err}")
         elif cmd == "speak":
             listen = msg.get("listen")
-            listener.work.put(("say", str(msg.get("text", "")), str(msg.get("lang", "en")), float(listen) if isinstance(listen, (int, float)) else None))
+            listener.work.put(("say", str(msg.get("text", "")), str(msg.get("lang", "en")), float(listen) if isinstance(listen, (int, float)) else None, str(msg["id"]) if msg.get("id") else None))
+        elif cmd == "ask":
+            listener.work.put(("ask", str(msg.get("id", "")), str(msg.get("text", "")), str(msg.get("lang", "en")), float(msg.get("seconds", 10)), msg.get("language") if msg.get("language") in ("bg", "en") else None))
+        elif cmd == "cancel_ask":
+            listener.cancel_ask(str(msg.get("id", "")))
         elif cmd == "stop_speaking":
             voice.stop()
         elif cmd == "ptt_start":

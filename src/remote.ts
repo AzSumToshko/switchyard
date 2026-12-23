@@ -28,6 +28,7 @@ import { readJson, writeJson } from "./store";
 import type { Plan, StepDraft } from "./plans";
 import type { Reports } from "./report";
 import type { Schedule } from "./schedules";
+import { describeTrigger } from "./toolbox/extras/triggers";
 import type { Task } from "./types";
 import type { UsageSnapshot } from "./usage";
 import { PowerError, type PhoneWake } from "./power";
@@ -217,7 +218,7 @@ export interface RemoteSources {
 
 const DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 /** When a schedule runs, in words. */
-const rhythm = (s: Schedule) => (s.every === "hours" ? `Every ${s.hours === 1 ? "hour" : `${s.hours} hours`}`
+const rhythm = (s: Schedule) => (s.trigger ? describeTrigger(s.trigger) : s.every === "hours" ? `Every ${s.hours === 1 ? "hour" : `${s.hours} hours`}`
   : `${s.every === "day" ? "Every day" : s.every === "weekdays" ? "Monday to Friday" : `Every ${DAYS[s.weekday]}`} at ${s.time}`);
 const DAY_MS = 86_400_000;
 /** A file as the last two parts of its path: enough to recognise it, without the folders above. */
@@ -561,8 +562,8 @@ export class Remote {
         id: p.id, goal: short(p.goal, 200), state: p.state, project: this.nameOf(projectRoot(p.projectRoot)),
         done: p.steps.filter((s) => s.state === "done").length, total: p.steps.length, running: p.steps.filter((s) => s.state === "running").length,
       })),
-      schedules: [...(this.sources.schedules?.() ?? [])].sort((a, b) => Number(b.enabled) - Number(a.enabled) || (a.nextRunAt ?? Infinity) - (b.nextRunAt ?? Infinity)).slice(0, 8).map((s) => ({
-        id: s.id, name: short(s.name, 120), when: rhythm(s), project: this.nameOf(projectRoot(s.cwd), s.cwd), enabled: s.enabled, nextRunAt: s.enabled ? s.nextRunAt : undefined, lastRunAt: s.lastRunAt,
+      schedules: [...(this.sources.schedules?.() ?? [])].sort((a, b) => Number(b.enabled) - Number(a.enabled) || (a.nextRunAt || Infinity) - (b.nextRunAt || Infinity)).slice(0, 8).map((s) => ({
+        id: s.id, name: short(s.name, 120), when: rhythm(s), project: this.nameOf(projectRoot(s.cwd), s.cwd), enabled: s.enabled, nextRunAt: s.enabled ? s.nextRunAt || undefined : undefined, lastRunAt: s.lastRunAt,
       })),
       today: this.today(),
       alerts: this.sources.alerts().slice(-6).reverse().map((a) => ({ title: short(a.title, 160), body: short(a.body, 300), at: a.at, kind: a.kind })),
@@ -801,7 +802,7 @@ export class Remote {
           })),
         schedules: (this.sources.schedules?.() ?? []).map((s) => ({
           id: s.id, name: s.name, enabled: s.enabled, when: rhythm(s), project: this.nameOf(projectRoot(s.cwd), s.cwd),
-          nextRunAt: s.nextRunAt, lastRunAt: s.lastRunAt, lastNote: s.lastNote,
+          nextRunAt: s.nextRunAt || undefined, lastRunAt: s.lastRunAt, lastNote: s.lastNote,
         })),
         // toolchain: installed and newest versions of the agents' software, read only (Update all is the one action)
         versions: ((snapshot) => snapshot && { auto: snapshot.auto, checkedAt: snapshot.checkedAt, tools: snapshot.tools.filter((t) => t.state !== "not-installed").map((t) => ({ id: t.id, label: t.label, current: t.current, latest: t.latest, state: t.state, detail: t.state === "waiting" || t.state === "failed" ? short(t.detail, 200) : undefined })) })(this.sources.toolchain?.()),

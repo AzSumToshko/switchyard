@@ -25,6 +25,8 @@ export interface ToolDef {
   schema: Record<string, z.ZodTypeAny>;
   /** How much the tool can change. Default "act". */
   risk?: Risk;
+  /** For a tool whose actions differ in risk (reading a sheet, writing to it): the risk of one call. `risk` is then the highest. */
+  riskFor?(args: Record<string, unknown>): Risk;
   /** The longest a call may take, in seconds; calls that wait say so here. */
   maxSeconds?: number;
   run(box: Toolbox, caller: Caller, args: any): Promise<ToolResult> | ToolResult;
@@ -54,4 +56,5 @@ export interface ToolArea {
   view?(box: Toolbox): unknown;
 }
 
-export const riskOf = (tool: Pick<ToolDef, "risk">): Risk => tool.risk ?? "act";
+/** How risky a tool is, or, with the call's arguments, how risky that one call is. */
+export const riskOf = (tool: Pick<ToolDef, "risk" | "riskFor">, args?: Record<string, unknown>): Risk => (args && tool.riskFor ? tool.riskFor(args) : tool.risk ?? "act");

@@ -262,7 +262,7 @@ function mapModel() {
   }
   // What is about to start by itself.
   for (const schedule of mapView.schedules) {
-    if (!schedule.enabled || schedule.nextRunAt - now > 86_400_000) continue;
+    if (!schedule.enabled || schedule.trigger || schedule.nextRunAt - now > 86_400_000) continue;
     const cwd = pathKey(schedule.cwd);
     const home = [...projects.values()].find((project) => cwd === project.key || cwd.startsWith(`${project.key}\\`) || cwd.startsWith(`${project.key}/`)) ?? projectOfPath(schedule.cwd);
     const id = `sched:${schedule.id}`;
