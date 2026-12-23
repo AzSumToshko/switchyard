@@ -3,6 +3,7 @@
 // about to run out). Used by dev/ui-dev.ts when DEMO=1.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { demoLog } from "./demo-pages";
 
 const minutes = (n: number) => n * 60_000;
 const seconds = (n: number) => n * 1000;
@@ -25,7 +26,7 @@ export function demoState(real: any): any {
     alerts: [],
     tasks: [
       task("d1", "Add CSV export to invoices", "claude", "needs_approval", api, "billing-api", 14, { kind: "backend", filesChanged: ["src/routes/invoices.ts", "src/export/csv.ts"], usage: { totalTokens: 184_000 },
-        permission: { toolCall: { title: "Run: bun test invoices" }, options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }, { optionId: "deny", name: "Deny", kind: "reject_once" }] } }),
+        pendingPermission: { id: "d1.1", title: "Run the invoice tests", detail: "bun test invoices --timeout 60000", options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }, { optionId: "deny", name: "Deny", kind: "reject_once" }] } }),
       task("d2", "Export button on the invoices page", "codex", "running", web, "storefront", 9, { kind: "ui", filesChanged: ["src/pages/Invoices.tsx"], usage: { totalTokens: 96_000 },
         waits: [{ id: "call_t1", kind: "test", label: "bun test src/pages", detail: "bun test src/pages --coverage", since: now - seconds(134) }] }),
       task("d3", "Review the export button", "claude", "running", web, "storefront", 3, { reviewOf: "d2", parentId: "d2", usage: { totalTokens: 31_000 } }),
@@ -430,7 +431,7 @@ export function demoTaskApi(path: string, search: URLSearchParams): unknown {
   const detail = path.match(/^\/api\/tasks\/([\w-]+)$/);
   if (detail) {
     const task = tasks.find((t) => t.id === detail[1]);
-    return task && { ...task, log: [], changes: [], output: "" };
+    return task && { ...task, log: demoLog(task), changes: [], output: "" };
   }
   const report = path.match(/^\/api\/tasks\/([\w-]+)\/report(?:\/(\w+))?$/);
   if (!report) return undefined;

@@ -30,7 +30,20 @@ export interface RoutingStats {
   suggestions: Suggestion[];
   /** How many tasks the numbers are based on. */
   sample: number;
+  /** The last year, day by day, oldest first. Days without a task are left out. */
+  days: DayCount[];
 }
+
+/** The tasks that were started on one day, however they ended. Reviews are left out: they are part of the task they judge. */
+export interface DayCount {
+  /** Local date, YYYY-MM-DD. */
+  date: string;
+  tasks: number;
+  failed: number;
+}
+
+/** A year of whole weeks, which is what the calendar on the Usage page shows. */
+const DAYS_BACK = 53 * 7;
 
 /** A sample this small cannot support a recommendation. */
 const MIN_TASKS = 4;
@@ -46,6 +59,24 @@ const median = (values: number[]) => {
 /** A task counts as clean when its first attempt stood: no failed check, no fix round, no follow-up, and it finished. */
 export function isClean(task: Pick<Task, "status" | "firstCheck" | "pipeline" | "turns">): boolean {
   return task.status === "done" && task.firstCheck !== "failed" && (task.pipeline?.round ?? 0) === 0 && task.turns <= 1;
+}
+
+export function tasksPerDay(tasks: Pick<Task, "createdAt" | "startedAt" | "status" | "reviewOf">[], now = Date.now()): DayCount[] {
+  const from = new Date(now);
+  from.setHours(0, 0, 0, 0);
+  from.setDate(from.getDate() - DAYS_BACK + 1);
+  const days = new Map<string, DayCount>();
+  for (const task of tasks) {
+    const time = task.startedAt ?? task.createdAt;
+    if (task.reviewOf || !(time >= from.getTime() && time <= now)) continue;
+    const at = new Date(time);
+    const date = `${at.getFullYear()}-${String(at.getMonth() + 1).padStart(2, "0")}-${String(at.getDate()).padStart(2, "0")}`;
+    const day = days.get(date) ?? { date, tasks: 0, failed: 0 };
+    day.tasks++;
+    if (task.status === "failed") day.failed++;
+    days.set(date, day);
+  }
+  return [...days.values()].sort((a, b) => a.date.localeCompare(b.date));
 }
 
 export function routingStats(tasks: Task[], config: Config): RoutingStats {
@@ -87,7 +118,7 @@ export function routingStats(tasks: Task[], config: Config): RoutingStats {
       text: `${label(best.agent)} got ${best.clean} of ${best.tasks} ${kind} tasks right the first time; ${label(current)}, which gets them now, got ${own.clean} of ${own.tasks}.`,
     });
   }
-  return { cells, suggestions, sample };
+  return { cells, suggestions, sample, days: tasksPerDay(tasks) };
 }
 
 /** The config with `kind` moved to `to`: first in its list, and removed from the others. */

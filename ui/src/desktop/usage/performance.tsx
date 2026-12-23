@@ -8,15 +8,15 @@ import { bridge } from "../../lib/bridge";
 import { agentName, cap, formatDuration, formatTokens } from "../../lib/format";
 import { createStore, useStore } from "../../lib/store";
 
-interface Cell { agent: string; kind: string; tasks: number; clean: number; failed: number; medianMs: number; medianTokens: number }
-interface Suggestion { kind: string; from: string; to: string; text: string }
-interface RoutingStats { cells: Cell[]; suggestions: Suggestion[]; sample: number }
+import type { RoutingStats } from "../../../../src/stats";
 
-// Kept between visits to the page, as the old code kept it in globals.
-const held = createStore({ stats: null as RoutingStats | null });
+// Kept between visits to the page, as the old code kept it in globals. The calendar of tasks
+// (UsagePage.tsx) reads the same answer.
+export const statsStore = createStore({ stats: null as RoutingStats | null });
+const held = statsStore;
 let routingStatsAt = 0;
 
-function loadStats(): void {
+export function loadStats(): void {
   if (Date.now() - routingStatsAt <= 30_000) return;
   routingStatsAt = Date.now();
   bridge.get<RoutingStats>("/stats").then((result) => {

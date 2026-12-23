@@ -19,6 +19,11 @@ export interface LogEntry {
   from?: "check" | "review" | "loop" | "resume";
   /** For a command the agent runs: the whole command, so what a task is waiting on can be named. */
   detail?: string;
+  /** For a step: its kind as the agent names it ("read", "edit", "execute"), what it was called with (JSON), what came back, both cut short, and when it ended (src/toolstep.ts). */
+  kind?: string;
+  args?: string;
+  result?: string;
+  endedAt?: number;
 }
 
 export interface PendingPermission {

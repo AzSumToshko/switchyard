@@ -1,6 +1,7 @@
 // "Where it went" on the Usage page: the last 7 days of tokens by day and by project, read by
 // the daemon from the agents' own session logs.
 import { useEffect, useMemo } from "react";
+import { DayBars } from "../../components/kit/DayBars";
 import { bridge } from "../../lib/bridge";
 import { formatAgo, formatTokens } from "../../lib/format";
 import { createStore, useNow, useStore } from "../../lib/store";
@@ -60,7 +61,6 @@ export function InsightsSection({ beat }: { beat: string }) {
   }
   if (!insights?.scannedAt) return <section>{head}<div className="skeleton padding-0">{[80, 60, 70].map((w) => <i key={w} style={{ width: `${w}%` }} />)}</div></section>;
 
-  const dayMax = Math.max(1, ...insights.days.map((d) => total(d.claude) + total(d.codex)));
   const projects = insights.projects.filter((p) => total(p.claude) + total(p.codex) > 0).slice(0, 12);
   const projectMax = Math.max(1, ...projects.map((p) => total(p.claude) + total(p.codex)));
   const all = insights.projects.reduce((n, p) => n + total(p.claude) + total(p.codex), 0) || 1;
@@ -68,22 +68,13 @@ export function InsightsSection({ beat }: { beat: string }) {
     <section>{head}
       <div className="table-box padding-16px-16px-12px">
         <div className="legend margin-bottom-10px"><span><i className="sw claude" />Claude</span><span><i className="sw codex" />Codex</span><span className="grow" /><span>Tokens per day</span></div>
-        <div className="days">
-          {insights.days.map((day) => {
-            const date = new Date(`${day.date}T12:00:00`);
-            const sum = total(day.claude) + total(day.codex);
-            return (
-              <div key={day.date} className="day" title={`${date.toLocaleDateString([], { weekday: "long", month: "short", day: "numeric" })}\nClaude ${formatTokens(total(day.claude)) || 0} · Codex ${formatTokens(total(day.codex)) || 0}`}>
-                <div className="day-bar">
-                  <i className="codex" style={{ height: `${(total(day.codex) / dayMax) * 100}%` }} />
-                  <i className="claude" style={{ height: `${(total(day.claude) / dayMax) * 100}%` }} />
-                </div>
-                <div className="num">{sum ? formatTokens(sum) : "–"}</div>
-                <div className="faint">{date.toLocaleDateString([], { weekday: "short" })}</div>
-              </div>
-            );
-          })}
-        </div>
+        <DayBars label="Tokens per day" format={(n) => formatTokens(n) || "0"} bars={insights.days.map((day) => {
+          const date = new Date(`${day.date}T12:00:00`);
+          return {
+            key: day.date, label: date.toLocaleDateString([], { weekday: "long", month: "short", day: "numeric" }), short: date.toLocaleDateString([], { weekday: "short" }),
+            parts: [{ id: "codex", label: "Codex", value: total(day.codex) }, { id: "claude", label: "Claude", value: total(day.claude) }],
+          };
+        })} />
       </div>
       <div className="table-box margin-top-14px"><table>
         <thead><tr><th>Project</th><th className="width-34pct">Share</th><th className="r">Claude</th><th className="r">Codex</th><th className="r">Turns</th><th className="r">Last active</th></tr></thead>
