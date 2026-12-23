@@ -145,3 +145,17 @@ tests start hidden programs of their own and end them; they are skipped without 
 - `SWITCHYARD_LIVE_VOICE=1`: Windows speaks one sentence.
 - `SWITCHYARD_LIVE_OFFICE=1`: one Outlook draft is made and deleted again, and folders, mail and
   calendar are read. Only while Outlook is not running. Nothing is ever sent.
+
+## What the interface needs (for the React panels on `ade`)
+
+The old interface (`app/ui`) got only what keeps it from showing wrong times: a schedule with a
+trigger is described in words, says "Waiting for it to happen" instead of a next run, keeps its
+trigger when edited, and is not drawn on the map as about to start. The panels still to be built:
+
+- Schedules: a choice between "at a time" and "when something happens", with a form for each
+  trigger type above; for a webhook, the full address with a copy button and a "new secret" button
+  (save with `"secret": ""`); `lastNote` shown as why the last event started nothing.
+- Settings or the machine panel: the profile (`GET profile`, its `text` is ready to show), a refresh
+  button (`POST profile/refresh`, about 15 s), and an editor for the notes (`GET`/`POST notes`).
+- The toolbox view: from `areas.extras`, whether voice is there (`voice.problem` says why not), an
+  agent speaking right now (`voice.speaking`), which Office programs were found, the profile's age.

@@ -76,8 +76,10 @@ describe.if(Boolean(installed.excel))("Excel", () => {
       // The way the tools work for real: a helper that starts nothing and finds the Excel that runs.
       const attached = new Office();
       try {
-        const got = await attached.excel(caller, { action: "read_range", workbook: path, range: "A2:B2" });
-        if (got) expect(got.text).toEndWith("Ana\t12.5");
+        // The first sheet, by the name this Excel gives it in its own language: the new one is in front now.
+        const first = open.text.match(/Sheets: ([^(;]+?) \(/)![1]!;
+        const got = await attached.excel(caller, { action: "read_range", workbook: path, sheet: first, range: "A2:B2" });
+        expect(got.text).toEndWith("Ana\t12.5");
       } finally {
         attached.helper.stop();
       }
