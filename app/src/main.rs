@@ -15,6 +15,7 @@ use tauri_plugin_autostart::ManagerExt as _;
 use tauri_plugin_notification::NotificationExt as _;
 use tauri_plugin_window_state::{StateFlags, WindowExt as _};
 
+mod jarvis_window;
 mod terminal;
 
 /// The daemon's entry point, relative to this crate.
@@ -941,11 +942,12 @@ fn main() {
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
-        .plugin(tauri_plugin_window_state::Builder::default().with_denylist(&["popup", "gauge"]).skip_initial_state("main").build())
+        .plugin(tauri_plugin_window_state::Builder::default().with_denylist(&["popup", "gauge", jarvis_window::WINDOW]).skip_initial_state("main").build())
         .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, Some(vec!["--silent"])))
         .manage(AppState::default())
         .manage(terminal::Terminals::default())
         .invoke_handler(tauri::generate_handler![api, open_main, hide_popup, autostart_get, autostart_set, open_folder, update_check, update_install, gauge_get, gauge_set, gauge_resize, open_in_editor,
+            jarvis_window::jarvis_window_get, jarvis_window::jarvis_window_set, jarvis_window::jarvis_window_areas,
             terminal::terminal_resume, terminal::terminal_shell, terminal::terminal_write, terminal::terminal_resize, terminal::terminal_close,
             terminal::terminal_list, terminal::terminal_snapshot, terminal::terminal_tools, terminal::terminal_window_close, terminal::terminal_external])
         .on_window_event(|window, event| {
@@ -995,6 +997,7 @@ fn main() {
             register_toast_identity(app.handle());
             build_tray(app.handle())?;
             apply_gauge(app.handle());
+            jarvis_window::apply(app.handle());
             #[cfg(windows)]
             keep_gauge_off_main(app.handle().clone());
             watch(app.handle().clone());

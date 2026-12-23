@@ -895,7 +895,8 @@ function serve(): void {
           if (path === "/power/fix" && post) return json(await power.fix());
           // ---- end of sleep and wake ----
           // ---- Jarvis (voice) ----
-          if (path === "/voice" && !post) return json(jarvis.status());
+          // With ?since=<rev> the answer waits for the next change (avatar), so a reader need not ask again and again.
+          if (path === "/voice" && !post) return json(url.searchParams.has("since") ? await jarvis.statusAfter(Number(url.searchParams.get("since"))) : jarvis.status());
           if (path === "/voice/mics" && !post) return json(await jarvis.mics());
           if (path.startsWith("/voice/") && post) return json(await voiceRoute(path, body));
           // ---- end Jarvis (voice) ----

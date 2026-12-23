@@ -4,7 +4,7 @@ Listens to the microphone, finds speech with Silero VAD, looks for the wake word
 said, turns the command that follows into text with Whisper (on the GPU when there is one) and
 speaks replies. It talks to the daemon with one JSON object per line:
 
-  stdout (events)  ready, listening, wake, partial, final {text, lang}, speaking, spoken,
+  stdout (events)  ready, listening, wake, partial, final {text, lang}, speaking, loudness, spoken,
                    muted, unmuted, progress, mics, error, log
   stdin (commands) mute, unmute, speak {text, lang, listen?}, ptt_start, ptt_stop, listen {seconds},
                    stop_speaking, shutdown
@@ -331,6 +331,31 @@ def script_language(text: str, fallback: str) -> str:
 # ---------------------------------------------------------------- speech out
 
 
+LOUDNESS_STEP_MS = 50
+
+
+def loudness(audio, rate: int) -> str:
+    """How loud each 50 ms of a reply is, as one digit from 0 to 9 a step, relative to its loudest
+    part. Worked out once from the finished audio, so it costs nothing while the reply plays."""
+    import numpy as np
+
+    mono = np.asarray(audio, dtype="float32")
+    if mono.ndim > 1:
+        mono = mono.mean(axis=1)
+    step = max(1, int(rate * LOUDNESS_STEP_MS / 1000))
+    # Five minutes at most; no reply is that long, and the daemon takes no more.
+    mono = mono[: step * 6000]
+    if not len(mono):
+        return "0"
+    padded = np.pad(mono, (0, -len(mono) % step)).reshape(-1, step)
+    rms = np.sqrt((padded**2).mean(axis=1))
+    top = float(rms.max())
+    if top < 1e-4:
+        return "0" * len(rms)
+    # The square root lifts the quieter syllables, as the ear does.
+    return "".join(str(int(round(9 * float(value)))) for value in np.sqrt(rms / top))
+
+
 class Voice:
     """Spoken replies. Piper's voices run here, offline; Edge's neural voices sound better but
     send the text to Microsoft, so they are used only when chosen. Windows' own voices are the
@@ -420,6 +445,11 @@ class Voice:
 
             sf.write(self.out_file, audio, rate)
             return
+        try:
+            # For the picture of Jarvis in the app, which moves with the voice.
+            emit("loudness", levels=loudness(audio, rate), step_ms=LOUDNESS_STEP_MS)
+        except Exception as err:  # noqa: BLE001 - a reply is spoken whether or not it can be drawn
+            log(f"loudness not known: {err}")
         sd.play(audio, rate)
         ends = time.monotonic() + len(audio) / rate + 0.2
         while time.monotonic() < ends:

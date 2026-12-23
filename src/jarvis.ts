@@ -20,6 +20,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { HOME, type VoiceConfig } from "./config";
+import { Signals } from "./jarvis-signals";
 import { guard, release } from "./procguard";
 import SERVICE from "../voice/jarvis_voice.py" with { type: "text" };
 import PYPROJECT from "../voice/pyproject.toml" with { type: "text" };
@@ -46,6 +47,7 @@ export type VoiceEvent =
   | { event: "final"; text: string; lang: string; ms: number; audio_ms: number }
   | { event: "heard"; text: string; lang: string }
   | { event: "speaking"; text: string }
+  | { event: "loudness"; levels: string; step_ms: number } // avatar
   | { event: "spoken"; engine: string }
   | { event: "muted" }
   | { event: "unmuted"; mic: string }
@@ -87,6 +89,9 @@ export function parseEvent(line: string): VoiceEvent | null {
       const lang = raw.lang === "bg" ? "bg" : "en";
       return raw.event === "final" ? { event: "final", text, lang, ms: num(raw.ms), audio_ms: num(raw.audio_ms) } : { event: "heard", text, lang };
     }
+    // avatar: how loud a reply will be, a digit for every step, so the picture of Jarvis moves with it.
+    case "loudness":
+      return typeof raw.levels === "string" && /^[0-9]{1,6000}$/.test(raw.levels) && num(raw.step_ms) >= 10 && num(raw.step_ms) <= 1000 ? { event: "loudness", levels: raw.levels, step_ms: num(raw.step_ms) } : null;
     case "spoken":
       return { event: "spoken", engine: str(raw.engine, 20) };
     case "muted":
@@ -803,6 +808,8 @@ export class Jarvis {
   private supervisor: Supervisor | undefined;
   private queue: Promise<void> = Promise.resolve();
   private speakingNow = false;
+  /** avatar: what the picture of Jarvis shows, and who waits to hear of a change (src/jarvis-signals.ts). */
+  private readonly signals = new Signals();
 
   constructor(private readonly deps: JarvisDeps) {}
 
@@ -810,8 +817,22 @@ export class Jarvis {
     return this.deps.config();
   }
 
+  /** avatar: the status as soon as it differs from the one numbered `seen`, or after a while as it is. */
+  async statusAfter(seen: number) {
+    await this.signals.changed(seen);
+    return this.status();
+  }
+
   /** Brings the service in line with the settings: started when enabled and installed, stopped otherwise. */
   async apply(): Promise<void> {
+    try {
+      await this.applySettings();
+    } finally {
+      this.signals.touch();
+    }
+  }
+
+  private async applySettings(): Promise<void> {
     const config = this.config;
     if (!config.enabled) {
       await this.supervisor?.stop();
@@ -837,6 +858,8 @@ export class Jarvis {
     this.supervisor = new Supervisor(spawn, (event) => this.onEvent(event), (code, again, inMs) => {
       this.mode = undefined;
       this.speakingNow = false;
+      this.signals.silent();
+      this.signals.touch();
       if (!this.config.enabled) return;
       const tail = this.supervisor?.errorTail.slice(-2).join(" ") ?? "";
       this.error = this.supervisor?.lastError ?? (code ? `The speech service stopped (code ${code}). ${tail}`.trim() : undefined);
@@ -887,6 +910,8 @@ export class Jarvis {
       restarts: this.supervisor?.restarts ?? 0,
       install: this.install,
       dir: VOICE_DIR,
+      rev: this.signals.rev, // avatar
+      signals: this.signals.read(), // avatar
     };
   }
 
@@ -895,6 +920,7 @@ export class Jarvis {
   setMuted(muted: boolean): boolean {
     this.muted = muted;
     if (this.state === "listening" || this.state === "muted" || this.state === "heard") this.state = muted ? "muted" : "listening";
+    this.signals.touch();
     return this.supervisor?.send({ cmd: muted ? "mute" : "unmute" }) ?? false;
   }
 
@@ -913,6 +939,7 @@ export class Jarvis {
     const pending = this.pending;
     if (!pending) return;
     this.pending = undefined;
+    this.signals.touch();
     await this.finishPending(pending, yes);
   }
 
@@ -938,6 +965,7 @@ export class Jarvis {
     await this.supervisor?.stop();
     this.supervisor = undefined;
     this.state = "installing";
+    this.signals.touch();
     await installVoice(this.config, this.install, (line) => this.deps.log?.(`voice install: ${line}`));
     this.error = this.install.state === "failed" ? this.install.message : undefined;
     await this.apply();
@@ -958,6 +986,7 @@ export class Jarvis {
         if (!this.speakingNow && this.state !== "thinking") this.state = event.mode === "wake" ? "listening" : "heard";
         break;
       case "wake":
+        this.signals.woke();
         this.state = "heard";
         this.partial = undefined;
         break;
@@ -971,10 +1000,15 @@ export class Jarvis {
         break;
       case "speaking":
         this.speakingNow = true;
+        this.signals.speaking(event.text);
         this.state = "speaking";
+        break;
+      case "loudness":
+        this.signals.loudness(event.levels, event.step_ms);
         break;
       case "spoken":
         this.speakingNow = false;
+        this.signals.silent();
         this.state = this.muted ? "muted" : "listening";
         break;
       case "muted":
@@ -986,10 +1020,12 @@ export class Jarvis {
         break;
       case "error":
         this.error = event.message;
+        this.signals.failed();
         this.deps.log?.(`voice: ${event.message}`);
         if (event.fatal) this.state = "failed";
         break;
     }
+    this.signals.touch();
   }
 
   private enqueue(text: string, lang: Lang): Promise<void> {
@@ -1012,6 +1048,7 @@ export class Jarvis {
       // Anything else is a new command, and the question lapses.
     }
     this.state = "thinking";
+    this.signals.touch();
     const started = Date.now();
     let reply: BrainReply;
     const [state, profiles] = await Promise.all([
@@ -1022,12 +1059,13 @@ export class Jarvis {
     try {
       reply = await (this.deps.ask ?? askClaude)(this.prompt(text, lang, state, projects), SYSTEM_PROMPTS[lang], this.config.brain_model);
     } catch (err) {
+      this.signals.failed();
       return this.respond(text, `${t.brainDown}${(err as Error).message}`, lang);
     }
     const brainMs = Date.now() - started;
     let result: ActionResult;
     try {
-      result = await routeAction(reply, lang, this.deps.call, projects, false, this.config.confirm_tasks);
+      result = await routeAction(reply, lang, this.signals.watch(reply.action, this.deps.call), projects, false, this.config.confirm_tasks);
     } catch (err) {
       result = { say: `${t.failed}${(err as Error).message}`, replace: true };
     }
@@ -1050,7 +1088,7 @@ export class Jarvis {
     if (!yes) return this.respond(heard, t.cancelled!, pending.lang);
     let result: ActionResult;
     try {
-      result = await routeAction(pending.reply, pending.lang, this.deps.call, pending.projects ?? [], true);
+      result = await routeAction(pending.reply, pending.lang, this.signals.watch(pending.reply.action, this.deps.call), pending.projects ?? [], true);
     } catch (err) {
       result = { say: `${t.failed}${(err as Error).message}`, replace: true };
     }
@@ -1069,6 +1107,7 @@ export class Jarvis {
     this.reply = { text, lang, at: Date.now(), action, brainMs };
     this.history = [...this.history, { at: Date.now(), heard, lang, reply: text, action }].slice(-6);
     if (this.state === "thinking") this.state = this.muted ? "muted" : "listening";
+    this.signals.touch();
     this.deps.notify?.("Jarvis", text);
     // A question waits longer for its answer than an ordinary follow-up does.
     this.supervisor?.send({ cmd: "speak", text, lang, ...(listenSeconds ? { listen: listenSeconds } : {}) });
