@@ -881,7 +881,10 @@ function serve(): void {
   };
 
   // ---- the editor (src/ide) ----
-  const ide = new IdeService(() => hub.getProjects().map((project) => ({ path: project.path, name: project.name })));
+  const ide = new IdeService(() => hub.getProjects().map((project) => ({ path: project.path, name: project.name })), {
+    // A commit message for the Git panel is written by the helper agent, as a task's commit message is (Hub.commitMessage).
+    ask: (folder, prompt, signal) => hub.oneShot(hub.getConfig().utility_agent, folder, prompt, { signal }),
+  });
   // ---- end of the editor ----
 
   let server: ReturnType<typeof Bun.serve>;

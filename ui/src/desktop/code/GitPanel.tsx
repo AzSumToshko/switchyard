@@ -13,7 +13,7 @@ import { code, useCode } from "./state";
 import { currentRoot, openDiff, openFile, refreshGit } from "./workbench";
 
 // The message being written and the repository being looked at survive a change of panel.
-const panel = createStore<{ root: string | null; messages: Record<string, string>; busy: string | null; log: boolean }>({ root: null, messages: {}, busy: null, log: false });
+const panel = createStore<{ root: string | null; messages: Record<string, string>; busy: string | null; log: boolean; /** The repository an agent is writing the commit message for. */ writing: string | null }>({ root: null, messages: {}, busy: null, log: false, writing: null });
 
 const LETTER: Record<string, string> = { M: "M", A: "A", D: "D", R: "R", "?": "U", U: "!", C: "C", T: "T" };
 const WORD: Record<string, string> = { M: "Modified", A: "Added", D: "Deleted", R: "Renamed", "?": "New, not in git yet", U: "Conflict", C: "Copied", T: "Type changed" };
@@ -29,6 +29,33 @@ async function act(root: string, name: string, run: () => Promise<GitStatus>, do
   panel.set({ busy: null });
   if (status) apply(root, status);
   return Boolean(status);
+}
+
+// Which asking for a commit message is the current one: an answer to an earlier one, stopped or asked again, is dropped.
+let asked = 0;
+
+/**
+ * Has an agent write the commit message for what is staged (for every change, when nothing is)
+ * and puts it in the box. Nothing is committed. Pressed again while it writes, it stops.
+ */
+async function writeMessage(root: string): Promise<void> {
+  const mine = ++asked;
+  const before = panel.get().writing;
+  // One at a time: the one being written (for this repository or another) is stopped, not left running unseen.
+  if (before) void ide.gitMessageStop(before).catch(() => {});
+  if (before === root) { panel.set({ writing: null }); return; }
+  panel.set({ writing: root });
+  try {
+    const written = await ide.gitMessage(root);
+    if (mine !== asked) return;
+    if (typeof written?.message !== "string" || !written.message.trim()) throw new Error("The agent answered with nothing.");
+    panel.set({ messages: { ...panel.get().messages, [root]: written.message } });
+    if (written.cut) toast("The change is long: the message was written from its first part. Read it before you commit.");
+  } catch (err) {
+    if (mine === asked) toast(String((err as Error)?.message ?? err), "error");
+  } finally {
+    if (mine === asked) panel.set({ writing: null });
+  }
 }
 
 function FileRow({ root, status, file, staged }: { root: string; status: GitStatus; file: GitFile; staged: boolean }) {
@@ -97,6 +124,7 @@ export function GitPanel() {
   const changes = status.files.filter((file) => file.index === "?" || file.worktree !== ".");
   const message = state.messages[root] ?? "";
   const busy = state.busy !== null;
+  const writing = state.writing === root;
   const commit = async () => {
     if (!message.trim()) { toast("Write what the commit is about first."); return; }
     // With nothing staged, everything that changed goes into the commit, as in Zed.
@@ -124,9 +152,16 @@ export function GitPanel() {
           <IconButton icon="download" label="Pull" className="quiet small" disabled={busy} onClick={sync("pull")} />
           <IconButton icon="arrowUp" label="Push" className="quiet small" disabled={busy} onClick={sync("push")} />
         </div>
-        <textarea className="git-message" value={message} placeholder="What this commit does" aria-label="Commit message" rows={3} spellCheck
-          onChange={(event) => panel.set({ messages: { ...state.messages, [root]: event.target.value } })}
-          onKeyDown={(event) => { if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) { event.preventDefault(); void commit(); } }} />
+        <div className="git-message-row">
+          <textarea className="git-message" value={message} placeholder="What this commit does" aria-label="Commit message" rows={3} spellCheck
+            onChange={(event) => panel.set({ messages: { ...state.messages, [root]: event.target.value } })}
+            onKeyDown={(event) => { if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) { event.preventDefault(); void commit(); } }} />
+          <button className="small quiet icon-button" disabled={!writing && (busy || (!staged.length && !changes.length))} onClick={() => void writeMessage(root)}
+            aria-label={writing ? "Stop writing the message" : "Write the message"}
+            title={writing ? "An agent is writing the message. Click to stop it." : `Write the message: an agent reads ${staged.length ? "what is staged" : "the changes"} and puts a commit message in the box. Nothing is committed.`}>
+            {writing ? <span className="spinner" /> : <Icon name="spark" />}
+          </button>
+        </div>
         <button className="primary" disabled={busy || (!staged.length && !changes.length)} title="Ctrl+Enter" onClick={() => void commit()}>
           {state.busy === "commit" ? <span className="spinner" /> : <Icon name="commit" />}{staged.length ? `Commit ${staged.length} staged` : changes.length ? "Commit all" : "Nothing to commit"}
         </button>

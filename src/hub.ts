@@ -1044,15 +1044,16 @@ export class Hub {
   /**
    * Asks an agent one question and returns its answer. Used for small helper jobs such as
    * writing a commit message; it is not listed as a task and the agent is closed afterwards.
+   * `signal` stops it early (the user no longer wants the answer): the agent is closed and the call fails.
    */
-  async oneShot(agentId: string, cwd: string, prompt: string, options: { timeoutMs?: number; thorough?: boolean } = {}): Promise<string> {
+  async oneShot(agentId: string, cwd: string, prompt: string, options: { timeoutMs?: number; thorough?: boolean; signal?: AbortSignal } = {}): Promise<string> {
     const agent = this.config.agents[agentId];
     if (!agent) throw new RoutingError(`Unknown agent "${agentId}".`);
     const launch = agentLaunch(this.config, agentId, agent);
     if ("error" in launch) throw new RoutingError(launch.error);
     let text = "";
     const worker = await Worker.start({
-      launch, cwd, mcpServers: [],
+      launch, cwd, mcpServers: [], signal: options.signal,
       // A quick helper job needs no deep reasoning; a thorough one (planning) keeps the agent's usual effort.
       options: options.thorough ? agent.options : { ...agent.options, effort: "low", reasoning_effort: "low" },
       handlers: {
@@ -1065,14 +1066,21 @@ export class Hub {
         onExit: () => {},
       },
     });
+    let stopped: (() => void) | undefined;
     try {
       let timer: ReturnType<typeof setTimeout>;
       await Promise.race([
         worker.prompt(prompt),
         new Promise((_, reject) => (timer = setTimeout(() => reject(new Error("The agent took too long to answer.")), options.timeoutMs ?? ONE_SHOT_TIMEOUT_MS))),
+        new Promise((_, reject) => {
+          stopped = () => reject(new Error("Stopped."));
+          if (options.signal?.aborted) stopped();
+          else options.signal?.addEventListener("abort", stopped, { once: true });
+        }),
       ]).finally(() => clearTimeout(timer));
       return text.trim();
     } finally {
+      if (stopped) options.signal?.removeEventListener("abort", stopped);
       worker.close();
     }
   }

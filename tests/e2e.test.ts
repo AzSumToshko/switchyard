@@ -100,6 +100,20 @@ describe("tasks", () => {
     expect((await finished(task)).status).toBe("cancelled");
   });
 
+  test("a helper job gives the agent's answer, and one that is stopped ends at once", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "switchyard-e2e-"));
+    expect(await hub.oneShot("alpha", dir, "FAKE say Fix the cart total")).toBe("Fix the cart total");
+    // Stopped while the agent is at work: the call fails there and then, not when the agent would have finished.
+    const stop = new AbortController();
+    const began = Date.now();
+    const asked = hub.oneShot("alpha", dir, "FAKE sleep 60000\nFAKE say Too late", { signal: stop.signal }).then((answer) => `answered: ${answer}`, (err: Error) => err.message);
+    setTimeout(() => stop.abort(), 2500);
+    expect(await asked).toMatch(/^Stopped/);
+    expect(Date.now() - began).toBeLessThan(30_000);
+    // One that was stopped before it was asked never starts an agent.
+    await expect(hub.oneShot("alpha", dir, "FAKE say Never", { signal: stop.signal })).rejects.toThrow(/^Stopped/);
+  });
+
   test("an agent set to ask waits for the answer", async () => {
     const dir = mkdtempSync(join(tmpdir(), "switchyard-e2e-"));
     const task = hub.create({ prompt: "FAKE ask Delete the cache", cwd: dir, manager: "you", agent: "careful" });

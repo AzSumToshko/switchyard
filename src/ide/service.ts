@@ -5,6 +5,7 @@
 // files wherever the person opened a folder, so the daemon's token alone, which an agent can
 // read, must not be enough to call them.
 import { existsSync } from "node:fs";
+import { cleanMessage, commitPrompt, type WrittenMessage } from "./commitmessage";
 import { Files } from "./files";
 import { Finder } from "./finder";
 import { Git } from "./git";
@@ -29,6 +30,12 @@ const MAX_WAIT_MS = 20_000;
 /** How many files one agent may put in front of the user in a minute. */
 const MAX_SHOWN_A_MINUTE = 6;
 
+/**
+ * Gets a short text from an agent: the daemon's helper for small jobs (Hub.oneShot), handed in
+ * so that this folder does not reach for the hub. `folder` is where the agent runs; `stop` ends it.
+ */
+export type AskAgent = (folder: string, prompt: string, stop: AbortSignal) => Promise<string>;
+
 export class IdeService {
   readonly workspace: Workspace;
   readonly files: Files;
@@ -39,8 +46,13 @@ export class IdeService {
   readonly watcher = new Watcher();
   readonly languages: ExtensionLanguages;
 
-  /** `projects` are the folders known from Settings, offered when a folder is to be opened. */
-  constructor(private readonly projects: () => { path: string; name: string }[] = () => [], options: { statePath?: string; extensionsDir?: string; ripgrep?: boolean } = {}) {
+  private readonly ask: AskAgent | undefined;
+  /** The commit messages being written, by folder, so that one can be stopped and a second asking replaces the first. */
+  private writing = new Map<string, AbortController>();
+
+  /** `projects` are the folders known from Settings, offered when a folder is to be opened. `ask` writes commit messages; without it that is refused. */
+  constructor(private readonly projects: () => { path: string; name: string }[] = () => [], options: { statePath?: string; extensionsDir?: string; ripgrep?: boolean; ask?: AskAgent } = {}) {
+    this.ask = options.ask;
     this.workspace = new Workspace(options.statePath);
     this.files = new Files(this.workspace);
     this.search = new Search(this.workspace, this.finder, options.ripgrep !== false);
@@ -85,6 +97,40 @@ export class IdeService {
       recent: this.workspace.recentFolders().filter((path) => existsSync(path)).slice(0, 12),
       projects: this.projects().filter((project) => !open.has(project.path.toLowerCase())),
     };
+  }
+
+  /**
+   * Has an agent write the commit message for what is staged in an open folder (for every change,
+   * when nothing is staged). Nothing is committed and nothing in the folder is changed: the text
+   * comes back for the commit box. The folder is checked before anything is read or anyone is asked.
+   */
+  private async writeMessage(body: { root?: unknown }): Promise<WrittenMessage> {
+    const change = await this.git.pending(body?.root);
+    if (!change.diff.trim() && !change.fresh.length) throw new IdeError("There is nothing to commit.");
+    if (!this.ask) throw new IdeError("No agent is set up to write it.", 503);
+    this.writing.get(change.root)?.abort();
+    const stop = new AbortController();
+    this.writing.set(change.root, stop);
+    try {
+      const message = cleanMessage(await this.ask(change.root, commitPrompt(change), stop.signal));
+      if (stop.signal.aborted) throw new IdeError("Stopped.", 409);
+      if (!message) throw new IdeError("The agent answered with nothing.", 502);
+      return { message, staged: change.staged, cut: change.diffLength > change.diff.length };
+    } catch (err) {
+      // Stopped on purpose: however the agent's ending shows up, that is the reason to give.
+      if (stop.signal.aborted) throw new IdeError("Stopped.", 409);
+      if (err instanceof IdeError) throw err;
+      throw new IdeError(`The message was not written: ${(err as Error)?.message ?? String(err)}`, 502);
+    } finally {
+      if (this.writing.get(change.root) === stop) this.writing.delete(change.root);
+    }
+  }
+
+  /** Stops the writing of a folder's commit message, if one is being written. */
+  private stopMessage(body: { root?: unknown }): { stopped: boolean } {
+    const stop = this.writing.get(this.workspace.root(body?.root));
+    stop?.abort();
+    return { stopped: Boolean(stop) };
   }
 
   private setRoots(paths: unknown) {
@@ -135,6 +181,8 @@ export class IdeService {
     if (path === "/git/commit" && post) return this.git.commit(body);
     if (path === "/git/switch" && post) return this.git.switchTo(body);
     if (path === "/git/sync" && post) return this.git.sync(body);
+    if (path === "/git/message" && post) return this.writeMessage(body);
+    if (path === "/git/message/cancel" && post) return this.stopMessage(body);
 
     if (path === "/lsp/servers" && get) return this.servers.list(query.get("language") || undefined);
     if (path === "/lsp/open" && post) return this.servers.open(body);
@@ -152,6 +200,7 @@ export class IdeService {
   }
 
   stop(): void {
+    for (const stop of this.writing.values()) stop.abort();
     this.watcher.stop();
     this.servers.stop();
   }
