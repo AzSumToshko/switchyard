@@ -13,6 +13,7 @@ import { extname, join, relative } from "node:path";
 import { TASK_DIR, HOME } from "./config";
 import type { Hub } from "./hub";
 import { canCapturePages, capturePage, imageDir, inside, previewTarget, shotPath, IMAGE_TYPES } from "./shots";
+import { actionLine, type Action } from "./actionlog"; // policy
 import { readJson, writeJson, writeText } from "./store";
 import type { Task } from "./types";
 import { worktreeDiff } from "./worktree";
@@ -140,6 +141,8 @@ export interface Report {
   cause?: string;
   /** Anything left unfinished, risky or worth a second look. */
   open?: string[];
+  /** policy: what the task did on the computer with Switchyard's tools, and what it was refused (src/actionlog.ts). */
+  actions?: { at: number; what: string; ok: boolean; note?: string }[];
   /** For a deploy or release: what went where, and how to see it is live. */
   deploy?: DeployFacts;
   /** The commands that shipped, pushed or served something. */
@@ -843,6 +846,7 @@ ${report.finalMessage ? `<h2>The agent's own summary</h2><section class="own">${
 <section><dl>${facts}</dl></section>
 ${report.helpers?.length ? `<h2>Helpers</h2><section><ul>${report.helpers.map((h) => `<li><b>${e(h.title)}</b> <span class="meta">${e(h.status)}</span><br>${e(h.headline)}</li>`).join("")}</ul></section>` : ""}
 ${report.commands?.length ? `<h2>Deploy, release and push commands</h2><section><ul class="tests">${report.commands.map((c) => `<li class="${c.outcome}"><code>${e(c.command)}</code>: ${c.outcome}</li>`).join("")}</ul></section>` : ""}
+${report.actions?.length ? `<h2>Computer actions</h2><section><ul class="tests">${report.actions.map((a) => `<li class="${a.ok ? "" : "failed"}"><time>${clock(a.at)}</time><code>${e(a.what)}</code>${a.note ? ` <span class="meta">${e(a.note)}</span>` : ""}</li>`).join("")}</ul></section>` : ""}
 ${report.files.length ? `<h2>Files changed</h2><section><ul>${report.files.map((f) => `<li>${e(f.path)} <span class="meta">${f.change} · +${f.added} −${f.removed}</span></li>`).join("")}</ul></section>` : ""}
 ${diff ? `<h2>Diff</h2><div class="diff">${diffHtml}</div>` : ""}
 ${report.tests.length ? `<h2>Tests the agent ran</h2><section><ul class="tests">${report.tests.map((t) => `<li class="${t.outcome}">${e(t.command)}: ${t.outcome}</li>`).join("")}</ul></section>` : ""}
@@ -897,6 +901,8 @@ export class Reports {
   shots: ShotTools | false;
   /** Told when a report made by itself (not asked for again) is done: the daemon sends its notification. */
   onReady: (report: Report, task: Task) => void = () => {};
+  /** policy: what a task did with Switchyard's tools, from the action log. Set by the daemon. */
+  actions: (task: Task) => Promise<Action[]> = async () => [];
 
   constructor(private hub: Hub, options: ReportOptions = {}) {
     this.summarize = options.summarize ?? ((prompt, task) => this.askAgent(prompt, task));
@@ -1457,6 +1463,10 @@ export class Reports {
       this.write(report, part, "summary.md", summaryMarkdown(report));
     });
 
+    // ---- policy: the "Computer actions" part, from the action log (the newest 200) ----
+    const done = await this.actions(task).catch(() => []);
+    report.actions = done.length ? done.slice(-200).map((action) => ({ at: action.at, what: actionLine(action), ok: action.ok, ...(action.ok ? {} : { note: cut(action.outcome ?? "refused", 200) }) })) : undefined;
+    // ---- end policy ----
     await this.part(report, "export", (part) => {
       this.write(report, part, "report.html", reportHtml(report, dir, diff, checkText, lines));
     });

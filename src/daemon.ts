@@ -34,6 +34,10 @@ import { TOOLS, ToolchainError, ToolchainService, type ToolId } from "./toolchai
 import { Toolbox } from "./toolbox/service";
 import { browserRoute } from "./toolbox/browser-routes";
 import { LINK_PATH, type LinkData } from "./toolbox/browser-user";
+// The tool permissions, the MCP servers handed to workers, the kill switch and the action log.
+import { McpHubError } from "./mcphub";
+import { PolicyError } from "./policy";
+import { PolicyService, editsOnly } from "./policygate";
 import { PLAYWRIGHT_MAP, ToolsetupError, toolsetup } from "./toolbox/install";
 // Agents of one project seeing each other, claiming files and talking (src/coord.ts), and the hooks that tell them.
 import { CoordError, Coordination, projectKey, type TaskInfo } from "./coord";
@@ -393,6 +397,9 @@ function serve(): void {
       return task ? taskWaits(task, (other) => hub.get(other)?.startedAt) : [];
     },
     reports,
+    // policy: a question about a tool a task wants to use, answered from the phone like a permission request
+    toolAsk: (id) => policy.taskAsk(id),
+    answerToolAsk: (askId, option) => policy.answerAsk(askId, option),
     // toolchain: the phone's compact Versions card
     toolchain: () => toolchain.snapshot(),
     updateAll: () => toolchain.update("all"),
@@ -423,6 +430,30 @@ function serve(): void {
   // Screenshots for reports are taken with the toolbox's browser, and a project's dev server started with its server tool.
   reports.shots = { camera: toolboxCamera(toolbox.browser), serve: toolbox.serve };
   // ---- end toolbox ----
+  // ---- policy (src/policygate.ts): what each agent may use, the kill switch, the action log ----
+  const policy = new PolicyService({
+    hub, toolbox,
+    notify: (title, body) => void alerts.add("agent", title, body),
+    log: (message) => console.error(`[${stamp()}] ${message}`),
+    identify: (tool, session, subagent) => coord.identify(tool, session, subagent),
+    folders: () => [...hub.getProjects().map((project) => project.path), ...hub.list().slice(-40).map((task) => task.projectRoot ?? task.worktree?.repo ?? task.cwd)],
+  });
+  hub.policy = policy;
+  reports.actions = (task) => policy.taskActions(task.id, task.createdAt);
+  // A question about a task's tool is an approval: the phone gets it with the buttons that answer it, and not a second time as an alert.
+  let phoneKnows = false;
+  const askBefore = toolbox.asks.onAsk;
+  toolbox.asks.onAsk = (ask) => {
+    if (!policy.isAsking || !ask.taskId) return askBefore(ask);
+    phoneKnows = true;
+    try {
+      alerts.add("agent", "An agent needs your approval", ask.question);
+    } finally {
+      phoneKnows = false;
+    }
+    void notify({ kind: "approval", title: "An agent needs your approval", body: ask.question, task: ask.from, taskId: ask.taskId, askId: ask.id });
+  };
+  // ---- end policy ----
   // Sessions started outside Switchyard get a report when a turn that changed files or shipped something ends (src/turnlog.ts).
   const turns = new TurnWatch({ onTurn: (agent, turn) => void reports.fromTurn(turnTask(agent, turn), turnOrigin(agent), turn.activity, { pictures: turn.pictures, helpers: turn.helpers }) });
   const watch = new LiveWatch(alerts, () => hub.getConfig().notify_outside);
@@ -615,7 +646,7 @@ function serve(): void {
   };
   plans.onEvent = (plan, text) => void notify({ kind: "plan", title: `Plan: ${plan.goal.slice(0, 80)}`, body: text, planId: plan.id });
   // Jarvis's replies are shown on this computer only; a session's report reaches the phone through onReady below, which opens it there.
-  alerts.onAlert = (alert) => void (alert.kind === "voice" || alert.kind === "report" ? undefined : notify({ kind: "alert", title: alert.title, body: alert.body, alert: alert.kind }));
+  alerts.onAlert = (alert) => void (alert.kind === "voice" || alert.kind === "report" || phoneKnows ? undefined : notify({ kind: "alert", title: alert.title, body: alert.body, alert: alert.kind }));
   /**
    * A report made by itself is told about once it is ready, with what matters at a glance: the
    * headline, the first live link and how many screenshots it has. A task's report replaces the
@@ -721,6 +752,8 @@ function serve(): void {
     if (path === "/custom-models/ask" && method === "POST") return true;
     // toolbox: a worker may call the tools; the daemon takes who it is from its token, never from what it says
     if (path.startsWith("/tools/call/") && method === "POST") return true;
+    // policy: its tools server asks whether a tool may be used, always as itself
+    if (path === "/policy/check" && method === "POST") return true;
     // Coordinating with the other agents of its project, always as itself.
     if (/^\/coord\/(peers|claim|release|send|inbox)$/.test(path) && method === "POST") return true;
     if (path === "/tasks") {
@@ -750,6 +783,7 @@ function serve(): void {
     scheduler.stop();
     remote.stop();
     jarvis.halt();
+    policy.close(); // policy: what is left of the action log is written
     toolbox.shutdown(); // toolbox: its browsers and servers end with the daemon
     hub.shutdown();
     try {
@@ -787,6 +821,9 @@ function serve(): void {
           const taskMatch = path.match(/^\/tasks\/([^/]+)(?:\/([\w-]+))?$/);
           if (who !== "full") {
             if (!scopedAllows(who.scope, req.method, path, body)) return json({ error: "A worker's token does not allow this." }, 403);
+            // policy: what the user turned off stays off, whichever way the request comes
+            const refusal = policy.scopedRefusal(who.scope, req.method, path);
+            if (refusal) return json({ error: refusal }, 403);
             if (path === "/tasks" && !post) return json(hub.list().filter((task) => hub.within(who.scope, task.id) && task.id !== who.scope));
           }
 
@@ -1029,8 +1066,9 @@ function serve(): void {
             if (path === "/tools/serve/stop" && post) return json({ stopped: await toolbox.serve.stopById(String(body.id ?? "")) });
             // The kill switch: every agent stops moving, typing and running until the user lets them go on.
             if (path === "/tools/freeze" && post) {
-              if (body.frozen === false) toolbox.unfreeze();
-              else toolbox.freeze(String(body.reason ?? "stopped from the app").slice(0, 200));
+              // policy: it also pauses Switchyard's tasks and stops sessions outside through their hook
+              if (body.frozen === false) policy.unfreeze();
+              else policy.freeze(String(body.reason ?? "stopped from the app").slice(0, 200));
               return json({ frozen: toolbox.frozen ?? null });
             }
             // Each area of the toolbox (src/toolbox/<area>/) answers its own requests from the app.
@@ -1064,11 +1102,23 @@ function serve(): void {
             return json({ error: "not found" }, 404);
           }
           // ---- end toolbox ----
+          // ---- policy (src/policygate.ts) ----
+          if (path === "/policy" || path.startsWith("/policy/")) {
+            server.timeout(req, 0); // a question waits for the user, and MCP servers take a while to start
+            if (path === "/policy/check" && post) return json(await policy.check(String(body.tool ?? ""), who, body.caller, body.args ?? {}));
+            const answer = await policy.route(req.method, path, body, url.searchParams);
+            return answer === undefined ? json({ error: "not found" }, 404) : json(answer);
+          }
+          // ---- end policy ----
           // ---- coordination between agents (src/coord.ts) ----
           if (path === "/coord/hook" && post) {
             const tool = String(body.tool ?? "");
             if (!HOOK_TOOLS.includes(tool as HookTool)) return json({ output: null });
-            return json({ output: coord.hook(tool as HookTool, String(body.event ?? ""), body.input ?? {}) ?? null });
+            // policy: a tool the user turned off, or wants to be asked about, is answered first
+            const event = String(body.event ?? "");
+            const verdict = policy.hook(tool as HookTool, event, body.input ?? {});
+            if (verdict) return json({ output: verdict });
+            return json({ output: coord.hook(tool as HookTool, event, editsOnly(tool as HookTool, event, body.input ?? {})) ?? null });
           }
           if (/^\/coord\/(peers|claim|release|send|inbox)$/.test(path) && post) return json(coordRoute(path, who, body));
           if (path === "/coord" && !post) return json(coord.view(url.searchParams.get("project") || undefined));
@@ -1166,7 +1216,7 @@ function serve(): void {
           return json({ error: "not found" }, 404);
         } catch (err) {
           // Requests the caller got wrong are answered with the reason; anything else is a fault and is logged.
-          if (err instanceof RoutingError || err instanceof PlanError || /^\/tasks\/[^/]+\/report/.test(path) || err instanceof ZedError || err instanceof LeftoverError || err instanceof PowerError || err instanceof OutsideError || err instanceof ToolchainError || err instanceof CoordError || err instanceof HookSetupError || err instanceof CustomModelError || path === "/config" || path.startsWith("/schedules") || path.startsWith("/remote") || path.startsWith("/stats")) return json({ error: (err as Error).message }, 400);
+          if (err instanceof RoutingError || err instanceof PlanError || /^\/tasks\/[^/]+\/report/.test(path) || err instanceof ZedError || err instanceof LeftoverError || err instanceof PowerError || err instanceof OutsideError || err instanceof ToolchainError || err instanceof CoordError || err instanceof PolicyError || err instanceof McpHubError || err instanceof HookSetupError || err instanceof CustomModelError || path === "/config" || path.startsWith("/schedules") || path.startsWith("/remote") || path.startsWith("/stats")) return json({ error: (err as Error).message }, 400);
           console.error(`[${stamp()}] ${req.method} ${path} failed:`, err);
           return json({ error: (err as Error).message }, 500);
         }

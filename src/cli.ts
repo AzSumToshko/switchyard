@@ -41,12 +41,15 @@ function parse(args: string[]): { words: string[]; flags: Map<string, string | t
   return { words, flags };
 }
 
+// ---- policy: "tools call" takes the tool's arguments in --json, and the session to act as ----
+if (command === "tools" && argv[0] === "call") for (const name of ["json", "as"]) VALUED.add(name);
+if (command === "tools" && argv[0] === "list") VALUED.add("as");
 const { words, flags } = parse(argv);
 const flag = (name: string): string | undefined => {
   const value = flags.get(name);
   return typeof value === "string" ? value : undefined;
 };
-const json = flags.has("json");
+const json = flags.get("json") === true;
 
 /** Exit codes, so scripts and agents running these commands can tell outcomes apart. */
 const EXIT = { ok: 0, failed: 1, usage: 2, daemon: 3, timeout: 124 } as const;
@@ -92,6 +95,11 @@ Tools for agents (a browser of their own, dev servers, requests, questions to yo
                                     pairing code. With a name, opens that browser and the extension's folder too.
   switchyard tools browser new-code Make a new pairing code; browsers paired with the old one are disconnected
   switchyard tools playwright       What replaces each Playwright MCP tool, and how to turn that server off
+  switchyard tools list             Every tool and MCP server, and whether you let it be used in this folder  [--agent <id>]
+  switchyard tools call <tool>      Use one of Switchyard's tools from here  [--json '{"url":"..."}', or --json - to read
+                                    it from standard input]  [--as <session name>: a browser of its own per name]
+  switchyard stop-all               Stop every agent on this computer until you say "go-on": tasks are paused, tools refused
+  switchyard go-on                  Let them go on; the paused tasks continue where they were
   switchyard tools mcp              Run the tools server (started by agents, not by hand)  [--only browser|toolbox]
 
 Agents working on the same project
@@ -207,6 +215,40 @@ switch (command) {
       await runToolsMcp(flag("only"));
       break;
     }
+    // ---- policy (src/policygate.ts): the tools from the command line, under the same permissions ----
+    if (sub === "call" || sub === "list") {
+      await run(async () => {
+        const client = await daemon();
+        const env = process.env;
+        // An agent that runs this command counts as itself: what is off for it is off here too.
+        const agent = flag("agent") ?? env.SWITCHYARD_AGENT ?? (env.CLAUDECODE || env.CLAUDE_CODE_SESSION_ID ? "claude" : env.CODEX_SESSION_ID || env.CODEX_THREAD_ID ? "codex" : env.CURSOR_AGENT || env.CURSOR_SESSION_ID ? "cursor" : undefined);
+        if (sub === "list") {
+          const [{ groups }, { values }] = await Promise.all([client.policyCatalog(), client.policyEffective(agent ?? "", process.cwd())]);
+          out({ agent: agent ?? null, folder: process.cwd(), groups: groups.map((group) => ({ ...group, entries: group.entries.map((entry) => ({ ...entry, value: values[entry.id]?.value ?? null })) })) }, () =>
+            groups.map((group) => `${group.title}\n${group.entries.filter((entry) => values[entry.id]).map((entry) => `  ${values[entry.id]!.value.padEnd(4)} ${entry.risk.padEnd(8)} ${entry.id.padEnd(44)} ${entry.title}`).join("\n")}`).filter((text) => text.includes("\n  ")).join("\n\n"));
+          return;
+        }
+        const tool = words[1];
+        if (!tool) usage("switchyard tools call <tool> [--json '{...}'] [--as <session name>]");
+        const given = flags.get("json");
+        const source = given === "-" ? await new Response(Bun.stdin.stream()).text() : typeof given === "string" ? given : "{}";
+        let args: unknown;
+        try {
+          args = JSON.parse(source.trim() || "{}");
+        } catch (err) {
+          usage(`switchyard tools call ${tool} --json '{"name":"value"}'. What was given is not JSON: ${(err as Error).message}`);
+        }
+        if (!args || typeof args !== "object" || Array.isArray(args)) usage("the tool's arguments are a JSON object, e.g. --json '{\"url\":\"http://localhost:3000\"}'");
+        const id = flag("as") ?? env.SWITCHYARD_SESSION ?? env.CLAUDE_CODE_SESSION_ID ?? env.CODEX_SESSION_ID ?? "command-line";
+        // The tool waits for its own time; this only ends a call nothing answers any more.
+        const result = await client.tool(tool, args, { id, client: agent ?? "command line", cwd: process.cwd(), roots: [process.cwd()] }, 20 * 60_000);
+        (result.isError ? console.error : console.log)(result.text);
+        for (const image of result.images ?? []) if (!result.text.includes(image.path)) console.log(`Picture: ${image.path}`);
+        return result.isError ? EXIT.failed : EXIT.ok;
+      });
+      break;
+    }
+    // ---- end policy ----
     // These change other programs' settings, so a flag they do not know (a --dry-run, say) stops them.
     const unknown = [...flags.keys()].filter((name) => name !== "json");
     if (unknown.length) {
@@ -366,6 +408,18 @@ switch (command) {
       out(task, () => `Sent to ${task.id} (now ${task.status}). Follow it with: switchyard logs ${task.id} -f`);
     });
     break;
+  // ---- policy: the kill switch ----
+  case "stop-all":
+  case "go-on":
+    await run(async () => {
+      const { daemonRunning } = await import("./client");
+      if (!(await daemonRunning())) fail("The Switchyard daemon is not running, so no agent of Switchyard's is working, and agents outside it cannot be reached.", EXIT.daemon);
+      const stop = command === "stop-all";
+      const result = await (await daemon(false)).freeze(stop, words.join(" ").trim() || "stopped from the command line");
+      out(result, () => (stop ? "All agents are stopped. Their tools only look at things until you run: switchyard go-on" : "Agents may go on; the tasks that were paused continue."));
+    });
+    break;
+  // ---- end policy ----
   case "stop":
   case "shutdown": {
     const { daemonRunning } = await import("./client");

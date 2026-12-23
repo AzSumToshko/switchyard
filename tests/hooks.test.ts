@@ -122,7 +122,7 @@ describe("installing the hooks", () => {
     expect(data.hooks.Notification).toEqual(CLAUDE_SETTINGS.hooks.Notification);
     expect(data.hooks.PostToolUse[0]).toEqual(CLAUDE_SETTINGS.hooks.PostToolUse[0]);
     // And Switchyard's, run directly with no shell.
-    expect(data.hooks.PreToolUse).toEqual([{ matcher: "Edit|Write|MultiEdit|NotebookEdit", hooks: [{ type: "command", command: COMMAND[0], args: ["hook", "claude", "PreToolUse"], timeout: 5 }] }]);
+    expect(data.hooks.PreToolUse).toEqual([{ matcher: "*", hooks: [{ type: "command", command: COMMAND[0], args: ["hook", "claude", "PreToolUse"], timeout: 5 }] }]);
     expect(data.hooks.PostToolUse).toHaveLength(2);
     expect(Object.keys(data.hooks).sort()).toEqual(["Notification", "PostToolUse", "PreToolUse", "SessionEnd", "SessionStart", "SubagentStop", "UserPromptSubmit"]);
     // A dated copy of the old file is kept.
@@ -155,7 +155,7 @@ describe("installing the hooks", () => {
     expect(text).toStartWith('{\n    "hooks"');
     const data = JSON.parse(text);
     expect(data.hooks.Stop).toEqual(CODEX_HOOKS.hooks.Stop);
-    expect(data.hooks.PreToolUse).toEqual([{ matcher: "apply_patch|Edit|Write", hooks: [{ type: "command", command: '"C:\\Program Files\\Switchyard\\switchyardd.exe" hook codex PreToolUse', timeout: 5 }] }]);
+    expect(data.hooks.PreToolUse).toEqual([{ matcher: "*", hooks: [{ type: "command", command: '"C:\\Program Files\\Switchyard\\switchyardd.exe" hook codex PreToolUse', timeout: 5 }] }]);
     expect(hookStatus("codex", file, ["C:\\Program Files\\Switchyard\\switchyardd.exe", "hook"]).note).toContain("/hooks");
     removeHooks("codex", file, ["C:\\Program Files\\Switchyard\\switchyardd.exe", "hook"]);
     expect(readFileSync(file, "utf8")).toBe(original);
@@ -167,8 +167,8 @@ describe("installing the hooks", () => {
     installHooks("cursor", file, ["C:\\My Apps\\switchyardd.exe", "hook"]);
     const data = JSON.parse(readFileSync(file, "utf8"));
     expect(data.version).toBe(1);
-    expect(data.hooks.preToolUse).toEqual([{ command: '& "C:\\My Apps\\switchyardd.exe" hook cursor preToolUse', matcher: "Write", timeout: 5 }]);
-    expect(Object.keys(data.hooks)).toEqual(["sessionStart", "preToolUse", "postToolUse", "afterFileEdit", "sessionEnd"]);
+    expect(data.hooks.preToolUse).toEqual([{ command: '& "C:\\My Apps\\switchyardd.exe" hook cursor preToolUse', timeout: 5 }]);
+    expect(Object.keys(data.hooks)).toEqual(["sessionStart", "preToolUse", "beforeShellExecution", "beforeMCPExecution", "postToolUse", "afterFileEdit", "sessionEnd"]);
     // A file that did not exist has nothing to back up.
     expect(backups(file)).toHaveLength(0);
     removeHooks("cursor", file, ["C:\\My Apps\\switchyardd.exe", "hook"]);

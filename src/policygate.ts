@@ -1,0 +1,726 @@
+// Carries the tool permissions (src/policy.ts) out, wherever an agent's tool call can be stopped:
+//
+// - Switchyard's own tools: the toolbox asks here before each call, and so does the coordination
+//   MCP server (src/mcp.ts).
+// - Workers: a tool that is off is taken from the agent when its session starts, as far as its
+//   program allows, and refused when it asks for permission; "ask" always reaches the user.
+// - Agents started outside Switchyard: their hook (src/hook.ts) asks here before every tool. The
+//   answer comes from memory, since the agent waits for it on each call.
+//
+// It also holds the kill switch and writes the action log. This is a guard rail for agents that
+// mean well, not a cage: an agent with a shell runs as the user and could change these files.
+import type * as acp from "@agentclientprotocol/sdk";
+import { existsSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import { ActionLog, safeArgs, safeOutcome, type Action } from "./actionlog";
+import { HOME, harnessOf, type Launch } from "./config";
+import type { Hub } from "./hub";
+import { McpHub, type WorkerPlace } from "./mcphub";
+import { BUILTINS, COORDINATION, HARNESSES, PolicyError, PolicyRules, builtin, builtinId, catalog, programName, type CapabilityGroup, type Harness, type PolicyValue } from "./policy";
+import { projectRoot } from "./roots";
+import { readJson, writeJson } from "./store";
+import { ToolError, safeKey, type Caller } from "./toolbox/outputs";
+import type { CallerClaim, Toolbox } from "./toolbox/service";
+import { riskOf, type Risk, type ToolDef } from "./toolbox/tooldef";
+import { TOOLS, toolByName } from "./toolbox/tools";
+import type { Task } from "./types";
+
+export type Verdict = { allow: true } | { allow: false; reason: string };
+
+/**
+ * How long a call waits for the user before it is told to come again. The tools server gives a call
+ * half a minute more than the tool itself may take, and Codex and Cursor end one after a minute.
+ */
+const ASK_WAIT_MS = 25_000;
+/** A refusal is not asked about again for this long, so an agent that keeps trying does not keep asking. */
+const DENIED_MS = 2 * 60_000;
+const FROZEN_PATH = join(HOME, "frozen.json");
+const SEEN_PATH = join(HOME, "tools-seen.json");
+const ALLOW_ONCE = "Allow once";
+const DENY = "Deny";
+const OWN = new Set(["switchyard", "switchyard-tools"]);
+/** A server's name as Claude Code writes it into the names of its tools. */
+const claudeServer = (name: string) => name.replace(/[^A-Za-z0-9_-]/g, "_");
+
+export interface PolicyDeps {
+  hub: Hub;
+  toolbox: Toolbox;
+  /** Tells the user, on the computer and the phone. */
+  notify: (title: string, body: string) => void;
+  log: (message: string) => void;
+  /** The id coordination knows a session by: "task:<id>" for one Switchyard started. */
+  identify: (tool: string, session?: string, subagent?: string) => string | undefined;
+  /** Folders whose own MCP servers belong in the list. */
+  folders: () => string[];
+  rules?: PolicyRules;
+  mcp?: McpHub;
+  actions?: ActionLog;
+}
+
+interface Frozen {
+  since: number;
+  reason: string;
+  /** The tasks the kill switch paused, which going on resumes. */
+  paused: string[];
+}
+
+export class PolicyService {
+  readonly rules: PolicyRules;
+  readonly mcp: McpHub;
+  readonly actions: ActionLog;
+  /** Questions put to the user, by who asked about what with which arguments. */
+  private pending = new Map<string, { askId: string; caller: Caller; capability: string }>();
+  /** "Allow for this task": caller and capability. */
+  private grants = new Set<string>();
+  private denied = new Map<string, number>();
+  private asking = false;
+  private seen: Record<string, string[]> = {};
+  private seenTimer?: ReturnType<typeof setTimeout>;
+  private frozen?: Frozen;
+
+  constructor(private deps: PolicyDeps) {
+    this.rules = deps.rules ?? new PolicyRules();
+    this.mcp = deps.mcp ?? new McpHub(undefined, deps.folders);
+    this.actions = deps.actions ?? new ActionLog();
+    const saved = readJson<{ builtin?: Record<string, string[]>; servers?: { name: string; client: string; tools: string[] }[] }>(SEEN_PATH, {}, () => {});
+    for (const harness of HARNESSES) this.seen[harness] = (saved.builtin?.[harness] ?? []).filter((name) => typeof name === "string");
+    for (const server of saved.servers ?? []) for (const tool of server.tools ?? []) this.mcp.sawTool(server.client, server.name, tool);
+
+    const { toolbox } = deps;
+    toolbox.gate = (tool, caller, args) => (tool.name === "ask_user" && this.decide(`mcp:switchyard-tools:${tool.name}`, caller).value === "ask" ? Promise.resolve({ allow: true }) : this.gate(`mcp:switchyard-tools:${tool.name}`, caller, args));
+    const heard = toolbox.onCall;
+    toolbox.onCall = (record) => {
+      heard(record);
+      this.actions.add({ at: record.startedAt, kind: "call", tool: record.tool, risk: record.risk, caller: record.caller, taskId: record.taskId, args: safeArgs(record.tool, record.args, this.hide), ok: record.ok, outcome: safeOutcome(record.tool, record.text, this.hide), ms: record.ms, ...(record.images.length ? { images: record.images } : {}) });
+    };
+    toolbox.onTaskEnd((key) => this.forget(key));
+    const kept = readJson<Frozen | null>(FROZEN_PATH, null, () => {});
+    // Stopped before the daemon was started again: still stopped. What it paused is still paused.
+    if (kept?.since) {
+      this.frozen = { since: kept.since, reason: String(kept.reason ?? ""), paused: Array.isArray(kept.paused) ? kept.paused.map(String) : [] };
+      toolbox.freeze(this.frozen.reason);
+      if (toolbox.frozen) toolbox.frozen.since = kept.since;
+      deps.hub.hold(true);
+    }
+  }
+
+  /** Secrets the toolbox knows of (src/toolbox/secrets) are taken out of whatever is written down. */
+  private hide = (text: string): string => (this.deps.toolbox as { redact?: (text: string) => string }).redact?.(text) ?? text;
+
+  // ---------------- who, and what the rules say ----------------
+
+  /** The agent a caller counts as: its task's, or the one its program is known by. */
+  agentOf(caller: Pick<Caller, "client" | "taskId">): string {
+    const task = caller.taskId ? this.deps.hub.get(caller.taskId) : undefined;
+    if (task) return task.agent;
+    const client = String(caller.client ?? "").toLowerCase();
+    return ["claude", "codex", "cursor", "zed"].find((name) => client.includes(name)) ?? (client.replace(/[^\w.-]+/g, "-").slice(0, 40) || "unknown");
+  }
+
+  /** The program that runs an agent: a custom model's is Claude Code or Codex. */
+  harnessOf(agent: string): string {
+    const config = this.deps.hub.getConfig();
+    const custom = config.agents[agent]?.custom;
+    const model = custom ? config.custom_models?.[custom] : undefined;
+    return model ? harnessOf(model) : agent;
+  }
+
+  private projectOf(caller: Pick<Caller, "cwd" | "roots" | "taskId">): string | undefined {
+    const task = caller.taskId ? this.deps.hub.get(caller.taskId) : undefined;
+    return task ? taskProject(task) : caller.cwd ?? caller.roots[0];
+  }
+
+  /** What the user set for a capability, and in words why it is off. */
+  resolve(capability: string, agent: string, project?: string): { value: PolicyValue; reason: string; by?: "server" | "rule"; rule?: { capability: string; scope: object } } {
+    const server = serverOf(capability);
+    if (server && !OWN.has(server) && this.mcp.chosenOff(server, agent, project)) {
+      return { value: "off", by: "server", reason: `The user turned the MCP server "${server}" off for you in Switchyard. Do the work without it, or ask them to turn it on.` };
+    }
+    const rule = this.rules.decide(capability, agent, project);
+    if (!rule) return { value: "on", reason: "" };
+    const where = [rule.scope.agent ? ` for ${this.label(agent)}` : "", rule.scope.project ? " in this project" : ""].join("");
+    return {
+      value: rule.value, by: "rule", rule: { capability: rule.capability, scope: rule.scope },
+      reason: rule.value === "off" ? `The user turned "${this.title(capability)}" off${where} in Switchyard's tool permissions. Do the work without it, or tell them what you need it for.` : "",
+    };
+  }
+
+  private decide(capability: string, caller: Caller) {
+    return this.resolve(capability, this.agentOf(caller), this.projectOf(caller));
+  }
+
+  private label(agent: string): string {
+    return this.deps.hub.getConfig().agents[agent]?.label ?? programName(agent);
+  }
+
+  title(capability: string): string {
+    const [kind, owner = "", ...rest] = capability.split(":");
+    const name = rest.join(":");
+    if (kind === "builtin") return builtin(owner, name)?.title ?? name;
+    if (owner === "switchyard") return COORDINATION.find((tool) => tool.name === name)?.title ?? name;
+    if (owner === "switchyard-tools") return toolByName(name)?.title ?? name;
+    return `${name} (${owner})`;
+  }
+
+  /** How much a call can do. With its arguments, a tool whose risk depends on them (riskFor, from the extras part) is judged by them. */
+  risk(capability: string, args?: Record<string, unknown>): Risk {
+    const [kind, owner = "", ...rest] = capability.split(":");
+    const name = rest.join(":");
+    if (kind === "builtin") return builtin(owner, name)?.risk ?? "act";
+    if (owner === "switchyard") return COORDINATION.find((tool) => tool.name === name)?.risk ?? "act";
+    if (owner === "switchyard-tools") {
+      const tool = toolByName(name);
+      return tool ? (riskOf as (tool: ToolDef, args?: Record<string, unknown>) => Risk)(tool, args) : "act";
+    }
+    const server = this.mcp.find(owner);
+    return (server ? this.mcp.listing(server) : undefined)?.tools.find((tool) => tool.name === name)?.risk ?? "act";
+  }
+
+  // ---------------- asking the user ----------------
+
+  private forCaller = (caller: Caller) => (caller.taskId ? "Allow for this task" : "Allow for this session");
+
+  /** Where a question stands: made now if it was not yet, and used up once its answer has been read. */
+  private settle(caller: Caller, capability: string, args: unknown): { state: "allowed" | "denied" | "waiting"; askId?: string; error?: string } {
+    const grant = `${caller.key}|${capability}`;
+    if (this.grants.has(grant)) return { state: "allowed" };
+    const key = `${grant}|${Bun.hash(JSON.stringify(args ?? {}))}`;
+    if (Date.now() - (this.denied.get(key) ?? 0) < DENIED_MS) return { state: "denied" };
+    const open = this.pending.get(key);
+    const ask = open ? this.deps.toolbox.asks.get(open.askId) : undefined;
+    if (ask?.answer !== undefined) {
+      this.pending.delete(key);
+      const allowed = ask.answer !== DENY;
+      if (allowed && ask.answer !== ALLOW_ONCE) this.grants.add(grant);
+      if (!allowed) {
+        if (this.denied.size > 500) this.denied.clear();
+        this.denied.set(key, Date.now());
+      }
+      this.actions.add({ kind: "permission", tool: capability, risk: this.risk(capability), caller: caller.key, who: caller.label, taskId: caller.taskId, args: safeArgs(capability.split(":").at(-1)!, args, this.hide), ok: allowed, outcome: `You answered: ${ask.answer}` });
+      return { state: allowed ? "allowed" : "denied" };
+    }
+    if (ask) return { state: "waiting", askId: ask.id };
+    try {
+      this.asking = true;
+      const made = this.deps.toolbox.asks.create(caller, { question: `May ${caller.label} use "${this.title(capability)}"?`, options: [ALLOW_ONCE, this.forCaller(caller), DENY], detail: describe(safeArgs(capability.split(":").at(-1)!, args, this.hide)), free_text: false });
+      this.pending.set(key, { askId: made.id, caller, capability });
+      return { state: "waiting", askId: made.id };
+    } catch (err) {
+      if (err instanceof ToolError) return { state: "denied", error: `The user has to allow "${this.title(capability)}" first, and three questions of yours already wait for them. Wait for those answers.` };
+      throw err;
+    } finally {
+      this.asking = false;
+    }
+  }
+
+  private isPending(askId: string): boolean {
+    return [...this.pending.values()].some((one) => one.askId === askId);
+  }
+
+  /** Whether the question just being made is one of these, so the daemon can tell the phone in the right way. */
+  get isAsking(): boolean {
+    return this.asking;
+  }
+
+  private stopped(capability: string, args?: Record<string, unknown>): string | undefined {
+    const { frozen } = this.deps.toolbox;
+    if (!frozen || this.risk(capability, args) === "observe") return undefined;
+    return `The user stopped all agents${frozen.reason ? ` (${frozen.reason})` : ""}. Until they let you go on, only tools that look at things work. Wait, and do not try to get around it.`;
+  }
+
+  /** Decides about one call of one of Switchyard's own tools; for "ask" it waits for the user a while. */
+  async gate(capability: string, caller: Caller, args: Record<string, unknown>, waitMs = ASK_WAIT_MS): Promise<Verdict> {
+    const refuse = (reason: string): Verdict => {
+      this.actions.add({ kind: "refused", tool: capability, risk: this.risk(capability), caller: caller.key, who: caller.label, taskId: caller.taskId, args: safeArgs(capability.split(":").at(-1)!, args, this.hide), ok: false, outcome: reason });
+      return { allow: false, reason };
+    };
+    const stopped = this.stopped(capability, args);
+    if (stopped) return refuse(stopped);
+    const now = this.decide(capability, caller);
+    if (now.value === "off") return refuse(now.reason);
+    if (now.value === "on") return { allow: true };
+    let state = this.settle(caller, capability, args);
+    if (state.state === "waiting") {
+      await this.deps.toolbox.asks.wait(state.askId!, waitMs);
+      const answer = this.deps.toolbox.asks.get(state.askId!)?.answer;
+      // The same call made twice at once waits for one question, and a caller that ended has none left:
+      // what counts is the answer to the question this call waited for, never a new question.
+      if (answer !== undefined) state = this.isPending(state.askId!) ? this.settle(caller, capability, args) : { state: answer === DENY ? "denied" : "allowed" };
+    }
+    if (state.state === "waiting") return { allow: false, reason: `The user is asked before "${this.title(capability)}" is used, and has not answered yet. Nothing was done. Call it again with the same arguments to keep waiting, or carry on with something else first.` };
+    if (state.state === "denied") return state.error ? refuse(state.error) : { allow: false, reason: `The user did not allow "${this.title(capability)}" this time. Do the work without it, or tell them why you need it.` };
+    // Much can happen while a question waits: everything stopped, or the tool turned off after all.
+    const late = this.stopped(capability, args) ?? (this.decide(capability, caller).value === "off" ? this.decide(capability, caller).reason : undefined);
+    return late ? refuse(late) : { allow: true };
+  }
+
+  /** The same for a tool of the "switchyard" MCP server, which asks before each call. */
+  check(tool: string, who: "full" | { scope: string }, claim: CallerClaim | undefined, args: Record<string, unknown>): Promise<Verdict> {
+    return this.gate(`mcp:switchyard:${tool}`, this.deps.toolbox.caller(who, claim), args);
+  }
+
+  /**
+   * What a worker's token is used for directly, checked again at the daemon's door: a worker does
+   * not get around its tools server. Only "off" and the kill switch count here; "ask" was asked by the server.
+   */
+  scopedRefusal(taskId: string, method: string, path: string): string | undefined {
+    const tool = routeTool(method, path);
+    if (!tool) return undefined;
+    const capability = `mcp:switchyard:${tool}`;
+    const caller = this.deps.toolbox.caller({ scope: taskId });
+    const now = this.decide(capability, caller);
+    return this.stopped(capability) ?? (now.value === "off" ? now.reason : undefined);
+  }
+
+  /** A task's open question, in the shape of a permission request, for the phone. */
+  taskAsk(taskId: string): NonNullable<Task["pendingPermission"]> | undefined {
+    for (const { askId, caller } of this.pending.values()) {
+      const ask = caller.taskId === taskId ? this.deps.toolbox.asks.get(askId) : undefined;
+      if (!ask || ask.answer !== undefined) continue;
+      return { id: ask.id, title: ask.question, detail: ask.detail, options: ask.options.map((name) => ({ optionId: name, name, kind: name === ALLOW_ONCE ? "allow_once" : name === DENY ? "reject_once" : "allow_always" })) };
+    }
+    return undefined;
+  }
+
+  answerAsk(askId: string, option: string): void {
+    this.deps.toolbox.asks.answer(askId, option);
+  }
+
+  /** A caller is gone: what it was allowed ends with it, and its open questions need no answer any more. */
+  private forget(key: string): void {
+    for (const grant of this.grants) if (grant.startsWith(`${key}|`)) this.grants.delete(grant);
+    for (const [id, one] of this.pending) {
+      if (one.caller.key !== key) continue;
+      this.pending.delete(id);
+      this.closeAsk(one.askId, DENY);
+    }
+  }
+
+  private closeAsk(askId: string, answer: string): void {
+    try {
+      if (this.deps.toolbox.asks.get(askId)?.answer === undefined) this.deps.toolbox.asks.answer(askId, answer);
+    } catch {
+      // answered in the meantime
+    }
+  }
+
+  /** After a change of the rules: a question about something that is now simply on or off answers itself. */
+  private settleOpen(): void {
+    for (const { askId, caller, capability } of this.pending.values()) {
+      const { value } = this.decide(capability, caller);
+      if (value !== "ask") this.closeAsk(askId, value === "on" ? ALLOW_ONCE : DENY);
+    }
+  }
+
+  // ---------------- workers ----------------
+
+  /**
+   * What a worker starts with: the user's MCP servers its agent does not load by itself, and its
+   * agent told, in the way its program takes it, which tools it does not have and which to ask about.
+   */
+  prepare(task: Task, launch: Launch): { launch: Launch; servers: acp.McpServer[]; notes: string[] } {
+    const { agent } = task;
+    const harness = this.harnessOf(agent);
+    const project = taskProject(task);
+    const place: WorkerPlace = { agent, harness, custom: Boolean(this.deps.hub.getConfig().agents[agent]?.custom), cwd: task.cwd, project };
+    const { servers, skipped } = this.mcp.forWorker(place, (server) => this.resolve(`mcp:${server}:*`, agent, project).value === "off");
+    const notes = [
+      servers.length ? `MCP servers given to it: ${servers.map((server) => server.name).join(", ")}.` : "",
+      ...skipped.filter((one) => /not found|folder of its own/.test(one.reason)).map((one) => `The MCP server ${one.name} was left out: ${one.reason}.`),
+    ].filter(Boolean);
+
+    const values = (Object.hasOwn(BUILTINS, harness) ? BUILTINS[harness as Harness] : []).map((tool) => ({ tool, value: this.resolve(`builtin:${harness}:${tool.name}`, agent, project).value }));
+    const off = values.filter((one) => one.value === "off").map((one) => one.tool);
+    const asked = values.filter((one) => one.value === "ask").map((one) => one.tool);
+    if (off.length) notes.push(`Turned off for it: ${off.map((tool) => tool.title.toLowerCase()).join(", ")}.`);
+    if (asked.length) notes.push(`You are asked before it uses: ${asked.map((tool) => tool.title.toLowerCase()).join(", ")}.`);
+
+    // The tools of MCP servers one by one: those known from the server's own list, and those a rule names.
+    const mcpTools = this.mcpCapabilities().map((id) => ({ server: serverOf(id)!, tool: id.split(":").slice(2).join(":"), value: this.resolve(id, agent, project).value })).filter((one) => one.value !== "on");
+    if (harness === "claude") {
+      const wire = (one: { server: string; tool: string }) => `mcp__${claudeServer(one.server)}__${one.tool}`;
+      const disallowed = [...off.flatMap((tool) => [tool.name, ...(tool.also ?? [])]), ...mcpTools.filter((one) => one.value === "off").map(wire)];
+      // Switchyard's own tools ask by themselves; asking here too would put the question twice.
+      const ask = [...asked.flatMap((tool) => [tool.name, ...(tool.also ?? [])]), ...mcpTools.filter((one) => one.value === "ask" && !OWN.has(one.server)).map(wire)];
+      if (disallowed.length || ask.length) launch = { ...launch, sessionMeta: claudeMeta(launch.sessionMeta, disallowed, ask) };
+    } else if (harness === "codex") {
+      const settings: Record<string, any> = {};
+      if (off.some((tool) => tool.name === "shell")) settings.features = { shell_tool: false };
+      if (off.some((tool) => tool.name === "web_search")) settings.web_search = "disabled";
+      // Only servers Codex loads from its own settings can be changed there; naming another one would hide the one it is given.
+      for (const server of this.mcp.list()) {
+        if (!this.mcp.loadsItself(server, place)) continue;
+        const name = server.sources.find((source) => source.client === "codex")!.name;
+        const tools = mcpTools.filter((one) => one.server === server.name && one.value === "off" && one.tool !== "*").map((one) => one.tool);
+        if (this.mcp.allows(server, agent, project) || this.resolve(`mcp:${server.name}:*`, agent, project).value === "off") (settings.mcp_servers ??= {})[name] = { enabled: false };
+        else if (tools.length) (settings.mcp_servers ??= {})[name] = { disabled_tools: tools };
+      }
+      if (Object.keys(settings).length) launch = { ...launch, env: { ...launch.env, CODEX_CONFIG: JSON.stringify(merge(parse(launch.env?.CODEX_CONFIG ?? process.env.CODEX_CONFIG), settings)) } };
+    }
+    return { launch, servers, notes };
+  }
+
+  /** Every MCP capability that is known by name: servers, their listed tools, Switchyard's own tools, and what rules name. */
+  private mcpCapabilities(): string[] {
+    const ids = new Set<string>();
+    for (const tool of TOOLS) ids.add(`mcp:switchyard-tools:${tool.name}`);
+    for (const tool of COORDINATION) ids.add(`mcp:switchyard:${tool.name}`);
+    for (const server of this.mcp.list()) {
+      ids.add(`mcp:${server.name}:*`);
+      for (const tool of this.mcp.listing(server)?.tools ?? []) ids.add(`mcp:${server.name}:${tool.name}`);
+    }
+    for (const server of this.mcp.seenServers()) for (const tool of server.tools) ids.add(`mcp:${server.name}:${tool}`);
+    for (const rule of this.rules.list()) if (rule.capability.startsWith("mcp:") && rule.capability.split(":").length > 2 && !rule.capability.slice(0, -1).includes("*")) ids.add(rule.capability);
+    return [...ids];
+  }
+
+  /** What a worker's permission request is about, and what the user set for it. */
+  permission(task: Task, request: acp.RequestPermissionRequest): { value: PolicyValue; capability?: string; reason: string } {
+    const capability = this.requested(task, request);
+    const { frozen } = this.deps.toolbox;
+    if (frozen && (!capability || this.risk(capability) !== "observe")) return { value: "off", capability, reason: "you stopped all agents" };
+    if (!capability) return { value: "on", reason: "" };
+    const { value } = this.resolve(capability, task.agent, taskProject(task));
+    const server = serverOf(capability);
+    // Switchyard's own tools put the question themselves, when they are called.
+    if (value === "ask" && ((server && OWN.has(server)) || this.grants.has(`task-${task.id}|${capability}`))) return { value: "on", capability, reason: "" };
+    return { value, capability, reason: value === "off" ? "turned off in the tool permissions" : "" };
+  }
+
+  /** The answer to a worker's permission request, for the log; "allow always" holds for the task's rules as well. */
+  decided(task: Task, title: string, capability: string | undefined, outcome: string, kind?: string): void {
+    const allowed = kind ? kind.startsWith("allow") : false;
+    if (kind === "allow_always" && capability) this.grants.add(`task-${task.id}|${capability}`);
+    this.actions.add({ kind: "permission", tool: capability ?? "unknown", risk: capability ? this.risk(capability) : undefined, caller: `task-${task.id}`, who: task.title, taskId: task.id, args: { title: safeOutcome("permission", title, this.hide) }, ok: allowed, outcome });
+  }
+
+  private requested(task: Task, request: acp.RequestPermissionRequest): string | undefined {
+    const harness = this.harnessOf(task.agent);
+    const call = request.toolCall as { toolCallId: string; title?: string | null; kind?: string | null; rawInput?: any; _meta?: any };
+    const named = call._meta?.claudeCode?.toolName;
+    if (typeof named === "string") return this.capabilityOf(harness, named);
+    if ((request._meta as any)?.is_mcp_tool_approval) {
+      // Codex asks for an MCP tool as if it were a command; the call it is about came just before, titled "server: tool".
+      const before = task.log.findLast((entry) => entry.toolId === call.toolCallId)?.text.match(/^(.+?): (\S+)$/);
+      const server = before?.[1] ?? call.rawInput?.serverName;
+      const tool = before?.[2] ?? String(call.rawInput?.description ?? "").match(/tool ["“'`]([^"”'`]+)/)?.[1] ?? "*";
+      return server ? `mcp:${this.mcp.find(String(server))?.name ?? server}:${tool}` : undefined;
+    }
+    if (!Object.hasOwn(BUILTINS, harness)) return undefined;
+    const byKind: Record<string, Record<string, string>> = {
+      claude: { execute: "Bash", edit: "Edit", delete: "Edit", move: "Edit", read: "Read", search: "Grep", fetch: "WebFetch" },
+      codex: { execute: "shell", edit: "apply_patch", delete: "apply_patch", move: "apply_patch" },
+      cursor: { execute: "Shell", edit: "Write", delete: "Delete", move: "Write", read: "Read", search: "Grep", fetch: "WebFetch" },
+    };
+    const name = byKind[harness]?.[String(call.kind ?? "")];
+    return name ? builtinId(harness, name) : undefined;
+  }
+
+  /** The capability behind a tool's name, as Claude Code and Codex write it. */
+  private capabilityOf(harness: string, name: string): string {
+    const mcp = this.mcp.parseTool(name);
+    return mcp ? `mcp:${mcp.server}:${mcp.tool}` : builtinId(harness, name);
+  }
+
+  // ---------------- sessions outside Switchyard: the hook ----------------
+
+  /**
+   * Answers the hook that runs before a tool: undefined to let it go on, or the refusal (or, where
+   * the program can ask its user, the question) in the program's own format. Reads nothing from disk.
+   */
+  hook(program: Harness, event: string, input: any): object | undefined {
+    const point = event.toLowerCase();
+    const shell = program === "cursor" && point === "beforeshellexecution";
+    const mcpCall = program === "cursor" && point === "beforemcpexecution";
+    if (point !== "pretooluse" && !shell && !mcpCall) return undefined;
+    const name = shell ? "Shell" : String(input?.tool_name ?? "");
+    if (!name) return undefined;
+    const capability = program === "cursor" && (mcpCall || /^MCP:/i.test(name)) ? this.cursorMcp(name.replace(/^MCP:\s*/i, ""), input) : this.capabilityOf(program, name);
+    if (!capability) return undefined;
+    this.remember(program, capability);
+
+    const session = String((program === "cursor" ? input?.conversation_id ?? input?.session_id : input?.session_id) ?? "");
+    const id = this.deps.identify(program, session);
+    const task = id?.startsWith("task:") ? this.deps.hub.get(id.slice(5)) : undefined;
+    const cwd = typeof input?.cwd === "string" && input.cwd ? input.cwd : Array.isArray(input?.workspace_roots) ? String(input.workspace_roots[0] ?? "") : "";
+    const agent = task?.agent ?? program;
+    const where = cwd ? cwd.split(/[\\/]/).filter(Boolean).at(-1) : undefined;
+    const caller: Caller = task
+      ? { key: `task-${task.id}`, label: task.title, taskId: task.id, cwd: task.cwd, roots: [task.cwd], client: agent }
+      : { key: `session-${safeKey(session || "shared")}`, label: `${programName(program)}${where ? ` in ${where}` : ""}`, cwd: cwd || undefined, roots: cwd ? [cwd] : [], client: program };
+    const args = shell ? { command: input?.command } : input?.tool_input ?? {};
+    const deny = (reason: string, quiet = false) => {
+      if (!quiet) this.actions.add({ kind: "hook", tool: capability, risk: this.risk(capability), caller: id ?? caller.key, who: caller.label, taskId: caller.taskId, args: safeArgs(name, args, this.hide), ok: false, outcome: reason });
+      return program === "cursor" ? { permission: "deny", user_message: reason, agent_message: reason } : { hookSpecificOutput: { hookEventName: event, permissionDecision: "deny", permissionDecisionReason: reason } };
+    };
+
+    const stopped = this.stopped(capability);
+    if (stopped) return deny(stopped);
+    const now = this.resolve(capability, agent, task ? taskProject(task) : cwd || undefined);
+    if (now.value === "off") return deny(now.reason);
+    if (now.value === "on") return undefined;
+    const server = serverOf(capability);
+    // Switchyard's own tools put the question themselves; what was allowed for the whole task is not asked again.
+    if ((server && OWN.has(server)) || this.grants.has(`${caller.key}|${capability}`)) return undefined;
+    const question = `You asked Switchyard to check with you before "${this.title(capability)}" is used.`;
+    if (program === "claude") return { hookSpecificOutput: { hookEventName: event, permissionDecision: "ask", permissionDecisionReason: question } };
+    if (shell || mcpCall) return { permission: "ask", user_message: question, agent_message: question };
+    // Cursor asks about these at a point of their own, a moment later.
+    if (program === "cursor" && (name === "Shell" || /^MCP:/i.test(name))) return undefined;
+    // Codex, and Cursor for its other tools, cannot ask from a hook. The question goes to Switchyard,
+    // the call is refused for now, and the same call goes through once the user has allowed it.
+    const state = this.settle(caller, capability, args);
+    if (state.state === "allowed") return undefined;
+    if (state.state === "denied") return deny(state.error ?? `The user did not allow "${this.title(capability)}" this time. Do the work without it.`);
+    return deny(`The user is asked before "${this.title(capability)}" is used; the question is open in the Switchyard app. Wait a little, then make exactly the same call again: it goes through once they allow it.`, true);
+  }
+
+  /** Cursor names an MCP tool without its server; how the server is started or reached tells which it is. */
+  private cursorMcp(tool: string, input: any): string | undefined {
+    const known = this.mcp.serverBy({ url: input?.url, command: input?.command });
+    if (known) return `mcp:${known}:${tool}`;
+    if (toolByName(tool)) return `mcp:switchyard-tools:${tool}`;
+    const only = this.mcp.serverOfTool(tool);
+    if (only) return `mcp:${only}:${tool}`;
+    return COORDINATION.some((one) => one.name === tool) && /switchyard/i.test(String(input?.command ?? "")) ? `mcp:switchyard:${tool}` : undefined;
+  }
+
+  /** A tool nobody listed is remembered the first time it is seen, so the user finds it in the panel. */
+  private remember(program: Harness, capability: string): void {
+    const server = serverOf(capability);
+    if (server) {
+      if (OWN.has(server)) return;
+      const before = this.mcp.seenServers().find((one) => one.name === server)?.tools.length ?? 0;
+      this.mcp.sawTool(program, server, capability.split(":").slice(2).join(":"));
+      if ((this.mcp.seenServers().find((one) => one.name === server)?.tools.length ?? 0) === before) return;
+    } else {
+      const name = capability.split(":").slice(2).join(":");
+      const list = (this.seen[program] ??= []);
+      if (builtin(program, name) || list.includes(name) || list.length >= 100 || !/^[A-Za-z][\w.-]{0,60}$/.test(name)) return;
+      list.push(name);
+    }
+    this.seenTimer ??= setTimeout(() => this.saveSeen(), 1000);
+  }
+
+  private saveSeen(): void {
+    clearTimeout(this.seenTimer);
+    this.seenTimer = undefined;
+    try {
+      writeJson(SEEN_PATH, { builtin: this.seen, servers: this.mcp.seenServers() });
+    } catch {
+      // seen again next time
+    }
+  }
+
+  // ---------------- the kill switch ----------------
+
+  /** Stops every agent: Switchyard's tasks are paused, nothing waiting starts, and every tool that does more than look is refused. */
+  freeze(reason: string): Frozen {
+    const { hub, toolbox, notify, log } = this.deps;
+    toolbox.freeze(reason);
+    hub.hold(true);
+    const paused = new Set(this.frozen?.paused ?? []);
+    for (const task of hub.list()) {
+      if (task.status !== "running" && task.status !== "needs_approval") continue;
+      try {
+        hub.pause(task.id);
+        paused.add(task.id);
+      } catch (err) {
+        log(`task ${task.id} could not be paused: ${(err as Error).message}`);
+      }
+    }
+    const again = Boolean(this.frozen);
+    this.frozen = { since: this.frozen?.since ?? toolbox.frozen?.since ?? Date.now(), reason, paused: [...paused] };
+    this.saveFrozen();
+    if (!again) {
+      this.actions.add({ kind: "stop", tool: "stop-all", caller: "you", ok: true, outcome: `All agents stopped: ${reason}` });
+      const count = paused.size;
+      notify("All agents are stopped", `${count ? `${count} ${count === 1 ? "task was" : "tasks were"} paused. ` : ""}Agents may only look at things until you let them go on.`);
+    }
+    return this.frozen;
+  }
+
+  /** Lets the agents go on, and resumes the tasks the stop had paused. */
+  unfreeze(): { resumed: string[] } {
+    const { hub, toolbox, notify } = this.deps;
+    const was = this.frozen;
+    this.frozen = undefined;
+    toolbox.unfreeze();
+    this.saveFrozen();
+    hub.hold(false);
+    const resumed = (was?.paused ?? []).filter((id) => hub.get(id)?.status === "paused");
+    for (const id of resumed) void this.resume(id);
+    if (was) {
+      this.actions.add({ kind: "stop", tool: "go-on", caller: "you", ok: true, outcome: "Agents may go on" });
+      notify("Agents may go on", resumed.length ? `${resumed.length} ${resumed.length === 1 ? "task goes" : "tasks go"} on where ${resumed.length === 1 ? "it" : "they"} stopped.` : "Their tools work again.");
+    }
+    return { resumed };
+  }
+
+  /** A task that was paused a moment ago may still be stopping; it is asked again until it has. */
+  private async resume(id: string): Promise<void> {
+    for (let attempt = 0; attempt < 40; attempt++) {
+      if (this.frozen || this.deps.hub.get(id)?.status !== "paused") return;
+      try {
+        this.deps.hub.unpause(id);
+        return;
+      } catch {
+        await Bun.sleep(300);
+      }
+    }
+    this.deps.log(`task ${id} could not be resumed after the stop; it is still paused`);
+  }
+
+  private saveFrozen(): void {
+    try {
+      if (this.frozen) writeJson(FROZEN_PATH, this.frozen);
+      else if (existsSync(FROZEN_PATH)) rmSync(FROZEN_PATH, { force: true });
+    } catch (err) {
+      this.deps.log(`the stop could not be saved: ${(err as Error).message}`);
+    }
+  }
+
+  // ---------------- for the app and the command line ----------------
+
+  groups(): CapabilityGroup[] {
+    this.mcp.load();
+    return catalog({ agents: this.agents(), tools: TOOLS, mcp: this.mcp, seen: this.seen });
+  }
+
+  private agents() {
+    return Object.entries(this.deps.hub.getConfig().agents).map(([id, agent]) => ({ id, label: agent.label, harness: this.harnessOf(id) }));
+  }
+
+  /** The value of everything for one agent in one project, and the rule it comes from. */
+  effective(agent: string, project?: string): { agent: string; project?: string; values: Record<string, { value: PolicyValue; by?: string; rule?: object }> } {
+    const values: Record<string, { value: PolicyValue; by?: string; rule?: object }> = {};
+    // An agent that is not in the roster (a program run by hand, say) is shown everything.
+    const known = this.agents().some((one) => one.id === agent);
+    for (const group of this.groups()) {
+      for (const entry of group.entries) {
+        if (known && !entry.agents.includes(agent)) continue;
+        const { value, by, rule } = this.resolve(entry.id, agent, project);
+        values[entry.id] = { value, ...(by ? { by } : {}), ...(rule ? { rule } : {}) };
+      }
+    }
+    return { agent, ...(project ? { project: projectRoot(project) } : {}), values };
+  }
+
+  /** The daemon's /policy routes. Undefined for a path that is not one. */
+  async route(method: string, path: string, body: any, query: URLSearchParams): Promise<unknown> {
+    const post = method === "POST";
+    if (path === "/policy" && !post) return { rules: this.rules.list(), frozen: this.frozen ?? null };
+    if (path === "/policy/catalog" && !post) return { agents: this.agents(), groups: this.groups() };
+    if (path === "/policy/effective" && !post) return this.effective((query.get("agent") ?? "").toLowerCase(), query.get("project") || undefined);
+    if (path === "/policy/set" && post) {
+      this.rules.set(Array.isArray(body.rules) ? body.rules : body);
+      this.settleOpen();
+      return { rules: this.rules.list() };
+    }
+    if (path === "/policy/reset" && post) {
+      const removed = this.rules.reset(body);
+      this.settleOpen();
+      return { removed, rules: this.rules.list() };
+    }
+    if (path === "/policy/frozen" && !post) return { frozen: this.frozen ?? null };
+    if (path === "/policy/actions" && !post) {
+      const since = query.get("since");
+      const at = since ? (Number(since) || Date.parse(since)) : undefined;
+      if (at !== undefined && !Number.isFinite(at)) throw new PolicyError('"since" is a time in milliseconds or a date.');
+      return { actions: await this.actions.read({ since: at, task: query.get("task") || undefined, caller: query.get("caller") || undefined, limit: Number(query.get("limit")) || undefined }) };
+    }
+    if (path === "/policy/mcp" && !post) return this.mcp.view();
+    if (path === "/policy/mcp/list" && post) {
+      await this.mcp.listAll(Array.isArray(body.names) ? body.names.map(String) : typeof body.name === "string" ? [body.name] : undefined);
+      return this.mcp.view();
+    }
+    if (path === "/policy/mcp/set" && post) {
+      this.mcp.choose(String(body.name ?? ""), body);
+      this.settleOpen();
+      return this.mcp.view();
+    }
+    if (path === "/policy/mcp/save" && post) {
+      this.mcp.saveServer(String(body.name ?? ""), body.server ?? body);
+      return this.mcp.view();
+    }
+    if (path === "/policy/mcp/remove" && post) {
+      this.mcp.removeServer(String(body.name ?? ""));
+      return this.mcp.view();
+    }
+    return undefined;
+  }
+
+  /** What a task did through Switchyard's tools, for its report: oldest first, without what only looked. */
+  async taskActions(taskId: string, since: number): Promise<Action[]> {
+    return (await this.actions.read({ task: taskId, since, limit: 2000 })).filter((action) => action.risk !== "observe" || !action.ok).reverse();
+  }
+
+  close(): void {
+    if (this.seenTimer) this.saveSeen();
+    this.actions.close();
+  }
+}
+
+/** The project a task belongs to, also when it works in a copy of it. */
+const taskProject = (task: Pick<Task, "projectRoot" | "worktree" | "cwd">) => projectRoot(task.projectRoot ?? task.worktree?.repo ?? task.cwd);
+
+/** "mcp:<server>:<tool>" names a server; a built-in tool does not. */
+const serverOf = (capability: string) => (capability.startsWith("mcp:") ? capability.split(":")[1] : undefined);
+
+/** The tool of the "switchyard" server that a request with a worker's token stands for. */
+function routeTool(method: string, path: string): string | undefined {
+  const coord = path.match(/^\/coord\/(peers|claim|release|send|inbox)$/);
+  if (coord) return coord[1];
+  if (path === "/tasks" && method === "POST") return "delegate";
+  if (path === "/custom-models/ask") return "ask_model";
+  const action = path.match(/^\/tasks\/[^/]+\/([\w-]+)$/)?.[1];
+  if (method !== "POST" || !action) return undefined;
+  return { attach: "attach_image", capture: "capture_page", message: "task_message", interrupt: "task_message", cancel: "task_cancel", kill: "task_cancel" }[action];
+}
+
+/**
+ * The hook runs before every tool, while coordination is about edits: for any other tool it is
+ * told who is calling, but not which file, or reading a file would count as being about to change it.
+ */
+export function editsOnly(program: Harness, event: string, input: any): any {
+  if (program === "codex" || event.toLowerCase() !== "pretooluse") return input;
+  return /^(?:Edit|Write|MultiEdit|NotebookEdit|StrReplace|EditNotebook|Delete)$/.test(String(input?.tool_name ?? "")) ? input : { ...input, tool_input: {}, file_path: undefined };
+}
+
+/** Arguments in a few lines, for the question the user is asked. */
+function describe(args: unknown): string | undefined {
+  const entries = args && typeof args === "object" ? Object.entries(args) : [];
+  return entries.slice(0, 8).map(([key, value]) => `${key}: ${typeof value === "string" ? value : JSON.stringify(value)}`).join("\n").slice(0, 1200) || undefined;
+}
+
+/** Claude Code's session settings with tools taken away and tools to ask about added to what is there. */
+function claudeMeta(meta: Record<string, any> | undefined, disallowed: string[], ask: string[]): Record<string, unknown> {
+  const options = meta?.claudeCode?.options ?? {};
+  const settings = options.settings && typeof options.settings === "object" ? options.settings : {};
+  return {
+    ...meta,
+    claudeCode: {
+      ...meta?.claudeCode,
+      options: {
+        ...options,
+        ...(disallowed.length ? { disallowedTools: [...new Set([...(options.disallowedTools ?? []), ...disallowed])] } : {}),
+        ...(ask.length ? { settings: { ...settings, permissions: { ...settings.permissions, ask: [...new Set([...(settings.permissions?.ask ?? []), ...ask])] } } } : {}),
+      },
+    },
+  };
+}
+
+function parse(text: string | undefined): Record<string, any> {
+  try {
+    const value = text ? JSON.parse(text) : {};
+    return value && typeof value === "object" ? value : {};
+  } catch {
+    return {};
+  }
+}
+
+function merge(base: Record<string, any>, more: Record<string, any>): Record<string, any> {
+  const out = { ...base };
+  for (const [key, value] of Object.entries(more)) out[key] = value && typeof value === "object" && !Array.isArray(value) ? merge(out[key] && typeof out[key] === "object" ? out[key] : {}, value) : value;
+  return out;
+}
