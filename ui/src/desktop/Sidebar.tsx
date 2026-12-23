@@ -4,6 +4,7 @@ import { Icon } from "../components/icons";
 import { agentName, isActive, percent, usageLive } from "../lib/format";
 import { setView } from "./navigate";
 import { BudgetToggle } from "./settings/budget";
+import { StopRow } from "./settings/stop";
 import { VoiceBlock } from "./settings/voice";
 import { outsideAgents, useApp, VIEWS, type ViewId } from "./state";
 
@@ -59,6 +60,7 @@ export function Sidebar() {
       ))}
 
       {loaded ? <BudgetToggle /> : null}
+      <StopRow />
       <VoiceBlock />
 
       <div className="side-foot" title={online ? "The background service is running" : "The background service is not responding"}>

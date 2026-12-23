@@ -181,6 +181,23 @@ describe("Switchyard's own list", () => {
     expect(hub.find("mail")).toBeUndefined();
   });
 
+  test("a server saved with what the window was shown keeps the keys among its arguments and in its address", () => {
+    const { hub, paths } = setup({});
+    const kept = () => JSON.parse(readFileSync(paths.own, "utf8")).servers;
+    const seen = (name: string) => hub.view().servers.find((one) => one.name === name)!;
+    hub.saveServer("two", { command: bun, args: ["run", "--api-key", "k-111111", "--token", "t-222222"], cwd: "C:/work" });
+    hub.saveServer("two", { command: bun, args: [...seen("two").args!, "--loud"], cwd: seen("two").cwd });
+    expect(kept().two).toMatchObject({ args: ["run", "--api-key", "k-111111", "--token", "t-222222", "--loud"], cwd: "C:/work" });
+    // One of two goes: the other keeps its own key, not the first one's.
+    hub.saveServer("two", { command: bun, args: ["run", ...seen("two").args!.slice(3)] });
+    expect(kept().two.args).toEqual(["run", "--token", "t-222222", "--loud"]);
+    hub.saveServer("web", { url: "https://example.com/mcp?key=abc123" });
+    hub.saveServer("web", { url: seen("web").url, headers: { "X-A": "1" } });
+    expect(kept().web.url).toBe("https://example.com/mcp?key=abc123");
+    hub.saveServer("web", { url: "https://example.com/other" });
+    expect(kept().web.url).toBe("https://example.com/other");
+  });
+
   test("keys in arguments and addresses are masked", () => {
     expect(maskArgs(["--token=abcdef", "--api-key", "abc", "API_KEY=zzz", "plain", "https://u:pw@h/x?k=v"])).toEqual(["--token=••••••", "--api-key", "••••••", "API_KEY=••••••", "plain", expect.not.stringContaining("pw")]);
     expect(maskUrl("https://h/x?k=v&b=2")).toBe("https://h/x?k=hidden&b=hidden");

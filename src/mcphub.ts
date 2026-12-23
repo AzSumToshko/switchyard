@@ -553,6 +553,22 @@ export class McpHub {
     const other = this.find(clean);
     if (other && !this.own.servers[clean]) throw new McpHubError(`There already is a server called "${other.name}" (${other.sources[0]!.file}). Choose another name.`);
     for (const key of ["env", "headers"] as const) for (const [entry, value] of Object.entries(def[key] ?? {})) if (value === MASK) def[key]![entry] = before?.[key]?.[entry] ?? "";
+    // The same for a key among the arguments or in the address, which a window is shown masked too.
+    if (def.args && before?.args) {
+      const real = before.args;
+      const shown = maskArgs(real);
+      const args = def.args;
+      def.args = args.map((arg, index) => {
+        const hidden = shown.flatMap((other, at) => (other === arg && other !== real[at] ? [at] : []));
+        if (hidden.length < 2) return hidden.length ? real[hidden[0]!]! : arg;
+        // Several look the same: the option before it tells which one is meant, then its place.
+        const after = hidden.filter((at) => shown[at - 1] === args[index - 1]);
+        const at = after.length === 1 ? after[0]! : after.find((one) => one === index);
+        if (at === undefined) throw new McpHubError("It is not clear which hidden argument is which any more. Write the keys among the arguments again.");
+        return real[at]!;
+      });
+    }
+    if (def.url && before?.url && def.url === maskUrl(before.url)) def.url = before.url;
     const { transport, ...rest } = def;
     this.own.servers[clean] = { type: transport, ...rest };
     this.save();
@@ -578,7 +594,7 @@ export class McpHub {
         const { def } = server;
         return {
           name: server.name, aliases: server.aliases, transport: def.transport,
-          command: def.command, args: def.args ? maskArgs(def.args) : undefined, url: def.url ? maskUrl(def.url) : undefined, env: hidden(def.env), headers: hidden(def.headers),
+          command: def.command, args: def.args ? maskArgs(def.args) : undefined, url: def.url ? maskUrl(def.url) : undefined, cwd: def.cwd, env: hidden(def.env), headers: hidden(def.headers),
           sources: server.sources, conflicts: server.conflicts,
           enabled: this.enabled(server), choice: this.choice(server.name), removable: Boolean(this.own.servers[server.name]),
           tools: listing ? { state: listing.state, at: listing.at, count: listing.tools.length, error: listing.error } : { state: "unknown" as const },

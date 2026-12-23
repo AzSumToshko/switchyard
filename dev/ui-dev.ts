@@ -19,7 +19,9 @@ import { connect } from "../src/client";
 import { scanLive } from "../src/live";
 import { build } from "../ui/build";
 import { demoCoord, demoCoordSetup, demoJarvis, DEMO_JARVIS, demoState, demoTaskApi, demoToolchain, demoVoice } from "./demo";
+import { demoSettings } from "./demo-settings";
 import { demoDigest, demoEditor, demoInsights, demoStats } from "./demo-pages";
+import { demoAccess } from "./demo-access";
 
 const demo = process.env.DEMO === "1";
 const port = Number(process.env.PORT || process.env.UI_PORT) || 47616;
@@ -85,6 +87,9 @@ const server = Bun.serve({
       { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } });
     if (demo && url.pathname === "/api/voice") return Response.json(demoVoice(process.env.VOICE));
     if (demo && url.pathname === "/api/toolchain") return Response.json(demoToolchain());
+    // Tool permissions, MCP servers, secrets and the kill switch (dev/demo-access.ts).
+    const access = demo ? await demoAccess(req, url, port) : undefined;
+    if (access) return access;
     // Tools for agents (ui/src/desktop/settings/tools.tsx): two programs to register with, a browser and a server running, one question.
     if (demo && url.pathname === "/api/tools/setup") return Response.json([
       { id: "claude", label: "Claude Code", path: "C:\\Users\\you\\.claude.json", present: true, installed: true, current: true, playwright: "playwright", playwrightHint: "claude mcp remove playwright --scope user", entry: "" },
@@ -99,6 +104,12 @@ const server = Bun.serve({
     if (demo && url.pathname === "/api/tools/playwright") return Response.json((await import("../src/toolbox/install")).PLAYWRIGHT_MAP);
     if (demo && url.pathname === "/api/coord") return Response.json(demoCoord());
     if (demo && url.pathname === "/api/coord/setup" && req.method === "GET") return Response.json(demoCoordSetup());
+    // Settings, and the user's own model servers in it (dev/demo-settings.ts).
+    if (demo && /^\/api\/(config|doctor|custom-models(\/\w+)?)$/.test(url.pathname)) {
+      const post = req.method === "POST";
+      const answer = demoSettings(url.pathname, post, post ? ((await req.json().catch(() => ({}))) as Record<string, unknown>) : {});
+      if (answer !== undefined) return Response.json(answer);
+    }
     // The pages that read their own figures (dev/demo-pages.ts).
     if (demo && url.pathname === "/api/insights") return Response.json(demoInsights());
     if (demo && url.pathname === "/api/stats") return Response.json(demoStats());

@@ -64,7 +64,8 @@ for each server: on or off, for which agents, for which projects.
   project's server that Claude Code has not been told to trust is off until the user turns it on,
   since listing it would run a command from a repository.
 - **Secrets.** Env values and headers are kept as they are in the source file and given to the worker
-  that starts the server, as its own program would. The app only sees their names, masked; values a
+  that starts the server, as its own program would. The app only sees their names, masked, and a server saved again
+  with a mask in it keeps the value that was there; values a
   server repeats in its tool descriptions are masked too.
 
 ### Which servers a worker is given
