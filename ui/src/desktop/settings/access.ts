@@ -6,8 +6,11 @@ import type { Catalog, McpView, PolicyRequest, Show } from "./access-rules";
 
 export * from "./access-rules";
 
-/** What an error says, for the page. */
-export const said = (err: unknown): string => String((err as Error)?.message ?? err);
+/** What an error says, for the page. A service without the route says only "not found". */
+export const said = (err: unknown): string => {
+  const message = String((err as Error)?.message ?? err);
+  return message === "not found" ? "The background service is older than this window. Restart it." : message;
+};
 
 /** Which permissions are looked at. Kept while the window is open, so coming back to Settings finds them as they were. */
 export const access = createStore({

@@ -11,6 +11,8 @@ import type { SecretMeta, SecretRequest } from "../src/toolbox/secrets/broker";
 import { TOOLS } from "../src/toolbox/tools";
 
 const AGENTS = [{ id: "claude", label: "Claude", harness: "claude" }, { id: "codex", label: "Codex", harness: "codex" }, { id: "cursor", label: "Cursor", harness: "cursor" }];
+const project = (name: string) => ({ path: `C:\\work\\${name}`, name, notes: "", check: "", agent: "", isolate: false, preview: "" });
+const PROJECTS = [project("shop"), project("website")];
 const HOUR = 3_600_000;
 
 const LISTED: Record<string, HubTool[]> = {
@@ -79,6 +81,7 @@ let demo: ReturnType<typeof makeDemo> | undefined;
 /** Answers the routes of these sections, or undefined for any other. */
 export async function demoAccess(req: Request, url: URL, port: number): Promise<Response | undefined> {
   const path = url.pathname.replace(/^\/api/, "");
+  if (path === "/projects" && req.method === "GET") return Response.json(PROJECTS);
   if (!/^\/policy(\/|$)|^\/tools\/(freeze$|area\/secrets\/)/.test(path)) return undefined;
   const body = req.method === "POST" ? ((await req.json().catch(() => ({}))) as any) : {};
   try {

@@ -68,4 +68,6 @@ test("who gets a server", () => {
   expect(whoGets({ enabled: true, choice: {}, sources: [source] }, names)).toBe("Every agent gets it.");
   expect(whoGets({ enabled: true, choice: { agents: ["codex"] }, sources: [{ ...source, project: "shop" }] }, names)).toBe("Only codex gets it, only in shop.");
   expect(whoGets({ enabled: false, choice: {}, sources: [{ ...source, enabled: false, why: "turned off in Codex" }] }, names)).toBe("Off: turned off in Codex. No agent is given it.");
+  expect(whoGets({ enabled: true, choice: {}, sources: [source], transport: "http", tools: { state: "sign-in", at: 0, count: 0, error: "" } }, names)).toBe("Only the program it was set up in can use it.");
+  expect(whoGets({ enabled: true, choice: {}, sources: [source], transport: "stdio", cwd: "C:/x" }, names)).toBe("Only the program it was set up in can use it.");
 });

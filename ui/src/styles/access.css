@@ -19,7 +19,7 @@
 /* ---------- the list ---------- */
 .access-bar { display: flex; gap: 8px; flex-wrap: wrap; }
 .access-bar select { width: 168px; flex: none; }
-.access-bar .search { min-width: 168px; }
+.access-bar .search { flex: 1; min-width: 168px; }
 .access-group + .access-group { border-top: 1px solid var(--line); }
 .access-head { display: flex; align-items: center; gap: 12px; min-height: 56px; padding: 0 16px 0 8px; }
 /* The whole line unfolds the group, except the control at its end. */

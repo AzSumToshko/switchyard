@@ -128,12 +128,14 @@ export function exceptions(id: string, scope: PolicyScope, rules: PolicyRule[], 
 // ---------------- MCP servers ----------------
 
 /** Who gets a server, from its places and what the user chose. */
-export function whoGets(server: Pick<McpServer, "enabled" | "choice" | "sources">, names: { agent: (id: string) => string; project: (path: string) => string }): string {
+export function whoGets(server: Pick<McpServer, "enabled" | "choice" | "sources"> & Partial<Pick<McpServer, "transport" | "cwd" | "tools">>, names: { agent: (id: string) => string; project: (path: string) => string }): string {
   const { choice } = server;
   if (!server.enabled) {
     const why = choice.enabled === false ? undefined : server.sources.find((source) => source.why)?.why;
     return `Off${why ? `: ${why}` : ""}. No agent is given it.`;
   }
+  // These two cannot be handed on (McpHub.forWorker): only a program that has it in its own settings starts it.
+  if (server.transport === "stdio" ? server.cwd : server.tools?.state === "sign-in") return "Only the program it was set up in can use it.";
   const agents = choice.agents ? (choice.agents.length ? `Only ${choice.agents.map(names.agent).join(", ")}` : "No agent") : "Every agent";
   // A server set up inside one project belongs to that project, whatever is chosen here.
   const own = server.sources.every((source) => source.project) ? [...new Set(server.sources.map((source) => names.project(source.project!)))] : [];
