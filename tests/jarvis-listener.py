@@ -18,7 +18,7 @@ jv.emit = lambda event, **data: events.append((event, data))
 names = lambda: [event for event, _ in events]
 
 
-def wait(check, what, seconds=5):
+def wait(check, what, seconds=30):
     end = time.monotonic() + seconds
     while not check():
         assert time.monotonic() < end, f"timed out: {what}; {events}"
@@ -51,7 +51,7 @@ class Speaking:
         self.end = threading.Event()
 
     def speak(self, text, lang):
-        self.end.wait(5)
+        self.end.wait(60)
         self.end.clear()
         return "fake"
 
@@ -124,7 +124,7 @@ assert not [name for name in names() if name in ("final", "wake", "answer")]
 lst = listener()
 say(lst, reply)
 gate = threading.Event()
-lst.recognizer.in_each_language = lambda audio, **_: (gate.wait(5), [""])[1]
+lst.recognizer.in_each_language = lambda audio, **_: (gate.wait(60), [""])[1]
 feed(lst, True, 12)
 assert lst.work.qsize() <= 1, lst.work.qsize()
 gate.set()

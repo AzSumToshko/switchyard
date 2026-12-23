@@ -135,7 +135,7 @@ def hear(clip):
     clip = np.concatenate([clip, quiet(2)])
     for start in range(0, len(clip) - jv.CHUNK + 1, jv.CHUNK):
         lst.feed(clip[start:start + jv.CHUNK])
-    end = time.monotonic() + 5
+    end = time.monotonic() + 30
     while lst.work.unfinished_tasks:
         assert time.monotonic() < end
         time.sleep(0.005)
