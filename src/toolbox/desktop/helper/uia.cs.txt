@@ -1,0 +1,351 @@
+// Reading a window's controls and working them through UI Automation, which needs neither the
+// pointer nor the keyboard. Uses the COM interfaces (typed in Interop.UIA.dll, generated from
+// Windows' own type library): they are quicker than .NET's wrapper and reach old programs too.
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Threading;
+using UIA;
+
+namespace SwitchyardDesktop {
+  public static class Uia {
+    class Known { public IUIAutomationElement El; public long Hwnd; public DateTime Seen; }
+    static readonly Dictionary<string, Known> known = new Dictionary<string, Known>();
+    static IUIAutomation2 automation;
+    static readonly object making = new object();
+
+    // Property ids (UIA_*PropertyId).
+    const int Box = 30001, Type = 30003, Name = 30005, Accelerator = 30006, Focused = 30008, Enabled = 30010, AutoId = 30011, Cls = 30012, Help = 30013, Password = 30019, Handle = 30020, Offscreen = 30022,
+      HasExpand = 30028, HasInvoke = 30031, HasRange = 30033, HasScroll = 30034, HasScrollItem = 30035, HasSelItem = 30036, HasToggle = 30041, HasValue = 30043, HasText = 30040,
+      Value = 30045, ReadOnly = 30046, Range = 30047, ExpandState = 30070, Selected = 30079, Toggle = 30086, LegacyAction = 30100, VScroll = 30055, VScrollable = 30058;
+    static readonly int[] wanted = { 30000, Box, Type, Name, Accelerator, Focused, Enabled, AutoId, Cls, Help, Password, Handle, Offscreen, HasExpand, HasInvoke, HasRange, HasScroll, HasScrollItem, HasSelItem, HasToggle, HasValue, HasText, Value, ReadOnly, Range, ExpandState, Selected, Toggle, LegacyAction, VScroll, VScrollable };
+
+    static IUIAutomation2 Auto() {
+      lock (making) {
+        if (automation == null) {
+          automation = (IUIAutomation2)new CUIAutomation8();
+          // A window that hangs must not hold a call for the default twenty seconds.
+          automation.ConnectionTimeout = 2000; automation.TransactionTimeout = 4000;
+          // Acting on a control must not by itself pull its window to the front.
+          automation.AutoSetFocus = 0;
+        }
+        return automation;
+      }
+    }
+
+    static string Role(int type) {
+      switch (type) {
+        case 50000: case 50031: return "button"; case 50001: return "calendar"; case 50002: return "checkbox"; case 50003: return "combobox"; case 50004: return "textbox"; case 50005: return "link";
+        case 50006: return "img"; case 50007: return "listitem"; case 50008: return "list"; case 50009: return "menu"; case 50010: return "menubar"; case 50011: return "menuitem"; case 50012: return "progressbar";
+        case 50013: return "radio"; case 50014: return "scrollbar"; case 50015: return "slider"; case 50016: return "spinbutton"; case 50017: return "status"; case 50018: return "tablist"; case 50019: return "tab";
+        case 50020: return "text"; case 50021: return "toolbar"; case 50022: return "tooltip"; case 50023: return "tree"; case 50024: return "treeitem"; case 50026: return "group"; case 50027: return "thumb";
+        case 50028: return "grid"; case 50029: return "row"; case 50030: return "document"; case 50032: return "window"; case 50033: return "pane"; case 50034: return "header"; case 50035: return "columnheader";
+        case 50036: return "table"; case 50037: return "titlebar"; case 50038: return "separator"; default: return "custom";
+      }
+    }
+
+    static object Prop(IUIAutomationElement e, int id) { try { return e.GetCachedPropertyValue(id); } catch { return null; } }
+    static bool Yes(IUIAutomationElement e, int id) { object v = Prop(e, id); return v is bool && (bool)v; }
+    static string Text(IUIAutomationElement e, int id) { return Prop(e, id) as string ?? ""; }
+    static int Int(IUIAutomationElement e, int id, int d) { object v = Prop(e, id); return v is int ? (int)v : d; }
+    static string Cut(string s, int n) { return s.Length > n ? s.Substring(0, n) : s; }
+
+    static IUIAutomationCacheRequest Request() {
+      IUIAutomationCacheRequest r = Auto().CreateCacheRequest();
+      foreach (int p in wanted) r.AddProperty(p);
+      return r;
+    }
+
+    class Walk { public bool Whole; public List<object> Items = new List<object>(); public Stopwatch Clock = Stopwatch.StartNew(); public int Max, Ms; public bool Cut; public IUIAutomationCacheRequest Cache; public IUIAutomationCondition View; public long Hwnd; public bool Minimized; public Dictionary<string, int> Count = new Dictionary<string, int>(); public HashSet<long> Popups = new HashSet<long>(), Done = new HashSet<long>(); public HashSet<string> Seen = new HashSet<string>(); }
+
+    /// One window's controls as a flat list in reading order, with its open menus and dialogs after it.
+    public static object Snapshot(Args a) {
+      IntPtr main = Win.Need(a);
+      Walk w = new Walk(); w.Max = a.Int("max", 1500); w.Ms = a.Int("ms", 5000); w.Cache = Request(); w.View = Auto().ControlViewCondition; w.Hwnd = main.ToInt64(); w.Minimized = Native.IsIconic(main);
+      string root = a.Str("root");
+      IUIAutomationElement top = null;
+      if (root != null) top = Find(root);
+      // The whole tree in one request is several times quicker than level by level; a window too big
+      // for one request, or slow to answer, is walked and cut off where the time runs out.
+      w.Whole = true; w.Cache.TreeScope = TreeScope.TreeScope_Subtree; w.Cache.TreeFilter = w.View;
+      try { Fill(w, top, main); }
+      catch (COMException) {
+        if (Native.IsHungAppWindow(main)) throw new Said("hung");
+        w.Whole = false; w.Cut = false; w.Items.Clear(); w.Seen.Clear(); w.Count.Clear(); w.Done.Clear(); w.Cache = Request();
+        try { Fill(w, top, main); } catch (COMException x) { if ((uint)x.ErrorCode == 0x80040201) throw new Said("stale"); throw new Said((uint)x.ErrorCode == 0x80131505 ? "busy inside" : "unreadable: " + x.Message); }
+      }
+      Forget();
+      return new Out().Set("window", Win.Describe(main, new List<MONITORINFOEX>(), Native.GetForegroundWindow())).Set("items", w.Items).Set("truncated", w.Cut).Set("ms", w.Clock.ElapsedMilliseconds);
+    }
+
+    static void Fill(Walk w, IUIAutomationElement top, IntPtr main) {
+      if (top != null) { Add(w, top.BuildUpdatedCache(w.Cache), 0, 0, null); return; }
+      IUIAutomationElement e = Auto().ElementFromHandleBuildCache(main, w.Cache);
+      List<IntPtr> popups = Win.Popups(main); foreach (IntPtr p in popups) w.Popups.Add(p.ToInt64());
+      Children(w, e, 0, 0, Key(e, w, null, "window"));
+      // Dialogs are often listed inside their owner already.
+      foreach (IntPtr p in popups) { if (!w.Done.Contains(p.ToInt64())) try { Add(w, Auto().ElementFromHandleBuildCache(p, w.Cache), 0, p.ToInt64(), null); } catch (COMException) { } }
+    }
+
+    /// A name for a control that stays the same from one look to the next: its runtime id, or its place
+    /// under its parent where the program gives several controls one id, or none.
+    static string Key(IUIAutomationElement e, Walk w, string parent, string role) {
+      string id = null;
+      try { int[] rid = Prop(e, 30000) as int[]; if (rid != null && rid.Length > 0) id = w.Hwnd.ToString("x") + "/" + string.Join(".", Array.ConvertAll(rid, delegate(int n) { return n.ToString("x"); })); } catch { }
+      if (id == null || w.Seen.Contains(id)) {
+        string place = (parent ?? w.Hwnd.ToString("x")) + ">" + role; int n; w.Count.TryGetValue(place, out n); w.Count[place] = n + 1; id = place + n;
+      }
+      w.Seen.Add(id);
+      return id;
+    }
+
+    static void Children(Walk w, IUIAutomationElement parent, int depth, long popup, string parentId) {
+      if (w.Items.Count >= w.Max || w.Clock.ElapsedMilliseconds > w.Ms || depth > 60) { w.Cut = true; return; }
+      IUIAutomationElementArray kids;
+      try { kids = w.Whole ? parent.GetCachedChildren() : parent.FindAllBuildCache(TreeScope.TreeScope_Children, w.View, w.Cache); } catch { return; }
+      int n = kids == null ? 0 : kids.Length;
+      for (int i = 0; i < n; i++) {
+        if (i >= 400 || w.Items.Count >= w.Max) { w.Cut = true; return; }
+        IUIAutomationElement e; try { e = kids.GetElement(i); } catch { continue; }
+        Add(w, e, depth, popup, parentId);
+      }
+    }
+
+    static void Add(Walk w, IUIAutomationElement e, int depth, long popup, string parentId) {
+      string role = Role(Int(e, Type, 0));
+      // The frame's own buttons and the scrollbars' parts: window_manage and scroll do what they do.
+      if (role == "titlebar" || role == "scrollbar" || role == "thumb" || role == "separator") return;
+      string id = Key(e, w, parentId, role); long own = Int(e, Handle, 0); if (w.Popups.Contains(own)) { popup = own; w.Done.Add(own); }
+      lock (known) known[id] = new Known { El = e, Hwnd = w.Hwnd, Seen = DateTime.UtcNow };
+      Out o = new Out().Set("id", id).Set("role", role).Set("name", Cut(Text(e, Name), 400)).Set("depth", depth);
+      double[] box = Prop(e, Box) as double[];
+      int[] b = box != null && box.Length == 4 && !double.IsInfinity(box[0]) ? new int[] { (int)box[0], (int)box[1], (int)box[2], (int)box[3] } : new int[4];
+      o.Set("box", b);
+      string aid = Text(e, AutoId); if (aid.Length > 0) o.Set("aid", Cut(aid, 120));
+      string cls = Text(e, Cls); if (cls.Length > 0) o.Set("cls", Cut(cls, 80));
+      if (own != 0) o.Set("hwnd", own);
+      if (popup != 0) o.Set("popup", popup);
+      string help = Text(e, Help); if (help.Length > 0 && Text(e, Name).Length == 0) o.Set("hint", Cut(help, 120));
+      string keys = Text(e, Accelerator); if (keys.Length > 0) o.Set("keys", Cut(keys, 40));
+
+      List<string> states = new List<string>(), can = new List<string>();
+      if (!Yes(e, Enabled)) states.Add("disabled");
+      if (Yes(e, Focused)) states.Add("focused");
+      bool off = Yes(e, Offscreen) && !w.Minimized; if (off) states.Add("offscreen");
+      if (Yes(e, HasInvoke)) can.Add("invoke");
+      if (Yes(e, HasToggle)) { can.Add("toggle"); int t = Int(e, Toggle, 0); states.Add(t == 1 ? "checked" : t == 2 ? "mixed" : "unchecked"); }
+      if (Yes(e, HasSelItem)) { can.Add("select"); if (Yes(e, Selected)) states.Add(role == "radio" ? "checked" : "selected"); }
+      if (Yes(e, HasExpand)) { int x = Int(e, ExpandState, 3); if (x != 3) { can.Add("expand"); states.Add(x == 0 ? "collapsed" : "expanded"); } }
+      if (Yes(e, HasScroll)) { can.Add("scroll"); if (Yes(e, VScrollable)) { object p = Prop(e, VScroll); if (p is double && (double)p >= 0) o.Set("scrolled", (int)Math.Round((double)p)); } }
+      if (Yes(e, HasScrollItem)) can.Add("into_view");
+      bool secret = Yes(e, Password); if (secret) states.Add("password");
+      if (Yes(e, HasRange)) { can.Add("range"); object v = Prop(e, Range); if (v is double) o.Set("value", ((double)v).ToString("0.##", System.Globalization.CultureInfo.InvariantCulture)); }
+      if (Yes(e, HasValue)) {
+        bool ro = Yes(e, ReadOnly); if (!ro) can.Add("value"); else if (role == "textbox" || role == "document") states.Add("readonly");
+        // A password is never read out, not even its length.
+        string v = secret ? "" : Text(e, Value);
+        if (v.Length > 0) { o.Set("value", Cut(v, 4000)); if (v.Length > 4000) o.Set("length", v.Length); }
+      }
+      if (Yes(e, HasText)) {
+        can.Add("text");
+        if (!secret && !o.ContainsKey("value") && (role == "document" || role == "textbox")) {
+          try { IUIAutomationTextPattern t = e.GetCurrentPattern(10014) as IUIAutomationTextPattern; string v = t == null ? "" : t.DocumentRange.GetText(4000); if (!string.IsNullOrEmpty(v)) o.Set("value", v.Replace('\r', '\n')); } catch { }
+        }
+      }
+      string action = Text(e, LegacyAction); if (action.Length > 0) o.Set("action", Cut(action, 40));
+      if (states.Count > 0) o.Set("states", states);
+      if (can.Count > 0) o.Set("can", can);
+      w.Items.Add(o);
+      // What is scrolled out of sight inside something out of sight is not worth the time.
+      if (!off || b[2] > 0) Children(w, e, depth + 1, popup, id);
+    }
+
+    static void Forget() {
+      lock (known) {
+        if (known.Count < 6000) return;
+        List<string> old = new List<string>();
+        foreach (KeyValuePair<string, Known> k in known) if ((DateTime.UtcNow - k.Value.Seen).TotalMinutes > 10 || !Native.IsWindow(new IntPtr(k.Value.Hwnd))) old.Add(k.Key);
+        foreach (string k in old) known.Remove(k);
+        if (known.Count > 40000) known.Clear();
+      }
+    }
+
+    public static IUIAutomationElement Find(string id) {
+      lock (known) { Known k; if (id != null && known.TryGetValue(id, out k)) return k.El; }
+      throw new Said("stale");
+    }
+
+    /// The window a control is drawn in: its own, or the nearest around it.
+    static IntPtr Host(IUIAutomationElement e) {
+      IUIAutomationTreeWalker up = Auto().RawViewWalker;
+      for (int i = 0; e != null && i < 12; i++) { IntPtr h = e.CurrentNativeWindowHandle; if (h != IntPtr.Zero) return h; e = up.GetParentElement(e); }
+      return IntPtr.Zero;
+    }
+
+    /// Presses a Windows Forms button or menu entry past UI Automation. Its Invoke runs the program's code before it
+    /// returns, and until then (a dialog may stay open for minutes) nobody can read any window of the program.
+    static bool PressAside(IUIAutomationElement e, int type) {
+      if (type != 50000 && type != 50011 && type != 50031) return false;
+      IntPtr h = Host(e); if (h == IntPtr.Zero || !Native.Class(h).StartsWith("WindowsForms10.", StringComparison.Ordinal)) return false;
+      if (Native.Class(h).IndexOf(".BUTTON.", StringComparison.OrdinalIgnoreCase) >= 0) return Native.PostMessageW(h, 0x00F5, IntPtr.Zero, IntPtr.Zero);
+      // A menu or tool bar entry has no window: the older accessibility interface presses it, and leaves UI
+      // Automation free meanwhile. It is found by the names on the way to it, so its menu may be closed.
+      List<string> way = new List<string>(); IUIAutomationTreeWalker up = Auto().RawViewWalker;
+      for (IUIAutomationElement at = e; at != null && way.Count < 8 && at.CurrentNativeWindowHandle == IntPtr.Zero; at = up.GetParentElement(at)) if (at.CurrentControlType == 50011 || at.CurrentControlType == 50000 || at.CurrentControlType == 50031) way.Insert(0, at.CurrentName);
+      Guid iid = new Guid("618736e0-3c3d-11cf-810c-00aa00389b71"); object o;
+      if (Native.AccessibleObjectFromWindow(h, 0xFFFFFFFC, ref iid, out o) != 0) return false;
+      IAccessible here = o as IAccessible;
+      foreach (string name in way) {
+        IAccessible next = null;
+        for (int i = 1; here != null && next == null && i <= here.accChildCount; i++) { try { IAccessible c = here.get_accChild(i) as IAccessible; if (c != null && c.get_accName(0) == name) next = c; } catch { } }
+        if (next == null) return false;
+        here = next;
+      }
+      if (here == null || way.Count == 0) return false;
+      here.accDoDefaultAction(0); return true;
+    }
+
+    /// Picks an entry of a classic dropdown by its own messages, and tells the program as a person's choice would.
+    static string Choose(IntPtr h, string value, List<string> options) {
+      IntPtr r; const uint abort = 2;
+      if (h == IntPtr.Zero || Native.Class(h).IndexOf("COMBOBOX", StringComparison.OrdinalIgnoreCase) < 0) return null;
+      Native.SendMessageTimeoutW(h, 0x0146, IntPtr.Zero, IntPtr.Zero, abort, 1000, out r); int n = r.ToInt32(), hit = -1, partly = -1, parts = 0;
+      for (int i = 0; i < n && i < 2000; i++) {
+        Native.SendMessageTimeoutW(h, 0x0149, new IntPtr(i), IntPtr.Zero, abort, 1000, out r); int size = r.ToInt32(); if (size < 0 || size > 4000) return null;
+        System.Text.StringBuilder s = new System.Text.StringBuilder(size + 2); Native.SendMessageTimeoutW(h, 0x0148, new IntPtr(i), s, abort, 1000, out r); string t = s.ToString(); options.Add(t);
+        if (string.Equals(t.Trim(), value.Trim(), StringComparison.OrdinalIgnoreCase)) { hit = i; break; }
+        if (value.Trim().Length > 0 && t.IndexOf(value.Trim(), StringComparison.OrdinalIgnoreCase) >= 0) { partly = i; parts++; }
+      }
+      if (hit < 0 && parts == 1) hit = partly;
+      if (hit < 0) return null;
+      Native.SendMessageTimeoutW(h, 0x014E, new IntPtr(hit), IntPtr.Zero, abort, 1000, out r);
+      IntPtr parent = Native.GetAncestor(h, 1); int id = Native.GetDlgCtrlID(h) & 0xFFFF;
+      foreach (int code in new int[] { 9, 1 }) Native.PostMessageW(parent, 0x0111, new IntPtr(code << 16 | id), h);
+      return "chose";
+    }
+
+    static T Pattern<T>(IUIAutomationElement e, int id) where T : class { try { return e.GetCurrentPattern(id) as T; } catch (COMException) { return null; } }
+
+    /// Works one control. Answers what was done ("did"), or why no pattern of the control does it ("no").
+    public static object Act(Args a) {
+      IUIAutomationElement e = Find(a.Str("element")); string what = a.Str("do", "click"), value = a.Str("value", "");
+      IntPtr window = a.Hwnd("window"), before = Native.GetForegroundWindow();
+      uint pid = Native.Pid(window);
+      Out result = new Out(); Exception failed = null; string did = null; List<string> options = new List<string>();
+      ManualResetEvent done = new ManualResetEvent(false);
+      // On a thread of its own: pressing a button that opens a dialog does not return until the dialog closes.
+      Thread t = new Thread(delegate() {
+        try { Native.SetThreadDpiAwarenessContext(new IntPtr(-4)); did = Do(e, what, value, a, options); } catch (Exception x) { failed = x; }
+        done.Set();
+      });
+      t.SetApartmentState(ApartmentState.MTA); t.IsBackground = true; t.Start();
+      bool finished = false; bool kept = false; Stopwatch w = Stopwatch.StartNew(); int limit = a.Int("timeout", 2500);
+      while (!finished && w.ElapsedMilliseconds < limit) {
+        finished = done.WaitOne(15);
+        if (!kept) kept = Win.KeepFront(before, pid, 0);
+      }
+      if (finished && failed != null) {
+        COMException c = failed as COMException;
+        if (c != null && (uint)c.ErrorCode == 0x80040200) throw new Said("disabled");
+        if (c != null && (uint)c.ErrorCode == 0x80040201) throw new Said("stale");
+        if (failed is Said) throw failed;
+        return result.Set("no", failed.Message);
+      }
+      // Windows that come to the front by themselves do it a moment later.
+      if (!kept) kept = Win.KeepFront(before, pid, a.Int("watch", 120));
+      if (finished && did == null) return result.Set("no", "no pattern for it").Set("options", options);
+      return result.Set("did", did ?? (what == "click" || what == "invoke" ? "pressed" : what)).Set("pending", !finished).Set("kept", kept);
+    }
+
+    static string Do(IUIAutomationElement e, string what, string value, Args a, List<string> options) {
+      switch (what) {
+        case "click": {
+          int type = e.CurrentControlType;
+          IUIAutomationSelectionItemPattern sel = Pattern<IUIAutomationSelectionItemPattern>(e, 10010);
+          // A tab, a radio button or a row is chosen by a click; anything else that can be invoked is pressed.
+          if (sel != null && (type == 50019 || type == 50013 || type == 50007 || type == 50024 || type == 50029)) { sel.Select(); return "selected"; }
+          IUIAutomationTogglePattern tog = Pattern<IUIAutomationTogglePattern>(e, 10015);
+          if (tog != null && type == 50002) { tog.Toggle(); return "toggled"; }
+          IUIAutomationInvokePattern inv = Pattern<IUIAutomationInvokePattern>(e, 10000);
+          if (inv != null) { if (!PressAside(e, type)) inv.Invoke(); return "pressed"; }
+          if (tog != null) { tog.Toggle(); return "toggled"; }
+          if (sel != null) { sel.Select(); return "selected"; }
+          IUIAutomationExpandCollapsePattern exp = Pattern<IUIAutomationExpandCollapsePattern>(e, 10005);
+          if (exp != null && exp.CurrentExpandCollapseState != ExpandCollapseState.ExpandCollapseState_LeafNode) { if (exp.CurrentExpandCollapseState == ExpandCollapseState.ExpandCollapseState_Expanded) { exp.Collapse(); return "collapsed"; } exp.Expand(); return "expanded"; }
+          if (type == 50004 || type == 50030) return null;
+          return Default(e);
+        }
+        case "double": {
+          IUIAutomationLegacyIAccessiblePattern l = Pattern<IUIAutomationLegacyIAccessiblePattern>(e, 10018);
+          string d = l == null ? null : l.CurrentDefaultAction;
+          if (d != null && d.IndexOf("double", StringComparison.OrdinalIgnoreCase) >= 0) { l.DoDefaultAction(); return "opened"; }
+          return null;
+        }
+        case "invoke": {
+          IUIAutomationInvokePattern p = Pattern<IUIAutomationInvokePattern>(e, 10000);
+          if (p != null) { if (!PressAside(e, e.CurrentControlType)) p.Invoke(); return "pressed"; }
+          return Default(e);
+        }
+        case "toggle": { IUIAutomationTogglePattern p = Pattern<IUIAutomationTogglePattern>(e, 10015); if (p == null) return null; p.Toggle(); return "toggled"; }
+        case "select": { IUIAutomationSelectionItemPattern p = Pattern<IUIAutomationSelectionItemPattern>(e, 10010); if (p == null) return null; if (a.Bool("add", false)) p.AddToSelection(); else p.Select(); return "selected"; }
+        case "expand": { IUIAutomationExpandCollapsePattern p = Pattern<IUIAutomationExpandCollapsePattern>(e, 10005); if (p == null) return null; p.Expand(); return "expanded"; }
+        case "collapse": { IUIAutomationExpandCollapsePattern p = Pattern<IUIAutomationExpandCollapsePattern>(e, 10005); if (p == null) return null; p.Collapse(); return "collapsed"; }
+        case "into_view": { IUIAutomationScrollItemPattern p = Pattern<IUIAutomationScrollItemPattern>(e, 10017); if (p == null) return null; p.ScrollIntoView(); return "scrolled into view"; }
+        case "scroll": {
+          IUIAutomationScrollPattern p = Pattern<IUIAutomationScrollPattern>(e, 10004); if (p == null) return null;
+          string dir = value; double amount = a.Num("amount", 1); bool across = dir == "left" || dir == "right";
+          if (across ? p.CurrentHorizontallyScrollable == 0 : p.CurrentVerticallyScrollable == 0) return null;
+          if (dir == "top" || dir == "bottom") { p.SetScrollPercent(-1, dir == "top" ? 0 : 100); return "scrolled"; }
+          bool back = dir == "up" || dir == "left"; bool small = amount < 1;
+          ScrollAmount s = back ? (small ? ScrollAmount.ScrollAmount_SmallDecrement : ScrollAmount.ScrollAmount_LargeDecrement) : (small ? ScrollAmount.ScrollAmount_SmallIncrement : ScrollAmount.ScrollAmount_LargeIncrement);
+          int times = small ? 3 : Math.Min(50, (int)Math.Ceiling(amount));
+          for (int i = 0; i < times && !Program.Frozen; i++) p.Scroll(across ? s : ScrollAmount.ScrollAmount_NoAmount, across ? ScrollAmount.ScrollAmount_NoAmount : s);
+          return "scrolled";
+        }
+        case "set_value": {
+          IUIAutomationRangeValuePattern r = Pattern<IUIAutomationRangeValuePattern>(e, 10003); double n;
+          IUIAutomationValuePattern v = Pattern<IUIAutomationValuePattern>(e, 10002);
+          if (v != null && v.CurrentIsReadOnly == 0) {
+            if (a.Bool("append", false)) value = v.CurrentValue + value;
+            v.SetValue(value); return "set";
+          }
+          if (r != null && r.CurrentIsReadOnly == 0 && double.TryParse(value, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out n)) {
+            if (n < r.CurrentMinimum || n > r.CurrentMaximum) throw new Said("range " + r.CurrentMinimum + " to " + r.CurrentMaximum);
+            r.SetValue(n); return "set";
+          }
+          return null;
+        }
+        case "choose": return Choose(e.CurrentNativeWindowHandle, value, options);
+        case "focus": { e.SetFocus(); return "focused"; }
+        default: throw new Said("unknown action " + what);
+      }
+    }
+
+    /// The menu entries showing now, for a menu opened by a real click: in the program's popups, or drawn inside its window.
+    public static List<KeyValuePair<string, POINT>> MenuItems(IntPtr window, HashSet<IntPtr> ignore) {
+      List<KeyValuePair<string, POINT>> list = new List<KeyValuePair<string, POINT>>();
+      IUIAutomationCondition items = Auto().CreatePropertyCondition(Type, 50011); IUIAutomationCacheRequest cache = Request();
+      List<IntPtr> places = Win.Popups(window); places.RemoveAll(delegate(IntPtr h) { return ignore.Contains(h); });
+      bool own = places.Count == 0; if (own) places.Add(window);
+      foreach (IntPtr h in places) {
+        try {
+          IUIAutomationElementArray found = Auto().ElementFromHandle(h).FindAllBuildCache(TreeScope.TreeScope_Descendants, items, cache);
+          for (int i = 0; i < found.Length; i++) {
+            IUIAutomationElement e = found.GetElement(i); double[] b = Prop(e, Box) as double[];
+            if (Yes(e, Offscreen) || b == null || b[2] <= 0 || (own && b[1] < 0 && b[3] <= 0)) continue;
+            POINT p = new POINT(); p.X = (int)(b[0] + Math.Min(b[2] / 2, 60)); p.Y = (int)(b[1] + b[3] / 2);
+            list.Add(new KeyValuePair<string, POINT>(Text(e, Name) + (Yes(e, Enabled) ? "" : " (disabled)"), p));
+          }
+        } catch { }
+      }
+      return list;
+    }
+
+    static string Default(IUIAutomationElement e) {
+      IUIAutomationLegacyIAccessiblePattern l = Pattern<IUIAutomationLegacyIAccessiblePattern>(e, 10018);
+      if (l == null || string.IsNullOrEmpty(l.CurrentDefaultAction)) return null;
+      string name = l.CurrentDefaultAction; l.DoDefaultAction(); return "did its default action (" + name + ")";
+    }
+  }
+}

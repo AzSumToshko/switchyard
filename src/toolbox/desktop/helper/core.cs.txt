@@ -1,0 +1,274 @@
+// The desktop helper: one hidden process that sees and drives Windows for the daemon.
+//
+// Compiled at run time by PowerShell's Add-Type, so this is C# 5 (no $"", no ?., no =>-bodied
+// members). It reads one JSON request per line on stdin and writes one JSON answer per line on
+// stdout; docs/tools-desktop.md describes the requests. Requests run side by side on worker
+// threads; the main thread belongs to the drawn cursors and the stop hotkey, which need a message loop.
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
+using System.Web.Script.Serialization;
+using System.Windows.Forms;
+
+namespace SwitchyardDesktop {
+  /// A request's fields, read without surprises: a missing or odd value gives the default.
+  public class Args {
+    readonly IDictionary<string, object> map;
+    public Args(IDictionary<string, object> m) { map = m; }
+    public bool Has(string k) { object v; return map.TryGetValue(k, out v) && v != null; }
+    public object Raw(string k) { object v; return map.TryGetValue(k, out v) ? v : null; }
+    public string Str(string k, string d) { object v = Raw(k); return v == null ? d : Convert.ToString(v, System.Globalization.CultureInfo.InvariantCulture); }
+    public string Str(string k) { return Str(k, null); }
+    public long Long(string k, long d) { object v = Raw(k); if (v == null) return d; try { return Convert.ToInt64(v); } catch { return d; } }
+    public int Int(string k, int d) { return (int)Long(k, d); }
+    public double Num(string k, double d) { object v = Raw(k); if (v == null) return d; try { return Convert.ToDouble(v, System.Globalization.CultureInfo.InvariantCulture); } catch { return d; } }
+    public bool Bool(string k, bool d) { object v = Raw(k); return v is bool ? (bool)v : d; }
+    public IntPtr Hwnd(string k) { return new IntPtr(Long(k, 0)); }
+    public List<Args> List(string k) {
+      List<Args> list = new List<Args>();
+      IEnumerable items = Raw(k) as IEnumerable;
+      if (items != null && !(items is string)) foreach (object o in items) { IDictionary<string, object> d = o as IDictionary<string, object>; if (d != null) list.Add(new Args(d)); }
+      return list;
+    }
+    public int[] Ints(string k) {
+      IEnumerable items = Raw(k) as IEnumerable;
+      if (items == null || items is string) return null;
+      List<int> list = new List<int>();
+      foreach (object o in items) list.Add((int)Math.Round(Convert.ToDouble(o, System.Globalization.CultureInfo.InvariantCulture)));
+      return list.ToArray();
+    }
+  }
+
+  /// A failure the caller can be told about as it is.
+  public class Said : Exception { public Said(string m) : base(m) { } }
+
+  public class Out : Dictionary<string, object> {
+    public Out Set(string k, object v) { this[k] = v; return this; }
+  }
+
+  public static class Program {
+    static readonly object outLock = new object();
+    static Stream stdout;
+    /// Set by the stop hotkey and by the daemon: nothing that acts runs until "resume".
+    public static volatile bool Frozen;
+    static readonly Dictionary<string, long> stoppedAt = new Dictionary<string, long>();
+    static long clock;
+
+    public static string Json(object o) {
+      JavaScriptSerializer s = new JavaScriptSerializer();
+      s.MaxJsonLength = int.MaxValue; s.RecursionLimit = 64;
+      return s.Serialize(o);
+    }
+
+    public static void Send(object o) {
+      byte[] bytes = Encoding.UTF8.GetBytes(Json(o) + "\n");
+      lock (outLock) { try { stdout.Write(bytes, 0, bytes.Length); stdout.Flush(); } catch { Environment.Exit(0); } }
+    }
+
+    public static void Log(string text) { Send(new Out().Set("event", "log").Set("text", text)); }
+
+    /// A mark in time for one request, to notice later that its caller was stopped after it began.
+    public static long Begin() { return Interlocked.Increment(ref clock); }
+    public static bool Stopped(string key, long since) {
+      if (Frozen) return true;
+      lock (stoppedAt) { long at; return (key != null && stoppedAt.TryGetValue(key, out at) && at > since) || (stoppedAt.TryGetValue("*", out at) && at > since); }
+    }
+    static void Stop(string key) { lock (stoppedAt) stoppedAt[key ?? "*"] = Begin(); }
+
+    public static void Main(bool overlay, bool hotkey, bool borrow) {
+      stdout = Console.OpenStandardOutput();
+      // Everything here is in physical pixels, whatever each screen's scale is.
+      if (!Native.SetProcessDpiAwarenessContext(new IntPtr(-4))) Native.SetThreadDpiAwarenessContext(new IntPtr(-4));
+      ThreadPool.SetMinThreads(12, 4);
+      Real.Allowed = borrow;
+      Overlay.Start(overlay);
+      Thread reader = new Thread(Read);
+      reader.IsBackground = true;
+      reader.Start();
+      if (hotkey) Hotkey.Register();
+      Send(new Out().Set("event", "ready").Set("version", 1).Set("hotkey", hotkey && Hotkey.Taken == null).Set("dpi", Native.AwarenessNow()));
+      if (hotkey && Hotkey.Taken != null) Log("the stop hotkey Ctrl+Alt+Shift+Esc could not be registered: " + Hotkey.Taken);
+      Application.Run();
+    }
+
+    static void Read() {
+      Stream input = Console.OpenStandardInput();
+      StreamReader r = new StreamReader(input, new UTF8Encoding(false));
+      string line;
+      while ((line = r.ReadLine()) != null) {
+        if (line.Length == 0) continue;
+        string copy = line;
+        ThreadPool.QueueUserWorkItem(delegate { Handle(copy); });
+      }
+      // The daemon is gone: so is this process.
+      Environment.Exit(0);
+    }
+
+    static void Handle(string line) {
+      object id = null;
+      try {
+        Native.SetThreadDpiAwarenessContext(new IntPtr(-4));
+        JavaScriptSerializer s = new JavaScriptSerializer();
+        s.MaxJsonLength = int.MaxValue;
+        IDictionary<string, object> map = s.Deserialize<Dictionary<string, object>>(line);
+        id = map.ContainsKey("id") ? map["id"] : null;
+        object result = Run(new Args(map));
+        Send(new Out().Set("id", id).Set("ok", true).Set("result", result));
+      } catch (Said e) {
+        Send(new Out().Set("id", id).Set("ok", false).Set("error", e.Message));
+      } catch (Exception e) {
+        Send(new Out().Set("id", id).Set("ok", false).Set("error", e.Message).Set("kind", e.GetType().Name).Set("at", Convert.ToString(e.StackTrace)));
+      }
+    }
+
+    static readonly HashSet<string> acts = new HashSet<string> { "act", "text", "keys", "wheel", "closemenus", "borrow", "manage", "launch" };
+
+    static object Run(Args a) {
+      string op = a.Str("op", "");
+      long begun = Begin();
+      if (Frozen && acts.Contains(op)) throw new Said("frozen");
+      switch (op) {
+        case "ping": return new Out().Set("pid", System.Diagnostics.Process.GetCurrentProcess().Id);
+        case "screens": return Win.Screens();
+        case "windows": return Win.List(a.Bool("all", false));
+        case "user": return Real.User();
+        case "snapshot": return Uia.Snapshot(a);
+        case "act": return Uia.Act(a);
+        case "text": return Real.PostText(a);
+        case "keys": return Real.PostKeys(a);
+        case "wheel": return Real.PostWheel(a);
+        case "closemenus": return Win.CloseMenus(a);
+        case "borrow": return Real.Borrow(a, begun);
+        case "manage": return Win.Manage(a);
+        case "launch": return Win.Launch(a, begun);
+        case "apps": return Win.Apps();
+        case "screenshot": return See.Screenshot(a);
+        case "ocr": return See.Ocr(a);
+        case "cursor": return Overlay.Point(a, begun);
+        case "bubble": Overlay.Bubble(a.Str("key"), a.Str("text")); return true;
+        case "hide": Overlay.Hide(a.Str("key"), a.Bool("remove", false)); return true;
+        case "stop": Stop(a.Str("key")); return true;
+        case "freeze": Frozen = true; Overlay.HideAll(); return true;
+        case "resume": Frozen = false; return true;
+        default: throw new Said("unknown request: " + op);
+      }
+    }
+  }
+
+  /// Ctrl+Alt+Shift+Esc stops every agent. The helper stops first, then tells the daemon.
+  class Hotkey : NativeWindow {
+    public static string Taken;
+    static Hotkey window;
+    public static void Register() {
+      window = new Hotkey();
+      window.CreateHandle(new CreateParams());
+      if (!Native.RegisterHotKey(window.Handle, 1, 0x0001 | 0x0002 | 0x0004 | 0x4000, 0x1B))
+        Taken = Marshal.GetLastWin32Error() == 1409 ? "another program has it" : "Windows error " + Marshal.GetLastWin32Error();
+    }
+    protected override void WndProc(ref Message m) {
+      if (m.Msg == 0x0312) {
+        Program.Frozen = true;
+        Overlay.HideAll();
+        ThreadPool.QueueUserWorkItem(delegate { Program.Send(new Out().Set("event", "hotkey")); });
+      }
+      base.WndProc(ref m);
+    }
+  }
+
+  [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X, Y; }
+  [StructLayout(LayoutKind.Sequential)] public struct SIZE { public int W, H; }
+  [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L, T, R, B; }
+  [StructLayout(LayoutKind.Sequential)] public struct LASTINPUTINFO { public uint cbSize, dwTime; }
+  [StructLayout(LayoutKind.Sequential)] public struct GUITHREADINFO { public int cbSize, flags; public IntPtr hwndActive, hwndFocus, hwndCapture, hwndMenuOwner, hwndMoveSize, hwndCaret; public RECT rcCaret; }
+  [StructLayout(LayoutKind.Sequential)] public struct MOUSEINPUT { public int dx, dy; public uint mouseData, dwFlags, time; public IntPtr dwExtraInfo; }
+  [StructLayout(LayoutKind.Sequential)] public struct KEYBDINPUT { public ushort wVk, wScan; public uint dwFlags, time; public IntPtr dwExtraInfo; }
+  [StructLayout(LayoutKind.Explicit)] public struct INPUTUNION { [FieldOffset(0)] public MOUSEINPUT mi; [FieldOffset(0)] public KEYBDINPUT ki; }
+  [StructLayout(LayoutKind.Sequential)] public struct INPUT { public uint type; public INPUTUNION u; }
+  [StructLayout(LayoutKind.Sequential, Pack = 1)] public struct BLENDFUNCTION { public byte Op, Flags, Alpha, Format; }
+  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] public struct MONITORINFOEX { public int cbSize; public RECT rcMonitor, rcWork; public uint dwFlags; [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string szDevice; }
+
+  public delegate bool EnumProc(IntPtr h, IntPtr l);
+  public delegate bool MonitorProc(IntPtr m, IntPtr dc, ref RECT r, IntPtr l);
+
+  public static class Native {
+    [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr c);
+    [DllImport("user32.dll")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr c);
+    [DllImport("user32.dll")] public static extern IntPtr GetThreadDpiAwarenessContext();
+    [DllImport("user32.dll")] public static extern int GetAwarenessFromDpiAwarenessContext(IntPtr c);
+    [DllImport("user32.dll", SetLastError = true)] public static extern bool RegisterHotKey(IntPtr h, int id, uint mods, uint vk);
+    [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc p, IntPtr l);
+    [DllImport("user32.dll")] public static extern bool EnumDisplayMonitors(IntPtr dc, IntPtr clip, MonitorProc p, IntPtr l);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern bool GetMonitorInfoW(IntPtr m, ref MONITORINFOEX i);
+    [DllImport("shcore.dll")] public static extern int GetDpiForMonitor(IntPtr m, int type, out uint x, out uint y);
+    [DllImport("user32.dll")] public static extern IntPtr MonitorFromWindow(IntPtr h, uint f);
+    [DllImport("user32.dll")] public static extern IntPtr MonitorFromPoint(POINT p, uint f);
+    [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr h);
+    [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+    [DllImport("user32.dll")] public static extern bool IsWindowEnabled(IntPtr h);
+    [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
+    [DllImport("user32.dll")] public static extern bool IsZoomed(IntPtr h);
+    [DllImport("user32.dll")] public static extern bool IsHungAppWindow(IntPtr h);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowTextW(IntPtr h, StringBuilder s, int n);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassNameW(IntPtr h, StringBuilder s, int n);
+    [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
+    [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr h, uint c);
+    [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr h, uint f);
+    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+    [DllImport("user32.dll")] public static extern bool BringWindowToTop(IntPtr h);
+    [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+    [DllImport("user32.dll")] public static extern bool AttachThreadInput(uint a, uint b, bool on);
+    [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
+    [DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT p);
+    [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(POINT p);
+    [DllImport("user32.dll")] public static extern short GetAsyncKeyState(int vk);
+    [DllImport("user32.dll")] public static extern bool GetLastInputInfo(ref LASTINPUTINFO i);
+    [DllImport("user32.dll")] public static extern bool GetGUIThreadInfo(uint thread, ref GUITHREADINFO i);
+    [DllImport("user32.dll", SetLastError = true)] public static extern uint SendInput(uint n, INPUT[] i, int size);
+    [DllImport("user32.dll", SetLastError = true, CharSet = CharSet.Unicode)] public static extern bool PostMessageW(IntPtr h, uint m, IntPtr w, IntPtr l);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr SendMessageTimeoutW(IntPtr h, uint m, IntPtr w, IntPtr l, uint f, uint ms, out IntPtr r);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr SendMessageTimeoutW(IntPtr h, uint m, IntPtr w, StringBuilder l, uint f, uint ms, out IntPtr r);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr SendMessageTimeoutW(IntPtr h, uint m, IntPtr w, string l, uint f, uint ms, out IntPtr r);
+    [DllImport("user32.dll")] public static extern int GetDpiForWindow(IntPtr h);
+    [DllImport("user32.dll")] public static extern IntPtr GetWindowLongPtrW(IntPtr h, int i);
+    [DllImport("oleacc.dll")] public static extern int AccessibleObjectFromWindow(IntPtr h, uint id, ref Guid iid, [MarshalAs(UnmanagedType.IDispatch)] out object o);
+    [DllImport("user32.dll")] public static extern int GetDlgCtrlID(IntPtr h);
+    [DllImport("user32.dll")] public static extern uint MapVirtualKeyW(uint c, uint t);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern short VkKeyScanW(char c);
+    [DllImport("user32.dll")] public static extern int GetSystemMetrics(int i);
+    [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr h, int c);
+    [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int c);
+    [DllImport("user32.dll", SetLastError = true)] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int w, int t, uint f);
+    [DllImport("user32.dll")] public static extern int SetWindowRgn(IntPtr h, IntPtr r, bool redraw);
+    [DllImport("user32.dll")] public static extern bool SetLayeredWindowAttributes(IntPtr h, uint key, byte alpha, uint f);
+    [DllImport("user32.dll", SetLastError = true)] public static extern bool UpdateLayeredWindow(IntPtr h, IntPtr dst, ref POINT pos, ref SIZE size, IntPtr src, ref POINT from, uint key, ref BLENDFUNCTION b, uint f);
+    [DllImport("user32.dll")] public static extern IntPtr GetDC(IntPtr h);
+    [DllImport("user32.dll")] public static extern int ReleaseDC(IntPtr h, IntPtr dc);
+    [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h, IntPtr dc, uint f);
+    [DllImport("gdi32.dll")] public static extern IntPtr CreateCompatibleDC(IntPtr dc);
+    [DllImport("gdi32.dll")] public static extern bool DeleteDC(IntPtr dc);
+    [DllImport("gdi32.dll")] public static extern IntPtr SelectObject(IntPtr dc, IntPtr o);
+    [DllImport("gdi32.dll")] public static extern bool DeleteObject(IntPtr o);
+    [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr h, int a, out RECT r, int n);
+    [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr h, int a, out int v, int n);
+
+    public static int AwarenessNow() { return GetAwarenessFromDpiAwarenessContext(GetThreadDpiAwarenessContext()); }
+    public static string Title(IntPtr h) { StringBuilder s = new StringBuilder(512); GetWindowTextW(h, s, 512); return s.ToString(); }
+    public static string Class(IntPtr h) { StringBuilder s = new StringBuilder(256); GetClassNameW(h, s, 256); return s.ToString(); }
+    public static uint Pid(IntPtr h) { uint pid; GetWindowThreadProcessId(h, out pid); return pid; }
+    /// The window as it looks: without the invisible border Windows adds for resizing.
+    public static RECT Frame(IntPtr h) {
+      RECT r;
+      if (DwmGetWindowAttribute(h, 9, out r, 16) == 0 && r.R > r.L) return r;
+      GetWindowRect(h, out r);
+      return r;
+    }
+    public static bool Cloaked(IntPtr h) { int v; return DwmGetWindowAttribute(h, 14, out v, 4) == 0 && v != 0; }
+    public static int[] Box(RECT r) { return new int[] { r.L, r.T, r.R - r.L, r.B - r.T }; }
+  }
+}
