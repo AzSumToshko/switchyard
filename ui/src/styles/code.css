@@ -370,3 +370,24 @@
 .md-doc .al-right { text-align: right; }
 .md-doc .md-center { text-align: center; }
 .md-doc .md-html > p:last-child { margin-bottom: 0.9em; }
+
+/* ---------- asking an agent from the editor: fix a problem, the box in the text, the commit message ---------- */
+/* A problem's row with the button that hands it to an agent. The button keeps its place, so the row's text does not jump, and shows when the row is pointed at or has the keyboard. */
+.code .problem-row { display: flex; align-items: flex-start; }
+.code .problem-row .problem { flex: 1; min-width: 0; width: auto; padding-right: 8px; }
+.code .problem-ask { flex: none; opacity: 0; }
+.code .problem-row .problem-ask { margin-right: 8px; }
+.code .problem-head .problem-ask { width: 20px; height: 20px; min-height: 0; }
+.code .problem-row:hover .problem-ask, .code .problem-row:focus-within .problem-ask, .code .problem-head:hover .problem-ask, .code .problem-ask:focus-visible { opacity: 1; }
+.code .problem-ask svg { width: 14px; height: 14px; }
+/* The one-line box for an agent, between the lines of the text (inlineask.ts). */
+.code .cm-ask { display: flex; align-items: center; gap: 8px; padding: 4px 8px 4px 6px; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); background: var(--z-editor-subheader-background, var(--z-panel-background)); font-family: var(--sans); cursor: default; }
+.code .cm-ask input { flex: 1; min-width: 120px; max-width: 640px; height: 24px; min-height: 0; padding: 0 8px; font: 13px var(--sans); border: 1px solid var(--line-strong); border-radius: var(--r-control); background: var(--z-editor-background); color: var(--z-text); }
+.code .cm-ask.busy input { color: var(--text-3); }
+.code .cm-ask-hint { font-size: 11px; color: var(--text-3); white-space: nowrap; }
+.code .cm-ask button { height: 20px; min-height: 0; padding: 0 8px; font-size: 11px; border-radius: var(--r-chip); background: transparent; border: 1px solid var(--line); color: var(--text-2); }
+.code .cm-ask button:hover { background: var(--z-ghost-element-hover, var(--surface-2)); color: var(--text); }
+/* The commit message with the button that has an agent write it. */
+.code .git-message-row { display: flex; align-items: flex-start; gap: 4px; }
+.code .git-message-row .git-message { flex: 1; min-width: 0; }
+.code .git-message-row .spinner { width: 12px; height: 12px; margin: 0; }

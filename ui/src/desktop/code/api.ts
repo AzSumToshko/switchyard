@@ -1,5 +1,6 @@
 // The editor's calls to the daemon (src/ide), each with the type of its answer.
 import { bridge } from "../../lib/bridge";
+import type { WrittenMessage } from "../../../../src/ide/commitmessage";
 import type { Entry, FileContent } from "../../../../src/ide/files";
 import type { FoundFile } from "../../../../src/ide/finder";
 import type { GitStatus } from "../../../../src/ide/git";
@@ -54,6 +55,10 @@ export const ide = {
   gitCommit: (root: string, message: string, options: { all?: boolean; amend?: boolean } = {}) => bridge.post<GitStatus & { committed: string }>("/ide/git/commit", { root, message, ...options }),
   gitSwitch: (root: string, branch: string, create = false) => bridge.post<GitStatus>("/ide/git/switch", { root, branch, create }),
   gitSync: (root: string, action: "fetch" | "pull" | "push") => bridge.post<GitStatus & { output: string }>("/ide/git/sync", { root, action }),
+  /** Has an agent write the commit message for what is staged in a folder (for every change, when nothing is). Nothing is committed. */
+  gitMessage: (root: string) => bridge.post<WrittenMessage>("/ide/git/message", { root }),
+  /** Stops that writing. The call that asked for the message then fails. */
+  gitMessageStop: (root: string) => bridge.post<{ stopped: boolean }>("/ide/git/message/cancel", { root }),
 
   lspServers: (language?: string) => bridge.get<ServerInfo[]>(`/ide/lsp/servers${q({ language })}`),
   lspOpen: (root: string, language: string) => bridge.post<LspSession>("/ide/lsp/open", { root, language }),

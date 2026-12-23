@@ -11,6 +11,7 @@ import { EditorView, crosshairCursor, drawSelection, dropCursor, highlightActive
 import type { LanguageConfig } from "../../../zed/types";
 import { blameExtensions } from "./blame";
 import { hunkExtensions } from "./hunks";
+import { inlineAskExtensions } from "./inlineask";
 import { inlayHintSlot, inlayHints } from "./lspmore";
 
 // Each of these holds a part of an editor's setup that can be changed while it is open.
@@ -157,6 +158,7 @@ export function editorExtensions(hooks: EditorHooks): Extension[] {
     inlayHintSlot.of(inlayHints(false)),
     lineNumbers(),
     hunkExtensions,
+    inlineAskExtensions,
     foldGutter({ openText: "⌄", closedText: "›" }),
     lintGutter(),
     highlightActiveLineGutter(),

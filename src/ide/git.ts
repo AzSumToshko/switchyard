@@ -5,9 +5,10 @@
 // Every command is an argument list with "--" before paths, never a shell line. The daemon turns
 // off core.fsmonitor for every git it starts (src/daemon.ts), so a repository cannot name a
 // program for these commands to run.
-import { existsSync, rmSync, statSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, statSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import { canonical } from "../gitops";
+import { MAX_DIFF, type PendingChange } from "./commitmessage";
 import { MAX_TEXT_BYTES } from "./files";
 import { IdeError, within, type Workspace } from "./workspace";
 
@@ -249,6 +250,49 @@ export class Git {
     if (!ran.ok) throw new IdeError(`The commit was not made: ${ran.err || ran.out.trim()}`);
     const head = (await git(repo, ["rev-parse", "--short", "HEAD"])).out.trim();
     return { ...(await this.status(repo)), committed: head };
+  }
+
+  /**
+   * What a commit made now would hold, for an agent to write its message from: what is staged,
+   * or, when nothing is, every change and every new file (what the panel's "Commit all" takes).
+   * `given` must be one of the open folders. Only that folder is read, also when its repository
+   * is larger than it, as with every other route that hands out what files hold.
+   */
+  async pending(given: unknown): Promise<PendingChange & { root: string }> {
+    const root = this.workspace.root(given);
+    await this.repo(root);
+    const plain = ["--no-ext-diff", "--no-textconv", "--no-color"];
+    const staged = (await git(root, ["diff", "--cached", "--name-only", "-z", "--", "."])).out.split("\0").some(Boolean);
+    // Before the first commit there is no HEAD to compare with; what is staged is then compared with nothing, by git itself.
+    const hasHead = (await git(root, ["rev-parse", "--verify", "-q", "HEAD"])).ok;
+    const against = staged ? ["--cached"] : hasHead ? ["HEAD"] : [];
+    const read = await git(root, ["diff", ...plain, ...against, "--", "."], { timeoutMs: 30_000 });
+    if (!read.ok) throw new IdeError(`Could not read the changes: ${read.err || "git took too long"}`);
+    let whole = read.out;
+    const summary = (await git(root, ["diff", ...plain, "--stat=120", ...against, "--", "."], { timeoutMs: 30_000 })).out.trimEnd().slice(0, 6000);
+    const fresh: string[] = [];
+    if (!staged) {
+      const listed = await git(root, ["ls-files", "--others", "--exclude-standard", "-z", "--", "."]);
+      fresh.push(...listed.out.split("\0").filter(Boolean).slice(0, 200));
+      // Git has no earlier version of a new file to compare with, so its text is given as it is,
+      // while there is room. Each is read as any file of the folder is: a link that leads out of it is not followed.
+      for (const name of fresh) {
+        if (whole.length >= MAX_DIFF) break;
+        try {
+          const { path } = this.workspace.resolve(join(root, name));
+          if (!statSync(path).isFile() || statSync(path).size > 64_000) continue;
+          const text = readFileSync(path, "utf8");
+          if (text.includes("\0")) continue;
+          whole += `${whole && !whole.endsWith("\n") ? "\n" : ""}New file: ${name}\n${text.replace(/\r\n?/g, "\n").replace(/\n$/, "").split("\n").map((line) => `+${line}`).join("\n")}\n`;
+        } catch {
+          // gone since it was listed, or not to be read: its name is still in the list
+        }
+      }
+    }
+    const diff = whole.length > MAX_DIFF ? whole.slice(0, whole.lastIndexOf("\n", MAX_DIFF) + 1 || MAX_DIFF) : whole;
+    const log = await git(root, ["log", "-n10", "--format=%s"]);
+    const subjects = log.ok ? log.out.split("\n").map((line) => line.trim().slice(0, 200)).filter(Boolean) : [];
+    return { root, staged, summary, diff, diffLength: whole.length, fresh, subjects };
   }
 
   async branches(root: unknown): Promise<{ current: string; branches: { name: string; current: boolean; upstream?: string; at: number }[] }> {

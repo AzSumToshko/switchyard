@@ -9,13 +9,16 @@ import { findReferences, formatDocument, jumpToDeclaration, jumpToDefinition, ju
 import { openSearchPanel, selectNextOccurrence, selectSelectionMatches } from "@codemirror/search";
 import type { EditorView } from "@codemirror/view";
 import { KEYMAP_WINDOWS } from "../../../zed";
-import { attempt, openMenu, toast } from "../../components/overlay";
+import { attempt, openMenu, toast, type MenuEntry } from "../../components/overlay";
+import { SELECTION_ASKS } from "../../lib/agentasks";
 import { agentPanel, newThread, toggleAgentPanel } from "./agent";
+import { askAbout, askToFix, problemsAt } from "./asks";
 import { applyEditorSettings } from "./buffers";
 import { clientOf, openForServer } from "./lsp";
 import { activePane, activeTab, code, updateSettings, type BottomPanel, type SidePanel } from "./state";
 import { toggleBlameColumn } from "./blame";
 import { goToHunk, hunkAt, hunkCount, restoreHunk, stageHunk, toggleAllHunks, toggleHunk } from "./hunks";
+import { openInlineAsk } from "./inlineask";
 import { actionTitle, codeActions, runCodeAction } from "./lspmore";
 import { lastRun, run } from "./run";
 import { newTerminal, terminalKey, toggleTerminal } from "./terminal";
@@ -60,25 +63,36 @@ function cursorAnchor(view: EditorView): HTMLElement {
   return anchor;
 }
 
-/** Asks the language server what it can do at the cursor (fix a problem, extract, organise imports) and lists it to choose from. */
+/**
+ * Asks the language server what it can do at the cursor (fix a problem, extract, organise imports) and lists it to
+ * choose from. Where the lines have a problem, the list ends with handing it to an agent: that is there whatever the
+ * server offers, and alone when it offers nothing.
+ */
 async function showCodeActions(): Promise<void> {
   const view = activeView();
-  if (!view) return;
+  const tab = activeTab();
+  if (!view || !tab) return;
   if (!clientOf(view)) return void toast("There is no language server for this file.");
   const doc = view.state.doc;
-  let actions: Awaited<ReturnType<typeof codeActions>>;
+  const problems = problemsAt(view, tab.path);
+  let actions: Awaited<ReturnType<typeof codeActions>> = null;
   try {
     actions = await codeActions(view);
   } catch (err) {
-    return void toast(`The language server did not answer: ${String((err as { message?: string })?.message ?? err)}`, "error");
+    if (!problems.length) return void toast(`The language server did not answer: ${String((err as { message?: string })?.message ?? err)}`, "error");
   }
   // Typed on while it was thinking: what it found is for a text that is gone.
   if (view.state.doc !== doc) return;
-  if (!actions?.length) return void toast("The language server offers nothing here.");
-  openMenu(cursorAnchor(view), actions.slice(0, 40).map((action) => ({
+  if (!actions?.length && !problems.length) return void toast("The language server offers nothing here.");
+  const offered: MenuEntry[] = (actions ?? []).slice(0, 40).map((action) => ({
     label: actionTitle(action),
     run: () => void attempt(() => runCodeAction(view, action, openForServer)),
-  })), { start: true });
+  }));
+  openMenu(cursorAnchor(view), [
+    ...offered,
+    problems.length && offered.length ? "-" : null,
+    problems.length ? { label: "Ask an agent to fix this", icon: "spark", run: () => askToFix(problems) } : null,
+  ], { start: true });
 }
 
 /** Back (-1) or forward (1) to where the cursor was (lib/places.ts). A file that no longer opens is passed over. */
@@ -185,6 +199,13 @@ export const COMMANDS: CodeCommand[] = [
   { id: "workspace::ToggleRightDock", title: "Show or hide the agent panel", run: () => toggleAgentPanel() },
   { id: "agent::NewThread", title: "Agent: new conversation", run: newThread },
   { id: "agent::AddSelectionToThread", title: "Agent: ask about the selection", editor: true, run: () => { agentPanel.set({ attach: true }); toggleAgentPanel(true); } },
+  // Zed's inline assistant: one line typed under the selection, sent to an agent with those lines.
+  { id: "assistant::InlineAssist", title: "Agent: change this (say how, in a box under it)", editor: true, run: () => { const view = activeView(); if (view) openInlineAsk(view); } },
+  // The ready-made questions: about the selection, else what the cursor is in, else the file.
+  { id: "switchyard::AgentExplain", title: `Agent: ${SELECTION_ASKS.explain.title.toLowerCase()}`, editor: true, run: () => askAbout("explain") },
+  { id: "switchyard::AgentWriteTests", title: `Agent: ${SELECTION_ASKS.tests.title.toLowerCase()}`, editor: true, run: () => askAbout("tests") },
+  { id: "switchyard::AgentDocument", title: `Agent: ${SELECTION_ASKS.document.title.toLowerCase()}`, editor: true, run: () => askAbout("document") },
+  { id: "switchyard::AgentReview", title: `Agent: ${SELECTION_ASKS.review.title.toLowerCase()}`, editor: true, run: () => askAbout("review") },
 
   { id: "buffer_search::Deploy", title: "Find in this file", editor: true, run: inEditor(openSearchPanel) },
   { id: "editor::Format", title: "Format file", editor: true, run: withServer(formatDocument) },
@@ -360,7 +381,8 @@ export function handleKey(event: KeyboardEvent): boolean {
     const used = terminalKey(stroke);
     if (used !== undefined) { pending = null; return used; }
   }
-  const inCode = Boolean(target?.closest?.(".code-editor .cm-content"));
+  // The box for an agent stands between the lines of the text, but it is a field of its own (inlineask.ts).
+  const inCode = Boolean(target?.closest?.(".code-editor .cm-content")) && !target?.closest?.(".cm-ask");
   const inField = !inCode && Boolean(target?.closest?.("input, textarea, select, [contenteditable=true], .cm-content, .cm-panel"));
   if (inField && (FIELD_KEYS.has(stroke) || !/^(ctrl|alt|f\d)/.test(stroke))) { pending = null; return false; }
   const scopes: Scope[] = inCode ? ["editor", "page"] : ["page"];
