@@ -226,7 +226,8 @@ describe("who is calling", () => {
 
   test("tools have unique names, and descriptions an agent can choose by", () => {
     expect(new Set(TOOLS.map((tool) => tool.name)).size).toBe(TOOLS.length);
-    expect(TOOLS.length).toBeLessThanOrEqual(32);
+    // The browser and the small tools. Each area (src/toolbox/areas.ts) has its own tools on top, and its own tests.
+    expect(TOOLS.filter((tool) => tool.group === "browser" || tool.group === "toolbox").length).toBeLessThanOrEqual(32);
     for (const tool of TOOLS) expect(tool.description.length).toBeGreaterThan(60);
   });
 });
