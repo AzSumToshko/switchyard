@@ -325,7 +325,7 @@ export class Hub {
       capture: req.capture === true || undefined,
       screenOnFinish: req.screenOnFinish === true || undefined,
       key,
-      pipeline: req.pipeline && !reviewed ? { reviewer: req.pipeline.reviewer, maxRounds: Math.min(Math.max(Math.round(req.pipeline.maxRounds ?? 2), 1), 5), round: 0, state: "building", ...(req.pipeline.everyTurn === true ? { everyTurn: true, changesAtStart: 0 } : {}) } : undefined,
+      pipeline: req.pipeline && !reviewed ? { reviewer: req.pipeline.reviewer, maxRounds: Math.min(Math.max(Math.round(req.pipeline.maxRounds ?? 2), 1), 5), round: 0, state: "building", ...(req.pipeline.everyTurn === true ? { everyTurn: true, edits: 0 } : {}) } : undefined,
     };
     this.tasks.set(id, task);
     this.runtime.set(id, { turn: 0, permissions: [] });
@@ -424,7 +424,7 @@ export class Hub {
       this.arm(task);
       return task;
     }
-    return this.send(id, RESUME_TEXT);
+    return this.send(id, RESUME_TEXT, "resume");
   }
 
   /** Starts a scheduled task now instead of at its time. */
@@ -456,7 +456,7 @@ export class Hub {
   }
 
   /** Sends a follow-up message into a finished task's session. */
-  send(id: string, message: string): Task {
+  send(id: string, message: string, from?: LogEntry["from"]): Task {
     const task = this.mustGet(id);
     if (!message.trim()) throw new RoutingError("The message is empty.");
     // A paused task goes on with this message instead of the usual "continue".
@@ -468,12 +468,12 @@ export class Hub {
     // While the loop runs, the messages are its own (a failed check, a review) and change nothing here.
     const loop = task.pipeline;
     if (loop?.everyTurn && !["building", "reviewing", "fixing"].includes(loop.state)) {
-      task.pipeline = { reviewer: loop.reviewer, maxRounds: loop.maxRounds, reviewId: loop.reviewId, everyTurn: true, round: 0, state: "building", changesAtStart: task.changes.length };
+      task.pipeline = { reviewer: loop.reviewer, maxRounds: loop.maxRounds, reviewId: loop.reviewId, everyTurn: true, round: 0, state: "building", edits: 0 };
     }
     task.status = "queued";
     task.error = undefined;
     task.endedAt = undefined;
-    void this.runTurn(task, message, message);
+    void this.runTurn(task, message, message, from);
     return task;
   }
 
@@ -920,7 +920,7 @@ export class Hub {
         if (task.status !== "done") return end("stopped", `${label(task.agent)} did not finish (${task.status}).`);
         // In a conversation, a turn that changed no file (a question answered) has nothing to check
         // or review. It ends quietly: nobody needs to be told that nothing happened.
-        if (loop.everyTurn && loop.state === "building" && task.changes.length <= (loop.changesAtStart ?? 0)) {
+        if (loop.everyTurn && loop.state === "building" && !loop.edits) {
           builder.pipeline = { ...loop, state: "ready", note: "Nothing was changed in this turn, so there was nothing to review." };
           this.persist(builder);
           this.changed(builder);
@@ -930,13 +930,13 @@ export class Hub {
         if (task.check?.status === "failed") {
           if (loop.round >= loop.maxRounds) return end("exhausted", `The check still fails after ${loop.round} ${loop.round === 1 ? "round" : "rounds"} of fixes.`);
           builder.pipeline = { ...loop, round: loop.round + 1, state: "fixing", note: "Fixing a failed check." };
-          this.send(builder.id, `The project's check command failed after your work.\n\nCommand: ${task.check.command}\nEnd of its output:\n${task.check.output?.slice(-3000) ?? "(no output)"}\n\nFix the cause, then report what you changed.`);
+          this.send(builder.id, `The project's check command failed after your work.\n\nCommand: ${task.check.command}\nEnd of its output:\n${task.check.output?.slice(-3000) ?? "(no output)"}\n\nFix the cause, then report what you changed.`, "check");
           return;
         }
         builder.pipeline = { ...loop, state: "reviewing", note: `${label(loop.reviewer)} is reviewing.` };
         const existing = loop.reviewId ? this.tasks.get(loop.reviewId) : undefined;
         if (existing?.sessionId && FINISHED.has(existing.status)) {
-          this.send(existing.id, `${label(builder.agent)} has addressed your findings. Its report:\n\n${builder.output || "(no report)"}\n\nReview the work again. Start with \`VERDICT: READY\` or \`VERDICT: NEEDS CHANGES\`, then your findings.`);
+          this.send(existing.id, `${label(builder.agent)} has addressed your findings. Its report:\n\n${builder.output || "(no report)"}\n\nReview the work again. Start with \`VERDICT: READY\` or \`VERDICT: NEEDS CHANGES\`, then your findings.`, "loop");
         } else {
           const review = this.create({ reviewOf: builder.id, agent: loop.reviewer, kind: "review", manager: builder.manager, cwd: builder.cwd });
           builder.pipeline = { ...builder.pipeline, reviewId: review.id };
@@ -955,7 +955,7 @@ export class Hub {
       if (loop.round >= loop.maxRounds) return end("exhausted", `${label(task.agent)} still asks for changes after ${loop.round} ${loop.round === 1 ? "round" : "rounds"}.`);
       if (builder.worktree && builder.worktree.state !== "active") return end("stopped", "The builder's isolated copy was closed, so it cannot continue.");
       builder.pipeline = { ...loop, round: loop.round + 1, state: "fixing", note: `${label(builder.agent)} is addressing the review.` };
-      this.send(builder.id, `${label(task.agent)} reviewed your work on this task. Address its findings, then report what you changed and anything you disagree with.\n\nReview:\n${task.output}`);
+      this.send(builder.id, `${label(task.agent)} reviewed your work on this task. Address its findings, then report what you changed and anything you disagree with.\n\nReview:\n${task.output}`, "review");
     } catch (err) {
       const builder = task.pipeline ? task : task.reviewOf ? this.tasks.get(task.reviewOf) : undefined;
       if (builder?.pipeline) {
@@ -1131,12 +1131,12 @@ export class Hub {
     else this.active--;
   }
 
-  private async runTurn(task: Task, promptText: string, shownText: string | undefined): Promise<void> {
+  private async runTurn(task: Task, promptText: string, shownText: string | undefined, from?: LogEntry["from"]): Promise<void> {
     const rt = this.runtime.get(task.id)!;
     const turn = ++rt.turn;
     clearTimeout(rt.idleTimer);
     rt.cancelRequested = false;
-    if (shownText !== undefined) this.log(task, { type: "user", text: shownText });
+    if (shownText !== undefined) this.log(task, { type: "user", text: shownText, ...(from ? { from } : {}) });
     await this.acquireSlot();
     let stopping: ReturnType<typeof setInterval> | undefined;
     try {
@@ -1440,6 +1440,9 @@ export class Hub {
     for (const item of toolCall.content ?? []) {
       if (item.type !== "diff" || typeof item.path !== "string" || typeof item.newText !== "string") continue;
       if (!task.filesChanged.includes(item.path)) task.filesChanged.push(item.path);
+      // A conversation's turn is reviewed only when it edited something; the list below holds one entry
+      // per file however often it is edited, so the edits of the turn are counted by themselves.
+      if (task.pipeline?.everyTurn) task.pipeline.edits = (task.pipeline.edits ?? 0) + 1;
       const tooLarge = item.newText.length > MAX_CHANGE_CHARS || (item.oldText?.length ?? 0) > MAX_CHANGE_CHARS;
       const existing = task.changes.find((c) => c.path === item.path);
       if (existing) {

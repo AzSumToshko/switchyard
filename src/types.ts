@@ -11,6 +11,12 @@ export interface LogEntry {
   /** Tool call id, so later status updates can rewrite the same entry. */
   toolId?: string;
   status?: string;
+  /**
+   * For a message the user did not write: what sent it. "check" is a failed check going back to
+   * the agent, "review" a reviewer's findings, "loop" the request to review again, "resume" the
+   * request to carry on after a limit.
+   */
+  from?: "check" | "review" | "loop" | "resume";
   /** For a command the agent runs: the whole command, so what a task is waiting on can be named. */
   detail?: string;
 }
@@ -134,8 +140,8 @@ export interface Pipeline {
    * sends, and a turn in which the agent changed no file is not reviewed.
    */
   everyTurn?: boolean;
-  /** How many file changes the task had recorded when this turn began. */
-  changesAtStart?: number;
+  /** How many file edits the agent has reported in this turn. */
+  edits?: number;
 }
 
 export interface FileChange {

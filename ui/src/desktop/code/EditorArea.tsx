@@ -225,7 +225,7 @@ function Welcome() {
         <h2>Nothing is open</h2>
         <p className="muted">Pick a file from the tree, or:</p>
         <dl>
-          {[["file_finder::Toggle", "Go to file"], ["command_palette::Toggle", "All commands"], ["pane::DeploySearch", "Search in all files"], ["switchyard::NewTaskHere", "New agent task here"]].map(([id, label]) => (
+          {[["file_finder::Toggle", "Go to file"], ["command_palette::Toggle", "All commands"], ["pane::DeploySearch", "Search in all files"], ["agent::ToggleFocus", "Ask an agent"]].map(([id, label]) => (
             <div key={id}><dt>{label}</dt><dd><kbd>{keysFor(id!)}</kbd></dd></div>
           ))}
         </dl>

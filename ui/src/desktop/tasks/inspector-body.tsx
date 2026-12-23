@@ -7,7 +7,7 @@ import { Icon } from "../../components/icons";
 import { Markdown } from "../../components/Markdown";
 import { copyText } from "../../components/overlay";
 import { bridge } from "../../lib/bridge";
-import { agentName, cap, formatTokens, isActive, statusMeta, taskElapsed, taskModel } from "../../lib/format";
+import { agentName, cap, formatTokens, isActive, RELAYED, statusMeta, taskElapsed, taskModel } from "../../lib/format";
 import { pressKey } from "../../lib/keys";
 import { createStore, useStore } from "../../lib/store";
 import type { AnyTask, LogEntry, TaskDetail } from "../../lib/types";
@@ -25,13 +25,13 @@ const ToolLine = memo(function ToolLine({ text, status, active }: { text: string
 });
 
 /** Anything else in the log: what was asked, what the agent wrote, what it thought, an error, a note. */
-const Entry = memo(function Entry({ type, text, index, open, manager, toggle }: { type: LogEntry["type"]; text: string; index: number; open: boolean; manager: string; toggle: (index: number) => void }) {
+const Entry = memo(function Entry({ type, text, from, index, open, manager, toggle }: { type: LogEntry["type"]; text: string; from?: string; index: number; open: boolean; manager: string; toggle: (index: number) => void }) {
   const flip = () => toggle(index);
   if (type === "user") {
     const long = text.length > 420 || text.split("\n").length > 6;
     return (
       <div className={`entry-user ${open ? "open" : ""}`}>
-        <div className="who">{index === 0 ? `Task from ${agentName(manager)}` : "Follow-up"}</div>
+        <div className="who">{from ? RELAYED[from] ?? "Sent by Switchyard" : index === 0 ? `Task from ${agentName(manager)}` : "Follow-up"}</div>
         <div className="text selectable">{text.trim()}</div>
         {long ? <span className="more" role="button" tabIndex={0} onClick={flip} onKeyDown={pressKey(flip)}>{open ? "Show less" : "Show all"}</span> : null}
       </div>
@@ -66,7 +66,7 @@ export function Activity({ task, opened, toggle }: { task: TaskDetail; opened: R
       return;
     }
     flush();
-    nodes.push(<Entry key={index} type={entry.type} text={entry.text} index={index} open={opened.has(index)} manager={task.manager} toggle={toggle} />);
+    nodes.push(<Entry key={index} type={entry.type} text={entry.text} from={entry.from} index={index} open={opened.has(index)} manager={task.manager} toggle={toggle} />);
   });
   flush();
   return <div className="timeline">{nodes}</div>;

@@ -6,6 +6,7 @@
 import { useEffect, useState } from "react";
 import { attempt, dialogOpen, openDialog, toast } from "../../components/overlay";
 import { bridge } from "../../lib/bridge";
+import { panelShows } from "../code/agent";
 import type { PLAYWRIGHT_MAP, SetupResult, TargetStatus } from "../../../../src/toolbox/install";
 import type { Toolbox } from "../../../../src/toolbox/service";
 import { Section } from "./fields";
@@ -123,7 +124,8 @@ export function watchAsks(): () => void {
   const timer = setInterval(async () => {
     if (document.hidden || dialogOpen()) return;
     const { asks } = await toolsView();
-    const ask = asks.find((candidate) => !shownAsks.has(candidate.id));
+    // A question the editor's agent panel is showing in its conversation is answered there.
+    const ask = asks.find((candidate) => !shownAsks.has(candidate.id) && !panelShows(candidate));
     if (!ask || dialogOpen()) return;
     shownAsks.add(ask.id);
     showAsk(ask);

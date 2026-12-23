@@ -16,8 +16,13 @@
 //                                            and daemons are) and exits at once, leaving the grandchild without a
 //                                            parent; its pid goes to <state>/<name>.pid
 //   FAKE tool <title>                        report a tool call that is still running
+//   FAKE did <title>                         report a tool call that has finished
+//   FAKE think <text>                        think this before going on
+//   FAKE plan <done> <step|step|...>         report a plan with that many steps done and the next one under way
 //   FAKE coord <action> <json>               call the daemon's /coord/<action> (peers, claim, send, inbox...) with
 //                                            the worker's own scoped token, as its Switchyard tools do, and say the answer
+//   FAKE question <question|answer|...>      put a question to the user with the ask_user tool, wait for the answer
+//                                            and say it
 //   FAKE echo-prompt                         say the whole prompt it was given (the brief included)
 // A review brief is answered with a verdict: NEEDS CHANGES while a file named NEEDS_FIX exists
 // in the folder, READY otherwise. A message that passes on review findings removes NEEDS_FIX,
@@ -119,6 +124,16 @@ async function prompt(sessionId: string, text: string): Promise<string> {
       const middle = `const c = require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(IDLE)}], { stdio: "ignore", windowsHide: true, detached: true }); require("node:fs").writeFileSync(${JSON.stringify(file)}, String(c.pid)); c.unref(); process.exit(0);`;
       const child = spawn(process.execPath, ["-e", middle], { stdio: "ignore", windowsHide: true });
       await new Promise((resolve) => child.once("exit", resolve));
+    } else if (verb === "question") {
+      const [question = "", ...options] = rest.split("|").map((part) => part.trim());
+      const env = session.env ?? {};
+      const res = await fetch(`http://127.0.0.1:${env.SWITCHYARD_PORT}/tools/call/ask_user`, {
+        method: "POST",
+        headers: { "x-switchyard-token": env.SWITCHYARD_TOKEN ?? "", "x-switchyard-scope": env.SWITCHYARD_SCOPE ?? "", "content-type": "application/json" },
+        body: JSON.stringify({ args: { question, options, free_text: true, wait_seconds: 120 } }),
+      }).catch((err) => new Response(JSON.stringify({ error: String(err) }), { status: 599 }));
+      const answer = (await res.json().catch(() => ({}))) as { text?: string; error?: string };
+      say(sessionId, `${answer.text ?? answer.error ?? res.status}\n`);
     } else if (verb === "coord") {
       // What a worker's Switchyard MCP server does: the daemon's address and the task's own token come in its environment.
       const [, action = "", body = "{}"] = rest.match(/^(\S+)\s*(.*)$/) ?? [];
@@ -136,6 +151,14 @@ async function prompt(sessionId: string, text: string): Promise<string> {
       said = true;
     } else if (verb === "tool") {
       update(sessionId, { sessionUpdate: "tool_call", toolCallId: `t${nextId++}`, title: rest || "Run something", kind: "execute", status: "in_progress" });
+    } else if (verb === "did") {
+      update(sessionId, { sessionUpdate: "tool_call", toolCallId: `t${nextId++}`, title: rest || "Ran something", kind: "execute", status: "completed" });
+    } else if (verb === "think") {
+      update(sessionId, { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: rest } });
+    } else if (verb === "plan") {
+      const [, done = "0", steps = ""] = rest.match(/^(\d+)\s+(.*)$/) ?? [];
+      const entries = steps.split("|").map((content, index) => ({ content: content.trim(), priority: "medium", status: index < Number(done) ? "completed" : index === Number(done) ? "in_progress" : "pending" }));
+      update(sessionId, { sessionUpdate: "plan", entries });
     } else if (verb === "crash-once") {
       const marker = join(process.env.FAKE_AGENT_STATE ?? cwd, `crashed-${rest}`);
       if (!existsSync(marker)) {

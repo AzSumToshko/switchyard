@@ -43,6 +43,14 @@ export function activityLabel(task: Pick<AnyTask, "status" | "scheduledReason" |
   return `${agentName(task.agent)} is working`;
 }
 
+/** What a message in a task's log is, when Switchyard sent it and not the user (LogEntry.from). */
+export const RELAYED: Record<string, string> = {
+  check: "The failed check went back to be fixed",
+  review: "The review's findings went back to be fixed",
+  loop: "Asked to review the fixes",
+  resume: "Asked to carry on where it stopped",
+};
+
 /** The model a task runs on, read from its session options. */
 export const taskModel = (task: Pick<AnyTask, "settings">): string | null => task.settings?.model ?? null;
 export const taskEffort = (task: Pick<AnyTask, "settings">): string | null => task.settings?.effort ?? task.settings?.reasoning_effort ?? null;

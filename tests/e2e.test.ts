@@ -156,16 +156,24 @@ describe("the build, review and fix loop", () => {
     expect(task.pipeline!.reviewId).toBeUndefined();
     // The next message changes a file: the loop begins again and this turn is reviewed.
     hub.send(task.id, "FAKE write NEEDS_FIX x\nFAKE say built");
-    expect(task.pipeline).toMatchObject({ state: "building", round: 0, changesAtStart: 0 });
+    expect(task.pipeline).toMatchObject({ state: "building", round: 0, edits: 0 });
     await until("the second turn's loop to end", () => task.turns >= 2 && task.status === "done" && !running());
     expect(task.pipeline).toMatchObject({ state: "ready", round: 1 });
     expect(hub.get(task.pipeline!.reviewId!)).toMatchObject({ agent: "beta", reviewOf: task.id });
+    // The findings went to the agent as a message of the loop's own, and the log says so: only the
+    // two messages the user wrote are the user's.
+    expect(task.log.filter((entry) => entry.type === "user").map((entry) => entry.from)).toEqual([undefined, undefined, "review"]);
     // And a question after that is again left alone, with the reviewer kept for later.
     const reviewId = task.pipeline!.reviewId;
     const turns = task.turns;
     hub.send(task.id, "FAKE say another answer");
     await until("the last turn to end", () => task.turns > turns && task.status === "done" && !running());
     expect(task.pipeline).toMatchObject({ state: "ready", round: 0, reviewId });
+    // A file edited before counts when it is edited again: that turn is reviewed too.
+    const before = task.turns;
+    hub.send(task.id, "FAKE write NEEDS_FIX y\nFAKE say built again");
+    await until("the loop of the turn that edited the same file to end", () => task.turns > before && task.status === "done" && !running());
+    expect(task.pipeline).toMatchObject({ state: "ready", round: 1, reviewId });
   });
 });
 

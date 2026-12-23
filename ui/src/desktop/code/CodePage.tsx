@@ -5,6 +5,8 @@ import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } f
 import { ListState } from "../../components/basics";
 import { Icon, type IconName } from "../../components/icons";
 import { dialogOpen, menuOpen, openMenu } from "../../components/overlay";
+import { AgentPanel } from "./AgentPanel";
+import { toggleAgentPanel, useAgent } from "./agent";
 import { fileName, pathKey } from "./api";
 import { applyEditorSettings } from "./buffers";
 import { handleKey, keysFor, ui } from "./commands";
@@ -25,6 +27,7 @@ function ProjectBar() {
   const projects = useCode((s) => s.projects);
   const recent = useCode((s) => s.recent);
   const git = useCode((s) => s.git);
+  const agentOpen = useAgent((s) => s.open);
   const open = new Set(roots.map((root) => pathKey(root.path)));
   const more = [...projects.map((project) => ({ path: project.path, name: project.name })), ...recent.map((path) => ({ path, name: fileName(path) }))]
     .filter((entry, index, all) => all.findIndex((other) => pathKey(other.path) === pathKey(entry.path)) === index && !open.has(pathKey(entry.path)));
@@ -46,6 +49,7 @@ function ProjectBar() {
       </div>
       <button className="code-find quiet" title={`Go to file (${keysFor("file_finder::Toggle")})`} onClick={() => openPicker("files")}><Icon name="search" /><span className="grow">Go to file</span><kbd>{keysFor("file_finder::Toggle")}</kbd></button>
       <button className="small quiet" title={`All commands (${keysFor("command_palette::Toggle")})`} onClick={() => openPicker("commands")}><Icon name="more" />Commands</button>
+      <button className={`small quiet ${agentOpen ? "on" : ""}`} aria-pressed={agentOpen} title={`Talk to an agent about this project (${keysFor("agent::ToggleFocus")})`} onClick={() => toggleAgentPanel()}><Icon name="spark" />Agent</button>
     </header>
   );
 }
@@ -129,6 +133,7 @@ export function CodePage() {
               <EditorArea />
               {bottom === "problems" ? <ProblemsPanel /> : null}
             </div>
+            <AgentPanel />
           </div>
           <StatusBar />
         </>

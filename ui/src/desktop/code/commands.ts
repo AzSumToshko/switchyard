@@ -10,6 +10,7 @@ import { openSearchPanel, selectNextOccurrence, selectSelectionMatches } from "@
 import type { EditorView } from "@codemirror/view";
 import { KEYMAP_WINDOWS } from "../../../zed";
 import { toast } from "../../components/overlay";
+import { agentPanel, newThread, toggleAgentPanel } from "./agent";
 import { applyEditorSettings } from "./buffers";
 import { clientOf } from "./lsp";
 import { activePane, activeTab, code, updateSettings, type SidePanel } from "./state";
@@ -55,6 +56,13 @@ const toggleSide = (panel: SidePanel) => () => {
     ui.focusPanel(panel);
   }
 };
+/** Zed's key for the agent panel: it opens the panel and goes to its box, and from inside the panel it closes it. */
+function toggleAgentFocus(): void {
+  if (agentPanel.get().open && document.querySelector(".agent-panel")?.contains(document.activeElement)) {
+    toggleAgentPanel(false);
+    activeView()?.focus();
+  } else toggleAgentPanel(true);
+}
 const fontSize = (change: number | null) => () => updateSettings({ fontSize: change === null ? 13 : Math.min(28, Math.max(9, code.get().settings.fontSize + change)) });
 
 export const COMMANDS: CodeCommand[] = [
@@ -93,6 +101,10 @@ export const COMMANDS: CodeCommand[] = [
   { id: "terminal_panel::Toggle", title: "Open a terminal in this folder", run: terminalHere },
   { id: "workspace::NewTerminal", title: "New terminal in this folder", run: terminalHere },
   { id: "switchyard::NewTaskHere", title: "New agent task about this file", run: newTaskHere },
+  { id: "agent::ToggleFocus", title: "Agent: show or hide the conversation", run: toggleAgentFocus },
+  { id: "workspace::ToggleRightDock", title: "Show or hide the agent panel", run: () => toggleAgentPanel() },
+  { id: "agent::NewThread", title: "Agent: new conversation", run: newThread },
+  { id: "agent::AddSelectionToThread", title: "Agent: ask about the selection", editor: true, run: () => { agentPanel.set({ attach: true }); toggleAgentPanel(true); } },
 
   { id: "buffer_search::Deploy", title: "Find in this file", editor: true, run: inEditor(openSearchPanel) },
   { id: "editor::Format", title: "Format file", editor: true, run: withServer(formatDocument) },
