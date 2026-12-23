@@ -410,6 +410,14 @@ describe("voice settings", () => {
     expect(config.loadConfig()).toEqual(saved);
   });
 
+  test("interrupting and the chimes are on until turned off", () => {
+    const defaults = config.loadConfig().voice!;
+    expect(config.voiceConfig({}, defaults)).toMatchObject({ interrupt: true, chimes: true });
+    const saved = config.saveConfig({ ...config.loadConfig(), voice: { ...defaults, interrupt: false, chimes: false } });
+    expect(saved.voice).toMatchObject({ interrupt: false, chimes: false });
+    expect(config.loadConfig()).toEqual(saved);
+  });
+
   test("unknown values fall back to the defaults", () => {
     const defaults = config.loadConfig().voice!;
     const v = config.voiceConfig({ model: "huge", device: "tpu" as any, tts: "robot" as any, languages: ["de"], voice_bg: "x; rm -rf", followup_seconds: -3 }, defaults);

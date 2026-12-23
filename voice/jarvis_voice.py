@@ -364,6 +364,40 @@ def script_language(text: str, fallback: str) -> str:
 # ---------------------------------------------------------------- speech out
 
 
+CHIME_RATE = 24_000
+
+
+def chime(kind: str):
+    """A short, quiet sound made here, not a file: two notes going up when Jarvis heard its name and
+    waits for the command, two going down when it has stopped listening."""
+    import numpy as np
+
+    low, high = 587.3, 880.0
+    notes = []
+    for note in (low, high) if kind == "wake" else (high, low):
+        t = np.arange(int(CHIME_RATE * 0.085)) / CHIME_RATE
+        # In quickly and out softly, so there is no click at either end.
+        shape = np.minimum(1.0, t / 0.006) * np.exp(-t * 26) * np.minimum(1.0, (t[-1] - t) / 0.01)
+        notes.append((np.sin(2 * np.pi * note * t) + 0.25 * np.sin(4 * np.pi * note * t)) * shape)
+    return (0.13 * np.concatenate(notes)).astype(np.float32)
+
+
+def play_chime(kind: str) -> None:
+    """Plays a chime beside whatever else goes on; nobody waits for it, and nothing fails with it."""
+
+    def play() -> None:
+        try:
+            import sounddevice as sd
+
+            # A stream of its own: sounddevice's play() would cut off a reply that is being spoken.
+            with sd.OutputStream(samplerate=CHIME_RATE, channels=1, dtype="float32") as stream:
+                stream.write(chime(kind).reshape(-1, 1))
+        except Exception as err:  # noqa: BLE001
+            log(f"chime not played: {err}")
+
+    threading.Thread(target=play, daemon=True).start()
+
+
 class Voice:
     """Spoken replies. Piper's voices run here, offline; Edge's neural voices sound better but
     send the text to Microsoft, so they are used only when chosen. Windows' own voices are the
@@ -552,6 +586,10 @@ class Listener:
         self.mode_until = time.monotonic() + seconds if seconds else 0.0
         emit("listening", mode=mode)
 
+    def cue(self, kind: str) -> None:
+        if self.args.chimes and not self.args.test_file:
+            play_chime(kind)
+
     # Called for every 32 ms of audio.
     def feed(self, chunk) -> None:
         if self.muted:
@@ -574,6 +612,8 @@ class Listener:
             self._answered("", "en", "silence")
             return
         if self.mode != "wake" and self.mode_until and time.monotonic() > self.mode_until and self.segment is None:
+            if self.mode == "command":
+                self.cue("end")  # it was called, and nothing was said
             self.set_mode("wake")
         p = self.vad(chunk)
         if self.segment is None:
@@ -757,13 +797,15 @@ class Listener:
         if rest and len(normalise(rest)) >= 1:
             self._final(rest, script_language(rest, lang), started, audio_ms)
         else:
-            # Only the name: wait for the command.
+            # Only the name: wait for the command, and let them hear that it is waiting.
+            self.cue("wake")
             self.set_mode("command", self.args.command_seconds)
 
     def _final(self, text: str, lang: str, started: float, audio_ms: int) -> None:
         ms = int((time.perf_counter() - started) * 1000)
         text = text.strip()
         if text:
+            self.cue("end")
             emit("final", text=text, lang=script_language(text, lang), ms=ms, audio_ms=audio_ms)
         self.set_mode("wake")
 
@@ -929,6 +971,7 @@ def parse_args(argv=None):
     p.add_argument("--command-seconds", type=float, default=8)
     p.add_argument("--followup-seconds", type=float, default=6)
     p.add_argument("--muted", action="store_true")
+    p.add_argument("--no-chimes", dest="chimes", action="store_false", help="no sound when the wake word is heard and when listening ends")
     p.add_argument("--no-interrupt", dest="interrupt", action="store_false", help="do not listen for \"stop\" while speaking")
     p.add_argument("--beam", type=int, default=1, help="beam size; 1 is fastest, 5 a little more accurate")
     p.add_argument("--debug", action="store_true", help="also report speech that held no wake word")

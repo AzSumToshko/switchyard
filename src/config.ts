@@ -105,6 +105,8 @@ export interface VoiceConfig {
   followup_seconds: number;
   /** "Stop" or "спри" said while Jarvis speaks ends it. Left out = yes. */
   interrupt?: boolean;
+  /** A short sound when it heard its name and waits for a command, and when it stops listening. Left out = yes. */
+  chimes?: boolean;
 }
 // ---- end Jarvis (voice) settings ----
 
@@ -342,6 +344,7 @@ voice_en = "en-GB-RyanNeural"
 brain_model = "haiku"
 followup_seconds = 6
 interrupt = true
+chimes = true
 # Keeps Claude Code, Codex, the Cursor agent and their ACP adapters current (the Versions page).
 [updates]
 auto = true
@@ -488,6 +491,7 @@ export function voiceConfig(raw: Partial<VoiceConfig> | undefined, defaults: Voi
     brain_custom: /^[a-z0-9_-]+(\/[\w.:\/@+-]+)?$/.test(String(raw?.brain_custom ?? "")) ? String(raw!.brain_custom) : "",
     followup_seconds: Number.isFinite(followup) && followup >= 0 ? Math.min(60, Math.round(followup)) : defaults.followup_seconds,
     interrupt: raw?.interrupt !== false,
+    chimes: raw?.chimes !== false,
   };
 }
 
@@ -510,6 +514,7 @@ brain_model = ${str(v.brain_model)}
 brain_custom = ${str(v.brain_custom ?? "")}
 followup_seconds = ${v.followup_seconds}
 interrupt = ${v.interrupt !== false}
+chimes = ${v.chimes !== false}
 `;
 }
 // ---- end Jarvis (voice) settings ----

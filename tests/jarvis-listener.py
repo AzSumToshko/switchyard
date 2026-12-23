@@ -162,4 +162,37 @@ say(lst, "The build is done", 0, "a1")
 lst.interrupt("app")
 wait(lambda: "spoken" in names(), "stopped")
 assert events[names().index("spoken")][1] == {"engine": "fake", "id": "a1", "stopped": True} and lst.mode == "wake"
+
+# ---- the chimes: made here, short, quiet, without a click; one when it waits, one when it is done
+played = []
+jv.play_chime = played.append
+for kind in ("wake", "end"):
+    sound = jv.chime(kind)
+    assert 0.1 < len(sound) / jv.CHIME_RATE < 0.3 and 0.02 < float(np.abs(sound).max()) < 0.2
+    assert abs(float(sound[0])) < 0.001 and abs(float(sound[-1])) < 0.001
+assert not np.allclose(jv.chime("wake"), jv.chime("end"))
+
+
+def hear(lst, text):
+    lst.recognizer.text = text
+    feed(lst, True, 1)
+    feed(lst, False, 1)
+    wait(lambda: lst.work.unfinished_tasks == 0, "heard")
+
+
+lst = listener()
+hear(lst, "Jarvis")
+assert played == ["wake"] and lst.mode == "command", (played, lst.mode)
+hear(lst, "what is running")
+assert played == ["wake", "end"] and "final" in names()
+hear(lst, "someone else is talking")  # not to Jarvis: nothing is heard of it
+assert played == ["wake", "end"]
+hear(lst, "Jarvis")
+lst.mode_until = time.monotonic() - 1
+feed(lst, False, 0.1)
+assert played == ["wake", "end", "wake", "end"] and lst.mode == "wake"
+played.clear()
+lst = listener("--no-chimes")
+hear(lst, "Jarvis, what is running?")
+assert "final" in names() and not played
 print("ok")

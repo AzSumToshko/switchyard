@@ -442,7 +442,7 @@ export function serviceSpawner(config: VoiceConfig, muted: boolean): Spawner {
       PYTHON, script, "--models-dir", MODELS_DIR, "--model", config.model, "--device", config.device,
       "--languages", config.languages.join(","), "--wake", config.wake_word, "--mic", config.mic, "--tts", config.tts,
       "--voice-bg", config.voice_bg, "--voice-en", config.voice_en, "--followup-seconds", String(config.followup_seconds),
-      ...(muted ? ["--muted"] : []), ...(config.interrupt === false ? ["--no-interrupt"] : []),
+      ...(muted ? ["--muted"] : []), ...(config.interrupt === false ? ["--no-interrupt"] : []), ...(config.chimes === false ? ["--no-chimes"] : []),
     ];
     // HF_HUB_OFFLINE: the models are already here; the running service has no reason to go online.
     const child = Bun.spawn(args, { cwd: APP_DIR, env: { ...process.env, PYTHONIOENCODING: "utf-8", HF_HUB_OFFLINE: "1" }, stdin: "pipe", stdout: "pipe", stderr: "pipe", windowsHide: true });
