@@ -392,6 +392,9 @@ describe("the action log", () => {
     expect(safeOutcome("clipboard", "what was copied")).toBe("(not kept)");
     expect((safeArgs("x", { long: "a".repeat(5000) }) as any).long.length).toBeLessThan(500);
     expect(actionLine({ at: 0, kind: "call", tool: "browser_open", caller: "x", ok: true, args: { url: "http://localhost" } })).toBe("browser_open http://localhost");
+    expect(actionLine({ at: 0, kind: "refused", tool: "mcp:switchyard-tools:open_for_user", caller: "x", ok: false, args: { target: "http://x" } })).toBe("open_for_user http://x");
+    expect(actionLine({ at: 0, kind: "hook", tool: "builtin:claude:Bash", caller: "x", ok: false, args: { command: "ls" } })).toBe("Bash (claude) ls");
+    expect(actionLine({ at: 0, kind: "hook", tool: "mcp:github:create_issue", caller: "x", ok: false })).toBe("create_issue (github)");
   });
 
   test("old days are removed, and only those", () => {

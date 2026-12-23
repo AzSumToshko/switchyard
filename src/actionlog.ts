@@ -166,6 +166,8 @@ export function actionLine(action: Action): string {
   const args = action.args && typeof action.args === "object" ? (action.args as Record<string, unknown>) : {};
   const said = ["url", "command", "target", "path", "window", "name", "title", "question", "query", "selector", "app", "id", "text"].map((key) => args[key]).find((value) => typeof value === "string" && value) as string | undefined;
   const what = said ?? Object.entries(args).filter(([, value]) => typeof value !== "object").slice(0, 3).map(([key, value]) => `${key}: ${value}`).join(", ");
-  const line = `${action.tool}${what ? ` ${what}` : ""}`.replace(/\s+/g, " ");
+  // Switchyard's own tools by their name alone, as their calls are logged; other servers' and programs' tools with their owner.
+  const tool = action.tool.replace(/^mcp:switchyard(?:-tools)?:/, "").replace(/^builtin:(\w+):(.+)$/, "$2 ($1)").replace(/^mcp:([^:]+):(.+)$/, "$2 ($1)");
+  const line = `${tool}${what ? ` ${what}` : ""}`.replace(/\s+/g, " ");
   return line.length > 200 ? `${line.slice(0, 199)}…` : line;
 }
