@@ -87,7 +87,7 @@ describe("automatic screenshots", () => {
     expect(staticPage(cwd, [])).toMatch(/^file:\/\/.*index\.html$/);
     const seen: string[] = [];
     const result = await autoShots({ id: "t3", links: [{ url: "http://localhost:59999", label: "This computer", kind: "preview", from: "message" }], cwd, files: ["index.html"] }, out(), { camera: fakeCamera(seen) });
-    expect(seen).toEqual([staticPage(cwd, [])]);
+    expect(seen).toEqual([staticPage(cwd, [])!]);
     expect(result.images).toHaveLength(2);
   });
 
