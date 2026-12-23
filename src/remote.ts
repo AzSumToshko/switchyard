@@ -211,6 +211,10 @@ export interface RemoteSources {
   dismissOutside?: (id: string, on: boolean) => unknown;
   /** What one of Switchyard's tasks is waiting on. */
   taskWaits?: (id: string) => Wait[];
+  // ---- policy: a question about a tool a task wants to use (src/policygate.ts), shaped like a permission request ----
+  toolAsk?: (taskId: string) => Task["pendingPermission"];
+  answerToolAsk?: (askId: string, option: string) => void;
+  // ---- end policy ----
   /** Finished tasks' reports (src/report.ts): the phone reads them and may ask for one to be made again. */
   reports?: Pick<Reports, "read" | "file" | "regenerate" | "sessions">;
 }
@@ -497,7 +501,7 @@ export class Remote {
     const midnight = new Date(now).setHours(0, 0, 0, 0);
     const config = this.hub.getConfig?.();
     const label = (id: string) => config?.agents?.[id]?.label ?? (id ? id[0]!.toUpperCase() + id.slice(1) : "Agent");
-    const tasks = [...this.hub.list()].sort((a, b) => b.createdAt - a.createdAt);
+    const tasks = this.hub.list().map((task) => this.withAsk(task)).sort((a, b) => b.createdAt - a.createdAt);
     const everyone = this.sources.live();
     const live = everyone.filter((agent) => !agent.taskId);
     const plans = (this.sources.plans?.() ?? []).filter((p) => p.state !== "discarded" && (p.state !== "applied" || now - p.createdAt < DAY_MS)).sort((a, b) => b.createdAt - a.createdAt);
@@ -738,7 +742,7 @@ export class Remote {
         const agent = id ? everyone.find((one) => one.id === id) ?? everyone.find((one) => one.id === id.split("/")[0]) : undefined;
         return agent ? (agent.taskId ? `task:${agent.taskId}` : agent.id) : undefined;
       };
-      const tasks = this.hub.list().sort((a, b) => b.createdAt - a.createdAt).slice(0, 40).map((t) => ({
+      const tasks = this.hub.list().sort((a, b) => b.createdAt - a.createdAt).slice(0, 40).map((task) => this.withAsk(task)).map((t) => ({
         id: t.id, title: t.title, status: t.status, agent: t.agent, kind: t.kind, active: ACTIVE.has(t.status),
         project: this.nameOf(taskRoot(t), t.cwd), parentId: t.parentId, manager: t.manager, from: startedBy(t.managerSession), limitHit: t.limitHit,
         canResume: Boolean(t.limitHit) && FINISHED.has(t.status) && Boolean(t.sessionId), createdAt: t.createdAt, endedAt: t.endedAt, runAt: t.runAt,
@@ -914,8 +918,9 @@ export class Remote {
     }
     const one = path.match(/^\/api\/tasks\/([\w-]+)$/);
     if (one && !post) {
-      const t = this.hub.get(one[1]!);
-      if (!t) throw new Error("That task is no longer in the list.");
+      const found = this.hub.get(one[1]!);
+      if (!found) throw new Error("That task is no longer in the list.");
+      const t = this.withAsk(found);
       const working = t.status === "running" || t.status === "needs_approval";
       const open = !t.worktree || t.worktree.state === "active";
       const label = (id: string) => this.hub.agents().find((agent) => agent.id === id)?.label ?? id;
@@ -1092,18 +1097,27 @@ export class Remote {
       else if (verb === "resume") this.hub.resume(id);
       else if (verb === "start") this.hub.startNow(id);
       else {
-        const pending = this.hub.get(id)?.pendingPermission;
+        const own = this.hub.get(id)?.pendingPermission;
+        const pending = own ?? this.sources.toolAsk?.(id);
         // The answer must name the question it was given for: another one may be showing by now.
         if (!pending || typeof body?.ask !== "string" || body.ask !== pending.id) throw new Conflict("That request was already answered.");
         // A particular answer ("allow always", say), or simply allow or deny.
         const chosen = typeof body.option === "string" ? pending.options.find((o) => o.optionId === body.option) : undefined;
         if (typeof body.option === "string" && !chosen) throw new Conflict("That answer is not offered any more.");
         const wanted = body.allow === true ? ["allow_once", "allow_always"] : ["reject_once", "reject_always"];
-        this.hub.resolvePermission(id, chosen?.optionId ?? pending.options.find((o) => wanted.includes(o.kind))?.optionId ?? null, pending.id);
+        const answer = chosen?.optionId ?? pending.options.find((o) => wanted.includes(o.kind))?.optionId ?? null;
+        if (own) this.hub.resolvePermission(id, answer, pending.id);
+        else if (answer) this.sources.answerToolAsk?.(pending.id, answer); // policy
       }
       return { ok: true };
     }
     return undefined;
+  }
+
+  /** policy: a task whose tool waits for the user's word shows that as its open request, when it has none of its own. */
+  private withAsk<T extends { id: string; status: string; pendingPermission?: Task["pendingPermission"] }>(task: T): T {
+    const ask = task.pendingPermission || !ACTIVE.has(task.status) ? undefined : this.sources.toolAsk?.(task.id);
+    return ask ? { ...task, pendingPermission: ask } : task;
   }
 
   private nameOf(root: string, folder?: string): string {

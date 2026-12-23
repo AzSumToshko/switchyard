@@ -94,6 +94,19 @@ export async function runMcp(): Promise<void> {
     }
   };
 
+  // ---- policy (src/policygate.ts): each tool asks the daemon first whether the user lets it be used ----
+  const register = server.registerTool.bind(server) as (name: string, config: object, run: (args: any, extra: any) => unknown) => unknown;
+  (server as { registerTool: unknown }).registerTool = (name: string, config: object, run: (args: any, extra: any) => unknown) =>
+    register(name, config, async (args, extra) => {
+      const meta = extra?._meta ?? {};
+      const session = [process.env.SWITCHYARD_SESSION, process.env.CLAUDE_CODE_SESSION_ID, meta.sessionId, meta.threadId].find((id) => typeof id === "string" && id) ?? `mcp-${process.pid}`;
+      const cwd = args?.cwd?.trim?.() || (await resolveCwd().catch(() => process.env.CLAUDE_PROJECT_DIR || process.cwd()));
+      // A daemon that cannot answer this cannot carry out the call either, which then says why.
+      const verdict = await client.policyCheck(name, args, { id: session, client: managerName(), cwd }).catch(() => ({ allow: true as const, reason: "" }));
+      return verdict.allow ? run(args, extra) : text(verdict.reason, true);
+    });
+  // ---- end policy ----
+
   /** Identical delegate calls in this session, so that a call repeated after a timeout does not start the work twice. */
   const recent = new Map<string, { id: string; at: number }>();
 

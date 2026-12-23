@@ -1,0 +1,408 @@
+// The tool permissions without a daemon: which rule wins, the list of everything that can be
+// switched, what the hook answers to each program, the questions, and the action log.
+import "./home";
+import { beforeEach, describe, expect, test } from "bun:test";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { ActionLog, actionLine, safeArgs, safeOutcome } from "../src/actionlog";
+import { HOME } from "../src/config";
+import { McpHub, type McpPaths } from "../src/mcphub";
+import { COORDINATION, PolicyRules, builtinId } from "../src/policy";
+import { PolicyService, editsOnly } from "../src/policygate";
+import { Toolbox } from "../src/toolbox/service";
+import { TOOLS } from "../src/toolbox/tools";
+
+const temp = (name: string) => mkdtempSync(join(tmpdir(), `switchyard-${name}-`));
+const repo = (name = "shop") => {
+  const dir = join(temp("policy"), name);
+  for (const name of [".git", "src"]) mkdirSync(join(dir, name), { recursive: true });
+  return dir;
+};
+
+describe("which rule wins", () => {
+  test("everything is on until told otherwise", () => {
+    const rules = new PolicyRules(null);
+    expect(rules.value("builtin:claude:Bash", "claude", "C:/x")).toBe("on");
+  });
+
+  test("agent and project, then project, then agent, then everyone", () => {
+    const rules = new PolicyRules(null);
+    const project = repo();
+    const id = "mcp:switchyard-tools:desktop_click";
+    rules.set({ capability: id, value: "off" });
+    expect(rules.value(id, "codex", project)).toBe("off");
+    rules.set({ capability: id, scope: { agent: "codex" }, value: "ask" });
+    expect(rules.value(id, "codex", project)).toBe("ask");
+    expect(rules.value(id, "claude", project)).toBe("off");
+    rules.set({ capability: id, scope: { project }, value: "on" });
+    expect(rules.value(id, "codex", project)).toBe("on");
+    expect(rules.value(id, "codex", join(project, "src"))).toBe("on"); // a folder inside it
+    expect(rules.value(id, "codex", repo("other"))).toBe("ask");
+    rules.set({ capability: id, scope: { project, agent: "codex" }, value: "off" });
+    expect(rules.value(id, "codex", project)).toBe("off");
+    expect(rules.value(id, "claude", project)).toBe("on");
+  });
+
+  test("within a scope a whole name beats a pattern, and a longer pattern a shorter one", () => {
+    const rules = new PolicyRules(null);
+    rules.set({ capability: "mcp:*", value: "off" });
+    rules.set({ capability: "mcp:github:*", value: "ask" });
+    rules.set({ capability: "mcp:github:search", value: "on" });
+    expect(rules.value("mcp:other:x")).toBe("off");
+    expect(rules.value("mcp:github:push")).toBe("ask");
+    expect(rules.value("mcp:github:*")).toBe("ask");
+    expect(rules.value("MCP:GitHub:Search")).toBe("on");
+    // The scope comes first: a project's pattern beats everyone's whole name.
+    const project = repo();
+    rules.set({ capability: "mcp:github:*", scope: { project }, value: "off" });
+    expect(rules.value("mcp:github:search", "claude", project)).toBe("off");
+  });
+
+  test("on is only kept where it changes something; reset takes rules away", () => {
+    const rules = new PolicyRules(null);
+    rules.set({ capability: "builtin:claude:Bash", value: "off" });
+    rules.set({ capability: "builtin:claude:Bash", value: "on" });
+    expect(rules.list()).toEqual([]);
+    rules.set([{ capability: "mcp:a:one", value: "off" }, { capability: "mcp:a:two", value: "ask", scope: { agent: "codex" } }, { capability: "mcp:b:x", value: "off" }]);
+    expect(rules.reset({ capability: "mcp:a:*" })).toBe(2);
+    expect(rules.list().map((rule) => rule.capability)).toEqual(["mcp:b:x"]);
+    rules.set({ capability: "mcp:c:y", value: "off", scope: { agent: "codex" } });
+    expect(rules.reset({ scope: { agent: "codex" } })).toBe(1);
+    expect(rules.reset()).toBe(1);
+  });
+
+  test("a wrong request is refused with the reason, and nothing changes", () => {
+    const rules = new PolicyRules(null);
+    expect(() => rules.set({ capability: "Bash", value: "off" })).toThrow("not a capability");
+    expect(() => rules.set({ capability: "mcp:a:b", value: "maybe" })).toThrow('"on", "ask" or "off"');
+    expect(() => rules.set([{ capability: "mcp:a:b", value: "off" }, { capability: "", value: "off" }])).toThrow();
+    expect(rules.list()).toEqual([]);
+  });
+
+  test("the rules outlive the daemon; a damaged file is set aside and nothing is switched off by it", () => {
+    const path = join(temp("rules"), "policy.json");
+    new PolicyRules(path).set({ capability: "mcp:a:b", scope: { agent: "Claude" }, value: "off" });
+    expect(new PolicyRules(path).value("mcp:a:b", "claude")).toBe("off");
+    writeFileSync(path, "{ not json");
+    expect(new PolicyRules(path).list()).toEqual([]);
+    expect(readdirSync(join(path, "..")).some((name) => name.includes("corrupt"))).toBe(true);
+  });
+});
+
+// ---------------- the service, on a hub that only holds tasks ----------------
+
+function service(files: { cursor?: object } = {}) {
+  const dir = temp("service");
+  const paths: McpPaths = { claude: join(dir, "claude.json"), claudeSettings: join(dir, "settings.json"), codex: join(dir, "config.toml"), cursor: join(dir, "cursor.json"), zed: join(dir, "zed.json"), own: join(dir, "mcp.json"), cache: join(dir, "cache.json") };
+  if (files.cursor) writeFileSync(paths.cursor, JSON.stringify(files.cursor));
+  const tasks = new Map<string, any>();
+  const told: string[] = [];
+  const agent = (label: string) => ({ enabled: true, label, description: "", kinds: [], never: [], options: {}, permissions: "allow" });
+  const hub: any = {
+    onSettled: () => {}, held: false, hold(on: boolean) { this.held = on; },
+    getConfig: () => ({ agents: { claude: agent("Claude"), codex: agent("Codex"), cursor: agent("Cursor"), qwen: { ...agent("Qwen"), custom: "qwen" } }, custom_models: { qwen: { api: "anthropic", harness: "auto" } } }),
+    get: (id: string) => tasks.get(id), list: () => [...tasks.values()],
+    pause: (id: string) => (tasks.get(id).status = "paused"), unpause: (id: string) => (tasks.get(id).status = "running"),
+  };
+  const toolbox = new Toolbox(hub, { notify: () => {}, log: () => {} });
+  const actions = new ActionLog(join(dir, "actions"));
+  const policy = new PolicyService({ hub, toolbox, notify: (title) => void told.push(title), log: () => {}, identify: (tool, session) => (session && tasks.has(session) ? `task:${session}` : `${tool}:${session}`), folders: () => [], rules: new PolicyRules(null), mcp: new McpHub(paths), actions });
+  return { policy, toolbox, hub, tasks, told, dir, actions };
+}
+const set = (policy: PolicyService, capability: string, value: string, scope?: object) => policy.route("POST", "/policy/set", { capability, value, scope }, new URLSearchParams());
+const call = (tool_name: string, tool_input: object = {}, more: object = {}) => ({ session_id: "s1", cwd: "C:\\work\\shop", tool_name, tool_input, ...more });
+
+beforeEach(() => {
+  // A test that stops everything leaves nothing stopped for the next one.
+  if (existsSync(join(HOME, "frozen.json"))) writeFileSync(join(HOME, "frozen.json"), "null");
+});
+
+describe("the list", () => {
+  test("Switchyard's coordination tools are the ones its server registers", () => {
+    const source = readFileSync(join(import.meta.dir, "..", "src", "mcp.ts"), "utf8");
+    const registered = [...source.matchAll(/server\.registerTool\(\s*"([\w-]+)"/g)].map((match) => match[1]!);
+    expect(COORDINATION.map((tool) => tool.name).sort()).toEqual(registered.sort());
+  });
+
+  test("every toolbox tool, every program's own tools, and the servers, each for the agents that can have it", () => {
+    const { policy } = service({ cursor: { mcpServers: { files: { command: process.execPath, args: ["x"] } } } });
+    const groups = policy.groups();
+    const entries = groups.flatMap((group) => group.entries);
+    expect(new Set(entries.map((entry) => entry.id)).size).toBe(entries.length);
+    for (const tool of TOOLS) expect(entries.find((entry) => entry.id === `mcp:switchyard-tools:${tool.name}`)).toMatchObject({ title: tool.title, risk: tool.risk ?? "act" });
+    expect(entries.find((entry) => entry.id === "builtin:claude:Bash")).toMatchObject({ risk: "system", agents: ["claude", "qwen"] });
+    expect(entries.find((entry) => entry.id === "builtin:codex:shell")!.agents).toEqual(["codex"]);
+    expect(entries.find((entry) => entry.id === "mcp:files:*")).toMatchObject({ group: "mcp:files" });
+    expect(groups.map((group) => group.id)).toContain("tools:browser");
+  });
+
+  test("a tool nobody listed joins the list when it is seen in use", () => {
+    const { policy } = service();
+    policy.hook("claude", "PreToolUse", call("FutureTool"));
+    policy.hook("claude", "PreToolUse", call("mcp__claude_ai_Mail__send_message"));
+    const ids = policy.groups().flatMap((group) => group.entries).map((entry) => entry.id);
+    expect(ids).toContain("builtin:claude:FutureTool");
+    expect(ids).toContain("mcp:claude_ai_Mail:send_message");
+  });
+});
+
+describe("the hook, for sessions outside Switchyard", () => {
+  test("nothing is said while everything is on", () => {
+    const { policy } = service();
+    for (const name of ["Bash", "Read", "mcp__x__y"]) expect(policy.hook("claude", "PreToolUse", call(name))).toBeUndefined();
+    expect(policy.hook("claude", "PostToolUse", call("Bash"))).toBeUndefined();
+    expect(policy.hook("claude", "PreToolUse", {})).toBeUndefined();
+  });
+
+  test("Claude Code: off is refused with a sentence, ask becomes its own question", async () => {
+    const { policy } = service();
+    await set(policy, "builtin:claude:Bash", "off");
+    await set(policy, "builtin:claude:Agent", "ask");
+    const refused = policy.hook("claude", "PreToolUse", call("Bash", { command: "ls" })) as any;
+    expect(refused.hookSpecificOutput).toMatchObject({ hookEventName: "PreToolUse", permissionDecision: "deny" });
+    expect(refused.hookSpecificOutput.permissionDecisionReason).toContain("The user turned");
+    expect((policy.hook("claude", "PreToolUse", call("Task")) as any).hookSpecificOutput.permissionDecision).toBe("ask"); // Agent's older name
+    expect(policy.hook("codex", "PreToolUse", call("Bash"))).toBeUndefined(); // another program's
+  });
+
+  test("a server turned off, for one agent, is refused by the name its tools have there", async () => {
+    const { policy } = service({ cursor: { mcpServers: { "File System": { command: "node", args: ["fs.js"] } } } });
+    await policy.route("POST", "/policy/mcp/set", { name: "File System", agents: ["cursor"] }, new URLSearchParams());
+    expect((policy.hook("claude", "PreToolUse", call("mcp__File_System__read")) as any).hookSpecificOutput.permissionDecision).toBe("deny");
+    expect(policy.hook("cursor", "preToolUse", { conversation_id: "c", workspace_roots: ["C:\\x"], tool_name: "MCP:read", tool_input: {} })).toBeUndefined();
+  });
+
+  test("Codex: off is refused; ask is refused until the user allowed that very call", async () => {
+    const { policy, toolbox } = service();
+    await set(policy, "builtin:codex:shell", "ask");
+    const again = () => policy.hook("codex", "PreToolUse", call("Bash", { command: "npm test" })) as any;
+    expect(again().hookSpecificOutput.permissionDecision).toBe("deny"); // Codex takes "ask" for an error
+    expect(again().hookSpecificOutput.permissionDecisionReason).toContain("same call again");
+    const open = toolbox.asks.open();
+    expect(open).toHaveLength(1);
+    expect(open[0]!.options).toEqual(["Allow once", "Allow for this session", "Deny"]);
+    toolbox.asks.answer(open[0]!.id, "Allow once");
+    expect(again()).toBeUndefined();
+    expect(again().hookSpecificOutput.permissionDecision).toBe("deny"); // once was once
+    toolbox.asks.answer(toolbox.asks.open()[0]!.id, "Allow for this session");
+    expect(again()).toBeUndefined();
+    expect(again()).toBeUndefined();
+    expect(policy.hook("codex", "PreToolUse", call("Bash", { command: "other" }))).toBeUndefined();
+  });
+
+  test("Cursor: its own format, and the question at the point where it can ask", async () => {
+    const { policy } = service({ cursor: { mcpServers: { files: { command: "node", args: ["fs.js"] } } } });
+    const cursor = (event: string, more: object) => policy.hook("cursor", event, { conversation_id: "c", workspace_roots: ["C:\\x"], ...more }) as any;
+    await set(policy, "builtin:cursor:Shell", "ask");
+    expect(cursor("preToolUse", { tool_name: "Shell", tool_input: { command: "ls" } })).toBeUndefined();
+    expect(cursor("beforeShellExecution", { command: "ls" })).toMatchObject({ permission: "ask" });
+    await set(policy, "mcp:files:write", "off");
+    expect(cursor("beforeMCPExecution", { tool_name: "write", tool_input: "{}", command: "node fs.js" })).toMatchObject({ permission: "deny" });
+    expect(cursor("beforeMCPExecution", { tool_name: "read", tool_input: "{}", command: "node fs.js" })).toBeUndefined();
+    await set(policy, "builtin:cursor:Delete", "off");
+    expect(cursor("preToolUse", { tool_name: "Delete", tool_input: {} }).agent_message).toContain("turned");
+  });
+
+  test("a session that is a task follows the rules of the task's agent and project", async () => {
+    const { policy, tasks } = service();
+    const project = repo();
+    tasks.set("s1", { id: "s1", title: "T", agent: "qwen", status: "running", cwd: project, log: [] });
+    await set(policy, "builtin:claude:Bash", "off", { agent: "qwen", project });
+    expect(policy.hook("claude", "PreToolUse", call("Bash"))).toBeDefined();
+    expect(policy.hook("claude", "PreToolUse", call("Bash", {}, { session_id: "s2", cwd: project }))).toBeUndefined();
+  });
+
+  test("the answer comes from memory: a thousand calls take a fraction of the hook's time each", async () => {
+    const { policy } = service();
+    const project = repo();
+    await policy.route("POST", "/policy/set", { rules: Array.from({ length: 200 }, (_, i) => ({ capability: `mcp:server${i}:*`, value: "off", scope: { project } })) }, new URLSearchParams());
+    const started = performance.now();
+    for (let i = 0; i < 1000; i++) policy.hook("claude", "PreToolUse", call("Bash", { command: "ls" }, { cwd: project }));
+    expect((performance.now() - started) / 1000).toBeLessThan(5);
+  });
+
+  test("coordination hears of edits only: reading a file is not about to change it", () => {
+    expect(editsOnly("claude", "PreToolUse", call("Read", { file_path: "a.ts" })).tool_input).toEqual({});
+    expect(editsOnly("claude", "PreToolUse", call("Edit", { file_path: "a.ts" })).tool_input).toEqual({ file_path: "a.ts" });
+    expect(editsOnly("claude", "PostToolUse", call("Edit", { file_path: "a.ts" })).tool_input).toEqual({ file_path: "a.ts" });
+  });
+});
+
+describe("Switchyard's own tools", () => {
+  const me = (toolbox: Toolbox, client = "claude-code") => toolbox.caller("full", { id: "abc", cwd: "C:\\work\\shop", client });
+
+  test("off is refused with a sentence; the rule for another agent does not count", async () => {
+    const { policy, toolbox } = service();
+    await set(policy, "mcp:switchyard-tools:free_port", "off", { agent: "claude" });
+    const refused = await toolbox.call("free_port", me(toolbox), {});
+    expect(refused).toMatchObject({ isError: true });
+    expect(refused.text).toContain('The user turned "Get a free port" off for Claude');
+    expect((await toolbox.call("free_port", me(toolbox, "codex-mcp-client"), {})).isError).toBeFalsy();
+  });
+
+  test("ask: allowed once, for the session, or not at all", async () => {
+    const { policy, toolbox } = service();
+    await set(policy, "mcp:switchyard-tools:free_port", "ask");
+    const answering = async (answer: string, args = {}) => {
+      const going = toolbox.call("free_port", me(toolbox), args);
+      await Bun.sleep(5);
+      toolbox.asks.answer(toolbox.asks.open().at(-1)!.id, answer);
+      return going;
+    };
+    expect((await answering("Allow once")).isError).toBeFalsy();
+    expect((await answering("Deny")).text).toContain("did not allow");
+    expect((await toolbox.call("free_port", me(toolbox), {})).text).toContain("did not allow"); // not asked again at once
+    expect((await answering("Allow for this session", { preferred: 5000 })).isError).toBeFalsy();
+    expect((await toolbox.call("free_port", me(toolbox), {})).isError).toBeFalsy();
+    expect(toolbox.asks.open()).toHaveLength(0);
+  });
+
+  test("an answer that takes long is waited for by calling again, without a second question", async () => {
+    const { policy, toolbox } = service();
+    await set(policy, "mcp:switchyard:delegate", "ask");
+    const first = await policy.gate("mcp:switchyard:delegate", me(toolbox), { task: "x" }, 10);
+    expect(first).toMatchObject({ allow: false });
+    expect((first as any).reason).toContain("Call it again");
+    await policy.gate("mcp:switchyard:delegate", me(toolbox), { task: "x" }, 10);
+    expect(toolbox.asks.open()).toHaveLength(1);
+    toolbox.asks.answer(toolbox.asks.open()[0]!.id, "Allow once");
+    expect(await policy.gate("mcp:switchyard:delegate", me(toolbox), { task: "x" }, 10)).toEqual({ allow: true });
+  });
+
+  test("turning the tool on or off answers the question that waits", async () => {
+    const { policy, toolbox } = service();
+    await set(policy, "mcp:switchyard-tools:free_port", "ask");
+    const going = toolbox.call("free_port", me(toolbox), {});
+    await Bun.sleep(5);
+    await set(policy, "mcp:switchyard-tools:free_port", "off");
+    expect((await going).isError).toBe(true);
+    expect(toolbox.asks.open()).toHaveLength(0);
+  });
+
+  test("a task's question is shaped like a permission request for the phone, and goes when the task ends", async () => {
+    const { policy, toolbox, tasks, hub } = service();
+    tasks.set("t1", { id: "t1", title: "Fix it", agent: "codex", status: "running", cwd: repo(), log: [] });
+    await set(policy, "mcp:switchyard-tools:free_port", "ask");
+    const going = toolbox.call("free_port", toolbox.caller({ scope: "t1" }), {});
+    await Bun.sleep(5);
+    const ask = policy.taskAsk("t1")!;
+    expect(ask.options.map((option) => option.kind)).toEqual(["allow_once", "allow_always", "reject_once"]);
+    tasks.get("t1").status = "cancelled";
+    hub.onSettled(tasks.get("t1"));
+    expect((await going).isError).toBe(true);
+    expect(policy.taskAsk("t1")).toBeUndefined();
+  });
+});
+
+describe("workers", () => {
+  const launch = { cmd: "x", args: [] };
+  const task = (agent: string, cwd = repo()): any => ({ id: "t9", title: "T", agent, status: "running", cwd, log: [] });
+
+  test("Claude is started without what is off, and told what to ask about", async () => {
+    const { policy } = service({ cursor: { mcpServers: { files: { command: process.execPath, args: ["x"] } } } });
+    await set(policy, "builtin:claude:WebSearch", "off");
+    await set(policy, "builtin:claude:Bash", "ask");
+    await set(policy, "mcp:files:delete", "off");
+    await set(policy, "mcp:switchyard-tools:free_port", "ask");
+    const custom = { ...launch, sessionMeta: { claudeCode: { options: { settings: { env: { A: "1" } } } } } };
+    const options = (policy.prepare(task("qwen"), custom).launch.sessionMeta as any).claudeCode.options;
+    expect(options.disallowedTools).toEqual(["WebSearch", "mcp__files__delete"]);
+    expect(options.settings).toEqual({ env: { A: "1" }, permissions: { ask: ["Bash"] } });
+    expect(policy.prepare(task("cursor"), launch).launch).toEqual(launch);
+  });
+
+  test("Codex is started with its own switches, kept together with those it had", async () => {
+    const { policy } = service();
+    await set(policy, "builtin:codex:shell", "off");
+    await set(policy, "builtin:codex:web_search", "off");
+    const { env } = policy.prepare(task("codex"), { ...launch, env: { CODEX_CONFIG: '{"model":"m","features":{"x":true}}' } }).launch;
+    expect(JSON.parse(env!.CODEX_CONFIG!)).toEqual({ model: "m", features: { x: true, shell_tool: false }, web_search: "disabled" });
+  });
+
+  test("a permission request is matched to the tool it is about", async () => {
+    const { policy } = service({ cursor: { mcpServers: { files: { command: process.execPath, args: ["x"] } } } });
+    await set(policy, "builtin:codex:shell", "off");
+    await set(policy, "mcp:files:write", "ask");
+    const ask = (agent: string, request: any, log: any[] = []) => policy.permission({ ...task(agent), log }, { sessionId: "s", options: [], ...request } as any);
+    expect(ask("codex", { toolCall: { toolCallId: "1", kind: "execute" } })).toMatchObject({ value: "off", capability: "builtin:codex:shell" });
+    // Codex asks for an MCP tool as if it were a command: it must not be taken for one.
+    expect(ask("codex", { toolCall: { toolCallId: "2", kind: "execute" }, _meta: { is_mcp_tool_approval: true } }, [{ t: 0, type: "tool", text: "files: write", toolId: "2" }])).toMatchObject({ value: "ask", capability: "mcp:files:write" });
+    expect(ask("claude", { toolCall: { toolCallId: "3", _meta: { claudeCode: { toolName: "mcp__files__write" } } } })).toMatchObject({ value: "ask" });
+    expect(ask("claude", { toolCall: { toolCallId: "4", title: "something" } })).toMatchObject({ value: "on" });
+    // Allowed for good in this task: not asked again.
+    policy.decided(task("claude"), "write", "mcp:files:write", "You answered: Always", "allow_always");
+    expect(ask("claude", { toolCall: { toolCallId: "5", _meta: { claudeCode: { toolName: "mcp__files__write" } } } })).toMatchObject({ value: "on" });
+  });
+});
+
+describe("the kill switch", () => {
+  test("pauses what works, lets agents only look, tells the user once, and resumes what it paused", async () => {
+    const { policy, toolbox, tasks, hub, told } = service();
+    tasks.set("a", { id: "a", title: "A", agent: "claude", status: "running", cwd: repo(), log: [] });
+    tasks.set("b", { id: "b", title: "B", agent: "claude", status: "paused", cwd: repo(), log: [] });
+    policy.freeze("testing");
+    policy.freeze("testing");
+    expect(tasks.get("a").status).toBe("paused");
+    expect(hub.held).toBe(true);
+    expect(told).toEqual(["All agents are stopped"]);
+    const answer = (name: string, program: "claude" | "codex" = "claude") => (policy.hook(program, "PreToolUse", call(name, {}, { session_id: "out" })) as any)?.hookSpecificOutput.permissionDecision;
+    expect([answer("Read"), answer("Grep"), answer("mcp__switchyard-tools__browser_snapshot")]).toEqual([undefined, undefined, undefined]);
+    expect([answer("Bash"), answer("Write"), answer("mcp__unknown__thing"), answer("SomethingNew"), answer("apply_patch", "codex")]).toEqual(["deny", "deny", "deny", "deny", "deny"]);
+    expect((await toolbox.call("serve_start", toolbox.caller("full", { id: "x" }), { command: "x" })).text).toContain("stopped all agents");
+    expect(await policy.gate("mcp:switchyard:delegate", toolbox.caller("full", { id: "x" }), {})).toMatchObject({ allow: false });
+    expect(await policy.route("GET", "/policy/frozen", {}, new URLSearchParams())).toMatchObject({ frozen: { reason: "testing", paused: ["a"] } });
+    expect(policy.unfreeze()).toEqual({ resumed: ["a"] });
+    expect(tasks.get("a").status).toBe("running");
+    expect(tasks.get("b").status).toBe("paused"); // the user's own pause stays
+    expect(hub.held).toBe(false);
+    expect(answer("Bash")).toBeUndefined();
+  });
+
+  test("still stopped after the daemon is started again", () => {
+    service().policy.freeze("before the restart");
+    const again = service();
+    expect(again.toolbox.frozen?.reason).toBe("before the restart");
+    expect(again.hub.held).toBe(true);
+    again.policy.unfreeze();
+    expect(service().toolbox.frozen).toBeUndefined();
+  });
+});
+
+describe("the action log", () => {
+  test("calls, refusals and answers, read back by task, caller and time", async () => {
+    const { policy, toolbox, tasks } = service();
+    tasks.set("t1", { id: "t1", title: "T", agent: "claude", status: "running", cwd: repo(), log: [] });
+    await toolbox.call("free_port", toolbox.caller({ scope: "t1" }), {});
+    await set(policy, "mcp:switchyard-tools:serve_stop", "off");
+    await toolbox.call("serve_stop", toolbox.caller({ scope: "t1" }), { id: "x" });
+    await toolbox.call("free_port", toolbox.caller("full", { id: "abc" }), {});
+    const read = async (query: string) => ((await policy.route("GET", "/policy/actions", {}, new URLSearchParams(query))) as any).actions;
+    expect((await read("task=t1")).map((action: any) => [action.kind, action.ok])).toEqual([["refused", false], ["call", true]]);
+    expect(await read("caller=session-abc")).toHaveLength(1);
+    expect(await read(`since=${Date.now() + 1000}`)).toEqual([]);
+    expect((await policy.taskActions("t1", 0)).map((action) => action.tool)).toEqual(["mcp:switchyard-tools:serve_stop"]); // looking is left out
+  });
+
+  test("passwords and typed text are not written down", () => {
+    const args = safeArgs("http_request", { url: "https://x", headers: { Authorization: "Bearer abcdefghijklmnop" }, json: { password: "hunter2", note: "API_TOKEN=abc123" } });
+    expect(JSON.stringify(args)).not.toMatch(/abcdefgh|hunter2|abc123/);
+    expect(safeArgs("term_send", { id: "t", text: "my password is x" })).toEqual({ id: "t", text: "(16 characters)" });
+    expect(safeArgs("browser_fill", { fields: [{ field: "Password", value: "pw" }] })).toEqual({ fields: [{ field: "Password", value: "(2 characters)" }] });
+    expect(safeOutcome("clipboard", "what was copied")).toBe("(not kept)");
+    expect((safeArgs("x", { long: "a".repeat(5000) }) as any).long.length).toBeLessThan(500);
+    expect(actionLine({ at: 0, kind: "call", tool: "browser_open", caller: "x", ok: true, args: { url: "http://localhost" } })).toBe("browser_open http://localhost");
+  });
+
+  test("old days are removed, and only those", () => {
+    const dir = temp("actions");
+    for (const name of ["2020-01-01.jsonl", "notes.txt"]) writeFileSync(join(dir, name), "");
+    new ActionLog(dir);
+    expect(readdirSync(dir)).toEqual(["notes.txt"]);
+  });
+
+  test("the names a tool goes by are one capability", () => {
+    expect(builtinId("claude", "BashOutput")).toBe("builtin:claude:TaskOutput");
+    expect(builtinId("codex", "exec_command")).toBe("builtin:codex:shell");
+  });
+});

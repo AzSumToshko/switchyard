@@ -188,6 +188,13 @@ export class Client {
   attach = (id: string, path: string, caption?: string) => this.call<{ file: string }>("POST", `/tasks/${id}/attach`, { path, caption });
   // toolbox (src/toolbox): one call of a tool; the daemon knows a worker by its token, anyone else by `caller`
   tool = (name: string, args: unknown, caller: unknown, timeoutMs = 120_000) => this.call<{ text: string; images?: { path: string; mime: string; data?: string; caption?: string }[]; isError?: boolean }>("POST", `/tools/call/${name}`, { args, caller }, timeoutMs);
+  // ---- policy (src/policygate.ts) ----
+  /** Whether a tool of the "switchyard" server may be used; waits for the user a while when they are to be asked. */
+  policyCheck = (tool: string, args: unknown, caller: unknown) => this.call<{ allow: boolean; reason: string }>("POST", "/policy/check", { tool, args, caller }, 60_000);
+  policyCatalog = () => this.call<{ agents: { id: string; label: string; harness: string }[]; groups: { id: string; title: string; entries: { id: string; title: string; risk: string; agents: string[] }[] }[] }>("GET", "/policy/catalog");
+  policyEffective = (agent: string, project: string) => this.call<{ values: Record<string, { value: string }> }>("GET", `/policy/effective?agent=${encodeURIComponent(agent)}&project=${encodeURIComponent(project)}`);
+  freeze = (frozen: boolean, reason?: string) => this.call<{ frozen: { since: number; reason: string } | null }>("POST", "/tools/freeze", { frozen, reason });
+  // ---- end policy ----
   /** Coordination with the other agents of a project (src/coord.ts): peers, claim, release, send, inbox. Each answers with `text` for the agent. */
   coord = (action: "peers" | "claim" | "release" | "send" | "inbox", body: Record<string, unknown>) => this.call<{ id: string; text: string } & Record<string, unknown>>("POST", `/coord/${action}`, body, 10_000);
   /** One question to a custom model (src/custom.ts); `model` is its id, "<id>/<model>", its name or a model's name. */

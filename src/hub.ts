@@ -10,6 +10,7 @@ import { catalog } from "./models";
 import { loadProjects, profileFor, saveProjects, type ProjectProfile } from "./projects";
 import { PICTURES_BRIEF } from "./report";
 import { TOOLBOX_BRIEF } from "./toolbox/brief";
+import type { PolicyService } from "./policygate"; // policy
 import { captureScreen, capture, capturePage, imageDir, inside, keepImage, previewTarget, IMAGE_TYPES } from "./shots";
 import { writeJson } from "./store";
 import type { AgentInfo, CreateTaskRequest, FileChange, LogEntry, OptionChoice, Task, TaskImage, TaskSummary } from "./types";
@@ -60,7 +61,7 @@ interface Runtime {
   worker?: Worker;
   idleTimer?: ReturnType<typeof setTimeout>;
   /** Permission requests waiting for the user, oldest first. */
-  permissions: { id: string; title: string; detail?: string; options: { optionId: string; name: string; kind: string }[]; resolve: (optionId: string | null) => void }[];
+  permissions: { id: string; title: string; detail?: string; options: { optionId: string; name: string; kind: string }[]; resolve: (optionId: string | null) => void; /** The tool permissions say to ask: "allow everything" does not answer it. */ policy?: boolean }[];
   cancelRequested?: boolean;
   /** Timer of a scheduled task. */
   startTimer?: ReturnType<typeof setTimeout>;
@@ -117,6 +118,16 @@ export class Hub {
   turnNote: (task: Task) => string = () => "";
   /** The address and the token a worker's MCP server uses: valid only for that task and what it delegates. Set by the daemon. */
   scopeToken: (taskId: string) => { port: number; token: string } | undefined = () => undefined;
+  // ---- policy (src/policygate.ts) ----
+  /** The tool permissions: which tools and MCP servers a worker gets, and what it must ask for. Set by the daemon. */
+  policy?: Pick<PolicyService, "prepare" | "permission" | "decided">;
+  /** The kill switch: while held, no waiting task starts. */
+  private held = false;
+  hold(on: boolean): void {
+    this.held = on;
+    if (!on) this.pump();
+  }
+  // ---- end policy ----
   /** Whether a custom model's server answered at its last check (src/custom.ts). Set by the daemon. */
   customHealth: (id: string) => Health = () => ({ state: "unknown" });
   /** Asks a custom model's server again when the last check is too old to start a task on. Set by the daemon. */
@@ -201,6 +212,7 @@ export class Hub {
   /** Applies an edited config. Running tasks keep the settings they started with. */
   setConfig(config: Config): void {
     this.config = withCustomModels(config);
+    this.pump(); // more tasks may be allowed at once now
   }
 
   hasActiveTasks(): boolean {
@@ -675,7 +687,9 @@ export class Hub {
     this.log(task, { type: "info", text: mode === "ask" ? "You will be asked before it acts" : "Its requests are approved automatically from now on" });
     const rt = this.runtime.get(id);
     if (mode === "allow" && rt?.permissions.length) {
-      for (const pending of rt.permissions.splice(0)) {
+      // What the tool permissions say to ask about keeps waiting for an answer.
+      for (const pending of rt.permissions.splice(0, rt.permissions.length, ...rt.permissions.filter((one) => one.policy))) {
+        if (pending.policy) continue;
         const allow = pending.options.find((o) => o.kind === "allow_once") ?? pending.options.find((o) => o.kind === "allow_always") ?? pending.options[0];
         this.log(task, { type: "info", text: `approved: ${pending.title}` });
         pending.resolve(allow?.optionId ?? null);
@@ -1127,18 +1141,25 @@ export class Hub {
   }
 
   private async acquireSlot(): Promise<void> {
-    if (this.active < this.config.max_concurrent) {
+    if (!this.held && this.active < this.config.max_concurrent) {
       this.active++;
       return;
     }
-    // A released slot is handed straight to the next waiter, so `active` stays put.
+    // Whoever lets it go on (pump) has counted it as active already.
     await new Promise<void>((resolve) => this.queue.push(resolve));
   }
 
   private releaseSlot(): void {
-    const next = this.queue.shift();
-    if (next) next();
-    else this.active--;
+    this.active--;
+    this.pump();
+  }
+
+  /** Starts as many waiting tasks, oldest first, as the limit allows: when one ends, when the limit is raised, when the stop is lifted. */
+  private pump(): void {
+    while (!this.held && this.queue.length && this.active < this.config.max_concurrent) {
+      this.active++;
+      this.queue.shift()!();
+    }
   }
 
   private async runTurn(task: Task, promptText: string, shownText: string | undefined): Promise<void> {
@@ -1337,7 +1358,7 @@ export class Hub {
       const health = await this.freshHealth(agent.custom);
       if (health.state === "down") throw new Error(`${agent.label}'s server does not answer, so the task was not started: ${health.error ?? "no answer"}`);
     }
-    const launch = agentLaunch(this.config, task.agent, agent, customModel);
+    let launch = agentLaunch(this.config, task.agent, agent, customModel);
     // ---- end custom models ----
     if ("error" in launch) throw new Error(launch.error);
     if (!existsSync(task.cwd)) throw new Error(`The working directory no longer exists: ${task.cwd}`);
@@ -1361,6 +1382,14 @@ export class Hub {
     // the caller as this task, so its browser and its files are this task's and nobody else's.
     if (this.mcpCommand.args.at(-1) === "mcp") mcpServers.push({ ...mcpServers[0]!, name: "switchyard-tools", args: [...this.mcpCommand.args.slice(0, -1), "tools", "mcp"] });
     // ---- end toolbox ----
+    // ---- policy: the user's other MCP servers, and the tools that are off or to be asked about ----
+    if (this.policy) {
+      const plan = this.policy.prepare(task, launch);
+      launch = plan.launch;
+      mcpServers.push(...plan.servers);
+      for (const note of plan.notes) this.log(task, { type: "info", text: note });
+    }
+    // ---- end policy ----
 
     let worker: Worker | undefined;
     worker = await Worker.start({
@@ -1487,9 +1516,19 @@ export class Hub {
     if (rtNow) rtNow.lastActivity = Date.now();
     // Being paused or redirected: nothing new is started.
     if (task.status === "paused" || rtNow?.pauseRequested || rtNow?.redirect) return { outcome: { outcome: "cancelled" } };
-    if ((task.permissions ?? this.config.agents[task.agent]?.permissions) !== "ask") {
+    // ---- policy: off is refused, "ask" reaches the user whatever the agent's own permissions say ----
+    const rule = this.policy?.permission(task, request);
+    if (rule?.value === "off") {
+      const refuse = pick(["reject_once"]) ?? pick(["reject_always"]);
+      this.log(task, { type: "info", text: `refused: ${title} (${rule.reason})` });
+      this.policy!.decided(task, title, rule.capability, `Refused: ${rule.reason}`);
+      return { outcome: refuse ? { outcome: "selected", optionId: refuse.optionId } : { outcome: "cancelled" } };
+    }
+    // ---- end policy ----
+    if (rule?.value !== "ask" && (task.permissions ?? this.config.agents[task.agent]?.permissions) !== "ask") {
       const allow = pick(["allow_once"]) ?? pick(["allow_always"]) ?? request.options[0]!;
       this.log(task, { type: "info", text: `auto-approved: ${title}` });
+      this.policy?.decided(task, title, rule?.capability, "Approved automatically", "allow_once");
       return { outcome: { outcome: "selected", optionId: allow.optionId } };
     }
 
@@ -1498,9 +1537,11 @@ export class Hub {
     // An agent can ask for several things at once. They are answered one at a time, oldest first.
     this.log(task, { type: "info", text: `waiting for approval: ${title}` });
     const optionId = await new Promise<string | null>((resolve) => {
-      rt.permissions.push({ id: `${task.id}.${++this.seq}`, title, detail: permissionDetail(request.toolCall), options: request.options.map(({ optionId, name, kind }) => ({ optionId, name, kind })), resolve });
+      rt.permissions.push({ id: `${task.id}.${++this.seq}`, title, detail: permissionDetail(request.toolCall), options: request.options.map(({ optionId, name, kind }) => ({ optionId, name, kind })), resolve, policy: rule?.value === "ask" });
       this.showNextPermission(task, rt);
     });
+    const chosen = request.options.find((option) => option.optionId === optionId);
+    this.policy?.decided(task, title, rule?.capability, chosen ? `You answered: ${chosen.name}` : "Not answered", chosen?.kind);
     return optionId ? { outcome: { outcome: "selected", optionId } } : { outcome: { outcome: "cancelled" } };
   }
 

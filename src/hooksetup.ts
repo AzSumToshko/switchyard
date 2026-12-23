@@ -19,6 +19,10 @@ const TIMEOUT_S = 5;
 /** Backups of one file kept beside it; older ones are removed. */
 const BACKUPS_KEPT = 5;
 
+// ---- policy ----
+/** Before a tool the hook runs for every one of them, so the tool permissions (src/policygate.ts) can stop it. */
+const EVERY_TOOL = "*";
+// ---- end policy ----
 /** Claude Code's file-editing tools. */
 const CLAUDE_EDITS = "Edit|Write|MultiEdit|NotebookEdit";
 /** Codex edits with apply_patch; it also answers to Edit and Write. */
@@ -57,7 +61,7 @@ export function entriesFor(tool: HookTool, command = hookCommand()): Record<stri
     return {
       SessionStart: group("SessionStart"),
       UserPromptSubmit: group("UserPromptSubmit"),
-      PreToolUse: group("PreToolUse", CLAUDE_EDITS),
+      PreToolUse: group("PreToolUse", EVERY_TOOL),
       PostToolUse: group("PostToolUse", CLAUDE_EDITS),
       SubagentStop: group("SubagentStop"),
       SessionEnd: group("SessionEnd"),
@@ -69,7 +73,7 @@ export function entriesFor(tool: HookTool, command = hookCommand()): Record<stri
     return {
       SessionStart: group("SessionStart"),
       UserPromptSubmit: group("UserPromptSubmit"),
-      PreToolUse: group("PreToolUse", CODEX_EDITS),
+      PreToolUse: group("PreToolUse", EVERY_TOOL),
       PostToolUse: group("PostToolUse", CODEX_EDITS),
       SessionEnd: group("SessionEnd"),
     };
@@ -78,7 +82,11 @@ export function entriesFor(tool: HookTool, command = hookCommand()): Record<stri
   const handler = (event: string, matcher?: string): Handler[] => [{ command: shellLine([exe!, ...rest, "cursor", event], "powershell"), ...(matcher ? { matcher } : {}), timeout: TIMEOUT_S }];
   return {
     sessionStart: handler("sessionStart"),
-    preToolUse: handler("preToolUse", "Write"),
+    // ---- policy: every tool; and the two points where Cursor can ask its user, which preToolUse cannot ----
+    preToolUse: handler("preToolUse"),
+    beforeShellExecution: handler("beforeShellExecution"),
+    beforeMCPExecution: handler("beforeMCPExecution"),
+    // ---- end policy ----
     postToolUse: handler("postToolUse", "Write"),
     afterFileEdit: handler("afterFileEdit"),
     sessionEnd: handler("sessionEnd"),

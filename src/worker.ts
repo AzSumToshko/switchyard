@@ -126,22 +126,30 @@ export class Worker {
     const step = <T>(promise: Promise<T>, ms: number, what: string) => Promise.race([withTimeout(promise, ms, what), worker.gone, aborted]);
 
     try {
-      await step(conn.agent.request(acp.methods.agent.initialize, {
+      const ready = await step(conn.agent.request(acp.methods.agent.initialize, {
         protocolVersion: acp.PROTOCOL_VERSION,
         clientInfo: { name: "switchyard", version: "0.1.0" },
         clientCapabilities: {},
       }), STARTUP_TIMEOUT_MS, "The agent");
+      // ---- policy: an agent that cannot reach a server over HTTP refuses the whole session when given one ----
+      const reach = ready.agentCapabilities?.mcpCapabilities;
+      const mcpServers = start.mcpServers.filter((server) => {
+        if (!("type" in server) || (server.type === "http" ? reach?.http : server.type === "sse" ? reach?.sse : true)) return true;
+        handlers.onInfo(`The MCP server ${server.name} was left out: this agent cannot use servers reached over ${server.type.toUpperCase()}.`);
+        return false;
+      });
+      // ---- end policy ----
 
       let configOptions: acp.SessionConfigOption[] = [];
       const meta = launch.sessionMeta ? { _meta: launch.sessionMeta } : {};
       if (start.resumeSessionId) {
         const res = await step(conn.agent.request(acp.methods.agent.session.resume, {
-          sessionId: start.resumeSessionId, cwd, mcpServers: start.mcpServers, ...meta,
+          sessionId: start.resumeSessionId, cwd, mcpServers, ...meta,
         }), STARTUP_TIMEOUT_MS, "Resuming the session");
         worker.sessionId = start.resumeSessionId;
         configOptions = res.configOptions ?? [];
       } else {
-        const res = await step(conn.agent.request(acp.methods.agent.session.new, { cwd, mcpServers: start.mcpServers, ...meta }), STARTUP_TIMEOUT_MS, "Starting the session");
+        const res = await step(conn.agent.request(acp.methods.agent.session.new, { cwd, mcpServers, ...meta }), STARTUP_TIMEOUT_MS, "Starting the session");
         worker.sessionId = res.sessionId;
         configOptions = res.configOptions ?? [];
       }
