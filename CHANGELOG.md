@@ -24,6 +24,25 @@ Bulgarian and English.
 ### Reports
 - Every finished task gets a report: a summary, the diff, check and test results, screenshots of
   what changed, and the full log, on its page, on the phone, and as one HTML file to share.
+- The report is the first tab of a finished task, and a task watched while it finishes turns to
+  it. It leads with the kind of work (feature, bug fix, deploy, refactor, docs) and what that
+  kind calls for: the links the work left, live ones first (Vercel, Netlify, Cloudflare, Fly and
+  other deploy addresses, GitHub releases, pull requests, servers on this computer); for a bug
+  fix, the cause and each changed stretch of lines, which opens the diff there; for a deploy,
+  the version, tags, where it runs and how to check that it is live. Then what to test, what is
+  left open, the agent's own final message in full, the tasks it handed work to, and the
+  commands that deployed, released or pushed.
+- When the work changed something people see and nobody attached pictures, Switchyard takes
+  screenshots at desktop and phone width itself: of the deployed site, a server the work left
+  running, the project's dev server (started for this and stopped again) or a page on disk,
+  within about 90 seconds. When it cannot, the report says why.
+- Sessions started outside Switchyard get a report too, once a turn that changed files or
+  deployed something ends: from the session's own log, with the same parts. It shows on the
+  session's panel on the map, on Today, and as a "Report ready" notification on the computer
+  and the phone. Turns that only answered a question get none.
+- Tasks another task started no longer announce their own end while the parent works; the
+  parent's report lists them. Tokens, keys and passwords are taken out of everything a report
+  keeps.
 
 ### Terminal
 - "Open in terminal" resumes a Claude, Codex or Cursor session in a terminal inside Switchyard,
