@@ -190,5 +190,8 @@ export class Client {
   tool = (name: string, args: unknown, caller: unknown, timeoutMs = 120_000) => this.call<{ text: string; images?: { path: string; mime: string; data?: string; caption?: string }[]; isError?: boolean }>("POST", `/tools/call/${name}`, { args, caller }, timeoutMs);
   /** Coordination with the other agents of a project (src/coord.ts): peers, claim, release, send, inbox. Each answers with `text` for the agent. */
   coord = (action: "peers" | "claim" | "release" | "send" | "inbox", body: Record<string, unknown>) => this.call<{ id: string; text: string } & Record<string, unknown>>("POST", `/coord/${action}`, body, 10_000);
+  /** One question to a custom model (src/custom.ts); `model` is its id, "<id>/<model>", its name or a model's name. */
+  ask = (prompt: string, model?: string, system?: string) => this.call<{ answer: string; id: string; model: string; label: string; ms: number }>("POST", "/custom-models/ask", { prompt, model, system }, 300_000);
+  customModels = () => this.call<{ models: any[] }>("GET", "/custom-models");
   capture = (id: string, target?: string, caption?: string) => this.call<{ file: string }>("POST", `/tasks/${id}/capture`, { kind: "page", target, caption }, 90_000);
 }

@@ -551,6 +551,25 @@ export async function askClaude(prompt: string, system: string, model: string, t
   return normaliseReply(reply);
 }
 
+/** Told to a custom model as the brain, which cannot be held to the schema the way Claude Code holds Claude. */
+export const CUSTOM_BRAIN_NOTE = `Answer with one JSON object and nothing else, no code fence. Its fields: "say" (what you say out loud), "action" (one of ${ACTIONS.join(", ")}), and when the action needs them "task_id", "live_id", "prompt", "agent", "project", "message".`;
+
+/** A custom model's answer as a reply: the JSON object in it, or, failing that, its words with no action. */
+export function parseBrainText(text: string): BrainReply {
+  const clean = text.replace(/<think>[\s\S]*?<\/think>/gi, "").replace(/```(?:json)?/gi, "").trim();
+  const start = clean.indexOf("{");
+  const end = clean.lastIndexOf("}");
+  if (start >= 0 && end > start) {
+    try {
+      return normaliseReply(JSON.parse(clean.slice(start, end + 1)));
+    } catch {
+      // not JSON after all; read as speech below
+    }
+  }
+  if (!clean) throw new Error("The model gave an empty answer.");
+  return normaliseReply({ say: clean, action: "none" });
+}
+
 export function normaliseReply(raw: any): BrainReply {
   const str = (value: unknown, max: number) => (typeof value === "string" && value.trim() ? value.trim().slice(0, max) : undefined);
   const action: ActionKind = ACTIONS.includes(raw?.action) ? raw.action : "none";
@@ -748,6 +767,8 @@ export interface JarvisDeps {
   call: ApiCall;
   /** Defaults to the profiles' and recent work's projects read through the API. */
   ask?: (prompt: string, system: string, model: string) => Promise<BrainReply>;
+  /** Asks a custom model (voice.brain_custom) instead of Claude; Claude answers when it cannot. */
+  askCustom?: (target: string, prompt: string, system: string) => Promise<BrainReply>;
   spawn?: (config: VoiceConfig, muted: boolean) => Spawner;
   /** Shows a reply as a notification. */
   notify?: (title: string, body: string) => void;
@@ -769,6 +790,8 @@ export class Jarvis {
   pending: Pending | undefined;
   history: Exchange[] = [];
   error: string | undefined;
+  /** Set when the custom model meant to be the brain did not answer and Claude answered instead. */
+  brainNote: string | undefined;
   install: InstallStatus = { state: "idle", step: "", progress: null, message: "" };
   private supervisor: Supervisor | undefined;
   private queue: Promise<void> = Promise.resolve();
@@ -855,6 +878,8 @@ export class Jarvis {
       reply: this.reply ?? null,
       pending: this.pending ? { question: this.pending.question, action: this.pending.reply.action, expiresAt: this.pending.expiresAt } : null,
       restarts: this.supervisor?.restarts ?? 0,
+      brain: config.brain_custom || config.brain_model,
+      brainNote: this.brainNote ?? null,
       install: this.install,
       dir: VOICE_DIR,
     };
@@ -989,8 +1014,21 @@ export class Jarvis {
       this.deps.call("GET", "/projects").then((r) => (Array.isArray(r.data) ? r.data : [])).catch(() => []),
     ]);
     const projects = knownProjects(state, profiles);
+    const brainPrompt = this.prompt(text, lang, state, projects);
+    const claude = () => (this.deps.ask ?? askClaude)(brainPrompt, SYSTEM_PROMPTS[lang], this.config.brain_model);
+    const custom = this.config.brain_custom;
     try {
-      reply = await (this.deps.ask ?? askClaude)(this.prompt(text, lang, state, projects), SYSTEM_PROMPTS[lang], this.config.brain_model);
+      // A custom model as the brain: when it cannot answer, Claude does, and the settings say so.
+      reply = custom && this.deps.askCustom
+        ? await this.deps.askCustom(custom, brainPrompt, SYSTEM_PROMPTS[lang]).then((answer) => {
+            this.brainNote = undefined;
+            return answer;
+          }, (err) => {
+            this.brainNote = `${custom} did not answer (${(err as Error).message}), so Claude answered instead.`;
+            this.deps.log?.(`jarvis: ${this.brainNote}`);
+            return claude();
+          })
+        : await claude();
     } catch (err) {
       return this.respond(text, `${t.brainDown}${(err as Error).message}`, lang);
     }

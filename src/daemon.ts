@@ -1,7 +1,9 @@
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { closeSync, existsSync, openSync, readFileSync, renameSync, rmSync, statSync, writeSync } from "node:fs";
 import { join } from "node:path";
-import { CONFIG_PATH, DAEMON_INFO_PATH, DAEMON_LOG_PATH, HOME, configError, loadConfig, resolveLaunch, saveConfig } from "./config";
+import { CONFIG_PATH, DAEMON_INFO_PATH, DAEMON_LOG_PATH, HOME, RESERVED_IDS, configError, harnessOf, loadConfig, resolveLaunch, saveConfig, withCustomModels, type Config } from "./config";
+// Model servers of the user's own, run through Claude Code or Codex (src/custom.ts).
+import { CustomHealth, CustomModelError, askModel, describe as describeCustom, findTarget, formEndpoint, newId, readForm, setKey, testEndpoint } from "./custom";
 import { Hub, RoutingError } from "./hub";
 import { Alerts, LiveWatch, type Editor } from "./alerts";
 import { buildDigest } from "./digest";
@@ -24,7 +26,7 @@ import { Power, PowerError } from "./power";
 // Stopping and dismissing agents Switchyard did not start, and what every agent is waiting on.
 import { Dismissals, OutsideError, stopOutside, stopWait } from "./outside";
 import { taskWaits } from "./waits";
-import { Jarvis, type Lang } from "./jarvis";
+import { BRAIN_SCHEMA, CUSTOM_BRAIN_NOTE, Jarvis, parseBrainText, type Lang } from "./jarvis";
 import { TOOLS, ToolchainError, ToolchainService, type ToolId } from "./toolchain";
 // The browser and tools agents work with (src/toolbox), and registering them with the agents' own programs.
 import { Toolbox } from "./toolbox/service";
@@ -178,6 +180,80 @@ function serve(): void {
   const usage: UsageService = new UsageService(() => hub.getConfig().usage_refresh_seconds * 1000, undefined, () => hub.getConfig().read_usage);
   const [mcpExe, ...mcpArgs] = selfCommand("mcp") as [string, ...string[]];
   const hub: Hub = new Hub(config, { command: mcpExe, args: mcpArgs }, () => usage.all());
+  // ---- custom models (src/custom.ts) ----
+  // Each enabled one's server is asked every minute whether it answers; the roster and routing go by that.
+  const customHealth = new CustomHealth(() => hub.getConfig().custom_models ?? {});
+  hub.customHealth = (id) => customHealth.get(id);
+  hub.freshHealth = (id) => customHealth.fresh(id);
+  /** Saves the custom models as given, with the roster entries made from them, and fixes what pointed at one that went. */
+  const saveCustomModels = (models: NonNullable<Config["custom_models"]>) => {
+    const current = hub.getConfig();
+    const next = withCustomModels({ ...current, custom_models: models });
+    const gone = (id: string) => !(id in next.agents);
+    const firstOther = Object.keys(next.agents)[0]!;
+    if (gone(next.default_agent)) next.default_agent = "claude" in next.agents ? "claude" : firstOther;
+    if (gone(next.utility_agent)) next.utility_agent = "codex" in next.agents ? "codex" : next.default_agent;
+    const brain = next.voice?.brain_custom?.split("/")[0];
+    if (brain && !models[brain] && next.voice) next.voice = { ...next.voice, brain_custom: "" };
+    config = saveConfig(next);
+    hub.setConfig(config);
+    return config;
+  };
+  const customRoute = async (path: string, body: any): Promise<unknown> => {
+    const current = hub.getConfig();
+    const models = { ...(current.custom_models ?? {}) };
+    const id = typeof body.id === "string" && body.id ? body.id : undefined;
+    const known = (wanted: string | undefined) => {
+      if (!wanted || !models[wanted]) throw new CustomModelError("That custom model is no longer in the settings.");
+      return models[wanted]!;
+    };
+    const list = () => ({ models: describeCustom(hub.getConfig(), customHealth) });
+    if (path === "/custom-models/save") {
+      const existing = id ? known(id) : undefined;
+      const entry = readForm(body, existing);
+      const key = id ?? newId(entry.label, (taken) => taken in models || taken in current.agents || RESERVED_IDS.includes(taken));
+      models[key] = entry;
+      saveCustomModels(models);
+      // The key is stored only once the rest was saved, and only when one was typed (or cleared).
+      if (body.clearKey === true) setKey(key, undefined);
+      else if (typeof body.apiKey === "string" && body.apiKey.trim()) setKey(key, body.apiKey.trim());
+      void customHealth.check(key);
+      return { id: key, ...list() };
+    }
+    if (path === "/custom-models/remove") {
+      known(id);
+      delete models[id!];
+      saveCustomModels(models);
+      setKey(id!, undefined);
+      return list();
+    }
+    if (path === "/custom-models/enable") {
+      models[id!] = { ...known(id), enabled: body.enabled === true };
+      saveCustomModels(models);
+      if (body.enabled === true) void customHealth.check(id!);
+      return list();
+    }
+    if (path === "/custom-models/test" || path === "/custom-models/list") {
+      const stored = id ? models[id] : undefined;
+      const endpoint = formEndpoint(body, stored, id);
+      const listOnly = path === "/custom-models/list";
+      const harness = harnessOf({ api: endpoint.api, harness: ["claude", "codex"].includes(body.harness) ? body.harness : stored?.harness ?? "auto" });
+      const result = await testEndpoint(endpoint, String(body.model ?? stored?.model ?? ""), { listOnly, harness });
+      // A test of the stored server counts as a health check of it.
+      if (id && stored && endpoint.base_url === stored.base_url.replace(/\/+$/, "") && endpoint.api === stored.api) customHealth.record(id, result);
+      return result;
+    }
+    if (path === "/custom-models/ask") {
+      const answer = await askModel(current, typeof body.model === "string" ? body.model : undefined, String(body.prompt ?? ""), {
+        system: typeof body.system === "string" && body.system.trim() ? body.system.slice(0, 20_000) : undefined,
+        maxTokens: Math.min(Math.max(Math.round(Number(body.maxTokens) || 2048), 16), 32_000),
+        health: (one) => customHealth.get(one),
+      });
+      return { answer: answer.text, id: answer.id, model: answer.model, label: answer.label, ms: answer.ms };
+    }
+    throw new RoutingError("not found");
+  };
+  // ---- end custom models ----
   const plans = new Plans(hub);
   // After the plans: both listen for tasks settling, and the reports chain onto what is already there.
   const reports = new Reports(hub);
@@ -320,7 +396,8 @@ function serve(): void {
   // ---- toolchain: versions, updates and models of the agents' software (src/toolchain.ts) ----
   const toolchain = new ToolchainService({
     updates: () => hub.getConfig().updates ?? { auto: true, check_hours: 6, tools: {} },
-    agents: () => Object.entries(hub.getConfig().agents).map(([id, agent]) => ({ id, label: agent.label, enabled: agent.enabled, launch: resolveLaunch(id, agent) })),
+    // A custom model is not software of its own to keep current; the agent that runs it is.
+    agents: () => Object.entries(hub.getConfig().agents).filter(([, agent]) => !agent.custom).map(([id, agent]) => ({ id, label: agent.label, enabled: agent.enabled, launch: resolveLaunch(id, agent) })),
     activeTasks: (agent) => hub.agents().find((info) => info.id === agent)?.running ?? 0,
     alert: (title, body) => void alerts.add("update", title, body),
   });
@@ -543,6 +620,14 @@ function serve(): void {
     },
     notify: (title, body) => void alerts.add("voice", title, body),
     log: (message) => console.error(`[${stamp()}] ${message}`),
+    // custom models: one may be the brain; a server known to be down is not waited for
+    askCustom: async (target, prompt, system) => {
+      const found = findTarget(hub.getConfig(), target);
+      const health = customHealth.get(found.id);
+      if (health.state === "down") throw new CustomModelError(health.error ?? "its server does not answer");
+      const answer = await askModel(hub.getConfig(), `${found.id}/${found.model}`, prompt, { system: `${system}\n\n${CUSTOM_BRAIN_NOTE}`, schema: BRAIN_SCHEMA, maxTokens: 800, timeoutMs: 30_000 });
+      return parseBrainText(answer.text);
+    },
   });
   const voiceRoute = async (path: string, body: any): Promise<unknown> => {
     const setEnabled = (enabled: boolean) => {
@@ -596,6 +681,8 @@ function serve(): void {
    */
   const scopedAllows = (scope: string, method: string, path: string, body: any): boolean => {
     if (path === "/agents" && method === "GET") return true;
+    // A quick question to one of the user's own models costs nothing on any plan.
+    if (path === "/custom-models/ask" && method === "POST") return true;
     // toolbox: a worker may call the tools; the daemon takes who it is from its token, never from what it says
     if (path.startsWith("/tools/call/") && method === "POST") return true;
     // Coordinating with the other agents of its project, always as itself.
@@ -621,6 +708,7 @@ function serve(): void {
     clearInterval(tellTimer);
     toolchain.stop();
     usage.stop();
+    customHealth.stop();
     power.stop();
     insights.stop();
     scheduler.stop();
@@ -805,10 +893,12 @@ function serve(): void {
               readUsage: hub.getConfig().read_usage,
               gh: Bun.which("gh") !== null,
               remote: { ...remote.status, enabled: hub.getConfig().remote.enabled, tailscale: Boolean(tailscaleAddress()), paired: remote.paired },
-              agents: Object.entries(hub.getConfig().agents).map(([id, agent]) => {
+              agents: Object.entries(hub.getConfig().agents).filter(([, agent]) => !agent.custom).map(([id, agent]) => {
                 const launch = resolveLaunch(id, agent);
                 return { id, label: agent.label, enabled: agent.enabled, ...("error" in launch ? { ok: false, detail: launch.error } : { ok: true, detail: [launch.cmd, ...launch.args].join(" ") }) };
               }),
+              // custom models: whether each server answered at its last check
+              customModels: describeCustom(hub.getConfig(), customHealth).map((model) => ({ id: model.id, label: model.label, enabled: model.enabled, base_url: model.base_url, model: model.model, harness: model.harnessUsed, state: model.health.state, checkedAt: model.health.checkedAt ?? null, latencyMs: model.health.latencyMs ?? null, error: model.health.error ?? model.unavailableReason ?? null })),
               usage: usage.all().map(({ provider, status, note, fetchedAt }) => ({ provider, status, note, fetchedAt })),
             });
           }
@@ -863,6 +953,13 @@ function serve(): void {
           }
           if (path === "/models" && !post) return json(toolchain.models());
           // ---- end toolchain ----
+          // ---- custom models (src/custom.ts) ----
+          if (path === "/custom-models" && !post) return json({ models: describeCustom(hub.getConfig(), customHealth) });
+          if (path.startsWith("/custom-models/") && post) {
+            server.timeout(req, 0); // a test or a question waits for the model, which may still be loading
+            return json(await customRoute(path, body));
+          }
+          // ---- end custom models ----
           // ---- toolbox (src/toolbox) ----
           if (path.startsWith("/tools/")) {
             server.timeout(req, 0); // a tool may wait: for a page, a server coming up, or the user's answer
@@ -997,7 +1094,7 @@ function serve(): void {
           return json({ error: "not found" }, 404);
         } catch (err) {
           // Requests the caller got wrong are answered with the reason; anything else is a fault and is logged.
-          if (err instanceof RoutingError || err instanceof PlanError || /^\/tasks\/[^/]+\/report/.test(path) || err instanceof ZedError || err instanceof LeftoverError || err instanceof PowerError || err instanceof OutsideError || err instanceof ToolchainError || err instanceof CoordError || err instanceof HookSetupError || path === "/config" || path.startsWith("/schedules") || path.startsWith("/remote") || path.startsWith("/stats")) return json({ error: (err as Error).message }, 400);
+          if (err instanceof RoutingError || err instanceof PlanError || /^\/tasks\/[^/]+\/report/.test(path) || err instanceof ZedError || err instanceof LeftoverError || err instanceof PowerError || err instanceof OutsideError || err instanceof ToolchainError || err instanceof CoordError || err instanceof HookSetupError || err instanceof CustomModelError || path === "/config" || path.startsWith("/schedules") || path.startsWith("/remote") || path.startsWith("/stats")) return json({ error: (err as Error).message }, 400);
           console.error(`[${stamp()}] ${req.method} ${path} failed:`, err);
           return json({ error: (err as Error).message }, 500);
         }
@@ -1024,6 +1121,7 @@ function serve(): void {
   announce();
   // Only now is this the one daemon: a second instance must not query the vendors before stepping aside.
   usage.start();
+  customHealth.start();
   insights.start();
   scheduler.start();
   // toolchain: looks for updates and new models soon after the start, then every few hours

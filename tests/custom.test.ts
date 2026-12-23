@@ -1,0 +1,503 @@
+// Custom models (src/custom.ts) against small fake model servers: one speaking OpenAI's API, one
+// Anthropic's, one Ollama's. Listing, testing and asking go to them for real; tasks run through
+// tests/fake-agent.ts standing in for Claude Code's and Codex's adapters, which say what they were
+// started with. The last part runs a real daemon in a home folder of its own.
+import "./home";
+import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import * as config from "../src/config";
+import type { AgentConfig, Config, CustomModelConfig } from "../src/config";
+import { CustomHealth, KEYS_PATH, askModel, claudeEnv, codexEnv, customLaunch, findTarget, keyFor, listModels, maskKey, readForm, serverRoot, setKey, testEndpoint } from "../src/custom";
+import { Hub, RoutingError } from "../src/hub";
+import { Jarvis, parseBrainText } from "../src/jarvis";
+import type { Task } from "../src/types";
+
+setDefaultTimeout(180_000);
+const ROOT = join(import.meta.dir, "..");
+const FAKE = [process.execPath, join(import.meta.dir, "fake-agent.ts")];
+const KEY = "sk-test-0123456789abcdef";
+
+// ---------------- the fake servers ----------------
+
+interface FakeOptions {
+  models: string[];
+  /** Which APIs it speaks. */
+  openai?: boolean;
+  responses?: boolean;
+  messages?: boolean;
+  ollama?: boolean;
+  key?: string;
+  reply?: string;
+}
+
+function fakeServer(options: FakeOptions) {
+  const requests: { method: string; path: string; auth: string | null; xKey: string | null; body: any }[] = [];
+  const server = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    async fetch(req) {
+      const path = new URL(req.url).pathname;
+      const body = req.method === "POST" ? await req.json().catch(() => ({})) : undefined;
+      const auth = req.headers.get("authorization");
+      const xKey = req.headers.get("x-api-key");
+      requests.push({ method: req.method, path, auth, xKey, body });
+      if (options.key && auth !== `Bearer ${options.key}` && xKey !== options.key) return Response.json({ error: { message: "invalid api key" } }, { status: 401 });
+      const known = (model: unknown) => options.models.includes(String(model));
+      const missing = (model: unknown) => Response.json({ error: { message: `model '${model}' not found` } }, { status: 404 });
+      const reply = options.reply ?? "ready";
+      if (path === "/v1/models" && req.method === "GET" && (options.openai || options.messages)) return Response.json({ object: "list", data: options.models.map((id) => ({ id, object: "model", max_model_len: 131072 })) });
+      if (path === "/v1/chat/completions" && options.openai) return known(body.model) ? Response.json({ choices: [{ message: { role: "assistant", content: reply } }] }) : missing(body.model);
+      if (path === "/v1/responses" && options.responses) return known(body.model) ? Response.json({ output: [{ type: "message", content: [{ type: "output_text", text: reply }] }] }) : missing(body.model);
+      if (path === "/v1/messages" && options.messages) return known(body.model) ? Response.json({ type: "message", content: [{ type: "text", text: reply }] }) : missing(body.model);
+      if (path === "/api/tags" && options.ollama) return Response.json({ models: options.models.map((name) => ({ name, model: name, details: { family: "qwen3" } })) });
+      if (path === "/api/show" && options.ollama) return Response.json({ model_info: { "general.architecture": "qwen3", "qwen3.context_length": 40960 } });
+      if (path === "/api/chat" && options.ollama) return known(body.model) ? Response.json({ message: { role: "assistant", content: reply }, done: true }) : missing(body.model);
+      return Response.json({ error: "not found" }, { status: 404 });
+    },
+  });
+  return { url: `http://127.0.0.1:${server.port}`, port: server.port, requests, stop: () => server.stop(true) };
+}
+
+/** An address where nothing listens: a server's, just stopped. */
+function deadAddress(): string {
+  const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response("") });
+  const url = `http://127.0.0.1:${server.port}`;
+  server.stop(true);
+  return url;
+}
+
+const openai = fakeServer({ models: ["qwen3-coder:30b", "llama3.1:8b"], openai: true, responses: true, key: KEY });
+const chatOnly = fakeServer({ models: ["old-model"], openai: true });
+const anthropic = fakeServer({ models: ["glm-4.6"], messages: true });
+const ollama = fakeServer({ models: ["qwen3-coder:30b", "gpt-oss:20b"], ollama: true, openai: true, messages: true });
+afterAll(() => [openai, chatOnly, anthropic, ollama].forEach((s) => s.stop()));
+
+const model = (over: Partial<CustomModelConfig>): CustomModelConfig => ({
+  enabled: true, label: "Local", description: "", api: "openai", base_url: openai.url, model: "qwen3-coder:30b", models: ["qwen3-coder:30b"],
+  context_window: 0, harness: "auto", kinds: [], never: [], permissions: "allow", options: {}, ...over,
+});
+
+// ---------------- talking to a server ----------------
+
+describe("a server's models and a test question", () => {
+  test("an OpenAI-compatible server: its models, a reply, and the Responses API Codex needs", async () => {
+    const result = await testEndpoint({ api: "openai", base_url: `${openai.url}/v1`, key: KEY }, "qwen3-coder:30b", { harness: "codex" });
+    expect(result).toMatchObject({ ok: true, reachable: true, models: ["qwen3-coder:30b", "llama3.1:8b"], model: "qwen3-coder:30b", reply: "ready", contextWindow: 131072, harness: { name: "codex", path: "/v1/responses", ok: true } });
+    expect(result.latencyMs).toBeGreaterThanOrEqual(0);
+    // The key goes as a bearer token, and a base address ending in /v1 is not doubled.
+    expect(openai.requests.filter((r) => r.path === "/v1/models").at(-1)?.auth).toBe(`Bearer ${KEY}`);
+    expect(openai.requests.some((r) => r.path.includes("/v1/v1"))).toBe(false);
+  });
+
+  test("an Anthropic-compatible server is asked where Claude Code will ask it", async () => {
+    const result = await testEndpoint({ api: "anthropic", base_url: anthropic.url }, "glm-4.6", { harness: "claude" });
+    expect(result).toMatchObject({ ok: true, models: ["glm-4.6"], reply: "ready", harness: { name: "claude", path: "/v1/messages", ok: true } });
+    expect(anthropic.requests.find((r) => r.path === "/v1/messages")?.body.max_tokens).toBeGreaterThan(0);
+  });
+
+  test("Ollama: its own model list, the model's context window, and Anthropic's API for Claude Code", async () => {
+    const result = await testEndpoint({ api: "ollama", base_url: ollama.url }, "qwen3-coder:30b", { harness: "claude" });
+    expect(result).toMatchObject({ ok: true, models: ["qwen3-coder:30b", "gpt-oss:20b"], contextWindow: 40960, reply: "ready", harness: { ok: true } });
+    expect(ollama.requests.map((r) => r.path)).toEqual(expect.arrayContaining(["/api/tags", "/api/show", "/api/chat", "/v1/messages"]));
+  });
+
+  test("a server that is not running is said so in plain words", async () => {
+    const result = await testEndpoint({ api: "openai", base_url: deadAddress() }, "x");
+    expect(result.ok).toBe(false);
+    expect(result.reachable).toBe(false);
+    expect(result.error).toMatch(/^Nothing answered at 127\.0\.0\.1:\d+\. Is the model server running/);
+  });
+
+  test("a missing or wrong key is refused with a pointer to the key, and the key is never in the message", async () => {
+    const none = await testEndpoint({ api: "openai", base_url: openai.url }, "qwen3-coder:30b");
+    expect(none.error).toContain("it needs an API key");
+    const wrong = await testEndpoint({ api: "openai", base_url: openai.url, key: "sk-wrong-key-000000000" }, "qwen3-coder:30b");
+    expect(wrong.error).toContain("check the API key");
+    expect(wrong.error).not.toContain("sk-wrong");
+  });
+
+  test("a server without the API the agent needs says which servers have it", async () => {
+    const result = await testEndpoint({ api: "openai", base_url: chatOnly.url }, "old-model", { harness: "codex" });
+    expect(result).toMatchObject({ ok: false, reachable: true, reply: "ready", step: "harness" });
+    expect(result.error).toContain("/v1/responses");
+    expect(result.error).toContain("Ollama 0.13.3 or later");
+  });
+
+  test("a model the server does not have", async () => {
+    const result = await testEndpoint({ api: "anthropic", base_url: anthropic.url }, "no-such-model");
+    expect(result).toMatchObject({ ok: false, reachable: true, step: "completion" });
+    expect(result.error).toContain('does not have the model "no-such-model"');
+  });
+
+  test("listing only, and the address form each API uses", async () => {
+    expect((await listModels({ api: "ollama", base_url: `${ollama.url}/` })).models.map((m) => m.id)).toEqual(["qwen3-coder:30b", "gpt-oss:20b"]);
+    expect(serverRoot("http://home:11434/v1/")).toBe("http://home:11434");
+    expect(serverRoot("https://host/api/v1")).toBe("https://host/api");
+  });
+});
+
+// ---------------- keys and settings ----------------
+
+describe("settings and keys", () => {
+  let before = "";
+  beforeAll(() => {
+    config.loadConfig();
+    before = readFileSync(config.CONFIG_PATH, "utf8");
+  });
+  afterAll(() => {
+    writeFileSync(config.CONFIG_PATH, before);
+    setKey("homelab", undefined);
+  });
+
+  test("a custom model is saved in config.toml, joins the roster, and its key is kept elsewhere", () => {
+    const loaded = config.loadConfig();
+    loaded.custom_models = { homelab: model({ label: "Homelab Qwen", base_url: "http://home:11434/v1", models: ["qwen3-coder:30b", "llama3.1:8b"], kinds: ["docs"] }) };
+    const saved = config.saveConfig(config.withCustomModels(loaded));
+    setKey("homelab", KEY);
+    expect(saved.custom_models?.homelab).toMatchObject({ label: "Homelab Qwen", base_url: "http://home:11434/v1", models: ["qwen3-coder:30b", "llama3.1:8b"], kinds: ["docs"] });
+    expect(saved.agents.homelab).toMatchObject({ custom: "homelab", label: "Homelab Qwen", kinds: ["docs"], enabled: true });
+    const toml = readFileSync(config.CONFIG_PATH, "utf8");
+    expect(toml).toContain("[custom_models.homelab]");
+    expect(toml).not.toContain("[agents.homelab]");
+    expect(toml).not.toContain(KEY);
+    expect(JSON.parse(readFileSync(KEYS_PATH(), "utf8")).homelab).toBe(KEY);
+    expect(keyFor("homelab")).toBe(KEY);
+    expect(maskKey(KEY)).toBe("••••cdef");
+    expect(maskKey("short")).toBe("••••");
+    // Loading what was saved gives the same, and adding the roster entries twice changes nothing.
+    expect(config.loadConfig()).toEqual(saved);
+    expect(config.withCustomModels(saved)).toEqual(saved);
+  });
+
+  test("routing rules edited on the custom model's roster entry are kept with the custom model", () => {
+    const loaded = config.loadConfig();
+    loaded.agents.homelab!.kinds = ["docs", "tests"];
+    loaded.agents.homelab!.permissions = "ask";
+    loaded.default_agent = "homelab";
+    const saved = config.saveConfig(loaded);
+    expect(saved.custom_models?.homelab).toMatchObject({ kinds: ["docs", "tests"], permissions: "ask" });
+    expect(saved.default_agent).toBe("homelab");
+  });
+
+  test("a custom model cannot take an agent's name, and a hand-edited entry that cannot work is left out", () => {
+    writeFileSync(config.CONFIG_PATH, `${before}\n[custom_models.claude]\nbase_url = "http://x:1"\nmodel = "m"\n[custom_models.broken]\nbase_url = "not an address"\nmodel = "m"\n[custom_models.ok]\napi = "nonsense"\nbase_url = "http://x:1/"\nmodel = "m"\n`);
+    const loaded = config.loadConfig();
+    expect(Object.keys(loaded.custom_models ?? {})).toEqual(["ok"]);
+    expect(loaded.custom_models?.ok).toMatchObject({ api: "openai", base_url: "http://x:1", models: ["m"] });
+    expect(loaded.agents.claude?.custom).toBeUndefined();
+  });
+
+  test("the form is checked, with a sentence about the first problem", () => {
+    expect(() => readForm({ label: "x", api: "openai", base_url: "localhost:11434", model: "m" })).toThrow(/must start with http/);
+    expect(() => readForm({ label: "x", api: "openai", base_url: "http://h:1", model: "" })).toThrow(/Choose the model/);
+    expect(() => readForm({ label: "x", api: "openai", base_url: "http://h:1", model: "m", harness: "claude" })).toThrow(/Claude Code needs a server with Anthropic's API/);
+    expect(readForm({ label: " Box ", api: "ollama", base_url: "http://h:11434/", model: "a", models: ["b", "a", ""], context_window: "8192" })).toMatchObject({ label: "Box", base_url: "http://h:11434", models: ["a", "b"], context_window: 8192, permissions: "ask" });
+  });
+});
+
+// ---------------- launching the agent that runs it ----------------
+
+describe("the agent that runs a custom model", () => {
+  const base: Config = {
+    ...config.loadConfig(),
+    agents: {
+      claude: { enabled: true, label: "Claude", description: "", kinds: [], never: [], options: {}, permissions: "allow", command: FAKE },
+      codex: { enabled: true, label: "Codex", description: "", kinds: [], never: [], options: {}, permissions: "allow", command: FAKE },
+    },
+    custom_models: {
+      box: model({ api: "ollama", base_url: "http://box:11434", model: "qwen3-coder:30b", context_window: 40960 }),
+      lab: model({ api: "openai", base_url: "http://lab:1234/v1", model: "gpt-oss:20b", models: ["gpt-oss:20b", "llama3.1:8b"], label: "Lab" }),
+    },
+  };
+
+  test("Claude Code gets the server, the model in every role, its own settings folder and a context limit", () => {
+    const launch = customLaunch(base, "box");
+    if ("error" in launch) throw new Error(launch.error);
+    expect([launch.cmd, ...launch.args]).toEqual(FAKE);
+    expect(launch.env).toMatchObject({
+      ANTHROPIC_BASE_URL: "http://box:11434", ANTHROPIC_MODEL: "qwen3-coder:30b", ANTHROPIC_DEFAULT_HAIKU_MODEL: "qwen3-coder:30b", CLAUDE_CODE_SUBAGENT_MODEL: "qwen3-coder:30b",
+      ANTHROPIC_API_KEY: "", ANTHROPIC_AUTH_TOKEN: "switchyard-local", CLAUDE_CODE_MAX_CONTEXT_TOKENS: "40960", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
+    });
+    expect(launch.env!.CLAUDE_CONFIG_DIR).toBe(join(config.HOME, "custom", "claude"));
+    // The session gets the same settings, ranking above a project's own, but never the key.
+    const settings = (launch.sessionMeta as any).claudeCode.options.settings.env;
+    expect(settings.ANTHROPIC_MODEL).toBe("qwen3-coder:30b");
+    expect(settings.ANTHROPIC_AUTH_TOKEN).toBeUndefined();
+  });
+
+  test("Codex gets a provider of its own through codex-acp's environment, speaking the Responses API", () => {
+    const launch = customLaunch(base, "lab", "llama3.1:8b");
+    if ("error" in launch) throw new Error(launch.error);
+    expect(launch.env).toMatchObject({ CODEX_HOME: join(config.HOME, "custom", "codex"), MODEL_PROVIDER: "switchyard", SWITCHYARD_MODEL_KEY: "switchyard-local" });
+    expect(JSON.parse(launch.env!.CODEX_CONFIG!)).toEqual({
+      model: "llama3.1:8b",
+      model_context_window: 65536,
+      model_providers: { switchyard: { name: "Lab", base_url: "http://lab:1234/v1", wire_api: "responses", env_key: "SWITCHYARD_MODEL_KEY", requires_openai_auth: false } },
+    });
+  });
+
+  test("the helpers say the same for a key and a context window", () => {
+    expect(claudeEnv("http://h", "m", "k", 0, "d")).toMatchObject({ ANTHROPIC_AUTH_TOKEN: "k", CLAUDE_CODE_MAX_CONTEXT_TOKENS: "65536" });
+    expect(codexEnv("http://h", "m", "k", 0, "d", "L").SWITCHYARD_MODEL_KEY).toBe("k");
+  });
+
+  test("a name finds the custom model it means", () => {
+    expect(findTarget(base, "box")).toMatchObject({ id: "box", model: "qwen3-coder:30b" });
+    expect(findTarget(base, "Lab")).toMatchObject({ id: "lab", model: "gpt-oss:20b" });
+    expect(findTarget(base, "lab/other-model")).toMatchObject({ id: "lab", model: "other-model" });
+    expect(findTarget(base, "GPT-OSS:20B")).toMatchObject({ id: "lab" });
+    expect(findTarget(base, undefined, (id) => ({ state: id === "box" ? "down" : "ok" }))).toMatchObject({ id: "lab" });
+    expect(() => findTarget(base, "nothing")).toThrow(/No custom model is called "nothing"/);
+    expect(() => findTarget({ ...base, custom_models: {} }, undefined)).toThrow(/Add one in Settings > Custom models/);
+  });
+});
+
+// ---------------- the roster, routing and a task ----------------
+
+describe("custom models in the roster", () => {
+  const roster = (overModels: Record<string, CustomModelConfig>): Config => ({
+    ...config.loadConfig(),
+    default_agent: "claude",
+    agents: {
+      claude: { enabled: true, label: "Claude", description: "", kinds: ["backend"], never: [], options: {}, permissions: "allow", command: FAKE } as AgentConfig,
+      codex: { enabled: true, label: "Codex", description: "", kinds: ["ui"], never: [], options: {}, permissions: "allow", command: FAKE } as AgentConfig,
+    },
+    custom_models: overModels,
+  });
+
+  test("it is offered like an agent, with its models to choose from and no subscription limit", () => {
+    const hub = new Hub(roster({ box: model({ api: "ollama", base_url: ollama.url, models: ["qwen3-coder:30b", "gpt-oss:20b"], kinds: ["docs"] }) }), { command: "bun", args: [] });
+    const box = hub.agents().find((a) => a.id === "box")!;
+    expect(box).toMatchObject({ available: true, label: "Local", kinds: ["docs"], custom: { harness: "claude", model: "qwen3-coder:30b", state: "unknown" } });
+    expect(box.choices.find((c) => c.id === "model")?.values.map((v) => v.value)).toEqual(["qwen3-coder:30b", "gpt-oss:20b"]);
+    expect(box.limit).toBeUndefined();
+    expect(hub.route({ kind: "docs", manager: "you" }).agent).toBe("box");
+    hub.shutdown();
+  });
+
+  test("one whose server does not answer is refused by name, and skipped by routing with the reason", () => {
+    const hub = new Hub(roster({ box: model({ kinds: ["docs"] }) }), { command: "bun", args: [] });
+    hub.customHealth = () => ({ state: "down", checkedAt: Date.now(), error: "Nothing answered at box:11434." });
+    expect(() => hub.route({ agent: "box", manager: "you" })).toThrow(RoutingError);
+    expect(() => hub.route({ agent: "box", manager: "you" })).toThrow(/its server does not answer .*Nothing answered at box:11434/);
+    const routed = hub.route({ kind: "docs", manager: "you" });
+    expect(routed.agent).toBe("claude");
+    expect(routed.reason).toContain("Local skipped, its server does not answer");
+    hub.shutdown();
+  });
+
+  test("a task runs through the agent with the server and the chosen model, and costs nothing on a plan", async () => {
+    setKey("box", KEY);
+    const hub = new Hub(roster({ box: model({ api: "anthropic", base_url: anthropic.url, models: ["glm-4.6", "glm-4.5-air"], model: "glm-4.6" }) }), { command: "bun", args: [] });
+    try {
+      const dir = mkdtempSync(join(tmpdir(), "switchyard-custom-"));
+      const task = hub.create({ prompt: "FAKE env ANTHROPIC_BASE_URL ANTHROPIC_MODEL ANTHROPIC_AUTH_TOKEN CLAUDE_CONFIG_DIR\nFAKE meta", agent: "box", cwd: dir, manager: "you", options: { model: "glm-4.5-air" } });
+      const done = await until(() => ["done", "failed"].includes(task.status) && task);
+      expect(done.status).toBe("done");
+      expect(done.output).toContain(`ANTHROPIC_BASE_URL=${anthropic.url}`);
+      expect(done.output).toContain("ANTHROPIC_MODEL=glm-4.5-air");
+      expect(done.output).toContain(`ANTHROPIC_AUTH_TOKEN=${KEY}`);
+      expect(done.output).toContain(`CLAUDE_CONFIG_DIR=${join(config.HOME, "custom", "claude")}`);
+      expect(done.output).toContain('"ANTHROPIC_MODEL":"glm-4.5-air"');
+      expect(done.output).not.toContain(`"ANTHROPIC_AUTH_TOKEN"`);
+      expect(done.settings?.model).toBe("glm-4.5-air");
+      expect(done.usage?.cost).toBeUndefined();
+    } finally {
+      hub.shutdown();
+      setKey("box", undefined);
+    }
+  });
+
+  test("a task is not started when the server has stopped answering", async () => {
+    const hub = new Hub(roster({ box: model({ base_url: deadAddress() }) }), { command: "bun", args: [] });
+    const health = new CustomHealth(() => hub.getConfig().custom_models ?? {});
+    hub.freshHealth = (id) => health.fresh(id);
+    try {
+      const task = hub.create({ prompt: "FAKE say hi", agent: "box", cwd: mkdtempSync(join(tmpdir(), "switchyard-custom-")), manager: "you" });
+      const done = await until(() => ["done", "failed"].includes(task.status) && task);
+      expect(done.status).toBe("failed");
+      expect(done.error).toContain("Local's server does not answer, so the task was not started: Nothing answered at");
+    } finally {
+      hub.shutdown();
+    }
+  });
+});
+
+async function until<T>(probe: () => T | undefined | false, ms = 90_000): Promise<T> {
+  const end = Date.now() + ms;
+  for (;;) {
+    const value = probe();
+    if (value) return value;
+    if (Date.now() > end) throw new Error("timed out");
+    await Bun.sleep(25);
+  }
+}
+
+// ---------------- quick answers ----------------
+
+describe("asking a custom model", () => {
+  test("one question, one answer", async () => {
+    const cfg = { ...config.loadConfig(), custom_models: { box: model({ api: "ollama", base_url: ollama.url, models: ["qwen3-coder:30b"] }) } };
+    const answer = await askModel(cfg, "box", "What is 2 + 2?", { system: "Be brief." });
+    expect(answer).toMatchObject({ text: "ready", id: "box", model: "qwen3-coder:30b" });
+    const sent = ollama.requests.filter((r) => r.path === "/api/chat").at(-1)!.body;
+    expect(sent.messages).toEqual([{ role: "system", content: "Be brief." }, { role: "user", content: "What is 2 + 2?" }]);
+    expect(sent.stream).toBe(false);
+  });
+
+  test("Jarvis can think with a custom model, and Claude answers when it cannot", async () => {
+    expect(parseBrainText('```json\n{"say":"Two tasks are running.","action":"none"}\n```')).toMatchObject({ say: "Two tasks are running.", action: "none" });
+    expect(parseBrainText("<think>hmm</think>Just words.")).toMatchObject({ say: "Just words.", action: "none" });
+    const voice = { ...config.loadConfig().voice!, brain_custom: "box" };
+    let customUp = true;
+    const jarvis = new Jarvis({
+      config: () => voice,
+      call: async (_method, path) => ({ status: 200, data: path === "/projects" ? [] : {} }),
+      ask: async () => ({ say: "Claude here.", action: "none" }),
+      askCustom: async (target) => {
+        if (!customUp) throw new Error("Nothing answered at box:11434.");
+        return { say: `${target} here.`, action: "none" };
+      },
+    });
+    await jarvis.command("what is running?", "en");
+    expect(jarvis.status().reply?.text).toBe("box here.");
+    expect(jarvis.status().brainNote).toBeNull();
+    customUp = false;
+    await jarvis.command("and now?", "en");
+    expect(jarvis.status().reply?.text).toBe("Claude here.");
+    expect(jarvis.status().brainNote).toContain("box did not answer (Nothing answered at box:11434.), so Claude answered instead.");
+  });
+});
+
+// ---------------- through a real daemon ----------------
+
+describe("the daemon", () => {
+  const home = mkdtempSync(join(tmpdir(), "switchyard-customd-"));
+  const fake = JSON.stringify(FAKE);
+  let daemon: ReturnType<typeof Bun.spawn> | undefined;
+  let info: { port: number; token: string };
+  const call = async (method: "GET" | "POST", path: string, body?: unknown) => {
+    const res = await fetch(`http://127.0.0.1:${info.port}${path}`, { method, headers: { "x-switchyard-token": info.token, "content-type": "application/json" }, body: body ? JSON.stringify(body) : undefined });
+    const data = (await res.json()) as any;
+    if (!res.ok) throw new Error(data?.error ?? res.status);
+    return data;
+  };
+  const env = { ...process.env, SWITCHYARD_HOME: home, SWITCHYARD_NO_TOOLCHAIN: "1", FAKE_AGENT_STATE: home };
+
+  beforeAll(async () => {
+    writeFileSync(join(home, "config.toml"), `port = ${40000 + Math.floor(Math.random() * 9000)}
+default_agent = "claude"
+utility_agent = "claude"
+[agents.claude]
+label = "Claude"
+command = ${fake}
+permissions = "allow"
+kinds = ["backend"]
+[agents.claude.options]
+[agents.codex]
+label = "Codex"
+command = ${fake}
+permissions = "allow"
+[agents.codex.options]
+`);
+    daemon = Bun.spawn([process.execPath, join(ROOT, "src", "cli.ts"), "daemon"], { env, stdout: "ignore", stderr: "ignore" });
+    const end = Date.now() + 60_000;
+    for (;;) {
+      try {
+        const found = JSON.parse(readFileSync(join(home, "daemon.json"), "utf8"));
+        if ((await fetch(`http://127.0.0.1:${found.port}/health`)).ok) {
+          info = found;
+          break;
+        }
+      } catch {
+        // not yet
+      }
+      if (Date.now() > end) throw new Error("the daemon did not start");
+      await Bun.sleep(100);
+    }
+  });
+  afterAll(async () => {
+    await call("POST", "/shutdown").catch(() => {});
+    await Promise.race([daemon?.exited, Bun.sleep(5000)]);
+    daemon?.kill();
+  });
+
+  test("add a model, test it, ask it, run a task on it, and the key never comes back", async () => {
+    const saved = await call("POST", "/custom-models/save", { label: "Homelab Qwen", api: "openai", base_url: `${openai.url}/v1`, model: "qwen3-coder:30b", models: ["qwen3-coder:30b", "llama3.1:8b"], apiKey: KEY, kinds: ["docs"] });
+    expect(saved.id).toBe("homelab-qwen");
+    const listed = saved.models.find((m: any) => m.id === "homelab-qwen");
+    expect(listed).toMatchObject({ label: "Homelab Qwen", harnessUsed: "codex", key: "••••cdef" });
+    expect(JSON.stringify(await call("GET", "/custom-models"))).not.toContain(KEY);
+    expect(JSON.stringify(await call("GET", "/config"))).not.toContain(KEY);
+    expect(readFileSync(join(home, "config.toml"), "utf8")).not.toContain(KEY);
+    expect(JSON.parse(readFileSync(join(home, "model-keys.json"), "utf8"))["homelab-qwen"]).toBe(KEY);
+
+    // A test with the stored key, from the stored id.
+    const tested = await call("POST", "/custom-models/test", { id: "homelab-qwen" });
+    expect(tested).toMatchObject({ ok: true, models: ["qwen3-coder:30b", "llama3.1:8b"], reply: "ready", harness: { name: "codex", ok: true } });
+    // A test of a form not saved yet: its own address and key.
+    const draft = await call("POST", "/custom-models/list", { api: "ollama", base_url: ollama.url });
+    expect(draft.models).toEqual(["qwen3-coder:30b", "gpt-oss:20b"]);
+
+    expect(await call("POST", "/custom-models/ask", { model: "homelab-qwen", prompt: "Say ready." })).toMatchObject({ answer: "ready", id: "homelab-qwen", model: "qwen3-coder:30b" });
+
+    // In the roster, and a task on it runs Codex with the provider in its environment.
+    const agents = await call("GET", "/agents");
+    expect(agents.find((a: any) => a.id === "homelab-qwen")).toMatchObject({ available: true, custom: { harness: "codex", state: "ok" } });
+    const created = (await call("POST", "/tasks", { prompt: "FAKE env MODEL_PROVIDER CODEX_HOME SWITCHYARD_MODEL_KEY CODEX_CONFIG", kind: "docs", cwd: home, manager: "you" })) as Task;
+    expect(created.agent).toBe("homelab-qwen");
+    let task = created;
+    for (const end = Date.now() + 60_000; !["done", "failed"].includes(task.status) && Date.now() < end; await Bun.sleep(100)) task = await call("GET", `/tasks/${created.id}`);
+    expect(task.status).toBe("done");
+    expect(task.output).toContain("MODEL_PROVIDER=switchyard");
+    expect(task.output).toContain(`CODEX_HOME=${join(home, "custom", "codex")}`);
+    expect(task.output).toContain(`SWITCHYARD_MODEL_KEY=${KEY}`);
+    expect(task.output).toContain(`"base_url":"${openai.url}/v1"`);
+    expect(task.output).toContain('"wire_api":"responses"');
+    expect(JSON.stringify(await call("GET", "/agents"))).not.toContain(KEY);
+
+    // Health shows it, the command line asks it and lists it.
+    const doctor = await call("GET", "/doctor");
+    expect(doctor.customModels.find((m: any) => m.id === "homelab-qwen")).toMatchObject({ state: "ok", harness: "codex" });
+    expect(doctor.agents.some((a: any) => a.id === "homelab-qwen")).toBe(false);
+    // Not spawnSync: the fake server answering the daemon runs in this process.
+    const cli = async (...args: string[]) => {
+      const child = Bun.spawn([process.execPath, join(ROOT, "src", "cli.ts"), ...args], { env, stdout: "pipe", stderr: "pipe" });
+      const [stdout, stderr] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
+      return { stdout, stderr };
+    };
+    const ask = await cli("ask", "Say", "ready", "--model", "Homelab Qwen");
+    expect(ask.stdout.trim()).toBe("ready");
+    expect(ask.stderr).toContain("[Homelab Qwen: qwen3-coder:30b,");
+    const models = await cli("models");
+    expect(models.stdout).toContain("homelab-qwen");
+    expect(models.stdout).toContain("run through Codex");
+  });
+
+  test("a server that went away: the test says so, naming it fails clearly, and routing passes it over", async () => {
+    const gone = fakeServer({ models: ["m1"], messages: true });
+    const { id } = await call("POST", "/custom-models/save", { label: "Desk box", api: "anthropic", base_url: gone.url, model: "m1", kinds: ["review"] });
+    expect((await call("POST", "/custom-models/test", { id })).ok).toBe(true);
+    gone.stop();
+    const tested = await call("POST", "/custom-models/test", { id });
+    expect(tested).toMatchObject({ ok: false, reachable: false });
+    await expect(call("POST", "/tasks", { prompt: "FAKE say hi", agent: id, cwd: home, manager: "you" })).rejects.toThrow(/Agent "desk-box" is unavailable: its server does not answer/);
+    const routed = (await call("POST", "/tasks", { prompt: "FAKE say hi", kind: "review", cwd: home, manager: "you" })) as Task;
+    expect(routed.agent).toBe("claude");
+    expect(routed.routeReason).toContain("Desk box skipped, its server does not answer");
+    const doctor = await call("GET", "/doctor");
+    expect(doctor.customModels.find((m: any) => m.id === id)).toMatchObject({ state: "down" });
+  });
+
+  test("turning one off and removing it, with its key", async () => {
+    await call("POST", "/custom-models/enable", { id: "homelab-qwen", enabled: false });
+    expect((await call("GET", "/agents")).find((a: any) => a.id === "homelab-qwen")).toMatchObject({ enabled: false, available: false });
+    await call("POST", "/custom-models/remove", { id: "homelab-qwen" });
+    expect((await call("GET", "/custom-models")).models.some((m: any) => m.id === "homelab-qwen")).toBe(false);
+    expect(JSON.parse(readFileSync(join(home, "model-keys.json"), "utf8"))["homelab-qwen"]).toBeUndefined();
+    await expect(call("POST", "/custom-models/remove", { id: "homelab-qwen" })).rejects.toThrow(/no longer in the settings/);
+    expect(existsSync(join(home, "config.toml"))).toBe(true);
+  });
+});

@@ -19,6 +19,8 @@
 //   FAKE coord <action> <json>               call the daemon's /coord/<action> (peers, claim, send, inbox...) with
 //                                            the worker's own scoped token, as its Switchyard tools do, and say the answer
 //   FAKE echo-prompt                         say the whole prompt it was given (the brief included)
+//   FAKE env <NAME...>                       say NAME=<value> for each variable of its own environment
+//   FAKE meta                                say the _meta its session was opened with, as JSON
 // A review brief is answered with a verdict: NEEDS CHANGES while a file named NEEDS_FIX exists
 // in the folder, READY otherwise. A message that passes on review findings removes NEEDS_FIX,
 // and one that reports a failed check writes fixed.txt.
@@ -33,7 +35,7 @@ const STATE = () => process.env.FAKE_AGENT_STATE ?? process.cwd();
 /** A process that does nothing for a minute, then ends by itself: long enough for any test, never left behind for good. */
 const IDLE = "setTimeout(() => {}, 60000)";
 
-const sessions = new Map<string, { cwd: string; cancelled: boolean; env?: Record<string, string> }>();
+const sessions = new Map<string, { cwd: string; cancelled: boolean; env?: Record<string, string>; meta?: unknown }>();
 let nextId = 1;
 const pending = new Map<number, (result: any) => void>();
 
@@ -131,6 +133,12 @@ async function prompt(sessionId: string, text: string): Promise<string> {
       const answer = (await res.json().catch(() => ({}))) as { text?: string; error?: string };
       say(sessionId, `[coord ${action}] ${answer.text ?? answer.error ?? res.status}\n`);
       said = true;
+    } else if (verb === "env") {
+      say(sessionId, `${rest.split(/\s+/).filter(Boolean).map((name) => `${name}=${process.env[name] ?? "(unset)"}`).join("\n")}\n`);
+      said = true;
+    } else if (verb === "meta") {
+      say(sessionId, `${JSON.stringify(sessions.get(sessionId)?.meta ?? null)}\n`);
+      said = true;
     } else if (verb === "echo-prompt") {
       say(sessionId, `[prompt] ${text}\n`);
       said = true;
@@ -168,7 +176,7 @@ async function handle(message: any): Promise<void> {
       const sessionId = `fake-${process.pid}-${nextId++}`;
       // The environment Switchyard gives the worker's own MCP server, which the coord directive uses.
       const env = Object.fromEntries(((params.mcpServers?.[0]?.env ?? []) as { name: string; value: string }[]).map((pair) => [pair.name, pair.value]));
-      sessions.set(sessionId, { cwd: params.cwd, cancelled: false, env });
+      sessions.set(sessionId, { cwd: params.cwd, cancelled: false, env, meta: params._meta });
       // FAKE_AGENT_MODELS="id=Name,id2=Name 2" makes the session offer those models (for the model probe).
       const models = (process.env.FAKE_AGENT_MODELS ?? "").split(",").filter(Boolean).map((pair) => pair.split("="));
       if (!models.length) return void reply({ sessionId });
@@ -181,7 +189,7 @@ async function handle(message: any): Promise<void> {
       });
     }
     case "session/resume":
-      sessions.set(params.sessionId, { cwd: params.cwd, cancelled: false, env: Object.fromEntries(((params.mcpServers?.[0]?.env ?? []) as { name: string; value: string }[]).map((pair) => [pair.name, pair.value])) });
+      sessions.set(params.sessionId, { cwd: params.cwd, cancelled: false, env: Object.fromEntries(((params.mcpServers?.[0]?.env ?? []) as { name: string; value: string }[]).map((pair) => [pair.name, pair.value])), meta: params._meta });
       return void reply({});
     case "session/prompt": {
       const text = (params.prompt ?? []).map((part: any) => part.text ?? "").join("");
