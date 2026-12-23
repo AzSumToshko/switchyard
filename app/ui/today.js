@@ -10,6 +10,15 @@ function loadToday() {
   today.loading = true;
   drawToday();
   today.error = "";
+  // The day's reports of sessions started outside Switchyard (app/ui/report.js), read alongside.
+  const [y, m, d] = today.date.split("-").map(Number);
+  const from = new Date(y, m - 1, d).getTime();
+  const date = today.date;
+  bridge.get(`/reports/sessions?since=${from}&limit=60`).then((data) => {
+    if (today.date !== date) return;
+    today.reports = (data?.reports ?? []).filter((brief) => brief.at < from + 86_400_000);
+    drawToday();
+  }).catch(() => {});
   bridge.get(`/digest?date=${today.date}`).then((digest) => { today.digest = digest; today.readAt = Date.now(); }).catch((err) => { today.error = String(err.message ?? err); }).finally(() => { today.loading = false; drawToday(); });
 }
 
@@ -52,13 +61,18 @@ function drawToday() {
   $("today-count").textContent = digest ? `${digest.totals.sessions} ${digest.totals.sessions === 1 ? "conversation" : "conversations"} · ${digest.totals.tasks} ${digest.totals.tasks === 1 ? "task" : "tasks"} · ${digest.totals.commits} ${digest.totals.commits === 1 ? "commit" : "commits"}${digest.totals.tokens ? ` · ${formatTokens(digest.totals.tokens)} tokens` : ""}` : "";
   if (today.error && !digest) return fill(body, listState("error", "The day could not be put together", today.error, { label: "Try again", icon: "refresh", run: loadToday }));
   if (!digest) return fill(body, listState("loading", "", "Putting the day together…"));
-  if (!digest.projects.length) {
+  const reports = (today.reports ?? []).filter((brief) => isoDay(brief.at) === today.date);
+  if (!digest.projects.length && !reports.length) {
     return fill(body, listState("empty", isToday ? "Nothing yet today" : "Nothing that day", "Conversations with agents, tasks that finished and commits appear here, grouped by project.",
       isToday ? { label: "New task", icon: "plus", run: () => { setView("tasks"); openNewTask(); } } : null));
   }
   const line = (mark, text, sub, onclick) => h("div", { class: `day-line ${onclick ? "link-row" : ""}`, onclick, role: onclick ? "button" : null, tabindex: onclick ? 0 : null },
     mark, h("span", { class: "grow truncate", title: text }, text), sub ? h("span", { class: "faint num flex-none" }, sub) : null);
-  fill(body, today.error ? staleNote(today.readAt, loadToday) : null, digest.projects.map((project) => h("section", null,
+  fill(body, today.error ? staleNote(today.readAt, loadToday) : null,
+    reports.length ? h("section", null,
+      h("div", { class: "section-head" }, h("div", null, h("h2", null, "Reports"), h("p", null, "Turns of sessions started outside Switchyard that changed files or shipped something"))),
+      h("div", { class: "table-box day-box" }, sessionReportRows(reports))) : null,
+    digest.projects.map((project) => h("section", null,
     h("div", { class: "section-head" }, h("div", null, h("h2", null, project.name), h("p", { class: "mono truncate" }, project.path)),
       h("button", { class: "small", onclick: () => bridge.invoke("open_in_editor", { path: project.path }).catch(() => {}) }, icon("open", 14), "Open")),
     project.open.length ? h("div", { class: "suggestion align-items-flex-start" }, h("span", { class: "status warn" }, icon("alert")),

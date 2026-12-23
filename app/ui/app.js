@@ -291,6 +291,10 @@ function select(id) {
   if (state.selectedId !== id) {
     state.detail = null;
     state.opened = new Set();
+    // A finished task opens on its report: the summary of what was done is what is looked for first.
+    const task = state.tasks.find((t) => t.id === id);
+    if (task && !isActive(task)) state.tab = "report";
+    else if (state.tab === "report") state.tab = "activity";
   }
   state.selectedId = id;
   renderTree();
@@ -566,10 +570,13 @@ function renderInspector() {
 
   const pictures = Boolean(task.shots) || Boolean(task.images?.length);
   if (state.tab === "preview" && !pictures) state.tab = "activity";
-  // A finished task has a report (app/ui/report.js).
+  // A finished task has a report (app/ui/report.js), and a task watched while it finishes turns to it.
   if (state.tab === "report" && isActive(task)) state.tab = "activity";
+  const finishedNow = state.watchedActive === task.id && !isActive(task);
+  state.watchedActive = isActive(task) ? task.id : null;
+  if (finishedNow && state.tab === "activity") state.tab = "report";
   const changeCount = task.changes?.length ?? task.filesChanged.length;
-  fill($("insp-tabs"), [["activity", "Activity"], ["changes", "Changes", changeCount], pictures ? ["preview", "Pictures", task.images?.length] : null, isActive(task) ? null : ["report", "Report"], ["details", "Details"], ["prompt", "Prompt"]].filter(Boolean).map(([id, label, count]) =>
+  fill($("insp-tabs"), [isActive(task) ? null : ["report", "Report"], ["activity", "Activity"], ["changes", "Changes", changeCount], pictures ? ["preview", "Pictures", task.images?.length] : null, ["details", "Details"], ["prompt", "Prompt"]].filter(Boolean).map(([id, label, count]) =>
     h("button", { class: state.tab === id ? "on" : "", role: "tab", "aria-selected": state.tab === id, onclick: () => { state.tab = id; renderInspector(); } }, label, count ? h("span", { class: "count" }, count) : null)));
 
   const body = $("insp-body");

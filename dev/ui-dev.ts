@@ -42,7 +42,7 @@ const server = Bun.serve({
     if (made !== undefined) return Response.json(made);
     if (demo && url.pathname.startsWith("/api/") && url.pathname !== "/api/state") {
       // Nothing real is shown or touched: no history, no schedules, and every action is a no-op.
-      return Response.json(url.pathname === "/api/digest" ? { projects: [], sessions: [] } : req.method === "POST" ? { ok: true } : []);
+      return Response.json(url.pathname === "/api/digest" ? { date: url.searchParams.get("date"), projects: [], sessions: [], totals: { sessions: 0, tasks: 0, commits: 0, tokens: 0 } } : req.method === "POST" ? { ok: true } : []);
     }
     if (url.pathname.startsWith("/api/")) {
       const info = JSON.parse(readFileSync(DAEMON_INFO_PATH, "utf8"));

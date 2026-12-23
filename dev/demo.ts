@@ -33,7 +33,9 @@ export function demoState(real: any): any {
         waits: [{ id: "d4:check", kind: "check", label: "Check: bun run typecheck && bun test", detail: "bun run typecheck && bun test", since: now - seconds(41) }] }),
       task("d5", "Tidy the checkout copy", "codex", "done", web, "storefront", 42, { endedAt: now - minutes(21), kind: "docs", filesChanged: ["src/checkout/copy.ts", "src/pages/Invoices.tsx"], worktree: { state: "active", repo: web }, usage: { totalTokens: 44_000 } }),
       task("d7", "Audit the checkout on phones", "codex", "running", web, "storefront", 5, { kind: "review", manager: "claude", managerSession: "claude:s1", usage: { totalTokens: 44_000 } }),
-      task("d6", "Fix the flaky cart test", "claude", "done", web, "storefront", 95, { endedAt: now - minutes(70), kind: "tests", filesChanged: ["tests/cart.test.ts"], usage: { totalTokens: 73_000 } }),
+      task("d6", "Fix the flaky cart test", "claude", "done", web, "storefront", 95, { endedAt: now - minutes(70), kind: "tests", filesChanged: ["tests/cart.test.ts", "src/cart/total.ts"], usage: { totalTokens: 73_000 }, report: { state: "ready", headline: "The cart test waits for the price request; the total no longer rounds twice" } }),
+      task("d8", "Build the hangout planner PWA", "claude", "done", HANGOUT, "hangout-pwa", 64, { endedAt: now - minutes(12), kind: "ui", filesChanged: ["index.html", "src/app.tsx", "src/plan.tsx", "public/manifest.json", "public/sw.js"], usage: { totalTokens: 312_000 }, report: { state: "ready", headline: "A hangout planner that installs as an app: pick a day, invite friends, vote on a place" } }),
+      task("d9", "Promote billing-api 2.4.0 to production", "codex", "done", api, "billing-api", 30, { endedAt: now - minutes(26), kind: "deploy", filesChanged: ["package.json", "CHANGELOG.md"], usage: { totalTokens: 58_000 }, report: { state: "ready", headline: "billing-api 2.4.0 is live on the home server and released on GitHub" } }),
     ],
     live: [
       { id: "claude:s1", provider: "claude", kind: "session", sessionId: "s1", cwd: web, project: web, projectName: "storefront", title: "Checkout flow rewrite", prompt: "Rewrite the checkout flow around the new cart", state: "working", activity: "Edit src/checkout/cart.ts", lastAt: now - 3000, model: "claude", branch: "checkout-rewrite", source: "editor", tokens: 420_000, files: ["src/checkout/cart.ts", "src/checkout/copy.ts"], pid: 4242,
@@ -160,6 +162,8 @@ export function demoVoice(mode = "listening"): any {
 
 // ---- a finished task's report (src/report.ts makes the real ones) ----
 
+const HANGOUT = "C:\\work\\hangout-pwa";
+
 const DEMO_DIFF = `diff --git a/src/checkout/copy.ts b/src/checkout/copy.ts
 --- a/src/checkout/copy.ts
 +++ b/src/checkout/copy.ts
@@ -200,59 +204,220 @@ const DEMO_LOG = `# Activity log: Tidy the checkout copy
   > Shortened four labels on the checkout page and the export button.
 `;
 
+const DEMO_BUGFIX_DIFF = `diff --git a/src/cart/total.ts b/src/cart/total.ts
+--- a/src/cart/total.ts
++++ b/src/cart/total.ts
+@@ -12,9 +12,8 @@ export function cartTotal(items: Item[], coupon?: Coupon) {
+   let sum = 0;
+   for (const item of items) {
+-    sum += round(item.price * item.quantity);
++    sum += item.price * item.quantity;
+   }
+-  const off = coupon ? round(sum * coupon.rate) : 0;
+-  return round(sum - off);
++  const off = coupon ? sum * coupon.rate : 0;
++  return round(sum - off);
+ }
+diff --git a/tests/cart.test.ts b/tests/cart.test.ts
+--- a/tests/cart.test.ts
++++ b/tests/cart.test.ts
+@@ -40,6 +40,7 @@ test("the total includes the coupon", async () => {
+   const cart = await openCart();
+   await cart.add("mug", 3);
++  await cart.pricesLoaded();
+   await cart.apply("SPRING10");
+   expect(await cart.total()).toBe("€26.73");
+ });
+`;
+
+const DEMO_FEATURE_DIFF = `diff --git a/index.html b/index.html
+new file mode 100644
+--- /dev/null
++++ b/index.html
+@@ -0,0 +1,12 @@
++<!doctype html>
++<html lang="en">
++<head>
++  <meta charset="utf-8">
++  <meta name="viewport" content="width=device-width, initial-scale=1">
++  <link rel="manifest" href="/manifest.json">
++  <title>Hangout</title>
++</head>
++<body>
++  <div id="app"></div>
++  <script type="module" src="/src/app.tsx"></script>
++</body>
+`;
+
+const DEMO_DEPLOY_DIFF = `diff --git a/package.json b/package.json
+--- a/package.json
++++ b/package.json
+@@ -1,6 +1,6 @@
+ {
+   "name": "billing-api",
+-  "version": "2.3.2",
++  "version": "2.4.0",
+   "type": "module",
+`;
+
+/** The made-up reports: a feature with screenshots, a bug fix, a deploy, plain copy edits, and two of sessions started outside Switchyard. */
+function demoReports(now: number): Record<string, any> {
+  const part = (name: string, title: string, list: string[], state = "ok", note?: string) => ({ name, title, state, note, files: list.map((file) => ({ name: file, type: "", size: 4200 })) });
+  const parts = (pictures: string[], extra: string[] = []) => [
+    part("summary", "Summary", ["summary.md"]), part("changes", "Changes", ["changes.diff"]), part("checks", "Checks and tests", ["check.txt", "tests.json"]), part("facts", "Links and facts", ["facts.json"]),
+    pictures.length ? part("pictures", "Pictures", pictures) : part("pictures", "Pictures", [], "skipped", "Nothing people can see changed, so no pictures were taken."),
+    part("log", "Activity log", ["log.jsonl", "log.md", ...extra]), part("export", "Single-file report", ["report.html"]),
+  ];
+  const base = (id: string, title: string, agent: string, ended: number, more: object) => ({
+    format: 1, taskId: id, title, state: "ready", taskStatus: "done", taskEndedAt: ended, createdAt: ended + 60_000, updatedAt: ended + 60_000, attempts: 1, agent, turns: 1, commits: [], tests: [], images: [],
+    dir: `C:\\Users\\you\\.switchyard\\reports\\${id}`, ...more,
+  });
+  return {
+    d5: base("d5", "Tidy the checkout copy", "Codex", now - minutes(21), {
+      headline: "Shortened the checkout labels and the export button", work: { kind: "other", why: "", visible: true },
+      summary: {
+        text: "Four labels on the checkout page are shorter now, with the same meaning, and the invoices page's export button reads \"Export CSV\". No behaviour changed. The checkout tests pass.",
+        tryIt: ["Open the checkout page with an item in the cart and read the labels.", "Empty the cart and check the empty-cart message.", "Run bun test checkout."], by: "Claude (helper agent)",
+      },
+      finalMessage: "Shortened four labels on the checkout page and the export button. `bun test checkout` passes.",
+      model: "gpt-5-codex", effort: "medium", durationMs: minutes(21), tokens: 44_000, toolCalls: 12,
+      files: [{ path: "src/checkout/copy.ts", added: 3, removed: 3, change: "modified" }, { path: "src/pages/Invoices.tsx", added: 1, removed: 1, change: "modified" }], totals: { files: 2, added: 4, removed: 4 },
+      check: { command: "bun test checkout", status: "passed", exitCode: 0, durationMs: 6100 },
+      tests: [{ command: "bun test checkout", outcome: "passed", at: now - minutes(22), durationMs: 6400 }, { command: "bunx tsc --noEmit", outcome: "passed", at: now - minutes(22), durationMs: 9100 }],
+      images: [
+        { name: "pictures/auto-desktop.png", caption: "The preview page: Desktop, 1280 px wide", source: "auto", size: 210_000 },
+        { name: "pictures/agent-phone.png", caption: "Checkout on a phone, after the change", source: "agent", size: 180_000 },
+      ],
+      shots: { state: "taken", note: "Switchyard took these itself after the work ended, from http://localhost:5173." },
+      parts: parts(["pictures/auto-desktop.png", "pictures/agent-phone.png"]), diff: DEMO_DIFF,
+    }),
+    d8: base("d8", "Build the hangout planner PWA", "Claude", now - minutes(12), {
+      headline: "A hangout planner that installs as an app: pick a day, invite friends, vote on a place", work: { kind: "feature", why: "it changed what people see", visible: true },
+      summary: {
+        text: "A new installable web app (PWA) for planning hangouts. The start page lists upcoming plans; **New plan** picks a day and time, invites friends by link and lets everyone vote on a place. It works offline once opened, through a service worker, and installs from the browser's menu on a phone.",
+        tryIt: ["Run npm run dev and open http://localhost:5173.", "Make a plan for Saturday, add two places and vote on one.", "On a phone, open the page and choose Add to Home screen; it opens without the browser bar.", "Turn off the network and reload: the plans are still there."],
+        by: "Claude (helper agent)",
+      },
+      finalMessage: "Built the hangout planner as a PWA in `C:\\work\\hangout-pwa`.\n\n## What's there\n- **Start page** with upcoming plans and a big *New plan* button\n- **Plan page**: day and time picker, invite link, place suggestions with votes\n- `public/manifest.json` and `public/sw.js`, so it installs and works offline\n\n## How to run it\n```\nnpm install\nnpm run dev\n```\nThen open http://localhost:5173. Plans are kept in the browser (IndexedDB) for now; there is no server yet.\n\nI did not add sign-in: anyone with the invite link can vote.",
+      open: ["Plans live in the browser only: there is no server, so friends on other phones do not see each other's votes yet.", "Anyone with an invite link can vote; there is no sign-in."],
+      links: [{ url: "http://localhost:5173", label: "This computer (port 5173)", kind: "preview", from: "message" }],
+      model: "claude-opus-5-5", durationMs: minutes(52), tokens: 312_000, cost: 4.12, toolCalls: 88,
+      files: [
+        { path: "index.html", added: 12, removed: 0, change: "added" }, { path: "src/app.tsx", added: 146, removed: 0, change: "added" }, { path: "src/plan.tsx", added: 212, removed: 0, change: "added" },
+        { path: "src/store.ts", added: 64, removed: 0, change: "added" }, { path: "public/manifest.json", added: 21, removed: 0, change: "added" }, { path: "public/sw.js", added: 38, removed: 0, change: "added" },
+      ],
+      totals: { files: 6, added: 493, removed: 0 }, commits: [{ sha: "4e1c2a9", subject: "Hangout planner: plans, votes, offline" }],
+      tests: [{ command: "npm run build", outcome: "passed", at: now - minutes(14), durationMs: 8200 }, { command: "npx vitest run", outcome: "passed", at: now - minutes(13), durationMs: 5400 }],
+      images: [
+        { name: "pictures/auto-desktop.png", caption: "Its dev server: Desktop, 1280 px wide", source: "auto", size: 98_000 },
+        { name: "pictures/auto-phone.png", caption: "Its dev server: Phone, 390 px wide", source: "auto", size: 64_000 },
+      ],
+      shots: { state: "taken", note: "Switchyard took these itself after the work ended, from http://127.0.0.1:52114 (the project's dev server, started for this and stopped again).", url: "http://127.0.0.1:52114" },
+      helpers: [
+        { title: "Write the service worker", status: "done", agent: "Codex", headline: "Caches the app shell and the plans list; updates on the next visit.", files: 1 },
+        { title: "Review the PWA for phones", status: "review, done", agent: "Claude", headline: "Found the install icon missing at 512 px; fixed.", files: 1 },
+      ],
+      commands: [{ command: "npm run dev -- --port 5173", outcome: "unknown", kind: "server", output: "  VITE v6.0.3  ready in 412 ms\n\n  ➜  Local:   http://localhost:5173/" }],
+      parts: parts(["pictures/auto-desktop.png", "pictures/auto-phone.png"]), diff: DEMO_FEATURE_DIFF,
+    }),
+    d6: base("d6", "Fix the flaky cart test", "Claude", now - minutes(70), {
+      headline: "The cart test waits for the price request; the total no longer rounds twice", work: { kind: "bugfix", why: "it was asked to fix something", visible: false },
+      summary: {
+        text: "The test was flaky because it applied the coupon before the prices had loaded, so it sometimes summed zeros. It now waits for the prices. While there, the total was rounded per line and again at the end, which made some coupon totals a cent off; it is rounded once now.",
+        tryIt: ["Run bun test tests/cart.test.ts ten times: bun test tests/cart.test.ts --rerun-each 10.", "In the shop, add 3 mugs (€9.90) and apply SPRING10: the total should be €26.73, not €26.74.", "Look at src/cart/total.ts lines 14-18: rounding happens once."],
+        by: "Claude (helper agent)",
+      },
+      cause: "The test applied the coupon before the prices had loaded, and the total was rounded on every line and again at the end.",
+      locations: [{ path: "src/cart/total.ts", start: 14, end: 14, added: 1, removed: 1 }, { path: "src/cart/total.ts", start: 16, end: 18, added: 2, removed: 2 }, { path: "tests/cart.test.ts", start: 42, end: 42, added: 1, removed: 0 }],
+      finalMessage: "Fixed. Two things were wrong:\n\n1. `tests/cart.test.ts` applied the coupon before `pricesLoaded()`, so on a slow run every price was 0.\n2. `cartTotal` rounded each line and then the sum, so 3 × €9.90 with 10% off came to €26.74 instead of €26.73.\n\nThe test passed 50 runs in a row after the change.",
+      model: "claude-opus-5-5", durationMs: minutes(25), tokens: 73_000, toolCalls: 31,
+      files: [{ path: "src/cart/total.ts", added: 3, removed: 3, change: "modified" }, { path: "tests/cart.test.ts", added: 1, removed: 0, change: "modified" }], totals: { files: 2, added: 4, removed: 3 },
+      tests: [{ command: "bun test tests/cart.test.ts --rerun-each 50", outcome: "passed", at: now - minutes(72), durationMs: 41_000 }, { command: "bun test", outcome: "passed", at: now - minutes(71), durationMs: 18_000 }],
+      shots: undefined, parts: parts([]), diff: DEMO_BUGFIX_DIFF,
+    }),
+    d9: base("d9", "Promote billing-api 2.4.0 to production", "Codex", now - minutes(26), {
+      headline: "billing-api 2.4.0 is live on the home server and released on GitHub", work: { kind: "deploy", why: "it ran deploy or release commands", visible: false },
+      summary: {
+        text: "Version 2.4.0 (invoice CSV export and the new rate limits) was tagged, released on GitHub and deployed to the home server, where the billing-api service was restarted. Its health page answers with the new version.",
+        tryIt: ["Open https://billing.home.example.net/health: it should say 2.4.0.", "Run ssh home systemctl status billing-api: active (running), started a few minutes ago.", "Export an invoice as CSV from the storefront."],
+        by: "Claude (helper agent)",
+      },
+      links: [
+        { url: "https://billing.home.example.net", label: "billing.home.example.net", kind: "live", from: "deploy" },
+        { url: "https://github.com/you/billing-api/releases/tag/v2.4.0", label: "Release v2.4.0", kind: "release", from: "deploy" },
+        { url: "https://github.com/you/billing-api/actions/runs/1234567", label: "Build run", kind: "other", from: "deploy" },
+      ],
+      deploy: { version: "2.4.0", tags: ["v2.4.0"], where: ["the server \"home\" (ssh)", "the service billing-api"], check: ["Open https://billing.home.example.net and check that it shows the new work.", "curl -sI https://billing.home.example.net (expect 200)", "ssh home systemctl status billing-api", "The release page: https://github.com/you/billing-api/releases/tag/v2.4.0"] },
+      commands: [
+        { command: "git tag v2.4.0 && git push origin v2.4.0", outcome: "passed", kind: "push", output: " * [new tag]         v2.4.0 -> v2.4.0" },
+        { command: "gh release create v2.4.0 --notes-file notes.md", outcome: "passed", kind: "release", output: "https://github.com/you/billing-api/releases/tag/v2.4.0" },
+        { command: "ssh home 'cd /srv/billing-api && git pull && bun install && sudo systemctl restart billing-api'", outcome: "passed", kind: "deploy" },
+      ],
+      finalMessage: "Released and deployed 2.4.0.\n\n- Tag `v2.4.0` pushed, release at https://github.com/you/billing-api/releases/tag/v2.4.0\n- Deployed on `home`, service restarted, health check returns `{\"version\":\"2.4.0\"}`\n\nLive at https://billing.home.example.net",
+      open: ["The database migration 0042 ran by hand on the server; it is not part of the deploy script yet."],
+      model: "gpt-5-codex", durationMs: minutes(4), tokens: 58_000, toolCalls: 17,
+      files: [{ path: "package.json", added: 1, removed: 1, change: "modified" }, { path: "CHANGELOG.md", added: 9, removed: 0, change: "modified" }], totals: { files: 2, added: 10, removed: 1 },
+      commits: [{ sha: "a91f03c", subject: "2.4.0" }],
+      tests: [{ command: "bun test", outcome: "passed", at: now - minutes(29), durationMs: 22_000 }],
+      shots: { state: "none", note: "No screenshot could be taken: https://billing.home.example.net answers with JSON only, not a page." },
+      parts: parts([]), diff: DEMO_DEPLOY_DIFF,
+    }),
+    "out-c1": base("out-c1", "Rewrite the checkout flow around the new cart", "Claude", now - minutes(8), {
+      headline: "The checkout reads the new cart and takes three steps instead of five", work: { kind: "feature", why: "it changed what people see", visible: true },
+      origin: { kind: "session", provider: "claude", sessionId: "s1", liveId: "claude:s1", project: STORE, cwd: STORE, source: "editor" },
+      summary: { text: "The checkout now reads the new cart store, and the address, shipping and payment steps are one page with three sections.", tryIt: ["Run npm run dev and open http://localhost:5173/checkout.", "Go through a purchase with the test card 4242 4242 4242 4242."], by: "Claude (helper agent)" },
+      finalMessage: "Rewrote the checkout around the new cart. Three steps instead of five; the old `useLegacyCart` hook is gone.",
+      links: [{ url: "http://localhost:5173/checkout", label: "This computer (port 5173)", kind: "preview", from: "message" }],
+      files: [{ path: "src/checkout/Checkout.tsx", added: 120, removed: 210, change: "modified" }, { path: "src/checkout/cart.ts", added: 40, removed: 12, change: "modified" }], totals: { files: 2, added: 160, removed: 222 },
+      images: [{ name: "pictures/auto-desktop.png", caption: "Its server: Desktop, 1280 px wide", source: "auto", size: 98_000 }, { name: "pictures/auto-phone.png", caption: "Its server: Phone, 390 px wide", source: "auto", size: 64_000 }],
+      shots: { state: "taken", note: "Switchyard took these itself after the work ended, from http://localhost:5173/checkout." },
+      parts: parts(["pictures/auto-desktop.png", "pictures/auto-phone.png"]), diff: DEMO_DIFF, tokens: 420_000, durationMs: minutes(34),
+    }),
+    "out-x2": base("out-x2", "Ship the rate limits", "Codex", now - minutes(3), {
+      headline: "Rate limits are live on the public API", work: { kind: "deploy", why: "it ran deploy or release commands", visible: false },
+      origin: { kind: "session", provider: "codex", sessionId: "s2", liveId: "codex:s2", project: BILLING, cwd: BILLING, source: "terminal" },
+      summary: { text: "The public API now allows 120 requests a minute per key; the limit is deployed to fly.io.", tryIt: ["curl -sI https://billing-api.fly.dev/v1/invoices (expect x-ratelimit-limit: 120)."], by: "Claude (helper agent)" },
+      links: [{ url: "https://billing-api.fly.dev", label: "billing-api.fly.dev", kind: "live", from: "deploy" }],
+      deploy: { version: "2.4.1", tags: [], where: ["Fly.io"], check: ["Open https://billing-api.fly.dev and check that it shows the new work.", "curl -sI https://billing-api.fly.dev (expect 200)"] },
+      commands: [{ command: "fly deploy", outcome: "passed", kind: "deploy", output: "Visit your newly deployed app at https://billing-api.fly.dev/" }],
+      finalMessage: "Deployed the rate limits: https://billing-api.fly.dev",
+      files: [{ path: "src/middleware/limits.ts", added: 48, removed: 0, change: "added" }], totals: { files: 1, added: 48, removed: 0 },
+      parts: parts([]), diff: DEMO_DEPLOY_DIFF, tokens: 151_000, durationMs: minutes(11),
+    }),
+  };
+}
+
 /** The task as the detail view reads it, and its report, for DEMO=1. Undefined when the path is not one of these. */
 export function demoTaskApi(path: string, search: URLSearchParams): unknown {
+  const now = Math.floor(Date.now() / 60_000) * 60_000;
   const tasks = demoState({}).tasks as any[];
-  const detail = path.match(/^\/api\/tasks\/(\w+)$/);
+  const reports = demoReports(now);
+  if (path === "/api/reports/sessions") {
+    return { reports: Object.values(reports).filter((r: any) => r.origin).map((r: any) => ({
+      id: r.taskId, liveId: r.origin.liveId, sessionId: r.origin.sessionId, provider: r.origin.provider, title: r.title, headline: r.headline, state: r.state, kind: r.work?.kind, at: r.taskEndedAt, project: r.origin.project, links: (r.links ?? []).slice(0, 3), pictures: r.images.length, files: r.totals.files,
+    })) };
+  }
+  const detail = path.match(/^\/api\/tasks\/([\w-]+)$/);
   if (detail) {
     const task = tasks.find((t) => t.id === detail[1]);
     return task && { ...task, log: [], changes: [], output: "" };
   }
-  const report = path.match(/^\/api\/tasks\/(\w+)\/report(?:\/(\w+))?$/);
+  const report = path.match(/^\/api\/tasks\/([\w-]+)\/report(?:\/(\w+))?$/);
   if (!report) return undefined;
-  const task = tasks.find((t) => t.id === report[1]);
-  if (!task || !["done", "failed"].includes(task.status)) return { report: null, summary: "", canMake: false };
+  const made = reports[report[1]!];
+  if (!made) return { report: null, summary: "", canMake: false };
   if (report[2] === "file") {
     const name = search.get("name") ?? "";
     if (name.endsWith(".png")) {
-      const file = name.includes("phone") ? "phone.png" : "desktop-map.png";
-      return { dataUrl: `data:image/png;base64,${readFileSync(join(import.meta.dir, "..", "docs", "images", file)).toString("base64")}` };
+      const hangout = report[1] === "d8" || report[1] === "out-c1";
+      const file = hangout ? join(import.meta.dir, "demo-shots", name.includes("phone") ? "hangout-phone.png" : "hangout-desktop.png") : join(import.meta.dir, "..", "docs", "images", name.includes("phone") ? "phone.png" : "desktop-map.png");
+      return { dataUrl: `data:image/png;base64,${readFileSync(file).toString("base64")}` };
     }
-    return { text: name === "changes.diff" ? DEMO_DIFF : name === "log.md" ? DEMO_LOG : "$ bun test checkout\npassed (exit code 0) after 6 s\n\n 14 pass\n 0 fail\nRan 14 tests across 2 files. [6.12s]", type: "text/plain" };
+    return { text: name === "changes.diff" ? made.diff : name === "log.md" ? DEMO_LOG : "$ bun test checkout\npassed (exit code 0) after 6 s\n\n 14 pass\n 0 fail\nRan 14 tests across 2 files. [6.12s]", type: "text/plain" };
   }
   if (report[2]) return { ok: true, path: "C:\\Users\\you\\Downloads\\Switchyard report.html", folder: "C:\\Users\\you\\Downloads" };
-  const now = Date.now();
-  const files = [
-    { path: "src/checkout/copy.ts", added: 3, removed: 3, change: "modified" },
-    { path: "src/pages/Invoices.tsx", added: 1, removed: 1, change: "modified" },
-  ];
-  const part = (name: string, title: string, list: string[], state = "ok", note?: string) => ({ name, title, state, note, files: list.map((file) => ({ name: file, type: "", size: 4200 })) });
-  return {
-    canMake: true,
-    summary: "",
-    report: {
-      format: 1, taskId: task.id, title: task.title, state: "ready", taskStatus: task.status, taskEndedAt: task.endedAt, createdAt: now - minutes(20), updatedAt: now - minutes(20), attempts: 1,
-      headline: "Shortened the checkout labels and the export button",
-      summary: {
-        text: "Four labels on the checkout page are shorter now, with the same meaning, and the invoices page's export button reads \"Export CSV\". No behaviour changed. The checkout tests pass.",
-        tryIt: ["Open the checkout page with an item in the cart and read the labels.", "Empty the cart and check the empty-cart message.", "Run bun test checkout."],
-        by: "Claude (helper agent)",
-      },
-      agent: "Codex", model: "gpt-5-codex", effort: "medium", prompt: task.prompt, startedAt: task.startedAt, durationMs: minutes(21), tokens: 44_000, turns: 1, toolCalls: 12,
-      files, totals: { files: 2, added: 4, removed: 4 }, commits: [],
-      check: { command: "bun test checkout", status: "passed", exitCode: 0, durationMs: 6100 },
-      tests: [{ command: "bun test checkout", outcome: "passed", at: now - minutes(22), durationMs: 6400 }, { command: "bunx tsc --noEmit", outcome: "passed", at: now - minutes(22), durationMs: 9100 }],
-      images: [
-        { name: "pictures/after-auto.png", caption: "The preview page when it finished", source: "auto", size: 210_000 },
-        { name: "pictures/agent-phone.png", caption: "Checkout on a phone, after the change", source: "agent", size: 180_000 },
-      ],
-      parts: [
-        part("summary", "Summary", ["summary.md"]), part("changes", "Changes", ["changes.diff"]), part("checks", "Checks and tests", ["check.txt", "tests.json"]),
-        part("pictures", "Pictures", ["pictures/after-auto.png", "pictures/agent-phone.png"]), part("log", "Activity log", ["log.jsonl", "log.md"]), part("export", "Single-file report", ["report.html"]),
-      ],
-      dir: "C:\\Users\\you\\.switchyard\\reports\\d5",
-    },
-  };
+  const { diff: _diff, ...shown } = made;
+  return { canMake: true, summary: "", report: { prompt: shown.title, ...shown } };
 }
 
 /** The Versions page with made-up but typical findings: one adapter just updated, a CLI waiting for its windows to close. */
