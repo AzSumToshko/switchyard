@@ -40,6 +40,9 @@ class Heard:
         self.names = names
         return self.text, lang or "en"
 
+    def in_each_language(self, audio, max_length=48):
+        return ["", self.text]
+
 
 class Speaking:
     """A voice that goes on until it is stopped."""
@@ -81,13 +84,14 @@ def say(lst, text, listen=None, say_id=None):
 # ---- which words stop it
 variants = jv.wake_variants("jarvis")
 reply = "Two tasks are running: the invoice export and the checkout rewrite."
-for heard in ["Stop.", "спри", "Jarvis, stop!", "Тихо!", "Стоп, моля", "Stop it", "the invoice stop export", "Джарвис, спри"]:
+for heard in ["Stop.", "спри", "Jarvis, stop!", "Тихо!", "Стоп, моля", "Stop it", "the invoice stop export", "Джарвис, спри", "Спи.", "Ти го.", "Стида."]:
     assert jv.said_stop(heard, reply, variants), heard
-for heard in ["", "Two tasks are running", "the invoice export", "task is running the in voice", "Jarvis", "what about the other one", "stop the music in the kitchen"]:
+for heard in ["", "Two tasks are running", "the invoice export", "task is running the in voice", "Jarvis", "what about the other one", "stop the music in the kitchen", "ти го invoice", "yes", "да", "Топ!", "Shop", "Step"]:
     assert not jv.said_stop(heard, reply, variants), heard
 # Jarvis saying the word itself does not stop it, nor does something Whisper made of it; the name does.
-for own, heard in [("Stop the invoice export?", "Stop the invoice export"), ("Stop the invoice export?", "stop"), ("I stopped the export.", "stop"), ("Да спра ли експорта?", "спра"), ("Спрях я.", "спря")]:
+for own, heard in [("Stop the invoice export?", "Stop the invoice export"), ("Stop the invoice export?", "stop"), ("I stopped the export.", "stop"), ("Да спра ли експорта?", "спра"), ("Спрях я.", "спря"), ("Three are running.", "Spree"), ("The shop is done.", "Stop."), ("The shop is done.", "Топ!")]:
     assert not jv.said_stop(heard, own, variants), (own, heard)
+assert jv.said_stop("Спри.", "Three are running.", variants)
 assert jv.said_stop("Jarvis, stop", "Stop the invoice export?", variants)
 assert jv.said_stop("export Джарвис спри", "Да спра ли експорта?", variants)
 
@@ -120,7 +124,7 @@ assert not [name for name in names() if name in ("final", "wake", "answer")]
 lst = listener()
 say(lst, reply)
 gate = threading.Event()
-lst.recognizer.transcribe = lambda audio, **_: (gate.wait(5), ("", "en"))[1]
+lst.recognizer.in_each_language = lambda audio, **_: (gate.wait(5), [""])[1]
 feed(lst, True, 12)
 assert lst.work.qsize() <= 1, lst.work.qsize()
 gate.set()

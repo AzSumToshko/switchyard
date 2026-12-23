@@ -361,7 +361,7 @@ describe("asking a custom model", () => {
         return { say: `${target} here.`, action: "none" };
       },
     });
-    await jarvis.command("what is running?", "en");
+    await jarvis.command("how is the invoice work going?", "en");
     expect(jarvis.status().reply?.text).toBe("box here.");
     expect(jarvis.status().brainNote).toBeNull();
     customUp = false;

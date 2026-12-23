@@ -36,3 +36,9 @@ test.if(live)("live: the real voice check tells two voices apart, in both langua
   console.log(out);
   expect(out.endsWith("ok")).toBe(true);
 }, 120_000);
+
+test.if(live)("live: a stop word is heard, and its own voice does not stop it", async () => {
+  const out = await runs("jarvis-stop-live.py");
+  console.log(out);
+  expect(out.endsWith("ok")).toBe(true);
+}, 120_000);

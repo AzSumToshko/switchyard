@@ -114,8 +114,8 @@ describe("supervising the speech service", () => {
 
 describe("understanding answers and routing actions", () => {
   test("tells yes from no in both languages", () => {
-    for (const yes of ["Да", "Давай!", "да, моля", "Yes please", "please do", "Okay, go ahead.", "go ahead", "yes please do", "yes, please do it now", "да, моля те, направи го сега", "Yes, now.", "Jarvis, yes", "Джарвис, да.", "Да, да."]) expect([yes, confirmation(yes)]).toEqual([yes, "yes"]);
-    for (const no of ["Не", "не, остави", "Недей.", "No", "never mind", "Cancel that", "yes, cancel", "ok, cancel that", "да, откажи"]) expect([no, confirmation(no)]).toEqual([no, "no"]);
+    for (const yes of ["Да", "Da.", "Давай!", "да, моля", "Yes please", "please do", "Okay, go ahead.", "go ahead", "yes please do", "yes, please do it now", "да, моля те, направи го сега", "Yes, now.", "Jarvis, yes", "Джарвис, да.", "Да, да."]) expect([yes, confirmation(yes)]).toEqual([yes, "yes"]);
+    for (const no of ["Не", "Ne.", "не, остави", "Недей.", "No", "never mind", "Cancel that", "yes, cancel", "ok, cancel that", "да, откажи"]) expect([no, confirmation(no)]).toEqual([no, "no"]);
     for (const other of ["Какво работи?", "дай ми статуса", "yesterday's task", "nobody knows", "Jarvis", ""]) expect([other, confirmation(other)]).toEqual([other, null]);
   });
 

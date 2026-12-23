@@ -17,7 +17,11 @@ its code (`voice/NOTICE.md`).
 - **It can be interrupted.** While it speaks it listens for stop words only: "stop", "quiet", "enough",
   "спри", "стоп", "тихо", "стига", also after its name. Its own words, heard through loudspeakers,
   are taken out first, so it does not stop itself; when the reply itself has the word "stop" in it,
-  say "Jarvis, stop". The app has `POST /voice/stop`, and holding to talk stops it too.
+  say "Jarvis, stop". Measured on
+  synthesised speech (`tests/jarvis-stop-live.py`): through headphones every stop word tried was heard,
+  and speech ended 1.3 to 2.0 s after the word began. Over loudspeakers only one or two of three were:
+  speech recognition writes down the louder of two voices, and Jarvis does not guess. Cancelling the
+  echo would need a filter of its own. The app has `POST /voice/stop`, and holding to talk stops it too.
 - **Two short sounds**, made in the service: one when it heard only its name and waits, one when it has
   stopped listening.
 - **Instant commands** need no Claude: the time, mute and unmute, what is running, what needs me, stop
@@ -97,5 +101,5 @@ New commands to the service: `names { names }`, `enrol`, `cancel_enrol`, and `co
 
 `bun test tests/jarvis*.test.ts tests/extras-voice.test.ts` makes no sound and opens no microphone; the
 service's own logic runs with the installed voice's Python, and is skipped where there is none. With
-`SWITCHYARD_LIVE_VOICE=1`, `tests/jarvis-service.test.ts` also runs the real Whisper and the real voice
+`SWITCHYARD_LIVE_VOICE=1`, `tests/jarvis-service.test.ts` also runs the real Whisper, interrupting and the real voice
 check on speech synthesised into memory, still without a sound.

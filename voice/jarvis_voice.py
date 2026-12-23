@@ -256,12 +256,7 @@ class Recognizer:
         tokenizer = Tokenizer(model.hf_tokenizer, True, task="transcribe", language=lang)
 
         def decode(hint: list[int]) -> str:
-            prompt = hint + list(tokenizer.sot_sequence) + [tokenizer.no_timestamps]
-            result = model.model.generate(
-                encoded, [prompt], beam_size=beam, max_length=max_length, suppress_blank=True,
-                suppress_tokens=[-1], repetition_penalty=1.05,
-            )[0]
-            return tokenizer.decode([t for t in result.sequences_ids[0] if t < tokenizer.eot]).strip()
+            return self._decode(encoded, tokenizer, hint, beam, max_length)
 
         text = decode([])
         if any(junk in text.lower() for junk in HALLUCINATIONS):
@@ -270,6 +265,24 @@ class Recognizer:
             hint = tokenizer.encode(" " + ", ".join(names) + ".")[:HINT_TOKENS]
             text = with_names(text, decode([tokenizer.sot_prev, *hint]), names)
         return text, lang
+
+
+    def _decode(self, encoded, tokenizer, hint: list[int], beam: int, max_length: int) -> str:
+        prompt = hint + list(tokenizer.sot_sequence) + [tokenizer.no_timestamps]
+        result = self.model.model.generate(
+            encoded, [prompt], beam_size=beam, max_length=max_length, suppress_blank=True,
+            suppress_tokens=[-1], repetition_penalty=1.05,
+        )[0]
+        return tokenizer.decode([t for t in result.sequences_ids[0] if t < tokenizer.eot]).strip()
+
+    def in_each_language(self, audio, max_length: int = 48) -> list[str]:
+        """What a very short clip says in each of the languages. One word is too little for Whisper to
+        tell the language by: a lone "спри" is taken for English and comes out as "Spree"."""
+        from faster_whisper.audio import pad_or_trim
+        from faster_whisper.tokenizer import Tokenizer
+
+        encoded = self.model.encode(pad_or_trim(self.model.feature_extractor(audio)))
+        return [self._decode(encoded, Tokenizer(self.model.hf_tokenizer, True, task="transcribe", language=lang), [], 1, max_length) for lang in self.languages]
 
 
 class Vad:
@@ -337,6 +350,9 @@ def find_wake(text: str, variants: list[str]) -> tuple[bool, str]:
 
 # Said while Jarvis speaks, any of these ends what it is saying.
 STOP_WORDS = {"stop", "quiet", "enough", "спри", "спирай", "стоп", "тихо", "стига", "млъкни"}
+# What Whisper wrote for "спри", "тихо" and "стига" said alone. Only spellings that were really seen, and
+# that none of the words Jarvis says came out as: a looser likeness would take "shop" for "стоп".
+STOP_MISHEARD = {"спи", "цпи", "ти го", "тиго", "стида"}
 # Words that may stand beside a stop word without changing it.
 STOP_FILLERS = {"it", "now", "please", "ok", "okay", "hey", "be", "се", "сега", "моля", "те", "хей", "ей", "бе", "вече"}
 
@@ -362,8 +378,14 @@ def said_stop(heard: str, own: str, variants: list[str]) -> bool:
     def echo(word: str) -> bool:
         return any(word == o or (len(word) >= 4 and difflib.SequenceMatcher(None, word, o).ratio() >= 0.7) for o in ours)
 
-    left = [word for word in words if not echo(word) and word not in STOP_FILLERS and not is_name(word, variants)]
-    return bool(left) and all(word in STOP_WORDS for word in left)
+    said = [word for word in words if word not in STOP_FILLERS and not is_name(word, variants)]
+    left = [word for word in said if not echo(word)]
+    if not left:
+        return False
+    if all(word in STOP_WORDS for word in left):
+        return True
+    # With none of its own words around, what Whisper makes of a lone stop word will do as well.
+    return len(left) == len(said) and " ".join(left) in STOP_MISHEARD
 
 
 HINT_TOKENS = 160  # Whisper takes at most 223, and a longer hint pulls harder
@@ -914,9 +936,10 @@ class Listener:
         self.piece_waiting = False
         if not self.speaking or turn != self.turn or self.recognizer is None:
             return
-        text, _lang = self.recognizer.transcribe(audio, beam=1, max_length=48)
-        if self.speaking and turn == self.turn and said_stop(text, self.saying, self.variants):
-            self.interrupt("voice", text)
+        for text in self.recognizer.in_each_language(audio):
+            if self.speaking and turn == self.turn and said_stop(text, self.saying, self.variants):
+                self.interrupt("voice", text)
+                return
 
     def interrupt(self, by: str, text: str = "") -> bool:
         """Ends what is being said, because the user wants it: by voice, in the app, or by holding to talk."""

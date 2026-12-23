@@ -22,15 +22,16 @@ export const isStop = (text: string): boolean => {
 
 // ---------------------------------------------------------------- yes and no
 
+// "Da" and "ne": a single Bulgarian word may be taken for English and written in its letters.
 const YES = [
-  "да", "давай", "добре", "потвърждавам", "потвърди", "разбира се", "със сигурност", "сигурен съм", "сигурна съм", "точно така", "направи го",
+  "da", "да", "давай", "добре", "потвърждавам", "потвърди", "разбира се", "със сигурност", "сигурен съм", "сигурна съм", "точно така", "направи го",
   "yes", "yeah", "yep", "yup", "sure", "i'm sure", "of course", "confirm", "confirmed", "do it", "go ahead", "ok", "okay", "please do", "that's right",
 ];
-const NO = ["не", "недей", "недейте", "отказ", "откажи", "откажи се", "отказвам се", "няма нужда", "остави", "no", "nope", "cancel", "cancel that", "cancel it", "don't", "do not", "never mind", "nevermind", "leave it"];
+const NO = ["ne", "не", "недей", "недейте", "отказ", "откажи", "откажи се", "отказвам се", "няма нужда", "остави", "no", "nope", "cancel", "cancel that", "cancel it", "don't", "do not", "never mind", "nevermind", "leave it"];
 /** Any of these after a yes takes some of it back, whatever the rest says. */
 const DOUBT = new Set([
   ..."no nope not don't dont cancel wait but except only just instead keep unless without later after first hold until if maybe what which why how when".split(" "),
-  ..."не недей недейте ама но обаче чакай изчакай почакай откажи отказ без освен само по-късно после първо преди докато ако може остави защо кой коя кое кои как кога какво ли".split(" "),
+  ..."ne не недей недейте ама но обаче чакай изчакай почакай откажи отказ без освен само по-късно после първо преди докато ако може остави защо кой коя кое кои как кога какво ли".split(" "),
 ]);
 /** Words that point at what was asked about, without naming it. */
 const POINTING = new Set("it that this them him the a my to and now я го ги това тази този тях на и се си ми сега".split(" "));
