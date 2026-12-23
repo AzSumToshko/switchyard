@@ -3,6 +3,7 @@
 // the rules that colour code.
 import { THEME_FAMILIES } from "../../../zed";
 import type { Theme } from "../../../zed/types";
+import { readable } from "../../lib/contrast";
 import { putColours, rememberColours, type ThemeColours } from "../../lib/themed";
 
 export const THEMES: Theme[] = THEME_FAMILIES.flatMap((family) => family.themes);
@@ -47,6 +48,17 @@ export function pickTheme(name: string | null): Theme {
 // A colour in a theme file is "#rrggbbaa". Anything else is not passed on to the page.
 const colour = (value: unknown): string | null => (typeof value === "string" && /^#[0-9a-fA-F]{3,8}$/.test(value) ? value : null);
 
+// The least contrast comments and line numbers are shown with. Themes are passed on as they are
+// except here: One Dark's comments have 2.3 and its line numbers 2.0, too little to read all day.
+// A colour under the floor is mixed towards the editor's text colour just far enough.
+const COMMENT_FLOOR = 3.6;
+const LINE_NUMBER_FLOOR = 3;
+// Colours that small interface text is written in must reach what is asked of body text, on
+// every surface such text stands on. One Dark's placeholder grey has 3.0 on its panels and its red 4.2.
+const WORD_FLOOR = 4.5;
+const WORDS = ["--z-text-muted", "--z-text-placeholder", "--z-error", "--z-warning", "--z-created"];
+const SURFACES = ["--z-background", "--z-editor-background", "--z-panel-background", "--z-title-bar-background", "--z-elevated-surface-background"];
+
 let sheet: HTMLStyleElement | null = null;
 
 /** A theme's colours by the names the stylesheets know them by: "editor.background" is "--z-editor-background". */
@@ -59,6 +71,14 @@ export function coloursOf(theme: Theme): ThemeColours {
   const player = theme.style.players?.[0];
   if (colour(player?.cursor)) vars["--z-cursor"] = colour(player?.cursor)!;
   if (colour(player?.selection)) vars["--z-selection"] = colour(player?.selection)!;
+  const page = vars["--z-editor-background"], text = vars["--z-editor-foreground"] ?? vars["--z-text"];
+  if (page && text && vars["--z-editor-line-number"]) vars["--z-editor-line-number"] = readable(vars["--z-editor-line-number"], page, text, LINE_NUMBER_FLOOR);
+  // The whole app writes small text in these (hints, times, counts, what went wrong), on any of its surfaces.
+  const strong = vars["--z-text"];
+  const surfaces = SURFACES.map((name) => vars[name]).filter((value): value is string => Boolean(value));
+  if (strong) for (const name of WORDS) if (vars[name]) vars[name] = surfaces.reduce((made, surface) => readable(made, surface, strong, WORD_FLOOR), vars[name]!);
+  // The accent draws the focus ring and the marks of what is chosen: a line, so it needs less than words do.
+  if (strong && vars["--z-text-accent"]) vars["--z-text-accent"] = surfaces.reduce((made, surface) => readable(made, surface, strong, 3), vars["--z-text-accent"]!);
   return { name: theme.name, appearance: theme.appearance === "light" ? "light" : "dark", vars };
 }
 
@@ -72,12 +92,14 @@ export function applyTheme(theme: Theme, remember = false): void {
   putColours(colours);
   if (remember) rememberColours(colours);
 
+  const page = colours.vars["--z-editor-background"], text = colours.vars["--z-editor-foreground"] ?? colours.vars["--z-text"];
   const rules: string[] = [];
   for (const key of SYNTAX_KEYS) {
     const style = theme.style.syntax[key];
     if (!style) continue;
     const parts: string[] = [];
-    if (colour(style.color)) parts.push(`color:${colour(style.color)}`);
+    const faint = key === "comment" || key.startsWith("comment.");
+    if (colour(style.color)) parts.push(`color:${faint && page && text ? readable(colour(style.color)!, page, text, COMMENT_FLOOR) : colour(style.color)}`);
     if (colour(style.background_color)) parts.push(`background-color:${colour(style.background_color)}`);
     if (style.font_style === "italic" || style.font_style === "oblique") parts.push(`font-style:${style.font_style}`);
     if (typeof style.font_weight === "number" && style.font_weight >= 100 && style.font_weight <= 900) parts.push(`font-weight:${Math.round(style.font_weight)}`);

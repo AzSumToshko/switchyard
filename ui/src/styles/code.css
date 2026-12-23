@@ -26,22 +26,26 @@
 .code-roots { display: flex; align-items: center; gap: 4px; flex: 1; min-width: 0; overflow: hidden; }
 .code-root { display: inline-flex; align-items: center; gap: 6px; height: 26px; min-width: 0; max-width: 280px; padding: 0 2px 0 8px; border-radius: var(--r-control); background: var(--z-element-background); font-weight: 600; }
 .code-root .branch { font-weight: 400; font-size: 12px; max-width: 120px; }
-.code-find { width: 260px; height: 26px; flex: none; gap: 8px; padding: 0 8px; border: 1px solid var(--line); background: var(--z-editor-background); justify-content: flex-start; font-weight: 400; }
-.code-find:hover:not(:disabled) { border-color: var(--line-strong); }
+.code-find { width: 260px; height: 26px; flex: none; gap: 8px; padding: 0 8px; border: 1px solid var(--line-strong); background: var(--z-editor-background); justify-content: flex-start; font-weight: 400; color: var(--text-2); }
+.code-find:hover:not(:disabled) { background: var(--z-element-hover); color: var(--text); }
 .code .tab-close { position: relative; width: 20px; height: 20px; padding: 0; border: none; border-radius: var(--r-chip); background: transparent; color: var(--text-3); flex: none; justify-content: center; }
 .code .tab-close:hover { background: var(--z-element-hover); color: var(--text); }
 .code .tab-close svg { width: 12px; height: 12px; }
 
 /* ---------- the layout ---------- */
 .code-body { display: flex; flex: 1; min-height: 0; }
-.code-rail { display: flex; flex-direction: column; gap: 2px; width: 40px; flex: none; padding: 6px 4px; background: var(--z-panel-background); border-right: 1px solid var(--line); }
-.code-rail button { width: 32px; height: 32px; padding: 0; justify-content: center; }
-.code-side-wrap { position: relative; display: flex; flex: none; min-width: 0; }
+.code-rail { display: flex; flex-direction: column; gap: 2px; width: 36px; flex: none; padding: 6px 3px; background: var(--z-panel-background); border-right: 1px solid var(--line); }
+.code-rail button { width: 30px; height: 30px; padding: 0; justify-content: center; color: var(--text-3); }
+.code-rail button:hover:not(:disabled) { color: var(--text); }
+/* The open panel's button carries the accent on its outer edge, so it is not mistaken for a page of the app's own rail beside it. */
+.code-rail button.on { color: var(--text); box-shadow: inset 2px 0 0 var(--focus); }
+.code-side-wrap { position: relative; display: flex; flex: none; min-width: 0; max-width: 34vw; }
 .code-side { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; background: var(--z-panel-background); border-right: 1px solid var(--line); }
-.code-resize { position: absolute; top: 0; bottom: 0; right: -3px; width: 6px; cursor: col-resize; z-index: 3; touch-action: none; }
-.code-resize:hover { background: color-mix(in srgb, var(--z-border-focused) 50%, transparent); }
+.code-resize { position: absolute; top: 0; bottom: 0; right: -3px; width: 6px; cursor: col-resize; z-index: 3; touch-action: none; transition: background 0.12s 0.08s; }
+.code-resize:hover, .code-resize.dragging { background: color-mix(in srgb, var(--focus) 55%, transparent); }
+.code-resize:focus-visible { outline: none; background: var(--focus); }
 .code-center { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; }
-.code .side-head { display: flex; align-items: center; gap: 2px; height: 32px; flex: none; padding: 0 6px 0 12px; font-size: 12px; color: var(--text-2); }
+.code .side-head { display: flex; align-items: center; gap: 2px; height: 34px; flex: none; padding: 0 6px 0 12px; font-size: 12px; color: var(--text-2); }
 .code .side-body { flex: 1; min-height: 0; overflow: auto; }
 .code .side-hint { padding: 8px 12px; font-size: 12px; line-height: 18px; }
 
@@ -53,9 +57,13 @@
 .code .tree { padding-bottom: 32px; outline: none; user-select: none; }
 .code .tree-row { display: flex; align-items: center; gap: 4px; height: 24px; padding-right: 8px; white-space: nowrap; cursor: pointer; }
 .code .tree-row:hover { background: var(--z-ghost-element-hover); }
-.code .tree-row.active { background: var(--z-ghost-element-selected); }
+/* The file open in the editor carries a stripe; the row the keyboard is on carries the fill. */
+.code .tree-row.active { background: var(--z-ghost-element-hover); box-shadow: inset 2px 0 0 var(--focus); }
+.code .tree-row.active .name { color: var(--text); }
 .code .tree-row.selected { background: var(--z-ghost-element-selected); }
-.code .tree:focus-visible .tree-row.selected { box-shadow: inset 0 0 0 1px var(--z-border-focused); }
+.code .tree:focus-visible .tree-row.selected { box-shadow: inset 0 0 0 1px var(--focus); }
+.code .tree:focus-visible .tree-row.selected.active { box-shadow: inset 2px 0 0 var(--focus), inset 0 0 0 1px var(--focus); }
+.code .tree.scrolled .tree-row.root { box-shadow: 0 1px 0 var(--line); }
 .code .tree-row.root { font-weight: 600; position: sticky; top: 0; z-index: 1; background: var(--z-panel-background); }
 .code .tree-row.root:hover, .code .tree-row.root.selected { background: color-mix(in srgb, var(--z-element-hover) 100%, var(--z-panel-background)); }
 .code .tree-row.note { color: var(--text-3); font-size: 12px; cursor: default; padding-left: 28px; }
@@ -86,17 +94,17 @@
 .code-tab { display: flex; align-items: center; gap: 6px; max-width: 240px; padding: 0 4px 0 10px; flex: none; cursor: pointer; white-space: nowrap; color: var(--text-2); background: var(--z-tab-inactive-background); border-right: 1px solid var(--line); user-select: none; }
 .code-tab:hover { color: var(--text); }
 .code-tab.on { color: var(--text); background: var(--z-tab-active-background); box-shadow: inset 0 -1px 0 var(--z-tab-active-background); }
-.code-pane.active .code-tab.on { box-shadow: inset 0 2px 0 var(--z-border-focused); }
+.code-pane.active .code-tab.on { box-shadow: inset 0 2px 0 var(--focus); }
 .code-tab.preview > span { font-style: italic; }
 .code-tab.conflict > span, .code-tab.missing > span { color: var(--z-conflict); }
 .code-tab.missing > span { text-decoration: line-through; }
-.code-tab.drop { box-shadow: inset 2px 0 0 var(--z-border-focused); }
+.code-tab.drop { box-shadow: inset 2px 0 0 var(--focus); }
 .code-tab > svg { width: 14px; height: 14px; flex: none; }
 .code-tab .tab-close .unsaved { position: absolute; }
 .code-tab .tab-close svg { opacity: 0; }
 .code-tab:hover .tab-close svg, .code-tab.on:not(.dirty) .tab-close svg { opacity: 1; }
 .code-tab.dirty:hover .tab-close .unsaved { display: none; }
-.code-tab:focus-visible { outline: 2px solid var(--z-border-focused); outline-offset: -2px; }
+.code-tab:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
 .code-crumbs { display: flex; align-items: center; height: 24px; flex: none; padding: 0 12px; overflow: hidden; white-space: nowrap; font-size: 12px; color: var(--text-3); background: var(--z-toolbar-background); }
 .code-crumbs .crumb { display: inline-flex; align-items: center; }
 .code-crumbs .crumb svg { width: 12px; height: 12px; margin: 0 2px; }
@@ -110,7 +118,7 @@
 .code-notice { display: flex; align-items: center; gap: 8px; flex: none; padding: 6px 12px; font-size: 12px; border-bottom: 1px solid var(--line); background: var(--z-info-background); }
 .code-notice.warn { background: var(--z-warning-background); border-color: var(--z-warning-border); }
 .code-notice svg { flex: none; }
-.code .diff-head { display: flex; align-items: center; gap: 8px; height: 32px; flex: none; padding: 0 8px 0 12px; font-size: 12px; color: var(--text-2); border-bottom: 1px solid var(--line); white-space: pre; }
+.code .diff-head { display: flex; align-items: center; gap: 8px; height: 34px; flex: none; padding: 0 8px 0 12px; font-size: 12px; color: var(--text-2); border-bottom: 1px solid var(--line); white-space: pre; }
 .code-welcome { margin: auto; display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 32px; max-width: 460px; text-align: center; }
 .code-welcome h2 { font: 600 16px/24px var(--display); }
 .code-welcome dl { display: grid; gap: 6px; margin: 4px 0 0; width: 280px; }
@@ -129,11 +137,13 @@
 .code .cm-lineNumbers .cm-gutterElement { padding: 0 6px 0 12px; min-width: 36px; }
 .code .cm-activeLineGutter { background: transparent; color: var(--z-editor-active-line-number); }
 .code .cm-activeLine { background: var(--z-editor-active-line-background); }
-.code .cm-selectionBackground, .code .cm-editor.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground { background: var(--z-selection); }
+/* Several themes give the selection so little colour that it is hard to find; in the editor that has the keyboard it is made a third stronger. */
+.code .cm-selectionBackground { background: var(--z-selection); }
+.code .cm-editor.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground { background: color-mix(in srgb, var(--z-selection), var(--z-text-accent, var(--focus)) 18%); }
 .code .cm-cursor, .code .cm-dropCursor { border-left: 2px solid var(--z-cursor); }
 .code .cm-selectionMatch { background: var(--z-editor-document-highlight-read-background); }
 .code .cm-searchMatch { background: var(--z-search-match-background); outline: none; }
-.code .cm-searchMatch-selected { outline: 1px solid var(--z-border-focused); }
+.code .cm-searchMatch-selected { background: var(--z-search-active-match-background, var(--z-search-match-background)); outline: 1px solid var(--focus); }
 .code .cm-matchingBracket, .code .cm-editor.cm-focused .cm-matchingBracket { background: var(--z-editor-document-highlight-read-background); outline: 1px solid var(--z-border); color: inherit; }
 .code .cm-nonmatchingBracket, .code .cm-editor.cm-focused .cm-nonmatchingBracket { background: transparent; color: var(--z-error); }
 .code .cm-foldPlaceholder { background: var(--z-element-background); border: none; color: var(--z-text-muted); padding: 0 6px; margin: 0 4px; border-radius: var(--r-chip); }
@@ -157,11 +167,12 @@
 .code .cm-hunk-bar .grow { flex: 1; }
 .code .cm-hunk-added { background: color-mix(in srgb, var(--z-version-control-added) 12%, transparent); }
 /* Names and types a language server writes between the code (lspmore.ts). */
-.code .cm-inlay-hint { font-size: 0.86em; color: var(--z-hint, var(--text-3)); background: var(--z-hint-background, color-mix(in srgb, var(--text-3) 12%, transparent)); border-radius: 3px; padding: 0 3px; margin: 0 1px; vertical-align: baseline; user-select: none; }
-.code .cm-inlay-hint.pad-left { margin-left: 4px; }
-.code .cm-inlay-hint.pad-right { margin-right: 4px; }
+.code .cm-inlay-hint { font-size: 0.86em; color: var(--z-hint, var(--text-3)); border-radius: 3px; padding: 0 1px; vertical-align: baseline; user-select: none; }
+.code .cm-inlay-hint:hover { background: var(--z-hint-background, color-mix(in srgb, var(--text-3) 14%, transparent)); }
+.code .cm-inlay-hint.pad-left { margin-left: 3px; }
+.code .cm-inlay-hint.pad-right { margin-right: 3px; }
 /* Who last changed a line (blame.ts): after the cursor's line, and as a column. */
-.code .cm-blame-note { margin-left: 3em; color: var(--z-text-placeholder, var(--text-3)); font-style: italic; opacity: 0.85; pointer-events: none; user-select: none; white-space: nowrap; }
+.code .cm-blame-note { margin-left: 2.5em; font: 11px/1 var(--sans); color: var(--z-text-placeholder, var(--text-3)); pointer-events: none; user-select: none; white-space: nowrap; }
 .code .cm-blame-gutter { min-width: 0; border-right: 1px solid var(--line); margin-right: 2px; }
 .code .cm-blame-cell { padding: 0 10px 0 8px; max-width: 30ch; overflow: hidden; text-overflow: ellipsis; white-space: pre; font-size: 0.86em; color: var(--text-3); }
 .code .cm-blame-cell.first { box-shadow: inset 0 1px 0 var(--line); }
@@ -199,12 +210,13 @@
 .code .cm-mergeViewEditor { background: var(--z-editor-background); }
 /* The button between the two sides that stages one changed part, or takes it out of what is staged. */
 .code .cm-merge-revert { width: 5.4em; background: var(--z-editor-background); }
-.code .cm-merge-revert button.diff-part { height: 18px; min-height: 0; padding: 0; font-size: 11px; line-height: 16px; border: 1px solid var(--line); border-radius: var(--r-chip); background: var(--z-panel-background); color: var(--text-2); width: calc(100% - 8px); margin: 0 4px; }
-.code .cm-merge-revert button.diff-part:hover { color: var(--text); background: var(--z-ghost-element-hover, var(--surface-2)); }
-.code .cm-merge-a .cm-changedLine, .code .cm-deletedChunk { background: color-mix(in srgb, var(--z-version-control-deleted) 16%, transparent); }
-.code .cm-merge-b .cm-changedLine, .code .cm-inlineChangedLine { background: color-mix(in srgb, var(--z-version-control-added) 16%, transparent); }
-.code .cm-merge-a .cm-changedText, .code .cm-deletedChunk .cm-deletedText { background: color-mix(in srgb, var(--z-version-control-deleted) 34%, transparent); }
-.code .cm-merge-b .cm-changedText { background: color-mix(in srgb, var(--z-version-control-added) 34%, transparent); }
+.code .cm-merge-revert button.diff-part { height: 22px; min-height: 0; padding: 0; font-size: 12px; line-height: 20px; border: 1px solid var(--line); border-radius: var(--r-chip); background: var(--z-panel-background); color: var(--text-2); width: calc(100% - 8px); margin: 0 4px; }
+.code .cm-merge-revert button.diff-part:hover { color: var(--text); background: var(--z-ghost-element-hover, var(--surface-2)); border-color: var(--line-strong); }
+.code .cm-merge-revert button.diff-part:focus-visible { outline: 2px solid var(--focus); outline-offset: -1px; color: var(--text); }
+.code .cm-merge-a .cm-changedLine, .code .cm-deletedChunk { background: color-mix(in srgb, var(--z-version-control-deleted) 10%, transparent); }
+.code .cm-merge-b .cm-changedLine, .code .cm-inlineChangedLine { background: color-mix(in srgb, var(--z-version-control-added) 10%, transparent); }
+.code .cm-merge-a .cm-changedText, .code .cm-deletedChunk .cm-deletedText { background: color-mix(in srgb, var(--z-version-control-deleted) 24%, transparent); }
+.code .cm-merge-b .cm-changedText { background: color-mix(in srgb, var(--z-version-control-added) 24%, transparent); }
 .code .cm-merge-a .cm-changedLineGutter, .code .cm-deletedLineGutter { background: var(--z-version-control-deleted); }
 .code .cm-merge-b .cm-changedLineGutter { background: var(--z-version-control-added); }
 .code .cm-collapsedLines { background: var(--z-element-background); color: var(--z-text-muted); padding: 2px 12px; font-family: var(--sans); font-size: 12px; }
@@ -245,10 +257,10 @@
 .code .git-commit { display: flex; align-items: center; gap: 8px; height: 24px; padding: 0 8px 0 28px; font-size: 12px; white-space: nowrap; }
 
 /* ---------- outline, problems ---------- */
-.code .outline-row { display: flex; width: 100%; height: 24px; padding-right: 8px; border-radius: 0; justify-content: flex-start; font: 12px var(--mono); font-weight: 400; color: var(--text-2); }
+.code .outline-row { display: flex; width: 100%; height: 24px; padding-right: 8px; border-radius: 0; justify-content: flex-start; font-size: 13px; font-weight: 400; color: var(--text-2); }
 .code .outline-row.current { background: var(--z-ghost-element-selected); color: var(--text); }
 .code-bottom { display: flex; flex-direction: column; height: var(--bottom-h, 240px); max-height: calc(100% - 96px); flex: none; border-top: 1px solid var(--line-strong); background: var(--z-panel-background); }
-.code .bottom-head { display: flex; align-items: center; gap: 12px; height: 32px; flex: none; padding: 0 6px 0 12px; font-size: 12px; }
+.code .bottom-head { display: flex; align-items: center; gap: 12px; height: 34px; flex: none; padding: 0 6px 0 12px; font-size: 12px; }
 .code .bottom-body { flex: 1; min-height: 0; overflow: auto; padding-bottom: 8px; }
 .code-bottom[hidden] { display: none; }
 /* The edge the bottom panel is made taller or lower by. */
@@ -279,7 +291,7 @@
 .code .problem.sev-3 svg, .code .problem.sev-4 svg { color: var(--z-info); }
 
 /* ---------- the status bar ---------- */
-.code-status { display: flex; align-items: center; gap: 2px; height: 26px; flex: none; padding: 0 6px; font-size: 12px; color: var(--text-2); background: var(--z-status-bar-background); border-top: 1px solid var(--line); white-space: nowrap; overflow: hidden; }
+.code-status { display: flex; align-items: center; gap: 2px; height: 24px; flex: none; padding: 0 6px; font-size: 12px; color: var(--text-2); background: var(--z-status-bar-background); border-top: 1px solid var(--line); white-space: nowrap; overflow: hidden; }
 .code-status button, .code-status .item { display: inline-flex; align-items: center; gap: 5px; height: 20px; padding: 0 6px; font-size: 12px; font-weight: 400; border-radius: var(--r-chip); min-width: 0; }
 .code-status svg { width: 13px; height: 13px; flex: none; }
 .code-status .spinner { width: 10px; height: 10px; margin: 0; }
@@ -287,6 +299,8 @@
 
 /* ---------- the picker (a dialog, so it wears Switchyard's own colours) ---------- */
 .dialog.picker { width: 620px; }
+/* A picker is a glance away from the code, so the page behind it stays readable. */
+.overlay:has(.dialog.picker) { background: rgba(10, 10, 14, 0.22); }
 .picker-box { display: flex; flex-direction: column; min-height: 0; }
 .picker-input { display: flex; align-items: center; gap: 8px; height: 44px; flex: none; padding: 0 14px; border-bottom: 1px solid var(--line); color: var(--text-3); }
 .picker-input input { flex: 1; min-width: 0; height: 100%; border: none; background: transparent; outline: none; box-shadow: none; padding: 0; font-size: 14px; color: var(--text); }
@@ -294,16 +308,16 @@
 .picker-item { display: flex; align-items: center; gap: 8px; height: 30px; padding: 0 10px; border-radius: var(--r-control); cursor: pointer; white-space: nowrap; }
 .picker-item.on { background: var(--surface-3); }
 .picker-item .label { flex: none; max-width: 70%; overflow: hidden; text-overflow: ellipsis; white-space: pre; }
-.picker-item .label b { font-weight: 700; color: var(--focus); }
+.picker-item .label b { font-weight: 600; color: var(--focus); }
 .picker-item .detail { flex: 1; min-width: 0; font-size: 12px; color: var(--text-3); }
 .picker-item svg { width: 14px; height: 14px; flex: none; color: var(--text-3); }
 .picker-empty { padding: 16px; text-align: center; }
 
 /* A Markdown file as it reads (MarkdownPreview.tsx). */
 .md-preview { flex: 1; min-height: 0; overflow: auto; background: var(--z-editor-background); color: var(--z-editor-foreground, var(--text)); outline: none; }
-.md-doc { max-width: 820px; margin: 0 auto; padding: 24px 32px 64px; font-size: 14px; line-height: 1.65; overflow-wrap: break-word; user-select: text; }
+.md-doc { max-width: 820px; margin: 0 auto; padding: 24px clamp(16px, 4%, 32px) 64px; font-size: 14px; line-height: 1.65; overflow-wrap: break-word; user-select: text; }
 .md-doc > :first-child { margin-top: 0; }
-.md-doc h1, .md-doc h2, .md-doc h3, .md-doc h4, .md-doc h5, .md-doc h6 { margin: 1.5em 0 0.5em; font-weight: 650; line-height: 1.25; color: var(--text); scroll-margin-top: 12px; }
+.md-doc h1, .md-doc h2, .md-doc h3, .md-doc h4, .md-doc h5, .md-doc h6 { margin: 1.5em 0 0.5em; font-weight: 600; line-height: 1.25; color: var(--text); scroll-margin-top: 12px; }
 .md-doc h1 { font-size: 1.9em; padding-bottom: 0.25em; border-bottom: 1px solid var(--line); }
 .md-doc h2 { font-size: 1.45em; padding-bottom: 0.2em; border-bottom: 1px solid var(--line); }
 .md-doc h3 { font-size: 1.2em; }

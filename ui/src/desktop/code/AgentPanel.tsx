@@ -23,7 +23,7 @@ import {
 } from "./agent";
 import { keysFor } from "./commands";
 import { FileIcon } from "./FileIcon";
-import { activeTab, useCode } from "./state";
+import { activeTab, code, useCode } from "./state";
 import { activeView, openFile } from "./workbench";
 
 const TUNABLE_OPTIONS = ["model", "effort", "reasoning_effort", "mode"];
@@ -96,11 +96,30 @@ const Message = memo(function Message({ id, type, text, from, open, first, manag
   return <div className="chat-note">{text}</div>;
 });
 
-/** The log as a conversation. Steps that follow one another are listed together, the older ones folded away. */
+/** What Switchyard itself noted along the way (the servers it gave the agent, a check that passed): one quiet line with the latest, the rest behind it. */
+const Notes = memo(function Notes({ id, texts, open, toggle }: { id: string; texts: string[]; open: boolean; toggle: (id: string) => void }) {
+  if (texts.length === 1 && texts[0]!.length <= 96) return <div className="chat-note">{texts[0]}</div>;
+  const flip = () => toggle(id);
+  return (
+    <div className={`chat-thought notes ${open ? "open" : ""}`} role="button" tabIndex={0} aria-expanded={open} onClick={flip} onKeyDown={pressKey(flip)} title={open ? "Collapse" : "Show the notes"}>
+      <Icon name={open ? "chevronDown" : "chevronRight"} size={14} /><span className="label">{texts.length === 1 ? "Note" : `${texts.length} notes`}</span>
+      {open ? <span className="text selectable">{texts.join("\n")}</span> : <span className="text">{texts[texts.length - 1]}</span>}
+    </div>
+  );
+});
+
+/** The log as a conversation. Steps that follow one another are listed together, the older ones folded away; so are Switchyard's own notes. */
 function Timeline({ task, opened, toggle }: { task: TaskDetail; opened: ReadonlySet<string>; toggle: (id: string) => void }) {
   const active = isActive(task);
   const nodes: ReactNode[] = [];
   let steps: { index: number; entry: LogEntry }[] = [];
+  let notes: { index: number; text: string }[] = [];
+  const flushNotes = () => {
+    if (!notes.length) return;
+    const id = `n:${notes[0]!.index}`;
+    nodes.push(<Notes key={id} id={id} texts={notes.map((note) => note.text)} open={opened.has(id)} toggle={toggle} />);
+    notes = [];
+  };
   const flush = (last: boolean) => {
     if (!steps.length) return;
     const id = `g:${steps[0]!.index}`;
@@ -119,12 +138,15 @@ function Timeline({ task, opened, toggle }: { task: TaskDetail; opened: Readonly
   };
   const lastIndex = task.log.length - 1;
   task.log.forEach((entry, index) => {
-    if (entry.type === "tool") { steps.push({ index, entry }); return; }
+    if (entry.type === "tool") { flushNotes(); steps.push({ index, entry }); return; }
     flush(false);
+    if (entry.type === "info") { notes.push({ index, text: entry.text }); return; }
+    flushNotes();
     nodes.push(<Message key={index} id={`e:${index}`} type={entry.type} text={entry.text} from={entry.from} open={opened.has(`e:${index}`)} first={index === 0} manager={task.manager}
       thinking={active && index === lastIndex && entry.type === "thought"} toggle={toggle} />);
   });
   flush(true);
+  flushNotes();
   return <div className="chat-log">{nodes}</div>;
 }
 
@@ -333,6 +355,35 @@ function EditsCard({ task }: { task: TaskDetail }) {
         {waiting.length > 1 ? <button className="small" onClick={() => waiting.forEach((edit) => keepEdit(task.id, edit))}>Keep all</button> : null}
       </div>
       {edits.map((edit) => <EditRow key={edit.key} taskId={task.id} edit={edit} folder={task.worktree?.path ?? task.cwd} settled={Boolean(kept[keptKey(task.id, edit)])} />)}
+    </section>
+  );
+}
+
+/**
+ * What the editor itself still marks in the files a finished turn changed. The project's check
+ * and the review can both pass while a language server underlines a mistake, and "ready" beside
+ * a red underline would be a contradiction, so it is said here.
+ */
+function EditorProblems({ task }: { task: TaskDetail }) {
+  const problems = useCode((s) => s.problems);
+  if (isActive(task)) return null;
+  let errors = 0, warnings = 0, first: { path: string; line: number; column: number } | null = null;
+  for (const edit of editsByFile(task)) {
+    for (const problem of problems[edit.key] ?? []) {
+      if (problem.severity === 1) { errors++; first ??= problem; } else if (problem.severity === 2) warnings++;
+    }
+  }
+  if (!errors) return null;
+  const found = first as { path: string; line: number; column: number } | null;
+  return (
+    <section className="chat-card warn">
+      <div className="card-head">
+        <span className="status warn"><Icon name="alert" /></span>
+        <span className="grow">{`The editor shows ${count(errors, "error", "errors")} in the files changed`}</span>
+        {found ? <button className="small quiet" onClick={() => void openFile(found.path, { line: found.line, column: found.column })}>Go to it</button> : null}
+        <button className="small quiet" onClick={() => code.set({ bottom: "problems" })}>Problems</button>
+      </div>
+      <p className="card-note">{`${warnings ? `${count(warnings, "warning", "warnings")} as well. ` : ""}The language server marks them; the project's check does not look for them.`}</p>
     </section>
   );
 }
@@ -569,13 +620,16 @@ function Head({ task, earlier, tasks }: { task: AnyTask | null; earlier: TaskRow
       </button>
       <span className="grow" />
       {task ? <StatusIcon status={task.status} /> : null}
-      <IconButton icon="plus" label="New conversation (Ctrl+N)" onClick={newThread} />
+      {task ? <IconButton icon="plus" label="New conversation (Ctrl+N)" onClick={newThread} /> : null}
       {task ? <IconButton icon="tasks" label="Show this conversation on the Tasks page" onClick={() => navigate(`task:${task.id}`)} /> : null}
       {task ? <IconButton icon="more" label="More actions" onClick={(event) => taskMenu(task, event.currentTarget)} /> : null}
       <IconButton icon="x" label={`Close the panel${closeKeys ? ` (${closeKeys})` : ""}`} onClick={() => toggleAgentPanel(false)} />
     </header>
   );
 }
+
+/** The shape of a conversation while it is being read, so the panel does not jump when it arrives. */
+const Reading = () => <div className="chat-reading" role="status" aria-label="Reading the conversation"><i /><i /><i /></div>;
 
 function Panel() {
   const width = useAgent((s) => s.width);
@@ -645,8 +699,9 @@ function Panel() {
     const startWidth = agentPanel.get().width;
     const handle = event.currentTarget;
     handle.setPointerCapture(event.pointerId);
+    handle.classList.add("dragging");
     const move = (at: PointerEvent) => agentPanel.set({ width: Math.min(900, Math.max(300, startWidth - (at.clientX - startX))) });
-    const stop = () => { handle.removeEventListener("pointermove", move); handle.removeEventListener("pointerup", stop); };
+    const stop = () => { handle.classList.remove("dragging"); handle.removeEventListener("pointermove", move); handle.removeEventListener("pointerup", stop); };
     handle.addEventListener("pointermove", move);
     handle.addEventListener("pointerup", stop);
   };
@@ -662,16 +717,18 @@ function Panel() {
           newThread();
         }
       }}>
-      <div className="code-resize left" role="separator" aria-orientation="vertical" aria-label="Resize the agent panel" onPointerDown={resize} />
+      <div className="code-resize left" role="separator" aria-orientation="vertical" aria-label="Resize the agent panel" tabIndex={0} aria-valuenow={width} aria-valuemin={300} aria-valuemax={900} onPointerDown={resize}
+        onKeyDown={(event) => { const step = event.key === "ArrowLeft" ? 24 : event.key === "ArrowRight" ? -24 : 0; if (step) { event.preventDefault(); agentPanel.set({ width: Math.min(900, Math.max(300, width + step)) }); } }} />
       <Head task={task} earlier={earlier} tasks={tasks} />
       <div className="agent-scroll" ref={scroll} onScroll={onScroll}>
-        {!threadId ? <Welcome earlier={earlier} /> : !task ? <div className="chat-note">Reading the conversation…</div> : (
+        {!threadId ? <Welcome earlier={earlier} /> : !task ? <Reading /> : (
           <>
-            {detail ? <Timeline task={detail} opened={opened} toggle={toggle} /> : <div className="chat-note">Reading the conversation…</div>}
+            {detail ? <Timeline task={detail} opened={opened} toggle={toggle} /> : <Reading />}
             <SubAgents family={family} />
             <CheckCard task={task} />
             <LoopCard task={task} />
             {detail ? <EditsCard task={detail} /> : null}
+            {detail ? <EditorProblems task={detail} /> : null}
             <LimitCard task={task} />
             {asking.map((other) => <ApprovalCard key={other.id} task={other} />)}
             {asks.map((ask) => <AskCard key={ask.id} ask={ask} />)}

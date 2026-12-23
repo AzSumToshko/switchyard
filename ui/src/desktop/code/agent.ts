@@ -74,6 +74,21 @@ export function toggleAgentPanel(open = !agentPanel.get().open): void {
   if (open) setTimeout(() => panelHooks.focus(), 40);
 }
 
+// In a window too narrow for the tree, the code and the conversation side by side, the tree
+// steps aside while the panel is open and comes back when it closes, unless it was opened again
+// in between. The editor is what the page is for, so it is the last to give up room.
+const CROWDED = 1180;
+let steppedAside: ReturnType<typeof code.get>["side"] = null;
+let wasOpen = agentPanel.get().open;
+agentPanel.subscribe(() => {
+  const open = agentPanel.get().open;
+  if (open === wasOpen) return;
+  wasOpen = open;
+  if (typeof window === "undefined") return;
+  if (open && window.innerWidth < CROWDED && code.get().side) { steppedAside = code.get().side; code.set({ side: null }); }
+  else if (!open && steppedAside) { if (!code.get().side) code.set({ side: steppedAside }); steppedAside = null; }
+});
+
 /** Opens the panel on a task's conversation: one started here, or any other task. */
 export function openThread(id: string | null): void {
   agentPanel.set((state) => ({ open: true, threadId: id, detail: state.detail?.id === id ? state.detail : null, asks: [] }));

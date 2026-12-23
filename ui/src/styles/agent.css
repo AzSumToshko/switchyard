@@ -3,12 +3,12 @@
    on keeps moving, so a glance tells what is happening. Motion is turned off for people who ask
    for less of it (desktop.css). */
 
-.agent-panel { position: relative; display: flex; flex-direction: column; flex: none; min-width: 0; min-height: 0; background: var(--z-panel-background); border-left: 1px solid var(--line); animation: agent-open 0.16s ease-out; }
+.agent-panel { position: relative; display: flex; flex-direction: column; flex: none; min-width: 0; max-width: 46vw; min-height: 0; background: var(--z-panel-background); border-left: 1px solid var(--line); animation: agent-open 0.16s ease-out; }
 @keyframes agent-open { from { opacity: 0; transform: translateX(12px); } }
 .code-resize.left { right: auto; left: -3px; }
 
 /* ---------- the head ---------- */
-.agent-head { display: flex; align-items: center; gap: 2px; height: 36px; flex: none; padding: 0 6px 0 4px; border-bottom: 1px solid var(--line); }
+.agent-head { display: flex; align-items: center; gap: 2px; height: 34px; flex: none; padding: 0 6px 0 4px; border-bottom: 1px solid var(--line); }
 .agent-head .title { flex: 0 1 auto; min-width: 0; overflow: hidden; height: 26px; padding: 0 8px; gap: 6px; font-weight: 600; color: var(--text); justify-content: flex-start; }
 .agent-head .title svg { flex: none; color: var(--text-3); }
 .agent-head .back svg { transform: rotate(180deg); }
@@ -29,7 +29,10 @@
 .chat-user .more:hover { color: var(--text); text-decoration: underline; }
 .chat-user .with { display: inline-flex; align-items: center; gap: 6px; max-width: 92%; font-size: 12px; line-height: 16px; color: var(--text-3); }
 
-.chat-text { overflow-wrap: anywhere; }
+/* What the agent says is the point of the panel: it is the strongest text in it, and the steps and cards around it are quieter. */
+.chat-text { overflow-wrap: anywhere; color: var(--text); font-size: 13.5px; line-height: 21px; }
+.chat-text > :first-child { margin-top: 0; }
+.chat-text > :last-child { margin-bottom: 0; }
 .chat-text pre { max-width: 100%; overflow-x: auto; }
 .chat-note { font-size: 12px; line-height: 16px; color: var(--text-3); }
 .chat-error { padding: 8px 12px; border: 1px solid color-mix(in srgb, var(--bad) 40%, var(--line)); border-radius: var(--r-box); background: color-mix(in srgb, var(--bad) 8%, transparent); color: var(--bad); white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -163,7 +166,7 @@
 @keyframes chat-dot { 0%, 60%, 100% { transform: translateY(0); opacity: 0.45; } 30% { transform: translateY(-4px); opacity: 1; } }
 
 /* ---------- the box ---------- */
-.agent-composer { flex: none; padding: 8px; border-top: 1px solid var(--line); }
+.agent-composer { flex: none; padding: 8px 12px 12px; border-top: 1px solid var(--line); }
 .agent-composer .card-note { margin: 0; padding: 4px; font-size: 12px; line-height: 16px; color: var(--text-2); }
 .agent-composer .box { display: flex; flex-direction: column; border: 1px solid var(--line-strong); border-radius: var(--r-box); background: var(--z-editor-background); transition: border-color 0.12s, box-shadow 0.12s; }
 .agent-composer .box:focus-within { border-color: var(--z-border-focused); box-shadow: 0 0 0 3px color-mix(in srgb, var(--z-border-focused) 20%, transparent); }
@@ -189,6 +192,21 @@
 .agent-welcome .earlier .label { padding: 0 8px 4px; font-size: 12px; line-height: 16px; color: var(--text-3); }
 .agent-welcome .earlier button { height: 28px; padding: 0 8px; gap: 8px; justify-content: flex-start; font-weight: 400; }
 .agent-welcome .earlier .num { font-size: 12px; flex: none; }
+
+/* The shape of a conversation while it is read. */
+.chat-reading { display: flex; flex-direction: column; gap: 10px; padding: 4px 0; }
+.chat-reading i { height: 12px; border-radius: 6px; background: linear-gradient(90deg, var(--z-element-background) 0%, var(--z-element-hover) 50%, var(--z-element-background) 100%) 0 0 / 200% 100%; animation: chat-shine 1.6s linear infinite; }
+.chat-reading i:nth-child(1) { width: 62%; align-self: flex-end; height: 30px; border-radius: 12px 12px 4px 12px; }
+.chat-reading i:nth-child(2) { width: 88%; }
+.chat-reading i:nth-child(3) { width: 54%; }
+.chat-thought.notes.open { flex-wrap: wrap; }
+.chat-thought.notes.open .text { flex: 1 0 100%; padding: 4px 0 0 20px; }
+
+/* A narrow window: the panel lies over the code as a drawer, so the code keeps its width under it. */
+@media (max-width: 900px) {
+  .agent-panel { position: absolute; top: 0; right: 0; bottom: 0; z-index: 6; max-width: calc(100% - 48px); box-shadow: var(--shadow); }
+  .code-body { position: relative; }
+}
 
 /* What Switchyard sent the agent by itself: one quiet line, the text behind it. */
 .chat-thought.relayed { flex-wrap: wrap; }

@@ -1,7 +1,7 @@
 // The Code page: Switchyard as an editor. Open folders along the top, a panel on the left (files,
 // search, git, outline), the editor in the middle, problems below, a status bar at the bottom.
 // The editor is CodeMirror; languages, themes, icons and keys are Zed's (ui/zed).
-import { useEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
+import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { ListState } from "../../components/basics";
 import { Icon, type IconName } from "../../components/icons";
 import { dialogOpen, menuOpen, openMenu } from "../../components/overlay";
@@ -120,8 +120,9 @@ export function CodePage() {
     const startWidth = code.get().sideWidth;
     const handle = event.currentTarget;
     handle.setPointerCapture(event.pointerId);
+    handle.classList.add("dragging");
     const move = (moved: PointerEvent) => code.set({ sideWidth: Math.min(640, Math.max(180, startWidth + moved.clientX - startX)) });
-    const stop = () => { handle.removeEventListener("pointermove", move); handle.removeEventListener("pointerup", stop); };
+    const stop = () => { handle.classList.remove("dragging"); handle.removeEventListener("pointermove", move); handle.removeEventListener("pointerup", stop); };
     handle.addEventListener("pointermove", move);
     handle.addEventListener("pointerup", stop);
   };
@@ -132,10 +133,19 @@ export function CodePage() {
     const handle = event.currentTarget;
     const room = (handle.parentElement?.clientHeight ?? 800) - 120;
     handle.setPointerCapture(event.pointerId);
+    handle.classList.add("dragging");
     const move = (moved: PointerEvent) => code.set({ bottomHeight: Math.min(Math.max(120, room), Math.max(120, startHeight - (moved.clientY - startY))) });
-    const stop = () => { handle.removeEventListener("pointermove", move); handle.removeEventListener("pointerup", stop); };
+    const stop = () => { handle.classList.remove("dragging"); handle.removeEventListener("pointermove", move); handle.removeEventListener("pointerup", stop); };
     handle.addEventListener("pointermove", move);
     handle.addEventListener("pointerup", stop);
+  };
+
+  // The same edges by the keyboard: an arrow key moves one by 24 pixels.
+  const resizeKey = (what: "sideWidth" | "bottomHeight", least: number, most: number, more: string, less: string) => (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    const step = event.key === more ? 24 : event.key === less ? -24 : 0;
+    if (!step) return;
+    event.preventDefault();
+    code.set({ [what]: Math.min(most, Math.max(least, code.get()[what] + step)) });
   };
 
   return (
@@ -150,10 +160,10 @@ export function CodePage() {
                   onClick={() => { code.set({ side: side === id ? null : id }); if (side !== id) setFocusKey((key) => key + 1); }}><Icon name={icon} /></button>
               ))}
             </nav>
-            {side ? <div className="code-side-wrap" style={{ width: sideWidth }}><Side panel={side} focusKey={focusKey} /><div className="code-resize" role="separator" aria-orientation="vertical" aria-label="Resize the panel" onPointerDown={resize} /></div> : null}
+            {side ? <div className="code-side-wrap" style={{ width: sideWidth }}><Side panel={side} focusKey={focusKey} /><div className="code-resize" role="separator" aria-orientation="vertical" aria-label="Resize the panel" tabIndex={0} aria-valuenow={sideWidth} aria-valuemin={180} aria-valuemax={640} onPointerDown={resize} onKeyDown={resizeKey("sideWidth", 180, 640, "ArrowRight", "ArrowLeft")} /></div> : null}
             <div className="code-center" style={{ "--bottom-h": `${bottomHeight}px` } as CSSProperties}>
               <EditorArea />
-              {bottom ? <div className="code-resize row" role="separator" aria-orientation="horizontal" aria-label="Resize the bottom panel" onPointerDown={resizeBottom} /> : null}
+              {bottom ? <div className="code-resize row" role="separator" aria-orientation="horizontal" aria-label="Resize the bottom panel" tabIndex={0} aria-valuenow={bottomHeight} aria-valuemin={120} aria-valuemax={720} onPointerDown={resizeBottom} onKeyDown={resizeKey("bottomHeight", 120, 720, "ArrowUp", "ArrowDown")} /> : null}
               {bottom === "problems" ? <ProblemsPanel /> : null}
               <TerminalPanel />
             </div>
