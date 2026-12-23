@@ -58,6 +58,12 @@ function own(req: Request): boolean {
   return !site || site === "same-origin" || site === "none";
 }
 
+/** The content security policy of the app's windows (app/tauri.conf.json). */
+function appPolicy(): string {
+  const conf = JSON.parse(readFileSync(join(import.meta.dir, "..", "app", "tauri.conf.json"), "utf8")) as { app: { security: { csp: string } } };
+  return conf.app.security.csp;
+}
+
 const server = Bun.serve({
   hostname: "127.0.0.1",
   port,
@@ -116,7 +122,8 @@ const server = Bun.serve({
     }
     const path = normalize(join(root, name));
     if (!path.startsWith(root + sep) || !existsSync(path) || !statSync(path).isFile()) return new Response("not found", { status: 404 });
-    return new Response(Bun.file(path), { headers: { "cache-control": "no-store" } });
+    // A page is sent with the policy the app gives its windows, so what that policy forbids fails here as well.
+    return new Response(Bun.file(path), { headers: { "cache-control": "no-store", ...(name.endsWith(".html") ? { "content-security-policy": appPolicy() } : {}) } });
   },
 });
 console.log(`UI dev server on http://127.0.0.1:${server.port}`);
