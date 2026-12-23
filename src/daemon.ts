@@ -38,7 +38,7 @@ const MAX_WAIT_MS = 15 * 60_000;
 const MAX_LOG_BYTES = 2 * 1024 * 1024;
 const MAX_BODY_BYTES = 2 * 1024 * 1024;
 const FINISHED_STATES = new Set(["done", "failed", "cancelled", "interrupted"]);
-export const VERSION = "0.15.0";
+export const VERSION = "0.16.0";
 
 /** Keeps one previous log and starts a fresh one, so the log cannot grow without bound. */
 function rotateLog(): void {
@@ -826,7 +826,7 @@ function serve(): void {
           if (path === "/power/sleep/cancel" && post) return json({ cancelled: power.cancel() });
           if (path === "/power/relay" && post) return json(power.setRelay(body.url, body.secret));
           if (path === "/power/relay/test" && post) return json({ message: await power.testRelay() });
-          if (path === "/power/fix" && post) return json({ script: await power.fix() });
+          if (path === "/power/fix" && post) return json(await power.fix());
           // ---- end of sleep and wake ----
           // ---- Jarvis (voice) ----
           if (path === "/voice" && !post) return json(jarvis.status());

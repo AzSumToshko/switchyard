@@ -7,7 +7,22 @@
 async function fixWake(after) {
   const done = await attempt(() => bridge.post("/power/fix"));
   if (!done) return;
-  toast("Approve the prompt Windows shows. Then choose Check again.");
+  if (done.ready) {
+    toast("This computer can be woken already.");
+    after?.();
+    return;
+  }
+  toast("Approve the prompt Windows shows. This page updates when Windows has the change.");
+  // The script runs only after the prompt is approved, and changing the adapter takes a few
+  // seconds more, so Windows is asked again for a while until it says the computer can be woken.
+  for (let tries = 0; tries < 30; tries++) {
+    await new Promise((resolve) => setTimeout(resolve, 3000));
+    const info = await bridge.get("/power?fresh=1").catch(() => null);
+    if (info?.ready && !info.fix) {
+      toast("This computer can be woken from the phone now.");
+      break;
+    }
+  }
   after?.();
 }
 
@@ -25,15 +40,17 @@ function wakeHealthRow(row) {
   // Replaced in place, not wrapped, so the rows keep their dividing lines.
   let shown = row(null, "Wake from the phone", "Checking which network adapter can wake this computer…");
   const show = (next) => { shown.replaceWith(next); shown = next; };
-  bridge.get("/power").then((info) => {
+  // Only this row is drawn again after "Allow waking", so unsaved changes elsewhere on the page stay.
+  const load = (fresh) => bridge.get(fresh ? "/power?fresh=1" : "/power").then((info) => {
     const name = info.adapter ? `${info.adapter.name} (${info.adapter.mac})` : "";
     const good = info.ready && !info.problems.length;
     const text = good
       ? `${name} wakes this computer from sleep when the phone sends a magic packet. To wake it after a full shut down as well, turn on Wake on LAN in the BIOS and turn off fast startup in Windows.`
       : `${info.problems.join(" ")}${info.fix ? " Allowing it needs an administrator: Windows asks once." : ""}`;
     show(row(good ? true : info.adapter ? false : null, "Wake from the phone", text,
-      info.fix ? h("button", { class: "small", title: info.fix, onclick: () => fixWake(() => void renderSettings()) }, "Allow waking") : null));
+      info.fix ? h("button", { class: "small", title: info.fix, onclick: () => fixWake(() => void load(true)) }, "Allow waking") : null));
   }).catch(() => show(row(null, "Wake from the phone", "Could not find out. The background service may be older than this window.")));
+  load(false);
   return shown;
 }
 

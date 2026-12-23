@@ -1,5 +1,71 @@
 # Changelog
 
+## 0.16.0
+
+Switchyard becomes the orchestrator for every agent on the computer: it shows what each one
+waits on, stops anything from anywhere, keeps agents on one project out of each other's way, and
+gives them a browser and tools of their own. It also listens: Jarvis takes spoken commands in
+Bulgarian and English.
+
+### The map
+- Closed threads leave the map at once: Claude Code's own session files, Zed's closed threads
+  and archived Codex threads are read, not guessed from log times. Idle sessions leave after 10
+  minutes, and any agent can be dismissed by hand.
+- What an agent waits on is drawn as its own node, like a spawned agent: tool calls, background
+  commands, checks and reviews, each with a timer. Each can be stopped by itself.
+
+### Stop anything, from anywhere
+- Switchyard tasks, outside Claude and Codex sessions and single commands can be stopped from
+  the map, the phone, the CLI and the MCP tools. Stopping a task ends everything it started.
+- `switchyard ps`, `status`, `logs -f`, `wait`, `stop`, `report`, `open` and `shutdown`, all with
+  `--json` and exit codes scripts can tell apart. The MCP tools wait on several tasks at once
+  and can stop outside agents.
+
+### Reports
+- Every finished task gets a report: a summary, the diff, check and test results, screenshots of
+  what changed, and the full log, on its page, on the phone, and as one HTML file to share.
+
+### Terminal
+- "Open in terminal" resumes a Claude, Codex or Cursor session in a terminal inside Switchyard,
+  or forks it when the session is still open elsewhere.
+
+### Sleep and wake
+- Put the computer to sleep from the phone, the widget or the app (it asks first when work is
+  running). The Android app wakes it with Wake-on-LAN on the home network, or through a small
+  relay on another always-on machine when away. Settings > Health arms the network card.
+- The Android app is now 0.16.0.
+
+### Jarvis
+- An always-on voice assistant: Whisper large-v3-turbo on the GPU hears Bulgarian and English,
+  Claude Haiku answers, Piper speaks. It starts, lists and stops tasks, reports usage and puts
+  the computer to sleep. Off until turned on in Settings > Voice.
+
+### Agents that know about each other
+- Agents on the same project see each other, claim the files they are about to change, and
+  message each other. Hooks for Claude Code, Codex and Cursor warn, ask or block before an edit
+  to a file another agent holds (`switchyard coord install`).
+
+### Tools for agents
+- A `switchyard-tools` MCP server replaces the Playwright MCP: a browser per agent driven over
+  the DevTools protocol, compact page snapshots (about a tenth of Playwright's size), clicking by
+  visible text, page checks, screenshots at several sizes, visual diffs, accessibility checks,
+  dev servers, HTTP requests, and questions to you that also reach the phone
+  (`switchyard tools install`).
+
+### Versions and models
+- A Versions page shows the installed and latest Claude Code, Codex and Cursor CLIs and agent
+  adapters, and updates them when nothing is running. New models, such as Opus 5.6, are found
+  from the adapters themselves.
+
+### Usage
+- Usage refreshes every 30 seconds, and Claude's bars follow local use between readings instead
+  of freezing while the provider asks Switchyard to wait. Estimated values are marked.
+
+### Fixes
+- Tests no longer leave thousands of temporary folders behind.
+- `switchyard tools install --help` printed nothing and installed instead; a flag a command does
+  not know now stops it.
+
 ## 0.15.0
 
 Switchyard becomes the remote control for your agents: everything can be done from the phone,
