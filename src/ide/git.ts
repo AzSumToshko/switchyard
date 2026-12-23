@@ -40,7 +40,9 @@ async function git(cwd: string, args: string[], options: { env?: Record<string, 
     const child = Bun.spawn(["git", "-C", cwd, ...args], {
       stdout: "pipe", stderr: "pipe", stdin: options.input === undefined ? "ignore" : "pipe", windowsHide: true,
       // Never a prompt in a window nobody sees: a command that needs a password fails and says so.
-      env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never", ...options.env },
+      // Nor a write nobody asked for: reading the status may not refresh the index file, which the watcher would
+      // report as a change in git and the interface would answer by reading the status again.
+      env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never", GIT_OPTIONAL_LOCKS: "0", ...options.env },
     });
     if (options.input !== undefined && child.stdin) {
       child.stdin.write(options.input);

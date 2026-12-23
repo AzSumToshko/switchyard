@@ -8,6 +8,7 @@ import { bridge } from "../../lib/bridge";
 import { activityLabel, agentName, baseName, formatAgo, formatTokens, isActive, statusMeta, taskElapsed, taskModel } from "../../lib/format";
 import { useNow } from "../../lib/store";
 import type { AnyTask } from "../../lib/types";
+import { openTaskInEditor } from "../code/reveal";
 import { app, closeInspector, openFolder, refreshDetail, selectedTask, useApp, type InspectorTab } from "../state";
 import { TerminalButton } from "../terminal-open";
 import { effortName, openReview, taskMenu } from "./actions";
@@ -111,6 +112,7 @@ function Head({ task }: { task: AnyTask }) {
         <span className="grow" />
         {task.compareId ? <button className="small" onClick={() => openCompare(task)}><Icon name="columns" size={14} />Compare</button> : null}
         {!active && task.status === "done" ? <button className="small" onClick={() => openReview(task)}><Icon name="review" size={14} />Review</button> : null}
+        <IconButton icon="braces" label="Open in the editor: its folder, its conversation and the files it changed" onClick={() => void openTaskInEditor(task)} />
         <TerminalButton task={task} />
         <IconButton icon="more" label="More actions" onClick={(event) => taskMenu(task, event.currentTarget)} />
         <IconButton icon="x" label="Close (Esc)" onClick={closeInspector} />

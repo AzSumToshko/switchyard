@@ -91,8 +91,25 @@ file changed since it was read, for the same reason.
   into a library outside the open folders opens that file read-only.
 - **Outline** of the open file, **problems** panel, a status bar with the branch, problems,
   servers, the cursor, line endings, encoding and language.
-- **Agents.** "New task here" starts a task in the open project with the file or the selection
-  in the request; the status bar shows the agents working in the project.
+- **Agent panel** (Ctrl+Shift+/, or the Agent button). A conversation with an agent beside the
+  code. Each conversation is an ordinary Switchyard task: it is on the Tasks page and the Map
+  the moment it starts, and can be steered, paused, stopped or answered from any of the three.
+  The panel shows what the agent does as it happens: its thinking, each tool it runs with a
+  spinner that turns into a check mark, its plan with the step it is on, the project's check
+  running and its result, the review by a second agent and the findings sent back, the agents
+  it started and how far they are, and its questions and permission requests as cards answered
+  in place. The agent edits the open folder directly, so its changes appear in the open files;
+  the panel lists the files it changed with Keep and Undo for each. Auto picks the agent; a
+  picker sets the agent, model and effort. The open file or the selection goes along with a
+  message unless the chip is switched off. With Review on, each turn that changed files is
+  checked and reviewed before it is shown as ready; nothing is committed.
+- **Agents in the editor.** A file an agent is working on carries that agent's mark in the tree
+  and on its tab; a folder with such a file carries a dot. The status bar lists the agents
+  working in the project. A click on any of them opens its conversation in the panel.
+- **From a task to the code.** "Open in the editor" on a task (Tasks page, Map, the task's
+  menu) opens its folder, its conversation and, from the list of changes, the file. An agent
+  can ask for the same with its `open_for_user` tool: the file, or its changes side by side,
+  opens in a preview tab without taking the keyboard, and a notice says who asked.
 
 Shortcuts are Zed's defaults for Windows. Two differ: Ctrl+N stays "new task" (New file is in
 the command palette and the tree), and Ctrl+` opens a terminal window in the folder.
@@ -114,7 +131,7 @@ the command palette and the tree), and Ctrl+` opens a terminal window in the fol
 | Remote development (SSH, WSL, dev containers) | not yet |
 | Extensions and their store, theme and icon extensions, snippets | reads the languages of installed Zed extensions only |
 | Vim and Helix modes, a keymap file of your own, a settings file | Zed's default keys; a few settings as commands |
-| Edit predictions, inline assistant, agent panel | Switchyard's own tasks and agents instead |
+| Edit predictions, inline assistant | not yet; the agent panel is Switchyard's own, with its tasks and agents |
 | Markdown preview, minimap, sticky scroll, navigation history | not yet |
 | The Code page on the phone | not yet |
 

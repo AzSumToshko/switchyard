@@ -4,6 +4,7 @@ import { attempt, confirmAction, copyText, toast, type MenuItem } from "../../co
 import { bridge } from "../../lib/bridge";
 import { agentName, isActive, resumeCommand } from "../../lib/format";
 import type { LiveAgent, Wait } from "../../lib/types";
+import { openFolderInEditor, openTaskInEditor } from "../code/reveal";
 import { navigate, setView } from "../navigate";
 import { app } from "../state";
 import { openNewTask } from "../tasks/NewTask";
@@ -32,6 +33,7 @@ export function nodeActions(node: MapNode): MapActionEntry[] {
     if (node.state === "limited") out.push({ label: "Continue", icon: "play", primary: true, quick: true, hint: "Picks the work up where the limit stopped it. If the limit has not reset yet, it waits and starts by itself.", run: () => mapPost(`/tasks/${task.id}/resume`, {}, "It will continue") });
     if (node.pendingWork) out.push({ label: "Review and apply", icon: "check", primary: true, quick: true, run: () => navigate(`task:${task.id}`) });
     out.push({ label: "Open the task", icon: "arrowRight", run: () => navigate(`task:${task.id}`) });
+    out.push({ label: "Open in the editor", icon: "braces", hint: "Its folder, its conversation and the files it changed, on the Code page.", run: () => void openTaskInEditor(task) });
     if (task.status === "paused") out.push({ label: "Resume", icon: "play", primary: true, quick: true, run: () => mapPost(`/tasks/${task.id}/unpause`, {}, "Resumed") });
     else if (isActive(task)) out.push({ label: "Pause", icon: "pause", quick: true, hint: "Stops after the step it is on and keeps its session, to resume later.", run: () => mapPost(`/tasks/${task.id}/pause`, {}, "Paused") });
     if (isActive(task)) out.push({ label: "Stop", icon: "stop", danger: true, quick: true, run: () => confirmAction("Stop this task?", task.title, "Stop task", () => mapPost(`/tasks/${task.id}/cancel`, {}, "Stopping")) });
@@ -63,6 +65,7 @@ export function nodeActions(node: MapNode): MapActionEntry[] {
   if (folder) {
     const path = folder;
     out.push("-");
+    if (!task) out.push({ label: "Open in the editor", icon: "braces", hint: "Opens this folder on the Code page, beside the ones already open.", run: () => void openFolderInEditor(path) });
     out.push({ label: "Open in Zed", icon: "open", run: () => void bridge.invoke("open_in_editor", { path }).catch(() => {}) });
     out.push({ label: "Open the folder", icon: "folder", run: () => void bridge.invoke("open_folder", { path }).catch(() => {}) });
   }
@@ -129,6 +132,7 @@ export function projectActions(project: ShownProject): MapActionEntry[] {
   };
   return [
     { label: "New task here", icon: "plus", quick: true, run: () => openNewTask({ cwd: project.path }) },
+    { label: "Open in the editor", icon: "braces", run: () => void openFolderInEditor(project.path) },
     { label: running.length ? `Stop all ${running.length} here` : "Nothing to stop here", icon: "stop", danger: true, disabled: !running.length, run: () => confirmAction(`Stop everything in ${project.name}?`, `${running.length} ${running.length === 1 ? "task" : "tasks"} Switchyard started. Agents started elsewhere are not touched.`, "Stop them", async () => { for (const node of running) if (node.task) await mapPost(`/tasks/${node.task.id}/cancel`, {}); toast("Stopping"); }) },
     "-",
     { label: collapsed ? "Show its agents" : "Hide its agents", icon: collapsed ? "chevronDown" : "chevronRight", quick: true, run: () => {

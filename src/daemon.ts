@@ -353,7 +353,11 @@ function serve(): void {
   // ---- end toolchain ----
   // ---- toolbox (src/toolbox): every agent's own browser, dev servers and small tools ----
   // After the plans and the reports: it too listens for tasks ending, to stop what they started.
-  const toolbox = new Toolbox(hub, { notify: (title, body) => void alerts.add("agent", title, body), log: (message) => console.error(`[${stamp()}] ${message}`) });
+  const toolbox = new Toolbox(hub, {
+    notify: (title, body) => void alerts.add("agent", title, body), log: (message) => console.error(`[${stamp()}] ${message}`),
+    // The editor's service is made further down; by the time an agent calls a tool it is there.
+    showInEditor: (request) => ide.show(request),
+  });
   // ---- end toolbox ----
   const watch = new LiveWatch(alerts, () => hub.getConfig().notify_outside);
   // ---- coordination between agents (src/coord.ts) ----

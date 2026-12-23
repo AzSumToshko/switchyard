@@ -405,6 +405,7 @@ export const TOOLS: ToolDef[] = [
     schema: {
       target: z.string().describe("An http(s) address, or a file or folder path."),
       line: z.number().int().optional().describe("For a file: the line to go to."),
+      changes: z.boolean().optional().describe("For a file open in Switchyard's editor: show what changed in it since the last commit, side by side, instead of the file."),
       with: z.enum(["default", "editor", "browser", "folder"]).optional().describe("editor (default for files), default (the program for that file type), folder (show it in the file manager)."),
     },
     run: (box, caller, args) => box.openFor(caller, args),

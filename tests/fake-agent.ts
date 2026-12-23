@@ -23,6 +23,7 @@
 //                                            the worker's own scoped token, as its Switchyard tools do, and say the answer
 //   FAKE question <question|answer|...>      put a question to the user with the ask_user tool, wait for the answer
 //                                            and say it
+//   FAKE show <path> [line]                  show the user that file with the open_for_user tool, and say the answer
 //   FAKE echo-prompt                         say the whole prompt it was given (the brief included)
 // A review brief is answered with a verdict: NEEDS CHANGES while a file named NEEDS_FIX exists
 // in the folder, READY otherwise. A message that passes on review findings removes NEEDS_FIX,
@@ -131,6 +132,16 @@ async function prompt(sessionId: string, text: string): Promise<string> {
         method: "POST",
         headers: { "x-switchyard-token": env.SWITCHYARD_TOKEN ?? "", "x-switchyard-scope": env.SWITCHYARD_SCOPE ?? "", "content-type": "application/json" },
         body: JSON.stringify({ args: { question, options, free_text: true, wait_seconds: 120 } }),
+      }).catch((err) => new Response(JSON.stringify({ error: String(err) }), { status: 599 }));
+      const answer = (await res.json().catch(() => ({}))) as { text?: string; error?: string };
+      say(sessionId, `${answer.text ?? answer.error ?? res.status}\n`);
+    } else if (verb === "show") {
+      const [target = "", line] = rest.split(/\s+/);
+      const env = session.env ?? {};
+      const res = await fetch(`http://127.0.0.1:${env.SWITCHYARD_PORT}/tools/call/open_for_user`, {
+        method: "POST",
+        headers: { "x-switchyard-token": env.SWITCHYARD_TOKEN ?? "", "x-switchyard-scope": env.SWITCHYARD_SCOPE ?? "", "content-type": "application/json" },
+        body: JSON.stringify({ args: { target, ...(line === "changes" ? { changes: true } : line ? { line: Number(line) } : {}) } }),
       }).catch((err) => new Response(JSON.stringify({ error: String(err) }), { status: 599 }));
       const answer = (await res.json().catch(() => ({}))) as { text?: string; error?: string };
       say(sessionId, `${answer.text ?? answer.error ?? res.status}\n`);

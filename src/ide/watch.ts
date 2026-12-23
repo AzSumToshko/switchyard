@@ -6,9 +6,14 @@ import { EXCLUDED } from "./files";
 
 export interface IdeEvent {
   seq: number;
-  /** "fs": files changed. "git": the repository's own state did (a commit, a branch, the index). "roots": the open folders changed. */
-  type: "fs" | "git" | "roots";
+  /**
+   * "fs": files changed. "git": the repository's own state did (a commit, a branch, the index).
+   * "roots": the open folders changed. "show": an agent asks the editor to show the user a file.
+   */
+  type: "fs" | "git" | "roots" | "show";
   root?: string;
+  /** For "show": the file, the line to go to, whether to show its changes, who asks and when. */
+  show?: { path: string; line?: number; changes?: boolean; from: string; taskId?: string; at: number };
   /** Changed paths with "/" between folders, relative to `root`. Missing when too many changed at once: look at everything again. */
   paths?: string[];
 }
@@ -80,6 +85,18 @@ export class Watcher {
     if (batch.git) this.push({ type: "git", root });
   }
 
+  /** When the editor last asked for news. An editor that is open asks again within seconds. */
+  private askedAt = 0;
+  /** Whether an editor is there to hear an event. */
+  heard(): boolean {
+    return Date.now() - this.askedAt < 45_000;
+  }
+
+  /** Tells the editor something that did not come from the files themselves. */
+  announce(event: Omit<IdeEvent, "seq">): void {
+    this.push(event);
+  }
+
   private push(event: Omit<IdeEvent, "seq">): void {
     this.events.push({ seq: ++this.seq, ...event });
     if (this.events.length > KEEP) this.events.splice(0, this.events.length - KEEP);
@@ -92,6 +109,7 @@ export class Watcher {
    * the caller is too far behind (or the daemon restarted) to be told what it missed.
    */
   async since(after: number, waitMs: number): Promise<{ next: number; events: IdeEvent[]; reset?: true }> {
+    this.askedAt = Date.now();
     if (after > this.seq || (this.events.length && after < this.events[0]!.seq - 1)) return { next: this.seq, events: [], reset: true };
     if (after === this.seq && waitMs > 0) {
       await new Promise<void>((done) => {

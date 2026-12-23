@@ -5,9 +5,11 @@ import { EditorView } from "@codemirror/view";
 import { attempt, confirmAction, openDialog, toast } from "../../components/overlay";
 import { useEffect } from "react";
 import { bridge, inApp } from "../../lib/bridge";
+import { agentName } from "../../lib/format";
 import { openNewTask } from "../tasks/NewTask";
+import { app } from "../state";
 import { openShellHere } from "../terminal-open";
-import { fileName, ide, joinPath, parentOf, pathKey, relativeTo, type WorkspaceView } from "./api";
+import { fileName, ide, joinPath, parentOf, pathKey, relativeTo, type IdeEvent, type WorkspaceView } from "./api";
 import { allBuffers, bufferFor, dropBuffer, ensureBuffer, hooks, refreshOriginal, reloadBuffer, saveBuffer, attachServer } from "./buffers";
 import { setFileOpener, stopServers, stopServersIn } from "./lsp";
 import { activePane, activeTab, code, diffTabId, fileTabId, findFileTab, markOf, paneById, rootFor, setPanes, type Pane, type Tab } from "./state";
@@ -371,6 +373,7 @@ export function startEvents(): void {
         let all = false;
         for (const event of answer.events) {
           if (event.type === "roots") { await loadWorkspace(); all = true; continue; }
+          if (event.type === "show") { if (event.show) showForAgent(event.show); continue; }
           if (!event.root) continue;
           if (event.type === "git") {
             refreshGitSoon(event.root);
@@ -395,6 +398,23 @@ export function startEvents(): void {
       }
     }
   })();
+}
+
+/**
+ * An agent asked to show the user a file (its open_for_user tool). It opens in a tab without
+ * taking the keyboard, and a line says who put it there. The page is not switched: whoever is
+ * reading something else is told where to look.
+ */
+function showForAgent(show: NonNullable<IdeEvent["show"]>): void {
+  // The list of events is read from its start when the page opens: what was asked before then is old news.
+  if (Date.now() - show.at > 20_000) return;
+  if (show.changes) openDiff(show.path, false);
+  else void openFile(show.path, { line: show.line, preview: true, focus: false });
+  const what = `${fileName(show.path)}${show.line && !show.changes ? `:${show.line}` : ""}`;
+  // A task is named by its agent ("Claude opened…"); an agent started elsewhere by the label the daemon gave it.
+  const task = show.taskId ? app.get().tasks.find((candidate) => candidate.id === show.taskId) : undefined;
+  const who = task ? agentName(task.agent) : show.from;
+  toast(`${who} ${show.changes ? `shows you the changes in ${what}` : `opened ${what}`}${app.get().view === "code" ? "" : " on the Code page"}`);
 }
 
 /** The tabs remembered from last time are read, the one on screen first. */

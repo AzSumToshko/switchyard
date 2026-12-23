@@ -193,3 +193,12 @@
 /* What Switchyard sent the agent by itself: one quiet line, the text behind it. */
 .chat-thought.relayed { flex-wrap: wrap; }
 .chat-thought.relayed .text { flex: 1 0 100%; padding: 4px 0 0 20px; }
+
+/* ---------- an agent on a file: its mark in the tree and on the tab, breathing while it works ---------- */
+.agent-on { display: inline-flex; flex: none; margin-left: auto; animation: breathe 1.6s ease-in-out infinite; }
+.agent-on.link { cursor: pointer; }
+.agent-on .mark.letter { font-size: 8px; }
+.code .tree-row .agent-on + .unsaved, .code .tree-row .agent-on + .git-letter, .code .tree-row .agent-on + .git-dot { margin-left: 4px; }
+.code-tab .agent-on { margin-left: 2px; }
+.agent-dot { width: 6px; height: 6px; flex: none; margin-left: auto; border-radius: 50%; background: var(--text-2); animation: breathe 1.6s ease-in-out infinite; }
+.code .tree-row .agent-dot + .git-dot { margin-left: 4px; }

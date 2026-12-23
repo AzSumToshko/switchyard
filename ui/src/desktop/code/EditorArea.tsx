@@ -11,6 +11,7 @@ import { fileName, ide, pathKey, relativeTo } from "./api";
 import { bufferFor, ensureBuffer, reloadBuffer, saveBuffer, type Buffer } from "./buffers";
 import { keysFor } from "./commands";
 import { FileIcon } from "./FileIcon";
+import { AgentOn, usePresence } from "./presence";
 import { highlighting } from "./highlight";
 import { languageForPath } from "./languages";
 import { isDark } from "../../lib/themed";
@@ -23,6 +24,7 @@ const DRAG = "application/x-switchyard-tab";
 
 function TabBar({ pane, lone }: { pane: Pane; lone: boolean }) {
   const marks = useCode((s) => s.marks);
+  const presence = usePresence();
   const [over, setOver] = useState<string | null>(null);
   const strip = useRef<HTMLDivElement>(null);
   useEffect(() => { strip.current?.querySelector(".code-tab.on")?.scrollIntoView({ block: "nearest", inline: "nearest" }); }, [pane.active]);
@@ -63,6 +65,7 @@ function TabBar({ pane, lone }: { pane: Pane; lone: boolean }) {
             onContextMenu={(event) => { event.preventDefault(); menu(tab, event.currentTarget); }}>
             {tab.kind === "diff" ? <Icon name="branch" /> : <FileIcon path={tab.path} />}
             <span className="truncate">{tab.kind === "diff" ? `${name} (${tab.staged ? "staged" : "changes"})` : name}</span>
+            {tab.kind === "file" && presence.files.get(pathKey(tab.path)) ? <AgentOn here={presence.files.get(pathKey(tab.path))!} /> : null}
             <button className="tab-close" tabIndex={-1} aria-label={`Close ${name}`} title={mark?.dirty ? "Not saved. Close" : "Close"} onClick={(event) => { event.stopPropagation(); void closeTab(pane.id, tab.id); }}>
               {mark?.dirty ? <span className="unsaved" /> : null}<Icon name="x" />
             </button>
@@ -157,43 +160,56 @@ function DiffView({ tab }: { tab: Tab }) {
   const [state, setState] = useState<{ error?: string; empty?: boolean; labels?: [string, string] }>({});
   const againstDisk = diskCompare.has(pathKey(tab.path)) && !tab.staged;
 
+  // What is on screen. A reading that finds the same two texts leaves the view, and where it is scrolled, alone.
+  const shown = useRef<{ merge: MergeView; before: string; after: string } | null>(null);
+  // One reading at a time. A change that arrives during one asks for another after it: stopping the reading in
+  // flight instead would leave the tab empty for as long as git keeps reporting changes.
+  const work = useRef({ running: false, again: false, gone: false });
+
   useEffect(() => {
-    let gone = false;
-    let merge: MergeView | null = null;
-    void (async () => {
-      try {
-        let before: string;
-        let after: string;
-        let labels: [string, string];
-        const open = bufferFor(tab.path)?.view?.state.doc.toString();
-        if (againstDisk) {
-          const disk = await ide.read(tab.path);
-          before = disk.kind === "text" ? disk.text : "";
-          after = open ?? "";
-          labels = ["On disk", "In the editor"];
-        } else {
-          const versions = await ide.gitVersions(tab.path);
-          if (tab.staged) { before = versions.head ?? ""; after = versions.index ?? ""; labels = ["Last commit", "Staged"]; }
-          else {
-            before = versions.index ?? versions.head ?? "";
-            if (open !== undefined) after = open;
-            else { const disk = await ide.read(tab.path).catch(() => null); after = disk?.kind === "text" ? disk.text : ""; }
-            labels = [versions.index !== null ? "Staged or last commit" : "Not in git yet", "Working file"];
-          }
-        }
-        if (gone || !host.current) return;
-        const language = languageForPath(tab.path);
-        const loaded = language ? await loadLanguage(language) : null;
-        if (gone || !host.current) return;
-        const shared = [lineNumbers(), EditorState.readOnly.of(true), EditorView.editable.of(false), EditorView.darkTheme.of(isDark()), loaded ? highlighting(loaded) : []];
-        host.current.textContent = "";
-        merge = new MergeView({ a: { doc: before, extensions: shared }, b: { doc: after, extensions: shared }, parent: host.current, gutter: true, highlightChanges: true, collapseUnchanged: { margin: 3, minSize: 6 } });
-        setState({ labels, empty: before === after });
-      } catch (err) {
-        if (!gone) setState({ error: String((err as Error)?.message ?? err) });
+    const job = work.current;
+    job.gone = false;
+    return () => { job.gone = true; shown.current?.merge.destroy(); shown.current = null; };
+  }, []);
+
+  useEffect(() => {
+    const job = work.current;
+    if (job.running) { job.again = true; return; }
+    job.running = true;
+    const read = async (): Promise<{ before: string; after: string; labels: [string, string] }> => {
+      const open = bufferFor(tab.path)?.view?.state.doc.toString();
+      if (diskCompare.has(pathKey(tab.path)) && !tab.staged) {
+        const disk = await ide.read(tab.path);
+        return { before: disk.kind === "text" ? disk.text : "", after: open ?? "", labels: ["On disk", "In the editor"] };
       }
+      const versions = await ide.gitVersions(tab.path);
+      if (tab.staged) return { before: versions.head ?? "", after: versions.index ?? "", labels: ["Last commit", "Staged"] };
+      let after = open;
+      if (after === undefined) { const disk = await ide.read(tab.path).catch(() => null); after = disk?.kind === "text" ? disk.text : ""; }
+      return { before: versions.index ?? versions.head ?? "", after, labels: [versions.index !== null ? "Staged or last commit" : "Not in git yet", "Working file"] };
+    };
+    void (async () => {
+      do {
+        job.again = false;
+        try {
+          const { before, after, labels } = await read();
+          const language = languageForPath(tab.path);
+          const loaded = language ? await loadLanguage(language).catch(() => null) : null;
+          if (job.gone || !host.current) break;
+          if (!shown.current || shown.current.before !== before || shown.current.after !== after) {
+            shown.current?.merge.destroy();
+            const shared = [lineNumbers(), EditorState.readOnly.of(true), EditorView.editable.of(false), EditorView.darkTheme.of(isDark()), loaded ? highlighting(loaded) : []];
+            host.current.textContent = "";
+            const merge = new MergeView({ a: { doc: before, extensions: shared }, b: { doc: after, extensions: shared }, parent: host.current, gutter: true, highlightChanges: true, collapseUnchanged: { margin: 3, minSize: 6 } });
+            shown.current = { merge, before, after };
+          }
+          setState({ labels, empty: before === after });
+        } catch (err) {
+          if (!job.gone) setState({ error: String((err as Error)?.message ?? err) });
+        }
+      } while (job.again && !job.gone);
+      job.running = false;
     })();
-    return () => { gone = true; merge?.destroy(); };
   }, [tab.path, tab.staged, status, againstDisk]);
 
   const rel = root ? (relativeTo(root.path, tab.path) ?? tab.path) : tab.path;

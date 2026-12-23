@@ -26,6 +26,8 @@ export interface IdeRequest {
 
 /** How long a request that waits for news (events, a language server's messages) may be held. The app gives up on a call after 30 seconds. */
 const MAX_WAIT_MS = 20_000;
+/** How many files one agent may put in front of the user in a minute. */
+const MAX_SHOWN_A_MINUTE = 6;
 
 export class IdeService {
   readonly workspace: Workspace;
@@ -47,6 +49,32 @@ export class IdeService {
     this.languages = new ExtensionLanguages(options.extensionsDir);
     this.watcher.onChange = (root) => this.finder.changed(root);
     this.watcher.sync(this.workspace.paths());
+  }
+
+  /** When each caller last had a file shown, so one agent cannot fill the editor with tabs. */
+  private shown = new Map<string, number[]>();
+
+  /**
+   * An agent asks to show the user a file in the editor (the open_for_user tool). Taken only when
+   * an editor is open to hear it and the file is inside a folder open in it; the caller then
+   * falls back to the editor installed on the computer. Nothing is read or returned: the agent
+   * learns only that the file was shown.
+   */
+  show(request: { path: string; line?: number; changes?: boolean; from: string; key: string; taskId?: string }): boolean {
+    if (!this.watcher.heard()) return false;
+    let at: { root: string; path: string };
+    try {
+      at = this.workspace.resolve(request.path);
+    } catch {
+      return false;
+    }
+    const now = Date.now();
+    const recent = (this.shown.get(request.key) ?? []).filter((time) => now - time < 60_000);
+    if (recent.length >= MAX_SHOWN_A_MINUTE) throw new IdeError("You have shown the user several files in the last minute. Tell them about the rest in your answer.", 429);
+    this.shown.set(request.key, [...recent, now]);
+    const line = Number.isInteger(request.line) && request.line! > 0 ? request.line : undefined;
+    this.watcher.announce({ type: "show", root: at.root, show: { path: at.path, ...(line ? { line } : {}), ...(request.changes ? { changes: true } : {}), from: request.from.slice(0, 120), ...(request.taskId ? { taskId: request.taskId } : {}), at: now } });
+    return true;
   }
 
   private view() {

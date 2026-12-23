@@ -11,6 +11,7 @@ import { openShellHere } from "../terminal-open";
 import { fileName, ide, joinPath, parentOf, pathKey, relativeTo, type Entry, type GitStatus, type Root } from "./api";
 import { renameBuffer } from "./buffers";
 import { FileIcon } from "./FileIcon";
+import { AgentOn, usePresence } from "./presence";
 import { activeTab, code, findFileTab, useCode } from "./state";
 import { closeFolder, closeTab, openFile, pickFolder } from "./workbench";
 
@@ -238,6 +239,7 @@ export function Explorer() {
 
   const rows = useMemo(() => rowsOf(roots, state, showIgnored), [roots, state, showIgnored]);
   const marks = useMemo(() => gitMarks(git), [git]);
+  const presence = usePresence();
 
   const move = (event: KeyboardEvent<HTMLDivElement>) => {
     if ((event.target as HTMLElement).tagName === "INPUT") return;
@@ -280,6 +282,9 @@ export function Explorer() {
         const key = pathKey(row.path);
         const open = row.kind === "dir" && (state.expanded[key] ?? Boolean(row.isRoot));
         const mark = marks.get(key);
+        // The agent working on this file now, or (for a folder) that one is working somewhere inside.
+        const agentHere = row.kind === "file" ? presence.files.get(key) : undefined;
+        const agentInside = row.kind === "dir" && !row.isRoot && presence.folders.has(key);
         const selected = state.selected !== null && pathKey(state.selected) === key;
         const classes = ["tree-row", row.isRoot ? "root" : "", selected ? "selected" : "", activePath && pathKey(activePath) === key ? "active" : "", row.ignored ? "ignored" : "", mark ? `git-${mark}` : ""].filter(Boolean).join(" ");
         if (row.input && row.input.kind !== "rename") {
@@ -292,6 +297,7 @@ export function Explorer() {
             <span className="twist">{row.kind === "dir" ? <Icon name={open ? "chevronDown" : "chevronRight"} /> : null}</span>
             <FileIcon path={row.path} kind={row.kind} open={open} />
             {row.input ? <NameInput row={row} /> : <span className="name truncate">{row.name}</span>}
+            {!row.input && agentHere ? <AgentOn here={agentHere} /> : !row.input && agentInside ? <span className="agent-dot" title="An agent is working in this folder" /> : null}
             {!row.input && row.kind === "file" && dirty[key]?.dirty ? <span className="unsaved" title="Not saved" /> : null}
             {!row.input && mark && (row.kind === "file" ? <span className="git-letter" title={mark}>{LETTER[mark] ?? ""}</span> : <span className="git-dot" title="Has changes" />)}
           </div>

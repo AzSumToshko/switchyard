@@ -6,7 +6,10 @@ import { Icon } from "../../components/icons";
 import { attempt } from "../../components/overlay";
 import { bridge } from "../../lib/bridge";
 import { agentName, baseName, formatAgo, formatClock, formatDuration, formatTokens, isActive } from "../../lib/format";
+import { pressKey } from "../../lib/keys";
 import type { LiveAgent, TaskDetail } from "../../lib/types";
+import { openFolderInEditor, openTaskInEditor } from "../code/reveal";
+import { openFile } from "../code/workbench";
 import { canStopOutside, mapPost, nodeActions, stoppableWait, waitActions, type MapAction } from "./actions";
 import { SinceClock } from "./cards";
 import { BUSY, MAP_STATE, SOURCE, mapState, shortFile, waitKind, type MapNode } from "./model";
@@ -95,6 +98,11 @@ function PanelFrame({ node, now }: { node: MapNode; now: number }) {
   const branch = agent?.branch ?? task?.worktree?.branch;
   const source = SOURCE[node.source];
   const actions = nodeActions(node).filter((action): action is MapAction => action !== "-").slice(0, 5);
+  /** One of the files it edited, shown in the editor: with its task when there is one, else in its folder. */
+  const showFile = (file: string) => {
+    if (task) void openTaskInEditor(task, file);
+    else if (folder) void openFolderInEditor(folder).then(() => openFile(/^([a-zA-Z]:[\\/]|[\\/])/.test(file) ? file : `${folder}\\${file}`, { preview: true }));
+  };
   return (
     <>
       <div className="map-panel-head">
@@ -132,7 +140,7 @@ function PanelFrame({ node, now }: { node: MapNode; now: number }) {
             </div>
           </>
         ) : null}
-        {node.files.length ? <><h3>Files it edited</h3><div className="map-files">{node.files.slice(-12).map((file, index) => <div key={index} className="mono truncate" title={file}>{shortFile(file)}</div>)}</div></> : null}
+        {node.files.length ? <><h3>Files it edited</h3><div className="map-files">{node.files.slice(-12).map((file, index) => <div key={index} className="mono truncate link" role="button" tabIndex={0} title={`Open ${file} in the editor`} onClick={() => showFile(file)} onKeyDown={pressKey(() => showFile(file))}>{shortFile(file)}</div>)}</div></> : null}
         {steps.length ? <><h3>Latest steps</h3><div className="map-steps">{steps.map((entry, index) => <div key={index} className={`map-step ${entry.type}`}><span className="faint num">{formatClock(entry.t)}</span><span className="truncate" title={entry.text}>{entry.text}</span></div>)}</div></> : null}
         {full?.output && task && !isActive(task) ? <><h3>Answer</h3><div className="map-asked selectable">{full.output.length > 1200 ? `${full.output.slice(0, 1200)}…` : full.output}</div></> : null}
         {agent ? <p className="help">{outsideHelp(agent)}</p> : null}

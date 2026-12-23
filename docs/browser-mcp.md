@@ -61,7 +61,7 @@ Toolbox:
 | `notify_user` | A notification on the computer and the phone |
 | `ask_user` | A question with buttons, shown in the app; waits for the answer |
 | `clipboard` | Read or write the user's clipboard |
-| `open_for_user` | Open an address, a file at a line, or a folder on the user's screen |
+| `open_for_user` | Open an address, a file at a line, a file's changes, or a folder on the user's screen. A file of a folder open on the Code page opens there; otherwise in Zed, VS Code or Cursor |
 
 `switchyard tools mcp --only browser` (or `--only toolbox`) serves one half.
 

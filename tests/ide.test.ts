@@ -267,6 +267,39 @@ describe("news of what changed", () => {
   });
 });
 
+describe("a file an agent asks to show", () => {
+  const ask = { from: "A task", key: "task-1", taskId: "t1" };
+
+  test("it reaches an editor that is listening, for a file in an open folder only", async () => {
+    const folder = project({ "src/app.ts": "export const a = 1;\n" });
+    const other = project({ "secret.txt": "x" });
+    const { ide, get } = service(folder);
+    // Nobody has asked for news yet: there is no editor to show it in, and the caller falls back to another one.
+    expect(ide.show({ ...ask, path: join(folder, "src", "app.ts") })).toBe(false);
+    const { next } = await get("/events", { after: 0, wait: 0 });
+    expect(ide.show({ ...ask, path: join(folder, "src", "app.ts"), line: 1 })).toBe(true);
+    // A file outside every open folder is not the editor's to show, and neither is a path that climbs out of one.
+    expect(ide.show({ ...ask, path: join(other, "secret.txt") })).toBe(false);
+    expect(ide.show({ ...ask, path: join(folder, "..", "elsewhere.txt") })).toBe(false);
+    const news = await get("/events", { after: next, wait: 0 });
+    const shows = news.events.filter((event: { type: string }) => event.type === "show");
+    expect(shows.length).toBe(1);
+    expect(shows[0].show).toMatchObject({ line: 1, from: "A task", taskId: "t1" });
+    expect(shows[0].show.path.toLowerCase()).toBe(join(folder, "src", "app.ts").toLowerCase());
+    expect(shows[0].show.changes).toBeUndefined();
+  });
+
+  test("one agent cannot fill the editor with tabs", async () => {
+    const folder = project({ "a.txt": "a" });
+    const { ide, get } = service(folder);
+    await get("/events", { after: 0, wait: 0 });
+    for (let shown = 0; shown < 6; shown++) expect(ide.show({ ...ask, path: join(folder, "a.txt") })).toBe(true);
+    expect(() => ide.show({ ...ask, path: join(folder, "a.txt") })).toThrow(/several files/);
+    // Another agent is counted by itself.
+    expect(ide.show({ ...ask, key: "task-2", path: join(folder, "a.txt"), changes: true })).toBe(true);
+  });
+});
+
 describe("language servers", () => {
   test("messages go to a server and come back, and the daemon answers what a server asks", async () => {
     const root = project({ "a.fake": "x" });

@@ -127,7 +127,10 @@ export async function clipboard(args: { action: "read" | "write"; text?: string 
 }
 
 /** Opens a web address in the user's browser, or a file of the caller's project in the user's editor. */
-export async function openForUser(caller: Caller, args: { target: string; line?: number; with?: "default" | "editor" | "browser" | "folder" }): Promise<ToolResult> {
+export async function openForUser(
+  caller: Caller, args: { target: string; line?: number; changes?: boolean; with?: "default" | "editor" | "browser" | "folder" },
+  showInEditor?: (request: { path: string; line?: number; changes?: boolean; from: string; key: string; taskId?: string }) => boolean,
+): Promise<ToolResult> {
   const target = args.target.trim();
   const start = (command: string[]) => {
     const child = Bun.spawn(command, { stdout: "ignore", stderr: "ignore", stdin: "ignore", windowsHide: true });
@@ -155,8 +158,18 @@ export async function openForUser(caller: Caller, args: { target: string; line?:
     return { text: `Showed ${full} in the user's file manager.` };
   }
   if (args.with !== "default" && args.with !== "browser") {
-    // The editor the user has: Zed first (Switchyard lives beside it), then VS Code, then Cursor.
     const where = args.line ? `${full}:${args.line}` : full;
+    // Switchyard's own editor first, when it is open on the folder this file is in: the user is
+    // already looking there, and it can show the file's changes side by side.
+    let shown = false;
+    try {
+      shown = !isDir && showInEditor?.({ path: full, line: args.line, changes: args.changes === true, from: caller.label, key: caller.key, taskId: caller.taskId }) === true;
+    } catch (err) {
+      // The editor refused (too many files in a short time): the agent is told why, nothing else is opened.
+      throw new ToolError((err as Error).message);
+    }
+    if (shown) return { text: args.changes ? `Showed the changes in ${full} in Switchyard's editor.` : `Opened ${where} in Switchyard's editor.` };
+    // Otherwise the editor the user has: Zed first, then VS Code, then Cursor.
     const zed = Bun.which("zed") ?? [join(process.env.LOCALAPPDATA ?? "", "Programs", "Zed", "bin", "zed.exe"), join(process.env.LOCALAPPDATA ?? "", "Zed", "bin", "zed.exe")].find((path) => existsSync(path));
     if (zed) {
       start([zed, where]);

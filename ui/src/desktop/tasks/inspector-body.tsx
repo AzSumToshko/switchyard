@@ -11,6 +11,7 @@ import { agentName, cap, formatTokens, isActive, RELAYED, statusMeta, taskElapse
 import { pressKey } from "../../lib/keys";
 import { createStore, useStore } from "../../lib/store";
 import type { AnyTask, LogEntry, TaskDetail } from "../../lib/types";
+import { openTaskInEditor } from "../code/reveal";
 import { openFolder, select, useApp } from "../state";
 import { effortName, settingName } from "./actions";
 
@@ -160,7 +161,7 @@ export function Changes({ task }: { task: TaskDetail }) {
   const active = isActive(task);
   const fromGit = !changes.length && task.worktree?.state === "active" && !active;
   const diff = useGitDiff(task.id, fromGit);
-  if (changes.length) return <>{changes.map((change, index) => <ChangeView key={`${index}:${change.path}`} change={change} basePath={task.cwd} open={index < 3} />)}</>;
+  if (changes.length) return <>{changes.map((change, index) => <ChangeView key={`${index}:${change.path}`} change={change} basePath={task.cwd} open={index < 3} onOpen={(path) => void openTaskInEditor(task, path)} />)}</>;
   if (fromGit && diff == null) return <div className="note">Reading the changes…</div>;
   if (fromGit && diff) return <pre className="md selectable diff-text">{diff}</pre>;
   return <div className="empty padding-30px-10px"><p>{active ? "No file edits yet." : "The agent reported no file edits. Edits made through shell commands are not listed here."}</p></div>;

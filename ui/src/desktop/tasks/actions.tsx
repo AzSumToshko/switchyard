@@ -6,6 +6,7 @@ import { attempt, confirmAction, copyText, openDialog, openMenu, toast } from ".
 import { bridge } from "../../lib/bridge";
 import { agentName, isActive } from "../../lib/format";
 import type { AgentInfo, AnyTask, TaskDetail } from "../../lib/types";
+import { openTaskInEditor } from "../code/reveal";
 import { app, openFolder, refreshDetail, select } from "../state";
 import { terminalAction } from "../terminal-open";
 import { openCommit } from "./commit";
@@ -51,6 +52,7 @@ export function taskMenu(task: AnyTask, anchor: HTMLElement): void {
     { label: "Copy the agent's report", icon: "copy", disabled: !output, run: () => void copyText(output, "Report copied") },
     { label: "Copy the prompt", icon: "copy", run: () => void copyText(task.prompt, "Prompt copied") },
     { label: "Save prompt as a template", icon: "plus", run: () => saveTemplate(task.prompt, task.kind) },
+    { label: "Open in the editor", icon: "braces", hint: "Its folder, its conversation and the files it changed, on the Code page", run: () => void openTaskInEditor(task) },
     { label: "Open the folder", icon: "folder", run: () => void openFolder(task.cwd) },
     terminalAction(task), // terminal-open.tsx
   ]);

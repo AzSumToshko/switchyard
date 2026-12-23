@@ -5,7 +5,7 @@ import { pressKey } from "../lib/keys";
 import type { FileChange } from "../lib/types";
 import { Icon } from "./icons";
 
-export function ChangeView({ change, basePath, open: startOpen = false }: { change: FileChange; basePath?: string; open?: boolean }) {
+export function ChangeView({ change, basePath, open: startOpen = false, onOpen }: { change: FileChange; basePath?: string; open?: boolean; onOpen?: (path: string) => void }) {
   const [open, setOpen] = useState(startOpen);
   const name = basePath && change.path.startsWith(basePath) ? change.path.slice(basePath.length).replace(/^[\\/]/, "") : change.path;
   const rows = useMemo(() => (change.truncated ? [] : lineDiff(change.oldText ?? "", change.newText)), [change.truncated, change.oldText, change.newText]);
@@ -24,6 +24,7 @@ export function ChangeView({ change, basePath, open: startOpen = false }: { chan
           {change.oldText === null && !change.truncated ? <span className="faint">new file</span> : null}
           {added ? <span className="add">{`+${added}`}</span> : null}
           {removed ? <span className="del">{`−${removed}`}</span> : null}
+          {onOpen ? <button className="small quiet" title="Open this file in the editor" onClick={(event) => { event.stopPropagation(); onOpen(change.path); }}>Open</button> : null}
         </span>
       </div>
       <div className="diff selectable" hidden={!open}>
