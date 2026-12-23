@@ -265,6 +265,13 @@ What Switchyard does, with the file to start reading in for each.
   already installed or is on the `PATH`. Git has a panel of its own: what changed, each change
   side by side, stage, commit, branches, fetch, pull and push. Go to file (Ctrl+P), the command
   list (Ctrl+Shift+P), go to symbol and go to line work as in Zed, with Zed's keys, themes and
-  file icons. A file an agent changes while it is open is reloaded, or marked when you have
-  unsaved edits of your own; the status bar says how many agents are working in the folder, and
-  a task can be started on the folder or the open file from there.
+  file icons. One changed part of a file can be staged or put back by itself, and each line
+  says who last changed it. The language server's quick fixes and refactorings are on Ctrl+.,
+  and its inlay hints are written between the code. A Markdown file can be shown as it reads,
+  and Alt+Left goes back to where the cursor was. Shells are docked under the editor (Ctrl+`).
+  An **agent panel** beside the code holds a conversation that is an ordinary task: it is on the
+  Tasks page and the Map from its first message, shows each step, check, review, question and
+  permission request as it happens, and its edits land in the open files with Keep and Undo.
+  "Open in the editor" on a task or a Map node goes the other way, files carry the mark of the
+  agent working on them, and an agent can show you a file or its changes. A file an agent
+  changes while it is open is reloaded, or marked when you have unsaved edits of your own.
