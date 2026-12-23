@@ -145,13 +145,15 @@ describe("in the browser", () => {
     expect(open).toBe(false);
   }, 60_000);
 
-  browserTest("a secret is typed and appears in nothing the agent reads", async () => {
+  browserTest("a secret put into a page appears in nothing the agent reads, nor in files its browser writes", async () => {
     await browser.open(a, { url, snapshot: false });
     const secret = "sk-Very/Secret+123";
-    const typed = await browser.typeSecret(a, "API key", secret, { label: "SHOP_KEY" });
-    expect(typed.text).toContain("Typed the secret SHOP_KEY into");
+    // As secret_fill (src/toolbox/secrets) does it: the toolbox's redactor is not here, so this is the browser's own hiding.
+    const { origin } = new URL(url);
+    const filled = await browser.fillSecret(a, { target: "API key", tab: "t1", origin, value: secret, dots: true });
+    expect(filled.field).toContain("API key");
     const answers = [
-      typed.text, (await browser.snapshot(a, { text: "full" })).text, (await browser.click(a, { target: "Use key" })).text, (await browser.console(a, {})).text,
+      JSON.stringify(filled), (await browser.snapshot(a, { text: "full" })).text, (await browser.click(a, { target: "Use key" })).text, (await browser.console(a, {})).text,
       (await browser.network(a, {})).text, (await browser.evaluate(a, { code: "() => document.getElementById('key').value + location.port" })).text,
       (await browser.find(a, { text: "key" })).text, browser.views()[0]!.lastAction ?? "", JSON.stringify(browser.current("task-a")!.steps),
     ];
@@ -164,7 +166,15 @@ describe("in the browser", () => {
     expect((await browser.evaluate(a, { code: `() => document.getElementById('key').value.length + ' ' + getComputedStyle(document.getElementById('key')).webkitTextSecurity` })).text).toBe(`${secret.length} disc`);
     const session = browser.current("task-a")!;
     expect(browser.scrub(session, "value sk-Very/Sec…")).toBe("value •••…");
-    expect(await failure(browser.typeSecret(a, "Sign in", secret))).not.toContain(secret);
+    expect(await failure(browser.fillSecret(a, { target: "Sign in", tab: "t1", origin, value: secret, dots: true }))).not.toContain(secret);
+    // The user's hands on the tab come first, as for every other action.
+    await browser.live.input({ key: "task-a", type: "take" });
+    const waiting = browser.fillSecret(a, { target: "API key", tab: "t1", origin, value: secret, dots: true });
+    await Bun.sleep(400);
+    await browser.live.input({ key: "task-a", type: "release" });
+    expect((await waiting).news).toContain("the user was using this tab");
+    // The step is kept without the value; run again, a script stops there.
+    expect(session.steps.at(-1)?.step).toMatchObject({ do: "secret", target: "API key" });
   }, 60_000);
 
   browserTest("what was done is saved, run again with other values, stopped where it fails, and exported", async () => {

@@ -17,7 +17,7 @@ import type { Toolbox } from "../src/toolbox/service";
 
 const failure = (call: Promise<unknown>): Promise<string> => call.then(() => "it did not fail", (err) => String(err?.message ?? err));
 const until = async (what: () => unknown, ms = 5000) => {
-  for (const end = Date.now() + ms; Date.now() < end; await Bun.sleep(20)) if (what()) return;
+  for (const end = Date.now() + ms; Date.now() < end; await Bun.sleep(20)) if (await what()) return;
   throw new Error("it did not happen");
 };
 const browserTest = findBrowser() ? test : test.skip;
@@ -63,6 +63,8 @@ class FakeExtension {
   /** A tab of the user's, which nobody has until it is shared. */
   async userTab(url: string): Promise<{ tab: number; targetId: string }> {
     const { targetId } = await this.browser!.cdp.send("Target.createTarget", { url });
+    // Loaded, as a tab the user shares is.
+    await until(async () => (await this.browser!.cdp.send("Target.getTargets")).targetInfos.some((one: any) => one.targetId === targetId && one.url === url && one.title), 15_000);
     return { tab: this.seq++, targetId };
   }
   share(tab: { tab: number; targetId: string }, owner: string) {

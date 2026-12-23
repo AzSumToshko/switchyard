@@ -122,7 +122,7 @@ export interface Session {
   proc: Proc;
   /** "own": a private browser. "user": tabs in the browser the user is signed in to. */
   mode: "own" | "user";
-  /** Values typed for the caller that it must never read back (typeSecret). */
+  /** Values put into the page for the caller that it must never read back (fillSecret). */
   secrets: string[];
   /** What it did that worked, for browser_script. */
   steps: { tab: string; step: Step }[];
@@ -231,6 +231,8 @@ export interface BrowserHooks {
   log?: (message: string) => void;
   /** Puts a question to the user and waits for the answer (the toolbox's own ask flow). */
   asks?: AskFlow;
+  /** The secrets broker's redactor, which marks a value by the secret's name; what it misses is shown as dots. */
+  redact?: (text: string) => string;
 }
 
 /** The element went away between being found and being acted on. */
@@ -385,8 +387,10 @@ export class BrowserService {
 
   // ---- values an agent may use and not see ----
 
-  /** A text with every value typed by typeSecret taken out, also where it was cut short or encoded. */
+  /** A text with every value fillSecret put into a page taken out, also where it was cut short or encoded. */
   scrub(session: Session, text: string): string {
+    if (!session.secrets.length) return text;
+    if (this.hooks.redact) text = this.hooks.redact(text);
     for (const secret of session.secrets) {
       for (const form of new Set([secret, encodeURIComponent(secret), JSON.stringify(secret).slice(1, -1)])) if (form.length >= 4 || form === text) text = text.split(form).join("•••");
       if (text.endsWith("…")) {
@@ -401,7 +405,11 @@ export class BrowserService {
     return text;
   }
 
-  /** From here on `value` is taken out of everything this caller's browser answers and writes down. For whoever types a secret in another way. */
+  /**
+   * From here on `value` is taken out of everything this caller's browser answers and writes down:
+   * answers, the files it writes (response bodies, long eval results, reports), the app's view and
+   * saved scripts. The toolbox's own redactor cleans answers; the files are this one's to clean.
+   */
   hideValue(caller: Caller, value: string): void {
     for (const session of [this.sessions.get(caller.key), this.current(caller.key)]) if (session && value && !session.secrets.includes(value)) session.secrets = [...session.secrets, value].slice(-50);
   }
@@ -410,33 +418,6 @@ export class BrowserService {
     if (!session.secrets.length || typeof (result as any)?.text !== "string") return result;
     const answer = result as unknown as ToolResult;
     return { ...answer, text: this.scrub(session, answer.text), images: answer.images?.map((image) => ({ ...image, caption: image.caption && this.scrub(session, image.caption) })) } as T;
-  }
-
-  /**
-   * Types a value into a field without the agent ever seeing it: for the secrets broker
-   * (src/toolbox/secrets/), which resolves the value. It is in no answer, not in "what changed",
-   * not in the last action or a recorded script. The field shows dots from here on, and the value
-   * is taken out of everything this caller's browser answers later: snapshots, console, requests,
-   * addresses, the result of browser_eval as it is. `label` is what the answer calls it.
-   */
-  typeSecret(caller: Caller, target: string, value: string, options: { tab?: string; nth?: number; submit?: boolean; label?: string } = {}): Promise<ToolResult> {
-    return this.run(caller, async (session) => {
-      const tab = this.tab(session, options.tab);
-      await this.yieldTab(session, tab);
-      if (!value) throw new ToolError("The secret is empty.");
-      this.hideValue(caller, value);
-      const before = await this.collect(session, tab);
-      const { item } = await this.locate(session, tab, target, { nth: options.nth, want: "field" });
-      if (!item) throw new ToolError("A field is named by its label, its placeholder, a ref or a selector, not by a point.");
-      const at = await this.scripts.stable(session, tab, target, item, options.nth, before, "field");
-      const kind = await this.sy<{ error?: string; kind: string; ref: string }>(session, tab, "kind", [item.ref]);
-      if (kind.kind !== "text" && kind.kind !== "editable") throw new ToolError(`${this.label(item)} is not something a secret can be typed into.`);
-      await session.proc.browser.cdp.send("Runtime.evaluate", { expression: `__sy.el(${JSON.stringify(kind.ref)})?.style.setProperty("-webkit-text-security", "disc", "important")`, contextId: await this.world(session, tab) }, tab.sessionId);
-      await this.setField(session, tab, item.ref, value);
-      if (options.submit) await this.key(session, tab, "Enter");
-      this.remember(session, tab, { do: "secret", ...at, label: options.label, submit: options.submit });
-      return this.outcome(session, tab, `Typed ${options.label ? `the secret ${options.label}` : "the secret"} into ${this.label(item).split(" = ")[0]}${options.submit ? " and pressed Enter" : ""}. Its value is not shown to you.`, before);
-    });
   }
 
   // ---- sharing a tab with the user ----
@@ -1323,6 +1304,54 @@ export class BrowserService {
       return this.outcome(session, tab, `${done.join("; ")}.`, before);
     });
   }
+
+  // ---- secrets (src/toolbox/secrets) ----
+
+  /** Where a tab is, for a rule about sites: read from the page itself, not from what was asked for. */
+  where(caller: Caller, id?: string): Promise<{ tab: string; url: string }> {
+    return this.run(caller, async (session) => {
+      const tab = this.tab(session, id);
+      return { tab: tab.id, url: await this.sy<string>(session, tab, "address") };
+    });
+  }
+
+  /**
+   * Puts a secret (src/toolbox/secrets) into a field, only while the page is on `origin`. The check
+   * and the change are one step inside one document, so a page that moves on in between gets
+   * nothing. The answer says which field, never what was put into it.
+   */
+  fillSecret(caller: Caller, args: { target: string; nth?: number; tab: string; origin: string; value: string; dots: boolean }): Promise<{ field: string; news: string }> {
+    return this.run(caller, async (session) => {
+      const tab = this.tab(session, args.tab);
+      // browser: not while the user drives the tab, it is with them (handoff), or all agents are stopped
+      await this.yieldTab(session, tab);
+      const { item, page } = await this.locate(session, tab, args.target, { nth: args.nth, want: "field" });
+      if (!item) throw new ToolError("A field is named by its label, its placeholder, a ref or a selector, not by a point.");
+      const at = await this.scripts.stable(session, tab, args.target, item, args.nth, page, "field");
+      const name = this.label(item);
+      const kind = await this.sy<{ error?: string; kind: string; ref: string; describe: string }>(session, tab, "kind", [item.ref]);
+      if (kind.error) throw new ToolError(`${name} is no longer on the page.`);
+      if (kind.kind !== "text") throw new ToolError(`${name} is not a text field (${kind.describe}). Give the field itself.`);
+      await this.prepare(session, tab, { ...item, ref: kind.ref }, "fill in", { force: true, timeoutMs: 4000 });
+      const contextId = await this.world(session, tab);
+      this.mustStop(tab);
+      if (args.dots) this.hideValue(caller, args.value);
+      const result = await session.proc.browser.cdp
+        .send<any>("Runtime.evaluate", { expression: `__sy.fillSecret(${JSON.stringify(kind.ref)}, ${JSON.stringify(args.origin)}, ${JSON.stringify(args.value)}, ${args.dots})`, contextId, returnByValue: true }, tab.sessionId)
+        .catch(() => undefined);
+      const done = result?.result?.value as { error?: string } | undefined;
+      if (!done || result.exceptionDetails) throw new ToolError("The page changed while the field was being filled in, so nothing was put into it. Look at the page and call again.");
+      if (done.error) throw new ToolError(`${name}: ${done.error}.`);
+      session.lastAction = `Filled in ${name}.`;
+      // A script keeps where the secret went, never what it was: run again, it stops there for secret_fill.
+      this.remember(session, tab, { do: "secret", ...at });
+      tab.recording?.steps.push({ at: Date.now(), text: session.lastAction });
+      if (!tab.dialog) await this.quiet(session, tab, 2000);
+      return { field: name, news: this.news(session, tab) };
+    });
+  }
+
+  // ---- end secrets ----
 
   press(caller: Caller, args: { keys: string | string[]; target?: string; tab?: string }): Promise<ToolResult> {
     return this.run(caller, async (session) => {

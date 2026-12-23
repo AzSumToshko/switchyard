@@ -226,7 +226,7 @@ describe("who is calling", () => {
 
   test("tools have unique names, and descriptions an agent can choose by", () => {
     expect(new Set(TOOLS.map((tool) => tool.name)).size).toBe(TOOLS.length);
-    // Every definition costs the agent tokens. The areas (src/toolbox/<area>/) answer for their own.
+    // The browser and the small tools stay few; each area (src/toolbox/<area>/) answers for its own.
     expect(TOOLS.filter((tool) => tool.group === "browser" || tool.group === "toolbox").length).toBeLessThanOrEqual(36);
     for (const tool of TOOLS) expect(tool.description.length).toBeGreaterThan(60);
   });

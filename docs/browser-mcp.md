@@ -197,12 +197,16 @@ told so; `take` holds the tab for two minutes, `release` lets go. A handoff is a
 
 ## Values an agent may use and not see
 
-For the secrets broker, `box.browser`:
+Secrets are typed by the secrets broker's `secret_fill` (`docs/tools-secrets.md`), through
+`box.browser.fillSecret`, which checks the page's site and sets the value in one step inside the page.
+The browser adds to it:
 
-- `typeSecret(caller, target, value, { tab?, nth?, submit?, label? })` types a value into a field. It is in no
-  answer, not in "what changed", the last action or a script; the field shows dots.
-- `hideValue(caller, value)` only does the second half, for whoever fills the field in another way: from then
-  on the value is taken out of what that caller's browser answers and of the text files it writes.
+- it waits while the user is using the tab, and refuses while the tab is with the user or agents are stopped;
+- `hideValue(caller, value)`: from then on the value is taken out of what that caller's browser answers and
+  of the text files it writes (response bodies, long `browser_eval` results, reports), the app's view and
+  saved scripts. The toolbox's redactor already cleans every answer; the files are what this adds;
+- a saved script keeps the field, not the value. Run again, it stops at that step and says to use
+  `secret_fill`, then go on with `from_step`.
 
 An agent that runs JavaScript in the page can still transform a value and read that; the page has it.
 
