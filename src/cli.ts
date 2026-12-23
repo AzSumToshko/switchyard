@@ -172,6 +172,12 @@ async function follow(client: Client, id: string, print: (text: string) => void)
   }
 }
 
+// A command given --help only prints the help: "tools install --help" must not install anything.
+if (flags.has("help")) {
+  console.log(HELP);
+  process.exit(EXIT.ok);
+}
+
 switch (command) {
   case "daemon": {
     const { runDaemon } = await import("./daemon");
@@ -190,6 +196,12 @@ switch (command) {
       const { runToolsMcp } = await import("./toolbox/mcp");
       await runToolsMcp(flag("only"));
       break;
+    }
+    // These change other programs' settings, so a flag they do not know (a --dry-run, say) stops them.
+    const unknown = [...flags.keys()].filter((name) => name !== "json");
+    if (unknown.length) {
+      console.error(`"switchyard tools" takes no --${unknown[0]}. Usage: switchyard tools status | install [claude] [codex] [cursor] [zed] | remove [...] | playwright | mcp`);
+      process.exit(EXIT.usage);
     }
     const { PLAYWRIGHT_MAP, ToolsetupError, toolsetup } = await import("./toolbox/install");
     const { selfCommand } = await import("./self");

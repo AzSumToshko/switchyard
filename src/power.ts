@@ -394,9 +394,11 @@ export class Power {
    * Writes the fix script and starts it elevated: Windows asks the user first. Nothing is changed
    * until they agree. Returns the script, so it can be shown.
    */
-  async fix(): Promise<string> {
+  async fix(): Promise<{ script: string | null; ready: boolean }> {
     const info = await this.info(true);
-    if (!info.fix) throw new PowerError(info.ready ? "Nothing to fix: this computer can be woken already." : info.problems.join(" "));
+    // Allowed already (often by an earlier prompt whose answer the page had not seen yet): nothing to run, and no error.
+    if (!info.fix && info.ready) return { script: null, ready: true };
+    if (!info.fix) throw new PowerError(info.problems.join(" "));
     // With a byte-order mark, or Windows PowerShell reads an adapter's non-English name in the wrong code page.
     const script = `﻿${info.fix}`;
     writeText(WAKE_FIX_PATH, script);
@@ -414,7 +416,7 @@ export class Power {
     const start = `Start-Process -FilePath ${psQuote(POWERSHELL)} -Verb RunAs -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', '${encoded(guarded)}')`;
     Bun.spawn([POWERSHELL, "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded(start)], { stdout: "ignore", stderr: "ignore", stdin: "ignore", windowsHide: true });
     this.cached = undefined;
-    return info.fix;
+    return { script: info.fix, ready: false };
   }
 
   stop(): void {

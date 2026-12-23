@@ -67,6 +67,17 @@ describe("reading what Windows says about waking", () => {
     expect(wakeProblems({ ...armed, pattern: false })).toEqual({ ready: true, problems: [], fix: undefined });
     expect(wakeProblems(undefined).ready).toBe(false);
   });
+
+  // The page can still show the old answer after the prompt was approved; a second click must not look like a failure.
+  test.skipIf(process.platform !== "win32")("allowing waking when Windows allows it already runs nothing and is not an error", async () => {
+    let armed = "";
+    const collect = async () => ({ adapters: JSON.stringify([{ name: "Ethernet", description: "Realtek PCIe GbE Family Controller", mac: "00-00-5E-00-53-01", status: "Up", media: "802.3", magic: "1", pattern: "0" }]), programmable: "Realtek PCIe GbE Family Controller\r\n", armed });
+    const power = new Power(() => ({ tasks: [], outside: 0 }), () => {}, collect);
+    expect((await power.info()).ready).toBe(false);
+    armed = "Realtek PCIe GbE Family Controller\r\n"; // approved meanwhile, outside the page
+    expect(await power.fix()).toEqual({ script: null, ready: true });
+    expect((await power.info()).ready).toBe(true); // the fresh look is kept for the page's next read
+  });
 });
 
 describe("sleeping", () => {

@@ -7,7 +7,7 @@ import { useSettings, type Doctor } from "./draft";
 import { HealthRow, Section } from "./fields";
 import { WakeHealthRow } from "./power";
 
-const SIGN_IN: Record<string, [boolean | null, string | null]> = { ok: [true, "Signed in; limits are being read."], stale: [true, "Signed in; showing the last reading."], needsAuth: [false, null], error: [false, null], absent: [null, "Not installed or never signed in."] };
+const SIGN_IN: Record<string, [boolean | null, string | null]> = { ok: [true, "Signed in; limits are being read."], stale: [true, "Signed in; showing the last reading."], estimated: [true, "Signed in; estimated from local use between readings."], needsAuth: [false, null], error: [false, null], absent: [null, "Not installed or never signed in."] };
 
 function HealthRows({ doctor }: { doctor: Doctor }) {
   return (

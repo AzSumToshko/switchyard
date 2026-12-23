@@ -22,9 +22,24 @@ const UNKNOWN = "Could not find out. The background service may be older than th
 
 /** Asks Windows, through the user's approval, to let the adapter wake the computer. */
 export async function fixWake(after?: () => void): Promise<void> {
-  const done = await attempt(() => bridge.post("/power/fix"));
+  const done = await attempt(() => bridge.post<{ ready?: boolean }>("/power/fix"));
   if (!done) return;
-  toast("Approve the prompt Windows shows. Then choose Check again.");
+  if (done.ready) {
+    toast("This computer can be woken already.");
+    after?.();
+    return;
+  }
+  toast("Approve the prompt Windows shows. This page updates when Windows has the change.");
+  // The script runs only after the prompt is approved, and changing the adapter takes a few
+  // seconds more, so Windows is asked again for a while until it says the computer can be woken.
+  for (let tries = 0; tries < 30; tries++) {
+    await new Promise((resolve) => setTimeout(resolve, 3000));
+    const info = await bridge.get<WakeInfo>("/power?fresh=1").catch(() => null);
+    if (info?.ready && !info.fix) {
+      toast("This computer can be woken from the phone now.");
+      break;
+    }
+  }
   after?.();
 }
 
@@ -39,19 +54,26 @@ export async function sleepComputer(): Promise<void> {
 
 /** What /power says, once it has: null while Windows is still being asked, "failed" when it could not be read. */
 function usePower(): WakeInfo | "failed" | null {
+  return usePowerNow()[0];
+}
+
+/** The same, with a way to ask Windows again (`fresh`), for the row that changes what Windows says. */
+function usePowerNow(): [WakeInfo | "failed" | null, () => void] {
   const [info, setInfo] = useState<WakeInfo | "failed" | null>(null);
+  const gone = useRef(false);
+  const load = (fresh: boolean) => { bridge.get<WakeInfo>(fresh ? "/power?fresh=1" : "/power").then((found) => { if (!gone.current) setInfo(found); }).catch(() => { if (!gone.current) setInfo("failed"); }); };
   useEffect(() => {
-    let gone = false;
-    bridge.get<WakeInfo>("/power").then((found) => { if (!gone) setInfo(found); }).catch(() => { if (!gone) setInfo("failed"); });
-    return () => { gone = true; };
+    gone.current = false;
+    load(false);
+    return () => { gone.current = true; };
   }, []);
-  return info;
+  return [info, () => load(true)];
 }
 
 /** The Health line: whether the phone can wake this computer, and the fix when it cannot. */
 export function WakeHealthRow() {
-  const { reload } = useSettings();
-  const info = usePower();
+  // Only this row is read again after "Allow waking", so unsaved changes elsewhere on the page stay.
+  const [info, reload] = usePowerNow();
   if (info === null) return <HealthRow ok={null} title="Wake from the phone" text="Checking which network adapter can wake this computer…" />;
   // An answer that is not what /power sends (an older service) reads as not knowing, as a failed request does.
   if (info === "failed" || !Array.isArray(info.problems)) return <HealthRow ok={null} title="Wake from the phone" text={UNKNOWN} />;

@@ -2,7 +2,7 @@
 // Each provider is read with the login its own tool already stores on this machine.
 // Credentials are only read, never refreshed or written, and never logged.
 import { Database } from "bun:sqlite";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { writeJson } from "./store";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -248,7 +248,50 @@ export function parseCursor(data: any): { windows: LimitWindow[]; note: string }
   return { windows, note };
 }
 
+/**
+ * The sign-in of Cursor's agent CLI (installed by Zed or by Cursor's installer), which works
+ * without the editor. It keeps `auth.json` next to the editor's settings and, on Windows, the
+ * tokens in `auth.dpapi`, encrypted for this Windows user. Decrypting means starting PowerShell,
+ * so the token is kept until the file changes.
+ */
+let agentToken: { mtimeMs: number; token?: string } | undefined;
+export async function cursorAgentToken(dir = join(process.env.APPDATA ?? "", "Cursor"), decrypt = dpapiDecrypt): Promise<string | undefined> {
+  try {
+    const plain = JSON.parse(readFileSync(join(dir, "auth.json"), "utf8"));
+    if (typeof plain?.accessToken === "string") return plain.accessToken; // kept in the file itself
+    if (plain?.storedIn !== "os-secret-store") return undefined;
+    const sealed = join(dir, "auth.dpapi");
+    const mtimeMs = statSync(sealed).mtimeMs;
+    if (agentToken?.mtimeMs !== mtimeMs) {
+      const box = JSON.parse(readFileSync(sealed, "utf8"));
+      const opened = typeof box?.dpapi === "string" ? JSON.parse(await decrypt(box.dpapi)) : undefined;
+      agentToken = { mtimeMs, token: typeof opened?.accessToken === "string" ? opened.accessToken : undefined };
+    }
+    return agentToken.token;
+  } catch {
+    return undefined; // not signed in, or the store cannot be read: the editor's sign-in is tried instead
+  }
+}
+
+/** Data protected for the current Windows user (DPAPI), given as base64; the text it holds. */
+async function dpapiDecrypt(base64: string): Promise<string> {
+  if (process.platform !== "win32" || !/^[A-Za-z0-9+/=]+$/.test(base64)) throw new Error("not DPAPI data");
+  // The sealed bytes go in on stdin, so they never appear on a command line.
+  const script = "Add-Type -AssemblyName System.Security; $b=[Convert]::FromBase64String([Console]::In.ReadToEnd().Trim()); [Console]::Out.Write([Text.Encoding]::UTF8.GetString([Security.Cryptography.ProtectedData]::Unprotect($b,$null,'CurrentUser')))";
+  const child = Bun.spawn(["powershell", "-NoProfile", "-NonInteractive", "-Command", script], { stdin: new Blob([base64]), stdout: "pipe", stderr: "ignore", windowsHide: true });
+  const [text, code] = await Promise.all([new Response(child.stdout).text(), child.exited]);
+  if (code !== 0) throw new Error("DPAPI could not open it");
+  return text;
+}
+
 async function readCursor(): Promise<Reading | undefined> {
+  // The agent's sign-in first: the editor's can be months old, or the editor never installed.
+  const agent = await cursorAgentToken();
+  const agentId = jwtClaims(agent)?.sub;
+  if (agent && typeof agentId === "string") {
+    const data = await getJson("https://cursor.com/api/usage-summary", { Cookie: `WorkosCursorSessionToken=${agentId}::${agent}`, Accept: "application/json" });
+    return { ...parseCursor(data), plan: data?.membershipType };
+  }
   const dbPath = join(process.env.APPDATA ?? "", "Cursor", "User", "globalStorage", "state.vscdb");
   if (!existsSync(dbPath)) return undefined;
   let db: Database;
@@ -290,7 +333,7 @@ function readRates(): Record<string, number> {
 const AUTH_HINTS: Record<string, string> = {
   claude: "Login expired; run any claude command to refresh it.",
   codex: "Login expired; run codex once to refresh it.",
-  cursor: "Sign in to the Cursor editor to see usage.",
+  cursor: "Sign in to Cursor again (in Zed's agent panel, or with \"cursor-agent login\") to see usage.",
 };
 
 export class UsageService {

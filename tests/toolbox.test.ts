@@ -408,6 +408,31 @@ describe("registering the tools server", () => {
     expect(toolsetup.install(command, ["cursor"], paths).changes[0]).toContain("not set up on this computer");
     expect(() => toolsetup.install(command, ["emacs"], paths)).toThrow(/not one of/);
   });
+
+  test("a flag the command does not know, or --help, changes no program's settings", () => {
+    // The CLI runs with its home folder here, so it can only ever reach these files.
+    const home = mkdtempSync(join(tmpdir(), "switchyard-cli-"));
+    const appData = join(home, "AppData", "Roaming");
+    mkdirSync(join(home, ".codex"));
+    mkdirSync(join(appData, "Zed"), { recursive: true });
+    const claude = '{\n  "mcpServers": {}\n}\n';
+    writeFileSync(join(home, ".claude.json"), claude);
+    writeFileSync(join(home, ".codex", "config.toml"), 'model = "gpt-5"\n');
+    const env = { ...process.env, USERPROFILE: home, HOME: home, APPDATA: appData };
+    const cli = join(import.meta.dir, "..", "src", "cli.ts");
+    const run = (...args: string[]) => Bun.spawnSync([process.execPath, cli, "tools", ...args], { env, stdout: "pipe", stderr: "pipe" });
+
+    const help = run("install", "--help");
+    expect(help.exitCode).toBe(0);
+    expect(help.stdout.toString()).toContain("switchyard tools install");
+    const dry = run("install", "--dry-run");
+    expect(dry.exitCode).toBe(2);
+    expect(dry.stderr.toString()).toContain("--dry-run");
+    expect(run("remove", "-h").exitCode).toBe(0);
+    expect(readFileSync(join(home, ".claude.json"), "utf8")).toBe(claude);
+    expect(readFileSync(join(home, ".codex", "config.toml"), "utf8")).toBe('model = "gpt-5"\n');
+    expect(existsSync(join(home, ".claude.json.before-switchyard-tools"))).toBe(false);
+  });
 });
 
 describe("the browser", () => {
