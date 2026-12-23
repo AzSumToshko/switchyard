@@ -104,9 +104,11 @@ export function fromOwnProgram(clientPort: number | undefined, serverPort: numbe
  * What only Switchyard's own programs may do with the daemon's token: change the settings, answer
  * or switch off an agent's permission requests, pair or forget a phone, change how the computer
  * sleeps, install or roll back tools, drive the voice assistant, register the tools for agents
- * with their programs, answer a question an agent put to the user.
+ * with their programs, answer a question an agent put to the user; and everything the editor does
+ * (src/ide), reading included, since it reaches every file of the folders the person opened.
  */
 export function ownerOnly(method: string, path: string): boolean {
+  if (path.startsWith("/ide/")) return true;
   if (method !== "POST") return false;
   if (["/config", "/budget", "/projects", "/stats/apply", "/schedules", "/setup/zed", "/notify-test"].includes(path)) return true;
   if (/^\/(remote|power|toolchain|voice)\//.test(path)) return true;

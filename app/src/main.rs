@@ -27,6 +27,10 @@ struct DaemonInfo {
     port: u16,
     token: String,
     pid: u32,
+    /// The daemon's proof that this is its own app, asked for once per daemon (see `prove`). It
+    /// is not in daemon.json: any program can read that file, and this is what tells the app apart.
+    #[serde(skip)]
+    owner: Option<String>,
 }
 
 #[derive(Default)]
@@ -135,6 +139,20 @@ fn spawn_daemon() -> Result<(), String> {
     cmd.spawn().map(|_| ()).map_err(|e| format!("could not start the Switchyard daemon: {e}"))
 }
 
+/// Asks the daemon for the proof it hands to its own app. The daemon checks which program is
+/// asking; with the proof on every later request it need not check again, which matters to the
+/// editor's many small requests. An older daemon does not know the request: then there is no proof.
+fn prove(mut info: DaemonInfo) -> DaemonInfo {
+    info.owner = ureq::post(&format!("http://127.0.0.1:{}/owner/session", info.port))
+        .set("x-switchyard-token", &info.token)
+        .timeout(Duration::from_secs(10))
+        .send_json(json!({}))
+        .ok()
+        .and_then(|r| r.into_json::<Value>().ok())
+        .and_then(|v| v.get("owner").and_then(|o| o.as_str()).map(String::from));
+    info
+}
+
 /// Returns a reachable daemon, starting one when none is running.
 fn ensure_daemon(state: &AppState) -> Result<DaemonInfo, String> {
     if let Some(info) = state.daemon.lock().unwrap().clone() {
@@ -146,6 +164,7 @@ fn ensure_daemon(state: &AppState) -> Result<DaemonInfo, String> {
     for _ in 0..60 {
         if let Some(info) = read_info() {
             if healthy(&info) && !retire_other_version(&info) {
+                let info = prove(info);
                 *state.daemon.lock().unwrap() = Some(info.clone());
                 return Ok(info);
             }
@@ -160,9 +179,12 @@ fn ensure_daemon(state: &AppState) -> Result<DaemonInfo, String> {
 }
 
 fn request(info: &DaemonInfo, method: &str, path: &str, body: &Option<Value>) -> Result<Value, ureq::Error> {
-    let req = ureq::request(method, &format!("http://127.0.0.1:{}{}", info.port, path))
+    let mut req = ureq::request(method, &format!("http://127.0.0.1:{}{}", info.port, path))
         .set("x-switchyard-token", &info.token)
         .timeout(timeout_for(path));
+    if let Some(owner) = &info.owner {
+        req = req.set("x-switchyard-owner", owner);
+    }
     let resp = if method == "POST" {
         req.send_json(body.clone().unwrap_or_else(|| json!({})))?
     } else {
@@ -173,7 +195,8 @@ fn request(info: &DaemonInfo, method: &str, path: &str, body: &Option<Value>) ->
 
 /// How long a call may take. Most answer at once; a few wait on an agent or on the network.
 fn timeout_for(path: &str) -> Duration {
-    let slow = path == "/plans/draft" || path.ends_with("/commit-message") || path.ends_with("/commit") || path.ends_with("/wait") || path.starts_with("/plans/") || path.starts_with("/leftovers") || path.starts_with("/digest");
+    // The editor's git commands may wait on the network, and a search on a large folder.
+    let slow = path.starts_with("/ide/git/") || path == "/ide/search" || path == "/ide/replace" || path == "/plans/draft" || path.ends_with("/commit-message") || path.ends_with("/commit") || path.ends_with("/wait") || path.starts_with("/plans/") || path.starts_with("/leftovers") || path.starts_with("/digest");
     Duration::from_secs(if slow { 480 } else { 30 })
 }
 

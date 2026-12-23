@@ -34,6 +34,8 @@ import { PLAYWRIGHT_MAP, ToolsetupError, toolsetup } from "./toolbox/install";
 import { CoordError, Coordination, projectKey, type TaskInfo } from "./coord";
 import { HOOK_TOOLS, HookSetupError, hookStatus, installHooks, removeHooks, type HookTool } from "./hooksetup";
 import { activity as taskActivity } from "./taskview";
+// The editor: open folders, files, search, git and language servers (src/ide).
+import { IdeError, IdeService } from "./ide/service";
 
 const MAX_WAIT_MS = 15 * 60_000;
 const MAX_LOG_BYTES = 2 * 1024 * 1024;
@@ -182,6 +184,13 @@ function serve(): void {
   /** Signs the tokens handed to workers' MCP servers. Lives as long as this daemon, as do the workers. */
   const scopeSecret = randomBytes(32);
   const scopeToken = (taskId: string) => createHmac("sha256", scopeSecret).update(taskId).digest("hex");
+  /**
+   * Handed to the desktop app once it has been recognised as Switchyard's own program (peer.ts).
+   * The app then sends it with every request, so the daemon need not look up, each time, which
+   * process is on the other end: the editor makes many small requests, and that lookup is slow.
+   * It is never written to disk and never reaches web content.
+   */
+  const ownerSecret = Buffer.from(randomBytes(24).toString("hex"));
   const usage: UsageService = new UsageService(() => hub.getConfig().usage_refresh_seconds * 1000, undefined, () => hub.getConfig().read_usage);
   const [mcpExe, ...mcpArgs] = selfCommand("mcp") as [string, ...string[]];
   const hub: Hub = new Hub(config, { command: mcpExe, args: mcpArgs }, () => usage.all());
@@ -638,6 +647,7 @@ function serve(): void {
 
   const stop = () => {
     clearInterval(watchTimer);
+    ide.stop();
     coord.save();
     clearTimeout(tellSoon);
     clearInterval(tellTimer);
@@ -659,6 +669,10 @@ function serve(): void {
     releaseLock();
     process.exit(0);
   };
+
+  // ---- the editor (src/ide) ----
+  const ide = new IdeService(() => hub.getProjects().map((project) => ({ path: project.path, name: project.name })));
+  // ---- end of the editor ----
 
   let server: ReturnType<typeof Bun.serve>;
   const listen = (port: number) =>
@@ -688,7 +702,14 @@ function serve(): void {
             // The token is in a file an agent can read. What keeps agents in check is done only for
             // the desktop app (see peer.ts), whoever holds the token.
             const raises = path === "/tasks" && post && (body.permissions !== undefined || body.options?.mode !== undefined);
-            if ((ownerOnly(req.method, path) || raises) && !fromOwnProgram(listener.requestIP(req)?.port, listener.port ?? 0)) {
+            // The app proves it is the app once (/owner/session) and shows the proof from then on.
+            // A proof that is not this daemon's is an old one: 401 makes the app connect anew.
+            const proof = req.headers.get("x-switchyard-owner");
+            const proven = proof !== null && proof.length === ownerSecret.length && timingSafeEqual(Buffer.from(proof), ownerSecret);
+            if (proof !== null && !proven) return json({ error: "unauthorized" }, 401);
+            const own = () => proven || fromOwnProgram(listener.requestIP(req)?.port, listener.port ?? 0);
+            if (path === "/owner/session" && post) return own() ? json({ owner: ownerSecret.toString() }) : json({ error: "Only the Switchyard app may do this." }, 403);
+            if ((ownerOnly(req.method, path) || raises) && !own()) {
               if (!raises) {
                 console.error(`[${stamp()}] refused ${req.method} ${path}: not from one of Switchyard's own programs`);
                 return json({ error: "Only the Switchyard app may do this. Do it there, or on your phone." }, 403);
@@ -702,6 +723,12 @@ function serve(): void {
             if (path === "/tasks" && !post) return json(hub.list().filter((task) => hub.within(who.scope, task.id) && task.id !== who.scope));
           }
 
+          // ---- the editor (src/ide): for Switchyard's own programs only, see ownerOnly ----
+          if (path.startsWith("/ide/")) {
+            if (url.searchParams.has("wait") || path.startsWith("/ide/git/") || path === "/ide/search" || path === "/ide/replace") server.timeout(req, 0);
+            return json(await ide.handle({ method: req.method, path: path.slice(4), query: url.searchParams, body }));
+          }
+          // ---- end of the editor ----
           if (path === "/agents") return json(hub.agents());
           if (path === "/state") return json({ agents: hub.agents(), tasks: tasksView(), usage: usage.all(), notice: configProblem ?? (corruptFiles.length ? `A data file was damaged and has been set aside (${corruptFiles.at(-1)}). Switchyard started with that part empty.` : null), draft: hub.draft, budget: hub.getConfig().budget.enabled, setup: !setupDone(), live: liveView(live.peek()), alerts: alerts.recent(), collisions: watch.collisions, watches: [...watch.watched], plans: plans.list().filter((p) => p.state !== "discarded").slice(-12), coord: coord.overview() });
           if (path === "/usage") return json(usage.all());
@@ -1035,6 +1062,7 @@ function serve(): void {
           }
           return json({ error: "not found" }, 404);
         } catch (err) {
+          if (err instanceof IdeError) return json({ error: err.message }, err.status);
           // Requests the caller got wrong are answered with the reason; anything else is a fault and is logged.
           if (err instanceof RoutingError || err instanceof PlanError || /^\/tasks\/[^/]+\/report/.test(path) || err instanceof ZedError || err instanceof LeftoverError || err instanceof PowerError || err instanceof OutsideError || err instanceof ToolchainError || err instanceof CoordError || err instanceof HookSetupError || path === "/config" || path.startsWith("/schedules") || path.startsWith("/remote") || path.startsWith("/stats")) return json({ error: (err as Error).message }, 400);
           console.error(`[${stamp()}] ${req.method} ${path} failed:`, err);

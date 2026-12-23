@@ -1,0 +1,211 @@
+// Git for the editor's own panel: what changed, staging, committing, branches, and the text a
+// file had at the last commit (for the marks beside changed lines and the side-by-side view).
+//
+// Every command is an argument list with "--" before paths, never a shell line. The daemon turns
+// off core.fsmonitor for every git it starts (src/daemon.ts), so a repository cannot name a
+// program for these commands to run.
+import { existsSync, rmSync, statSync } from "node:fs";
+import { join, relative, sep } from "node:path";
+import { canonical } from "../gitops";
+import { MAX_TEXT_BYTES } from "./files";
+import { IdeError, within, type Workspace } from "./workspace";
+
+export interface GitFile {
+  /** Path inside the repository, with "/" between folders. */
+  path: string;
+  /** The staged side: "M" modified, "A" added, "D" deleted, "R" renamed, "." unchanged, "?" untracked, "U" conflicted. */
+  index: string;
+  /** The same for the working files. */
+  worktree: string;
+  /** Where a renamed file came from. */
+  from?: string;
+}
+
+export interface GitStatus {
+  /** The repository's top folder. Paths in `files` are inside it. */
+  repo: string;
+  branch: string;
+  /** True when HEAD is not on a branch. */
+  detached: boolean;
+  upstream?: string;
+  ahead: number;
+  behind: number;
+  files: GitFile[];
+}
+
+interface Ran { ok: boolean; out: string; err: string }
+
+async function git(cwd: string, args: string[], options: { env?: Record<string, string>; input?: string } = {}): Promise<Ran> {
+  try {
+    const child = Bun.spawn(["git", "-C", cwd, ...args], {
+      stdout: "pipe", stderr: "pipe", stdin: options.input === undefined ? "ignore" : "pipe", windowsHide: true,
+      // Never a prompt in a window nobody sees: a command that needs a password fails and says so.
+      env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never", ...options.env },
+    });
+    if (options.input !== undefined && child.stdin) {
+      child.stdin.write(options.input);
+      await child.stdin.end();
+    }
+    const [out, err, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
+    return { ok: code === 0, out, err: err.trim() };
+  } catch (err) {
+    return { ok: false, out: "", err: (err as Error).message };
+  }
+}
+
+async function must(cwd: string, args: string[], what: string): Promise<string> {
+  const ran = await git(cwd, args);
+  if (!ran.ok) throw new IdeError(`${what}: ${ran.err || ran.out.trim() || "git failed"}`);
+  return ran.out;
+}
+
+export class Git {
+  constructor(private readonly workspace: Workspace) {}
+
+  /** The repository a folder of the workspace is in. */
+  private async repo(given: unknown): Promise<string> {
+    const { path } = this.workspace.resolve(given);
+    const folder = existsSync(path) && statSync(path).isDirectory() ? path : join(path, "..");
+    const top = await git(folder, ["rev-parse", "--show-toplevel"]);
+    if (!top.ok) throw new IdeError("This folder is not in a git repository.", 404);
+    return canonical(top.out.trim());
+  }
+
+  /** Paths from the interface as paths inside `repo`. Each must lie in the repository and in an open folder. */
+  private inside(repo: string, paths: unknown): string[] {
+    if (!Array.isArray(paths) || !paths.length) throw new IdeError("No files were named.");
+    return paths.map((given) => {
+      const full = canonical(join(repo, String(given)));
+      if (!within(repo, full) || !this.workspace.rootOf(full)) throw new IdeError("That file is not inside an open folder.", 403);
+      return relative(repo, full).split(sep).join("/");
+    });
+  }
+
+  async status(root: unknown): Promise<GitStatus> {
+    const repo = await this.repo(root);
+    const out = await must(repo, ["status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all"], "Could not read the changes");
+    const status: GitStatus = { repo, branch: "", detached: false, ahead: 0, behind: 0, files: [] };
+    const parts = out.split("\0");
+    for (let i = 0; i < parts.length; i++) {
+      const line = parts[i]!;
+      if (line.startsWith("# branch.head ")) {
+        status.branch = line.slice(14);
+        status.detached = status.branch === "(detached)";
+      } else if (line.startsWith("# branch.upstream ")) status.upstream = line.slice(18);
+      else if (line.startsWith("# branch.ab ")) {
+        const counts = line.match(/\+(\d+) -(\d+)/);
+        status.ahead = Number(counts?.[1] ?? 0);
+        status.behind = Number(counts?.[2] ?? 0);
+      } else if (line.startsWith("1 ")) {
+        const fields = line.split(" ");
+        status.files.push({ path: fields.slice(8).join(" "), index: fields[1]![0]!, worktree: fields[1]![1]! });
+      } else if (line.startsWith("2 ")) {
+        const fields = line.split(" ");
+        // A rename's old name is the next NUL-separated piece.
+        status.files.push({ path: fields.slice(9).join(" "), index: fields[1]![0]!, worktree: fields[1]![1]!, from: parts[++i] });
+      } else if (line.startsWith("u ")) {
+        status.files.push({ path: line.split(" ").slice(10).join(" "), index: "U", worktree: "U" });
+      } else if (line.startsWith("? ")) status.files.push({ path: line.slice(2), index: "?", worktree: "?" });
+    }
+    return status;
+  }
+
+  /**
+   * The text of a file at the last commit and as staged, for comparing with what is in the
+   * editor. A side that does not exist (a new file, a deleted one) is null.
+   */
+  async versions(given: unknown): Promise<{ repo: string; path: string; head: string | null; index: string | null }> {
+    const { path } = this.workspace.resolve(given);
+    const repo = await this.repo(path);
+    const rel = relative(repo, path).split(sep).join("/");
+    const show = async (spec: string): Promise<string | null> => {
+      const size = await git(repo, ["cat-file", "-s", spec]);
+      if (!size.ok || Number(size.out.trim()) > MAX_TEXT_BYTES) return null;
+      const ran = await git(repo, ["show", "--no-textconv", spec]);
+      return ran.ok && !ran.out.includes("\0") ? ran.out.replace(/\r\n?/g, "\n") : null;
+    };
+    return { repo, path: rel, head: await show(`HEAD:${rel}`), index: await show(`:${rel}`) };
+  }
+
+  async stage(body: { root?: unknown; paths?: unknown }): Promise<GitStatus> {
+    const repo = await this.repo(body.root);
+    await must(repo, ["--literal-pathspecs", "add", "-A", "--", ...this.inside(repo, body.paths)], "Could not stage");
+    return this.status(repo);
+  }
+
+  async unstage(body: { root?: unknown; paths?: unknown }): Promise<GitStatus> {
+    const repo = await this.repo(body.root);
+    const paths = this.inside(repo, body.paths);
+    // Before the first commit there is no HEAD to restore from; taking the file out of the index is the same thing.
+    const hasHead = (await git(repo, ["rev-parse", "--verify", "-q", "HEAD"])).ok;
+    await must(repo, hasHead ? ["--literal-pathspecs", "restore", "--staged", "--", ...paths] : ["--literal-pathspecs", "rm", "--cached", "-r", "-q", "--", ...paths], "Could not unstage");
+    return this.status(repo);
+  }
+
+  /** Throws away the changes to the named files: tracked files go back to what is staged, untracked ones are deleted. */
+  async discard(body: { root?: unknown; paths?: unknown }): Promise<GitStatus> {
+    const repo = await this.repo(body.root);
+    const paths = this.inside(repo, body.paths);
+    const before = await this.status(repo);
+    const untracked = new Set(before.files.filter((file) => file.index === "?").map((file) => file.path));
+    const tracked = paths.filter((path) => !untracked.has(path));
+    if (tracked.length) await must(repo, ["--literal-pathspecs", "restore", "--worktree", "--", ...tracked], "Could not discard the changes");
+    for (const path of paths) if (untracked.has(path)) rmSync(join(repo, path), { force: true, recursive: true });
+    return this.status(repo);
+  }
+
+  /** Commits what is staged; with `all`, every change to a tracked file and every new file first. The repository's own hooks run. */
+  async commit(body: { root?: unknown; message?: unknown; all?: unknown; amend?: unknown }): Promise<GitStatus & { committed: string }> {
+    const repo = await this.repo(body.root);
+    const message = typeof body.message === "string" ? body.message.trim() : "";
+    if (!message && body.amend !== true) throw new IdeError("Write a commit message.");
+    if (body.all === true) await must(repo, ["add", "-A"], "Could not stage");
+    const args = ["commit", ...(body.amend === true ? ["--amend"] : []), ...(message ? ["-F", "-"] : ["--no-edit"])];
+    const ran = await git(repo, args, { input: message ? `${message}\n` : undefined });
+    if (!ran.ok) throw new IdeError(`The commit was not made: ${ran.err || ran.out.trim()}`);
+    const head = (await git(repo, ["rev-parse", "--short", "HEAD"])).out.trim();
+    return { ...(await this.status(repo)), committed: head };
+  }
+
+  async branches(root: unknown): Promise<{ current: string; branches: { name: string; current: boolean; upstream?: string; at: number }[] }> {
+    const repo = await this.repo(root);
+    const out = await must(repo, ["for-each-ref", "--sort=-committerdate", "--format=%(refname:short)%00%(HEAD)%00%(upstream:short)%00%(committerdate:unix)", "refs/heads"], "Could not list the branches");
+    const branches = out.split("\n").filter(Boolean).map((line) => {
+      const [name, head, upstream, at] = line.split("\0");
+      return { name: name!, current: head === "*", ...(upstream ? { upstream } : {}), at: Number(at) * 1000 };
+    });
+    return { current: branches.find((branch) => branch.current)?.name ?? "", branches };
+  }
+
+  /** Moves to another branch, or makes one (`create`) from where HEAD is. */
+  async switchTo(body: { root?: unknown; branch?: unknown; create?: unknown }): Promise<GitStatus> {
+    const repo = await this.repo(body.root);
+    const name = typeof body.branch === "string" ? body.branch.trim() : "";
+    // The name is checked by git itself before it is used as one, so it cannot be read as an option or a path.
+    if (!name || name.startsWith("-") || !(await git(repo, ["check-ref-format", "--branch", name])).ok) throw new IdeError("That is not a branch name git accepts.");
+    await must(repo, body.create === true ? ["switch", "-c", name] : ["switch", name], body.create === true ? "Could not make the branch" : "Could not switch");
+    return this.status(repo);
+  }
+
+  /** fetch, pull (fast-forward only) or push, with what git said. Nothing is asked for: without saved credentials it fails and says so. */
+  async sync(body: { root?: unknown; action?: unknown }): Promise<GitStatus & { output: string }> {
+    const repo = await this.repo(body.root);
+    const args = body.action === "fetch" ? ["fetch", "--prune"] : body.action === "pull" ? ["pull", "--ff-only"] : body.action === "push" ? ["push"] : undefined;
+    if (!args) throw new IdeError("Unknown action.");
+    let ran = await git(repo, args);
+    // A new branch has nowhere to push to yet; the usual answer is to push it to origin under its own name.
+    if (!ran.ok && body.action === "push" && /no upstream branch/.test(ran.err)) ran = await git(repo, ["push", "--set-upstream", "origin", "HEAD"]);
+    if (!ran.ok) throw new IdeError(`${String(body.action)} failed: ${ran.err || ran.out.trim()}`);
+    return { ...(await this.status(repo)), output: (ran.err || ran.out).trim().slice(0, 4000) };
+  }
+
+  async log(root: unknown, limit = 50): Promise<{ hash: string; author: string; at: number; subject: string }[]> {
+    const repo = await this.repo(root);
+    const ran = await git(repo, ["log", `-n${Math.min(Math.max(Math.floor(limit), 1), 500)}`, "--format=%H%x00%an%x00%at%x00%s"]);
+    if (!ran.ok) return []; // a repository without commits
+    return ran.out.split("\n").filter(Boolean).map((line) => {
+      const [hash, author, at, subject] = line.split("\0");
+      return { hash: hash!, author: author ?? "", at: Number(at) * 1000, subject: subject ?? "" };
+    });
+  }
+}
