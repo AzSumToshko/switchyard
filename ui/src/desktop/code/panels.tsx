@@ -3,6 +3,10 @@
 import { useEffect, useMemo, useState } from "react";
 import { ListState } from "../../components/basics";
 import { Icon } from "../../components/icons";
+import { openMenu } from "../../components/overlay";
+import { agentName, isActive } from "../../lib/format";
+import { navigate } from "../navigate";
+import { useApp } from "../state";
 import { fileName, pathKey, relativeTo } from "./api";
 import { bufferFor } from "./buffers";
 import { ui } from "./commands";
@@ -114,6 +118,9 @@ export function StatusBar() {
   const { errors, warnings } = countProblems(problems);
   const list = Object.values(servers);
   const starting = list.some((server) => server.state === "starting");
+  // The agents Switchyard has working in this project right now: the editor and the tasks are one program.
+  const tasks = useApp((s) => s.tasks);
+  const working = root ? tasks.filter((task) => isActive(task) && task.status !== "paused" && relativeTo(root.path, task.cwd) !== undefined) : [];
   return (
     <footer className="code-status">
       {status ? <button className="quiet" title="Switch branch" onClick={() => ui.openPicker("branches")}><Icon name="branch" /><span className="truncate">{status.branch}</span>{status.upstream && (status.ahead || status.behind) ? <span className="num">{`↑${status.ahead} ↓${status.behind}`}</span> : null}</button> : null}
@@ -121,6 +128,11 @@ export function StatusBar() {
       <button className={`quiet num ${errors ? "bad" : ""}`} title="Problems found by the language servers" onClick={() => code.set((s) => ({ bottom: s.bottom === "problems" ? null : "problems" }))}><Icon name="xCircle" />{errors}<Icon name="alert" />{warnings}</button>
       {list.length ? <span className="item muted" title={list.map((server) => `${server.name}: ${server.state === "running" ? "running" : server.state === "starting" ? "starting" : server.state === "missing" ? "not installed" : "stopped"}`).join("\n")}>{starting ? <span className="spinner" /> : <Icon name="bolt" />}{list.filter((server) => server.state !== "missing").map((server) => server.name).join(", ") || "No language server"}</span> : null}
       <span className="grow" />
+      {working.length ? (
+        <button className="quiet" title="Agents working in this project. Their changes appear in the editor as they are written." onClick={(event) => openMenu(event.currentTarget, working.slice(0, 12).map((task) => ({ label: `${agentName(task.agent)}: ${task.title.length > 48 ? `${task.title.slice(0, 47)}…` : task.title}`, run: () => navigate(`task:${task.id}`) })))}>
+          <span className="spinner" />{`${working.length} ${working.length === 1 ? "agent" : "agents"} working here`}
+        </button>
+      ) : null}
       <button className="quiet" title="Start an agent on this project, with the open file or the selection in the request" onClick={newTaskHere}><Icon name="spark" />New task here</button>
       <button className="quiet" title="Open a terminal in this folder" onClick={terminalHere}><Icon name="terminal" /></button>
       {autosave ? <span className="item muted" title="Files are saved a moment after you stop typing">Autosave</span> : null}
