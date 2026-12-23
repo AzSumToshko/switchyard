@@ -63,7 +63,7 @@ describe("reports of finished tasks", () => {
     expect(report.totals).toEqual({ files: 1, added: 1, removed: 0 });
     expect(report.files[0]).toMatchObject({ path: "notes/a.txt", change: "added" });
     // Every part is accounted for, made or knowingly left out.
-    expect(Object.fromEntries(report.parts.map((part) => [part.name, part.state]))).toEqual({ summary: "ok", changes: "ok", checks: "skipped", pictures: "skipped", log: "ok", export: "ok" });
+    expect(Object.fromEntries(report.parts.map((part) => [part.name, part.state]))).toEqual({ summary: "ok", changes: "ok", checks: "skipped", facts: "ok", pictures: "skipped", log: "ok", export: "ok" });
     const dirOf = reportDir(task.id);
     expect(readFileSync(join(dirOf, "changes.diff"), "utf8")).toContain("+hello");
     const log = readFileSync(join(dirOf, "log.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line));

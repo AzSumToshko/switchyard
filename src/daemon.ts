@@ -18,7 +18,9 @@ import { ZedError, markSetupDone, registerWithZed, setupDone, zedStatus } from "
 import { applySuggestion, routingStats } from "./stats";
 import { corruptFiles, migrateState, writeJson } from "./store";
 import { Remote, push, tailscaleAddress, type PhoneEvent } from "./remote";
-import { Reports, reportLine } from "./report";
+import { Reports, SESSION_REPORT, reportLine, type Report } from "./report";
+import { toolboxCamera } from "./reportshots";
+import { TurnWatch, turnOrigin, turnTask } from "./turnlog";
 import { pruneScreens, shotPath } from "./shots";
 import { jobActive, reapLeftovers } from "./procguard";
 import { UsageService } from "./usage";
@@ -416,7 +418,11 @@ function serve(): void {
   // ---- toolbox (src/toolbox): every agent's own browser, dev servers and small tools ----
   // After the plans and the reports: it too listens for tasks ending, to stop what they started.
   const toolbox = new Toolbox(hub, { notify: (title, body) => void alerts.add("agent", title, body), log: (message) => console.error(`[${stamp()}] ${message}`) });
+  // Screenshots for reports are taken with the toolbox's browser, and a project's dev server started with its server tool.
+  reports.shots = { camera: toolboxCamera(toolbox.browser), serve: toolbox.serve };
   // ---- end toolbox ----
+  // Sessions started outside Switchyard get a report when a turn that changed files or shipped something ends (src/turnlog.ts).
+  const turns = new TurnWatch({ onTurn: (agent, turn) => void reports.fromTurn(turnTask(agent, turn), turnOrigin(agent), turn.activity, { pictures: turn.pictures, helpers: turn.helpers }) });
   const watch = new LiveWatch(alerts, () => hub.getConfig().notify_outside);
   // ---- coordination between agents (src/coord.ts) ----
   const coordTasks = (): TaskInfo[] => hub.list().map((task) => {
@@ -552,6 +558,7 @@ function serve(): void {
     // A task's isolated copy has its own paths, so only tasks working in the project itself can collide.
     for (const task of hub.list()) if (task.status === "running" && !task.worktree && task.filesChanged.length) editing(`task:${task.id}`, task.title, task.filesChanged);
     watch.look(agents.filter((agent) => !agent.taskId), [...editors.values()]);
+    turns.look(agents);
     // Agents in a collision are told, and claims follow who is still around.
     for (const collision of watch.collisions) coord.collision(collision.file, collision.agents, collision.titles);
     coord.tick();
@@ -595,6 +602,9 @@ function serve(): void {
       void notify({ kind: "approval", title: `${label(task.agent)} needs your approval`, body: text, task: task.title, taskId: task.id, askId: task.pendingPermission?.id });
       return;
     }
+    // A task another task started is part of that one's work: its end is told with the parent's report, not on its own.
+    const parent = task.parentId ? hub.get(task.parentId) : undefined;
+    if (type === "finished" && parent && !["done", "failed", "cancelled", "interrupted"].includes(parent.status)) return;
     const title = type === "pipeline" ? `Loop ended: ${task.title}` : `${label(task.agent)} ${task.status === "done" ? "finished" : task.status === "cancelled" ? "stopped" : "failed"}: ${task.title}`;
     const pictures = type === "finished" && task.images?.length ? `\n${task.images.length} ${task.images.length === 1 ? "picture" : "pictures"} attached.` : "";
     // The one line of the task's report: what it did, the files, the check. Made from the task at once, so the notice is not held up.
@@ -602,8 +612,31 @@ function serve(): void {
     void notify({ kind: type === "pipeline" ? "loop" : task.status === "done" ? "finished" : "failed", title, body: `${text}${line}${pictures}`, taskId: task.id });
   };
   plans.onEvent = (plan, text) => void notify({ kind: "plan", title: `Plan: ${plan.goal.slice(0, 80)}`, body: text, planId: plan.id });
-  // Jarvis's replies are shown on this computer only; the phone is not told about them.
-  alerts.onAlert = (alert) => void (alert.kind === "voice" ? undefined : notify({ kind: "alert", title: alert.title, body: alert.body, alert: alert.kind }));
+  // Jarvis's replies are shown on this computer only; a session's report reaches the phone through onReady below, which opens it there.
+  alerts.onAlert = (alert) => void (alert.kind === "voice" || alert.kind === "report" ? undefined : notify({ kind: "alert", title: alert.title, body: alert.body, alert: alert.kind }));
+  /**
+   * A report made by itself is told about once it is ready, with what matters at a glance: the
+   * headline, the first live link and how many screenshots it has. A task's report replaces the
+   * phone's "finished" notice for that task (and is sent only when it adds links or pictures to it);
+   * a report of a session started elsewhere is told on the desktop and the phone, unless the
+   * user turned notices about outside sessions off.
+   */
+  reports.onReady = (report: Report, task) => {
+    if (report.state === "failed") return;
+    const live = report.links?.find((link) => link.kind === "live" || link.kind === "release");
+    const pictures = report.images.filter((image) => image.source !== "before").length;
+    const body = [report.headline, live ? `${live.label}: ${live.url}` : "", pictures ? `${pictures} ${pictures === 1 ? "screenshot" : "screenshots"} in the report.` : ""].filter(Boolean).join("\n");
+    if (SESSION_REPORT.test(report.taskId)) {
+      if (!hub.getConfig().notify_outside) return;
+      alerts.add("report", `Report ready: ${report.title}`, body);
+      void notify({ kind: "finished", title: `Report ready: ${report.title}`, body, taskId: report.taskId });
+      return;
+    }
+    const parent = task.parentId ? hub.get(task.parentId) : undefined;
+    if (task.reviewOf || task.pipeline || (parent && !["done", "failed", "cancelled", "interrupted"].includes(parent.status))) return;
+    if (!live && !pictures) return;
+    void notify({ kind: task.status === "done" ? "finished" : "failed", title: `Report ready: ${task.title}`, body, taskId: task.id });
+  };
   usage.onForecast = (provider, window) => {
     const minutes = Math.max(1, Math.round(((window.exhaustsAt ?? Date.now()) - Date.now()) / 60_000));
     const reset = window.resetsAt ? ` It resets in ${Math.max(1, Math.round((window.resetsAt - Date.now()) / 60_000))} min.` : "";
@@ -1035,6 +1068,8 @@ function serve(): void {
             return json({ ok: true });
           }
           // ---- task reports (src/report.ts) ----
+          // Reports of sessions started outside Switchyard, newest first; ?live=<agent id> for one session, ?since=<ms> for a day.
+          if (path === "/reports/sessions" && !post) return json({ reports: reports.sessions({ liveId: url.searchParams.get("live") ?? undefined, since: Number(url.searchParams.get("since")) || undefined, limit: Number(url.searchParams.get("limit")) || undefined }) });
           const reportRoute = path.match(/^\/tasks\/([\w-]+)\/report(?:\/(file|regenerate|export))?$/);
           if (reportRoute) {
             const [, id, what] = reportRoute as unknown as [string, string, string | undefined];

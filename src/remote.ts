@@ -212,7 +212,7 @@ export interface RemoteSources {
   /** What one of Switchyard's tasks is waiting on. */
   taskWaits?: (id: string) => Wait[];
   /** Finished tasks' reports (src/report.ts): the phone reads them and may ask for one to be made again. */
-  reports?: Pick<Reports, "read" | "file" | "regenerate">;
+  reports?: Pick<Reports, "read" | "file" | "regenerate" | "sessions">;
 }
 
 const DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
@@ -719,6 +719,11 @@ export class Remote {
         check: r.check, tests: r.tests.slice(-8), commits: r.commits.slice(0, 8), error: r.error, updatedAt: r.updatedAt,
         images: r.images.map((image) => ({ name: image.name, caption: image.caption, source: image.source })),
         failed: r.parts.filter((part) => part.state === "failed").map((part) => `${part.title}: ${part.note ?? "failed"}`),
+        // What the report's kind of work calls for: the links first (live ones on top), the places changed, where it runs.
+        title: r.title, work: r.work?.kind, links: (r.links ?? []).slice(0, 10), cause: short(r.cause, 600), open: (r.open ?? []).slice(0, 6),
+        locations: (r.locations ?? []).slice(0, 30), deploy: r.deploy, shots: r.shots, finalMessage: short(r.finalMessage, 6000),
+        helpers: (r.helpers ?? []).slice(0, 10), origin: r.origin ? { provider: r.origin.provider, project: r.origin.project, liveId: r.origin.liveId } : undefined,
+        agent: r.agent, durationMs: r.durationMs, tokens: r.tokens, cost: r.cost, taskStatus: r.taskStatus,
       },
     };
   }
@@ -817,6 +822,8 @@ export class Remote {
       return this.sources.updateAll();
     }
     if (path === "/api/digest" && !post) return this.sources.digest(url.searchParams.get("date") ?? undefined);
+    // Reports of sessions started outside Switchyard (src/turnlog.ts), newest first.
+    if (path === "/api/reports/sessions" && !post) return { reports: this.sources.reports?.sessions({ liveId: url.searchParams.get("live") ?? undefined, since: Number(url.searchParams.get("since")) || undefined, limit: 30 }) ?? [] };
     if (path === "/api/glance" && !post) return this.glance();
     if (path === "/api/events/ack" && post) {
       this.ack(Number(body.seq));

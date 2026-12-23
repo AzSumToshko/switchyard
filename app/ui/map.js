@@ -558,6 +558,9 @@ function nodeActions(node) {
         ? { label: "Stop telling me about it", icon: "bell", run: () => mapPost("/watch", { id: agent.id, on: false }, "You will not be told") }
         : { label: "Tell me when it stops", icon: "bell", quick: true, hint: "One notification, here and on your phone, the next time it finishes, waits for you, gets stuck or runs out of its limit.", run: () => mapPost("/watch", { id: agent.id, on: true }, "You will be told when it stops") });
     }
+    // The report of its last turn that changed something (src/turnlog.ts).
+    const last = agent.kind === "session" ? sessionReports.list.find((brief) => brief.liveId === agent.id) : null;
+    if (last) out.push({ label: "Open the last report", icon: "review", quick: !BUSY.has(node.state), hint: last.headline, run: () => openReportViewer(last.id, last.title) });
     if (agent.kind === "session") {
       out.push({ label: "Copy the command that resumes it", icon: "copy", run: () => copyText(resumeCommand(agent.provider, agent.sessionId, agent.cwd), "Command copied") });
     }
@@ -703,6 +706,9 @@ let mapSignature = "";
 
 /** The day's summary and the schedules change slowly; they are fetched now and then, not with every state. */
 function loadMapExtras(force) {
+  // Reports of outside sessions (app/ui/report.js) come more often: one is made shortly after a turn ends.
+  const known = sessionReports.list[0]?.id;
+  void loadSessionReports(force).then((list) => { if (list[0]?.id !== known && state.view === "map" && mapView.selected) drawMapPanelBody(); });
   if (!force && Date.now() - mapView.extrasAt < 60_000) return;
   mapView.extrasAt = Date.now();
   Promise.all([bridge.get("/digest").catch(() => mapView.digest), bridge.get("/schedules").catch(() => mapView.schedules)]).then(([digest, schedules]) => {
@@ -1151,6 +1157,8 @@ function drawMapPanelBody() {
       h("button", { class: "small quiet", title: "Clear this claim if it is no longer true", onclick: () => attempt(() => bridge.post("/coord/clear", { id: claim.id }), "Claim cleared") }, "Clear"))))] : null,
     node.files.length ? [h("h3", null, "Files it edited"), h("div", { class: "map-files" }, node.files.slice(-12).map((file) => h("div", { class: "mono truncate", title: file }, shortFile(file))))] : null,
     steps.length ? [h("h3", null, "Latest steps"), h("div", { class: "map-steps" }, steps.map((entry) => h("div", { class: `map-step ${entry.type}` }, h("span", { class: "faint num" }, formatClock(entry.t)), h("span", { class: "truncate", title: entry.text }, entry.text))))] : null,
+    agent?.kind === "session" && sessionReports.list.some((brief) => brief.liveId === agent.id)
+      ? [h("h3", null, "Reports"), sessionReportRows(sessionReports.list.filter((brief) => brief.liveId === agent.id).slice(0, 4))] : null,
     full?.output && !isActive(task) ? [h("h3", null, "Answer"), h("div", { class: "map-asked selectable" }, full.output.length > 1200 ? `${full.output.slice(0, 1200)}…` : full.output)] : null,
     agent ? h("p", { class: "help" }, outsideHelp(agent)) : null);
   body.scrollTop = scroll;

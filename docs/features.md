@@ -22,6 +22,30 @@ What Switchyard does, with the file to start reading in for each.
   hold up or fail a task; one cut off by a restart is made on the next start. Any finished task,
   old ones included, can have one made from the Report tab or the phone. Finish notifications
   carry its one line, and worker briefs ask agents to photograph visible work.
+- **What a report leads with** (`src/reportkit.ts`, `src/reportshots.ts`): the kind of work is
+  read from the prompt, the files, the commands and the agent's last message (a deploy or release
+  command makes it a deploy; fix words a bug fix; only docs, docs; new or visible files a
+  feature), and the helper agent may correct it. Links are taken from the last message and from
+  command output (only deploy, release and pull request commands count for outside addresses),
+  each once, live ones first and named for what they are. A bug fix lists the cause and the line
+  ranges of each change; a deploy its version, tags, servers and services, and how to check it is
+  live. The helper agent is asked for HEADLINE, KIND, SUMMARY, CAUSE, TRY and OPEN; each falls
+  back to one made from the facts. Automatic screenshots (desktop 1280 px, phone 390 px, through
+  the toolbox's browser) try, in order: a live link, a server the task left running or a local
+  address it printed that still answers, the project's preview page, its dev server (started
+  through the toolbox's server tool for a known setup, and always stopped again), and a page on
+  disk; they stop after about 90 seconds and are skipped for tasks another task started.
+  Everything a report writes goes through `redact()`, which takes out tokens, keys, passwords
+  and credentials in addresses.
+- **Reports of outside sessions** (`src/turnlog.ts`): a Claude Code or Codex session started
+  elsewhere gets a report when it was busy, then waits for its user with its log unchanged for 20
+  seconds, and that turn edited files or deployed, released, pushed or opened a pull request.
+  The turn is read from the session's log: the prompt, the final message, each edited file with
+  its text before the turn, commands with their output and exit codes, what its sub-agents did,
+  and screenshots it took. Sub-agents never get their own. The report has an id of its own
+  (`out-…`), is listed by `GET /reports/sessions` (`?live=<agent id>`, `?since=<ms>`), shows on
+  the session's map panel and on Today, and is announced as "Report ready" on the computer and
+  the phone (unless notices about outside sessions are off).
 - **Reviews**: any finished task can be handed to another agent for review; the review is
   listed under the task, and its findings can be sent back to the original agent's session.
 - **Limit-aware routing**: an agent whose subscription limit is used up is skipped when
