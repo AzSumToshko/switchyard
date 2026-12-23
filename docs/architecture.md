@@ -64,7 +64,9 @@ its own; every action goes through the daemon's local API.
   `node <script>` to keep cmd.exe's quoting out of the way), and session ids are checked before
   they reach a command line. Every tab runs in a Windows job object that ends its whole process
   tree when the tab closes, when the app quits, and when the app dies. The automatic update
-  waits while a tab runs.
+  waits while a tab runs. Each terminal belongs to one window: the tabs of the terminal window,
+  and the plain shells the main window docks under its editor. A window can list, read, write
+  and close only its own, which Rust checks on every call.
 - **Usage** (`src/usage.ts`, served by the daemon): Claude, Codex and Cursor subscription
   limits, read with each tool's own stored login. Nothing is refreshed or written.
 
@@ -276,6 +278,12 @@ what comes from Zed and what is not there yet. In short:
 - **Agents and the editor share the folders.** A file an agent changes is reloaded in the editor
   when it has no unsaved edits, and marked as changed on disk when it has; a save is refused
   when the file is no longer what was opened, and the editor offers to compare.
+- **The agent panel is a view of a task.** A conversation started beside the code is created,
+  followed and answered through the same routes as any task, so Tasks and the Map show it and
+  can stop, answer or continue it; the panel adds nothing of its own to the daemon but the
+  agent's request to show a file (`open_for_user`, an event the page hears like a file change).
+- **Shells under the editor** belong to the main window (`terminal_dock`); see the terminal
+  above for why an agent's conversation is never one of them.
 - **For the desktop app only.** Every `/ide/` route, reading included, is refused to a program
   that only holds the token (see Security).
 

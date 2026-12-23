@@ -159,6 +159,11 @@ and publishes them with `latest.json`, the file the desktop app's updater reads.
 `switchyard-releases`, which is where installed copies look for updates; the workflow does
 that itself when the secret `RELEASES_TOKEN` is set.
 
+Switchyard is under the GPL, and [SOURCE.md](../SOURCE.md) offers the source of a version to
+whoever has a copy and asks in an issue on the releases repository. To answer one, run
+`tools/send-source.sh <tag>`: it attaches the source archive of that tag to its public release.
+Running it with every release puts the source beside the installer from the start.
+
 Three keys are involved. Whoever holds them can publish updates that installed copies
 accept, so they are kept out of the repository, in its secrets and on the machine that
 created them:

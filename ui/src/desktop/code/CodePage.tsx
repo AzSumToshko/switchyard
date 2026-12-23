@@ -9,7 +9,7 @@ import { AgentPanel } from "./AgentPanel";
 import { toggleAgentPanel, useAgent } from "./agent";
 import { fileName, pathKey } from "./api";
 import { applyEditorSettings } from "./buffers";
-import { handleKey, keysFor, ui } from "./commands";
+import { goPlace, handleKey, keysFor, ui } from "./commands";
 import { EditorArea } from "./EditorArea";
 import { Explorer, newInTree } from "./Explorer";
 import { GitPanel } from "./GitPanel";
@@ -103,8 +103,16 @@ export function CodePage() {
     const onKey = (event: KeyboardEvent) => {
       if (code.get().loaded && !dialogOpen() && !menuOpen() && root.current?.offsetParent && handleKey(event)) { event.preventDefault(); event.stopPropagation(); }
     };
+    // The mouse's back and forward buttons go where Alt+Left and Alt+Right go.
+    const onMouse = (event: MouseEvent) => {
+      if ((event.button !== 3 && event.button !== 4) || !code.get().loaded || dialogOpen() || !root.current?.offsetParent) return;
+      event.preventDefault();
+      if (event.type === "mouseup") void goPlace(event.button === 3 ? -1 : 1);
+    };
     document.addEventListener("keydown", onKey, true);
-    return () => document.removeEventListener("keydown", onKey, true);
+    document.addEventListener("mousedown", onMouse, true);
+    document.addEventListener("mouseup", onMouse, true);
+    return () => { document.removeEventListener("keydown", onKey, true); document.removeEventListener("mousedown", onMouse, true); document.removeEventListener("mouseup", onMouse, true); };
   }, []);
 
   const resize = (event: ReactPointerEvent<HTMLDivElement>) => {

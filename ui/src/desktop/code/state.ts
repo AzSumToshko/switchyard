@@ -4,10 +4,10 @@ import { createStore, useStore } from "../../lib/store";
 import { saved } from "../../lib/storage";
 import { pathKey, type GitStatus, type Root } from "./api";
 
-/** One tab: a file being edited, or a file's changes against what git has. */
+/** One tab: a file being edited, a file's changes against what git has, or a Markdown file as it reads. */
 export interface Tab {
   id: string;
-  kind: "file" | "diff";
+  kind: "file" | "diff" | "preview";
   path: string;
   /** For a diff: the staged changes (the index against the last commit) instead of the unstaged ones. */
   staged?: boolean;
@@ -31,6 +31,8 @@ export interface CodeSettings {
   showIgnored: boolean;
   /** After the line the cursor is on, say who last changed it. */
   inlineBlame: boolean;
+  /** Show the names and types a language server writes between the code. */
+  inlayHints: boolean;
 }
 
 /** What is to be known about an open file besides its text. */
@@ -80,14 +82,14 @@ export interface CodeState {
   outlineVersion: number;
 }
 
-const DEFAULT_SETTINGS: CodeSettings = { theme: null, fontSize: 13, wrap: false, formatOnSave: false, autosave: false, showIgnored: true, inlineBlame: true };
+const DEFAULT_SETTINGS: CodeSettings = { theme: null, fontSize: 13, wrap: false, formatOnSave: false, autosave: false, showIgnored: true, inlineBlame: true, inlayHints: true };
 
 interface Session { panes: Pane[]; activePane: number; side: SidePanel | null; sideWidth: number; bottom: BottomPanel | null; bottomHeight: number }
 const session = saved.get<Partial<Session>>("code.session", {});
 const cleanPanes = (panes: unknown): Pane[] => {
   if (!Array.isArray(panes)) return [];
   return panes.slice(0, 2).map((pane, index) => {
-    const tabs = (Array.isArray(pane?.tabs) ? pane.tabs : []).filter((tab: Tab) => tab && typeof tab.path === "string" && typeof tab.id === "string" && (tab.kind === "file" || tab.kind === "diff")).map((tab: Tab) => ({ ...tab, preview: false }));
+    const tabs = (Array.isArray(pane?.tabs) ? pane.tabs : []).filter((tab: Tab) => tab && typeof tab.path === "string" && typeof tab.id === "string" && (tab.kind === "file" || tab.kind === "diff" || tab.kind === "preview")).map((tab: Tab) => ({ ...tab, preview: false }));
     return { id: index + 1, tabs, active: tabs.some((tab: Tab) => tab.id === pane?.active) ? pane.active : (tabs[0]?.id ?? null) };
   });
 };
@@ -127,6 +129,7 @@ code.subscribe(() => {
 
 export const fileTabId = (path: string) => `f:${pathKey(path)}`;
 export const diffTabId = (path: string, staged: boolean) => `d:${staged ? "s" : "w"}:${pathKey(path)}`;
+export const previewTabId = (path: string) => `p:${pathKey(path)}`;
 
 export const paneById = (id: number): Pane | undefined => code.get().panes.find((pane) => pane.id === id);
 export const activePane = (): Pane => paneById(code.get().activePane) ?? code.get().panes[0]!;

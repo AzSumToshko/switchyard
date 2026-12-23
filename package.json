@@ -1,7 +1,7 @@
 {
   "name": "switchyard",
   "description": "A local hub that lets coding agents delegate to each other, with a desktop app and a phone app",
-  "license": "MIT",
+  "license": "GPL-3.0-or-later",
   "type": "module",
   "private": true,
   "version": "0.16.0",

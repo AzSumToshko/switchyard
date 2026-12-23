@@ -3,6 +3,7 @@ name = "switchyard-app"
 version = "0.16.0"
 edition = "2021"
 description = "Switchyard - desktop overview and controls for delegated coding agents"
+license = "GPL-3.0-or-later"
 
 [[bin]]
 name = "switchyard-app"

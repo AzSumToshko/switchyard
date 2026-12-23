@@ -369,6 +369,24 @@ fn open_folder(path: String) -> Result<(), String> {
     std::process::Command::new("explorer").arg(dir).spawn().map(|_| ()).map_err(|e| e.to_string())
 }
 
+/// Opens a web address in the default browser (a link in a Markdown preview). The address comes
+/// from a file in a repository, so only plain http and https addresses with a host and no user
+/// name are taken: nothing here can start a program, open a file or reach a network share. It is
+/// handed over as one argument, never through a shell.
+#[tauri::command]
+fn open_link(url: String) -> Result<(), String> {
+    let refused = || "Only http and https addresses can be opened.".to_string();
+    if url.len() > 2000 {
+        return Err(refused());
+    }
+    let parsed = tauri::Url::parse(&url).map_err(|_| refused())?;
+    if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().map_or(true, str::is_empty) || !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(refused());
+    }
+    // The address as the parser wrote it back: spaces, quotes and control characters are escaped in it.
+    std::process::Command::new("rundll32").arg("url.dll,FileProtocolHandler").arg(parsed.as_str()).spawn().map(|_| ()).map_err(|e| e.to_string())
+}
+
 // ---- the usage gauge: a small strip that stays on top of everything ----
 
 const GAUGE_WIDTH: f64 = 280.0;
@@ -960,7 +978,7 @@ fn main() {
         .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, Some(vec!["--silent"])))
         .manage(AppState::default())
         .manage(terminal::Terminals::default())
-        .invoke_handler(tauri::generate_handler![api, open_main, hide_popup, autostart_get, autostart_set, open_folder, update_check, update_install, gauge_get, gauge_set, gauge_resize, open_in_editor,
+        .invoke_handler(tauri::generate_handler![api, open_main, hide_popup, autostart_get, autostart_set, open_folder, open_link, update_check, update_install, gauge_get, gauge_set, gauge_resize, open_in_editor,
             jarvis_window::jarvis_window_get, jarvis_window::jarvis_window_set, jarvis_window::jarvis_window_areas,
             terminal::terminal_resume, terminal::terminal_shell, terminal::terminal_dock, terminal::terminal_write, terminal::terminal_resize, terminal::terminal_close,
             terminal::terminal_list, terminal::terminal_snapshot, terminal::terminal_tools, terminal::terminal_window_close, terminal::terminal_external])

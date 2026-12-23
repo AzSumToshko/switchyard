@@ -11,7 +11,9 @@ import { hunkHost, setOriginal } from "./hunks";
 import { highlighting } from "./highlight";
 import { languageForPath, loadExtensionLanguages, lspLanguageId, type LanguageDef } from "./languages";
 import { clientOf, serverExtension } from "./lsp";
+import { inlayHintSlot, inlayHints } from "./lspmore";
 import { attempt } from "../../components/overlay";
+import { visited } from "../../lib/places";
 import { isDark } from "../../lib/themed";
 import { code, rootFor, setMark } from "./state";
 import { loadLanguage } from "./treesitter";
@@ -54,10 +56,12 @@ export const allBuffers = (): Buffer[] => [...buffers.values()];
 let outlineTimer: ReturnType<typeof setTimeout> | undefined;
 const autosaveTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
-function reportCursor(view: EditorView): void {
+function reportCursor(view: EditorView, path: string): void {
   const { state } = view;
   const main = state.selection.main;
   const line = state.doc.lineAt(main.head);
+  // For going back and forward (Alt+Left, Alt+Right).
+  visited({ path, line: line.number, column: main.head - line.from + 1 });
   const selected = state.selection.ranges.reduce((total, range) => total + (range.to - range.from), 0);
   const next = { line: line.number, column: main.head - line.from + 1, selected, cursors: state.selection.ranges.length };
   const now = code.get().cursor;
@@ -77,7 +81,7 @@ function onUpdate(buffer: Buffer, update: ViewUpdate): void {
     }
   }
   if (update.focusChanged && update.view.hasFocus) hooks.focused(buffer.path);
-  if ((update.selectionSet || update.docChanged || update.focusChanged) && update.view.hasFocus) reportCursor(update.view);
+  if ((update.selectionSet || update.docChanged || update.focusChanged) && update.view.hasFocus) reportCursor(update.view, buffer.path);
 }
 
 function makeView(buffer: Buffer, text: string): EditorView {
@@ -100,6 +104,7 @@ function makeView(buffer: Buffer, text: string): EditorView {
       wrapSlot.reconfigure(settings.wrap ? EditorView.lineWrapping : []),
       darkSlot.reconfigure(EditorView.darkTheme.of(isDark())),
       inlineBlameSlot.reconfigure(inlineBlame(settings.inlineBlame)),
+      inlayHintSlot.reconfigure(inlayHints(settings.inlayHints)),
     ],
   });
   return view;
@@ -306,7 +311,7 @@ export function applyEditorSettings(): void {
   const settings = code.get().settings;
   const dark = isDark();
   for (const buffer of buffers.values()) {
-    buffer.view?.dispatch({ effects: [wrapSlot.reconfigure(settings.wrap ? EditorView.lineWrapping : []), darkSlot.reconfigure(EditorView.darkTheme.of(dark)), inlineBlameSlot.reconfigure(inlineBlame(settings.inlineBlame))] });
+    buffer.view?.dispatch({ effects: [wrapSlot.reconfigure(settings.wrap ? EditorView.lineWrapping : []), darkSlot.reconfigure(EditorView.darkTheme.of(dark)), inlineBlameSlot.reconfigure(inlineBlame(settings.inlineBlame)), inlayHintSlot.reconfigure(inlayHints(settings.inlayHints))] });
   }
 }
 

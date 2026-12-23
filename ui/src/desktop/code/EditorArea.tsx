@@ -9,7 +9,7 @@ import { Icon } from "../../components/icons";
 import { attempt, copyText, openMenu } from "../../components/overlay";
 import { fileName, ide, pathKey, relativeTo } from "./api";
 import { bufferFor, ensureBuffer, reloadBuffer, saveBuffer, type Buffer } from "./buffers";
-import { keysFor } from "./commands";
+import { isMarkdown, keysFor } from "./commands";
 import { FileIcon } from "./FileIcon";
 import { AgentOn, usePresence } from "./presence";
 import { highlighting } from "./highlight";
@@ -17,7 +17,8 @@ import { languageForPath } from "./languages";
 import { isDark } from "../../lib/themed";
 import { code, rootFor, useCode, type Pane, type Tab } from "./state";
 import { loadLanguage } from "./treesitter";
-import { activateTab, addFolders, closeTab, closeTabs, diskCompare, keepTab, moveTab, openDiff, openFile, pickFolder, refreshGit, splitRight } from "./workbench";
+import { activateTab, addFolders, closeTab, closeTabs, diskCompare, keepTab, moveTab, openDiff, openFile, openPreview, pickFolder, refreshGit, splitRight } from "./workbench";
+import { MarkdownPreview } from "./MarkdownPreview";
 import { revealInTree } from "./Explorer";
 
 const DRAG = "application/x-switchyard-tab";
@@ -46,6 +47,7 @@ function TabBar({ pane, lone }: { pane: Pane; lone: boolean }) {
     { label: "Show in the file tree", icon: "folder", run: () => { code.set({ side: "files" }); revealInTree(tab.path); } },
     { label: "Copy path", icon: "copy", run: () => void copyText(tab.path, "Path copied") },
     tab.kind === "file" && rootFor(tab.path)?.git ? { label: "Show changes", icon: "branch", run: () => openDiff(tab.path) } : null,
+    tab.kind === "file" && isMarkdown(tab.path) ? { label: "Show as it reads", icon: "columns", hint: keysFor("markdown::OpenPreviewToTheSide"), run: () => { activateTab(pane.id, tab.id); openPreview(tab.path, true); } } : null,
   ]);
 
   return (
@@ -64,7 +66,7 @@ function TabBar({ pane, lone }: { pane: Pane; lone: boolean }) {
             onAuxClick={(event) => { if (event.button === 1) { event.preventDefault(); void closeTab(pane.id, tab.id); } }}
             onContextMenu={(event) => { event.preventDefault(); menu(tab, event.currentTarget); }}>
             {tab.kind === "diff" ? <Icon name="branch" /> : <FileIcon path={tab.path} />}
-            <span className="truncate">{tab.kind === "diff" ? `${name} (${tab.staged ? "staged" : "changes"})` : name}</span>
+            <span className="truncate">{tab.kind === "diff" ? `${name} (${tab.staged ? "staged" : "changes"})` : tab.kind === "preview" ? `${name} (preview)` : name}</span>
             {tab.kind === "file" && presence.files.get(pathKey(tab.path)) ? <AgentOn here={presence.files.get(pathKey(tab.path))!} /> : null}
             <button className="tab-close" tabIndex={-1} aria-label={`Close ${name}`} title={mark?.dirty ? "Not saved. Close" : "Close"} onClick={(event) => { event.stopPropagation(); void closeTab(pane.id, tab.id); }}>
               {mark?.dirty ? <span className="unsaved" /> : null}<Icon name="x" />
@@ -292,7 +294,7 @@ function PaneView({ pane, lone }: { pane: Pane; lone: boolean }) {
       {pane.tabs.length ? <TabBar pane={pane} lone={lone} /> : null}
       {tab ? <Crumbs tab={tab} /> : null}
       <div className="code-pane-body">
-        {!tab ? <Welcome /> : tab.kind === "diff" ? <DiffView key={tab.id} tab={tab} /> : <FileView key={tab.id} tab={tab} />}
+        {!tab ? <Welcome /> : tab.kind === "diff" ? <DiffView key={tab.id} tab={tab} /> : tab.kind === "preview" ? <MarkdownPreview key={tab.id} tab={tab} /> : <FileView key={tab.id} tab={tab} />}
       </div>
     </section>
   );

@@ -11,6 +11,7 @@ import { EditorView, crosshairCursor, drawSelection, dropCursor, highlightActive
 import type { LanguageConfig } from "../../../zed/types";
 import { blameExtensions } from "./blame";
 import { hunkExtensions } from "./hunks";
+import { inlayHintSlot, inlayHints } from "./lspmore";
 
 // Each of these holds a part of an editor's setup that can be changed while it is open.
 export const languageSlot = new Compartment();
@@ -153,6 +154,7 @@ export function editorExtensions(hooks: EditorHooks): Extension[] {
     hooks.keys,
     keymap.of([{ key: "Enter", run: enterBetweenBrackets }]),
     blameExtensions,
+    inlayHintSlot.of(inlayHints(false)),
     lineNumbers(),
     hunkExtensions,
     foldGutter({ openText: "⌄", closedText: "›" }),

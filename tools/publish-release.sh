@@ -24,6 +24,10 @@ version="${tag#v}"
 root="$(cd "$(dirname "$0")/.." && pwd)"
 awk -v v="## $version" '$0 == v { on = 1; next } /^## / { on = 0 } on' "$root/CHANGELOG.md" > "$work/notes.md"
 [ -s "$work/notes.md" ] || echo "See the changelog." > "$work/notes.md"
+# The licence asks that whoever downloads an installer is told how to get its source (SOURCE.md).
+# It goes on the release page only; the update manifest's notes are cut from the text above it.
+cp "$work/notes.md" "$work/page.md"
+printf '\n---\nSwitchyard is free software under the GNU General Public License, version 3 or later, and comes with no warranty. The source of this version is given to whoever has a copy: open an issue in this repository naming the version, and it is attached here.\n' >> "$work/page.md"
 # The app shows the manifest's notes when it offers the update, so they should say what changed.
 python - "$work/files/latest.json" "$work/notes.md" <<'PY'
 import json, sys
@@ -37,6 +41,6 @@ export GH_TOKEN="${PUBLIC_TOKEN:-${GH_TOKEN:-}}"
 if gh release view "$tag" --repo "$public_repo" >/dev/null 2>&1; then
   gh release upload "$tag" "$work"/files/* --repo "$public_repo" --clobber
 else
-  gh release create "$tag" "$work"/files/* --repo "$public_repo" --title "Switchyard $tag" --notes-file "$work/notes.md" --latest
+  gh release create "$tag" "$work"/files/* --repo "$public_repo" --title "Switchyard $tag" --notes-file "$work/page.md" --latest
 fi
 echo "published $tag to https://github.com/$public_repo/releases/tag/$tag"

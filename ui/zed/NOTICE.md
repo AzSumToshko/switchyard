@@ -15,16 +15,19 @@ what is reused is the part that is data, and two small algorithms carried over b
 | Themes: One, Ayu, Gruvbox | `themes/` | `assets/themes` | each folder's `LICENSE` (MIT) |
 | The fuzzy matcher behind "go to file" | `src/ide/fuzzy.ts` | `crates/fuzzy/src/matcher.rs`, `paths.rs` (ported to TypeScript) | GPL-3.0-or-later |
 
-The full text of the GPL is in `LICENSE-GPL`.
+The full text of the GPL is in `LICENSE-GPL` (the same text as `LICENSE` at the top of the
+repository).
 
 ## What this means for Switchyard's own licence
 
-The rest of Switchyard is under the MIT licence. A copy of Switchyard that **includes** the
-GPL parts above is, as a whole, a work that has to be passed on under the GPL: whoever receives
-the installer must be able to get the complete source under GPL-3.0-or-later. Using it yourself
-needs nothing. Before an installer built from this branch is published, either publish the
-source under the GPL, or take the GPL parts out (the editor then needs its own queries, key
-bindings and matcher). The themes and icons are under permissive licences and can stay either way.
+A copy of Switchyard that includes the GPL parts above is, as a whole, a work that has to be
+passed on under the GPL: whoever receives the installer must be able to get the complete source
+under GPL-3.0-or-later. So from version 0.17.0, the first with the editor, all of Switchyard is
+under GPL-3.0-or-later (it was MIT before, and those versions stay MIT). The source is given to
+whoever has a copy and asks for it: `SOURCE.md` at the top of the repository is that offer, the
+installer carries it, the release page and Settings repeat it, and `tools/send-source.sh`
+attaches a version's source to its public release. The themes and icons are under permissive
+licences, which the GPL allows inside it.
 
 Each file taken from Zed is unchanged, so `git diff` after running the import tool against a
 newer Zed shows exactly what changed upstream.
