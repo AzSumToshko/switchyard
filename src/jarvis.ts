@@ -21,7 +21,7 @@ import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { HOME, type VoiceConfig } from "./config";
 import { KeptBrain, type BrainStarter } from "./jarvis-brain";
-import { activeTasks, confirmation, instant, instantAnswer, isStop, type InstantKind, type Lang } from "./jarvis-words";
+import { activeTasks, confirmation, corrected, expectedNames, instant, instantAnswer, isStop, type InstantKind, type Lang } from "./jarvis-words";
 import { guard, release } from "./procguard";
 import SERVICE from "../voice/jarvis_voice.py" with { type: "text" };
 import PYPROJECT from "../voice/pyproject.toml" with { type: "text" };
@@ -857,6 +857,9 @@ export class Jarvis {
   private queue: Promise<void> = Promise.resolve();
   private speakingNow = false;
   private silentSince = 0;
+  /** The projects' names as last seen, and what the speech service was last told to expect. */
+  private projects: string[] = [];
+  private toldNames = "";
   /** When the user last cut Jarvis off, and how. */
   private interrupted: { at: number; by: "voice" | "app" | "ptt" } | undefined;
   /** What an agent is saying or asking right now, waiting for the service to finish it. */
@@ -1109,6 +1112,8 @@ export class Jarvis {
         this.state = event.muted || this.muted ? "muted" : "listening";
         if (this.muted && !event.muted) this.supervisor?.send({ cmd: "mute" });
         if (!this.muted) this.warmBrain();
+        this.toldNames = "";
+        void this.look().catch(() => {});
         break;
       case "listening":
         this.mode = event.mode;
@@ -1122,11 +1127,13 @@ export class Jarvis {
       case "partial":
         this.partial = event.text;
         break;
-      case "final":
+      case "final": {
         this.partial = undefined;
-        this.heard = { text: event.text, lang: event.lang as Lang, at: Date.now(), ms: event.ms };
-        void this.enqueue(event.text, event.lang as Lang);
+        const text = corrected(event.text, this.projects);
+        this.heard = { text, lang: event.lang as Lang, at: Date.now(), ms: event.ms };
+        void this.enqueue(text, event.lang as Lang);
         break;
+      }
       case "speaking":
         this.speakingNow = true;
         this.state = "speaking";
@@ -1159,6 +1166,19 @@ export class Jarvis {
     }
   }
 
+  /** Switchyard's state and projects now. The speech service is told when there are new names to expect. */
+  private async look(): Promise<{ state: any; projects: { name: string; path: string }[] }> {
+    const [state, profiles] = await Promise.all([
+      this.deps.call("GET", "/state").then((r) => r.data).catch(() => ({})),
+      this.deps.call("GET", "/projects").then((r) => (Array.isArray(r.data) ? r.data : [])).catch(() => []),
+    ]);
+    const projects = knownProjects(state, profiles);
+    this.projects = projects.map((project) => project.name);
+    const names = expectedNames(this.projects);
+    if (names.join("|") !== this.toldNames && this.supervisor?.send({ cmd: "names", names })) this.toldNames = names.join("|");
+    return { state, projects };
+  }
+
   private enqueue(text: string, lang: Lang): Promise<void> {
     this.queue = this.queue.then(() => this.handle(text, lang)).catch((err) => this.deps.log?.(`jarvis: ${(err as Error).message}`));
     return this.queue;
@@ -1183,11 +1203,7 @@ export class Jarvis {
     this.state = "thinking";
     const started = Date.now();
     let reply: BrainReply;
-    const [state, profiles] = await Promise.all([
-      this.deps.call("GET", "/state").then((r) => r.data).catch(() => ({})),
-      this.deps.call("GET", "/projects").then((r) => (Array.isArray(r.data) ? r.data : [])).catch(() => []),
-    ]);
-    const projects = knownProjects(state, profiles);
+    const { state, projects } = await this.look();
     const brainPrompt = this.prompt(text, lang, state, projects);
     const claude = () => this.askBrain(brainPrompt, lang);
     const custom = this.config.brain_custom;

@@ -9,7 +9,7 @@ speaks replies. It talks to the daemon with one JSON object per line:
                    answer {id, text, lang, reason}, error, log
   stdin (commands) mute, unmute, speak {text, lang, listen?, id?}, ptt_start, ptt_stop,
                    listen {seconds}, ask {id, text, lang, seconds, language?}, cancel_ask {id},
-                   stop_speaking, shutdown
+                   stop_speaking, names {names}, shutdown
 
 Audio never touches the disk: it is held in memory for one utterance at a time and dropped
 once it has been transcribed. When stdin closes (the daemon went away) the service ends, so
@@ -228,10 +228,15 @@ class Recognizer:
                 self.gpu_note = f"{dev} failed: {err}"
         raise RuntimeError(f"The speech model could not be loaded: {last}")
 
-    def transcribe(self, audio, beam: int = 1, lang: str | None = None, max_length: int = 224) -> tuple[str, str]:
+    def transcribe(self, audio, beam: int = 1, lang: str | None = None, max_length: int = 224,
+                   names: list[str] | None = None, meant=None) -> tuple[str, str]:
         """Text and language of one utterance (at most 30 s). The audio is encoded once and the
         same encoding serves both the language choice and the decoding, which halves the time
-        faster-whisper's own transcribe() takes for a short clip."""
+        faster-whisper's own transcribe() takes for a short clip.
+
+        With `names` (projects, agents) it is decoded a second time with those as a hint, and what
+        that changes is taken only where a name replaces words that sound like it: see with_names().
+        `meant` says, from the plain text, whether the utterance is for Jarvis and so worth it."""
         from faster_whisper.audio import pad_or_trim
         from faster_whisper.tokenizer import Tokenizer
 
@@ -246,14 +251,21 @@ class Recognizer:
                 if allowed:
                     lang = max(allowed)[1]
         tokenizer = Tokenizer(model.hf_tokenizer, True, task="transcribe", language=lang)
-        prompt = list(tokenizer.sot_sequence) + [tokenizer.no_timestamps]
-        result = model.model.generate(
-            encoded, [prompt], beam_size=beam, max_length=max_length, suppress_blank=True,
-            suppress_tokens=[-1], repetition_penalty=1.05,
-        )[0]
-        text = tokenizer.decode([t for t in result.sequences_ids[0] if t < tokenizer.eot]).strip()
+
+        def decode(hint: list[int]) -> str:
+            prompt = hint + list(tokenizer.sot_sequence) + [tokenizer.no_timestamps]
+            result = model.model.generate(
+                encoded, [prompt], beam_size=beam, max_length=max_length, suppress_blank=True,
+                suppress_tokens=[-1], repetition_penalty=1.05,
+            )[0]
+            return tokenizer.decode([t for t in result.sequences_ids[0] if t < tokenizer.eot]).strip()
+
+        text = decode([])
         if any(junk in text.lower() for junk in HALLUCINATIONS):
             text = ""
+        if text and names and (meant is None or meant(text)):
+            hint = tokenizer.encode(" " + ", ".join(names) + ".")[:HINT_TOKENS]
+            text = with_names(text, decode([tokenizer.sot_prev, *hint]), names)
         return text, lang
 
 
@@ -349,6 +361,49 @@ def said_stop(heard: str, own: str, variants: list[str]) -> bool:
 
     left = [word for word in words if not echo(word) and word not in STOP_FILLERS and not is_name(word, variants)]
     return bool(left) and all(word in STOP_WORDS for word in left)
+
+
+HINT_TOKENS = 160  # Whisper takes at most 223, and a longer hint pulls harder
+
+_LATIN = dict(zip("абвгдезийклмнопрстуфхъьыэ", "abvgdezijklmnoprstufhai" + "ie"))
+_LATIN.update({"ж": "zh", "ц": "ts", "ч": "ch", "ш": "sh", "щ": "sht", "ю": "iu", "я": "ia"})
+
+
+def sound(text: str) -> str:
+    """Roughly how a word sounds, in one alphabet: "кодекс" and "Codex", "клод" and "Claude" come out alike."""
+    out = "".join(_LATIN.get(c, c) for c in text.lower())
+    for a, b in (("ph", "f"), ("ck", "k"), ("ch", "\x01"), ("x", "ks"), ("c", "k"), ("q", "k"), ("\x01", "ch"), ("w", "v"), ("y", "i"),
+                 ("j", "i"), ("ee", "i"), ("ea", "i"), ("oo", "u"), ("au", "o"), ("ou", "o")):
+        out = out.replace(a, b)
+    out = re.sub(r"[^a-z0-9]", "", out)
+    return re.sub(r"(.)\1+", r"\1", out)
+
+
+def with_names(plain: str, hinted: str, names: list[str]) -> str:
+    """The plain text with words replaced by a name where the hinted decoding heard that name.
+
+    Told which words to expect, Whisper also writes them where nobody said them. So the hint may
+    only decide between spellings: a name is taken when it stands in place of words that sound like
+    it, and everything else stays as it was heard without the hint."""
+    wanted = {word for name in names for word in re.findall(r"\w+", name.lower()) if len(word) >= 3}
+    old, new = (list(re.finditer(r"\w+", text)) for text in (plain, hinted))
+    changes = difflib.SequenceMatcher(None, [m.group(0).lower() for m in old], [m.group(0).lower() for m in new], autojunk=False).get_opcodes()
+    out, at = "", 0
+    for kind, a, b, c, d in changes:
+        if kind != "replace" or not any(m.group(0).lower() in wanted for m in new[c:d]):
+            continue
+        # Next to the name other words may differ too ("tell cloud" / "ask Claude"): those keep the plain text.
+        while a < b and c < d and new[c].group(0).lower() not in wanted and b - a > 1 and d - c > 1:
+            a, c = a + 1, c + 1
+        while a < b and c < d and new[d - 1].group(0).lower() not in wanted and b - a > 1 and d - c > 1:
+            b, d = b - 1, d - 1
+        said = plain[old[a].start():old[b - 1].end()]
+        name = hinted[new[c].start():new[d - 1].end()]
+        if difflib.SequenceMatcher(None, sound(said), sound(name)).ratio() < 0.7:
+            continue
+        out += plain[at:old[a].start()] + name
+        at = old[b - 1].end()
+    return out + plain[at:]
 
 
 def script_language(text: str, fallback: str) -> str:
@@ -554,6 +609,7 @@ class Listener:
         self.variants = wake_variants(args.wake)
         self.end_chunks = max(5, args.end_silence_ms // CHUNK_MS)
         self.max_chunks = args.max_seconds * 1000 // CHUNK_MS
+        self.names: list[str] = []  # projects and agents the user may name
         self.mode = "wake"  # wake | command | followup | answer | hold
         # The question an agent asked out loud: {id, until, language}. While it is there, what is
         # said next is the answer to it and not a command ("hold": it is being transcribed).
@@ -758,7 +814,7 @@ class Listener:
                 self._answered("", lang, "silence")
             return
         if kind == "command" or mode in ("command", "followup"):
-            text, lang = rec.transcribe(audio, beam=self.args.beam)
+            text, lang = rec.transcribe(audio, beam=self.args.beam, names=self.names)
             if self.args.debug:
                 emit("heard", text=text, lang=lang, ms=int((time.perf_counter() - started) * 1000), audio_ms=audio_ms)
             if mode == "followup" and not text:
@@ -770,8 +826,9 @@ class Listener:
             return
         # Listening for the wake word. A short utterance is transcribed once, whole; a long one
         # is checked on its start (and end) first, so conversations in the room cost little.
+        # The names are a hint only once the wake word is there: they must not help anything become it.
         if len(audio) <= SAMPLE_RATE * self.SHORT_S:
-            text, lang = rec.transcribe(audio, beam=self.args.beam)
+            text, lang = rec.transcribe(audio, beam=self.args.beam, names=self.names, meant=lambda heard: find_wake(heard, self.variants)[0])
             if self.args.debug:
                 emit("heard", text=text, lang=lang, ms=int((time.perf_counter() - started) * 1000), audio_ms=audio_ms)
             found, rest = find_wake(text, self.variants)
@@ -792,7 +849,7 @@ class Listener:
             emit("wake", text=text)
             if rest:
                 emit("partial", text=rest, lang=lang)
-            text, lang = rec.transcribe(audio, beam=self.args.beam, lang=lang)
+            text, lang = rec.transcribe(audio, beam=self.args.beam, lang=lang, names=self.names)
             _found, rest = find_wake(text, self.variants)
         if rest and len(normalise(rest)) >= 1:
             self._final(rest, script_language(rest, lang), started, audio_ms)
@@ -1082,6 +1139,9 @@ def main(argv=None) -> int:
             listener.cancel_ask(str(msg.get("id", "")))
         elif cmd == "stop_speaking":
             listener.interrupt("app")
+        elif cmd == "names":
+            names = msg.get("names")
+            listener.names = [str(name)[:60] for name in names[:40]] if isinstance(names, list) else []
         elif cmd == "ptt_start":
             if mic.stream is None:
                 try:

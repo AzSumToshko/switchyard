@@ -36,7 +36,8 @@ class LoudIsSpeech:
 class Heard:
     text = ""
 
-    def transcribe(self, audio, beam=1, lang=None, max_length=224, **_more):
+    def transcribe(self, audio, beam=1, lang=None, max_length=224, names=None, **_more):
+        self.names = names
         return self.text, lang or "en"
 
 
@@ -195,4 +196,26 @@ played.clear()
 lst = listener("--no-chimes")
 hear(lst, "Jarvis, what is running?")
 assert "final" in names() and not played
+
+# ---- names: the hint may choose a spelling, never add a word
+expected = ["Switchyard", "Claude", "Codex", "Cursor", "storefront", "billing-api"]
+for plain, hinted, result in [
+    ("ask cloud to fix the store front", "Ask Claude to fix the storefront", "ask Claude to fix the storefront"),
+    ("Спри задачата в билинг апи.", "Спри задачата в billing-api.", "Спри задачата в billing-api."),
+    ("кажи на кодекс да почне", "кажи на Codex да почне", "кажи на Codex да почне"),
+    # A name where something else was said, or where nothing was.
+    ("what is the weather like", "what is the storefront like", "what is the weather like"),
+    ("буря ли идва", "Cursor ли идва", "буря ли идва"),
+    ("good morning", "good morning Claude", "good morning"),
+    ("да", "Switchyard, Claude, Codex, Cursor", "да"),
+    # Words that are not names stay as they were heard without the hint.
+    ("call the dentist tomorrow", "Call a dentist today", "call the dentist tomorrow"),
+    ("tell cloud nothing", "ask Claude nothing", "tell Claude nothing"),
+]:
+    assert jv.with_names(plain, hinted, expected) == result, (plain, jv.with_names(plain, hinted, expected))
+lst = listener("--no-chimes")
+lst.names = expected
+hear(lst, "Jarvis")
+hear(lst, "what is running")
+assert lst.recognizer.names == expected
 print("ok")

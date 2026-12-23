@@ -19,3 +19,10 @@ async function runs(script: string, ...args: string[]) {
 test.if(existsSync(python))("it is stopped by a stop word, the app or the talk button, and never by its own voice", async () => {
   expect(await runs("jarvis-listener.py")).toBe("ok");
 }, 60_000);
+
+const live = process.env.SWITCHYARD_LIVE_VOICE === "1" && existsSync(python);
+test.if(live)("live: names given to Whisper are not heard where nobody said them", async () => {
+  const out = await runs("jarvis-hearing-live.py");
+  console.log(out);
+  expect(out.endsWith("ok")).toBe(true);
+}, 120_000);

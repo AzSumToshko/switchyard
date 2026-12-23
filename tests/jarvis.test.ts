@@ -6,7 +6,7 @@ import {
   Jarvis, Supervisor, confirmation, findProject, knownProjects, lineReader, normaliseReply, parseEvent, routeAction, summarize,
   type ApiCall, type BrainReply, type ServiceHandle, type Spawner, type VoiceEvent,
 } from "../src/jarvis";
-import { instant, instantAnswer, isStop } from "../src/jarvis-words";
+import { corrected, expectedNames, instant, instantAnswer, isStop } from "../src/jarvis-words";
 
 const FAKE = join(import.meta.dir, "fake-voice.ts");
 
@@ -264,6 +264,7 @@ describe("Jarvis end to end, with a fake service and a fake brain", () => {
     expect(h.prompts[0]!.prompt).toContain('The user just said (in Bulgarian): "как върви експортът?"');
     expect(h.sent.find((m) => m.cmd === "speak")).toEqual({ cmd: "speak", text: "Работи една задача: експортът на фактури.", lang: "bg" });
     expect(h.notes).toEqual(["Работи една задача: експортът на фактури."]);
+    expect(h.sent.filter((m) => m.cmd === "names")).toEqual([{ cmd: "names", names: ["Switchyard", "Claude", "Codex", "Cursor", "billing-api"] }]);
     expect(h.jarvis.status().reply?.text).toBe("Работи една задача: експортът на фактури.");
     await h.jarvis.stop();
   });
@@ -377,7 +378,7 @@ describe("Jarvis end to end, with a fake service and a fake brain", () => {
     expect(h.jarvis.setMuted(true)).toBe(true);
     expect(h.jarvis.state).toBe("muted");
     expect(h.jarvis.pushToTalk(true)).toBe(true);
-    expect(h.sent.map((m) => m.cmd)).toEqual(["mute", "ptt_start"]);
+    expect(h.sent.map((m) => m.cmd).filter((cmd) => cmd !== "names")).toEqual(["mute", "ptt_start"]);
     await h.jarvis.stop();
   });
 });
@@ -407,6 +408,25 @@ describe("commands that need no brain", () => {
     expect(instantAnswer("needs_me", "bg", {})).toBe("Нищо не те чака.");
     expect(instantAnswer("time", "en", {}, new Date(2026, 0, 1, 9, 5))).toBe("It's 9:05.");
     expect(instantAnswer("time", "bg", {}, new Date(2026, 0, 1, 14, 30))).toBe("Часът е 14:30.");
+  });
+});
+
+describe("names", () => {
+  test("known mishearings are put right, only where they cannot be meant", () => {
+    const projects = ["storefront", "billing-api", "docs"];
+    const right: [string, string][] = [
+      ["ask cloud to fix the store front", "ask Claude to fix the storefront"],
+      ["Open cloud code in switch yard", "Open Claude Code in Switchyard"],
+      ["питай клауд за billing api", "питай Claude за billing-api"],
+      ["кажи на курсор да спре", "кажи на Cursor да спре"],
+      ["what is new in Суич ярд?", "what is new in Switchyard?"],
+    ];
+    for (const [heard, meant] of right) expect(corrected(heard, projects)).toBe(meant);
+    for (const same of ["upload it to the cloud", "tell clouds apart", "move the cursor to the left", "the video codecs are missing", "a store with a front door", "the docs", "Качи го в облака"]) expect(corrected(same, projects)).toBe(same);
+  });
+
+  test("the speech service is told which names to expect, and again only when they change", async () => {
+    expect(expectedNames(["storefront", "Claude", "x", "storefront"])).toEqual(["Switchyard", "Claude", "Codex", "Cursor", "storefront"]);
   });
 });
 

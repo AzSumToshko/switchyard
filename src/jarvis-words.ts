@@ -164,3 +164,30 @@ export function instantAnswer(kind: "time" | "running" | "needs_me", lang: Lang,
   if (!approvals.length) return said;
   return `${said} ${bg ? (approvals.length === 1 ? "Едно чака одобрение." : `${approvals.length} чакат одобрение.`) : approvals.length === 1 ? "One needs your approval." : `${approvals.length} need your approval.`}`;
 }
+
+// ---------------------------------------------------------------- what speech recognition gets wrong
+
+// Mistakes seen again and again, each only where it cannot be meant: "cloud" alone may well be a cloud.
+const MISHEARD: [RegExp, string][] = [
+  [/(?<![\p{L}\p{N}])(?:switch[\s-]yards?|switch guard|su?witchyard|суич[\s-]?[яй]а?рд|суитч?[\s-]?[яй]а?рд|свич[\s-]?[яй]а?рд)(?![\p{L}\p{N}])/giu, "Switchyard"],
+  [/(?<![\p{L}\p{N}])(?:cloud|clod|claud|clawed|клауд|клоуд|клод) (?:code|код)(?![\p{L}\p{N}])/giu, "Claude Code"],
+  [/(?<=(?<![\p{L}\p{N}])(?:ask|tell|have|let|кажи на|питай|накарай) )(?:cloud|clod|claud|clawed|клауд|клоуд)(?![\p{L}\p{N}])/giu, "Claude"],
+  [/(?<=(?<![\p{L}\p{N}])(?:ask|tell|have|let|кажи на|питай|накарай) )(?:codecs|codex's|kodak|кодак|кодексът)(?![\p{L}\p{N}])/giu, "Codex"],
+  [/(?<![\p{L}\p{N}])(?:code x|kodex|codeks)(?![\p{L}\p{N}])/giu, "Codex"],
+  [/(?<=(?<![\p{L}\p{N}])(?:ask|tell|кажи на|питай|накарай) )(?:the cursor|curser|курсор|курсора|кърсър)(?![\p{L}\p{N}])/giu, "Cursor"],
+];
+
+/** Puts right what was misheard: the table above, and project names heard as separate words ("store front"). */
+export function corrected(text: string, projects: string[] = []): string {
+  let out = MISHEARD.reduce((said, [wrong, right]) => said.replace(wrong, right), text);
+  for (const name of projects) {
+    // Letter for letter the project's name, only cut into pieces differently.
+    const letters = name.toLowerCase().match(/[\p{L}\p{N}]/gu) ?? [];
+    if (letters.length < 6) continue;
+    out = out.replace(new RegExp(`(?<![\\p{L}\\p{N}])${letters.join("[\\s._-]?")}(?![\\p{L}\\p{N}])`, "giu"), () => name);
+  }
+  return out;
+}
+
+/** What the speech service is told to expect: the agents, then the projects, each once. */
+export const expectedNames = (projects: string[]): string[] => [...new Set(["Switchyard", "Claude", "Codex", "Cursor", ...projects.map((name) => name.trim()).filter((name) => name.length > 2 && name.length <= 60)])].slice(0, 30);
