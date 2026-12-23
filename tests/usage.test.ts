@@ -1,6 +1,9 @@
 import "./home";
 import { describe, expect, test } from "bun:test";
-import { parseClaude, parseCodex, parseCursor } from "../src/usage";
+import { mkdtempSync, utimesSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { cursorAgentToken, parseClaude, parseCodex, parseCursor } from "../src/usage";
 
 describe("Claude usage", () => {
   test("reads the limits list and puts the session window first", () => {
@@ -68,6 +71,28 @@ describe("Cursor usage", () => {
 
   test("explains an empty reading", () => {
     expect(parseCursor({ isUnlimited: true, membershipType: "ultra" }).note).toContain("Unlimited");
+  });
+
+  test("uses the agent CLI's own sign-in, opened once until it changes", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "switchyard-cursor-"));
+    expect(await cursorAgentToken(dir)).toBeUndefined(); // never signed in
+    writeFileSync(join(dir, "auth.json"), JSON.stringify({ storedIn: "os-secret-store" }));
+    writeFileSync(join(dir, "auth.dpapi"), JSON.stringify({ version: 1, dpapi: "c2VhbGVk" }));
+    let opened = 0;
+    const decrypt = async (sealed: string) => (opened++, JSON.stringify({ accessToken: `token-for-${sealed}`, refreshToken: "r" }));
+    expect(await cursorAgentToken(dir, decrypt)).toBe("token-for-c2VhbGVk");
+    expect(await cursorAgentToken(dir, decrypt)).toBe("token-for-c2VhbGVk");
+    expect(opened).toBe(1);
+    // Signed in again: the file changes, and it is opened again.
+    writeFileSync(join(dir, "auth.dpapi"), JSON.stringify({ version: 1, dpapi: "bmV3" }));
+    utimesSync(join(dir, "auth.dpapi"), new Date(), new Date(Date.now() + 5000));
+    expect(await cursorAgentToken(dir, decrypt)).toBe("token-for-bmV3");
+    // A store that cannot be opened is no sign-in, not a failure.
+    utimesSync(join(dir, "auth.dpapi"), new Date(), new Date(Date.now() + 10_000));
+    expect(await cursorAgentToken(dir, async () => { throw new Error("no"); })).toBeUndefined();
+    // Where the CLI keeps the token in the file itself.
+    writeFileSync(join(dir, "auth.json"), JSON.stringify({ accessToken: "plain" }));
+    expect(await cursorAgentToken(dir)).toBe("plain");
   });
 });
 

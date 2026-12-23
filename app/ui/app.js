@@ -1089,7 +1089,7 @@ function healthRows(doctor) {
   const row = (ok, title, text, action) => h("div", { class: "health-row" },
     h("span", { class: `status ${ok === true ? "ok" : ok === false ? "bad" : "idle"}` }, icon(ok === true ? "checkCircle" : ok === false ? "xCircle" : "slashCircle")),
     h("div", { class: "text" }, h("h2", null, title), h("p", { class: "selectable" }, text)), action ?? null);
-  const signIn = { ok: [true, "Signed in; limits are being read."], stale: [true, "Signed in; showing the last reading."], needsAuth: [false, null], error: [false, null], absent: [null, "Not installed or never signed in."] };
+  const signIn = { ok: [true, "Signed in; limits are being read."], stale: [true, "Signed in; showing the last reading."], estimated: [true, "Signed in; estimated from local use between readings."], needsAuth: [false, null], error: [false, null], absent: [null, "Not installed or never signed in."] };
   return [
     row(true, "Background service", `Version ${doctor.version}, running on port ${doctor.port}.`),
     doctor.configError ? row(false, "Settings file", doctor.configError) : null,

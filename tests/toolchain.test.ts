@@ -8,7 +8,7 @@ import { delimiter, join } from "node:path";
 import { ADAPTERS, LEAN_LAUNCHER, adapterCopies, compareVersions, forgetAdapterChoice, nodeSatisfies, parseVersion, pickAdapter, type AdapterCopy } from "../src/adapters";
 import { newestSubdir, resolveLaunch, type AgentConfig } from "../src/config";
 import { ModelCatalog, probeModels, readSessionChoices } from "../src/models";
-import { classifyInstall, planAutomatic, processesUnder, stateOf, updateBlocker, whichAll, type ToolStatus } from "../src/toolchain";
+import { classifyInstall, planAutomatic, processesUnder, stateOf, updateBlocker, whichAll, zedCursorAgent, type ToolStatus } from "../src/toolchain";
 
 const temp = (name: string) => mkdtempSync(join(tmpdir(), `switchyard-${name}-`));
 const write = (path: string, text = "") => {
@@ -69,6 +69,15 @@ describe("install detection", () => {
     expect(found).toEqual([join(first, "codex.cmd"), join(second, "codex.exe")]);
     expect(classifyInstall(found[0]!, "@openai/codex")).toEqual({ method: "npm", prefix: first, version: "0.169.0" });
     expect(classifyInstall(found[1]!, "@openai/codex")).toEqual({ method: "native" });
+  });
+
+  test("finds the Cursor agent Zed installed for its agent panel, with the version from its folder", () => {
+    const registry = temp("zed-registry");
+    expect(zedCursorAgent(registry)).toBeUndefined();
+    mkdirSync(join(registry, "cursor", "v_2026.11.2_aaaa_bbbb", "dist-package"), { recursive: true }); // an older one, half removed
+    write(join(registry, "cursor", "v_2026.12.15_0a49edf50b8926e4_ba515ad7fa609461", "dist-package", "cursor-agent.cmd"), "@echo off");
+    write(join(registry, "cursor", "install.lock"));
+    expect(zedCursorAgent(registry)).toEqual({ path: join(registry, "cursor", "v_2026.12.15_0a49edf50b8926e4_ba515ad7fa609461", "dist-package", "cursor-agent.cmd"), version: "2026.12.15" });
   });
 
   test("a process counts as using a tool when it runs from its folder", () => {

@@ -11,8 +11,8 @@ import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statfsSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, dirname, join, relative } from "node:path";
-import { ADAPTERS, LEAN_LAUNCHER, adapterCopies, compareVersions, currentAdapter, forgetAdapterChoice, managedRoot, newestFirst, packageIn, parseVersion, readAdapterPrefs, switchyardHome, type AdapterPrefs, type AdapterSpec } from "./adapters";
-import { viaShell, type Launch, type UpdatesConfig } from "./config";
+import { ADAPTERS, LEAN_LAUNCHER, adapterCopies, compareVersions, currentAdapter, forgetAdapterChoice, managedRoot, newestFirst, packageIn, parseVersion, readAdapterPrefs, switchyardHome, zedRegistry, type AdapterPrefs, type AdapterSpec } from "./adapters";
+import { newestSubdir, viaShell, type Launch, type UpdatesConfig } from "./config";
 import { catalog as defaultCatalog, probeModels, type ModelCatalog } from "./models";
 import { writeJson } from "./store";
 
@@ -206,14 +206,28 @@ async function detectCodex(): Promise<Install[]> {
   return installs;
 }
 
-/** The Cursor agent's installer puts `cursor-agent` (and newer ones `agent`) in a folder of its own. */
-async function detectCursor(): Promise<Install[]> {
+/** Zed's copy of the Cursor agent, for its agent panel: registry/cursor/v_<version>_<hash>/dist-package. */
+export function zedCursorAgent(registry = zedRegistry()): { path: string; version?: string } | undefined {
+  const dir = newestSubdir(join(registry, "cursor"));
+  const path = dir && [join(dir, "dist-package", "cursor-agent.cmd"), join(dir, "dist-package", "cursor-agent")].find((p) => existsSync(p));
+  // The folder carries the version (v_2026.12.15_...), so the agent need not be started to ask it.
+  return path ? { path, version: parseVersion(dir!.split(/[\\/]/).pop()!.replace(/^v_/, "").replace(/_/g, " ")) } : undefined;
+}
+
+/**
+ * Cursor's agent comes from Zed (Agent panel > External Agents > Cursor) or from Cursor's own
+ * installer, which puts `cursor-agent` (and newer ones `agent`) in a folder of its own. Zed's copy
+ * is the one tasks start when both are there (src/config.ts resolveLaunch), so it is the one in use.
+ */
+async function detectCursor(registry = zedRegistry()): Promise<Install[]> {
   const local = process.env.LOCALAPPDATA ?? "";
+  const installs: Install[] = [];
+  const zed = zedCursorAgent(registry);
+  if (zed) installs.push({ path: zed.path, version: zed.version ?? (await versionOf(zed.path)), method: "zed", active: true, note: "Zed's copy for its agent panel; Zed keeps it up to date." });
   const paths = [...whichAll("cursor-agent"), ...whichAll("agent").filter((p) => /cursor/i.test(p))];
   for (const candidate of [join(local, "cursor-agent", "cursor-agent.cmd"), join(local, "cursor-agent", "agent.cmd")]) if (existsSync(candidate)) paths.push(candidate);
   const unique = [...new Map(paths.map((p) => [dirname(p).toLowerCase(), p])).values()];
-  const installs: Install[] = [];
-  for (const [index, path] of unique.entries()) installs.push({ path, version: await versionOf(path), method: "installer", active: index === 0 });
+  for (const path of unique) installs.push({ path, version: await versionOf(path), method: "installer", active: installs.length === 0 });
   return installs;
 }
 
@@ -555,6 +569,7 @@ export class ToolchainService {
     if (tool.state === "failed") return memory.last?.text;
     if (tool.id === "cursor-acp") return tool.installed.length ? "Built into the Cursor agent (cursor-agent acp); it updates with it." : "Comes with the Cursor agent.";
     if (tool.id === "cursor-cli" && !tool.installed.length) return "Install runs Cursor's official installer for Windows.";
+    if (tool.id === "cursor-cli" && tool.installed.find((install) => install.active)?.method === "zed") return "Zed's copy, which tasks use; Zed keeps it up to date.";
     if (tool.id === "cursor-cli") return "Cursor does not publish its version where Switchyard can read it; Update asks the agent to update itself.";
     if (tool.kind === "adapter" && tool.installed.length) {
       const active = tool.installed.find((install) => install.active);
@@ -575,7 +590,8 @@ export class ToolchainService {
       if (!spec || !npm || !version) return undefined;
       return { command: [npm, "install", `${spec.pkg}@${version}`, "--prefix", join(managedRoot(spec.name), version), "--no-audit", "--no-fund"] };
     }
-    if (tool.id === "cursor-cli") return active ? { command: [active.path, "update"] } : { command: CURSOR_INSTALL };
+    // Zed replaces its own copy; updating it from here would fight Zed over the same folder.
+    if (tool.id === "cursor-cli") return active?.method === "zed" ? undefined : active ? { command: [active.path, "update"] } : { command: CURSOR_INSTALL };
     if (!active || !version) return undefined;
     if (active.method === "npm" && active.prefix) {
       // The npm that belongs to the prefix, so the update lands where the CLI is (nvm keeps one per Node version).
