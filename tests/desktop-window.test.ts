@@ -124,7 +124,11 @@ onWindows("a real window", () => {
   }, slow);
 
   test("windows are moved and closed, and the agent is told the window is gone", async () => {
-    expect((await service.manage(caller, { action: "move", x: 240, y: 220 })).text).toContain("at 240,220");
+    // Where Windows really put it: with display scaling a window can land a pixel or two off.
+    const moved = (await service.manage(caller, { action: "move", x: 240, y: 220 })).text.match(/ at (-?\d+),(-?\d+) /);
+    expect(moved).not.toBeNull();
+    expect(Math.abs(Number(moved![1]) - 240)).toBeLessThanOrEqual(2);
+    expect(Math.abs(Number(moved![2]) - 220)).toBeLessThanOrEqual(2);
     expect((await service.press(caller, { keys: "alt+f4" })).text).toMatch(/window "Switchyard test .*" closed/);
     expect(await refusal(service.snapshot(caller, {}))).toMatch(/Say which window|is closed/);
   }, slow);
