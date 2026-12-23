@@ -105,9 +105,12 @@ export function write(items: Item[], options: { budget?: number; offset?: number
     if (item.role !== "text") while (i + run < items.length && items[i + run]!.role === item.role && items[i + run]!.parent === item.parent && !isContainer(item)) run++;
     const pad = "  ".repeat(Math.min(item.depth, 8));
     const cut = run > 20 && !options.offset;
-    const part = cut ? items.slice(i, i + 12) : [item];
+    // The first few in view say what the entries are like; the note names the rest, which the next offset starts with.
+    let end = i;
+    if (cut) for (let seen = 0; end < i + run - 1 && seen < 8; end++) if (shown(items[end]!)) seen++;
+    const part = cut ? items.slice(i, end) : [item];
     const texts = part.filter(shown).map((entry) => pad + line(entry, options.valueMax));
-    if (cut) texts.push(`${pad}… ${run - 12} more ${item.role}s like these (${items[i + 12]!.ref} to ${items[i + run - 1]!.ref}); find="…" looks among them, offset=${i + 12} reads on`);
+    if (cut) texts.push(`${pad}… ${i + run - end} more ${item.role}s like these (${items[end]!.ref} to ${items[i + run - 1]!.ref}); find="…" looks among them, offset=${end} reads on`);
     const size = texts.reduce((sum, text) => sum + text.length + 1, 0);
     if (used + size > budget) {
       next = i;

@@ -113,7 +113,14 @@ describe("reading a window", () => {
     const long = compact([node("l", "list", "Cities", { can: ["scroll"], scrolled: 40 }), ...Array.from({ length: 60 }, (_, i) => node(`c${i}`, "listitem", `City ${i}`, { depth: 1, can: ["select"] }))], refs());
     const { text } = write(long);
     expect(text).toContain("scrolls, at 40%");
-    expect(text).toContain("48 more listitems like these (d14 to d61)");
+    expect(text).toContain("52 more listitems like these (d10 to d61); find=\"…\" looks among them, offset=9 reads on");
+    // Entries scrolled out of view are not among the few shown, and the note starts where the shown ones end.
+    const scrolled = compact([node("l", "list", "Cities", { can: ["scroll"] }), ...Array.from({ length: 40 }, (_, i) => node(`c${i}`, "listitem", `City ${i}`, { depth: 1, states: i >= 3 && i < 10 ? ["offscreen"] : [] }))], refs());
+    const note = write(scrolled).text;
+    expect(note).toContain('"City 2"');
+    expect(note).not.toContain('"City 3"');
+    expect(note).toContain('"City 14"');
+    expect(note).toContain("25 more listitems like these (d17 to d41); find=\"…\" looks among them, offset=16 reads on");
     const tight = write(long, { budget: 300, offset: 1 });
     expect(tight.text.length).toBeLessThan(420);
     expect(tight.next).toBeGreaterThan(5);

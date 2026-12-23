@@ -20,8 +20,15 @@ namespace SwitchyardDesktop {
         if (Native.IsIconic(h)) throw new Said("minimized");
         RECT full, frame = Native.Frame(h); Native.GetWindowRect(h, out full);
         int w = full.R - full.L, t = full.B - full.T; if (w <= 0 || t <= 0) throw new Said("the window has no size");
+        // A program that does not know the screen's scale is drawn by Windows at its own size and stretched;
+        // it is pictured at its own size too, and stretched here the same way, so its controls are where they are seen.
+        uint mx, my; int own = Native.GetDpiForWindow(h);
+        double k = own > 0 && Native.GetDpiForMonitor(Native.MonitorFromWindow(h, 2), 0, out mx, out my) == 0 && mx != own ? mx / (double)own : 1;
         using (Bitmap raw = new Bitmap(w, t, PixelFormat.Format32bppRgb)) {
-          using (Graphics g = Graphics.FromImage(raw)) { IntPtr dc = g.GetHdc(); try { Native.PrintWindow(h, dc, 2); } finally { g.ReleaseHdc(dc); } }
+          using (Bitmap drawn = new Bitmap(Math.Max(1, (int)Math.Round(w / k)), Math.Max(1, (int)Math.Round(t / k)), PixelFormat.Format32bppRgb)) {
+            using (Graphics g = Graphics.FromImage(drawn)) { IntPtr dc = g.GetHdc(); try { Native.PrintWindow(h, dc, 2); } finally { g.ReleaseHdc(dc); } }
+            using (Graphics g = Graphics.FromImage(raw)) { g.InterpolationMode = k == 1 ? InterpolationMode.NearestNeighbor : InterpolationMode.HighQualityBicubic; g.PixelOffsetMode = PixelOffsetMode.Half; g.DrawImage(drawn, 0, 0, w, t); }
+          }
           blank = Blank(raw);
           Rectangle cut = Rectangle.Intersect(new Rectangle(0, 0, w, t), new Rectangle(frame.L - full.L, frame.T - full.T, frame.R - frame.L, frame.B - frame.T));
           whole = raw.Clone(cut, PixelFormat.Format24bppRgb); origin = new Point(full.L + cut.X, full.T + cut.Y);
