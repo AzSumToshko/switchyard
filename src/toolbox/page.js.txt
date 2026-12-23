@@ -1,0 +1,458 @@
+(function (start) {
+  // Runs inside the page, in a world of its own (the page's scripts cannot see or change it).
+  // It reads the page into a flat list of items (controls, headings, regions, text), hands out a
+  // short ref for each element that stays the same for as long as the element lives, and prepares
+  // an element for a real click: scrolled into view, still, enabled and not covered.
+  if (globalThis.__sy) return globalThis.__sy.counter();
+  let counter = start || 0;
+  const refs = new Map();
+  const ids = new WeakMap();
+  const refOf = (e) => {
+    let ref = ids.get(e);
+    if (!ref) {
+      ref = "e" + ++counter;
+      ids.set(e, ref);
+      refs.set(ref, new WeakRef(e));
+    }
+    return ref;
+  };
+  const el = (ref) => {
+    const e = refs.get(ref) && refs.get(ref).deref();
+    return e && e.isConnected ? e : null;
+  };
+
+  let lastMutation = performance.now();
+  try {
+    new MutationObserver(() => { lastMutation = performance.now(); }).observe(document, { subtree: true, childList: true, attributes: true, characterData: true });
+  } catch (err) { /* a document that cannot be observed is simply never "busy" */ }
+
+  const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
+  // requestAnimationFrame does not fire in a page nobody is painting; the timer stands in for it.
+  const frame = () => new Promise((done) => {
+    let over = false;
+    const end = () => { if (!over) { over = true; done(); } };
+    try { requestAnimationFrame(end); } catch (err) { /* no frames here */ }
+    setTimeout(end, 60);
+  });
+  const clean = (text, max) => {
+    const out = String(text == null ? "" : text).replace(/\s+/g, " ").trim();
+    return max && out.length > max ? out.slice(0, max - 1) + "…" : out;
+  };
+
+  const INPUT_ROLES = { button: "button", submit: "button", reset: "button", image: "button", checkbox: "checkbox", radio: "radio", range: "slider", search: "searchbox", number: "spinbutton", file: "file" };
+  const TAG_ROLES = { button: "button", summary: "button", textarea: "textbox", h1: "heading", h2: "heading", h3: "heading", h4: "heading", h5: "heading", h6: "heading", nav: "navigation", main: "main", aside: "complementary", dialog: "dialog", iframe: "iframe", progress: "progressbar", video: "video", audio: "audio", canvas: "canvas", table: "table" };
+  const INTERACTIVE = new Set(["link", "button", "textbox", "searchbox", "checkbox", "radio", "slider", "spinbutton", "combobox", "listbox", "file", "switch", "tab", "menuitem", "menuitemcheckbox", "menuitemradio", "option", "treeitem", "clickable"]);
+  const CONTAINERS = new Set(["navigation", "main", "banner", "contentinfo", "complementary", "form", "dialog", "alertdialog", "region", "tablist", "menu", "menubar", "toolbar", "iframe", "table", "search", "tabpanel", "listbox", "tree", "grid"]);
+  const LIVE = new Set(["alert", "status", "log", "tooltip", "progressbar"]);
+  const PHRASING = new Set(["b", "i", "em", "strong", "span", "code", "small", "sub", "sup", "mark", "u", "s", "abbr", "cite", "kbd", "samp", "var", "time", "br", "wbr", "q", "bdi", "bdo", "font", "big", "del", "ins"]);
+  const SKIP = new Set(["script", "style", "noscript", "template", "head", "meta", "link", "title", "option", "optgroup", "datalist", "svg", "path", "br", "hr", "wbr", "source", "track", "col", "colgroup"]);
+
+  function roleOf(e) {
+    const explicit = (e.getAttribute("role") || "").trim().split(/\s+/)[0];
+    if (explicit && explicit !== "presentation" && explicit !== "none" && explicit !== "generic") return explicit.toLowerCase();
+    const tag = e.localName;
+    if (tag === "a") return e.hasAttribute("href") ? "link" : null;
+    if (tag === "input") {
+      const type = (e.getAttribute("type") || "text").toLowerCase();
+      if (type === "hidden") return null;
+      if (e.hasAttribute("list")) return "combobox";
+      return INPUT_ROLES[type] || "textbox";
+    }
+    if (tag === "select") return e.multiple || e.size > 1 ? "listbox" : "combobox";
+    if (tag === "img") return e.getAttribute("alt") ? "img" : null;
+    if (tag === "header") return e.closest("article, section, main, aside, nav") ? null : "banner";
+    if (tag === "footer") return e.closest("article, section, main, aside, nav") ? null : "contentinfo";
+    if (tag === "form" || tag === "section") return e.hasAttribute("aria-label") || e.hasAttribute("aria-labelledby") ? (tag === "form" ? "form" : "region") : (tag === "form" ? "form" : null);
+    if (TAG_ROLES[tag]) return TAG_ROLES[tag];
+    if (e.isContentEditable && !(e.parentElement && e.parentElement.isContentEditable)) return "textbox";
+    return null;
+  }
+
+  /** Something made to be clicked that carries no role: an onclick, a tab stop, or a pointer cursor of its own. */
+  function clickable(e, style) {
+    if (e.hasAttribute("onclick") || e.hasAttribute("data-action") || e.hasAttribute("data-href")) return true;
+    const tab = e.getAttribute("tabindex");
+    if (tab !== null && Number(tab) >= 0) return true;
+    if (e.localName === "label" && (e.control || e.querySelector("input, select, textarea"))) return false;
+    if (style.cursor !== "pointer") return false;
+    const parent = e.parentElement;
+    return !parent || getComputedStyle(parent).cursor !== "pointer";
+  }
+
+  function visible(e, style) {
+    if (typeof e.checkVisibility === "function" && !e.checkVisibility({ checkVisibilityCSS: true })) return false;
+    style = style || getComputedStyle(e);
+    if (style.visibility === "hidden" || style.display === "none") return false;
+    return true;
+  }
+
+  const textOf = (e, max) => clean(e.innerText !== undefined ? e.innerText : e.textContent, max);
+  const byIds = (e, attr) => (e.getAttribute(attr) || "").split(/\s+/).filter(Boolean).map((id) => { const found = e.ownerDocument.getElementById(id); return found ? clean(found.textContent) : ""; }).filter(Boolean).join(" ");
+
+  function nameOf(e, role) {
+    const labelled = byIds(e, "aria-labelledby");
+    if (labelled) return clean(labelled, 100);
+    const aria = e.getAttribute("aria-label");
+    if (aria && aria.trim()) return clean(aria, 100);
+    const tag = e.localName;
+    if (tag === "img") return clean(e.getAttribute("alt"), 100);
+    if (tag === "input" || tag === "select" || tag === "textarea") {
+      if (e.labels && e.labels.length) {
+        const text = clean([...e.labels].map((label) => { const copy = label.cloneNode(true); copy.querySelectorAll("input, select, textarea, button").forEach((inner) => inner.remove()); return copy.textContent; }).join(" "), 100);
+        if (text) return text;
+      }
+      const type = (e.getAttribute("type") || "").toLowerCase();
+      if (tag === "input" && (type === "button" || type === "submit" || type === "reset")) return clean(e.value || type, 100);
+      if (type === "image") return clean(e.getAttribute("alt") || e.getAttribute("title"), 100);
+      return clean(e.getAttribute("placeholder") || e.getAttribute("title") || "", 100);
+    }
+    if (role === "iframe") return clean(e.getAttribute("title") || e.getAttribute("name"), 100);
+    if (CONTAINERS.has(role) && role !== "listbox") {
+      if (role === "dialog" || role === "alertdialog") { const heading = e.querySelector("h1, h2, h3, [role=heading]"); if (heading) return clean(heading.textContent, 100); }
+      if (role === "table") { const caption = e.querySelector("caption"); if (caption) return clean(caption.textContent, 100); }
+      return clean(e.getAttribute("title"), 100);
+    }
+    const text = textOf(e, 100);
+    if (text) return text;
+    const title = e.getAttribute("title");
+    if (title) return clean(title, 100);
+    const inner = e.querySelector("img[alt], svg title, [aria-label]");
+    if (inner) return clean(inner.getAttribute("alt") || inner.getAttribute("aria-label") || inner.textContent, 100);
+    return "";
+  }
+
+  function statesOf(e, role) {
+    const out = [];
+    const aria = (name) => e.getAttribute("aria-" + name);
+    if (e.disabled || aria("disabled") === "true" || (e.closest && e.closest("fieldset[disabled]"))) out.push("disabled");
+    if (role === "checkbox" || role === "radio" || role === "switch" || role === "menuitemcheckbox" || role === "menuitemradio") {
+      const on = e.localName === "input" ? e.checked : aria("checked") === "true";
+      out.push(e.indeterminate || aria("checked") === "mixed" ? "mixed" : on ? "checked" : "unchecked");
+    }
+    if (aria("expanded")) out.push(aria("expanded") === "true" ? "expanded" : "collapsed");
+    if (e.localName === "details") out.push(e.open ? "expanded" : "collapsed");
+    if (aria("selected") === "true") out.push("selected");
+    if (aria("pressed") === "true") out.push("pressed");
+    if (aria("current") && aria("current") !== "false") out.push("current");
+    if (e.required || aria("required") === "true") out.push("required");
+    if (aria("invalid") === "true" || (e.validity && !e.validity.valid && e.value)) out.push("invalid");
+    if (e.readOnly && (role === "textbox" || role === "searchbox")) out.push("readonly");
+    if (e.ownerDocument.activeElement === e) out.push("focused");
+    return out;
+  }
+
+  function valueOf(e, role) {
+    const tag = e.localName;
+    if (tag === "input") {
+      const type = (e.getAttribute("type") || "text").toLowerCase();
+      if (["checkbox", "radio", "button", "submit", "reset", "image"].includes(type)) return undefined;
+      if (type === "password") return e.value ? "•".repeat(Math.min(e.value.length, 8)) : "";
+      if (type === "file") return [...(e.files || [])].map((file) => file.name).join(", ");
+      return clean(e.value, 120);
+    }
+    if (tag === "textarea") return clean(e.value, 120);
+    if (tag === "select") return clean([...e.selectedOptions].map((option) => option.label || option.text).join(", "), 120);
+    if (role === "textbox" && e.isContentEditable) return textOf(e, 120);
+    if (role === "slider" || role === "spinbutton" || role === "progressbar") return e.getAttribute("aria-valuenow") || (e.value !== undefined ? String(e.value) : undefined);
+    return undefined;
+  }
+
+  /** The offset of an element's own frame inside the top page, so every box is in the top page's viewport. */
+  function frameOffset(e) {
+    let x = 0, y = 0;
+    let view = e.ownerDocument.defaultView;
+    while (view && view !== window && view.frameElement) {
+      const box = view.frameElement.getBoundingClientRect();
+      x += box.left + view.frameElement.clientLeft;
+      y += box.top + view.frameElement.clientTop;
+      view = view.parent;
+    }
+    return { x, y };
+  }
+  function boxOf(e) {
+    const rects = e.getClientRects();
+    // A link that wraps onto two lines has a bounding box with empty corners; its first line is always part of it.
+    const r = rects.length > 1 && e.localName === "a" ? rects[0] : e.getBoundingClientRect();
+    const off = frameOffset(e);
+    return { x: r.left + off.x, y: r.top + off.y, w: r.width, h: r.height };
+  }
+
+  function collect(options) {
+    options = options || {};
+    const items = [];
+    const max = options.max || 4000;
+    const root = options.root ? el(options.root) : document.body || document.documentElement;
+    let truncated = false;
+    const vw = window.innerWidth, vh = window.innerHeight;
+    const withText = options.text !== false;
+
+    // Which row, card or list entry an item belongs to, so a long list can be told from its repeats.
+    const groups = new WeakMap();
+    let groupCount = 0;
+    const groupOf = (e) => {
+      const holder = (e.parentElement && e.parentElement.closest("li, tr, [role=row], [role=listitem], article, [role=article], dd, option")) || e.parentElement || e;
+      let id = groups.get(holder);
+      if (!id) { id = ++groupCount; groups.set(holder, id); }
+      return id;
+    };
+    const push = (e, item) => {
+      if (items.length >= max) { truncated = true; return; }
+      item.group = groupOf(e);
+      const box = boxOf(e);
+      item.ref = refOf(e);
+      item.box = [Math.round(box.x), Math.round(box.y), Math.round(box.w), Math.round(box.h)];
+      item.inView = box.y < vh && box.y + box.h > 0 && box.x < vw && box.x + box.w > 0;
+      items.push(item);
+    };
+
+    const walk = (node, depth, insideControl) => {
+      if (truncated) return;
+      for (const e of node.children || []) {
+        const tag = e.localName;
+        if (SKIP.has(tag)) continue;
+        const style = getComputedStyle(e);
+        if (!visible(e, style)) continue;
+        let role = roleOf(e);
+        if (!role && !insideControl && clickable(e, style)) role = "clickable";
+        const box = e.getBoundingClientRect();
+        const sized = box.width > 0 && box.height > 0;
+        let nextDepth = depth;
+        let within = insideControl;
+        let named = "";
+
+        if (role === "heading") {
+          const text = textOf(e, 140);
+          if (text) push(e, { role, name: text, level: Number(e.getAttribute("aria-level")) || Number(tag[1]) || 2, depth });
+          if (!e.querySelector("a, button, input, select, textarea, [role], [onclick], [tabindex]")) continue;
+        } else if (role && INTERACTIVE.has(role) && (sized || tag === "input")) {
+          // A checkbox or file input that the page hides behind its own styled label still counts: it is what gets ticked.
+          const item = { role, name: nameOf(e, role), depth, states: statesOf(e, role) };
+          const value = valueOf(e, role);
+          if (value !== undefined) item.value = value;
+          if (tag === "a") item.href = e.getAttribute("href") || "";
+          if (tag === "input") { const type = (e.getAttribute("type") || "").toLowerCase(); if (["email", "password", "tel", "url", "date", "time", "datetime-local", "color", "month", "week"].includes(type)) item.type = type; }
+          if (tag === "select") { item.options = [...e.options].slice(0, 12).map((option) => clean(option.label || option.text, 40)); item.optionCount = e.options.length; }
+          if (role === "clickable") item.tag = tag;
+          const hint = e.getAttribute("data-testid") || e.getAttribute("data-test") || e.id || e.getAttribute("name");
+          if (hint) item.hint = clean(hint, 40);
+          const placeholder = e.getAttribute("placeholder");
+          if (placeholder && placeholder !== item.name) item.placeholder = clean(placeholder, 60);
+          if (!sized) item.states.push("hidden");
+          push(e, item);
+          named = item.name;
+          // What is inside a control is its name already. Only a "clickable" region is looked into,
+          // because a whole card can be clickable and still hold buttons of its own.
+          if (role !== "clickable" && role !== "listbox") continue;
+          within = role !== "clickable";
+          if (role === "listbox" && tag === "select") continue;
+        } else if (role && CONTAINERS.has(role)) {
+          const item = { role, name: nameOf(e, role), depth, container: true };
+          if (role === "iframe") {
+            let inner = null;
+            try { inner = e.contentDocument; } catch (err) { inner = null; }
+            item.src = clean(e.getAttribute("src"), 120);
+            push(e, item);
+            if (inner && inner.body) walk(inner.body, depth + 1, false);
+            else if (items[items.length - 1] === item) item.closed = true;
+            continue;
+          }
+          push(e, item);
+          nextDepth = depth + 1;
+        } else if (role && LIVE.has(role)) {
+          const text = role === "progressbar" ? (valueOf(e, role) || "") : textOf(e, 200);
+          if (text || role === "progressbar") push(e, { role, name: text, depth });
+          continue;
+        } else if (role === "img") {
+          push(e, { role, name: nameOf(e, role), depth });
+          continue;
+        } else if (role === "video" || role === "audio" || role === "canvas") {
+          if (sized) push(e, { role, name: clean(e.getAttribute("aria-label") || e.getAttribute("title"), 80), depth });
+          continue;
+        }
+
+        // A label's words are already the name of its field.
+        const isLabel = tag === "label" && (e.control || e.querySelector("input, select, textarea"));
+        if (withText && !within && role !== "heading" && !isLabel) {
+          // Text that belongs to this element itself. A paragraph of words and inline markup is taken whole.
+          let own = "";
+          let phrasingOnly = true;
+          for (const child of e.childNodes) {
+            if (child.nodeType === 3) own += child.nodeValue;
+            else if (child.nodeType === 1 && !PHRASING.has(child.localName)) phrasingOnly = false;
+          }
+          if (clean(own)) {
+            if (phrasingOnly && !e.querySelector("a[href], button, input, select, textarea, [role], [onclick], [tabindex]")) {
+              const text = textOf(e, 400);
+              if (text && sized && text !== named) push(e, { role: "text", name: text, depth: nextDepth });
+              continue;
+            }
+            if (sized && clean(own) !== named) push(e, { role: "text", name: clean(own, 400), depth: nextDepth, partial: true });
+          }
+        }
+        if (e.shadowRoot) walk(e.shadowRoot, nextDepth, within);
+        walk(e, nextDepth, within);
+      }
+    };
+    if (root) walk(root, 0, false);
+    const doc = document.documentElement;
+    return {
+      url: location.href, title: document.title, items, truncated, counter,
+      viewport: [vw, vh], scroll: [Math.round(window.scrollX), Math.round(window.scrollY)],
+      size: [Math.max(doc.scrollWidth, document.body ? document.body.scrollWidth : 0), Math.max(doc.scrollHeight, document.body ? document.body.scrollHeight : 0)],
+      ready: document.readyState,
+    };
+  }
+
+  /** One line about an element, for an error that has to say what is in the way. */
+  function describe(e) {
+    if (!e) return "nothing";
+    const role = roleOf(e) || e.localName;
+    const name = nameOf(e, role) || textOf(e, 60);
+    const mark = e.id ? "#" + e.id : e.classList && e.classList.length ? "." + e.classList[0] : "";
+    return (ids.get(e) ? ids.get(e) + " " : "") + role + (name ? ' "' + clean(name, 60) + '"' : "") + (mark ? " (" + e.localName + mark + ")" : "");
+  }
+
+  function itemFor(e) {
+    const role = roleOf(e) || (INTERACTIVE.has(e.localName) ? e.localName : "clickable");
+    const box = boxOf(e);
+    const item = { ref: refOf(e), role: role === "heading" || INTERACTIVE.has(role) || CONTAINERS.has(role) ? role : "clickable", name: nameOf(e, role), depth: 0, states: statesOf(e, role), tag: e.localName, box: [Math.round(box.x), Math.round(box.y), Math.round(box.w), Math.round(box.h)], inView: true };
+    const value = valueOf(e, role);
+    if (value !== undefined) item.value = value;
+    if (!visible(e)) item.states.push("hidden");
+    return item;
+  }
+
+  function query(selector, rootRef) {
+    const root = rootRef ? el(rootRef) : document;
+    if (!root) return { error: "gone" };
+    let found;
+    try { found = [...root.querySelectorAll(selector)]; } catch (err) { return { error: "bad selector: " + err.message }; }
+    const shown = found.filter((e) => visible(e));
+    return { total: found.length, hidden: found.length - shown.length, items: (shown.length ? shown : found).slice(0, 50).map(itemFor), counter };
+  }
+
+  function deepestAt(doc, x, y) {
+    let hit = doc.elementFromPoint(x, y);
+    for (let guard = 0; hit && guard < 20; guard++) {
+      if (hit.shadowRoot) { const inner = hit.shadowRoot.elementFromPoint(x, y); if (inner && inner !== hit) { hit = inner; continue; } }
+      break;
+    }
+    return hit;
+  }
+
+  /**
+   * Gets an element ready for a real click and says where to click: scrolled into view, visible,
+   * enabled, not moving, and the topmost thing at that point. Keeps trying until `timeout`, then
+   * says what was wrong, naming whatever covers it.
+   */
+  async function prepare(ref, options) {
+    options = options || {};
+    const deadline = performance.now() + (options.timeout == null ? 5000 : options.timeout);
+    let why = "";
+    for (;;) {
+      const e = el(ref);
+      if (!e) return { error: "gone" };
+      if (e.scrollIntoView) e.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
+      const before = boxOf(e);
+      await frame();
+      const box = boxOf(e);
+      const states = statesOf(e, roleOf(e));
+      if (!visible(e)) why = "it is not visible";
+      else if (box.w <= 0 || box.h <= 0) why = "it has no size on the page";
+      else if (!options.allowDisabled && states.includes("disabled")) why = "it is disabled";
+      else if (Math.abs(before.x - box.x) > 1 || Math.abs(before.y - box.y) > 1) why = "it is still moving";
+      else {
+        const vw = window.innerWidth, vh = window.innerHeight;
+        const left = Math.max(box.x, 0), top = Math.max(box.y, 0), right = Math.min(box.x + box.w, vw), bottom = Math.min(box.y + box.h, vh);
+        const x = options.offset ? box.x + options.offset[0] : (left + right) / 2;
+        const y = options.offset ? box.y + options.offset[1] : (top + bottom) / 2;
+        if (right <= left || bottom <= top) why = "it is outside the visible part of the page and cannot be scrolled into it";
+        else {
+          const off = frameOffset(e);
+          const hit = deepestAt(e.ownerDocument, x - off.x, y - off.y);
+          const label = hit && hit.closest ? hit.closest("label") : null;
+          const ok = options.force || !hit || hit === e || e.contains(hit) || hit.contains(e) || (label && (label.control === e || label.contains(e))) || (e.getRootNode() !== e.ownerDocument && e.getRootNode().host === hit);
+          if (ok) return { x: Math.round(x), y: Math.round(y), box: [Math.round(box.x), Math.round(box.y), Math.round(box.w), Math.round(box.h)], states, tag: e.localName, type: (e.getAttribute("type") || "").toLowerCase(), editable: Boolean(e.isContentEditable) };
+          why = "it is covered by " + describe(hit);
+        }
+      }
+      if (performance.now() >= deadline) return { error: why, box: [Math.round(box.x), Math.round(box.y), Math.round(box.w), Math.round(box.h)] };
+      await sleep(100);
+    }
+  }
+
+  /** Resolves when the page has been quiet (no changes to the document) for `quiet` ms, or after `timeout`. */
+  async function settle(quiet, timeout) {
+    const deadline = performance.now() + timeout;
+    while (performance.now() < deadline) {
+      if (performance.now() - lastMutation >= quiet && document.readyState !== "loading") return true;
+      await sleep(40);
+    }
+    return false;
+  }
+
+  /** What kind of field this is, so the caller knows how to put a value in it. */
+  function kind(ref) {
+    const e = el(ref);
+    if (!e) return { error: "gone" };
+    const tag = e.localName;
+    const type = (e.getAttribute("type") || "text").toLowerCase();
+    let what = "other";
+    if (tag === "select") what = "select";
+    else if (tag === "textarea") what = "text";
+    else if (tag === "input") what = type === "checkbox" || type === "radio" ? "check" : type === "file" ? "file" : ["date", "time", "datetime-local", "month", "week", "color", "range"].includes(type) ? "native" : ["button", "submit", "reset", "image"].includes(type) ? "other" : "text";
+    else if (e.isContentEditable) what = "editable";
+    else if (["checkbox", "radio", "switch", "menuitemcheckbox"].includes(e.getAttribute("role"))) what = "check";
+    else {
+      // A label, or a wrapper around the real field: use the field.
+      const inner = (tag === "label" && e.control) || e.querySelector("input:not([type=hidden]), textarea, select, [contenteditable=true], [contenteditable='']");
+      if (inner) return Object.assign(kind(refOf(inner)), { ref: refOf(inner) });
+    }
+    return { kind: what, ref, checked: what === "check" ? (tag === "input" ? e.checked : e.getAttribute("aria-checked") === "true") : undefined, describe: describe(e) };
+  }
+
+  /** Puts the caret in a field: everything selected (so typing replaces it), or at the end (so typing adds to it). */
+  function focusAll(ref, atEnd) {
+    const e = el(ref);
+    if (!e) return { error: "gone" };
+    e.focus();
+    if (e.isContentEditable) { const range = document.createRange(); range.selectNodeContents(e); if (atEnd) range.collapse(false); const selection = e.ownerDocument.defaultView.getSelection(); selection.removeAllRanges(); selection.addRange(range); }
+    else if (atEnd) { try { e.setSelectionRange(e.value.length, e.value.length); } catch (err) { /* number and e-mail fields have no caret to place */ } }
+    else if (typeof e.select === "function") { try { e.select(); } catch (err) { /* number and e-mail fields cannot select */ } }
+    return { focused: e.ownerDocument.activeElement === e, empty: !(e.value !== undefined ? e.value : e.textContent) };
+  }
+
+  /** Sets a value the way a framework notices: through the element's own setter, then the events a person's edit fires. */
+  function setValue(ref, value) {
+    const e = el(ref);
+    if (!e) return { error: "gone" };
+    const proto = e.localName === "textarea" ? HTMLTextAreaElement.prototype : e.localName === "select" ? HTMLSelectElement.prototype : HTMLInputElement.prototype;
+    const setter = Object.getOwnPropertyDescriptor(proto, "value");
+    if (setter && setter.set) setter.set.call(e, value); else e.value = value;
+    e.dispatchEvent(new Event("input", { bubbles: true }));
+    e.dispatchEvent(new Event("change", { bubbles: true }));
+    return { value: e.value };
+  }
+
+  function selectOptions(ref, wanted) {
+    const e = el(ref);
+    if (!e) return { error: "gone" };
+    if (e.localName !== "select") return { error: "not a select" };
+    const options = [...e.options];
+    const norm = (text) => clean(text).toLowerCase();
+    const picked = [];
+    for (const want of wanted) {
+      const found = options.find((o) => o.value === want || clean(o.label || o.text) === want) || options.find((o) => norm(o.label || o.text) === norm(want)) || options.find((o) => norm(o.label || o.text).includes(norm(want)));
+      if (!found) return { error: 'no option "' + want + '"', options: options.slice(0, 30).map((o) => clean(o.label || o.text, 50)) };
+      picked.push(found);
+    }
+    if (e.multiple) options.forEach((o) => { o.selected = picked.includes(o); });
+    else if (picked[0]) e.value = picked[0].value;
+    e.dispatchEvent(new Event("input", { bubbles: true }));
+    e.dispatchEvent(new Event("change", { bubbles: true }));
+    return { selected: picked.map((o) => clean(o.label || o.text, 50)) };
+  }
+
+  globalThis.__sy = { counter: () => counter, el, refOf, collect, query, prepare, settle, kind, focusAll, setValue, selectOptions, describe: (ref) => describe(el(ref)) };
+  return counter;
+})

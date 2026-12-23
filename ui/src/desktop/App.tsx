@@ -17,6 +17,7 @@ import { TodayPage } from "./pages/TodayPage";
 import { VersionsPage } from "./pages/VersionsPage";
 import { SettingsPage } from "./settings/SettingsPage";
 import { openSetup } from "./settings/setup";
+import { watchAsks } from "./settings/tools";
 import { Sidebar } from "./Sidebar";
 import { app, applyOffline, applyState, refreshDetail, useApp, type ViewId } from "./state";
 import { openNewTask } from "./tasks/NewTask";
@@ -74,6 +75,8 @@ export function App() {
     const fromHash = location.hash.length > 1 ? setTimeout(() => navigate(decodeURIComponent(location.hash.slice(1))), 400) : undefined;
     const firstOffer = setTimeout(() => void offerUpdate(), 2500);
     const laterOffers = setInterval(() => void offerUpdate(), 4 * 3600_000);
+    // A question an agent puts to the user is shown on whatever page is open (settings/tools.tsx).
+    const stopAsks = watchAsks();
     const onKey = (event: KeyboardEvent) => {
       if (event.key === "n" && (event.ctrlKey || event.metaKey)) {
         event.preventDefault();
@@ -82,7 +85,7 @@ export function App() {
     };
     document.addEventListener("keydown", onKey);
     return () => {
-      stop(); unlisten(); clearTimeout(fromHash); clearTimeout(firstOffer); clearInterval(laterOffers);
+      stop(); unlisten(); clearTimeout(fromHash); clearTimeout(firstOffer); clearInterval(laterOffers); stopAsks();
       document.removeEventListener("keydown", onKey);
     };
   }, []);

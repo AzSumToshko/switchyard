@@ -191,6 +191,51 @@ claims, 300 messages (a day at most), 300 agents heard of by their hooks.
   `%CLAUDE_CONFIG_DIR%\settings.json` or `~/.claude/settings.json`; Codex `%CODEX_HOME%\hooks.json`
   or `~/.codex/hooks.json`; Cursor `~/.cursor/hooks.json`.
 
+## Tools for agents
+
+`src/toolbox/` is the browser and the tools agents work with ([browser-mcp.md](browser-mcp.md)
+lists them). The state is the daemon's: the MCP server an agent starts (`switchyard tools mcp`,
+`src/toolbox/mcp.ts`) only forwards each call to `POST /tools/call/<name>`, so it can come and
+go, and a restarted daemon picks up where the last one stopped.
+
+- **Engine.** The daemon starts the Edge or Chrome already on the computer without a window and
+  speaks the DevTools protocol to it over one WebSocket (`cdp.ts`). No library sits in between
+  and nothing is downloaded: Playwright's library did not start a browser under Bun here (the
+  launch hung, from source and compiled), and would have added about 7 MB and a second process
+  model for what is JSON over a socket. A helper process in Node was ruled out for the same
+  reason the daemon is one executable. The cost is that waiting, targeting and snapshots are
+  Switchyard's own code: `page.js.txt` runs inside each page in a world of its own (the page's
+  scripts cannot see or change it) and reads the page, hands out refs and checks that an
+  element can be acted on; `snapshot.ts` turns what it read into text, finds a target and says
+  what changed, with no browser involved, which is what the unit tests cover.
+- **Who is who.** A worker's call carries its task's scoped token, so it is `task-<id>`
+  whatever it says. Any other caller holds the daemon's token and names its session: the id
+  Claude Code or Codex gives it (the same one coordination knows it by), else one per MCP
+  process. That key picks the browser context (`Target.createBrowserContext`: own cookies,
+  storage and cache), the output folder, and the servers a caller may see and stop. Tab ids and
+  refs mean nothing outside their owner. One browser process serves all callers; a named
+  profile gets a process of its own with its folder in `~/.switchyard/browser/profiles/`.
+- **Lifetime.** A browser context closes two minutes after its task ends, after 30 idle minutes,
+  on `close_all`, or with the daemon; the browser and every server started with `serve_start`
+  are tied to the daemon's process and die with it. Each caller's open addresses and cookies
+  are written to `tools/<key>/browser.json` a moment after they change and put back on its
+  next call after a restart, with a note that refs and typed text are gone. Outputs older than
+  seven days are removed.
+- **Servers** (`serve.ts`): the command runs in a shell in the caller's folder with `PORT` set
+  (and `{port}` replaced), counted as up when the port answers or a line of output matches.
+  `hub.onSettled` stops a task's servers; while they run they are among the task's waits.
+- **Registering** (`install.ts`): each program's file is edited as text, so comments, key order
+  and indentation stay: one entry named `switchyard-tools` is added, replaced or removed, a
+  copy of the file as it was is kept beside it, a file that cannot be read is left alone, and
+  nothing else in it is touched. Playwright's server is pointed out when it is registered in the
+  same file, with how to turn it off; that is left to you.
+- **Routes**: `POST /tools/call/<name> {args, caller}`; `GET /tools/view` (browsers, servers,
+  open questions), `GET /tools/frame?key=` (what a browser shows now), `POST /tools/browser/stop
+  {key}`, `/tools/serve/stop {id}`, `/tools/asks/answer {id, answer}`; `GET /tools/setup`,
+  `POST /tools/setup/install|remove {targets}`; `GET /tools/playwright`. A scoped token reaches
+  `/tools/call/*` only. Installing, removing and answering a question are done for the desktop
+  app alone (`ownerOnly` in `src/peer.ts`), whoever holds the token.
+
 ## Routing
 
 `~/.switchyard/config.toml` holds the roster. Each agent lists the `kinds` of work it is
@@ -242,6 +287,20 @@ Restart the daemon after editing the config: `switchyard shutdown`.
   stop an agent unless you chose `block` (or `ask`, which asks you). Installing and removing
   touch only Switchyard's own entries and keep a copy of the file; Codex additionally asks you to
   trust new hooks.
+- The agents' browser (`src/toolbox`) reaches what this computer reaches: any web address,
+  `localhost` and the local network included, as the agents' own shells already do. Files it
+  opens only from the caller's project folders. Each caller's cookies and storage are its own;
+  one agent cannot read another's tabs, pictures, servers or questions, and a worker cannot
+  claim to be another task. The browser's debugging port listens on `127.0.0.1` on a port picked
+  at start, and the browser runs with a profile under `~/.switchyard/browser`, never yours: it
+  has none of your sign-ins, extensions or history. Cookies kept for a restart are in
+  `~/.switchyard/tools/<caller>/browser.json`; a named profile is shared by every agent that asks for it by name, and keeps its sign-in on disk until
+  you delete its folder. Outputs are written under `~/.switchyard/tools/<caller>/`, and a copy
+  only inside the caller's project. `screen_capture` and `clipboard` show an agent what is on
+  your screen and clipboard, and `http_request` sends what the agent gives it: they are for
+  agents you already let run commands as you. `ask_user` answers are taken from the app only.
+  The page script and axe-core (MPL-2.0, unchanged, inside the executable) run in the page; no
+  page content is sent anywhere but back to the agent that asked.
 - The phone page is served on the Tailscale address only, so it is reachable from your own
   devices and no others. A paired phone can do what the desktop app can, in any project the
   computer knows; the folder list is a convenience, not a boundary. A picture of the screen is

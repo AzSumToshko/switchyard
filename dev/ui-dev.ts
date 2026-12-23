@@ -67,6 +67,18 @@ const server = Bun.serve({
     // Jarvis in the middle of a question, so its block and settings can be looked at (VOICE=off hides it).
     if (demo && url.pathname === "/api/voice") return Response.json(demoVoice(process.env.VOICE));
     if (demo && url.pathname === "/api/toolchain") return Response.json(demoToolchain());
+    // Tools for agents (ui/src/desktop/settings/tools.tsx): two programs to register with, a browser and a server running, one question.
+    if (demo && url.pathname === "/api/tools/setup") return Response.json([
+      { id: "claude", label: "Claude Code", path: "C:\\Users\\you\\.claude.json", present: true, installed: true, current: true, playwright: "playwright", playwrightHint: "claude mcp remove playwright --scope user", entry: "" },
+      { id: "codex", label: "Codex", path: "C:\\Users\\you\\.codex\\config.toml", present: true, installed: false, current: false, entry: "" },
+      { id: "cursor", label: "Cursor", path: "C:\\Users\\you\\.cursor\\mcp.json", present: false, installed: false, current: false, entry: "" },
+    ]);
+    if (demo && url.pathname === "/api/tools/view") return Response.json({
+      browsers: [{ key: "task-demo", label: "Checkout page", tabs: [{ id: "t1", url: "http://localhost:5173/checkout", title: "Checkout", active: true }] }],
+      servers: [{ id: "s1", name: "web", owner: "task-demo", command: "bun run dev", url: "http://127.0.0.1:5173", state: "running" }],
+      asks: process.env.ASK ? [{ id: "a1", from: "Checkout page", question: "Delete the old exports folder?", detail: "It holds 212 files from March.", options: ["Delete", "Keep"], freeText: false }] : [],
+    });
+    if (demo && url.pathname === "/api/tools/playwright") return Response.json((await import("../src/toolbox/install")).PLAYWRIGHT_MAP);
     if (demo && url.pathname === "/api/coord") return Response.json(demoCoord());
     if (demo && url.pathname === "/api/coord/setup" && req.method === "GET") return Response.json(demoCoordSetup());
     // A made-up task's details and report (dev/demo.ts).

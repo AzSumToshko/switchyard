@@ -1,0 +1,131 @@
+// The toolbox as the daemon holds it: the browser, the servers agents start, the questions they
+// ask the user, and the small tools. Everything an agent's call needs lives here, in the daemon,
+// so it survives the MCP process that carried the call.
+import type { Hub } from "../hub";
+import type { Wait } from "../waits";
+import { BrowserService, type BrowserView } from "./browser";
+import { CdpError } from "./cdp";
+import { Asks, clipboard, httpRequest, openForUser, screenCapture, type Ask } from "./misc";
+import { PathError, ToolError, pruneOutputs, safeKey, type Caller, type ToolResult } from "./outputs";
+import { ServeService, freePort, type Served } from "./serve";
+import { toolByName } from "./tools";
+
+export interface ToolboxHooks {
+  /** Shows a notification on the computer and sends it to the phone. */
+  notify(title: string, body: string): void;
+  log(message: string): void;
+}
+
+/** What the caller's MCP process says about itself, when it is not a worker with a token of its own. */
+export interface CallerClaim {
+  id?: string;
+  cwd?: string;
+  client?: string;
+  roots?: string[];
+}
+
+const FINISHED = new Set(["done", "failed", "cancelled", "interrupted"]);
+
+export class Toolbox {
+  readonly browser: BrowserService;
+  readonly serve = new ServeService();
+  readonly asks = new Asks();
+
+  constructor(private hub: Hub, private hooks: ToolboxHooks) {
+    this.browser = new BrowserService({ attach: (taskId, path, caption, folder) => this.attach(taskId, path, caption, folder), log: hooks.log });
+    this.asks.onAsk = (ask) => hooks.notify(`${ask.from} asks: ${ask.question.slice(0, 120)}`, ask.options.length ? `Answer in Switchyard: ${ask.options.join(" / ")}` : "Answer in Switchyard.");
+    // When a task ends, what it started ends with it: its servers at once, its browser a little
+    // later (a follow-up to the task finds its pages still open). Chained onto whoever listens already.
+    const earlier = hub.onSettled;
+    hub.onSettled = (task) => {
+      earlier(task);
+      if (!FINISHED.has(task.status)) return;
+      const key = `task-${task.id}`;
+      void this.serve.stopFor(key).then((stopped) => stopped && hooks.log(`stopped ${stopped} server${stopped === 1 ? "" : "s"} of task ${task.id}`)).catch(() => {});
+      this.browser.closeSoon(key);
+    };
+    try {
+      pruneOutputs();
+    } catch {
+      // nothing to remove
+    }
+  }
+
+  /** Adds a picture to a task's report. Says so in a few words, or why not; never throws. */
+  private attach(taskId: string, path: string, caption: string, folder?: string): string | undefined {
+    try {
+      this.hub.attachImage(taskId, path, caption, "page", folder ? [folder] : []);
+      return "Added to your task's report.";
+    } catch (err) {
+      return `Not added to the task's report: ${(err as Error).message}`;
+    }
+  }
+
+  /**
+   * Who is calling. A worker is known by its token, which names its task: nothing it says can make
+   * it someone else. Any other caller holds the daemon's own token and names itself; its key is
+   * what keeps its browser apart from the others'.
+   */
+  caller(who: "full" | { scope: string }, claim: CallerClaim = {}): Caller {
+    if (who !== "full") {
+      const task = this.hub.get(who.scope);
+      const roots = [task?.cwd, task?.worktree?.path, task?.worktree?.repo, task?.projectRoot].filter((folder): folder is string => Boolean(folder));
+      return { key: `task-${who.scope}`, label: task?.title ?? `Task ${who.scope}`, taskId: who.scope, cwd: task?.cwd, roots: [...new Set(roots)], client: task?.agent };
+    }
+    const id = safeKey(String(claim.id ?? "").trim() || "shared");
+    const cwd = typeof claim.cwd === "string" && claim.cwd ? claim.cwd : undefined;
+    const roots = [...new Set([...(Array.isArray(claim.roots) ? claim.roots.filter((root) => typeof root === "string") : []), ...(cwd ? [cwd] : [])])];
+    const where = cwd ? cwd.split(/[\\/]/).filter(Boolean).at(-1) : undefined;
+    return { key: `session-${id}`, label: `${claim.client || "An agent"}${where ? ` in ${where}` : ""}`, cwd, roots, client: claim.client };
+  }
+
+  /** Runs one tool for a caller. Mistakes the caller can fix come back as an answer marked as an error. */
+  async call(name: string, caller: Caller, args: Record<string, unknown>): Promise<ToolResult> {
+    const tool = toolByName(name);
+    if (!tool) return { text: `There is no tool "${name}".`, isError: true };
+    try {
+      return await tool.run(this, caller, args ?? {});
+    } catch (err) {
+      if (err instanceof ToolError || err instanceof PathError || err instanceof CdpError) return { text: err.message, isError: true };
+      this.hooks.log(`tool ${name} failed for ${caller.key}: ${(err as Error).stack ?? err}`);
+      return { text: `${name} failed: ${(err as Error).message}`, isError: true };
+    }
+  }
+
+  port = (preferred?: number) => freePort(preferred);
+  http = (caller: Caller, args: any) => httpRequest(caller, args);
+  screen = (caller: Caller, args: any) => screenCapture(caller, args, (taskId, path, caption) => this.attach(taskId, path, caption, undefined));
+  clip = (args: any) => clipboard(args);
+  openFor = (caller: Caller, args: any) => openForUser(caller, args);
+
+  notify(caller: Caller, args: { title: string; message?: string }): ToolResult {
+    const title = String(args.title ?? "").trim().slice(0, 140);
+    if (!title) throw new ToolError("Give the notification a title.");
+    this.hooks.notify(`${caller.label}: ${title}`, String(args.message ?? "").trim().slice(0, 600));
+    return { text: "The user was notified on the computer, and on the phone when one is paired." };
+  }
+
+  async ask(caller: Caller, args: { question?: string; options?: string[]; detail?: string; free_text?: boolean; id?: string; wait_seconds?: number }): Promise<ToolResult> {
+    let ask = args.id ? this.asks.get(args.id) : undefined;
+    if (args.id && (!ask || ask.owner !== caller.key)) throw new ToolError(`You have no question with the id ${args.id}.`);
+    if (!ask) ask = this.asks.create(caller, { question: args.question ?? "", options: args.options, detail: args.detail, free_text: args.free_text });
+    const waited = await this.asks.wait(ask.id, Math.min(Math.max(args.wait_seconds ?? 50, 0), 840) * 1000);
+    if (waited?.answer !== undefined) return { text: `The user answered: ${waited.answer}` };
+    return { text: `No answer yet. The question is waiting for the user in the Switchyard app (id ${ask.id}). Carry on with what does not depend on it, or call ask_user with id "${ask.id}" to keep waiting.` };
+  }
+
+  // ---- for the app ----
+
+  view(): { browsers: BrowserView[]; servers: Served[]; asks: Ask[] } {
+    return { browsers: this.browser.views(), servers: this.serve.list().filter((entry) => entry.state === "running" || entry.state === "starting"), asks: this.asks.open() };
+  }
+
+  waitsFor(taskId: string): Wait[] {
+    return this.serve.waitsFor(taskId);
+  }
+
+  shutdown(): void {
+    this.serve.shutdown();
+    this.browser.shutdown();
+  }
+}

@@ -7,13 +7,15 @@ const windows = process.platform === "win32";
 describe("what only Switchyard's own programs may do", () => {
   test("changing the settings, answering for an agent, pairing a phone, applying work", () => {
     for (const path of ["/config", "/budget", "/projects", "/schedules", "/stats/apply", "/setup/zed", "/remote/pair", "/remote/devices/forget", "/power/fix", "/power/sleep", "/toolchain/update", "/voice/command",
-      "/tasks/t1/permission", "/tasks/t1/permissions", "/tasks/t1/apply", "/tasks/t1/commit", "/coord/post", "/coord/clear", "/coord/setup"]) {
+      "/tasks/t1/permission", "/tasks/t1/permissions", "/tasks/t1/apply", "/tasks/t1/commit", "/coord/post", "/coord/clear", "/coord/setup",
+      "/tools/setup/install", "/tools/setup/remove", "/tools/asks/answer"]) {
       expect([path, ownerOnly("POST", path)]).toEqual([path, true]);
     }
   });
 
   test("what agents and their tools need stays open to the token", () => {
-    for (const path of ["/tasks", "/tasks/t1/message", "/tasks/t1/cancel", "/tasks/t1/wait", "/coord/hook", "/coord/claim", "/coord/peers", "/schedules/s1/run", "/stop-all", "/usage/refresh"]) {
+    for (const path of ["/tasks", "/tasks/t1/message", "/tasks/t1/cancel", "/tasks/t1/wait", "/coord/hook", "/coord/claim", "/coord/peers", "/schedules/s1/run", "/stop-all", "/usage/refresh",
+      "/tools/call/browser_open", "/tools/call/ask_user", "/tools/browser/stop", "/tools/serve/stop"]) {
       expect([path, ownerOnly("POST", path)]).toEqual([path, false]);
     }
     // Reading is never held back here.

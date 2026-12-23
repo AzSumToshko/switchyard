@@ -42,6 +42,8 @@ Work on the interface in a browser, without rebuilding the desktop app:
 bun dev/ui-dev.ts             the desktop interface on http://127.0.0.1:47616/index.html, against the running daemon
 DEMO=1 bun dev/ui-dev.ts      the same with made-up work (dev/demo.ts); nothing real is shown or changed
                               (VOICE=ask shows Jarvis waiting for a yes; PORT=... when 47616 is taken)
+bun dev/tools-test.ts [exe]   drives the tools server (browser, serve_start, …) like an agent does, against the demo
+                              interface, in a throwaway home; with a path, against a built switchyardd executable
 bun dev/phone-dev.ts          the phone interface on http://127.0.0.1:47618/, with made-up work
 bun dev/shot.ts <url> <png>   a picture of a page, taken with a headless Edge or Chrome
 ```

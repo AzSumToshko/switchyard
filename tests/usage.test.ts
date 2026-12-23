@@ -207,7 +207,10 @@ describe("local Claude use", () => {
     const project = join(root, "proj");
     mkdirSync(join(project, "s1", "subagents"), { recursive: true });
     writeFileSync(join(project, "s1.jsonl"), answer("old", 1000)); // before the start: not counted
-    const activity = new ClaudeActivity(root, Date.now() + 1); // files above were born before
+    // Clear margins on both sides of the start: file times and Date.now() can fall in the same millisecond.
+    await Bun.sleep(60);
+    const activity = new ClaudeActivity(root, Date.now()); // files above were born before
+    await Bun.sleep(60);
     (activity as any).lastLook = 0;
     expect(await activity.counter()).toBe(0);
     // The sub-agent log below has to be born after the start by the file system's clock, which is coarser than Date.now().

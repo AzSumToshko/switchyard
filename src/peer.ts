@@ -103,7 +103,8 @@ export function fromOwnProgram(clientPort: number | undefined, serverPort: numbe
 /**
  * What only Switchyard's own programs may do with the daemon's token: change the settings, answer
  * or switch off an agent's permission requests, pair or forget a phone, change how the computer
- * sleeps, install or roll back tools, drive the voice assistant.
+ * sleeps, install or roll back tools, drive the voice assistant, register the tools for agents
+ * with their programs, answer a question an agent put to the user.
  */
 export function ownerOnly(method: string, path: string): boolean {
   if (method !== "POST") return false;
@@ -111,6 +112,9 @@ export function ownerOnly(method: string, path: string): boolean {
   if (/^\/(remote|power|toolchain|voice)\//.test(path)) return true;
   // Writing to the agents as the user, clearing their claims, and putting hooks into the tools' own settings.
   if (["/coord/post", "/coord/clear", "/coord/setup"].includes(path)) return true;
+  // Putting the tools server into the agent programs' own settings or taking it out, and answering
+  // an agent's question as the user. Calling the tools (/tools/call/*) is what agents do.
+  if (["/tools/setup/install", "/tools/setup/remove", "/tools/asks/answer"].includes(path)) return true;
   // Applying or committing an agent's work is the review the person does; an agent must not do it for itself.
   return /^\/tasks\/[^/]+\/(permission|permissions|apply|commit)$/.test(path);
 }
