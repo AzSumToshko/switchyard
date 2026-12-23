@@ -1,0 +1,374 @@
+// The secrets broker: what is hidden and in which forms, the user's rules for each secret, a
+// request with a secret in it, asking the user, and the real Windows Credential Manager with
+// entries of the test's own (under a prefix of its own, removed at the end).
+import { TEST_HOME } from "./home";
+import { afterAll, describe, expect, test } from "bun:test";
+import { existsSync, mkdtempSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { redact } from "../src/reportkit";
+import { Asks } from "../src/toolbox/misc";
+import type { Caller, ToolResult } from "../src/toolbox/outputs";
+import { SecretsBroker, checkName, cleanHost, hostAllowed, targetPrefix } from "../src/toolbox/secrets/broker";
+import { decodeBlob, windowsVault, type Credential, type Vault } from "../src/toolbox/secrets/credman";
+import { area, placeSecret } from "../src/toolbox/secrets/index";
+import { Redactor } from "../src/toolbox/secrets/redact";
+import { Toolbox } from "../src/toolbox/service";
+
+const PREFIX = `switchyard-test:${process.pid}-${Date.now().toString(36)}:`;
+// Before any Toolbox is made: its broker takes the prefix from here.
+process.env.SWITCHYARD_SECRETS_PREFIX = PREFIX;
+const VALUE = 'S3cr/t+"Va lue"&\\~9xQ';
+const failure = (call: Promise<unknown> | (() => unknown)): Promise<string> => Promise.resolve().then(() => (typeof call === "function" ? call() : call)).then(() => "it did not fail", (err) => String(err?.message ?? err));
+
+function memory(entries: Record<string, Credential> = {}): Vault {
+  const kept = new Map(Object.entries(entries));
+  return {
+    read: (target) => kept.get(target),
+    write: (target, credential) => void kept.set(target, credential),
+    remove: (target) => kept.delete(target),
+    targets: (prefix) => [...kept.keys()].filter((key) => key.startsWith(prefix)),
+  };
+}
+const notes: string[] = [];
+function brokerWith(vault: Vault = memory(), askMs = 3000, home = mkdtempSync(join(tmpdir(), "secrets-"))) {
+  const asks = new Asks();
+  const box = { asks, hooks: { notify: (title: string, body: string) => void notes.push(`${title} ${body}`), log: () => {} }, frozen: undefined as { since: number; reason: string } | undefined };
+  return { asks, box, home, broker: new SecretsBroker(box, vault, { home, prefix: "t:", askMs }) };
+}
+const caller = (id: string, extra: Partial<Caller> = {}): Caller => ({ key: `task-${id}`, label: `Task ${id}`, taskId: id, cwd: "C:\\work\\site", roots: ["C:\\work\\site"], client: "claude", ...extra });
+
+describe("hiding values", () => {
+  const redactor = new Redactor();
+  redactor.add("api", VALUE);
+  const hidden = (text: string) => {
+    const out = redactor.clean(text);
+    expect(out).toContain("«secret:api»");
+    return out;
+  };
+
+  test("as it is, URL-encoded, in base64, hex, JSON and HTML", () => {
+    expect(hidden(`key=${VALUE};`)).toBe("key=«secret:api»;");
+    expect(hidden(`?k=${encodeURIComponent(VALUE)}&x=1`)).toBe("?k=«secret:api»&x=1");
+    expect(hidden(new URLSearchParams({ k: VALUE, x: "1" }).toString())).toBe("k=«secret:api»&x=1");
+    expect(hidden(`a ${Buffer.from(VALUE).toString("base64")} b`)).not.toContain(Buffer.from(VALUE).toString("base64").slice(0, 12));
+    expect(hidden(Buffer.from(VALUE).toString("base64url"))).toBe("«secret:api»");
+    expect(hidden(Buffer.from(VALUE).toString("hex"))).toBe("«secret:api»");
+    expect(hidden(JSON.stringify({ a: { b: [VALUE] } }))).toBe('{"a":{"b":["«secret:api»"]}}');
+    expect(hidden(JSON.stringify({ inner: JSON.stringify({ k: VALUE }) }))).not.toContain("Va lue");
+    expect(hidden(`<b>${VALUE.replace(/&/g, "&amp;").replace(/"/g, "&quot;")}</b>`)).toBe("<b>«secret:api»</b>");
+  });
+
+  test("in base64 inside longer data, at every offset", () => {
+    for (const before of ["", "u", "us", "user", "user:"]) {
+      const text = Buffer.from(`${before}${VALUE}:and more`).toString("base64");
+      const out = hidden(`Basic ${text}`);
+      // What is left around the mark does not hold the value any more.
+      const rest = out.replace("Basic ", "").split("«secret:api»").map((part) => Buffer.from(part, "base64").toString("latin1")).join("|");
+      expect(rest).not.toContain(VALUE.slice(0, 5));
+      expect(rest).not.toContain(VALUE.slice(-5));
+    }
+  });
+
+  test("split across an answer: many places in a JSON answer, broken over lines, cut off", () => {
+    const answer = JSON.stringify({ headers: { authorization: `Bearer ${VALUE}`, "x-basic": Buffer.from(`me:${VALUE}`).toString("base64") }, url: `/a?k=${encodeURIComponent(VALUE)}`, body: [VALUE] }, null, 2);
+    const out = hidden(answer);
+    expect(out.match(/«secret:api»/g)).toHaveLength(4);
+    expect(() => JSON.parse(out)).not.toThrow();
+    const long = "ghx_" + "aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY3z".repeat(3);
+    const other = new Redactor();
+    other.add("long", long);
+    expect(other.clean(`> ${long.slice(0, 40)}\r\n${long.slice(40, 80)}\n${long.slice(80)} <`)).toBe("> «secret:long» <");
+    const wrapped = Buffer.from(long).toString("base64").replace(/(.{76})/g, "$1\n");
+    expect(other.clean(JSON.stringify({ data: wrapped }))).toBe('{"data":"«secret:long»"}');
+    expect(other.clean(`value "${long.slice(0, 59)}…"`)).toBe('value "«secret:long»…"');
+    expect(other.clean(`…${long.slice(-30)}!`)).toBe("…«secret:long»!");
+  });
+
+  test("a key of many lines is hidden whole and line by line, and other text stays as it was", () => {
+    const line = (seed: string) => seed.repeat(16);
+    const key = `-----BEGIN X-----\n${line("abcd")}\n${line("efgh")}\n-----END X-----`;
+    const other = new Redactor();
+    other.add("key", key);
+    expect(other.clean(`<${key.replace(/\n/g, "\r\n")}>`)).toBe("<«secret:key»>");
+    expect(other.clean(`2: ${line("efgh")}`)).toBe("2: «secret:key»");
+    const plain = 'C:\\new\\readme.txt\r\nline two\n{"a":"b\\nc"}';
+    expect(other.clean(plain)).toBe(plain);
+    expect(new Redactor().clean("nothing in use")).toBe("nothing in use");
+  });
+
+  test("is quick on a long text", () => {
+    const text = "the quick brown fox\njumps over the lazy dog ".repeat(90_000);
+    const started = performance.now();
+    expect(redactor.clean(text)).toBe(text);
+    expect(performance.now() - started).toBeLessThan(3000);
+  });
+});
+
+describe("the user's rules", () => {
+  test("hosts: exact names, subdomains, ports, and no plain http to elsewhere", () => {
+    const ok = (hosts: string[], url: string) => hostAllowed(hosts.map(cleanHost), new URL(url));
+    expect(ok(["github.com"], "https://github.com/login")).toBe(true);
+    expect(ok(["https://github.com/login"], "https://github.com/x")).toBe(true);
+    expect(ok(["github.com"], "https://github.com.evil.io")).toBe(false);
+    expect(ok(["github.com"], "https://evil.io/github.com")).toBe(false);
+    expect(ok(["github.com"], "https://github.com@evil.io/")).toBe(false);
+    expect(ok(["github.com"], "https://api.github.com")).toBe(false);
+    expect(ok(["*.github.com"], "https://api.github.com")).toBe(true);
+    expect(ok(["*.github.com"], "https://notgithub.com")).toBe(false);
+    expect(ok(["github.com"], "http://github.com")).toBe(false);
+    expect(ok(["http://github.com"], "http://github.com")).toBe(true);
+    expect(ok(["localhost:3000"], "http://localhost:3000")).toBe(true);
+    expect(ok(["localhost:3000"], "http://localhost:3001")).toBe(false);
+    expect(ok(["192.168.1.5"], "http://192.168.1.5:8123")).toBe(true);
+    expect(ok(["example.com"], "file:///C:/x")).toBe(false);
+    expect(() => cleanHost("*")).toThrow(/not a site/);
+    expect(() => checkName("../x")).toThrow(/cannot be a secret's name/);
+  });
+
+  test("agents and projects: others neither see it nor use it", async () => {
+    const { broker } = brokerWith();
+    broker.set({ name: "deploy", value: "deploy-value", agents: ["claude"], projects: ["C:\\work\\site"] });
+    expect(broker.listFor(caller("a")).secrets.map((meta) => meta.name)).toEqual(["deploy"]);
+    expect(broker.listFor(caller("a", { client: "codex" }))).toEqual({ secrets: [], others: 1 });
+    expect(await failure(broker.resolveForEnv(caller("a", { client: "codex" }), "deploy", "x"))).toMatch(/only for claude/);
+    expect(await failure(broker.resolveForEnv(caller("a", { client: "claude-local" }), "deploy", "x"))).toMatch(/only for claude/);
+    expect(await failure(broker.resolveForEnv(caller("a", { cwd: "C:\\work\\site2", roots: ["C:\\work\\site2"] }), "deploy", "x"))).toMatch(/other projects/);
+    expect(await broker.resolveForEnv(caller("a", { taskId: undefined, client: "claude-code" }), "DEPLOY", "x")).toBe("deploy-value");
+    expect(await failure(broker.resolveForEnv(caller("a"), "nope", "x"))).toMatch(/no secret "nope"/);
+  });
+
+  test("ask before use: once, for the task, denied, and answered later", async () => {
+    const { broker, asks, box } = brokerWith();
+    broker.set({ name: "bank", value: "bank-value", ask: true });
+    const use = (id: string) => broker.resolveForEnv(caller(id), "bank", "deploy");
+    const answer = async (text: string) => {
+      while (!asks.open().length) await Bun.sleep(5);
+      expect(asks.open()).toHaveLength(1);
+      expect(asks.open()[0]!.question).toContain('"bank"');
+      asks.answer(asks.open()[0]!.id, text);
+    };
+    let going = use("a");
+    await answer("Allow once");
+    expect(await going).toBe("bank-value");
+    going = use("a");
+    await answer("Allow for this task");
+    expect(await going).toBe("bank-value");
+    expect(await use("a")).toBe("bank-value");
+    // Another task is asked for itself, and the first one again after it ended.
+    const denied = failure(use("b"));
+    await answer("Deny");
+    expect(await denied).toMatch(/did not allow/);
+    expect(await failure(use("b"))).toMatch(/did not allow/);
+    expect(asks.open()).toHaveLength(0);
+    broker.endTask("task-a");
+    going = use("a");
+    await answer("Allow for this task");
+    await going;
+    // New rules: what was allowed under the old ones is asked again.
+    broker.update({ name: "bank", description: "changed" });
+    going = use("a");
+    while (!asks.open().length) await Bun.sleep(5);
+    box.frozen = { since: 0, reason: "stop" };
+    asks.answer(asks.open()[0]!.id, "Allow once");
+    expect(await failure(going)).toMatch(/stopped all agents/);
+
+    const slow = brokerWith(memory(), 20);
+    slow.broker.set({ name: "bank", value: "bank-value", ask: true });
+    expect(await failure(slow.broker.resolveForEnv(caller("c"), "bank", "x"))).toMatch(/not yet said/);
+    expect(await failure(slow.broker.resolveForEnv(caller("c"), "bank", "x"))).toMatch(/not yet said/);
+    expect(slow.asks.open()).toHaveLength(1);
+    slow.asks.answer(slow.asks.open()[0]!.id, "Allow once");
+    expect(await slow.broker.resolveForEnv(caller("c"), "bank", "x")).toBe("bank-value");
+  });
+
+  test("two calls waiting for one question: one answer is one use", async () => {
+    const { broker, asks } = brokerWith(memory(), 200);
+    broker.set({ name: "bank", value: "bank-value", ask: true });
+    const both = [failure(broker.resolveForEnv(caller("a"), "bank", "x")), failure(broker.resolveForEnv(caller("a"), "bank", "x"))];
+    while (!asks.open().length) await Bun.sleep(5);
+    asks.answer(asks.open()[0]!.id, "Allow once");
+    expect(await Promise.all(both)).toContain("it did not fail");
+    expect((await Promise.all(both)).filter((said) => /not yet said/.test(said))).toHaveLength(1);
+  });
+
+  test("a secret kept to some hosts goes to a program only when the user agrees", async () => {
+    const { broker, asks } = brokerWith(memory(), 20);
+    broker.set({ name: "gh", value: "gh-value-1", hosts: ["api.github.com"] });
+    expect(await failure(broker.resolveForEnv(caller("a"), "gh", "gh release"))).toMatch(/not yet said/);
+    expect(asks.open()[0]!.detail).toContain("api.github.com");
+  });
+
+  test("values are written nowhere: not in the rules, not in the log, and the log says who, what and where", async () => {
+    const { broker, home } = brokerWith();
+    broker.set({ name: "site", kind: "login", username: "me@example.com", value: VALUE });
+    expect(await broker.resolveForEnv(caller("a"), "site:username", "x")).toBe("me@example.com");
+    expect(await broker.resolveForEnv(caller("a"), "site", `deploy with ${VALUE}`)).toBe(VALUE);
+    const kept = readFileSync(join(home, "secrets.json"), "utf8") + readFileSync(join(home, "secrets-log.jsonl"), "utf8") + JSON.stringify(broker.all());
+    expect(kept).not.toContain("Va lue");
+    expect(kept).not.toContain("me@example.com");
+    expect(broker.log()[0]).toMatchObject({ secret: "site", outcome: "used", way: "env", caller: "task-a", taskId: "a", purpose: "deploy with «secret:site»", project: "C:\\work\\site" });
+    expect(broker.all()[0]).toMatchObject({ uses: 2, hasUsername: true, stored: true });
+  });
+
+  test("after a restart, values used lately are hidden before they are used again", async () => {
+    const vault = memory();
+    const first = brokerWith(vault);
+    first.broker.set({ name: "one", value: "used-before-restart" });
+    first.broker.set({ name: "two", value: "never-used-value" });
+    await first.broker.resolveForEnv(caller("a"), "one", "x");
+    const { broker } = brokerWith(vault, 20, first.home);
+    expect(broker.redactor()("used-before-restart never-used-value")).toBe("«secret:one» never-used-value");
+  });
+
+  test("another program's credential is read by its name, and left alone", async () => {
+    const vault = memory({ "git:https://github.com": { value: "git-token-value", username: "me" } });
+    const { broker } = brokerWith(vault);
+    expect(await failure(() => broker.set({ name: "git", target: "git:nothing" }))).toMatch(/no generic credential/);
+    broker.set({ name: "git", kind: "token", target: "git:https://github.com" });
+    expect(await broker.resolveForEnv(caller("a"), "git", "x")).toBe("git-token-value");
+    expect(broker.remove("git")).toBe(true);
+    expect(vault.read("git:https://github.com")?.value).toBe("git-token-value");
+  });
+
+  test("an agent asks for a secret, and the user's answer never passes through it", async () => {
+    const { broker } = brokerWith();
+    const me = caller("a");
+    const asked = broker.request(me, { name: "github-token", kind: "token", why: "to open a pull request", hosts: ["https://api.github.com/"] });
+    expect(broker.request(me, { name: "github-token", why: "again" }).id).toBe(asked.id);
+    expect(notes.at(-1)).toContain("github-token");
+    expect(() => broker.requestOf(caller("b"), asked.id)).toThrow(/no request/);
+    const waiting = broker.waitRequest(asked, 3000);
+    expect(() => broker.answerRequest({ id: asked.id, value: "abc" })).toThrow(/too short/);
+    expect(JSON.stringify(broker.answerRequest({ id: asked.id, value: "token-value-1\r\n" }))).not.toContain("token-value-1");
+    expect((await waiting).state).toBe("added");
+    expect(broker.all()[0]).toMatchObject({ name: "github-token", kind: "token", hosts: ["https://api.github.com"] });
+    expect(() => broker.request(me, { name: "github-token", why: "x" })).toThrow(/you may use it/);
+    const no = broker.request(me, { name: "other", why: "x" });
+    broker.answerRequest({ id: no.id, decline: true });
+    expect((await broker.waitRequest(no, 1000)).state).toBe("declined");
+  });
+});
+
+describe("placing a secret in a request", () => {
+  const secret = { value: "p&ss", username: "me" };
+  test("in each place", () => {
+    const at = { url: "http://x.test/a?b=1" };
+    expect(placeSecret({ ...at, headers: { authorization: "mine" } }, "bearer", undefined, secret).headers).toEqual({ Authorization: "Bearer p&ss" });
+    expect(placeSecret(at, "basic", undefined, secret).headers).toEqual({ Authorization: `Basic ${btoa("me:p&ss")}` });
+    expect(placeSecret(at, "basic", undefined, { value: "key1" }).headers).toEqual({ Authorization: `Basic ${btoa("key1:")}` });
+    expect(placeSecret(at, "query", "k", secret).url).toBe("http://x.test/a?b=1&k=p%26ss");
+    expect(placeSecret({ ...at, json: { a: { b: 1 } } }, "body_field", "a.password", secret, "user").json).toEqual({ a: { b: 1, password: "p&ss" }, user: "me" });
+    expect(placeSecret({ ...at, body: "a=1", headers: { "Content-Type": "application/x-www-form-urlencoded" } }, "body_field", "pw", secret).body).toBe("a=1&pw=p%26ss");
+    expect(() => placeSecret(at, "header", undefined, secret)).toThrow(/Give key/);
+    expect(() => placeSecret(at, "header", "Host", secret)).toThrow(/not sent as/);
+    expect(() => placeSecret({ ...at, json: {} }, "body_field", "__proto__.x", secret)).toThrow(/not a field/);
+  });
+});
+
+test("credentials of other programs are read in both ways text is stored", () => {
+  expect(decodeBlob(Buffer.from("pässword", "utf16le"))).toBe("pässword");
+  expect(decodeBlob(Buffer.from("pässword", "utf8"))).toBe("pässword");
+  expect(targetPrefix()).toBe(PREFIX);
+});
+
+// ---- with the real Credential Manager ----
+
+const windows = process.platform === "win32" ? describe : describe.skip;
+windows("with Windows Credential Manager", () => {
+  const seen: string[] = [];
+  const server: ReturnType<typeof Bun.serve> = Bun.serve({
+    hostname: "127.0.0.1", port: 0,
+    async fetch(req): Promise<Response> {
+      const url = new URL(req.url);
+      if (url.pathname === "/away") return new Response(null, { status: 302, headers: { location: `http://127.0.0.1:${server.port}/echo` } });
+      const headers = Object.fromEntries(req.headers);
+      const body = await req.text();
+      seen.push(JSON.stringify({ headers, url: req.url, body }));
+      return Response.json({ headers, url: req.url, body, basic: headers.authorization?.startsWith("Basic ") ? atob(headers.authorization.slice(6)) : undefined }, { headers: { "set-cookie": `key=${encodeURIComponent(headers["x-key"] ?? "none")}`, "x-request-id": "r1" } });
+    },
+  });
+  const at = `http://127.0.0.1:${server.port}`;
+  const hub = { onSettled: () => {}, get: () => undefined, attachImage: () => {} };
+  const box = new Toolbox(hub as any, { notify: () => {}, log: () => {} });
+  const records: string[] = [];
+  box.onCall = (record) => void records.push(JSON.stringify(record));
+  const app = (path: string, body?: unknown) => area.route!(box, { path, method: body ? "POST" : "GET", body: body ?? {}, query: new URLSearchParams() }) as any;
+  const me = caller("live", { cwd: TEST_HOME, roots: [TEST_HOME] });
+  const TOKEN = `tok/${"xY7+".repeat(6)}=end`;
+  const noLeak = (result: ToolResult, value = TOKEN) => {
+    for (const form of [value, encodeURIComponent(value), Buffer.from(value).toString("base64").slice(0, 20)]) expect(result.text).not.toContain(form);
+    return result.text;
+  };
+  afterAll(() => {
+    server.stop(true);
+    box.shutdown();
+    for (const target of windowsVault.targets(PREFIX)) windowsVault.remove(target);
+    expect(windowsVault.targets(PREFIX)).toEqual([]);
+  });
+
+  test("keeps, replaces, lists and deletes a value", () => {
+    const target = `${PREFIX}unit`;
+    expect(windowsVault.read(target)).toBeUndefined();
+    windowsVault.write(target, { value: "välue 🔑", username: "me" });
+    expect(windowsVault.read(target)).toEqual({ value: "välue 🔑", username: "me" });
+    windowsVault.write(target, { value: "second" });
+    expect(windowsVault.read(target)).toEqual({ value: "second", username: undefined });
+    expect(windowsVault.targets(PREFIX)).toEqual([target]);
+    expect(windowsVault.remove(target)).toBe(true);
+    expect(windowsVault.remove(target)).toBe(false);
+    expect(() => windowsVault.write(target, { value: "x".repeat(3000) })).toThrow(/at most 2560/);
+  });
+
+  test("a request carries the secret, and the answer, its file and the action log do not", async () => {
+    expect(JSON.stringify(app("set", { name: "echo", kind: "token", value: TOKEN, hosts: ["127.0.0.1"] }))).not.toContain("xY7");
+    expect(noLeak(await box.call("secret_list", me, {}))).toContain("echo (token)");
+    const get = await box.call("secret_http", me, { name: "echo", request: { url: `${at}/echo` }, placement: "header", key: "X-Key" });
+    expect(get.isError).toBeFalsy();
+    expect(noLeak(get)).toContain('"x-key": "«secret:echo»"');
+    expect(seen.at(-1)).toContain(TOKEN);
+    const file = get.text.match(/All of it: (.*)/)![1]!;
+    expect(existsSync(file)).toBe(true);
+    expect(readFileSync(file, "utf8")).not.toContain("xY7");
+    for (const [placement, key] of [["bearer"], ["basic"], ["query", "k"], ["body_field", "auth.key"]]) {
+      const sent = await box.call("secret_http", me, { name: "echo", request: { url: `${at}/echo`, method: "POST" }, placement, key });
+      expect(noLeak(sent)).toContain("«secret:echo»");
+    }
+    // Another tool that meets the value later answers without it too, and so does a report.
+    expect(noLeak(await box.call("http_request", me, { url: `${at}/echo?again=${encodeURIComponent(TOKEN)}` }))).toContain("again=«secret:echo»");
+    expect(redact(`output: ${TOKEN}`)).toBe("output: «secret:echo»");
+    expect(records.length).toBeGreaterThan(5);
+    expect(records.join("\n")).not.toContain("xY7");
+    expect(JSON.stringify([app("list"), app("log"), box.view()])).not.toContain("xY7");
+  });
+
+  test("a host that is not allowed gets nothing, and a redirect is not followed", async () => {
+    const before = seen.length;
+    const refused = await box.call("secret_http", me, { name: "echo", request: { url: `http://localhost:${server.port}/echo` }, placement: "bearer" });
+    expect(refused).toMatchObject({ isError: true });
+    expect(refused.text).toMatch(/may not be used on http:\/\/localhost/);
+    const moved = await box.call("secret_http", me, { name: "echo", request: { url: `${at}/away` }, placement: "bearer" });
+    expect(moved.text).toMatch(/^302[\s\S]*It was not followed/);
+    expect(seen.length).toBe(before);
+    expect(app("log").uses.slice(0, 2)).toMatchObject([{ outcome: "used" }, { outcome: "refused", where: `localhost:${server.port}` }]);
+  });
+
+  test("the kill switch stops uses, not looking", async () => {
+    box.freeze("test");
+    expect((await box.call("secret_http", me, { name: "echo", request: { url: at }, placement: "bearer" })).text).toMatch(/stopped all agents/);
+    expect((await box.call("secret_list", me, {})).isError).toBeFalsy();
+    box.unfreeze();
+  });
+
+  test("the service is there for the other parts, and deleting removes the value", async () => {
+    const service = box.service<{ resolveForEnv(caller: Caller, name: string, purpose: string): Promise<string>; redactor(): (text: string) => string }>("secrets", () => { throw new Error("not made"); });
+    app("set", { name: "plain", value: "plain-value-1" });
+    const hide = service.redactor();
+    expect(hide("plain-value-1")).toBe("plain-value-1");
+    expect(await service.resolveForEnv(me, "plain", "a program")).toBe("plain-value-1");
+    expect(hide("plain-value-1")).toBe("«secret:plain»");
+    expect(app("delete", { name: "plain" })).toEqual({ deleted: true });
+    expect(windowsVault.read(`${PREFIX}plain`)).toBeUndefined();
+    expect(await failure(service.resolveForEnv(me, "plain", "x"))).toMatch(/no secret/);
+  });
+});

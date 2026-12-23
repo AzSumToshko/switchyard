@@ -58,6 +58,12 @@ const MAX_SECRET_SCAN = 4_000_000;
 
 // ---------------- secrets ----------------
 
+/** Hides values known exactly, whatever they look like: the user's stored secrets (src/toolbox/secrets). */
+let hideKnown: (text: string) => string = (text) => text;
+export function hideAlso(fn: (text: string) => string): void {
+  hideKnown = fn;
+}
+
 /**
  * Tokens, keys and passwords in commands and outputs, replaced by "[redacted]". Reports are kept,
  * exported and sent to phones, so nothing that grants access may be written into one. Errs on the
@@ -69,7 +75,7 @@ export function redact(text: string | undefined): string | undefined {
   if (!text) return text;
   if (text.length > MAX_SECRET_SCAN) text = text.slice(0, MAX_SECRET_SCAN);
   const hidden = "[redacted]";
-  return text
+  return hideKnown(text)
     .replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g, "[redacted private key]")
     // Well-known token shapes, wherever they appear.
     .replace(/\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{16,}|npm_[A-Za-z0-9]{30,}|xox[abposr]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{30,}|sk-(?:ant-|proj-|live-|test-)?[A-Za-z0-9_-]{16,}|(?:rk|pk|sk)_(?:live|test)_[A-Za-z0-9]{16,}|hf_[A-Za-z0-9]{30,}|tskey-[A-Za-z0-9-]{16,})/g, hidden)
@@ -81,8 +87,8 @@ export function redact(text: string | undefined): string | undefined {
     .replace(/\b(bearer\s+)[A-Za-z0-9._~+/=-]{12,}/gi, `$1${hidden}`)
     // Settings in the environment's style: API_TOKEN=..., DB_PASSWORD: ...
     .replace(/\b([A-Z][A-Z0-9_]*(?:TOKEN|SECRET|PASSWORD|PASSWD|PWD|API_KEY|APIKEY|ACCESS_KEY|PRIVATE_KEY|CREDENTIALS?|AUTH)[A-Z0-9_]*)(\s*[=:]\s*)("[^"\n]*"|'[^'\n]*'|[^\s"'\n]+)/g, `$1$2${hidden}`)
-    // And in code, JSON and addresses: token=..., "password": "...", ?api_key=...
-    .replace(/((?:["'])?\b(?:token|secret|password|passwd|api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|client[_-]?secret|private[_-]?key|auth[_-]?token)(?:["'])?\s*[:=]\s*)("[^"\n]{3,}"|'[^'\n]{3,}'|[^\s"',&}\n]{3,})/gi, `$1${hidden}`)
+    // And in code, JSON and addresses: token=..., "password": "...", ?api_key=... (not the mark «secret:name»)
+    .replace(/((?:["'])?(?<!«)\b(?:token|secret|password|passwd|api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|client[_-]?secret|private[_-]?key|auth[_-]?token)(?:["'])?\s*[:=]\s*)("[^"\n]{3,}"|'[^'\n]{3,}'|[^\s"',&}\n]{3,})/gi, `$1${hidden}`)
     // Command-line flags: --token x, --password=x.
     .replace(/(--?(?:token|password|passwd|secret|api-key|apikey|auth-token|access-token|client-secret)(?:=|\s+))(?!\[redacted\])("[^"]*"|'[^']*'|\S+)/gi, `$1${hidden}`);
 }

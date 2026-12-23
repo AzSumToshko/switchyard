@@ -56,6 +56,8 @@ export class Toolbox {
   gate: ToolGate = async () => ({ allow: true });
   /** Every finished call goes here too (the action log); empty until someone listens. */
   onCall: (record: ToolCallRecord) => void = () => {};
+  /** Hides the values of secrets in use in what leaves the daemon. Set by the secrets area. */
+  redact: (text: string) => string = (text) => text;
   private services = new Map<string, unknown>();
   private taskEnders: Array<(key: string, taskId: string) => void> = [];
   private stoppers: Array<() => void> = [];
@@ -197,11 +199,13 @@ export class Toolbox {
     } catch (err) {
       if (err instanceof ToolError || err instanceof PathError || err instanceof CdpError) result = { text: err.message, isError: true };
       else {
-        this.hooks.log(`tool ${name} failed for ${caller.key}: ${(err as Error).stack ?? err}`);
+        this.hooks.log(this.redact(`tool ${name} failed for ${caller.key}: ${(err as Error).stack ?? err}`));
         result = { text: `${name} failed: ${(err as Error).message}`, isError: true };
       }
     }
+    result = { ...result, text: this.redact(result.text), ...(result.images ? { images: result.images.map((image) => (image.caption ? { ...image, caption: this.redact(image.caption) } : image)) } : {}) };
     try {
+      args = this.redactArgs(args);
       this.onCall({ tool: name, risk: riskOf(tool), caller: caller.key, taskId: caller.taskId, args, ok: !result.isError, text: result.text.slice(0, 2000), images: (result.images ?? []).map((image) => image.path), startedAt, ms: Date.now() - startedAt });
     } catch {
       // the log is never in the way of the answer
@@ -209,8 +213,18 @@ export class Toolbox {
     return result;
   }
 
+  /** What a call was given, for the log: an agent may pass on a value it got from elsewhere. */
+  private redactArgs(args: Record<string, unknown>): Record<string, unknown> {
+    const walk = (part: unknown): unknown =>
+      typeof part === "string" ? this.redact(part)
+        : Array.isArray(part) ? part.map(walk)
+        : part && typeof part === "object" ? Object.fromEntries(Object.entries(part).map(([key, value]) => [key, walk(value)]))
+        : part;
+    return walk(args) as Record<string, unknown>;
+  }
+
   port = (preferred?: number) => freePort(preferred);
-  http = (caller: Caller, args: any) => httpRequest(caller, args);
+  http = (caller: Caller, args: any) => httpRequest(caller, args, this.redact);
   screen = (caller: Caller, args: any) => screenCapture(caller, args, (taskId, path, caption) => this.attach(taskId, path, caption, undefined));
   clip = (args: any) => clipboard(args);
   openFor = (caller: Caller, args: any) => openForUser(caller, args);
