@@ -4,11 +4,20 @@ import { createStore, useStore } from "../../lib/store";
 import { saved } from "../../lib/storage";
 import { pathKey, type GitStatus, type Root } from "./api";
 
-/** One tab: a file being edited, a file's changes against what git has, or a Markdown file as it reads. */
+/**
+ * One tab: a file being edited, a file's changes against what git has, a Markdown file as it
+ * reads; or something out of git's past: the commits that touched a file ("history"), what one
+ * commit changed ("commit"), a file as it was at a commit ("version").
+ */
 export interface Tab {
   id: string;
-  kind: "file" | "diff" | "preview";
+  kind: "file" | "diff" | "preview" | "history" | "commit" | "version";
+  /** The file. For a commit: the open folder whose repository the commit is in. */
   path: string;
+  /** The commit's hash, for a commit and for a file as it was; for a history, the commit to show first (optional). */
+  rev?: string;
+  /** For a commit: its first line, which names the tab. */
+  title?: string;
   /** For a diff: the staged changes (the index against the last commit) instead of the unstaged ones. */
   staged?: boolean;
   /** Opened by a single click and not yet edited: the next such file takes its place, as in Zed. */
@@ -86,10 +95,16 @@ const DEFAULT_SETTINGS: CodeSettings = { theme: null, fontSize: 13, wrap: false,
 
 interface Session { panes: Pane[]; activePane: number; side: SidePanel | null; sideWidth: number; bottom: BottomPanel | null; bottomHeight: number }
 const session = saved.get<Partial<Session>>("code.session", {});
+/** A tab out of git's past, as it was written down last time: it must name its commit by a hash, and its title must be text. */
+const rememberedPast = (tab: Tab): boolean => {
+  const hash = (value: unknown) => typeof value === "string" && /^[0-9a-f]{7,64}$/.test(value);
+  if (tab.title !== undefined && typeof tab.title !== "string") return false;
+  return tab.kind === "history" ? tab.rev === undefined || hash(tab.rev) : (tab.kind === "commit" || tab.kind === "version") && hash(tab.rev);
+};
 const cleanPanes = (panes: unknown): Pane[] => {
   if (!Array.isArray(panes)) return [];
   return panes.slice(0, 2).map((pane, index) => {
-    const tabs = (Array.isArray(pane?.tabs) ? pane.tabs : []).filter((tab: Tab) => tab && typeof tab.path === "string" && typeof tab.id === "string" && (tab.kind === "file" || tab.kind === "diff" || tab.kind === "preview")).map((tab: Tab) => ({ ...tab, preview: false }));
+    const tabs = (Array.isArray(pane?.tabs) ? pane.tabs : []).filter((tab: Tab) => tab && typeof tab.path === "string" && typeof tab.id === "string" && (tab.kind === "file" || tab.kind === "diff" || tab.kind === "preview" || rememberedPast(tab))).map((tab: Tab) => ({ ...tab, preview: false }));
     return { id: index + 1, tabs, active: tabs.some((tab: Tab) => tab.id === pane?.active) ? pane.active : (tabs[0]?.id ?? null) };
   });
 };
@@ -130,6 +145,9 @@ code.subscribe(() => {
 export const fileTabId = (path: string) => `f:${pathKey(path)}`;
 export const diffTabId = (path: string, staged: boolean) => `d:${staged ? "s" : "w"}:${pathKey(path)}`;
 export const previewTabId = (path: string) => `p:${pathKey(path)}`;
+export const historyTabId = (path: string) => `h:${pathKey(path)}`;
+export const commitTabId = (root: string, rev: string) => `c:${rev}:${pathKey(root)}`;
+export const versionTabId = (path: string, rev: string) => `v:${rev}:${pathKey(path)}`;
 
 export const paneById = (id: number): Pane | undefined => code.get().panes.find((pane) => pane.id === id);
 export const activePane = (): Pane => paneById(code.get().activePane) ?? code.get().panes[0]!;

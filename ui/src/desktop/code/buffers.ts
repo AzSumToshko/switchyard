@@ -6,7 +6,7 @@ import { indentUnit } from "@codemirror/language";
 import { EditorView, type ViewUpdate } from "@codemirror/view";
 import { ide, pathKey, pathToUri, type FileContent } from "./api";
 import { darkSlot, editorExtensions, indentFor, indentSlot, languageData, languageSlot, readOnlySlot, serverSlot, wrapSlot } from "./editing";
-import { blameAgain, blameHost, inlineBlame, inlineBlameSlot } from "./blame";
+import { blameAgain, blameHost, blameOpener, inlineBlame, inlineBlameSlot } from "./blame";
 import { hunkHost, setOriginal } from "./hunks";
 import { highlighting } from "./highlight";
 import { languageForPath, loadExtensionLanguages, lspLanguageId, type LanguageDef } from "./languages";
@@ -48,6 +48,8 @@ export const hooks = {
   focused: (_path: string): void => {},
   /** A save did not go through because the file changed on disk. */
   conflict: (_path: string): void => {},
+  /** The history of a file was asked for from inside its editor, at one commit. */
+  history: (_path: string, _commit: string): void => {},
 };
 
 export const bufferFor = (path: string): Buffer | undefined => buffers.get(pathKey(path));
@@ -93,6 +95,7 @@ function makeView(buffer: Buffer, text: string): EditorView {
       // Git for this file: staging one changed part of it, and who last changed each line.
       hunkHost.of({ stage: async (staged) => (await attempt(() => stagePart(buffer, staged))) !== undefined }),
       blameHost.of((now) => (rootFor(buffer.path)?.git && !buffer.readOnly ? ide.gitBlame(buffer.path, buffer.eol === "crlf" ? now.replace(/\n/g, "\r\n") : now) : Promise.resolve(null))),
+      blameOpener.of((commit) => hooks.history(buffer.path, commit)),
       EditorView.contentAttributes.of({ "aria-label": buffer.path, spellcheck: "false", autocorrect: "off", autocapitalize: "off" }),
     ],
   });

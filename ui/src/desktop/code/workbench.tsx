@@ -12,7 +12,7 @@ import { openShellHere } from "../terminal-open";
 import { fileName, ide, joinPath, parentOf, pathKey, relativeTo, type IdeEvent, type WorkspaceView } from "./api";
 import { allBuffers, bufferFor, dropBuffer, ensureBuffer, hooks, refreshOriginal, reloadBuffer, saveBuffer, attachServer } from "./buffers";
 import { setFileOpener, stopServers, stopServersIn } from "./lsp";
-import { activePane, activeTab, code, diffTabId, fileTabId, findFileTab, markOf, paneById, previewTabId, rootFor, setPanes, type Pane, type Tab } from "./state";
+import { activePane, activeTab, code, commitTabId, diffTabId, fileTabId, findFileTab, historyTabId, markOf, paneById, previewTabId, rootFor, setPanes, versionTabId, type Pane, type Tab } from "./state";
 
 // ---- folders ----
 
@@ -172,6 +172,29 @@ export function openPreview(path: string, beside = false): void {
   const target = beside ? panes.find((pane) => pane.id !== from.id)! : from;
   // Beside: the keyboard stays with the text.
   setPanes((all) => all.map((pane) => (pane.id === target.id ? { ...pane, tabs: [...pane.tabs, tab], active: id } : pane)), beside ? from.id : target.id);
+}
+
+/** Shows a tab out of git's past: the one already open (which takes what is new in `tab`), or a new one at the end of the active pane. */
+function showPast(tab: Tab): void {
+  const have = code.get().panes.find((pane) => pane.tabs.some((other) => other.id === tab.id));
+  const target = have ?? activePane();
+  setPanes((panes) => panes.map((pane) => (pane.id !== target.id ? pane : { ...pane, active: tab.id, tabs: have ? pane.tabs.map((other) => (other.id === tab.id ? { ...other, ...tab } : other)) : [...pane.tabs, tab] })), target.id);
+}
+
+/** The commits that touched a file, with what each changed in it; `rev` is the commit to show first. */
+export function openHistory(path: string, rev?: string): void {
+  if (!rootFor(path)?.git) return void toast("This file is not in a git repository.");
+  showPast({ id: historyTabId(path), kind: "history", path, ...(rev ? { rev } : {}) });
+}
+
+/** What one commit changed. `root` is the open folder whose repository it is in; `title` its first line. */
+export function openCommit(root: string, rev: string, title: string): void {
+  showPast({ id: commitTabId(root, rev), kind: "commit", path: root, rev, title: title.slice(0, 200) });
+}
+
+/** A file as it was at a commit, read-only. `path` is where the file was then. */
+export function openVersion(path: string, rev: string): void {
+  showPast({ id: versionTabId(path, rev), kind: "version", path, rev });
 }
 
 export function activateTab(paneId: number, tabId: string): void {
@@ -343,6 +366,7 @@ hooks.focused = (path) => {
   const open = findFileTab(path);
   if (open && code.get().activePane !== open.pane.id) code.set({ activePane: open.pane.id });
 };
+hooks.history = (path, commit) => openHistory(path, commit);
 hooks.conflict = (path) => {
   openDialog((close) => (
     <>

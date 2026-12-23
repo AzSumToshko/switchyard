@@ -18,6 +18,9 @@ export interface BlameData {
 /** Where an editor asks who changed its lines. Resolves to null for a file git has nothing to say about. */
 export const blameHost = Facet.define<(text: string) => Promise<BlameData | null>, ((text: string) => Promise<BlameData | null>) | null>({ combine: (values) => values[0] ?? null });
 
+/** What a click on the note after the cursor's line does with the commit it names (the file's history opens at it). */
+export const blameOpener = Facet.define<(commit: string) => void, ((commit: string) => void) | null>({ combine: (values) => values[0] ?? null });
+
 const setBlame = StateEffect.define<BlameData | null>();
 /** The last answer, and whether the text has changed since it was given. */
 const blame = StateField.define<{ data: BlameData | null; stale: boolean }>({
@@ -37,7 +40,7 @@ const columnOn = Facet.define<boolean, boolean>({ combine: (values) => values.so
 const uncommitted = (commit: string | undefined): boolean => !commit || /^0+$/.test(commit);
 const day = (at: number): string => new Date(at).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
 /** "3d ago" for what is recent, the day itself for what is older. */
-const when = (at: number): string => (Date.now() - at < 30 * 86_400_000 ? formatAgo(at) : day(at));
+export const when = (at: number): string => (Date.now() - at < 30 * 86_400_000 ? formatAgo(at) : day(at));
 
 /** Asks git a moment after the text settles, while something on screen needs the answer. */
 const asker = ViewPlugin.fromClass(class {
@@ -73,16 +76,25 @@ const asker = ViewPlugin.fromClass(class {
 export const blameAgain = StateEffect.define<null>();
 
 class Note extends WidgetType {
-  constructor(private readonly text: string, private readonly title: string) { super(); }
-  override eq(other: Note) { return other.text === this.text; }
-  override toDOM(): HTMLElement {
+  constructor(private readonly text: string, private readonly title: string, private readonly commit: string) { super(); }
+  override eq(other: Note) { return other.text === this.text && other.commit === this.commit; }
+  override toDOM(view: EditorView): HTMLElement {
     const note = document.createElement("span");
     note.className = "cm-blame-note";
     note.textContent = this.text;
     note.title = this.title;
+    const open = view.state.facet(blameOpener);
+    if (open) {
+      // Only then does the note take the mouse at all (code.css); the cursor is on this line already and stays there.
+      note.classList.add("link");
+      note.title = `${this.title}\nClick for this commit in the file's history`;
+      note.addEventListener("mousedown", (event) => event.preventDefault());
+      note.addEventListener("click", () => open(this.commit));
+    }
     return note;
   }
-  override ignoreEvent() { return false; }
+  // A note that can be clicked keeps the click to itself; one that cannot lets the mouse through to the line.
+  override ignoreEvent() { return true; }
 }
 
 const describe = (commit: string, info: BlameData["commits"][string]): string => `${info.summary}\n${info.author}, ${day(info.at)}\n${commit.slice(0, 10)}`;
@@ -96,7 +108,7 @@ const inlineNote = EditorView.decorations.compute([blame, inlineOn, "selection"]
   const info = commit ? data.commits[commit] : undefined;
   if (uncommitted(commit) || !info) return Decoration.none;
   const text = `${info.author}, ${when(info.at)}${info.summary ? ` · ${info.summary.length > 72 ? `${info.summary.slice(0, 71)}…` : info.summary}` : ""}`;
-  return Decoration.set(Decoration.widget({ widget: new Note(text, describe(commit!, info)), side: 1 }).range(line.to));
+  return Decoration.set(Decoration.widget({ widget: new Note(text, describe(commit!, info), commit!), side: 1 }).range(line.to));
 });
 
 class ColumnMarker extends GutterMarker {

@@ -1,5 +1,6 @@
 // The middle of the Code page: one or two panes, each with its tabs and the file that is open in
 // it — an editor for text, a picture for a picture, and a side-by-side comparison for a diff.
+// Tabs out of git's past (a file's history, a commit, a file as it was) are drawn by history.tsx.
 import { MergeView } from "@codemirror/merge";
 import { EditorState } from "@codemirror/state";
 import { EditorView, lineNumbers } from "@codemirror/view";
@@ -17,7 +18,8 @@ import { languageForPath } from "./languages";
 import { isDark } from "../../lib/themed";
 import { code, rootFor, useCode, type Pane, type Tab } from "./state";
 import { loadLanguage } from "./treesitter";
-import { activateTab, addFolders, closeTab, closeTabs, diskCompare, keepTab, moveTab, openDiff, openFile, openPreview, pickFolder, refreshGit, splitRight } from "./workbench";
+import { activateTab, addFolders, closeTab, closeTabs, diskCompare, keepTab, moveTab, openDiff, openFile, openHistory, openPreview, pickFolder, refreshGit, splitRight } from "./workbench";
+import { CommitView, FileHistoryView, VersionView } from "./history";
 import { MarkdownPreview } from "./MarkdownPreview";
 import { revealInTree } from "./Explorer";
 
@@ -47,6 +49,7 @@ function TabBar({ pane, lone }: { pane: Pane; lone: boolean }) {
     { label: "Show in the file tree", icon: "folder", run: () => { code.set({ side: "files" }); revealInTree(tab.path); } },
     { label: "Copy path", icon: "copy", run: () => void copyText(tab.path, "Path copied") },
     tab.kind === "file" && rootFor(tab.path)?.git ? { label: "Show changes", icon: "branch", run: () => openDiff(tab.path) } : null,
+    (tab.kind === "file" || tab.kind === "diff" || tab.kind === "preview") && rootFor(tab.path)?.git ? { label: "File history", icon: "clock", hint: keysFor("git::FileHistory"), run: () => openHistory(tab.path) } : null,
     tab.kind === "file" && isMarkdown(tab.path) ? { label: "Show as it reads", icon: "columns", hint: keysFor("markdown::OpenPreviewToTheSide"), run: () => { activateTab(pane.id, tab.id); openPreview(tab.path, true); } } : null,
   ]);
 
@@ -56,8 +59,11 @@ function TabBar({ pane, lone }: { pane: Pane; lone: boolean }) {
       {pane.tabs.map((tab) => {
         const mark = tab.kind === "file" ? marks[pathKey(tab.path)] : undefined;
         const name = fileName(tab.path);
+        // What the tab is called. A commit's first line is git's text: it goes in as text, like the rest.
+        const label = tab.kind === "diff" ? `${name} (${tab.staged ? "staged" : "changes"})` : tab.kind === "preview" ? `${name} (preview)` : tab.kind === "history" ? `History of ${name}`
+          : tab.kind === "commit" ? `${(tab.rev ?? "").slice(0, 7)} ${tab.title ?? ""}` : tab.kind === "version" ? `${name} @ ${(tab.rev ?? "").slice(0, 7)}` : name;
         return (
-          <div key={tab.id} role="tab" tabIndex={0} aria-selected={pane.active === tab.id} title={tab.path}
+          <div key={tab.id} role="tab" tabIndex={0} aria-selected={pane.active === tab.id} title={tab.kind === "commit" ? label : tab.path}
             className={["code-tab", pane.active === tab.id ? "on" : "", tab.preview ? "preview" : "", mark?.dirty ? "dirty" : "", mark?.conflict ? "conflict" : "", mark?.missing ? "missing" : "", over === tab.id ? "drop" : ""].filter(Boolean).join(" ")}
             draggable onDragStart={(event) => { event.dataTransfer.setData(DRAG, `${pane.id}|${tab.id}`); event.dataTransfer.effectAllowed = "move"; }}
             onDragOver={(event) => { if (event.dataTransfer.types.includes(DRAG)) { event.preventDefault(); setOver(tab.id); } }} onDragLeave={() => setOver(null)} onDrop={(event) => { event.stopPropagation(); drop(event, tab.id); }}
@@ -65,10 +71,10 @@ function TabBar({ pane, lone }: { pane: Pane; lone: boolean }) {
             onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); activateTab(pane.id, tab.id); } }}
             onAuxClick={(event) => { if (event.button === 1) { event.preventDefault(); void closeTab(pane.id, tab.id); } }}
             onContextMenu={(event) => { event.preventDefault(); menu(tab, event.currentTarget); }}>
-            {tab.kind === "diff" ? <Icon name="branch" /> : <FileIcon path={tab.path} />}
-            <span className="truncate">{tab.kind === "diff" ? `${name} (${tab.staged ? "staged" : "changes"})` : tab.kind === "preview" ? `${name} (preview)` : name}</span>
+            {tab.kind === "diff" ? <Icon name="branch" /> : tab.kind === "history" ? <Icon name="clock" /> : tab.kind === "commit" ? <Icon name="commit" /> : <FileIcon path={tab.path} />}
+            <span className="truncate">{label}</span>
             {tab.kind === "file" && presence.files.get(pathKey(tab.path)) ? <AgentOn here={presence.files.get(pathKey(tab.path))!} /> : null}
-            <button className="tab-close" tabIndex={-1} aria-label={`Close ${name}`} title={mark?.dirty ? "Not saved. Close" : "Close"} onClick={(event) => { event.stopPropagation(); void closeTab(pane.id, tab.id); }}>
+            <button className="tab-close" tabIndex={-1} aria-label={`Close ${label}`} title={mark?.dirty ? "Not saved. Close" : "Close"} onClick={(event) => { event.stopPropagation(); void closeTab(pane.id, tab.id); }}>
               {mark?.dirty ? <span className="unsaved" /> : null}<Icon name="x" />
             </button>
           </div>
@@ -294,7 +300,8 @@ function PaneView({ pane, lone }: { pane: Pane; lone: boolean }) {
       {pane.tabs.length ? <TabBar pane={pane} lone={lone} /> : null}
       {tab ? <Crumbs tab={tab} /> : null}
       <div className="code-pane-body">
-        {!tab ? <Welcome /> : tab.kind === "diff" ? <DiffView key={tab.id} tab={tab} /> : tab.kind === "preview" ? <MarkdownPreview key={tab.id} tab={tab} /> : <FileView key={tab.id} tab={tab} />}
+        {!tab ? <Welcome /> : tab.kind === "diff" ? <DiffView key={tab.id} tab={tab} /> : tab.kind === "preview" ? <MarkdownPreview key={tab.id} tab={tab} />
+          : tab.kind === "history" ? <FileHistoryView key={tab.id} tab={tab} /> : tab.kind === "commit" ? <CommitView key={tab.id} tab={tab} /> : tab.kind === "version" ? <VersionView key={tab.id} tab={tab} /> : <FileView key={tab.id} tab={tab} />}
       </div>
     </section>
   );

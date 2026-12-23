@@ -10,6 +10,7 @@ import { Compartment, EditorState, type Extension, type Text } from "@codemirror
 import { EditorView, crosshairCursor, drawSelection, dropCursor, highlightActiveLine, highlightActiveLineGutter, highlightSpecialChars, keymap, lineNumbers, rectangularSelection, type Command, type ViewUpdate } from "@codemirror/view";
 import type { LanguageConfig } from "../../../zed/types";
 import { blameExtensions } from "./blame";
+import { conflictExtensions } from "./conflicts";
 import { hunkExtensions } from "./hunks";
 import { inlayHintSlot, inlayHints } from "./lspmore";
 
@@ -157,6 +158,7 @@ export function editorExtensions(hooks: EditorHooks): Extension[] {
     inlayHintSlot.of(inlayHints(false)),
     lineNumbers(),
     hunkExtensions,
+    conflictExtensions,
     foldGutter({ openText: "⌄", closedText: "›" }),
     lintGutter(),
     highlightActiveLineGutter(),

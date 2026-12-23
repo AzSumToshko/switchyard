@@ -13,7 +13,7 @@ import { renameBuffer } from "./buffers";
 import { FileIcon } from "./FileIcon";
 import { AgentOn, usePresence } from "./presence";
 import { activeTab, code, findFileTab, useCode } from "./state";
-import { closeFolder, closeTab, openFile, pickFolder } from "./workbench";
+import { closeFolder, closeTab, openFile, openHistory, pickFolder } from "./workbench";
 
 interface TreeState {
   /** What is in each folder that was read, by pathKey. */
@@ -187,6 +187,7 @@ function menuFor(row: Row): MenuEntry[] {
   const rel = relativeTo(row.root.path, row.path) ?? row.path;
   return [
     row.kind === "file" ? { label: "Open", icon: "open", run: () => void openFile(row.path) } : null,
+    row.kind === "file" && row.root.git ? { label: "File history", icon: "clock", run: () => openHistory(row.path) } : null,
     { label: "New file", icon: "plus", run: () => newInTree("file", row) },
     { label: "New folder", icon: "folder", run: () => newInTree("dir", row) },
     "-",
