@@ -5,7 +5,7 @@
   <a href="https://github.com/AzSumToshko/switchyard-releases/releases/latest"><img src="https://img.shields.io/github/v/release/AzSumToshko/switchyard-releases?label=release" alt="Latest release"></a>
   <img src="https://img.shields.io/badge/Windows-10%20%7C%2011-blue" alt="Windows 10 and 11">
   <img src="https://img.shields.io/badge/Android-11%2B-green" alt="Android 11 and later">
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-lightgrey" alt="MIT License"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--or--later-lightgrey" alt="GPL-3.0-or-later"></a>
 </p>
 
 ![The map: every agent at work, grouped by project](docs/images/desktop-map.png)
@@ -160,5 +160,10 @@ daemon running, 124 a wait ran out of time.
 
 ## License
 
-[MIT](LICENSE). The agent marks shown in the interface belong to their owners; see
-[ui/NOTICE.md](ui/NOTICE.md).
+Switchyard is free software under the [GNU General Public License](LICENSE), version 3 or
+later, and comes with no warranty. Its editor reuses parts of Zed, which are under the same
+licence ([ui/zed/NOTICE.md](ui/zed/NOTICE.md)). Whoever has a copy may have the source of that
+version: [SOURCE.md](SOURCE.md) says how to ask. Versions up to 0.16.0 were released under the
+MIT licence.
+
+The agent marks shown in the interface belong to their owners; see [ui/NOTICE.md](ui/NOTICE.md).

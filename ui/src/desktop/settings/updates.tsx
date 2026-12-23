@@ -1,12 +1,18 @@
-// Settings, Updates: whether a newer version of Switchyard installs itself, and looking for one now.
+// Settings, Updates: whether a newer version of Switchyard installs itself, looking for one now,
+// and the licence with how to get the source (the offer in SOURCE.md).
 import { useState } from "react";
 import { Toggle } from "../../components/basics";
 import { Icon } from "../../components/icons";
-import { bridge } from "../../lib/bridge";
+import { attempt } from "../../components/overlay";
+import { bridge, inApp } from "../../lib/bridge";
 import { useSettings } from "./draft";
 import { Section } from "./fields";
 
 interface Update { version: string; notes?: string }
+
+/** Where the installers are, and where the source of a version is asked for. */
+const RELEASES = "https://github.com/AzSumToshko/switchyard-releases";
+const openReleases = () => attempt(async () => { if (inApp) await bridge.invoke("open_link", { url: RELEASES }); else window.open(RELEASES, "_blank", "noopener,noreferrer"); });
 
 export function UpdateSection() {
   const { draft, doctor, edit } = useSettings();
@@ -53,6 +59,8 @@ export function UpdateSection() {
               ? <button className="small primary" disabled={installing} onClick={() => void install()}>{`Install ${update.version}`}</button>
               : <button className="small" disabled={checking} onClick={() => void check()}><Icon name="refresh" size={14} />Check for updates</button>}
           </div></div>
+        <div className="set-row"><div className="text"><h2>Licence and source</h2><p>Switchyard is free software under the GNU General Public License, version 3 or later, and comes with no warranty. Whoever has a copy may have the source of that version: ask with an issue on the releases page, naming the version.</p></div>
+          <div className="row"><button className="small" onClick={() => void openReleases()}><Icon name="globe" size={14} />Releases page</button></div></div>
       </div>
     </Section>
   );

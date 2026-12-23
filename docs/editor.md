@@ -177,7 +177,8 @@ the command palette and the tree).
 
 ## Licences
 
-Zed's source is under GPL-3.0-or-later; the rest of Switchyard is MIT. A build that includes
-`ui/zed/` and `src/ide/fuzzy.ts` has to be passed on under the GPL. `ui/zed/NOTICE.md` has the
-table of what is under which licence and what the choice is before an installer from this branch
-is published.
+Zed's source is under GPL-3.0-or-later, and a build that includes `ui/zed/` and
+`src/ide/fuzzy.ts` has to be passed on under the GPL. So Switchyard as a whole is under
+GPL-3.0-or-later from the first version with the editor (0.17.0); it was MIT before.
+`ui/zed/NOTICE.md` has the table of what came from Zed under which licence, and `SOURCE.md` is
+the offer of the source to whoever has a copy.

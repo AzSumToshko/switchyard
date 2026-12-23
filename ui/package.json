@@ -1,7 +1,7 @@
 {
   "name": "@switchyard/ui",
   "description": "Switchyard's interface: one React codebase for the desktop windows and the phone page",
-  "license": "MIT",
+  "license": "GPL-3.0-or-later",
   "type": "module",
   "private": true,
   "dependencies": {

@@ -39,9 +39,11 @@ toolchain that is all Bun, and a security pass over everything.
 - A **terminal docked under the editor** (Ctrl+`): your own shell and prompt, several tabs,
   coloured by the theme. This changes an earlier rule: the main window may now write to the
   shells it docked (and only those; see E11 in the security audit).
-- **Licence**: the parts taken from Zed's editor are under the GPL, version 3 or later
-  (`ui/zed/NOTICE.md`). A build that contains them has to be given out under the GPL; decide
-  this before an installer with the Code page is published.
+- **Licence**: Switchyard is now under the GNU General Public License, version 3 or later (it
+  was MIT; earlier versions stay MIT). The editor reuses parts of Zed, which are under the GPL,
+  and a build that contains them has to be given out under it. Whoever has a copy may have the
+  source of that version: [SOURCE.md](SOURCE.md) says how to ask, and Settings, Updates says it
+  too.
 - The routes behind it (`/ide/*`) are for the desktop app only and reach only the folders you
   opened. The phone has no editor yet.
 

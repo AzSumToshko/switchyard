@@ -15,4 +15,5 @@ Bug reports and pull requests are welcome.
   [the Android app's version](docs/development.md#the-android-apps-version).
 - Security problems go through [SECURITY.md](SECURITY.md), not public issues.
 
-By contributing you agree that your work is released under the [MIT License](LICENSE).
+By contributing you agree that your work is released under the
+[GNU General Public License](LICENSE), version 3 or later.
