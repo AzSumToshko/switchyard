@@ -11,6 +11,7 @@ This page lists everything that can leave your computer because of it, and what 
 | Update check | `github.com/AzSumToshko/switchyard-releases` | At start and every few hours, unless updates are turned off | An ordinary download request. Nothing about you or your tasks. |
 | Usage limits | `api.anthropic.com/api/oauth/usage`, `chatgpt.com/backend-api/wham/usage`, `cursor.com/api/usage-summary` | Only after you turn on **Read usage limits** (Settings, Behaviour). Off by default. | A request for your plan's usage, signed with the sign-in the agent's own tool saved on this computer. The sign-in goes only to the provider that issued it. |
 | Commands to Jarvis | Anthropic, through Claude Code (or your own model, when you chose one as Jarvis's brain) | Only while Jarvis, the voice assistant, is on, for each command it cannot answer by itself | The words of the command as text, a short summary of your tasks and projects, the last few minutes of the conversation, and, **if you turned memory on, the facts you asked Jarvis to remember** (the 40 that fit the command best). Never sound: speech is turned into text on this computer. |
+| Installing voice | `pypi.org`, `huggingface.co` and `github.com` | When you install or repair voice, and once when you first teach Jarvis your voice, if that model is missing | Ordinary downloads of Python packages, the speech models and the voice check's model. Nothing about you. |
 | Jarvis's replies | Microsoft's speech service | Only when you choose the online voice (the offline one is the default) | The text of the reply. |
 | Push notifications | The ntfy address you enter | Only when you enter one | The title of the task or alert and a line about it: which agent, what happened. |
 | The phone page | Phones you paired, over your Tailscale network | Only while **Phone page** is on | What the page shows: tasks, their conversations, changes, pictures, and, if you allow it, a picture of the screen. |
@@ -43,6 +44,13 @@ Everything is under `%USERPROFILE%\.switchyard` on your computer:
 - **Reminders** (`jarvis-reminders.json`): those you asked Jarvis for, until they are said or
   cancelled. Reminders and spoken news of tasks are off by default; when on, titles are read out
   loud, so set the quiet hours if others are around.
+
+- **Your voiceprint** (`voice/owner.npy`), only if you teach Jarvis your voice for the voice check
+  (off by default): 256 numbers computed on this computer from three phrases you read aloud. That is
+  biometric data. It never leaves this computer, is used only to tell whether a spoken "yes" was
+  yours, and is deleted at once with **Forget my voice** (or by deleting the file). The phrases
+  themselves are not kept. The check makes it harder for someone else in the room to confirm
+  something; a good recording of you could still pass it.
 
 Jarvis keeps no sound. What the microphone hears is held in memory for one utterance and dropped.
 

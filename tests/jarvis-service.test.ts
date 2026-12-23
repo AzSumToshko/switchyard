@@ -20,9 +20,19 @@ test.if(existsSync(python))("it is stopped by a stop word, the app or the talk b
   expect(await runs("jarvis-listener.py")).toBe("ok");
 }, 60_000);
 
+test.if(existsSync(python))("it learns the owner's voice from three phrases, and takes no doubt for a yes", async () => {
+  expect(await runs("jarvis-owner.py")).toBe("ok");
+}, 60_000);
+
 const live = process.env.SWITCHYARD_LIVE_VOICE === "1" && existsSync(python);
 test.if(live)("live: names given to Whisper are not heard where nobody said them", async () => {
   const out = await runs("jarvis-hearing-live.py");
+  console.log(out);
+  expect(out.endsWith("ok")).toBe(true);
+}, 120_000);
+
+test.if(live)("live: the real voice check tells two voices apart, in both languages", async () => {
+  const out = await runs("jarvis-owner-live.py");
   console.log(out);
   expect(out.endsWith("ok")).toBe(true);
 }, 120_000);

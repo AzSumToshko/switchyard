@@ -23,7 +23,7 @@ export const isStop = (text: string): boolean => {
 // ---------------------------------------------------------------- yes and no
 
 const YES = [
-  "да", "давай", "добре", "потвърждавам", "потвърди", "разбира се", "със сигурност", "сигурен съм", "сигурна съм", "точно така",
+  "да", "давай", "добре", "потвърждавам", "потвърди", "разбира се", "със сигурност", "сигурен съм", "сигурна съм", "точно така", "направи го",
   "yes", "yeah", "yep", "yup", "sure", "i'm sure", "of course", "confirm", "confirmed", "do it", "go ahead", "ok", "okay", "please do", "that's right",
 ];
 const NO = ["не", "недей", "недейте", "отказ", "откажи", "откажи се", "отказвам се", "няма нужда", "остави", "no", "nope", "cancel", "cancel that", "cancel it", "don't", "do not", "never mind", "nevermind", "leave it"];
@@ -33,7 +33,7 @@ const DOUBT = new Set([
   ..."не недей недейте ама но обаче чакай изчакай почакай откажи отказ без освен само по-късно после първо преди докато ако може остави защо кой коя кое кои как кога какво ли".split(" "),
 ]);
 /** Words that point at what was asked about, without naming it. */
-const POINTING = new Set("it that this them him the a my to and я го ги това тази този тях на и се си ми".split(" "));
+const POINTING = new Set("it that this them him the a my to and now я го ги това тази този тях на и се си ми сега".split(" "));
 /** What the user may call each action that is confirmed, besides the question's own words. */
 const ACTION_WORDS: Record<string, string[]> = {
   stop_task: ["stop", "спри", "спирай"], stop_live: ["stop", "спри", "спирай"],
@@ -91,8 +91,8 @@ export function confirmation(text: string, question = "", action = ""): "yes" | 
   if (NO.some(starts)) return "no";
   // "please do" holds a polite word of its own, so it is looked for before those are taken out.
   if (YES.includes(all.join(" "))) return "yes";
-  const { rest, dropped } = dropLeading(said, YES);
-  if (!dropped) return null;
+  if (!dropLeading(said, YES).dropped) return null;
+  const rest = without(dropLeading(all, [...YES, ...POLITE]).rest, POLITE);
   if (!rest.length) return "yes";
   if (!without(rest, NO).length) return "no"; // "yes, cancel": the last word counts
   if (rest.some((word) => DOUBT.has(word)) || /по[\s-]?късно/i.test(text)) return null;

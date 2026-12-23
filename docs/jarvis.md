@@ -1,0 +1,101 @@
+# Jarvis: how it listens, answers and speaks up
+
+The overview is in [architecture.md](architecture.md#voice-jarvis). This page has what an interface
+or another part needs: what Jarvis does by itself, its settings, routes and events. Several ideas
+come from [Open Ultron](https://github.com/codeWithNitish01/OpenUltron); the voice check also uses
+its code (`voice/NOTICE.md`).
+
+## What it does
+
+- **A yes is a whole yes.** Stopping work and sleeping wait for one. "Yes", "да, моля" and a yes that
+  only repeats the question ("yes, stop the export") count. "Yes, cancel" is a no. "Yes, but not that
+  one" and "да, ама не сега" are new commands, and the question lapses. (`confirmation` in
+  `src/jarvis-words.ts`)
+- **Claude is kept open** between commands (`src/jarvis-brain.ts`). Measured with
+  `bun dev/brain-latency.ts`, six commands each way, in turns: the middle answer took 1.6 s instead of
+  3.7 s. A custom model as the brain is a server that is already running, so nothing changes for it.
+- **It can be interrupted.** While it speaks it listens for stop words only: "stop", "quiet", "enough",
+  "спри", "стоп", "тихо", "стига", also after its name. Its own words, heard through loudspeakers,
+  are taken out first, so it does not stop itself; when the reply itself has the word "stop" in it,
+  say "Jarvis, stop". The app has `POST /voice/stop`, and holding to talk stops it too.
+- **Two short sounds**, made in the service: one when it heard only its name and waits, one when it has
+  stopped listening.
+- **Instant commands** need no Claude: the time, mute and unmute, what is running, what needs me, stop
+  everything and sleep (both still ask first). Only the whole sentence counts.
+- **Names.** Whisper is told the agents' and projects' names, but may only use one where something
+  that sounds like it was heard. A small table puts known mistakes right ("cloud code", "store front").
+- **It starts speaking with the first sentence** while the rest is being made.
+- **Memory** (off by default): "remember that …", "forget …", "what do you remember". At most 200 facts
+  in `~/.switchyard/jarvis-memory.json`; the 40 that fit a command best go to the brain with it.
+  Anything that looks like a secret is refused. The brain itself cannot add a fact.
+- **Reminders** (off by default): "remind me at 7 to …", "напомни ми след 10 минути да …". Plain ones are
+  understood here, harder ones by the brain. "At 7" is the next seven o'clock, and Jarvis repeats the
+  time it took. One missed by more than ten minutes is shown, not read out.
+- **News** (off by default): says when a task finishes, fails or needs approval, not in the quiet hours.
+- **Voice check** (off by default): a spoken yes counts only in the owner's voice. A bare "yes" is too
+  short to judge, so it takes a longer one ("yes, please do it now") or the Yes on the screen. Any
+  doubt (no voiceprint, no model, an error) needs the screen. It is a hurdle for others in the room,
+  not a lock: a good recording could pass. The threshold was tried on synthesised English and
+  Bulgarian voices, not yet on many people.
+
+## Settings (`[voice]` in config.toml)
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| `interrupt` | `true` | Listen for stop words while speaking |
+| `chimes` | `true` | The two short sounds |
+| `memory` | `false` | Remember what the user asks to |
+| `reminders` | `false` | Say reminders at their time |
+| `announce` | `false` | Say when tasks finish, fail or need approval |
+| `quiet_from`, `quiet_to` | `"22:00"`, `"08:00"` | No news between these; both `""` = always. Reminders keep their time |
+| `owner_check` | `false` | A spoken yes counts only in the owner's voice |
+
+They are saved through `POST /config` like the others, which restarts the speech service.
+
+## Routes
+
+All need the daemon's own token (the desktop app). A worker's token is refused, and the phone page has
+none of them.
+
+| Route | |
+| --- | --- |
+| `POST /voice/stop` | Ends what is being said: `{ stopped }`, false when nothing was |
+| `GET /voice/memory` | `{ enabled, max, sent, facts: [{ id, text, at }] }` |
+| `POST /voice/memory` | `{ text }` adds a fact, `{ id, text }` changes one; 400 with the reason when it is refused |
+| `POST /voice/memory/forget` | `{ id }`, or `{ all: true }` |
+| `GET /voice/reminders` | `{ enabled, reminders: [{ id, text, at, lang }] }` |
+| `POST /voice/reminders` | `{ text, at, lang? }`, `at` in milliseconds or local `YYYY-MM-DDTHH:MM`; also returns `say` |
+| `POST /voice/reminders/cancel` | `{ id }` |
+| `GET /voice/owner` | `{ enabled, enrolled, model, phrases: { en, bg }, enrolling }` |
+| `POST /voice/owner/enrol` | `{ lang? }`: Jarvis has to be on and not muted. Read `enrolling` from `GET /voice/owner` |
+| `POST /voice/owner/cancel`, `/forget` | Calls it off; deletes the voiceprint |
+
+`enrolling` is `{ state, step, phrases, problem }`: `state` is `downloading`, `listening`, `done` or
+`failed`; `step` counts the phrases that are in, so `phrases[step]` is the one to read now; `problem`
+says why the last one was not taken (`short`, `different`) or why it ended (`silence`, `muted`, …).
+
+`GET /voice` also has `speaking` (show a Stop button), `interrupted: { at, by }` and, in `pending`,
+`refused` (`short`, `no` or `unknown`): a yes was said but not taken, so point at the Yes button.
+
+## Events of the speech service
+
+The earlier events are unchanged. New ones, and new fields:
+
+| Event | When |
+| --- | --- |
+| `loudness { levels, step_ms }` | As the sound of each sentence begins: a digit from 0 to 9 for every 50 ms. A reply has one for each sentence, not one for all of it |
+| `interrupted { by, text }` | The user cut Jarvis off: `voice`, `app` or `ptt`. `spoken` follows |
+| `spoken { …, stopped }` | `stopped: true` when it was cut off |
+| `listening { mode: "enrol" }` | It waits for a phrase to be read aloud |
+| `enrol { step, ok, reason, done }` | How learning the voice goes |
+| `final { …, owner }` | `yes`, `no`, `short` or `unknown`; only with the voice check on, while a yes is waited for |
+
+New commands to the service: `names { names }`, `enrol`, `cancel_enrol`, and `confirm` (seconds) in
+`speak`.
+
+## Testing
+
+`bun test tests/jarvis*.test.ts tests/extras-voice.test.ts` makes no sound and opens no microphone; the
+service's own logic runs with the installed voice's Python, and is skipped where there is none. With
+`SWITCHYARD_LIVE_VOICE=1`, `tests/jarvis-service.test.ts` also runs the real Whisper and the real voice
+check on speech synthesised into memory, still without a sound.

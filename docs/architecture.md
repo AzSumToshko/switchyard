@@ -128,7 +128,9 @@ microphone -> speech service (Python) --JSON lines--> daemon (src/jarvis.ts) --c
   retried after a fatal error (no model, no microphone) until the settings change. It is in the
   daemon's job object, like the agents.
 - **Brain**: each command goes to `claude -p` (Haiku, low effort, no tools, no settings, a JSON
-  schema for the answer) with a short summary of the state and the last few exchanges. The
+  schema for the answer) with a short summary of the state and the last few exchanges. One such
+  process is kept open between commands (`src/jarvis-brain.ts`) and replaced when the five minutes
+  of conversation it remembers are over; when it fails, one is started for the command. The
   answer is what to say and at most one action, which the daemon carries out through its own
   local API with its own token. Stopping and sleeping wait for a yes. Endpoints that this
   version does not have (`/live/stop`, `/power/sleep`) are answered with "not available".
@@ -136,7 +138,9 @@ microphone -> speech service (Python) --JSON lines--> daemon (src/jarvis.ts) --c
   written to `~/.switchyard/voice/app`; uv makes the environment from the bundled lock file
   (adding the CUDA libraries when the card's own cannot be found), then the model and voices
   are downloaded. The running service works offline (`HF_HUB_OFFLINE=1`).
-- **API**: `GET /voice`, `GET /voice/mics`, `POST /voice/{enable,disable,mute,unmute,say,install,ptt,confirm,command}`.
+- **API**: `GET /voice`, `GET /voice/mics`, `POST /voice/{enable,disable,mute,unmute,stop,say,install,ptt,confirm,command}`;
+  memory, reminders and the owner's voice have their own, listed in [jarvis.md](jarvis.md) with
+  the settings and events.
 - Measure it without a microphone: `bun dev/voice-test.ts --speak clip.wav ...` runs recorded
   commands through the service and the brain and reports times, without acting on anything.
 

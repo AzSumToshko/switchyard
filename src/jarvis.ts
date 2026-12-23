@@ -17,7 +17,7 @@
 // remember when that is turned on (src/jarvis-memory.ts), and, when the online voice is chosen, the
 // text of the reply (to Microsoft's speech service).
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { HOME, type VoiceConfig } from "./config";
@@ -27,6 +27,8 @@ import { Memory, memoryRequest, type MemoryRequest } from "./jarvis-memory";
 import { Reminders, Spokesman, reminderIn, spokenTime, type News } from "./jarvis-reminders";
 import { guard, release } from "./procguard";
 import SERVICE from "../voice/jarvis_voice.py" with { type: "text" };
+import SPEAKER from "../voice/speaker_id.py" with { type: "text" };
+import SPEAKER_LICENSE from "../voice/LICENSE-openultron.txt" with { type: "text" };
 import PYPROJECT from "../voice/pyproject.toml" with { type: "text" };
 import LOCK from "../voice/uv.lock" with { type: "text" };
 
@@ -34,6 +36,9 @@ export const VOICE_DIR = join(HOME, "voice");
 const APP_DIR = join(VOICE_DIR, "app");
 const VENV_DIR = join(VOICE_DIR, "venv");
 export const MODELS_DIR = join(VOICE_DIR, "models");
+/** The owner's voiceprint: 256 numbers, made and read by the speech service, on this computer only. */
+export const OWNER_PATH = join(VOICE_DIR, "owner.npy");
+const SPEAKER_MODEL = join(MODELS_DIR, "speaker", "voxceleb_resnet34_LM.onnx");
 const INSTALLED_PATH = join(VOICE_DIR, "installed.json");
 const PYTHON = process.platform === "win32" ? join(VENV_DIR, "Scripts", "python.exe") : join(VENV_DIR, "bin", "python");
 const lockHash = () => createHash("sha256").update(String(LOCK)).digest("hex").slice(0, 16);
@@ -41,7 +46,10 @@ const lockHash = () => createHash("sha256").update(String(LOCK)).digest("hex").s
 // ---------------------------------------------------------------- the protocol
 
 /** "answer": an agent asked something out loud and the next words are its answer, not a command. */
-export type ListenMode = "wake" | "command" | "followup" | "ptt" | "answer";
+/** "enrol": the phrases the owner reads aloud so that Jarvis learns their voice. */
+export type ListenMode = "wake" | "command" | "followup" | "ptt" | "answer" | "enrol";
+/** Whose voice a command was in: the owner's, not theirs, too short to tell, or not to be told now. */
+export type OwnerVerdict = "yes" | "no" | "short" | "unknown";
 
 /** What the speech service reports, one JSON object per line on its stdout. */
 export type VoiceEvent =
@@ -49,7 +57,9 @@ export type VoiceEvent =
   | { event: "listening"; mode: ListenMode }
   | { event: "wake"; text: string }
   | { event: "partial"; text: string }
-  | { event: "final"; text: string; lang: string; ms: number; audio_ms: number }
+  | { event: "final"; text: string; lang: string; ms: number; audio_ms: number; owner?: OwnerVerdict }
+  /** Learning the owner's voice: `step` phrases are in; `done` ends it, with the reason when it failed. */
+  | { event: "enrol"; step: number; ok: boolean; reason: string; done: boolean }
   | { event: "heard"; text: string; lang: string }
   | { event: "speaking"; text: string }
   /** How loud the sentence that begins now is, a digit (0 to 9) for every step_ms. A reply has one for each sentence. */
@@ -66,7 +76,7 @@ export type VoiceEvent =
   | { event: "error"; message: string; fatal: boolean }
   | { event: "log"; message: string };
 
-const MODES: ListenMode[] = ["wake", "command", "followup", "ptt", "answer"];
+const MODES: ListenMode[] = ["wake", "command", "followup", "ptt", "answer", "enrol"];
 
 /**
  * Reads one line from the service. Anything that is not a known event (a stray print from a
@@ -96,8 +106,10 @@ export function parseEvent(line: string): VoiceEvent | null {
       const text = str(raw.text).trim();
       if (raw.event === "final" && !text) return null;
       const lang = raw.lang === "bg" ? "bg" : "en";
-      return raw.event === "final" ? { event: "final", text, lang, ms: num(raw.ms), audio_ms: num(raw.audio_ms) } : { event: "heard", text, lang };
+      return raw.event === "final" ? { event: "final", text, lang, ms: num(raw.ms), audio_ms: num(raw.audio_ms), ...(raw.owner === undefined ? {} : { owner: ["yes", "no", "short"].includes(raw.owner) ? raw.owner : "unknown" }) } : { event: "heard", text, lang };
     }
+    case "enrol":
+      return { event: "enrol", step: num(raw.step), ok: raw.ok === true, reason: str(raw.reason, 40), done: raw.done === true };
     case "loudness":
       return typeof raw.levels === "string" && /^[0-9]{1,6000}$/.test(raw.levels) && num(raw.step_ms) >= 10 && num(raw.step_ms) <= 1000 ? { event: "loudness", levels: raw.levels, step_ms: num(raw.step_ms) } : null;
     case "interrupted":
@@ -353,7 +365,7 @@ function findUv(): string | undefined {
 /** The service's files, written next to its environment. Rewritten when this daemon carries a different version. */
 export function writeServiceFiles(): string {
   mkdirSync(APP_DIR, { recursive: true });
-  const files: [string, string][] = [["jarvis_voice.py", String(SERVICE)], ["pyproject.toml", String(PYPROJECT)], ["uv.lock", String(LOCK)]];
+  const files: [string, string][] = [["jarvis_voice.py", String(SERVICE)], ["speaker_id.py", String(SPEAKER)], ["LICENSE-openultron.txt", String(SPEAKER_LICENSE)], ["pyproject.toml", String(PYPROJECT)], ["uv.lock", String(LOCK)]];
   for (const [name, text] of files) {
     const path = join(APP_DIR, name);
     const current = existsSync(path) ? readFileSync(path, "utf8") : undefined;
@@ -416,11 +428,24 @@ export async function installVoice(config: VoiceConfig, status: InstallStatus, l
       if (event.stage === "voice") step("voices", "Downloading the offline voices.");
     });
     if (result.code !== 0) throw new Error(`Downloading the model failed: ${result.tail.slice(-3).join(" ")}`);
+    // Small, and only the voice check needs it: without it everything else still works.
+    step("speaker", "Downloading the model for the voice check (27 MB).");
+    await downloadSpeaker().catch((err) => log((err as Error).message));
     writeFileSync(INSTALLED_PATH, JSON.stringify({ at: Date.now(), lock: lockHash(), cuda } satisfies Installed, null, 2));
     Object.assign(status, { state: "done", step: "done", progress: 1, message: "Voice is installed.", endedAt: Date.now() });
   } catch (err) {
     Object.assign(status, { state: "failed", message: (err as Error).message, progress: null, endedAt: Date.now() });
   }
+}
+
+/** Fetches the model that tells voices apart, checked against a fixed checksum. Nothing happens when it is there. */
+async function downloadSpeaker(): Promise<void> {
+  let problem = "";
+  const result = await run([PYTHON, writeServiceFiles(), "--download-speaker", "--models-dir", MODELS_DIR], { PYTHONIOENCODING: "utf-8" }, (line) => {
+    const event = parseEvent(line);
+    if (event?.event === "error") problem = event.message;
+  });
+  if (result.code !== 0) throw new Error(problem || `The voice check's model could not be downloaded (code ${result.code}).`);
 }
 
 /**
@@ -449,7 +474,7 @@ export function serviceSpawner(config: VoiceConfig, muted: boolean): Spawner {
       PYTHON, script, "--models-dir", MODELS_DIR, "--model", config.model, "--device", config.device,
       "--languages", config.languages.join(","), "--wake", config.wake_word, "--mic", config.mic, "--tts", config.tts,
       "--voice-bg", config.voice_bg, "--voice-en", config.voice_en, "--followup-seconds", String(config.followup_seconds),
-      ...(muted ? ["--muted"] : []), ...(config.interrupt === false ? ["--no-interrupt"] : []), ...(config.chimes === false ? ["--no-chimes"] : []),
+      ...(muted ? ["--muted"] : []), ...(config.interrupt === false ? ["--no-interrupt"] : []), ...(config.chimes === false ? ["--no-chimes"] : []), ...(config.owner_check ? ["--owner-check"] : []),
     ];
     // HF_HUB_OFFLINE: the models are already here; the running service has no reason to go online.
     const child = Bun.spawn(args, { cwd: APP_DIR, env: { ...process.env, PYTHONIOENCODING: "utf-8", HF_HUB_OFFLINE: "1" }, stdin: "pipe", stdout: "pipe", stderr: "pipe", windowsHide: true });
@@ -737,6 +762,9 @@ export const PHRASES: Record<Lang, Record<string, string>> = {
     stopAll: "Stop every Switchyard task?",
     nothingToStop: "Nothing is running.",
     sleep: "Put the computer to sleep?",
+    voiceShort: "That was too short to know your voice. Say \"yes, please do it now\", or press Yes in Switchyard.",
+    voiceNo: "That did not sound like you. Press Yes in Switchyard if you want it.",
+    voiceUnknown: "I can't check your voice right now. Press Yes in Switchyard if you want it.",
     remindersOff: "Reminders are off. You can turn them on in Settings, under Voice.",
     remind: "I'll remind you ",
     remembered: "I'll remember: ",
@@ -763,6 +791,9 @@ export const PHRASES: Record<Lang, Record<string, string>> = {
     stopAll: "Да спра ли всички задачи в Switchyard?",
     nothingToStop: "Нищо не работи.",
     sleep: "Да приспя ли компютъра?",
+    voiceShort: "Беше твърде кратко, за да позная гласа ти. Кажи „да, моля те, направи го сега“ или натисни Yes в Switchyard.",
+    voiceNo: "Това не звучеше като теб. Натисни Yes в Switchyard, ако го искаш.",
+    voiceUnknown: "Сега не мога да проверя гласа ти. Натисни Yes в Switchyard, ако го искаш.",
     remindersOff: "Напомнянията са изключени. Можеш да ги включиш в настройките, при гласа.",
     remind: "Ще ти напомня ",
     remembered: "Ще помня: ",
@@ -854,6 +885,23 @@ export interface Pending {
   lang: Lang;
   question: string;
   expiresAt: number;
+  /** A yes was said, but not (or not surely) in the owner's voice: the screen has to answer. */
+  refused?: Exclude<OwnerVerdict, "yes">;
+  refusals?: number;
+}
+
+/** What the owner reads aloud: long enough for a voice, and like what is said to Jarvis every day. */
+export const ENROL_PHRASES: Record<Lang, string[]> = {
+  en: ["Jarvis, what are my agents working on right now, and what needs me?", "Yes, stop the export and start the tests in the storefront project.", "Jarvis, remind me tomorrow at nine to look at the report from Claude."],
+  bg: ["Джарвис, какво работят агентите ми в момента и какво ме чака?", "Да, спри експорта и пусни тестовете в проекта за магазина.", "Джарвис, напомни ми утре в девет да прегледам отчета от Клод."],
+};
+export interface Enrolling {
+  state: "downloading" | "listening" | "done" | "failed";
+  /** Phrases heard well so far, and those to read. */
+  step: number;
+  phrases: string[];
+  /** Why the last phrase was not taken ("short", "different"), or why it ended. */
+  problem: string | null;
 }
 
 export interface JarvisDeps {
@@ -901,6 +949,7 @@ export class Jarvis {
   private kept: Memory | undefined;
   private due: Reminders | undefined;
   private lastLang: Lang | undefined;
+  private enrolling: Enrolling | undefined;
   /** Says reminders and news; the daemon starts it. */
   readonly spokesman: Spokesman;
   /** When the user last cut Jarvis off, and how. */
@@ -1098,13 +1147,52 @@ export class Jarvis {
       /** Something is being said that Stop (POST /voice/stop) ends. */
       speaking: this.speakingNow,
       interrupted: this.interrupted ?? null,
-      pending: this.pending ? { question: this.pending.question, action: this.pending.reply.action, expiresAt: this.pending.expiresAt } : null,
+      pending: this.pending ? { question: this.pending.question, action: this.pending.reply.action, expiresAt: this.pending.expiresAt, refused: this.pending.refused ?? null } : null,
       restarts: this.supervisor?.restarts ?? 0,
       brain: config.brain_custom || config.brain_model,
       brainNote: this.brainNote ?? null,
       install: this.install,
       dir: VOICE_DIR,
     };
+  }
+
+  // -- the owner's voice
+
+  /** For the settings: whether the check is on, whether a voice is known, and how learning it goes. */
+  owner() {
+    return { enabled: this.config.owner_check === true, enrolled: existsSync(OWNER_PATH), model: existsSync(SPEAKER_MODEL), phrases: ENROL_PHRASES, enrolling: this.enrolling ?? null };
+  }
+
+  /** Has the owner read three phrases aloud. The voiceprint they had is kept until all three are in. */
+  enrol(lang: Lang): void {
+    const busy = this.busy();
+    if (busy) throw new Error(`${busy}. Turn Jarvis on, and try again in a moment.`);
+    if (this.muted) throw new Error("Jarvis is muted, so it cannot hear you.");
+    if (this.enrolling?.state === "downloading" || this.enrolling?.state === "listening") throw new Error("Jarvis is already learning your voice.");
+    this.enrolling = { state: "downloading", step: 0, phrases: ENROL_PHRASES[lang], problem: null };
+    void this.learnVoice(this.enrolling);
+  }
+
+  private async learnVoice(enrolling: Enrolling): Promise<void> {
+    try {
+      if (!this.deps.spawn && !existsSync(SPEAKER_MODEL)) await downloadSpeaker();
+      if (this.enrolling !== enrolling) return; // called off meanwhile
+      enrolling.state = "listening";
+      if (!this.supervisor?.send({ cmd: "enrol" })) throw new Error("Jarvis is not running.");
+    } catch (err) {
+      Object.assign(enrolling, { state: "failed", problem: (err as Error).message });
+    }
+  }
+
+  cancelEnrol(): void {
+    this.enrolling = undefined;
+    this.supervisor?.send({ cmd: "cancel_enrol" });
+  }
+
+  /** Deletes the voiceprint. While the check stays on, no spoken yes counts until a voice is learned again. */
+  forgetOwner(): void {
+    this.cancelEnrol();
+    rmSync(OWNER_PATH, { force: true });
   }
 
   // -- commands from the app
@@ -1197,12 +1285,16 @@ export class Jarvis {
         this.partial = undefined;
         const text = corrected(event.text, this.projects);
         this.heard = { text, lang: event.lang as Lang, at: Date.now(), ms: event.ms };
-        void this.enqueue(text, event.lang as Lang);
+        // Without the service's word on whose voice it was, nobody knows.
+        void this.enqueue(text, event.lang as Lang, event.owner ?? "unknown");
         break;
       }
       case "speaking":
         this.speakingNow = true;
         this.state = "speaking";
+        break;
+      case "enrol":
+        if (this.enrolling) Object.assign(this.enrolling, { step: event.step, state: !event.done ? "listening" : event.ok ? "done" : "failed", problem: event.ok ? null : event.reason });
         break;
       case "interrupted":
         this.interrupted = { at: Date.now(), by: event.by };
@@ -1245,13 +1337,14 @@ export class Jarvis {
     return { state, projects };
   }
 
-  private enqueue(text: string, lang: Lang): Promise<void> {
-    this.queue = this.queue.then(() => this.handle(text, lang)).catch((err) => this.deps.log?.(`jarvis: ${(err as Error).message}`));
+  /** `voice` is whose voice it was said in; left out for what was typed in the app, which is the user's. */
+  private enqueue(text: string, lang: Lang, voice?: OwnerVerdict): Promise<void> {
+    this.queue = this.queue.then(() => this.handle(text, lang, voice)).catch((err) => this.deps.log?.(`jarvis: ${(err as Error).message}`));
     return this.queue;
   }
 
   /** One command, start to finish: confirmation, brain, action, reply. */
-  private async handle(text: string, lang: Lang): Promise<void> {
+  private async handle(text: string, lang: Lang, voice: OwnerVerdict = "yes"): Promise<void> {
     this.lastLang = lang;
     const t = PHRASES[lang];
     const pending = this.pending;
@@ -1260,6 +1353,8 @@ export class Jarvis {
       const answer = confirmation(text, pending.question, pending.reply.action);
       if (pending.expiresAt < Date.now()) {
         if (answer) return this.respond(text, PHRASES[pending.lang].expired!, pending.lang);
+      } else if (answer === "yes" && this.config.owner_check && voice !== "yes") {
+        return this.refuseVoice(pending, text, voice);
       } else if (answer) {
         return this.finishPending(pending, answer === "yes", text);
       }
@@ -1324,6 +1419,19 @@ export class Jarvis {
     const question = reply.say || (lang === "bg" ? "Сигурен ли си?" : "Are you sure?");
     this.pending = { reply, lang, question, expiresAt: Date.now() + CONFIRM_MS };
     return this.respond(heard, question, lang, reply.action, brainMs, 12);
+  }
+
+  /**
+   * A yes that was not surely the owner's. The question stays open for the Yes on the screen, and,
+   * when the words were only too short, for a longer one said out loud.
+   */
+  private refuseVoice(pending: Pending, heard: string, voice: Exclude<OwnerVerdict, "yes">): Promise<void> {
+    const t = PHRASES[pending.lang];
+    const refusals = (pending.refusals ?? 0) + 1;
+    // More time to answer, but not for ever: a voice that is not theirs cannot keep it open.
+    const expiresAt = refusals <= 2 ? Date.now() + CONFIRM_MS : pending.expiresAt;
+    this.pending = { ...pending, refused: voice, refusals, expiresAt };
+    return this.respond(heard, voice === "short" ? t.voiceShort! : voice === "no" ? t.voiceNo! : t.voiceUnknown!, pending.lang, undefined, undefined, 12);
   }
 
   /** A command understood without the brain. What stops work or the computer is still asked about first. */
@@ -1397,6 +1505,6 @@ export class Jarvis {
     if (this.state === "thinking") this.state = this.muted ? "muted" : "listening";
     this.deps.notify?.("Jarvis", text);
     // A question waits longer for its answer than an ordinary follow-up does.
-    this.supervisor?.send({ cmd: "speak", text, lang, ...(listenSeconds ? { listen: listenSeconds } : {}) });
+    this.supervisor?.send({ cmd: "speak", text, lang, ...(listenSeconds ? { listen: listenSeconds } : {}), ...(listenSeconds && this.config.owner_check ? { confirm: CONFIRM_MS / 1000 } : {}) });
   }
 }

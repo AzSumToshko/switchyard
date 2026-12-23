@@ -113,6 +113,8 @@ export interface VoiceConfig {
   reminders?: boolean;
   /** Says it when a task finishes, fails or needs approval. */
   announce?: boolean;
+  /** A spoken yes counts only in the owner's voice (voice/speaker_id.py); otherwise the Yes on the screen is needed. */
+  owner_check?: boolean;
   /** Between these two times ("22:00", "08:00") nothing is announced; both empty = always. Reminders keep to the time they were given. */
   quiet_from?: string;
   quiet_to?: string;
@@ -357,6 +359,7 @@ chimes = true
 memory = false
 reminders = false
 announce = false
+owner_check = false
 quiet_from = "22:00"
 quiet_to = "08:00"
 # Keeps Claude Code, Codex, the Cursor agent and their ACP adapters current (the Versions page).
@@ -510,6 +513,7 @@ export function voiceConfig(raw: Partial<VoiceConfig> | undefined, defaults: Voi
     memory: raw?.memory === true,
     reminders: raw?.reminders === true,
     announce: raw?.announce === true,
+    owner_check: raw?.owner_check === true,
     quiet_from: clock(raw?.quiet_from, defaults.quiet_from ?? ""),
     quiet_to: clock(raw?.quiet_to, defaults.quiet_to ?? ""),
   };
@@ -538,6 +542,7 @@ chimes = ${v.chimes !== false}
 memory = ${v.memory === true}
 reminders = ${v.reminders === true}
 announce = ${v.announce === true}
+owner_check = ${v.owner_check === true}
 quiet_from = ${str(v.quiet_from ?? "")}
 quiet_to = ${str(v.quiet_to ?? "")}
 `;

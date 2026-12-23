@@ -753,6 +753,20 @@ function serve(): void {
     } else if (path === "/voice/reminders/cancel") {
       if (!jarvis.reminders.cancel(String(body.id ?? ""))) throw new RoutingError("That reminder is no longer there.");
       return remindersView();
+    } else if (path === "/voice/owner/enrol") {
+      // Answers at once; GET /voice/owner says how it goes. The model may have to be fetched first.
+      try {
+        jarvis.enrol(body.lang === "bg" ? "bg" : "en");
+      } catch (err) {
+        throw new RoutingError((err as Error).message);
+      }
+      return jarvis.owner();
+    } else if (path === "/voice/owner/cancel") {
+      jarvis.cancelEnrol();
+      return jarvis.owner();
+    } else if (path === "/voice/owner/forget") {
+      jarvis.forgetOwner();
+      return jarvis.owner();
     } else if (path === "/voice/install") {
       void jarvis.runInstall();
       return jarvis.status();
@@ -1055,6 +1069,7 @@ function serve(): void {
           if (path === "/voice" && !post) return json(jarvis.status());
           if (path === "/voice/memory" && !post) return json(memoryView());
           if (path === "/voice/reminders" && !post) return json(remindersView());
+          if (path === "/voice/owner" && !post) return json(jarvis.owner());
           if (path === "/voice/mics" && !post) return json(await jarvis.mics());
           if (path.startsWith("/voice/") && post) return json(await voiceRoute(path, body));
           // ---- end Jarvis (voice) ----

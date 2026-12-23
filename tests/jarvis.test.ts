@@ -1,9 +1,10 @@
 import "./home";
 import { describe, expect, test } from "bun:test";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import * as config from "../src/config";
 import {
-  Jarvis, Supervisor, confirmation, findProject, knownProjects, lineReader, normaliseReply, parseEvent, routeAction, summarize,
+  Jarvis, OWNER_PATH, PHRASES, Supervisor, confirmation, findProject, knownProjects, lineReader, normaliseReply, parseEvent, routeAction, summarize,
   type ApiCall, type BrainReply, type ServiceHandle, type Spawner, type VoiceEvent,
 } from "../src/jarvis";
 import { corrected, expectedNames, instant, instantAnswer, isStop } from "../src/jarvis-words";
@@ -113,7 +114,7 @@ describe("supervising the speech service", () => {
 
 describe("understanding answers and routing actions", () => {
   test("tells yes from no in both languages", () => {
-    for (const yes of ["Да", "Давай!", "да, моля", "Yes please", "please do", "Okay, go ahead.", "go ahead", "Jarvis, yes", "Джарвис, да.", "Да, да."]) expect([yes, confirmation(yes)]).toEqual([yes, "yes"]);
+    for (const yes of ["Да", "Давай!", "да, моля", "Yes please", "please do", "Okay, go ahead.", "go ahead", "yes please do", "yes, please do it now", "да, моля те, направи го сега", "Yes, now.", "Jarvis, yes", "Джарвис, да.", "Да, да."]) expect([yes, confirmation(yes)]).toEqual([yes, "yes"]);
     for (const no of ["Не", "не, остави", "Недей.", "No", "never mind", "Cancel that", "yes, cancel", "ok, cancel that", "да, откажи"]) expect([no, confirmation(no)]).toEqual([no, "no"]);
     for (const other of ["Какво работи?", "дай ми статуса", "yesterday's task", "nobody knows", "Jarvis", ""]) expect([other, confirmation(other)]).toEqual([other, null]);
   });
@@ -468,6 +469,101 @@ describe("stopping Jarvis mid-sentence", () => {
     await Bun.sleep(20);
     expect(asked).toBe(0);
     await jarvis.stop();
+  });
+});
+
+describe("the owner's voice", () => {
+  /** Jarvis asked to stop a task, with the voice check on; `owner` is what the service says of the next words. */
+  async function asked() {
+    let emit: (event: object) => void = () => {};
+    const sent: any[] = [];
+    const posted: string[] = [];
+    const jarvis = new Jarvis({
+      config: () => ({ ...config.loadConfig().voice!, enabled: true, owner_check: true }),
+      call: async (method, path) => { if (method === "POST") posted.push(path); return { status: 200, data: { ok: true } }; },
+      ask: async () => ({ say: "Stop the invoice export?", action: "stop_task", task_id: "t1" }),
+      spawn: () => (onLine) => {
+        emit = (event) => onLine(JSON.stringify(event));
+        let done!: (code: number) => void;
+        queueMicrotask(() => emit({ event: "ready", device: "cpu" }));
+        return { write: (line) => { const msg = JSON.parse(line); sent.push(msg); if (msg.cmd === "shutdown") done(0); }, kill: () => done(1), exited: new Promise((resolve) => (done = resolve)) };
+      },
+    });
+    await jarvis.apply();
+    await until(() => jarvis.state === "listening");
+    const say = async (text: string, owner?: string) => {
+      const before = sent.filter((m) => m.cmd === "speak").length;
+      emit({ event: "final", text, lang: "en", ms: 1, audio_ms: 900, ...(owner ? { owner } : {}) });
+      await until(() => sent.filter((m) => m.cmd === "speak").length > before);
+      return sent.at(-1).text as string;
+    };
+    await say("stop the invoice export", "yes");
+    expect(jarvis.status().pending).toMatchObject({ question: "Stop the invoice export?", refused: null });
+    // The service compares voices only while an answer is waited for.
+    expect(sent.at(-1)).toMatchObject({ cmd: "speak", listen: 12, confirm: 30 });
+    return { jarvis, say, posted, sent, emit: (event: object) => emit(event) };
+  }
+
+  test("a yes counts only when it surely was theirs; otherwise the screen answers", async () => {
+    for (const [owner, words] of [["short", "too short"], ["no", "did not sound like you"], ["unknown", "can't check"], [undefined, "can't check"], ["maybe", "can't check"]] as const) {
+      const h = await asked();
+      expect(await h.say("yes", owner)).toContain(words);
+      expect(h.posted).toEqual([]);
+      expect(h.jarvis.status().pending).toMatchObject({ question: "Stop the invoice export?", refused: owner === "short" || owner === "no" ? owner : "unknown" });
+      await h.jarvis.confirm(true);
+      expect(h.posted).toEqual(["/tasks/t1/cancel"]);
+      await h.jarvis.stop();
+    }
+  });
+
+  test("a longer yes in the owner's voice does it, and anyone may say no", async () => {
+    const yes = await asked();
+    await yes.say("yes", "short");
+    // What Jarvis tells them to say has to be a yes.
+    for (const said of [PHRASES.en.voiceShort!.match(/"(.+?)"/)![1]!, PHRASES.bg.voiceShort!.match(/„(.+?)“/)![1]!]) expect([said, confirmation(said, "Stop it?", "stop_task")]).toEqual([said, "yes"]);
+    await yes.say("yes, please do it now", "yes");
+    expect(yes.posted).toEqual(["/tasks/t1/cancel"]);
+    await yes.jarvis.stop();
+    const no = await asked();
+    expect(await no.say("no", "no")).toBe("Okay, I won't.");
+    expect(no.posted).toEqual([]);
+    await no.jarvis.stop();
+  });
+
+  test("someone else saying yes again and again does not keep the question open", async () => {
+    const h = await asked();
+    for (let i = 0; i < 2; i++) await h.say("yes", "no");
+    const until = h.jarvis.status().pending!.expiresAt;
+    await Bun.sleep(5);
+    await h.say("yes", "no");
+    expect(h.jarvis.status().pending!.expiresAt).toBe(until);
+    await h.jarvis.stop();
+  });
+
+  test("learning a voice: the phrases, how it goes, and why it cannot start", async () => {
+    const h = await asked();
+    expect(() => h.jarvis.enrol("en")).toThrow(/yes or no/);
+    await h.jarvis.confirm(false);
+    h.jarvis.enrol("en");
+    await until(() => h.sent.at(-1)?.cmd === "enrol");
+    expect(h.jarvis.owner()).toMatchObject({ enabled: true, enrolled: false, enrolling: { state: "listening", step: 0, problem: null } });
+    expect(h.jarvis.owner().enrolling!.phrases.length).toBe(3);
+    h.emit({ event: "listening", mode: "enrol" });
+    expect(h.jarvis.busy()).toBeDefined(); // no agent speaks into it
+    h.emit({ event: "enrol", step: 1, ok: true, reason: "", done: false });
+    h.emit({ event: "enrol", step: 1, ok: false, reason: "short", done: false });
+    expect(h.jarvis.owner().enrolling).toMatchObject({ state: "listening", step: 1, problem: "short" });
+    h.emit({ event: "enrol", step: 3, ok: true, reason: "", done: true });
+    expect(h.jarvis.owner().enrolling).toMatchObject({ state: "done", step: 3, problem: null });
+    // Forgetting deletes the voiceprint; with the check still on, a spoken yes then needs the screen.
+    mkdirSync(join(OWNER_PATH, ".."), { recursive: true });
+    writeFileSync(OWNER_PATH, "numbers");
+    expect(h.jarvis.owner().enrolled).toBe(true);
+    h.jarvis.forgetOwner();
+    expect(h.jarvis.owner()).toMatchObject({ enrolled: false, enrolling: null });
+    h.jarvis.setMuted(true);
+    expect(() => h.jarvis.enrol("en")).toThrow(/muted|listening/);
+    await h.jarvis.stop();
   });
 });
 

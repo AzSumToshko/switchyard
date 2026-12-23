@@ -77,6 +77,13 @@ test("reminders are set only once they are turned on, and can be cancelled", asy
   expect((await call("POST", "/voice/reminders/cancel", { id: listed.reminders[0].id })).data.reminders).toEqual([]);
 });
 
+test("learning a voice needs Jarvis on, and says so", async () => {
+  expect((await call("GET", "/voice/owner")).data).toMatchObject({ enabled: false, enrolled: false, enrolling: null, phrases: { en: expect.any(Array), bg: expect.any(Array) } });
+  const refused = await call("POST", "/voice/owner/enrol", { lang: "bg" });
+  expect([refused.status, refused.data.error]).toEqual([400, expect.stringContaining("not running")]);
+  expect((await call("POST", "/voice/owner/forget", {})).data.enrolled).toBe(false);
+});
+
 test("an agent's token reaches none of it", async () => {
   // The stand-in agent asks with the token a worker is really given; "../" leaves its own /coord routes.
   const { id } = (await call("POST", "/tasks", { prompt: ["FAKE coord peers {}", ...POSTS.map((path) => `FAKE coord ..${path} {}`)].join("\n"), cwd: work, agent: "alpha" })).data;
@@ -90,4 +97,4 @@ test("an agent's token reaches none of it", async () => {
   expect(task.output).not.toContain("[coord peers] A worker"); // the token itself is good
   for (const path of POSTS) expect([path, (await call("POST", path, {}, {})).status]).toEqual([path, 401]);
 });
-const POSTS = ["/voice/stop", "/voice/confirm", "/voice/command", "/voice/memory", "/voice/memory/forget", "/voice/reminders", "/voice/reminders/cancel"];
+const POSTS = ["/voice/stop", "/voice/confirm", "/voice/command", "/voice/memory", "/voice/memory/forget", "/voice/reminders", "/voice/reminders/cancel", "/voice/owner/enrol", "/voice/owner/cancel", "/voice/owner/forget"];
