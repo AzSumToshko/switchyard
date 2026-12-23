@@ -17,6 +17,7 @@ import { attempt, toast } from "../../components/overlay";
 import { bridge, inApp } from "../../lib/bridge";
 import { baseName } from "../../lib/format";
 import { createStore } from "../../lib/store";
+import { plainLine } from "../../lib/runnables";
 import { clipboardKey, copyOrPaste, fontList, listenReady, termTheme, type Info, type Piece, type Snapshot } from "../../lib/term";
 import { code } from "./state";
 
@@ -41,6 +42,10 @@ export const dock = createStore({ tabs: [] as DockTab[], active: null as number 
 const docked = new Map<number, Docked>();
 /** The font list, once the app has said which font Windows Terminal is set to. */
 let fonts = "";
+/** When each shell last printed something, by its id, counted from its first words: how a line typed for the user knows the prompt is up (runInTerminal). */
+const printed = new Map<number, number>();
+// A console sends settings before its shell has written a word (escape sequences, the window's title): those are not a prompt.
+const hasWords = (data: string): boolean => /\S/.test(data.replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-9;:?<=>!]*[ -/]*[@-~]|\x1b./g, ""));
 
 const showing = (): boolean => code.get().bottom === "terminal";
 const current = (): Docked | undefined => docked.get(dock.get().active ?? -1);
@@ -128,6 +133,7 @@ export function selectTerminal(id: number | undefined): void {
 /** Closes a terminal, ending its shell and everything started from it. */
 export async function closeTerminal(id: number): Promise<void> {
   await bridge.invoke("terminal_close", { id }).catch(() => {});
+  printed.delete(id);
   // Taking the tab out removes its pane, which disposes of its terminal (see attachDocked).
   flushSync(() => dock.set((state) => ({ tabs: state.tabs.filter((other) => other.info.id !== id) })));
   const left = dock.get().tabs;
@@ -144,6 +150,39 @@ export function newTerminal(cwd: string | null | undefined): void {
   if (!inApp) return void toast("The terminal is part of the desktop app.", "error");
   if (!cwd) return void toast("Open a folder first.");
   void start().then(() => attempt(() => bridge.invoke("terminal_dock", { cwd, title: baseName(cwd) })));
+}
+
+/**
+ * Waits for a new shell to be ready for a line: it has printed words (its prompt, after its
+ * profile ran) and then nothing more for a moment. A shell that stays silent, or never stops
+ * printing, gets the line after eight seconds anyway: the console keeps what is typed until the
+ * shell reads it.
+ */
+async function prompted(id: number): Promise<void> {
+  const until = Date.now() + 8000;
+  while (Date.now() < until) {
+    const last = printed.get(id);
+    if (last !== undefined && Date.now() - last >= 300) return;
+    await new Promise((resolve) => setTimeout(resolve, 60));
+  }
+}
+
+/**
+ * A new shell in a folder, docked here, with one line typed into it and Enter pressed: how a
+ * project's script is run (run.ts). `title` names its tab. The line is typed as the user would
+ * type it, so only a line of plain words is taken (lib/runnables.ts makes them that way; this is
+ * the same rule at the last step, whoever calls).
+ */
+export function runInTerminal(cwd: string, title: string, line: string): void {
+  if (!inApp) return void toast("The terminal is part of the desktop app.", "error");
+  if (!plainLine(line)) return void toast("This cannot be run from here: it is not a line of plain words.", "error");
+  void start().then(() => attempt(async () => {
+    // The app answers with the new shell's id, and with an event that adds and shows its tab.
+    const id = await bridge.invoke<number>("terminal_dock", { cwd, title });
+    if (typeof id !== "number") return;
+    await prompted(id);
+    await bridge.invoke("terminal_write", { id, data: `${line}\r` });
+  }));
 }
 
 /** Shows the terminals with the keyboard in them, or hides them when they show. The first time, a shell is started in `cwd`. */
@@ -194,6 +233,7 @@ export function start(): Promise<void> {
     fonts = fontList((await bridge.invoke<{ font?: string | null }>("terminal_tools").catch(() => null))?.font);
     // Listen first, then read what exists: whatever happens in between arrives as an event.
     await listenReady<{ id: number; seq: number; data: string }>("terminal-output", ({ id, seq, data }) => {
+      if (printed.has(id) || hasWords(data)) printed.set(id, Date.now());
       const tab = docked.get(id);
       if (!tab) return;
       if (!tab.ready) return void tab.queue.push({ seq, data });

@@ -1,6 +1,6 @@
 // The box that opens over the editor to pick one thing from many by typing a few letters of it:
-// a file, a command, a line, a symbol, a theme, a branch, a project. One component for all of
-// them, as Zed has one picker for all of its lists.
+// a file, a command, a line, a symbol, a theme, a branch, a project, a script to run. One
+// component for all of them, as Zed has one picker for all of its lists.
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Icon } from "../../components/icons";
 import { attempt, openDialog, toast } from "../../components/overlay";
@@ -8,12 +8,14 @@ import { fileName, ide, joinPath, pathKey, relativeTo } from "./api";
 import { COMMANDS, keysFor, runCommand } from "./commands";
 import { FileIcon } from "./FileIcon";
 import { outlineOf } from "./highlight";
-import { code, updateSettings } from "./state";
+import { projectSymbols } from "./lsp";
+import { findRunnables, lastRun, run } from "./run";
+import { code, rootFor, updateSettings } from "./state";
 import { applyTheme, pickTheme, THEMES } from "./theme";
 import { applyEditorSettings } from "./buffers";
 import { activeView, addFolders, currentRoot, goTo, openFile, pickFolder, refreshGit } from "./workbench";
 
-export type PickerMode = "files" | "commands" | "line" | "symbols" | "themes" | "branches" | "projects";
+export type PickerMode = "files" | "commands" | "line" | "symbols" | "projectSymbols" | "themes" | "branches" | "projects" | "run";
 
 interface Item {
   key: string;
@@ -55,7 +57,7 @@ function rank<T>(list: T[], query: string, text: (item: T) => string): { item: T
 }
 
 const fileSource = (): Source => ({
-  placeholder: "Go to file   ( > commands   : line   @ symbols )",
+  placeholder: "Go to file   ( > commands   : line   @ symbols   # project symbols )",
   empty: "No file matches.",
   async items(query) {
     const roots = code.get().roots;
@@ -132,6 +134,58 @@ function symbolSource(): Source {
   };
 }
 
+/** The symbols of the whole project, as the language servers that are running find them for what is typed. */
+function projectSymbolSource(): Source {
+  let empty = "No symbol matches.";
+  let asked = 0;
+  return {
+    placeholder: "Go to a symbol in the project",
+    get empty() { return empty; },
+    async items(query) {
+      const text = query.trim();
+      const mine = ++asked;
+      const { servers, able, symbols } = await projectSymbols(text);
+      // An answer to what was typed before is not shown (the list drops it), and does not say why the list is empty either.
+      if (mine === asked) empty = !servers ? "No language server is running yet: open a file of the project first." : !able ? "The language servers that are running cannot list a project's symbols." : text ? "No symbol matches." : "Type a part of a symbol's name.";
+      const several = code.get().roots.length > 1;
+      // Each server has its own idea of the best match; the answers of several are put in one order here.
+      const matched = symbols.map((symbol) => ({ symbol, match: text ? subsequence(symbol.name, text) : null }));
+      if (text) matched.sort((a, b) => (b.match?.score ?? -1e9) - (a.match?.score ?? -1e9));
+      return matched.slice(0, 200).map(({ symbol, match }, index) => {
+        const root = rootFor(symbol.path);
+        const inside = root ? relativeTo(root.path, symbol.path) : undefined;
+        const where = root && inside !== undefined ? `${several ? `${root.name}/` : ""}${inside}` : symbol.path;
+        return {
+          key: `${index}|${symbol.path}|${symbol.line}|${symbol.name}`, label: symbol.name, positions: match?.positions, detail: symbol.container ? `${symbol.container}  ·  ${where}` : where, hint: symbol.kind, icon: <Icon name="braces" />,
+          // The way every other jump opens a file: the place left can be gone back to, and a file outside the open folders is shown read-only.
+          run: () => openFile(symbol.path, { line: symbol.line, column: symbol.column }),
+        };
+      });
+    },
+  };
+}
+
+/** What the open folders offer to run (or one folder, when the list was asked for there), the one run last first. */
+function runSource(folder?: string): Source {
+  const { roots } = code.get();
+  let known: ReturnType<typeof findRunnables> | null = null;
+  return {
+    placeholder: "Run a script in a terminal",
+    empty: folder || roots.length ? "Nothing to run was found: no scripts in package.json, and no Cargo.toml, Makefile, go.mod or pytest settings." : "No folder is open.",
+    async items(query) {
+      known ??= findRunnables(folder);
+      const last = lastRun();
+      const again = (item: { folder: string; command: string }) => last !== null && item.folder === last.folder && item.command === last.command;
+      return rank(await known, query, (item) => item.label).sort((a, b) => Number(again(b.item)) - Number(again(a.item))).map(({ item, positions }) => ({
+        // The line that will be typed is shown beside a script's name, then the script's own text.
+        key: `${item.folder}|${item.command}`, label: item.label, positions, detail: item.command === item.label ? item.detail : `${item.command}  ·  ${item.detail}`, icon: <Icon name="play" />,
+        hint: [!folder && roots.length > 1 ? (roots.find((root) => root.path === item.folder)?.name ?? fileName(item.folder)) : "", again(item) ? "last run" : ""].filter(Boolean).join(" · "),
+        run: () => run(item),
+      }));
+    },
+  };
+}
+
 function themeSource(): Source {
   const before = code.get().settings.theme;
   const put = (name: string | null) => {
@@ -188,9 +242,10 @@ const projectSource = (): Source => ({
   },
 });
 
-const SOURCES: Record<PickerMode, () => Source> = { files: fileSource, commands: commandSource, line: lineSource, symbols: symbolSource, themes: themeSource, branches: branchSource, projects: projectSource };
+// `about` narrows a list to one thing: the folder whose scripts are listed.
+const SOURCES: Record<PickerMode, (about?: string) => Source> = { files: fileSource, commands: commandSource, line: lineSource, symbols: symbolSource, projectSymbols: projectSymbolSource, themes: themeSource, branches: branchSource, projects: projectSource, run: runSource };
 // In the file picker a first character changes what is looked for, as in Zed and VS Code.
-const PREFIX: Record<string, PickerMode> = { ">": "commands", ":": "line", "@": "symbols" };
+const PREFIX: Record<string, PickerMode> = { ">": "commands", ":": "line", "@": "symbols", "#": "projectSymbols" };
 
 function Label({ text, positions }: { text: string; positions?: number[] }) {
   if (!positions?.length) return <>{text}</>;
@@ -208,7 +263,7 @@ function Label({ text, positions }: { text: string; positions?: number[] }) {
   return <>{parts}</>;
 }
 
-function Picker({ mode, close }: { mode: PickerMode; close: () => void }) {
+function Picker({ mode, about, close }: { mode: PickerMode; about?: string; close: () => void }) {
   const [query, setQuery] = useState("");
   const [items, setItems] = useState<Item[]>([]);
   const [busy, setBusy] = useState(true);
@@ -219,13 +274,13 @@ function Picker({ mode, close }: { mode: PickerMode; close: () => void }) {
 
   const prefixed = mode === "files" ? PREFIX[query[0] ?? ""] : undefined;
   const nowMode = prefixed ?? mode;
-  const source = sources.current.get(nowMode) ?? sources.current.set(nowMode, SOURCES[nowMode]()).get(nowMode)!;
+  const source = sources.current.get(nowMode) ?? sources.current.set(nowMode, SOURCES[nowMode](about)).get(nowMode)!;
   const text = prefixed ? query.slice(1) : query;
 
   useEffect(() => {
     let stale = false;
     setBusy(true);
-    // A moment's wait while typing: each letter of a file search asks the daemon.
+    // A moment's wait while typing: each letter of a file search asks the daemon, and of a symbol search the language servers.
     const timer = setTimeout(async () => {
       try {
         const found = await source.items(text);
@@ -238,7 +293,7 @@ function Picker({ mode, close }: { mode: PickerMode; close: () => void }) {
       } finally {
         if (!stale) setBusy(false);
       }
-    }, nowMode === "files" && text ? 90 : 0);
+    }, !text ? 0 : nowMode === "files" ? 90 : nowMode === "projectSymbols" ? 150 : 0);
     return () => { stale = true; clearTimeout(timer); };
   }, [text, source, nowMode]);
 
@@ -295,6 +350,6 @@ function Picker({ mode, close }: { mode: PickerMode; close: () => void }) {
   );
 }
 
-export function openPicker(mode: PickerMode): void {
-  openDialog((close) => <Picker mode={mode} close={close} />, "picker");
+export function openPicker(mode: PickerMode, about?: string): void {
+  openDialog((close) => <Picker mode={mode} about={about} close={close} />, "picker");
 }

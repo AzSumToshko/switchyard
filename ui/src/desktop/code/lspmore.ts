@@ -4,6 +4,7 @@
 import { LSPPlugin, renameSymbol, type LSPClient, type LSPClientExtension } from "@codemirror/lsp-client";
 import { Compartment, Facet, StateEffect, StateField, type Extension, type Text } from "@codemirror/state";
 import { Decoration, EditorView, ViewPlugin, WidgetType, type DecorationSet, type ViewUpdate } from "@codemirror/view";
+import { SYMBOL_KINDS } from "../../lib/symbols";
 import { pathKey, uriToPath } from "./api";
 
 // The parts of the protocol's messages that are read here, as the specification has them. (The
@@ -35,8 +36,9 @@ export const moreCapabilities: LSPClientExtension = {
       inlayHint: { dynamicRegistration: false },
     },
     // `configuration`: a server asks for its settings, and the daemon answers (src/ide/lsp.ts).
-    // vtsls takes none at all unless this is said.
-    workspace: { applyEdit: true, configuration: true },
+    // vtsls takes none at all unless this is said. `symbol`: the symbols of the whole project are
+    // asked for (projectSymbols in lsp.ts), and every kind of symbol is understood.
+    workspace: { applyEdit: true, configuration: true, symbol: { dynamicRegistration: false, symbolKind: { valueSet: SYMBOL_KINDS } } },
   },
 };
 
