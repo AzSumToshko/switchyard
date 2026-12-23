@@ -4,7 +4,7 @@
 // Windows runs one sandbox at a time, so one caller has it and another is told who.
 import { randomBytes, randomInt } from "node:crypto";
 import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
-import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { readJson, writeJson } from "../../../store";
 import { inside } from "../../../shots";
 import { TOOLS_DIR, ToolError, callerDir, projectPath, type Caller, type ToolResult } from "../../outputs";
@@ -447,8 +447,12 @@ export class OwnDesktops {
     const guestPath = given.replace(/\//g, "\\");
     const path = guestPath.toLowerCase().startsWith(`${GUEST.files.toLowerCase()}\\`) ? guestPath.slice(GUEST.files.length + 1) : given;
     const full = resolve(files, path);
-    if (isAbsolute(path) || !inside(full, files)) throw new ToolError(`Only ${GUEST.files} is shared with your sandbox: give a path in it.`);
+    const outside = () => new ToolError(`Only ${GUEST.files} is shared with your sandbox: give a path in it.`);
+    const within = relative(files, full);
+    if (isAbsolute(path) || within.startsWith("..") || isAbsolute(within)) throw outside();
+    // Links first, so a link is refused as one; then where the path really leads, for anything else.
     noLinks(files, full);
+    if (!inside(full, files)) throw outside();
     return full;
   }
 
