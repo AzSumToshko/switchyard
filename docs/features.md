@@ -168,6 +168,24 @@ What Switchyard does, with the file to start reading in for each.
   user's answer in the app. Settings lists the browsers and servers running now, lets you look
   on at an agent's browser (a picture a second; nothing is touched) and stop either. What is
   open survives a restart of the daemon: tabs and cookies are put back on the next call.
+- **Custom models** (`src/custom.ts`, Settings > Custom models in `app/ui/custom.js`): model
+  servers you run yourself (Ollama, LM Studio, llama.cpp, vLLM, on this computer or another one
+  on the network or Tailscale) become agents. Each has a name, the kind of API it speaks
+  (OpenAI-compatible, Anthropic-compatible or Ollama's own), an address, an optional key, its
+  models (listed from the server, or typed) and a context window. Test lists the models, sends a
+  tiny prompt and checks the API the agent running its tasks needs, with the time each took and
+  what went wrong in words. Tasks on it are run by Claude Code (Anthropic-compatible and Ollama
+  servers, through `ANTHROPIC_BASE_URL` and the model variables) or Codex (OpenAI-compatible
+  servers, through a `model_provider` given in `CODEX_CONFIG`), each in a home of its own under
+  `~/.switchyard/custom/`; your own Claude and Codex settings are not touched and the work does
+  not count against your plans. It is chosen like any agent: in the new-task dialog and on the
+  phone (with its models), `switchyard run --agent <name>`, the MCP `delegate` tool, and routing
+  by kind. Every minute each server is asked whether it answers; one that does not is passed over
+  by routing with the reason, refused when named, and shown in Settings > Health. `switchyard ask
+  "<question>" [--model <name>]` (and the MCP tool `ask_model`) puts a quick question to one, and
+  Jarvis can use one as its brain with Claude as the fallback. Endpoints live in `config.toml`
+  under `[custom_models.<id>]`; keys live in `~/.switchyard/model-keys.json` and are shown only
+  masked.
 - **Open in terminal** (`app/src/terminal.rs`, `app/ui/terminal.js`, `app/ui/terminal-open.js`):
   any agent's conversation (a task, a live session on the map, a session in History) opens in
   Switchyard's own terminal window, in the folder it was held in, to be taken over by hand:

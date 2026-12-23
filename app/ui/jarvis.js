@@ -124,6 +124,21 @@ const VOICE_MODELS = [
   ["small", "Whisper small (fastest, least accurate)"],
 ];
 
+/** Claude's models, then the user's own (custom.js): choosing one of those keeps Claude as the fallback. */
+function brainSelect(config, dirty) {
+  const v = config.voice;
+  const own = Object.entries(config.custom_models ?? {}).filter(([, model]) => model.enabled !== false);
+  const current = v.brain_custom ? `custom:${v.brain_custom}` : v.brain_model;
+  const options = [["haiku", "Claude Haiku"], ["sonnet", "Claude Sonnet"], ...own.map(([id, model]) => [`custom:${id}`, `${model.label} (${model.model})`])];
+  if (v.brain_custom && !options.some(([value]) => value === current)) options.push([current, `${v.brain_custom} (turned off or removed)`]);
+  return h("select", { "aria-label": "Answers come from", onchange: (event) => {
+    const value = event.target.value;
+    if (value.startsWith("custom:")) v.brain_custom = value.slice(7);
+    else { v.brain_custom = ""; v.brain_model = value; }
+    dirty();
+  } }, options.map(([value, text]) => h("option", { value, selected: value === current }, text)));
+}
+
 function voiceSection(config, dirty) {
   config.voice ??= {};
   const v = config.voice;
@@ -145,7 +160,7 @@ function voiceSection(config, dirty) {
     : s.installed ? `Installed in ${s.dir}.${s.device ? ` Running on the ${s.device === "cuda" ? "graphics card" : "processor"} (${s.compute}).` : ""}${s.gpuNote ? ` ${s.gpuNote}.` : ""}`
     : "The speech service runs on this computer. Installing sets up Python and downloads the speech model and two offline voices, about 2 GB in all. It needs uv.";
   return h("section", null,
-    h("div", { class: "section-head" }, h("div", { class: "grow" }, h("h2", null, "Voice"), h("p", null, "Say “Jarvis” (or “Джарвис”) and then what you want, in Bulgarian or English: what is running, start a task, stop one, put the computer to sleep. Listening and speech recognition happen on this computer and nothing is recorded. What you say after the name is sent to Claude to understand it. Stopping work or sleeping always asks first."))),
+    h("div", { class: "section-head" }, h("div", { class: "grow" }, h("h2", null, "Voice"), h("p", null, "Say “Jarvis” (or “Джарвис”) and then what you want, in Bulgarian or English: what is running, start a task, stop one, put the computer to sleep. Listening and speech recognition happen on this computer and nothing is recorded. What you say after the name is sent to Claude, or to your own model if you chose one, to understand it. Stopping work or sleeping always asks first."))),
     h("div", { class: "table-box" },
       h("div", { class: "set-row" }, h("div", { class: "text" }, h("h2", null, "Speech service"),
           h("p", null, installText),
@@ -163,8 +178,8 @@ function voiceSection(config, dirty) {
       row("Run the model on", "The graphics card answers in about a third of a second; the processor takes a few seconds.", select("device", [["auto", "Graphics card when it works"], ["cuda", "Graphics card only"], ["cpu", "Processor only"]], "Run the model on")),
       row("Spoken replies", "Offline voices run on this computer. The online voices sound more natural but send the reply's text to Microsoft.",
         select("tts", [["piper", "Offline voice (Piper)"], ["edge", "Online voice (Microsoft Edge)"], ["windows", "Windows voice"], ["off", "Do not speak, only show"]], "Spoken replies")),
-      row("Answers come from", "The Claude model that understands commands. Haiku is the quickest.",
-        select("brain_model", [["haiku", "Claude Haiku"], ["sonnet", "Claude Sonnet"]], "Answers come from")),
+      row("Answers come from", `The model that understands commands. Haiku is the quickest. One of your own models (Settings, Custom models) keeps commands off Claude; when it does not answer, Claude ${v.brain_model === "sonnet" ? "Sonnet" : "Haiku"} does.${s.brainNote ? ` Last time: ${s.brainNote}` : ""}`,
+        brainSelect(config, dirty)),
       row("Follow-up without the name (seconds)", "After a reply, the next words need no wake word for this long. 0 turns this off.",
         h("input", { type: "number", min: 0, max: 60, value: v.followup_seconds ?? 6, oninput: (event) => { v.followup_seconds = Math.max(0, Number(event.target.value) || 0); dirty(); } })),
       s.state && ["listening", "muted", "speaking"].includes(s.state) ? row("Try it", "Says a sentence in each language with the chosen voice.",

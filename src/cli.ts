@@ -15,7 +15,7 @@ if (command === "hook") {
 const { CONFIG_PATH, DAEMON_LOG_PATH } = await import("./config");
 
 /** Flags that take a value; every other flag is a switch. */
-const VALUED = new Set(["agent", "kind", "cwd", "timeout", "title", "file", "selection", "row", "only", "tool"]);
+const VALUED = new Set(["agent", "kind", "cwd", "timeout", "title", "file", "selection", "row", "only", "tool", "model", "system"]);
 const SHORT: Record<string, string> = { f: "follow", j: "json", h: "help" };
 
 /** The command line after the command: words in order, and flags (`--name value`, `--switch`, `-f`). */
@@ -67,6 +67,12 @@ Tasks
                                     outside Switchyard by their id from "ps" (claude:<session>)  [--now]
   switchyard report <id>            The task's written report
   switchyard open <id>              Bring up the Switchyard app for a task, and print where it stands
+
+Your own models (Settings > Custom models)
+  switchyard ask "<question>"       Ask one of them and print the answer  [--model <name>] [--system "<text>"]
+                                    (with no question given, it is read from standard input)
+  switchyard models                 Your custom models and whether their servers answer
+        Run a task on one: switchyard run "<task>" --agent <its id>
 
 Agents and the daemon
   switchyard agents                 Show the roster and what is available
@@ -440,6 +446,29 @@ switch (command) {
       return outcome(task);
     });
     break;
+  // ---- custom models (src/custom.ts) ----
+  case "ask":
+    await run(async () => {
+      let question = words.join(" ").trim();
+      // With no question on the command line it is read from standard input (switchyard ask < notes.txt).
+      // Only then: an agent running the command may leave its input open, and reading it would never end.
+      if (!question && !process.stdin.isTTY) question = (await new Response(Bun.stdin.stream()).text()).trim();
+      if (!question) usage('switchyard ask "<question>" [--model <name>] [--system "<text>"]');
+      const answer = await (await daemon()).ask(question, flag("model"), flag("system"));
+      out(answer, () => answer.answer || "(The model gave an empty answer.)");
+      if (!json) console.error(`\n[${answer.label}: ${answer.model}, ${(answer.ms / 1000).toFixed(1)} s]`);
+    });
+    break;
+  case "models":
+    await run(async () => {
+      const { models } = await (await daemon()).customModels();
+      out(models, () => (models.length ? models.map((m) => {
+        const state = !m.enabled ? "turned off" : m.unavailableReason ? m.unavailableReason : m.health.state === "ok" ? `answers${m.health.latencyMs != null ? ` (${m.health.latencyMs} ms)` : ""}` : "not checked yet";
+        return `${m.enabled && m.health.state !== "down" ? "+" : "-"} ${m.id.padEnd(12)} ${m.label}\n    ${m.models.join(", ") || "no model chosen"} on ${m.base_url}, run through ${m.harnessUsed === "claude" ? "Claude Code" : "Codex"}\n    ${state}`;
+      }).join("\n") : "No custom models. Add one in the app: Settings > Custom models."));
+    });
+    break;
+  // ---- end custom models ----
   case "scan-usage": {
     // Started by the daemon in its own process, because the session logs are large.
     const { scan } = await import("./insights");

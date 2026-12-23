@@ -96,7 +96,7 @@ function renderSidebar() {
     state.agents.filter((a) => a.enabled).map((agent) =>
       h("div", { class: `side-agent ${agent.available ? "" : "off"}`, title: agent.available ? agent.description : agent.unavailableReason },
         agentMark(agent.id), h("span", { class: "truncate" }, agent.label),
-        h("span", { class: "state" }, working(agent) ? `${working(agent)} working` : !agent.available ? "Not installed" : "Idle"),
+        h("span", { class: "state" }, working(agent) ? `${working(agent)} working` : !agent.available ? (agent.custom ? "Not answering" : "Not installed") : "Idle"),
         working(agent) ? h("span", { class: "spinner" }) : null)),
 
     limits.length ? h("div", { class: "side-label" }, "Limits") : null,
@@ -1101,6 +1101,11 @@ function healthRows(doctor) {
       doctor.zed.installed && !doctor.zed.configured ? h("button", { class: "small", onclick: () => copyText(doctor.zed.snippet, "Copied. Paste it inside \"context_servers\" in Zed's settings.") }, icon("copy", 14), "Copy entry") : null),
     // An agent that simply is not installed is not a fault; anything else that stops it is.
     doctor.agents.filter((a) => a.enabled).map((agent) => row(agent.ok ? true : /not installed/i.test(agent.detail) ? null : false, `${agent.label} adapter`, agent.ok ? agent.detail : cap(agent.detail))),
+    // Your own model servers (custom.js): whether each answered at its last check.
+    (doctor.customModels ?? []).filter((m) => m.enabled).map((m) => {
+      const [ok, text] = customHealthText({ ...m, health: { state: m.state, checkedAt: m.checkedAt, latencyMs: m.latencyMs, error: m.error } });
+      return row(ok, `${m.label} (your model)`, `${m.base_url}, ${m.model}. ${text}`);
+    }),
     doctor.processGuard ? row(true, "Agent processes", doctor.processGuard) : null,
     // Sleep and wake (power.js): fills itself in, since Windows takes a few seconds to say.
     wakeHealthRow(row),
@@ -1225,6 +1230,7 @@ async function renderSettings() {
     coordSettingsSection(config, () => dirty()), // coord.js
     named(phoneSection(config, doctor, () => dirty()), "phone", "Phone"),
     named(voiceSection(config, () => dirty()), "voice", "Voice"), // Jarvis (app/ui/jarvis.js)
+    customModelsSection(section), // Custom models (app/ui/custom.js)
     toolsSection(section), // Tools for agents (app/ui/tools.js)
     section("app", "App", "These take effect at once; there is nothing to save.",
       h("div", { class: "table-box" },

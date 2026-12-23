@@ -329,6 +329,33 @@ export async function runMcp(): Promise<void> {
       ),
   );
 
+  // ---- custom models (src/custom.ts): a quick question to one of the user's own models ----
+  // Offered only when the user has set one up; delegating a whole task to one goes through delegate.
+  const ownModels = roster.filter((a) => a.custom);
+  if (ownModels.length) {
+    server.registerTool(
+      "ask_model",
+      {
+        title: "Ask one of the user's own models",
+        description:
+          `Send one question to a model on the user's own server and get its answer back. No tools, no files, no project: only the text you send. ` +
+          `It costs nothing on any subscription, so use it for small self-contained jobs (summarise this text, draft a message, a quick second opinion). For work in the project, delegate to it instead.\n\n` +
+          `Models:\n${ownModels.map((a) => `- ${a.id}: ${a.custom!.model}${a.available ? "" : ` (UNAVAILABLE: ${a.unavailableReason})`}`).join("\n")}`,
+        inputSchema: {
+          question: z.string().describe("The whole question, with any text it is about. The model knows nothing else."),
+          model: z.string().optional().describe(`Which one: ${ownModels.map((a) => a.id).join(", ")}, or "<id>/<model name>". Defaults to the first that answers.`),
+          system: z.string().optional().describe("Instructions for how to answer (tone, format, length)."),
+        },
+      },
+      ({ question, model, system }) =>
+        guard(async () => {
+          const answer = await client.ask(question, model, system);
+          return `${answer.answer || "(The model gave an empty answer.)"}\n\n[${answer.label}: ${answer.model}, ${(answer.ms / 1000).toFixed(1)} s]`;
+        }),
+    );
+  }
+  // ---- end custom models ----
+
   // ---- coordination with the other agents working on the same project (src/coord.ts) ----
   /**
    * Who this server speaks for. A worker's server is its task (the daemon knows from its token).

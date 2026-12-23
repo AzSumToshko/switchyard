@@ -73,7 +73,7 @@ export class Worker {
     const { launch, cwd, handlers } = start;
     if (start.signal?.aborted) throw new StartAborted();
     // Elsewhere than Windows the agent gets a process group of its own, so that it can be ended with everything it started.
-    const child = spawn(launch.cmd, launch.args, { cwd, stdio: ["pipe", "pipe", "pipe"], windowsHide: true, windowsVerbatimArguments: launch.verbatim, detached: process.platform !== "win32" });
+    const child = spawn(launch.cmd, launch.args, { cwd, stdio: ["pipe", "pipe", "pipe"], windowsHide: true, windowsVerbatimArguments: launch.verbatim, detached: process.platform !== "win32", ...(launch.env ? { env: { ...process.env, ...launch.env } } : {}) });
     const spawned = new Promise<void>((resolve, reject) => {
       child.once("spawn", resolve);
       child.once("error", reject);
@@ -133,14 +133,15 @@ export class Worker {
       }), STARTUP_TIMEOUT_MS, "The agent");
 
       let configOptions: acp.SessionConfigOption[] = [];
+      const meta = launch.sessionMeta ? { _meta: launch.sessionMeta } : {};
       if (start.resumeSessionId) {
         const res = await step(conn.agent.request(acp.methods.agent.session.resume, {
-          sessionId: start.resumeSessionId, cwd, mcpServers: start.mcpServers,
+          sessionId: start.resumeSessionId, cwd, mcpServers: start.mcpServers, ...meta,
         }), STARTUP_TIMEOUT_MS, "Resuming the session");
         worker.sessionId = start.resumeSessionId;
         configOptions = res.configOptions ?? [];
       } else {
-        const res = await step(conn.agent.request(acp.methods.agent.session.new, { cwd, mcpServers: start.mcpServers }), STARTUP_TIMEOUT_MS, "Starting the session");
+        const res = await step(conn.agent.request(acp.methods.agent.session.new, { cwd, mcpServers: start.mcpServers, ...meta }), STARTUP_TIMEOUT_MS, "Starting the session");
         worker.sessionId = res.sessionId;
         configOptions = res.configOptions ?? [];
       }

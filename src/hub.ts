@@ -3,7 +3,8 @@ import { tmpdir } from "node:os";
 import { extname, isAbsolute, join, relative } from "node:path";
 import type * as acp from "@agentclientprotocol/sdk";
 import { runCheck } from "./checks";
-import { TASK_DIR, resolveLaunch, type Config } from "./config";
+import { TASK_DIR, harnessOf, withCustomModels, type Config } from "./config";
+import { agentLaunch, unavailableReason as customUnavailable, type Health } from "./custom";
 import { GitError, branchName, commit, diffOf, inspect, type CommitRequest, type RepoInfo } from "./gitops";
 import { catalog } from "./models";
 import { loadProjects, profileFor, saveProjects, type ProjectProfile } from "./projects";
@@ -116,6 +117,10 @@ export class Hub {
   turnNote: (task: Task) => string = () => "";
   /** The address and the token a worker's MCP server uses: valid only for that task and what it delegates. Set by the daemon. */
   scopeToken: (taskId: string) => { port: number; token: string } | undefined = () => undefined;
+  /** Whether a custom model's server answered at its last check (src/custom.ts). Set by the daemon. */
+  customHealth: (id: string) => Health = () => ({ state: "unknown" });
+  /** Asks a custom model's server again when the last check is too old to start a task on. Set by the daemon. */
+  freshHealth: (id: string) => Promise<Health> = async (id) => this.customHealth(id);
 
   /** True when `id` is `scope` or was delegated, directly or further down, by it. */
   within(scope: string, id: string): boolean {
@@ -132,6 +137,8 @@ export class Hub {
     /** Current subscription limits, used to avoid routing to an agent that has none left. */
     private limits: () => UsageSnapshot[] = () => [],
   ) {
+    // custom models: each is in the roster as an agent of its own (config.ts), however the config was made
+    this.config = withCustomModels(config);
     this.loadHistory();
   }
 
@@ -155,8 +162,18 @@ export class Hub {
 
   agents(): AgentInfo[] {
     return Object.entries(this.config.agents).map(([id, agent]) => {
-      const launch = resolveLaunch(id, agent);
-      const unavailableReason = !agent.enabled ? "disabled in config" : "error" in launch ? launch.error : undefined;
+      const launch = agentLaunch(this.config, id, agent);
+      // ---- custom models: the server they run on must answer ----
+      const model = agent.custom ? this.config.custom_models?.[agent.custom] : undefined;
+      const health = model ? this.customHealth(agent.custom!) : undefined;
+      const unavailableReason = !agent.enabled ? "disabled in config" : "error" in launch ? launch.error : model ? customUnavailable(model, health!) : undefined;
+      const custom: AgentInfo["custom"] = model ? { api: model.api, baseUrl: model.base_url, model: model.model, harness: harnessOf(model), state: health!.state, checkedAt: health!.checkedAt, latencyMs: health!.latencyMs } : undefined;
+      // Its models are the ones chosen for it on its page; what the agent running it says it offers are Claude's or OpenAI's.
+      const remembered = this.choices[id] ?? [];
+      const choices = model
+        ? [...(model.models.length ? [{ id: "model", name: "Model", values: model.models.map((m) => ({ value: m, name: m })) }] : []), ...remembered.filter((c) => c.id !== "model")]
+        : catalog.merge(id, remembered); // toolchain: completed with the models the adapter itself reported (src/models.ts)
+      // ---- end custom models ----
       return {
         id,
         label: agent.label,
@@ -168,10 +185,11 @@ export class Hub {
         unavailableReason,
         running: [...this.tasks.values()].filter((t) => t.agent === id && !FINISHED.has(t.status) && t.status !== "scheduled" && t.status !== "paused").length,
         permissions: agent.permissions,
-        defaults: agent.options,
-        // toolchain: completed with the models the adapter itself reported (src/models.ts)
-        choices: catalog.merge(id, this.choices[id] ?? []),
-        limit: this.tightestLimit(id),
+        defaults: model ? { ...agent.options, model: model.model } : agent.options,
+        choices,
+        // A custom model runs on the user's own server: no subscription limit applies to it.
+        limit: model ? undefined : this.tightestLimit(id),
+        ...(custom ? { custom } : {}),
       };
     });
   }
@@ -182,7 +200,7 @@ export class Hub {
 
   /** Applies an edited config. Running tasks keep the settings they started with. */
   setConfig(config: Config): void {
-    this.config = config;
+    this.config = withCustomModels(config);
   }
 
   hasActiveTasks(): boolean {
@@ -215,9 +233,15 @@ export class Hub {
     // into the limit says the same.
     const withQuota = allowed.filter((a) => (a.limit ? a.limit.used < LIMIT_EXHAUSTED : !this.recentlyLimited(a.id)));
     const pool = withQuota.length ? withQuota : allowed;
+    // A custom model whose server does not answer would have been picked: say it was passed over, and why.
+    const down = roster.filter((a) => a.enabled && a.custom?.state === "down" && !a.available && (kind ? a.kinds.includes(kind) && !a.never.includes(kind) : a.id === this.config.default_agent));
     const skipped = (picked: string) => {
       const out = allowed.filter((a) => !pool.includes(a) && a.id !== picked).map((a) => a.label);
-      return out.length ? `; ${out.join(" and ")} skipped, limit reached` : "";
+      const parts = [
+        out.length ? `${out.join(" and ")} skipped, limit reached` : "",
+        down.length ? `${down.map((a) => a.label).join(" and ")} skipped, ${down.length === 1 ? "its server does" : "their servers do"} not answer` : "",
+      ].filter(Boolean);
+      return parts.length ? `; ${parts.join("; ")}` : "";
     };
 
     // Budget mode: the protected agent keeps only the kinds of work reserved for it; everything
@@ -995,7 +1019,7 @@ export class Hub {
   async oneShot(agentId: string, cwd: string, prompt: string, options: { timeoutMs?: number; thorough?: boolean } = {}): Promise<string> {
     const agent = this.config.agents[agentId];
     if (!agent) throw new RoutingError(`Unknown agent "${agentId}".`);
-    const launch = resolveLaunch(agentId, agent);
+    const launch = agentLaunch(this.config, agentId, agent);
     if ("error" in launch) throw new RoutingError(launch.error);
     let text = "";
     const worker = await Worker.start({
@@ -1303,7 +1327,18 @@ export class Hub {
   private async startWorker(task: Task, rt: Runtime, signal?: AbortSignal): Promise<Worker> {
     const agent = this.config.agents[task.agent];
     if (!agent) throw new Error(`Agent "${task.agent}" is no longer in the config.`);
-    const launch = resolveLaunch(task.agent, agent);
+    // ---- custom models: the model goes to the agent at its start, and its server must answer ----
+    // A task on a custom model names its model in its options; the agent running it learns it from
+    // its environment, not as a session option (which would list Claude's or OpenAI's models).
+    const { model: chosenModel, ...taskOptions } = task.options ?? {};
+    const { model: defaultModel, ...agentOptions } = agent.options;
+    const customModel = agent.custom ? String(chosenModel ?? defaultModel ?? this.config.custom_models?.[agent.custom]?.model ?? "") : undefined;
+    if (agent.custom) {
+      const health = await this.freshHealth(agent.custom);
+      if (health.state === "down") throw new Error(`${agent.label}'s server does not answer, so the task was not started: ${health.error ?? "no answer"}`);
+    }
+    const launch = agentLaunch(this.config, task.agent, agent, customModel);
+    // ---- end custom models ----
     if ("error" in launch) throw new Error(launch.error);
     if (!existsSync(task.cwd)) throw new Error(`The working directory no longer exists: ${task.cwd}`);
 
@@ -1332,7 +1367,7 @@ export class Hub {
       launch,
       cwd: task.cwd,
       mcpServers,
-      options: { ...agent.options, ...this.budgetOptions(task.agent), ...task.options },
+      options: agent.custom ? { ...agentOptions, ...taskOptions } : { ...agent.options, ...this.budgetOptions(task.agent), ...task.options },
       resumeSessionId: task.sessionId,
       signal,
       handlers: {
@@ -1358,8 +1393,15 @@ export class Hub {
   }
 
   private rememberOptions(task: Task, options: acp.SessionConfigOption[]): void {
-    if (!options.length) return;
+    // A custom model's task shows the model it runs, not the aliases the agent running it reports.
+    const agent = this.config.agents[task.agent];
+    const custom = agent?.custom ? String(task.options?.model ?? agent.options.model ?? this.config.custom_models?.[agent.custom]?.model ?? "") : "";
+    if (!options.length) {
+      if (custom) task.settings = { ...task.settings, model: custom };
+      return;
+    }
     task.settings = Object.fromEntries(options.map((o) => [o.id, String(o.currentValue)]));
+    if (custom) task.settings.model = custom;
     this.choices[task.agent] = options
       .filter((o) => o.type === "select")
       .map((o) => ({
@@ -1405,7 +1447,8 @@ export class Hub {
         this.rememberOptions(task, u.configOptions ?? []);
         break;
       case "usage_update":
-        task.usage = { ...task.usage, used: u.used, size: u.size, cost: u.cost?.amount ?? task.usage?.cost };
+        // An agent prices a custom model's tokens as if they were its own provider's; they cost nothing there.
+        task.usage = { ...task.usage, used: u.used, size: u.size, cost: this.config.agents[task.agent]?.custom ? undefined : u.cost?.amount ?? task.usage?.cost };
         break;
       default:
         return;
