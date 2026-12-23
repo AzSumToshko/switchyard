@@ -166,6 +166,7 @@ export class AgentVoice {
       }
       if (answer.text) return { text: `The user said (${answer.lang === "bg" ? "Bulgarian" : "English"}, written down by speech recognition, so names may be off): ${answer.text}` };
       if (answer.reason === "muted") return { text: `The user muted Jarvis instead of answering. Do not ask out loud again; ${other.toLowerCase()}`, isError: true };
+      if (answer.reason === "stopped") return { text: `The user stopped the question before it was all said. Do not ask out loud again now; ${other.toLowerCase()}`, isError: true };
       if (answer.reason === "interrupted") return { text: `The user spoke to Jarvis instead of answering. ${other}`, isError: true };
       if (answer.reason === "error") return { text: `What the user said could not be understood. ${other}`, isError: true };
       return { text: `The user said nothing within ${seconds} seconds. They may be away from the computer. ${other}` };

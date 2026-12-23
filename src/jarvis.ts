@@ -21,7 +21,7 @@ import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { HOME, type VoiceConfig } from "./config";
 import { KeptBrain, type BrainStarter } from "./jarvis-brain";
-import { confirmation, type Lang } from "./jarvis-words";
+import { confirmation, isStop, type Lang } from "./jarvis-words";
 import { guard, release } from "./procguard";
 import SERVICE from "../voice/jarvis_voice.py" with { type: "text" };
 import PYPROJECT from "../voice/pyproject.toml" with { type: "text" };
@@ -49,7 +49,9 @@ export type VoiceEvent =
   | { event: "final"; text: string; lang: string; ms: number; audio_ms: number }
   | { event: "heard"; text: string; lang: string }
   | { event: "speaking"; text: string }
-  | { event: "spoken"; engine: string; id?: string }
+  /** The user ended what was being said: by voice, in the app, or by holding to talk. "spoken" follows. */
+  | { event: "interrupted"; by: "voice" | "app" | "ptt"; text: string }
+  | { event: "spoken"; engine: string; id?: string; stopped?: boolean }
   | { event: "answer"; id: string; text: string; lang: string; reason: string }
   | { event: "muted" }
   | { event: "unmuted"; mic: string }
@@ -91,8 +93,10 @@ export function parseEvent(line: string): VoiceEvent | null {
       const lang = raw.lang === "bg" ? "bg" : "en";
       return raw.event === "final" ? { event: "final", text, lang, ms: num(raw.ms), audio_ms: num(raw.audio_ms) } : { event: "heard", text, lang };
     }
+    case "interrupted":
+      return { event: "interrupted", by: raw.by === "voice" || raw.by === "ptt" ? raw.by : "app", text: str(raw.text, 200) };
     case "spoken":
-      return { event: "spoken", engine: str(raw.engine, 20), ...(typeof raw.id === "string" ? { id: raw.id.slice(0, 40) } : {}) };
+      return { event: "spoken", engine: str(raw.engine, 20), ...(typeof raw.id === "string" ? { id: raw.id.slice(0, 40) } : {}), ...(raw.stopped === true ? { stopped: true } : {}) };
     case "answer":
       return { event: "answer", id: str(raw.id, 40), text: str(raw.text, 8000).trim(), lang: raw.lang === "bg" ? "bg" : "en", reason: str(raw.reason, 40) };
     case "muted":
@@ -438,7 +442,7 @@ export function serviceSpawner(config: VoiceConfig, muted: boolean): Spawner {
       PYTHON, script, "--models-dir", MODELS_DIR, "--model", config.model, "--device", config.device,
       "--languages", config.languages.join(","), "--wake", config.wake_word, "--mic", config.mic, "--tts", config.tts,
       "--voice-bg", config.voice_bg, "--voice-en", config.voice_en, "--followup-seconds", String(config.followup_seconds),
-      ...(muted ? ["--muted"] : []),
+      ...(muted ? ["--muted"] : []), ...(config.interrupt === false ? ["--no-interrupt"] : []),
     ];
     // HF_HUB_OFFLINE: the models are already here; the running service has no reason to go online.
     const child = Bun.spawn(args, { cwd: APP_DIR, env: { ...process.env, PYTHONIOENCODING: "utf-8", HF_HUB_OFFLINE: "1" }, stdin: "pipe", stdout: "pipe", stderr: "pipe", windowsHide: true });
@@ -824,6 +828,8 @@ export interface JarvisDeps {
 
 const CONTEXT_MS = 5 * 60_000;
 const CONFIRM_MS = 30_000;
+/** A "stop" said this soon after Jarvis fell silent was meant for what it was saying. */
+const LATE_STOP_MS = 4000;
 
 export class Jarvis {
   state: JarvisState = "off";
@@ -842,6 +848,9 @@ export class Jarvis {
   private supervisor: Supervisor | undefined;
   private queue: Promise<void> = Promise.resolve();
   private speakingNow = false;
+  private silentSince = 0;
+  /** When the user last cut Jarvis off, and how. */
+  private interrupted: { at: number; by: "voice" | "app" | "ptt" } | undefined;
   /** What an agent is saying or asking right now, waiting for the service to finish it. */
   private agentTurn: { id: string; done: (event: VoiceEvent) => void; fail: (err: Error) => void } | undefined;
   private agentSeq = 0;
@@ -954,6 +963,7 @@ export class Jarvis {
   async agentSpeak(text: string, lang: Lang, signal?: AbortSignal): Promise<string> {
     // listen 0: what the user says right after was not said to Jarvis.
     const event = await this.agentSend((id) => ({ cmd: "speak", text, lang, listen: 0, id }), 60_000 + text.length * 150, signal);
+    if (event.event === "spoken" && event.stopped) throw new Error("the user stopped it.");
     return event.event === "spoken" ? event.engine : "";
   }
 
@@ -1008,6 +1018,9 @@ export class Jarvis {
       heard: this.heard ?? null,
       partial: this.partial ?? null,
       reply: this.reply ?? null,
+      /** Something is being said that Stop (POST /voice/stop) ends. */
+      speaking: this.speakingNow,
+      interrupted: this.interrupted ?? null,
       pending: this.pending ? { question: this.pending.question, action: this.pending.reply.action, expiresAt: this.pending.expiresAt } : null,
       restarts: this.supervisor?.restarts ?? 0,
       brain: config.brain_custom || config.brain_model,
@@ -1030,6 +1043,11 @@ export class Jarvis {
 
   pushToTalk(on: boolean): boolean {
     return this.supervisor?.send({ cmd: on ? "ptt_start" : "ptt_stop" }) ?? false;
+  }
+
+  /** Ends what Jarvis is saying. False when it is saying nothing. */
+  stopSpeaking(): boolean {
+    return this.speakingNow && (this.supervisor?.send({ cmd: "stop_speaking" }) ?? false);
   }
 
   /** Speaks a text as if it were a reply (Settings' test button, and replies of its own). */
@@ -1105,8 +1123,12 @@ export class Jarvis {
         this.speakingNow = true;
         this.state = "speaking";
         break;
+      case "interrupted":
+        this.interrupted = { at: Date.now(), by: event.by };
+        break;
       case "spoken":
         this.speakingNow = false;
+        this.silentSince = Date.now();
         this.state = this.muted ? "muted" : "listening";
         if (event.id && event.id === this.agentTurn?.id) this.agentTurn.done(event);
         break;
@@ -1147,7 +1169,7 @@ export class Jarvis {
         return this.finishPending(pending, answer === "yes", text);
       }
       // Anything else is a new command, and the question lapses.
-    }
+    } else if (isStop(text) && Date.now() - this.silentSince < LATE_STOP_MS) return;
     this.state = "thinking";
     const started = Date.now();
     let reply: BrainReply;

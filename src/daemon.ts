@@ -708,6 +708,7 @@ function serve(): void {
     else if (path === "/voice/disable") setEnabled(false);
     else if (path === "/voice/mute") return { sent: jarvis.setMuted(true), ...jarvis.status() };
     else if (path === "/voice/unmute") return { sent: jarvis.setMuted(false), ...jarvis.status() };
+    else if (path === "/voice/stop") return { stopped: jarvis.stopSpeaking() };
     else if (path === "/voice/ptt") return { sent: jarvis.pushToTalk(body.on !== false) };
     else if (path === "/voice/say") {
       const text = String(body.text ?? "").trim().slice(0, 2000);

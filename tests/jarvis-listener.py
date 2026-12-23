@@ -1,0 +1,165 @@
+"""The speech service's own logic, without a microphone, a model or a sound: the audio is made up,
+"speech" is simply audio that is not silent, and what is "heard" is set by the test. Run by
+jarvis-service.test.ts with the voice's own Python when voice is installed. Prints "ok" at the end."""
+import importlib.util
+import sys
+import threading
+import time
+
+import numpy as np
+
+spec = importlib.util.spec_from_file_location("jarvis_voice", sys.argv[1])
+jv = importlib.util.module_from_spec(spec)
+sys.modules["jarvis_voice"] = jv
+spec.loader.exec_module(jv)
+
+events = []
+jv.emit = lambda event, **data: events.append((event, data))
+names = lambda: [event for event, _ in events]
+
+
+def wait(check, what, seconds=5):
+    end = time.monotonic() + seconds
+    while not check():
+        assert time.monotonic() < end, f"timed out: {what}; {events}"
+        time.sleep(0.005)
+
+
+class LoudIsSpeech:
+    def reset(self):
+        pass
+
+    def __call__(self, chunk):
+        return 1.0 if float(np.abs(chunk).max()) > 0.1 else 0.0
+
+
+class Heard:
+    text = ""
+
+    def transcribe(self, audio, beam=1, lang=None, max_length=224, **_more):
+        return self.text, lang or "en"
+
+
+class Speaking:
+    """A voice that goes on until it is stopped."""
+
+    def __init__(self):
+        self.end = threading.Event()
+
+    def speak(self, text, lang):
+        self.end.wait(5)
+        self.end.clear()
+        return "fake"
+
+    def stop(self):
+        self.end.set()
+
+
+jv.Vad = LoudIsSpeech
+
+
+def listener(*args):
+    events.clear()
+    made = jv.Listener(jv.parse_args(list(args)), Heard(), Speaking())
+    for loop in (made.worker, made.speaker):
+        threading.Thread(target=loop, daemon=True).start()
+    return made
+
+
+def feed(lst, loud, seconds):
+    for _ in range(int(seconds * 1000 / jv.CHUNK_MS)):
+        lst.feed(np.full(jv.CHUNK, 0.5 if loud else 0.0, dtype=np.float32))
+
+
+def say(lst, text, listen=None, say_id=None):
+    before = names().count("speaking")
+    lst.out.put(("say", text, "en", listen, say_id))
+    wait(lambda: names().count("speaking") > before and lst.speaking, "speaking")
+
+
+# ---- which words stop it
+variants = jv.wake_variants("jarvis")
+reply = "Two tasks are running: the invoice export and the checkout rewrite."
+for heard in ["Stop.", "спри", "Jarvis, stop!", "Тихо!", "Стоп, моля", "Stop it", "the invoice stop export", "Джарвис, спри"]:
+    assert jv.said_stop(heard, reply, variants), heard
+for heard in ["", "Two tasks are running", "the invoice export", "task is running the in voice", "Jarvis", "what about the other one", "stop the music in the kitchen"]:
+    assert not jv.said_stop(heard, reply, variants), heard
+# Jarvis saying the word itself does not stop it, nor does something Whisper made of it; the name does.
+for own, heard in [("Stop the invoice export?", "Stop the invoice export"), ("Stop the invoice export?", "stop"), ("I stopped the export.", "stop"), ("Да спра ли експорта?", "спра"), ("Спрях я.", "спря")]:
+    assert not jv.said_stop(heard, own, variants), (own, heard)
+assert jv.said_stop("Jarvis, stop", "Stop the invoice export?", variants)
+assert jv.said_stop("export Джарвис спри", "Да спра ли експорта?", variants)
+
+# ---- "stop" while it speaks: heard, and it listens on for what the user wants instead
+lst = listener()
+say(lst, reply)
+lst.recognizer.text = "Stop!"
+feed(lst, True, 0.5)
+feed(lst, False, 0.4)
+wait(lambda: "spoken" in names(), "stopped")
+assert ("interrupted", {"by": "voice", "text": "Stop!"}) in events, events
+assert events[names().index("spoken")][1] == {"engine": "fake", "stopped": True}
+wait(lambda: lst.mode == "followup", "listening on")
+assert "final" not in names() and "wake" not in names()
+
+# ---- its own voice, going on without a pause, does not stop it, and is never a command
+lst = listener()
+lst.recognizer.text = "Jarvis is running the invoice export"
+say(lst, "Jarvis is running the invoice export and more")
+feed(lst, True, 6)
+wait(lambda: lst.work.empty() and not lst.piece_waiting, "heard")
+assert lst.speaking and "interrupted" not in names()
+# The user's word inside that stream does.
+lst.recognizer.text = "invoice export стоп"
+feed(lst, True, 2)
+wait(lambda: "interrupted" in names(), "stopped inside its own voice")
+assert not [name for name in names() if name in ("final", "wake", "answer")]
+
+# ---- pieces do not pile up when the computer is slow
+lst = listener()
+say(lst, reply)
+gate = threading.Event()
+lst.recognizer.transcribe = lambda audio, **_: (gate.wait(5), ("", "en"))[1]
+feed(lst, True, 12)
+assert lst.work.qsize() <= 1, lst.work.qsize()
+gate.set()
+lst.interrupt("app")
+
+# ---- turned off, it hears nothing while it speaks
+lst = listener("--no-interrupt")
+say(lst, reply)
+lst.recognizer.text = "stop"
+feed(lst, True, 0.5)
+feed(lst, False, 0.5)
+assert lst.work.empty() and lst.speaking
+# The app's Stop still works, once, and only while something is said.
+assert lst.interrupt("app") and not lst.interrupt("app")
+wait(lambda: "spoken" in names(), "stopped from the app")
+assert names().count("interrupted") == 1
+assert not lst.interrupt("app")
+
+# ---- holding the talk button stops it too, and what follows is the command
+lst = listener()
+say(lst, reply)
+lst.ptt_start()
+wait(lambda: "spoken" in names(), "stopped by the button")
+assert lst.ptt and lst.mode != "followup", lst.mode
+lst.recognizer.text = "what is running"
+feed(lst, True, 1)
+lst.ptt_stop()
+wait(lambda: "final" in names(), "the command")
+
+# ---- an agent's question that was stopped is not listened for
+lst = listener()
+lst.out.put(("ask", "q1", "Which colour?", "en", 5, None))
+wait(lambda: lst.speaking, "the question")
+lst.interrupt("voice", "stop")
+wait(lambda: "answer" in names(), "the answer")
+assert [data for event, data in events if event == "answer"] == [{"id": "q1", "text": "", "lang": "en", "reason": "stopped"}]
+# An agent's words that were stopped say so, and nothing is listened for after them.
+lst = listener()
+say(lst, "The build is done", 0, "a1")
+lst.interrupt("app")
+wait(lambda: "spoken" in names(), "stopped")
+assert events[names().index("spoken")][1] == {"engine": "fake", "id": "a1", "stopped": True} and lst.mode == "wake"
+print("ok")

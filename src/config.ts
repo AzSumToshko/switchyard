@@ -103,6 +103,8 @@ export interface VoiceConfig {
   brain_custom?: string;
   /** Seconds after a reply in which a follow-up needs no wake word. 0 = always say the name. */
   followup_seconds: number;
+  /** "Stop" or "спри" said while Jarvis speaks ends it. Left out = yes. */
+  interrupt?: boolean;
 }
 // ---- end Jarvis (voice) settings ----
 
@@ -339,6 +341,7 @@ voice_bg = "bg-BG-BorislavNeural"
 voice_en = "en-GB-RyanNeural"
 brain_model = "haiku"
 followup_seconds = 6
+interrupt = true
 # Keeps Claude Code, Codex, the Cursor agent and their ACP adapters current (the Versions page).
 [updates]
 auto = true
@@ -484,6 +487,7 @@ export function voiceConfig(raw: Partial<VoiceConfig> | undefined, defaults: Voi
     // A model's name may hold ":" and "/" (qwen3-coder:30b, org/model), but nothing that needs quoting.
     brain_custom: /^[a-z0-9_-]+(\/[\w.:\/@+-]+)?$/.test(String(raw?.brain_custom ?? "")) ? String(raw!.brain_custom) : "",
     followup_seconds: Number.isFinite(followup) && followup >= 0 ? Math.min(60, Math.round(followup)) : defaults.followup_seconds,
+    interrupt: raw?.interrupt !== false,
   };
 }
 
@@ -505,6 +509,7 @@ voice_en = ${str(v.voice_en)}
 brain_model = ${str(v.brain_model)}
 brain_custom = ${str(v.brain_custom ?? "")}
 followup_seconds = ${v.followup_seconds}
+interrupt = ${v.interrupt !== false}
 `;
 }
 // ---- end Jarvis (voice) settings ----

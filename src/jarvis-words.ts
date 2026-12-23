@@ -11,6 +11,15 @@ const NAMES = ["jarvis", "джарвис"];
 /** Said out of politeness; they change nothing about an answer. */
 const POLITE = ["please", "thanks", "thank you", "моля", "моля те", "благодаря", "мерси"];
 
+/** Said while Jarvis speaks, these end it (voice/jarvis_voice.py has the same list). */
+const STOP = ["stop", "stop it", "quiet", "be quiet", "enough", "спри", "спри се", "спирай", "стоп", "тихо", "стига", "млъкни"];
+
+/** Nothing but "stop", "спри", "Jarvis, quiet please". */
+export const isStop = (text: string): boolean => {
+  const said = without(wordsOf(text), [...NAMES, ...POLITE]).join(" ");
+  return STOP.includes(said);
+};
+
 // ---------------------------------------------------------------- yes and no
 
 const YES = [

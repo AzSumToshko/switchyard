@@ -6,6 +6,7 @@ import {
   Jarvis, Supervisor, confirmation, findProject, knownProjects, lineReader, normaliseReply, parseEvent, routeAction, summarize,
   type ApiCall, type BrainReply, type ServiceHandle, type Spawner, type VoiceEvent,
 } from "../src/jarvis";
+import { isStop } from "../src/jarvis-words";
 
 const FAKE = join(import.meta.dir, "fake-voice.ts");
 
@@ -357,6 +358,45 @@ describe("Jarvis end to end, with a fake service and a fake brain", () => {
     expect(h.jarvis.pushToTalk(true)).toBe(true);
     expect(h.sent.map((m) => m.cmd)).toEqual(["mute", "ptt_start"]);
     await h.jarvis.stop();
+  });
+});
+
+describe("stopping Jarvis mid-sentence", () => {
+  test("only a stop word on its own is one", () => {
+    for (const stop of ["Stop.", "спри", "Jarvis, stop!", "Тихо, моля.", "Стоп"]) expect([stop, isStop(stop)]).toEqual([stop, true]);
+    for (const other of ["stop everything", "спри експорта", "stop the invoice export", "Jarvis", ""]) expect([other, isStop(other)]).toEqual([other, false]);
+  });
+
+  test("Stop reaches the service only while something is said, and what was cut off is told", async () => {
+    let emit: (event: object) => void = () => {};
+    const sent: any[] = [];
+    let asked = 0;
+    const jarvis = new Jarvis({
+      config: () => ({ ...config.loadConfig().voice!, enabled: true }), call: async () => ({ status: 200, data: {} }), ask: async () => { asked++; return { say: "ok", action: "none" }; },
+      spawn: () => (onLine) => {
+        emit = (event) => onLine(JSON.stringify(event));
+        let done!: (code: number) => void;
+        queueMicrotask(() => emit({ event: "ready", device: "cpu" }));
+        return { write: (line) => { const msg = JSON.parse(line); sent.push(msg); if (msg.cmd === "shutdown") done(0); }, kill: () => done(1), exited: new Promise((resolve) => (done = resolve)) };
+      },
+    });
+    await jarvis.apply();
+    await until(() => jarvis.state === "listening");
+    expect(jarvis.stopSpeaking()).toBe(false);
+    const agent = jarvis.agentSpeak("A long story", "en").then(() => "said", (err) => (err as Error).message);
+    emit({ event: "speaking", text: "A long story" });
+    expect(jarvis.status().speaking).toBe(true);
+    expect(jarvis.stopSpeaking()).toBe(true);
+    expect(sent.at(-1)).toEqual({ cmd: "stop_speaking" });
+    emit({ event: "interrupted", by: "app", text: "" });
+    emit({ event: "spoken", engine: "piper", id: "a1", stopped: true });
+    expect(await agent).toContain("the user stopped it");
+    expect(jarvis.status()).toMatchObject({ speaking: false, interrupted: { by: "app" }, state: "listening" });
+    // A "stop" that comes just too late is not a command to stop something else.
+    emit({ event: "final", text: "Спри!", lang: "bg", ms: 1, audio_ms: 400 });
+    await Bun.sleep(20);
+    expect(asked).toBe(0);
+    await jarvis.stop();
   });
 });
 
