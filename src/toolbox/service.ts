@@ -59,6 +59,7 @@ export class Toolbox {
   private services = new Map<string, unknown>();
   private taskEnders: Array<(key: string, taskId: string) => void> = [];
   private stoppers: Array<() => void> = [];
+  private waiters: Array<(taskId: string) => Wait[]> = [];
   private freezers: Array<(frozen: boolean, reason: string) => void> = [];
   /** Set by the kill switch: nothing but looking is allowed until the user lets agents go on. */
   frozen: { since: number; reason: string } | undefined;
@@ -113,6 +114,11 @@ export class Toolbox {
   /** Runs when the daemon stops. */
   onShutdown(fn: () => void): void {
     this.stoppers.push(fn);
+  }
+
+  /** What an area has running for a task, shown on the map as things the task waits on. */
+  onWaits(fn: (taskId: string) => Wait[]): void {
+    this.waiters.push(fn);
   }
 
   /** Runs when the kill switch is pressed (true) or released (false): stop moving, typing, running. */
@@ -246,7 +252,7 @@ export class Toolbox {
   }
 
   waitsFor(taskId: string): Wait[] {
-    return this.serve.waitsFor(taskId);
+    return [...this.serve.waitsFor(taskId), ...this.waiters.flatMap((fn) => fn(taskId))];
   }
 
   shutdown(): void {
