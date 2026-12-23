@@ -6,6 +6,7 @@
 import { lstatSync, readlinkSync } from "node:fs";
 import { join } from "node:path";
 import { guard, guardTree, release } from "../../procguard";
+import { processStartTime } from "../../procs";
 import { ToolError } from "../outputs";
 
 /** Reads {i, s, a} lines (a number, a script, its input) and answers {i, r} or {i, e}. Input is plain ASCII, so the console's code page does not matter. */
@@ -117,6 +118,8 @@ export class Shell {
   private async take(): Promise<Helper> {
     for (;;) {
       if (this.closed) throw new Error("The system tools are shutting down.");
+      // One that ended since its last answer may not have closed its pipe yet; it must not get the question.
+      for (const helper of this.helpers.filter((entry) => !entry.busy && processStartTime(entry.child.pid) === null)) this.drop(helper, new Error("ended"));
       const free = this.helpers.find((helper) => !helper.busy && !helper.dead) ?? (this.helpers.length < MAX_HELPERS ? this.start() : undefined);
       if (free) {
         free.busy = true;

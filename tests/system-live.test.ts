@@ -57,7 +57,7 @@ here("the PowerShell helper", () => {
     expect(shell.size).toBeLessThanOrEqual(3);
     const killed = shell.pids[0]!;
     process.kill(killed, "SIGKILL");
-    await Bun.sleep(200);
+    for (let round = 0; round < 50 && alive(killed); round++) await Bun.sleep(20);
     expect(await shell.run<number>("param($a) 7")).toBe(7);
     expect(shell.pids).not.toContain(killed);
   }, 40_000);
