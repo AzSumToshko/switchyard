@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Switchyard</title>
+<style>
+  :root { color-scheme: light dark; --line: light-dark(#d9d9e0, #3a3a42); --dim: light-dark(#60606c, #a5a5b2); --accent: light-dark(#4f46e5, #8b85ff); }
+  body { width: 300px; margin: 0; padding: 14px; box-sizing: border-box; font: 13px/19px "Segoe UI", system-ui, sans-serif; background: light-dark(#fff, #1c1c21); color: light-dark(#1b1b20, #ececf1); }
+  h1 { font-size: 14px; margin: 0 0 2px; }
+  p { margin: 0 0 10px; color: var(--dim); }
+  button, input { font: inherit; width: 100%; box-sizing: border-box; padding: 7px 10px; border-radius: 7px; border: 1px solid var(--line); background: transparent; color: inherit; margin-bottom: 6px; }
+  button { cursor: pointer; text-align: left; }
+  button:hover { border-color: var(--accent); }
+  button.main { background: var(--accent); border-color: var(--accent); color: light-dark(#fff, #121217); font-weight: 600; }
+  button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .error { color: light-dark(#b42318, #ff9a8f); }
+  footer { border-top: 1px solid var(--line); margin-top: 8px; padding-top: 10px; }
+</style>
+<body>
+  <main id="main" aria-live="polite"></main>
+  <script src="popup.js"></script>
+</body>
+</html>

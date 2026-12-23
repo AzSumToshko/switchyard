@@ -87,6 +87,10 @@ Tools for agents (a browser of their own, dev servers, requests, questions to yo
   switchyard tools install [claude] [codex] [cursor] [zed]
                                     Register it with those programs (all that are set up here, when none is named)
   switchyard tools remove [...]     Take it out again
+  switchyard tools browser [edge|chrome]
+                                    Connect your own browser, so an agent can work in tabs there: the steps and the
+                                    pairing code. With a name, opens that browser and the extension's folder too.
+  switchyard tools browser new-code Make a new pairing code; browsers paired with the old one are disconnected
   switchyard tools playwright       What replaces each Playwright MCP tool, and how to turn that server off
   switchyard tools mcp              Run the tools server (started by agents, not by hand)  [--only browser|toolbox]
 
@@ -206,8 +210,27 @@ switch (command) {
     // These change other programs' settings, so a flag they do not know (a --dry-run, say) stops them.
     const unknown = [...flags.keys()].filter((name) => name !== "json");
     if (unknown.length) {
-      console.error(`"switchyard tools" takes no --${unknown[0]}. Usage: switchyard tools status | install [claude] [codex] [cursor] [zed] | remove [...] | playwright | mcp`);
+      console.error(`"switchyard tools" takes no --${unknown[0]}. Usage: switchyard tools status | install [claude] [codex] [cursor] [zed] | remove [...] | browser [edge|chrome|new-code] | playwright | mcp`);
       process.exit(EXIT.usage);
+    }
+    if (sub === "browser") {
+      const { connect } = await import("./client");
+      const daemon = await connect();
+      const what = words[1];
+      if (what && !["edge", "chrome", "new-code"].includes(what)) {
+        console.error("Usage: switchyard tools browser [edge | chrome | new-code]");
+        process.exit(EXIT.usage);
+      }
+      if (what === "new-code") await daemon.newBrowserCode();
+      else if (what) await daemon.openBrowserExtension(what);
+      const info = await daemon.browserExtension();
+      if (json) console.log(JSON.stringify(info, null, 2));
+      else {
+        console.log(info.connected.length ? `Connected now: ${info.connected.map((one) => one.browser).join(", ")}` : "No browser of yours is connected yet.");
+        for (const browser of info.browsers) if (!what || what === "new-code" || browser.name === what) console.log(`\n${browser.name === "edge" ? "Edge" : "Chrome"}:\n${browser.steps.map((step, index) => `  ${index + 1}. ${step}`).join("\n")}`);
+        console.log(`\nPairing code (keep it to yourself): ${info.code}`);
+      }
+      break;
     }
     const { PLAYWRIGHT_MAP, ToolsetupError, toolsetup } = await import("./toolbox/install");
     const { selfCommand } = await import("./self");
@@ -233,7 +256,7 @@ switch (command) {
         console.log("\nSwitchyard never turns Playwright's server off for you. Where it is registered:");
         show(toolsetup.status(server).filter((target) => target.playwright));
       } else {
-        console.error("Usage: switchyard tools status | install [claude] [codex] [cursor] [zed] | remove [...] | playwright | mcp");
+        console.error("Usage: switchyard tools status | install [claude] [codex] [cursor] [zed] | remove [...] | browser [edge|chrome|new-code] | playwright | mcp");
         process.exit(EXIT.usage);
       }
     } catch (err) {

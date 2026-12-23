@@ -1,0 +1,50 @@
+// What the extension's button shows: pairing with Switchyard once, then sharing the tab in front.
+"use strict";
+
+const main = document.getElementById("main");
+const make = (tag, text, props) => Object.assign(document.createElement(tag), text === undefined ? {} : { textContent: text }, props || {});
+let tab;
+let error = "";
+
+async function ask(message) {
+  const answer = await chrome.runtime.sendMessage({ tab, ...message });
+  if (answer && answer.error) throw new Error(answer.error);
+  return answer && answer.result;
+}
+
+const act = (message) => async () => {
+  error = "";
+  try { await ask(message()); } catch (err) { error = err.message; }
+  await draw();
+};
+const button = (text, message, main) => make("button", text, { onclick: act(message), className: main ? "main" : "" });
+
+async function draw() {
+  const now = await ask({ do: "status" });
+  const out = [];
+  if (!now.paired) {
+    const code = make("input", undefined, { placeholder: "Pairing code", ariaLabel: "Pairing code", autocomplete: "off", spellcheck: false });
+    const pair = button("Pair", () => ({ do: "pair", code: code.value }), true);
+    code.onkeydown = (event) => { if (event.key === "Enter") pair.click(); };
+    out.push(make("h1", "Pair with Switchyard"), make("p", "Paste the code that \"switchyard tools browser\" prints in a terminal."), code, pair);
+  } else if (now.blocked) {
+    out.push(make("h1", "Agents are kept out"), make("p", "You ended their access to this browser. They cannot open or use a tab here until you let them in."), button("Let agents in again", () => ({ do: "allow" }), true));
+  } else {
+    if (now.tab) {
+      out.push(make("h1", now.tab.how === "opened" ? `${now.tab.label} opened this tab` : `Shared with ${now.tab.label}`), make("p", "The agent can read this page, click and type in it."), button(now.tab.how === "opened" ? "Take this tab back" : "Stop sharing this tab", () => ({ do: "unshare" }), true));
+    } else {
+      out.push(make("h1", "Share this tab with an agent"), make("p", "It will be able to read this page and act in it as you, signed in as you are. It sees no other tab."));
+      for (const agent of now.agents) out.push(button(agent.label, () => ({ do: "share", agent: agent.key }), now.agents.length === 1));
+      if (!now.agents.length) out.push(button("Share with the next agent that asks", () => ({ do: "share" }), true));
+    }
+    const foot = make("footer");
+    foot.append(make("p", now.state === "on" ? `Connected to Switchyard. ${now.count} tab${now.count === 1 ? "" : "s"} with agents.` : "Switchyard is not running, or not reachable yet."));
+    if (now.count) foot.append(button("Stop all agents in this browser", () => ({ do: "stop" })));
+    foot.append(button("Unpair", () => ({ do: "unpair" })));
+    out.push(foot);
+  }
+  if (error || now.problem) out.push(make("p", error || now.problem, { className: "error", role: "alert" }));
+  main.replaceChildren(...out);
+}
+
+chrome.tabs.query({ active: true, currentWindow: true }).then(([front]) => { tab = front && front.id; return draw(); });

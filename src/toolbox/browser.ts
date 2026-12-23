@@ -2,6 +2,10 @@
 // for every caller, with its own tabs, cookies and storage. One agent cannot see, steer or close
 // what another has open, which a browser shared by every session could not promise.
 //
+// A caller can also be let into the user's own browser (browser-attach.ts, browser-user.ts): the
+// same tools then work on the tabs it opened there or was given. Handing a tab to the user, downloads,
+// the live view and recorded scripts are in files of their own beside this one (browser-*.ts).
+//
 // The service lives in the daemon. The MCP process an agent talks to is only a messenger, so a
 // caller's pages stay open between its calls however that process comes and goes.
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -11,7 +15,13 @@ import AXE from "axe-core/axe.min.js" with { type: "text" };
 import { HOME } from "../config";
 import { inside } from "../shots";
 import { readJson, writeJson } from "../store";
-import { Cdp, CdpError, launchBrowser, type BrowserProcess } from "./cdp";
+import { Attachments } from "./browser-attach";
+import { Downloads } from "./browser-downloads";
+import { Handoffs, type AskFlow } from "./browser-handoff";
+import { Live, type LiveFrame } from "./browser-live";
+import { Scripts, type Step, type StepTarget } from "./browser-scripts";
+import { UserBrowsers, type UserLink } from "./browser-user";
+import { CdpError, launchBrowser, type BrowserProcess } from "./cdp";
 import HELPER from "./helper.js.txt";
 import PAGE_SCRIPT from "./page.js.txt";
 import { ToolError, callerDir, outputPath, saveCopy, safeKey, slug, type Caller, type ToolImage, type ToolResult } from "./outputs";
@@ -35,7 +45,7 @@ export const VIEWPORTS: Record<string, { width: number; height: number; mobile: 
 /** Latency in ms, download and upload in bytes per second. */
 const NETWORKS: Record<string, [number, number, number]> = { "slow-3g": [400, 50_000, 50_000], "fast-3g": [150, 200_000, 90_000], "4g": [40, 1_100_000, 400_000] };
 
-interface ConsoleEntry {
+export interface ConsoleEntry {
   at: number;
   level: "error" | "warning" | "info" | "log" | "debug";
   text: string;
@@ -43,7 +53,7 @@ interface ConsoleEntry {
   count: number;
 }
 
-interface NetRequest {
+export interface NetRequest {
   id: string;
   n: number;
   method: string;
@@ -60,7 +70,7 @@ interface NetRequest {
   told?: boolean;
 }
 
-interface Recording {
+export interface Recording {
   dir: string;
   startedAt: number;
   frames: { file: string; at: number }[];
@@ -69,7 +79,7 @@ interface Recording {
   name: string;
 }
 
-interface Tab {
+export interface Tab {
   id: string;
   targetId: string;
   sessionId: string;
@@ -91,16 +101,33 @@ interface Tab {
   navigatedAt: number;
   crashed?: boolean;
   dialog?: { type: string; message: string; defaultPrompt?: string };
-  viewport: { width: number; height: number; mobile: boolean; scale: number };
+  /** `native`: the size the user's own window has, which is measured and never set. */
+  viewport: { width: number; height: number; mobile: boolean; scale: number; native?: boolean };
   media: { scheme?: string; motion?: string; media?: string };
   recording?: Recording;
   requestCount: number;
+  /** People looking on (browser-live.ts), and whether the browser is sending frames for them or a recording. */
+  viewers: Set<(frame: LiveFrame) => void>;
+  casting?: boolean;
+  /** The user is clicking or typing in this tab, until then at least. Agents wait. */
+  userUntil?: number;
+  /** The tab is with the user (browser_handoff): that handoff's id. */
+  handoff?: string;
 }
 
-interface Session {
+export interface Session {
+  /** The caller's key; for its session in the user's browser, that and "@user". */
   key: string;
   caller: Caller;
   proc: Proc;
+  /** "own": a private browser. "user": tabs in the browser the user is signed in to. */
+  mode: "own" | "user";
+  /** Values put into the page for the caller that it must never read back (fillSecret). */
+  secrets: string[];
+  /** What it did that worked, for browser_script. */
+  steps: { tab: string; step: Step }[];
+  /** The browser it says it is, when a handoff's window has to be matched. */
+  userAgent?: string;
   /** Its own context in the shared browser. A named profile uses that browser's own. */
   contextId?: string;
   profile?: string;
@@ -122,12 +149,14 @@ interface Session {
   lastAction?: string;
 }
 
-interface Proc {
+export interface Proc {
   key: string;
   browser: BrowserProcess;
   byCdpSession: Map<string, { session: Session; tab: Tab }>;
   sessions: Set<Session>;
   off: () => void;
+  /** Set when this is the user's own browser. */
+  link?: UserLink;
 }
 
 /** What is kept about a caller's browser on disk, so a restart of Switchyard can put its tabs back. */
@@ -149,6 +178,8 @@ export interface BrowserView {
   startedAt: number;
   lastAction?: string;
   recording: boolean;
+  /** "user": it works in the user's own signed-in browser. */
+  where: "own" | "user";
   tabs: { id: string; url: string; title: string; active: boolean }[];
 }
 
@@ -160,10 +191,10 @@ const KEYS: Record<string, { code: string; vk: number; text?: string }> = {
 const KEY_ALIASES: Record<string, string> = { esc: "Escape", return: "Enter", space: " ", spacebar: " ", up: "ArrowUp", down: "ArrowDown", left: "ArrowLeft", right: "ArrowRight", del: "Delete", pgup: "PageUp", pgdn: "PageDown", ctrl: "Control", cmd: "Meta", command: "Meta", option: "Alt", win: "Meta" };
 const MODIFIERS: Record<string, { bit: number; vk: number; code: string }> = { Alt: { bit: 1, vk: 18, code: "AltLeft" }, Control: { bit: 2, vk: 17, code: "ControlLeft" }, Meta: { bit: 4, vk: 91, code: "MetaLeft" }, Shift: { bit: 8, vk: 16, code: "ShiftLeft" } };
 
-const short = (text: string, max: number) => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
-const oneLine = (text: string, max = 200) => short(text.replace(/\s+/g, " ").trim(), max);
-const ago = (ms: number) => (ms < 1000 ? `${Math.round(ms)}ms` : ms < 60_000 ? `${(ms / 1000).toFixed(1)}s` : `${Math.round(ms / 60_000)}m`);
-const kb = (bytes: number) => (bytes < 1024 ? `${bytes} B` : bytes < 1_048_576 ? `${(bytes / 1024).toFixed(bytes < 10_240 ? 1 : 0)} KB` : `${(bytes / 1_048_576).toFixed(1)} MB`);
+export const short = (text: string, max: number) => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
+export const oneLine = (text: string, max = 200) => short(text.replace(/\s+/g, " ").trim(), max);
+export const ago = (ms: number) => (ms < 1000 ? `${Math.round(ms)}ms` : ms < 60_000 ? `${(ms / 1000).toFixed(1)}s` : `${Math.round(ms / 60_000)}m`);
+export const kb = (bytes: number) => (bytes < 1024 ? `${bytes} B` : bytes < 1_048_576 ? `${(bytes / 1024).toFixed(bytes < 10_240 ? 1 : 0)} KB` : `${(bytes / 1_048_576).toFixed(1)} MB`);
 
 /** A console argument as the page would print it, short. */
 function printArg(arg: any): string {
@@ -198,18 +229,38 @@ export interface BrowserHooks {
   /** Adds a picture to a task's report. Never throws. */
   attach?: (taskId: string, path: string, caption: string, folder: string) => string | undefined;
   log?: (message: string) => void;
+  /** Puts a question to the user and waits for the answer (the toolbox's own ask flow). */
+  asks?: AskFlow;
+  /** The secrets broker's redactor, which marks a value by the secret's name; what it misses is shown as dots. */
+  redact?: (text: string) => string;
 }
 
 /** The element went away between being found and being acted on. */
 class GoneError extends ToolError {}
 
 export class BrowserService {
+  // What is not marked private is for the browser-*.ts files beside this one, not for callers.
   private procs = new Map<string, Proc>();
   private starting = new Map<string, Promise<Proc>>();
-  private sessions = new Map<string, Session>();
+  readonly sessions = new Map<string, Session>();
   private sweep: ReturnType<typeof setInterval>;
+  /** The kill switch: nothing is clicked or typed while it is on. */
+  frozen = false;
+  /** The user's own browsers that are connected through the extension. */
+  readonly user: UserBrowsers;
+  readonly attached: Attachments;
+  readonly handoffs: Handoffs;
+  readonly downloads: Downloads;
+  readonly live: Live;
+  readonly scripts: Scripts;
 
-  constructor(private hooks: BrowserHooks = {}) {
+  constructor(readonly hooks: BrowserHooks = {}) {
+    this.attached = new Attachments(this);
+    this.user = new UserBrowsers({ log: hooks.log, onShared: (link, tab, owner) => this.attached.shared(link, tab, owner) });
+    this.handoffs = new Handoffs(this, hooks.asks);
+    this.downloads = new Downloads(this);
+    this.live = new Live(this);
+    this.scripts = new Scripts(this);
     this.sweep = setInterval(() => this.closeIdle(), 60_000);
     // The shared browser's profile holds nothing worth keeping; one left by an earlier run is removed.
     try {
@@ -249,6 +300,7 @@ export class BrowserService {
     if (this.procs.get(proc.key) === proc) this.procs.delete(proc.key);
     for (const session of proc.sessions) {
       this.sessions.delete(session.key);
+      this.downloads.end(session);
       clearTimeout(session.saveTimer);
       clearTimeout(session.closeTimer);
     }
@@ -258,8 +310,27 @@ export class BrowserService {
 
   private statePath = (caller: Pick<Caller, "key">) => join(callerDir(caller), "browser.json");
 
-  /** The caller's browser, started (and its earlier tabs put back) when it has none. */
-  private async session(caller: Caller, profile?: string): Promise<Session> {
+  /** The browser a caller works in now, if it has one open: its place in the user's browser, or its own. */
+  current(key: string): Session | undefined {
+    return this.sessions.get(this.attached.keyOf(key));
+  }
+
+  async session(caller: Caller, profile?: string): Promise<Session> {
+    const user = this.attached.session(caller);
+    if (!user) return this.ownSession(caller, profile);
+    if (profile) throw new ToolError("You are working in the user's own browser, which has the user's profile. Go back to your private browser first (browser_detach), then open with a profile.");
+    return user;
+  }
+
+  makeSession(caller: Caller, proc: Proc, extra: Partial<Session> = {}): Session {
+    return {
+      key: caller.key, caller, proc, mode: "own", secrets: [], steps: [], tabs: [], nextTab: 1, dir: callerDir(caller), lastAt: Date.now(), startedAt: Date.now(),
+      dialogs: "accept", notes: [], baselines: new Map(), queue: Promise.resolve(), ...extra,
+    };
+  }
+
+  /** The caller's private browser, started (and its earlier tabs put back) when it has none. */
+  async ownSession(caller: Caller, profile?: string): Promise<Session> {
     const have = this.sessions.get(caller.key);
     if (have) {
       have.caller = caller;
@@ -276,13 +347,9 @@ export class BrowserService {
     const proc = named ? await this.proc(`profile:${named}`, join(BROWSER_DIR, "profiles", named)) : await this.proc("shared", join(BROWSER_DIR, `run-${process.pid}`));
     const raced = this.sessions.get(caller.key);
     if (raced) return raced;
-    const session: Session = {
-      key: caller.key, caller, proc, profile: named, tabs: [], nextTab: 1, dir: callerDir(caller), lastAt: Date.now(), startedAt: Date.now(),
-      dialogs: "accept", notes: [], baselines: new Map(), queue: Promise.resolve(),
-    };
+    const session = this.makeSession(caller, proc, { profile: named });
     if (!named) session.contextId = (await proc.browser.cdp.send<{ browserContextId: string }>("Target.createBrowserContext", { disposeOnDetach: false })).browserContextId;
-    const downloads = join(session.dir, "downloads");
-    await proc.browser.cdp.send("Browser.setDownloadBehavior", { behavior: "allow", downloadPath: downloads, eventsEnabled: true, ...(session.contextId ? { browserContextId: session.contextId } : {}) }).catch(() => {});
+    await this.downloads.prepare(session);
     this.sessions.set(caller.key, session);
     proc.sessions.add(session);
     if (recent?.tabs.length) {
@@ -303,19 +370,96 @@ export class BrowserService {
   }
 
   /** Runs one call at a time for a caller: two calls sent together must not interleave their clicks. */
-  private run<T>(caller: Caller, work: (session: Session) => Promise<T>, profile?: string): Promise<T> {
+  run<T>(caller: Caller, work: (session: Session) => Promise<T>, profile?: string): Promise<T> {
     return this.session(caller, profile).then((session) => {
       const next = session.queue.then(() => work(session), () => work(session));
       session.queue = next.catch(() => {});
-      return next.finally(() => {
+      const clean = next.then((result) => this.scrubResult(session, result), (err) => {
+        if (session.secrets.length && err instanceof Error) err.message = this.scrub(session, err.message);
+        throw err;
+      });
+      return clean.finally(() => {
         session.lastAt = Date.now();
         this.saveSoon(session);
       });
     });
   }
 
+  // ---- values an agent may use and not see ----
+
+  /** A text with every value fillSecret put into a page taken out, also where it was cut short or encoded. */
+  scrub(session: Session, text: string): string {
+    if (!session.secrets.length) return text;
+    if (this.hooks.redact) text = this.hooks.redact(text);
+    for (const secret of session.secrets) {
+      for (const form of new Set([secret, encodeURIComponent(secret), JSON.stringify(secret).slice(1, -1)])) if (form.length >= 4 || form === text) text = text.split(form).join("•••");
+      if (text.endsWith("…")) {
+        // Cut in the middle of the value: its beginning is still there.
+        for (let length = Math.min(secret.length, text.length - 1); length >= 4; length--) {
+          if (!text.endsWith(`${secret.slice(0, length)}…`)) continue;
+          text = `${text.slice(0, text.length - 1 - length)}•••…`;
+          break;
+        }
+      }
+    }
+    return text;
+  }
+
+  /**
+   * From here on `value` is taken out of everything this caller's browser answers and writes down:
+   * answers, the files it writes (response bodies, long eval results, reports), the app's view and
+   * saved scripts. The toolbox's own redactor cleans answers; the files are this one's to clean.
+   */
+  hideValue(caller: Caller, value: string): void {
+    for (const session of [this.sessions.get(caller.key), this.current(caller.key)]) if (session && value && !session.secrets.includes(value)) session.secrets = [...session.secrets, value].slice(-50);
+  }
+
+  private scrubResult<T>(session: Session, result: T): T {
+    if (!session.secrets.length || typeof (result as any)?.text !== "string") return result;
+    const answer = result as unknown as ToolResult;
+    return { ...answer, text: this.scrub(session, answer.text), images: answer.images?.map((image) => ({ ...image, caption: image.caption && this.scrub(session, image.caption) })) } as T;
+  }
+
+  // ---- sharing a tab with the user ----
+
+  userActive(tab: Tab): boolean {
+    return (tab.userUntil ?? 0) > Date.now();
+  }
+
+  /** Before an agent changes anything in a tab: waits while the user is using it, and refuses when it is not the agent's turn. */
+  async yieldTab(session: Session, tab: Tab, maxMs = 30_000): Promise<void> {
+    this.mayAct(tab);
+    if (!this.userActive(tab)) return;
+    const since = Date.now();
+    while (this.userActive(tab)) {
+      if (Date.now() - since > maxMs) throw new ToolError(`The user is using this tab (${tab.id}) right now. Nothing was done. Try again in a moment, or work in another tab.`);
+      await Bun.sleep(150);
+      this.mayAct(tab);
+      if (!session.tabs.includes(tab)) throw new ToolError(`The user closed tab ${tab.id}.`);
+    }
+    session.notes.push(`Waited ${ago(Date.now() - since)}: the user was using this tab. The page may not be as you left it.`);
+  }
+
+  private mayAct(tab: Tab): void {
+    if (this.frozen) throw new ToolError("The user stopped all agents. Nothing is clicked or typed until they let you go on.");
+    if (tab.handoff) throw new ToolError(`Tab ${tab.id} is with the user (handoff ${tab.handoff}). Wait for them with browser_handoff and that id, or work in another tab.`);
+  }
+
+  /** In the middle of an action: the user took the tab over, or stopped everything. */
+  private mustStop(tab: Tab): void {
+    this.mayAct(tab);
+    if (this.userActive(tab)) throw new ToolError(`The user started using this tab (${tab.id}) in the middle of this, so it was not finished. Take a new snapshot before you go on.`);
+  }
+
+  /** Notes something that worked, so that browser_script can do it again. */
+  remember(session: Session, tab: Tab, step: Step): void {
+    session.steps.push({ tab: tab.id, step });
+    if (session.steps.length > 300) session.steps.splice(0, session.steps.length - 300);
+  }
+
   private saveSoon(session: Session): void {
-    if (session.saveTimer) return;
+    // What is open in the user's browser is theirs to keep, not ours to write down.
+    if (session.saveTimer || session.mode === "user") return;
     session.saveTimer = setTimeout(() => {
       session.saveTimer = undefined;
       void this.save(session);
@@ -336,22 +480,25 @@ export class BrowserService {
     }
   }
 
-  private async newTab(session: Session, url = "about:blank", viewport?: Tab["viewport"]): Promise<Tab> {
+  async newTab(session: Session, url = "about:blank", viewport?: Tab["viewport"]): Promise<Tab> {
     if (session.tabs.length >= MAX_TABS) throw new ToolError(`You have ${MAX_TABS} tabs open, which is the most one caller may have. Close some with browser_tabs.`);
-    const { targetId } = await session.proc.browser.cdp.send<{ targetId: string }>("Target.createTarget", { url: "about:blank", ...(session.contextId ? { browserContextId: session.contextId } : {}), newWindow: true });
+    const targetId = session.proc.link
+      ? await this.attached.openTab(session)
+      : (await session.proc.browser.cdp.send<{ targetId: string }>("Target.createTarget", { url: "about:blank", ...(session.contextId ? { browserContextId: session.contextId } : {}), newWindow: true })).targetId;
     const tab = await this.attach(session, targetId, viewport);
     if (url !== "about:blank") await this.navigate(session, tab, url, "load", 20_000).catch((err) => session.notes.push((err as Error).message));
     return tab;
   }
 
-  private async attach(session: Session, targetId: string, viewport?: Tab["viewport"], helper = false): Promise<Tab> {
+  async attach(session: Session, targetId: string, viewport?: Tab["viewport"], helper = false): Promise<Tab> {
     const cdp = session.proc.browser.cdp;
     const { sessionId } = await cdp.send<{ sessionId: string }>("Target.attachToTarget", { targetId, flatten: true });
     const tab: Tab = {
       id: helper ? "helper" : `t${session.nextTab++}`, targetId, sessionId, frameId: targetId, url: "about:blank", title: "", refCounter: 0,
       console: [], consoleTold: 0, requests: [], byId: new Map(), inflight: new Map(), loading: false, loadedAt: 0, navigatedAt: 0,
-      viewport: viewport ?? { ...VIEWPORTS.desktop!, scale: 1 }, media: {}, requestCount: 0,
+      viewport: viewport ?? { ...VIEWPORTS.desktop!, scale: 1 }, media: {}, requestCount: 0, viewers: new Set(),
     };
+    if (session.mode === "user") tab.viewport = { ...tab.viewport, native: true };
     session.proc.byCdpSession.set(sessionId, { session, tab });
     if (helper) session.helper = tab;
     else {
@@ -368,25 +515,41 @@ export class BrowserService {
       ...(helper ? [] : [cdp.send("Network.enable", { maxPostDataSize: 65_536 }, sessionId), cdp.send("Log.enable", {}, sessionId)]),
     ]);
     await this.applyViewport(session, tab);
+    if (session.userAgent) await cdp.send("Emulation.setUserAgentOverride", { userAgent: session.userAgent }, sessionId).catch(() => {});
     return tab;
   }
 
   private async applyViewport(session: Session, tab: Tab): Promise<void> {
     const cdp = session.proc.browser.cdp;
+    if (tab.viewport.native) {
+      // The user's window has the size the user gave it. The page is only told it is in front, so that
+      // it draws and takes input in a tab the user is not looking at.
+      await cdp.send("Emulation.clearDeviceMetricsOverride", {}, tab.sessionId).catch(() => {});
+      await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: false }, tab.sessionId).catch(() => {});
+      await cdp.send("Emulation.setFocusEmulationEnabled", { enabled: true }, tab.sessionId).catch(() => {});
+      await this.measure(session, tab);
+      return;
+    }
     const { width, height, mobile, scale } = tab.viewport;
     await cdp.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: scale, mobile, screenWidth: width, screenHeight: height }, tab.sessionId);
     await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: mobile }, tab.sessionId).catch(() => {});
   }
 
+  private async measure(session: Session, tab: Tab): Promise<void> {
+    const metrics = await session.proc.browser.cdp.send<any>("Page.getLayoutMetrics", {}, tab.sessionId).catch(() => undefined);
+    const view = metrics?.cssLayoutViewport ?? {};
+    if (view.clientWidth > 0 && view.clientHeight > 0) tab.viewport = { ...tab.viewport, width: view.clientWidth, height: view.clientHeight };
+  }
+
   // ---- what the browser tells us ----
 
-  private onEvent(proc: Proc, method: string, params: any, sessionId?: string): void {
+  onEvent(proc: Proc, method: string, params: any, sessionId?: string): void {
     if (!sessionId) {
       if (method === "Target.targetCreated") this.adopt(proc, params.targetInfo);
-      else if (method === "Target.targetDestroyed" || method === "Target.targetCrashed") this.targetGone(proc, params.targetId, method.endsWith("Crashed"));
+      else if (method === "Target.targetDestroyed" || method === "Target.targetCrashed") this.targetGone(proc, params.targetId, method.endsWith("Crashed"), params.byUser);
       else if (method === "Target.targetInfoChanged") {
         for (const { tab } of proc.byCdpSession.values()) if (tab.targetId === params.targetInfo?.targetId) tab.title = params.targetInfo.title ?? tab.title;
-      } else if (method === "Browser.downloadWillBegin" || method === "Browser.downloadProgress") this.onDownload(proc, method, params);
+      } else if (method === "Browser.downloadWillBegin" || method === "Browser.downloadProgress") this.downloads.onEvent(proc, method, params);
       return;
     }
     const owner = proc.byCdpSession.get(sessionId);
@@ -539,6 +702,7 @@ export class BrowserService {
 
   private onFrame(session: Session, tab: Tab, params: any): void {
     void session.proc.browser.cdp.send("Page.screencastFrameAck", { sessionId: params.sessionId }, tab.sessionId).catch(() => {});
+    for (const viewer of tab.viewers) viewer({ data: params.data, width: params.metadata?.deviceWidth ?? tab.viewport.width, height: params.metadata?.deviceHeight ?? tab.viewport.height });
     const recording = tab.recording;
     if (!recording) return;
     if (recording.frames.length >= MAX_FRAMES) {
@@ -554,18 +718,20 @@ export class BrowserService {
     }
   }
 
-  private downloads = new Map<string, { session?: Session; name: string }>();
+  /** The browser sends a frame whenever the page is drawn, while a recording or a viewer wants them. */
+  async cast(session: Session, tab: Tab, options: { maxSide: number; every: number }): Promise<void> {
+    if (tab.casting) return;
+    tab.casting = true;
+    await session.proc.browser.cdp.send("Page.startScreencast", { format: "jpeg", quality: 60, maxWidth: options.maxSide, maxHeight: options.maxSide, everyNthFrame: options.every }, tab.sessionId).catch((err) => {
+      tab.casting = false;
+      throw err;
+    });
+  }
 
-  private onDownload(proc: Proc, method: string, params: any): void {
-    if (method === "Browser.downloadWillBegin") {
-      const session = [...proc.sessions].find((candidate) => candidate.tabs.some((tab) => tab.frameId === params.frameId)) ?? [...proc.sessions].at(-1);
-      this.downloads.set(params.guid, { session, name: params.suggestedFilename });
-      return;
-    }
-    const known = this.downloads.get(params.guid);
-    if (!known || params.state === "inProgress") return;
-    this.downloads.delete(params.guid);
-    if (known.session) known.session.notes.push(params.state === "completed" ? `Downloaded "${known.name}" to ${join(known.session.dir, "downloads", known.name)} (${kb(params.totalBytes ?? 0)}).` : `The download of "${known.name}" was cancelled.`);
+  async uncast(session: Session, tab: Tab): Promise<void> {
+    if (!tab.casting || tab.recording || tab.viewers.size) return;
+    tab.casting = false;
+    await session.proc.browser.cdp.send("Page.stopScreencast", {}, tab.sessionId).catch(() => {});
   }
 
   /** A tab the page opened by itself (a link in a new tab, window.open) joins the tabs of whoever opened it. */
@@ -586,7 +752,7 @@ export class BrowserService {
     }, 150);
   }
 
-  private targetGone(proc: Proc, targetId: string, crashed: boolean): void {
+  targetGone(proc: Proc, targetId: string, crashed: boolean, byUser = false): void {
     for (const [cdpSession, { session, tab }] of proc.byCdpSession) {
       if (tab.targetId !== targetId) continue;
       proc.byCdpSession.delete(cdpSession);
@@ -597,14 +763,14 @@ export class BrowserService {
       session.tabs = session.tabs.filter((other) => other !== tab);
       if (session.active === tab) {
         session.active = session.tabs.at(-1);
-        if (this.sessions.has(session.key)) session.notes.push(crashed ? `Tab ${tab.id} crashed.` : `Tab ${tab.id} was closed${session.active ? `; you are now in ${session.active.id} (${oneLine(session.active.url, 80)})` : ""}.`);
+        if (this.sessions.has(session.key)) session.notes.push(crashed ? `Tab ${tab.id} crashed.` : `${byUser ? `The user took tab ${tab.id} back` : `Tab ${tab.id} was closed`}${session.active ? `; you are now in ${session.active.id} (${oneLine(session.active.url, 80)})` : ""}.`);
       }
     }
   }
 
   // ---- running things in the page ----
 
-  private async world(session: Session, tab: Tab): Promise<number> {
+  async world(session: Session, tab: Tab): Promise<number> {
     if (tab.world) return tab.world;
     const cdp = session.proc.browser.cdp;
     const { executionContextId } = await cdp.send<{ executionContextId: number }>("Page.createIsolatedWorld", { frameId: tab.frameId, worldName: "switchyard" }, tab.sessionId);
@@ -615,7 +781,7 @@ export class BrowserService {
   }
 
   /** Calls one of the page script's functions. A page that navigates in the middle is asked again. */
-  private async sy<T = any>(session: Session, tab: Tab, fn: string, args: unknown[] = [], timeoutMs = 30_000): Promise<T> {
+  async sy<T = any>(session: Session, tab: Tab, fn: string, args: unknown[] = [], timeoutMs = 30_000): Promise<T> {
     this.mustBeFree(tab);
     let lastError: unknown;
     for (let attempt = 0; attempt < 4; attempt++) {
@@ -638,22 +804,28 @@ export class BrowserService {
     throw lastError;
   }
 
-  private mustBeFree(tab: Tab): void {
+  mustBeFree(tab: Tab): void {
     if (tab.crashed) throw new ToolError(`The page in tab ${tab.id} crashed. Open it again with browser_open.`);
     if (tab.dialog) throw new ToolError(`The page is showing a ${tab.dialog.type} "${oneLine(tab.dialog.message, 160)}" and does nothing until it is answered: call browser_dialog with action "accept" or "dismiss".`);
   }
 
-  private async collect(session: Session, tab: Tab, options: { root?: string; text?: boolean } = {}): Promise<PageData> {
+  async collect(session: Session, tab: Tab, options: { root?: string; text?: boolean } = {}): Promise<PageData> {
     const page = await this.sy<PageData>(session, tab, "collect", [{ root: options.root, text: options.text }]);
     tab.refCounter = Math.max(tab.refCounter, page.counter ?? 0);
     tab.url = page.url;
     tab.title = page.title;
+    if (session.secrets.length) {
+      const clean = (text: string | undefined) => text && this.scrub(session, text);
+      page.items = page.items.map((item) => ({ ...item, name: clean(item.name) ?? "", value: clean(item.value), href: clean(item.href), hint: clean(item.hint) }));
+      page.url = this.scrub(session, page.url);
+      page.title = this.scrub(session, page.title);
+    }
     if (!options.root) tab.last = page;
     return page;
   }
 
   /** Waits until the page stops changing and nothing is being fetched, or until `timeoutMs`. */
-  private async quiet(session: Session, tab: Tab, timeoutMs = 3000, quietMs = 160): Promise<void> {
+  async quiet(session: Session, tab: Tab, timeoutMs = 3000, quietMs = 160): Promise<void> {
     const deadline = Date.now() + timeoutMs;
     await Bun.sleep(60);
     while (Date.now() < deadline) {
@@ -671,7 +843,7 @@ export class BrowserService {
     }
   }
 
-  private async waitLoad(tab: Tab, since: number, timeoutMs: number): Promise<boolean> {
+  async waitLoad(tab: Tab, since: number, timeoutMs: number): Promise<boolean> {
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
       if (tab.loadedAt >= since && !tab.loading) return true;
@@ -695,7 +867,7 @@ export class BrowserService {
   }
 
   /** An address as the caller wrote it, as one the browser can open. Files only from the caller's own folders. */
-  private address(caller: Caller, given: string): string {
+  address(caller: Caller, given: string): string {
     const text = given.trim();
     if (/^(https?|about|data|blob):/i.test(text)) return text;
     if (/^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?(\/|$)/i.test(text) || /^[\w-]+(\.[\w-]+)+(:\d+)?(\/|$)/.test(text) && !/\.(html?|svg|pdf)$/i.test(text)) return `http://${text}`;
@@ -716,7 +888,7 @@ export class BrowserService {
     return pathToFileURL(full).href + hash;
   }
 
-  private async navigate(session: Session, tab: Tab, url: string, wait: "load" | "idle" | "none", timeoutMs: number): Promise<string | undefined> {
+  async navigate(session: Session, tab: Tab, url: string, wait: "load" | "idle" | "none", timeoutMs: number): Promise<string | undefined> {
     const cdp = session.proc.browser.cdp;
     const since = Date.now();
     tab.crashed = undefined;
@@ -740,7 +912,7 @@ export class BrowserService {
   // ---- finding and acting on elements ----
 
   /** Finds the element a target names, waiting a little for a page that is still drawing itself. */
-  private async locate(session: Session, tab: Tab, given: string, options: { nth?: number; want?: "field" | "any"; timeoutMs?: number } = {}): Promise<{ item?: Item; point?: [number, number]; page: PageData }> {
+  async locate(session: Session, tab: Tab, given: string, options: { nth?: number; want?: "field" | "any"; timeoutMs?: number } = {}): Promise<{ item?: Item; point?: [number, number]; page: PageData }> {
     const target = parseTarget(given);
     if (target.xy) return { point: target.xy, page: tab.last ?? (await this.collect(session, tab)) };
     const deadline = Date.now() + (options.timeoutMs ?? 3000);
@@ -755,7 +927,7 @@ export class BrowserService {
     }
   }
 
-  private async resolve(session: Session, tab: Tab, page: PageData, target: Target, given: string, options: { nth?: number; want?: "field" | "any" }): Promise<{ item?: Item; error?: string }> {
+  async resolve(session: Session, tab: Tab, page: PageData, target: Target, given: string, options: { nth?: number; want?: "field" | "any" }): Promise<{ item?: Item; error?: string }> {
     if (target.css !== undefined) {
       const result = await this.sy<{ error?: string; total?: number; hidden?: number; items?: Item[]; counter?: number }>(session, tab, "query", [target.css]);
       tab.refCounter = Math.max(tab.refCounter, result.counter ?? 0);
@@ -802,7 +974,7 @@ export class BrowserService {
     }
   }
 
-  private label(item: Item | undefined, point?: [number, number]): string {
+  label(item: Item | undefined, point?: [number, number]): string {
     if (!item) return `the point ${point?.[0]},${point?.[1]}`;
     return isInteractive(item) ? line(item).split(" [")[0]!.split(" = ")[0]! : `${item.ref} ${item.role === "text" ? "text" : item.role} "${short(item.name, 60)}"`;
   }
@@ -814,19 +986,35 @@ export class BrowserService {
     return ready;
   }
 
-  private async mouse(session: Session, tab: Tab, x: number, y: number, options: { button?: "left" | "right" | "middle"; count?: number; modifiers?: number } = {}): Promise<void> {
-    const cdp = session.proc.browser.cdp;
+  /**
+   * Sends one click or key. The browser answers only when the page has dealt with it, and a page that
+   * opens a dialog which is held for the caller deals with nothing until that is answered: then the
+   * dialog is the answer.
+   */
+  private async input(session: Session, tab: Tab, method: string, params: Record<string, unknown>): Promise<void> {
+    let over = false;
+    const sent = session.proc.browser.cdp.send(method, params, tab.sessionId).finally(() => (over = true));
+    sent.catch(() => {}); // told below, unless the dialog came first
+    const held = (async () => {
+      while (!over && !tab.dialog) await Bun.sleep(25);
+    })();
+    await Promise.race([sent, held]);
+    if (!tab.dialog) await sent;
+  }
+
+  async mouse(session: Session, tab: Tab, x: number, y: number, options: { button?: "left" | "right" | "middle"; count?: number; modifiers?: number; byUser?: boolean } = {}): Promise<void> {
+    if (!options.byUser) this.mustStop(tab);
     const button = options.button ?? "left";
     const base = { x, y, modifiers: options.modifiers ?? 0, pointerType: "mouse" };
-    await cdp.send("Input.dispatchMouseEvent", { ...base, type: "mouseMoved" }, tab.sessionId);
+    await this.input(session, tab, "Input.dispatchMouseEvent", { ...base, type: "mouseMoved" });
     for (let click = 1; click <= (options.count ?? 1); click++) {
-      await cdp.send("Input.dispatchMouseEvent", { ...base, type: "mousePressed", button, buttons: button === "left" ? 1 : button === "right" ? 2 : 4, clickCount: click }, tab.sessionId);
-      await cdp.send("Input.dispatchMouseEvent", { ...base, type: "mouseReleased", button, clickCount: click }, tab.sessionId);
+      await this.input(session, tab, "Input.dispatchMouseEvent", { ...base, type: "mousePressed", button, buttons: button === "left" ? 1 : button === "right" ? 2 : 4, clickCount: click });
+      await this.input(session, tab, "Input.dispatchMouseEvent", { ...base, type: "mouseReleased", button, clickCount: click });
     }
   }
 
-  private async key(session: Session, tab: Tab, combo: string): Promise<void> {
-    const cdp = session.proc.browser.cdp;
+  async key(session: Session, tab: Tab, combo: string, byUser = false): Promise<void> {
+    if (!byUser) this.mustStop(tab);
     const parts = combo.split("+").map((part) => part.trim()).filter(Boolean);
     if (combo.endsWith("++") || combo === "+") parts.push("+");
     const names = parts.map((part) => KEY_ALIASES[part.toLowerCase()] ?? (part.length === 1 ? part : part[0]!.toUpperCase() + part.slice(1)));
@@ -837,7 +1025,7 @@ export class BrowserService {
       const modifier = MODIFIERS[name];
       if (!modifier) throw new ToolError(`"${name}" is not a modifier key. Use Control, Shift, Alt or Meta, as in Control+Shift+K.`);
       modifiers |= modifier.bit;
-      await cdp.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: name, code: modifier.code, windowsVirtualKeyCode: modifier.vk, modifiers }, tab.sessionId);
+      await this.input(session, tab, "Input.dispatchKeyEvent", { type: "rawKeyDown", key: name, code: modifier.code, windowsVirtualKeyCode: modifier.vk, modifiers });
     }
     let def = KEYS[main];
     let key = main;
@@ -853,16 +1041,16 @@ export class BrowserService {
     }
     // With Control, Alt or Meta held, a key is a shortcut and types nothing.
     const text = modifiers & 7 ? undefined : def.text;
-    await cdp.send("Input.dispatchKeyEvent", { type: text ? "keyDown" : "rawKeyDown", key, code: def.code, windowsVirtualKeyCode: def.vk, modifiers, ...(text ? { text, unmodifiedText: text } : {}) }, tab.sessionId);
-    await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key, code: def.code, windowsVirtualKeyCode: def.vk, modifiers }, tab.sessionId);
+    await this.input(session, tab, "Input.dispatchKeyEvent", { type: text ? "keyDown" : "rawKeyDown", key, code: def.code, windowsVirtualKeyCode: def.vk, modifiers, ...(text ? { text, unmodifiedText: text } : {}) });
+    await this.input(session, tab, "Input.dispatchKeyEvent", { type: "keyUp", key, code: def.code, windowsVirtualKeyCode: def.vk, modifiers });
     for (const name of names.reverse()) {
       modifiers &= ~MODIFIERS[name]!.bit;
-      await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key: name, code: MODIFIERS[name]!.code, windowsVirtualKeyCode: MODIFIERS[name]!.vk, modifiers }, tab.sessionId);
+      await this.input(session, tab, "Input.dispatchKeyEvent", { type: "keyUp", key: name, code: MODIFIERS[name]!.code, windowsVirtualKeyCode: MODIFIERS[name]!.vk, modifiers });
     }
   }
 
   /** What happened by itself since the caller was last told: errors in the console, failed requests, dialogs, new tabs. */
-  private news(session: Session, tab: Tab | undefined, options: { all?: boolean } = {}): string {
+  news(session: Session, tab: Tab | undefined, options: { all?: boolean } = {}): string {
     const out: string[] = [...session.notes.splice(0)];
     if (tab) {
       const fresh = tab.console.slice(options.all ? 0 : tab.consoleTold).filter((entry) => entry.level === "error");
@@ -889,7 +1077,7 @@ export class BrowserService {
   }
 
   /** The end of every action's answer: what the action changed on the page, and what happened by itself. */
-  private async outcome(session: Session, tab: Tab, done: string, before: PageData | undefined, options: { settleMs?: number; snapshot?: boolean } = {}): Promise<ToolResult> {
+  async outcome(session: Session, tab: Tab, done: string, before: PageData | undefined, options: { settleMs?: number; snapshot?: boolean } = {}): Promise<ToolResult> {
     session.lastAction = done;
     tab.recording?.steps.push({ at: Date.now(), text: done });
     // The page the action was done in may have been replaced by one it opened.
@@ -910,7 +1098,7 @@ export class BrowserService {
     return { text: parts.join("\n") };
   }
 
-  private tab(session: Session, id?: string): Tab {
+  tab(session: Session, id?: string): Tab {
     const tab = id ? session.tabs.find((candidate) => candidate.id === id) : session.active;
     if (!tab) throw new ToolError(id ? `You have no tab ${id}. Your tabs: ${session.tabs.map((one) => one.id).join(", ") || "none"}.` : "No page is open yet. Open one with browser_open.");
     return tab;
@@ -926,6 +1114,7 @@ export class BrowserService {
         tab = await this.newTab(session);
         session.active = tab;
       }
+      await this.yieldTab(session, tab);
       if (args.viewport) await this.setViewport(session, tab, args.viewport);
       let note: string | undefined;
       if (args.action) {
@@ -944,8 +1133,11 @@ export class BrowserService {
         await this.quiet(session, tab, 2500);
       } else {
         if (!args.url) throw new ToolError("Give the address to open (url), or an action: back, forward or reload.");
-        note = await this.navigate(session, tab, this.address(caller, args.url), args.wait ?? "load", timeoutMs);
+        const url = this.address(caller, args.url);
+        if (session.mode === "user" && !/^(https?:|about:blank$)/i.test(url)) throw new ToolError("The user's own browser opens web addresses only. For a file of your project, start a server (serve_start) or go back to your private browser (browser_detach).");
+        note = await this.navigate(session, tab, url, args.wait ?? "load", timeoutMs);
       }
+      this.remember(session, tab, args.action ? { do: "open", action: args.action } : { do: "open", url: args.url });
       session.lastAction = args.action ? `Went ${args.action}` : `Opened ${args.url}`;
       tab.recording?.steps.push({ at: Date.now(), text: session.lastAction });
       const page = await this.collect(session, tab);
@@ -995,20 +1187,25 @@ export class BrowserService {
   click(caller: Caller, args: { target: string; nth?: number; button?: "left" | "right" | "middle"; double?: boolean; modifiers?: string[]; force?: boolean; timeout_seconds?: number; tab?: string }): Promise<ToolResult> {
     return this.run(caller, async (session) => {
       const tab = this.tab(session, args.tab);
+      await this.yieldTab(session, tab);
       const timeoutMs = Math.min(Math.max(args.timeout_seconds ?? 5, 0), 60) * 1000;
       const { item, point, page, x, y } = await this.reach(session, tab, args.target, "click", { nth: args.nth, timeoutMs: Math.min(timeoutMs, 3000) }, { force: args.force, timeoutMs });
       // Scrolling it into view is not what the caller wants to hear about; what the click did is.
       const before = item ? await this.collect(session, tab).catch(() => page) : page;
       const modifiers = (args.modifiers ?? []).reduce((bits, name) => bits | (MODIFIERS[KEY_ALIASES[name.toLowerCase()] ?? name[0]!.toUpperCase() + name.slice(1)]?.bit ?? 0), 0);
+      const at = await this.scripts.stable(session, tab, args.target, item, args.nth, before);
       await this.mouse(session, tab, x, y, { button: args.button, count: args.double ? 2 : 1, modifiers });
+      this.remember(session, tab, { do: "click", ...at, button: args.button, double: args.double, modifiers: args.modifiers, force: args.force });
       return this.outcome(session, tab, `${args.double ? "Double-clicked" : args.button === "right" ? "Right-clicked" : "Clicked"} ${this.label(item, point)}.`, before);
     });
   }
 
   /** Puts a value into one field, whatever kind of field it is. Returns what it did, in a few words. */
-  private async setField(session: Session, tab: Tab, target: string, value: string | boolean | string[], options: { nth?: number; append?: boolean; slowly?: boolean } = {}): Promise<string> {
-    const { item } = await this.locate(session, tab, target, { nth: options.nth, want: "field" });
+  private async setField(session: Session, tab: Tab, target: string, value: string | boolean | string[], options: { nth?: number; append?: boolean; slowly?: boolean; /** Told which field it was, for a script. */ found?: (at: StepTarget, password: boolean) => void } = {}): Promise<string> {
+    const { item, page } = await this.locate(session, tab, target, { nth: options.nth, want: "field" });
     if (!item) throw new ToolError("A field is named by its label, its placeholder, a ref or a selector, not by a point.");
+    if (options.found) options.found(await this.scripts.stable(session, tab, target, item, options.nth, page, "field"), item.type === "password");
+    this.mustStop(tab);
     const kind = await this.sy<{ error?: string; kind: string; ref: string; checked?: boolean; describe: string }>(session, tab, "kind", [item.ref]);
     if (kind.error) throw new ToolError(`${this.label(item)} is no longer on the page.`);
     const field: Item = kind.ref === item.ref ? item : { ...item, ref: kind.ref };
@@ -1048,23 +1245,30 @@ export class BrowserService {
     else if (options.slowly) {
       if (!options.append && !focus.empty) await this.key(session, tab, "Delete");
       for (const char of text) {
+        this.mustStop(tab);
         if (char === "\n") await this.key(session, tab, "Enter");
         else await cdp.send("Input.dispatchKeyEvent", { type: "keyDown", key: char, text: char, unmodifiedText: char }, tab.sessionId).then(() => cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key: char }, tab.sessionId));
         await Bun.sleep(25);
       }
-    } else if (text) await cdp.send("Input.insertText", { text }, tab.sessionId);
+    } else if (text) {
+      this.mustStop(tab);
+      await cdp.send("Input.insertText", { text }, tab.sessionId);
+    }
     return `${options.append ? "Added" : "Typed"} "${short(text, 60)}" ${options.append ? "to" : "into"} ${name}`;
   }
 
   type(caller: Caller, args: { target: string; text: string; nth?: number; append?: boolean; slowly?: boolean; submit?: boolean; tab?: string }): Promise<ToolResult> {
     return this.run(caller, async (session) => {
       const tab = this.tab(session, args.tab);
+      await this.yieldTab(session, tab);
       const before = await this.collect(session, tab);
-      let done = await this.setField(session, tab, args.target, args.text, args);
+      let step: Step | undefined;
+      let done = await this.setField(session, tab, args.target, args.text, { nth: args.nth, append: args.append, slowly: args.slowly, found: (at, password) => (step = { do: "type", ...at, text: args.text, password: password || undefined, append: args.append, slowly: args.slowly, submit: args.submit }) });
       if (args.submit) {
         await this.key(session, tab, "Enter");
         done += " and pressed Enter";
       }
+      if (step) this.remember(session, tab, step);
       return this.outcome(session, tab, `${done}.`, before);
     });
   }
@@ -1073,11 +1277,13 @@ export class BrowserService {
     return this.run(caller, async (session) => {
       const tab = this.tab(session, args.tab);
       if (!args.fields?.length) throw new ToolError("Give the fields to fill: a list of { target, value }.");
+      await this.yieldTab(session, tab);
       const before = await this.collect(session, tab);
       const done: string[] = [];
+      const step: Extract<Step, { do: "fill" }> = { do: "fill", fields: [] };
       for (const field of args.fields) {
         try {
-          done.push(await this.setField(session, tab, field.target, field.value, { nth: field.nth }));
+          done.push(await this.setField(session, tab, field.target, field.value, { nth: field.nth, found: (at, password) => void step.fields.push({ ...at, value: field.value, password: password || undefined }) }));
         } catch (err) {
           // Stopping here leaves the form half filled, which the answer says, with what was done.
           const sofar = done.length ? `Done before that: ${done.join("; ")}. ` : "";
@@ -1087,11 +1293,14 @@ export class BrowserService {
       if (args.submit === true) {
         await this.key(session, tab, "Enter");
         done.push("pressed Enter");
+        step.submit = true;
       } else if (typeof args.submit === "string" && args.submit) {
-        const { item, point, ...at } = await this.reach(session, tab, args.submit, "click");
+        const { item, point, page, ...at } = await this.reach(session, tab, args.submit, "click");
+        step.submit = await this.scripts.stable(session, tab, args.submit, item, undefined, page);
         await this.mouse(session, tab, at.x, at.y);
         done.push(`clicked ${this.label(item, point)}`);
       }
+      this.remember(session, tab, step);
       return this.outcome(session, tab, `${done.join("; ")}.`, before);
     });
   }
@@ -1114,14 +1323,19 @@ export class BrowserService {
   fillSecret(caller: Caller, args: { target: string; nth?: number; tab: string; origin: string; value: string; dots: boolean }): Promise<{ field: string; news: string }> {
     return this.run(caller, async (session) => {
       const tab = this.tab(session, args.tab);
-      const { item } = await this.locate(session, tab, args.target, { nth: args.nth, want: "field" });
+      // browser: not while the user drives the tab, it is with them (handoff), or all agents are stopped
+      await this.yieldTab(session, tab);
+      const { item, page } = await this.locate(session, tab, args.target, { nth: args.nth, want: "field" });
       if (!item) throw new ToolError("A field is named by its label, its placeholder, a ref or a selector, not by a point.");
+      const at = await this.scripts.stable(session, tab, args.target, item, args.nth, page, "field");
       const name = this.label(item);
       const kind = await this.sy<{ error?: string; kind: string; ref: string; describe: string }>(session, tab, "kind", [item.ref]);
       if (kind.error) throw new ToolError(`${name} is no longer on the page.`);
       if (kind.kind !== "text") throw new ToolError(`${name} is not a text field (${kind.describe}). Give the field itself.`);
       await this.prepare(session, tab, { ...item, ref: kind.ref }, "fill in", { force: true, timeoutMs: 4000 });
       const contextId = await this.world(session, tab);
+      this.mustStop(tab);
+      if (args.dots) this.hideValue(caller, args.value);
       const result = await session.proc.browser.cdp
         .send<any>("Runtime.evaluate", { expression: `__sy.fillSecret(${JSON.stringify(kind.ref)}, ${JSON.stringify(args.origin)}, ${JSON.stringify(args.value)}, ${args.dots})`, contextId, returnByValue: true }, tab.sessionId)
         .catch(() => undefined);
@@ -1129,6 +1343,8 @@ export class BrowserService {
       if (!done || result.exceptionDetails) throw new ToolError("The page changed while the field was being filled in, so nothing was put into it. Look at the page and call again.");
       if (done.error) throw new ToolError(`${name}: ${done.error}.`);
       session.lastAction = `Filled in ${name}.`;
+      // A script keeps where the secret went, never what it was: run again, it stops there for secret_fill.
+      this.remember(session, tab, { do: "secret", ...at });
       tab.recording?.steps.push({ at: Date.now(), text: session.lastAction });
       if (!tab.dialog) await this.quiet(session, tab, 2000);
       return { field: name, news: this.news(session, tab) };
@@ -1141,9 +1357,12 @@ export class BrowserService {
     return this.run(caller, async (session) => {
       const tab = this.tab(session, args.tab);
       this.mustBeFree(tab);
+      await this.yieldTab(session, tab);
       const before = await this.collect(session, tab);
+      let at: StepTarget | undefined;
       if (args.target) {
-        const { item } = await this.locate(session, tab, args.target);
+        const { item, page } = await this.locate(session, tab, args.target);
+        at = await this.scripts.stable(session, tab, args.target, item, undefined, page);
         if (item) {
           const { x, y } = await this.prepare(session, tab, item, "focus");
           await this.mouse(session, tab, x, y);
@@ -1151,6 +1370,7 @@ export class BrowserService {
       }
       const keys = Array.isArray(args.keys) ? args.keys : [args.keys];
       for (const combo of keys) await this.key(session, tab, combo);
+      this.remember(session, tab, { do: "press", keys, at });
       return this.outcome(session, tab, `Pressed ${keys.join(", ")}.`, before);
     });
   }
@@ -1159,34 +1379,49 @@ export class BrowserService {
     return this.run(caller, async (session) => {
       const tab = this.tab(session, args.tab);
       const cdp = session.proc.browser.cdp;
+      await this.yieldTab(session, tab);
       const before = await this.collect(session, tab);
       const need = () => {
         if (!args.target) throw new ToolError(`Say which element to ${args.action} (target).`);
         return args.target;
       };
+      const step: Extract<Step, { do: "action" }> = { do: "action", action: args.action, value: args.value };
+      const note = async (item: Item | undefined, page: PageData) => {
+        step.at = await this.scripts.stable(session, tab, need(), item, args.nth, page);
+        this.remember(session, tab, step);
+      };
+      const set = async (value: string | boolean | string[]) => {
+        const done = await this.setField(session, tab, need(), value, { nth: args.nth, found: (at) => (step.at = at) });
+        this.remember(session, tab, step);
+        return done;
+      };
       switch (args.action) {
         case "hover": {
-          const { item, point, ...at } = await this.reach(session, tab, need(), "hover over", { nth: args.nth }, { allowDisabled: true });
+          const { item, point, page, ...at } = await this.reach(session, tab, need(), "hover over", { nth: args.nth }, { allowDisabled: true });
+          this.mustStop(tab);
+          await note(item, page);
           await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: at.x, y: at.y }, tab.sessionId);
           return this.outcome(session, tab, `Moved the pointer over ${this.label(item, point)}.`, item ? await this.collect(session, tab).catch(() => before) : before, { settleMs: 1500 });
         }
         case "focus": {
-          const { item } = await this.locate(session, tab, need(), { nth: args.nth });
+          const { item, page } = await this.locate(session, tab, need(), { nth: args.nth });
+          await note(item, page);
           if (item) await this.sy(session, tab, "focusAll", [item.ref, true]);
           return this.outcome(session, tab, `Focused ${this.label(item)}.`, before, { settleMs: 1000 });
         }
         case "select":
           if (args.value === undefined) throw new ToolError("Say which option to choose (value): its text or its value.");
-          return this.outcome(session, tab, `${await this.setField(session, tab, need(), Array.isArray(args.value) ? args.value : [args.value], { nth: args.nth })}.`, before);
+          return this.outcome(session, tab, `${await set(Array.isArray(args.value) ? args.value : [args.value])}.`, before);
         case "check":
         case "uncheck":
-          return this.outcome(session, tab, `${await this.setField(session, tab, need(), args.action === "check", { nth: args.nth })}.`, before);
+          return this.outcome(session, tab, `${await set(args.action === "check")}.`, before);
         case "upload":
           if (args.value === undefined) throw new ToolError("Give the file to upload (value): a path, or a list of paths.");
-          return this.outcome(session, tab, `${await this.setField(session, tab, need(), Array.isArray(args.value) ? args.value : [args.value], { nth: args.nth })}.`, before);
+          return this.outcome(session, tab, `${await set(Array.isArray(args.value) ? args.value : [args.value])}.`, before);
         case "scroll": {
           if (args.target && !/^(top|bottom|up|down)$/i.test(args.target)) {
-            const { item } = await this.locate(session, tab, args.target, { nth: args.nth });
+            const { item, page } = await this.locate(session, tab, args.target, { nth: args.nth });
+            await note(item, page);
             if (item) await this.sy(session, tab, "prepare", [item.ref, { timeout: 1500, force: true, allowDisabled: true }]);
             return this.outcome(session, tab, `Scrolled ${this.label(item)} into view.`, before, { settleMs: 1500 });
           }
@@ -1194,6 +1429,7 @@ export class BrowserService {
           const amount = args.by ?? Math.round(tab.viewport.height * 0.85);
           const script = where === "top" ? "window.scrollTo(0, 0)" : where === "bottom" ? "window.scrollTo(0, document.documentElement.scrollHeight)" : `window.scrollBy(0, ${where === "up" ? -amount : amount})`;
           await cdp.send("Runtime.evaluate", { expression: script }, tab.sessionId);
+          this.remember(session, tab, { ...step, at: { target: where }, by: args.by });
           await this.quiet(session, tab, 1500);
           const page = await this.collect(session, tab);
           const diff = diffPages(before, page);
@@ -1209,6 +1445,9 @@ export class BrowserService {
           // Scrolling the destination into view may have moved the start.
           const origin = from.item ? await this.sy<any>(session, tab, "prepare", [from.item.ref, { timeout: 500, force: true }]).then((again) => (again?.error ? start : again)) : start;
           const finish = dest.item ? await this.sy<any>(session, tab, "prepare", [dest.item.ref, { timeout: 500, force: true, allowDisabled: true }]).then((again) => (again?.error ? end : again)) : end;
+          this.mustStop(tab);
+          step.to = await this.scripts.stable(session, tab, args.to, dest.item, undefined, dest.page);
+          await note(from.item, from.page);
           await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: origin.x, y: origin.y }, tab.sessionId);
           await cdp.send("Input.dispatchMouseEvent", { type: "mousePressed", x: origin.x, y: origin.y, button: "left", buttons: 1, clickCount: 1 }, tab.sessionId);
           for (let step = 1; step <= 8; step++) {
@@ -1260,6 +1499,7 @@ export class BrowserService {
         }
         await Bun.sleep(200);
       }
+      this.remember(session, tab, { do: "wait", text: args.text, text_gone: args.text_gone, target: args.target, target_gone: args.target_gone, url: args.url, idle: args.idle, timeout_seconds: args.timeout_seconds });
       return this.outcome(session, tab, `It happened after ${ago(Date.now() - started)}.`, before, { settleMs: 800 });
     });
   }
@@ -1278,9 +1518,10 @@ export class BrowserService {
   }
 
   /** Takes a picture of the tab: what the window shows, the whole page, or one box of it. */
-  private async grab(session: Session, tab: Tab, options: { fullPage?: boolean; clip?: { x: number; y: number; width: number; height: number }; format?: "png" | "jpeg"; quality?: number; maxSide?: number; maxHeight?: number } = {}): Promise<{ data: Buffer; width: number; height: number; cut?: boolean }> {
+  async grab(session: Session, tab: Tab, options: { fullPage?: boolean; clip?: { x: number; y: number; width: number; height: number }; format?: "png" | "jpeg"; quality?: number; maxSide?: number; maxHeight?: number } = {}): Promise<{ data: Buffer; width: number; height: number; cut?: boolean }> {
     const cdp = session.proc.browser.cdp;
     let clip = options.clip;
+    if (tab.viewport.native) await this.measure(session, tab);
     if (options.fullPage && !clip) {
       const metrics = await cdp.send<any>("Page.getLayoutMetrics", {}, tab.sessionId);
       const size = metrics.cssContentSize ?? metrics.contentSize;
@@ -1408,7 +1649,9 @@ export class BrowserService {
     return this.attach(session, targetId, undefined, true);
   }
 
-  private async helper<T>(session: Session, call: string, args: unknown[]): Promise<T> {
+  private async helper<T>(own: Session, call: string, args: unknown[]): Promise<T> {
+    // Comparing pictures is done in the private browser, never in a tab among the user's.
+    const session = own.mode === "user" ? await this.ownSession(own.caller) : own;
     const tab = await this.helperTab(session);
     const result = await session.proc.browser.cdp.send<any>("Runtime.evaluate", { expression: `(${HELPER}).${call}(${args.map((arg) => JSON.stringify(arg)).join(", ")})`, awaitPromise: true, returnByValue: true }, tab.sessionId, 60_000);
     if (result.exceptionDetails) throw new ToolError(`The pictures could not be compared: ${result.exceptionDetails.exception?.description?.split("\n")[0] ?? result.exceptionDetails.text}`);
@@ -1505,7 +1748,7 @@ export class BrowserService {
         if (!got) return { text: `${head}\nIts body is no longer kept by the browser (the page has moved on).` };
         const data = got.base64Encoded ? Buffer.from(got.body, "base64") : Buffer.from(got.body, "utf8");
         const path = outputPath(caller, "response", new URL(request.url).pathname.split("/").at(-1) || "body", /json/.test(request.mime ?? "") ? "json" : /html/.test(request.mime ?? "") ? "html" : got.base64Encoded ? "bin" : "txt");
-        writeFileSync(path, data);
+        writeFileSync(path, got.base64Encoded || !session.secrets.length ? data : this.scrub(session, got.body));
         if (got.base64Encoded) return { text: `${head}\nA ${kb(data.length)} binary body, saved to ${path}` };
         return { text: `${head}\n${prettyBody(got.body, request.mime, 4000)}\nAll of it: ${path}` };
       }
@@ -1530,12 +1773,15 @@ export class BrowserService {
       const tab = this.tab(session, args.tab);
       this.mustBeFree(tab);
       const cdp = session.proc.browser.cdp;
+      await this.yieldTab(session, tab);
       const before = await this.collect(session, tab).catch(() => undefined);
       const code = args.code.trim();
+      let at: StepTarget | undefined;
       const isFunction = /^(async\s+)?(function\b|\([^)]*\)\s*=>|[\w$]+\s*=>)/.test(code);
       let result: any;
       if (args.target) {
-        const { item } = await this.locate(session, tab, args.target);
+        const { item, page } = await this.locate(session, tab, args.target);
+        at = await this.scripts.stable(session, tab, args.target, item, undefined, page);
         if (!item) throw new ToolError("Name the element by a ref, text or selector, not by a point.");
         // The element is found in Switchyard's own world and handed to the page's, where the code runs.
         const handle = await cdp.send<any>("Runtime.evaluate", { expression: `__sy.el(${JSON.stringify(item.ref)})`, contextId: await this.world(session, tab) }, tab.sessionId);
@@ -1550,9 +1796,11 @@ export class BrowserService {
         const text = String(result.exceptionDetails.exception?.description ?? result.exceptionDetails.text ?? "error");
         throw new ToolError(`The code threw: ${text.split("\n").slice(0, 4).join("\n")}`);
       }
+      this.remember(session, tab, { do: "eval", code: args.code, at });
       const value = result.result;
       let text = value.type === "undefined" ? "undefined" : value.type === "string" ? value.value : value.value !== undefined ? JSON.stringify(value.value, null, 2) : String(value.description ?? value.type);
       const max = Math.min(Math.max(args.max_chars ?? 4000, 200), 40_000);
+      text = this.scrub(session, text);
       let more = "";
       if (text.length > max) {
         const path = outputPath(caller, "eval", "result", value.type === "string" ? "txt" : "json");
@@ -1571,11 +1819,12 @@ export class BrowserService {
   tabs(caller: Caller, args: { action?: "list" | "new" | "select" | "close" | "close_all"; id?: string; url?: string }): Promise<ToolResult> {
     const action = args.action ?? "list";
     if (action === "close_all") {
-      const session = this.sessions.get(caller.key);
+      const session = this.current(caller.key);
+      if (session?.mode === "user") return this.attached.detach(caller, { close_tabs: true });
       if (!session) return Promise.resolve({ text: "You have no browser open." });
       return this.close(caller.key, true).then(() => ({ text: "Closed your browser: its tabs, cookies and storage are gone." }));
     }
-    if (action === "list" && !this.sessions.has(caller.key)) return Promise.resolve({ text: "You have no browser open. browser_open starts one." });
+    if (action === "list" && !this.sessions.has(caller.key) && !this.attached.session(caller)) return Promise.resolve({ text: "You have no browser open. browser_open starts one." });
     return this.run(caller, async (session) => {
       const cdp = session.proc.browser.cdp;
       if (action === "new") {
@@ -1591,7 +1840,7 @@ export class BrowserService {
         session.notes.splice(0);
       }
       const list = session.tabs.map((tab) => `${tab === session.active ? "*" : " "} ${tab.id}  ${short(tab.title || "(no title)", 50)}  ${short(tab.url, 100)}`);
-      return { text: [list.length ? "Your tabs (* is the one you are in):" : "You have no tabs open.", ...list, this.news(session, session.active)].filter(Boolean).join("\n") };
+      return { text: [list.length ? `Your tabs${session.mode === "user" ? " in the user's browser" : ""} (* is the one you are in):` : "You have no tabs open.", ...list, this.news(session, session.active)].filter(Boolean).join("\n") };
     });
   }
 
@@ -1601,7 +1850,7 @@ export class BrowserService {
       const cdp = session.proc.browser.cdp;
       const done: string[] = [];
       if (args.reset) {
-        tab.viewport = { ...VIEWPORTS.desktop!, scale: 1 };
+        tab.viewport = { ...VIEWPORTS.desktop!, scale: 1, ...(session.mode === "user" ? { native: true } : {}) };
         tab.media = {};
         await this.applyViewport(session, tab);
         await this.setMedia(session, tab);
@@ -1661,6 +1910,7 @@ export class BrowserService {
       const cdp = session.proc.browser.cdp;
       const action = args.action ?? "get";
       const context = session.contextId ? { browserContextId: session.contextId } : {};
+      if (args.kind === "cookies" && session.mode === "user") throw new ToolError("The cookies of the user's own browser are their sign-ins; they cannot be read or changed. You are signed in to a site there when the user is.");
       if (args.kind === "cookies") {
         const here = session.active && /^https?:/.test(session.active.url) ? new URL(session.active.url) : undefined;
         if (action === "get") {
@@ -1760,7 +2010,7 @@ export class BrowserService {
         ...(violation.count > violation.nodes.length ? [`    … and ${violation.count - violation.nodes.length} more`] : []),
       ]);
       const path = outputPath(caller, "a11y", new URL(tab.url).pathname.split("/").at(-1) || "page", "json");
-      writeFileSync(path, JSON.stringify(report, null, 2));
+      writeFileSync(path, this.scrub(session, JSON.stringify(report, null, 2)));
       session.lastAction = "Checked accessibility";
       return { text: [head, ...body, ...(violations.length > (args.max ?? 12) ? [`… ${violations.length - (args.max ?? 12)} more kinds of problem.`] : []), violations.length ? `Each element can be looked at with browser_find css=<selector>. All of it: ${path}` : ""].filter(Boolean).join("\n") };
     });
@@ -1776,13 +2026,13 @@ export class BrowserService {
         const dir = join(session.dir, `rec-${Date.now().toString(36)}-${name}`);
         mkdirSync(dir, { recursive: true });
         tab.recording = { dir, startedAt: Date.now(), frames: [], steps: [], dropped: 0, name };
-        await cdp.send("Page.startScreencast", { format: "jpeg", quality: 60, maxWidth: 900, maxHeight: 900, everyNthFrame: 2 }, tab.sessionId);
+        await this.cast(session, tab, { maxSide: 900, every: 2 });
         return { text: `Recording tab ${tab.id}. Do the flow, then call browser_record with action "stop" for a picture of its steps.` };
       }
       const recording = tab.recording;
       if (!recording) throw new ToolError("Nothing is being recorded. Start with action \"start\".");
-      await cdp.send("Page.stopScreencast", {}, tab.sessionId).catch(() => {});
       tab.recording = undefined;
+      await this.uncast(session, tab);
       if (!recording.frames.length) {
         const shot = await this.grab(session, tab, { format: "jpeg", maxSide: 900 });
         const file = join(recording.dir, "frame-0001.jpg");
@@ -1832,7 +2082,7 @@ export class BrowserService {
       const started = Date.now();
       if (args.url) {
         // Only what this page says and asks for counts, not what the one before it did.
-        const earlier = this.sessions.get(caller.key)?.active;
+        const earlier = this.current(caller.key)?.active;
         if (earlier) {
           earlier.console = [];
           earlier.consoleTold = 0;
@@ -1871,10 +2121,15 @@ export class BrowserService {
 
   views(): BrowserView[] {
     return [...this.sessions.values()].map((session) => ({
-      key: session.key, label: session.caller.label, taskId: session.caller.taskId, client: session.caller.client, profile: session.profile, lastAt: session.lastAt, startedAt: session.startedAt,
+      key: session.key, where: session.mode, label: session.caller.label, taskId: session.caller.taskId, client: session.caller.client, profile: session.profile, lastAt: session.lastAt, startedAt: session.startedAt,
       lastAction: session.lastAction, recording: session.tabs.some((tab) => Boolean(tab.recording)),
-      tabs: session.tabs.map((tab) => ({ id: tab.id, url: tab.url, title: tab.title, active: tab === session.active })),
+      tabs: session.tabs.map((tab) => ({ id: tab.id, url: this.scrub(session, tab.url), title: this.scrub(session, tab.title), active: tab === session.active })),
     }));
+  }
+
+  /** The rest the app shows: the user's browsers that are connected, who works in them, tabs waiting for the user, downloads. */
+  extras(): { connected: ReturnType<Attachments["connected"]>; attached: ReturnType<Attachments["view"]>; handoffs: ReturnType<Handoffs["open"]>; downloads: ReturnType<Downloads["running"]> } {
+    return { connected: this.attached.connected(), attached: this.attached.view(), handoffs: this.handoffs.open(), downloads: this.downloads.running() };
   }
 
   /** What a caller's tab shows right now, small, for someone looking on. Never touches the page. */
@@ -1894,13 +2149,19 @@ export class BrowserService {
   async close(key: string, forget = false): Promise<boolean> {
     const session = this.sessions.get(key);
     if (!session) return false;
+    if (session.mode === "user") {
+      await this.attached.leave(session, { closeTabs: false, unasked: true });
+      return true;
+    }
+    this.handoffs.drop(key);
+    this.downloads.end(session);
     this.sessions.delete(key);
     clearTimeout(session.saveTimer);
     clearTimeout(session.closeTimer);
     session.proc.sessions.delete(session);
     const cdp = session.proc.browser.cdp;
     for (const tab of [...session.tabs, ...(session.helper ? [session.helper] : [])]) {
-      if (tab.recording) await cdp.send("Page.stopScreencast", {}, tab.sessionId).catch(() => {});
+      if (tab.casting) await cdp.send("Page.stopScreencast", {}, tab.sessionId).catch(() => {});
       await cdp.send("Target.closeTarget", { targetId: tab.targetId }).catch(() => {});
       session.proc.byCdpSession.delete(tab.sessionId);
     }
@@ -1923,6 +2184,9 @@ export class BrowserService {
 
   /** A task ended: its browser is closed a little later, unless the task goes on (a follow-up) before that. */
   closeSoon(key: string, afterMs = 120_000): void {
+    // The user's browser is given back at once, its tabs left as they are; nothing waits for the user any more.
+    void this.attached.end(key);
+    this.handoffs.drop(key);
     const session = this.sessions.get(key);
     if (!session || session.closeTimer) return;
     session.closeTimer = setTimeout(() => void this.close(key, true), afterMs);
@@ -1939,6 +2203,8 @@ export class BrowserService {
   /** Ends every browser. Called when the daemon stops. */
   shutdown(): void {
     clearInterval(this.sweep);
+    this.handoffs.shutdown();
+    this.user.shutdown();
     for (const session of this.sessions.values()) {
       clearTimeout(session.saveTimer);
       clearTimeout(session.closeTimer);

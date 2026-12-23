@@ -1,0 +1,317 @@
+// The Switchyard extension: gives the Switchyard on this computer the use of single tabs.
+//
+// What it promises is kept here, not only in the program it talks to:
+//  - An agent gets a tab in two ways: it opened the tab itself (which then sits in a tab group with
+//    the agent's name on it), or the user shared it from this extension's button. Any other tab is
+//    refused, whatever is asked for.
+//  - Only commands about the page in that tab are passed on. Nothing here reads cookies, other
+//    tabs, history or passwords, and the browser's own "is debugging this browser" bar stays up.
+//  - Pressing Cancel on that bar, or "Stop all agents" in the popup, ends it, and keeps agents out
+//    until the user lets them in again.
+"use strict";
+
+/** Tabs agents may use: id -> { owner, label, how: "opened" | "shared", attached }. */
+const tabs = new Map();
+let blocked = false;
+let agents = [];
+let socket;
+let state = "off"; // off, connecting, on
+let problem = "";
+/** When an agent last clicked or typed in a tab. */
+const acted = new Map();
+
+const ready = (async () => {
+  const kept = await chrome.storage.session.get(["tabs", "blocked"]);
+  for (const [id, tab] of kept.tabs || []) tabs.set(id, { ...tab, attached: false });
+  blocked = Boolean(kept.blocked);
+})();
+const keep = () => chrome.storage.session.set({ tabs: [...tabs], blocked });
+
+const hex = (bytes) => [...new Uint8Array(bytes)].map((b) => b.toString(16).padStart(2, "0")).join("");
+async function proof(token, text) {
+  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(token), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  return hex(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(text)));
+}
+
+function browserName() {
+  const brands = (navigator.userAgentData && navigator.userAgentData.brands || []).map((brand) => brand.brand);
+  return brands.includes("Microsoft Edge") ? "edge" : brands.includes("Google Chrome") ? "chrome" : "chromium";
+}
+
+// ---- the connection ----
+
+async function connect() {
+  await ready;
+  if (state !== "off") return;
+  const { port, token, install } = await chrome.storage.local.get(["port", "token", "install"]);
+  if (!port || !token) return;
+  state = "connecting";
+  const ws = new WebSocket(`ws://127.0.0.1:${port}/tools/browser/link`);
+  socket = ws;
+  const mine = hex(crypto.getRandomValues(new Uint8Array(16)));
+  let theirs = "";
+  let trusted = false;
+  ws.onmessage = async (event) => {
+    let message;
+    try { message = JSON.parse(event.data); } catch (err) { return; }
+    if (message.type === "challenge") {
+      theirs = String(message.nonce);
+      ws.send(JSON.stringify({
+        type: "hello", nonce: mine, proof: await proof(token, `extension:${theirs}:${mine}`), install, browser: browserName(), version: chrome.runtime.getManifest().version, blocked,
+        tabs: [...tabs].map(([tab, entry]) => ({ tab, owner: entry.owner, how: entry.how })),
+      }));
+      return;
+    }
+    if (message.type === "refused") { problem = String(message.reason || "Switchyard refused the pairing code."); return; }
+    if (message.type === "welcome") {
+      // Another program may have taken Switchyard's port. Only the one that knows the code gets the tabs.
+      if (message.proof !== await proof(token, `switchyard:${mine}:${theirs}`)) { problem = "What answered is not the Switchyard this browser was paired with."; ws.close(); return; }
+      trusted = true;
+      state = "on";
+      problem = "";
+      agents = message.agents || [];
+      return;
+    }
+    if (!trusted) return;
+    if (message.type === "ping") return ws.send('{"type":"pong"}');
+    if (message.type === "agents") { agents = message.agents || []; return; }
+    if (message.id === undefined) return;
+    try {
+      const handler = handlers[message.do];
+      if (!handler) throw new Error(`This extension does not know "${message.do}". Load its newest version.`);
+      const result = await handler(message);
+      ws.send(JSON.stringify({ id: message.id, result: result || {} }));
+    } catch (err) {
+      ws.send(JSON.stringify({ id: message.id, error: String(err && err.message || err) }));
+    }
+  };
+  ws.onclose = () => {
+    if (socket !== ws) return;
+    socket = undefined;
+    state = "off";
+    agents = [];
+    // Nobody is there to drive them: let go of the tabs, and keep who they belong to for later.
+    for (const [id, tab] of tabs) if (tab.attached) { tab.attached = false; chrome.debugger.detach({ tabId: id }).catch(() => {}); }
+  };
+}
+
+const tell = (event, rest) => { if (state === "on" && socket) socket.send(JSON.stringify({ event, ...rest })); };
+
+// ---- what Switchyard may ask for ----
+
+const ALLOWED = /^(Page|Runtime|DOM|Input|Network|Emulation|Log)\.\w+$/;
+const REFUSED = /cookie|^Page\.setDownloadBehavior$|^Network\.(clearBrowserCache|loadNetworkResource)$|^Page\.setBypassCSP$/i;
+
+function mine(id) {
+  if (blocked) throw new Error("The user ended the agents' access to this browser.");
+  const tab = tabs.get(id);
+  if (!tab) throw new Error("That tab is not one an agent may use.");
+  return tab;
+}
+
+const webAddress = (url) => /^https?:\/\//i.test(url) || url === "about:blank";
+
+async function intoGroup(id, entry, color) {
+  const tab = await chrome.tabs.get(id);
+  for (const [other, known] of tabs) {
+    if (other === id || known.how !== "opened" || known.owner !== entry.owner) continue;
+    const there = await chrome.tabs.get(other).catch(() => undefined);
+    if (there && there.groupId > 0 && there.windowId === tab.windowId) { await chrome.tabs.group({ tabIds: [id], groupId: there.groupId }); return; }
+  }
+  const groupId = await chrome.tabs.group({ tabIds: [id], createProperties: { windowId: tab.windowId } });
+  await chrome.tabGroups.update(groupId, { title: entry.label, color: color || "purple" });
+}
+
+/** The window that holds nothing but this agent's own tabs, if there is one. */
+async function ownWindow(owner) {
+  const seen = new Set();
+  for (const [id, entry] of tabs) {
+    if (entry.owner !== owner || entry.how !== "opened") continue;
+    const tab = await chrome.tabs.get(id).catch(() => undefined);
+    if (!tab || seen.has(tab.windowId)) continue;
+    seen.add(tab.windowId);
+    const all = await chrome.tabs.query({ windowId: tab.windowId });
+    if (all.every((one) => { const its = tabs.get(one.id); return its && its.owner === owner && its.how === "opened"; })) return tab.windowId;
+  }
+  return undefined;
+}
+
+const badge = (id, on) => chrome.action.setBadgeText({ tabId: id, text: on ? "AI" : "" }).catch(() => {});
+
+async function letGo(id, reason) {
+  const tab = tabs.get(id);
+  if (!tab) return;
+  tabs.delete(id);
+  acted.delete(id);
+  keep();
+  badge(id, false);
+  if (tab.attached) await chrome.debugger.detach({ tabId: id }).catch(() => {});
+  if (reason) tell("gone", { tab: id, reason });
+}
+
+const handlers = {
+  /** A new tab for an agent, in its group, without taking the user away from the tab they are in. */
+  async open({ owner, label, color }) {
+    if (blocked) throw new Error("The user ended the agents' access to this browser.");
+    const there = await chrome.windows.getLastFocused({ windowTypes: ["normal"] }).catch(() => undefined);
+    // In a window of the agent's own its newest tab is in front; in the user's it stays behind theirs.
+    const own = await ownWindow(String(owner));
+    const tab = own !== undefined ? await chrome.tabs.create({ windowId: own, url: "about:blank", active: true }) : there ? await chrome.tabs.create({ windowId: there.id, url: "about:blank", active: false }) : (await chrome.windows.create({ url: "about:blank", focused: false })).tabs[0];
+    const entry = { owner: String(owner), label: String(label).slice(0, 40), color, how: "opened", attached: false };
+    tabs.set(tab.id, entry);
+    keep();
+    await intoGroup(tab.id, entry, color).catch(() => {});
+    return { tab: tab.id };
+  },
+  /** A tab the user offered to the next agent that asks becomes that agent's. */
+  async claim({ tab, owner, label, color }) {
+    const entry = mine(tab);
+    if (entry.how !== "shared" || (entry.owner !== "next" && entry.owner !== owner)) throw new Error("That tab was not shared with this agent.");
+    Object.assign(entry, { owner: String(owner), label: String(label).slice(0, 40), color });
+    keep();
+    return {};
+  },
+  async attach({ tab }) {
+    const entry = mine(tab);
+    if (!entry.attached) {
+      await chrome.debugger.attach({ tabId: tab }, "1.3");
+      entry.attached = true;
+      badge(tab, true);
+    }
+    return {};
+  },
+  async command({ tab, method, params }) {
+    mine(tab);
+    if (!ALLOWED.test(method) || REFUSED.test(method)) throw new Error(`${method} is not offered in the user's browser.`);
+    if (method === "Page.navigate" && !webAddress(String(params && params.url))) throw new Error("Only web addresses are opened in the user's browser.");
+    if (method.startsWith("Input.") || params && params.userGesture) acted.set(tab, Date.now());
+    return await chrome.debugger.sendCommand({ tabId: tab }, method, params || {});
+  },
+  /**
+   * The tab does not answer. A browser runs tabs nobody sees at the lowest priority, and on a computer
+   * that is busy they get no turn at all. So the agent's tab gets a window of its own, where it is in
+   * front, without the focus. A tab the user shared stays where the user has it.
+   */
+  async wake({ tab }) {
+    const entry = mine(tab);
+    if (entry.how !== "opened") return { moved: false };
+    const now = await chrome.tabs.get(tab);
+    const own = await ownWindow(entry.owner);
+    if (own === undefined) await chrome.windows.create({ tabId: tab, focused: false });
+    else {
+      if (now.windowId !== own) await chrome.tabs.move(tab, { windowId: own, index: -1 });
+      await chrome.tabs.update(tab, { active: true });
+    }
+    if (now.windowId !== own) await intoGroup(tab, entry, entry.color).catch(() => {});
+    return { moved: true };
+  },
+  /** Brings a tab to the front, for the user to do something in it. */
+  async show({ tab }) {
+    mine(tab);
+    const shown = await chrome.tabs.update(tab, { active: true });
+    await chrome.windows.update(shown.windowId, { focused: true });
+    return {};
+  },
+  /** Closes a tab the agent opened. One the user shared is given back instead, never closed. */
+  async close({ tab }) {
+    const entry = mine(tab);
+    await letGo(tab);
+    if (entry.how === "opened") await chrome.tabs.remove(tab).catch(() => {});
+    return {};
+  },
+  /** Gives a tab back to the user as it is. */
+  async release({ tab }) {
+    await letGo(tab);
+    return {};
+  },
+};
+
+// ---- what happens in the browser ----
+
+chrome.debugger.onEvent.addListener((source, method, params) => {
+  // A frame of its own process inside the page has a session of its own; its events are not the tab's.
+  if (source.tabId === undefined || source.sessionId || !tabs.has(source.tabId)) return;
+  tell("cdp", { tab: source.tabId, method, params });
+});
+
+async function stopAll() {
+  blocked = true;
+  await keep();
+  for (const id of [...tabs.keys()]) await letGo(id, "user");
+  tell("blocked", { blocked: true });
+}
+
+chrome.debugger.onDetach.addListener((source, reason) => {
+  const tab = tabs.get(source.tabId);
+  if (!tab) return;
+  tab.attached = false;
+  if (reason === "canceled_by_user") void stopAll();
+  else void letGo(source.tabId, "closed");
+});
+
+chrome.tabs.onRemoved.addListener((id) => void ready.then(() => letGo(id, "closed")));
+
+// A tab a page opened because of what the agent did in it (a sign-in window, a link in a new tab)
+// is the agent's too. One the user opens, with Ctrl+T or from a page the agent has not just
+// clicked in, is not. This event is the only one that says which page a new tab came from.
+chrome.webNavigation.onCreatedNavigationTarget.addListener(async ({ sourceTabId, tabId }) => {
+  await ready;
+  const from = tabs.get(sourceTabId);
+  if (!from || blocked || tabs.has(tabId) || Date.now() - (acted.get(sourceTabId) || 0) > 5000) return;
+  const entry = { owner: from.owner, label: from.label, color: from.color, how: "opened", attached: false };
+  tabs.set(tabId, entry);
+  keep();
+  await intoGroup(tabId, entry, from.color).catch(() => {});
+  tell("opened", { tab: tabId, opener: sourceTabId });
+});
+
+// ---- the popup ----
+
+const actions = {
+  async status({ tab }) {
+    const { port, token } = await chrome.storage.local.get(["port", "token"]);
+    const entry = tabs.get(tab);
+    return { state, problem, paired: Boolean(port && token), blocked, agents, tab: entry && { how: entry.how, label: entry.owner === "next" ? "the next agent that asks" : entry.label }, count: tabs.size };
+  },
+  async pair({ code }) {
+    const match = /^\s*(\d{2,5})-([0-9a-f]{32,128})\s*$/i.exec(String(code));
+    if (!match) throw new Error("That is not a pairing code. \"switchyard tools browser\" prints it in a terminal.");
+    const { install } = await chrome.storage.local.get("install");
+    await chrome.storage.local.set({ port: Number(match[1]), token: match[2].toLowerCase(), install: install || hex(crypto.getRandomValues(new Uint8Array(8))) });
+    problem = "";
+    if (socket) { const old = socket; old.onclose(); old.close(); }
+    await connect();
+    return {};
+  },
+  async unpair() {
+    for (const id of [...tabs.keys()]) await letGo(id, "user");
+    await chrome.storage.local.remove(["port", "token"]);
+    if (socket) socket.close();
+    return {};
+  },
+  async share({ tab, agent }) {
+    if (blocked) throw new Error("Agents are kept out right now. Let them in first.");
+    const known = agents.find((one) => one.key === agent);
+    tabs.set(tab, { owner: known ? known.key : "next", label: known ? known.label : "", how: "shared", attached: false });
+    await keep();
+    badge(tab, true);
+    tell("shared", { tab, owner: known ? known.key : "next" });
+    return {};
+  },
+  async unshare({ tab }) { await letGo(tab, "user"); return {}; },
+  async stop() { await stopAll(); return {}; },
+  async allow() { blocked = false; await keep(); tell("blocked", { blocked: false }); return {}; },
+};
+
+chrome.runtime.onMessage.addListener((message, sender, answer) => {
+  if (sender.id !== chrome.runtime.id || !actions[message && message.do]) return false;
+  ready.then(() => actions[message.do](message)).then((result) => answer({ result }), (err) => answer({ error: String(err.message || err) }));
+  return true;
+});
+
+// Switchyard may not be running, or was started again: look for it every half minute.
+chrome.alarms.create("connect", { periodInMinutes: 0.5 });
+chrome.alarms.onAlarm.addListener(() => void connect());
+chrome.runtime.onStartup.addListener(() => void connect());
+chrome.runtime.onInstalled.addListener(() => void connect());
+void connect();
