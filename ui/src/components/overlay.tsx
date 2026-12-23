@@ -10,7 +10,7 @@ import { Icon, type IconName } from "./icons";
 interface DialogLayer { id: number; build: (close: () => void) => ReactNode; className: string; opener: HTMLElement | null }
 export interface MenuItem { label: string; icon?: IconName; danger?: boolean; disabled?: boolean; hint?: string; run: () => void }
 export type MenuEntry = MenuItem | "-" | null | undefined | false;
-interface MenuLayer { anchor: HTMLElement; items: (MenuItem | "-")[] }
+interface MenuLayer { anchor: HTMLElement; items: (MenuItem | "-")[]; start?: boolean }
 interface ToastItem { id: number; message: string; kind: "" | "error" }
 
 const layers = createStore({ dialogs: [] as DialogLayer[], menu: null as MenuLayer | null, toasts: [] as ToastItem[] });
@@ -82,8 +82,8 @@ function Dialog({ layer }: { layer: DialogLayer }) {
 // ---------------- menus ----------------
 
 /** A small menu anchored under an element. Closes on choice, outside click or Escape. */
-export function openMenu(anchor: HTMLElement, items: MenuEntry[]): void {
-  layers.set({ menu: { anchor, items: items.filter((item): item is MenuItem | "-" => Boolean(item)) } });
+export function openMenu(anchor: HTMLElement, items: MenuEntry[], options: { /** The menu's left edge at the anchor's left, not its right edge at the anchor's right. */ start?: boolean } = {}): void {
+  layers.set({ menu: { anchor, items: items.filter((item): item is MenuItem | "-" => Boolean(item)), start: options.start } });
 }
 
 function Menu({ layer }: { layer: MenuLayer }) {
@@ -96,7 +96,7 @@ function Menu({ layer }: { layer: MenuLayer }) {
     const menu = box.current!;
     const at = layer.anchor.getBoundingClientRect();
     menu.style.top = `${Math.min(at.bottom + 4, window.innerHeight - menu.offsetHeight - 8)}px`;
-    menu.style.left = `${Math.max(8, Math.min(at.right - menu.offsetWidth, window.innerWidth - menu.offsetWidth - 8))}px`;
+    menu.style.left = `${Math.max(8, Math.min(layer.start ? at.left : at.right - menu.offsetWidth, window.innerWidth - menu.offsetWidth - 8))}px`;
     menu.querySelector<HTMLElement>("button:not(:disabled)")?.focus();
     const outside = (event: MouseEvent) => { if (!menu.contains(event.target as Node)) close(); };
     const onKey = (event: KeyboardEvent) => {

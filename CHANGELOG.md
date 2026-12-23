@@ -29,6 +29,8 @@ toolchain that is all Bun, and a security pass over everything.
   its mark) with Stage and Restore; Alt+Y stages it and goes to the next. The side-by-side
   view has a Stage or Unstage button for each part. The line under the cursor says who last
   changed it and when; Alt+G B shows that for every line.
+- **Quick fixes and refactorings** from the language server (Ctrl+.), and **inlay hints**:
+  parameter names and worked-out types written small between the code (Ctrl+Shift+; hides them).
 - A **terminal docked under the editor** (Ctrl+`): your own shell and prompt, several tabs,
   coloured by the theme. This changes an earlier rule: the main window may now write to the
   shells it docked (and only those; see E11 in the security audit).

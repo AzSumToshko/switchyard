@@ -156,6 +156,10 @@
 .code .cm-hunk-bar button:hover { background: var(--z-ghost-element-hover, var(--surface-2)); color: var(--text); }
 .code .cm-hunk-bar .grow { flex: 1; }
 .code .cm-hunk-added { background: color-mix(in srgb, var(--z-version-control-added) 12%, transparent); }
+/* Names and types a language server writes between the code (lspmore.ts). */
+.code .cm-inlay-hint { font-size: 0.86em; color: var(--z-hint, var(--text-3)); background: var(--z-hint-background, color-mix(in srgb, var(--text-3) 12%, transparent)); border-radius: 3px; padding: 0 3px; margin: 0 1px; vertical-align: baseline; user-select: none; }
+.code .cm-inlay-hint.pad-left { margin-left: 4px; }
+.code .cm-inlay-hint.pad-right { margin-right: 4px; }
 /* Who last changed a line (blame.ts): after the cursor's line, and as a column. */
 .code .cm-blame-note { margin-left: 3em; color: var(--z-text-placeholder, var(--text-3)); font-style: italic; opacity: 0.85; pointer-events: none; user-select: none; white-space: nowrap; }
 .code .cm-blame-gutter { min-width: 0; border-right: 1px solid var(--line); margin-right: 2px; }

@@ -1,11 +1,12 @@
-// Language servers in the editor: completions, hovers, go to definition, rename, formatting and
-// the problems list. The servers themselves run under the daemon (src/ide/lsp.ts); this side is
+// Language servers in the editor: completions, hovers, go to definition, rename, formatting,
+// code actions, inlay hints (those two in lspmore.ts) and the problems list. The servers themselves run under the daemon (src/ide/lsp.ts); this side is
 // CodeMirror's client for them, talking to the daemon by asking it over and over for what the
 // server said (the desktop app has no socket to the daemon, and is not to have one).
 import { LSPClient, LSPPlugin, Workspace, languageServerExtensions, type Transport, type WorkspaceFile } from "@codemirror/lsp-client";
 import type { Extension } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import { ide, pathKey, uriToPath } from "./api";
+import { answerApplyEdit, hintExtensions, keepDiagnostics, moreCapabilities } from "./lspmore";
 import { code, type Problem, type ServerState } from "./state";
 
 /** Opens a file in the workbench and gives its editor: set by workbench.ts, which this file must not import. */
@@ -87,7 +88,7 @@ export function sanitizeHTML(html: string): string {
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 /** The line to a server, through the daemon: messages go out one by one in order, and come back by a waiting call. */
-function connect(id: string, onClosed: (why: string) => void): Transport & { stop(): void } {
+function connect(id: string, onClosed: (why: string) => void, intercept: (message: string) => Promise<string | null>): Transport & { stop(): void } {
   const handlers = new Set<(value: string) => void>();
   let stopped = false;
   let sending: Promise<unknown> = Promise.resolve();
@@ -104,7 +105,12 @@ function connect(id: string, onClosed: (why: string) => void): Transport & { sto
         const answer = await ide.lspReceive(id, after, 20_000);
         failures = 0;
         after = answer.next;
-        for (const message of answer.messages) for (const handler of [...handlers]) handler(message);
+        for (const message of answer.messages) {
+          // A request of the server's that is answered here (see answerApplyEdit); everything else goes to the client.
+          const reply = await intercept(message).catch(() => null);
+          if (reply !== null) { sending = sending.then(() => ide.lspSend(id, reply)).catch(() => {}); continue; }
+          for (const handler of [...handlers]) handler(message);
+        }
         if (answer.closed !== undefined) close(answer.closed);
       } catch (err) {
         if (++failures >= 4) close(String((err as Error)?.message ?? err));
@@ -159,12 +165,13 @@ async function start(key: string, root: string, languageId: string): Promise<Run
     return null;
   }
   setServer(key, { name: session.name, root, state: "starting" });
+  const openForEdit = async (path: string) => opener(path);
   const transport = connect(session.id, () => {
     // The server ended. The next file of its language starts it again.
     running.delete(key);
     setServer(key, { name: session.name, root, state: "stopped" });
     try { client.disconnect(); } catch { /* it was already taken down */ }
-  });
+  }, (message) => answerApplyEdit(client, message, openForEdit));
   const client = new LSPClient({
     rootUri: session.rootUri,
     ...(session.initializationOptions !== undefined ? { initializationOptions: session.initializationOptions } : {}),
@@ -173,9 +180,9 @@ async function start(key: string, root: string, languageId: string): Promise<Run
     sanitizeHTML,
     notificationHandlers: {
       // Kept for the problems list as well; "false" lets the client mark them in the editor too.
-      "textDocument/publishDiagnostics": (_client, params) => { recordProblems(params); return false; },
+      "textDocument/publishDiagnostics": (_client, params) => { recordProblems(params); if (typeof params?.uri === "string") keepDiagnostics(params.uri, params.diagnostics ?? []); return false; },
     },
-    extensions: languageServerExtensions(),
+    extensions: [...languageServerExtensions(), moreCapabilities, hintExtensions],
   });
   client.connect(transport);
   void client.initializing.then(() => { if (running.has(key)) setServer(key, { name: session.name, root, state: "running" }); }).catch(() => {});
@@ -207,6 +214,9 @@ export async function serverExtension(root: string, languageId: string, uri: str
   const found = await pending;
   return found ? found.client.plugin(uri, languageId) : null;
 }
+
+/** Opens a file for a change a language server asks for (a code action that reaches another file). */
+export const openForServer = (path: string): Promise<EditorView | null> => opener(path);
 
 /** The client an editor is connected to, for requests the workbench makes itself (formatting before a save). */
 export const clientOf = (view: EditorView): LSPPlugin | null => LSPPlugin.get(view);

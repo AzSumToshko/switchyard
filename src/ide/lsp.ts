@@ -77,7 +77,13 @@ interface ServerSpec {
   settings?: Record<string, unknown>;
 }
 
-const TS_SETTINGS = { suggest: { completeFunctionCalls: false }, inlayHints: { parameterNames: { enabled: "none" } }, tsserver: { maxTsServerMemory: 8092 } };
+// The hints are worked out only when the editor asks for them, which it does while they are switched on there.
+const TS_HINTS = {
+  parameterNames: { enabled: "all", suppressWhenArgumentMatchesName: true }, parameterTypes: { enabled: true },
+  variableTypes: { enabled: true, suppressWhenTypeMatchesName: true }, propertyDeclarationTypes: { enabled: true },
+  functionLikeReturnTypes: { enabled: true }, enumMemberValues: { enabled: true },
+};
+const TS_SETTINGS = { suggest: { completeFunctionCalls: false }, inlayHints: TS_HINTS, tsserver: { maxTsServerMemory: 8092 } };
 
 /** The servers, in the order they are preferred for a language. The choice per language follows Zed's defaults. */
 const SERVERS: ServerSpec[] = [
@@ -132,7 +138,10 @@ const SERVERS: ServerSpec[] = [
     find: () => zedNode("bash-language-server", "bash-language-server/out/cli.js", ["start"]) ?? onPath("bash-language-server", ["start"]),
     hint: "Open a shell script in Zed once, or run: npm install -g bash-language-server",
   },
-  { id: "gopls", name: "gopls", languages: ["go"], find: () => onPath("gopls", []), hint: "Run: go install golang.org/x/tools/gopls@latest" },
+  {
+    id: "gopls", name: "gopls", languages: ["go"], find: () => onPath("gopls", []), hint: "Run: go install golang.org/x/tools/gopls@latest",
+    settings: { gopls: { hints: { assignVariableTypes: true, compositeLiteralFields: true, constantValues: true, functionTypeParameters: true, parameterNames: true, rangeVariableTypes: true } } },
+  },
   { id: "clangd", name: "clangd", languages: ["c", "cpp"], find: () => onPath("clangd", []), hint: "Install LLVM (it brings clangd) and put it on the PATH." },
 ];
 

@@ -11,6 +11,7 @@ import { hunkHost, setOriginal } from "./hunks";
 import { highlighting } from "./highlight";
 import { languageForPath, loadExtensionLanguages, lspLanguageId, type LanguageDef } from "./languages";
 import { clientOf, serverExtension } from "./lsp";
+import { inlayHintSlot, inlayHints } from "./lspmore";
 import { attempt } from "../../components/overlay";
 import { isDark } from "../../lib/themed";
 import { code, rootFor, setMark } from "./state";
@@ -100,6 +101,7 @@ function makeView(buffer: Buffer, text: string): EditorView {
       wrapSlot.reconfigure(settings.wrap ? EditorView.lineWrapping : []),
       darkSlot.reconfigure(EditorView.darkTheme.of(isDark())),
       inlineBlameSlot.reconfigure(inlineBlame(settings.inlineBlame)),
+      inlayHintSlot.reconfigure(inlayHints(settings.inlayHints)),
     ],
   });
   return view;
@@ -306,7 +308,7 @@ export function applyEditorSettings(): void {
   const settings = code.get().settings;
   const dark = isDark();
   for (const buffer of buffers.values()) {
-    buffer.view?.dispatch({ effects: [wrapSlot.reconfigure(settings.wrap ? EditorView.lineWrapping : []), darkSlot.reconfigure(EditorView.darkTheme.of(dark)), inlineBlameSlot.reconfigure(inlineBlame(settings.inlineBlame))] });
+    buffer.view?.dispatch({ effects: [wrapSlot.reconfigure(settings.wrap ? EditorView.lineWrapping : []), darkSlot.reconfigure(EditorView.darkTheme.of(dark)), inlineBlameSlot.reconfigure(inlineBlame(settings.inlineBlame)), inlayHintSlot.reconfigure(inlayHints(settings.inlayHints))] });
   }
 }
 

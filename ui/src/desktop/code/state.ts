@@ -31,6 +31,8 @@ export interface CodeSettings {
   showIgnored: boolean;
   /** After the line the cursor is on, say who last changed it. */
   inlineBlame: boolean;
+  /** Show the names and types a language server writes between the code. */
+  inlayHints: boolean;
 }
 
 /** What is to be known about an open file besides its text. */
@@ -80,7 +82,7 @@ export interface CodeState {
   outlineVersion: number;
 }
 
-const DEFAULT_SETTINGS: CodeSettings = { theme: null, fontSize: 13, wrap: false, formatOnSave: false, autosave: false, showIgnored: true, inlineBlame: true };
+const DEFAULT_SETTINGS: CodeSettings = { theme: null, fontSize: 13, wrap: false, formatOnSave: false, autosave: false, showIgnored: true, inlineBlame: true, inlayHints: true };
 
 interface Session { panes: Pane[]; activePane: number; side: SidePanel | null; sideWidth: number; bottom: BottomPanel | null; bottomHeight: number }
 const session = saved.get<Partial<Session>>("code.session", {});

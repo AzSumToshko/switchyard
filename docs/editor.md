@@ -99,6 +99,14 @@ file changed since it was read, for the same reason.
   format (also on save). Servers: vtsls, rust-analyzer, basedpyright, JSON, CSS, HTML, YAML,
   Bash, gopls, clangd: the copies Zed installed, or the ones on the `PATH`. A jump that leads
   into a library outside the open folders opens that file read-only.
+- **Quick fixes and refactorings** (Ctrl+.). What the language server offers for the selection
+  or the cursor's line, fixes first. The change is made in the editor, in every file it
+  reaches (a file that is not open is opened), and can be undone there; nothing is saved by
+  itself. An action that would make, rename or delete a file is refused with a message. After
+  "extract to a constant" and the like, the rename box opens on the new name.
+- **Inlay hints.** The names of parameters and the types the server worked out, written small
+  between the code (TypeScript, JavaScript, Rust, Go and any other server that has them).
+  Ctrl+Shift+; hides and shows them.
 - **Terminal** (Ctrl+`). Shells docked under the editor, one tab each, in the open folder or
   the folder picked in the tree; Ctrl+Shift+` opens another. They are real consoles run by the
   desktop app, with your own shell profile and prompt, coloured by the editor's theme. They
@@ -138,7 +146,8 @@ the command palette and the tree).
 | Panes: any number, split any way, the same file in two | two panes side by side; a file is open in one |
 | Multibuffers (search results and diagnostics as one editable text) | lists that open the file |
 | Stash, conflict tools, commit history view; staged parts marked apart from unstaged ones | the log shows subjects only; the marks are against what is staged |
-| Code actions, inlay hints, semantic tokens, workspace symbols, call hierarchy | not yet |
+| Semantic tokens, workspace symbols, call hierarchy, code lenses | not yet |
+| Code actions that make, rename or delete files ("Move to a new file") | refused; do it in the tree |
 | Installing language servers by itself | uses the ones Zed installed or on the `PATH` |
 | The TypeScript server takes the project's own TypeScript; a question about trusting a folder | its own TypeScript; no question yet, servers start when a file is opened (security-audit.md, E3) |
 | Indentation and folding from the syntax tree | by the line above, and by indentation |

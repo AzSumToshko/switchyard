@@ -9,13 +9,14 @@ import { findReferences, formatDocument, jumpToDeclaration, jumpToDefinition, ju
 import { openSearchPanel, selectNextOccurrence, selectSelectionMatches } from "@codemirror/search";
 import type { EditorView } from "@codemirror/view";
 import { KEYMAP_WINDOWS } from "../../../zed";
-import { attempt, toast } from "../../components/overlay";
+import { attempt, openMenu, toast } from "../../components/overlay";
 import { agentPanel, newThread, toggleAgentPanel } from "./agent";
 import { applyEditorSettings } from "./buffers";
-import { clientOf } from "./lsp";
+import { clientOf, openForServer } from "./lsp";
 import { activePane, activeTab, code, updateSettings, type BottomPanel, type SidePanel } from "./state";
 import { toggleBlameColumn } from "./blame";
 import { goToHunk, hunkAt, hunkCount, restoreHunk, stageHunk, toggleAllHunks, toggleHunk } from "./hunks";
+import { actionTitle, codeActions, runCodeAction } from "./lspmore";
 import { newTerminal, terminalKey, toggleTerminal } from "./terminal";
 import { activeView, closeFolder, closeTab, closeTabs, currentRoot, focusPane, newTaskHere, pickFolder, reopenClosed, restartServers, revertFile, saveActive, saveAll, splitRight, stepTab, terminalHere } from "./workbench";
 
@@ -41,6 +42,43 @@ const inEditor = (command: (view: EditorView) => boolean) => () => {
   view.focus();
   return command(view);
 };
+/** A place on the page for a menu to hang from: where the cursor is. Giving it the focus gives it to the editor. */
+function cursorAnchor(view: EditorView): HTMLElement {
+  let anchor = document.getElementById("code-cursor-anchor");
+  if (!anchor) {
+    anchor = document.body.appendChild(document.createElement("div"));
+    anchor.id = "code-cursor-anchor";
+    anchor.style.cssText = "position:fixed;width:0;pointer-events:none";
+  }
+  const at = view.coordsAtPos(view.state.selection.main.head) ?? view.dom.getBoundingClientRect();
+  anchor.style.left = `${at.left}px`;
+  anchor.style.top = `${at.top}px`;
+  anchor.style.height = `${Math.max(0, at.bottom - at.top)}px`;
+  anchor.focus = () => view.focus();
+  return anchor;
+}
+
+/** Asks the language server what it can do at the cursor (fix a problem, extract, organise imports) and lists it to choose from. */
+async function showCodeActions(): Promise<void> {
+  const view = activeView();
+  if (!view) return;
+  if (!clientOf(view)) return void toast("There is no language server for this file.");
+  const doc = view.state.doc;
+  let actions: Awaited<ReturnType<typeof codeActions>>;
+  try {
+    actions = await codeActions(view);
+  } catch (err) {
+    return void toast(`The language server did not answer: ${String((err as { message?: string })?.message ?? err)}`, "error");
+  }
+  // Typed on while it was thinking: what it found is for a text that is gone.
+  if (view.state.doc !== doc) return;
+  if (!actions?.length) return void toast("The language server offers nothing here.");
+  openMenu(cursorAnchor(view), actions.slice(0, 40).map((action) => ({
+    label: actionTitle(action),
+    run: () => void attempt(() => runCodeAction(view, action, openForServer)),
+  })), { start: true });
+}
+
 /** A command that needs the language server: says so when the file has none. */
 const withServer = (command: (view: EditorView) => boolean) => () => {
   const view = activeView();
@@ -127,6 +165,8 @@ export const COMMANDS: CodeCommand[] = [
   { id: "editor::GoToImplementation", title: "Go to implementation", editor: true, run: withServer(jumpToImplementation) },
   { id: "editor::FindAllReferences", title: "Find all references", editor: true, run: withServer(findReferences) },
   { id: "editor::Rename", title: "Rename symbol", editor: true, run: withServer(renameSymbol) },
+  { id: "editor::ToggleCodeActions", title: "Quick fixes and refactorings here", editor: true, run: () => void showCodeActions() },
+  { id: "editor::ToggleInlayHints", title: "Show or hide inlay hints (names and types from the language server)", run: () => { updateSettings({ inlayHints: !code.get().settings.inlayHints }); applyEditorSettings(); toast(code.get().settings.inlayHints ? "Inlay hints are shown" : "Inlay hints are hidden"); } },
   { id: "editor::ToggleSelectedDiffHunks", title: "Git: show or hide what was here before", editor: true, run: () => { const view = activeView(); if (view && !toggleHunk(view)) toast("Nothing is changed on this line."); } },
   { id: "editor::ExpandAllDiffHunks", title: "Git: show or hide every changed part of this file", editor: true, run: () => { const view = activeView(); if (view && !toggleAllHunks(view)) toast("This file has no changes."); } },
   { id: "editor::GoToHunk", title: "Git: go to the next changed part", editor: true, run: () => { const view = activeView(); if (view && !goToHunk(view, 1)) toast("This file has no changes."); } },
@@ -237,7 +277,7 @@ interface Binding { strokes: string[]; id: string; scope: Scope }
 
 // Zed's contexts that mean something here. A binding in any other context (the agent panel, the
 // debugger, the terminal) is for a part of Zed this page does not have.
-const SCOPES: Record<string, Scope> = { "": "page", Workspace: "page", Pane: "page", Editor: "editor", "Editor && mode == full": "editor", "Editor && !agent_diff": "editor", "!Terminal": "page" };
+const SCOPES: Record<string, Scope> = { "": "page", Workspace: "page", Pane: "page", Editor: "editor", "Editor && mode == full": "editor", "Editor && !agent_diff": "editor", "Editor && extension == md": "editor", "!AcpThread > Editor && mode == full": "editor", "!Terminal": "page" };
 // Keys that stay with Switchyard or with the text field they are typed in.
 const NOT_TAKEN = new Set(["ctrl-n"]);
 
