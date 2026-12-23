@@ -1,10 +1,11 @@
 // Language servers in the editor: completions, hovers, go to definition, rename, formatting,
-// code actions, inlay hints (those two in lspmore.ts) and the problems list. The servers themselves run under the daemon (src/ide/lsp.ts); this side is
+// code actions, inlay hints (those two in lspmore.ts), the symbols of the whole project and the problems list. The servers themselves run under the daemon (src/ide/lsp.ts); this side is
 // CodeMirror's client for them, talking to the daemon by asking it over and over for what the
 // server said (the desktop app has no socket to the daemon, and is not to have one).
 import { LSPClient, LSPPlugin, Workspace, languageServerExtensions, type Transport, type WorkspaceFile } from "@codemirror/lsp-client";
 import type { Extension } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
+import { symbolsOf, type FoundSymbol } from "../../lib/symbols";
 import { ide, pathKey, uriToPath } from "./api";
 import { answerApplyEdit, hintExtensions, keepDiagnostics, moreCapabilities } from "./lspmore";
 import { code, type Problem, type ServerState } from "./state";
@@ -220,6 +221,36 @@ export const openForServer = (path: string): Promise<EditorView | null> => opene
 
 /** The client an editor is connected to, for requests the workbench makes itself (formatting before a save). */
 export const clientOf = (view: EditorView): LSPPlugin | null => LSPPlugin.get(view);
+
+export interface ProjectSymbols {
+  /** How many servers are up, and how many of them can list the symbols of a project. */
+  servers: number;
+  able: number;
+  symbols: (FoundSymbol & { path: string })[];
+}
+
+/**
+ * The symbols of the open projects that match what was typed (`workspace/symbol`), asked of every
+ * server that is up and can answer. A server that fails or takes too long adds nothing.
+ */
+export async function projectSymbols(query: string): Promise<ProjectSymbols> {
+  const up = (await Promise.all([...running.values()])).filter((server) => server !== null);
+  const answers = await Promise.all(up.map(async ({ client }) => {
+    // A server that has only just started has not said yet what it can do.
+    await client.initializing.catch(() => {});
+    if (!client.serverCapabilities?.workspaceSymbolProvider) return null;
+    try {
+      client.sync();
+      // The first two hundred as the server sent them: the daemon lets the editor read the files
+      // that the start of an answer names (a symbol may be in a library outside the open folders).
+      return symbolsOf(await client.request<{ query: string }, unknown>("workspace/symbol", { query }), 200);
+    } catch {
+      return [];
+    }
+  }));
+  const symbols = answers.flatMap((found) => found ?? []).flatMap((symbol) => { const path = uriToPath(symbol.uri); return path ? [{ ...symbol, path }] : []; });
+  return { servers: up.length, able: answers.filter((found) => found !== null).length, symbols };
+}
 
 /** Ends every server. The next file opened starts its own again. */
 export async function stopServers(): Promise<void> {

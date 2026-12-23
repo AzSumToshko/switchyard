@@ -17,6 +17,7 @@ import { activePane, activeTab, code, updateSettings, type BottomPanel, type Sid
 import { toggleBlameColumn } from "./blame";
 import { goToHunk, hunkAt, hunkCount, restoreHunk, stageHunk, toggleAllHunks, toggleHunk } from "./hunks";
 import { actionTitle, codeActions, runCodeAction } from "./lspmore";
+import { lastRun, run } from "./run";
 import { newTerminal, terminalKey, toggleTerminal } from "./terminal";
 import { forget, step } from "../../lib/places";
 import { activeView, closeFolder, closeTab, closeTabs, currentRoot, focusPane, newTaskHere, openFile, openPreview, pickFolder, reopenClosed, restartServers, revertFile, saveActive, saveAll, splitRight, stepTab, terminalHere } from "./workbench";
@@ -32,7 +33,7 @@ export interface CodeCommand {
 
 /** Things the page itself provides (the pickers and panels are components): set by CodePage. */
 export const ui = {
-  openPicker: (_mode: "files" | "commands" | "line" | "symbols" | "themes" | "branches" | "projects"): void => {},
+  openPicker: (_mode: "files" | "commands" | "line" | "symbols" | "projectSymbols" | "themes" | "branches" | "projects" | "run", _about?: string): void => {},
   focusPanel: (_panel: SidePanel): void => {},
   newFile: (): void => {},
 };
@@ -140,6 +141,7 @@ export const COMMANDS: CodeCommand[] = [
   { id: "command_palette::Toggle", title: "Show all commands", run: () => ui.openPicker("commands") },
   { id: "go_to_line::Toggle", title: "Go to line", editor: true, run: () => ui.openPicker("line") },
   { id: "outline::Toggle", title: "Go to symbol in this file", editor: true, run: () => ui.openPicker("symbols") },
+  { id: "project_symbols::Toggle", title: "Go to symbol in the project", run: () => ui.openPicker("projectSymbols") },
   { id: "theme_selector::Toggle", title: "Choose a theme", run: () => ui.openPicker("themes") },
   { id: "git::Branch", title: "Git: switch branch", run: () => ui.openPicker("branches") },
   { id: "projects::OpenRecent", title: "Open a recent project", run: () => ui.openPicker("projects") },
@@ -174,6 +176,9 @@ export const COMMANDS: CodeCommand[] = [
   { id: "workspace::ToggleBottomDock", title: "Show or hide the bottom panel", run: toggleBottom },
   { id: "terminal_panel::Toggle", title: "Show or hide the terminal", run: () => { if (!toggleTerminal(currentRoot())) activeView()?.focus(); } },
   { id: "workspace::NewTerminal", title: "New terminal in this folder", run: () => newTerminal(currentRoot()) },
+  { id: "task::Spawn", title: "Run a script in a terminal", run: () => ui.openPicker("run") },
+  // With nothing run yet there is nothing to run again: the list is shown, as Zed does.
+  { id: "task::Rerun", title: "Run the last script again", run: () => { const last = lastRun(); if (last) run(last); else ui.openPicker("run"); } },
   { id: "switchyard::TerminalWindow", title: "Open a terminal window in this folder", run: terminalHere },
   { id: "switchyard::NewTaskHere", title: "New agent task about this file", run: newTaskHere },
   { id: "agent::ToggleFocus", title: "Agent: show or hide the conversation", run: toggleAgentFocus },
