@@ -1,0 +1,113 @@
+/* The pieces of ui/src/components/kit: ported from free MIT components (ui/NOTICE.md) and drawn
+   with this app's own colours, so every theme fits them. The layout rules are at the top of
+   desktop.css. People who ask for less motion get none: desktop.css turns it off everywhere, and
+   the delays set here are taken back at the end. */
+
+/* ---------- the bubble over a chart ---------- */
+.kit-tip { position: absolute; z-index: 5; top: 0; left: 0; display: flex; flex-direction: column; gap: 2px; width: max-content; max-width: 280px; padding: 8px 12px; border-radius: var(--r-control); background: var(--ink); color: var(--on-ink); box-shadow: var(--shadow); font-size: 12px; line-height: 16px; pointer-events: none; opacity: 0; transition: transform 0.18s cubic-bezier(0.2, 0.8, 0.2, 1), opacity 0.12s ease-out; }
+.kit-tip.on { opacity: 1; }
+.kit-tip b { font-weight: 600; }
+.kit-tip .line { display: flex; align-items: center; gap: 8px; min-width: 172px; }
+.kit-tip .line b { min-width: 40px; text-align: right; }
+.kit-tip i.sw { width: 8px; height: 8px; border-radius: 2px; flex: none; }
+
+/* ---------- a year of days ---------- */
+.kit-heat { --empty: color-mix(in srgb, var(--text) 8%, var(--surface)); --heat: var(--focus); --gap: 3px; --label: 32px; position: relative; container-type: inline-size; padding: 16px; border: 1px solid var(--line); border-radius: var(--r-box); }
+/* Written from right to left, a grid that does not fit starts at its newest weeks. The padding leaves room for the ring of a day at the edge. */
+.kit-heat .scroller { direction: rtl; overflow-x: auto; overflow-y: hidden; margin: -4px; padding: 4px; }
+.kit-heat .canvas { --cell: clamp(9px, calc((100cqi - 40px - var(--label) - var(--gap) * var(--weeks)) / var(--weeks)), 15px); direction: ltr; display: grid; grid-template-columns: var(--label) auto; gap: 4px var(--gap); width: max-content; font-size: 11px; line-height: 16px; color: var(--text-3); }
+.kit-heat .months { position: relative; grid-column: 2; height: 16px; }
+.kit-heat .months span { position: absolute; left: calc(var(--col) * (var(--cell) + var(--gap))); white-space: nowrap; }
+.kit-heat .weekdays { display: grid; grid-template-rows: repeat(7, var(--cell)); gap: var(--gap); }
+.kit-heat .weekdays span { display: flex; align-items: center; line-height: 1; }
+.kit-heat .grid { display: grid; gap: var(--gap); }
+.kit-heat .grid .row { gap: var(--gap); }
+.kit-heat .cell { width: var(--cell); height: var(--cell); flex: none; border-radius: 3px; background: var(--empty); cursor: pointer; transition: opacity 0.12s; animation: kit-square 0.32s ease-out var(--wave, 0ms) backwards; }
+.kit-heat .cell.none { visibility: hidden; }
+.kit-heat .cell:not(.none):hover { outline: 1.5px solid color-mix(in srgb, var(--text) 55%, transparent); outline-offset: 1px; }
+.kit-heat [data-level="1"] { --shade: color-mix(in srgb, var(--heat) 30%, var(--empty)); }
+.kit-heat [data-level="2"] { --shade: color-mix(in srgb, var(--heat) 52%, var(--empty)); }
+.kit-heat [data-level="3"] { --shade: color-mix(in srgb, var(--heat) 76%, var(--empty)); }
+.kit-heat [data-level="4"] { --shade: var(--heat); }
+.kit-heat .cell[data-level] { background: var(--shade, var(--empty)); }
+.kit-heat .grid[data-picked] .cell { opacity: 0.2; }
+.kit-heat .grid[data-picked="0"] [data-level="0"], .kit-heat .grid[data-picked="1"] [data-level="1"], .kit-heat .grid[data-picked="2"] [data-level="2"], .kit-heat .grid[data-picked="3"] [data-level="3"], .kit-heat .grid[data-picked="4"] [data-level="4"] { opacity: 1; }
+.kit-heat .foot { display: flex; align-items: center; gap: 8px; margin-top: 12px; font-size: 12px; line-height: 16px; color: var(--text-3); }
+.kit-heat .levels { display: flex; }
+.kit-heat .levels button { width: 16px; height: 20px; padding: 0; border: none; border-radius: var(--r-chip); }
+.kit-heat .levels button::before { content: ""; width: 11px; height: 11px; border-radius: 3px; background: var(--shade, var(--empty)); }
+.kit-heat .levels button[aria-pressed="true"] { box-shadow: inset 0 0 0 1.5px var(--text); }
+@keyframes kit-square { from { opacity: 0; transform: scale(0.5); } }
+
+/* ---------- the readout on the daily bars ---------- */
+.kit-bars { position: relative; }
+.kit-bars .day { border-radius: var(--r-control); outline-offset: 4px; }
+.kit-bars .day-bar { transition: box-shadow 0.12s; }
+.kit-bars .day-bar i { transition: opacity 0.12s; }
+.kit-bars.reading .day:not(.on) .day-bar i { opacity: 0.35; }
+.kit-bars .day.on .day-bar { box-shadow: 0 0 0 2px var(--surface), 0 0 0 3.5px color-mix(in srgb, var(--text) 55%, transparent); }
+
+/* ---------- a step of an agent ---------- */
+.kit-tool + .kit-tool { border-top: 1px solid var(--line); }
+.kit-tool .line { display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 8px 0 6px; font: 12px/16px var(--mono); color: var(--text-2); }
+.kit-tool .line[role="button"] { cursor: pointer; }
+.kit-tool .line[role="button"]:hover, .kit-tool.open .line { background: color-mix(in srgb, var(--text) 5%, transparent); color: var(--text); }
+.kit-tool .line[role="button"]:focus-visible { outline-offset: -2px; }
+.kit-tool .kind { display: grid; place-items: center; width: 20px; height: 20px; flex: none; border-radius: var(--r-chip); background: color-mix(in srgb, var(--text) 7%, transparent); color: var(--text-2); }
+.kit-tool .time { flex: none; font-family: var(--sans); color: var(--text-3); }
+.kit-tool .spinner { width: 12px; height: 12px; margin: 1px; }
+.kit-tool .turn { display: inline-flex; width: 14px; flex: none; color: var(--text-3); transition: transform 0.2s ease-out; }
+.kit-tool.open .turn { transform: rotate(180deg); }
+.kit-tool .landed { animation: kit-land 0.28s cubic-bezier(0.3, 1.6, 0.6, 1); }
+@keyframes kit-land { from { transform: scale(0.3); opacity: 0; } }
+/* A light passes over the step that is going on. */
+.kit-tool.running .line { color: var(--text); background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--text) 9%, transparent), transparent) 0 0 / 50% 100% no-repeat; animation: kit-sweep 1.6s linear infinite; }
+@keyframes kit-sweep { from { background-position: -100% 0; } to { background-position: 300% 0; } }
+/* The row grows from nothing to its own height without anyone measuring it. */
+.kit-tool .body { display: grid; grid-template-rows: 0fr; opacity: 0; transition: grid-template-rows 0.2s ease-out, opacity 0.16s ease-out; }
+.kit-tool.open .body { grid-template-rows: 1fr; opacity: 1; }
+.kit-tool .clip { min-height: 0; overflow: hidden; }
+.kit-tool .blocks { display: flex; flex-direction: column; gap: 8px; padding: 8px; border-top: 1px solid var(--line); }
+.kit-tool .block { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; min-width: 0; }
+.kit-tool .block .head { display: flex; align-items: center; align-self: stretch; padding-left: 4px; font: 12px/16px var(--sans); color: var(--text-3); }
+.kit-tool pre { align-self: stretch; margin: 0; padding: 8px 12px; max-height: 60vh; overflow: auto; border: 1px solid var(--line); border-radius: var(--r-control); background: var(--surface-2); font: 12px/18px var(--mono); color: var(--text-2); white-space: pre-wrap; overflow-wrap: anywhere; }
+.kit-tool pre.cut { max-height: 200px; overflow: hidden; -webkit-mask: linear-gradient(#000 calc(100% - 48px), transparent); mask: linear-gradient(#000 calc(100% - 48px), transparent); }
+.kit-tool pre.bad { border-color: color-mix(in srgb, var(--bad) 40%, var(--line)); background: color-mix(in srgb, var(--bad) 7%, var(--surface)); color: var(--text); }
+.kit-tool .t-key { color: var(--text); }
+.kit-tool .t-str { color: var(--ok); }
+.kit-tool .t-num, .kit-tool .t-lit { color: var(--warn); }
+
+/* ---------- cards on a tray ---------- */
+.kit-pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px; align-items: start; }
+.kit-tray { min-width: 0; padding: 4px; border-radius: var(--r-dialog); background: var(--surface-3); }
+.kit-tray header { display: flex; align-items: center; gap: 8px; padding: 8px 12px; color: var(--text-2); font-size: 12px; }
+.kit-tray header h2 { color: var(--text); }
+.kit-tray header.warn > svg { color: var(--warn); }
+.kit-tray header.ok > svg { color: var(--ok); }
+.kit-sheet { margin: 0; overflow: hidden; border: 1px solid var(--line); border-radius: var(--r-box); background: var(--surface); }
+.kit-sheet > .note { padding: 12px 16px; }
+
+.kit-changes > div { display: grid; grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.2fr); align-items: center; gap: 16px; min-height: var(--row-h); padding: 4px 16px; animation: kit-row 0.24s ease-out backwards; }
+.kit-changes > div + div { border-top: 1px solid var(--line); }
+.kit-changes > div:nth-child(2) { animation-delay: 0.04s; }
+.kit-changes > div:nth-child(3) { animation-delay: 0.08s; }
+.kit-changes > div:nth-child(n + 4) { animation-delay: 0.12s; }
+.kit-changes dd { display: flex; align-items: center; gap: 8px; color: var(--text-2); }
+.kit-changes .trend { display: grid; place-items: center; width: 20px; height: 20px; flex: none; border-radius: var(--r-chip); background: color-mix(in srgb, currentColor 14%, transparent); color: var(--text-3); }
+.kit-changes .trend.ok { color: var(--ok); }
+.kit-changes .trend.bad { color: var(--bad); }
+.kit-changes .trend.down svg { transform: rotate(180deg); }
+@keyframes kit-row { from { opacity: 0; transform: translateY(4px); } }
+
+.kit-inbox .item { display: grid; grid-template-rows: 1fr; transition: grid-template-rows 0.32s ease-out, opacity 0.2s ease-out; }
+.kit-inbox .item.gone { grid-template-rows: 0fr; opacity: 0; }
+.kit-inbox .item + .item { border-top: 1px solid var(--line); }
+.kit-inbox .clip { min-height: 0; overflow: hidden; }
+.kit-inbox .in { padding: 12px 16px; animation: kit-row 0.24s ease-out; }
+.kit-inbox .who { font-size: 12px; line-height: 16px; color: var(--text-3); }
+.kit-inbox .title { font-weight: 600; overflow-wrap: anywhere; }
+.kit-inbox .detail { margin-top: 2px; max-height: 96px; overflow: auto; font: 12px/18px var(--mono); color: var(--text-2); white-space: pre-wrap; overflow-wrap: anywhere; }
+.kit-inbox .answers { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-height: 24px; margin-top: 8px; }
+.kit-inbox .answers button { height: auto; min-height: 24px; max-width: 100%; white-space: normal; text-align: left; }
+
+@media (prefers-reduced-motion: reduce) { .kit-heat .cell, .kit-changes > div { animation-delay: 0s !important; } }

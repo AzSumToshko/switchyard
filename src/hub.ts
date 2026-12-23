@@ -15,6 +15,7 @@ import type { AgentInfo, CreateTaskRequest, FileChange, LogEntry, OptionChoice, 
 import type { UsageSnapshot } from "./usage";
 import { StartAborted, Worker } from "./worker";
 import { commandOf } from "./waits";
+import { stepFacts } from "./toolstep";
 import { WorktreeError, applyWorktree, discardWorktree, materializeWorktree, prepareWorktree, removeWorktree, sealWorktree, sealWorktreeSync, worktreeDiff } from "./worktree";
 
 const MAX_LOG_ENTRIES = 500;
@@ -1404,7 +1405,7 @@ export class Hub {
         task.toolCalls++;
         task.output = ""; // text before a tool call is commentary, not the answer
         this.collectChanges(task, u);
-        this.log(task, { type: "tool", text: u.title ?? u.kind ?? "tool", toolId: u.toolCallId, status: u.status ?? "pending", detail: commandOf(u.rawInput) });
+        this.log(task, { type: "tool", text: u.title ?? u.kind ?? "tool", toolId: u.toolCallId, status: u.status ?? "pending", detail: commandOf(u.rawInput), ...stepFacts(u) });
         break;
       case "tool_call_update": {
         this.collectChanges(task, u);
@@ -1414,6 +1415,7 @@ export class Hub {
           if (u.status) entry.status = u.status;
           // Some adapters send the command only once the call is under way.
           if (!entry.detail && u.rawInput) entry.detail = commandOf(u.rawInput);
+          Object.assign(entry, stepFacts(u, entry));
         }
         break;
       }

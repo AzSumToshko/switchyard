@@ -332,7 +332,7 @@ function commandOf(rawInput: unknown, title?: string): string {
 }
 
 /** Text from what a tool call reported back: its content blocks, or its raw output. */
-function outputOf(update: any): { text: string; exitCode?: number } {
+export function outputOf(update: any): { text: string; exitCode?: number } {
   const parts: string[] = [];
   for (const item of update.content ?? []) {
     if (item?.type === "content" && item.content?.type === "text") parts.push(String(item.content.text ?? ""));

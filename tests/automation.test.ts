@@ -7,7 +7,7 @@ import type { AgentConfig, Config } from "../src/config";
 import { promptText, scanClaude, scanCodex, searchSessions, type Session } from "../src/insights";
 import { PlanError, parseDraft } from "../src/plans";
 import { Scheduler, nextRun } from "../src/schedules";
-import { applySuggestion, isClean, routingStats } from "../src/stats";
+import { applySuggestion, isClean, routingStats, tasksPerDay } from "../src/stats";
 import type { CreateTaskRequest, Task } from "../src/types";
 
 const at = (text: string) => new Date(text).getTime();
@@ -119,6 +119,13 @@ describe("routing statistics", () => {
     const images = [...Array.from({ length: 5 }, () => task({ agent: "codex", kind: "image", status: "failed" })), ...Array.from({ length: 5 }, () => task({ agent: "claude", kind: "image" }))];
     const withImage = { ...config, agents: { ...config.agents, codex: agent({ label: "Codex", kinds: ["ui", "image"] }) } } as Config;
     expect(routingStats(images, withImage).suggestions).toHaveLength(0);
+  });
+
+  test("tasks are counted on the local day they started, reviews and older years left out", () => {
+    const now = new Date(2026, 5, 15, 12, 0).getTime();
+    const on = (month: number, day: number, hour: number, more: Partial<Task> = {}) => task({ createdAt: 0, startedAt: new Date(2026, month, day, hour).getTime(), ...more });
+    const days = tasksPerDay([on(5, 15, 0), on(5, 15, 11, { status: "failed" }), on(5, 14, 23), on(5, 14, 9, { reviewOf: "x" }), on(5, 15, 13), on(-14, 1, 9)], now);
+    expect(days).toEqual([{ date: "2026-06-14", tasks: 1, failed: 0 }, { date: "2026-06-15", tasks: 2, failed: 1 }]);
   });
 });
 
