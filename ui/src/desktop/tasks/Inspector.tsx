@@ -45,6 +45,12 @@ function Frame({ task }: { task: AnyTask }) {
   // A tab that this task does not have falls back to the activity. A finished task has a report (Report.tsx).
   const tab: InspectorTab = (stored === "preview" && !pictures) || (stored === "report" && active) ? "activity" : stored;
   useEffect(() => { if (tab !== stored) app.set({ tab }); }, [tab, stored]);
+  // A task that is watched while it finishes turns to its report.
+  const wasActive = useRef(active);
+  useEffect(() => {
+    if (wasActive.current && !active && app.get().tab === "activity") app.set({ tab: "report" });
+    wasActive.current = active;
+  }, [active]);
 
   // The activity log stays at its end while the user is at its end (within 80px), and is left
   // where it is otherwise. A tab starts at the top when it is first shown, the activity at its end.
@@ -69,7 +75,7 @@ function Frame({ task }: { task: AnyTask }) {
   };
 
   const changeCount = detail?.changes?.length ?? task.filesChanged.length;
-  const tabs: ([InspectorTab, string, number?] | null)[] = [["activity", "Activity"], ["changes", "Changes", changeCount], pictures ? ["preview", "Pictures", task.images?.length] : null, active ? null : ["report", "Report"], ["details", "Details"], ["prompt", "Prompt"]];
+  const tabs: ([InspectorTab, string, number?] | null)[] = [active ? null : ["report", "Report"], ["activity", "Activity"], ["changes", "Changes", changeCount], pictures ? ["preview", "Pictures", task.images?.length] : null, ["details", "Details"], ["prompt", "Prompt"]];
 
   return (
     <>

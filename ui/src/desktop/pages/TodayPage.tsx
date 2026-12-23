@@ -8,9 +8,11 @@ import { bridge } from "../../lib/bridge";
 import { agentName, formatClock, formatTokens } from "../../lib/format";
 import { pressKey } from "../../lib/keys";
 import { createStore, useNow, useStore } from "../../lib/store";
+import type { SessionReportBrief } from "../../lib/types";
 import { navigate, setView } from "../navigate";
 import { useApp } from "../state";
 import { openNewTask } from "../tasks/NewTask";
+import { readSessionReports, SessionReportRows } from "../tasks/session-reports";
 import { ChangesCard, InboxCard } from "./today-cards";
 import { useKeptScroll } from "./kept-scroll";
 
@@ -36,7 +38,7 @@ interface Digest {
 }
 
 // Kept between visits: the day that was open and what was read for it, so the page shows it at once while it asks again.
-const today = createStore({ date: "", digest: null as Digest | null, before: null as Digest | null, loading: false, open: new Set<string>(), error: "", readAt: 0 });
+const today = createStore({ date: "", digest: null as Digest | null, before: null as Digest | null, reports: { date: "", list: [] as SessionReportBrief[] }, loading: false, open: new Set<string>(), error: "", readAt: 0 });
 const isoDay = (time: number): string => { const d = new Date(time); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
 const dayParts = (date: string): [number, number, number] => { const [y = 0, m = 1, d = 1] = date.split("-").map(Number); return [y, m, d]; };
 const shiftDay = (date: string, by: number): string => { const [y, m, d] = dayParts(date); return isoDay(new Date(y, m - 1, d + by).getTime()); };
@@ -49,6 +51,11 @@ function loadToday(): void {
     .catch((err) => today.set({ error: String(err.message ?? err), loading: false }));
   // The day before, to say what changed. Without it the figures are shown alone.
   bridge.get<Digest>(`/digest?date=${shiftDay(today.get().date, -1)}`).then((before) => today.set({ before })).catch(() => {});
+  // The day's reports of sessions started outside Switchyard, read alongside.
+  const date = today.get().date;
+  const [y, m, d] = dayParts(date);
+  readSessionReports(`?since=${new Date(y, m - 1, d).getTime()}&limit=60`)
+    .then((list) => { if (today.get().date === date) today.set({ reports: { date, list: list.filter((brief) => isoDay(brief.at) === date) } }); }).catch(() => {});
 }
 
 /** Opens the page on one day (YYYY-MM-DD), from the calendar on the Usage page. */
@@ -93,6 +100,7 @@ export function TodayPage() {
   const [y, m, d] = dayParts(view.date);
   const digest = view.digest?.date === view.date ? view.digest : null;
   const before = view.before?.date === shiftDay(view.date, -1) ? view.before : null;
+  const reports = view.reports.date === view.date ? view.reports.list : [];
   const go = (date: string) => { today.set({ date }); loadToday(); };
   const toggleCommits = (path: string) => { const open = new Set(view.open); if (!open.delete(path)) open.add(path); today.set({ open }); };
   return (
@@ -116,12 +124,18 @@ export function TodayPage() {
           ) : null}
           {view.error && !digest ? <ListState kind="error" title="The day could not be put together" text={view.error} action={{ label: "Try again", icon: "refresh", run: loadToday }} />
             : !digest ? <ListState kind="loading" text="Putting the day together…" />
-            : !digest.projects.length ? (
+            : !digest.projects.length && !reports.length ? (
               <ListState kind="empty" title={isToday ? "Nothing yet today" : "Nothing that day"} text="Conversations with agents, tasks that finished and commits appear here, grouped by project."
                 action={isToday ? { label: "New task", icon: "plus", run: () => { setView("tasks"); openNewTask(); } } : null} />
             ) : (
               <>
                 {view.error ? <StaleNote readAt={view.readAt} retry={loadToday} /> : null}
+                {reports.length ? (
+                  <section>
+                    <div className="section-head"><div><h2>Reports</h2><p>Turns of sessions started outside Switchyard that changed files or shipped something</p></div></div>
+                    <div className="table-box day-box"><SessionReportRows list={reports} /></div>
+                  </section>
+                ) : null}
                 {digest.projects.map((project) => {
                   const all = view.open.has(project.path);
                   return (

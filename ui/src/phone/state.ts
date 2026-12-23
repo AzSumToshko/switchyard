@@ -4,7 +4,7 @@
 // state, opening pages, asking before something drastic, and the routes the Android app uses.
 import { saved } from "../lib/storage";
 import { createStore } from "../lib/store";
-import { api, message, screenPicture, type CommitInfo, type Committed, type DiffData, type Digest, type FolderList, type FoundSession, type PhoneState, type PlanDraftResult, type TaskDetail } from "./api";
+import { api, message, screenPicture, type CommitInfo, type Committed, type DiffData, type Digest, type FolderList, type FoundSession, type PhoneState, type PlanDraftResult, type ReportView, type TaskDetail } from "./api";
 
 // ---------------- the Android app ----------------
 // What the app shows is this page, which comes from the computer and is current by itself. The
@@ -55,6 +55,7 @@ export type OpenSession = { kind: "session" } & FoundSession;
 /** The page whose details are showing over the tabs. */
 export type Open =
   | OpenTask
+  | { kind: "report"; id: string; report: ReportView | null | "loading" }
   | { kind: "live" | "plan" | "coord"; id: string }
   | OpenSession
   | { kind: "planform" | "schedform"; id: "new" }
@@ -246,7 +247,24 @@ export function setMoreTab(id: MoreTab): void {
 
 // ---------------- one task ----------------
 
+/** The report of a session started outside Switchyard (src/turnlog.ts), opened from its notification or the session's page. */
+async function openSessionReport(id: string, quiet?: boolean): Promise<void> {
+  const before = ui.get().open;
+  const showing = () => { const now = ui.get().open; return now && now.kind === "report" && now.id === id ? now : null; };
+  if (!quiet || !before || before.id !== id) setOpen({ kind: "report", id, report: "loading" });
+  try {
+    const { report } = await api<{ report: ReportView | null }>("GET", "/tasks/" + id + "/report");
+    if (showing()) setOpen({ kind: "report", id, report });
+  } catch (err) {
+    // While it is only followed, the connection pill says so.
+    if (!quiet) toast(message(err));
+    if (showing()?.report === "loading") setOpen(null);
+  }
+}
+
 export async function openTask(id: string, quiet?: boolean): Promise<void> {
+  // A report of an outside session has no task: its report is the page.
+  if (id.startsWith("out-")) return openSessionReport(id, quiet);
   const before = ui.get().open;
   if (!quiet || !before || before.id !== id) setOpen({ kind: "task", id, loading: true });
   try {
@@ -263,6 +281,8 @@ export async function openTask(id: string, quiet?: boolean): Promise<void> {
 /** The open task, read again with every refresh, so the page follows it without being touched. */
 async function followTask(): Promise<void> {
   const open = ui.get().open;
+  // A session's report is read again only while it is being made.
+  if (open?.kind === "report" && open.report && open.report !== "loading" && (open.report.state === "pending" || open.report.state === "building")) return openSessionReport(open.id, true);
   if (!open || open.kind !== "task" || open.loading || seenKind(open) !== "task") return;
   const id = open.id;
   try {
@@ -392,7 +412,7 @@ let pendingRoute = location.hash.length > 1 ? location.hash.slice(1) : "";
 
 /** Starts the page: the first reading, the reading every four seconds, and what the Android app calls. */
 export function start(): void {
-  // Widgets and notifications open a page of their own: "task/<id>", "plan/<id>", "live/<id>", "new", "plan", "schedule", a tab, or "more/<part>".
+  // Widgets and notifications open a page of their own: "task/<id>" (or an outside session's report, "task/out-…"), "plan/<id>", "live/<id>", "new", "plan", "schedule", a tab, or "more/<part>".
   window.switchyardGo = (route) => {
     const [where = "", ...rest] = String(route || "").replace(/^#/, "").split("/");
     const id = decodeURIComponent(rest.join("/"));

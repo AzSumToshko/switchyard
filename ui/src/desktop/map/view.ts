@@ -6,6 +6,7 @@ import { saved } from "../../lib/storage";
 import { createStore, useStore } from "../../lib/store";
 import type { LiveAgent } from "../../lib/types";
 import { setView } from "../navigate";
+import { loadSessionReports } from "../tasks/session-reports";
 import { app } from "../state";
 import { MAP_RANGES, type MapDigest, type MapNode, type MapRange, type MapSchedule, type ShownProject } from "./model";
 
@@ -95,6 +96,8 @@ let extrasAt = 0;
 
 /** The day's summary and the schedules change slowly; they are fetched now and then, not with every state. */
 export function loadMapExtras(force = false): void {
+  // Reports of outside sessions come more often: one is made shortly after a turn ends.
+  loadSessionReports(force);
   if (!force && Date.now() - extrasAt < 60_000) return;
   extrasAt = Date.now();
   void Promise.all([

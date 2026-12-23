@@ -7,9 +7,11 @@ import { attempt } from "../../components/overlay";
 import { bridge } from "../../lib/bridge";
 import { agentName, baseName, formatAgo, formatClock, formatDuration, formatTokens, isActive } from "../../lib/format";
 import { pressKey } from "../../lib/keys";
+import { useStore } from "../../lib/store";
 import type { LiveAgent, TaskDetail } from "../../lib/types";
 import { openFolderInEditor, openTaskInEditor } from "../code/reveal";
 import { openFile } from "../code/workbench";
+import { SessionReportRows, sessionReports } from "../tasks/session-reports";
 import { canStopOutside, mapPost, nodeActions, stoppableWait, waitActions, type MapAction } from "./actions";
 import { SinceClock } from "./cards";
 import { BUSY, MAP_STATE, SOURCE, mapState, shortFile, waitKind, type MapNode } from "./model";
@@ -93,6 +95,8 @@ function PanelFrame({ node, now }: { node: MapNode; now: number }) {
   const full = task && detail?.id === task.id ? detail : null;
   const asked = task ? full?.prompt ?? task.prompt : agent?.prompt ?? node.step?.prompt ?? node.schedule?.prompt ?? (node.plan && !node.step ? node.plan.goal : null);
   const steps = (full?.log ?? []).filter((entry) => entry.type === "tool" || entry.type === "info" || entry.type === "error").slice(-8);
+  const reports = useStore(sessionReports, (s) => s.list);
+  const own = agent?.kind === "session" ? reports.filter((brief) => brief.liveId === agent.id).slice(0, 4) : [];
   const pending = task?.pendingPermission;
   const folder = agent?.cwd ?? task?.worktree?.path ?? task?.cwd;
   const branch = agent?.branch ?? task?.worktree?.branch;
@@ -142,6 +146,7 @@ function PanelFrame({ node, now }: { node: MapNode; now: number }) {
         ) : null}
         {node.files.length ? <><h3>Files it edited</h3><div className="map-files">{node.files.slice(-12).map((file, index) => <div key={index} className="mono truncate link" role="button" tabIndex={0} title={`Open ${file} in the editor`} onClick={() => showFile(file)} onKeyDown={pressKey(() => showFile(file))}>{shortFile(file)}</div>)}</div></> : null}
         {steps.length ? <><h3>Latest steps</h3><div className="map-steps">{steps.map((entry, index) => <div key={index} className={`map-step ${entry.type}`}><span className="faint num">{formatClock(entry.t)}</span><span className="truncate" title={entry.text}>{entry.text}</span></div>)}</div></> : null}
+        {own.length ? <><h3>Reports</h3><SessionReportRows list={own} /></> : null}
         {full?.output && task && !isActive(task) ? <><h3>Answer</h3><div className="map-asked selectable">{full.output.length > 1200 ? `${full.output.slice(0, 1200)}…` : full.output}</div></> : null}
         {agent ? <p className="help">{outsideHelp(agent)}</p> : null}
       </div>

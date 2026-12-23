@@ -96,7 +96,23 @@ const VOICE_MODELS: [string, string][] = [
   ["small", "Whisper small (fastest, least accurate)"],
 ];
 
-type ChoiceKey = "model" | "device" | "tts" | "brain_model";
+type ChoiceKey = "model" | "device" | "tts";
+
+/** Claude's models, then the user's own (custom-models.tsx). With one of those, Claude's stays chosen as the fallback. */
+function BrainSelect() {
+  const { draft, edit } = useSettings();
+  const v = draft.config.voice;
+  const own = Object.entries(draft.config.custom_models ?? {}).filter(([, model]) => model.enabled !== false);
+  const current = v?.brain_custom ? `custom:${v.brain_custom}` : v?.brain_model ?? "";
+  const options: [string, string][] = [["haiku", "Claude Haiku"], ["sonnet", "Claude Sonnet"], ...own.map(([id, model]): [string, string] => [`custom:${id}`, `${model.label} (${model.model})`])];
+  if (v?.brain_custom && !options.some(([value]) => value === current)) options.push([current, `${v.brain_custom} (turned off or removed)`]);
+  const choose = (value: string) => edit((d) => {
+    const voice = (d.config.voice ??= {} as NonNullable<typeof d.config.voice>);
+    if (value.startsWith("custom:")) voice.brain_custom = value.slice(7);
+    else { voice.brain_custom = ""; voice.brain_model = value; }
+  });
+  return <select aria-label="Answers come from" value={current} onChange={(event) => choose(event.target.value)}>{options.map(([value, text]) => <option key={value} value={value}>{text}</option>)}</select>;
+}
 
 export function VoiceSection() {
   const { draft, loaded, edit, reload } = useSettings();
@@ -149,8 +165,7 @@ export function VoiceSection() {
         {row("Run the model on", "The graphics card answers in about a third of a second; the processor takes a few seconds.", select("device", [["auto", "Graphics card when it works"], ["cuda", "Graphics card only"], ["cpu", "Processor only"]], "Run the model on"))}
         {row("Spoken replies", "Offline voices run on this computer. The online voices sound more natural but send the reply's text to Microsoft.",
           select("tts", [["piper", "Offline voice (Piper)"], ["edge", "Online voice (Microsoft Edge)"], ["windows", "Windows voice"], ["off", "Do not speak, only show"]], "Spoken replies"))}
-        {row("Answers come from", "The Claude model that understands commands. Haiku is the quickest.",
-          select("brain_model", [["haiku", "Claude Haiku"], ["sonnet", "Claude Sonnet"]], "Answers come from"))}
+        {row("Answers come from", `The model that understands commands. Haiku is the quickest. One of your own models (Settings, Custom models) keeps commands off Claude; when it does not answer, Claude ${v.brain_model === "sonnet" ? "Sonnet" : "Haiku"} does.${s.brainNote ? ` Last time: ${s.brainNote}` : ""}`, <BrainSelect />)}
         {row("Follow-up without the name (seconds)", "After a reply, the next words need no wake word for this long. 0 turns this off.",
           <input type="number" min={0} max={60} defaultValue={first?.followup_seconds ?? 6} onChange={(event) => set("followup_seconds", Math.max(0, Number(event.target.value) || 0))} />)}
         <JarvisScreenRows row={row} />

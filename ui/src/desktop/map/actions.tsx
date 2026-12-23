@@ -8,8 +8,9 @@ import { openFolderInEditor, openTaskInEditor } from "../code/reveal";
 import { navigate, setView } from "../navigate";
 import { app } from "../state";
 import { openNewTask } from "../tasks/NewTask";
+import { openSessionReport, sessionReports } from "../tasks/session-reports";
 import { openShellHere, terminalAction } from "../terminal-open";
-import type { MapNode, ShownProject } from "./model";
+import { BUSY, type MapNode, type ShownProject } from "./model";
 import { drawn, mapView, saveMapChoices, selectOnMap } from "./view";
 
 /** One thing that can be done. `quick` ones get a button on the card, `primary` is the one the card is waiting for. */
@@ -46,6 +47,9 @@ export function nodeActions(node: MapNode): MapActionEntry[] {
         ? { label: "Stop telling me about it", icon: "bell", run: () => mapPost("/watch", { id: agent.id, on: false }, "You will not be told") }
         : { label: "Tell me when it stops", icon: "bell", quick: true, hint: "One notification, here and on your phone, the next time it finishes, waits for you, gets stuck or runs out of its limit.", run: () => mapPost("/watch", { id: agent.id, on: true }, "You will be told when it stops") });
     }
+    // The report of its last turn that changed something (src/turnlog.ts).
+    const last = agent.kind === "session" ? sessionReports.get().list.find((brief) => brief.liveId === agent.id) : undefined;
+    if (last) out.push({ label: "Open the last report", icon: "review", quick: !BUSY.has(node.state), hint: last.headline, run: () => openSessionReport(last) });
     if (agent.kind === "session") {
       out.push({ label: "Copy the command that resumes it", icon: "copy", run: () => copyText(resumeCommand(agent.provider, agent.sessionId, agent.cwd), "Command copied") });
     }

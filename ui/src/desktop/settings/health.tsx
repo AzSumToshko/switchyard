@@ -3,6 +3,7 @@ import { Icon } from "../../components/icons";
 import { copyText } from "../../components/overlay";
 import { agentName, cap } from "../../lib/format";
 import { openFolder } from "../state";
+import { healthOf } from "./custom-models";
 import { useSettings, type Doctor } from "./draft";
 import { HealthRow, Section } from "./fields";
 import { WakeHealthRow } from "./power";
@@ -22,6 +23,8 @@ function HealthRows({ doctor }: { doctor: Doctor }) {
         action={doctor.zed.installed && !doctor.zed.configured ? <button className="small" onClick={() => void copyText(doctor.zed.snippet, "Copied. Paste it inside \"context_servers\" in Zed's settings.")}><Icon name="copy" size={14} />Copy entry</button> : null} />
       {/* An agent that simply is not installed is not a fault; anything else that stops it is. */}
       {doctor.agents.filter((a) => a.enabled).map((agent) => <HealthRow key={agent.id} ok={agent.ok ? true : /not installed/i.test(agent.detail) ? null : false} title={`${agent.label} adapter`} text={agent.ok ? agent.detail : cap(agent.detail)} />)}
+      {/* The user's own model servers: whether each answered at its last check. */}
+      {(doctor.customModels ?? []).filter((m) => m.enabled).map((m) => { const [ok, text] = healthOf(true, m); return <HealthRow key={`custom:${m.id}`} ok={ok} title={`${m.label} (your model)`} text={`${m.base_url}, ${m.model}. ${text}`} />; })}
       {doctor.processGuard ? <HealthRow ok={true} title="Agent processes" text={doctor.processGuard} /> : null}
       {/* Sleep and wake (power.tsx): fills itself in, since Windows takes a few seconds to say. */}
       <WakeHealthRow />

@@ -1,10 +1,11 @@
 // The pages that open over the tabs, other than a task's: what a task changed, committing it,
 // the computer's screen, choosing a folder, an agent started elsewhere, a plan, a past
 // conversation, and the forms for a new plan and a new schedule.
-import { useEffect, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { AGENT_MARKS } from "../components/marks";
 import { cap } from "../lib/format";
-import type { LiveAgent, Made } from "./api";
+import { WORK_KIND } from "../lib/report";
+import { api, type LiveAgent, type Made, type SessionReport } from "./api";
 import { Clip, Composer, Fact, Glyph, ICONS, LiveCard, Sheet, ToggleRow, WaitList, Who } from "./parts";
 import { act, ask, commit, go, grabScreen, openFolders, openTask, setCommit, setCompose, setDraft, setOpen, showPicture, toast, ui, writeCommitMessage, written, type Open, type OpenCommit, type OpenScreen, type OpenSession, type PlanDraft, type SchedDraft, type Ui } from "./state";
 import { ago, clock, count, lineDiff, liveLine, PLAN, STEP, stepTone, tokens } from "./words";
@@ -103,6 +104,22 @@ function Gone() {
   return null;
 }
 
+/** The reports of the turns of a session started outside Switchyard, read when its page opens and now and then after. */
+function SessionReports({ id }: { id: string }) {
+  const [list, setList] = useState<SessionReport[]>([]);
+  useEffect(() => {
+    let gone = false;
+    const read = () => { api<{ reports?: SessionReport[] }>("GET", "/reports/sessions?live=" + encodeURIComponent(id)).then((data) => { if (!gone) setList(data.reports || []); }).catch(() => {}); };
+    read();
+    const timer = setInterval(() => { if (!document.hidden) read(); }, 15000);
+    return () => { gone = true; clearInterval(timer); };
+  }, [id]);
+  if (!list.length) return null;
+  return <><h2>Reports</h2>{list.slice(0, 5).map((r) => <div key={r.id} className="card tap" role="button" tabIndex={0} onClick={() => void openTask(r.id)}>
+    <div className="t">{r.headline || r.title}</div>
+    <div className="m one">{[r.kind ? WORK_KIND[r.kind] : "", r.links?.some((link) => link.kind === "live") ? "live link" : "", r.pictures ? count(r.pictures, "screenshot") : "", ago(r.at)].filter(Boolean).join(" · ")}</div></div>)}</>;
+}
+
 export function LiveSheet({ s, id }: { s: Ui; id: string }) {
   const state = s.state!;
   const a = state.live.find((x) => x.id === id);
@@ -121,6 +138,7 @@ export function LiveSheet({ s, id }: { s: Ui; id: string }) {
         : <div className="m" style={{ margin: "4px 4px 12px" }}>{a.state === "working" ? "This agent was not started by Switchyard. While it works it can be watched here; once it stops you can tell it what to do next." : "This agent was not started by Switchyard, so it can be watched here."}</div>}
       <WaitList waits={a.waits} agent={a} />
       <div className="card"><Fact label="Project" value={a.project} /><Fact label="Doing" value={a.activity} /><Fact label="Used" value={tokens(a.tokens)} /><Fact label="Last active" value={ago(a.lastAt)} /></div>
+      {a.kind === "session" ? <SessionReports id={a.id} /> : null}
       {kids.length ? <><h2>Agents it started</h2>{kids.map((k) => <LiveCard key={k.id} a={k} />)}</> : null}
     </Sheet>
   );
