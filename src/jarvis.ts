@@ -35,7 +35,8 @@ const lockHash = () => createHash("sha256").update(String(LOCK)).digest("hex").s
 
 // ---------------------------------------------------------------- the protocol
 
-export type ListenMode = "wake" | "command" | "followup" | "ptt";
+/** "answer": an agent asked something out loud and the next words are its answer, not a command. */
+export type ListenMode = "wake" | "command" | "followup" | "ptt" | "answer";
 
 /** What the speech service reports, one JSON object per line on its stdout. */
 export type VoiceEvent =
@@ -46,7 +47,8 @@ export type VoiceEvent =
   | { event: "final"; text: string; lang: string; ms: number; audio_ms: number }
   | { event: "heard"; text: string; lang: string }
   | { event: "speaking"; text: string }
-  | { event: "spoken"; engine: string }
+  | { event: "spoken"; engine: string; id?: string }
+  | { event: "answer"; id: string; text: string; lang: string; reason: string }
   | { event: "muted" }
   | { event: "unmuted"; mic: string }
   | { event: "progress"; stage: string; model: string; done: number; total: number; finished: boolean; size: number }
@@ -55,7 +57,7 @@ export type VoiceEvent =
   | { event: "error"; message: string; fatal: boolean }
   | { event: "log"; message: string };
 
-const MODES: ListenMode[] = ["wake", "command", "followup", "ptt"];
+const MODES: ListenMode[] = ["wake", "command", "followup", "ptt", "answer"];
 
 /**
  * Reads one line from the service. Anything that is not a known event (a stray print from a
@@ -88,7 +90,9 @@ export function parseEvent(line: string): VoiceEvent | null {
       return raw.event === "final" ? { event: "final", text, lang, ms: num(raw.ms), audio_ms: num(raw.audio_ms) } : { event: "heard", text, lang };
     }
     case "spoken":
-      return { event: "spoken", engine: str(raw.engine, 20) };
+      return { event: "spoken", engine: str(raw.engine, 20), ...(typeof raw.id === "string" ? { id: raw.id.slice(0, 40) } : {}) };
+    case "answer":
+      return { event: "answer", id: str(raw.id, 40), text: str(raw.text, 8000).trim(), lang: raw.lang === "bg" ? "bg" : "en", reason: str(raw.reason, 40) };
     case "muted":
       return { event: "muted" };
     case "unmuted":
@@ -404,6 +408,24 @@ export async function installVoice(config: VoiceConfig, status: InstallStatus, l
   } catch (err) {
     Object.assign(status, { state: "failed", message: (err as Error).message, progress: null, endedAt: Date.now() });
   }
+}
+
+/**
+ * Speaks one text with Jarvis's voice while the service itself is off: the voice is loaded, the
+ * text spoken, and the process ends. The microphone is not opened. Returns the engine that spoke.
+ */
+export async function sayOnce(config: VoiceConfig, text: string, lang: Lang, signal?: AbortSignal): Promise<string> {
+  const script = writeServiceFiles();
+  // --say=…, so a text that starts with a dash is still a text.
+  const child = Bun.spawn([PYTHON, script, `--say=${text}`, "--lang", lang, "--models-dir", MODELS_DIR, "--tts", config.tts, "--voice-bg", config.voice_bg, "--voice-en", config.voice_en], {
+    cwd: APP_DIR, env: { ...process.env, PYTHONIOENCODING: "utf-8", HF_HUB_OFFLINE: "1" }, stdin: "ignore", stdout: "pipe", stderr: "pipe", windowsHide: true, signal,
+  });
+  guard(child.pid, "voice");
+  const [out, err, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
+  release(child.pid);
+  const spoken = out.split("\n").map(parseEvent).find((event) => event?.event === "spoken") as { engine: string } | undefined;
+  if (!spoken?.engine) throw new Error(signal?.aborted ? "It was stopped." : `Jarvis's voice could not speak (code ${code}). ${err.trim().split("\n").at(-1)?.slice(0, 200) ?? ""}`.trim());
+  return spoken.engine;
 }
 
 /** Starts the real service with the settings as arguments. */
@@ -796,6 +818,9 @@ export class Jarvis {
   private supervisor: Supervisor | undefined;
   private queue: Promise<void> = Promise.resolve();
   private speakingNow = false;
+  /** What an agent is saying or asking right now, waiting for the service to finish it. */
+  private agentTurn: { id: string; done: (event: VoiceEvent) => void; fail: (err: Error) => void } | undefined;
+  private agentSeq = 0;
 
   constructor(private readonly deps: JarvisDeps) {}
 
@@ -830,6 +855,7 @@ export class Jarvis {
     this.supervisor = new Supervisor(spawn, (event) => this.onEvent(event), (code, again, inMs) => {
       this.mode = undefined;
       this.speakingNow = false;
+      this.agentTurn?.fail(new Error("Jarvis's speech service stopped."));
       if (!this.config.enabled) return;
       const tail = this.supervisor?.errorTail.slice(-2).join(" ") ?? "";
       this.error = this.supervisor?.lastError ?? (code ? `The speech service stopped (code ${code}). ${tail}`.trim() : undefined);
@@ -854,6 +880,61 @@ export class Jarvis {
 
   get pid(): number | undefined {
     return this.supervisor?.pid;
+  }
+
+  // -- for agents (the speak and listen tools, src/toolbox/extras/voice.ts)
+
+  /**
+   * Why an agent has to wait before it speaks or asks, or undefined when Jarvis is free. The user
+   * comes first: while they are giving Jarvis a command, or it is answering them, an agent's words
+   * would cut in, and theirs would be taken for the agent's answer.
+   */
+  busy(): string | undefined {
+    if (!this.supervisor?.running || !this.ready || this.state === "starting" || this.state === "failed") return "Jarvis is not running";
+    if (this.agentTurn) return "another agent is speaking";
+    if (this.pending && this.pending.expiresAt > Date.now()) return "Jarvis is waiting for the user's yes or no";
+    if (this.speakingNow || this.state === "speaking") return "Jarvis is speaking";
+    if (this.state === "thinking" || this.state === "heard") return "Jarvis is busy with the user's command";
+    if (!this.muted && this.mode !== undefined && this.mode !== "wake") return "Jarvis is listening to the user";
+    return undefined;
+  }
+
+  /** Speaks an agent's text and waits until it has been said. Returns the engine that spoke. */
+  async agentSpeak(text: string, lang: Lang, signal?: AbortSignal): Promise<string> {
+    // listen 0: what the user says right after was not said to Jarvis.
+    const event = await this.agentSend((id) => ({ cmd: "speak", text, lang, listen: 0, id }), 60_000 + text.length * 150, signal);
+    return event.event === "spoken" ? event.engine : "";
+  }
+
+  /** Asks the user something out loud and returns what they said; an empty text comes with the reason. */
+  async agentAsk(prompt: string, lang: Lang, seconds: number, language: Lang | undefined, signal?: AbortSignal): Promise<{ text: string; lang: Lang; reason: string }> {
+    const event = await this.agentSend((id) => ({ cmd: "ask", id, text: prompt, lang, seconds, ...(language ? { language } : {}) }), 150_000 + seconds * 1000 + prompt.length * 150, signal);
+    return event.event === "answer" ? { text: event.text, lang: event.lang as Lang, reason: event.reason } : { text: "", lang, reason: "error" };
+  }
+
+  private agentSend(command: (id: string) => Record<string, unknown>, timeoutMs: number, signal?: AbortSignal): Promise<VoiceEvent> {
+    const busy = this.busy();
+    if (busy) return Promise.reject(new Error(busy));
+    if (signal?.aborted) return Promise.reject(new Error("It was stopped."));
+    const id = `a${++this.agentSeq}`;
+    return new Promise<VoiceEvent>((done, fail) => {
+      const end = () => {
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", stop);
+        this.agentTurn = undefined;
+      };
+      const stop = () => {
+        this.supervisor?.send({ cmd: "cancel_ask", id });
+        this.agentTurn?.fail(new Error("It was stopped."));
+      };
+      const timer = setTimeout(() => {
+        this.supervisor?.send({ cmd: "cancel_ask", id });
+        this.agentTurn?.fail(new Error("Jarvis's speech service did not answer in time."));
+      }, timeoutMs);
+      this.agentTurn = { id, done: (event) => { end(); done(event); }, fail: (err) => { end(); fail(err); } };
+      signal?.addEventListener("abort", stop, { once: true });
+      if (!this.supervisor?.send(command(id))) this.agentTurn.fail(new Error("Jarvis is not running"));
+    });
   }
 
   status() {
@@ -971,6 +1052,11 @@ export class Jarvis {
       case "spoken":
         this.speakingNow = false;
         this.state = this.muted ? "muted" : "listening";
+        if (event.id && event.id === this.agentTurn?.id) this.agentTurn.done(event);
+        break;
+      case "answer":
+        // Said to an agent: never handled as a command.
+        if (event.id === this.agentTurn?.id) this.agentTurn.done(event);
         break;
       case "muted":
         this.state = "muted";

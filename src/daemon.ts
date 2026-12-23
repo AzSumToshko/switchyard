@@ -38,6 +38,7 @@ import { LINK_PATH, type LinkData } from "./toolbox/browser-user";
 import { McpHubError } from "./mcphub";
 import { PolicyError } from "./policy";
 import { PolicyService, editsOnly } from "./policygate";
+import { agentVoice } from "./toolbox/extras/voice";
 import { PLAYWRIGHT_MAP, ToolsetupError, toolsetup } from "./toolbox/install";
 // Agents of one project seeing each other, claiming files and talking (src/coord.ts), and the hooks that tell them.
 import { CoordError, Coordination, projectKey, type TaskInfo } from "./coord";
@@ -429,6 +430,7 @@ function serve(): void {
   const toolbox = new Toolbox(hub, { notify: (title, body) => void alerts.add("agent", title, body), log: (message) => console.error(`[${stamp()}] ${message}`) });
   // Screenshots for reports are taken with the toolbox's browser, and a project's dev server started with its server tool.
   reports.shots = { camera: toolboxCamera(toolbox.browser), serve: toolbox.serve };
+  scheduler.held = () => (toolbox.frozen ? "agents are stopped" : undefined); // extras: an event starts nothing while the kill switch is on
   // ---- end toolbox ----
   // ---- policy (src/policygate.ts): what each agent may use, the kill switch, the action log ----
   const policy = new PolicyService({
@@ -696,6 +698,7 @@ function serve(): void {
       return parseBrainText(answer.text);
     },
   });
+  agentVoice(toolbox).jarvis = jarvis; // extras: agents speak and ask out loud through the same voice
   const voiceRoute = async (path: string, body: any): Promise<unknown> => {
     const setEnabled = (enabled: boolean) => {
       config = saveConfig({ ...hub.getConfig(), voice: { ...hub.getConfig().voice!, enabled } });
@@ -810,6 +813,17 @@ function serve(): void {
         // toolbox: a browser extension cannot send the token as a header; it proves it knows the pairing code instead (browser-user.ts)
         if (path === LINK_PATH) return toolbox.browser.user.upgrade(req, self);
         if (path === "/health") return json({ ok: true, pid: process.pid, version: VERSION, busy: hub.hasActiveTasks(), autoUpdate: hub.getConfig().auto_update });
+        // ---- extras: a schedule started by a web request (src/toolbox/extras/triggers.ts) ----
+        // Its address holds a secret of its own, which is all a script or another computer needs to know.
+        const hook = path.match(/^\/hooks\/([\w-]+)\/([\w-]+)$/);
+        if (hook) {
+          const schedule = req.method === "POST" ? scheduler.hook(hook[1]!, hook[2]!) : undefined;
+          if (!schedule) return json({ error: "not found" }, 404);
+          const sent = await req.text().catch(() => "");
+          const answer = scheduler.fire(schedule.id, { what: "a request to its web address.", label: "The request's body", text: sent });
+          return json(answer, answer.started ? 202 : 200);
+        }
+        // ---- end extras ----
         // Workers run with broad permissions; a browser page must not be able to start one.
         // A page cannot read the token, and a cross-site request cannot set the header without a preflight we never grant.
         const who = caller(req);

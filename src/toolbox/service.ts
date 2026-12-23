@@ -194,7 +194,7 @@ export class Toolbox {
     const tool = toolByName(name);
     if (!tool) return { text: `There is no tool "${name}".`, isError: true };
     args = args ?? {};
-    if (this.frozen && riskOf(tool) !== "observe") {
+    if (this.frozen && riskOf(tool, args) !== "observe") {
       return { text: `The user stopped all agents (${this.frozen.reason}). Only tools that look are allowed until they let you go on; ask_user can ask them.`, isError: true };
     }
     const gate = await this.gate(tool, caller, args).catch((err) => ({ allow: false as const, reason: `The tool permissions could not be read: ${(err as Error).message}` }));
@@ -213,7 +213,7 @@ export class Toolbox {
     result = { ...result, text: this.redact(result.text), ...(result.images ? { images: result.images.map((image) => (image.caption ? { ...image, caption: this.redact(image.caption) } : image)) } : {}) };
     try {
       args = this.redactArgs(args);
-      this.onCall({ tool: name, risk: riskOf(tool), caller: caller.key, taskId: caller.taskId, args, ok: !result.isError, text: result.text.slice(0, 2000), images: (result.images ?? []).map((image) => image.path), startedAt, ms: Date.now() - startedAt });
+      this.onCall({ tool: name, risk: riskOf(tool, args), caller: caller.key, taskId: caller.taskId, args, ok: !result.isError, text: result.text.slice(0, 2000), images: (result.images ?? []).map((image) => image.path), startedAt, ms: Date.now() - startedAt });
     } catch {
       // the log is never in the way of the answer
     }

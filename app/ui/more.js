@@ -105,6 +105,8 @@ async function openSession(id) {
 const WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 
 function describeSchedule(s) {
+  // Started by an event instead of the clock (src/toolbox/extras/triggers.ts).
+  if (s.trigger) return { file: `When a file appears or changes: ${s.trigger.path}`, webhook: "When its web address is called", check: `When a check fails: ${s.trigger.command}`, process: `When ${s.trigger.name} starts`, window: `When a window opens: ${s.trigger.title}` }[s.trigger.type] ?? "When something happens";
   if (s.every === "hours") return `Every ${s.hours === 1 ? "hour" : `${s.hours} hours`}`;
   return `${s.every === "day" ? "Every day" : s.every === "weekdays" ? "Monday to Friday" : `Every ${WEEKDAYS[s.weekday]}`} at ${s.time}`;
 }
@@ -131,7 +133,7 @@ async function renderSchedules() {
             h("div", { class: "text" },
               h("h2", { class: "truncate" }, schedule.name),
               h("p", { class: "truncate" }, `${describeSchedule(schedule)} · ${schedule.agent === "auto" ? "routed automatically" : agentName(schedule.agent)} · ${baseName(schedule.cwd)}`),
-              h("p", { class: "num" }, schedule.enabled ? `Next run ${formatClock(schedule.nextRunAt)} (in ${formatSpan(schedule.nextRunAt - Date.now())})` : "Paused",
+              h("p", { class: "num" }, !schedule.enabled ? "Paused" : schedule.trigger ? "Waiting for it to happen" : `Next run ${formatClock(schedule.nextRunAt)} (in ${formatSpan(schedule.nextRunAt - Date.now())})`,
                 schedule.lastNote ? ` · ${schedule.lastNote}` : schedule.lastRunAt ? [" · last ran ", lastTask ? h("span", { class: "link", onclick: () => navigate(`task:${lastTask.id}`) }, formatAgo(schedule.lastRunAt)) : formatAgo(schedule.lastRunAt)] : null)),
             h("button", { class: "small", onclick: () => attempt(() => bridge.post(`/schedules/${schedule.id}/run`), "Started").then((task) => { if (task?.id) navigate(`task:${task.id}`); }) }, icon("play", 14), "Run now"),
             h("button", { class: "small", onclick: () => openSchedule(schedule, schedules, save) }, "Edit"),
@@ -156,7 +158,8 @@ function openSchedule(existing, all, save) {
     draft.every === "hours"
       ? [h("span", { class: "muted" }, "every"), h("input", { type: "number", min: 1, max: 168, value: draft.hours, class: "width-80px", "aria-label": "Hours", oninput: (event) => (draft.hours = Number(event.target.value)) }), h("span", { class: "muted" }, "hours")]
       : [h("span", { class: "muted" }, "at"), h("input", { type: "time", value: draft.time, class: "width-120px", "aria-label": "Time", oninput: (event) => (draft.time = event.target.value) })]);
-  drawWhen();
+  if (draft.trigger) fill(when, h("span", { class: "muted" }, describeSchedule(draft)));
+  else drawWhen();
   openDialog((close) => [
     h("div", { class: "dialog-head" }, h("h1", { class: "grow", id: "dialog-title" }, existing ? "Edit schedule" : "New schedule"), iconButton("x", "Close (Esc)", close)),
     h("div", { class: "dialog-body" },
