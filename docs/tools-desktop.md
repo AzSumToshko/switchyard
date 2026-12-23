@@ -6,9 +6,9 @@ to where it acts and shows a bubble when it waits. It never takes the focus or a
 own pointer and keyboard stay theirs: controls are worked through UI Automation and window messages,
 and the real pointer is only **borrowed** for a split second when a program takes nothing else.
 
-This is part 1 of [computer-control.md](computer-control.md), the `shared` desktop mode. Part 2 (an
-agent's own desktop in a sandbox or VM) drives the same tools through the protocol at the end of
-this page.
+That is the `shared` desktop mode, part 1 of [computer-control.md](computer-control.md). An agent can
+also have [a desktop of its own](#a-desktop-of-its-own) (`own`, part 2): a Windows Sandbox the same
+tools work in, fully in parallel with the user.
 
 ## The tools
 
@@ -25,6 +25,8 @@ this page.
 | `desktop_ocr` | observe | The text drawn in a window, line by line with boxes, by Windows' own text recognition, for programs that expose nothing to read |
 | `window_manage` | act | `focus`, `minimize`, `maximize`, `restore`, `move` (to a point or a screen), `resize`, `close` |
 | `app_launch` | act | Start a program by its Start-menu name (Store apps too) or path, and get its window |
+| `desktop_mode` | act | Which desktop all of these work on: `shared` (the user's) or `own` |
+| `desktop_own` | act (`status`: observe) | The agent's own desktop: `status`, `start`, `stop`, `copy_in`, `copy_out` |
 
 Targets are written as for the browser tools: a ref (`d12`, or `#12` as painted by `marks`), the
 visible text (`Save`), role and name (`button "Save"`), the automation id (`id=saveButton`), or a
@@ -80,6 +82,127 @@ Settings (environment of the daemon, all on by default): `SWITCHYARD_DESKTOP_CUR
 cursors, `SWITCHYARD_DESKTOP_HOTKEY=0` registers no hotkey, `SWITCHYARD_DESKTOP_BORROW=0` never
 takes the real pointer or keyboard.
 
+## A desktop of its own
+
+With `desktop_mode {"mode": "own"}` an agent works in a separate Windows with its own pointer and
+keyboard: a Windows Sandbox, shown as a window the user can watch or close. Nothing there waits for
+the user, clicks and keys are real input whenever that is the better way, and nothing of the user's
+is in reach: not their programs, files, sign-ins, clipboard, microphone, camera or printers. It does
+have a network. It is empty each time, and closed with everything in it when the task ends.
+
+### What the user switches on
+
+Windows Sandbox is a Windows feature that is off until the user turns it on (Pro, Enterprise and
+Education have it). Switchyard never does that itself; an agent that asks for a desktop of its own
+while it is off gets these steps, and a question to put to the user with `ask_user`:
+
+1. Start, "Turn Windows features on or off".
+2. Tick **Windows Sandbox**, OK.
+3. Restart the computer when Windows asks for it.
+4. Open Windows Sandbox once from the Start menu, let it update itself, and close it.
+
+Or in a PowerShell opened as administrator, then restart:
+`Enable-WindowsOptionalFeature -Online -FeatureName "Containers-DisposableClientVM" -All`
+
+### Using it
+
+```
+desktop_mode  { "mode": "own" }          -> starts it (about a minute) and goes there
+desktop_own   { "action": "copy_in", "path": "dist/setup.exe" }
+  -> Copied 1 file (14.2 MB) to C:\Switchyard\files\setup.exe in your own desktop.
+app_launch    { "path": "C:\\Switchyard\\files\\setup.exe" }
+desktop_own   { "action": "copy_out", "path": "result.png", "to": "docs/result.png" }
+desktop_mode  { "mode": "shared" }       -> back to the user's desktop; the own one stays open
+desktop_own   { "action": "stop" }
+```
+
+- `copy_in` takes a file or folder of the project (without `node_modules` and `.git`), `copy_out`
+  brings one back into it. Both go through `C:\Switchyard\files` inside, which is
+  `~/.switchyard/tools/<caller>/desktop-files` here; only that folder outlives the sandbox. A file in
+  the project is replaced only when `to` names it. Links are never followed.
+- A call made while it starts waits up to 70 s, then says it is still starting.
+- When the user closes the window, the next call says so. A new one opens only with `start`.
+- **One at a time.** Windows runs one sandbox at a time, whoever opened it. A second agent is told
+  who has it, and one the user opened is left alone. A session started outside Switchyard, which has
+  no end to go by, gives its desktop up after an hour without a call.
+- **The kill switch** stops acting there too; the sandbox stays open with what is in it.
+
+### Settings
+
+`[desktop]` in `config.toml`:
+
+```toml
+[desktop]
+mode = "shared"        # where agents start: "shared" or "own"
+memory_mb = 4096       # memory of the sandbox (2048 at least)
+vgpu = false           # give it the graphics card: faster drawing, less isolation
+[desktop.agents]
+codex = "own"          # for one kind of agent, before mode
+```
+
+For one task, the app sets it with `POST /tools/area/desktop/mode {key: "task-<id>", mode}`. These
+are where an agent starts; it may change with `desktop_mode`. To hold agents to the setting, turn
+the `desktop_mode` and `desktop_own` tools off in the tool permissions.
+
+### For the app
+
+- `GET /tools/view` has `areas.desktop.own`: `[{ key, label, state, since, startedAt, why, files }]`,
+  `state` one of `starting`, `running`, `stopping`, `closed` (from outside), `failed`.
+- `GET /tools/area/desktop/own` → `{ desktops, health }`. `health` is for Settings > Health
+  (`checkHealth()` in `own/health.ts`): `{ ready, route, feature, hyperv, message, steps, command }`,
+  `feature` one of `on`, `off`, `restart`, `missing`, `unknown`.
+- `GET /tools/area/desktop/own/screenshot?key=` → `{ dataUrl, width, height, at }`, 404 when that
+  caller has none running.
+- `POST /tools/area/desktop/own/stop {key}` closes it; `POST …/own/show {key}` opens its window again.
+
+### Why Windows Sandbox
+
+| | Windows Sandbox | Hyper-V VM |
+| --- | --- | --- |
+| Needs | the feature on, once | the feature on, a Windows image and licence, an account in it |
+| To start one | an ordinary user | an administrator, or a member of Hyper-V Administrators |
+| Starts | clean each time, by itself | as it was left; a clean one needs checkpoints |
+| Several at once | no | yes |
+
+The sandbox needs nothing prepared and no administrator while it is used, which decided it. Its price
+is one at a time. `SandboxHost` in `own/sandbox.ts` (list, start, show, stop) is what a VM would have
+to offer to be added.
+
+It is driven through **`wsb.exe`** (Windows 11 24H2 and later: `start --config`, `connect`, `list`,
+`stop`) when it is there, and by opening a `.wsb` file when it is not. Whether the feature is on is
+read from WMI, as `Get-WindowsOptionalFeature` wants an administrator even to look.
+
+### How it is built
+
+`src/toolbox/desktop/own/`: `service.ts` (whose desktop, start, end, files, the app's routes),
+`sandbox.ts` (the configuration, `wsb.exe`, `.wsb`), `health.ts`, `link.ts` (the connection),
+`files.ts` (copying), `guest.ps1.txt` (what runs inside at sign-in).
+
+The sandbox sees three folders under `C:\Switchyard`: `helper` (read-only: the helper's source, or
+the compiled one when this computer has it, and its settings), `state` (what it reports, and pictures
+on their way out) and `files`. At sign-in the script copies the helper to the sandbox's own disk,
+opens one port in the sandbox's firewall to its local network, writes its address to
+`state/ready.json` and runs the helper with `SY_LISTEN`, which makes it listen on that port in place
+of its pipes. The daemon connects and is asked for a proof: the helper's random nonce signed with the
+sandbox's own random token (HMAC-SHA256), so the token does not cross the network. From there on it
+is the protocol below. An address outside private ranges is not connected to.
+
+What the daemon has open is noted in `~/.switchyard/tools/desktop/own.json`; after a crash the next
+daemon ends that sandbox, and no other.
+
+### Limits
+
+- **Not yet run in a real sandbox**: the feature is off on the computer this was built on. The sign-in
+  script and the helper behind its socket are tested for real, on loopback; Windows Sandbox itself is
+  a stand-in in the tests. `tests/desktop-own-live.test.ts` is there for the first computer that has it.
+- Notepad, Calculator, Photos and Terminal are Store apps and not in a sandbox since Windows 11 24H2.
+- The sandbox's window comes to the front once, when it opens. It is a remote-desktop window: behind
+  others it should go on drawing, while minimized Windows may stop drawing it, and pictures and real
+  input with it.
+- The connection is not encrypted. It stays on the network between this computer and its sandbox, but
+  text typed there, a stored secret included, crosses it readable.
+- `desktop_ocr` needs a recognition language in the sandbox's Windows, which may have English only.
+
 ## Examples
 
 ```
@@ -109,7 +232,8 @@ desktop_screenshot { "window": "Calculator", "marks": true }   -> numbered refs 
 | `inuse.ts` | `userIn()` (is the user in the window: a pure function) and the borrow `Lock` |
 | `keys.ts` | Shortcuts as virtual key codes |
 | `protocol.ts` | `DesktopBackend`, the seam every desktop implements, and its types |
-| `helper.ts` | `HelperBackend`: the helper process for the user's own desktop |
+| `helper.ts` | `HelperBackend`: requests to a helper and their answers, and starting it as a process for the user's own desktop |
+| `own/` | The agent's own desktop (see [above](#how-it-is-built)) |
 | `helper/*.cs.txt`, `boot.ps1.txt` | The helper's C# source and the PowerShell that compiles and starts it |
 
 The helper is C# compiled at run time by PowerShell 5.1's `Add-Type` (there is no .NET SDK on the
@@ -124,15 +248,16 @@ Snapshots read the whole tree in one cached UI Automation request (about 70–35
 window), and fall back to walking it level by level with a time limit when a program is too big or
 slow for that. Refs stay the same as long as a control lives, from one look to the next.
 
-## The protocol (for part 2)
+## The protocol
 
 The tools see one interface, `DesktopBackend` in `protocol.ts`. The service asks for the backend of
-a caller's mode (`service.provide(mode, key => backend)`; part 2 calls
-`desktopService(box).provide("own", …)` from `src/toolbox/desktop/own/`). A backend whose
+a caller's mode (`service.provide(mode, (key, caller?) => backend)`; without `caller` nothing is to be
+started, only what runs is wanted). A backend whose
 `shared` is false is nobody else's: calls do not wait for the user and do not borrow under a lock.
 
-`HelperBackend` speaks to its helper in **JSON lines** over stdin and stdout; the same helper can
-run inside a sandbox with a TCP socket in place of the pipes. Each request is one line with an
+`HelperBackend` speaks to its helper in **JSON lines** over a `Link`: stdin and stdout of a process, or
+a TCP socket into a sandbox. A socket opens with `{"event":"hello","nonce":…}` from the helper,
+`{"op":"hello","proof":…}` from the daemon and `{"event":"welcome"}` or `{"event":"refused"}`. Each request is one line with an
 `id` and an `op`:
 
 ```
@@ -184,6 +309,11 @@ physical pixels of the virtual screen.
   typing, checkboxes, dropdowns, sliders, lists, menus three deep, a modal dialog, waiting,
   screenshots with marks, OCR, the kill switch, a helper that dies, moving and closing. Borrowing,
   cursors and the hotkey are off, and the user's pointer is never read into a decision.
+- `tests/desktop-own.test.ts`: own desktops against a stand-in for Windows Sandbox and a helper that is
+  a local TCP server: start, token, tools, one at a time, modes, files, the kill switch, a closed
+  window, a crash, the app's routes. `tests/desktop-own-helper.test.ts` runs the real sign-in script
+  and helper on loopback. `tests/desktop-own-live.test.ts`, only with `SWITCHYARD_LIVE_SANDBOX=1`:
+  a real sandbox from start to end.
 - `tests/desktop-live.test.ts`, only with `SWITCHYARD_LIVE_DESKTOP=1`: real clicks, a context
   menu, real typing, the drawn cursor, waiting for the real pointer. It moves the mouse for a moment.
 
