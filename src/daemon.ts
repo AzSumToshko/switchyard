@@ -1019,6 +1019,22 @@ function serve(): void {
             }
             if (path === "/tools/browser/stop" && post) return json({ stopped: await toolbox.browser.close(String(body.key ?? ""), true) });
             if (path === "/tools/serve/stop" && post) return json({ stopped: await toolbox.serve.stopById(String(body.id ?? "")) });
+            // The kill switch: every agent stops moving, typing and running until the user lets them go on.
+            if (path === "/tools/freeze" && post) {
+              if (body.frozen === false) toolbox.unfreeze();
+              else toolbox.freeze(String(body.reason ?? "stopped from the app").slice(0, 200));
+              return json({ frozen: toolbox.frozen ?? null });
+            }
+            // Each area of the toolbox (src/toolbox/<area>/) answers its own requests from the app.
+            const area = path.match(/^\/tools\/area\/([\w-]+)\/?(.*)$/);
+            if (area) {
+              try {
+                const answer = await toolbox.route(area[1]!, { path: area[2] ?? "", method: req.method, body, query: url.searchParams });
+                if (answer !== undefined) return answer instanceof Response ? answer : json(answer);
+              } catch (err) {
+                return json({ error: (err as Error).message }, 400);
+              }
+            }
             if (path === "/tools/asks/answer" && post) {
               try {
                 return json(toolbox.asks.answer(String(body.id ?? ""), String(body.answer ?? "")));

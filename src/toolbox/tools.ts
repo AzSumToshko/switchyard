@@ -2,19 +2,10 @@
 // about itself, what it takes, and which part of the toolbox does the work. The MCP process reads
 // the first three and passes calls on; the daemon runs them. One list, so the two cannot disagree.
 import { z } from "zod";
-import type { Toolbox } from "./service";
-import type { Caller, ToolResult } from "./outputs";
+import { AREAS } from "./areas";
+import type { ToolDef } from "./tooldef";
 
-export interface ToolDef {
-  name: string;
-  group: "browser" | "toolbox";
-  title: string;
-  description: string;
-  schema: Record<string, z.ZodTypeAny>;
-  /** The longest a call may take, in seconds; calls that wait say so here. */
-  maxSeconds?: number;
-  run(box: Toolbox, caller: Caller, args: any): Promise<ToolResult> | ToolResult;
-}
+export type { ToolDef } from "./tooldef";
 
 const TARGET =
   'Which element: a ref from a snapshot ("e12"); its visible text or accessible name ("Save"); a line copied from a snapshot (button "Save"); label=Email; placeholder=Search; css=.selector; or a point "x,y". ' +
@@ -25,9 +16,9 @@ const nth = () => z.number().int().min(1).optional().describe("Which of several 
 const tab = () => z.string().optional().describe("A tab id from browser_tabs. Default: the tab you are in.");
 const saveTo = () => z.string().optional().describe("Also save a copy at this path inside your project (relative to your working folder, or absolute).");
 
-export const TOOLS: ToolDef[] = [
+const BASE_TOOLS: ToolDef[] = [
   {
-    name: "browser_open", group: "browser", title: "Open a page",
+    name: "browser_open", risk: "observe", group: "browser", title: "Open a page",
     description: "Open an address in your own browser and get a compact snapshot of the page: its controls with refs, headings and text. Your browser is yours alone: other agents cannot see or touch your tabs, cookies or storage. " +
       "Takes a web address, localhost:3000, or a file in your project. Also goes back, forward or reloads. Console errors and failed requests are reported with every answer.",
     schema: {
@@ -44,7 +35,7 @@ export const TOOLS: ToolDef[] = [
     maxSeconds: 130, run: (box, caller, args) => box.browser.open(caller, args),
   },
   {
-    name: "browser_check", group: "browser", title: "Check a page in one call",
+    name: "browser_check", risk: "observe", group: "browser", title: "Check a page in one call",
     description: "Open a page (or take the one you are on), wait until it is quiet, and report how it is doing: a screenshot you can see, console errors, failed requests, load time, and a compact snapshot. " +
       "Use it to verify a page after a change instead of separate open, screenshot, console and network calls. Optionally in several window sizes and with an accessibility check.",
     schema: {
@@ -60,7 +51,7 @@ export const TOOLS: ToolDef[] = [
     maxSeconds: 180, run: (box, caller, args) => box.browser.check(caller, args),
   },
   {
-    name: "browser_snapshot", group: "browser", title: "Read the page",
+    name: "browser_snapshot", risk: "observe", group: "browser", title: "Read the page",
     description: "The page as compact text: every control with a ref (e12), headings, regions, and text cut short. Long lists are summed up and the whole stays inside a budget; read on with offset, or ask browser_find. " +
       "changes_only gives just what changed since your last look. Actions already answer with what they changed, so you rarely need this after a click.",
     schema: {
@@ -76,7 +67,7 @@ export const TOOLS: ToolDef[] = [
     run: (box, caller, args) => box.browser.snapshot(caller, args),
   },
   {
-    name: "browser_find", group: "browser", title: "Find elements on the page",
+    name: "browser_find", risk: "observe", group: "browser", title: "Find elements on the page",
     description: "Look for elements instead of reading the whole page: by text (in names, values, links), by role (button, link, textbox, heading, …), or by CSS selector. Answers with matching lines and refs, and where each is.",
     schema: {
       text: z.string().optional().describe("Words to look for, in any case."),
@@ -148,7 +139,7 @@ export const TOOLS: ToolDef[] = [
     maxSeconds: 60, run: (box, caller, args) => box.browser.action(caller, args),
   },
   {
-    name: "browser_wait", group: "browser", title: "Wait for something on the page",
+    name: "browser_wait", risk: "observe", group: "browser", title: "Wait for something on the page",
     description: "Wait until a text appears or goes away, an element appears or goes away, the address contains something, or the network is quiet. Give several and all must hold. On a timeout you are told what the page shows instead. Clicks and navigation already wait for the page to settle; use this for things that take longer.",
     schema: {
       text: z.string().optional().describe("Text that must appear."),
@@ -164,7 +155,7 @@ export const TOOLS: ToolDef[] = [
     maxSeconds: 130, run: (box, caller, args) => box.browser.wait(caller, args),
   },
   {
-    name: "browser_screenshot", group: "browser", title: "Take a screenshot",
+    name: "browser_screenshot", risk: "observe", group: "browser", title: "Take a screenshot",
     description: "A picture of the page: what the window shows, the whole page, or one element. You get it inline (scaled down) and as a full-size PNG in your own folder under ~/.switchyard; a Switchyard task's pictures also go into its report. " +
       "One call can take several window sizes and light and dark. format pdf saves the page as a PDF instead.",
     schema: {
@@ -182,7 +173,7 @@ export const TOOLS: ToolDef[] = [
     maxSeconds: 120, run: (box, caller, args) => box.browser.screenshot(caller, args),
   },
   {
-    name: "browser_diff", group: "browser", title: "Compare before and after",
+    name: "browser_diff", risk: "observe", group: "browser", title: "Compare before and after",
     description: 'See what a change did to how the page looks. Call with action "baseline" before, make the change (click, edit code and reload, resize), then "compare": you get how much of the picture differs, where, a picture with the differences marked in red, and what changed in the page\'s text and controls.',
     schema: {
       action: z.enum(["baseline", "compare"]),
@@ -196,7 +187,7 @@ export const TOOLS: ToolDef[] = [
     maxSeconds: 90, run: (box, caller, args) => box.browser.diff(caller, args),
   },
   {
-    name: "browser_console", group: "browser", title: "Read the console",
+    name: "browser_console", risk: "observe", group: "browser", title: "Read the console",
     description: "The page's console messages and uncaught errors, newest last, repeats counted. Filter by level or text. New errors are already mentioned with every answer; this shows them all.",
     schema: {
       level: z.enum(["error", "warning", "info", "all"]).optional().describe("The least serious level to show (default all)."),
@@ -208,7 +199,7 @@ export const TOOLS: ToolDef[] = [
     run: (box, caller, args) => box.browser.console(caller, args),
   },
   {
-    name: "browser_network", group: "browser", title: "Read the network requests",
+    name: "browser_network", risk: "observe", group: "browser", title: "Read the network requests",
     description: "The requests the page made: status, method, address, type, time and size. Filter to failed ones, by address, method or type. body_of shows one response's body (JSON indented) and saves all of it.",
     schema: {
       failed: z.boolean().optional().describe("Only failed requests and answers of 400 and up."),
@@ -288,7 +279,7 @@ export const TOOLS: ToolDef[] = [
     run: (box, caller, args) => box.browser.dialog(caller, args),
   },
   {
-    name: "browser_a11y", group: "browser", title: "Accessibility check",
+    name: "browser_a11y", risk: "observe", group: "browser", title: "Accessibility check",
     description: "Check the page against WCAG with axe-core: missing names and labels, poor contrast, wrong roles, and so on. Problems come sorted by how serious they are, each with the elements and how to fix them.",
     schema: {
       scope: z.string().optional().describe("A CSS selector: check only inside it."),
@@ -324,7 +315,7 @@ export const TOOLS: ToolDef[] = [
     maxSeconds: 320, run: (box, caller, args) => box.serve.start(caller, args),
   },
   {
-    name: "serve_logs", group: "toolbox", title: "Read a server's output",
+    name: "serve_logs", risk: "observe", group: "toolbox", title: "Read a server's output",
     description: "The latest output of something you started with serve_start, with its state. Filter with a regular expression, or pass since_line to get only what is new. Without a name, when you have several, it lists them.",
     schema: {
       name: z.string().optional(),
@@ -341,7 +332,7 @@ export const TOOLS: ToolDef[] = [
     run: (box, caller, args) => box.serve.stop(caller, args),
   },
   {
-    name: "free_port", group: "toolbox", title: "Get a free port",
+    name: "free_port", risk: "observe", group: "toolbox", title: "Get a free port",
     description: "A port on this computer that nothing is listening on right now. serve_start does this for you; use it when you start a server some other way.",
     schema: { preferred: z.number().int().optional().describe("Use this one if it is free.") },
     run: async (box, _caller, args) => ({ text: String(await box.port(args.preferred)) }),
@@ -363,7 +354,7 @@ export const TOOLS: ToolDef[] = [
     maxSeconds: 320, run: (box, caller, args) => box.http(caller, args),
   },
   {
-    name: "screen_capture", group: "toolbox", title: "Screenshot the desktop or a window",
+    name: "screen_capture", risk: "observe", group: "toolbox", title: "Screenshot the desktop or a window",
     description: "A picture of the user's screen, or of one application window by (part of) its title. For desktop apps, installers, terminals: anything that is not a web page. Works only while the user is signed in and the screen is unlocked.",
     schema: {
       window: z.string().optional().describe("Part of the window's title. Omit for the whole screen."),
@@ -380,7 +371,7 @@ export const TOOLS: ToolDef[] = [
     run: (box, caller, args) => box.notify(caller, args),
   },
   {
-    name: "ask_user", group: "toolbox", title: "Ask the user a question",
+    name: "ask_user", risk: "observe", group: "toolbox", title: "Ask the user a question",
     description: "Put a question to the user, with buttons for the answers, and wait. It shows in the Switchyard app and as a notification. Use it when you cannot go on without a decision only the user can make. " +
       "If no answer comes within the wait you get the question's id back: carry on with other work, or call again with that id to keep waiting.",
     schema: {
@@ -410,5 +401,8 @@ export const TOOLS: ToolDef[] = [
     run: (box, caller, args) => box.openFor(caller, args),
   },
 ];
+
+/** Every tool: the browser and small tools above, then each area's (src/toolbox/areas.ts). */
+export const TOOLS: ToolDef[] = [...BASE_TOOLS, ...AREAS.flatMap((area) => area.tools)];
 
 export const toolByName = (name: string) => TOOLS.find((tool) => tool.name === name);
