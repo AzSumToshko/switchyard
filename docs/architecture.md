@@ -236,6 +236,29 @@ go, and a restarted daemon picks up where the last one stopped.
   `/tools/call/*` only. Installing, removing and answering a question are done for the desktop
   app alone (`ownerOnly` in `src/peer.ts`), whoever holds the token.
 
+## Editor
+
+The Code page is an editor for the folders you open: a file tree, tabs and split panes, search
+across files, git, and language servers. [editor.md](editor.md) is its own page: how it is built,
+what comes from Zed and what is not there yet. In short:
+
+- **The daemon does everything that touches the disk or runs a program** (`src/ide/`, routes
+  under `/ide/`): listing, reading and writing files, watching for changes, finding and searching,
+  git, and starting language servers and passing their messages along. Every path is made into
+  the file system's own spelling and must lie inside a folder that is open in the editor; the
+  open folders are kept in `~/.switchyard/ide.json`.
+- **The page draws and edits** (`ui/src/desktop/code/`): CodeMirror 6 for the text, tree-sitter
+  compiled to WebAssembly for the syntax tree, and Zed's own queries, themes, icons and keymap
+  (`ui/zed/`) on top.
+- **There is no socket between them.** The daemon answers plain requests, so what arrives on its
+  own (a file changed on disk, a language server's message) is fetched by a request that waits up
+  to 20 seconds for something to give back (`GET /ide/events`, `GET /ide/lsp/receive`).
+- **Agents and the editor share the folders.** A file an agent changes is reloaded in the editor
+  when it has no unsaved edits, and marked as changed on disk when it has; a save is refused
+  when the file is no longer what was opened, and the editor offers to compare.
+- **For the desktop app only.** Every `/ide/` route, reading included, is refused to a program
+  that only holds the token (see Security).
+
 ## Routing
 
 `~/.switchyard/config.toml` holds the roster. Each agent lists the `kinds` of work it is
@@ -318,3 +341,14 @@ Restart the daemon after editing the config: `switchyard shutdown`.
 - Updates for the desktop app are verified against the project's key before they are
   installed. Android accepts a newer app only when it is signed with the key the installed
   one was signed with.
+- The editor's routes (`/ide/*`) read and write your files, so they are for the desktop app
+  alone, reading included: an agent that holds the token cannot use them to read a folder it was
+  not started in. They reach only the folders open in the editor, links and `..` followed first,
+  and never a path on another computer. The app proves itself once per daemon
+  (`POST /owner/session`, answered only to the app's own executable) and shows that proof with
+  each request, because looking up the calling process for each of the editor's many requests
+  is slow; the proof stays in the app's Rust side, like the token. Language servers are started
+  by the daemon from Zed's installation or the `PATH`, never downloaded; some of them
+  (rust-analyzer, with a project's build scripts and macros) run code from the project they are
+  pointed at, as they do in any editor, and there is no question about trusting a folder yet.
+  What a server sends for a hover is reduced to plain tags with no attributes before it is shown.

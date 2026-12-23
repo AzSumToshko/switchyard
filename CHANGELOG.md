@@ -5,6 +5,22 @@
 Groundwork for Switchyard as a whole development environment: one interface codebase, a
 toolchain that is all Bun, and a security pass over everything.
 
+### The editor
+- A **Code** page: Switchyard is an editor as well. Open one folder or several, browse and
+  change files in a tree, edit in tabs and side-by-side panes with syntax colours, search and
+  replace across folders, see errors, completion, definitions and renames from language servers,
+  and stage, commit, pull and push in a git panel. Agents' edits show up in open files as they
+  happen. [docs/editor.md](docs/editor.md) says what is there and what Zed has that is not yet.
+- It reuses Zed's work where that carries over: the language definitions and highlighting
+  queries for 18 languages, 11 themes, the file icons, the default keys (Ctrl+P, Ctrl+Shift+P,
+  Ctrl+Shift+F and the rest; Ctrl+N stays "new task") and the fuzzy matcher. It uses the
+  language servers and extension grammars Zed has already installed, and downloads none.
+- **Licence**: the parts taken from Zed's editor are under the GPL, version 3 or later
+  (`ui/zed/NOTICE.md`). A build that contains them has to be given out under the GPL; decide
+  this before an installer with the Code page is published.
+- The routes behind it (`/ide/*`) are for the desktop app only and reach only the folders you
+  opened. The phone has no editor yet.
+
 ### Interface
 - The desktop app's windows and the phone's page are one React and TypeScript codebase (`ui/`),
   typechecked against the daemon's own types and bundled by Bun. It looks and behaves as before.

@@ -255,3 +255,16 @@ What Switchyard does, with the file to start reading in for each.
   also has mute and hold-to-talk. Installed from Settings > Voice into `~/.switchyard/voice`
   (Python by uv, the model and two voices, about 2 GB). Why these models:
   [voice research](voice-research.md).
+- **Code page** (`src/ide/`, `ui/src/desktop/code/`, [editor.md](editor.md)): an editor in the
+  same window as the tasks. Open one folder or several at once, from the folder picker, the
+  recent list or the projects in the settings; the file tree shows them all with git marks, and
+  files can be made, renamed, copied and deleted there. Files open in tabs and in panes side by
+  side, with syntax colours, an outline, folding, several cursors, find and replace, and search
+  and replace across all open folders. Language servers give errors as you type, completion,
+  hover, go to definition, references, rename and formatting, for the languages whose server Zed
+  already installed or is on the `PATH`. Git has a panel of its own: what changed, each change
+  side by side, stage, commit, branches, fetch, pull and push. Go to file (Ctrl+P), the command
+  list (Ctrl+Shift+P), go to symbol and go to line work as in Zed, with Zed's keys, themes and
+  file icons. A file an agent changes while it is open is reloaded, or marked when you have
+  unsaved edits of your own; the status bar says how many agents are working in the folder, and
+  a task can be started on the folder or the open file from there.

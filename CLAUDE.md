@@ -15,7 +15,7 @@ programs and change files anywhere the user can, so security rules below are not
 | `voice/` | Jarvis's speech service (wake word, speech to text, text to speech). | Python (uv) |
 | `tools/` | Build, release and asset scripts; `tools/wake-relay` (Python, runs on another machine). | TypeScript on Bun |
 | `dev/` | Dev servers with made-up data (`ui-dev.ts`, `phone-dev.ts`), `shot.ts` for screenshots. | |
-| `docs/` | `architecture.md`, `features.md`, `development.md`, `security-audit.md`. | |
+| `docs/` | `architecture.md`, `features.md`, `editor.md`, `development.md`, `security-audit.md`. | |
 
 ## Commands
 
@@ -42,6 +42,10 @@ pwsh app/tools/install.ps1        build the installer and install it (needs the 
   something, or gives an agent more freedom, add it to `ownerOnly` in `src/peer.ts`. If a
   worker may call it, add it to `scopedAllows` in `src/daemon.ts` and take only named fields
   from its body.
+- **The editor's routes** (`/ide/*`, `src/ide/`) are for the desktop app alone, reading
+  included. Every path that reaches them goes through `Workspace.resolve` or `Workspace.root`
+  (`src/ide/workspace.ts`), which keeps it inside a folder open in the editor; a new route takes
+  its paths that way and no other. See `docs/editor.md`.
 - **A new Tauri command** is listed in `app/build.rs` and granted per window in
   `app/capabilities`. The web content names things (a task, a folder, a tool); Rust decides
   what is executed.

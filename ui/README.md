@@ -12,10 +12,14 @@ ui/
     lib/              no React components: types, the daemon bridge, the store, formatting, keys
     components/       what every surface shares: icons, agent marks, dialogs, menus, toasts, markdown
     desktop/          the main window: state.ts, App.tsx, Sidebar.tsx, and a folder per page
+                      (code/ is the editor: see docs/editor.md)
     windows/          the tray popup, the usage gauge, the terminal window
     phone/            the phone's page
-    styles/           desktop.css (main window, popup, gauge), terminal.css, phone.css
+    styles/           desktop.css (main window, popup, gauge), code.css (the editor, every rule
+                      under .code), terminal.css, phone.css
     assets/           files the bundler takes in (the logo)
+  zed/                what the editor reuses from Zed, unchanged: languages, themes, icons,
+                      keymap (NOTICE.md has the licences; tools/import-zed.ts renews it)
   dist/               build output, not committed
 ```
 
@@ -46,8 +50,12 @@ reloaded. `bun dev/shot.ts <url> <out.png> [WxH]` takes a picture of a page.
   `eval`: the page is served with a policy that allows its own script and style and nothing else.
   It uses only `lib/` and `components/marks`, to stay small.
 - **No new dependencies without a reason written in the pull request.** This interface runs in
-  an app that can start programs on the computer; every package is code that runs there. React,
-  React DOM and xterm.js are the whole list.
+  an app that can start programs on the computer; every package is code that runs there. The
+  whole list: React and React DOM; xterm.js for the terminal window; and for the editor,
+  CodeMirror 6 (the text editor itself, with its search, completion, lint, merge view and
+  language-server client) and `web-tree-sitter` (the parser Zed's highlighting queries are
+  written for). The tree-sitter grammar packages are development dependencies: the build copies
+  their `.wasm` files and none of their code. The phone's page gets none of the editor's.
 - **State**: one small store per surface (`createStore` / `useStore` in `lib/store.ts`), plain
   component state for what one component owns, `useNow()` for anything that shows a duration or
   "5m ago". Dialogs, menus and toasts are opened with functions (`openDialog`, `openMenu`,

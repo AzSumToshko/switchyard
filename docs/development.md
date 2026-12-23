@@ -52,6 +52,19 @@ Both servers build the interface again when a source file changed and the page i
 and show the error in the page when the build fails. `bun run build:ui` writes `ui/dist`, which
 is what the desktop app and the compiled daemon carry.
 
+The Code page needs a daemon it is allowed to ask for files, which the installed one refuses to
+a browser. Run one from source in a home folder of its own, and point the dev server at it:
+
+```
+SWITCHYARD_HOME=<an empty folder> bun src/cli.ts daemon      a second daemon; it leaves the installed one alone
+SWITCHYARD_HOME=<the same folder> bun dev/ui-dev.ts          then open http://127.0.0.1:47616/index.html#code
+bun dev/ide-call.ts GET ide/workspace                        one call to the editor's routes, printed
+bun tools/import-zed.ts <a checkout of zed>                  brings Zed's languages, themes, icons and keymap up to date (ui/zed)
+```
+
+The dev server sends its pages with the content policy the app has (`app/tauri.conf.json`), so
+something the app would refuse fails in the browser too.
+
 Jarvis's speech service (`voice/`) is Python, managed by uv with a lock file. After changing
 its dependencies run `uv lock` in `voice/`; installed copies set themselves up again from
 Settings > Voice. To try it without a microphone:
@@ -98,6 +111,11 @@ the real protocol and does what directives in the prompt tell it. `tests/hardeni
 covers state files, schedules, phone pairing and git output. `tests/robustness.test.ts`
 covers stopping: whole process trees (the fake agent can start a child and an orphaned
 grandchild), stops while an agent starts, waits that must not spin, and repeated requests.
+
+`tests/ide.test.ts` covers the editor's side of the daemon in temporary folders: paths outside
+an open folder, a save over a file that changed, the file watcher, go to file, search and
+replace, git (stage, commit, discard, branches), and a language server's messages there and
+back through `tests/fake-language-server.ts`.
 
 ## The Android app's version
 

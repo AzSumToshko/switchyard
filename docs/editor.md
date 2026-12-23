@@ -1,0 +1,125 @@
+# The editor
+
+Switchyard's Code page: folders, files, an editor, search, git and language servers, in the same
+window as the tasks. This page says how it is built, what comes from Zed, and what Zed has that
+is not here yet.
+
+## How it is built
+
+Zed's editor is written in Rust for Zed's own interface toolkit (GPUI). It cannot run inside
+Switchyard's interface, which is a web page in a Tauri window and the same code on the phone. So
+the editor here is [CodeMirror 6](https://codemirror.net), and what is reused from Zed is the
+part of an editor that is not tied to its toolkit:
+
+| From Zed | Used for |
+| --- | --- |
+| Language settings and tree-sitter queries for 18 languages | highlighting, the outline, code inside code, comments, brackets |
+| Themes (One, Ayu, Gruvbox: 11 themes) | the Code page's colours and the syntax colours |
+| File icons and the table of which file gets which | the file tree, tabs, lists |
+| The default keymap for Windows | every shortcut: commands here carry Zed's action names |
+| The fuzzy matcher | "go to file", ported to TypeScript |
+| The language servers and extension grammars Zed has installed on this computer | used where they are, nothing is downloaded |
+
+`ui/zed/` holds what was copied, unchanged, with `NOTICE.md` on the licences. `bun
+tools/import-zed.ts <zed checkout>` brings in a newer Zed; `ui/zed/VERSION.json` says which one
+is in.
+
+The other way to get there was to fork Zed and build Switchyard into it. That gives all of Zed
+at once, but the interface would be Rust and GPUI: none of it could be shared with the phone, it
+could not be restyled with the tools the rest of Switchyard uses, and every Zed release would be
+a merge. It is still open if the web editor turns out not to be enough.
+
+### The parts
+
+```
+src/ide/                 the daemon's side: everything that touches the disk or runs a program
+  workspace.ts           the open folders; every path is checked to be inside one
+  files.ts               list, read, write (refused if the file changed on disk), create, rename, copy, delete
+  watch.ts               what changed on disk and in git, handed out to a call that waits for it
+  finder.ts, fuzzy.ts    the list of files and Zed's matcher
+  search.ts              search and replace across files (ripgrep when installed, else built in)
+  git.ts                 status, both versions of a file, stage, commit, branches, fetch, pull, push
+  lsp.ts                 language servers: started here, their messages passed to and from the editor
+  languages.ts           the languages of Zed extensions installed on this computer
+  service.ts             the routes under /ide/
+ui/src/desktop/code/     the Code page
+  api.ts                 the calls to /ide/, typed
+  state.ts, workbench.tsx   what is open, and everything that changes it
+  buffers.ts, editing.ts    one CodeMirror editor per open file; saving, reloading
+  treesitter.ts, highlight.ts, languages.ts, theme.ts   syntax trees, Zed's queries and themes
+  lsp.ts                 CodeMirror's language-server client over the daemon
+  commands.ts            every command by Zed's action name, and Zed's keymap
+  CodePage, Explorer, EditorArea, Picker, SearchPanel, GitPanel, panels   what is drawn
+ui/zed/                  what comes from Zed
+```
+
+The page never touches the disk itself. Each thing it does is a call to the daemon, which checks
+that the path is inside an open folder. The routes are for the desktop app alone
+(see [security-audit.md](security-audit.md)).
+
+Agents and the editor work in the same folders at the same time. The daemon watches the open
+folders; when a file changes on disk, an open editor with no unsaved text takes the new text,
+and one with unsaved text is marked and asks which version to keep. A save is refused if the
+file changed since it was read, for the same reason.
+
+## What is there
+
+- **Folders.** Several open side by side, from the projects in Settings, recent ones, or any
+  folder. They are remembered, with the open tabs.
+- **File tree.** Read a folder at a time. Git's state by colour and letter, ignored files
+  dimmed (or hidden), new file, new folder, rename, duplicate, delete, copy path, "new agent task
+  here", "open a terminal here". Arrow keys, F2, Delete.
+- **Editor.** Tabs with preview tabs, two panes side by side, drag tabs to reorder or move.
+  Multiple cursors, column selection, bracket matching and closing, comment toggling, moving
+  and duplicating lines, folding by indentation, find and replace in the file, line wrapping,
+  indentation taken from the file. Pictures are shown; files over 4 MB and files that are not
+  text are not opened.
+- **Highlighting.** Tree-sitter with Zed's queries: Bash, C, C++, CSS, Go, HTML, JavaScript,
+  JSDoc, JSON, JSONC, Markdown, Python, Regex, Rust, TSX, TypeScript, YAML, and the languages of
+  the Zed extensions installed on this computer (TOML, SQL, Dockerfile, …).
+- **Go to file** (Ctrl+P, `name:12` for a line), **commands** (Ctrl+Shift+P), **go to line**
+  (Ctrl+G), **symbols of the file** (Ctrl+Shift+O), themes, branches, projects.
+- **Search in all files** (Ctrl+Shift+F) with match case, whole word, patterns, include and
+  exclude, and replace all.
+- **Git.** Changed files, stage and unstage, discard, commit (Ctrl+Enter), switch and create
+  branches, fetch, pull, push, recent commits. A side-by-side view of what changed in a file,
+  and marks in the editor beside changed lines.
+- **Language servers.** Problems in the editor and in a list, completions, hover, signature
+  help, go to definition, declaration, type and implementation, find references, rename,
+  format (also on save). Servers: vtsls, rust-analyzer, basedpyright, JSON, CSS, HTML, YAML,
+  Bash, gopls, clangd — the copies Zed installed, or the ones on the `PATH`.
+- **Outline** of the open file, **problems** panel, a status bar with the branch, problems,
+  servers, the cursor, line endings, encoding and language.
+- **Agents.** "New task here" starts a task in the open project with the file or the selection
+  in the request; the status bar shows the agents working in the project.
+
+Shortcuts are Zed's defaults for Windows. Two differ: Ctrl+N stays "new task" (New file is in
+the command palette and the tree), and Ctrl+` opens a terminal window in the folder.
+
+## What Zed has that is not here yet
+
+| Zed | Here |
+| --- | --- |
+| Panes: any number, split any way, the same file in two | two panes side by side; a file is open in one |
+| Multibuffers (search results and diagnostics as one editable text) | lists that open the file |
+| Staging single hunks, blame, stash, conflict tools, commit history view | whole files; the log shows subjects only |
+| Code actions, inlay hints, semantic tokens, workspace symbols, call hierarchy | not yet |
+| Installing language servers by itself | uses the ones Zed installed or on the `PATH` |
+| The TypeScript server takes the project's own TypeScript; a question about trusting a folder | its own TypeScript; no question yet, servers start when a file is opened (security-audit.md, E3) |
+| Indentation and folding from the syntax tree | by the line above, and by indentation |
+| Terminal panel inside the window | a terminal window (the main window does not write to terminals, by rule) |
+| Tasks and runnables, debugger, REPL and notebooks | not yet |
+| Collaboration, channels, calls | not planned |
+| Remote development (SSH, WSL, dev containers) | not yet |
+| Extensions and their store, theme and icon extensions, snippets | reads the languages of installed Zed extensions only |
+| Vim and Helix modes, a keymap file of your own, a settings file | Zed's default keys; a few settings as commands |
+| Edit predictions, inline assistant, agent panel | Switchyard's own tasks and agents instead |
+| Markdown preview, minimap, sticky scroll, navigation history | not yet |
+| The Code page on the phone | not yet |
+
+## Licences
+
+Zed's source is under GPL-3.0-or-later; the rest of Switchyard is MIT. A build that includes
+`ui/zed/` and `src/ide/fuzzy.ts` has to be passed on under the GPL. `ui/zed/NOTICE.md` has the
+table of what is under which licence and what the choice is before an installer from this branch
+is published.
