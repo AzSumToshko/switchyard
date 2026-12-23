@@ -110,9 +110,24 @@ describe("supervising the speech service", () => {
 
 describe("understanding answers and routing actions", () => {
   test("tells yes from no in both languages", () => {
-    for (const yes of ["Да", "да, спри я", "Давай!", "Yes please", "go ahead", "Jarvis, yes", "Джарвис, да."]) expect(confirmation(yes)).toBe("yes");
-    for (const no of ["Не", "не, остави", "Недей.", "No", "never mind", "Cancel that"]) expect(confirmation(no)).toBe("no");
-    for (const other of ["Какво работи?", "дай ми статуса", "yesterday's task", "nobody knows"]) expect(confirmation(other)).toBeNull();
+    for (const yes of ["Да", "Давай!", "да, моля", "Yes please", "please do", "Okay, go ahead.", "go ahead", "Jarvis, yes", "Джарвис, да.", "Да, да."]) expect([yes, confirmation(yes)]).toEqual([yes, "yes"]);
+    for (const no of ["Не", "не, остави", "Недей.", "No", "never mind", "Cancel that", "yes, cancel", "ok, cancel that", "да, откажи"]) expect([no, confirmation(no)]).toEqual([no, "no"]);
+    for (const other of ["Какво работи?", "дай ми статуса", "yesterday's task", "nobody knows", "Jarvis", ""]) expect([other, confirmation(other)]).toEqual([other, null]);
+  });
+
+  test("a yes may repeat the question, and nothing else", () => {
+    const english = "Stop the invoice export on Codex?";
+    const bulgarian = "Да спра ли експорта на фактури?";
+    for (const yes of ["yes, stop it", "yes, stop the invoice export", "ok, stop the export please"]) expect([yes, confirmation(yes, english, "stop_task")]).toEqual([yes, "yes"]);
+    for (const yes of ["да, спри я", "да, спри експорта", "добре, спри експорта на фактурите"]) expect([yes, confirmation(yes, bulgarian, "stop_task")]).toEqual([yes, "yes"]);
+    for (const other of ["yes but not that one", "yes, wait", "ok, what is running?", "yes, stop the checkout rewrite", "yes, stop everything", "sure, later", "yes, stop the invoice export after it finishes"]) {
+      expect([other, confirmation(other, english, "stop_task")]).toEqual([other, null]);
+    }
+    for (const other of ["да, ама не сега", "да, но чакай", "да, чакай", "добре, само че не тази", "да, по-късно", "да, спри всичко", "да, спри другата"]) {
+      expect([other, confirmation(other, bulgarian, "stop_task")]).toEqual([other, null]);
+    }
+    // Jarvis hearing its own question, which in Bulgarian begins with "да", is not the user agreeing.
+    for (const echo of ["Да спра ли експорта на фактури?", "Да спра", "да спра ли експорта"]) expect([echo, confirmation(echo, bulgarian, "stop_task")]).toEqual([echo, null]);
   });
 
   const recorder = (answers: Record<string, { status: number; data: any }> = {}) => {
@@ -265,6 +280,19 @@ describe("Jarvis end to end, with a fake service and a fake brain", () => {
     await until(() => h.calls.some((c) => c.path === "/tasks/t1/cancel"));
     await until(() => h.sent.at(-1)?.text === "Спрях я.");
     expect(h.prompts.length).toBe(1); // the yes was understood without asking the brain again
+    expect(h.jarvis.status().pending).toBeNull();
+    await h.jarvis.stop();
+  });
+
+  test("a yes that takes itself back stops nothing, and is handled as a new command", async () => {
+    const h = harness((prompt) => (prompt.includes("не сега") ? { say: "Добре, оставям я.", action: "none" } : { say: "Да спра ли експорта на фактури?", action: "stop_task", task_id: "t1" }));
+    await h.jarvis.apply();
+    await until(() => h.jarvis.state === "listening");
+    h.say("спри експорта");
+    await until(() => h.jarvis.status().pending !== null);
+    h.say("Да, ама не сега.");
+    await until(() => h.sent.at(-1)?.text === "Добре, оставям я.");
+    expect(h.calls.some((c) => c.path.endsWith("/cancel"))).toBe(false);
     expect(h.jarvis.status().pending).toBeNull();
     await h.jarvis.stop();
   });

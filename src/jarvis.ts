@@ -20,6 +20,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { HOME, type VoiceConfig } from "./config";
+import { confirmation, type Lang } from "./jarvis-words";
 import { guard, release } from "./procguard";
 import SERVICE from "../voice/jarvis_voice.py" with { type: "text" };
 import PYPROJECT from "../voice/pyproject.toml" with { type: "text" };
@@ -472,7 +473,7 @@ export function serviceSpawner(config: VoiceConfig, muted: boolean): Spawner {
 
 // ---------------------------------------------------------------- the brain
 
-export type Lang = "bg" | "en";
+export { confirmation, type Lang };
 export type ActionKind = "none" | "delegate" | "message_task" | "stop_task" | "stop_live" | "stop_all" | "sleep" | "mute";
 const ACTIONS: ActionKind[] = ["none", "delegate", "message_task", "stop_task", "stop_live", "stop_all", "sleep", "mute"];
 /** Actions that stop work or the computer: carried out only after a yes. */
@@ -663,22 +664,6 @@ export function findProject(name: string | undefined, projects: { name: string; 
   if (exact || want.length < 3) return exact;
   const loose = projects.filter((p) => p.name.toLowerCase().includes(want) || want.includes(p.name.toLowerCase()));
   return loose.length === 1 ? loose[0] : undefined;
-}
-
-const words = (text: string) => text.toLowerCase().match(/[\p{L}\p{N}']+/gu) ?? [];
-const YES = ["да", "давай", "добре", "потвърждавам", "потвърди", "разбира се", "със сигурност", "yes", "yeah", "yep", "yup", "sure", "confirm", "confirmed", "do it", "go ahead", "ok", "okay", "please do"];
-const NO = ["не", "недей", "отказ", "откажи", "няма нужда", "остави", "no", "nope", "cancel", "don't", "do not", "never mind", "nevermind", "leave it"];
-
-/** Whether an answer to "are you sure?" was yes, no, or something else. Only its first words count. */
-export function confirmation(text: string): "yes" | "no" | null {
-  const said = words(text).filter((w) => !["jarvis", "джарвис"].includes(w));
-  const starts = (phrase: string) => {
-    const want = phrase.split(" ");
-    return want.every((w, i) => said[i] === w);
-  };
-  if (NO.some(starts)) return "no";
-  if (YES.some(starts)) return "yes";
-  return null;
 }
 
 // Short replies Jarvis says itself, without asking the brain.
@@ -1084,7 +1069,7 @@ export class Jarvis {
     const pending = this.pending;
     if (pending) {
       this.pending = undefined;
-      const answer = confirmation(text);
+      const answer = confirmation(text, pending.question, pending.reply.action);
       if (pending.expiresAt < Date.now()) {
         if (answer) return this.respond(text, PHRASES[pending.lang].expired!, pending.lang);
       } else if (answer) {
