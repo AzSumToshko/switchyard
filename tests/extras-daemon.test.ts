@@ -32,8 +32,8 @@ const call = async (method: "GET" | "POST", path: string, body?: unknown) => {
   return { status: res.status, data: (await res.json()) as any };
 };
 /** As a script elsewhere would: no token, only the address. */
-const hook = async (path: string, body = "", method = "POST") => {
-  const res = await fetch(`http://127.0.0.1:${info.port}${path}`, { method, body: method === "GET" ? undefined : body });
+const hook = async (path: string, body = "", method = "POST", token: string | null = info.token) => {
+  const res = await fetch(`http://127.0.0.1:${info.port}${path}`, { method, body: method === "GET" ? undefined : body, headers: token ? { "x-switchyard-token": token } : {} });
   return { status: res.status, data: (await res.json()) as any };
 };
 
@@ -63,9 +63,11 @@ describe("a schedule's web address", () => {
     const address = `/hooks/${saved.id}/${saved.trigger.secret}`;
     expect((await hook(`/hooks/${saved.id}/${"x".repeat(24)}`, "a")).status).toBe(404);
     expect((await hook(`/hooks/unknown/${saved.trigger.secret}`, "a")).status).toBe(404);
+    // Like every route, it needs the daemon's token: the right address alone is not enough.
+    expect((await hook(address, "a", "POST", null)).status).toBe(401);
     expect((await hook(address, "", "GET")).status).toBe(404);
     // The secret opens this one address and nothing more.
-    expect((await hook("/schedules", "{}")).status).toBe(401);
+    expect((await hook("/schedules", "{}", "POST", null)).status).toBe(401);
 
     const started = await hook(address, '{"service":"shop","error":"exit 1"}');
     expect(started.status).toBe(202);

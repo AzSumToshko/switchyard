@@ -857,21 +857,24 @@ function serve(): void {
         // toolbox: a browser extension cannot send the token as a header; it proves it knows the pairing code instead (browser-user.ts)
         if (path === LINK_PATH) return toolbox.browser.user.upgrade(req, listener);
         if (path === "/health") return json({ ok: true, pid: process.pid, version: VERSION, busy: hub.hasActiveTasks(), autoUpdate: hub.getConfig().auto_update });
+        // Workers run with broad permissions; a browser page must not be able to start one.
+        // A page cannot read the token, and a cross-site request cannot set the header without a preflight we never grant.
+        const who = caller(req);
+        if (!who) return json({ error: "unauthorized" }, 401);
         // ---- extras: a schedule started by a web request (src/toolbox/extras/triggers.ts) ----
-        // Its address holds a secret of its own, which is all a script or another computer needs to know.
+        // Like every route, it needs the daemon's token (CLAUDE.md: no route works without it); the
+        // daemon only listens on 127.0.0.1, so its callers are programs on this computer, which can
+        // read the token from daemon.json. The schedule's own secret in the address says which
+        // schedule, and that the caller was given it. A worker's scoped token is not enough.
         const hook = path.match(/^\/hooks\/([\w-]+)\/([\w-]+)$/);
         if (hook) {
-          const schedule = req.method === "POST" ? scheduler.hook(hook[1]!, hook[2]!) : undefined;
+          const schedule = who === "full" && req.method === "POST" ? scheduler.hook(hook[1]!, hook[2]!) : undefined;
           if (!schedule) return json({ error: "not found" }, 404);
           const sent = await req.text().catch(() => "");
           const answer = scheduler.fire(schedule.id, { what: "a request to its web address.", label: "The request's body", text: sent });
           return json(answer, answer.started ? 202 : 200);
         }
         // ---- end extras ----
-        // Workers run with broad permissions; a browser page must not be able to start one.
-        // A page cannot read the token, and a cross-site request cannot set the header without a preflight we never grant.
-        const who = caller(req);
-        if (!who) return json({ error: "unauthorized" }, 401);
 
         try {
           const body = req.method === "POST" ? ((await req.json().catch(() => ({}))) as any) ?? {} : {};
@@ -888,7 +891,10 @@ function serve(): void {
             if (proof !== null && !proven) return json({ error: "unauthorized" }, 401);
             const own = () => proven || fromOwnProgram(listener.requestIP(req)?.port, listener.port ?? 0);
             if (path === "/owner/session" && post) return own() ? json({ owner: ownerSecret.toString() }) : json({ error: "Only the Switchyard app may do this." }, 403);
-            if ((ownerOnly(req.method, path) || raises) && !own()) {
+            // The kill switch: anyone holding the token may press it (the command line, Jarvis); only
+            // the app may let the agents go on again.
+            const releases = path === "/tools/freeze" && post && body.frozen === false;
+            if ((ownerOnly(req.method, path) || raises || releases) && !own()) {
               if (!raises) {
                 console.error(`[${stamp()}] refused ${req.method} ${path}: not from one of Switchyard's own programs`);
                 return json({ error: "Only the Switchyard app may do this. Do it there, or on your phone." }, 403);

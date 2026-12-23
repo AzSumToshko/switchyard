@@ -98,8 +98,8 @@ Tools for agents (a browser of their own, dev servers, requests, questions to yo
   switchyard tools list             Every tool and MCP server, and whether you let it be used in this folder  [--agent <id>]
   switchyard tools call <tool>      Use one of Switchyard's tools from here  [--json '{"url":"..."}', or --json - to read
                                     it from standard input]  [--as <session name>: a browser of its own per name]
-  switchyard stop-all               Stop every agent on this computer until you say "go-on": tasks are paused, tools refused
-  switchyard go-on                  Let them go on; the paused tasks continue where they were
+  switchyard stop-all               Stop every agent on this computer: tasks are paused, tools refused
+  switchyard go-on                  Let them go on (the app's alone, so an agent cannot release itself; works only when run from source)
   switchyard tools mcp              Run the tools server (started by agents, not by hand)  [--only browser|toolbox]
 
 Agents working on the same project
@@ -416,7 +416,7 @@ switch (command) {
       if (!(await daemonRunning())) fail("The Switchyard daemon is not running, so no agent of Switchyard's is working, and agents outside it cannot be reached.", EXIT.daemon);
       const stop = command === "stop-all";
       const result = await (await daemon(false)).freeze(stop, words.join(" ").trim() || "stopped from the command line");
-      out(result, () => (stop ? "All agents are stopped. Their tools only look at things until you run: switchyard go-on" : "Agents may go on; the tasks that were paused continue."));
+      out(result, () => (stop ? "All agents are stopped. Their tools only look at things until you let them go on in the Switchyard app." : "Agents may go on; the tasks that were paused continue."));
     });
     break;
   // ---- end policy ----

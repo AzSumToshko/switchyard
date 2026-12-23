@@ -2,10 +2,11 @@
   // The interface runs in a browser (the desktop app's webview, the phone's), so it is checked
   // against the DOM. Types of what the daemon sends are imported from ../src, as types only.
   // The last one says what axe-core's script is to the daemon's browser (src/toolbox/browser.ts),
-  // which the types of the tools for agents lead to.
-  "include": ["src", "zed", "build.ts", "../src/toolbox/axe.d.ts"],
+  // which the types of the tools for agents lead to; the next two say what the daemon's text and
+  // voice-service imports are, which the extras area (Jarvis's voice for agents) leads to.
+  "include": ["src", "zed", "build.ts", "../src/toolbox/axe.d.ts", "../src/text.d.ts", "../src/voice.d.ts"],
   "compilerOptions": {
-    "lib": ["ESNext", "DOM", "DOM.Iterable"],
+    "lib": ["ESNext", "DOM", "DOM.Iterable", "DOM.AsyncIterable"],
     "target": "ESNext",
     "module": "Preserve",
     "moduleDetection": "force",

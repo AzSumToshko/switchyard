@@ -104,8 +104,10 @@ trusted.
 - sessions outside get every tool that is not read-only denied through their hook;
 - the user is told on the computer and the phone.
 
-It outlives a restart of the daemon. `POST /tools/freeze {"frozen": false}` (or `switchyard go-on`)
-releases it and resumes exactly the tasks it paused.
+It outlives a restart of the daemon. `POST /tools/freeze {"frozen": false}` releases it and resumes
+exactly the tasks it paused. Stopping is open to anything that holds the token; releasing is the app's
+alone (it is in `ownerOnly`), so an agent cannot let itself go on. `switchyard go-on` works only with a
+daemon run from source, where every holder of the token counts as the app.
 
 ## The action log (`~/.switchyard/actions/<yyyy-mm-dd>.jsonl`)
 

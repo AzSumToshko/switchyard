@@ -22,7 +22,11 @@ interface Frame { dataUrl: string; url: string; title: string }
 /** What is running now. An older service, or the demo, answers with something else: then nothing is. */
 async function toolsView(): Promise<ToolsView> {
   const view = await bridge.get<Partial<ToolsView> | null>("/tools/view").catch(() => null);
-  return { browsers: view?.browsers ?? [], servers: view?.servers ?? [], asks: view?.asks ?? [] };
+  return {
+    browsers: view?.browsers ?? [], servers: view?.servers ?? [], asks: view?.asks ?? [],
+    browserExtras: view?.browserExtras ?? { connected: [], attached: [], handoffs: [], downloads: [] },
+    frozen: view?.frozen, areas: view?.areas ?? {},
+  };
 }
 
 /** The names Playwright's tools go by, next to the ones that replace them. */

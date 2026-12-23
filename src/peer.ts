@@ -109,7 +109,18 @@ export function fromOwnProgram(clientPort: number | undefined, serverPort: numbe
  */
 export function ownerOnly(method: string, path: string): boolean {
   if (path.startsWith("/ide/")) return true;
+  // ---- computer control (docs/computer-control.md) ----
+  // Every area of the agents' toolbox answers the app alone, reading included: an agent's terminal
+  // screen, the use of stored secrets, its desktop (src/toolbox/<area>/). So does the live picture
+  // of an agent's browser.
+  if (path.startsWith("/tools/area/") || path === "/tools/browser/stream") return true;
   if (method !== "POST") return false;
+  // The user's tool permissions and MCP servers; typing into an agent's browser as the user; opening
+  // the extension page; their own model servers (custom models), which run agents and hold keys.
+  if (["/policy/set", "/policy/reset", "/tools/browser/input", "/tools/browser/extension/open"].includes(path)) return true;
+  if (/^\/policy\/mcp\//.test(path)) return true;
+  if (/^\/custom-models\/(save|remove|enable|test|list)$/.test(path)) return true;
+  // ---- end computer control ----
   if (["/config", "/budget", "/projects", "/stats/apply", "/schedules", "/setup/zed", "/notify-test"].includes(path)) return true;
   if (/^\/(remote|power|toolchain|voice)\//.test(path)) return true;
   // Writing to the agents as the user, clearing their claims, and putting hooks into the tools' own settings.
