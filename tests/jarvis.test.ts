@@ -6,7 +6,7 @@ import {
   Jarvis, Supervisor, confirmation, findProject, knownProjects, lineReader, normaliseReply, parseEvent, routeAction, summarize,
   type ApiCall, type BrainReply, type ServiceHandle, type Spawner, type VoiceEvent,
 } from "../src/jarvis";
-import { isStop } from "../src/jarvis-words";
+import { instant, instantAnswer, isStop } from "../src/jarvis-words";
 
 const FAKE = join(import.meta.dir, "fake-voice.ts");
 
@@ -258,10 +258,10 @@ describe("Jarvis end to end, with a fake service and a fake brain", () => {
     const h = harness((prompt) => ({ say: prompt.includes("Invoice export") ? "Работи една задача: експортът на фактури." : "?", action: "none" }));
     await h.jarvis.apply();
     await until(() => h.jarvis.state === "listening");
-    h.say("какво работи в момента?");
+    h.say("как върви експортът?");
     await until(() => h.sent.some((m) => m.cmd === "speak"));
     expect(h.prompts[0]!.system).toContain("Ти си Джарвис");
-    expect(h.prompts[0]!.prompt).toContain('The user just said (in Bulgarian): "какво работи в момента?"');
+    expect(h.prompts[0]!.prompt).toContain('The user just said (in Bulgarian): "как върви експортът?"');
     expect(h.sent.find((m) => m.cmd === "speak")).toEqual({ cmd: "speak", text: "Работи една задача: експортът на фактури.", lang: "bg" });
     expect(h.notes).toEqual(["Работи една задача: експортът на фактури."]);
     expect(h.jarvis.status().reply?.text).toBe("Работи една задача: експортът на фактури.");
@@ -325,16 +325,37 @@ describe("Jarvis end to end, with a fake service and a fake brain", () => {
     await h.jarvis.stop();
   });
 
+  test("what it can answer itself never reaches the brain, and stopping everything still asks", async () => {
+    const h = harness(() => { throw new Error("the brain was asked"); });
+    await h.jarvis.apply();
+    await until(() => h.jarvis.state === "listening");
+    h.say("Какво работи?");
+    await until(() => h.sent.at(-1)?.text === "Работи едно: Invoice export.");
+    h.say("Спри всичко!");
+    await until(() => h.jarvis.status().pending !== null);
+    expect(h.sent.at(-1)).toEqual({ cmd: "speak", text: "Да спра ли всички задачи в Switchyard?", lang: "bg", listen: 12 });
+    expect(h.calls.some((c) => c.path === "/stop-all")).toBe(false);
+    h.say("Да, спри всичко.");
+    await until(() => h.calls.some((c) => c.path === "/stop-all"));
+    h.say("stop listening", "en");
+    await until(() => h.jarvis.muted);
+    // Muted, it can only be typed to.
+    await h.jarvis.command("unmute");
+    expect(h.jarvis.muted).toBe(false);
+    expect(h.prompts).toEqual([]);
+    await h.jarvis.stop();
+  });
+
   test("remembers the last few exchanges for follow-ups", async () => {
     let n = 0;
     const h = harness(() => ({ say: `answer ${++n}`, action: "none" }));
     await h.jarvis.apply();
     await until(() => h.jarvis.state === "listening");
-    h.say("what is running?", "en");
+    h.say("how is the export going?", "en");
     await until(() => n === 1);
     h.say("and the other one?", "en");
     await until(() => n === 2);
-    expect(h.prompts[1]!.prompt).toContain("User: what is running?\nJarvis: answer 1");
+    expect(h.prompts[1]!.prompt).toContain("User: how is the export going?\nJarvis: answer 1");
     await h.jarvis.stop();
   });
 
@@ -358,6 +379,34 @@ describe("Jarvis end to end, with a fake service and a fake brain", () => {
     expect(h.jarvis.pushToTalk(true)).toBe(true);
     expect(h.sent.map((m) => m.cmd)).toEqual(["mute", "ptt_start"]);
     await h.jarvis.stop();
+  });
+});
+
+describe("commands that need no brain", () => {
+  test("only whole sentences are, in both languages", () => {
+    const known: Record<string, string[]> = {
+      time: ["What time is it?", "Jarvis, what’s the time?", "Колко е часът?", "Колко е часа сега"],
+      mute: ["Mute.", "stop listening please", "Заглуши се!", "Спри да слушаш"],
+      unmute: ["Unmute", "Започни да слушаш"],
+      running: ["What is running?", "what's running right now", "Какво работи?", "Джарвис, какво работи в момента?", "Кои задачи работят?"],
+      needs_me: ["What needs me?", "what's waiting for me", "Какво ме чака?", "Какво чака одобрение?"],
+      stop_all: ["Stop everything!", "stop all tasks", "Спри всичко.", "Спри всички задачи, моля"],
+      sleep: ["Go to sleep", "Put the computer to sleep", "Приспи компютъра"],
+    };
+    for (const [kind, texts] of Object.entries(known)) for (const text of texts) expect([text, instant(text)]).toEqual([text, kind as any]);
+    for (const text of ["what is running in the storefront?", "stop everything in the storefront", "спри всичко без експорта", "не спирай всичко", "what time is it in Tokyo?", "какво работи Клод", "sleep mode is broken, fix it", "mute the video on the landing page", "stop", ""]) expect([text, instant(text)]).toEqual([text, undefined]);
+  });
+
+  test("answers are short, however much is going on", () => {
+    const task = (title: string, status = "running") => ({ title, status });
+    const state = { tasks: [task("A"), task("B"), task("C"), task("D"), task("E", "needs_approval"), task("F", "done")], live: [{ title: "G", state: "working", kind: "session" }, { title: "H", state: "waiting", kind: "session" }, { title: "E", state: "working", taskId: "t" }] };
+    expect(instantAnswer("running", "en", state)).toBe("5 are running: A, B, C and 2 more. One needs your approval.");
+    expect(instantAnswer("running", "bg", { tasks: [task("Експорт")] })).toBe("Работи едно: Експорт.");
+    expect(instantAnswer("running", "bg", {})).toBe("Нищо не работи в момента.");
+    expect(instantAnswer("needs_me", "en", state)).toBe("Waiting for your approval: E. Waiting for your answer: H.");
+    expect(instantAnswer("needs_me", "bg", {})).toBe("Нищо не те чака.");
+    expect(instantAnswer("time", "en", {}, new Date(2026, 0, 1, 9, 5))).toBe("It's 9:05.");
+    expect(instantAnswer("time", "bg", {}, new Date(2026, 0, 1, 14, 30))).toBe("Часът е 14:30.");
   });
 });
 

@@ -102,3 +102,65 @@ export function confirmation(text: string, question = "", action = ""): "yes" | 
   const known = [...asked, ...(ACTION_WORDS[action] ?? [])];
   return rest.every((word) => POINTING.has(word) || known.some((other) => sameStem(word, other))) ? "yes" : null;
 }
+
+// ---------------------------------------------------------------- commands that need no brain
+
+/** What Jarvis can answer by itself, at once. */
+export type InstantKind = "time" | "mute" | "unmute" | "running" | "needs_me" | "stop_all" | "sleep";
+
+const NOW = "( now| right now| at the moment| currently)?";
+const SEGA = "( сега| в момента| момента)?";
+// Matched against the whole of what was said, without the name and politeness: "stop everything" is
+// here, "stop everything in the storefront" is the brain's to understand.
+const INSTANT: [InstantKind, RegExp][] = ([
+  ["time", [`(what time is it|what's the time|what is the time|tell me the time)${NOW}`, `(колко е часът|колко е часа|колко часът е|колко часа е|кое време е|кажи колко е часът)${SEGA}`]],
+  ["mute", ["mute|mute yourself|stop listening", "заглуши се|спри да слушаш|спри да ме слушаш|не слушай|изключи микрофона"]],
+  ["unmute", ["unmute|unmute yourself|start listening", "започни да слушаш|включи микрофона"]],
+  ["running", [`(what's|what is|which tasks are|which agents are|what tasks are) (running|working)${NOW}|is anything running${NOW}`, `(какво|какво се|кои задачи|кои агенти|коя задача) (работи|работят|върви|изпълнява|изпълняват)${SEGA}|(работи ли|върви ли) нещо${SEGA}`]],
+  ["needs_me", [`(what needs me|what needs my (attention|approval|answer)|what is waiting for me|what's waiting for me|does anything need (me|my attention|my approval)|is anything waiting for me)${NOW}`, `(какво ме чака|какво чака мен|какво чака за мен|какво чака (моето )?одобрение|какво иска (моето )?одобрение|има ли нещо за одобрение|(нещо )?чака ли ме нещо|нещо чака ли ме|трябвам ли някъде)${SEGA}`]],
+  ["stop_all", ["stop (everything|all|all tasks|all the tasks|every task)", "(спри|спирай) (всичко|всички|всички задачи|всичките задачи)"]],
+  ["sleep", ["(go to )?sleep|put (the|my) (computer|pc|laptop) to sleep", "приспи (компютъра|лаптопа)|заспивай|заспи"]],
+] as [InstantKind, string[]][]).map(([kind, forms]) => [kind, new RegExp(`^(?:${forms.join("|")})$`, "u")]);
+
+/** The command that is the whole of what was said, or undefined: then it is the brain's. */
+export function instant(text: string): InstantKind | undefined {
+  const said = without(wordsOf(text.replace(/’/g, "'")), [...NAMES, ...POLITE]).join(" ").replace(/^(can you|could you|hey|ok|okay|хей|ей|а|и|би ли) /u, "");
+  return INSTANT.find(([, form]) => form.test(said))?.[0];
+}
+
+const ACTIVE = ["queued", "scheduled", "running", "needs_approval", "paused"];
+const joined = (names: string[], lang: Lang) => (names.length < 2 ? (names[0] ?? "") : `${names.slice(0, -1).join(", ")} ${lang === "bg" ? "и" : "and"} ${names.at(-1)}`);
+/** At most three names, and how many more there are: a list is hard to follow by ear. */
+function spokenList(titles: string[], lang: Lang): string {
+  const names = titles.slice(0, 3).map((title) => title.replace(/\s+/g, " ").trim().slice(0, 80));
+  const more = titles.length - names.length;
+  if (more > 0) names.push(lang === "bg" ? `още ${more}` : `${more} more`);
+  return joined(names, lang);
+}
+
+export const activeTasks = (state: any): any[] => (Array.isArray(state?.tasks) ? state.tasks : []).filter((task: any) => ACTIVE.includes(task.status));
+const outside = (state: any, which: string): any[] => (Array.isArray(state?.live) ? state.live : []).filter((agent: any) => !agent.taskId && agent.kind !== "subagent" && agent.state === which);
+
+/** What Jarvis says to an instant question, from Switchyard's state. */
+export function instantAnswer(kind: "time" | "running" | "needs_me", lang: Lang, state: any, now = new Date()): string {
+  const bg = lang === "bg";
+  if (kind === "time") {
+    const time = now.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" }).replace(/^0/, "");
+    return bg ? `Часът е ${time}.` : `It's ${time}.`;
+  }
+  const approvals = activeTasks(state).filter((task) => task.status === "needs_approval").map((task) => String(task.title));
+  if (kind === "needs_me") {
+    const waiting = outside(state, "waiting").map((agent) => String(agent.title));
+    if (!approvals.length && !waiting.length) return bg ? "Нищо не те чака." : "Nothing needs you.";
+    const parts: string[] = [];
+    if (approvals.length) parts.push(bg ? `${approvals.length === 1 ? "Одобрение чака" : "Одобрение чакат"} ${spokenList(approvals, lang)}.` : `Waiting for your approval: ${spokenList(approvals, lang)}.`);
+    if (waiting.length) parts.push(bg ? `${waiting.length === 1 ? "Отговор чака" : "Отговор чакат"} ${spokenList(waiting, lang)}.` : `Waiting for your answer: ${spokenList(waiting, lang)}.`);
+    return parts.join(" ");
+  }
+  const running = [...activeTasks(state).filter((task) => task.status === "running"), ...outside(state, "working")].map((one) => String(one.title));
+  const said = !running.length ? (bg ? "Нищо не работи в момента." : "Nothing is running.")
+    : running.length === 1 ? (bg ? `Работи едно: ${spokenList(running, lang)}.` : `One is running: ${spokenList(running, lang)}.`)
+    : bg ? `Работят ${running.length}: ${spokenList(running, lang)}.` : `${running.length} are running: ${spokenList(running, lang)}.`;
+  if (!approvals.length) return said;
+  return `${said} ${bg ? (approvals.length === 1 ? "Едно чака одобрение." : `${approvals.length} чакат одобрение.`) : approvals.length === 1 ? "One needs your approval." : `${approvals.length} need your approval.`}`;
+}

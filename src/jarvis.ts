@@ -21,7 +21,7 @@ import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { HOME, type VoiceConfig } from "./config";
 import { KeptBrain, type BrainStarter } from "./jarvis-brain";
-import { confirmation, isStop, type Lang } from "./jarvis-words";
+import { activeTasks, confirmation, instant, instantAnswer, isStop, type InstantKind, type Lang } from "./jarvis-words";
 import { guard, release } from "./procguard";
 import SERVICE from "../voice/jarvis_voice.py" with { type: "text" };
 import PYPROJECT from "../voice/pyproject.toml" with { type: "text" };
@@ -720,6 +720,10 @@ export const PHRASES: Record<Lang, Record<string, string>> = {
     brainDown: "I could not reach Claude: ",
     expired: "That question has expired. Ask me again.",
     muted: "I'll stop listening. Turn me back on in Switchyard.",
+    unmuted: "I'm listening.",
+    stopAll: "Stop every Switchyard task?",
+    nothingToStop: "Nothing is running.",
+    sleep: "Put the computer to sleep?",
   },
   bg: {
     cancelled: "Добре, няма.",
@@ -732,6 +736,10 @@ export const PHRASES: Record<Lang, Record<string, string>> = {
     brainDown: "Не мога да се свържа с Claude: ",
     expired: "Въпросът изтече. Кажи ми отново.",
     muted: "Спирам да слушам. Включи ме отново от Switchyard.",
+    unmuted: "Слушам те.",
+    stopAll: "Да спра ли всички задачи в Switchyard?",
+    nothingToStop: "Нищо не работи.",
+    sleep: "Да приспя ли компютъра?",
   },
 };
 
@@ -1170,6 +1178,8 @@ export class Jarvis {
       }
       // Anything else is a new command, and the question lapses.
     } else if (isStop(text) && Date.now() - this.silentSince < LATE_STOP_MS) return;
+    const known = instant(text);
+    if (known) return this.instantly(known, text, lang);
     this.state = "thinking";
     const started = Date.now();
     let reply: BrainReply;
@@ -1203,11 +1213,7 @@ export class Jarvis {
     } catch (err) {
       result = { say: `${t.failed}${(err as Error).message}`, replace: true };
     }
-    if (result.confirm) {
-      const question = reply.say || (lang === "bg" ? "Сигурен ли си?" : "Are you sure?");
-      this.pending = { reply, lang, question, expiresAt: Date.now() + CONFIRM_MS };
-      return this.respond(text, question, lang, reply.action, brainMs, 12);
-    }
+    if (result.confirm) return this.askFirst(text, reply, lang, brainMs);
     if (result.mute) {
       await this.respond(text, reply.say || t.muted!, lang, reply.action, brainMs);
       this.setMuted(true);
@@ -1215,6 +1221,32 @@ export class Jarvis {
     }
     const spoken = result.replace ? result.say! : [reply.say, result.say].filter(Boolean).join(" ");
     return this.respond(text, spoken || t.done!, lang, reply.action, brainMs);
+  }
+
+  /** Asks for a yes before anything is done. */
+  private askFirst(heard: string, reply: BrainReply, lang: Lang, brainMs?: number): Promise<void> {
+    const question = reply.say || (lang === "bg" ? "Сигурен ли си?" : "Are you sure?");
+    this.pending = { reply, lang, question, expiresAt: Date.now() + CONFIRM_MS };
+    return this.respond(heard, question, lang, reply.action, brainMs, 12);
+  }
+
+  /** A command understood without the brain. What stops work or the computer is still asked about first. */
+  private async instantly(kind: InstantKind, text: string, lang: Lang): Promise<void> {
+    const t = PHRASES[lang];
+    if (kind === "mute") {
+      await this.respond(text, t.muted!, lang, "mute");
+      this.setMuted(true);
+      return;
+    }
+    if (kind === "unmute") {
+      if (this.muted) this.setMuted(false);
+      return this.respond(text, t.unmuted!, lang);
+    }
+    if (kind === "sleep") return this.askFirst(text, { say: t.sleep!, action: "sleep" }, lang);
+    const state = kind === "time" ? undefined : await this.deps.call("GET", "/state").then((r) => r.data);
+    if (kind !== "stop_all") return this.respond(text, instantAnswer(kind, lang, state), lang);
+    if (!activeTasks(state).length) return this.respond(text, t.nothingToStop!, lang);
+    return this.askFirst(text, { say: t.stopAll!, action: "stop_all" }, lang);
   }
 
   private async finishPending(pending: Pending, yes: boolean, heard = yes ? "yes" : "no"): Promise<void> {
