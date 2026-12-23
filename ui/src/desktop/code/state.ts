@@ -48,6 +48,8 @@ export interface Problem {
   severity: number;
   message: string;
   source?: string;
+  /** The name or number the server gives the rule ("2322", "no-unused-vars"). */
+  code?: string;
 }
 
 export interface CursorInfo { line: number; column: number; selected: number; cursors: number }

@@ -5,6 +5,7 @@
 // is also on the Tasks page, the Map and the phone, and can be stopped or answered from there.
 // This file holds what the panel shows and the calls that change it; AgentPanel.tsx draws it.
 import { attempt, toast } from "../../components/overlay";
+import { fenced } from "../../lib/agentasks";
 import { bridge } from "../../lib/bridge";
 import { isActive } from "../../lib/format";
 import { saved } from "../../lib/storage";
@@ -166,7 +167,8 @@ function withContext(message: string, context: EditorContext | null, folder: str
   const file = relativeTo(folder, context.file) ?? context.file;
   const lines = [`- Open file: ${file}`];
   if (context.selection && context.fromLine !== undefined) {
-    lines.push(`- Selected, lines ${context.fromLine} to ${context.toLine ?? context.fromLine}:`, "```", context.selection.slice(0, 6000), "```");
+    // The fence is longer than any run of backticks in the code, so the code cannot end the block.
+    lines.push(`- Selected, lines ${context.fromLine} to ${context.toLine ?? context.fromLine}:`, fenced(context.selection.slice(0, 6000)));
   }
   return `${message}${CONTEXT_MARK}${lines.join("\n")}`;
 }
@@ -190,23 +192,26 @@ function reviewerFor(agents: AgentInfo[], worker: string): string | undefined {
 /**
  * Sends what was typed: as a new task when no conversation is open, else to the open one (at
  * once when its agent is working, as an answer when it is paused, as the next turn when it is done).
+ * `attach` sends the context whatever the chip says (a request the editor wrote is about it);
+ * `folder` is where a new conversation works when the context names no file.
  */
-export async function sendMessage(message: string, context: EditorContext | null): Promise<boolean> {
+export async function sendMessage(message: string, context: EditorContext | null, options: { attach?: boolean; folder?: string } = {}): Promise<boolean> {
   const state = agentPanel.get();
   const text = message.trim();
+  const attach = options.attach ?? state.attach;
   if (state.sending) return false;
   const current = state.threadId ? state.detail ?? app.get().tasks.find((task) => task.id === state.threadId) ?? null : null;
   if (!text && current?.status !== "paused") return false;
   agentPanel.set({ sending: true });
   try {
     if (!current) {
-      const folder = threadFolder(context?.file);
+      const folder = options.folder ?? threadFolder(context?.file);
       if (!folder) { toast("Open a folder first.", "error"); return false; }
       const agents = app.get().agents;
       const picked = agents.find((agent) => agent.id === state.agent && agent.enabled && agent.available);
       const reviewer = state.review ? reviewerFor(agents, picked?.id ?? "") : undefined;
       const request: CreateTaskRequest = {
-        prompt: withContext(text, state.attach ? context : null, folder), cwd: folder, manager: "you", agent: picked?.id ?? "auto",
+        prompt: withContext(text, attach ? context : null, folder), cwd: folder, manager: "you", agent: picked?.id ?? "auto",
         ...(picked && Object.keys(state.options).length ? { options: state.options } : {}),
         ...(reviewer ? { pipeline: { reviewer, maxRounds: 2, everyTurn: true } } : {}),
       };
@@ -217,13 +222,27 @@ export async function sendMessage(message: string, context: EditorContext | null
     }
     const route = current.status === "paused" ? "unpause" : current.status === "running" || current.status === "needs_approval" ? "interrupt" : isActive(current) ? null : "message";
     if (!route) { toast("It has not started yet. Wait a moment, or stop it.", "error"); return false; }
-    const body = text ? withContext(text, state.attach ? context : null, current.cwd) : undefined;
+    const body = text ? withContext(text, attach ? context : null, current.cwd) : undefined;
     const sent = await attempt(() => bridge.post(`/tasks/${current.id}/${route}`, { message: body }));
     if (sent) void refreshThread();
     return Boolean(sent);
   } finally {
     agentPanel.set({ sending: false });
   }
+}
+
+/**
+ * Sends a request the editor wrote for the user (fix this problem, explain the selection, what
+ * was typed in the box under a line): as a new conversation, or (`current`) to the open one when
+ * there is one. The panel opens to show it. `focus: false` leaves the keyboard where it is, for
+ * a request made from the middle of the text.
+ */
+export async function askAgent(message: string, context: EditorContext | null, options: { current?: boolean; focus?: boolean; folder?: string } = {}): Promise<boolean> {
+  if (agentPanel.get().sending) { toast("The message before this one is still being sent."); return false; }
+  const continued = options.current === true && agentPanel.get().threadId !== null;
+  agentPanel.set(continued ? { open: true } : { open: true, threadId: null, detail: null, asks: [] });
+  if (options.focus !== false) setTimeout(() => panelHooks.focus(), 40);
+  return sendMessage(message, context, { attach: true, folder: options.folder });
 }
 
 export const steerThread = (id: string, action: "cancel" | "pause" | "unpause" | "kill" | "stop-loop" | "resume", done?: string) =>

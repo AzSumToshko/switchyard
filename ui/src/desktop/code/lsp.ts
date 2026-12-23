@@ -144,7 +144,7 @@ const setServer = (key: string, state: ServerState | null): void => {
   code.set({ servers });
 };
 
-function recordProblems(params: { uri?: string; diagnostics?: { range: { start: { line: number; character: number }; end: { line: number; character: number } }; severity?: number; message: string; source?: string }[] }): void {
+function recordProblems(params: { uri?: string; diagnostics?: { range: { start: { line: number; character: number }; end: { line: number; character: number } }; severity?: number; message: string; source?: string; code?: string | number }[] }): void {
   const path = typeof params?.uri === "string" ? uriToPath(params.uri) : undefined;
   if (!path) return;
   const key = pathKey(path);
@@ -152,6 +152,7 @@ function recordProblems(params: { uri?: string; diagnostics?: { range: { start: 
   const list: Problem[] = (params.diagnostics ?? []).slice(0, 500).map((item) => ({
     path, line: item.range.start.line + 1, column: item.range.start.character + 1, endLine: item.range.end.line + 1, endColumn: item.range.end.character + 1,
     severity: item.severity ?? 1, message: String(item.message), ...(item.source ? { source: String(item.source) } : {}),
+    ...(typeof item.code === "string" || typeof item.code === "number" ? { code: String(item.code).slice(0, 80) } : {}),
   }));
   if (list.length) problems[key] = list;
   else delete problems[key];

@@ -8,6 +8,7 @@ import { agentName, isActive } from "../../lib/format";
 import { openThread, toggleAgentPanel, useAgent } from "./agent";
 import { useApp } from "../state";
 import { fileName, pathKey, relativeTo } from "./api";
+import { askToFix } from "./asks";
 import { bufferFor } from "./buffers";
 import { keysFor, runCommand, ui } from "./commands";
 import { FileIcon } from "./FileIcon";
@@ -77,6 +78,7 @@ export function ProblemsPanel() {
     <section className="code-bottom" aria-label="Problems">
       <div className="bottom-head">
         <strong>Problems</strong><span className="muted num">{`${errors} ${errors === 1 ? "error" : "errors"}, ${warnings} ${warnings === 1 ? "warning" : "warnings"}`}</span><span className="grow" />
+        {files.length ? <button className="small quiet" title="Start a conversation with an agent that asks it to fix every problem listed here" onClick={() => askToFix(files.flat())}><Icon name="spark" />Ask an agent to fix all</button> : null}
         <button className="small quiet icon-button" aria-label="Hide problems" title="Hide" onClick={() => code.set({ bottom: null })}><Icon name="x" /></button>
       </div>
       <div className="bottom-body">
@@ -87,13 +89,20 @@ export function ProblemsPanel() {
           const root = rootFor(path);
           return (
             <div key={pathKey(path)} className="problem-file">
-              <div className="problem-head"><FileIcon path={path} /><span className="name">{fileName(path)}</span><span className="muted truncate">{root ? relativeTo(root.path, path) : path}</span><span className="count num">{list.length}</span></div>
+              <div className="problem-head">
+                <FileIcon path={path} /><span className="name">{fileName(path)}</span><span className="muted truncate">{root ? relativeTo(root.path, path) : path}</span><span className="count num">{list.length}</span>
+                <button className="small quiet icon-button problem-ask" aria-label={`Ask an agent to fix the problems in ${fileName(path)}`} title="Ask an agent to fix this file's problems" onClick={() => askToFix(list)}><Icon name="spark" /></button>
+              </div>
               {[...list].sort((a, b) => a.severity - b.severity || a.line - b.line).slice(0, 200).map((problem, index) => (
-                <button key={index} className={`problem quiet sev-${problem.severity}`} onClick={() => void openFile(problem.path, { line: problem.line, column: problem.column })}>
-                  <Icon name={(SEVERITY[problem.severity] ?? SEVERITY[1]!).icon} />
-                  <span className="text">{problem.message}</span>
-                  <span className="muted num">{`${problem.source ? `${problem.source}  ` : ""}${problem.line}:${problem.column}`}</span>
-                </button>
+                // The row opens the place; the button after it hands the problem to an agent. It shows when the row is pointed at or has the keyboard.
+                <div key={index} className="problem-row">
+                  <button className={`problem quiet sev-${problem.severity}`} onClick={() => void openFile(problem.path, { line: problem.line, column: problem.column })}>
+                    <Icon name={(SEVERITY[problem.severity] ?? SEVERITY[1]!).icon} />
+                    <span className="text">{problem.message}</span>
+                    <span className="muted num">{`${problem.source ? `${problem.source}  ` : ""}${problem.line}:${problem.column}`}</span>
+                  </button>
+                  <button className="small quiet icon-button problem-ask" aria-label="Ask an agent to fix this" title="Ask an agent to fix this" onClick={() => askToFix([problem])}><Icon name="spark" /></button>
+                </div>
               ))}
             </div>
           );
