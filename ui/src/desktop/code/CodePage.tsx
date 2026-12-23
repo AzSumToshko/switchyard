@@ -1,7 +1,7 @@
 // The Code page: Switchyard as an editor. Open folders along the top, a panel on the left (files,
 // search, git, outline), the editor in the middle, problems below, a status bar at the bottom.
 // The editor is CodeMirror; languages, themes, icons and keys are Zed's (ui/zed).
-import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { useEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
 import { ListState } from "../../components/basics";
 import { Icon, type IconName } from "../../components/icons";
 import { dialogOpen, menuOpen, openMenu } from "../../components/overlay";
@@ -17,6 +17,7 @@ import { OutlinePanel, ProblemsPanel, StatusBar } from "./panels";
 import { openPicker } from "./Picker";
 import { SearchPanel } from "./SearchPanel";
 import { code, useCode, type SidePanel } from "./state";
+import { TerminalPanel } from "./TerminalPanel";
 import { addFolders, closeFolder, loadWorkspace, pickFolder, restoreTabs, startEvents } from "./workbench";
 
 const PANELS: [SidePanel, string, IconName, string][] = [["files", "Files", "folder", "project_panel::ToggleFocus"], ["search", "Search", "search", "pane::DeploySearch"], ["git", "Git", "branch", "git_panel::ToggleFocus"], ["outline", "Outline", "list", "outline_panel::ToggleFocus"]];
@@ -80,6 +81,7 @@ export function CodePage() {
   const side = useCode((s) => s.side);
   const sideWidth = useCode((s) => s.sideWidth);
   const bottom = useCode((s) => s.bottom);
+  const bottomHeight = useCode((s) => s.bottomHeight);
   const fontSize = useCode((s) => s.settings.fontSize);
   const [focusKey, setFocusKey] = useState(0);
 
@@ -116,6 +118,18 @@ export function CodePage() {
     handle.addEventListener("pointerup", stop);
   };
 
+  const resizeBottom = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const startY = event.clientY;
+    const startHeight = code.get().bottomHeight;
+    const handle = event.currentTarget;
+    const room = (handle.parentElement?.clientHeight ?? 800) - 120;
+    handle.setPointerCapture(event.pointerId);
+    const move = (moved: PointerEvent) => code.set({ bottomHeight: Math.min(Math.max(120, room), Math.max(120, startHeight - (moved.clientY - startY))) });
+    const stop = () => { handle.removeEventListener("pointermove", move); handle.removeEventListener("pointerup", stop); };
+    handle.addEventListener("pointermove", move);
+    handle.addEventListener("pointerup", stop);
+  };
+
   return (
     <div className="code" ref={root}>
       {error ? <ListState kind="error" title="The editor could not reach the background service" text={error} action={{ label: "Try again", icon: "refresh", run: () => void loadWorkspace() }} /> : !loaded ? <ListState kind="loading" /> : (
@@ -129,9 +143,11 @@ export function CodePage() {
               ))}
             </nav>
             {side ? <div className="code-side-wrap" style={{ width: sideWidth }}><Side panel={side} focusKey={focusKey} /><div className="code-resize" role="separator" aria-orientation="vertical" aria-label="Resize the panel" onPointerDown={resize} /></div> : null}
-            <div className="code-center">
+            <div className="code-center" style={{ "--bottom-h": `${bottomHeight}px` } as CSSProperties}>
               <EditorArea />
+              {bottom ? <div className="code-resize row" role="separator" aria-orientation="horizontal" aria-label="Resize the bottom panel" onPointerDown={resizeBottom} /> : null}
               {bottom === "problems" ? <ProblemsPanel /> : null}
+              <TerminalPanel />
             </div>
             <AgentPanel />
           </div>

@@ -16,7 +16,7 @@ export interface Tab {
 }
 export interface Pane { id: number; tabs: Tab[]; active: string | null }
 export type SidePanel = "files" | "search" | "git" | "outline";
-export type BottomPanel = "problems";
+export type BottomPanel = "problems" | "terminal";
 
 export interface CodeSettings {
   /** A Zed theme by name; null follows the system between One Dark and One Light. */
@@ -60,6 +60,8 @@ export interface CodeState {
   side: SidePanel | null;
   sideWidth: number;
   bottom: BottomPanel | null;
+  /** How tall the bottom panel is, in pixels. */
+  bottomHeight: number;
   settings: CodeSettings;
   /** Git's view of each open folder, by the folder's path; null for a folder that is not in a repository. */
   git: Record<string, GitStatus | null>;
@@ -78,7 +80,7 @@ export interface CodeState {
 
 const DEFAULT_SETTINGS: CodeSettings = { theme: null, fontSize: 13, wrap: false, formatOnSave: false, autosave: false, showIgnored: true };
 
-interface Session { panes: Pane[]; activePane: number; side: SidePanel | null; sideWidth: number; bottom: BottomPanel | null }
+interface Session { panes: Pane[]; activePane: number; side: SidePanel | null; sideWidth: number; bottom: BottomPanel | null; bottomHeight: number }
 const session = saved.get<Partial<Session>>("code.session", {});
 const cleanPanes = (panes: unknown): Pane[] => {
   if (!Array.isArray(panes)) return [];
@@ -95,7 +97,8 @@ export const code = createStore<CodeState>({
   activePane: firstPanes.some((pane) => pane.id === session.activePane) ? session.activePane! : 1,
   side: session.side === null ? null : (["files", "search", "git", "outline"] as const).find((panel) => panel === session.side) ?? "files",
   sideWidth: Math.min(640, Math.max(180, Number(session.sideWidth) || 280)),
-  bottom: session.bottom === "problems" ? "problems" : null,
+  bottom: session.bottom === "problems" || session.bottom === "terminal" ? session.bottom : null,
+  bottomHeight: Math.min(900, Math.max(120, Number(session.bottomHeight) || 240)),
   settings: { ...DEFAULT_SETTINGS, ...saved.get<Partial<CodeSettings>>("code.settings", {}) },
   git: {}, marks: {}, problems: {}, cursor: null, servers: {}, treeVersion: 0, treeChanged: null, outlineVersion: 0,
 });
@@ -106,11 +109,11 @@ export const useCode = <R,>(select: (state: CodeState) => R): R => useStore(code
 let lastSession: unknown[] = [];
 let lastSettings: CodeSettings | null = null;
 code.subscribe(() => {
-  const { panes, activePane, side, sideWidth, bottom, settings } = code.get();
-  const now = [panes, activePane, side, sideWidth, bottom];
+  const { panes, activePane, side, sideWidth, bottom, bottomHeight, settings } = code.get();
+  const now = [panes, activePane, side, sideWidth, bottom, bottomHeight];
   if (now.some((value, index) => value !== lastSession[index])) {
     lastSession = now;
-    saved.set("code.session", { panes, activePane, side, sideWidth, bottom });
+    saved.set("code.session", { panes, activePane, side, sideWidth, bottom, bottomHeight });
   }
   if (settings !== lastSettings) {
     lastSettings = settings;

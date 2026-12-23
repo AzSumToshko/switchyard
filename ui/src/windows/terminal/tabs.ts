@@ -10,17 +10,14 @@
 // terminals themselves are objects of xterm.js, kept in `tabs`: one is made when its pane is
 // first drawn (attach) and lives until its tab is closed.
 import { FitAddon } from "@xterm/addon-fit";
-import { Terminal, type ITheme } from "@xterm/xterm";
+import { Terminal } from "@xterm/xterm";
 import { flushSync } from "react-dom";
 import { attempt, toast } from "../../components/overlay";
 import { bridge } from "../../lib/bridge";
 import { createStore } from "../../lib/store";
-import { listenReady } from "./tauri";
+import { clipboardKey, copyOrPaste, fontList, listenReady, termTheme, type Info, type Piece, type Snapshot } from "../../lib/term";
 
-/** A terminal as the app describes it (Info in app/src/terminal.rs). */
-export interface Info { id: number; title: string; cwd: string; command: string; provider: string | null; alive: boolean; exitCode: number | null }
-interface Snapshot { data: string; seq: number; alive: boolean; exitCode: number | null }
-interface Piece { seq: number; data: string }
+export type { Info };
 
 interface Tab {
   info: Info;
@@ -43,33 +40,8 @@ export interface Question { id: number; title: string; text: string; action: str
 export const view = createStore({ tabs: [] as TabView[], active: null as number | null, empty: false, questions: [] as Question[] });
 const tabs = new Map<number, Tab>();
 
-const PALETTE: Record<"dark" | "light", ITheme> = {
-  dark: {
-    background: "#18181b", foreground: "#ececef", cursor: "#ececef", cursorAccent: "#18181b",
-    selectionBackground: "rgba(107, 155, 255, 0.35)",
-    black: "#27272c", red: "#ea6b74", green: "#4cb873", yellow: "#dcab4c", blue: "#6b9bff", magenta: "#b193f5", cyan: "#4fbfd1", white: "#c9c9d1",
-    brightBlack: "#6d6d78", brightRed: "#f28d94", brightGreen: "#6fcf91", brightYellow: "#e9c46f", brightBlue: "#8fb3ff", brightMagenta: "#c8b2f8", brightCyan: "#7dd3e1", brightWhite: "#ffffff",
-  },
-  light: {
-    background: "#ffffff", foreground: "#18181b", cursor: "#18181b", cursorAccent: "#ffffff",
-    selectionBackground: "rgba(47, 111, 237, 0.22)",
-    black: "#18181b", red: "#c9323e", green: "#177a41", yellow: "#9a6400", blue: "#2f6fed", magenta: "#7c4dda", cyan: "#0f7486", white: "#6c6c77",
-    brightBlack: "#8b8b96", brightRed: "#d9505b", brightGreen: "#259155", brightYellow: "#b07a10", brightBlue: "#4f86f0", brightMagenta: "#9067e3", brightCyan: "#2a8a9b", brightWhite: "#4f4f59",
-  },
-};
-const scheme = matchMedia("(prefers-color-scheme: dark)");
-const theme = (): ITheme => PALETTE[scheme.matches ? "dark" : "light"];
-
-/**
- * The font Windows Terminal is set to comes first, then common fonts with the icons that prompt
- * themes (oh-my-posh, Starship) draw with, then the app's own monospace font.
- */
+/** The font list, once the app has said which font Windows Terminal is set to. */
 let fonts = "";
-const NERD_FONTS = ["Cascadia Mono NF", "CaskaydiaMono Nerd Font Mono", "JetBrainsMono Nerd Font Mono", "FiraCode Nerd Font Mono", "Hack Nerd Font Mono", "MesloLGS NF"];
-function fontList(preferred: string | null | undefined): string {
-  const own = getComputedStyle(document.body).getPropertyValue("--mono").trim() || "Consolas, monospace";
-  return [preferred, ...NERD_FONTS].filter(Boolean).map((name) => `"${name}"`).concat(own).join(", ");
-}
 
 // ---------------- tabs ----------------
 
@@ -86,7 +58,7 @@ export function attach(info: Info, pane: HTMLDivElement): () => void {
     fontSize: 13,
     cursorBlink: true,
     scrollback: 10000,
-    theme: theme(),
+    theme: termTheme(),
     // The app runs the programs on Windows' ConPTY, which redraws the screen itself on resize.
     windowsPty: navigator.userAgent.includes("Windows") ? { backend: "conpty" } : undefined,
     // A program can print a link with an address hidden behind its text. The terminal never opens one by itself.
@@ -172,14 +144,9 @@ export const focusActive = (): void => tabs.get(view.get().active ?? -1)?.term.f
  */
 function keys(tab: Tab, event: KeyboardEvent): boolean {
   if (event.type !== "keydown") return true;
+  if (clipboardKey(tab.term, event)) return false;
   const ctrl = event.ctrlKey && !event.altKey && !event.metaKey;
   const key = event.key.toLowerCase();
-  if (ctrl && key === "c" && (event.shiftKey || tab.term.hasSelection())) {
-    if (tab.term.hasSelection()) void navigator.clipboard.writeText(tab.term.getSelection()).then(() => tab.term.clearSelection()).catch(() => {});
-    event.preventDefault();
-    return false;
-  }
-  if (ctrl && key === "v") return false;
   if (ctrl && event.shiftKey && key === "w") { event.preventDefault(); void closeTab(tab.info.id); return false; }
   if (ctrl && event.shiftKey && key === "t") { event.preventDefault(); newShell(); return false; }
   if (ctrl && key === "tab") {
@@ -191,20 +158,8 @@ function keys(tab: Tab, event: KeyboardEvent): boolean {
   return true;
 }
 
-/** Right-click copies the selection, or pastes when nothing is selected, as in Windows Terminal. */
 async function rightClick(tab: Tab): Promise<void> {
-  if (tab.term.hasSelection()) {
-    await navigator.clipboard.writeText(tab.term.getSelection()).catch(() => {});
-    tab.term.clearSelection();
-    return;
-  }
-  try {
-    const text = await navigator.clipboard.readText();
-    if (text) tab.term.paste(text);
-  } catch {
-    toast("Press Ctrl+V to paste.");
-  }
-  tab.term.focus();
+  if (!(await copyOrPaste(tab.term))) toast("Press Ctrl+V to paste.");
 }
 
 // ---------------- the rest of the window ----------------
@@ -235,7 +190,10 @@ let started = false;
 export async function start(): Promise<void> {
   if (started) return;
   started = true;
-  scheme.addEventListener("change", () => { for (const tab of tabs.values()) tab.term.options.theme = theme(); });
+  // The colours follow the theme chosen in the main window (followColours puts it on the page first) and the system's.
+  const recolour = () => setTimeout(() => { for (const tab of tabs.values()) tab.term.options.theme = termTheme(); });
+  matchMedia("(prefers-color-scheme: dark)").addEventListener("change", recolour);
+  window.addEventListener("storage", recolour);
   window.addEventListener("focus", focusActive);
 
   fonts = fontList((await bridge.invoke<{ font?: string | null }>("terminal_tools").catch(() => null))?.font);

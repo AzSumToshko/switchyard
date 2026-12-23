@@ -78,6 +78,24 @@ Both take `PORT=<n>` when their usual port is taken. The screenshots in the READ
 whole flows against real agents, or check the installed app; each says what it needs in its
 first lines.
 
+## Trying the compiled app without installing it
+
+The dev server shows the interface in a browser, which has no terminals, no windows of its own
+and no content policy. To try those, build the app as a debug build under another name and
+start it beside the installed one:
+
+```
+bun ui/build.ts
+cd app && TAURI_CONFIG='{"identifier":"dev.switchyard.app.try"}' cargo build --locked
+SWITCHYARD_HOME=<a scratch folder> WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9333 app/target/debug/switchyard-app.exe
+```
+
+The other identifier gives it its own single-instance lock and browser profile, so the
+installed app is not disturbed; `SWITCHYARD_HOME` gives it its own daemon. Only a debug build
+keeps the debugging-port variable (a release build drops it, see the security audit), and with
+it the windows can be driven from a script over the Chrome DevTools Protocol. The interface is
+compiled in: build both again after changing it.
+
 ## Building and installing locally
 
 ```

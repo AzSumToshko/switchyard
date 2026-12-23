@@ -18,10 +18,11 @@ body.term-window { display: flex; flex-direction: column; background: var(--surf
 .term-tab .term-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--ok); flex: none; }
 .term-tab.ended .term-dot { background: var(--control); }
 
-.term-stage { position: relative; flex: 1; min-height: 0; }
+.term-stage { position: relative; flex: 1; min-height: 0; background: var(--z-terminal-background, transparent); }
 .term-pane { position: absolute; inset: 0; padding: 8px 4px 4px 12px; }
 .term-pane[hidden] { display: none; }
 .term-pane .xterm { height: 100%; }
-.term-pane .xterm-viewport { scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent; }
+/* xterm.js paints the strip its rows do not fill black; the window's own colour shows instead. */
+.term-pane .xterm-viewport { background-color: transparent !important; scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent; }
 
 .term-empty { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; color: var(--text-3); }

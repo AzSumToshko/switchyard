@@ -1,9 +1,11 @@
 //! The terminal built into Switchyard: a real console (ConPTY on Windows) for each tab of the
-//! terminal window, so an agent's conversation can be opened and taken over by hand.
+//! terminal window, so an agent's conversation can be opened and taken over by hand, and for each
+//! shell docked under the editor on the main window's Code page.
 //!
 //! Each tab is a process on a pseudo-terminal owned here. Its output is decoded as it arrives,
 //! kept (the last part of it) so a window that opens or reloads later can show it, and streamed to
-//! the terminal window as events numbered in order. On Windows every tab runs inside a job object
+//! the window it belongs to as events numbered in order. A tab belongs to one window, the terminal
+//! window or the main one, and only that window may read it, write to it, resize it or close it. On Windows every tab runs inside a job object
 //! that ends the whole process tree with it: when its tab is closed, when the app quits, and also
 //! when the app itself dies, because Windows closes the job's handle then.
 //!
@@ -23,6 +25,10 @@ use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 
 /// The window's label, as the capabilities and the window events know it.
 pub const WINDOW: &str = "terminal";
+/// The main window's label. Its Code page docks plain shells; it never gets an agent's conversation.
+const MAIN: &str = "main";
+/// How many shells the Code page may have docked at once.
+const MAX_DOCKED: usize = 12;
 /// How much of a tab's output is kept for a window that attaches late.
 const KEEP_BYTES: usize = 512 * 1024;
 
@@ -36,6 +42,8 @@ struct Output {
 }
 
 struct Session {
+    /// The label of the window this tab is drawn in. No other window is told of it or may touch it.
+    owner: &'static str,
     title: String,
     cwd: String,
     command: String,
@@ -320,7 +328,7 @@ pub struct OpenRequest {
     title: Option<String>,
 }
 
-fn spawn(app: &AppHandle, request: OpenRequest) -> Result<u32, String> {
+fn spawn(app: &AppHandle, request: OpenRequest, owner: &'static str) -> Result<u32, String> {
     let cwd = PathBuf::from(&request.cwd);
     if !cwd.is_dir() {
         return Err(format!("The folder {} does not exist any more.", request.cwd));
@@ -358,6 +366,7 @@ fn spawn(app: &AppHandle, request: OpenRequest) -> Result<u32, String> {
     let output = Arc::new(Mutex::new(Output::default()));
     let title = request.title.filter(|t| !t.trim().is_empty()).unwrap_or_else(|| if request.program == "shell" { "Terminal".into() } else { label(&request.program).to_string() });
     let session = Session {
+        owner,
         title,
         cwd: request.cwd.clone(),
         command,
@@ -392,7 +401,7 @@ fn spawn(app: &AppHandle, request: OpenRequest) -> Result<u32, String> {
             out.text.push_str(&text);
             trim(&mut out.text);
             out.seq += 1;
-            let _ = handle.emit_to(WINDOW, "terminal-output", json!({ "id": id, "seq": out.seq, "data": text }));
+            let _ = handle.emit_to(owner, "terminal-output", json!({ "id": id, "seq": out.seq, "data": text }));
         }
     });
 
@@ -411,11 +420,14 @@ fn spawn(app: &AppHandle, request: OpenRequest) -> Result<u32, String> {
             session.writer = None;
             session.master = None;
         }
-        let _ = handle.emit_to(WINDOW, "terminal-exit", json!({ "id": id, "exitCode": code }));
+        let _ = handle.emit_to(owner, "terminal-exit", json!({ "id": id, "exitCode": code }));
     });
 
-    let _ = app.emit_to(WINDOW, "terminal-added", &added);
-    show_window(app);
+    let _ = app.emit_to(owner, "terminal-added", &added);
+    // A docked shell is drawn where it was asked for; only the terminal window has to be brought up.
+    if owner == WINDOW {
+        show_window(app);
+    }
     Ok(id)
 }
 
@@ -455,9 +467,27 @@ pub fn end_all(app: &AppHandle) {
     sessions.clear();
 }
 
+/// Ends the tabs of one window. The shells docked in the main window outlive the terminal window, and the other way round.
+fn end_owned(app: &AppHandle, owner: &str) {
+    let Some(terminals) = app.try_state::<Terminals>() else { return };
+    let mut sessions = terminals.sessions.lock().unwrap();
+    sessions.retain(|_, session| {
+        if session.owner != owner {
+            return true;
+        }
+        end(session);
+        false
+    });
+}
+
 /// Whether any tab still has its program running: then the app must not restart for an update.
 pub fn any_running(app: &AppHandle) -> bool {
     app.try_state::<Terminals>().map(|t| t.sessions.lock().unwrap().values().any(|s| !s.output.lock().unwrap().ended)).unwrap_or(false)
+}
+
+/// The same for the tabs of one window.
+fn running_in(app: &AppHandle, owner: &str) -> bool {
+    app.try_state::<Terminals>().map(|t| t.sessions.lock().unwrap().values().any(|s| s.owner == owner && !s.output.lock().unwrap().ended)).unwrap_or(false)
 }
 
 /// Opens the terminal window, or brings it forward. Like every window, it is created on the main thread (see show_main).
@@ -486,11 +516,11 @@ fn show_window(app: &AppHandle) {
 /// window is kept and told to ask, and closes through `terminal_window_close` when the answer is yes.
 pub fn on_window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
     match event {
-        tauri::WindowEvent::CloseRequested { api, .. } if any_running(window.app_handle()) => {
+        tauri::WindowEvent::CloseRequested { api, .. } if running_in(window.app_handle(), WINDOW) => {
             api.prevent_close();
             let _ = window.emit_to(WINDOW, "terminal-close-asked", ());
         }
-        tauri::WindowEvent::Destroyed => end_all(window.app_handle()),
+        tauri::WindowEvent::Destroyed => end_owned(window.app_handle(), WINDOW),
         _ => {}
     }
 }
@@ -501,28 +531,44 @@ pub fn on_window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
 #[tauri::command]
 pub async fn terminal_resume(app: AppHandle, provider: String, session_id: String, cwd: String, fork: bool, title: Option<String>) -> Result<u32, String> {
     let args = resume_args(&provider, &session_id, fork)?;
-    spawn(&app, OpenRequest { program: provider, args, cwd, env: HashMap::new(), cols: None, rows: None, title })
+    spawn(&app, OpenRequest { program: provider, args, cwd, env: HashMap::new(), cols: None, rows: None, title }, WINDOW)
 }
 
-/// A plain shell in a folder.
+/// A plain shell in a folder, as a tab of the terminal window.
 #[tauri::command]
 pub async fn terminal_shell(app: AppHandle, cwd: String, title: Option<String>) -> Result<u32, String> {
-    spawn(&app, OpenRequest { program: "shell".into(), args: vec![], cwd, env: HashMap::new(), cols: None, rows: None, title })
+    spawn(&app, OpenRequest { program: "shell".into(), args: vec![], cwd, env: HashMap::new(), cols: None, rows: None, title }, WINDOW)
+}
+
+/// A plain shell in a folder, docked in the main window's Code page. Only a shell: an agent's
+/// conversation is taken over in the terminal window, which cannot reach the daemon.
+#[tauri::command]
+pub async fn terminal_dock(app: AppHandle, cwd: String, title: Option<String>, cols: Option<u16>, rows: Option<u16>) -> Result<u32, String> {
+    let docked = app.state::<Terminals>().sessions.lock().unwrap().values().filter(|s| s.owner == MAIN).count();
+    if docked >= MAX_DOCKED {
+        return Err(format!("{MAX_DOCKED} terminals are open here already. Close one first."));
+    }
+    spawn(&app, OpenRequest { program: "shell".into(), args: vec![], cwd, env: HashMap::new(), cols, rows, title }, MAIN)
+}
+
+/// The tab `id` when it belongs to the window that asks; to every other window it does not exist.
+fn owned<'a>(sessions: &'a mut HashMap<u32, Session>, id: u32, window: &tauri::WebviewWindow) -> Option<&'a mut Session> {
+    sessions.get_mut(&id).filter(|session| session.owner == window.label())
 }
 
 #[tauri::command]
-pub fn terminal_write(app: AppHandle, id: u32, data: String) -> Result<(), String> {
+pub fn terminal_write(app: AppHandle, window: tauri::WebviewWindow, id: u32, data: String) -> Result<(), String> {
     let terminals = app.state::<Terminals>();
     let mut sessions = terminals.sessions.lock().unwrap();
-    let writer = sessions.get_mut(&id).and_then(|s| s.writer.as_mut()).ok_or("This terminal has ended.")?;
+    let writer = owned(&mut sessions, id, &window).and_then(|s| s.writer.as_mut()).ok_or("This terminal has ended.")?;
     writer.write_all(data.as_bytes()).and_then(|_| writer.flush()).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-pub fn terminal_resize(app: AppHandle, id: u32, cols: u16, rows: u16) -> Result<(), String> {
+pub fn terminal_resize(app: AppHandle, window: tauri::WebviewWindow, id: u32, cols: u16, rows: u16) -> Result<(), String> {
     let terminals = app.state::<Terminals>();
-    let sessions = terminals.sessions.lock().unwrap();
-    if let Some(master) = sessions.get(&id).and_then(|s| s.master.as_ref()) {
+    let mut sessions = terminals.sessions.lock().unwrap();
+    if let Some(master) = owned(&mut sessions, id, &window).and_then(|s| s.master.as_ref()) {
         master.resize(PtySize { rows: rows.clamp(2, 500), cols: cols.clamp(2, 1000), pixel_width: 0, pixel_height: 0 }).map_err(|e| e.to_string())?;
     }
     Ok(())
@@ -530,18 +576,23 @@ pub fn terminal_resize(app: AppHandle, id: u32, cols: u16, rows: u16) -> Result<
 
 /// Closes a tab, ending its program and everything it started.
 #[tauri::command]
-pub async fn terminal_close(app: AppHandle, id: u32) {
-    let removed = app.state::<Terminals>().sessions.lock().unwrap().remove(&id);
+pub async fn terminal_close(app: AppHandle, window: tauri::WebviewWindow, id: u32) {
+    let removed = {
+        let terminals = app.state::<Terminals>();
+        let mut sessions = terminals.sessions.lock().unwrap();
+        if owned(&mut sessions, id, &window).is_some() { sessions.remove(&id) } else { None }
+    };
     if let Some(mut session) = removed {
         end(&mut session);
     }
 }
 
+/// The tabs of the window that asks.
 #[tauri::command]
-pub fn terminal_list(app: AppHandle) -> Vec<Info> {
+pub fn terminal_list(app: AppHandle, window: tauri::WebviewWindow) -> Vec<Info> {
     let terminals = app.state::<Terminals>();
     let sessions = terminals.sessions.lock().unwrap();
-    let mut list: Vec<Info> = sessions.iter().map(|(id, s)| info(*id, s)).collect();
+    let mut list: Vec<Info> = sessions.iter().filter(|(_, s)| s.owner == window.label()).map(|(id, s)| info(*id, s)).collect();
     list.sort_by_key(|i| i.id);
     list
 }
@@ -549,10 +600,10 @@ pub fn terminal_list(app: AppHandle) -> Vec<Info> {
 /// What a tab has printed so far, with the number of the last piece in it; pieces that arrive as
 /// events with a higher number come after it.
 #[tauri::command]
-pub fn terminal_snapshot(app: AppHandle, id: u32) -> Result<Value, String> {
+pub fn terminal_snapshot(app: AppHandle, window: tauri::WebviewWindow, id: u32) -> Result<Value, String> {
     let terminals = app.state::<Terminals>();
-    let sessions = terminals.sessions.lock().unwrap();
-    let session = sessions.get(&id).ok_or("This terminal is closed.")?;
+    let mut sessions = terminals.sessions.lock().unwrap();
+    let session = owned(&mut sessions, id, &window).ok_or("This terminal is closed.")?;
     let out = session.output.lock().unwrap();
     Ok(json!({ "data": out.text, "seq": out.seq, "alive": !out.ended, "exitCode": out.exit }))
 }
@@ -587,7 +638,7 @@ fn windows_terminal_font() -> Option<String> {
 /// Closes the terminal window after the user agreed to end what still runs in it.
 #[tauri::command]
 pub async fn terminal_window_close(app: AppHandle) {
-    end_all(&app);
+    end_owned(&app, WINDOW);
     if let Some(window) = app.get_webview_window(WINDOW) {
         let _ = window.destroy();
     }

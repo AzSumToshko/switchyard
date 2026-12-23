@@ -9,11 +9,11 @@ import { openThread, toggleAgentPanel, useAgent } from "./agent";
 import { useApp } from "../state";
 import { fileName, pathKey, relativeTo } from "./api";
 import { bufferFor } from "./buffers";
-import { ui } from "./commands";
+import { keysFor, runCommand, ui } from "./commands";
 import { FileIcon } from "./FileIcon";
 import { outlineOf, type OutlineItem } from "./highlight";
 import { code, rootFor, useCode, type Problem } from "./state";
-import { activeView, goTo, openFile, terminalHere } from "./workbench";
+import { activeView, goTo, openFile } from "./workbench";
 
 const activePath = (s: ReturnType<typeof code.get>): string | null => {
   const pane = s.panes.find((candidate) => candidate.id === s.activePane);
@@ -110,6 +110,7 @@ export function StatusBar() {
   const servers = useCode((s) => s.servers);
   const git = useCode((s) => s.git);
   const autosave = useCode((s) => s.settings.autosave);
+  const bottom = useCode((s) => s.bottom);
   // Read again when the outline changes: that is also when the language of a new file is known.
   useCode((s) => s.outlineVersion);
   const root = path ? rootFor(path) : code.get().roots[0];
@@ -135,7 +136,7 @@ export function StatusBar() {
         </button>
       ) : null}
       <button className={`quiet ${agentOpen ? "on" : ""}`} aria-pressed={agentOpen} title="Talk to an agent about this project, with the open file or the selection sent along" onClick={() => toggleAgentPanel()}><Icon name="spark" />Agent</button>
-      <button className="quiet" title="Open a terminal in this folder" onClick={terminalHere}><Icon name="terminal" /></button>
+      <button className={`quiet ${bottom === "terminal" ? "on" : ""}`} aria-pressed={bottom === "terminal"} title={`Terminal (${keysFor("terminal_panel::Toggle")})`} aria-label="Terminal" onClick={() => runCommand("terminal_panel::Toggle")}><Icon name="terminal" /></button>
       {autosave ? <span className="item muted" title="Files are saved a moment after you stop typing">Autosave</span> : null}
       {buffer?.view && cursor ? <button className="quiet num" title="Go to line" onClick={() => ui.openPicker("line")}>{`Ln ${cursor.line}, Col ${cursor.column}${cursor.selected ? ` (${cursor.selected} selected)` : ""}${cursor.cursors > 1 ? ` · ${cursor.cursors} cursors` : ""}`}</button> : null}
       {buffer?.view ? <span className="item muted" title="Line endings and encoding of this file">{`${buffer.eol.toUpperCase()} · ${buffer.encoding.toUpperCase()}${buffer.bom ? " BOM" : ""}`}</span> : null}

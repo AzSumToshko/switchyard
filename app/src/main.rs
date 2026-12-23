@@ -296,7 +296,7 @@ async fn update_install(app: AppHandle) -> Result<(), String> {
     let update = app.updater().map_err(|e| e.to_string())?.check().await.map_err(|e| e.to_string())?;
     let Some(update) = update else { return Err("This is already the newest version.".into()) };
     if terminal::any_running(&app) {
-        return Err("Programs are still running in the terminal window. Close them, then update.".into());
+        return Err("Programs are still running in a terminal. Close them, then update.".into());
     }
     // The installer stops the daemon and the agents it runs, so it must not start while they work.
     let state = app.state::<AppState>();
@@ -926,6 +926,11 @@ fn main() {
     // could start Switchyard with a debugging port open, with its own browser in place of the
     // system's, or with a profile folder it prepared, and drive the interface from outside.
     for name in ["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", "WEBVIEW2_BROWSER_EXECUTABLE_FOLDER", "WEBVIEW2_USER_DATA_FOLDER", "WEBVIEW2_RELEASE_CHANNEL_PREFERENCE", "WEBVIEW2_CHANNEL_SEARCH_KIND"] {
+        // A debug build keeps the first: it is how the compiled app is driven when it is tried out
+        // (docs/development.md). A debug build is never installed or given out.
+        if cfg!(debug_assertions) && name == "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS" {
+            continue;
+        }
         std::env::remove_var(name);
     }
     let silent = std::env::args().any(|arg| arg == "--silent");
@@ -946,7 +951,7 @@ fn main() {
         .manage(AppState::default())
         .manage(terminal::Terminals::default())
         .invoke_handler(tauri::generate_handler![api, open_main, hide_popup, autostart_get, autostart_set, open_folder, update_check, update_install, gauge_get, gauge_set, gauge_resize, open_in_editor,
-            terminal::terminal_resume, terminal::terminal_shell, terminal::terminal_write, terminal::terminal_resize, terminal::terminal_close,
+            terminal::terminal_resume, terminal::terminal_shell, terminal::terminal_dock, terminal::terminal_write, terminal::terminal_resize, terminal::terminal_close,
             terminal::terminal_list, terminal::terminal_snapshot, terminal::terminal_tools, terminal::terminal_window_close, terminal::terminal_external])
         .on_window_event(|window, event| {
             if window.label() == terminal::WINDOW {

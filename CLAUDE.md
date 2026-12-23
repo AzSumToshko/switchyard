@@ -49,6 +49,10 @@ pwsh app/tools/install.ps1        build the installer and install it (needs the 
 - **A new Tauri command** is listed in `app/build.rs` and granted per window in
   `app/capabilities`. The web content names things (a task, a folder, a tool); Rust decides
   what is executed.
+- **A terminal belongs to one window** (`app/src/terminal.rs`). The main window may read and
+  write only the plain shells docked in its Code page; an agent's conversation opens in the
+  terminal window, which cannot reach the daemon. A terminal command that takes an id checks
+  that the calling window owns it.
 - **Running programs**: argv arrays, never a shell string built from data. Through `cmd.exe`
   only via `viaShell` (`src/config.ts`). Git with `--` before paths. Nothing is fetched and run
   at the moment a task starts.

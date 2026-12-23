@@ -15,6 +15,7 @@ const COMMANDS: &[&str] = &[
     "gauge_resize",
     "terminal_resume",
     "terminal_shell",
+    "terminal_dock",
     "terminal_write",
     "terminal_resize",
     "terminal_close",

@@ -7,7 +7,7 @@ import { attempt, confirmAction, copyText, openMenu, toast, type MenuEntry } fro
 import { saved } from "../../lib/storage";
 import { createStore, useStore } from "../../lib/store";
 import { openNewTask } from "../tasks/NewTask";
-import { openShellHere } from "../terminal-open";
+import { newTerminal } from "./terminal";
 import { fileName, ide, joinPath, parentOf, pathKey, relativeTo, type Entry, type GitStatus, type Root } from "./api";
 import { renameBuffer } from "./buffers";
 import { FileIcon } from "./FileIcon";
@@ -198,7 +198,7 @@ function menuFor(row: Row): MenuEntry[] {
     row.isRoot ? null : { label: "Copy relative path", run: () => void copyText(rel, "Path copied") },
     "-",
     { label: row.kind === "dir" ? "New agent task in this folder" : "New agent task about this file", icon: "spark", run: () => openNewTask({ prompt: row.isRoot ? "" : `In ${rel}${row.kind === "dir" ? "/" : ""}: `, cwd: row.root.path }) },
-    { label: "Open a terminal here", icon: "terminal", run: () => void openShellHere(folder) },
+    { label: "Open a terminal here", icon: "terminal", run: () => newTerminal(folder) },
     row.kind === "dir" ? { label: "Refresh", icon: "refresh", run: () => void load(row.path) } : null,
     row.isRoot ? "-" : null,
     row.isRoot ? { label: "Close this folder", icon: "x", run: () => void closeFolder(row.path) } : null,

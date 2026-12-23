@@ -15,6 +15,19 @@ toolchain that is all Bun, and a security pass over everything.
   queries for 18 languages, 11 themes, the file icons, the default keys (Ctrl+P, Ctrl+Shift+P,
   Ctrl+Shift+F and the rest; Ctrl+N stays "new task") and the fuzzy matcher. It uses the
   language servers and extension grammars Zed has already installed, and downloads none.
+- An **agent panel** on the Code page (Ctrl+Shift+/): talk to an agent beside the code. Each
+  conversation is an ordinary task, on the Tasks page and the Map from the moment it starts.
+  The panel shows the agent's thinking, each step with its result, the plan, the project's
+  check, the review by a second agent, the agents it started, and its questions and permission
+  requests as cards you answer in place. Its edits land in the open folder as they are made,
+  with Keep and Undo for each file. With Review on, every turn that changed files is checked
+  and reviewed before it is shown as ready.
+- **Tasks, the Map and the editor are linked**: "Open in the editor" on a task or a Map node
+  opens its folder, conversation and changed files; a file an agent is working on carries its
+  mark in the tree and on its tab; an agent can show you a file or its changes in the editor.
+- A **terminal docked under the editor** (Ctrl+`): your own shell and prompt, several tabs,
+  coloured by the theme. This changes an earlier rule: the main window may now write to the
+  shells it docked (and only those; see E11 in the security audit).
 - **Licence**: the parts taken from Zed's editor are under the GPL, version 3 or later
   (`ui/zed/NOTICE.md`). A build that contains them has to be given out under the GPL; decide
   this before an installer with the Code page is published.

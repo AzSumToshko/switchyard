@@ -89,6 +89,13 @@ file changed since it was read, for the same reason.
   format (also on save). Servers: vtsls, rust-analyzer, basedpyright, JSON, CSS, HTML, YAML,
   Bash, gopls, clangd: the copies Zed installed, or the ones on the `PATH`. A jump that leads
   into a library outside the open folders opens that file read-only.
+- **Terminal** (Ctrl+`). Shells docked under the editor, one tab each, in the open folder or
+  the folder picked in the tree; Ctrl+Shift+` opens another. They are real consoles run by the
+  desktop app, with your own shell profile and prompt, coloured by the editor's theme. They
+  keep running while the panel is hidden or another page is shown. In a terminal the keys a
+  shell uses (Ctrl+R, Ctrl+W, Ctrl+E and the like) go to the shell, as in Zed; Ctrl+Shift+W
+  closes the terminal, Ctrl+Tab goes to the next. An agent's own conversation still opens in
+  the separate terminal window. The app does not restart for an update while a shell is open.
 - **Outline** of the open file, **problems** panel, a status bar with the branch, problems,
   servers, the cursor, line endings, encoding and language.
 - **Agent panel** (Ctrl+Shift+/, or the Agent button). A conversation with an agent beside the
@@ -111,8 +118,8 @@ file changed since it was read, for the same reason.
   can ask for the same with its `open_for_user` tool: the file, or its changes side by side,
   opens in a preview tab without taking the keyboard, and a notice says who asked.
 
-Shortcuts are Zed's defaults for Windows. Two differ: Ctrl+N stays "new task" (New file is in
-the command palette and the tree), and Ctrl+` opens a terminal window in the folder.
+Shortcuts are Zed's defaults for Windows. One differs: Ctrl+N stays "new task" (New file is in
+the command palette and the tree).
 
 ## What Zed has that is not here yet
 
@@ -125,7 +132,6 @@ the command palette and the tree), and Ctrl+` opens a terminal window in the fol
 | Installing language servers by itself | uses the ones Zed installed or on the `PATH` |
 | The TypeScript server takes the project's own TypeScript; a question about trusting a folder | its own TypeScript; no question yet, servers start when a file is opened (security-audit.md, E3) |
 | Indentation and folding from the syntax tree | by the line above, and by indentation |
-| Terminal panel inside the window | a terminal window (the main window does not write to terminals, by rule) |
 | Tasks and runnables, debugger, REPL and notebooks | not yet |
 | Collaboration, channels, calls | not planned |
 | Remote development (SSH, WSL, dev containers) | not yet |

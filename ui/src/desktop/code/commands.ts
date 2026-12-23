@@ -13,7 +13,8 @@ import { toast } from "../../components/overlay";
 import { agentPanel, newThread, toggleAgentPanel } from "./agent";
 import { applyEditorSettings } from "./buffers";
 import { clientOf } from "./lsp";
-import { activePane, activeTab, code, updateSettings, type SidePanel } from "./state";
+import { activePane, activeTab, code, updateSettings, type BottomPanel, type SidePanel } from "./state";
+import { newTerminal, terminalKey, toggleTerminal } from "./terminal";
 import { activeView, closeFolder, closeTab, closeTabs, currentRoot, focusPane, newTaskHere, pickFolder, reopenClosed, restartServers, revertFile, saveActive, saveAll, splitRight, stepTab, terminalHere } from "./workbench";
 
 export interface CodeCommand {
@@ -46,6 +47,15 @@ const withServer = (command: (view: EditorView) => boolean) => () => {
   view.focus();
   return command(view);
 };
+
+// The bottom panel comes back showing what it showed last: the terminal or the problems.
+let lastBottom: BottomPanel = "terminal";
+code.subscribe(() => { const { bottom } = code.get(); if (bottom) lastBottom = bottom; });
+function toggleBottom(): void {
+  if (code.get().bottom) { code.set({ bottom: null }); activeView()?.focus(); }
+  else if (lastBottom === "terminal") toggleTerminal(currentRoot());
+  else code.set({ bottom: lastBottom });
+}
 
 const toggleSide = (panel: SidePanel) => () => {
   if (code.get().side === panel && document.querySelector(".code-side")?.contains(document.activeElement)) {
@@ -97,9 +107,10 @@ export const COMMANDS: CodeCommand[] = [
   { id: "outline_panel::ToggleFocus", title: "Show outline", run: toggleSide("outline") },
   { id: "diagnostics::Deploy", title: "Show problems", run: () => code.set((state) => ({ bottom: state.bottom === "problems" ? null : "problems" })) },
   { id: "workspace::ToggleLeftDock", title: "Show or hide the side panel", run: () => code.set((state) => ({ side: state.side ? null : "files" })) },
-  { id: "workspace::ToggleBottomDock", title: "Show or hide the bottom panel", run: () => code.set((state) => ({ bottom: state.bottom ? null : "problems" })) },
-  { id: "terminal_panel::Toggle", title: "Open a terminal in this folder", run: terminalHere },
-  { id: "workspace::NewTerminal", title: "New terminal in this folder", run: terminalHere },
+  { id: "workspace::ToggleBottomDock", title: "Show or hide the bottom panel", run: toggleBottom },
+  { id: "terminal_panel::Toggle", title: "Show or hide the terminal", run: () => { if (!toggleTerminal(currentRoot())) activeView()?.focus(); } },
+  { id: "workspace::NewTerminal", title: "New terminal in this folder", run: () => newTerminal(currentRoot()) },
+  { id: "switchyard::TerminalWindow", title: "Open a terminal window in this folder", run: terminalHere },
   { id: "switchyard::NewTaskHere", title: "New agent task about this file", run: newTaskHere },
   { id: "agent::ToggleFocus", title: "Agent: show or hide the conversation", run: toggleAgentFocus },
   { id: "workspace::ToggleRightDock", title: "Show or hide the agent panel", run: () => toggleAgentPanel() },
@@ -259,6 +270,10 @@ export function handleKey(event: KeyboardEvent): boolean {
   const stroke = strokeOf(event);
   if (!stroke) return false;
   const target = event.target as HTMLElement | null;
+  if (target?.closest?.(".code-term .dock-pane")) {
+    const used = terminalKey(stroke);
+    if (used !== undefined) { pending = null; return used; }
+  }
   const inCode = Boolean(target?.closest?.(".code-editor .cm-content"));
   const inField = !inCode && Boolean(target?.closest?.("input, textarea, select, [contenteditable=true], .cm-content, .cm-panel"));
   if (inField && (FIELD_KEYS.has(stroke) || !/^(ctrl|alt|f\d)/.test(stroke))) { pending = null; return false; }

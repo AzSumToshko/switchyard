@@ -1,6 +1,7 @@
 // Entry of the main window (index.html).
 import { createRoot } from "react-dom/client";
 import "../styles/desktop.css";
+import "@xterm/xterm/css/xterm.css";
 import "../styles/code.css";
 import "../styles/agent.css";
 import { restoreColours } from "../lib/themed";

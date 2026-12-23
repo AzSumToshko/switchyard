@@ -223,9 +223,28 @@
 /* ---------- outline, problems ---------- */
 .code .outline-row { display: flex; width: 100%; height: 24px; padding-right: 8px; border-radius: 0; justify-content: flex-start; font: 12px var(--mono); font-weight: 400; color: var(--text-2); }
 .code .outline-row.current { background: var(--z-ghost-element-selected); color: var(--text); }
-.code-bottom { display: flex; flex-direction: column; height: 220px; flex: none; border-top: 1px solid var(--line-strong); background: var(--z-panel-background); }
+.code-bottom { display: flex; flex-direction: column; height: var(--bottom-h, 240px); max-height: calc(100% - 96px); flex: none; border-top: 1px solid var(--line-strong); background: var(--z-panel-background); }
 .code .bottom-head { display: flex; align-items: center; gap: 12px; height: 32px; flex: none; padding: 0 6px 0 12px; font-size: 12px; }
 .code .bottom-body { flex: 1; min-height: 0; overflow: auto; padding-bottom: 8px; }
+.code-bottom[hidden] { display: none; }
+/* The edge the bottom panel is made taller or lower by. */
+.code-resize.row { position: relative; width: auto; height: 5px; margin: -3px 0 -2px; flex: none; cursor: row-resize; z-index: 2; }
+/* The terminals docked under the editor (TerminalPanel.tsx). */
+.code-term { background: var(--z-terminal-background, var(--z-editor-background)); }
+.code-term .dock-tabs { display: flex; align-items: center; gap: 2px; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+.code-term .dock-tab { display: flex; align-items: center; gap: 6px; height: 24px; max-width: 200px; padding: 0 2px 0 8px; border-radius: var(--r-control); color: var(--text-2); cursor: default; flex: none; }
+.code-term .dock-tab:hover { background: var(--z-ghost-element-hover, var(--surface-2)); color: var(--text); }
+.code-term .dock-tab.on { background: var(--z-ghost-element-selected, var(--surface-3)); color: var(--text); }
+.code-term .dock-tab:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.code-term .dock-tab.ended .title { color: var(--text-3); }
+.code-term .dock-tab button.icon-button { width: 20px; height: 20px; min-height: 0; border-radius: var(--r-chip); opacity: 0; }
+.code-term .dock-tab:hover button.icon-button, .code-term .dock-tab.on button.icon-button { opacity: 1; }
+.code-term .dock-stage { position: relative; flex: 1; min-height: 0; }
+.code-term .dock-pane { position: absolute; inset: 0; padding: 4px 4px 4px 12px; }
+.code-term .dock-pane[hidden] { display: none; }
+.code-term .dock-pane .xterm { height: 100%; }
+/* xterm.js paints the strip its rows do not fill black; the panel's own colour shows instead. */
+.code-term .dock-pane .xterm-viewport { background-color: transparent !important; scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent; }
 .code .problem-head { display: flex; align-items: center; gap: 6px; height: 24px; padding: 0 12px; font-size: 12px; }
 .code .problem-head .name { font-weight: 600; }
 .code .problem { display: flex; align-items: flex-start; gap: 8px; width: 100%; height: auto; min-height: 24px; padding: 3px 12px 3px 28px; border-radius: 0; justify-content: flex-start; text-align: left; font-weight: 400; font-size: 12px; line-height: 18px; }
