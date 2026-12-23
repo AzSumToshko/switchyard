@@ -218,11 +218,19 @@ for (const [keys, id] of [["ctrl-alt-n", "switchyard::NewTaskHere"], ["ctrl-shif
   if (!bindings.some((binding) => binding.id === id)) bindings.push({ strokes: [keys], id, scope: "page" });
 }
 
+/** One keystroke as it is shown: "ctrl-shift-p" is "Ctrl+Shift+P". The key itself may be a minus ("ctrl--"). */
+function strokeLabel(stroke: string): string {
+  const minus = stroke.endsWith("-");
+  const parts = (minus ? stroke.slice(0, -1) : stroke).split("-").filter(Boolean);
+  if (minus) parts.push("-");
+  return parts.map((part) => (part.length === 1 ? part.toUpperCase() : part[0]!.toUpperCase() + part.slice(1))).join("+");
+}
+
 /** The keys for a command, as shown beside it: "Ctrl+K Ctrl+S". */
 export function keysFor(id: string): string {
   const binding = bindings.find((candidate) => candidate.id === id);
   if (!binding) return "";
-  return binding.strokes.map((stroke) => stroke.split("-").map((part, index, all) => (index === all.length - 1 && part === "" ? "-" : part.length === 1 ? part.toUpperCase() : part[0]!.toUpperCase() + part.slice(1))).join("+").replace("++", "+-")).join(" ");
+  return binding.strokes.map(strokeLabel).join(" ");
 }
 
 /** The first keystroke of a two-key shortcut that was pressed, waiting for the second. */
