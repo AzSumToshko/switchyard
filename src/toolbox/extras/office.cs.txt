@@ -40,6 +40,7 @@ public class SyMistake : Exception { public SyMistake(string message) : base(mes
 public static class SyOffice {
   static bool own;
   static readonly Dictionary<string, object> mine = new Dictionary<string, object>();
+  static readonly List<int> minePids = new List<int>();
   static readonly JavaScriptSerializer json = new JavaScriptSerializer { MaxJsonLength = int.MaxValue, RecursionLimit = 50 };
 
   public static void Run(TextReader input, bool ownPrograms) {
@@ -85,6 +86,7 @@ public static class SyOffice {
       answer["where"] = mistake ? null : err.GetType().Name;
     }
     answer["id"] = id;
+    if (own) answer["started"] = minePids;
     return json.Serialize(answer);
   }
 
@@ -126,9 +128,13 @@ public static class SyOffice {
       if (mine.TryGetValue(progId, out app)) return app;
       // These two only ever run once: a running one is the user's, and tests keep off it.
       if ((progId == "PowerPoint.Application" || progId == "Outlook.Application") && Attach(progId) != null) throw new SyMistake("The user's own program is running.");
+      string process = progId == "Excel.Application" ? "excel" : progId == "Word.Application" ? "winword" : progId == "Outlook.Application" ? "outlook" : "powerpnt";
+      var before = new HashSet<int>();
+      foreach (var one in System.Diagnostics.Process.GetProcessesByName(process)) before.Add(one.Id);
       app = Activator.CreateInstance(Type.GetTypeFromProgID(progId, true));
       mine[progId] = app;
       started = true;
+      foreach (var one in System.Diagnostics.Process.GetProcessesByName(process)) if (!before.Contains(one.Id)) minePids.Add(one.Id);
       if (progId == "Excel.Application") { ((dynamic)app).DisplayAlerts = false; }
       if (progId == "Word.Application") { ((dynamic)app).DisplayAlerts = 0; }
       return app;

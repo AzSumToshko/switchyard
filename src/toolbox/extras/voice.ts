@@ -69,7 +69,9 @@ export class AgentVoice {
     let leave = () => {};
     this.turn = before.then(() => new Promise<void>((done) => (leave = done)));
     try {
-      const free = await Promise.race([before.then(() => true), Bun.sleep(this.waitMs).then(() => false)]);
+      let late: ReturnType<typeof setTimeout> | undefined;
+      const free = await Promise.race([before.then(() => true), new Promise<boolean>((done) => (late = setTimeout(() => done(false), this.waitMs)))]);
+      clearTimeout(late);
       if (!free) throw new ToolError("Another agent is still speaking with the user. Try again in a moment, or use notify_user.");
       const ending = new AbortController();
       this.now = { key: caller.key, ending };

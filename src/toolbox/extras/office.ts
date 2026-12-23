@@ -44,6 +44,8 @@ export class OfficeHelper {
   private turn: Promise<unknown> = Promise.resolve();
   private seq = 0;
   private idle: ReturnType<typeof setTimeout> | undefined;
+  /** Programs an `own` helper started itself, by process id, to end them when it could not do so. */
+  private started: number[] = [];
 
   /** `own`: work in hidden programs of its own instead of the user's. For tests; no tool can ask for it. */
   constructor(private readonly own = false) {}
@@ -81,6 +83,7 @@ export class OfficeHelper {
           rest = rest.slice(at + 1);
           try {
             const answer = JSON.parse(line);
+            if (Array.isArray(answer.started)) this.started = answer.started;
             const asked = this.waiting.get(answer.id);
             this.waiting.delete(answer.id);
             if (answer.ok) asked?.done(answer.result);
@@ -140,6 +143,14 @@ export class OfficeHelper {
     if (!child) return;
     release(child.pid);
     child.kill();
+    // Only ever the hidden ones of a test: a helper that works with the user's programs starts none it may end.
+    if (this.own) for (const pid of this.started.splice(0)) {
+      try {
+        process.kill(pid);
+      } catch {
+        // it ended itself, as it should
+      }
+    }
   }
 
   /** Ends it once it has ended the programs it started itself. */
@@ -147,7 +158,9 @@ export class OfficeHelper {
     const child = this.child;
     if (!child) return;
     child.stdin.end();
-    await Promise.race([child.exited, Bun.sleep(15_000)]);
+    const late = setTimeout(() => child.kill(), 15_000);
+    await child.exited;
+    clearTimeout(late);
     this.stop();
   }
 }
