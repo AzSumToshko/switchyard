@@ -6,6 +6,7 @@ import type { ToolArea, ToolDef } from "../tooldef";
 import { ToolError } from "../outputs";
 import { secretsOf } from "../secrets/index";
 import { HelperBackend } from "./helper";
+import { ownDesktops, ownTools, provideOwn } from "./own/index";
 import { DesktopService } from "./service";
 
 const TARGET =
@@ -34,6 +35,12 @@ export function desktopService(box: Toolbox): DesktopService {
         }
       },
       frozen: () => (box.frozen ? `the user stopped all agents (${box.frozen.reason})` : undefined),
+      // own desktop: the user's setting, [desktop] in config.toml
+      defaultMode: (key, client) => {
+        const setting = box.hub.getConfig?.().desktop;
+        const agent = key.startsWith("task-") ? box.hub.get(key.slice(5))?.agent : client;
+        return (agent && setting?.agents[agent.toLowerCase()]) || setting?.mode || "shared";
+      },
     });
     const helper = new HelperBackend({
       overlay: on("SWITCHYARD_DESKTOP_CURSORS"),
@@ -49,6 +56,7 @@ export function desktopService(box: Toolbox): DesktopService {
     });
     box.onTaskEnd((key) => service.end(key));
     box.onShutdown(() => helper.close());
+    provideOwn(box, service);
     return service;
   });
 }
@@ -192,15 +200,17 @@ const tools: ToolDef[] = [
     },
     maxSeconds: 160, run: (box, caller, args) => desktopService(box).launch(caller, args),
   },
+  ...ownTools,
 ];
 
 export const area: ToolArea = {
   name: "desktop",
   tools,
   init: (box) => void desktopService(box),
-  view: (box) => desktopService(box).view(),
+  view: (box) => ({ ...desktopService(box).view(), own: ownDesktops(box).view() }),
   route: (box, req) => {
     const service = desktopService(box);
+    if (req.path === "own" || req.path.startsWith("own/")) return ownDesktops(box).route(req);
     if (req.path === "cursors" && req.method === "GET") return service.view();
     if (req.path === "stop" && req.method === "POST") return { stopped: service.stopCaller(String(req.body?.key ?? "")) };
     // Which desktop a caller works on: { key, mode: "shared" | "own" }.

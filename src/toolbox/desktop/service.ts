@@ -18,7 +18,15 @@ export interface DesktopHooks {
   attach(taskId: string, path: string, caption: string, folder: string): string | undefined;
   /** The reason agents are stopped now, if they are. */
   frozen(): string | undefined;
+  /** The desktop a caller works on when nobody chose one for it: the user's setting. Default "shared". */
+  defaultMode?(key: string, client?: string): DesktopMode;
 }
+
+/**
+ * Reaches the desktop of a caller. With `caller` it is one of its calls, and the desktop may be started for
+ * it; without, only one that runs already is wanted (to stop something on it, to hide a cursor).
+ */
+export type MakeDesktop = (key: string, caller?: Caller) => DesktopBackend | Promise<DesktopBackend>;
 
 export interface CursorView {
   key: string;
@@ -129,13 +137,22 @@ export function pickApp(apps: AppEntry[], wanted: string): { app?: AppEntry; err
   return { error: `The Start menu has no program called ${quote(wanted)}.${near.length ? ` Close: ${near.map((app) => app.name).join(", ")}.` : ""} A program can also be started with path.` };
 }
 
+/** What a call waits for, given up at once when its caller is stopped. */
+const unlessStopped = <T>(work: Promise<T>, signal: AbortSignal) =>
+  new Promise<T>((done, fail) => {
+    if (signal.aborted) return fail(signal.reason);
+    const quit = () => fail(signal.reason);
+    signal.addEventListener("abort", quit, { once: true });
+    work.then(done, fail).finally(() => signal.removeEventListener("abort", quit));
+  });
+
 /** The desktop app that shows the tool permissions: an agent that could press its buttons could allow itself anything. */
 const isSwitchyard = (window: WindowInfo) => /^switchyard/i.test(window.process);
 
 export class DesktopService {
   private seats = new Map<string, Seat>();
   private modes = new Map<string, DesktopMode>();
-  private makers = new Map<DesktopMode, (key: string) => DesktopBackend | Promise<DesktopBackend>>();
+  private makers = new Map<DesktopMode, MakeDesktop>();
   private holds = new Map<number, { key: string; name: string; at: number }>();
   private lock = new Lock();
   private appList: { at: number; apps: AppEntry[] } | undefined;
@@ -145,28 +162,28 @@ export class DesktopService {
   // ---- which desktop ----
 
   /** Says how to reach the desktop of a mode. "own" is provided by src/toolbox/desktop/own/. */
-  provide(mode: DesktopMode, make: (key: string) => DesktopBackend | Promise<DesktopBackend>): void {
+  provide(mode: DesktopMode, make: MakeDesktop): void {
     this.makers.set(mode, make);
   }
 
-  mode(key: string): DesktopMode {
-    return this.modes.get(key) ?? "shared";
+  mode(key: string, client?: string): DesktopMode {
+    return this.modes.get(key) ?? this.hooks.defaultMode?.(key, client) ?? "shared";
   }
 
   setMode(key: string, mode: DesktopMode): void {
     if (mode !== "shared" && mode !== "own") throw new ToolError(`desktop_mode is "shared" or "own", not "${mode}".`);
-    if (this.mode(key) === mode) return;
-    this.stopCaller(key, "the desktop it works on was changed");
-    this.forget(key);
-    if (mode === "shared") this.modes.delete(key);
-    else this.modes.set(key, mode);
+    if (this.mode(key) !== mode) {
+      this.stopCaller(key, "the desktop it works on was changed");
+      this.forget(key);
+    }
+    this.modes.set(key, mode);
   }
 
-  private async backend(key: string): Promise<DesktopBackend> {
-    const mode = this.mode(key);
+  private async backend(key: string, caller?: Caller): Promise<DesktopBackend> {
+    const mode = this.mode(key, caller?.client);
     const make = this.makers.get(mode);
     if (!make) throw new ToolError(mode === "own" ? "A desktop of your own is not available yet; ask the user to set you to the shared desktop." : "The desktop tools are not running.");
-    return make(key);
+    return make(key, caller);
   }
 
   // ---- seats ----
@@ -248,9 +265,12 @@ export class DesktopService {
   private async work<T>(caller: Caller, doing: string, run: (seat: Seat, desktop: DesktopBackend, signal: AbortSignal) => Promise<T>): Promise<T> {
     const seat = this.seat(caller);
     const signal = seat.abort.signal;
-    const desktop = await this.backend(caller.key);
+    // From its first call on a caller stays on the desktop it started on, also when the user's setting changes.
+    if (!this.modes.has(caller.key)) this.modes.set(caller.key, this.mode(caller.key, caller.client));
     seat.doing = doing;
+    let desktop: DesktopBackend | undefined;
     try {
+      desktop = await unlessStopped(this.backend(caller.key, caller), signal);
       return await run(seat, desktop, signal);
     } catch (err) {
       if (signal.aborted) throw signal.reason;
@@ -260,7 +280,7 @@ export class DesktopService {
       seat.doing = undefined;
       if (seat.waiting) {
         seat.waiting = undefined;
-        void desktop.bubble(seat.key, undefined);
+        void desktop?.bubble(seat.key, undefined);
       }
     }
   }
@@ -432,7 +452,9 @@ export class DesktopService {
     const signal = seat.abort.signal;
     for (;;) {
       await this.userLeaves(seat, desktop, window, wait, { at, borrowing: true });
-      const done = await this.lock.run(seat.key, async () => {
+      // On a desktop of its own there is nobody to take turns with.
+      const inTurn = <T>(act: () => Promise<T>) => (desktop.shared ? this.lock.run(seat.key, act, signal) : act());
+      const done = await inTurn(async () => {
         try {
           return await desktop.borrow(window.hwnd, steps, { key: seat.key, idleMs: desktop.shared ? 1500 : 0 });
         } catch (err) {
@@ -440,7 +462,7 @@ export class DesktopService {
           if (err instanceof BackendError && err.code === "busy" && Date.now() < wait.until) return undefined;
           throw err;
         }
-      }, signal);
+      });
       if (!done) {
         await sleep(300, signal);
         continue;
@@ -796,7 +818,7 @@ export class DesktopService {
       const doing = args.action as Doing;
       // Focusing brings the window forward for a moment, so it is one of the things only one agent does at a time.
       const act = () => desktop.act(spot.window.hwnd, item.id, doing, { value: args.value, add: args.add });
-      const acted = focusing ? await this.lock.run(seat.key, act, seat.abort.signal) : await act();
+      const acted = focusing && desktop.shared ? await this.lock.run(seat.key, act, seat.abort.signal) : await act();
       if (!acted.did) throw new ToolError(`${line(item, 40)} cannot be asked to ${args.action.replace("_", " ")}${(item.can ?? []).length ? ` (it can: ${item.can!.join(", ")})` : ""}. ${args.action === "set_value" ? "Try desktop_type" : "Try desktop_click"}, with real=true if the program ignores it.`);
       return this.after(seat, desktop, spot, spot.items, `${acted.did[0]!.toUpperCase()}${acted.did.slice(1)} ${line({ ...item, states: undefined, value: args.action === "set_value" ? undefined : item.value }, 40)}${args.action === "set_value" ? ` to ${quote(args.value!, 60)}` : ""}.${acted.pending ? " It has not returned yet, as when a dialog opens." : ""}`);
     });
@@ -1001,15 +1023,18 @@ export class DesktopService {
     return this.work(caller, `starting ${args.name ?? args.path}`, async (seat, desktop) => {
       let what: { app?: string; path?: string; args?: string; process?: string; cwd?: string };
       let label = args.name ?? basename(args.path!);
-      if (args.path) {
+      if (args.path && !desktop.shared) {
+        // A path on the agent's own desktop, which has none of this computer's folders.
+        what = { path: args.path, args: args.args, process: /\.exe$/i.test(args.path) ? basename(args.path, extname(args.path)) : undefined };
+      } else if (args.path) {
         const local = isAbsolute(args.path) ? args.path : caller.cwd ? resolvePath(join(caller.cwd, args.path)) : args.path;
-        const path = existsSync(local) ? local : desktop.shared ? Bun.which(args.path) : args.path;
+        const path = existsSync(local) ? local : Bun.which(args.path);
         if (!path) throw new ToolError(`There is no program at ${local}.`);
-        if (desktop.shared && existsSync(path) && statSync(path).isDirectory()) throw new ToolError(`${path} is a folder. open_for_user shows folders.`);
+        if (existsSync(path) && statSync(path).isDirectory()) throw new ToolError(`${path} is a folder. open_for_user shows folders.`);
         what = { path, args: args.args, cwd: caller.cwd && existsSync(caller.cwd) ? caller.cwd : undefined, process: /\.exe$/i.test(path) ? basename(path, extname(path)) : undefined };
       } else {
-        if (!this.appList || Date.now() - this.appList.at > 300_000 || !desktop.shared) this.appList = { at: Date.now(), apps: await desktop.apps() };
-        const { app, error } = pickApp(this.appList.apps, args.name!);
+        if (desktop.shared && (!this.appList || Date.now() - this.appList.at > 300_000)) this.appList = { at: Date.now(), apps: await desktop.apps() };
+        const { app, error } = pickApp(desktop.shared ? this.appList!.apps : await desktop.apps(), args.name!);
         if (!app) throw new ToolError(error!);
         label = app.name;
         const exe = app.path && /\.exe$/i.test(app.path) ? app.path : undefined;
@@ -1017,7 +1042,7 @@ export class DesktopService {
         what = args.args && exe ? { path: exe, args: args.args, process: basename(exe, ".exe") } : { app: app.id, args: args.args, process: exe ? basename(exe, extname(exe)) : undefined };
       }
       const timeoutMs = Math.min(Math.max(args.timeout ?? 20, 1), 120) * 1000;
-      const done = await desktop.launch({ ...what, focus: args.focus, timeoutMs, key: seat.key });
+      const done = await desktop.launch({ ...what, focus: args.focus || !desktop.shared, timeoutMs, key: seat.key });
       if (seat.abort.signal.aborted) throw seat.abort.signal.reason;
       if (!done.window) {
         const now = await desktop.windows();
@@ -1025,7 +1050,7 @@ export class DesktopService {
         return { text: `Started ${label}, and no new window came up in ${seconds(timeoutMs)}.${same.length ? ` It has ${same.length === 1 ? "a window" : "windows"} open already:\n${same.slice(0, 5).map(windowLine).join("\n")}` : " desktop_wait waits for one by its title."}` };
       }
       this.enter(seat, done.window);
-      if (!isSwitchyard(done.window)) this.holds.set(done.window.hwnd, { key: seat.key, name: seat.name, at: Date.now() });
+      if (desktop.shared && !isSwitchyard(done.window)) this.holds.set(done.window.hwnd, { key: seat.key, name: seat.name, at: Date.now() });
       return { text: `Started ${label}. You are in its window: ${windowLine(done.window)}${done.sure === false ? "\nThis window belongs to another process than the one started; check that it is the right one." : ""}${done.kept ? "\nThe user's window was kept in front." : ""}` };
     });
   }

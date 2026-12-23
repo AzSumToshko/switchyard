@@ -53,6 +53,7 @@ namespace SwitchyardDesktop {
   public static class Program {
     static readonly object outLock = new object();
     static Stream stdout;
+    static Stream input;
     /// Set by the stop hotkey and by the daemon: nothing that acts runs until "resume".
     public static volatile bool Frozen;
     static readonly Dictionary<string, long> stoppedAt = new Dictionary<string, long>();
@@ -80,7 +81,12 @@ namespace SwitchyardDesktop {
     static void Stop(string key) { lock (stoppedAt) stoppedAt[key ?? "*"] = Begin(); }
 
     public static void Main(bool overlay, bool hotkey, bool borrow) {
-      stdout = Console.OpenStandardOutput();
+      // own desktop: a socket (door.cs) in place of the pipes, when the daemon is not on this desktop.
+      string at = Environment.GetEnvironmentVariable("SY_LISTEN"), token = Environment.GetEnvironmentVariable("SY_TOKEN");
+      // The programs started from here have no business with it.
+      Environment.SetEnvironmentVariable("SY_TOKEN", null);
+      if (string.IsNullOrEmpty(at)) { stdout = Console.OpenStandardOutput(); input = Console.OpenStandardInput(); }
+      else stdout = input = Door.Open(at, token);
       // Everything here is in physical pixels, whatever each screen's scale is.
       if (!Native.SetProcessDpiAwarenessContext(new IntPtr(-4))) Native.SetThreadDpiAwarenessContext(new IntPtr(-4));
       ThreadPool.SetMinThreads(12, 4);
@@ -96,14 +102,15 @@ namespace SwitchyardDesktop {
     }
 
     static void Read() {
-      Stream input = Console.OpenStandardInput();
       StreamReader r = new StreamReader(input, new UTF8Encoding(false));
       string line;
-      while ((line = r.ReadLine()) != null) {
-        if (line.Length == 0) continue;
-        string copy = line;
-        ThreadPool.QueueUserWorkItem(delegate { Handle(copy); });
-      }
+      try {
+        while ((line = r.ReadLine()) != null) {
+          if (line.Length == 0) continue;
+          string copy = line;
+          ThreadPool.QueueUserWorkItem(delegate { Handle(copy); });
+        }
+      } catch (IOException) { }
       // The daemon is gone: so is this process.
       Environment.Exit(0);
     }
