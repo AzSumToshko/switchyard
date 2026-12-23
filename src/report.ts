@@ -16,6 +16,8 @@ import { canCapturePages, capturePage, imageDir, inside, previewTarget, shotPath
 import { readJson, writeJson, writeText } from "./store";
 import type { Task } from "./types";
 import { worktreeDiff } from "./worktree";
+import { causeFrom, commandKind, commandsFrom, deployFacts, detectKind, extractLinks, hunkLocations, locationText, notableCommands, openFrom, redact, WORK_KINDS, type CommandRun, type DeployFacts, type NotableCommand, type ReportLink, type ReportLocation, type WorkKind } from "./reportkit";
+import { autoShots, type ShotTools } from "./reportshots";
 
 export const REPORTS_DIR = join(HOME, "reports");
 const FORMAT = 1;
@@ -58,7 +60,7 @@ export type PartState = "pending" | "ok" | "failed" | "skipped";
 
 /** One piece of a report, as listed in report.json. */
 export interface ReportPart {
-  name: "summary" | "changes" | "checks" | "pictures" | "log" | "export";
+  name: "summary" | "changes" | "checks" | "facts" | "pictures" | "log" | "export";
   title: string;
   state: PartState;
   /** The files it consists of, relative to the report's folder. */
@@ -124,6 +126,66 @@ export interface Report {
   parts: ReportPart[];
   /** The report's folder, for "open folder". */
   dir: string;
+  /** Set for a report of a session started outside Switchyard (a Claude Code or Codex turn), not a task. */
+  origin?: ReportOrigin;
+  /** The kind of work, and why it was taken for that. */
+  work?: { kind: WorkKind; why: string; visible: boolean };
+  /** What the agent itself wrote when it finished, in full. */
+  finalMessage?: string;
+  /** Deployed sites, releases, pull requests and dev servers the work left, the live ones first. */
+  links?: ReportLink[];
+  /** The exact lines each file changed. */
+  locations?: ReportLocation[];
+  /** For a fix: what caused the bug, as the agent found it. */
+  cause?: string;
+  /** Anything left unfinished, risky or worth a second look. */
+  open?: string[];
+  /** For a deploy or release: what went where, and how to see it is live. */
+  deploy?: DeployFacts;
+  /** The commands that shipped, pushed or served something. */
+  commands?: NotableCommand[];
+  /** Work the task handed to helpers (its sub-tasks, or a session's sub-agents), each in a line. */
+  helpers?: ReportHelper[];
+  /** How the screenshots Switchyard takes itself went: taken, or why not. */
+  shots?: { state: "taken" | "none"; note: string; url?: string };
+}
+
+/** Where a report of an outside session comes from. */
+export interface ReportOrigin {
+  kind: "session";
+  provider: string;
+  sessionId: string;
+  /** The live agent's id ("claude:<session>"), as the map knows it. */
+  liveId: string;
+  project: string;
+  cwd: string;
+  source?: string;
+}
+
+export interface ReportHelper {
+  id?: string;
+  title: string;
+  status: string;
+  agent?: string;
+  headline: string;
+  files: number;
+}
+
+/** What the app lists about a report of an outside session. */
+export interface SessionReportBrief {
+  id: string;
+  liveId: string;
+  sessionId: string;
+  provider: string;
+  title: string;
+  headline: string;
+  state: Report["state"];
+  kind?: WorkKind;
+  at: number;
+  project: string;
+  links: ReportLink[];
+  pictures: number;
+  files: number;
 }
 
 /** What the task lists carry about a report. */
@@ -133,7 +195,7 @@ export interface ReportBrief {
 }
 
 const PART_TITLES: Record<ReportPart["name"], string> = {
-  summary: "Summary", changes: "Changes", checks: "Checks and tests", pictures: "Pictures", log: "Activity log", export: "Single-file report",
+  summary: "Summary", changes: "Changes", checks: "Checks and tests", facts: "Links and facts", pictures: "Pictures", log: "Activity log", export: "Single-file report",
 };
 const TYPES: Record<string, string> = {
   ...IMAGE_TYPES, ".json": "application/json", ".jsonl": "application/x-ndjson", ".md": "text/markdown; charset=utf-8", ".diff": "text/x-diff; charset=utf-8",
@@ -399,13 +461,13 @@ class Journal {
     this.tools.set(task.id, calls);
     if (kind === "tool_call") {
       calls.set(update.toolCallId, { t: at, title: update.title });
-      buffer.lines.push(JSON.stringify({ t: at, ev: "tool", id: update.toolCallId, title: update.title, kind: update.kind, status: update.status, input: cut(asText(commandOf(update.rawInput, "") || update.rawInput), MAX_TOOL_IO) || undefined } satisfies Activity));
+      buffer.lines.push(JSON.stringify({ t: at, ev: "tool", id: update.toolCallId, title: update.title, kind: update.kind, status: update.status, input: redact(cut(asText(commandOf(update.rawInput, "") || update.rawInput), MAX_TOOL_IO)) || undefined } satisfies Activity));
       if (update.status === "completed" || update.status === "failed") this.end(buffer, update, at);
     } else if (kind === "tool_call_update") {
       if (update.status === "completed" || update.status === "failed") this.end(buffer, update, at);
       else if (update.rawInput !== undefined && !calls.get(update.toolCallId)?.title) {
         // Some agents send what a tool is given only after the call was announced.
-        buffer.lines.push(JSON.stringify({ t: at, ev: "tool", id: update.toolCallId, title: update.title, kind: update.kind, status: update.status ?? "in_progress", input: cut(asText(commandOf(update.rawInput, "") || update.rawInput), MAX_TOOL_IO) || undefined } satisfies Activity));
+        buffer.lines.push(JSON.stringify({ t: at, ev: "tool", id: update.toolCallId, title: update.title, kind: update.kind, status: update.status ?? "in_progress", input: redact(cut(asText(commandOf(update.rawInput, "") || update.rawInput), MAX_TOOL_IO)) || undefined } satisfies Activity));
         calls.set(update.toolCallId, { t: calls.get(update.toolCallId)?.t ?? at, title: update.title ?? "tool" });
       }
     } else if (kind === "plan") {
@@ -416,11 +478,12 @@ class Journal {
 
   private end(buffer: { lines: string[] }, update: any, at: number): void {
     const { text, exitCode } = outputOf(update);
-    buffer.lines.push(JSON.stringify({ t: at, ev: "tool_end", id: update.toolCallId, status: update.status, title: update.title, output: cut(text, MAX_TOOL_IO) || undefined, exitCode } satisfies Activity));
+    buffer.lines.push(JSON.stringify({ t: at, ev: "tool_end", id: update.toolCallId, status: update.status, title: update.title, output: redact(cut(text, MAX_TOOL_IO)) || undefined, exitCode } satisfies Activity));
   }
 
   private closeText(buffer: { lines: string[]; text?: Activity }): void {
-    if (buffer.text?.text) buffer.lines.push(JSON.stringify(buffer.text));
+    // Secrets are taken out before anything is written: this record is kept in the report's folder.
+    if (buffer.text?.text) buffer.lines.push(JSON.stringify({ ...buffer.text, text: redact(buffer.text.text) }));
     buffer.text = undefined;
   }
 
@@ -496,16 +559,46 @@ export function reportLine(task: Task): string {
   return oneLine([said, facts.join(", ")].filter(Boolean).join(" · ") || task.title, 160);
 }
 
-/** Whatever the helper agent was told to write, taken apart. Missing pieces are left empty. */
-export function parseSummary(text: string): { headline: string; summary: string; tryIt: string[] } {
+/** What the helper agent wrote, taken apart. */
+export interface WrittenSummary {
+  headline: string;
+  summary: string;
+  tryIt: string[];
+  kind?: WorkKind;
+  cause?: string;
+  open?: string[];
+}
+
+const LABELS = /^\W*(HEADLINE|KIND|SUMMARY|CAUSE|TRY|OPEN)\W*:\s*(.*)$/i;
+const steps = (block: string) => block.split("\n").map((line) => line.replace(/^\s*(?:[-*•]|\d+[.)])\s*/, "").trim()).filter(Boolean);
+const nothing = (text: string) => /^(?:none|nothing|n\/a|-|unknown|not applicable|no)\.?$/i.test(text.trim());
+
+/** Whatever the helper agent was told to write, taken apart. Missing pieces are left out. */
+export function parseSummary(text: string): WrittenSummary {
   const clean = text.replace(/^```\w*\n?|\n?```$/g, "").trim();
-  const headline = clean.match(/^\W*HEADLINE\W*:\s*(.+)$/im)?.[1]?.replace(/\*\*/g, "").trim() ?? "";
-  const summary = clean.match(/^\W*SUMMARY\W*:\s*([\s\S]*?)(?=^\W*TRY\W*:|$(?![\s\S]))/im)?.[1]?.trim() ?? "";
-  const tryBlock = clean.match(/^\W*TRY\W*:\s*([\s\S]*)$/im)?.[1] ?? "";
-  const tryIt = tryBlock.split("\n").map((line) => line.replace(/^\s*(?:[-*•]|\d+[.)])\s*/, "").trim()).filter(Boolean).slice(0, 6);
+  const blocks: Record<string, string[]> = {};
+  let label = "";
+  for (const line of clean.split("\n")) {
+    const found = line.match(LABELS);
+    if (found) {
+      label = found[1]!.toUpperCase();
+      blocks[label] = found[2] ? [found[2]] : [];
+    } else if (label) blocks[label]!.push(line);
+  }
+  const block = (name: string) => (blocks[name] ?? []).join("\n").trim();
+  const headline = block("HEADLINE").split("\n")[0]!.replace(/\*\*/g, "").trim();
+  const summary = block("SUMMARY");
+  const tryIt = steps(block("TRY")).slice(0, 6);
   // Not in the form asked for: used only when it says enough to stand as a summary.
-  if (!headline && !summary) return clean.length >= 60 ? { headline: firstSentence(clean), summary: clean, tryIt } : { headline: "", summary: "", tryIt: [] };
-  return { headline: oneLine(headline, 140), summary, tryIt };
+  if (!headline && !summary) return clean.length >= 60 && !Object.keys(blocks).length ? { headline: firstSentence(clean), summary: clean, tryIt } : { headline: "", summary: "", tryIt: [] };
+  const out: WrittenSummary = { headline: oneLine(headline, 140), summary, tryIt };
+  const kind = block("KIND").toLowerCase().replace(/[^a-z]/g, "").replace(/^bug$|^fix$/, "bugfix") as WorkKind;
+  if (WORK_KINDS.includes(kind)) out.kind = kind;
+  const cause = block("CAUSE");
+  if (cause && !nothing(cause)) out.cause = oneLine(cause, 600);
+  const open = steps(block("OPEN")).filter((line) => !nothing(line)).slice(0, 6);
+  if (blocks.OPEN) out.open = open;
+  return out;
 }
 
 /** What a report says without help: the facts, in sentences. Used when no agent is available or it did not answer. */
@@ -522,33 +615,64 @@ function plainSummary(task: Task, report: Report, label: string, preview?: strin
   const failedTests = report.tests.filter((t) => t.outcome === "failed").length;
   if (report.tests.length) sentences.push(`It ran ${plural(report.tests.length, "test or check command")}${failedTests ? `, ${failedTests} of which failed` : ""}.`);
   if (report.commits.length) sentences.push(`It made ${plural(report.commits.length, "commit")}.`);
+  const shipped = (report.commands ?? []).filter((c) => c.kind === "deploy" || c.kind === "release");
+  if (shipped.length) sentences.push(`It ran ${plural(shipped.length, "deploy or release command")}${shipped.some((c) => c.outcome === "failed") ? ", not all of which succeeded" : ""}.`);
+  if (report.deploy?.where.length) sentences.push(`The work went to ${report.deploy.where.join(", ")}${report.deploy.version ? ` as version ${report.deploy.version}` : ""}.`);
   if (task.worktree?.state === "active" && !task.worktree.pending) sentences.push("The work waits in an isolated copy until it is applied.");
   const own = task.output.trim();
-  const text = `${sentences.join(" ")}${own ? `\n\nIn its own words:\n${cut(own, 1200)}` : ""}`;
+  // The agent's own words are shown in full beside the summary; here they would only repeat.
+  const text = `${sentences.join(" ")}${own && !report.finalMessage ? `\n\nIn its own words:\n${cut(own, 1200)}` : ""}`;
   const tryIt: string[] = [];
+  const kind = report.work?.kind;
+  const live = (report.links ?? []).find((link) => link.kind === "live");
+  const local = (report.links ?? []).find((link) => link.kind === "preview");
+  if (kind === "deploy") tryIt.push(...(report.deploy?.check ?? []).slice(0, 3));
+  else if (live) tryIt.push(`Open ${live.url} and look at the change.`);
   if (preview) tryIt.push(`Open the preview page: ${preview}`);
+  else if (local && kind !== "deploy") tryIt.push(`Open ${local.url} while its server runs.`);
+  if (kind === "bugfix") {
+    tryIt.push(`Do again what went wrong before (${oneLine(task.prompt, 120)}) and check it no longer does.`);
+    const places = locationText(report.locations ?? []).slice(0, 2);
+    if (places.length) tryIt.push(`Read the changed lines: ${places.join("; ")}.`);
+  }
   if (task.worktree?.state === "active" && !task.worktree.pending) tryIt.push("Read the changes, then press Apply to bring them into the project.");
   if (report.check) tryIt.push(`Run the check: ${report.check.command}`);
   const test = report.tests.find((t) => !report.check || t.command !== report.check.command);
   if (test) tryIt.push(`Run the tests again: ${test.command}`);
-  if (report.files[0]) tryIt.push(`Start reading at ${report.files[0].path}.`);
-  return { text, tryIt: tryIt.slice(0, 4) };
+  if (report.files[0] && kind !== "bugfix") tryIt.push(`Start reading at ${report.files[0].path}.`);
+  return { text, tryIt: [...new Set(tryIt)].slice(0, 5) };
 }
 
 /** The question for the helper agent. Everything it needs is in it; it is told not to use tools. */
 function summaryPrompt(task: Task, report: Report, diff: string): string {
   // Every quoted line starts with "| ", so nothing quoted can read as an instruction line of its own.
-  const quote = (text: string, max: number) => cut(text, max).split("\n").map((line) => `| ${line}`).join("\n");
+  const quote = (text: string, max: number) => cut(redact(text), max).split("\n").map((line) => `| ${line}`).join("\n");
   const tests = report.tests.map((t) => `- ${t.command}: ${t.outcome}`).join("\n");
   const files = report.files.slice(0, 60).map((f) => `- ${f.path} (${f.change}, +${f.added} −${f.removed})`).join("\n");
+  const links = (report.links ?? []).map((link) => `- ${link.kind}: ${link.url}`).join("\n");
+  const commands = (report.commands ?? []).map((c) => `- ${c.kind}, ${c.outcome}: ${oneLine(c.command, 200)}`).join("\n");
+  const places = locationText(report.locations ?? []).slice(0, 30).map((line) => `- ${line}`).join("\n");
+  const helpers = (report.helpers ?? []).map((h) => `- ${h.title} (${h.status}): ${h.headline}`).join("\n");
   return [
-    "You are writing the short report a developer reads when a coding agent has finished a task. Do not use any tools and do not read any files: everything you need is below.",
-    "Reply in exactly this form, in plain text:\nHEADLINE: one sentence of at most 100 characters saying what changed (or why it failed), in the past tense\nSUMMARY:\ntwo to five short sentences: what was done, anything left open, risky or worth checking\nTRY:\n- one to four short steps a person can take to see or check the change: what to open, click or run",
-    `The task (it ended as: ${task.status}${task.error ? `, error: ${oneLine(task.error, 400)}` : ""}):\n${quote(task.prompt, 3000)}`,
-    `The agent's own report:\n${quote(task.output || "(it wrote none)", 4000)}`,
+    `You are writing the report a developer reads when a coding agent has finished ${report.origin ? "a turn of work" : "a task"}. They will trust it without reading the code, so it must say plainly what was done, what to check and anything left open or risky. Do not use any tools and do not read any files: everything you need is below.`,
+    "Reply in exactly this form, in plain text:\n" +
+      "HEADLINE: one sentence of at most 100 characters saying what changed (or why it failed), in the past tense\n" +
+      "KIND: one word: feature, bugfix, deploy, refactor, docs or other\n" +
+      "SUMMARY:\ntwo to six short sentences: what was done and how it fits together; for a deploy, what went where and which version\n" +
+      "CAUSE: for a bug fix, one or two sentences on what caused the bug, as the agent found it; otherwise none\n" +
+      "TRY:\n- two to five concrete steps a person can take to see or check the change: what to open, click or run, and what they should see\n" +
+      "OPEN:\n- anything left unfinished, risky or worth a second look, one per line; none when nothing",
+    `Switchyard takes this for ${report.work?.kind ?? "other"} work${report.work?.why ? ` (${report.work.why})` : ""}.`,
+    `What was asked (it ended as: ${task.status}${task.error ? `, error: ${oneLine(task.error, 400)}` : ""}):\n${quote(task.prompt, 3000)}`,
+    `The agent's own report:\n${quote(task.output || "(it wrote none)", 5000)}`,
     report.check ? `The project's check: ${report.check.command} ${report.check.status}.` : "",
     tests ? `Test and check commands the agent ran:\n${tests}` : "",
+    commands ? `Deploy, release and push commands it ran:\n${commands}` : "",
+    links ? `Links found in its output:\n${links}` : "",
+    report.deploy && (report.deploy.where.length || report.deploy.tags.length) ? `Deployed to: ${report.deploy.where.join(", ") || "unknown"}${report.deploy.version ? `; version ${report.deploy.version}` : ""}${report.deploy.tags.length ? `; tags ${report.deploy.tags.join(", ")}` : ""}.` : "",
+    helpers ? `Helpers it used:\n${helpers}` : "",
     files ? `Files changed:\n${files}` : "No file changes were recorded.",
+    places ? `Lines changed:\n${places}` : "",
     diff ? `The diff (it may be cut short):\n${quote(diff, 16_000)}` : "",
   ].filter(Boolean).join("\n\n");
 }
@@ -609,18 +733,38 @@ function logMarkdown(task: Task, report: Report, lines: ReturnType<typeof timeli
   return `${out.join("\n")}\n`;
 }
 
+const KIND_WORDS: Record<WorkKind, string> = { feature: "Feature", bugfix: "Bug fix", deploy: "Deploy", refactor: "Refactor", docs: "Documentation", other: "Other work" };
+const LINK_WORDS: Record<ReportLink["kind"], string> = { live: "Live", release: "Release", pr: "Pull request", preview: "Local", other: "Link", commit: "Commit" };
+
 function summaryMarkdown(report: Report): string {
-  const out = [`# ${report.title}`, "", `**${report.headline}**`, "", report.summary?.text ?? "", ""];
-  if (report.summary?.tryIt.length) out.push("## How to try it", "", ...report.summary.tryIt.map((step) => `- ${step}`), "");
+  const out = [`# ${report.title}`, "", `**${report.headline}**`, ""];
+  if (report.work) out.push(`_${KIND_WORDS[report.work.kind]}_`, "");
+  if (report.links?.length) out.push("## Links", "", ...report.links.map((link) => `- ${LINK_WORDS[link.kind]}: [${link.label}](${link.url})`), "");
+  out.push(report.summary?.text ?? "", "");
+  if (report.cause) out.push("## Cause", "", report.cause, "");
+  if (report.locations?.length) out.push("## Where it changed", "", ...locationText(report.locations).map((line) => `- ${line}`), "");
+  if (report.deploy && (report.deploy.where.length || report.deploy.tags.length)) {
+    out.push("## Where it runs", "");
+    if (report.deploy.version) out.push(`- Version: ${report.deploy.version}`);
+    if (report.deploy.tags.length) out.push(`- Tags: ${report.deploy.tags.join(", ")}`);
+    if (report.deploy.where.length) out.push(`- Where: ${report.deploy.where.join(", ")}`);
+    out.push(...report.deploy.check.map((step) => `- Check: ${step}`), "");
+  }
+  if (report.summary?.tryIt.length) out.push("## What to test", "", ...report.summary.tryIt.map((step) => `- ${step}`), "");
+  if (report.open?.length) out.push("## Left open", "", ...report.open.map((item) => `- ${item}`), "");
+  if (report.finalMessage) out.push("## The agent's own summary", "", report.finalMessage, "");
   out.push("## Facts", "", `- Agent: ${report.agent}${report.model ? ` (${report.model})` : ""}`, `- Ended as: ${report.taskStatus}`);
   if (report.durationMs) out.push(`- Took: ${minutes(report.durationMs)}`);
   if (report.tokens) out.push(`- Tokens: ${report.tokens.toLocaleString("en")}`);
   out.push(`- Files: ${report.totals.files} (+${report.totals.added} −${report.totals.removed})`);
+  if (report.helpers?.length) out.push("", "## Helpers", "", ...report.helpers.map((h) => `- ${h.title} (${h.status}): ${h.headline}`));
   if (report.files.length) out.push("", "## Files", "", ...report.files.map((f) => `- ${f.path} (${f.change}, +${f.added} −${f.removed})`));
   if (report.check) out.push("", "## Check", "", `- ${report.check.command}: ${report.check.status}`);
   if (report.tests.length) out.push("", "## Tests the agent ran", "", ...report.tests.map((t) => `- ${t.command}: ${t.outcome}`));
+  if (report.commands?.length) out.push("", "## Deploy, release and push commands", "", ...report.commands.map((c) => `- ${c.command}: ${c.outcome}`));
   if (report.commits.length) out.push("", "## Commits", "", ...report.commits.map((c) => `- ${c.sha} ${c.subject}`));
   if (report.images.length) out.push("", "## Pictures", "", ...report.images.map((i) => `- ${i.name}: ${i.caption}`));
+  else if (report.shots?.note) out.push("", "## Pictures", "", report.shots.note);
   out.push("", `_Summary written by ${report.summary?.by ?? "Switchyard"}._`, "");
   return out.join("\n");
 }
@@ -655,6 +799,10 @@ function reportHtml(report: Report, dir: string, diff: string, checkText: string
     ["Cost", report.cost ? `$${report.cost.toFixed(2)} (agent's estimate)` : ""], ["Files", `${report.totals.files} (+${report.totals.added} −${report.totals.removed})`],
     ["Check", report.check ? `${report.check.status}: ${report.check.command}` : ""],
   ].filter(([, value]) => value).map(([label, value]) => `<dt>${e(label!)}</dt><dd>${e(value!)}</dd>`).join("");
+  // Only web addresses are made into links; the file cannot run anything.
+  const links = (report.links ?? []).filter((link) => /^https?:/i.test(link.url)).map((link) => `<li><span class="kind ${link.kind}">${e(LINK_WORDS[link.kind])}</span> <a href="${e(link.url)}" rel="noreferrer noopener">${e(link.label)}</a> <span class="meta">${e(link.url)}</span></li>`).join("");
+  const d = report.deploy;
+  const deploy = d && (d.where.length || d.tags.length || d.check.length) ? `<h2>Where it runs</h2><section><dl>${[["Version", d.version ?? ""], ["Tags", d.tags.join(", ")], ["Where", d.where.join(", ")]].filter(([, v]) => v).map(([k, v]) => `<dt>${e(k!)}</dt><dd>${e(v!)}</dd>`).join("")}</dl>${d.check.length ? `<p><b>How to check it is live</b></p><ul>${d.check.map((step) => `<li>${e(step)}</li>`).join("")}</ul>` : ""}</section>` : "";
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${e(report.title)} · Switchyard report</title>
@@ -675,14 +823,26 @@ time { color: #6c6c77; font: 12px Consolas, monospace; margin-right: 8px; }
 .entry { display: flex; gap: 8px; margin: 8px 0; } .entry div { white-space: pre-wrap; word-break: break-word; } .entry.user div { font-weight: 600; } .entry.error div { color: #c9323e; }
 details.tool summary { cursor: pointer; display: flex; gap: 8px; align-items: baseline; } details.tool summary span { color: #6c6c77; font-size: 12px; margin-left: auto; } details.tool.failed b { color: #c9323e; }
 ul { margin: 0; padding-left: 20px; } .tests .failed { color: #c9323e; } .tests .passed { color: #177a41; }
+.kind { display: inline-block; font-size: 11px; line-height: 16px; padding: 0 6px; border-radius: 4px; background: #ececee; color: #4f4f59; font-weight: 600; vertical-align: 2px; }
+.kind.live { background: #dff3e6; color: #177a41; } .kind.release, .kind.pr { background: #e4ecfb; color: #2a54b5; }
+.links { list-style: none; padding: 0; margin: 12px 0; } .links li { margin: 4px 0; } a { color: #2a54b5; }
+.own { white-space: pre-wrap; word-break: break-word; } .open li { color: #8a5a00; }
 </style></head><body><main>
 <h1>${e(report.title)}</h1>
 <div class="meta">Switchyard report · task ${e(report.taskId)} · ${report.taskEndedAt ? e(new Date(report.taskEndedAt).toLocaleString("en-GB")) : ""}</div>
-<div class="headline">${e(report.headline)}</div>
+<div class="headline">${report.work ? `<span class="kind">${e(KIND_WORDS[report.work.kind])}</span> ` : ""}${e(report.headline)}</div>
+${links ? `<ul class="links">${links}</ul>` : ""}
+${pictures ? `<div class="pictures">${pictures}</div>` : report.shots?.note ? `<p class="meta">${e(report.shots.note)}</p>` : ""}
 <div class="summary">${e(report.summary?.text ?? "")}</div>
-${report.summary?.tryIt.length ? `<h2>How to try it</h2><ul>${report.summary.tryIt.map((step) => `<li>${e(step)}</li>`).join("")}</ul>` : ""}
+${report.cause ? `<h2>Cause</h2><p>${e(report.cause)}</p>` : ""}
+${report.locations?.length ? `<h2>Where it changed</h2><ul>${locationText(report.locations).map((line) => `<li><code>${e(line)}</code></li>`).join("")}</ul>` : ""}
+${deploy}
+${report.summary?.tryIt.length ? `<h2>What to test</h2><ol>${report.summary.tryIt.map((step) => `<li>${e(step)}</li>`).join("")}</ol>` : ""}
+${report.open?.length ? `<h2>Left open</h2><ul class="open">${report.open.map((item) => `<li>${e(item)}</li>`).join("")}</ul>` : ""}
+${report.finalMessage ? `<h2>The agent's own summary</h2><section class="own">${e(report.finalMessage)}</section>` : ""}
 <section><dl>${facts}</dl></section>
-${pictures ? `<h2>Pictures</h2><div class="pictures">${pictures}</div>` : ""}
+${report.helpers?.length ? `<h2>Helpers</h2><section><ul>${report.helpers.map((h) => `<li><b>${e(h.title)}</b> <span class="meta">${e(h.status)}</span><br>${e(h.headline)}</li>`).join("")}</ul></section>` : ""}
+${report.commands?.length ? `<h2>Deploy, release and push commands</h2><section><ul class="tests">${report.commands.map((c) => `<li class="${c.outcome}"><code>${e(c.command)}</code>: ${c.outcome}</li>`).join("")}</ul></section>` : ""}
 ${report.files.length ? `<h2>Files changed</h2><section><ul>${report.files.map((f) => `<li>${e(f.path)} <span class="meta">${f.change} · +${f.added} −${f.removed}</span></li>`).join("")}</ul></section>` : ""}
 ${diff ? `<h2>Diff</h2><div class="diff">${diffHtml}</div>` : ""}
 ${report.tests.length ? `<h2>Tests the agent ran</h2><section><ul class="tests">${report.tests.map((t) => `<li class="${t.outcome}">${e(t.command)}: ${t.outcome}</li>`).join("")}</ul></section>` : ""}
@@ -704,7 +864,23 @@ export interface ReportOptions {
   summarize?: (prompt: string, task: Task) => Promise<string>;
   /** How long after a task settles its report is started. */
   delayMs?: number;
+  /** What the screenshots Switchyard takes itself are taken with; false for none. Set later by the daemon. */
+  shots?: ShotTools | false;
 }
+
+/** A turn of a session started elsewhere, as kept with its report so it can be made again. */
+interface TurnFile {
+  task: Task;
+  origin: ReportOrigin;
+  /** Screenshots the agent took itself, found in its log. */
+  pictures: { path: string; caption: string }[];
+  helpers: ReportHelper[];
+}
+
+/** Reports of outside sessions have ids of their own, never a task's. */
+export const SESSION_REPORT = /^out-[\w-]+$/;
+/** Pictures an outside session took are only taken from these places: Switchyard's tool outputs and the session's own project. */
+const TOOLS_OUTPUTS = join(HOME, "tools");
 
 export class Reports {
   private journal = new Journal();
@@ -713,12 +889,19 @@ export class Reports {
   private timers = new Map<string, ReturnType<typeof setTimeout>>();
   /** report.json files already read, so task lists do not read the disk every time. */
   private cache = new Map<string, Report | null>();
+  private turns = new Map<string, TurnFile | null>();
+  private listed?: { at: number; ids: string[] };
   private summarize: (prompt: string, task: Task) => Promise<string>;
   private delayMs: number;
+  /** The daemon's browser and server starter, for the screenshots Switchyard takes itself; false for none. */
+  shots: ShotTools | false;
+  /** Told when a report made by itself (not asked for again) is done: the daemon sends its notification. */
+  onReady: (report: Report, task: Task) => void = () => {};
 
   constructor(private hub: Hub, options: ReportOptions = {}) {
     this.summarize = options.summarize ?? ((prompt, task) => this.askAgent(prompt, task));
     this.delayMs = options.delayMs ?? SETTLE_DELAY_MS;
+    this.shots = options.shots ?? {};
     // Plans listen to the same moment; both are told.
     const before = hub.onSettled;
     hub.onSettled = (task) => {
@@ -764,6 +947,33 @@ export class Reports {
     const summary = report ? this.text(taskId, "summary.md") ?? "" : "";
     const task = this.findTask(taskId);
     return { report, summary, canMake: Boolean(task && FINISHED.has(task.status)) };
+  }
+
+  /** Reports of sessions started outside Switchyard, newest first: for the map, Today and the phone. */
+  sessions(options: { since?: number; liveId?: string; limit?: number } = {}): SessionReportBrief[] {
+    if (!this.listed || Date.now() - this.listed.at > 3000) {
+      let names: string[] = [];
+      try {
+        names = readdirSync(REPORTS_DIR).filter((name) => SESSION_REPORT.test(name));
+      } catch {
+        // none yet
+      }
+      this.listed = { at: Date.now(), ids: names };
+    }
+    const out: SessionReportBrief[] = [];
+    for (const id of this.listed.ids) {
+      const report = this.get(id);
+      const origin = report?.origin;
+      if (!report || !origin) continue;
+      const at = report.taskEndedAt ?? report.createdAt;
+      if (options.since && at < options.since) continue;
+      if (options.liveId && origin.liveId !== options.liveId) continue;
+      out.push({
+        id, liveId: origin.liveId, sessionId: origin.sessionId, provider: origin.provider, title: report.title, headline: report.headline, state: report.state,
+        kind: report.work?.kind, at, project: origin.project, links: (report.links ?? []).slice(0, 3), pictures: report.images.length, files: report.totals.files,
+      });
+    }
+    return out.sort((a, b) => b.at - a.at).slice(0, options.limit ?? 40);
   }
 
   private text(taskId: string, name: string): string | undefined {
@@ -812,6 +1022,26 @@ export class Reports {
     return report;
   }
 
+  /**
+   * Makes the report of a turn of a session started outside Switchyard: `task` stands for the turn
+   * (what was asked, what it answered, the files it edited), `activity` for its tool calls. The turn
+   * is kept with the report, so the report can be made again later.
+   */
+  fromTurn(task: Task, origin: ReportOrigin, activity: Activity[], extra: { pictures?: TurnFile["pictures"]; helpers?: ReportHelper[] } = {}): Report {
+    if (!SESSION_REPORT.test(task.id)) throw new Error(`"${task.id}" is not the id of a session's report.`);
+    const dir = reportDir(task.id);
+    mkdirSync(dir, { recursive: true });
+    const turn: TurnFile = { task: { ...task, prompt: redact(task.prompt), output: redact(task.output) }, origin, pictures: (extra.pictures ?? []).slice(0, 12), helpers: (extra.helpers ?? []).slice(0, 20) };
+    writeJson(join(dir, "turn.json"), turn);
+    this.turns.set(task.id, turn);
+    const lines = activity.map((entry) => JSON.stringify({ ...entry, text: redact(entry.text), input: redact(entry.input), output: redact(entry.output) }));
+    writeText(join(dir, "journal.jsonl"), lines.length ? `${lines.join("\n")}\n` : "");
+    this.listed = undefined;
+    const report = this.pending(turn.task, true);
+    this.enqueue(task.id, false, 0);
+    return report;
+  }
+
   /** Resolves once every report asked for so far has been made. */
   async drain(): Promise<void> {
     while (this.queue.length || this.running || this.timers.size) await Bun.sleep(20);
@@ -846,15 +1076,17 @@ export class Reports {
 
   private blank(task: Task): Report {
     const now = Date.now();
+    const turn = this.turnOf(task.id);
     return {
       format: FORMAT, taskId: task.id, title: task.title, state: "pending", taskStatus: task.status, taskEndedAt: task.endedAt, createdAt: now, updatedAt: now, attempts: 0,
-      headline: reportLine(task), agent: this.hub.getConfig().agents[task.agent]?.label ?? task.agent,
-      model: task.settings?.model, effort: task.settings?.effort ?? task.settings?.reasoning_effort, prompt: cut(task.prompt, 20_000),
+      headline: reportLine(task), agent: this.hub.getConfig().agents[task.agent]?.label ?? (task.agent === "claude" ? "Claude" : task.agent === "codex" ? "Codex" : task.agent),
+      model: task.settings?.model, effort: task.settings?.effort ?? task.settings?.reasoning_effort, prompt: redact(cut(task.prompt, 20_000)),
       startedAt: task.startedAt, durationMs: task.startedAt && task.endedAt ? task.endedAt - task.startedAt : undefined,
       tokens: task.usage?.totalTokens, cost: task.usage?.cost, turns: task.turns, toolCalls: task.toolCalls,
       files: [], totals: { files: 0, added: 0, removed: 0 }, commits: [], tests: [], images: [],
       parts: (Object.keys(PART_TITLES) as ReportPart["name"][]).map((name) => ({ name, title: PART_TITLES[name], state: "pending", files: [] })),
       dir: reportDir(task.id),
+      ...(turn ? { origin: turn.origin } : {}),
     };
   }
 
@@ -933,9 +1165,23 @@ export class Reports {
     }
   }
 
-  /** A task in memory, or one only on disk (older history). */
+  /** The turn an outside session's report was made from, kept in its folder. */
+  private turnOf(id: string): TurnFile | undefined {
+    if (!SESSION_REPORT.test(id) || !validId(id)) return undefined;
+    if (!this.turns.has(id)) {
+      const turn = readJson<TurnFile | null>(join(reportDir(id), "turn.json"), null, () => {});
+      const valid = turn && turn.task?.id === id && turn.origin?.kind === "session" ? { ...turn, task: { ...turn.task, changes: turn.task.changes ?? [], filesChanged: turn.task.filesChanged ?? [], log: turn.task.log ?? [] } } : null;
+      this.turns.set(id, valid);
+      if (this.turns.size > 200) this.turns.delete(this.turns.keys().next().value!);
+    }
+    return this.turns.get(id) ?? undefined;
+  }
+
+  /** A task in memory, one only on disk (older history), or the turn of an outside session. */
   private findTask(id: string): Task | undefined {
     if (!validId(id)) return undefined;
+    const turn = this.turnOf(id);
+    if (turn) return turn.task;
     const live = this.hub.get(id);
     if (live) return live;
     const stored = readJson<Task | null>(join(TASK_DIR, `${id}.json`), null, () => {});
@@ -974,6 +1220,14 @@ export class Reports {
       for (const part of report.parts) if (part.state === "pending") Object.assign(part, { state: "failed", note: "Not finished in time." });
     }
     this.save(report);
+    // Told once, for a report made by itself soon after the work ended; not for one asked for again, nor one a restart caught up on.
+    if (!force && task.endedAt && Date.now() - task.endedAt < 30 * 60_000) {
+      try {
+        this.onReady(report, task);
+      } catch (err) {
+        console.error(`the notice of report ${id} could not be sent:`, err);
+      }
+    }
   }
 
   /** Runs one part, recording how it went. A part that throws is failed; the others go on. */
@@ -989,19 +1243,38 @@ export class Reports {
     this.save(report);
   }
 
+  /** Writes one text file of a report. Whatever it holds, secrets are taken out first. */
   private write(report: Report, part: ReportPart, name: string, text: string): void {
     const path = join(reportDir(report.taskId), name);
-    writeText(path, text);
-    part.files = [...part.files.filter((file) => file.name !== name), { name, type: typeOf(name), size: Buffer.byteLength(text) }];
+    const clean = redact(text);
+    writeText(path, clean);
+    part.files = [...part.files.filter((file) => file.name !== name), { name, type: typeOf(name), size: Buffer.byteLength(clean) }];
+  }
+
+  /** The tasks this one handed work to, and the reviews of it, each in a line. */
+  private helpersOf(task: Task): ReportHelper[] {
+    const label = (id: string) => this.hub.getConfig().agents[id]?.label ?? id;
+    return this.hub.list().filter((other) => other.id !== task.id && (other.parentId === task.id || other.reviewOf === task.id)).slice(0, 20).map((other) => {
+      const full = this.hub.get(other.id);
+      const own = this.get(other.id);
+      return {
+        id: other.id, title: other.title, status: other.reviewOf === task.id ? `review, ${other.status}` : other.status, agent: label(other.agent),
+        headline: own && (own.state === "ready" || own.state === "partial") ? own.headline : full ? reportLine(full) : "", files: other.worktree?.files?.length ?? other.filesChanged.length,
+      };
+    });
   }
 
   private async make(task: Task, report: Report): Promise<void> {
     const dir = reportDir(task.id);
+    const turn = this.turnOf(task.id);
     const profile = this.hub.profile(task.projectRoot ?? task.worktree?.repo ?? task.cwd);
+    // A task another task started is part of that one's work: its own report stays plain, and the parent's tells of it.
+    const helper = Boolean(task.parentId) && !turn;
     let diff = "";
     let checkText = "";
     const activity = this.journal.read(task.id);
     const lines = timeline(task, activity);
+    let runs: CommandRun[] = [];
 
     await this.part(report, "changes", async (part) => {
       const copy = task.worktree;
@@ -1030,6 +1303,7 @@ export class Reports {
         }
       }
       if (task.committed && !report.commits.some((c) => task.committed!.sha.startsWith(c.sha) || c.sha.startsWith(task.committed!.sha))) report.commits.push({ sha: task.committed.sha, subject: `Committed from Switchyard on ${task.committed.branch}` });
+      diff = redact(diff);
       report.files = filesInDiff(diff);
       if (!report.files.length && copy?.files?.length) report.files = copy.files.map((path) => ({ path, added: 0, removed: 0, change: "modified" as const }));
       report.totals = { files: report.files.length, added: report.files.reduce((n, f) => n + f.added, 0), removed: report.files.reduce((n, f) => n + f.removed, 0) };
@@ -1055,8 +1329,37 @@ export class Reports {
       if (report.tests.length) this.write(report, part, "tests.json", JSON.stringify(report.tests, null, 2));
       if (!check && !report.tests.length) {
         part.state = "skipped";
-        part.note = profile?.check ? "The check did not run for this turn." : "The project has no check command, and no test runs were seen.";
+        part.note = turn ? "No test runs were seen in this turn." : profile?.check ? "The check did not run for this turn." : "The project has no check command, and no test runs were seen.";
       }
+    });
+
+    await this.part(report, "facts", (part) => {
+      runs = commandsFrom(activity.length ? activity : lines);
+      const final = redact(cut(task.output.trim(), 20_000));
+      if (final) report.finalMessage = final;
+      report.locations = hunkLocations(diff);
+      report.commands = notableCommands(runs);
+      const work = detectKind({
+        prompt: task.prompt, finalMessage: final, files: report.files.map((f) => f.path),
+        added: report.files.filter((f) => f.change === "added").map((f) => f.path), commands: runs.map((run) => run.command),
+      });
+      report.work = work;
+      const from = (command: string) => {
+        const kind = commandKind(command);
+        return kind === "deploy" || kind === "release" || kind === "pr" ? "deploy" as const : kind === "server" ? "server" as const : "command" as const;
+      };
+      const sources = [
+        { text: final, from: "message" as const },
+        ...runs.map((run) => ({ text: `${run.command}\n${run.output}`, from: from(run.command) })),
+        ...(task.committed?.pullRequest ? [{ text: task.committed.pullRequest, from: "deploy" as const }] : []),
+      ];
+      report.links = extractLinks(sources, { deploying: work.kind === "deploy" }).map((link) => ({ ...link, url: redact(link.url), label: redact(link.label) }));
+      const deploy = deployFacts(runs, report.links, diff);
+      if (deploy.tags.length || deploy.where.length || work.kind === "deploy") report.deploy = deploy;
+      if (work.kind === "bugfix") report.cause = causeFrom(final);
+      report.open = this.openItems(task, report, final);
+      report.helpers = turn ? turn.helpers : this.helpersOf(task);
+      this.write(report, part, "facts.json", JSON.stringify({ work, links: report.links, locations: report.locations, commands: report.commands, deploy: report.deploy, helpers: report.helpers }, null, 2));
     });
 
     await this.part(report, "pictures", async (part) => {
@@ -1075,49 +1378,68 @@ export class Reports {
       };
       if (task.shots?.before) keep(shotPath(task.id, "before"), "before.png", "Before the task", "before");
       if (task.shots?.after) keep(shotPath(task.id, "after"), "after.png", "After the task", "after");
-      // The preview is photographed for the report when nobody did, as long as the page still shows this task's work.
-      const fresh = task.endedAt && Date.now() - task.endedAt < FRESH_MS;
-      const changed = task.filesChanged.length > 0 || (task.worktree?.files?.length ?? 0) > 0;
-      if (profile?.preview && !task.shots?.after && !task.reviewOf && task.status === "done" && changed && fresh && canCapturePages()) {
-        const where = [task.cwd, task.worktree?.repo, task.projectRoot].find((folder) => folder && existsSync(folder)) ?? tmpdir();
-        const out = join(folder, "after-auto.png");
-        if (await capturePage(previewTarget(profile.preview, where), out).catch(() => false)) {
-          const size = statSync(out).size;
-          total += size;
-          report.images.push({ name: "pictures/after-auto.png", caption: "The preview page when it finished", source: "auto", size });
-        } else part.note = "The preview page could not be photographed.";
-      }
       for (const image of task.images ?? []) {
         const file = image.file.replace(/[^\w.-]/g, "");
         if (file) keep(join(imageDir(task.id), image.file), file, image.caption || image.file, image.source);
+      }
+      // Screenshots an outside session took with Switchyard's tools, as its log names them.
+      for (const [index, picture] of (turn?.pictures ?? []).entries()) {
+        const allowed = [TOOLS_OUTPUTS, task.cwd].some((root) => root && inside(picture.path, root));
+        const ext = extname(picture.path).toLowerCase();
+        if (allowed && IMAGE_TYPES[ext]) keep(picture.path, `agent-${index + 1}${ext}`, picture.caption, "agent");
+      }
+      // Switchyard photographs the result itself when the work changed something people see and nobody else did.
+      const fresh = task.endedAt && Date.now() - task.endedAt < FRESH_MS;
+      const live = (report.links ?? []).some((link) => link.kind === "live");
+      const own = report.images.some((image) => image.source !== "before");
+      const visible = Boolean(report.work?.visible) || live;
+      if (this.shots !== false && visible && !own && !helper && !task.reviewOf && task.status === "done" && fresh) {
+        const where = [task.cwd, task.worktree?.path, task.worktree?.repo, task.projectRoot].find((folder) => folder && existsSync(folder)) ?? tmpdir();
+        const taken = await autoShots({
+          id: task.id, taskId: turn ? undefined : task.id, links: report.links ?? [], cwd: where,
+          preview: profile?.preview ? previewTarget(profile.preview, task.worktree?.repo ?? task.cwd) : undefined,
+          files: report.files.map((f) => f.path),
+        }, folder, this.shots);
+        for (const image of taken.images) {
+          if (total + image.size > MAX_IMAGES_BYTES) continue;
+          total += image.size;
+          report.images.push({ name: `pictures/${image.file}`, caption: image.caption, source: "auto", size: image.size });
+        }
+        report.shots = { state: taken.images.length ? "taken" : "none", note: taken.note, url: taken.url };
+        if (!taken.images.length) part.note = taken.note;
+      } else if (visible && !own) {
+        const why = helper ? "it is part of a larger task, whose report shows the result" : task.status !== "done" ? "the work did not finish" : !fresh ? "the work ended too long ago to show the same result" : "screenshots are turned off here";
+        report.shots = { state: "none", note: `No screenshot was taken: ${why}.` };
       }
       part.files = report.images.map((image) => ({ name: image.name, type: typeOf(image.name), size: image.size }));
       if (skipped.length) part.note = `${plural(skipped.length, "picture")} left out for size: ${skipped.join(", ")}.`;
       if (!report.images.length) rmSync(folder, { recursive: true, force: true });
       if (!report.images.length && part.state === "pending") {
         part.state = "skipped";
-        part.note ??= profile?.preview ? "No pictures were taken." : "No pictures were taken, and the project has no preview page set.";
+        part.note ??= report.shots?.note ?? (visible ? "No pictures were taken." : "Nothing people can see changed, so no pictures were taken.");
       }
     });
 
     await this.part(report, "log", (part) => {
-      const header = { t: task.createdAt, ev: "task", id: task.id, title: task.title, prompt: task.prompt, agent: task.agent, model: report.model, effort: report.effort, kind: task.kind, cwd: task.cwd, manager: task.manager, routeReason: task.routeReason, options: task.options, settings: task.settings };
+      const header = { t: task.createdAt, ev: "task", id: task.id, title: task.title, prompt: report.prompt, agent: task.agent, model: report.model, effort: report.effort, kind: task.kind, cwd: task.cwd, manager: task.manager, routeReason: task.routeReason, options: task.options, settings: task.settings, origin: report.origin };
       const end = { t: task.endedAt ?? Date.now(), ev: "end", status: task.status, error: task.error, stopReason: task.stopReason, turns: task.turns, toolCalls: task.toolCalls, usage: task.usage, durationMs: report.durationMs, filesChanged: task.filesChanged };
-      this.write(report, part, "log.jsonl", [header, ...lines, end].map((line) => JSON.stringify(line)).join("\n") + "\n");
-      this.write(report, part, "log.md", logMarkdown(task, report, lines));
+      const clean = lines.map((line) => ({ ...line, text: redact(line.text), input: redact(line.input), output: redact(line.output) }));
+      this.write(report, part, "log.jsonl", [header, ...clean, end].map((line) => JSON.stringify(line)).join("\n") + "\n");
+      this.write(report, part, "log.md", logMarkdown({ ...task, prompt: report.prompt }, report, clean));
     });
 
     await this.part(report, "summary", async (part) => {
       const label = report.agent;
       const plain = plainSummary(task, report, label, profile?.preview ? previewTarget(profile.preview, task.worktree?.repo ?? task.cwd) : undefined);
-      let written: ReturnType<typeof parseSummary> | undefined;
+      let written: WrittenSummary | undefined;
       let by = this.summaryAgent() ? "Switchyard, from the facts" : "Switchyard, from the facts (no helper agent was available)";
-      // A task that changed nothing and wrote its own answer needs no second opinion; that saves a helper's quota.
-      const worthAsking = report.totals.files > 0 || task.status !== "done";
+      // A task that changed nothing and wrote its own answer needs no second opinion; that saves a
+      // helper's quota. So does a task another task started: its parent's report is the one read.
+      const worthAsking = !helper && (report.totals.files > 0 || task.status !== "done" || (report.commands?.length ?? 0) > 0);
       if (worthAsking) {
         try {
           const answer = await within(SUMMARY_TIMEOUT_MS, "Writing the summary", this.summarize(summaryPrompt(task, report, diff), task));
-          const parsed = parseSummary(answer);
+          const parsed = parseSummary(redact(answer));
           if (parsed.summary || parsed.headline) {
             written = parsed;
             by = this.summaryAgent() ? `${this.hub.getConfig().agents[this.summaryAgent()!]?.label ?? this.summaryAgent()} (helper agent)` : "the helper agent";
@@ -1125,8 +1447,12 @@ export class Reports {
         } catch (err) {
           part.note = `The helper agent did not write it (${(err as Error).message}); this summary is made from the facts.`;
         }
-      } else by = "Switchyard (nothing changed, so no helper agent was asked)";
+      } else by = helper ? "Switchyard (a part of a larger task, so no helper agent was asked)" : "Switchyard (nothing changed, so no helper agent was asked)";
       report.headline = written?.headline || reportLine(task);
+      if (written?.kind && report.work && written.kind !== report.work.kind) report.work = { ...report.work, kind: written.kind, why: "the helper agent read it so" };
+      if (written?.cause) report.cause = written.cause;
+      // What the helper saw as open, with the hard facts (a failed check, a failed deploy) always kept.
+      if (written?.open) report.open = [...new Set([...this.hardOpen(task, report), ...written.open])].slice(0, 8);
       report.summary = { text: written?.summary || plain.text, tryIt: written?.tryIt.length ? written.tryIt : plain.tryIt, by };
       this.write(report, part, "summary.md", summaryMarkdown(report));
     });
@@ -1134,6 +1460,24 @@ export class Reports {
     await this.part(report, "export", (part) => {
       this.write(report, part, "report.html", reportHtml(report, dir, diff, checkText, lines));
     });
+  }
+
+  /** What is certainly left open, whatever anyone wrote: a failed check, tests that still fail, a deploy that failed. */
+  private hardOpen(task: Task, report: Report): string[] {
+    const out: string[] = [];
+    if (report.check?.status === "failed") out.push(`The project's check failed: ${report.check.command}`);
+    // A test that failed and then passed on a later run was fixed; only the last run of each counts.
+    const last = new Map(report.tests.map((test) => [test.command, test]));
+    const failing = [...last.values()].filter((test) => test.outcome === "failed");
+    if (failing.length) out.push(`${plural(failing.length, "test command")} still failed at its last run: ${failing.map((test) => test.command).slice(0, 2).join(", ")}`);
+    for (const command of (report.commands ?? []).filter((c) => (c.kind === "deploy" || c.kind === "release") && c.outcome === "failed").slice(-2)) out.push(`This command failed: ${oneLine(command.command, 160)}`);
+    if (task.worktree?.state === "active" && !task.worktree.pending) out.push("The work waits in an isolated copy; it reaches the project only when applied.");
+    if (task.status === "failed" || task.status === "interrupted") out.push(`It did not finish${task.error ? `: ${oneLine(task.error, 200)}` : "."}`);
+    return out;
+  }
+
+  private openItems(task: Task, report: Report, final: string): string[] {
+    return [...new Set([...this.hardOpen(task, report), ...openFrom(final)])].slice(0, 8);
   }
 
   // ---- the helper agent ----
