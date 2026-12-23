@@ -1,0 +1,133 @@
+// Who is on the other end of a connection to the daemon.
+//
+// The daemon's token is in a file any program of the user's can read (~/.switchyard/daemon.json):
+// the command line and the MCP server need it. An agent can read that file too. So the token
+// alone must not be enough to change what keeps agents in check: the settings, the answers to
+// their permission requests, pairing a phone. Those are done only for the desktop app (and the
+// daemon itself), and this is how the daemon tells: it looks up which process holds the other end of the
+// connection and where that process's executable is.
+//
+// This holds against an agent that calls the API with the token. It does not hold against a
+// program that takes over the app's own process, or that rewrites Switchyard's files on disk:
+// nothing can, between programs of one Windows user. See docs/security-audit.md (H3).
+import { existsSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { compiled } from "./self";
+
+interface Kernel {
+  OpenProcess(access: number, inherit: number, pid: number): unknown;
+  QueryFullProcessImageNameW(handle: unknown, flags: number, buffer: Uint8Array, size: Uint8Array): number;
+  CloseHandle(handle: unknown): number;
+}
+
+let kernel: Kernel | null | undefined;
+function load(): Kernel | null {
+  if (kernel !== undefined) return kernel;
+  try {
+    // Loaded lazily: bun:ffi is only needed, and only present, where this runs.
+    const { dlopen, FFIType } = require("bun:ffi") as typeof import("bun:ffi");
+    const lib = dlopen("kernel32.dll", {
+      OpenProcess: { args: [FFIType.u32, FFIType.i32, FFIType.u32], returns: FFIType.ptr },
+      QueryFullProcessImageNameW: { args: [FFIType.ptr, FFIType.u32, FFIType.ptr, FFIType.ptr], returns: FFIType.i32 },
+      CloseHandle: { args: [FFIType.ptr], returns: FFIType.i32 },
+    });
+    kernel = lib.symbols as unknown as Kernel;
+  } catch {
+    kernel = null;
+  }
+  return kernel;
+}
+
+const PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
+
+/** The full path of a running process's executable. */
+export function processImage(pid: number): string | undefined {
+  const k = load();
+  if (!k || !Number.isInteger(pid) || pid <= 0) return undefined;
+  const handle = k.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+  if (!handle) return undefined;
+  try {
+    const buffer = new Uint8Array(32768 * 2);
+    const size = new Uint8Array(new Uint32Array([32768]).buffer);
+    if (!k.QueryFullProcessImageNameW(handle, 0, buffer, size)) return undefined;
+    const length = new Uint32Array(size.buffer)[0]!;
+    return new TextDecoder("utf-16le").decode(buffer.subarray(0, length * 2));
+  } finally {
+    k.CloseHandle(handle);
+  }
+}
+
+/** The process that holds the local end `clientPort` of a loopback connection to `serverPort`. */
+export function connectionOwner(clientPort: number, serverPort: number): number | undefined {
+  const netstat = join(process.env.SystemRoot ?? "C:\\Windows", "System32", "netstat.exe");
+  if (!existsSync(netstat)) return undefined;
+  const run = Bun.spawnSync([netstat, "-ano", "-p", "TCP"], { stdout: "pipe", stderr: "ignore", windowsHide: true });
+  if (run.exitCode !== 0) return undefined;
+  for (const line of run.stdout.toString().split("\n")) {
+    // "  TCP    127.0.0.1:51234    127.0.0.1:47615    ESTABLISHED    4321"
+    const row = line.trim().split(/\s+/);
+    if (row.length >= 5 && row[1] === `127.0.0.1:${clientPort}` && row[2] === `127.0.0.1:${serverPort}`) {
+      const pid = Number(row[4]);
+      return Number.isInteger(pid) && pid > 0 ? pid : undefined;
+    }
+  }
+  return undefined;
+}
+
+const sameFile = (a: string, b: string) => resolve(a).toLowerCase() === resolve(b).toLowerCase();
+
+/** The desktop app, installed beside the daemon. */
+export function appProgram(): string {
+  return join(dirname(process.execPath), "Switchyard.exe");
+}
+
+/**
+ * Whether a request came from the desktop app or from the daemon itself (the voice assistant calls
+ * its own API). Not the command line, although it is the same executable as the daemon: a compiled
+ * bun program can be started as plain bun (BUN_BE_BUN=1) and made to run any script, so "it is
+ * switchyardd.exe" says nothing about what is asking. The app is not a script runner.
+ *
+ * Run from source (under bun) there is no installed app to tell apart, and every holder of the
+ * token counts: that is a developer's setup, not an installed one.
+ */
+export function fromOwnProgram(clientPort: number | undefined, serverPort: number): boolean {
+  if (!compiled || process.platform !== "win32") return true;
+  if (!clientPort) return false;
+  const pid = connectionOwner(clientPort, serverPort);
+  if (!pid) return false;
+  if (pid === process.pid) return true;
+  const image = processImage(pid);
+  return Boolean(image) && sameFile(image!, appProgram());
+}
+
+/**
+ * What only Switchyard's own programs may do with the daemon's token: change the settings, answer
+ * or switch off an agent's permission requests, pair or forget a phone, change how the computer
+ * sleeps, install or roll back tools, drive the voice assistant, register the tools for agents
+ * with their programs, answer a question an agent put to the user; and everything the editor does
+ * (src/ide), reading included, since it reaches every file of the folders the person opened.
+ */
+export function ownerOnly(method: string, path: string): boolean {
+  if (path.startsWith("/ide/")) return true;
+  // ---- computer control (docs/computer-control.md) ----
+  // Every area of the agents' toolbox answers the app alone, reading included: an agent's terminal
+  // screen, the use of stored secrets, its desktop (src/toolbox/<area>/). So does the live picture
+  // of an agent's browser.
+  if (path.startsWith("/tools/area/") || path === "/tools/browser/stream") return true;
+  if (method !== "POST") return false;
+  // The user's tool permissions and MCP servers; typing into an agent's browser as the user; opening
+  // the extension page; their own model servers (custom models), which run agents and hold keys.
+  if (["/policy/set", "/policy/reset", "/tools/browser/input", "/tools/browser/extension/open"].includes(path)) return true;
+  if (/^\/policy\/mcp\//.test(path)) return true;
+  if (/^\/custom-models\/(save|remove|enable|test|list)$/.test(path)) return true;
+  // ---- end computer control ----
+  if (["/config", "/budget", "/projects", "/stats/apply", "/schedules", "/setup/zed", "/notify-test"].includes(path)) return true;
+  if (/^\/(remote|power|toolchain|voice)\//.test(path)) return true;
+  // Writing to the agents as the user, clearing their claims, and putting hooks into the tools' own settings.
+  if (["/coord/post", "/coord/clear", "/coord/setup"].includes(path)) return true;
+  // Putting the tools server into the agent programs' own settings or taking it out, and answering
+  // an agent's question as the user. Calling the tools (/tools/call/*) is what agents do.
+  if (["/tools/setup/install", "/tools/setup/remove", "/tools/asks/answer"].includes(path)) return true;
+  // Applying or committing an agent's work is the review the person does; an agent must not do it for itself.
+  return /^\/tasks\/[^/]+\/(permission|permissions|apply|commit)$/.test(path);
+}

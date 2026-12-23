@@ -1,0 +1,466 @@
+// What can be done on the Code page: opening and closing folders, files, tabs and panes, saving,
+// and keeping up with what changes on disk and in git while agents work in the same folders.
+import { EditorSelection } from "@codemirror/state";
+import { EditorView } from "@codemirror/view";
+import { attempt, confirmAction, openDialog, toast } from "../../components/overlay";
+import { useEffect } from "react";
+import { bridge, inApp } from "../../lib/bridge";
+import { agentName } from "../../lib/format";
+import { openNewTask } from "../tasks/NewTask";
+import { app } from "../state";
+import { openShellHere } from "../terminal-open";
+import { fileName, ide, joinPath, parentOf, pathKey, relativeTo, type IdeEvent, type WorkspaceView } from "./api";
+import { allBuffers, bufferFor, dropBuffer, ensureBuffer, hooks, refreshOriginal, reloadBuffer, saveBuffer, attachServer } from "./buffers";
+import { setFileOpener, stopServers, stopServersIn } from "./lsp";
+import { activePane, activeTab, code, diffTabId, fileTabId, findFileTab, markOf, paneById, rootFor, setPanes, type Pane, type Tab } from "./state";
+
+// ---- folders ----
+
+function applyWorkspace(view: WorkspaceView): void {
+  code.set({ loaded: true, error: null, roots: view.roots, recent: view.recent, projects: view.projects });
+  const git = { ...code.get().git };
+  for (const key of Object.keys(git)) if (!view.roots.some((root) => root.path === key)) delete git[key];
+  code.set({ git });
+  for (const root of view.roots) void refreshGit(root.path);
+}
+
+export async function loadWorkspace(): Promise<void> {
+  try {
+    applyWorkspace(await ide.workspace());
+  } catch (err) {
+    code.set({ loaded: true, error: String((err as Error)?.message ?? err) });
+  }
+}
+
+export async function addFolders(paths: string[]): Promise<void> {
+  const view = await attempt(() => ide.openRoots(paths));
+  if (view) {
+    applyWorkspace(view);
+    code.set((state) => ({ side: state.side ?? "files", treeVersion: state.treeVersion + 1, treeChanged: null }));
+  }
+}
+
+export async function pickFolder(): Promise<void> {
+  if (!inApp) { askFolderPath(); return; }
+  const picked = await bridge.pickFolder(code.get().roots[0]?.path);
+  if (picked) await addFolders([picked]);
+}
+
+/** In a browser there is no folder picker: the path is typed. */
+function askFolderPath(): void {
+  openDialog((close) => (
+    <form onSubmit={(event) => { event.preventDefault(); const path = new FormData(event.currentTarget).get("path"); close(); if (typeof path === "string" && path.trim()) void addFolders([path.trim()]); }}>
+      <div className="dialog-body"><h1 id="dialog-title">Open a folder</h1><label className="field"><span>Its path on this computer</span><input name="path" autoFocus spellCheck={false} placeholder="C:\code\my-project" /></label></div>
+      <div className="dialog-foot"><span className="grow" /><button type="button" onClick={close}>Cancel</button><button className="primary" type="submit">Open</button></div>
+    </form>
+  ), "confirm");
+}
+
+export async function closeFolder(path: string): Promise<void> {
+  const inside = (tab: Tab) => relativeTo(path, tab.path) !== undefined && rootFor(tab.path)?.path === path;
+  const dirty = code.get().panes.flatMap((pane) => pane.tabs).filter((tab) => tab.kind === "file" && inside(tab) && markOf(tab.path).dirty);
+  const go = async () => {
+    for (const pane of code.get().panes) for (const tab of pane.tabs.filter(inside)) removeTab(pane.id, tab.id);
+    void stopServersIn(path);
+    const view = await attempt(() => ide.closeRoot(path));
+    if (view) applyWorkspace(view);
+  };
+  if (dirty.length) confirmAction(`Close ${fileName(path)}?`, `${dirty.length === 1 ? `${fileName(dirty[0]!.path)} has` : `${dirty.length} files have`} changes that are not saved. They will be lost.`, "Close without saving", go);
+  else await go();
+}
+
+const gitTimers = new Map<string, ReturnType<typeof setTimeout>>();
+export async function refreshGit(root: string): Promise<void> {
+  const known = code.get().roots.find((candidate) => candidate.path === root);
+  if (!known) return;
+  if (!known.git) { code.set((state) => ({ git: { ...state.git, [root]: null } })); return; }
+  try {
+    const status = await ide.gitStatus(root);
+    code.set((state) => ({ git: { ...state.git, [root]: status } }));
+  } catch {
+    code.set((state) => ({ git: { ...state.git, [root]: null } }));
+  }
+}
+/** Several changes in a row (a commit writes many files) lead to one reading of git, a moment later. */
+function refreshGitSoon(root: string): void {
+  clearTimeout(gitTimers.get(root));
+  gitTimers.set(root, setTimeout(() => void refreshGit(root), 250));
+}
+
+// ---- tabs and panes ----
+
+/** Draws nothing; tells when the dialog it is in has left the page. */
+function WhenGone({ run }: { run: () => void }) {
+  useEffect(() => run, []);
+  return null;
+}
+
+export const activeView = (): EditorView | null => {
+  const tab = activeTab();
+  return tab?.kind === "file" ? (bufferFor(tab.path)?.view ?? null) : null;
+};
+
+/** Puts the cursor on a line (and column), in the middle of the editor. Both count from one. */
+export function goTo(view: EditorView, line: number, column = 1, length = 0): void {
+  const doc = view.state.doc;
+  const at = doc.line(Math.min(Math.max(1, Math.round(line)), doc.lines));
+  const pos = Math.min(at.to, at.from + Math.max(0, column - 1));
+  view.dispatch({ selection: length > 0 ? EditorSelection.range(pos, Math.min(at.to, pos + length)) : EditorSelection.cursor(pos), effects: EditorView.scrollIntoView(pos, { y: "center" }) });
+}
+
+/** Gives the focus to an editor once the page has drawn it. */
+function focusSoon(view: EditorView, then?: () => void): void {
+  requestAnimationFrame(() => requestAnimationFrame(() => {
+    if (!view.dom.isConnected) return;
+    view.focus();
+    then?.();
+  }));
+}
+
+export interface OpenOptions { preview?: boolean; line?: number; column?: number; length?: number; pane?: number; focus?: boolean }
+
+/** Opens a file in a tab (or shows the tab it is already in) and gives its editor. */
+export async function openFile(path: string, options: OpenOptions = {}): Promise<EditorView | null> {
+  let buffer;
+  try {
+    buffer = await ensureBuffer(path);
+  } catch (err) {
+    toast(String((err as Error)?.message ?? err), "error");
+    return null;
+  }
+  const id = fileTabId(buffer.path);
+  const open = findFileTab(buffer.path);
+  if (open) {
+    setPanes((panes) => panes.map((pane) => (pane.id === open.pane.id ? { ...pane, active: id, tabs: pane.tabs.map((tab) => (tab.id === id && !options.preview ? { ...tab, preview: false } : tab)) } : pane)), open.pane.id);
+  } else {
+    const target = paneById(options.pane ?? code.get().activePane) ?? activePane();
+    const tab: Tab = { id, kind: "file", path: buffer.path, preview: Boolean(options.preview) };
+    setPanes((panes) => panes.map((pane) => {
+      if (pane.id !== target.id) return pane;
+      // A file opened by one click takes the place of the one opened that way before it.
+      const replaced = options.preview ? pane.tabs.find((other) => other.preview) : undefined;
+      if (replaced && replaced.kind === "file" && !markOf(replaced.path).dirty) dropBuffer(replaced.path);
+      const tabs = replaced ? pane.tabs.map((other) => (other === replaced ? tab : other)) : [...pane.tabs.slice(0, pane.tabs.findIndex((other) => other.id === pane.active) + 1), tab, ...pane.tabs.slice(pane.tabs.findIndex((other) => other.id === pane.active) + 1)];
+      return { ...pane, tabs, active: id };
+    }), target.id);
+  }
+  const view = buffer.view;
+  if (view && options.focus !== false) focusSoon(view, options.line ? () => goTo(view, options.line!, options.column, options.length) : undefined);
+  else if (view && options.line) goTo(view, options.line, options.column, options.length);
+  return view;
+}
+
+/** Shows what changed in a file: against the index for unstaged changes, against the last commit for staged ones. */
+export function openDiff(path: string, staged = false): void {
+  const id = diffTabId(path, staged);
+  const target = code.get().panes.find((pane) => pane.tabs.some((tab) => tab.id === id)) ?? activePane();
+  setPanes((panes) => panes.map((pane) => (pane.id !== target.id ? pane : { ...pane, active: id, tabs: pane.tabs.some((tab) => tab.id === id) ? pane.tabs : [...pane.tabs, { id, kind: "diff", path, staged }] })), target.id);
+}
+
+export function activateTab(paneId: number, tabId: string): void {
+  setPanes((panes) => panes.map((pane) => (pane.id === paneId ? { ...pane, active: tabId } : pane)), paneId);
+  const tab = paneById(paneId)?.tabs.find((candidate) => candidate.id === tabId);
+  if (tab?.kind === "file") {
+    void ensureBuffer(tab.path).then((buffer) => { if (buffer.view) focusSoon(buffer.view); }).catch(() => {});
+  }
+}
+
+export function keepTab(paneId: number, tabId: string): void {
+  setPanes((panes) => panes.map((pane) => (pane.id === paneId ? { ...pane, tabs: pane.tabs.map((tab) => (tab.id === tabId ? { ...tab, preview: false } : tab)) } : pane)));
+}
+
+/** The tabs that were closed, newest last, for "reopen closed tab". */
+const closed: string[] = [];
+
+function removeTab(paneId: number, tabId: string): void {
+  const pane = paneById(paneId);
+  const tab = pane?.tabs.find((candidate) => candidate.id === tabId);
+  if (!pane || !tab) return;
+  if (tab.kind === "file") {
+    closed.push(tab.path);
+    if (closed.length > 30) closed.shift();
+  }
+  setPanes((panes) => {
+    const next = panes.map((other) => {
+      if (other.id !== paneId) return other;
+      const index = other.tabs.findIndex((candidate) => candidate.id === tabId);
+      const tabs = other.tabs.filter((candidate) => candidate.id !== tabId);
+      return { ...other, tabs, active: other.active === tabId ? (tabs[Math.min(index, tabs.length - 1)]?.id ?? null) : other.active };
+    });
+    // A second pane with nothing left in it goes away.
+    const kept = next.filter((other) => other.tabs.length || next.length === 1 || other.id === next[0]!.id && next.every((candidate) => !candidate.tabs.length));
+    return kept.length ? kept : [next[0]!];
+  });
+  if (tab.kind === "file" && !findFileTab(tab.path)) dropBuffer(tab.path);
+  const now = activeTab();
+  if (now?.kind === "file") {
+    const view = bufferFor(now.path)?.view;
+    if (view) focusSoon(view);
+    else void ensureBuffer(now.path).catch(() => {});
+  } else code.set({ cursor: null });
+}
+
+/** Closes a tab. A file with unsaved text asks first. Resolves to whether it was closed. */
+export function closeTab(paneId: number, tabId: string): Promise<boolean> {
+  const tab = paneById(paneId)?.tabs.find((candidate) => candidate.id === tabId);
+  if (!tab) return Promise.resolve(false);
+  if (tab.kind !== "file" || !markOf(tab.path).dirty) { removeTab(paneId, tabId); return Promise.resolve(true); }
+  return new Promise((resolve) => {
+    let answered = false;
+    const answer = (close: () => void, how: "save" | "discard" | "cancel") => async () => {
+      answered = true;
+      close();
+      if (how === "cancel") return resolve(false);
+      if (how === "save" && !(await attempt(() => saveBuffer(tab.path)))) return resolve(false);
+      removeTab(paneId, tabId);
+      resolve(true);
+    };
+    openDialog((close) => (
+      <>
+        {/* Escape closes the dialog without an answer: that is "cancel". */}
+        <WhenGone run={() => { if (!answered) resolve(false); }} />
+        <div className="dialog-body"><h1 id="dialog-title">{`Save ${fileName(tab.path)}?`}</h1><p className="muted">It has changes that are not saved.</p></div>
+        <div className="dialog-foot">
+          <button className="danger" onClick={answer(close, "discard")}>Don't save</button>
+          <span className="grow" />
+          <button onClick={answer(close, "cancel")}>Cancel</button>
+          <button className="primary" autoFocus onClick={answer(close, "save")}>Save</button>
+        </div>
+      </>
+    ), "confirm");
+  });
+}
+
+export async function closeTabs(paneId: number, which: (tab: Tab) => boolean): Promise<void> {
+  for (const tab of [...(paneById(paneId)?.tabs ?? [])]) if (which(tab) && !(await closeTab(paneId, tab.id))) return;
+}
+
+export function reopenClosed(): void {
+  while (closed.length) {
+    const path = closed.pop()!;
+    if (!findFileTab(path)) { void openFile(path); return; }
+  }
+}
+
+/** Shows the active tab in a second pane beside the first, or moves it to the other pane when there are two. */
+export function splitRight(): void {
+  const tab = activeTab();
+  const from = activePane();
+  if (!tab) return;
+  const { panes } = code.get();
+  if (panes.length === 1) {
+    if (from.tabs.length < 2) { toast("Open a second file to put beside this one."); return; }
+    setPanes(() => [{ ...from, tabs: from.tabs.filter((other) => other.id !== tab.id), active: from.tabs.find((other) => other.id !== tab.id)?.id ?? null }, { id: from.id === 1 ? 2 : 1, tabs: [{ ...tab, preview: false }], active: tab.id }], from.id === 1 ? 2 : 1);
+  } else moveTab(from.id, tab.id, panes.find((pane) => pane.id !== from.id)!.id);
+  const view = activeView();
+  if (view) focusSoon(view);
+}
+
+/** Moves a tab to another pane, or to another place in its own (before the tab `before`, or to the end). */
+export function moveTab(fromPane: number, tabId: string, toPane: number, before?: string): void {
+  const tab = paneById(fromPane)?.tabs.find((candidate) => candidate.id === tabId);
+  if (!tab || before === tabId) return;
+  setPanes((panes) => {
+    const next = panes.map((pane) => {
+      let tabs = pane.tabs;
+      let active = pane.active;
+      if (pane.id === fromPane) {
+        const index = tabs.findIndex((candidate) => candidate.id === tabId);
+        tabs = tabs.filter((candidate) => candidate.id !== tabId);
+        if (pane.id !== toPane && active === tabId) active = tabs[Math.min(index, tabs.length - 1)]?.id ?? null;
+      }
+      if (pane.id === toPane) {
+        const at = before ? tabs.findIndex((candidate) => candidate.id === before) : -1;
+        tabs = at < 0 ? [...tabs, { ...tab, preview: false }] : [...tabs.slice(0, at), { ...tab, preview: false }, ...tabs.slice(at)];
+        active = tabId;
+      }
+      return { ...pane, tabs, active };
+    });
+    const kept = next.filter((pane) => pane.tabs.length);
+    return kept.length ? kept : [next[0]!];
+  }, toPane);
+}
+
+export function focusPane(id: number): void {
+  if (!paneById(id)) return;
+  code.set({ activePane: id });
+  const view = activeView();
+  if (view) focusSoon(view);
+}
+
+/** Moves to the tab `step` places along, going round at the ends. */
+export function stepTab(step: number): void {
+  const pane = activePane();
+  const index = pane.tabs.findIndex((tab) => tab.id === pane.active);
+  const next = pane.tabs[(index + step + pane.tabs.length) % pane.tabs.length];
+  if (next) activateTab(pane.id, next.id);
+}
+
+// ---- saving ----
+
+export async function saveActive(): Promise<void> {
+  const tab = activeTab();
+  if (tab?.kind !== "file") return;
+  keepTab(activePane().id, tab.id);
+  await attempt(() => saveBuffer(tab.path));
+}
+
+export async function saveAll(): Promise<void> {
+  let count = 0;
+  for (const buffer of allBuffers()) {
+    if (markOf(buffer.path).dirty && (await attempt(() => saveBuffer(buffer.path)))) count++;
+  }
+  if (count) toast(`Saved ${count} ${count === 1 ? "file" : "files"}`);
+}
+
+/** Throws away what was typed in a file and shows what is on disk. */
+export function revertFile(path: string): void {
+  confirmAction(`Revert ${fileName(path)}?`, "What you typed since the last save will be lost.", "Revert", () => reloadBuffer(path, { discard: true }));
+}
+
+hooks.edited = (path) => {
+  const open = findFileTab(path);
+  if (open?.tab.preview) keepTab(open.pane.id, open.tab.id);
+};
+hooks.focused = (path) => {
+  const open = findFileTab(path);
+  if (open && code.get().activePane !== open.pane.id) code.set({ activePane: open.pane.id });
+};
+hooks.conflict = (path) => {
+  openDialog((close) => (
+    <>
+      <div className="dialog-body"><h1 id="dialog-title">{`${fileName(path)} changed on disk`}</h1><p className="muted">Something else wrote to this file after you opened it â€” an agent, or another program. Saving now would replace what it wrote.</p></div>
+      <div className="dialog-foot">
+        <button onClick={() => { close(); openDiffWithDisk(path); }}>Compare</button>
+        <span className="grow" />
+        <button onClick={close}>Cancel</button>
+        <button onClick={() => { close(); void reloadBuffer(path, { discard: true }); }}>Take the file's version</button>
+        <button className="primary" autoFocus onClick={() => { close(); void attempt(() => saveBuffer(path, { force: true })); }}>Save mine</button>
+      </div>
+    </>
+  ), "confirm");
+};
+setFileOpener((path) => openFile(path));
+
+/** Listeners for "show what is on disk beside what is typed": the diff tab reads this. */
+export const diskCompare = new Set<string>();
+function openDiffWithDisk(path: string): void {
+  diskCompare.add(pathKey(path));
+  openDiff(path, false);
+}
+
+// ---- keeping up with the disk ----
+
+let watching = false;
+/** Follows the daemon's news of changed files and git state for as long as the app runs. */
+export function startEvents(): void {
+  if (watching) return;
+  watching = true;
+  void (async () => {
+    let after = 0;
+    for (;;) {
+      try {
+        const answer = await ide.events(after, 20_000);
+        after = answer.next;
+        if (answer.reset) {
+          // Too much happened to tell it one by one: everything is read again.
+          await loadWorkspace();
+          for (const buffer of allBuffers()) void reloadBuffer(buffer.path);
+          code.set((state) => ({ treeVersion: state.treeVersion + 1, treeChanged: null }));
+          continue;
+        }
+        const folders = new Set<string>();
+        let all = false;
+        for (const event of answer.events) {
+          if (event.type === "roots") { await loadWorkspace(); all = true; continue; }
+          if (event.type === "show") { if (event.show) showForAgent(event.show); continue; }
+          if (!event.root) continue;
+          if (event.type === "git") {
+            refreshGitSoon(event.root);
+            for (const buffer of allBuffers()) if (rootFor(buffer.path)?.path === event.root) void refreshOriginal(buffer);
+            continue;
+          }
+          refreshGitSoon(event.root);
+          if (!event.paths) {
+            all = true;
+            for (const buffer of allBuffers()) if (rootFor(buffer.path)?.path === event.root) void reloadBuffer(buffer.path);
+            continue;
+          }
+          for (const rel of event.paths) {
+            const path = joinPath(event.root, rel);
+            folders.add(pathKey(parentOf(path)));
+            if (bufferFor(path)) void reloadBuffer(path);
+          }
+        }
+        if (all || folders.size) code.set((state) => ({ treeVersion: state.treeVersion + 1, treeChanged: all ? null : [...folders] }));
+      } catch {
+        await new Promise((resolve) => setTimeout(resolve, 2000));
+      }
+    }
+  })();
+}
+
+/**
+ * An agent asked to show the user a file (its open_for_user tool). It opens in a tab without
+ * taking the keyboard, and a line says who put it there. The page is not switched: whoever is
+ * reading something else is told where to look.
+ */
+function showForAgent(show: NonNullable<IdeEvent["show"]>): void {
+  // The list of events is read from its start when the page opens: what was asked before then is old news.
+  if (Date.now() - show.at > 20_000) return;
+  if (show.changes) openDiff(show.path, false);
+  else void openFile(show.path, { line: show.line, preview: true, focus: false });
+  const what = `${fileName(show.path)}${show.line && !show.changes ? `:${show.line}` : ""}`;
+  // A task is named by its agent ("Claude opened…"); an agent started elsewhere by the label the daemon gave it.
+  const task = show.taskId ? app.get().tasks.find((candidate) => candidate.id === show.taskId) : undefined;
+  const who = task ? agentName(task.agent) : show.from;
+  toast(`${who} ${show.changes ? `shows you the changes in ${what}` : `opened ${what}`}${app.get().view === "code" ? "" : " on the Code page"}`);
+}
+
+/** The tabs remembered from last time are read, the one on screen first. */
+export function restoreTabs(): void {
+  for (const pane of code.get().panes) {
+    const active = pane.tabs.find((tab) => tab.id === pane.active);
+    if (active?.kind === "file") void ensureBuffer(active.path).catch(() => removeTab(pane.id, active.id));
+  }
+}
+
+export async function restartServers(): Promise<void> {
+  await stopServers();
+  for (const buffer of allBuffers()) void attachServer(buffer);
+  toast("Language servers restarted");
+}
+
+// ---- out of the editor ----
+
+/** The folder the active file is in, or the first open folder. */
+export function currentRoot(): string | undefined {
+  const tab = activeTab();
+  return (tab ? rootFor(tab.path)?.path : undefined) ?? code.get().roots[0]?.path;
+}
+
+/** Starts a task for an agent in the current project, with the selected code (or the file) named in it. */
+export function newTaskHere(): void {
+  const root = currentRoot();
+  const tab = activeTab();
+  const view = activeView();
+  let prompt = "";
+  if (tab && root) {
+    const rel = relativeTo(root, tab.path) ?? tab.path;
+    const range = view?.state.selection.main;
+    if (view && range && !range.empty) {
+      const from = view.state.doc.lineAt(range.from).number;
+      const to = view.state.doc.lineAt(range.to).number;
+      prompt = `In ${rel} (lines ${from}-${to}):\n\n${view.state.sliceDoc(range.from, range.to).slice(0, 4000)}\n\n`;
+    } else prompt = `In ${rel}: `;
+  }
+  openNewTask({ prompt, ...(root ? { cwd: root } : {}) });
+}
+
+export function terminalHere(): void {
+  const root = currentRoot();
+  if (root) void openShellHere(root);
+  else toast("Open a folder first.");
+}
+
+export type { Pane };

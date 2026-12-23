@@ -13,6 +13,7 @@ import { DelegationReader, LiveService, delegationOf, type LiveAgent } from "./l
 import { PlanError, Plans } from "./plans";
 import { Scheduler } from "./schedules";
 import { projectLabel, projectRoot } from "./roots";
+import { fromOwnProgram, ownerOnly } from "./peer";
 import { selfCommand } from "./self";
 import { ZedError, markSetupDone, registerWithZed, setupDone, zedStatus } from "./setup";
 import { applySuggestion, routingStats } from "./stats";
@@ -45,6 +46,8 @@ import { PLAYWRIGHT_MAP, ToolsetupError, toolsetup } from "./toolbox/install";
 import { CoordError, Coordination, projectKey, type TaskInfo } from "./coord";
 import { HOOK_TOOLS, HookSetupError, hookStatus, installHooks, removeHooks, type HookTool } from "./hooksetup";
 import { activity as taskActivity } from "./taskview";
+// The editor: open folders, files, search, git and language servers (src/ide).
+import { IdeError, IdeService } from "./ide/service";
 
 const MAX_WAIT_MS = 15 * 60_000;
 const MAX_LOG_BYTES = 2 * 1024 * 1024;
@@ -165,6 +168,12 @@ export function runDaemon(): void {
 }
 
 function serve(): void {
+  // Git is run in folders that agents and strangers' repositories have written to. A repository's
+  // own config can name a program for git to start (core.fsmonitor); this turns that off for every
+  // git the daemon runs and for the agents it starts.
+  process.env.GIT_CONFIG_COUNT = "1";
+  process.env.GIT_CONFIG_KEY_0 = "core.fsmonitor";
+  process.env.GIT_CONFIG_VALUE_0 = "false";
   rotateLog();
   const stamp = () => new Date().toISOString();
   // A stray rejection in one task must not take every other task down with it.
@@ -187,6 +196,13 @@ function serve(): void {
   /** Signs the tokens handed to workers' MCP servers. Lives as long as this daemon, as do the workers. */
   const scopeSecret = randomBytes(32);
   const scopeToken = (taskId: string) => createHmac("sha256", scopeSecret).update(taskId).digest("hex");
+  /**
+   * Handed to the desktop app once it has been recognised as Switchyard's own program (peer.ts).
+   * The app then sends it with every request, so the daemon need not look up, each time, which
+   * process is on the other end: the editor makes many small requests, and that lookup is slow.
+   * It is never written to disk and never reaches web content.
+   */
+  const ownerSecret = Buffer.from(randomBytes(24).toString("hex"));
   const usage: UsageService = new UsageService(() => hub.getConfig().usage_refresh_seconds * 1000, undefined, () => hub.getConfig().read_usage);
   const [mcpExe, ...mcpArgs] = selfCommand("mcp") as [string, ...string[]];
   const hub: Hub = new Hub(config, { command: mcpExe, args: mcpArgs }, () => usage.all());
@@ -428,7 +444,11 @@ function serve(): void {
   // ---- end toolchain ----
   // ---- toolbox (src/toolbox): every agent's own browser, dev servers and small tools ----
   // After the plans and the reports: it too listens for tasks ending, to stop what they started.
-  const toolbox = new Toolbox(hub, { notify: (title, body) => void alerts.add("agent", title, body), log: (message) => console.error(`[${stamp()}] ${message}`) });
+  const toolbox = new Toolbox(hub, {
+    notify: (title, body) => void alerts.add("agent", title, body), log: (message) => console.error(`[${stamp()}] ${message}`),
+    // The editor's service is made further down; by the time an agent calls a tool it is there.
+    showInEditor: (request) => ide.show(request),
+  });
   // Screenshots for reports are taken with the toolbox's browser, and a project's dev server started with its server tool.
   reports.shots = { camera: toolboxCamera(toolbox.browser), serve: toolbox.serve };
   scheduler.held = () => (toolbox.frozen ? "agents are stopped" : undefined); // extras: an event starts nothing while the kill switch is on
@@ -794,6 +814,7 @@ function serve(): void {
    * message or stop the tasks it delegated; attach pictures to its own task. Nothing else: not the
    * settings, not other tasks, not applying or committing anything.
    */
+  const WORKER_FIELDS = ["prompt", "title", "agent", "kind", "cwd", "manager", "isolate", "reviewOf", "note", "pipeline", "key"];
   const scopedAllows = (scope: string, method: string, path: string, body: any): boolean => {
     if (path === "/agents" && method === "GET") return true;
     // A quick question to one of the user's own models costs nothing on any plan.
@@ -807,19 +828,34 @@ function serve(): void {
     if (path === "/tasks") {
       if (method === "GET") return true; // answered with its own tasks only
       if (body.reviewOf && !hub.within(scope, String(body.reviewOf))) return false;
+      // A review is not counted against the delegation depth when the user asks for it. A worker's is.
+      if (body.reviewOf && (hub.get(String(body.reviewOf))?.depth ?? 0) + 1 > hub.getConfig().max_depth) return false;
+      // Only what delegating needs gets through. Not the agent's own options or mode, not another
+      // session to continue, not a start time, not a picture of the screen.
+      for (const field of Object.keys(body)) if (!WORKER_FIELDS.includes(field)) delete body[field];
       body.parentId = scope;
+      // Its key answers only for its own tasks, so it cannot be used to look up someone else's.
+      if (typeof body.key === "string" && body.key) body.key = `${scope}:${body.key}`;
+      // What a task that asks before it acts delegates asks too.
+      const own = hub.get(scope);
+      if (own && (own.permissions ?? hub.getConfig().agents[own.agent]?.permissions) !== "allow") body.permissions = "ask";
       return true;
     }
     const match = path.match(/^\/tasks\/([^/]+)(?:\/([\w-]+))?$/);
     if (!match) return false;
     const [, id, action] = match as unknown as [string, string, string | undefined];
-    if (action === "attach" || action === "capture") return id === scope && method === "POST";
+    if (action === "attach" || action === "capture") {
+      // A page it built, never the screen.
+      if (action === "capture") body.kind = "page";
+      return id === scope && method === "POST";
+    }
     if (!hub.within(scope, id)) return false;
     return method === "GET" ? !action || action === "wait" || action === "report" : ["message", "cancel", "pause", "unpause", "interrupt", "kill"].includes(action ?? "") && id !== scope;
   };
 
   const stop = () => {
     clearInterval(watchTimer);
+    ide.stop();
     coord.save();
     clearTimeout(tellSoon);
     clearInterval(tellTimer);
@@ -844,6 +880,10 @@ function serve(): void {
     process.exit(0);
   };
 
+  // ---- the editor (src/ide) ----
+  const ide = new IdeService(() => hub.getProjects().map((project) => ({ path: project.path, name: project.name })));
+  // ---- end of the editor ----
+
   let server: ReturnType<typeof Bun.serve>;
   const listen = (port: number) =>
     Bun.serve<LinkData>({
@@ -852,33 +892,63 @@ function serve(): void {
       idleTimeout: 255,
       maxRequestBodySize: MAX_BODY_BYTES,
       websocket: toolbox.browser.user.websocket, // toolbox: the extension in the user's own browser
-      async fetch(req, self) {
+      async fetch(req, listener) {
         const url = new URL(req.url);
         const path = url.pathname;
+        // Only requests addressed to this computer by its own name: a web page that points a name of
+        // its own at 127.0.0.1 (DNS rebinding) sends that name here, and is turned away.
+        const host = req.headers.get("host");
+        if (host !== `127.0.0.1:${listener.port}` && host !== `localhost:${listener.port}`) return json({ error: "misdirected" }, 421);
         // toolbox: a browser extension cannot send the token as a header; it proves it knows the pairing code instead (browser-user.ts)
-        if (path === LINK_PATH) return toolbox.browser.user.upgrade(req, self);
+        if (path === LINK_PATH) return toolbox.browser.user.upgrade(req, listener);
         if (path === "/health") return json({ ok: true, pid: process.pid, version: VERSION, busy: hub.hasActiveTasks(), autoUpdate: hub.getConfig().auto_update });
+        // Workers run with broad permissions; a browser page must not be able to start one.
+        // A page cannot read the token, and a cross-site request cannot set the header without a preflight we never grant.
+        const who = caller(req);
+        if (!who) return json({ error: "unauthorized" }, 401);
         // ---- extras: a schedule started by a web request (src/toolbox/extras/triggers.ts) ----
-        // Its address holds a secret of its own, which is all a script or another computer needs to know.
+        // Like every route, it needs the daemon's token (CLAUDE.md: no route works without it); the
+        // daemon only listens on 127.0.0.1, so its callers are programs on this computer, which can
+        // read the token from daemon.json. The schedule's own secret in the address says which
+        // schedule, and that the caller was given it. A worker's scoped token is not enough.
         const hook = path.match(/^\/hooks\/([\w-]+)\/([\w-]+)$/);
         if (hook) {
-          const schedule = req.method === "POST" ? scheduler.hook(hook[1]!, hook[2]!) : undefined;
+          const schedule = who === "full" && req.method === "POST" ? scheduler.hook(hook[1]!, hook[2]!) : undefined;
           if (!schedule) return json({ error: "not found" }, 404);
           const sent = await req.text().catch(() => "");
           const answer = scheduler.fire(schedule.id, { what: "a request to its web address.", label: "The request's body", text: sent });
           return json(answer, answer.started ? 202 : 200);
         }
         // ---- end extras ----
-        // Workers run with broad permissions; a browser page must not be able to start one.
-        // A page cannot read the token, and a cross-site request cannot set the header without a preflight we never grant.
-        const who = caller(req);
-        if (!who) return json({ error: "unauthorized" }, 401);
 
         try {
           const body = req.method === "POST" ? ((await req.json().catch(() => ({}))) as any) ?? {} : {};
           const post = req.method === "POST";
           const taskMatch = path.match(/^\/tasks\/([^/]+)(?:\/([\w-]+))?$/);
-          if (who !== "full") {
+          if (who === "full") {
+            // The token is in a file an agent can read. What keeps agents in check is done only for
+            // the desktop app (see peer.ts), whoever holds the token.
+            const raises = path === "/tasks" && post && (body.permissions !== undefined || body.options?.mode !== undefined);
+            // The app proves it is the app once (/owner/session) and shows the proof from then on.
+            // A proof that is not this daemon's is an old one: 401 makes the app connect anew.
+            const proof = req.headers.get("x-switchyard-owner");
+            const proven = proof !== null && proof.length === ownerSecret.length && timingSafeEqual(Buffer.from(proof), ownerSecret);
+            if (proof !== null && !proven) return json({ error: "unauthorized" }, 401);
+            const own = () => proven || fromOwnProgram(listener.requestIP(req)?.port, listener.port ?? 0);
+            if (path === "/owner/session" && post) return own() ? json({ owner: ownerSecret.toString() }) : json({ error: "Only the Switchyard app may do this." }, 403);
+            // The kill switch: anyone holding the token may press it (the command line, Jarvis); only
+            // the app may let the agents go on again.
+            const releases = path === "/tools/freeze" && post && body.frozen === false;
+            if ((ownerOnly(req.method, path) || raises || releases) && !own()) {
+              if (!raises) {
+                console.error(`[${stamp()}] refused ${req.method} ${path}: not from one of Switchyard's own programs`);
+                return json({ error: "Only the Switchyard app may do this. Do it there, or on your phone." }, 403);
+              }
+              // Anyone else may start a task, but not choose how much it may do unasked.
+              delete body.permissions;
+              if (body.options) delete body.options.mode;
+            }
+          } else {
             if (!scopedAllows(who.scope, req.method, path, body)) return json({ error: "A worker's token does not allow this." }, 403);
             // policy: what the user turned off stays off, whichever way the request comes
             const refusal = policy.scopedRefusal(who.scope, req.method, path);
@@ -886,6 +956,12 @@ function serve(): void {
             if (path === "/tasks" && !post) return json(hub.list().filter((task) => hub.within(who.scope, task.id) && task.id !== who.scope));
           }
 
+          // ---- the editor (src/ide): for Switchyard's own programs only, see ownerOnly ----
+          if (path.startsWith("/ide/")) {
+            if (url.searchParams.has("wait") || path.startsWith("/ide/git/") || path === "/ide/search" || path === "/ide/replace") server.timeout(req, 0);
+            return json(await ide.handle({ method: req.method, path: path.slice(4), query: url.searchParams, body }));
+          }
+          // ---- end of the editor ----
           if (path === "/agents") return json(hub.agents());
           if (path === "/state") return json({ agents: hub.agents(), tasks: tasksView(), usage: usage.all(), notice: configProblem ?? (corruptFiles.length ? `A data file was damaged and has been set aside (${corruptFiles.at(-1)}). Switchyard started with that part empty.` : null), draft: hub.draft, budget: hub.getConfig().budget.enabled, setup: !setupDone(), live: liveView(live.peek()), alerts: alerts.recent(), collisions: watch.collisions, watches: [...watch.watched], plans: plans.list().filter((p) => p.state !== "discarded").slice(-12), coord: coord.overview() });
           if (path === "/usage") return json(usage.all());
@@ -1066,7 +1142,8 @@ function serve(): void {
           if (path === "/power/fix" && post) return json(await power.fix());
           // ---- end of sleep and wake ----
           // ---- Jarvis (voice) ----
-          if (path === "/voice" && !post) return json(jarvis.status());
+          // With ?since=<rev> the answer waits for the next change (avatar), so a reader need not ask again and again.
+          if (path === "/voice" && !post) return json(url.searchParams.has("since") ? await jarvis.statusAfter(Number(url.searchParams.get("since"))) : jarvis.status());
           if (path === "/voice/memory" && !post) return json(memoryView());
           if (path === "/voice/reminders" && !post) return json(remindersView());
           if (path === "/voice/owner" && !post) return json(jarvis.owner());
@@ -1277,6 +1354,7 @@ function serve(): void {
           }
           return json({ error: "not found" }, 404);
         } catch (err) {
+          if (err instanceof IdeError) return json({ error: err.message }, err.status);
           // Requests the caller got wrong are answered with the reason; anything else is a fault and is logged.
           if (err instanceof RoutingError || err instanceof PlanError || /^\/tasks\/[^/]+\/report/.test(path) || err instanceof ZedError || err instanceof LeftoverError || err instanceof PowerError || err instanceof OutsideError || err instanceof ToolchainError || err instanceof CoordError || err instanceof PolicyError || err instanceof McpHubError || err instanceof HookSetupError || err instanceof CustomModelError || path === "/config" || path.startsWith("/schedules") || path.startsWith("/remote") || path.startsWith("/stats")) return json({ error: (err as Error).message }, 400);
           console.error(`[${stamp()}] ${req.method} ${path} failed:`, err);

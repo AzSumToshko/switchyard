@@ -361,7 +361,7 @@ describe("in the toolbox", () => {
   test("every tool says how much it can change", () => {
     const own = TOOLS.filter((tool) => tool.group === "desktop");
     expect(own.filter((tool) => tool.risk === "observe").map((tool) => tool.name).sort()).toEqual(["desktop_ocr", "desktop_screenshot", "desktop_snapshot", "desktop_wait", "desktop_windows"]);
-    expect(own.filter((tool) => (tool.risk ?? "act") === "act").map((tool) => tool.name).sort()).toEqual(["app_launch", "desktop_action", "desktop_click", "desktop_press", "desktop_type", "window_manage"]);
+    expect(own.filter((tool) => (tool.risk ?? "act") === "act").map((tool) => tool.name).sort()).toEqual(["app_launch", "desktop_action", "desktop_click", "desktop_mode", "desktop_own", "desktop_press", "desktop_type", "window_manage"]);
   });
 
   test("the kill switch ends a wait, refuses acting and still lets an agent look", async () => {

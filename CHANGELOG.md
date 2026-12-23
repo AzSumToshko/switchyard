@@ -1,5 +1,71 @@
 # Changelog
 
+## Unreleased
+
+Groundwork for Switchyard as a whole development environment: one interface codebase, a
+toolchain that is all Bun, and a security pass over everything.
+
+### The editor
+- A **Code** page: Switchyard is an editor as well. Open one folder or several, browse and
+  change files in a tree, edit in tabs and side-by-side panes with syntax colours, search and
+  replace across folders, see errors, completion, definitions and renames from language servers,
+  and stage, commit, pull and push in a git panel. Agents' edits show up in open files as they
+  happen. [docs/editor.md](docs/editor.md) says what is there and what Zed has that is not yet.
+- It reuses Zed's work where that carries over: the language definitions and highlighting
+  queries for 18 languages, 11 themes, the file icons, the default keys (Ctrl+P, Ctrl+Shift+P,
+  Ctrl+Shift+F and the rest; Ctrl+N stays "new task") and the fuzzy matcher. It uses the
+  language servers and extension grammars Zed has already installed, and downloads none.
+- An **agent panel** on the Code page (Ctrl+Shift+/): talk to an agent beside the code. Each
+  conversation is an ordinary task, on the Tasks page and the Map from the moment it starts.
+  The panel shows the agent's thinking, each step with its result, the plan, the project's
+  check, the review by a second agent, the agents it started, and its questions and permission
+  requests as cards you answer in place. Its edits land in the open folder as they are made,
+  with Keep and Undo for each file. With Review on, every turn that changed files is checked
+  and reviewed before it is shown as ready.
+- **Tasks, the Map and the editor are linked**: "Open in the editor" on a task or a Map node
+  opens its folder, conversation and changed files; a file an agent is working on carries its
+  mark in the tree and on its tab; an agent can show you a file or its changes in the editor.
+- **Staging part of a file, and blame.** A changed part opens in place (Ctrl+', or a click on
+  its mark) with Stage and Restore; Alt+Y stages it and goes to the next. The side-by-side
+  view has a Stage or Unstage button for each part. The line under the cursor says who last
+  changed it and when; Alt+G B shows that for every line.
+- A **terminal docked under the editor** (Ctrl+`): your own shell and prompt, several tabs,
+  coloured by the theme. This changes an earlier rule: the main window may now write to the
+  shells it docked (and only those; see E11 in the security audit).
+- **Licence**: the parts taken from Zed's editor are under the GPL, version 3 or later
+  (`ui/zed/NOTICE.md`). A build that contains them has to be given out under the GPL; decide
+  this before an installer with the Code page is published.
+- The routes behind it (`/ide/*`) are for the desktop app only and reach only the folders you
+  opened. The phone has no editor yet.
+
+### Interface
+- The desktop app's windows and the phone's page are one React and TypeScript codebase (`ui/`),
+  typechecked against the daemon's own types and bundled by Bun. It looks and behaves as before.
+  The plain-JavaScript files under `app/ui` and `app/mobile` are gone.
+- The two Python scripts that drew the icons and illustrations are Bun scripts now
+  (`tools/build-assets.ts`, `tools/apply-icon.ts`); building needs no Python.
+
+### Security
+A full audit is in `docs/security-audit.md`, with what was fixed and what is open. In short:
+- The key in `daemon.json` is no longer enough to change the settings, answer an agent's
+  permission request, apply or commit its work, pair a phone, install tools or speak as you to
+  other agents: the daemon does those only for the desktop app. An agent that reads the key and
+  calls the API is refused. The terminal dashboard can therefore no longer answer permission
+  requests; use the app or the phone.
+- An adapter is never fetched with `npx` as a task starts (it ran in the task's project
+  folder). Install adapters on the Versions page or in Zed.
+- Jarvis asks "shall I?" before a spoken command starts a task or messages one (Settings,
+  Voice, to turn that off), and treats titles as data.
+- "Ask before it acts" now also asks before the project's check runs. Only the word `allow`
+  approves automatically; anything else asks.
+- A worker can pass only a fixed list of fields when it delegates, and cannot give a sub-task
+  more freedom than it has.
+- Each window of the app may call only the commands it uses. The phone's page runs only its
+  own script (hashes in its content policy). A forgotten phone is disconnected at once, and
+  cannot photograph the screen unless that is switched on.
+- Automatic tool updates wait until a version has been the newest for two days.
+- The wake fix runs elevated only if the script still has the hash Switchyard wrote.
+- GitHub Actions are pinned to commits.
 ## 0.16.0
 
 Switchyard becomes the orchestrator for every agent on the computer: it shows what each one

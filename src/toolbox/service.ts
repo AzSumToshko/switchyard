@@ -16,6 +16,11 @@ export interface ToolboxHooks {
   /** Shows a notification on the computer and sends it to the phone. */
   notify(title: string, body: string): void;
   log(message: string): void;
+  /**
+   * Shows a file in Switchyard's own editor, at a line or as its changes. Answers false when the
+   * editor is not open or the file is not in a folder open in it.
+   */
+  showInEditor?(request: { path: string; line?: number; changes?: boolean; from: string; key: string; taskId?: string }): boolean;
 }
 
 /**
@@ -234,7 +239,7 @@ export class Toolbox {
   http = (caller: Caller, args: any) => httpRequest(caller, args, this.redact);
   screen = (caller: Caller, args: any) => screenCapture(caller, args, (taskId, path, caption) => this.attach(taskId, path, caption, undefined));
   clip = (args: any) => clipboard(args);
-  openFor = (caller: Caller, args: any) => openForUser(caller, args);
+  openFor = (caller: Caller, args: any) => openForUser(caller, args, this.hooks.showInEditor);
 
   notify(caller: Caller, args: { title: string; message?: string }): ToolResult {
     const title = String(args.title ?? "").trim().slice(0, 140);

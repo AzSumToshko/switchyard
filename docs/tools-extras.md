@@ -109,14 +109,19 @@ task has ended. Use `once: true` where that would cost too much.
 A webhook's secret is made by Switchyard and returned as `trigger.secret`. It stays the same when the
 schedule is saved again, whatever secret is sent; an empty one (`"secret": ""`) makes a new one.
 
+Like every route of the daemon, it needs the daemon's token (`x-switchyard-token`, from
+`~/.switchyard/daemon.json`), and the daemon listens only on 127.0.0.1: the callers are programs on
+this computer. Another computer (a homelab) cannot call it directly.
+
 ```sh
-curl -X POST --data '{"service":"shop"}' http://127.0.0.1:<port>/hooks/<schedule id>/<secret>
+curl -X POST -H "x-switchyard-token: <token>" --data '{"service":"shop"}' http://127.0.0.1:<port>/hooks/<schedule id>/<secret>
 ```
 
 | Answer | Meaning |
 | --- | --- |
 | `202 { "started": true, "task": "<id>" }` | the task was started |
 | `200 { "started": false, "reason": "…" }` | skipped, and why |
+| `401` | no token, or not the daemon's own |
 | `404` | no such address (a wrong id and a wrong secret look the same) |
 
 The address needs no other token, so treat it like a password. The port is in

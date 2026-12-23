@@ -1,0 +1,158 @@
+// The editor's side of the daemon: the folders that are open, their files, search, git, the
+// language servers, and what changes on disk. Everything under /ide/ comes here.
+//
+// Every route is for Switchyard's own programs only (src/peer.ts): these routes read and write
+// files wherever the person opened a folder, so the daemon's token alone, which an agent can
+// read, must not be enough to call them.
+import { existsSync } from "node:fs";
+import { Files } from "./files";
+import { Finder } from "./finder";
+import { Git } from "./git";
+import { ExtensionLanguages } from "./languages";
+import { LanguageServers } from "./lsp";
+import { Search } from "./search";
+import { Watcher } from "./watch";
+import { IdeError, Workspace } from "./workspace";
+
+export { IdeError } from "./workspace";
+
+export interface IdeRequest {
+  method: string;
+  /** The path after "/ide", starting with "/". */
+  path: string;
+  query: URLSearchParams;
+  body: any;
+}
+
+/** How long a request that waits for news (events, a language server's messages) may be held. The app gives up on a call after 30 seconds. */
+const MAX_WAIT_MS = 20_000;
+/** How many files one agent may put in front of the user in a minute. */
+const MAX_SHOWN_A_MINUTE = 6;
+
+export class IdeService {
+  readonly workspace: Workspace;
+  readonly files: Files;
+  readonly finder = new Finder();
+  readonly search: Search;
+  readonly git: Git;
+  readonly servers: LanguageServers;
+  readonly watcher = new Watcher();
+  readonly languages: ExtensionLanguages;
+
+  /** `projects` are the folders known from Settings, offered when a folder is to be opened. */
+  constructor(private readonly projects: () => { path: string; name: string }[] = () => [], options: { statePath?: string; extensionsDir?: string; ripgrep?: boolean } = {}) {
+    this.workspace = new Workspace(options.statePath);
+    this.files = new Files(this.workspace);
+    this.search = new Search(this.workspace, this.finder, options.ripgrep !== false);
+    this.git = new Git(this.workspace);
+    this.servers = new LanguageServers(this.workspace);
+    this.languages = new ExtensionLanguages(options.extensionsDir);
+    this.watcher.onChange = (root) => this.finder.changed(root);
+    this.watcher.sync(this.workspace.paths());
+  }
+
+  /** When each caller last had a file shown, so one agent cannot fill the editor with tabs. */
+  private shown = new Map<string, number[]>();
+
+  /**
+   * An agent asks to show the user a file in the editor (the open_for_user tool). Taken only when
+   * an editor is open to hear it and the file is inside a folder open in it; the caller then
+   * falls back to the editor installed on the computer. Nothing is read or returned: the agent
+   * learns only that the file was shown.
+   */
+  show(request: { path: string; line?: number; changes?: boolean; from: string; key: string; taskId?: string }): boolean {
+    if (!this.watcher.heard()) return false;
+    let at: { root: string; path: string };
+    try {
+      at = this.workspace.resolve(request.path);
+    } catch {
+      return false;
+    }
+    const now = Date.now();
+    const recent = (this.shown.get(request.key) ?? []).filter((time) => now - time < 60_000);
+    if (recent.length >= MAX_SHOWN_A_MINUTE) throw new IdeError("You have shown the user several files in the last minute. Tell them about the rest in your answer.", 429);
+    this.shown.set(request.key, [...recent, now]);
+    const line = Number.isInteger(request.line) && request.line! > 0 ? request.line : undefined;
+    this.watcher.announce({ type: "show", root: at.root, show: { path: at.path, ...(line ? { line } : {}), ...(request.changes ? { changes: true } : {}), from: request.from.slice(0, 120), ...(request.taskId ? { taskId: request.taskId } : {}), at: now } });
+    return true;
+  }
+
+  private view() {
+    const roots = this.workspace.list();
+    const open = new Set(roots.map((root) => root.path.toLowerCase()));
+    return {
+      roots,
+      recent: this.workspace.recentFolders().filter((path) => existsSync(path)).slice(0, 12),
+      projects: this.projects().filter((project) => !open.has(project.path.toLowerCase())),
+    };
+  }
+
+  private setRoots(paths: unknown) {
+    this.workspace.set(paths);
+    const roots = this.workspace.paths();
+    this.watcher.sync(roots);
+    this.finder.keep(roots);
+    this.servers.keep(roots);
+    return this.view();
+  }
+
+  /** Answers one request. A request that names nothing here is answered with 404. */
+  async handle({ method, path, query, body }: IdeRequest): Promise<unknown> {
+    const get = method === "GET";
+    const post = method === "POST";
+    const wait = () => Math.min(Math.max(Number(query.get("wait")) || 0, 0), MAX_WAIT_MS);
+
+    if (path === "/workspace" && get) return this.view();
+    if (path === "/workspace" && post) return this.setRoots(body.roots);
+    if (path === "/workspace/open" && post) return this.setRoots([...this.workspace.paths(), ...(Array.isArray(body.paths) ? body.paths : [body.path])]);
+    if (path === "/workspace/close" && post) {
+      const closing = this.workspace.root(body.path);
+      return this.setRoots(this.workspace.paths().filter((root) => root !== closing));
+    }
+    if (path === "/events" && get) return this.watcher.since(Number(query.get("after")) || 0, wait());
+
+    if (path === "/fs/list" && get) return this.files.list(query.get("path"));
+    if (path === "/fs/read" && get) return this.files.read(query.get("path"));
+    if (path === "/fs/write" && post) return this.files.write(body);
+    if (path === "/fs/create" && post) return this.files.create(body);
+    if (path === "/fs/rename" && post) return this.files.rename(body);
+    if (path === "/fs/copy" && post) return this.files.copy(body);
+    if (path === "/fs/delete" && post) return this.files.remove(body);
+
+    if (path === "/find" && get) return this.finder.find(this.workspace.paths(), query.get("q") ?? "", Math.min(Math.max(Number(query.get("limit")) || 60, 1), 200));
+    if (path === "/search" && post) return this.search.search(body);
+    if (path === "/replace" && post) return this.search.replace(body);
+
+    if (path === "/git/status" && get) return this.git.status(query.get("root"));
+    if (path === "/git/versions" && get) return this.git.versions(query.get("path"));
+    if (path === "/git/branches" && get) return this.git.branches(query.get("root"));
+    if (path === "/git/log" && get) return this.git.log(query.get("root"), Number(query.get("limit")) || 50);
+    if (path === "/git/stage" && post) return this.git.stage(body);
+    if (path === "/git/unstage" && post) return this.git.unstage(body);
+    if (path === "/git/stage-text" && post) return this.git.stageText(body);
+    if (path === "/git/blame" && post) return this.git.blame(body);
+    if (path === "/git/discard" && post) return this.git.discard(body);
+    if (path === "/git/commit" && post) return this.git.commit(body);
+    if (path === "/git/switch" && post) return this.git.switchTo(body);
+    if (path === "/git/sync" && post) return this.git.sync(body);
+
+    if (path === "/lsp/servers" && get) return this.servers.list(query.get("language") || undefined);
+    if (path === "/lsp/open" && post) return this.servers.open(body);
+    if (path === "/lsp/send" && post) return this.servers.send(body);
+    if (path === "/lsp/receive" && get) return this.servers.receive(query.get("id"), Number(query.get("after")) || 0, wait());
+    if (path === "/lsp/close" && post) return this.servers.close(body);
+
+    if (path === "/languages" && get) return this.languages.list();
+    if (path === "/languages/grammar" && get) {
+      const grammar = this.languages.grammar(query.get("name") ?? "");
+      if (!grammar) throw new IdeError("That grammar is not installed.", 404);
+      return grammar;
+    }
+    throw new IdeError("not found", 404);
+  }
+
+  stop(): void {
+    this.watcher.stop();
+    this.servers.stop();
+  }
+}

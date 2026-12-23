@@ -11,8 +11,19 @@ export interface LogEntry {
   /** Tool call id, so later status updates can rewrite the same entry. */
   toolId?: string;
   status?: string;
+  /**
+   * For a message the user did not write: what sent it. "check" is a failed check going back to
+   * the agent, "review" a reviewer's findings, "loop" the request to review again, "resume" the
+   * request to carry on after a limit.
+   */
+  from?: "check" | "review" | "loop" | "resume";
   /** For a command the agent runs: the whole command, so what a task is waiting on can be named. */
   detail?: string;
+  /** For a step: its kind as the agent names it ("read", "edit", "execute"), what it was called with (JSON), what came back, both cut short, and when it ended (src/toolstep.ts). */
+  kind?: string;
+  args?: string;
+  result?: string;
+  endedAt?: number;
 }
 
 export interface PendingPermission {
@@ -129,6 +140,13 @@ export interface Pipeline {
   reviewId?: string;
   /** Why the loop ended or what it is waiting for, in plain words. */
   note?: string;
+  /**
+   * For a conversation (the editor's chat): the loop starts again with every message the user
+   * sends, and a turn in which the agent changed no file is not reviewed.
+   */
+  everyTurn?: boolean;
+  /** How many file edits the agent has reported in this turn. */
+  edits?: number;
 }
 
 export interface FileChange {
@@ -187,7 +205,7 @@ export interface CreateTaskRequest {
   /** What the reviewer should look at most closely (with reviewOf). */
   note?: string;
   /** Build, then have this agent review, then send findings back, up to maxRounds times. */
-  pipeline?: { reviewer: string; maxRounds?: number };
+  pipeline?: { reviewer: string; maxRounds?: number; everyTurn?: boolean };
   compareId?: string;
   batchId?: string;
   /** Start no earlier than this time (ms since epoch). */

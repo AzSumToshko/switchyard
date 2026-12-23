@@ -20,7 +20,8 @@ Zed terminal tab: switchyard ui ------------------HTTP------^
   `resolveLaunch` (`src/config.ts`) starts the newest adapter copy it finds among Zed's
   (`%LOCALAPPDATA%\Zed\external_agents\registry`) and Switchyard's own
   (`~/.switchyard/adapters`, see `src/adapters.ts`), skipping copies marked broken, honouring
-  a rollback pin in `adapters/state.json`, and falling back to `npx`. An
+  a rollback pin in `adapters/state.json`. When there is no copy the task fails and says where
+  to install one; an adapter is never fetched as a task starts. An
   `agents.<id>.command` in the config always wins.
 - **Toolchain** (`src/toolchain.ts`): finds the agents' tools and adapters, checks for newer
   releases and applies updates when nothing is using the tool (state in
@@ -37,15 +38,21 @@ Zed terminal tab: switchyard ui ------------------HTTP------^
 `app/` is a small Tauri tray app on top of the daemon. It adds no orchestration logic of
 its own; every action goes through the daemon's local API.
 
-- **Usage gauge** (`app/ui/gauge.js`): an always-on-top strip with each agent's session
+- **Usage gauge** (`ui/src/windows/gauge`): an always-on-top strip with each agent's session
   and weekly usage and the number of working agents. Its position and whether it is shown
   are kept in `~/.switchyard/gauge.json`.
+- **Jarvis on the screen** (`ui/src/windows/jarvis`, `app/src/jarvis_window.rs`): off until
+  turned on (Settings > Voice, or the button in the sidebar's Jarvis box). A transparent,
+  always-on-top, unfocusable window with the picture of Jarvis and a bubble of what it heard
+  and says. Clicks go through it except on the places the page names as solid; the app checks
+  the mouse against them a few times a second. Its position and settings are kept in
+  `~/.switchyard/jarvis-window.json`.
 - **Tray icon**: left-click for the quick look (usage rings, running tasks, approve/cancel,
   a quick-task box); right-click for the menu.
 - **Main window**: the manager/worker graph, per-task detail (prompt, model, effort, mode,
   tool calls, files, context, cost, live activity), follow-ups, cancel, approvals, a
   new-task form, the usage page and the roster/routing settings.
-- **Terminal** (`app/src/terminal.rs`, `app/ui/terminal.html`): the one part of the app that
+- **Terminal** (`app/src/terminal.rs`, `ui/src/windows/terminal`): the one part of the app that
   runs programs itself rather than through the daemon, because it is interactive and belongs to
   the person at the screen. Each tab is a pseudo-terminal (the `portable-pty` crate; ConPTY on
   Windows) drawn with xterm.js in a window of its own. A separate window rather than a panel in
@@ -75,16 +82,23 @@ The installer, `app/target/release/bundle/nsis/Switchyard_<version>_x64-setup.ex
 self-contained: the PC it runs on needs neither bun nor this repository. It installs to
 `%LOCALAPPDATA%\Switchyard` (`Switchyard.exe` and the daemon, `switchyardd.exe`, which is
 also the CLI and the MCP server). Agent adapters come from Zed if it is installed or from
-Switchyard's own copies (installed with npm, which needs Node.js), and are otherwise fetched
-with `npx`. After installing on a new PC, open
+Switchyard's own copies (installed on the Versions page with npm, which needs Node.js). After
+installing on a new PC, open
 Settings > Health and copy the shown entry into Zed's `context_servers`.
 
 The interface follows a written set of layout rules (4px spacing grid, one gutter per
 surface, a five-step type ramp, fixed control heights); they are at the top of
-`app/ui/style.css` and new UI should stay inside them.
+`ui/src/styles/desktop.css` and new UI should stay inside them.
 
-Work on the UI in a browser without rebuilding: `bun dev/ui-dev.ts`, then open
-`http://localhost:47616/index.html` or `/popup.html` (`UI_PORT` picks another port, `DEMO=1`
+The interface itself is one React and TypeScript codebase in `ui/`, built by bun
+(`ui/build.ts`) into `ui/dist/desktop`, which the app shows, and `ui/dist/phone/index.html`,
+which the daemon serves to phones. Each window is a page of its own (`ui/desktop/*.html`);
+each is granted only the commands it uses (`app/build.rs`, `app/capabilities`). The interface
+typechecks against the daemon's own types, so a change to what the daemon answers shows up as
+a type error in the page that reads it. `ui/README.md` has the conventions.
+
+Work on the UI in a browser without rebuilding the app: `bun dev/ui-dev.ts`, then open
+`http://127.0.0.1:47616/index.html` or `/popup.html` (`PORT` picks another port, `DEMO=1`
 shows made-up data).
 
 The app starts the daemon installed beside it. Run from the build folder instead, it
@@ -94,8 +108,9 @@ falls back to this repository's source under bun (override with `SWITCHYARD_CLI`
 
 `src/remote.ts` serves a second, much smaller interface on the computer's Tailscale address
 only. A phone is paired once with a ten-minute, single-use code and then recognised by a
-cookie; only a hash of it is stored. The page (`app/mobile/mobile.html.txt`) is compiled into
-the daemon, so it always matches the daemon's version.
+cookie; only a hash of it is stored. The page (`ui/src/phone`, built into the single file `ui/dist/phone/index.html`) is compiled
+into the daemon, so it always matches the daemon's version. It is sent with a content policy
+that names its own script and style by their hashes, so nothing else can run in it.
 
 The Android app in `mobile/` is a plain Activity with a WebView, no libraries. It asks for
 the computer's address on first start (or takes it from a `switchyard://connect` link on the
@@ -132,12 +147,22 @@ microphone -> speech service (Python) --JSON lines--> daemon (src/jarvis.ts) --c
   process is kept open between commands (`src/jarvis-brain.ts`) and replaced when the five minutes
   of conversation it remembers are over; when it fails, one is started for the command. The
   answer is what to say and at most one action, which the daemon carries out through its own
-  local API with its own token. Stopping and sleeping wait for a yes. Endpoints that this
+  local API with its own token. Stopping and sleeping wait for a yes, and so does
+  setting an agent to work unless `confirm_tasks` is off. Endpoints that this
   version does not have (`/live/stop`, `/power/sleep`) are answered with "not available".
 - **Installing** (`POST /voice/install`): the service's files are compiled into the daemon and
   written to `~/.switchyard/voice/app`; uv makes the environment from the bundled lock file
   (adding the CUDA libraries when the card's own cannot be found), then the model and voices
   are downloaded. The running service works offline (`HF_HUB_OFFLINE=1`).
+- **The picture of Jarvis** (`ui/src/components/jarvis-avatar`): `state.ts` turns `GET /voice`
+  into one of twelve states (offline, starting, sleeping, woken, listening, thinking, speaking,
+  confirm, acting, done, error, muted); `renderer.ts` draws it with WebGL 2 and two small
+  shaders, at most 20 pictures a second while it sleeps, none while muted, off or hidden, and
+  60 while something happens. Without a graphics card, or with reduced motion, a flat SVG
+  (`FlatJarvis.tsx`) is shown. The daemon adds `rev` and `signals` to the status
+  (`src/jarvis-signals.ts`), and `GET /voice?since=<rev>` waits for the next change. The
+  speech service reports how loud each sentence is (`loudness`, a digit every 50 ms) just before
+  it plays, and the mouth follows it; when the user stops Jarvis, it closes at once.
 - **API**: `GET /voice`, `GET /voice/mics`, `POST /voice/{enable,disable,mute,unmute,stop,say,install,ptt,confirm,command}`;
   memory, reminders and the owner's voice have their own, listed in [jarvis.md](jarvis.md) with
   the settings and events.
@@ -228,7 +253,31 @@ go, and a restarted daemon picks up where the last one stopped.
   open questions), `GET /tools/frame?key=` (what a browser shows now), `POST /tools/browser/stop
   {key}`, `/tools/serve/stop {id}`, `/tools/asks/answer {id, answer}`; `GET /tools/setup`,
   `POST /tools/setup/install|remove {targets}`; `GET /tools/playwright`. A scoped token reaches
-  `/tools/call/*` only.
+  `/tools/call/*` only. Installing, removing and answering a question are done for the desktop
+  app alone (`ownerOnly` in `src/peer.ts`), whoever holds the token.
+
+## Editor
+
+The Code page is an editor for the folders you open: a file tree, tabs and split panes, search
+across files, git, and language servers. [editor.md](editor.md) is its own page: how it is built,
+what comes from Zed and what is not there yet. In short:
+
+- **The daemon does everything that touches the disk or runs a program** (`src/ide/`, routes
+  under `/ide/`): listing, reading and writing files, watching for changes, finding and searching,
+  git, and starting language servers and passing their messages along. Every path is made into
+  the file system's own spelling and must lie inside a folder that is open in the editor; the
+  open folders are kept in `~/.switchyard/ide.json`.
+- **The page draws and edits** (`ui/src/desktop/code/`): CodeMirror 6 for the text, tree-sitter
+  compiled to WebAssembly for the syntax tree, and Zed's own queries, themes, icons and keymap
+  (`ui/zed/`) on top.
+- **There is no socket between them.** The daemon answers plain requests, so what arrives on its
+  own (a file changed on disk, a language server's message) is fetched by a request that waits up
+  to 20 seconds for something to give back (`GET /ide/events`, `GET /ide/lsp/receive`).
+- **Agents and the editor share the folders.** A file an agent changes is reloaded in the editor
+  when it has no unsaved edits, and marked as changed on disk when it has; a save is refused
+  when the file is no longer what was opened, and the editor offers to compare.
+- **For the desktop app only.** Every `/ide/` route, reading included, is refused to a program
+  that only holds the token (see Security).
 
 ## Routing
 
@@ -245,20 +294,31 @@ Restart the daemon after editing the config: `switchyard shutdown`.
 
 ## Security
 
-- The daemon listens on `127.0.0.1` only. Every call needs a token that is created at each
-  start and stored in `~/.switchyard/daemon.json`; the desktop app never exposes it to its
-  own web content.
+- The daemon listens on `127.0.0.1` only, and answers only requests addressed to that
+  address. Every call needs a token that is created at each start and stored in
+  `~/.switchyard/daemon.json`; the desktop app never exposes it to its own web content.
+- The token is not enough for what keeps agents in check. Changing the settings, answering or
+  switching off an agent's permission requests, applying or committing its work, pairing a
+  phone, installing tools, power and voice are done only for the desktop app and the daemon
+  itself: the daemon looks up the process behind the connection and checks its executable
+  (`src/peer.ts`). The command line and the MCP server keep everything else. This stops an
+  agent that reads the token and calls the API; it does not separate agents from your Windows
+  account. [security-audit.md](security-audit.md) lists what was checked, fixed and left open.
+- A worker's own token reaches only its own tasks, and what it may send when it delegates is
+  a fixed list of fields: it cannot give a sub-task more freedom than it has itself.
 - Agents run with the permissions of their own configuration. With "ask" set for an agent,
-  its permission requests wait for you in the app; with "allow" they are approved
-  automatically.
+  its permission requests wait for you in the app, and so does the project's check before it
+  runs; only "allow" approves them automatically.
 - The terminal window runs the agents' own tools and a shell with your permissions, as any
   terminal would. The app's web content can only name one of those tools and a folder; the
   executable is chosen by the app.
 - The usage numbers are read with each tool's stored sign-in, from endpoints those tools
   use themselves. These are not public interfaces and can stop working after an update;
   when that happens the app says so instead of showing old numbers as current.
-- Jarvis sends only the words said after its name to Claude, and, with the online voice
-  chosen, the reply's text to Microsoft. The microphone's audio is never written to disk, and
+- Jarvis sends the words said after its name to Claude, with a short summary of what is
+  running (titles, project names, limits), and, with the online voice chosen, the reply's text
+  to Microsoft. A spoken command that starts or messages a task, stops one or puts the computer
+  to sleep is carried out only after a spoken yes to a question Jarvis words itself. The microphone's audio is never written to disk, and
   muting closes the microphone.
 - To report a problem privately, open a security advisory on the repository.
 - Coordination hooks run in the agents' own processes with your permissions. The hook command
@@ -285,7 +345,9 @@ Restart the daemon after editing the config: `switchyard shutdown`.
   The page script and axe-core (MPL-2.0, unchanged, inside the executable) run in the page; no
   page content is sent anywhere but back to the agent that asked.
 - The phone page is served on the Tailscale address only, so it is reachable from your own
-  devices and no others. Pairing codes are single-use, expire after ten minutes and are
+  devices and no others. A paired phone can do what the desktop app can, in any project the
+  computer knows; the folder list is a convenience, not a boundary. A picture of the screen is
+  given only while that is switched on, and a forgotten phone is disconnected at once. Pairing codes are single-use, expire after ten minutes and are
   withdrawn after five wrong guesses.
 - The wake relay (`tools/wake-relay`) listens only on its machine's Tailscale address, and the
   installer stops when there is none. It wakes only the MAC addresses it was installed with, only
@@ -295,7 +357,18 @@ Restart the daemon after editing the config: `switchyard shutdown`.
   only), is never shown by the desktop page, and is given to paired phones only. The worst a stolen
   secret allows is waking the computer. Allowing the network adapter to wake the computer needs an
   administrator; Switchyard writes the script (`~/.switchyard/wake-fix.ps1`) and Windows asks before
-  it runs.
+  it runs; the elevated PowerShell runs it only if it still has the hash Switchyard wrote.
 - Updates for the desktop app are verified against the project's key before they are
   installed. Android accepts a newer app only when it is signed with the key the installed
   one was signed with.
+- The editor's routes (`/ide/*`) read and write your files, so they are for the desktop app
+  alone, reading included: an agent that holds the token cannot use them to read a folder it was
+  not started in. They reach only the folders open in the editor, links and `..` followed first,
+  and never a path on another computer. The app proves itself once per daemon
+  (`POST /owner/session`, answered only to the app's own executable) and shows that proof with
+  each request, because looking up the calling process for each of the editor's many requests
+  is slow; the proof stays in the app's Rust side, like the token. Language servers are started
+  by the daemon from Zed's installation or the `PATH`, never downloaded; some of them
+  (rust-analyzer, with a project's build scripts and macros) run code from the project they are
+  pointed at, as they do in any editor, and there is no question about trusting a folder yet.
+  What a server sends for a hover is reduced to plain tags with no attributes before it is shown.

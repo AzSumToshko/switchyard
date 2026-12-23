@@ -1,0 +1,158 @@
+/* The phone page. Moved as it was from app/mobile/mobile.html.txt. */
+/* One spacing scale (4, 8, 12, 16, 24), one radius for cards (16) and controls (12), four type
+   sizes (12 meta, 14 secondary, 16 body, 20 title). Every control is at least 48 high. */
+:root{--bg:#f4f4f5;--card:#fff;--line:#e2e2e7;--text:#18181b;--muted:#5d5d67;--faint:#8b8b96;--ok:#177a41;--bad:#c9323e;--warn:#9a6400;--warnbg:#fff6dd;--ink:#18181b;--on:#fff;--track:#e2e2e7;--press:#ececee;--claude:#c96442}
+@media(prefers-color-scheme:dark){:root{--bg:#0e0e10;--card:#18181b;--line:#2a2a31;--text:#ececef;--muted:#a3a3ad;--faint:#74747f;--ok:#4cb873;--bad:#ea6b74;--warn:#dcab4c;--warnbg:#2b2414;--ink:#ececef;--on:#141416;--track:#2c2c33;--press:#222226;--claude:#d97757}}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{height:100%;margin:0}
+body{background:var(--bg);color:var(--text);font:16px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;display:flex;flex-direction:column;overscroll-behavior-y:none}
+header{display:flex;align-items:center;gap:12px;padding:calc(env(safe-area-inset-top) + 12px) 16px 8px}
+header h1{font-size:20px;line-height:28px;margin:0;flex:1;min-width:0}
+.pill{font-size:12px;line-height:16px;padding:4px 10px;border-radius:12px;background:var(--card);border:1px solid var(--line);color:var(--muted);white-space:nowrap}
+.pill.off{color:var(--bad);border-color:var(--bad)}
+main{flex:1;overflow-y:auto;padding:4px 16px 24px;-webkit-overflow-scrolling:touch}
+nav{display:flex;background:var(--card);border-top:1px solid var(--line);padding-bottom:env(safe-area-inset-bottom)}
+nav button{flex:1;min-height:56px;border:0;background:none;color:var(--faint);font:inherit;font-size:12px;line-height:16px;padding:8px 0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;position:relative}
+nav button.on{color:var(--text);font-weight:600}
+nav svg{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+nav .badge{position:absolute;top:6px;left:calc(50% + 6px);min-width:18px;height:18px;border-radius:9px;background:var(--warn);color:#000;font-size:11px;font-weight:700;line-height:18px;padding:0 5px}
+h2{font-size:12px;line-height:16px;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.06em;margin:24px 4px 8px}
+h2:first-child{margin-top:8px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:12px 16px;margin-bottom:8px;min-height:64px;display:flex;flex-direction:column;justify-content:center}
+.card.tap:active{background:var(--press)}
+.card.attn{border-color:var(--warn);background:var(--warnbg)}
+.row{display:flex;align-items:center;gap:12px}
+.grow{flex:1;min-width:0}
+.t{font-weight:600;line-height:22px;overflow-wrap:anywhere}
+.m{color:var(--muted);font-size:14px;line-height:20px;overflow-wrap:anywhere}
+.one{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dot{width:10px;height:10px;border-radius:50%;background:var(--faint);flex:none}
+/* The same meanings as on the computer: ink is in progress, green is finished well, amber needs you, red failed. */
+.dot.working{background:var(--text)}.dot.asking,.dot.stalled,.dot.limited{background:var(--warn)}.dot.failed{background:var(--bad)}.dot.done{background:var(--ok)}
+.who{flex:none;width:36px;height:36px;border-radius:10px;background:var(--press);display:flex;align-items:center;justify-content:center;color:var(--text)}
+.who svg{width:20px;height:20px;fill:currentColor}
+.who.claude{color:var(--claude)}
+.who.line svg{fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+.btns{display:flex;gap:8px;margin-top:12px}
+button.b{flex:1;font:inherit;font-weight:600;min-height:48px;border-radius:12px;border:1px solid var(--line);background:var(--card);color:var(--text);padding:0 12px}
+button.b:active{background:var(--press)}
+button.go{background:var(--ink);color:var(--on);border-color:var(--ink)}
+button.no{color:var(--bad)}
+button.b:disabled{opacity:.5}
+textarea,select,input{width:100%;font:inherit;color:var(--text);background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px 14px;min-height:48px}
+textarea{min-height:128px;resize:vertical}
+label{display:block;font-size:14px;line-height:20px;color:var(--muted);margin:16px 4px 8px}
+.chips{display:flex;flex-wrap:wrap;gap:8px}
+.chip{min-height:44px;border:1px solid var(--line);background:var(--card);color:var(--text);border-radius:22px;padding:0 16px;font:inherit;font-size:14px;display:inline-flex;align-items:center;gap:8px}
+.chip.on{background:var(--ink);color:var(--on);border-color:var(--ink)}
+.chip svg{width:16px;height:16px;fill:currentColor}
+.bar{height:8px;border-radius:4px;background:var(--track);overflow:hidden;margin-top:8px}
+.bar i{display:block;height:100%;background:var(--muted);border-radius:4px}
+.bar.warn i{background:var(--warn)}.bar.bad i{background:var(--bad)}
+.empty{color:var(--muted);text-align:center;padding:48px 16px}
+.tag{font-size:12px;line-height:16px;border:1px solid var(--line);border-radius:6px;padding:1px 6px;color:var(--muted);flex:none}
+.warn{color:var(--warn)}.bad{color:var(--bad)}.okc{color:var(--ok)}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;font:14px/1.5 ui-monospace,Consolas,monospace;margin:0}
+pre.clip{max-height:126px;overflow:hidden;-webkit-mask-image:linear-gradient(#000 60%,transparent)}
+.more{border:0;background:none;color:var(--muted);font:inherit;font-size:14px;min-height:44px;padding:0 4px;text-decoration:underline}
+.sheet{position:fixed;inset:0;background:var(--bg);display:flex;flex-direction:column;z-index:5}
+.sheet header{border-bottom:1px solid var(--line);padding-bottom:12px}
+.back{border:0;background:none;color:var(--text);font:inherit;min-width:48px;min-height:48px;margin:-10px 0 -10px -12px;font-size:24px;line-height:1}
+.line{font-size:14px;line-height:20px;color:var(--muted);padding:8px 0;border-top:1px solid var(--line)}
+.line:first-child{border-top:0;padding-top:0}.line:last-child{padding-bottom:0}
+.line b{color:var(--text);font-weight:600}
+.fact{display:flex;gap:12px;padding:10px 0;border-top:1px solid var(--line);font-size:14px;line-height:20px}
+.fact:first-child{border-top:0}.fact span:first-child{color:var(--muted);flex:none;width:96px}
+.fact span:last-child{overflow-wrap:anywhere;min-width:0}
+.toast{position:fixed;left:16px;right:16px;bottom:calc(env(safe-area-inset-bottom) + 76px);background:var(--ink);color:var(--on);padding:12px 16px;border-radius:12px;font-size:14px;z-index:9;text-align:center}
+/* the map: a project, the agents on it, and the agents those started, joined by lines */
+.proj{display:flex;align-items:center;gap:12px;padding:12px 16px;border:1.5px solid var(--faint);border-radius:28px;background:var(--card);margin:24px 0 0}
+.proj:first-child{margin-top:8px}
+.proj svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.proj.attn{border-color:var(--warn)}
+.proj .dots{flex:none;width:48px;height:48px;margin:-8px -12px -8px 0;border:0;background:none;color:var(--muted);display:flex;align-items:center;justify-content:center}
+.proj .dots svg{stroke-width:2.6}
+.tree{margin-left:24px}
+.tree .node{position:relative;padding:8px 0 0 20px}
+.tree .node::before{content:"";position:absolute;left:0;top:0;width:20px;height:40px;border-left:1.5px solid var(--line);border-bottom:1.5px solid var(--line);border-bottom-left-radius:12px}
+.tree .node::after{content:"";position:absolute;left:0;top:0;bottom:0;border-left:1.5px solid var(--line)}
+.tree .node:last-child::after{display:none}
+.tree .node .card{margin-bottom:0}
+.tree .node.live::before{border-bottom-style:dashed}
+.tree .tree{margin-left:28px}
+.card.map{min-height:56px;padding:10px 12px}
+.card.ghost{background:none;border-style:dashed}
+.card.ghost .t{font-weight:500;color:var(--muted)}
+.card.past{opacity:.6}
+.meta{display:flex;flex-wrap:wrap;gap:4px 12px;font-size:12px;line-height:16px;color:var(--faint);margin-top:2px}
+.meta .bell{display:inline-flex;align-items:center;gap:4px}
+.meta svg{width:12px;height:12px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.limits{display:flex;gap:16px;padding:4px 4px 0}
+.limit{flex:1;display:flex;align-items:center;gap:8px;font-size:12px;line-height:16px;color:var(--muted);min-height:44px}
+.limit .who{width:24px;height:24px;border-radius:8px}.limit .who svg{width:14px;height:14px}
+.limit .bar{margin-top:0;height:6px}
+.seg.back-to{margin-top:-4px}.seg.back-to .chip{flex:1;justify-content:center}
+.menu{gap:8px}.menu .t{margin-bottom:8px}.menu .b{flex:none}
+button.quiet{border-color:transparent;background:none;color:var(--muted)}
+.pull{position:fixed;left:50%;transform:translateX(-50%);top:calc(env(safe-area-inset-top) + 60px);z-index:4;font-size:12px;line-height:16px;color:var(--muted);background:var(--card);border:1px solid var(--line);border-radius:14px;padding:6px 12px;white-space:nowrap;pointer-events:none}
+/* what can be done about the item on a page stays in reach at the bottom, whatever the length of the page */
+.act{display:flex;gap:8px;padding:12px 16px calc(env(safe-area-inset-bottom) + 12px);border-top:1px solid var(--line);background:var(--card)}
+.act:empty{display:none}
+.ask{position:fixed;inset:0;z-index:8;background:rgba(0,0,0,.5);display:flex;align-items:flex-end;padding:16px 16px calc(env(safe-area-inset-bottom) + 16px)}
+.ask .card{width:100%;margin:0;padding:20px 16px 16px}
+.ask .t{font-weight:500;line-height:22px}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+.seg{flex-wrap:nowrap;overflow-x:auto;margin:8px 0 12px}
+.seg .chip{flex:none}
+.step{display:flex;gap:12px;align-items:center;min-height:48px;padding:6px 0;border-top:1px solid var(--line)}
+.step:first-child{border-top:0}
+.step.top{align-items:flex-start;padding:12px 0}
+.chat{display:flex;flex-direction:column;gap:8px}
+.msg{max-width:88%;padding:10px 12px;border-radius:14px;font-size:15px;line-height:1.45;overflow-wrap:anywhere;white-space:pre-wrap}
+.msg.user{align-self:flex-end;background:var(--ink);color:var(--on);border-bottom-right-radius:4px}
+.msg.text{align-self:flex-start;background:var(--card);border:1px solid var(--line);border-bottom-left-radius:4px}
+.msg.tool,.msg.info{align-self:stretch;max-width:none;padding:0 4px;font-size:13px;line-height:20px;color:var(--faint);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.msg.error{align-self:stretch;max-width:none;padding:0 4px;font-size:14px;color:var(--bad)}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:4px}
+.grid .b{min-width:0;font-size:15px}
+.pics{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+/* a finished task's report (src/report.ts) */
+.report .head{font-weight:600;line-height:22px}
+.report .text{margin-top:8px;font-size:15px;line-height:1.45;white-space:pre-wrap;overflow-wrap:anywhere}
+.report .sub{margin-top:12px;font-size:14px;line-height:20px;font-weight:600}
+.report .try{margin:4px 0 0;padding-left:20px;font-size:14px;line-height:20px;color:var(--muted)}
+.report .pics{margin-top:12px}
+.pic{border:1px solid var(--line);border-radius:12px;overflow:hidden;background:var(--card);padding:0;display:flex;flex-direction:column;text-align:left;font:inherit;color:inherit}
+.pic img{width:100%;aspect-ratio:4/3;object-fit:cover;object-position:top;display:block;background:var(--press)}
+.pic span{font-size:12px;line-height:16px;color:var(--muted);padding:6px 8px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.viewer{position:fixed;inset:0;z-index:7;background:#000;display:flex;flex-direction:column}
+.viewer .scroll{flex:1;overflow:auto;display:flex;align-items:center;justify-content:center}
+.viewer img{max-width:100%;max-height:100%;display:block}
+.viewer img.full{max-width:none;max-height:none}
+.viewer .foot{display:flex;gap:8px;align-items:center;padding:12px 16px calc(env(safe-area-inset-bottom) + 12px);color:#ddd;font-size:14px;line-height:20px}
+.viewer .foot .b{flex:none;background:#1c1c1f;color:#fff;border-color:#3a3a40}
+.toggle{display:flex;align-items:center;gap:12px;min-height:56px;padding:4px 0;border-top:1px solid var(--line)}
+.toggle:first-child{border-top:0}
+.switch{flex:none;width:52px;height:32px;border-radius:16px;background:var(--track);border:0;position:relative;padding:0}
+.switch::after{content:"";position:absolute;top:4px;left:4px;width:24px;height:24px;border-radius:12px;background:var(--card);transition:left .15s}
+.switch.on{background:var(--ink)}.switch.on::after{left:24px;background:var(--on)}
+.diff{font:12px/18px ui-monospace,Consolas,monospace;white-space:pre;overflow-x:auto;margin:0 -16px;padding:0 16px}
+.diff div{padding:0 6px;min-height:18px;width:max-content;min-width:100%}
+.diff .add{background:rgba(23,122,65,.15);color:var(--ok)}
+.diff .del{background:rgba(201,50,62,.13);color:var(--bad)}
+.diff .hunk{color:var(--faint)}
+.diff .file{font-weight:700;color:var(--text);padding-top:12px}
+.opts{display:flex;flex-direction:column;gap:8px;margin-top:12px}
+.opts .b{flex:none}
+.folder{display:flex;align-items:center;gap:12px;min-height:56px;border-top:1px solid var(--line);padding:4px 0}
+.folder:first-child{border-top:0}
+.folder svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;flex:none;color:var(--muted)}
+pre.detail{background:var(--press);border-radius:8px;padding:8px 10px;margin-top:8px;font-size:13px;max-height:200px;overflow:auto}
+.step .num{flex:none;width:24px;height:24px;border-radius:12px;background:var(--line);color:var(--text);font-size:12px;font-weight:600;display:flex;align-items:center;justify-content:center;margin-top:2px}
+/* what an agent waits on: the kind, what it is, how long, and the whole command */
+.wait .tag{margin-top:3px;width:76px;box-sizing:border-box;text-align:center}
+.wait .btns{margin-top:8px}.wait .b{flex:none;min-width:144px}
+
+/* Part G (the React port): the root element holds the page and takes no part in its layout, so
+   header, main and nav stay laid out by the body as before. */
+#root{display:contents}

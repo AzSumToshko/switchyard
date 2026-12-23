@@ -18,7 +18,7 @@ async function refused(call: Promise<unknown>, words: RegExp) {
   const said = await call.then((value) => `it did not fail: ${JSON.stringify(value)}`, (err) => (err as Error).message);
   expect(said).toMatch(words);
 }
-const config: VoiceConfig = { enabled: true, wake_word: "jarvis", model: "large-v3-turbo", device: "auto", mic: "default", languages: ["bg", "en"], tts: "piper", voice_bg: "", voice_en: "", brain_model: "haiku", followup_seconds: 6 };
+const config: VoiceConfig = { enabled: true, wake_word: "jarvis", model: "large-v3-turbo", device: "auto", mic: "default", languages: ["bg", "en"], tts: "piper", voice_bg: "", voice_en: "", brain_model: "haiku", followup_seconds: 6, confirm_tasks: true };
 const caller: Caller = { key: "task-1", label: "A task", roots: [] };
 const other: Caller = { key: "task-2", label: "Another", roots: [] };
 const spawner: Spawner = (onLine) => {

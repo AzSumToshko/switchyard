@@ -1,6 +1,12 @@
 {
   "identifier": "default",
-  "description": "Main window and tray popup: events for state broadcasts, the folder picker, and notifications",
-  "windows": ["main", "popup"],
-  "permissions": ["core:default", "dialog:allow-open", "notification:default"]
+  "description": "The main window: state broadcasts, the folder picker, notifications, and the commands its pages use. It opens tabs in the terminal window but never reads or writes one; the shells docked in its Code page are its own (app/src/terminal.rs checks which window a tab belongs to).",
+  "windows": ["main"],
+  "permissions": [
+    "core:default", "dialog:allow-open", "notification:default",
+    "allow-api", "allow-open-main", "allow-autostart-get", "allow-autostart-set", "allow-open-folder", "allow-open-in-editor",
+    "allow-update-check", "allow-update-install", "allow-gauge-get", "allow-gauge-set", "allow-jarvis-window-get", "allow-jarvis-window-set",
+    "allow-terminal-resume", "allow-terminal-shell", "allow-terminal-external", "allow-terminal-tools",
+    "allow-terminal-dock", "allow-terminal-write", "allow-terminal-resize", "allow-terminal-close", "allow-terminal-list", "allow-terminal-snapshot"
+  ]
 }

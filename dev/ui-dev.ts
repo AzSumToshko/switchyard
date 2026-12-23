@@ -1,29 +1,91 @@
-// Serves the app's UI in a normal browser, with /api forwarded to the daemon.
-// Lets the UI be checked without rebuilding the desktop app.
-// Usage: bun dev/ui-dev.ts   then open http://localhost:47616/index.html or /popup.html (PORT=<n> for another port)
+// Serves the desktop interface in a normal browser, with /api forwarded to the daemon.
+// Lets the interface be worked on without rebuilding the desktop app.
+// Usage: bun dev/ui-dev.ts   then open http://127.0.0.1:47616/index.html or /popup.html (PORT=<n> for another port)
+// Jarvis in every state: DEMO=1, then /jarvis-states.html, or /index.html?jarvis=cycle
 // With DEMO=1 the work shown is made up (dev/demo.ts) and nothing can be changed, which is how
 // the screenshots in the README are taken.
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
+//
+// The interface is built from ui/src into a folder of this server's own, and built again when a
+// page is asked for after a source file changed: edit, then reload.
+//
+// This server adds the daemon's token to what it forwards, so it answers only the browser tab
+// that has it open: a request that names another host (a DNS name pointed at 127.0.0.1) or that
+// another site's page sent is refused.
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, normalize, sep } from "node:path";
 import { DAEMON_INFO_PATH } from "../src/config";
 import { connect } from "../src/client";
 import { scanLive } from "../src/live";
-import { demoCoord, demoCoordSetup, demoState, demoTaskApi, demoToolchain, demoVoice } from "./demo";
+import { build } from "../ui/build";
+import { demoCoord, demoCoordSetup, demoJarvis, DEMO_JARVIS, demoState, demoTaskApi, demoToolchain, demoVoice } from "./demo";
+import { demoDigest, demoEditor, demoInsights, demoStats } from "./demo-pages";
 
 const demo = process.env.DEMO === "1";
+const port = Number(process.env.PORT || process.env.UI_PORT) || 47616;
 
 await connect(); // make sure the daemon is up
-const ui = join(import.meta.dir, "..", "app", "ui");
+
+const source = join(import.meta.dir, "..", "ui");
+const out = join(tmpdir(), `switchyard-ui-dev-${port}`);
+/** The newest change under ui/ that a build would pick up. */
+function newest(dir: string): number {
+  let latest = 0;
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    if (entry.name === "dist" || entry.name === "node_modules") continue;
+    const path = join(dir, entry.name);
+    latest = Math.max(latest, entry.isDirectory() ? newest(path) : statSync(path).mtimeMs);
+  }
+  return latest;
+}
+let builtAt = 0;
+let building: Promise<unknown> | null = null;
+let buildError = "";
+async function fresh(): Promise<void> {
+  const changed = newest(source);
+  if (changed <= builtAt) return;
+  building ??= build({ dev: true, out }).then(() => { buildError = ""; }, (err) => { buildError = String(err?.message ?? err); }).finally(() => { builtAt = changed; building = null; });
+  await building;
+}
+await fresh();
+const root = join(out, "desktop");
+
+/** Whether the request came from this server's own page, typed into the address bar included. */
+function own(req: Request): boolean {
+  const host = req.headers.get("host");
+  if (host !== `127.0.0.1:${port}` && host !== `localhost:${port}`) return false;
+  const origin = req.headers.get("origin");
+  if (origin && origin !== `http://${host}`) return false;
+  const site = req.headers.get("sec-fetch-site");
+  return !site || site === "same-origin" || site === "none";
+}
+
+/** The content security policy of the app's windows (app/tauri.conf.json). */
+function appPolicy(): string {
+  const conf = JSON.parse(readFileSync(join(import.meta.dir, "..", "app", "tauri.conf.json"), "utf8")) as { app: { security: { csp: string } } };
+  return conf.app.security.csp;
+}
 
 const server = Bun.serve({
   hostname: "127.0.0.1",
-  port: Number(process.env.PORT || process.env.UI_PORT) || 47616,
+  port,
+  // The editor waits up to twenty seconds on a call for news of changed files; the default of ten would cut it off.
+  idleTimeout: 60,
   async fetch(req) {
     const url = new URL(req.url);
+    if (!own(req)) return new Response("refused", { status: 403 });
     // Jarvis in the middle of a question, so its block and settings can be looked at (VOICE=off hides it).
+    // A page opened with ?jarvis=thinking (any state of dev/demo.ts's DEMO_JARVIS, or "cycle") gets that state;
+    // /jarvis-states.html shows all of them side by side, as the window on the screen draws them.
+    const from = req.headers.get("referer");
+    const jarvis = demo && url.pathname === "/api/voice" && from ? new URL(from).searchParams.get("jarvis") : null;
+    if (jarvis) return Response.json(demoJarvis(jarvis));
+    if (demo && url.pathname === "/jarvis-states.html") return new Response(
+      `<!doctype html><meta charset="utf-8"><title>Jarvis, every state</title><style>body{margin:0;background:#1b2130;color:#dfe4f0;font:14px "Segoe UI",sans-serif;display:grid;grid-template-columns:repeat(3,400px);gap:8px 20px;padding:8px}figure{margin:0;text-align:center}iframe{border:0;width:400px;height:440px}</style>${DEMO_JARVIS.map((state) => `<figure><iframe src="/jarvis.html?jarvis=${state}&rest=stay"></iframe><figcaption>${state}</figcaption></figure>`).join("")}<figure><iframe src="/jarvis.html?jarvis=sleeping"></iframe><figcaption>quiet for a while: a dot</figcaption></figure>`,
+      { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } });
     if (demo && url.pathname === "/api/voice") return Response.json(demoVoice(process.env.VOICE));
     if (demo && url.pathname === "/api/toolchain") return Response.json(demoToolchain());
-    // Tools for agents (app/ui/tools.js): two programs to register with, a browser and a server running, one question.
+    // Tools for agents (ui/src/desktop/settings/tools.tsx): two programs to register with, a browser and a server running, one question.
     if (demo && url.pathname === "/api/tools/setup") return Response.json([
       { id: "claude", label: "Claude Code", path: "C:\\Users\\you\\.claude.json", present: true, installed: true, current: true, playwright: "playwright", playwrightHint: "claude mcp remove playwright --scope user", entry: "" },
       { id: "codex", label: "Codex", path: "C:\\Users\\you\\.codex\\config.toml", present: true, installed: false, current: false, entry: "" },
@@ -37,12 +99,20 @@ const server = Bun.serve({
     if (demo && url.pathname === "/api/tools/playwright") return Response.json((await import("../src/toolbox/install")).PLAYWRIGHT_MAP);
     if (demo && url.pathname === "/api/coord") return Response.json(demoCoord());
     if (demo && url.pathname === "/api/coord/setup" && req.method === "GET") return Response.json(demoCoordSetup());
+    // The pages that read their own figures (dev/demo-pages.ts).
+    if (demo && url.pathname === "/api/insights") return Response.json(demoInsights());
+    if (demo && url.pathname === "/api/stats") return Response.json(demoStats());
+    if (demo && url.pathname === "/api/digest") return Response.json(demoDigest(url.searchParams.get("date")));
+    // News of changed files is asked for again as soon as it is answered: there is none, slowly.
+    if (demo && url.pathname === "/api/ide/events") return Bun.sleep(15_000).then(() => Response.json({ next: 0, events: [] }));
+    const editor = demo ? demoEditor(url.pathname) : undefined;
+    if (editor !== undefined) return Response.json(editor);
     // A made-up task's details and report (dev/demo.ts).
     const made = demo ? demoTaskApi(url.pathname, url.searchParams) : undefined;
     if (made !== undefined) return Response.json(made);
     if (demo && url.pathname.startsWith("/api/") && url.pathname !== "/api/state") {
       // Nothing real is shown or touched: no history, no schedules, and every action is a no-op.
-      return Response.json(url.pathname === "/api/digest" ? { date: url.searchParams.get("date"), projects: [], sessions: [], totals: { sessions: 0, tasks: 0, commits: 0, tokens: 0 } } : req.method === "POST" ? { ok: true } : []);
+      return Response.json(req.method === "POST" ? { ok: true } : []);
     }
     if (url.pathname.startsWith("/api/")) {
       const info = JSON.parse(readFileSync(DAEMON_INFO_PATH, "utf8"));
@@ -63,8 +133,15 @@ const server = Bun.serve({
       }
       return response;
     }
-    const file = Bun.file(join(ui, url.pathname === "/" ? "index.html" : url.pathname.replace(/\.\./g, "")));
-    return (await file.exists()) ? new Response(file) : new Response("not found", { status: 404 });
+    const name = url.pathname === "/" ? "index.html" : url.pathname.slice(1);
+    if (name.endsWith(".html")) {
+      await fresh();
+      if (buildError) return new Response(`The interface did not build:\n\n${buildError}`, { status: 500 });
+    }
+    const path = normalize(join(root, name));
+    if (!path.startsWith(root + sep) || !existsSync(path) || !statSync(path).isFile()) return new Response("not found", { status: 404 });
+    // A page is sent with the policy the app gives its windows, so what that policy forbids fails here as well.
+    return new Response(Bun.file(path), { headers: { "cache-control": "no-store", ...(name.endsWith(".html") ? { "content-security-policy": appPolicy() } : {}) } });
   },
 });
 console.log(`UI dev server on http://127.0.0.1:${server.port}`);

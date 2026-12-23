@@ -17,6 +17,7 @@ import type { AgentInfo, CreateTaskRequest, FileChange, LogEntry, OptionChoice, 
 import type { UsageSnapshot } from "./usage";
 import { StartAborted, Worker } from "./worker";
 import { commandOf } from "./waits";
+import { stepFacts } from "./toolstep";
 import { WorktreeError, applyWorktree, discardWorktree, materializeWorktree, prepareWorktree, removeWorktree, sealWorktree, sealWorktreeSync, worktreeDiff } from "./worktree";
 
 const MAX_LOG_ENTRIES = 500;
@@ -361,7 +362,7 @@ export class Hub {
       capture: req.capture === true || undefined,
       screenOnFinish: req.screenOnFinish === true || undefined,
       key,
-      pipeline: req.pipeline && !reviewed ? { reviewer: req.pipeline.reviewer, maxRounds: Math.min(Math.max(Math.round(req.pipeline.maxRounds ?? 2), 1), 5), round: 0, state: "building" } : undefined,
+      pipeline: req.pipeline && !reviewed ? { reviewer: req.pipeline.reviewer, maxRounds: Math.min(Math.max(Math.round(req.pipeline.maxRounds ?? 2), 1), 5), round: 0, state: "building", ...(req.pipeline.everyTurn === true ? { everyTurn: true, edits: 0 } : {}) } : undefined,
     };
     this.tasks.set(id, task);
     this.runtime.set(id, { turn: 0, permissions: [] });
@@ -460,7 +461,7 @@ export class Hub {
       this.arm(task);
       return task;
     }
-    return this.send(id, RESUME_TEXT);
+    return this.send(id, RESUME_TEXT, "resume");
   }
 
   /** Starts a scheduled task now instead of at its time. */
@@ -492,7 +493,7 @@ export class Hub {
   }
 
   /** Sends a follow-up message into a finished task's session. */
-  send(id: string, message: string): Task {
+  send(id: string, message: string, from?: LogEntry["from"]): Task {
     const task = this.mustGet(id);
     if (!message.trim()) throw new RoutingError("The message is empty.");
     // A paused task goes on with this message instead of the usual "continue".
@@ -500,10 +501,16 @@ export class Hub {
     if (!FINISHED.has(task.status)) throw new RoutingError(`Task ${id} is still ${task.status}; interrupt it to say something now, or wait for it.`);
     if (!task.sessionId) throw new RoutingError(`Task ${id} has no session to continue.`);
     if (task.worktree && task.worktree.state !== "active") throw new RoutingError(`The isolated copy of task ${id} was already ${task.worktree.state}, so it cannot continue.`);
+    // A conversation is checked and reviewed turn by turn: a new message begins the loop again.
+    // While the loop runs, the messages are its own (a failed check, a review) and change nothing here.
+    const loop = task.pipeline;
+    if (loop?.everyTurn && !["building", "reviewing", "fixing"].includes(loop.state)) {
+      task.pipeline = { reviewer: loop.reviewer, maxRounds: loop.maxRounds, reviewId: loop.reviewId, everyTurn: true, round: 0, state: "building", edits: 0 };
+    }
     task.status = "queued";
     task.error = undefined;
     task.endedAt = undefined;
-    void this.runTurn(task, message, message);
+    void this.runTurn(task, message, message, from);
     return task;
   }
 
@@ -950,17 +957,25 @@ export class Hub {
 
       if (task === builder) {
         if (task.status !== "done") return end("stopped", `${label(task.agent)} did not finish (${task.status}).`);
+        // In a conversation, a turn that changed no file (a question answered) has nothing to check
+        // or review. It ends quietly: nobody needs to be told that nothing happened.
+        if (loop.everyTurn && loop.state === "building" && !loop.edits) {
+          builder.pipeline = { ...loop, state: "ready", note: "Nothing was changed in this turn, so there was nothing to review." };
+          this.persist(builder);
+          this.changed(builder);
+          return;
+        }
         // A failing check goes straight back to the builder: there is no point reviewing work that does not pass.
         if (task.check?.status === "failed") {
           if (loop.round >= loop.maxRounds) return end("exhausted", `The check still fails after ${loop.round} ${loop.round === 1 ? "round" : "rounds"} of fixes.`);
           builder.pipeline = { ...loop, round: loop.round + 1, state: "fixing", note: "Fixing a failed check." };
-          this.send(builder.id, `The project's check command failed after your work.\n\nCommand: ${task.check.command}\nEnd of its output:\n${task.check.output?.slice(-3000) ?? "(no output)"}\n\nFix the cause, then report what you changed.`);
+          this.send(builder.id, `The project's check command failed after your work.\n\nCommand: ${task.check.command}\nEnd of its output:\n${task.check.output?.slice(-3000) ?? "(no output)"}\n\nFix the cause, then report what you changed.`, "check");
           return;
         }
         builder.pipeline = { ...loop, state: "reviewing", note: `${label(loop.reviewer)} is reviewing.` };
         const existing = loop.reviewId ? this.tasks.get(loop.reviewId) : undefined;
         if (existing?.sessionId && FINISHED.has(existing.status)) {
-          this.send(existing.id, `${label(builder.agent)} has addressed your findings. Its report:\n\n${builder.output || "(no report)"}\n\nReview the work again. Start with \`VERDICT: READY\` or \`VERDICT: NEEDS CHANGES\`, then your findings.`);
+          this.send(existing.id, `${label(builder.agent)} has addressed your findings. Its report:\n\n${builder.output || "(no report)"}\n\nReview the work again. Start with \`VERDICT: READY\` or \`VERDICT: NEEDS CHANGES\`, then your findings.`, "loop");
         } else {
           const review = this.create({ reviewOf: builder.id, agent: loop.reviewer, kind: "review", manager: builder.manager, cwd: builder.cwd });
           builder.pipeline = { ...builder.pipeline, reviewId: review.id };
@@ -979,7 +994,7 @@ export class Hub {
       if (loop.round >= loop.maxRounds) return end("exhausted", `${label(task.agent)} still asks for changes after ${loop.round} ${loop.round === 1 ? "round" : "rounds"}.`);
       if (builder.worktree && builder.worktree.state !== "active") return end("stopped", "The builder's isolated copy was closed, so it cannot continue.");
       builder.pipeline = { ...loop, round: loop.round + 1, state: "fixing", note: `${label(builder.agent)} is addressing the review.` };
-      this.send(builder.id, `${label(task.agent)} reviewed your work on this task. Address its findings, then report what you changed and anything you disagree with.\n\nReview:\n${task.output}`);
+      this.send(builder.id, `${label(task.agent)} reviewed your work on this task. Address its findings, then report what you changed and anything you disagree with.\n\nReview:\n${task.output}`, "review");
     } catch (err) {
       const builder = task.pipeline ? task : task.reviewOf ? this.tasks.get(task.reviewOf) : undefined;
       if (builder?.pipeline) {
@@ -1162,12 +1177,12 @@ export class Hub {
     }
   }
 
-  private async runTurn(task: Task, promptText: string, shownText: string | undefined): Promise<void> {
+  private async runTurn(task: Task, promptText: string, shownText: string | undefined, from?: LogEntry["from"]): Promise<void> {
     const rt = this.runtime.get(task.id)!;
     const turn = ++rt.turn;
     clearTimeout(rt.idleTimer);
     rt.cancelRequested = false;
-    if (shownText !== undefined) this.log(task, { type: "user", text: shownText });
+    if (shownText !== undefined) this.log(task, { type: "user", text: shownText, ...(from ? { from } : {}) });
     await this.acquireSlot();
     let stopping: ReturnType<typeof setInterval> | undefined;
     try {
@@ -1274,7 +1289,12 @@ export class Hub {
           this.changed(task);
           if (await capture(task.id, "after", profile!.preview, task.cwd)) task.shots = { ...task.shots, after: true };
         }
-        if (profile?.check && !rt.cancelRequested && !rt.pauseRequested && !rt.redirect) {
+        // The check runs the project's own scripts, which the agent may just have edited. A task
+        // that asks before it acts asks before this too; one whose requests are approved
+        // automatically runs it straight away.
+        const mayCheck = !profile?.check || this.allowsUnasked(task) || (await this.askToCheck(task, rt, profile.check));
+        if (profile?.check && !mayCheck && !rt.cancelRequested) this.log(task, { type: "info", text: `Check not run: ${profile.check}` });
+        if (profile?.check && mayCheck && !rt.cancelRequested && !rt.pauseRequested && !rt.redirect) {
           task.phase = "checking";
           task.check = { command: profile.check, status: "running", startedAt: Date.now() };
           this.changed(task);
@@ -1456,7 +1476,7 @@ export class Hub {
         task.toolCalls++;
         task.output = ""; // text before a tool call is commentary, not the answer
         this.collectChanges(task, u);
-        this.log(task, { type: "tool", text: u.title ?? u.kind ?? "tool", toolId: u.toolCallId, status: u.status ?? "pending", detail: commandOf(u.rawInput) });
+        this.log(task, { type: "tool", text: u.title ?? u.kind ?? "tool", toolId: u.toolCallId, status: u.status ?? "pending", detail: commandOf(u.rawInput), ...stepFacts(u) });
         break;
       case "tool_call_update": {
         this.collectChanges(task, u);
@@ -1466,6 +1486,7 @@ export class Hub {
           if (u.status) entry.status = u.status;
           // Some adapters send the command only once the call is under way.
           if (!entry.detail && u.rawInput) entry.detail = commandOf(u.rawInput);
+          Object.assign(entry, stepFacts(u, entry));
         }
         break;
       }
@@ -1493,6 +1514,9 @@ export class Hub {
     for (const item of toolCall.content ?? []) {
       if (item.type !== "diff" || typeof item.path !== "string" || typeof item.newText !== "string") continue;
       if (!task.filesChanged.includes(item.path)) task.filesChanged.push(item.path);
+      // A conversation's turn is reviewed only when it edited something; the list below holds one entry
+      // per file however often it is edited, so the edits of the turn are counted by themselves.
+      if (task.pipeline?.everyTurn) task.pipeline.edits = (task.pipeline.edits ?? 0) + 1;
       const tooLarge = item.newText.length > MAX_CHANGE_CHARS || (item.oldText?.length ?? 0) > MAX_CHANGE_CHARS;
       const existing = task.changes.find((c) => c.path === item.path);
       if (existing) {
@@ -1525,7 +1549,7 @@ export class Hub {
       return { outcome: refuse ? { outcome: "selected", optionId: refuse.optionId } : { outcome: "cancelled" } };
     }
     // ---- end policy ----
-    if (rule?.value !== "ask" && (task.permissions ?? this.config.agents[task.agent]?.permissions) !== "ask") {
+    if (rule?.value !== "ask" && this.allowsUnasked(task)) {
       const allow = pick(["allow_once"]) ?? pick(["allow_always"]) ?? request.options[0]!;
       this.log(task, { type: "info", text: `auto-approved: ${title}` });
       this.policy?.decided(task, title, rule?.capability, "Approved automatically", "allow_once");
@@ -1543,6 +1567,28 @@ export class Hub {
     const chosen = request.options.find((option) => option.optionId === optionId);
     this.policy?.decided(task, title, rule?.capability, chosen ? `You answered: ${chosen.name}` : "Not answered", chosen?.kind);
     return optionId ? { outcome: { outcome: "selected", optionId } } : { outcome: { outcome: "cancelled" } };
+  }
+
+  /** Whether the task's requests are approved without asking. Only the word "allow" does that; anything else asks. */
+  private allowsUnasked(task: Task): boolean {
+    return (task.permissions ?? this.config.agents[task.agent]?.permissions) === "allow";
+  }
+
+  /** Asks, as the agent's own requests are asked, whether the project's check may run. */
+  private async askToCheck(task: Task, rt: Runtime, command: string): Promise<boolean> {
+    if (rt.cancelRequested || rt.pauseRequested || rt.redirect || FINISHED.has(task.status)) return false;
+    this.log(task, { type: "info", text: `waiting for approval: run the check` });
+    const answer = await new Promise<string | null>((resolve) => {
+      rt.permissions.push({
+        id: `${task.id}.${++this.seq}`,
+        title: "Run the project's check",
+        detail: command,
+        options: [{ optionId: "run-check", name: "Run it", kind: "allow_once" }, { optionId: "skip-check", name: "Skip it", kind: "reject_once" }],
+        resolve,
+      });
+      this.showNextPermission(task, rt);
+    });
+    return answer === "run-check";
   }
 
   /** Puts the oldest unanswered permission request on the task, or clears it when none is left. */

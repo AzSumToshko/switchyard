@@ -7,6 +7,12 @@ export type Lang = "bg" | "en";
 /** The words of a text, lower-cased and without punctuation. */
 export const wordsOf = (text: string): string[] => text.toLowerCase().match(/[\p{L}\p{N}']+/gu) ?? [];
 
+/** A name or title as it may be shown to the brain or read aloud: one line, no quotes, not long. */
+export function plain(text: unknown, max = 80): string {
+  const line = String(text ?? "").replace(/[\u0000-\u001f\u007f"`<>{}]/g, " ").replace(/\s+/g, " ").trim();
+  return line.length > max ? `${line.slice(0, max - 1).trimEnd()}…` : line;
+}
+
 const NAMES = ["jarvis", "джарвис"];
 /** Said out of politeness; they change nothing about an answer. */
 const POLITE = ["please", "thanks", "thank you", "моля", "моля те", "благодаря", "мерси"];
@@ -37,6 +43,7 @@ const DOUBT = new Set([
 const POINTING = new Set("it that this them him the a my to and now я го ги това тази този тях на и се си ми сега".split(" "));
 /** What the user may call each action that is confirmed, besides the question's own words. */
 const ACTION_WORDS: Record<string, string[]> = {
+  delegate: ["start", "run", "launch", "пусни", "пускай", "започни", "започвай", "стартирай"], message_task: ["send", "tell", "изпрати", "изпращай", "кажи"],
   stop_task: ["stop", "спри", "спирай"], stop_live: ["stop", "спри", "спирай"],
   stop_all: ["stop", "all", "everything", "спри", "спирай", "всичко", "всички"],
   sleep: ["sleep", "заспивай", "приспи", "приспивай"],
@@ -133,7 +140,7 @@ const ACTIVE = ["queued", "scheduled", "running", "needs_approval", "paused"];
 const joined = (names: string[], lang: Lang) => (names.length < 2 ? (names[0] ?? "") : `${names.slice(0, -1).join(", ")} ${lang === "bg" ? "и" : "and"} ${names.at(-1)}`);
 /** At most three names, and how many more there are: a list is hard to follow by ear. */
 function spokenList(titles: string[], lang: Lang): string {
-  const names = titles.slice(0, 3).map((title) => title.replace(/\s+/g, " ").trim().slice(0, 80));
+  const names = titles.slice(0, 3).map((title) => plain(title));
   const more = titles.length - names.length;
   if (more > 0) names.push(lang === "bg" ? `още ${more}` : `${more} more`);
   return joined(names, lang);

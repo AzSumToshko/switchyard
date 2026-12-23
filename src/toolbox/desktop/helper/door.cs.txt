@@ -1,0 +1,62 @@
+// How the daemon reaches a helper that runs in a desktop of the agent's own: over the network, as
+// there are no pipes into a sandbox. It listens, lets in the one who can prove to know the token,
+// and from then on the socket is what stdin and stdout are for the user's own desktop.
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Net;
+using System.Net.Sockets;
+using System.Security.Cryptography;
+using System.Text;
+using System.Threading;
+using System.Web.Script.Serialization;
+
+namespace SwitchyardDesktop {
+  static class Door {
+    /// `at` is "address:port". Returns once the right caller is in; nobody else is let in after that.
+    public static Stream Open(string at, string token) {
+      if (string.IsNullOrEmpty(token)) throw new Said("no token was given");
+      int cut = at.LastIndexOf(':');
+      TcpListener door = new TcpListener(IPAddress.Parse(at.Substring(0, cut)), int.Parse(at.Substring(cut + 1)));
+      door.Start();
+      for (;;) {
+        TcpClient caller = door.AcceptTcpClient();
+        try {
+          caller.NoDelay = true; caller.ReceiveTimeout = 5000;
+          Stream s = caller.GetStream();
+          byte[] raw = new byte[32];
+          using (RandomNumberGenerator r = RandomNumberGenerator.Create()) r.GetBytes(raw);
+          string nonce = Hex(raw);
+          Write(s, new Out().Set("event", "hello").Set("nonce", nonce));
+          // The token itself is never sent: the answer is the nonce signed with it.
+          if (Same(Proof(s), Hex(new HMACSHA256(Encoding.UTF8.GetBytes(token)).ComputeHash(Encoding.UTF8.GetBytes(nonce))))) {
+            Write(s, new Out().Set("event", "welcome"));
+            caller.ReceiveTimeout = 0;
+            door.Stop();
+            return s;
+          }
+          Write(s, new Out().Set("event", "refused"));
+        } catch { }
+        caller.Close();
+        Thread.Sleep(300);
+      }
+    }
+
+    static string Proof(Stream s) {
+      // Byte by byte, so nothing of what follows the line is swallowed.
+      StringBuilder line = new StringBuilder();
+      for (int b = s.ReadByte(); b != '\n'; b = s.ReadByte()) { if (b < 0 || line.Length > 1000) return null; line.Append((char)b); }
+      Dictionary<string, object> map = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(line.ToString());
+      return new Args(map).Str("proof");
+    }
+
+    static void Write(Stream s, object o) { byte[] bytes = Encoding.UTF8.GetBytes(Program.Json(o) + "\n"); s.Write(bytes, 0, bytes.Length); s.Flush(); }
+    static string Hex(byte[] bytes) { return BitConverter.ToString(bytes).Replace("-", "").ToLowerInvariant(); }
+    static bool Same(string a, string b) {
+      if (a == null || a.Length != b.Length) return false;
+      int differ = 0;
+      for (int i = 0; i < b.Length; i++) differ |= a[i] ^ b[i];
+      return differ == 0;
+    }
+  }
+}

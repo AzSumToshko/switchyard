@@ -238,6 +238,8 @@ describe("local Claude use", () => {
     await Bun.sleep(60);
     (activity as any).lastLook = 0;
     expect(await activity.counter()).toBe(0);
+    // The sub-agent log below has to be born after the start by the file system's clock, which is coarser than Date.now().
+    await Bun.sleep(30);
     appendFileSync(join(project, "s1.jsonl"), answer("a", 10) + answer("a", 20)); // same answer, extended
     writeFileSync(join(project, "s1", "subagents", "agent-x.jsonl"), answer("b", 2));
     (activity as any).lastLook = 0;

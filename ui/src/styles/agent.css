@@ -1,0 +1,204 @@
+/* The agent panel of the Code page (ui/src/desktop/code/AgentPanel.tsx): a conversation with an
+   agent beside the editor. Everything that arrives moves into place, and whatever is still going
+   on keeps moving, so a glance tells what is happening. Motion is turned off for people who ask
+   for less of it (desktop.css). */
+
+.agent-panel { position: relative; display: flex; flex-direction: column; flex: none; min-width: 0; min-height: 0; background: var(--z-panel-background); border-left: 1px solid var(--line); animation: agent-open 0.16s ease-out; }
+@keyframes agent-open { from { opacity: 0; transform: translateX(12px); } }
+.code-resize.left { right: auto; left: -3px; }
+
+/* ---------- the head ---------- */
+.agent-head { display: flex; align-items: center; gap: 2px; height: 36px; flex: none; padding: 0 6px 0 4px; border-bottom: 1px solid var(--line); }
+.agent-head .title { flex: 0 1 auto; min-width: 0; overflow: hidden; height: 26px; padding: 0 8px; gap: 6px; font-weight: 600; color: var(--text); justify-content: flex-start; }
+.agent-head .title svg { flex: none; color: var(--text-3); }
+.agent-head .back svg { transform: rotate(180deg); }
+.agent-head .icon-button { width: 26px; height: 26px; padding: 0; }
+.agent-head > .status { margin: 0 4px; }
+
+/* ---------- the conversation ---------- */
+.agent-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 12px; display: flex; flex-direction: column; gap: 12px; font-size: 13px; line-height: 20px; }
+.chat-log { display: flex; flex-direction: column; gap: 12px; }
+.chat-log > *, .agent-scroll > .chat-card { animation: chat-rise 0.2s ease-out; }
+@keyframes chat-rise { from { opacity: 0; transform: translateY(8px); } }
+
+.chat-user { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
+.chat-user .who { align-self: flex-start; font-size: 12px; line-height: 16px; color: var(--text-3); }
+.chat-user .bubble { max-width: 92%; max-height: 220px; overflow: hidden; padding: 8px 12px; border: 1px solid var(--line); border-radius: 12px 12px 4px 12px; background: var(--z-editor-background); white-space: pre-wrap; overflow-wrap: anywhere; }
+.chat-user.open .bubble { max-height: none; }
+.chat-user .more { font-size: 12px; line-height: 16px; color: var(--text-2); cursor: pointer; }
+.chat-user .more:hover { color: var(--text); text-decoration: underline; }
+.chat-user .with { display: inline-flex; align-items: center; gap: 6px; max-width: 92%; font-size: 12px; line-height: 16px; color: var(--text-3); }
+
+.chat-text { overflow-wrap: anywhere; }
+.chat-text pre { max-width: 100%; overflow-x: auto; }
+.chat-note { font-size: 12px; line-height: 16px; color: var(--text-3); }
+.chat-error { padding: 8px 12px; border: 1px solid color-mix(in srgb, var(--bad) 40%, var(--line)); border-radius: var(--r-box); background: color-mix(in srgb, var(--bad) 8%, transparent); color: var(--bad); white-space: pre-wrap; overflow-wrap: anywhere; }
+
+.chat-thought { display: flex; align-items: flex-start; gap: 6px; font-size: 12px; line-height: 18px; color: var(--text-3); cursor: pointer; }
+.chat-thought svg { flex: none; margin-top: 2px; }
+.chat-thought .label { flex: none; font-weight: 600; color: var(--text-2); }
+.chat-thought .text { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.chat-thought.open .text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.chat-thought:hover .label { color: var(--text); }
+/* A light passes over the word while the agent is still thinking. */
+.chat-thought.thinking .label, .agent-working:not(.held) .what {
+  background: linear-gradient(90deg, var(--text-3) 0%, var(--text-3) 35%, var(--text) 50%, var(--text-3) 65%, var(--text-3) 100%) 0 0 / 300% 100%;
+  -webkit-background-clip: text; background-clip: text; color: transparent; animation: chat-shine 2.2s linear infinite;
+}
+@keyframes chat-shine { from { background-position: 100% 0; } to { background-position: -50% 0; } }
+
+/* ---------- the steps an agent takes ---------- */
+.chat-steps { display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: var(--r-box); overflow: hidden; background: var(--z-editor-background); }
+.chat-steps .fold { width: 100%; height: 26px; border-radius: 0; justify-content: flex-start; padding: 0 10px; color: var(--text-3); border-bottom: 1px solid var(--line); }
+.chat-step + .chat-step { border-top: 1px solid var(--line); }
+.chat-step { animation: chat-step-in 0.18s ease-out; }
+@keyframes chat-step-in { from { opacity: 0; transform: translateX(-6px); } }
+.chat-step .line { display: flex; align-items: center; gap: 8px; height: 28px; padding: 0 10px; font: 12px/16px var(--mono); color: var(--text-2); }
+.chat-step .line[role="button"] { cursor: pointer; }
+.chat-step .line[role="button"]:hover { background: var(--z-ghost-element-hover); color: var(--text); }
+.chat-step .line > svg { flex: none; color: var(--text-3); }
+.chat-step .spinner { width: 12px; height: 12px; margin: 1px; }
+.chat-step .num { font-family: var(--sans); }
+.chat-step.running .line { color: var(--text); background: linear-gradient(90deg, transparent, var(--z-ghost-element-hover), transparent) 0 0 / 50% 100% no-repeat; animation: chat-sweep 1.6s linear infinite; }
+@keyframes chat-sweep { from { background-position: -100% 0; } to { background-position: 300% 0; } }
+.chat-step .detail, .chat-card .detail { margin: 0; padding: 8px 10px; max-height: 220px; overflow: auto; border-top: 1px solid var(--line); background: var(--z-panel-background); font: 12px/18px var(--mono); color: var(--text-2); white-space: pre-wrap; overflow-wrap: anywhere; }
+.status.landed { animation: chat-pop 0.28s cubic-bezier(0.3, 1.6, 0.6, 1); }
+@keyframes chat-pop { from { transform: scale(0.3); opacity: 0; } }
+
+/* ---------- cards: the check, the review loop, other agents, files, questions ---------- */
+.chat-card { display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: var(--r-box); background: var(--z-editor-background); overflow: hidden; flex: none; }
+.chat-card.warn { border-color: color-mix(in srgb, var(--warn) 45%, var(--line)); }
+.chat-card.bad { border-color: color-mix(in srgb, var(--bad) 45%, var(--line)); }
+.chat-card .card-head { display: flex; align-items: center; gap: 8px; min-height: 34px; padding: 4px 8px 4px 12px; font-weight: 600; }
+.chat-card .card-head > svg { flex: none; color: var(--text-3); }
+.chat-card .card-head .num, .chat-card .card-head button { font-weight: 400; }
+.chat-card .card-head .num { font-size: 12px; }
+.chat-card .card-note { margin: 0; padding: 0 12px 10px; font-size: 12px; line-height: 16px; color: var(--text-2); }
+.chat-card .command { padding: 0 12px 10px; font-size: 12px; line-height: 16px; color: var(--text-3); }
+.chat-card .chat-bar { border-radius: 0; }
+
+.chat-bar { position: relative; height: 3px; flex: none; overflow: hidden; border-radius: 2px; background: var(--z-element-background); }
+.chat-bar i { display: block; height: 100%; border-radius: inherit; background: var(--text-2); transition: width 0.4s ease; }
+.chat-bar.ok i { background: var(--ok); }
+.chat-bar.flowing i { position: absolute; width: 36%; animation: chat-flow 1.3s ease-in-out infinite; }
+@keyframes chat-flow { from { left: -36%; } to { left: 100%; } }
+
+/* The stages of the review loop, joined by a line; the one it is on breathes. */
+.chat-stages { display: flex; margin: 0; padding: 2px 12px 12px; list-style: none; font-size: 12px; line-height: 16px; color: var(--text-3); }
+.chat-stages li { position: relative; flex: 1; display: flex; flex-direction: column; align-items: center; gap: 4px; }
+.chat-stages li::before { content: ""; position: absolute; top: 4px; right: 50%; width: 100%; height: 2px; background: var(--z-element-background); transition: background 0.3s; }
+.chat-stages li:first-child::before { display: none; }
+.chat-stages i { position: relative; z-index: 1; width: 10px; height: 10px; border-radius: 50%; background: var(--z-editor-background); border: 2px solid var(--line-strong); transition: background 0.3s, border-color 0.3s; }
+.chat-stages .done { color: var(--text-2); }
+.chat-stages .done i { background: var(--ok); border-color: var(--ok); }
+.chat-stages .done::before, .chat-stages .now::before { background: var(--ok); }
+.chat-stages .now { color: var(--text); font-weight: 600; }
+.chat-stages .now i { border-color: var(--text); animation: chat-beat 1.2s ease-in-out infinite; }
+@keyframes chat-beat { 0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--text) 45%, transparent); } 50% { box-shadow: 0 0 0 5px transparent; } }
+
+/* Another agent at work for this conversation. */
+.chat-sub { display: flex; align-items: center; gap: 10px; padding: 8px 12px; border-top: 1px solid var(--line); cursor: pointer; }
+.chat-sub:hover, .chat-sub:focus-visible { background: var(--z-ghost-element-hover); outline: none; }
+.chat-sub .who { position: relative; display: inline-flex; flex: none; padding: 4px; border-radius: 50%; background: var(--z-element-background); }
+.chat-sub.working .who::after { content: ""; position: absolute; inset: -2px; border-radius: 50%; border: 2px solid transparent; border-top-color: var(--text-2); animation: spin 0.9s linear infinite; }
+.chat-sub .about { display: flex; flex-direction: column; gap: 2px; }
+.chat-sub .name { font-weight: 600; }
+.chat-sub .facts { font-size: 12px; line-height: 16px; color: var(--text-3); }
+.chat-sub .chat-bar { margin-top: 3px; border-radius: 2px; }
+.chat-sub .num { font-size: 12px; flex: none; }
+
+/* A file the conversation changed. */
+.chat-edit { border-top: 1px solid var(--line); }
+.chat-edit .line { display: flex; align-items: center; gap: 6px; height: 32px; padding: 0 8px 0 4px; }
+.chat-edit button.tiny { width: 22px; height: 22px; padding: 0; justify-content: center; flex: none; }
+.chat-edit .name { font: 12px/16px var(--mono); cursor: pointer; direction: rtl; text-align: left; }
+.chat-edit .name:hover { text-decoration: underline; }
+.chat-edit .counts { display: inline-flex; gap: 6px; flex: none; font-size: 12px; }
+.chat-edit .counts .add { color: var(--ok); }
+.chat-edit .counts .del { color: var(--bad); }
+.chat-edit.settled .name { color: var(--text-2); }
+.chat-edit .change { margin: 0; border: none; border-top: 1px solid var(--line); border-radius: 0; }
+.chat-edit .change .change-head { display: none; }
+.chat-edit .change .diff { border-top: none; max-height: 320px; overflow: auto; }
+
+/* A question, or a permission asked for: it stands out until it is answered. */
+.chat-card.ask { border-color: var(--z-border-focused); box-shadow: 0 0 0 3px color-mix(in srgb, var(--z-border-focused) 18%, transparent); animation: chat-rise 0.2s ease-out, chat-call 1.8s ease-in-out 0.2s 3; }
+.chat-card.ask.warn { border-color: var(--warn); box-shadow: 0 0 0 3px color-mix(in srgb, var(--warn) 18%, transparent); }
+@keyframes chat-call { 50% { box-shadow: 0 0 0 6px transparent; } }
+.chat-card.ask .card-head { font-weight: 400; color: var(--text-2); font-size: 12px; min-height: 30px; }
+.chat-card.ask .card-head .status:not(.warn) { color: var(--z-border-focused); }
+.chat-card .question { padding: 0 12px 8px; font-weight: 600; font-size: 14px; line-height: 20px; overflow-wrap: anywhere; }
+.chat-card .ask-detail { padding: 0 12px 10px; color: var(--text-2); white-space: pre-wrap; overflow-wrap: anywhere; }
+.chat-card .answers { display: flex; flex-wrap: wrap; gap: 6px; padding: 10px 12px; }
+.chat-card .choices { display: flex; flex-direction: column; gap: 4px; padding: 0 8px 8px; }
+.chat-card .answer { height: auto; min-height: 32px; padding: 6px 10px; gap: 10px; justify-content: flex-start; text-align: left; font-weight: 400; background: transparent; border-color: var(--line); white-space: normal; animation: chat-rise 0.22s ease-out backwards; }
+.chat-card .answer:nth-child(2) { animation-delay: 0.04s; }
+.chat-card .answer:nth-child(3) { animation-delay: 0.08s; }
+.chat-card .answer:nth-child(n + 4) { animation-delay: 0.12s; }
+.chat-card .answer:hover:not(:disabled) { background: var(--z-element-hover); border-color: var(--z-border-focused); }
+.chat-card .answer kbd { flex: none; min-width: 18px; text-align: center; }
+.chat-card .typed { display: flex; gap: 6px; padding: 0 8px 8px; }
+.chat-card .typed input { flex: 1; min-width: 0; height: 28px; }
+.chat-card .typed .icon-button { width: 28px; height: 28px; padding: 0; flex: none; }
+
+/* ---------- above the box: the plan, and what is going on right now ---------- */
+.agent-plan { flex: none; border-top: 1px solid var(--line); }
+.agent-plan .line { display: flex; align-items: center; gap: 8px; height: 30px; padding: 0 10px 0 12px; font-size: 12px; cursor: pointer; color: var(--text-2); }
+.agent-plan .line:hover { color: var(--text); }
+.agent-plan .line svg { flex: none; }
+.agent-plan .chat-bar { height: 2px; border-radius: 0; }
+.agent-plan .steps { max-height: 200px; overflow-y: auto; padding: 6px 12px 8px; font-size: 12px; line-height: 18px; }
+.agent-plan .steps > div { display: flex; gap: 8px; padding: 2px 0; }
+.agent-plan .steps .completed { color: var(--text-3); }
+.agent-plan .steps .in_progress { color: var(--text); font-weight: 600; }
+.agent-plan .steps .status { height: 18px; }
+.agent-plan .steps .spinner { width: 12px; height: 12px; margin: 1px; }
+
+.agent-working { display: flex; align-items: center; gap: 8px; height: 34px; flex: none; padding: 0 6px 0 12px; border-top: 1px solid var(--line); font-size: 12px; color: var(--text-2); animation: chat-rise 0.2s ease-out; }
+.agent-working .icon-button { width: 24px; height: 24px; padding: 0; }
+.agent-working .dots { display: inline-flex; gap: 3px; flex: none; }
+.agent-working .dots i { width: 5px; height: 5px; border-radius: 50%; background: var(--text-2); animation: chat-dot 1.1s ease-in-out infinite; }
+.agent-working .dots i:nth-child(2) { animation-delay: 0.15s; }
+.agent-working .dots i:nth-child(3) { animation-delay: 0.3s; }
+@keyframes chat-dot { 0%, 60%, 100% { transform: translateY(0); opacity: 0.45; } 30% { transform: translateY(-4px); opacity: 1; } }
+
+/* ---------- the box ---------- */
+.agent-composer { flex: none; padding: 8px; border-top: 1px solid var(--line); }
+.agent-composer .card-note { margin: 0; padding: 4px; font-size: 12px; line-height: 16px; color: var(--text-2); }
+.agent-composer .box { display: flex; flex-direction: column; border: 1px solid var(--line-strong); border-radius: var(--r-box); background: var(--z-editor-background); transition: border-color 0.12s, box-shadow 0.12s; }
+.agent-composer .box:focus-within { border-color: var(--z-border-focused); box-shadow: 0 0 0 3px color-mix(in srgb, var(--z-border-focused) 20%, transparent); }
+.agent-composer textarea { border: none; box-shadow: none !important; background: transparent; resize: none; min-height: 52px; max-height: 220px; padding: 8px 10px 4px; font-size: 13px; line-height: 20px; }
+.agent-composer .chips { display: flex; gap: 4px; padding: 6px 6px 0; min-width: 0; }
+.agent-composer .chip { height: 22px; max-width: 100%; padding: 0 6px; gap: 5px; font-size: 12px; font-weight: 400; border-style: dashed; border-color: var(--line-strong); background: transparent; color: var(--text-3); }
+.agent-composer .chip.on { border-style: solid; color: var(--text-2); background: var(--z-element-background); }
+.agent-composer .chip svg { flex: none; }
+.agent-composer .bar { display: flex; align-items: center; gap: 2px; padding: 4px; min-width: 0; }
+.agent-composer .pick { min-width: 0; gap: 5px; font-weight: 400; }
+.agent-composer .pick.fixed { display: inline-flex; align-items: center; padding: 0 8px; font-size: 12px; color: var(--text-2); }
+.agent-composer .pick .mono { font-size: 11px; }
+.agent-composer .pick svg { flex: none; }
+.agent-composer .bar .icon-button { width: 26px; height: 26px; padding: 0; flex: none; border-radius: 8px; }
+
+/* ---------- nothing open yet ---------- */
+.agent-welcome { display: flex; flex-direction: column; align-items: center; gap: 8px; margin: auto 0; padding: 16px 8px; text-align: center; animation: chat-rise 0.25s ease-out; }
+.agent-welcome .mark { display: inline-flex; padding: 10px; border-radius: 50%; background: var(--z-element-background); color: var(--text-2); }
+.agent-welcome h2 { margin: 4px 0 0; font-size: 15px; line-height: 20px; }
+.agent-welcome p { margin: 0; max-width: 340px; font-size: 12px; line-height: 18px; color: var(--text-2); }
+.agent-welcome .starters { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; margin-top: 8px; }
+.agent-welcome .earlier { display: flex; flex-direction: column; align-self: stretch; margin-top: 16px; text-align: left; }
+.agent-welcome .earlier .label { padding: 0 8px 4px; font-size: 12px; line-height: 16px; color: var(--text-3); }
+.agent-welcome .earlier button { height: 28px; padding: 0 8px; gap: 8px; justify-content: flex-start; font-weight: 400; }
+.agent-welcome .earlier .num { font-size: 12px; flex: none; }
+
+/* What Switchyard sent the agent by itself: one quiet line, the text behind it. */
+.chat-thought.relayed { flex-wrap: wrap; }
+.chat-thought.relayed .text { flex: 1 0 100%; padding: 4px 0 0 20px; }
+
+/* ---------- an agent on a file: its mark in the tree and on the tab, breathing while it works ---------- */
+.agent-on { display: inline-flex; flex: none; margin-left: auto; animation: breathe 1.6s ease-in-out infinite; }
+.agent-on.link { cursor: pointer; }
+.agent-on .mark.letter { font-size: 8px; }
+.code .tree-row .agent-on + .unsaved, .code .tree-row .agent-on + .git-letter, .code .tree-row .agent-on + .git-dot { margin-left: 4px; }
+.code-tab .agent-on { margin-left: 2px; }
+.agent-dot { width: 6px; height: 6px; flex: none; margin-left: auto; border-radius: 50%; background: var(--text-2); animation: breathe 1.6s ease-in-out infinite; }
+.code .tree-row .agent-dot + .git-dot { margin-left: 4px; }

@@ -74,7 +74,7 @@ export async function probeModels(launch: Launch, timeoutMs = PROBE_TIMEOUT_MS):
       // A probe never asks for anything, but an adapter that does gets a refusal instead of silence.
       .onRequest(acp.methods.client.session.requestPermission, () => ({ outcome: { outcome: "cancelled" } }))
       .onNotification(acp.methods.client.session.update, () => {})
-      .connect(acp.ndJsonStream(Writable.toWeb(child.stdin) as WritableStream<Uint8Array>, Readable.toWeb(child.stdout) as ReadableStream<Uint8Array>));
+      .connect(acp.ndJsonStream(Writable.toWeb(child.stdin) as WritableStream<Uint8Array>, Readable.toWeb(child.stdout) as unknown as ReadableStream<Uint8Array>));
     const exitedEarly = (code: number | null) => new Error(`The adapter exited (code ${code})${stderr.trim() ? `: ${stderr.trim().split(/\r?\n/).slice(-2).join(" | ")}` : ""}`);
     const died = exited.then((code) => {
       throw exitedEarly(code);

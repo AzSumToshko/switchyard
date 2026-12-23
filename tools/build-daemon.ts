@@ -1,8 +1,10 @@
 // Builds the daemon, CLI and MCP server into one self-contained executable (no bun, no source
 // folder needed on the machine that runs it). The desktop app's installer ships it as a sidecar.
+// It builds the interface (ui/) first.
 // Usage: bun tools/build-daemon.ts
 import { existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { build as buildInterface } from "../ui/build";
 
 const root = join(import.meta.dir, "..");
 const outDir = join(root, "app", "binaries");
@@ -14,6 +16,10 @@ mkdirSync(outDir, { recursive: true });
 // treats an empty file as "no app to offer".
 const apk = join(outDir, "Switchyard.apk");
 if (!existsSync(apk)) writeFileSync(apk, "");
+
+// The daemon carries the phone's page and the desktop app shows the rest, so the interface is
+// built first: what ships is always what the sources say now.
+await buildInterface();
 
 const result = await Bun.build({
   entrypoints: [join(root, "src", "cli.ts")],

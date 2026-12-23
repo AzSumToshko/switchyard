@@ -1,0 +1,28 @@
+/*
+ * The terminal window. Same rules as style.css: a 4px grid, one gutter (12) for the window,
+ * tabs as in the inspector (28 high), controls 24 (compact). The terminal itself takes the
+ * surface colour, so the window reads as one piece.
+ */
+body.term-window { display: flex; flex-direction: column; background: var(--surface); }
+
+.term-bar { display: flex; align-items: center; gap: 8px; height: var(--row-h); padding: 0 12px; border-bottom: 1px solid var(--line); flex: none; }
+.term-tabs { display: flex; align-items: center; gap: 4px; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+.term-tab { display: flex; align-items: center; gap: 6px; height: 28px; max-width: 240px; padding: 0 4px 0 8px; border-radius: var(--r-control); color: var(--text-2); cursor: default; flex: none; }
+.term-tab:hover { background: var(--surface-2); color: var(--text); }
+.term-tab.on { background: var(--surface-3); color: var(--text); }
+.term-tab:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.term-tab .title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
+.term-tab.on .title { font-weight: 600; }
+.term-tab.ended .title { color: var(--text-3); font-weight: 400; }
+.term-tab button.icon-button { width: 20px; height: 20px; min-height: 0; border-radius: var(--r-chip); }
+.term-tab .term-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--ok); flex: none; }
+.term-tab.ended .term-dot { background: var(--control); }
+
+.term-stage { position: relative; flex: 1; min-height: 0; background: var(--z-terminal-background, transparent); }
+.term-pane { position: absolute; inset: 0; padding: 8px 4px 4px 12px; }
+.term-pane[hidden] { display: none; }
+.term-pane .xterm { height: 100%; }
+/* xterm.js paints the strip its rows do not fill black; the window's own colour shows instead. */
+.term-pane .xterm-viewport { background-color: transparent !important; scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent; }
+
+.term-empty { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; color: var(--text-3); }

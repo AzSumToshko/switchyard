@@ -7,7 +7,8 @@ its code (`voice/NOTICE.md`).
 
 ## What it does
 
-- **A yes is a whole yes.** Stopping work and sleeping wait for one. "Yes", "да, моля" and a yes that
+- **A yes is a whole yes.** Stopping work, sleeping and, unless `confirm_tasks` is off, starting a task
+  or messaging one wait for it. "Yes", "да, моля" and a yes that
   only repeats the question ("yes, stop the export") count. "Yes, cancel" is a no. "Yes, but not that
   one" and "да, ама не сега" are new commands, and the question lapses. (`confirmation` in
   `src/jarvis-words.ts`)
@@ -48,6 +49,7 @@ its code (`voice/NOTICE.md`).
 | --- | --- | --- |
 | `interrupt` | `true` | Listen for stop words while speaking |
 | `chimes` | `true` | The two short sounds |
+| `confirm_tasks` | `true` | Ask before a spoken command starts a task or messages one |
 | `memory` | `false` | Remember what the user asks to |
 | `reminders` | `false` | Say reminders at their time |
 | `announce` | `false` | Say when tasks finish, fail or need approval |
@@ -87,7 +89,7 @@ The earlier events are unchanged. New ones, and new fields:
 
 | Event | When |
 | --- | --- |
-| `loudness { levels, step_ms }` | As the sound of each sentence begins: a digit from 0 to 9 for every 50 ms. A reply has one for each sentence, not one for all of it |
+| `loudness { levels, step_ms }` | As the sound of each sentence begins: a digit from 0 to 9 for every 50 ms. A reply has one for each sentence, not one for all of it. In `GET /voice` it is `signals.speech`, which is null from the moment Jarvis is stopped |
 | `interrupted { by, text }` | The user cut Jarvis off: `voice`, `app` or `ptt`. `spoken` follows |
 | `spoken { …, stopped }` | `stopped: true` when it was cut off |
 | `listening { mode: "enrol" }` | It waits for a phrase to be read aloud |

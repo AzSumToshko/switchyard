@@ -1,6 +1,6 @@
 {
-  // The desktop app's UI is plain browser JS and its build output is generated; neither is typechecked here.
-  "exclude": ["app", "node_modules"],
+  // The interface (ui/) is checked with its own tsconfig, against the DOM: bun run typecheck runs both.
+  "exclude": ["app", "ui", "node_modules", ".claude"],
   "compilerOptions": {
     // Environment setup & latest features
     "lib": ["ESNext"],

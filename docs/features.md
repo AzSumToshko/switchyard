@@ -9,7 +9,7 @@ What Switchyard does, with the file to start reading in for each.
   `delegate(isolate: true)`.
 - **Changes**: every file edit an agent reports is kept as before/after text and shown as
   a diff per file.
-- **Reports** (`src/report.ts`, the Report tab in `app/ui/report.js`): every task that ends
+- **Reports** (`src/report.ts`, the Report tab in `ui/src/desktop/tasks/Report.tsx`): every task that ends
   (done, failed or stopped; a review loop once the loop ends) gets a report in
   `~/.switchyard/reports/<task id>/`: a short summary and how to try the change, written by the
   helper agent (Claude when it has quota, made from the facts when no agent can), the changed
@@ -113,7 +113,7 @@ What Switchyard does, with the file to start reading in for each.
 - **Cleanup** (`src/leftovers.ts`): leftover working copies, branches and servers. It only
   ever removes an item it has itself just listed.
 - **Today** (`src/digest.ts`): the day's conversations, finished tasks and commits per project.
-- **Live agents and the map** (`src/live.ts`, `app/ui/map.js`): agents Switchyard did not
+- **Live agents and the map** (`src/live.ts`, `ui/src/desktop/map`): agents Switchyard did not
   start are found by reading the ends of the session logs Claude Code and Codex write
   (`~/.claude/projects`, `~/.codex/sessions`): a log written to in the last minutes is a live
   session, its last lines say what it is doing, and Claude Code's `subagents` folders give
@@ -152,7 +152,7 @@ What Switchyard does, with the file to start reading in for each.
   `/live/stop-wait {id, waitId}`, `/live/dismiss {id}`, `/live/undismiss {id}`; `GET /live`
   lists `waits` and `pid` per agent. The phone has the same buttons, each confirmed first.
 - **Agents working together** (`src/coord.ts`, `src/hook.ts`, `src/hooksetup.ts`, the
-  Coordination page in `app/ui/coord.js`): every agent working on a project knows about the
+  Coordination page in `ui/src/desktop/pages/CoordPage.tsx`): every agent working on a project knows about the
   others there, Switchyard's tasks and sessions started in Zed, a terminal or Cursor alike. An
   agent can **claim** the files it is changing (paths or globs such as `src/ui/**`, with a
   reason); a claim lasts 30 minutes, is renewed while the agent works and ends with it. A claim
@@ -170,9 +170,9 @@ What Switchyard does, with the file to start reading in for each.
   their claims (which you can clear) and their messages, and lets you write to one agent or all
   of them; the phone shows the same in short. Codex runs new hooks only once you trust them
   (`/hooks` in Codex). Cursor's hooks can warn only after an edit; set to stop, they refuse it.
-- **Tools for agents** (`src/toolbox/`, Settings > Tools for agents in `app/ui/tools.js`,
-  [browser-mcp.md](browser-mcp.md)): a second MCP server, `switchyard-tools`, that every worker
-  has and that sessions started elsewhere get with `switchyard tools install` (Claude Code,
+- **Tools for agents** (`src/toolbox/`, Settings > Tools for agents in
+  `ui/src/desktop/settings/tools.tsx`, [browser-mcp.md](browser-mcp.md)): a second MCP server,
+  `switchyard-tools`, that every worker has and that sessions started elsewhere get with `switchyard tools install` (Claude Code,
   Codex, Cursor, Zed). **A browser of its own for every agent**: each task and each outside
   session has its own tabs, cookies and storage in the Edge or Chrome already installed, run
   without a window; a named profile keeps a sign-in when asked for. Pages are read as a compact
@@ -192,7 +192,7 @@ What Switchyard does, with the file to start reading in for each.
   user's answer in the app. Settings lists the browsers and servers running now, lets you look
   on at an agent's browser (a picture a second; nothing is touched) and stop either. What is
   open survives a restart of the daemon: tabs and cookies are put back on the next call.
-- **Custom models** (`src/custom.ts`, Settings > Custom models in `app/ui/custom.js`): model
+- **Custom models** (`src/custom.ts`, Settings > Custom models; its React settings section is still to be ported): model
   servers you run yourself (Ollama, LM Studio, llama.cpp, vLLM, on this computer or another one
   on the network or Tailscale) become agents. Each has a name, the kind of API it speaks
   (OpenAI-compatible, Anthropic-compatible or Ollama's own), an address, an optional key, its
@@ -210,7 +210,7 @@ What Switchyard does, with the file to start reading in for each.
   Jarvis can use one as its brain with Claude as the fallback. Endpoints live in `config.toml`
   under `[custom_models.<id>]`; keys live in `~/.switchyard/model-keys.json` and are shown only
   masked.
-- **Open in terminal** (`app/src/terminal.rs`, `app/ui/terminal.js`, `app/ui/terminal-open.js`):
+- **Open in terminal** (`app/src/terminal.rs`, `ui/src/windows/terminal`, `ui/src/desktop/terminal-open.tsx`):
   any agent's conversation (a task, a live session on the map, a session in History) opens in
   Switchyard's own terminal window, in the folder it was held in, to be taken over by hand:
   `claude --resume <id>`, `codex resume <id>` or Cursor's `agent --resume=<id>`. When the session
@@ -233,7 +233,7 @@ What Switchyard does, with the file to start reading in for each.
 - **How the agents are doing** (`src/stats.ts`, on the Usage page): per agent and kind of
   work, how often the first attempt stood, typical time and tokens. When another agent is
   clearly better at a kind (at least four tasks each), it offers to change the routing.
-- **Android app** (`mobile/`, `app/mobile/mobile.html.txt`): a small native shell around the
+- **Android app** (`mobile/`, `ui/src/phone`): a small native shell around the
   mobile interface the daemon serves on the Tailscale address. The shell keeps the pairing
   cookie, knows the computer's address, and explains what is wrong when the computer cannot be
   reached; everything else is the page, so the app is current whenever the computer is. The
@@ -262,7 +262,7 @@ What Switchyard does, with the file to start reading in for each.
   ten-minute, single-use code from Settings and then recognised by a cookie; the address
   itself holds nothing secret. Optional ntfy push notifications, with an access token for
   servers that require one, for a phone without the app.
-- **Versions** (`src/toolchain.ts`, `app/ui/versions.js`): every agent's command-line tool
+- **Versions** (`src/toolchain.ts`, `ui/src/desktop/pages/VersionsPage.tsx`): every agent's command-line tool
   and ACP adapter, where each is installed and how (npm, native installer, Zed, Switchyard),
   the version in use, the newest release (npm registry, cached for an hour) and its release
   notes. Works offline and with tools missing; what cannot be read is said, not guessed.
@@ -284,7 +284,7 @@ What Switchyard does, with the file to start reading in for each.
 - **Updates**: the app looks for a newer signed release when it starts and every few hours,
   and installs it by itself when no task is running and its window is closed. With
   "Install updates automatically" off (Settings) it only tells you, and you install it there.
-- **Jarvis** (`src/jarvis.ts`, `voice/jarvis_voice.py`, `app/ui/jarvis.js`): a voice assistant
+- **Jarvis** (`src/jarvis.ts`, `voice/jarvis_voice.py`, `ui/src/desktop/settings/voice.tsx`): a voice assistant
   in Bulgarian and English. Say "Jarvis" (or "Джарвис") and a command: what is running, start
   a task in a project, send a running task a follow-up, stop a task or an agent started
   elsewhere, stop everything, put the computer to sleep. Listening, the wake word and speech
@@ -294,6 +294,23 @@ What Switchyard does, with the file to start reading in for each.
   voices if chosen) and shown in the sidebar and as a notification. Stopping work and sleeping
   always ask first, by voice or with Yes and No in the sidebar. A follow-up within a few
   seconds needs no name, and the last few minutes of conversation are kept for it. The sidebar
-  also has mute and hold-to-talk. Installed from Settings > Voice into `~/.switchyard/voice`
+  also has mute and hold-to-talk. Jarvis has a face: a glass orb with eyes and rings of light
+  in the sidebar (click to mute, hold to talk) and, if turned on in Settings > Voice, in a
+  small window on top of the others. Each state has its own colour, face and motion (asleep,
+  woken, listening, thinking, speaking with a mouth that follows the voice, waiting for yes or
+  no with the time left, doing something, done, error, muted, starting, offline). Installed from Settings > Voice into `~/.switchyard/voice`
   (Python by uv, the model and two voices, about 2 GB). Why these models:
   [voice research](voice-research.md).
+- **Code page** (`src/ide/`, `ui/src/desktop/code/`, [editor.md](editor.md)): an editor in the
+  same window as the tasks. Open one folder or several at once, from the folder picker, the
+  recent list or the projects in the settings; the file tree shows them all with git marks, and
+  files can be made, renamed, copied and deleted there. Files open in tabs and in panes side by
+  side, with syntax colours, an outline, folding, several cursors, find and replace, and search
+  and replace across all open folders. Language servers give errors as you type, completion,
+  hover, go to definition, references, rename and formatting, for the languages whose server Zed
+  already installed or is on the `PATH`. Git has a panel of its own: what changed, each change
+  side by side, stage, commit, branches, fetch, pull and push. Go to file (Ctrl+P), the command
+  list (Ctrl+Shift+P), go to symbol and go to line work as in Zed, with Zed's keys, themes and
+  file icons. A file an agent changes while it is open is reloaded, or marked when you have
+  unsaved edits of your own; the status bar says how many agents are working in the folder, and
+  a task can be started on the folder or the open file from there.

@@ -1,0 +1,146 @@
+// The smaller parts of the Code page: the outline of the open file, the list of problems the
+// language servers found, and the bar along the bottom.
+import { useEffect, useMemo, useState } from "react";
+import { ListState } from "../../components/basics";
+import { Icon } from "../../components/icons";
+import { openMenu } from "../../components/overlay";
+import { agentName, isActive } from "../../lib/format";
+import { openThread, toggleAgentPanel, useAgent } from "./agent";
+import { useApp } from "../state";
+import { fileName, pathKey, relativeTo } from "./api";
+import { bufferFor } from "./buffers";
+import { keysFor, runCommand, ui } from "./commands";
+import { FileIcon } from "./FileIcon";
+import { outlineOf, type OutlineItem } from "./highlight";
+import { code, rootFor, useCode, type Problem } from "./state";
+import { activeView, goTo, openFile } from "./workbench";
+
+const activePath = (s: ReturnType<typeof code.get>): string | null => {
+  const pane = s.panes.find((candidate) => candidate.id === s.activePane);
+  const tab = pane?.tabs.find((candidate) => candidate.id === pane.active);
+  return tab?.kind === "file" ? tab.path : null;
+};
+
+export function OutlinePanel() {
+  const path = useCode(activePath);
+  const version = useCode((s) => s.outlineVersion);
+  const line = useCode((s) => s.cursor?.line ?? 0);
+  const [filter, setFilter] = useState("");
+  const items = useMemo<OutlineItem[]>(() => {
+    const view = path ? bufferFor(path)?.view : null;
+    return view ? outlineOf(view) : [];
+  }, [path, version]);
+
+  // The symbol the cursor is in: the last one that starts at or above it.
+  const current = useMemo(() => {
+    let found = -1;
+    items.forEach((item, index) => { if (item.line <= line) found = index; });
+    return found;
+  }, [items, line]);
+  useEffect(() => { document.querySelector(".outline-row.current")?.scrollIntoView({ block: "nearest" }); }, [current]);
+
+  if (!path) return <div className="side-body"><ListState kind="empty" title="No file is open" /></div>;
+  const shown = filter.trim() ? items.filter((item) => item.text.toLowerCase().includes(filter.trim().toLowerCase())) : items;
+  return (
+    <>
+      <div className="search-form"><input value={filter} placeholder="Filter symbols" spellCheck={false} aria-label="Filter symbols" onChange={(event) => setFilter(event.target.value)} /></div>
+      <div className="side-body outline">
+        {!items.length ? <div className="side-hint muted">{`${fileName(path)} has no outline. It appears for languages whose grammar is installed.`}</div> : null}
+        {shown.map((item) => (
+          <button key={`${item.from}:${item.text}`} className={`outline-row quiet ${items[current] === item ? "current" : ""}`} style={{ paddingLeft: 8 + (filter.trim() ? 0 : item.depth) * 14 }} title={`Line ${item.line}`}
+            onClick={() => { const view = activeView(); if (view) { goTo(view, item.line); view.focus(); } }}>
+            <span className="truncate">{item.text}</span>
+          </button>
+        ))}
+      </div>
+    </>
+  );
+}
+
+const SEVERITY: Record<number, { word: string; icon: "xCircle" | "alert" | "slashCircle" }> = { 1: { word: "Error", icon: "xCircle" }, 2: { word: "Warning", icon: "alert" }, 3: { word: "Note", icon: "slashCircle" }, 4: { word: "Hint", icon: "slashCircle" } };
+
+/** How many errors and warnings there are in all. */
+function countProblems(problems: Record<string, Problem[]>): { errors: number; warnings: number } {
+  let errors = 0;
+  let warnings = 0;
+  for (const list of Object.values(problems)) for (const problem of list) { if (problem.severity === 1) errors++; else if (problem.severity === 2) warnings++; }
+  return { errors, warnings };
+}
+
+export function ProblemsPanel() {
+  const problems = useCode((s) => s.problems);
+  const servers = useCode((s) => s.servers);
+  const files = Object.values(problems).filter((list) => list.length).sort((a, b) => Math.min(...a.map((p) => p.severity)) - Math.min(...b.map((p) => p.severity)) || a[0]!.path.localeCompare(b[0]!.path));
+  const { errors, warnings } = countProblems(problems);
+  const missing = Object.values(servers).filter((server) => server.state === "missing");
+  return (
+    <section className="code-bottom" aria-label="Problems">
+      <div className="bottom-head">
+        <strong>Problems</strong><span className="muted num">{`${errors} ${errors === 1 ? "error" : "errors"}, ${warnings} ${warnings === 1 ? "warning" : "warnings"}`}</span><span className="grow" />
+        <button className="small quiet icon-button" aria-label="Hide problems" title="Hide" onClick={() => code.set({ bottom: null })}><Icon name="x" /></button>
+      </div>
+      <div className="bottom-body">
+        {missing.map((server) => <div key={server.name} className="side-hint muted">{`${server.name} is not installed, so its files are not checked. ${server.hint ?? ""}`}</div>)}
+        {!files.length ? <div className="side-hint muted">{Object.keys(servers).length ? "The language servers found no problems in the files they have looked at." : "Problems are listed here once a file with a language server is open."}</div> : null}
+        {files.map((list) => {
+          const path = list[0]!.path;
+          const root = rootFor(path);
+          return (
+            <div key={pathKey(path)} className="problem-file">
+              <div className="problem-head"><FileIcon path={path} /><span className="name">{fileName(path)}</span><span className="muted truncate">{root ? relativeTo(root.path, path) : path}</span><span className="count num">{list.length}</span></div>
+              {[...list].sort((a, b) => a.severity - b.severity || a.line - b.line).slice(0, 200).map((problem, index) => (
+                <button key={index} className={`problem quiet sev-${problem.severity}`} onClick={() => void openFile(problem.path, { line: problem.line, column: problem.column })}>
+                  <Icon name={(SEVERITY[problem.severity] ?? SEVERITY[1]!).icon} />
+                  <span className="text">{problem.message}</span>
+                  <span className="muted num">{`${problem.source ? `${problem.source}  ` : ""}${problem.line}:${problem.column}`}</span>
+                </button>
+              ))}
+            </div>
+          );
+        })}
+      </div>
+    </section>
+  );
+}
+
+export function StatusBar() {
+  const path = useCode(activePath);
+  const cursor = useCode((s) => s.cursor);
+  const problems = useCode((s) => s.problems);
+  const servers = useCode((s) => s.servers);
+  const git = useCode((s) => s.git);
+  const autosave = useCode((s) => s.settings.autosave);
+  const bottom = useCode((s) => s.bottom);
+  // Read again when the outline changes: that is also when the language of a new file is known.
+  useCode((s) => s.outlineVersion);
+  const root = path ? rootFor(path) : code.get().roots[0];
+  const status = root ? git[root.path] : null;
+  const buffer = path ? bufferFor(path) : undefined;
+  const { errors, warnings } = countProblems(problems);
+  const list = Object.values(servers);
+  const starting = list.some((server) => server.state === "starting");
+  // The agents Switchyard has working in this project right now: the editor and the tasks are one program.
+  const tasks = useApp((s) => s.tasks);
+  const agentOpen = useAgent((s) => s.open);
+  const working = root ? tasks.filter((task) => isActive(task) && task.status !== "paused" && relativeTo(root.path, task.cwd) !== undefined) : [];
+  return (
+    <footer className="code-status">
+      {status ? <button className="quiet" title="Switch branch" onClick={() => ui.openPicker("branches")}><Icon name="branch" /><span className="truncate">{status.branch}</span>{status.upstream && (status.ahead || status.behind) ? <span className="num">{`↑${status.ahead} ↓${status.behind}`}</span> : null}</button> : null}
+      {status?.files.length ? <button className="quiet num" title="Files changed since the last commit" onClick={() => { code.set({ side: "git" }); }}>{`${status.files.length} changed`}</button> : null}
+      <button className={`quiet num ${errors ? "bad" : ""}`} title="Problems found by the language servers" onClick={() => code.set((s) => ({ bottom: s.bottom === "problems" ? null : "problems" }))}><Icon name="xCircle" />{errors}<Icon name="alert" />{warnings}</button>
+      {list.length ? <span className="item muted" title={list.map((server) => `${server.name}: ${server.state === "running" ? "running" : server.state === "starting" ? "starting" : server.state === "missing" ? "not installed" : "stopped"}`).join("\n")}>{starting ? <span className="spinner" /> : <Icon name="bolt" />}{list.filter((server) => server.state !== "missing").map((server) => server.name).join(", ") || "No language server"}</span> : null}
+      <span className="grow" />
+      {working.length ? (
+        <button className="quiet" title="Agents working in this project. Their changes appear in the editor as they are written." onClick={(event) => openMenu(event.currentTarget, working.slice(0, 12).map((task) => ({ label: `${agentName(task.agent)}: ${task.title.length > 48 ? `${task.title.slice(0, 47)}…` : task.title}`, run: () => openThread(task.id) })))}>
+          <span className="spinner" />{`${working.length} ${working.length === 1 ? "agent" : "agents"} working here`}
+        </button>
+      ) : null}
+      <button className={`quiet ${agentOpen ? "on" : ""}`} aria-pressed={agentOpen} title="Talk to an agent about this project, with the open file or the selection sent along" onClick={() => toggleAgentPanel()}><Icon name="spark" />Agent</button>
+      <button className={`quiet ${bottom === "terminal" ? "on" : ""}`} aria-pressed={bottom === "terminal"} title={`Terminal (${keysFor("terminal_panel::Toggle")})`} aria-label="Terminal" onClick={() => runCommand("terminal_panel::Toggle")}><Icon name="terminal" /></button>
+      {autosave ? <span className="item muted" title="Files are saved a moment after you stop typing">Autosave</span> : null}
+      {buffer?.view && cursor ? <button className="quiet num" title="Go to line" onClick={() => ui.openPicker("line")}>{`Ln ${cursor.line}, Col ${cursor.column}${cursor.selected ? ` (${cursor.selected} selected)` : ""}${cursor.cursors > 1 ? ` · ${cursor.cursors} cursors` : ""}`}</button> : null}
+      {buffer?.view ? <span className="item muted" title="Line endings and encoding of this file">{`${buffer.eol.toUpperCase()} · ${buffer.encoding.toUpperCase()}${buffer.bom ? " BOM" : ""}`}</span> : null}
+      {buffer?.view ? <span className="item muted" title="Language">{buffer.language?.name ?? "Plain text"}</span> : null}
+    </footer>
+  );
+}

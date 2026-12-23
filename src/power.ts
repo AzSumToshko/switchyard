@@ -11,6 +11,7 @@
 // Windows only lets a network adapter wake the computer when it is "armed" for it (powercfg) and
 // listens for magic packets (an advanced adapter property). Both need an administrator, so this file
 // only reads them; changing them is one script the user approves with Windows' own prompt.
+import { createHash } from "node:crypto";
 import { networkInterfaces } from "node:os";
 import { join } from "node:path";
 import { HOME } from "./config";
@@ -253,6 +254,8 @@ const COLLECT = `$ErrorActionPreference = 'SilentlyContinue'
   }
 }) | ConvertTo-Json -Depth 3 -Compress`;
 
+/** Windows' own PowerShell by its full path, never whichever "powershell" is first on PATH. */
+const POWERSHELL = join(process.env.SystemRoot ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
 const encoded = (script: string) => Buffer.from(script, "utf16le").toString("base64");
 
 /** Runs a program and gives back what it printed. Slow on a busy computer: powercfg alone can take seconds. */
@@ -266,7 +269,7 @@ async function output(command: string[], timeoutMs = 60_000): Promise<string> {
 /** What Windows says about waking: the adapters, and the devices that can be and are allowed to wake it. Run side by side. */
 async function collectWindows(): Promise<{ adapters: string; programmable: string; armed: string }> {
   const [adapters, programmable, armed] = await Promise.all([
-    output(["powershell", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded(COLLECT)]),
+    output([POWERSHELL, "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded(COLLECT)]),
     output(["powercfg", "/devicequery", "wake_programmable"]),
     output(["powercfg", "/devicequery", "wake_armed"]),
   ]);
@@ -397,9 +400,21 @@ export class Power {
     if (!info.fix && info.ready) return { script: null, ready: true };
     if (!info.fix) throw new PowerError(info.problems.join(" "));
     // With a byte-order mark, or Windows PowerShell reads an adapter's non-English name in the wrong code page.
-    writeText(WAKE_FIX_PATH, `﻿${info.fix}`);
-    const start = `Start-Process -FilePath powershell -Verb RunAs -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ${psQuote(`"${WAKE_FIX_PATH}"`)})`;
-    Bun.spawn(["powershell", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded(start)], { stdout: "ignore", stderr: "ignore", stdin: "ignore", windowsHide: true });
+    const script = `﻿${info.fix}`;
+    writeText(WAKE_FIX_PATH, script);
+    // The file is in the user's own folder, where any program can rewrite it between the question
+    // Windows asks and the moment the script runs with administrator rights. So the elevated
+    // PowerShell is told what the script must hash to: it reads the file once, compares, and runs
+    // exactly the bytes it compared, or nothing.
+    const digest = createHash("sha256").update(Buffer.from(script, "utf8")).digest("hex").toUpperCase();
+    const guarded = [
+      `$b = [IO.File]::ReadAllBytes(${psQuote(WAKE_FIX_PATH)})`,
+      `$h = [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($b)).Replace('-', '')`,
+      `if ($h -ne '${digest}') { Write-Host 'The script was changed after Switchyard wrote it. Nothing was done.'; Start-Sleep -Seconds 8; exit 1 }`,
+      `Invoke-Expression ([Text.Encoding]::UTF8.GetString($b).TrimStart([char]0xFEFF))`,
+    ].join("; ");
+    const start = `Start-Process -FilePath ${psQuote(POWERSHELL)} -Verb RunAs -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', '${encoded(guarded)}')`;
+    Bun.spawn([POWERSHELL, "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded(start)], { stdout: "ignore", stderr: "ignore", stdin: "ignore", windowsHide: true });
     this.cached = undefined;
     return { script: info.fix, ready: false };
   }

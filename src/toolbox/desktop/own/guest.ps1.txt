@@ -1,0 +1,51 @@
+# Runs inside the sandbox when it signs in: makes the desktop helper reachable for the daemon and
+# keeps it running. Everything it needs is in config.json beside it. What it has to say goes into
+# the state folder, which the daemon reads from outside: ready.json (where the helper listens) and
+# failed.txt (why there is none).
+$ErrorActionPreference = 'Stop'
+$config = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'config.json')) | ConvertFrom-Json
+function Write-State([string]$name, [string]$text) {
+  # Written aside and moved into place, so nobody reads half of it.
+  $part = Join-Path $config.state "$name.tmp"
+  [IO.File]::WriteAllText($part, $text)
+  Move-Item -Force $part (Join-Path $config.state $name)
+}
+try {
+  # Compiled and loaded from the sandbox's own disk: the mapped folder is read-only.
+  [void](New-Item -ItemType Directory -Force $config.run)
+  Copy-Item -Force (Join-Path $PSScriptRoot '*') $config.run -Include '*.cs', '*.dll', 'boot.ps1'
+  if ($config.firewall) {
+    # The sandbox's own firewall lets nobody in by default. Only this port, only from its own small network.
+    & netsh advfirewall firewall add rule name=Switchyard dir=in action=allow protocol=TCP "localport=$($config.port)" remoteip=localsubnet | Out-Null
+  }
+  $address = $config.listen
+  $until = (Get-Date).AddSeconds(60)
+  while ($address -eq '0.0.0.0') {
+    # The address on the network that has a way out; it takes a moment to be given one.
+    foreach ($card in [Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces()) {
+      $ip = $card.GetIPProperties()
+      if ($card.OperationalStatus -ne 'Up' -or -not $ip.GatewayAddresses.Count) { continue }
+      $found = $ip.UnicastAddresses | Where-Object { $_.Address.AddressFamily -eq 'InterNetwork' } | Select-Object -First 1
+      if ($found) { $address = $found.Address.ToString(); break }
+    }
+    if ($address -eq '0.0.0.0') {
+      if ((Get-Date) -gt $until) { throw 'the sandbox got no network address' }
+      Start-Sleep -Milliseconds 300
+    }
+  }
+  Write-State 'ready.json' (ConvertTo-Json -Compress @{ address = $address; port = $config.port })
+  $env:SY_DIR = $config.run
+  $env:SY_LISTEN = "$($config.listen):$($config.port)"
+  $env:SY_TOKEN = $config.token
+  $env:SY_OVERLAY = $config.overlay
+  $env:SY_BORROW = $config.borrow
+  $env:SY_HOTKEY = '0'
+  # The helper ends when the daemon's connection does; the next one listens for it to come back.
+  do {
+    $said = & powershell -NoProfile -NonInteractive -STA -ExecutionPolicy Bypass -File (Join-Path $config.run 'boot.ps1') 2>&1 | Out-String
+    $code = $LASTEXITCODE
+  } while ($code -eq 0 -and -not (Test-Path (Join-Path $config.state 'stop')))
+  if ($code -ne 0) { throw "the helper ended with code ${code}: $said" }
+} catch {
+  Write-State 'failed.txt' "$_"
+}

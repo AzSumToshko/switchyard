@@ -7,7 +7,7 @@
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { HOME, type VoiceConfig } from "./config";
-import type { Lang } from "./jarvis-words";
+import { plain, type Lang } from "./jarvis-words";
 import { readJson, writeJson } from "./store";
 
 export const REMINDERS_PATH = join(HOME, "jarvis-reminders.json");
@@ -261,7 +261,7 @@ export function newsText(news: News[], lang: Lang): string {
   const bg = lang === "bg";
   const say = (kind: News["kind"], one: (title: string) => string, many: (count: number) => string) => {
     const of = news.filter((item) => item.kind === kind);
-    return !of.length ? "" : of.length === 1 ? one(of[0]!.title.replace(/\s+/g, " ").trim().slice(0, 100)) : many(of.length);
+    return !of.length ? "" : of.length === 1 ? one(plain(of[0]!.title, 100)) : many(of.length);
   };
   return [
     say("approval", (title) => (bg ? `Чака одобрение: ${title}.` : `Needs your approval: ${title}.`), (n) => (bg ? `${n} задачи чакат одобрение.` : `${n} tasks need your approval.`)),

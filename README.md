@@ -65,8 +65,8 @@ Windows 10 or 11, 64-bit.
 What it needs on the computer:
 
 - **At least one agent**: Claude Code, Codex or Cursor, installed and signed in. Switchyard
-  starts them through the adapters Zed installs (Agent panel, External Agents). Without Zed it
-  fetches the published Claude and Codex adapters with `npx`, which needs Node.js; Cursor's
+  starts them through the adapters Zed installs (Agent panel, External Agents). Without Zed,
+  install the Claude and Codex adapters on the Versions page (that needs Node.js); Cursor's
   own CLI (`cursor-agent`) speaks the protocol itself and is found where Cursor's installer
   puts it. Settings > Health says which agents were found and what to do about the others.
 - **Git**, for isolated copies, plans, commits and pull requests.
@@ -161,4 +161,4 @@ daemon running, 124 a wait ran out of time.
 ## License
 
 [MIT](LICENSE). The agent marks shown in the interface belong to their owners; see
-[app/ui/NOTICE.md](app/ui/NOTICE.md).
+[ui/NOTICE.md](ui/NOTICE.md).

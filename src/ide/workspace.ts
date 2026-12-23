@@ -1,0 +1,165 @@
+// The folders open in the editor, and the rule every file route is held to: a path is only
+// read or written when it lies inside one of them.
+//
+// The folders are the user's choice (the app's folder picker, or a project from the settings).
+// A path that reaches the daemon is text from the interface, so it is made into the file
+// system's own spelling before it is compared: "..", a junction or a link must not lead out of
+// the folder it claims to be in.
+import { existsSync, statSync } from "node:fs";
+import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { HOME } from "../config";
+import { canonical } from "../gitops";
+import { readJson, writeJson } from "../store";
+
+export const IDE_STATE_PATH = join(HOME, "ide.json");
+
+/** A request the caller got wrong, or that cannot be done as asked. `status` is the HTTP answer. */
+export class IdeError extends Error {
+  constructor(message: string, readonly status = 400) {
+    super(message);
+  }
+}
+
+export interface Root {
+  /** The folder, as the file system spells it. */
+  path: string;
+  name: string;
+  /** True when the folder is inside a git repository. */
+  git: boolean;
+}
+
+/** How many files outside the open folders stay readable after a language server named them. */
+const MAX_POINTED = 4000;
+
+/** A path on another computer. Looking at one makes Windows sign in to that server, so none is ever followed. */
+const networkPath = (path: string) => path.startsWith("\\\\") || path.startsWith("//");
+const lower = (path: string) => (process.platform === "win32" ? path.toLowerCase() : path);
+
+/** True when `inner` is `outer` or lies inside it. Both are canonical paths. */
+export function within(outer: string, inner: string): boolean {
+  const base = lower(outer).replace(/[\\/]+$/, "");
+  const target = lower(inner);
+  return target === base || target.startsWith(`${base}${sep}`);
+}
+
+/** Whether a folder is inside a git repository, found by looking for .git upwards. Never starts git. */
+export function inGit(folder: string): boolean {
+  let dir = folder;
+  for (let depth = 0; depth < 40; depth++) {
+    if (existsSync(join(dir, ".git"))) return true;
+    const parent = resolve(dir, "..");
+    if (parent === dir) return false;
+    dir = parent;
+  }
+  return false;
+}
+
+export class Workspace {
+  private roots: string[] = [];
+  private recent: string[] = [];
+  /** Files outside the open folders that a language server named, oldest first. Not kept across a restart. */
+  private pointed = new Set<string>();
+
+  constructor(private readonly statePath = IDE_STATE_PATH) {
+    const saved = readJson<{ roots?: unknown; recent?: unknown }>(statePath, {});
+    const folders = (list: unknown) => (Array.isArray(list) ? list.filter((path): path is string => typeof path === "string" && isAbsolute(path) && !networkPath(path)) : []);
+    this.roots = folders(saved.roots).filter((path) => existsSync(path));
+    this.recent = folders(saved.recent).slice(0, 30);
+  }
+
+  private save(): void {
+    writeJson(this.statePath, { roots: this.roots, recent: this.recent }, { pretty: true });
+  }
+
+  list(): Root[] {
+    return this.roots.map((path) => ({ path, name: basename(path) || path, git: inGit(path) }));
+  }
+
+  /** Folders that were open before and are not now, newest first. */
+  recentFolders(): string[] {
+    return this.recent.filter((path) => !this.roots.some((root) => lower(root) === lower(path)));
+  }
+
+  /** Makes `paths` the open folders, in that order. Each must be an existing folder on this computer. */
+  set(paths: unknown): Root[] {
+    if (!Array.isArray(paths)) throw new IdeError("Expected a list of folders.");
+    const next: string[] = [];
+    for (const raw of paths) {
+      if (typeof raw !== "string" || !raw.trim()) continue;
+      const given = raw.trim();
+      if (networkPath(given) || !isAbsolute(given)) throw new IdeError(`${given} is not a folder on this computer.`);
+      const path = canonical(given);
+      let isFolder = false;
+      try {
+        isFolder = statSync(path).isDirectory();
+      } catch {
+        // falls through to the refusal below
+      }
+      if (!isFolder) throw new IdeError(`${given} is not a folder.`);
+      if (!next.some((known) => lower(known) === lower(path))) next.push(path);
+    }
+    if (next.length > 24) throw new IdeError("That is more folders than can be open at once (24).");
+    // What was open goes to the head of the recent list, so it can be opened again.
+    this.recent = [...next, ...this.roots, ...this.recent].filter((path, index, all) => all.findIndex((other) => lower(other) === lower(path)) === index).slice(0, 30);
+    this.roots = next;
+    this.save();
+    return this.list();
+  }
+
+  /** The open folder a canonical path lies in: the deepest one, when folders are nested. */
+  rootOf(path: string): string | undefined {
+    return this.roots.filter((root) => within(root, path)).sort((a, b) => b.length - a.length)[0];
+  }
+
+  /**
+   * A path from the interface, as a file inside an open folder. Refused when it is not absolute,
+   * is on another computer, or leaves every open folder once links and ".." are followed.
+   */
+  resolve(given: unknown): { root: string; path: string; rel: string } {
+    if (typeof given !== "string" || !given) throw new IdeError("No path was given.");
+    if (networkPath(given) || !isAbsolute(given)) throw new IdeError("That path is not inside an open folder.", 403);
+    const path = canonical(given);
+    const root = this.rootOf(path);
+    if (!root) throw new IdeError("That path is not inside an open folder.", 403);
+    return { root, path, rel: relative(root, path).split(sep).join("/") };
+  }
+
+  /**
+   * A language server pointed at this file (the definition of something from a library, which
+   * lies outside every open folder). It may be read from then on, and never written.
+   */
+  pointAt(path: string): void {
+    if (!isAbsolute(path) || networkPath(path)) return;
+    const key = lower(resolve(path));
+    // Taken out first so that a file named again counts as the newest.
+    this.pointed.delete(key);
+    this.pointed.add(key);
+    if (this.pointed.size > MAX_POINTED) this.pointed.delete(this.pointed.values().next().value!);
+  }
+
+  /**
+   * A path from the interface, as a file that may be read: one inside an open folder, or one a
+   * language server pointed at. `outside` says it is the second kind, which is shown read-only.
+   */
+  readable(given: unknown): { path: string; outside: boolean } {
+    try {
+      return { path: this.resolve(given).path, outside: false };
+    } catch (err) {
+      if (typeof given === "string" && isAbsolute(given) && !networkPath(given) && this.pointed.has(lower(resolve(given)))) return { path: canonical(given), outside: true };
+      throw err;
+    }
+  }
+
+  /** One of the open folders, named by its path. */
+  root(given: unknown): string {
+    if (typeof given !== "string" || !given) throw new IdeError("No folder was given.");
+    const path = canonical(given);
+    const root = this.roots.find((known) => lower(known) === lower(path));
+    if (!root) throw new IdeError("That folder is not open.", 403);
+    return root;
+  }
+
+  paths(): string[] {
+    return [...this.roots];
+  }
+}

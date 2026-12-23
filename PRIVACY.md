@@ -14,6 +14,8 @@ This page lists everything that can leave your computer because of it, and what 
 | Installing voice | `pypi.org`, `huggingface.co` and `github.com` | When you install or repair voice, and once when you first teach Jarvis your voice, if that model is missing | Ordinary downloads of Python packages, the speech models and the voice check's model. Nothing about you. |
 | Jarvis's replies | Microsoft's speech service | Only when you choose the online voice (the offline one is the default) | The text of the reply. |
 | Push notifications | The ntfy address you enter | Only when you enter one | The title of the task or alert and a line about it: which agent, what happened. |
+| Tool updates | `registry.npmjs.org`, and the agents' own update servers | Every few hours, unless turned off (Versions) | A request for the newest version of each agent tool, and its download when it is installed. |
+| Voice (Jarvis) | Anthropic, through the Claude tool on this computer; Microsoft, if you choose the Edge voices | Only while **Voice** is on. Off by default. | Listening and recognising speech happen on this computer. What you said after the wake word goes to Claude together with a short summary of Switchyard's state: the titles of running and recent tasks and of agents working outside Switchyard, project names, how much of each limit is used, and the last few exchanges. With the Edge voices, the text of each spoken reply goes to Microsoft. |
 | The phone page | Phones you paired, over your Tailscale network | Only while **Phone page** is on | What the page shows: tasks, their conversations, changes, pictures, and, if you allow it, a picture of the screen. |
 
 Nothing else is sent. Switchyard does not report crashes, usage of its features, or anything
@@ -71,6 +73,15 @@ Agents started by Switchyard run under your Windows account, with your files. Ea
 key that only reaches its own tasks in Switchyard, but an agent that can run commands can read
 anything your account can, including `daemon.json`. "Ask me before it acts" makes an agent wait
 for your answer before it runs a command or edits a file.
+
+The key in `daemon.json` is not enough to change what keeps agents in check. Changing the
+settings, answering an agent's request, pairing a phone, applying or committing an agent's work
+and the like are done only when the desktop app itself asks (or your paired phone). This stops
+an agent that calls Switchyard directly. It does not make agents strangers to your account: a
+program running as you can still change files in your profile, Switchyard's own among them. Run
+agents you do not trust at all under another Windows account or in a virtual machine. The full
+list of what was checked, fixed and left open is in
+[docs/security-audit.md](docs/security-audit.md).
 
 ## Questions
 

@@ -3,7 +3,7 @@
 //
 // Pages are captured with the Edge or Chrome already on the machine, headless. The screen is
 // captured through PowerShell and .NET, which every Windows has.
-import { copyFileSync, existsSync, mkdirSync, readdirSync, rmSync, statSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, realpathSync, rmSync, statSync } from "node:fs";
 import { extname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { HOME } from "./config";
@@ -114,8 +114,16 @@ export function pruneScreens(): void {
 
 /** Is `file` inside `folder`? Both are resolved first, so ".." cannot climb out. */
 export function inside(file: string, folder: string): boolean {
-  const a = resolve(file).toLowerCase();
-  const b = resolve(folder).toLowerCase().replace(/[\\/]+$/, "");
+  // Where the path really leads: a link or junction inside the folder that points out of it does not count as inside.
+  const real = (path: string) => {
+    try {
+      return realpathSync.native(path);
+    } catch {
+      return resolve(path); // not there (yet): nothing to follow
+    }
+  };
+  const a = real(file).toLowerCase();
+  const b = real(folder).toLowerCase().replace(/[\\/]+$/, "");
   return a === b || a.startsWith(`${b}\\`) || a.startsWith(`${b}/`);
 }
 

@@ -1,0 +1,58 @@
+// The pieces the settings sections are made of: a section with its heading, a row with its
+// control, and the field that holds a list of words.
+import { useRef, useState, type ReactNode } from "react";
+import { Icon } from "../../components/icons";
+
+/** One section of the page. Its id and title are what the list on the left finds it by. */
+export function Section({ id, title, text, actions, grow = true, children }: { id: string; title: string; text?: ReactNode; actions?: ReactNode; grow?: boolean; children: ReactNode }) {
+  return (
+    <section id={`set-${id}`} data-title={title}>
+      <div className="section-head"><div className={grow ? "grow" : undefined}><h2>{title}</h2>{text ? <p>{text}</p> : null}</div>{actions ?? null}</div>
+      {children}
+    </section>
+  );
+}
+
+export function Row({ title, text, children }: { title: string; text: ReactNode; children?: ReactNode }) {
+  return <div className="set-row"><div className="text"><h2>{title}</h2><p>{text}</p></div>{children}</div>;
+}
+
+/** A list of words, each removable; Enter or a comma adds what was typed, Backspace in the empty field takes the last one away. */
+export function TagInput({ values, onChange, placeholder, label }: { values: string[]; onChange: (values: string[]) => void; placeholder: string; label: string }) {
+  const [text, setText] = useState("");
+  const input = useRef<HTMLInputElement>(null);
+  const commit = () => {
+    const value = text.trim().toLowerCase().replace(/,$/, "");
+    setText("");
+    if (!value || values.includes(value)) return;
+    onChange([...values, value]);
+  };
+  return (
+    <div className="tags" onClick={(event) => { if (event.target === event.currentTarget) input.current?.focus(); }}>
+      {values.map((value) => (
+        <span key={value} className="tag">{value}
+          <button title={`Remove ${value}`} aria-label={`Remove ${value}`} onClick={() => onChange(values.filter((other) => other !== value))}><Icon name="x" size={12} /></button>
+        </span>
+      ))}
+      <input ref={input} spellCheck={false} aria-label={label} placeholder={values.length ? "" : placeholder} value={text} onChange={(event) => setText(event.target.value)} onBlur={commit}
+        onKeyDown={(event) => {
+          if (event.key === "Enter" || event.key === ",") {
+            event.preventDefault();
+            commit();
+          } else if (event.key === "Backspace" && !text && values.length) {
+            onChange(values.slice(0, -1));
+          }
+        }} />
+    </div>
+  );
+}
+
+/** One line of the Health section: a mark (good, bad, or neither), what was checked, what was found, and a way to fix it. */
+export function HealthRow({ ok, title, text, action }: { ok: boolean | null; title: string; text: ReactNode; action?: ReactNode }) {
+  return (
+    <div className="health-row">
+      <span className={`status ${ok === true ? "ok" : ok === false ? "bad" : "idle"}`}><Icon name={ok === true ? "checkCircle" : ok === false ? "xCircle" : "slashCircle"} /></span>
+      <div className="text"><h2>{title}</h2><p className="selectable">{text}</p></div>{action ?? null}
+    </div>
+  );
+}

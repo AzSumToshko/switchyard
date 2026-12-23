@@ -1,0 +1,69 @@
+// The main window's sidebar: where to go, who is on the roster, how full each limit is.
+import { AgentMark, Meter } from "../components/basics";
+import { Icon } from "../components/icons";
+import { agentName, isActive, percent, usageLive } from "../lib/format";
+import { setView } from "./navigate";
+import { BudgetToggle } from "./settings/budget";
+import { VoiceBlock } from "./settings/voice";
+import { outsideAgents, useApp, VIEWS, type ViewId } from "./state";
+
+// Nine destinations in one flat list read as nine equal things; grouped, the two that matter all day come first.
+const NAV_GROUPS: [string, ViewId[]][] = [["", ["tasks", "code", "map", "coord"]], ["Activity", ["today", "history"]], ["Automation", ["schedules"]], ["System", ["usage", "versions", "cleanup", "settings"]]];
+
+export function Sidebar() {
+  const view = useApp((s) => s.view);
+  const tasks = useApp((s) => s.tasks);
+  const agents = useApp((s) => s.agents);
+  const usage = useApp((s) => s.usage);
+  const live = useApp((s) => s.live);
+  const online = useApp((s) => s.online);
+  const loaded = useApp((s) => s.loaded);
+
+  const active = tasks.filter((t) => isActive(t) && t.status !== "paused").length;
+  const outside = outsideAgents(live);
+  /** How many agents of this kind are working, counting the ones started outside Switchyard. */
+  const working = (agent: { id: string; running: number }) => agent.running + outside.filter((a) => a.provider === agent.id && a.state === "working").length;
+  const limits = usage.filter((u) => u.windows.length).map((u) => ({ provider: u.provider, worst: u.windows.reduce((a, b) => (b.used > a.used ? b : a)), stale: !usageLive(u) }));
+
+  return (
+    <aside className="sidebar" id="sidebar">
+      <div className="brand"><span className="logo" />Switchyard</div>
+      <nav aria-label="Sections">
+        {NAV_GROUPS.map(([group, ids]) => (
+          <div key={group} style={{ display: "contents" }}>
+            {group ? <div className="side-label nav-label">{group}</div> : null}
+            {VIEWS.filter(([id]) => ids.includes(id)).map(([id, label, glyph]) => (
+              <button key={id} className={`nav-item ${view === id ? "on" : ""}`} aria-current={view === id ? "page" : undefined} title={label} onClick={() => setView(id)}>
+                <Icon name={glyph} />{label}{id === "tasks" && active ? <span className="count">{`${active} running`}</span> : null}
+              </button>
+            ))}
+          </div>
+        ))}
+      </nav>
+
+      <div className="side-label">Agents</div>
+      {agents.filter((a) => a.enabled).map((agent) => (
+        <div key={agent.id} className={`side-agent ${agent.available ? "" : "off"}`} title={agent.available ? agent.description : agent.unavailableReason}>
+          <AgentMark id={agent.id} /><span className="truncate">{agent.label}</span>
+          <span className="state">{working(agent) ? `${working(agent)} working` : !agent.available ? "Not installed" : "Idle"}</span>
+          {working(agent) ? <span className="spinner" /> : null}
+        </div>
+      ))}
+
+      {limits.length ? <div className="side-label">Limits</div> : null}
+      {limits.map(({ provider, worst, stale }) => (
+        <div key={provider} className={`side-limit${stale ? " is-stale" : ""}`} role="button" tabIndex={0} title={`${worst.label}: ${percent(worst.used)}% used${stale ? " (last known)" : ""}`}
+          onClick={() => setView("usage")} onKeyDown={(event) => { if (event.key === "Enter") setView("usage"); }}>
+          <span>{agentName(provider)}</span><Meter used={worst.used} className="thin" /><span className="num">{`${percent(worst.used)}%`}</span>
+        </div>
+      ))}
+
+      {loaded ? <BudgetToggle /> : null}
+      <VoiceBlock />
+
+      <div className="side-foot" title={online ? "The background service is running" : "The background service is not responding"}>
+        <span className={`dot ${online ? "" : "off"}`} /><span>{online ? "Service running" : "Service offline"}</span>
+      </div>
+    </aside>
+  );
+}

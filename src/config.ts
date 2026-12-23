@@ -76,7 +76,41 @@ export interface Config {
   updates?: UpdatesConfig;
   /** Model servers of the user's own (src/custom.ts), by id. Each enabled one is also in `agents`. Always filled in by loadConfig. */
   custom_models?: Record<string, CustomModelConfig>;
+  /** Which desktop agents work on, and what their own one gets (src/toolbox/desktop/). Always filled in by loadConfig. */
+  desktop?: DesktopConfig;
 }
+
+// ---- agents' desktops (src/toolbox/desktop/) ----
+export interface DesktopConfig {
+  /** Where an agent's desktop tools work unless it or the user chooses: the user's desktop, or a sandbox of its own. */
+  mode: "shared" | "own";
+  /** The same for one agent ("codex" = "own"), before `mode`. */
+  agents: Record<string, "shared" | "own">;
+  /** Memory of an agent's own desktop, in MB. Windows gives it at least 2048. */
+  memory_mb: number;
+  /** Give it the graphics card. Faster drawing, and a wider way out of the sandbox. */
+  vgpu: boolean;
+}
+
+export function readDesktop(raw: any): DesktopConfig {
+  const agents: DesktopConfig["agents"] = {};
+  if (raw?.agents && typeof raw.agents === "object") for (const [id, mode] of Object.entries(raw.agents)) if (/^[a-z0-9_-]+$/.test(id) && (mode === "own" || mode === "shared")) agents[id] = mode;
+  const memory = Number(raw?.memory_mb);
+  return { mode: raw?.mode === "own" ? "own" : "shared", agents, memory_mb: Number.isFinite(memory) && memory >= 2048 ? Math.min(65_536, Math.round(memory)) : 4096, vgpu: raw?.vgpu === true };
+}
+
+function writeDesktop(desktop: DesktopConfig | undefined): string {
+  const value = readDesktop(desktop);
+  return `
+[desktop]
+mode = "${value.mode}"
+memory_mb = ${value.memory_mb}
+vgpu = ${value.vgpu}
+[desktop.agents]
+${Object.entries(value.agents).map(([id, mode]) => `${id} = "${mode}"`).join("\n")}
+`;
+}
+// ---- end agents' desktops ----
 
 // ---- Jarvis (voice) settings ----
 /** Jarvis: a speech service on this computer that listens for its name, and a brain that acts on what it hears. */
@@ -118,6 +152,12 @@ export interface VoiceConfig {
   /** Between these two times ("22:00", "08:00") nothing is announced; both empty = always. Reminders keep to the time they were given. */
   quiet_from?: string;
   quiet_to?: string;
+  /**
+   * Ask "shall I?" before a spoken command starts a task or sends one a message. On unless turned
+   * off here: whatever the microphone hears (a video, a call, someone else in the room) would
+   * otherwise be enough to set an agent to work on this computer.
+   */
+  confirm_tasks: boolean;
 }
 // ---- end Jarvis (voice) settings ----
 
@@ -362,6 +402,14 @@ announce = false
 owner_check = false
 quiet_from = "22:00"
 quiet_to = "08:00"
+# Ask "shall I?" before a spoken command starts a task or messages one.
+confirm_tasks = true
+# Which desktop agents work on: "shared" (yours, beside you) or "own" (a Windows Sandbox of their own).
+# For one kind of agent, under [desktop.agents]: codex = "own"
+[desktop]
+mode = "shared"
+memory_mb = 4096
+vgpu = false
 # Keeps Claude Code, Codex, the Cursor agent and their ACP adapters current (the Versions page).
 [updates]
 auto = true
@@ -429,7 +477,7 @@ export function loadConfig(): Config {
   const rawAgents = user.agents && typeof user.agents === "object" ? user.agents : defaults.agents;
   for (const [id, raw] of Object.entries(rawAgents)) {
     const base: AgentConfig = defaults.agents[id] ?? {
-      enabled: true, label: id, description: "", kinds: [], never: [], options: {}, permissions: "allow",
+      enabled: true, label: id, description: "", kinds: [], never: [], options: {}, permissions: "ask",
     };
     const list = (value: unknown, fallback: string[]) => (Array.isArray(value) ? value.map(String) : fallback);
     agents[id] = {
@@ -461,7 +509,7 @@ export function loadConfig(): Config {
     auto_update: typeof user.auto_update === "boolean" ? user.auto_update : true,
     auto_resume: typeof user.auto_resume === "boolean" ? user.auto_resume : true,
     utility_agent: typeof user.utility_agent === "string" && user.utility_agent in agents ? user.utility_agent : defaults.utility_agent in agents ? defaults.utility_agent : Object.keys(agents)[0]!,
-    notify_url: typeof user.notify_url === "string" && /^https?:\/\//.test(user.notify_url) ? user.notify_url : "",
+    notify_url: typeof user.notify_url === "string" && notifyAddressOk(user.notify_url) ? user.notify_url : "",
     notify_token: typeof user.notify_token === "string" ? user.notify_token : "",
     budget: {
       enabled: user.budget?.enabled === true,
@@ -479,6 +527,7 @@ export function loadConfig(): Config {
     agents,
     voice: voiceConfig(user.voice, defaults.voice!),
     updates: readUpdates((user as { updates?: unknown }).updates),
+    desktop: readDesktop((user as { desktop?: unknown }).desktop),
     custom_models: customModels,
   };
 }
@@ -516,6 +565,7 @@ export function voiceConfig(raw: Partial<VoiceConfig> | undefined, defaults: Voi
     owner_check: raw?.owner_check === true,
     quiet_from: clock(raw?.quiet_from, defaults.quiet_from ?? ""),
     quiet_to: clock(raw?.quiet_to, defaults.quiet_to ?? ""),
+    confirm_tasks: raw?.confirm_tasks !== false,
   };
 }
 
@@ -545,6 +595,7 @@ announce = ${v.announce === true}
 owner_check = ${v.owner_check === true}
 quiet_from = ${str(v.quiet_from ?? "")}
 quiet_to = ${str(v.quiet_to ?? "")}
+confirm_tasks = ${v.confirm_tasks}
 `;
 }
 // ---- end Jarvis (voice) settings ----
@@ -563,7 +614,7 @@ export function saveConfig(input: Config): Config {
   };
 
   const notifyUrl = String(input.notify_url ?? "").trim();
-  if (notifyUrl && !/^https?:\/\/\S+$/.test(notifyUrl)) throw new Error("The notification address must start with http:// or https://.");
+  if (notifyUrl && !notifyAddressOk(notifyUrl)) throw new Error("The notification address must start with https://. Plain http:// is taken only for a server on your own network or tailnet.");
 
   const notifyToken = String(input.notify_token ?? "").trim();
   if (/\s/.test(notifyToken)) throw new Error("The notification token must not contain spaces.");
@@ -600,7 +651,7 @@ screen = ${input.remote?.screen === true}
 roots = [${(Array.isArray(input.remote?.roots) ? input.remote.roots : []).map((root) => String(root).trim()).filter(Boolean).map((root) => str(root)).join(", ")}]
 device_days = ${int(input.remote?.device_days ?? 30, 1, "remote.device_days")}
 ${voiceToml(input.voice)}
-${writeUpdates(input.updates)}${customModelsToml(input.custom_models, input.agents)}`;
+${writeUpdates(input.updates)}${writeDesktop(input.desktop)}${customModelsToml(input.custom_models, input.agents)}`;
   for (const id of ids) {
     if (!/^[a-z0-9_-]+$/.test(id)) throw new Error(`Agent id "${id}" may only contain lowercase letters, digits, - and _.`);
     const agent = input.agents[id]!;
@@ -612,7 +663,7 @@ label = ${str(agent.label || id)}
 description = ${str(agent.description ?? "")}
 kinds = ${list(agent.kinds)}
 never = ${list(agent.never)}
-permissions = ${str(agent.permissions === "ask" ? "ask" : "allow")}
+permissions = ${str(agent.permissions === "allow" ? "allow" : "ask")}
 ${agent.command?.length ? `command = [${agent.command.map((part) => str(part)).join(", ")}]\n` : ""}[agents.${id}.options]
 ${Object.entries(agent.options ?? {}).map(([key, value]) => `${key} = ${typeof value === "boolean" ? value : str(String(value))}`).join("\n")}
 `;
@@ -657,19 +708,37 @@ export function newestSubdir(dir: string): string | undefined {
   }
 }
 
+/**
+ * Where notifications may be sent. The request carries the topic and often a token, so it goes
+ * over https; plain http only to a server on the user's own network or tailnet (a home ntfy).
+ */
+export function notifyAddressOk(address: string): boolean {
+  let url: URL;
+  try {
+    url = new URL(address.trim());
+  } catch {
+    return false;
+  }
+  if (url.protocol === "https:") return true;
+  if (url.protocol !== "http:") return false;
+  const host = url.hostname.toLowerCase();
+  if (host === "localhost" || host.endsWith(".ts.net") || host.endsWith(".local") || !host.includes(".")) return true;
+  const parts = host.split(".").map(Number);
+  if (parts.length !== 4 || parts.some((part) => !Number.isInteger(part))) return false;
+  const [a, b] = parts as [number, number];
+  return a === 10 || a === 127 || (a === 192 && b === 168) || (a === 172 && b >= 16 && b <= 31) || (a === 100 && b >= 64 && b <= 127);
+}
+
 /** Windows cannot exec .cmd shims directly; route them through cmd.exe. */
 export function viaShell(cmd: string, args: string[]): Launch {
   if (!/\.(cmd|bat)$/i.test(cmd)) return { cmd, args };
+  // cmd.exe expands %NAME% even inside quotes and a line break ends the command: nothing can
+  // quote those away, so a command line that carries one is refused, not run.
+  if ([cmd, ...args].some((part) => /[%\r\n]/.test(part))) throw new Error("A command that runs through cmd.exe cannot contain % or a line break.");
   // cmd.exe strips one pair of outer quotes, so the whole command line gets an extra pair
   // and is passed through untouched. Without this a path with a space cannot be launched.
   const quote = (part: string) => (/[\s"&|<>^()]/.test(part) ? `"${part.replace(/"/g, '""')}"` : part);
   return { cmd: "cmd.exe", args: ["/d", "/s", "/c", `""${cmd}" ${args.map(quote).join(" ")}"`], verbatim: true };
-}
-
-/** Without Zed's copy of an adapter, npx fetches and runs the published one (slower on its first start). */
-function viaNpx(pkg: string): Launch | undefined {
-  const npx = Bun.which("npx");
-  return npx ? viaShell(npx, ["-y", pkg]) : undefined;
 }
 
 /**
@@ -677,7 +746,13 @@ function viaNpx(pkg: string): Launch | undefined {
  * manages, so workers run the same versions and logins as the agent panel.
  */
 export function resolveLaunch(id: string, agent: AgentConfig): Launch | { error: string } {
-  if (agent.command?.length) return viaShell(agent.command[0]!, agent.command.slice(1));
+  if (agent.command?.length) {
+    try {
+      return viaShell(agent.command[0]!, agent.command.slice(1));
+    } catch (err) {
+      return { error: (err as Error).message };
+    }
+  }
 
   const registry = join(process.env.LOCALAPPDATA ?? "", "Zed", "external_agents", "registry");
   // ---- toolchain: the newest adapter copy, Zed's or Switchyard's own (src/adapters.ts) ----
@@ -691,10 +766,12 @@ export function resolveLaunch(id: string, agent: AgentConfig): Launch | { error:
   }
   // ---- end toolchain ----
   if (id === "claude") {
-    return viaNpx("@agentclientprotocol/claude-agent-acp") ?? { error: "The Claude adapter was not found. Install it on the Versions page or in Zed (Agent panel > External Agents > Install from Registry), or install Node.js so it can be fetched with npx." };
+    // Never fetched with npx as a task starts: that would run in the task's project folder, where
+    // the project's own .npmrc decides where the code comes from.
+    return { error: "The Claude adapter was not found. Install it on the Versions page, or in Zed (Agent panel > External Agents > Install from Registry)." };
   }
   if (id === "codex") {
-    return viaNpx("@agentclientprotocol/codex-acp") ?? { error: "The Codex adapter needs Node.js, which was not found on PATH. Install Node.js, then try again." };
+    return { error: "The Codex adapter was not found. Install it on the Versions page, or in Zed (Agent panel > External Agents > Install from Registry)." };
   }
   if (id === "cursor") {
     // Cursor's agent CLI speaks ACP itself (`cursor-agent acp`). It comes from Zed's registry or

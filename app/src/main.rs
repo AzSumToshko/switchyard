@@ -15,6 +15,7 @@ use tauri_plugin_autostart::ManagerExt as _;
 use tauri_plugin_notification::NotificationExt as _;
 use tauri_plugin_window_state::{StateFlags, WindowExt as _};
 
+mod jarvis_window;
 mod terminal;
 
 /// The daemon's entry point, relative to this crate.
@@ -27,6 +28,10 @@ struct DaemonInfo {
     port: u16,
     token: String,
     pid: u32,
+    /// The daemon's proof that this is its own app, asked for once per daemon (see `prove`). It
+    /// is not in daemon.json: any program can read that file, and this is what tells the app apart.
+    #[serde(skip)]
+    owner: Option<String>,
 }
 
 #[derive(Default)]
@@ -135,6 +140,20 @@ fn spawn_daemon() -> Result<(), String> {
     cmd.spawn().map(|_| ()).map_err(|e| format!("could not start the Switchyard daemon: {e}"))
 }
 
+/// Asks the daemon for the proof it hands to its own app. The daemon checks which program is
+/// asking; with the proof on every later request it need not check again, which matters to the
+/// editor's many small requests. An older daemon does not know the request: then there is no proof.
+fn prove(mut info: DaemonInfo) -> DaemonInfo {
+    info.owner = ureq::post(&format!("http://127.0.0.1:{}/owner/session", info.port))
+        .set("x-switchyard-token", &info.token)
+        .timeout(Duration::from_secs(10))
+        .send_json(json!({}))
+        .ok()
+        .and_then(|r| r.into_json::<Value>().ok())
+        .and_then(|v| v.get("owner").and_then(|o| o.as_str()).map(String::from));
+    info
+}
+
 /// Returns a reachable daemon, starting one when none is running.
 fn ensure_daemon(state: &AppState) -> Result<DaemonInfo, String> {
     if let Some(info) = state.daemon.lock().unwrap().clone() {
@@ -146,6 +165,7 @@ fn ensure_daemon(state: &AppState) -> Result<DaemonInfo, String> {
     for _ in 0..60 {
         if let Some(info) = read_info() {
             if healthy(&info) && !retire_other_version(&info) {
+                let info = prove(info);
                 *state.daemon.lock().unwrap() = Some(info.clone());
                 return Ok(info);
             }
@@ -160,9 +180,12 @@ fn ensure_daemon(state: &AppState) -> Result<DaemonInfo, String> {
 }
 
 fn request(info: &DaemonInfo, method: &str, path: &str, body: &Option<Value>) -> Result<Value, ureq::Error> {
-    let req = ureq::request(method, &format!("http://127.0.0.1:{}{}", info.port, path))
+    let mut req = ureq::request(method, &format!("http://127.0.0.1:{}{}", info.port, path))
         .set("x-switchyard-token", &info.token)
         .timeout(timeout_for(path));
+    if let Some(owner) = &info.owner {
+        req = req.set("x-switchyard-owner", owner);
+    }
     let resp = if method == "POST" {
         req.send_json(body.clone().unwrap_or_else(|| json!({})))?
     } else {
@@ -173,7 +196,8 @@ fn request(info: &DaemonInfo, method: &str, path: &str, body: &Option<Value>) ->
 
 /// How long a call may take. Most answer at once; a few wait on an agent or on the network.
 fn timeout_for(path: &str) -> Duration {
-    let slow = path == "/plans/draft" || path.ends_with("/commit-message") || path.ends_with("/commit") || path.ends_with("/wait") || path.starts_with("/plans/") || path.starts_with("/leftovers") || path.starts_with("/digest");
+    // The editor's git commands may wait on the network, and a search on a large folder.
+    let slow = path.starts_with("/ide/git/") || path == "/ide/search" || path == "/ide/replace" || path == "/plans/draft" || path.ends_with("/commit-message") || path.ends_with("/commit") || path.ends_with("/wait") || path.starts_with("/plans/") || path.starts_with("/leftovers") || path.starts_with("/digest");
     Duration::from_secs(if slow { 480 } else { 30 })
 }
 
@@ -217,6 +241,11 @@ async fn api(app: AppHandle, method: String, path: String, body: Option<Value>) 
     // The path is appended to the daemon's address together with its token, so it must be a plain
     // local path: anything else (for example "@host/...") could send the token somewhere else.
     if !path.starts_with('/') || path.starts_with("//") || path.contains('@') || path.contains('\\') || !matches!(method.as_str(), "GET" | "POST") {
+        return Err("invalid request".into());
+    }
+    // The proof that this is the app (see `prove`) is asked for by Rust alone. The page has no use
+    // for it, and what the page never holds cannot be taken from it.
+    if path.split('?').next() == Some("/owner/session") {
         return Err("invalid request".into());
     }
     tauri::async_runtime::spawn_blocking(move || call_daemon(&app.state::<AppState>(), &method, &path, body))
@@ -268,7 +297,7 @@ async fn update_install(app: AppHandle) -> Result<(), String> {
     let update = app.updater().map_err(|e| e.to_string())?.check().await.map_err(|e| e.to_string())?;
     let Some(update) = update else { return Err("This is already the newest version.".into()) };
     if terminal::any_running(&app) {
-        return Err("Programs are still running in the terminal window. Close them, then update.".into());
+        return Err("Programs are still running in a terminal. Close them, then update.".into());
     }
     // The installer stops the daemon and the agents it runs, so it must not start while they work.
     let state = app.state::<AppState>();
@@ -324,11 +353,17 @@ fn keep_updated(app: AppHandle) {
     });
 }
 
-/// Opens a folder in Explorer. Only existing directories are accepted.
+/// A path on another computer (a UNC path). Looking at one makes Windows sign in to that server
+/// with the user's account, so a path the interface was handed is never followed there.
+fn network_path(path: &str) -> bool {
+    path.starts_with("\\\\") || path.starts_with("//")
+}
+
+/// Opens a folder in Explorer. Only existing directories on this computer are accepted.
 #[tauri::command]
 fn open_folder(path: String) -> Result<(), String> {
     let dir = PathBuf::from(&path);
-    if !dir.is_dir() {
+    if network_path(&path) || !dir.is_dir() {
         return Err(format!("Not a folder: {path}"));
     }
     std::process::Command::new("explorer").arg(dir).spawn().map(|_| ()).map_err(|e| e.to_string())
@@ -522,7 +557,7 @@ fn gauge_resize(app: AppHandle, width: f64, height: f64) {
 #[tauri::command]
 fn open_in_editor(path: String) -> Result<(), String> {
     let dir = PathBuf::from(&path);
-    if !dir.is_dir() {
+    if network_path(&path) || !dir.is_dir() {
         return Err(format!("Not a folder: {path}"));
     }
     let zed = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_default().join("Programs").join("Zed").join("Zed.exe");
@@ -719,8 +754,7 @@ fn tooltip(state: &Value) -> String {
             continue;
         }
         let name = snapshot.get("provider").and_then(|p| p.as_str()).unwrap_or("?");
-        let mut label = name[..1].to_uppercase();
-        label.push_str(&name[1..]);
+        let label = capitalize(name);
         lines.push(format!("{label}: {}", windows.iter().take(2).map(percent).collect::<Vec<_>>().join(" / ")));
     }
     lines.join("\n")
@@ -898,22 +932,37 @@ fn watch(app: AppHandle) {
 }
 
 fn main() {
+    // The web view reads these from the environment of whoever started the app. Left in, a program
+    // could start Switchyard with a debugging port open, with its own browser in place of the
+    // system's, or with a profile folder it prepared, and drive the interface from outside.
+    for name in ["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", "WEBVIEW2_BROWSER_EXECUTABLE_FOLDER", "WEBVIEW2_USER_DATA_FOLDER", "WEBVIEW2_RELEASE_CHANNEL_PREFERENCE", "WEBVIEW2_CHANNEL_SEARCH_KIND"] {
+        // A debug build keeps the first: it is how the compiled app is driven when it is tried out
+        // (docs/development.md). A debug build is never installed or given out.
+        if cfg!(debug_assertions) && name == "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS" {
+            continue;
+        }
+        std::env::remove_var(name);
+    }
     let silent = std::env::args().any(|arg| arg == "--silent");
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
             // `switchyard open <task>` starts the app again with `--open task:<id>`; the running one shows it.
-            let view = args.iter().position(|arg| arg == "--open").and_then(|at| args.get(at + 1)).filter(|view| view.starts_with("task:") && view.len() < 80);
+            let view = args.iter().position(|arg| arg == "--open").and_then(|at| args.get(at + 1)).filter(|view| {
+                // Another program can start the app with any arguments: only a plain task id is taken.
+                view.strip_prefix("task:").is_some_and(|id| !id.is_empty() && id.len() <= 64 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-'))
+            });
             show_main(app, view.map(String::as_str))
         }))
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
-        .plugin(tauri_plugin_window_state::Builder::default().with_denylist(&["popup", "gauge"]).skip_initial_state("main").build())
+        .plugin(tauri_plugin_window_state::Builder::default().with_denylist(&["popup", "gauge", jarvis_window::WINDOW]).skip_initial_state("main").build())
         .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, Some(vec!["--silent"])))
         .manage(AppState::default())
         .manage(terminal::Terminals::default())
         .invoke_handler(tauri::generate_handler![api, open_main, hide_popup, autostart_get, autostart_set, open_folder, update_check, update_install, gauge_get, gauge_set, gauge_resize, open_in_editor,
-            terminal::terminal_open, terminal::terminal_resume, terminal::terminal_shell, terminal::terminal_write, terminal::terminal_resize, terminal::terminal_close,
+            jarvis_window::jarvis_window_get, jarvis_window::jarvis_window_set, jarvis_window::jarvis_window_areas,
+            terminal::terminal_resume, terminal::terminal_shell, terminal::terminal_dock, terminal::terminal_write, terminal::terminal_resize, terminal::terminal_close,
             terminal::terminal_list, terminal::terminal_snapshot, terminal::terminal_tools, terminal::terminal_window_close, terminal::terminal_external])
         .on_window_event(|window, event| {
             if window.label() == terminal::WINDOW {
@@ -962,6 +1011,7 @@ fn main() {
             register_toast_identity(app.handle());
             build_tray(app.handle())?;
             apply_gauge(app.handle());
+            jarvis_window::apply(app.handle());
             #[cfg(windows)]
             keep_gauge_off_main(app.handle().clone());
             watch(app.handle().clone());
