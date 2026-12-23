@@ -246,6 +246,51 @@ describe("git", () => {
     expect(await status(post("/git/switch", { root, branch: "--orphan" }))).not.toBe(200);
   });
 
+  test("one changed part of a file is staged, the rest of it is not", async () => {
+    const root = project({ "poem.txt": "one\r\ntwo\r\nthree\r\nfour\r\n" });
+    git(root, "init", "-q", "-b", "main");
+    git(root, "add", "-A");
+    git(root, "commit", "-q", "-m", "first");
+    const { get, post } = service(root);
+    const file = join(root, "poem.txt");
+    writeFileSync(file, "ONE\r\ntwo\r\nthree\r\nFOUR\r\n");
+    // The page sends the staged text with the first change put in, with plain line ends.
+    let state = await post("/git/stage-text", { path: file, text: "ONE\ntwo\nthree\nfour\n" });
+    expect(state.files.find((entry: { path: string }) => entry.path === "poem.txt")).toMatchObject({ index: "M", worktree: "M" });
+    // The staged file kept the line ends it had; the working file was not touched.
+    expect(git(root, "show", ":poem.txt")).toBe("ONE\r\ntwo\r\nthree\r\nfour\r\n");
+    expect(readFileSync(file, "utf8")).toBe("ONE\r\ntwo\r\nthree\r\nFOUR\r\n");
+    expect((await get("/git/versions", { path: file })).index).toBe("ONE\ntwo\nthree\nfour\n");
+    // Taking the part out again is the same call with the old text.
+    state = await post("/git/stage-text", { path: file, text: "one\ntwo\nthree\nfour\n" });
+    expect(state.files.find((entry: { path: string }) => entry.path === "poem.txt")).toMatchObject({ index: ".", worktree: "M" });
+
+    // A file git does not have yet is staged whole or not at all, and one outside the open folder is refused.
+    writeFileSync(join(root, "new.txt"), "new\n");
+    expect(await status(post("/git/stage-text", { path: join(root, "new.txt"), text: "new\n" }))).toBe(400);
+    expect(await status(post("/git/stage-text", { path: join(root, "..", "elsewhere.txt"), text: "x" }))).toBe(403);
+  });
+
+  test("each line says which commit it comes from", async () => {
+    const root = repo();
+    const { post } = service(root);
+    const file = join(root, "a.txt");
+    writeFileSync(file, "one\nadded later\n");
+    git(root, "commit", "-q", "-am", "second thoughts");
+    let blame = await post("/git/blame", { path: file });
+    expect(blame.lines.length).toBe(2);
+    expect(blame.lines[0]).not.toBe(blame.lines[1]);
+    expect(blame.commits[blame.lines[0]]).toMatchObject({ author: "Test", summary: "first" });
+    expect(blame.commits[blame.lines[1]]).toMatchObject({ author: "Test", summary: "second thoughts" });
+    expect(blame.commits[blame.lines[1]].at).toBeGreaterThan(1_500_000_000_000);
+    // With the editor's text, a line typed since has no commit yet.
+    blame = await post("/git/blame", { path: file, text: "one\nnot saved yet\nadded later\n" });
+    expect(blame.lines.length).toBe(3);
+    expect(blame.lines[1]).toMatch(/^0+$/);
+    expect(blame.commits[blame.lines[2]].summary).toBe("second thoughts");
+    expect(await status(post("/git/blame", { path: join(root, "..", "elsewhere.txt") }))).toBe(403);
+  });
+
   test("files outside the open folder are not git's to touch", async () => {
     const root = repo();
     const { post } = service(root);

@@ -5,10 +5,13 @@ import { EditorState, type Text } from "@codemirror/state";
 import { indentUnit } from "@codemirror/language";
 import { EditorView, type ViewUpdate } from "@codemirror/view";
 import { ide, pathKey, pathToUri, type FileContent } from "./api";
-import { darkSlot, editorExtensions, indentFor, indentSlot, languageData, languageSlot, readOnlySlot, serverSlot, setOriginal, wrapSlot } from "./editing";
+import { darkSlot, editorExtensions, indentFor, indentSlot, languageData, languageSlot, readOnlySlot, serverSlot, wrapSlot } from "./editing";
+import { blameAgain, blameHost, inlineBlame, inlineBlameSlot } from "./blame";
+import { hunkHost, setOriginal } from "./hunks";
 import { highlighting } from "./highlight";
 import { languageForPath, loadExtensionLanguages, lspLanguageId, type LanguageDef } from "./languages";
 import { clientOf, serverExtension } from "./lsp";
+import { attempt } from "../../components/overlay";
 import { isDark } from "../../lib/themed";
 import { code, rootFor, setMark } from "./state";
 import { loadLanguage } from "./treesitter";
@@ -83,6 +86,9 @@ function makeView(buffer: Buffer, text: string): EditorView {
     doc: text,
     extensions: [
       editorExtensions({ onUpdate: (update) => onUpdate(buffer, update), keys: [] }),
+      // Git for this file: staging one changed part of it, and who last changed each line.
+      hunkHost.of({ stage: async (staged) => (await attempt(() => stagePart(buffer, staged))) !== undefined }),
+      blameHost.of((now) => (rootFor(buffer.path)?.git && !buffer.readOnly ? ide.gitBlame(buffer.path, buffer.eol === "crlf" ? now.replace(/\n/g, "\r\n") : now) : Promise.resolve(null))),
       EditorView.contentAttributes.of({ "aria-label": buffer.path, spellcheck: "false", autocorrect: "off", autocapitalize: "off" }),
     ],
   });
@@ -93,6 +99,7 @@ function makeView(buffer: Buffer, text: string): EditorView {
       languageSlot.reconfigure(languageData(buffer.language?.config)),
       wrapSlot.reconfigure(settings.wrap ? EditorView.lineWrapping : []),
       darkSlot.reconfigure(EditorView.darkTheme.of(isDark())),
+      inlineBlameSlot.reconfigure(inlineBlame(settings.inlineBlame)),
     ],
   });
   return view;
@@ -125,10 +132,19 @@ export async function refreshOriginal(buffer: Buffer): Promise<void> {
   if (!buffer.view || !rootFor(buffer.path)?.git) return;
   try {
     const versions = await ide.gitVersions(buffer.path);
-    if (buffers.get(pathKey(buffer.path)) === buffer) buffer.view.dispatch({ effects: setOriginal.of(versions.index ?? versions.head) });
+    // Git's state moved, or the file was just opened: who changed its lines is asked again too.
+    if (buffers.get(pathKey(buffer.path)) === buffer) buffer.view.dispatch({ effects: [setOriginal.of(versions.index ?? versions.head), blameAgain.of(null)] });
   } catch {
     buffer.view.dispatch({ effects: setOriginal.of(null) });
   }
+}
+
+/** Stages `staged` as the whole staged text of a file (see hunks.ts), then reads git's side again so the marks follow. */
+async function stagePart(buffer: Buffer, staged: string): Promise<void> {
+  const root = rootFor(buffer.path);
+  const status = await ide.gitStageText(buffer.path, staged);
+  if (root) code.set((state) => ({ git: { ...state.git, [root.path]: status } }));
+  await refreshOriginal(buffer);
 }
 
 /** The buffer of a file, reading the file if it is not open yet. */
@@ -290,7 +306,7 @@ export function applyEditorSettings(): void {
   const settings = code.get().settings;
   const dark = isDark();
   for (const buffer of buffers.values()) {
-    buffer.view?.dispatch({ effects: [wrapSlot.reconfigure(settings.wrap ? EditorView.lineWrapping : []), darkSlot.reconfigure(EditorView.darkTheme.of(dark))] });
+    buffer.view?.dispatch({ effects: [wrapSlot.reconfigure(settings.wrap ? EditorView.lineWrapping : []), darkSlot.reconfigure(EditorView.darkTheme.of(dark)), inlineBlameSlot.reconfigure(inlineBlame(settings.inlineBlame))] });
   }
 }
 

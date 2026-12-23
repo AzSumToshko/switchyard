@@ -84,6 +84,16 @@ file changed since it was read, for the same reason.
 - **Git.** Changed files, stage and unstage, discard, commit (Ctrl+Enter), switch and create
   branches, fetch, pull, push, recent commits. A side-by-side view of what changed in a file,
   and marks in the editor beside changed lines.
+- **Changed parts ("hunks").** A click on a mark, or Ctrl+', opens that part in place: what
+  git has above the lines as they are now, with Stage and Restore (Ctrl+" opens them all).
+  Alt+Y stages the part under the cursor and goes to the next, Ctrl+K Ctrl+R puts it back as
+  it was (undo brings it back), Alt+. and Alt+, go to the next part and the one before. In the
+  side-by-side view each part has its own Stage button, and in the view of what is staged its
+  own Unstage. Only that part goes into, or out of, what will be committed; the file on disk
+  is not touched.
+- **Blame.** After the line the cursor is on: who last changed it, when, and that commit's
+  first line. Alt+G B shows the same for every line in a column. It is worked out for the text
+  in the editor, so lines not committed yet say so.
 - **Language servers.** Problems in the editor and in a list, completions, hover, signature
   help, go to definition, declaration, type and implementation, find references, rename,
   format (also on save). Servers: vtsls, rust-analyzer, basedpyright, JSON, CSS, HTML, YAML,
@@ -127,7 +137,7 @@ the command palette and the tree).
 | --- | --- |
 | Panes: any number, split any way, the same file in two | two panes side by side; a file is open in one |
 | Multibuffers (search results and diagnostics as one editable text) | lists that open the file |
-| Staging single hunks, blame, stash, conflict tools, commit history view | whole files; the log shows subjects only |
+| Stash, conflict tools, commit history view; staged parts marked apart from unstaged ones | the log shows subjects only; the marks are against what is staged |
 | Code actions, inlay hints, semantic tokens, workspace symbols, call hierarchy | not yet |
 | Installing language servers by itself | uses the ones Zed installed or on the `PATH` |
 | The TypeScript server takes the project's own TypeScript; a question about trusting a folder | its own TypeScript; no question yet, servers start when a file is opened (security-audit.md, E3) |

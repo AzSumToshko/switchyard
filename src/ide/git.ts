@@ -1,5 +1,6 @@
-// Git for the editor's own panel: what changed, staging, committing, branches, and the text a
-// file had at the last commit (for the marks beside changed lines and the side-by-side view).
+// Git for the editor's own panel: what changed, staging (whole files, or one changed part of a
+// file), committing, branches, who last changed each line, and the text a file had at the last
+// commit (for the marks beside changed lines and the side-by-side view).
 //
 // Every command is an argument list with "--" before paths, never a shell line. The daemon turns
 // off core.fsmonitor for every git it starts (src/daemon.ts), so a repository cannot name a
@@ -33,11 +34,19 @@ export interface GitStatus {
   files: GitFile[];
 }
 
+/** Who last changed the lines of a file. */
+export interface Blame {
+  /** For each line of the text, the commit it comes from; forty zeros for a line that is not committed yet. */
+  lines: string[];
+  commits: Record<string, { author: string; at: number; summary: string }>;
+}
+
 interface Ran { ok: boolean; out: string; err: string }
 
-async function git(cwd: string, args: string[], options: { env?: Record<string, string>; input?: string } = {}): Promise<Ran> {
+async function git(cwd: string, args: string[], options: { env?: Record<string, string>; input?: string; timeoutMs?: number } = {}): Promise<Ran> {
   try {
     const child = Bun.spawn(["git", "-C", cwd, ...args], {
+      timeout: options.timeoutMs,
       stdout: "pipe", stderr: "pipe", stdin: options.input === undefined ? "ignore" : "pipe", windowsHide: true,
       // Never a prompt in a window nobody sees: a command that needs a password fails and says so.
       // Nor a write nobody asked for: reading the status may not refresh the index file, which the watcher would
@@ -52,6 +61,17 @@ async function git(cwd: string, args: string[], options: { env?: Record<string, 
     return { ok: code === 0, out, err: err.trim() };
   } catch (err) {
     return { ok: false, out: "", err: (err as Error).message };
+  }
+}
+
+/** A file as git stores it, byte for byte; null when git has none under that name. */
+async function blob(cwd: string, spec: string): Promise<Uint8Array | null> {
+  try {
+    const child = Bun.spawn(["git", "-C", cwd, "cat-file", "blob", spec], { stdout: "pipe", stderr: "ignore", stdin: "ignore", windowsHide: true, env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" } });
+    const [bytes, code] = await Promise.all([new Response(child.stdout).arrayBuffer(), child.exited]);
+    return code === 0 ? new Uint8Array(bytes) : null;
+  } catch {
+    return null;
   }
 }
 
@@ -127,6 +147,68 @@ export class Git {
       return ran.ok && !ran.out.includes("\0") ? ran.out.replace(/\r\n?/g, "\n") : null;
     };
     return { repo, path: rel, head: await show(`HEAD:${rel}`), index: await show(`:${rel}`) };
+  }
+
+  /**
+   * Puts `text` in the index as the staged version of one file. This is how one changed part of
+   * a file is staged or unstaged: the page sends the staged text with that part put in or taken
+   * out, and the rest of the file stays staged as it was. The working file is not touched.
+   */
+  async stageText(body: { path?: unknown; text?: unknown }): Promise<GitStatus> {
+    const { path } = this.workspace.resolve(body.path);
+    if (typeof body.text !== "string" || body.text.length > MAX_TEXT_BYTES) throw new IdeError("The text to stage is missing or too large.");
+    const repo = await this.repo(path);
+    const rel = relative(repo, path).split(sep).join("/");
+    // The file must be in the index already, as one plain file: its entry is replaced, never invented.
+    const listed = await git(repo, ["--literal-pathspecs", "ls-files", "-s", "-z", "--", rel]);
+    const entries = listed.out.split("\0").filter(Boolean);
+    const entry = entries.length === 1 ? /^(100644|100755) [0-9a-f]+ 0\t/.exec(entries[0]!) : null;
+    if (!listed.ok || !entry) throw new IdeError("Git does not have this file yet, or it is in a conflict. Stage the whole file instead.");
+    const staged = await blob(repo, `:${rel}`);
+    if (!staged) throw new IdeError("Could not read what is staged for this file.");
+    let before: string;
+    try {
+      before = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(staged);
+    } catch {
+      throw new IdeError("This file is not UTF-8 text. Stage the whole file instead.");
+    }
+    // The page works with plain line ends; the staged file keeps the ones (and the mark at its start) it had.
+    let text = body.text.replace(/\r\n?/g, "\n");
+    if (before.includes("\r\n")) text = text.replace(/\n/g, "\r\n");
+    if (before.startsWith("\uFEFF") && !text.startsWith("\uFEFF")) text = `\uFEFF${text}`;
+    const hashed = await git(repo, ["hash-object", "-w", "--no-filters", "--stdin"], { input: text });
+    const hash = hashed.out.trim();
+    if (!hashed.ok || !/^[0-9a-f]{40,64}$/.test(hash)) throw new IdeError(`Could not stage this part: ${hashed.err || "git failed"}`);
+    await must(repo, ["update-index", "--cacheinfo", entry[1]!, hash, rel], "Could not stage this part");
+    return this.status(repo);
+  }
+
+  /**
+   * Who last changed each line. With `text` (what the editor holds, unsaved changes and all) the
+   * lines are those of the text, and the ones not committed yet say so.
+   */
+  async blame(body: { path?: unknown; text?: unknown }): Promise<Blame> {
+    const { path } = this.workspace.resolve(body.path);
+    const repo = await this.repo(path);
+    const rel = relative(repo, path).split(sep).join("/");
+    const given = typeof body.text === "string" && body.text.length <= MAX_TEXT_BYTES ? body.text : undefined;
+    const args = ["--literal-pathspecs", "blame", "--porcelain", ...(given === undefined ? [] : ["--contents", "-"]), "--", rel];
+    const ran = await git(repo, args, { input: given, timeoutMs: 30_000 });
+    if (!ran.ok) throw new IdeError(/no such path|fatal: no such ref|does not have any commits/i.test(ran.err) ? "This file has not been committed yet." : `Could not read who changed this file: ${ran.err || "git took too long"}`, 404);
+    const blame: Blame = { lines: [], commits: {} };
+    let current = "";
+    for (const line of ran.out.split("\n")) {
+      const head = /^([0-9a-f]{40,64}) \d+ \d+/.exec(line);
+      if (head) {
+        current = head[1]!;
+        blame.commits[current] ??= { author: "", at: 0, summary: "" };
+      } else if (line.startsWith("\t")) blame.lines.push(current);
+      else if (!current) continue;
+      else if (line.startsWith("author ")) blame.commits[current]!.author = line.slice(7);
+      else if (line.startsWith("author-time ")) blame.commits[current]!.at = Number(line.slice(12)) * 1000;
+      else if (line.startsWith("summary ")) blame.commits[current]!.summary = line.slice(8);
+    }
+    return blame;
   }
 
   async stage(body: { root?: unknown; paths?: unknown }): Promise<GitStatus> {

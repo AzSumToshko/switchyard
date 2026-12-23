@@ -29,6 +29,8 @@ export interface CodeSettings {
   autosave: boolean;
   /** Show files git ignores in the file tree (dimmed). */
   showIgnored: boolean;
+  /** After the line the cursor is on, say who last changed it. */
+  inlineBlame: boolean;
 }
 
 /** What is to be known about an open file besides its text. */
@@ -78,7 +80,7 @@ export interface CodeState {
   outlineVersion: number;
 }
 
-const DEFAULT_SETTINGS: CodeSettings = { theme: null, fontSize: 13, wrap: false, formatOnSave: false, autosave: false, showIgnored: true };
+const DEFAULT_SETTINGS: CodeSettings = { theme: null, fontSize: 13, wrap: false, formatOnSave: false, autosave: false, showIgnored: true, inlineBlame: true };
 
 interface Session { panes: Pane[]; activePane: number; side: SidePanel | null; sideWidth: number; bottom: BottomPanel | null; bottomHeight: number }
 const session = saved.get<Partial<Session>>("code.session", {});

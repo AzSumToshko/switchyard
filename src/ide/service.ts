@@ -129,6 +129,8 @@ export class IdeService {
     if (path === "/git/log" && get) return this.git.log(query.get("root"), Number(query.get("limit")) || 50);
     if (path === "/git/stage" && post) return this.git.stage(body);
     if (path === "/git/unstage" && post) return this.git.unstage(body);
+    if (path === "/git/stage-text" && post) return this.git.stageText(body);
+    if (path === "/git/blame" && post) return this.git.blame(body);
     if (path === "/git/discard" && post) return this.git.discard(body);
     if (path === "/git/commit" && post) return this.git.commit(body);
     if (path === "/git/switch" && post) return this.git.switchTo(body);

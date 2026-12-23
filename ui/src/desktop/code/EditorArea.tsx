@@ -176,23 +176,42 @@ function DiffView({ tab }: { tab: Tab }) {
     const job = work.current;
     if (job.running) { job.again = true; return; }
     job.running = true;
-    const read = async (): Promise<{ before: string; after: string; labels: [string, string] }> => {
+    // `parts`: whether each changed part gets a button that stages it (or takes it out of what is staged).
+    const read = async (): Promise<{ before: string; after: string; labels: [string, string]; parts: boolean }> => {
       const open = bufferFor(tab.path)?.view?.state.doc.toString();
       if (diskCompare.has(pathKey(tab.path)) && !tab.staged) {
         const disk = await ide.read(tab.path);
-        return { before: disk.kind === "text" ? disk.text : "", after: open ?? "", labels: ["On disk", "In the editor"] };
+        return { before: disk.kind === "text" ? disk.text : "", after: open ?? "", labels: ["On disk", "In the editor"], parts: false };
       }
       const versions = await ide.gitVersions(tab.path);
-      if (tab.staged) return { before: versions.head ?? "", after: versions.index ?? "", labels: ["Last commit", "Staged"] };
+      if (tab.staged) return { before: versions.head ?? "", after: versions.index ?? "", labels: ["Last commit", "Staged"], parts: versions.index !== null };
       let after = open;
       if (after === undefined) { const disk = await ide.read(tab.path).catch(() => null); after = disk?.kind === "text" ? disk.text : ""; }
-      return { before: versions.index ?? versions.head ?? "", after, labels: [versions.index !== null ? "Staged or last commit" : "Not in git yet", "Working file"] };
+      return { before: versions.index ?? versions.head ?? "", after, labels: [versions.index !== null ? "Staged or last commit" : "Not in git yet", "Working file"], parts: versions.index !== null };
+    };
+    // A part's button copies it into the side that shows what is staged (the left of the working
+    // file's changes, the right of the staged ones). That side's new text is then sent to git as
+    // the staged text of the file; the working file is not touched.
+    const staging = EditorView.updateListener.of((update) => {
+      if (!update.docChanged || !update.transactions.some((tr) => tr.isUserEvent("revert"))) return;
+      const text = update.state.doc.toString();
+      // The reading that follows finds these same texts and leaves the view, and where it is scrolled, alone.
+      if (shown.current) { if (tab.staged) shown.current.after = text; else shown.current.before = text; }
+      void attempt(() => ide.gitStageText(tab.path, text)).then(() => { if (root) void refreshGit(root.path); });
+    });
+    const partButton = () => {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "diff-part";
+      button.textContent = tab.staged ? "Unstage" : "Stage";
+      button.title = tab.staged ? "Take this part out of what is staged" : "Stage this part only";
+      return button;
     };
     void (async () => {
       do {
         job.again = false;
         try {
-          const { before, after, labels } = await read();
+          const { before, after, labels, parts } = await read();
           const language = languageForPath(tab.path);
           const loaded = language ? await loadLanguage(language).catch(() => null) : null;
           if (job.gone || !host.current) break;
@@ -200,7 +219,11 @@ function DiffView({ tab }: { tab: Tab }) {
             shown.current?.merge.destroy();
             const shared = [lineNumbers(), EditorState.readOnly.of(true), EditorView.editable.of(false), EditorView.darkTheme.of(isDark()), loaded ? highlighting(loaded) : []];
             host.current.textContent = "";
-            const merge = new MergeView({ a: { doc: before, extensions: shared }, b: { doc: after, extensions: shared }, parent: host.current, gutter: true, highlightChanges: true, collapseUnchanged: { margin: 3, minSize: 6 } });
+            const merge = new MergeView({
+              a: { doc: before, extensions: [shared, parts && !tab.staged ? staging : []] }, b: { doc: after, extensions: [shared, parts && tab.staged ? staging : []] },
+              parent: host.current, gutter: true, highlightChanges: true, collapseUnchanged: { margin: 3, minSize: 6 },
+              ...(parts ? { revertControls: tab.staged ? "a-to-b" as const : "b-to-a" as const, renderRevertControl: partButton } : {}),
+            });
             shown.current = { merge, before, after };
           }
           setState({ labels, empty: before === after });

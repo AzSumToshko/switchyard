@@ -9,11 +9,13 @@ import { findReferences, formatDocument, jumpToDeclaration, jumpToDefinition, ju
 import { openSearchPanel, selectNextOccurrence, selectSelectionMatches } from "@codemirror/search";
 import type { EditorView } from "@codemirror/view";
 import { KEYMAP_WINDOWS } from "../../../zed";
-import { toast } from "../../components/overlay";
+import { attempt, toast } from "../../components/overlay";
 import { agentPanel, newThread, toggleAgentPanel } from "./agent";
 import { applyEditorSettings } from "./buffers";
 import { clientOf } from "./lsp";
 import { activePane, activeTab, code, updateSettings, type BottomPanel, type SidePanel } from "./state";
+import { toggleBlameColumn } from "./blame";
+import { goToHunk, hunkAt, hunkCount, restoreHunk, stageHunk, toggleAllHunks, toggleHunk } from "./hunks";
 import { newTerminal, terminalKey, toggleTerminal } from "./terminal";
 import { activeView, closeFolder, closeTab, closeTabs, currentRoot, focusPane, newTaskHere, pickFolder, reopenClosed, restartServers, revertFile, saveActive, saveAll, splitRight, stepTab, terminalHere } from "./workbench";
 
@@ -125,6 +127,19 @@ export const COMMANDS: CodeCommand[] = [
   { id: "editor::GoToImplementation", title: "Go to implementation", editor: true, run: withServer(jumpToImplementation) },
   { id: "editor::FindAllReferences", title: "Find all references", editor: true, run: withServer(findReferences) },
   { id: "editor::Rename", title: "Rename symbol", editor: true, run: withServer(renameSymbol) },
+  { id: "editor::ToggleSelectedDiffHunks", title: "Git: show or hide what was here before", editor: true, run: () => { const view = activeView(); if (view && !toggleHunk(view)) toast("Nothing is changed on this line."); } },
+  { id: "editor::ExpandAllDiffHunks", title: "Git: show or hide every changed part of this file", editor: true, run: () => { const view = activeView(); if (view && !toggleAllHunks(view)) toast("This file has no changes."); } },
+  { id: "editor::GoToHunk", title: "Git: go to the next changed part", editor: true, run: () => { const view = activeView(); if (view && !goToHunk(view, 1)) toast("This file has no changes."); } },
+  { id: "editor::GoToPreviousHunk", title: "Git: go to the changed part before", editor: true, run: () => { const view = activeView(); if (view && !goToHunk(view, -1)) toast("This file has no changes."); } },
+  { id: "git::StageAndNext", title: "Git: stage this changed part and go to the next", editor: true, run: () => {
+    const view = activeView();
+    if (!view) return;
+    if (!hunkAt(view.state, view.state.selection.main.head)) return void toast("Nothing is changed on this line.");
+    void attempt(async () => { if ((await stageHunk(view)) && hunkCount(view.state)) goToHunk(view, 1); });
+  } },
+  { id: "git::Restore", title: "Git: put this changed part back as it was", editor: true, run: () => { const view = activeView(); if (view && !restoreHunk(view)) toast("Nothing is changed on this line."); } },
+  { id: "git::Blame", title: "Git: show or hide who changed each line", editor: true, run: () => { const view = activeView(); if (view) toggleBlameColumn(view); } },
+  { id: "editor::ToggleGitBlameInline", title: "Git: show or hide who changed the current line", run: () => { updateSettings({ inlineBlame: !code.get().settings.inlineBlame }); applyEditorSettings(); } },
   { id: "editor::ShowSignatureHelp", title: "Show signature help", editor: true, run: withServer(showSignatureHelp) },
   { id: "editor::GoToDiagnostic", title: "Go to next problem", editor: true, run: inEditor(nextDiagnostic) },
   { id: "editor::GoToPreviousDiagnostic", title: "Go to previous problem", editor: true, run: inEditor(previousDiagnostic) },
@@ -189,6 +204,8 @@ function canonical(stroke: string): string {
   // A keystroke that ends in "-" is the minus key itself ("ctrl--").
   let key = parts.pop() ?? "";
   if (key === "" && parts.length && parts[parts.length - 1] === "") { parts.pop(); key = "-"; }
+  // Zed writes the key with Shift held as the sign it types: ctrl-" is Ctrl+Shift+'.
+  if (key === '"') { key = "'"; parts.push("shift"); }
   const names = parts.map((part) => (part === "control" ? "ctrl" : part === "super" || part === "win" || part === "secondary" ? "ctrl" : part));
   return [...MODIFIERS.filter((modifier) => names.includes(modifier)), key].join("-");
 }
@@ -220,7 +237,7 @@ interface Binding { strokes: string[]; id: string; scope: Scope }
 
 // Zed's contexts that mean something here. A binding in any other context (the agent panel, the
 // debugger, the terminal) is for a part of Zed this page does not have.
-const SCOPES: Record<string, Scope> = { "": "page", Workspace: "page", Pane: "page", Editor: "editor", "Editor && mode == full": "editor", "!Terminal": "page" };
+const SCOPES: Record<string, Scope> = { "": "page", Workspace: "page", Pane: "page", Editor: "editor", "Editor && mode == full": "editor", "Editor && !agent_diff": "editor", "!Terminal": "page" };
 // Keys that stay with Switchyard or with the text field they are typed in.
 const NOT_TAKEN = new Set(["ctrl-n"]);
 

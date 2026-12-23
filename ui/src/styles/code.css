@@ -140,11 +140,27 @@
 .code .cm-foldGutter .cm-gutterElement { color: var(--z-editor-line-number); cursor: pointer; padding: 0 4px; opacity: 0; }
 .code .cm-gutters:hover .cm-foldGutter .cm-gutterElement { opacity: 1; }
 .code .cm-specialChar { color: var(--z-editor-invisible); }
-.code .cm-change-gutter { width: 3px; }
-.code .cm-change-gutter .cm-gutterElement { width: 3px; }
-.code .cm-change-added { background: var(--z-version-control-added); }
-.code .cm-change-modified { background: var(--z-version-control-modified); }
-.code .cm-change-deleted { box-shadow: inset 0 3px 0 var(--z-version-control-deleted); }
+/* The marks are three pixels wide; the strip they stand in is wider, so a mark is easy to click (it opens that part). */
+.code .cm-change-gutter { width: 7px; }
+.code .cm-change-gutter .cm-gutterElement { width: 7px; }
+.code .cm-change-added, .code .cm-change-modified, .code .cm-change-deleted { cursor: pointer; }
+.code .cm-change-added { box-shadow: inset 3px 0 0 var(--z-version-control-added); }
+.code .cm-change-modified { box-shadow: inset 3px 0 0 var(--z-version-control-modified); }
+.code .cm-change-deleted { box-shadow: inset 5px 3px 0 -1px var(--z-version-control-deleted); }
+/* A changed part opened in place (hunks.ts): what git has, then the buttons, above the lines as they are now. */
+.code .cm-hunk { border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); background: var(--z-editor-subheader-background, var(--z-panel-background)); }
+.code .cm-hunk-old { padding: 0 0 0 6px; white-space: pre; overflow-x: hidden; background: color-mix(in srgb, var(--z-version-control-deleted) 14%, transparent); color: var(--text-2); }
+.code .cm-hunk-old > div { min-height: 1.4em; }
+.code .cm-hunk-bar { display: flex; align-items: center; gap: 4px; padding: 2px 6px; font-family: var(--sans); }
+.code .cm-hunk-bar button { height: 20px; min-height: 0; padding: 0 8px; font-size: 11px; border-radius: var(--r-chip); background: transparent; border: 1px solid var(--line); color: var(--text-2); }
+.code .cm-hunk-bar button:hover { background: var(--z-ghost-element-hover, var(--surface-2)); color: var(--text); }
+.code .cm-hunk-bar .grow { flex: 1; }
+.code .cm-hunk-added { background: color-mix(in srgb, var(--z-version-control-added) 12%, transparent); }
+/* Who last changed a line (blame.ts): after the cursor's line, and as a column. */
+.code .cm-blame-note { margin-left: 3em; color: var(--z-text-placeholder, var(--text-3)); font-style: italic; opacity: 0.85; pointer-events: none; user-select: none; white-space: nowrap; }
+.code .cm-blame-gutter { min-width: 0; border-right: 1px solid var(--line); margin-right: 2px; }
+.code .cm-blame-cell { padding: 0 10px 0 8px; max-width: 30ch; overflow: hidden; text-overflow: ellipsis; white-space: pre; font-size: 0.86em; color: var(--text-3); }
+.code .cm-blame-cell.first { box-shadow: inset 0 1px 0 var(--line); }
 .code .cm-gutter-lint { width: 14px; }
 .code .cm-lint-marker { width: 10px; height: 10px; }
 .code .cm-lintRange-error { background: none; text-decoration: underline wavy var(--z-error); text-decoration-skip-ink: none; text-underline-offset: 3px; }
@@ -177,6 +193,10 @@
 .code .cm-mergeView { height: 100%; overflow: auto; }
 .code .cm-mergeView .cm-editor { height: auto; min-height: 100%; }
 .code .cm-mergeViewEditor { background: var(--z-editor-background); }
+/* The button between the two sides that stages one changed part, or takes it out of what is staged. */
+.code .cm-merge-revert { width: 5.4em; background: var(--z-editor-background); }
+.code .cm-merge-revert button.diff-part { height: 18px; min-height: 0; padding: 0; font-size: 11px; line-height: 16px; border: 1px solid var(--line); border-radius: var(--r-chip); background: var(--z-panel-background); color: var(--text-2); width: calc(100% - 8px); margin: 0 4px; }
+.code .cm-merge-revert button.diff-part:hover { color: var(--text); background: var(--z-ghost-element-hover, var(--surface-2)); }
 .code .cm-merge-a .cm-changedLine, .code .cm-deletedChunk { background: color-mix(in srgb, var(--z-version-control-deleted) 16%, transparent); }
 .code .cm-merge-b .cm-changedLine, .code .cm-inlineChangedLine { background: color-mix(in srgb, var(--z-version-control-added) 16%, transparent); }
 .code .cm-merge-a .cm-changedText, .code .cm-deletedChunk .cm-deletedText { background: color-mix(in srgb, var(--z-version-control-deleted) 34%, transparent); }

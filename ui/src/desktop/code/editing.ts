@@ -5,11 +5,12 @@ import { autocompletion, closeBrackets, closeBracketsKeymap, completeAnyWord, co
 import { defaultKeymap, history, historyKeymap, indentLess, indentMore } from "@codemirror/commands";
 import { bracketMatching, codeFolding, foldGutter, foldKeymap, foldService, getIndentUnit, indentService, indentString, indentUnit } from "@codemirror/language";
 import { lintGutter, lintKeymap } from "@codemirror/lint";
-import { Chunk } from "@codemirror/merge";
 import { highlightSelectionMatches, search, searchKeymap } from "@codemirror/search";
-import { Compartment, EditorState, RangeSet, StateEffect, StateField, type Extension, type Text } from "@codemirror/state";
-import { EditorView, GutterMarker, ViewPlugin, crosshairCursor, drawSelection, dropCursor, gutter, highlightActiveLine, highlightActiveLineGutter, highlightSpecialChars, keymap, lineNumbers, rectangularSelection, type Command, type ViewUpdate } from "@codemirror/view";
+import { Compartment, EditorState, type Extension, type Text } from "@codemirror/state";
+import { EditorView, crosshairCursor, drawSelection, dropCursor, highlightActiveLine, highlightActiveLineGutter, highlightSpecialChars, keymap, lineNumbers, rectangularSelection, type Command, type ViewUpdate } from "@codemirror/view";
 import type { LanguageConfig } from "../../../zed/types";
+import { blameExtensions } from "./blame";
+import { hunkExtensions } from "./hunks";
 
 // Each of these holds a part of an editor's setup that can be changed while it is open.
 export const languageSlot = new Compartment();
@@ -137,73 +138,6 @@ export function languageData(config: LanguageConfig | undefined): Extension {
   return EditorState.languageData.of(() => [data]);
 }
 
-// ---- the marks beside changed lines ----
-
-const setChanges = StateEffect.define<RangeSet<GutterMarker>>();
-class ChangeMarker extends GutterMarker {
-  constructor(private kind: "added" | "modified" | "deleted") {
-    super();
-    this.elementClass = `cm-change-${kind}`;
-  }
-  override eq(other: ChangeMarker) { return other.kind === this.kind; }
-}
-const MARKERS = { added: new ChangeMarker("added"), modified: new ChangeMarker("modified"), deleted: new ChangeMarker("deleted") };
-const changeMarks = StateField.define<RangeSet<GutterMarker>>({
-  create: () => RangeSet.empty,
-  update(value, tr) {
-    for (const effect of tr.effects) if (effect.is(setChanges)) return effect.value;
-    return tr.docChanged ? value.map(tr.changes) : value;
-  },
-});
-
-/** The text git has for a file (what it is compared with), set from outside when it is read. */
-export const setOriginal = StateEffect.define<string | null>();
-const original = StateField.define<Text | null>({
-  create: () => null,
-  update(value, tr) {
-    for (const effect of tr.effects) if (effect.is(setOriginal)) return effect.value === null ? null : EditorState.create({ doc: effect.value }).doc;
-    return value;
-  },
-});
-
-const MAX_DIFF_LENGTH = 400_000;
-/** Works out which lines differ from git's text a moment after the typing stops, and marks them in the gutter. */
-const changeTracker = ViewPlugin.fromClass(class {
-  private timer: ReturnType<typeof setTimeout> | undefined;
-  constructor(private view: EditorView) {}
-  update(update: ViewUpdate) {
-    if (update.docChanged || update.startState.field(original) !== update.state.field(original)) {
-      clearTimeout(this.timer);
-      this.timer = setTimeout(() => this.compute(), update.docChanged ? 300 : 0);
-    }
-  }
-  destroy() { clearTimeout(this.timer); }
-  private compute() {
-    const { state } = this.view;
-    const base = state.field(original);
-    if (!base || state.doc.length > MAX_DIFF_LENGTH || base.length > MAX_DIFF_LENGTH) {
-      this.view.dispatch({ effects: setChanges.of(RangeSet.empty) });
-      return;
-    }
-    const ranges: { from: number; marker: GutterMarker }[] = [];
-    for (const chunk of Chunk.build(base, state.doc)) {
-      if (chunk.fromB >= chunk.toB) {
-        // Lines were taken out here: the mark goes on the line that now stands in their place.
-        ranges.push({ from: state.doc.lineAt(Math.min(chunk.fromB, state.doc.length)).from, marker: MARKERS.deleted });
-        continue;
-      }
-      const marker = chunk.fromA >= chunk.toA ? MARKERS.added : MARKERS.modified;
-      const last = state.doc.lineAt(Math.min(state.doc.length, Math.max(chunk.fromB, chunk.endB - 1))).number;
-      for (let number = state.doc.lineAt(chunk.fromB).number; number <= last; number++) ranges.push({ from: state.doc.line(number).from, marker });
-    }
-    const seen = new Set<number>();
-    const unique = ranges.filter((range) => !seen.has(range.from) && seen.add(range.from)).sort((a, b) => a.from - b.from);
-    this.view.dispatch({ effects: setChanges.of(RangeSet.of(unique.map((range) => range.marker.range(range.from)))) });
-  }
-});
-
-const changeGutter = [original, changeMarks, changeTracker, gutter({ class: "cm-change-gutter", markers: (view) => view.state.field(changeMarks) })];
-
 // ---- everything an editor is made with ----
 
 export interface EditorHooks {
@@ -218,8 +152,9 @@ export function editorExtensions(hooks: EditorHooks): Extension[] {
     // The workbench's keys come first, so that a key Zed gives a meaning to is not taken by a default.
     hooks.keys,
     keymap.of([{ key: "Enter", run: enterBetweenBrackets }]),
+    blameExtensions,
     lineNumbers(),
-    changeGutter,
+    hunkExtensions,
     foldGutter({ openText: "⌄", closedText: "›" }),
     lintGutter(),
     highlightActiveLineGutter(),

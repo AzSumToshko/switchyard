@@ -25,6 +25,10 @@ toolchain that is all Bun, and a security pass over everything.
 - **Tasks, the Map and the editor are linked**: "Open in the editor" on a task or a Map node
   opens its folder, conversation and changed files; a file an agent is working on carries its
   mark in the tree and on its tab; an agent can show you a file or its changes in the editor.
+- **Staging part of a file, and blame.** A changed part opens in place (Ctrl+', or a click on
+  its mark) with Stage and Restore; Alt+Y stages it and goes to the next. The side-by-side
+  view has a Stage or Unstage button for each part. The line under the cursor says who last
+  changed it and when; Alt+G B shows that for every line.
 - A **terminal docked under the editor** (Ctrl+`): your own shell and prompt, several tabs,
   coloured by the theme. This changes an earlier rule: the main window may now write to the
   shells it docked (and only those; see E11 in the security audit).

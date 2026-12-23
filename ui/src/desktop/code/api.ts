@@ -47,6 +47,9 @@ export const ide = {
   gitLog: (root: string, limit = 50) => bridge.get<{ hash: string; author: string; at: number; subject: string }[]>(`/ide/git/log${q({ root, limit })}`),
   gitStage: (root: string, paths: string[]) => bridge.post<GitStatus>("/ide/git/stage", { root, paths }),
   gitUnstage: (root: string, paths: string[]) => bridge.post<GitStatus>("/ide/git/unstage", { root, paths }),
+  /** Puts `text` in the index as the staged version of a file: how one changed part is staged or unstaged. */
+  gitStageText: (path: string, text: string) => bridge.post<GitStatus>("/ide/git/stage-text", { path, text }),
+  gitBlame: (path: string, text?: string) => bridge.post<{ lines: string[]; commits: Record<string, { author: string; at: number; summary: string }> }>("/ide/git/blame", { path, ...(text === undefined ? {} : { text }) }),
   gitDiscard: (root: string, paths: string[]) => bridge.post<GitStatus>("/ide/git/discard", { root, paths }),
   gitCommit: (root: string, message: string, options: { all?: boolean; amend?: boolean } = {}) => bridge.post<GitStatus & { committed: string }>("/ide/git/commit", { root, message, ...options }),
   gitSwitch: (root: string, branch: string, create = false) => bridge.post<GitStatus>("/ide/git/switch", { root, branch, create }),
