@@ -21,7 +21,7 @@ import { projectRoot } from "./roots";
 import { readJson, writeJson } from "./store";
 import { ToolError, safeKey, type Caller } from "./toolbox/outputs";
 import type { CallerClaim, Toolbox } from "./toolbox/service";
-import { riskOf, type Risk } from "./toolbox/tooldef";
+import { riskOf, type Risk, type ToolDef } from "./toolbox/tooldef";
 import { TOOLS, toolByName } from "./toolbox/tools";
 import type { Task } from "./types";
 
@@ -162,14 +162,15 @@ export class PolicyService {
     return `${name} (${owner})`;
   }
 
-  risk(capability: string): Risk {
+  /** How much a call can do. With its arguments, a tool whose risk depends on them (riskFor, from the extras part) is judged by them. */
+  risk(capability: string, args?: Record<string, unknown>): Risk {
     const [kind, owner = "", ...rest] = capability.split(":");
     const name = rest.join(":");
     if (kind === "builtin") return builtin(owner, name)?.risk ?? "act";
     if (owner === "switchyard") return COORDINATION.find((tool) => tool.name === name)?.risk ?? "act";
     if (owner === "switchyard-tools") {
       const tool = toolByName(name);
-      return tool ? riskOf(tool) : "act";
+      return tool ? (riskOf as (tool: ToolDef, args?: Record<string, unknown>) => Risk)(tool, args) : "act";
     }
     const server = this.mcp.find(owner);
     return (server ? this.mcp.listing(server) : undefined)?.tools.find((tool) => tool.name === name)?.risk ?? "act";
@@ -221,9 +222,9 @@ export class PolicyService {
     return this.asking;
   }
 
-  private stopped(capability: string): string | undefined {
+  private stopped(capability: string, args?: Record<string, unknown>): string | undefined {
     const { frozen } = this.deps.toolbox;
-    if (!frozen || this.risk(capability) === "observe") return undefined;
+    if (!frozen || this.risk(capability, args) === "observe") return undefined;
     return `The user stopped all agents${frozen.reason ? ` (${frozen.reason})` : ""}. Until they let you go on, only tools that look at things work. Wait, and do not try to get around it.`;
   }
 
@@ -233,7 +234,7 @@ export class PolicyService {
       this.actions.add({ kind: "refused", tool: capability, risk: this.risk(capability), caller: caller.key, who: caller.label, taskId: caller.taskId, args: safeArgs(capability.split(":").at(-1)!, args, this.hide), ok: false, outcome: reason });
       return { allow: false, reason };
     };
-    const stopped = this.stopped(capability);
+    const stopped = this.stopped(capability, args);
     if (stopped) return refuse(stopped);
     const now = this.decide(capability, caller);
     if (now.value === "off") return refuse(now.reason);
@@ -249,7 +250,7 @@ export class PolicyService {
     if (state.state === "waiting") return { allow: false, reason: `The user is asked before "${this.title(capability)}" is used, and has not answered yet. Nothing was done. Call it again with the same arguments to keep waiting, or carry on with something else first.` };
     if (state.state === "denied") return state.error ? refuse(state.error) : { allow: false, reason: `The user did not allow "${this.title(capability)}" this time. Do the work without it, or tell them why you need it.` };
     // Much can happen while a question waits: everything stopped, or the tool turned off after all.
-    const late = this.stopped(capability) ?? (this.decide(capability, caller).value === "off" ? this.decide(capability, caller).reason : undefined);
+    const late = this.stopped(capability, args) ?? (this.decide(capability, caller).value === "off" ? this.decide(capability, caller).reason : undefined);
     return late ? refuse(late) : { allow: true };
   }
 
@@ -593,9 +594,11 @@ export class PolicyService {
   /** The value of everything for one agent in one project, and the rule it comes from. */
   effective(agent: string, project?: string): { agent: string; project?: string; values: Record<string, { value: PolicyValue; by?: string; rule?: object }> } {
     const values: Record<string, { value: PolicyValue; by?: string; rule?: object }> = {};
+    // An agent that is not in the roster (a program run by hand, say) is shown everything.
+    const known = this.agents().some((one) => one.id === agent);
     for (const group of this.groups()) {
       for (const entry of group.entries) {
-        if (agent && !entry.agents.includes(agent)) continue;
+        if (known && !entry.agents.includes(agent)) continue;
         const { value, by, rule } = this.resolve(entry.id, agent, project);
         values[entry.id] = { value, ...(by ? { by } : {}), ...(rule ? { rule } : {}) };
       }

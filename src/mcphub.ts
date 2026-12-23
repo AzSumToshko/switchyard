@@ -464,7 +464,10 @@ export class McpHub {
   }
 
   private async ask(server: HubServer, timeoutMs: number): Promise<ToolListing> {
-    const failed = (error: string, state: ToolListing["state"] = "failed"): ToolListing => ({ state, at: Date.now(), tools: [], error: redact(error).slice(0, 500) });
+    // A server may repeat what it was started with (a key in its environment, say) in what it says: that is taken out too.
+    const secrets = [...Object.values(server.def.env ?? {}), ...Object.values(server.def.headers ?? {})].map((value) => expand(value)).flatMap((value) => [value, value.replace(/^\S+\s+/, "")]).filter((value) => value.length >= 6);
+    const hide = <T extends string | undefined>(text: T): T => (text === undefined ? text : (secrets.reduce((out, secret) => out.split(secret).join("•••"), redact(text)) as T));
+    const failed = (error: string, state: ToolListing["state"] = "failed"): ToolListing => ({ state, at: Date.now(), tools: [], error: hide(error).slice(0, 500) });
     // A server that nobody approved runs a command from a repository; looking at its tools would run it too.
     if (!this.enabled(server)) return failed(`It is off (${server.sources.find((source) => source.why)?.why ?? "turned off"}), so it was not started. Turn it on to see its tools.`);
     if (opensBrowser(server.def)) return failed("It signs in through a browser window when it starts, so it is not started just to be looked at.", "sign-in");
@@ -492,7 +495,7 @@ export class McpHub {
         let cursor: string | undefined;
         do {
           const page = await client.listTools(cursor ? { cursor } : {}, { timeout: timeoutMs });
-          for (const tool of page.tools) tools.push({ name: tool.name, title: tool.title ?? tool.annotations?.title, description: String(tool.description ?? "").replace(/\s+/g, " ").trim().slice(0, 400), risk: riskFrom(tool.annotations) });
+          for (const tool of page.tools) tools.push({ name: tool.name, title: hide(tool.title ?? tool.annotations?.title), description: hide(String(tool.description ?? "").replace(/\s+/g, " ").trim()).slice(0, 400), risk: riskFrom(tool.annotations) });
           cursor = page.nextCursor;
         } while (cursor && tools.length < MAX_TOOLS);
         return { state: "ok", at: Date.now(), tools: tools.slice(0, MAX_TOOLS) };

@@ -55,7 +55,7 @@ const get = (id: string) => call("GET", `/tasks/${id}`) as Promise<Task>;
 const reaches = (id: string, status: string) => until(`task ${id} to be ${status}`, async () => { const task = await get(id); return task.status === status && task; });
 const finished = (id: string) => reaches(id, "done");
 const set = (capability: string, value: string, scope?: object) => call("POST", "/policy/set", { capability, value, scope });
-const question = () => until("a question", async () => (await call("GET", "/tools")).asks?.[0]);
+const question = () => until("a question", async () => (await call("GET", "/tools/view")).asks?.[0]);
 async function cli(args: string[], cwd = ROOT, input?: string) {
   const proc = Bun.spawn([process.execPath, CLI, ...args], { env, cwd, stdin: input === undefined ? "ignore" : new Blob([input]), stdout: "pipe", stderr: "pipe" });
   const [out, err, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
@@ -219,7 +219,8 @@ describe("the action log", () => {
     expect(JSON.stringify(actions)).not.toContain("abc123secret");
     const report = await until("the report", async () => { const found = await call("GET", `/tasks/${task.id}/report`); return (found.report ?? found).actions?.length && (found.report ?? found); });
     expect(report.actions).toHaveLength(1);
-    expect(report.actions[0]).toMatchObject({ kind: "refused" });
+    expect(report.actions[0]).toMatchObject({ ok: false });
+    expect(report.actions[0].what).toContain("notify_user");
     await call("POST", "/policy/reset", {});
   });
 });
