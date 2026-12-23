@@ -1,22 +1,28 @@
-// Git for the open folders: what changed, staging, committing, branches, and fetch, pull and
-// push. Every action is a call to the daemon, which runs git itself.
+// Git for the open folders: what changed, staging, committing, branches, fetch, pull and push,
+// files in a merge conflict, the recent commits (each opens in a tab) and the stashes. Every
+// action is a call to the daemon, which runs git itself.
 import { useEffect, useState } from "react";
 import { IconButton, ListState } from "../../components/basics";
 import { Icon } from "../../components/icons";
-import { attempt, confirmAction, openMenu, toast } from "../../components/overlay";
+import { attempt, confirmAction, openDialog, openMenu, toast } from "../../components/overlay";
 import { createStore, useStore } from "../../lib/store";
 import { formatAgo } from "../../lib/format";
-import { fileName, ide, joinPath, type GitFile, type GitStatus } from "./api";
+import { pressKey } from "../../lib/keys";
+import { fileName, ide, joinPath, pathKey, type GitFile, type GitStatus, type Stash } from "./api";
+import { when } from "./blame";
 import { ui } from "./commands";
 import { FileIcon } from "./FileIcon";
-import { code, useCode } from "./state";
-import { currentRoot, openDiff, openFile, refreshGit } from "./workbench";
+import { code, rootFor, useCode } from "./state";
+import { currentRoot, openCommit, openDiff, openFile, refreshGit } from "./workbench";
 
 // The message being written and the repository being looked at survive a change of panel.
-const panel = createStore<{ root: string | null; messages: Record<string, string>; busy: string | null; log: boolean; /** The repository an agent is writing the commit message for. */ writing: string | null }>({ root: null, messages: {}, busy: null, log: false, writing: null });
+const panel = createStore<{ root: string | null; messages: Record<string, string>; busy: string | null; log: boolean; stashOpen: boolean; stashes: Record<string, Stash[]>; /** The repository an agent is writing the commit message for. */ writing: string | null }>({ root: null, messages: {}, busy: null, log: false, stashOpen: false, stashes: {}, writing: null });
 
 const LETTER: Record<string, string> = { M: "M", A: "A", D: "D", R: "R", "?": "U", U: "!", C: "C", T: "T" };
 const WORD: Record<string, string> = { M: "Modified", A: "Added", D: "Deleted", R: "Renamed", "?": "New, not in git yet", U: "Conflict", C: "Copied", T: "Type changed" };
+/** Git's two letters for a file in a merge conflict: the first is this side, the second the one coming in. */
+const CONFLICT: Record<string, string> = { UU: "Both sides changed it", AA: "Both sides added it", DD: "Both sides deleted it", DU: "Deleted here, changed on the other side", UD: "Changed here, deleted on the other side", AU: "Added here", UA: "Added on the other side" };
+const inConflict = (file: GitFile): boolean => file.conflict !== undefined || file.index === "U" || file.worktree === "U";
 
 function apply(root: string, status: GitStatus | undefined | null): void {
   if (status) code.set((state) => ({ git: { ...state.git, [root]: status } }));
@@ -89,6 +95,27 @@ function FileRow({ root, status, file, staged }: { root: string; status: GitStat
   );
 }
 
+/** A file in a merge conflict. It opens as a file, where each conflict has its buttons; staging it tells git it is settled. */
+function ConflictRow({ root, status, file }: { root: string; status: GitStatus; file: GitFile }) {
+  const full = joinPath(status.repo, file.path);
+  const folder = file.path.includes("/") ? file.path.slice(0, file.path.lastIndexOf("/")) : "";
+  const open = () => void openFile(full);
+  const resolve = () => void act(root, "stage", () => ide.gitStage(root, [file.path]), "Marked as resolved");
+  return (
+    <div className="git-row git-conflict" role="button" tabIndex={0} title={`${file.path} — ${CONFLICT[file.conflict ?? ""] ?? "Conflict"}`} onClick={open} onKeyDown={pressKey(open)}
+      onContextMenu={(event) => { event.preventDefault(); openMenu(event.currentTarget, [
+        { label: "Open file", icon: "open", run: open },
+        { label: "Mark as resolved (stage)", icon: "check", run: resolve },
+      ]); }}>
+      <FileIcon path={file.path} />
+      <span className="name">{fileName(file.path)}</span>
+      <span className="muted truncate grow">{folder}</span>
+      <span className="row-actions"><IconButton icon="check" label="Mark as resolved (stage)" className="quiet small" onClick={(event) => { event.stopPropagation(); resolve(); }} /></span>
+      <span className="git-letter">!</span>
+    </div>
+  );
+}
+
 function discard(root: string, files: GitFile[]): void {
   const fresh = files.filter((file) => file.index === "?").length;
   const text = files.length === 1
@@ -103,7 +130,77 @@ function History({ root }: { root: string }) {
   useEffect(() => { let gone = false; ide.gitLog(root, 30).then((entries) => { if (!gone) setLog(entries); }, () => { if (!gone) setLog([]); }); return () => { gone = true; }; }, [root, status]);
   if (!log) return <div className="side-hint muted">Reading…</div>;
   if (!log.length) return <div className="side-hint muted">No commits yet.</div>;
-  return <>{log.map((entry) => <div key={entry.hash} className="git-commit" title={`${entry.hash.slice(0, 10)} — ${entry.author}`}><span className="truncate grow">{entry.subject}</span><span className="muted num">{formatAgo(entry.at)}</span></div>)}</>;
+  return <>{log.map((entry) => <button key={entry.hash} className="git-commit quiet" title={`${entry.hash.slice(0, 10)} — ${entry.author}\nShow what this commit changed`} onClick={() => openCommit(root, entry.hash, entry.subject)}><span className="truncate grow">{entry.subject}</span><span className="muted num">{formatAgo(entry.at)}</span></button>)}</>;
+}
+
+// ---- stashes ----
+
+async function readStashes(root: string): Promise<void> {
+  try {
+    const { stashes } = await ide.gitStash(root, "list");
+    panel.set((state) => ({ stashes: { ...state.stashes, [root]: stashes } }));
+  } catch {
+    // The next reading says so again if it still fails; an old list is better than none.
+  }
+}
+
+/** One thing done with the stashes: git's new state and the new list come back with it. */
+async function stashAct(root: string, action: "push" | "apply" | "pop" | "drop", options: { stash?: Stash; message?: string } = {}): Promise<void> {
+  panel.set({ busy: `stash-${action}` });
+  const answer = await attempt(() => ide.gitStash(root, action, { ...(options.stash ? { index: options.stash.index, hash: options.stash.hash } : {}), ...(options.message ? { message: options.message } : {}) }));
+  panel.set({ busy: null });
+  if (!answer) {
+    // What went wrong may have changed things all the same (the list moved, a file was half put back).
+    void refreshGit(root);
+    void readStashes(root);
+    return;
+  }
+  panel.set((state) => ({ stashes: { ...state.stashes, [root]: answer.stashes }, ...(action === "push" ? { stashOpen: true } : {}) }));
+  apply(root, answer.status);
+  toast(answer.conflicts ? "Brought back with conflicts. Put the files under Conflicts right, then stage them. The stash is still on the list."
+    : action === "push" ? "Stashed" : action === "drop" ? "Stash dropped" : action === "pop" ? "Brought back, and taken off the list" : "Brought back");
+}
+
+/** Asks for a note to find the stash by, then puts every change away, new files included. */
+function askStash(root: string): void {
+  const unsaved = Object.entries(code.get().marks).filter(([key, mark]) => mark.dirty && rootFor(key)?.path === root).length;
+  openDialog((close) => (
+    <form onSubmit={(event) => { event.preventDefault(); const note = new FormData(event.currentTarget).get("note"); close(); void stashAct(root, "push", { message: typeof note === "string" ? note.trim() : "" }); }}>
+      <div className="dialog-body">
+        <h1 id="dialog-title">Stash the changes</h1>
+        <p className="muted">Everything that changed, new files included, is put away, and the files go back to the last commit. Bring it back from Stashes in this panel.</p>
+        {unsaved ? <p className="muted">{`${unsaved === 1 ? "One open file has" : `${unsaved} open files have`} changes that are not saved. What is not saved is not stashed.`}</p> : null}
+        <label className="field"><span>A note to find it by (optional)</span><input name="note" autoFocus maxLength={200} /></label>
+      </div>
+      <div className="dialog-foot"><span className="grow" /><button type="button" onClick={close}>Cancel</button><button className="primary" type="submit">Stash</button></div>
+    </form>
+  ), "confirm");
+}
+
+function Stashes({ root, busy }: { root: string; busy: boolean }) {
+  const stashes = useStore(panel, (s) => s.stashes[root]);
+  const status = useCode((s) => s.git[root]);
+  useEffect(() => { void readStashes(root); }, [root, status]);
+  if (!stashes) return <div className="side-hint muted">Reading…</div>;
+  if (!stashes.length) return <div className="side-hint muted">Nothing is stashed.</div>;
+  const drop = (stash: Stash) => confirmAction("Drop this stash?", `"${stash.subject}" will be thrown away. This cannot be undone.`, "Drop", () => stashAct(root, "drop", { stash }));
+  return <>{stashes.map((stash) => (
+    <div key={stash.hash} className="git-stash" role="group" tabIndex={0} aria-label={stash.subject} title={`${stash.subject}\nstash ${stash.index}, ${new Date(stash.at).toLocaleString()}`}
+      onContextMenu={(event) => { event.preventDefault(); openMenu(event.currentTarget, [
+        { label: "Apply (bring back, keep the stash)", run: () => void stashAct(root, "apply", { stash }) },
+        { label: "Pop (bring back, drop the stash)", run: () => void stashAct(root, "pop", { stash }) },
+        "-",
+        { label: "Drop", danger: true, icon: "trash", run: () => drop(stash) },
+      ]); }}>
+      <span className="truncate grow">{stash.subject}</span>
+      <span className="muted num">{when(stash.at)}</span>
+      <span className="stash-actions">
+        <button className="small quiet" disabled={busy} title="Bring these changes back and keep the stash" onClick={() => void stashAct(root, "apply", { stash })}>Apply</button>
+        <button className="small quiet" disabled={busy} title="Bring these changes back and take the stash off the list" onClick={() => void stashAct(root, "pop", { stash })}>Pop</button>
+        <button className="small quiet" disabled={busy} title="Throw this stash away" onClick={() => drop(stash)}>Drop</button>
+      </span>
+    </div>
+  ))}</>;
 }
 
 export function GitPanel() {
@@ -120,12 +217,15 @@ export function GitPanel() {
   if (!root) return <div className="side-body"><ListState kind="empty" title="Not a git repository" text="None of the open folders is in a repository." /></div>;
   if (!status) return <div className="side-body"><ListState kind="loading" /></div>;
 
-  const staged = status.files.filter((file) => file.index !== "." && file.index !== "?");
-  const changes = status.files.filter((file) => file.index === "?" || file.worktree !== ".");
+  // A file in a conflict is neither staged nor an ordinary change: it has a group of its own until it is staged.
+  const conflicts = status.files.filter(inConflict);
+  const staged = status.files.filter((file) => !inConflict(file) && file.index !== "." && file.index !== "?");
+  const changes = status.files.filter((file) => !inConflict(file) && (file.index === "?" || file.worktree !== "."));
   const message = state.messages[root] ?? "";
   const busy = state.busy !== null;
   const writing = state.writing === root;
   const commit = async () => {
+    if (conflicts.length) { toast("Settle the conflicts first: put each file right, then stage it."); return; }
     if (!message.trim()) { toast("Write what the commit is about first."); return; }
     // With nothing staged, everything that changed goes into the commit, as in Zed.
     if (!staged.length) {
@@ -151,6 +251,10 @@ export function GitPanel() {
           <IconButton icon="refresh" label="Fetch" className="quiet small" disabled={busy} onClick={sync("fetch")} />
           <IconButton icon="download" label="Pull" className="quiet small" disabled={busy} onClick={sync("pull")} />
           <IconButton icon="arrowUp" label="Push" className="quiet small" disabled={busy} onClick={sync("push")} />
+          <IconButton icon="more" label="More" className="quiet small" aria-haspopup="menu" onClick={(event) => openMenu(event.currentTarget, [
+            { label: "Stash the changes", icon: "box", disabled: busy || !status.files.length, hint: status.files.length ? "Put every change away, new files included" : "There is nothing to stash", run: () => askStash(root) },
+            { label: state.stashOpen ? "Hide the stashes" : "Show the stashes", icon: "list", run: () => panel.set({ stashOpen: !state.stashOpen }) },
+          ])} />
         </div>
         <div className="git-message-row">
           <textarea className="git-message" value={message} placeholder="What this commit does" aria-label="Commit message" rows={3} spellCheck
@@ -167,6 +271,13 @@ export function GitPanel() {
         </button>
       </div>
       <div className="side-body git-lists">
+        {conflicts.length ? (
+          <>
+            <div className="git-group" title="Files both sides changed. Open each one, choose what stays, then stage it."><span className="grow">{`Conflicts (${conflicts.length})`}</span></div>
+            {conflicts.map((file) => <ConflictRow key={`c:${file.path}`} root={root} status={status} file={file} />)}
+            <div className="side-hint muted">Open each file, choose what stays, then stage it.</div>
+          </>
+        ) : null}
         {staged.length ? (
           <>
             <div className="git-group"><span className="grow">{`Staged (${staged.length})`}</span><button className="small quiet" disabled={busy} onClick={() => void act(root, "unstage", () => ide.gitUnstage(root, staged.map((file) => file.path)))}>Unstage all</button></div>
@@ -180,6 +291,8 @@ export function GitPanel() {
         {changes.length ? changes.map((file) => <FileRow key={`w:${file.path}`} root={root} status={status} file={file} staged={false} />) : <div className="side-hint muted">The working files are the same as the last commit.</div>}
         <button className="git-group quiet" aria-expanded={state.log} onClick={() => panel.set({ log: !state.log })}><Icon name={state.log ? "chevronDown" : "chevronRight"} /><span className="grow">Recent commits</span></button>
         {state.log ? <History root={root} /> : null}
+        <button className="git-group quiet" aria-expanded={state.stashOpen} onClick={() => panel.set({ stashOpen: !state.stashOpen })}><Icon name={state.stashOpen ? "chevronDown" : "chevronRight"} /><span className="grow">Stashes</span></button>
+        {state.stashOpen ? <Stashes root={root} busy={busy} /> : null}
       </div>
     </>
   );

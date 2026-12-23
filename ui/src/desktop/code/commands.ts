@@ -17,13 +17,14 @@ import { applyEditorSettings } from "./buffers";
 import { clientOf, openForServer } from "./lsp";
 import { activePane, activeTab, code, updateSettings, type BottomPanel, type SidePanel } from "./state";
 import { toggleBlameColumn } from "./blame";
+import { goToConflict, takeSide } from "./conflicts";
 import { goToHunk, hunkAt, hunkCount, restoreHunk, stageHunk, toggleAllHunks, toggleHunk } from "./hunks";
 import { openInlineAsk } from "./inlineask";
 import { actionTitle, codeActions, runCodeAction } from "./lspmore";
 import { lastRun, run } from "./run";
 import { newTerminal, terminalKey, toggleTerminal } from "./terminal";
 import { forget, step } from "../../lib/places";
-import { activeView, closeFolder, closeTab, closeTabs, currentRoot, focusPane, newTaskHere, openFile, openPreview, pickFolder, reopenClosed, restartServers, revertFile, saveActive, saveAll, splitRight, stepTab, terminalHere } from "./workbench";
+import { activeView, closeFolder, closeTab, closeTabs, currentRoot, focusPane, newTaskHere, openFile, openHistory, openPreview, pickFolder, reopenClosed, restartServers, revertFile, saveActive, saveAll, splitRight, stepTab, terminalHere } from "./workbench";
 
 export interface CodeCommand {
   /** Zed's name for the action; "switchyard::…" for what only Switchyard has. */
@@ -113,6 +114,16 @@ function preview(beside: boolean): boolean {
   openPreview(tab.path, beside);
   return true;
 }
+
+/** Opens the history of the file in the active tab: the file being edited, or the one whose changes or preview are shown. */
+function fileHistory(): void {
+  const tab = activeTab();
+  if (!tab || tab.kind === "commit") return void toast("Open a file first.");
+  openHistory(tab.path);
+}
+
+/** Settles the conflict under the cursor by keeping a side. */
+const take = (side: "current" | "incoming" | "both") => () => { const view = activeView(); if (view && !takeSide(view, side)) toast(view.state.readOnly ? "This file cannot be changed here." : "The cursor is not in a conflict."); };
 
 /** A command that needs the language server: says so when the file has none. */
 const withServer = (command: (view: EditorView) => boolean) => () => {
@@ -229,6 +240,12 @@ export const COMMANDS: CodeCommand[] = [
   } },
   { id: "git::Restore", title: "Git: put this changed part back as it was", editor: true, run: () => { const view = activeView(); if (view && !restoreHunk(view)) toast("Nothing is changed on this line."); } },
   { id: "git::Blame", title: "Git: show or hide who changed each line", editor: true, run: () => { const view = activeView(); if (view) toggleBlameColumn(view); } },
+  { id: "git::FileHistory", title: "Git: history of this file", run: fileHistory },
+  { id: "switchyard::NextConflict", title: "Git: go to the next conflict", editor: true, run: () => { const view = activeView(); if (view && !goToConflict(view, 1)) toast("This file has no conflicts."); } },
+  { id: "switchyard::PreviousConflict", title: "Git: go to the conflict before", editor: true, run: () => { const view = activeView(); if (view && !goToConflict(view, -1)) toast("This file has no conflicts."); } },
+  { id: "switchyard::TakeCurrent", title: "Git: settle this conflict with the current lines", editor: true, run: take("current") },
+  { id: "switchyard::TakeIncoming", title: "Git: settle this conflict with the incoming lines", editor: true, run: take("incoming") },
+  { id: "switchyard::TakeBoth", title: "Git: settle this conflict with both sides", editor: true, run: take("both") },
   { id: "editor::ToggleGitBlameInline", title: "Git: show or hide who changed the current line", run: () => { updateSettings({ inlineBlame: !code.get().settings.inlineBlame }); applyEditorSettings(); } },
   { id: "editor::ShowSignatureHelp", title: "Show signature help", editor: true, run: withServer(showSignatureHelp) },
   { id: "editor::GoToDiagnostic", title: "Go to next problem", editor: true, run: inEditor(nextDiagnostic) },

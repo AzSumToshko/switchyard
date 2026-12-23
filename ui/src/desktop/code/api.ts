@@ -3,7 +3,7 @@ import { bridge } from "../../lib/bridge";
 import type { WrittenMessage } from "../../../../src/ide/commitmessage";
 import type { Entry, FileContent } from "../../../../src/ide/files";
 import type { FoundFile } from "../../../../src/ide/finder";
-import type { GitStatus } from "../../../../src/ide/git";
+import type { CommitDetail, FileAtCommit, FileHistory, GitStatus, Stash } from "../../../../src/ide/git";
 import type { ExtensionLanguage } from "../../../../src/ide/languages";
 import type { ServerInfo } from "../../../../src/ide/lsp";
 import type { SearchQuery, SearchResult } from "../../../../src/ide/search";
@@ -12,7 +12,7 @@ import type { Root } from "../../../../src/ide/workspace";
 
 export type { Entry, FileContent, FoundFile, GitStatus, ExtensionLanguage, ServerInfo, SearchQuery, SearchResult, IdeEvent, Root };
 export type { FileText } from "../../../../src/ide/files";
-export type { GitFile } from "../../../../src/ide/git";
+export type { CommitDetail, CommitFile, FileCommit, FileHistory, GitFile, Stash } from "../../../../src/ide/git";
 export type { SearchMatch } from "../../../../src/ide/search";
 
 export interface WorkspaceView { roots: Root[]; recent: string[]; projects: { path: string; name: string }[] }
@@ -59,6 +59,13 @@ export const ide = {
   gitMessage: (root: string) => bridge.post<WrittenMessage>("/ide/git/message", { root }),
   /** Stops that writing. The call that asked for the message then fails. */
   gitMessageStop: (root: string) => bridge.post<{ stopped: boolean }>("/ide/git/message/cancel", { root }),
+  /** The commits that touched a file, newest first, `limit` of them after the first `skip`. */
+  gitFileLog: (path: string, skip = 0, limit = 50) => bridge.post<FileHistory>("/ide/git/file-log", { path, skip, limit }),
+  /** A file as it was at a commit, under the path it had then; no text when the commit has no such file. The daemon takes a hash of at most forty letters. */
+  gitFileAt: (path: string, rev: string) => bridge.post<FileAtCommit>("/ide/git/file-at", { path, rev: rev.slice(0, 40) }),
+  gitShow: (root: string, rev: string) => bridge.post<CommitDetail>("/ide/git/show", { root, rev: rev.slice(0, 40) }),
+  /** A stash is named by its place in the list; `hash` says which one the page was looking at, so a list that moved since is noticed. */
+  gitStash: (root: string, action: "list" | "push" | "apply" | "pop" | "drop", options: { index?: number; hash?: string; message?: string } = {}) => bridge.post<{ stashes: Stash[]; status?: GitStatus; conflicts?: true }>("/ide/git/stash", { root, action, ...options }),
 
   lspServers: (language?: string) => bridge.get<ServerInfo[]>(`/ide/lsp/servers${q({ language })}`),
   lspOpen: (root: string, language: string) => bridge.post<LspSession>("/ide/lsp/open", { root, language }),

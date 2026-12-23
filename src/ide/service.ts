@@ -183,6 +183,10 @@ export class IdeService {
     if (path === "/git/sync" && post) return this.git.sync(body);
     if (path === "/git/message" && post) return this.writeMessage(body);
     if (path === "/git/message/cancel" && post) return this.stopMessage(body);
+    if (path === "/git/file-log" && post) return this.git.fileLog(body);
+    if (path === "/git/file-at" && post) return this.git.fileAt(body);
+    if (path === "/git/show" && post) return this.git.show(body);
+    if (path === "/git/stash" && post) return this.git.stash(body);
 
     if (path === "/lsp/servers" && get) return this.servers.list(query.get("language") || undefined);
     if (path === "/lsp/open" && post) return this.servers.open(body);

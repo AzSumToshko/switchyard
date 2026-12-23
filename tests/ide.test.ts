@@ -400,6 +400,197 @@ describe("git", () => {
     expect((failed as IdeError).message).toBe("The message was not written: The agent took too long to answer.");
     expect(await status(withAgent(root, () => "  \n").post("/git/message", { root }))).toBe(502);
   });
+
+  test("a file's commits are listed through a rename, and the file is read as it was at each", async () => {
+    const root = repo();
+    const { post } = service(root);
+    writeFileSync(join(root, "a.txt"), "one\nadded later\n");
+    git(root, "commit", "-q", "-am", "second thoughts");
+    mkdirSync(join(root, "moved"));
+    git(root, "mv", "a.txt", "moved/c d.txt");
+    git(root, "commit", "-q", "-m", "moved it");
+    const now = join(root, "moved", "c d.txt");
+
+    const history = await post("/git/file-log", { path: now });
+    expect(history.path).toBe("moved/c d.txt");
+    expect(history.more).toBe(false);
+    expect(history.commits.map((commit: { subject: string; status: string; path: string; from?: string }) => [commit.subject, commit.status, commit.path, commit.from])).toEqual([
+      ["moved it", "R", "moved/c d.txt", "a.txt"], ["second thoughts", "M", "a.txt", undefined], ["first", "A", "a.txt", undefined],
+    ]);
+    const [moved, second, first] = history.commits;
+    expect(moved).toMatchObject({ author: "Test", parent: second.hash });
+    expect(first.parent).toBeNull();
+    expect(moved.at).toBeGreaterThan(1_500_000_000_000);
+    // A page at a time.
+    const page = await post("/git/file-log", { path: now, limit: 1 });
+    expect([page.commits.length, page.more]).toEqual([1, true]);
+    const next = await post("/git/file-log", { path: now, limit: 1, skip: 1 });
+    expect(next.commits.map((commit: { subject: string }) => commit.subject)).toEqual(["second thoughts"]);
+    expect((await post("/git/file-log", { path: now, limit: 1, skip: 2 })).more).toBe(false);
+
+    // The file as it was: under the name it had then, by a whole hash or the start of one.
+    expect((await post("/git/file-at", { path: join(root, "a.txt"), rev: second.hash })).text).toBe("one\nadded later\n");
+    expect((await post("/git/file-at", { path: join(root, "a.txt"), rev: first.hash.slice(0, 7) })).text).toBe("one\n");
+    expect((await post("/git/file-at", { path: now, rev: moved.hash })).text).toBe("one\nadded later\n");
+    // A commit that has no file under that name answers with no text: one side of an added or a deleted file.
+    expect((await post("/git/file-at", { path: join(root, "a.txt"), rev: moved.hash })).text).toBeNull();
+    expect((await post("/git/file-at", { path: now, rev: first.hash })).text).toBeNull();
+
+    // What names the commit is a hash and nothing else: never an option, a branch or a path.
+    for (const rev of ["--output=stolen.txt", "-n1", "HEAD", "main", "abc", `${first.hash} --all`, `${first.hash}:b.txt`, "ABCDEF1", 1234567, undefined]) {
+      expect([rev, await status(post("/git/file-at", { path: join(root, "a.txt"), rev }))]).toEqual([rev, 400]);
+    }
+    expect(existsSync(join(root, "stolen.txt"))).toBe(false);
+    expect(await status(post("/git/file-at", { path: join(root, "a.txt"), rev: "0123456789abcdef0123456789abcdef01234567" }))).toBe(404);
+    expect(await status(post("/git/file-at", { path: join(root, "..", "elsewhere.txt"), rev: first.hash }))).toBe(403);
+    expect(await status(post("/git/file-log", { path: join(root, "..", "elsewhere.txt") }))).toBe(403);
+    expect(await status(post("/git/file-log", { path: root }))).toBe(400);
+
+    // A version that is not text is refused.
+    writeFileSync(join(root, "blob.dat"), Buffer.from([1, 0, 2, 0, 3]));
+    git(root, "add", "-A");
+    git(root, "commit", "-q", "-m", "a file that is not text");
+    const head = git(root, "rev-parse", "HEAD").trim();
+    expect(await status(post("/git/file-at", { path: join(root, "blob.dat"), rev: head }))).toBe(415);
+  });
+
+  test("a commit says what it is and lists the files it changed", async () => {
+    const root = repo();
+    const { post } = service(root);
+    const first = git(root, "rev-parse", "HEAD").trim();
+    writeFileSync(join(root, "a.txt"), "one\nand more\n");
+    writeFileSync(join(root, "new file.txt"), "new\nlines\n");
+    writeFileSync(join(root, "blob.dat"), Buffer.from([1, 0, 2]));
+    git(root, "rm", "-q", "b.txt");
+    git(root, "add", "-A");
+    git(root, "commit", "-q", "-m", "--all is only a subject", "-m", "And a second paragraph.");
+    const head = git(root, "rev-parse", "HEAD").trim();
+
+    const commit = await post("/git/show", { root, rev: head.slice(0, 12) });
+    expect(commit).toMatchObject({ hash: head, parent: first, parents: 1, author: "Test", subject: "--all is only a subject", message: "--all is only a subject\n\nAnd a second paragraph.", left: 0 });
+    expect(commit.at).toBeGreaterThan(1_500_000_000_000);
+    expect([...commit.files].sort((a: { path: string }, b: { path: string }) => a.path.localeCompare(b.path))).toEqual([
+      { path: "a.txt", status: "M", added: 1, removed: 0 },
+      { path: "b.txt", status: "D", added: 0, removed: 1 },
+      // Not text: git counts no lines.
+      { path: "blob.dat", status: "A", added: null, removed: null },
+      { path: "new file.txt", status: "A", added: 2, removed: 0 },
+    ]);
+    // The two sides of each file come from /git/file-at: the commit, and the one before it.
+    expect((await post("/git/file-at", { path: join(root, "b.txt"), rev: commit.parent })).text).toBe("two\n");
+    expect((await post("/git/file-at", { path: join(root, "b.txt"), rev: commit.hash })).text).toBeNull();
+
+    // The first commit is compared with nothing.
+    const root0 = await post("/git/show", { root, rev: first });
+    expect(root0.parent).toBeNull();
+    expect(root0.files.map((file: { path: string; status: string; added: number }) => `${file.status} ${file.path} +${file.added}`).sort()).toEqual(["A a.txt +1", "A b.txt +1"]);
+
+    // A renamed file is one entry with both names.
+    git(root, "mv", "new file.txt", "renamed.txt");
+    git(root, "commit", "-q", "-m", "renamed");
+    const renamed = await post("/git/show", { root, rev: git(root, "rev-parse", "HEAD").trim() });
+    expect(renamed.files).toEqual([{ path: "renamed.txt", from: "new file.txt", status: "R", added: 0, removed: 0 }]);
+
+    // A commit of very many files lists the first 300 and says how many it left out.
+    for (let n = 0; n < 305; n++) writeFileSync(join(root, `many-${n}.txt`), `${n}\n`);
+    git(root, "add", "-A");
+    git(root, "commit", "-q", "-m", "many files");
+    const many = await post("/git/show", { root, rev: git(root, "rev-parse", "HEAD").trim() });
+    expect([many.files.length, many.left]).toEqual([300, 5]);
+
+    for (const rev of ["--all", "-p", "HEAD~1", "@{u}", "", null]) expect([rev, await status(post("/git/show", { root, rev }))]).toEqual([rev, 400]);
+    expect(await status(post("/git/show", { root, rev: "0123456789abcdef0123456789abcdef01234567" }))).toBe(404);
+    expect(await status(post("/git/show", { root: join(root, ".."), rev: head }))).toBe(403);
+  });
+
+  test("a file both sides changed is listed as a conflict until it is staged", async () => {
+    const root = repo();
+    const { get, post } = service(root);
+    git(root, "switch", "-q", "-c", "other");
+    writeFileSync(join(root, "a.txt"), "theirs\n");
+    git(root, "commit", "-q", "-am", "theirs");
+    git(root, "switch", "-q", "main");
+    writeFileSync(join(root, "a.txt"), "ours\n");
+    git(root, "commit", "-q", "-am", "ours");
+    // The merge stops at the conflict, which is what is being tested.
+    expect(() => git(root, "merge", "-q", "other")).toThrow();
+
+    let state = await get("/git/status", { root });
+    expect(state.files).toEqual([{ path: "a.txt", index: "U", worktree: "U", conflict: "UU" }]);
+    expect(readFileSync(join(root, "a.txt"), "utf8")).toContain("<<<<<<< HEAD");
+    // The file is put right, and staging it is how git is told so.
+    writeFileSync(join(root, "a.txt"), "ours and theirs\n");
+    state = await post("/git/stage", { root, paths: ["a.txt"] });
+    expect(state.files).toEqual([{ path: "a.txt", index: "M", worktree: "." }]);
+  });
+
+  test("changes are stashed with a note, brought back, and a stash is dropped", async () => {
+    const root = repo();
+    // This test stashes for real, so it first makes sure that git sees this folder as a repository of its own.
+    expect(readFileSync(join(root, ".git", "HEAD"), "utf8")).toContain("refs/heads/main");
+    git(root, "config", "user.name", "Test");
+    git(root, "config", "user.email", "test@example.invalid");
+    const { get, post } = service(root);
+    const text = (name: string) => readFileSync(join(root, name), "utf8").replace(/\r\n/g, "\n");
+    expect((await post("/git/stash", { root, action: "list" })).stashes).toEqual([]);
+    expect(await status(post("/git/stash", { root, action: "push" }))).toBe(400);
+
+    writeFileSync(join(root, "a.txt"), "one changed\n");
+    writeFileSync(join(root, "new.txt"), "new\n");
+    // A note that looks like an option is still only a note; a file git does not know yet goes along.
+    let answer = await post("/git/stash", { root, action: "push", message: "--all is only a note" });
+    expect(answer.status.files).toEqual([]);
+    expect(answer.stashes.length).toBe(1);
+    expect(answer.stashes[0]).toMatchObject({ index: 0 });
+    expect(answer.stashes[0].subject).toContain("--all is only a note");
+    expect(answer.stashes[0].at).toBeGreaterThan(1_500_000_000_000);
+    expect(text("a.txt")).toBe("one\n");
+    expect(existsSync(join(root, "new.txt"))).toBe(false);
+
+    // Apply brings the changes back and keeps the stash.
+    answer = await post("/git/stash", { root, action: "apply", index: 0, hash: answer.stashes[0].hash });
+    expect(answer.stashes.length).toBe(1);
+    expect(answer.status.files.map((file: { path: string }) => file.path).sort()).toEqual(["a.txt", "new.txt"]);
+    expect(text("a.txt")).toBe("one changed\n");
+    expect(text("new.txt")).toBe("new\n");
+
+    // Pop does the same and takes it off the list.
+    await post("/git/discard", { root, paths: ["a.txt", "new.txt"] });
+    answer = await post("/git/stash", { root, action: "pop", index: 0 });
+    expect(answer.stashes).toEqual([]);
+    expect(text("a.txt")).toBe("one changed\n");
+
+    // A second stash goes on top; the first is now the second in the list.
+    answer = await post("/git/stash", { root, action: "push", message: "first" });
+    writeFileSync(join(root, "b.txt"), "two changed\n");
+    answer = await post("/git/stash", { root, action: "push" });
+    expect(answer.stashes.map((stash: { index: number }) => stash.index)).toEqual([0, 1]);
+    expect(answer.stashes[1].subject).toContain("first");
+    const [newest, oldest] = answer.stashes;
+
+    // A stash is named by a whole number that is not negative, and by nothing else.
+    for (const index of ["0", "stash@{0}", "--all", -1, 0.5, Number.NaN, null, undefined, [0]]) expect([index, await status(post("/git/stash", { root, action: "drop", index }))]).toEqual([index, 400]);
+    expect(await status(post("/git/stash", { root, action: "drop", index: 7 }))).toBe(404);
+    expect(await status(post("/git/stash", { root, action: "clear" }))).toBe(400);
+    expect(await status(post("/git/stash", { root, action: "--all", index: 0 }))).toBe(400);
+    expect(await status(post("/git/stash", { root: join(root, ".."), action: "list" }))).toBe(403);
+    // The page says which stash it was looking at: when the list has moved since, nothing is dropped.
+    expect(await status(post("/git/stash", { root, action: "drop", index: 0, hash: oldest.hash }))).toBe(409);
+    expect((await post("/git/stash", { root, action: "list" })).stashes.length).toBe(2);
+
+    answer = await post("/git/stash", { root, action: "drop", index: 0, hash: newest.hash });
+    expect(answer.stashes.map((stash: { hash: string; index: number }) => [stash.index, stash.hash])).toEqual([[0, oldest.hash]]);
+    expect((await get("/git/status", { root })).files).toEqual([]);
+
+    // A stash that no longer fits comes back as a conflict in the file, and stays on the list.
+    writeFileSync(join(root, "a.txt"), "something else\n");
+    git(root, "commit", "-q", "-am", "meanwhile");
+    answer = await post("/git/stash", { root, action: "pop", index: 0, hash: oldest.hash });
+    expect(answer.conflicts).toBe(true);
+    expect(answer.stashes.length).toBe(1);
+    expect(answer.status.files.find((file: { path: string }) => file.path === "a.txt")).toMatchObject({ conflict: "UU" });
+    expect(text("a.txt")).toContain("<<<<<<<");
+  });
 });
 
 describe("news of what changed", () => {
@@ -514,6 +705,8 @@ describe("language servers", () => {
 describe("who may use the editor's routes", () => {
   test("only Switchyard's own programs, for reading as well as writing", () => {
     for (const path of ["/ide/workspace", "/ide/fs/read", "/ide/fs/list", "/ide/find", "/ide/git/status", "/ide/lsp/receive", "/ide/events"]) expect([path, ownerOnly("GET", path)]).toEqual([path, true]);
+    // Reading the past of a repository and its stashes is asked with POST, and is no more open than the rest.
+    for (const path of ["/ide/git/file-log", "/ide/git/file-at", "/ide/git/show", "/ide/git/stash"]) for (const method of ["GET", "POST"]) expect([path, method, ownerOnly(method, path)]).toEqual([path, method, true]);
     for (const path of ["/ide/fs/write", "/ide/fs/delete", "/ide/git/commit", "/ide/git/sync", "/ide/git/message", "/ide/git/message/cancel", "/ide/lsp/open", "/ide/replace"]) expect([path, ownerOnly("POST", path)]).toEqual([path, true]);
     // A path that only starts with the same letters is not one of them.
     expect(ownerOnly("GET", "/ideas")).toBe(false);

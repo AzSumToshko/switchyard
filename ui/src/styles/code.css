@@ -391,3 +391,46 @@
 .code .git-message-row { display: flex; align-items: flex-start; gap: 4px; }
 .code .git-message-row .git-message { flex: 1; min-width: 0; }
 .code .git-message-row .spinner { width: 12px; height: 12px; margin: 0; }
+/* ---------- git's past and its loose ends: a file's history, a commit, merge conflicts, stashes (history.tsx, conflicts.ts, GitPanel.tsx) ---------- */
+.code .git-view { display: flex; flex-direction: column; flex: 1; min-height: 0; min-width: 0; }
+.code .git-view .code-diff { min-height: 80px; }
+.code .git-log { flex: 0 1 auto; min-height: 52px; max-height: 240px; overflow: auto; border-bottom: 1px solid var(--line); }
+.code .git-view .git-group { background: var(--z-editor-background); }
+.code .git-log-row { display: flex; align-items: center; gap: 8px; height: 26px; padding: 0 8px 0 12px; font-size: 12px; white-space: nowrap; cursor: pointer; user-select: none; }
+.code .git-log-row:hover, .code .git-log-row:focus-visible { background: var(--z-ghost-element-hover); outline: none; }
+.code .git-log-row.on, .code .git-view .git-row.on { background: var(--z-ghost-element-selected); }
+.code .git-log-row:focus-visible, .code .git-view .git-row:focus-visible { box-shadow: inset 0 0 0 1px var(--z-border-focused); }
+.code .git-log-row .hash { flex: none; font: 12px var(--mono); color: var(--z-text-accent, var(--text-2)); }
+.code .git-log-row .author { flex: none; max-width: 24%; }
+.code .git-log-row .when { flex: none; }
+.code .git-log-row .row-actions { display: inline-flex; flex: none; width: 24px; visibility: hidden; }
+.code .git-log-row:hover .row-actions, .code .git-log-row:focus-within .row-actions, .code .git-log-row.on .row-actions { visibility: visible; }
+.code .git-log-row .row-actions button { height: 22px; min-height: 0; }
+.code .git-more { margin: 4px 12px 8px; }
+.code .git-commit-head { display: flex; flex-direction: column; gap: 4px; flex: none; max-height: 168px; overflow: auto; padding: 8px 12px; font-size: 12px; line-height: 18px; border-bottom: 1px solid var(--line); }
+.code .git-commit-head strong { font-size: 13px; color: var(--text); overflow-wrap: anywhere; }
+.code .git-commit-head pre { margin: 4px 0 0; font: 12px/18px var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text-2); }
+.code .git-counts { display: inline-flex; gap: 6px; flex: none; font-size: 12px; }
+.code .git-counts .add { color: var(--z-version-control-added); }
+.code .git-counts .del { color: var(--z-version-control-deleted); }
+/* A recent commit in the Git panel is a button now: it opens the commit. */
+.code button.git-commit { width: 100%; min-width: 0; justify-content: flex-start; border-radius: 0; font-weight: 400; text-align: left; color: var(--text); }
+.code .git-stash { display: flex; align-items: center; gap: 8px; min-height: 26px; padding: 0 8px 0 28px; font-size: 12px; white-space: nowrap; }
+.code .git-stash:hover, .code .git-stash:focus-visible, .code .git-stash:focus-within { background: var(--z-ghost-element-hover); outline: none; }
+.code .git-stash .stash-actions { display: none; flex: none; }
+.code .git-stash:hover .stash-actions, .code .git-stash:focus-within .stash-actions { display: inline-flex; }
+.code .git-stash .stash-actions button { height: 20px; min-height: 0; padding: 0 6px; font-size: 11px; }
+/* A merge conflict in the editor: the lines that are here, the ones both sides started from, the ones coming in; the marker lines a shade stronger. */
+.code .cm-conflict-current { background: color-mix(in srgb, var(--z-version-control-added) 13%, transparent); }
+.code .cm-conflict-incoming { background: color-mix(in srgb, var(--z-info) 13%, transparent); }
+.code .cm-conflict-base { background: color-mix(in srgb, var(--z-text-muted) 10%, transparent); }
+.code .cm-conflict-mark { background: color-mix(in srgb, var(--z-text-muted) 18%, transparent); font-weight: 600; }
+.code .cm-conflict-current.cm-conflict-mark { background: color-mix(in srgb, var(--z-version-control-added) 28%, transparent); }
+.code .cm-conflict-incoming.cm-conflict-mark { background: color-mix(in srgb, var(--z-info) 28%, transparent); }
+.code .cm-conflict-bar { display: flex; align-items: center; gap: 4px; padding: 2px 6px; font-family: var(--sans); border-top: 1px solid var(--line); background: var(--z-editor-subheader-background, var(--z-panel-background)); }
+.code .cm-conflict-bar button { height: 20px; min-height: 0; padding: 0 8px; font-size: 11px; border-radius: var(--r-chip); background: transparent; border: 1px solid var(--line); color: var(--text-2); }
+.code .cm-conflict-bar button:hover { background: var(--z-ghost-element-hover, var(--surface-2)); color: var(--text); }
+.code .cm-conflict-names { min-width: 0; margin-left: 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; color: var(--text-3); }
+/* The note of who changed the line can be clicked where the editor has somewhere to take the click (blame.ts). */
+.code .cm-blame-note.link { pointer-events: auto; cursor: pointer; }
+.code .cm-blame-note.link:hover { opacity: 1; text-decoration: underline; }
