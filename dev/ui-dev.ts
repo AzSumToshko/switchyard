@@ -80,7 +80,7 @@ const server = Bun.serve({
     const jarvis = demo && url.pathname === "/api/voice" && from ? new URL(from).searchParams.get("jarvis") : null;
     if (jarvis) return Response.json(demoJarvis(jarvis));
     if (demo && url.pathname === "/jarvis-states.html") return new Response(
-      `<!doctype html><meta charset="utf-8"><title>Jarvis, every state</title><style>body{margin:0;background:#1b2130;color:#dfe4f0;font:14px "Segoe UI",sans-serif;display:grid;grid-template-columns:repeat(4,300px);gap:8px}figure{margin:0;text-align:center}iframe{border:0;width:300px;height:330px;color-scheme:light}</style>${DEMO_JARVIS.map((state) => `<figure><iframe src="/jarvis.html?jarvis=${state}"></iframe><figcaption>${state}</figcaption></figure>`).join("")}`,
+      `<!doctype html><meta charset="utf-8"><title>Jarvis, every state</title><style>body{margin:0;background:#1b2130;color:#dfe4f0;font:14px "Segoe UI",sans-serif;display:grid;grid-template-columns:repeat(3,400px);gap:8px 20px;padding:8px}figure{margin:0;text-align:center}iframe{border:0;width:400px;height:440px}</style>${DEMO_JARVIS.map((state) => `<figure><iframe src="/jarvis.html?jarvis=${state}&rest=stay"></iframe><figcaption>${state}</figcaption></figure>`).join("")}<figure><iframe src="/jarvis.html?jarvis=sleeping"></iframe><figcaption>quiet for a while: a dot</figcaption></figure>`,
       { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } });
     if (demo && url.pathname === "/api/voice") return Response.json(demoVoice(process.env.VOICE));
     if (demo && url.pathname === "/api/toolchain") return Response.json(demoToolchain());

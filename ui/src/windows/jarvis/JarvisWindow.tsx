@@ -27,7 +27,8 @@ export function JarvisWindow() {
   useVoiceReading();
   const status = useStore(voice, (s) => s.status);
   const avatar = useAvatar();
-  const [rest, setRest] = useState<Rest>("dot");
+  // In a browser (the dev server) there is no app to keep the setting: ?rest=stay holds the picture.
+  const [rest, setRest] = useState<Rest>(() => (!inApp && new URLSearchParams(location.search).get("rest") === "stay" ? "stay" : "dot"));
   const [pointed, setPointed] = useState(false);
   const [, again] = useState(0);
   const stage = useRef<HTMLDivElement>(null);
@@ -80,7 +81,7 @@ export function JarvisWindow() {
       {full ? (
         <span data-solid="round" style={{ position: "absolute", left: `calc(50% - ${SIZE / 2 - 14}px)`, top: `calc(50% - ${SIZE / 2 - 14}px)`, width: SIZE - 28, height: SIZE - 28 }} />
       ) : null}
-      {full ? <JarvisButton avatar={avatar} size={SIZE} live={live} muted={muted} onMute={() => send(muted ? "/voice/unmute" : "/voice/mute")} onDrag={() => void bridge.invoke("plugin:window|start_dragging")} /> : null}
+      {full ? <JarvisButton avatar={avatar} size={SIZE} live={live} muted={muted} onMute={() => send(muted ? "/voice/unmute" : "/voice/mute")} onDrag={() => void bridge.invoke("plugin:window|start_dragging", { label: "jarvis" })} /> : null}
       {presence === "dot" ? <button className={`jarvis-dot is-${avatar.state}`} data-solid="round" title={`Jarvis: ${avatar.words}`} aria-label={`Jarvis: ${avatar.words}`} /> : null}
       {bubble ? (
         <div className={`jarvis-bubble ${room.above ? "above" : "below"} ${room.left ? "left" : "right"}`} data-solid="box" role="status" aria-live="polite">

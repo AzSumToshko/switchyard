@@ -1,5 +1,7 @@
 // How each state looks in 3D, as plain numbers. The renderer slides from one set to the next, so
-// a change of state is a movement and not a cut. What a state means is told three ways at once,
+// a change of state is a movement and not a cut. A few ideas here (the glitch of an error, a flash
+// on waking, thinking that heats up the longer it takes, the time to slide over) come from the
+// orb of OpenUltron (Apache-2.0); no code of it is used. What a state means is told three ways at once,
 // so that no one has to tell colours apart: by colour, by the face, and by what the rings do.
 import type { AvatarState } from "./state";
 
@@ -39,13 +41,15 @@ export interface Look {
   mouth: number;
   /** 1 = a small cross for a mouth: it is not listening. */
   cross: number;
+  /** Broken bands across the picture, its colours pulled apart: something went wrong. */
+  glitch: number;
 }
 
 const rgb = (hex: string): Colour => [1, 3, 5].map((at) => parseInt(hex.slice(at, at + 2), 16) / 255) as Colour;
 
 const REST: Look = {
   core: rgb("#4457d6"), accent: rgb("#7fb2ff"), energy: 0.25, flow: 0.15, glow: 0.35, spin: 0.12, tilt: 0.75, spread: 0.96, ring: 0.55, arc: 0, dash: 0, ripple: 0, wave: 0, countdown: 0,
-  sparks: 0.35, swirl: 0.12, eyeOpen: 1, eyeCurve: 0, eyeSlant: 0, eyeSize: 1, lookX: 0, lookY: 0, roll: 0, scale: 1, mouth: 0, cross: 0,
+  sparks: 0.35, swirl: 0.12, eyeOpen: 1, eyeCurve: 0, eyeSlant: 0, eyeSize: 1, lookX: 0, lookY: 0, roll: 0, scale: 1, mouth: 0, cross: 0, glitch: 0,
 };
 
 export const LOOKS: Record<AvatarState, Look> = {
@@ -70,7 +74,7 @@ export const LOOKS: Record<AvatarState, Look> = {
   // Green, smiling eyes, sparks flying out.
   done: { ...REST, core: rgb("#3faa2c"), accent: rgb("#ccff9e"), energy: 0.35, flow: 0.5, glow: 0.95, spin: 0.4, tilt: 0.2, spread: 1.06, ring: 1, sparks: 1, swirl: 0.5, eyeOpen: 0.12, eyeCurve: -1.5, eyeSize: 1.15, lookY: 0.05, scale: 1.05 },
   // Red, eyes drooping outward, rings knocked askew and still.
-  error: { ...REST, core: rgb("#d42a38"), accent: rgb("#ffb0a8"), energy: 0.9, flow: 0.5, glow: 0.8, spin: 0.05, tilt: 1.25, spread: 0.98, ring: 0.8, dash: 0.7, sparks: 0.3, eyeOpen: 0.7, eyeSlant: 0.55, lookY: -0.1 },
+  error: { ...REST, core: rgb("#d42a38"), accent: rgb("#ffb0a8"), energy: 0.9, flow: 0.5, glow: 0.8, spin: 0.05, tilt: 1.25, spread: 0.98, ring: 0.8, dash: 0.7, sparks: 0.3, eyeOpen: 0.7, eyeSlant: 0.55, lookY: -0.1, glitch: 1 },
   // Grey-rose, half-shut eyes and a small cross for a mouth.
   muted: { ...REST, core: rgb("#7a5f6c"), accent: rgb("#c9a9b6"), energy: 0.08, flow: 0, glow: 0.12, spin: 0, tilt: 0.1, ring: 0.3, sparks: 0, swirl: 0, eyeOpen: 0.4, cross: 1, scale: 0.97 },
 };

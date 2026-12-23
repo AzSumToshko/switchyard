@@ -20,6 +20,7 @@ uniform vec4 uWave;    // ripple amount, ripple phase, burst age (0..1), burst s
 uniform vec4 uEyes;    // open, curve, slant, size
 uniform vec4 uHead;    // look x, look y, roll, scale
 uniform vec4 uMouth;   // shown, open, cross, sideways shake
+uniform vec4 uGlitch;  // amount, time, flash (a wave of light over the orb), heat (thinking for long)
 out vec4 colour;
 
 const float VIEW = 1.3;
@@ -104,10 +105,27 @@ float ring(int index, vec3 ro, vec3 rd, float pixel, out float at) {
   return lit * strength * uRings.w;
 }
 
+vec4 scene(vec2 p);
+
 void main() {
   vec2 p = (gl_FragCoord.xy - 0.5 * uRes) / min(uRes.x, uRes.y) * 2.0 * VIEW;
   p.x -= uMouth.w;
+  if (uGlitch.x < 0.01) { colour = scene(p); return; }
+  // An error: the picture breaks into bands that slip sideways, and red and blue come apart.
+  // Drawn three times only while it lasts, a few seconds.
+  float tick = floor(uGlitch.y * 14.0);
+  float band = floor(p.y * 9.0 + hash(vec3(tick, 1.0, 2.0)) * 4.0);
+  float slip = (hash(vec3(band, tick, 3.0)) - 0.5) * step(0.62, hash(vec3(band, tick, 5.0))) * 0.22 * uGlitch.x;
+  float split = 0.035 * uGlitch.x;
+  vec2 q = p + vec2(slip, 0.0);
+  vec4 middle = scene(q), left = scene(q - vec2(split, 0.0)), right = scene(q + vec2(split, 0.0));
+  float flicker = 1.0 - 0.25 * uGlitch.x * step(0.8, hash(vec3(tick, 7.0, 9.0)));
+  colour = vec4(left.r, middle.g, right.b, max(middle.a, max(left.a, right.a))) * flicker;
+}
+
+vec4 scene(vec2 p) {
   float pixel = 2.0 * VIEW / min(uRes.x, uRes.y);
+  float heat = uGlitch.w;
   vec3 ro = vec3(0.0, 0.0, EYE_Z);
   vec3 rd = normalize(vec3(p, 0.0) - ro);
 
@@ -136,7 +154,11 @@ void main() {
       float drift = noise(at * 2.6 + rd * 0.8 + vec3(uBody.y * 0.7, -uBody.y, 0.0));
       drift = drift * drift * (0.6 + 0.8 * noise(at * 5.5 - uBody.y));
       orbLight = uCore * 0.16 + vec3(0.012, 0.016, 0.035);
-      orbLight += mix(uCore, uAccent, drift) * drift * (0.55 + uBody.w * 0.7);
+      orbLight += mix(uCore, uAccent, drift) * drift * (0.55 + uBody.w * 0.7 + heat * 0.6);
+      // Thinking for long, the middle glows hotter.
+      orbLight += uAccent * heat * 0.45 * pow(clamp(dot(n, -rd), 0.0, 1.0), 3.0) * (0.6 + 0.4 * noise(at * 4.0 + uBody.y * 2.0));
+      // Woken or done: a wave of light runs over the orb.
+      orbLight += mix(uAccent, vec3(1.0), 0.5) * uGlitch.z * 0.55;
       orbLight += uCore * 0.35 * smoothstep(0.35, -0.9, n.y);
       orbLight += mix(uCore, uAccent, 0.35 + 0.4 * n.y) * edge * 1.25;
       vec3 bounce = reflect(rd, n);
@@ -165,8 +187,7 @@ void main() {
   back = vec4(uAccent * wave, wave) + back * (1.0 - wave);
 
   vec4 all = vec4(min(orbLight, vec3(1.0)) * cover, cover) + back * (1.0 - cover);
-  all = front + all * (1.0 - front.a);
-  colour = all;
+  return front + all * (1.0 - front.a);
 }`;
 
 /** Sparks on tilted orbits. Each one's place comes from its number alone, so there is nothing to upload. */

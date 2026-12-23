@@ -5,8 +5,12 @@ import { FRAMES, LOOKS, type Look } from "./look";
 import { ORB_FRAGMENT, SCREEN_VERTEX, SPARK_FRAGMENT, SPARK_VERTEX } from "./shaders";
 import { ANSWER_MS, speechLevel, type Avatar, type AvatarState } from "./state";
 
+/** How long a change of state takes to slide over, as the time constant of an easing (seconds). */
+const EASE_S = 0.32;
 /** After a change of state the picture runs at full rate until it has settled. */
 const SETTLE_MS = 1600;
+/** Thinking this long it is as hot as it gets: a hard question looks like one. */
+const HOT_MS = 8000;
 const BURST_MS = 850;
 const SPARKS = 48;
 /** States that begin with a wave running outward. */
@@ -68,6 +72,7 @@ export function createRenderer(canvas: HTMLCanvasElement, first: Avatar, onLost:
   let changedAt = performance.now();
   let burstAt = -BURST_MS;
   let level = 0;
+  let heat = 0;
   // Turning things are kept as a place, moved a little each picture: a change of speed never makes them jump.
   const phase = { flow: 0, spin: 0, swirl: 0, wave: 0 };
   let blinkAt = performance.now() + 2500;
@@ -75,7 +80,7 @@ export function createRenderer(canvas: HTMLCanvasElement, first: Avatar, onLost:
   const look = structuredClone(LOOKS[first.state]);
 
   function slide(to: Look, seconds: number): void {
-    const step = 1 - Math.exp(-seconds * 7);
+    const step = 1 - Math.exp(-seconds / EASE_S);
     for (const key of Object.keys(to) as (keyof Look)[]) {
       const target = to[key];
       if (typeof target === "number") (look[key] as number) += (target - (look[key] as number)) * step;
@@ -91,9 +96,12 @@ export function createRenderer(canvas: HTMLCanvasElement, first: Avatar, onLost:
     // Opens quickly and closes a little slower, as a mouth does.
     const heard = speechLevel(avatar.speech, daemonNow);
     level += (heard - level) * (1 - Math.exp(-seconds * (heard > level ? 30 : 14)));
-    phase.flow += look.flow * seconds;
-    phase.spin += look.spin * seconds;
-    phase.swirl += look.swirl * seconds;
+    // Thinking heats up the longer it takes: faster, brighter in the middle, more sparks.
+    const hot = avatar.state === "thinking" ? Math.min(1, (now - changedAt) / HOT_MS) : 0;
+    heat += (hot - heat) * (1 - Math.exp(-seconds / EASE_S));
+    phase.flow += look.flow * (1 + heat) * seconds;
+    phase.spin += look.spin * (1 + heat * 0.8) * seconds;
+    phase.swirl += look.swirl * (1 + heat) * seconds;
     phase.wave += look.wave * seconds * (1 + level * 0.6);
 
     const awake = look.eyeOpen > 0.3;
@@ -132,13 +140,15 @@ export function createRenderer(canvas: HTMLCanvasElement, first: Avatar, onLost:
     gl!.uniform4f(orb.at("uHead"), look.lookX + glance.x, look.lookY + glance.y, look.roll, scale);
     // A question is spoken as well, so the mouth is there whenever there is a voice.
     gl!.uniform4f(orb.at("uMouth"), Math.max(look.mouth, Math.min(1, level * 4)), level, look.cross, shake);
+    const flash = burst && avatar.state !== "error" ? (1 - age) * (1 - age) : 0;
+    gl!.uniform4f(orb.at("uGlitch"), look.glitch, (now - changedAt) / 1000, flash, heat);
     gl!.drawArrays(gl!.TRIANGLES, 0, 3);
 
     if (look.sparks > 0.02 || burst) {
       gl!.useProgram(sparks.use);
       gl!.uniform2f(sparks.at("uRes"), canvas.width, canvas.height);
       gl!.uniform3fv(sparks.at("uAccent"), look.accent);
-      gl!.uniform4f(sparks.at("uSparks"), look.sparks, phase.swirl, age, burst);
+      gl!.uniform4f(sparks.at("uSparks"), Math.min(1, look.sparks + heat * 0.5), phase.swirl, age, burst);
       gl!.uniform1f(sparks.at("uRadius"), 0.72 * scale);
       gl!.drawArrays(gl!.POINTS, 0, SPARKS);
     }
