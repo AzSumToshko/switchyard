@@ -57,7 +57,7 @@ export function DayBars({ bars, label, format }: { bars: Bar[]; label: string; f
           );
         })}
       </div>
-      <Tip anchor={at?.anchor ?? null} box={root}>
+      <Tip anchor={at?.anchor ?? null} box={root} beside>
         {current ? (
           <>
             <span className="line"><span className="grow">{current.label}</span><b className="num">{total ? format(total) : "Nothing"}</b></span>
