@@ -72,8 +72,11 @@ export function saveCopy(caller: Caller, from: string, to: string | undefined): 
   return target;
 }
 
+/** Where browser_script keeps recorded scripts, per project. Not a caller's folder, so it is never cleaned up. */
+export const SCRIPTS_DIR = join(TOOLS_DIR, "scripts");
+
 /** Removes the folders of callers long gone. Run at the start; cheap, and keeps the disk from filling. */
-export function pruneOutputs(now = Date.now(), keep: (key: string) => boolean = () => false): number {
+export function pruneOutputs(now = Date.now(), keep: (key: string) => boolean = (key) => key === "scripts"): number {
   let removed = 0;
   try {
     for (const name of readdirSync(TOOLS_DIR)) {

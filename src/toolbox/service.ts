@@ -64,7 +64,8 @@ export class Toolbox {
   frozen: { since: number; reason: string } | undefined;
 
   constructor(readonly hub: Hub, readonly hooks: ToolboxHooks) {
-    this.browser = new BrowserService({ attach: (taskId, path, caption, folder) => this.attach(taskId, path, caption, folder), log: hooks.log });
+    this.browser = new BrowserService({ attach: (taskId, path, caption, folder) => this.attach(taskId, path, caption, folder), log: hooks.log, asks: this.asks });
+    this.onFreeze((frozen) => (this.browser.frozen = frozen)); // browser: nothing is clicked or typed while the kill switch is on
     this.asks.onAsk = (ask) => hooks.notify(`${ask.from} asks: ${ask.question.slice(0, 120)}`, ask.options.length ? `Answer in Switchyard: ${ask.options.join(" / ")}` : "Answer in Switchyard.");
     // When a task ends, what it started ends with it: its servers at once, its browser a little
     // later (a follow-up to the task finds its pages still open). Chained onto whoever listens already.
@@ -233,7 +234,7 @@ export class Toolbox {
 
   // ---- for the app ----
 
-  view(): { browsers: BrowserView[]; servers: Served[]; asks: Ask[]; frozen?: { since: number; reason: string }; areas: Record<string, unknown> } {
+  view(): { browsers: BrowserView[]; browserExtras: ReturnType<BrowserService["extras"]>; servers: Served[]; asks: Ask[]; frozen?: { since: number; reason: string }; areas: Record<string, unknown> } {
     const areas: Record<string, unknown> = {};
     for (const area of AREAS) {
       try {
@@ -242,7 +243,7 @@ export class Toolbox {
         areas[area.name] = { error: (err as Error).message };
       }
     }
-    return { browsers: this.browser.views(), servers: this.serve.list().filter((entry) => entry.state === "running" || entry.state === "starting"), asks: this.asks.open(), frozen: this.frozen, areas };
+    return { browsers: this.browser.views(), browserExtras: this.browser.extras(), servers: this.serve.list().filter((entry) => entry.state === "running" || entry.state === "starting"), asks: this.asks.open(), frozen: this.frozen, areas };
   }
 
   waitsFor(taskId: string): Wait[] {

@@ -296,6 +296,62 @@ const BASE_TOOLS: ToolDef[] = [
     schema: { action: z.enum(["start", "stop"]), name: z.string().optional().describe("What the flow is, in a word or two."), tab: tab() },
     maxSeconds: 90, run: (box, caller, args) => box.browser.record(caller, args),
   },
+  {
+    name: "browser_attach", risk: "outward", group: "browser", title: "Work in the user's own browser",
+    description: "Work in the user's own Edge or Chrome, signed in as they are, instead of your private browser. Only for tasks that need their sign-ins; anything else belongs in your private browser. " +
+      "You get tabs you open yourself (in a tab group with your name) and tabs the user shares with you, never others. The other browser_* tools then act there until browser_detach. The user connects their browser once; if it is not connected you are told what they have to do.",
+    schema: {
+      url: z.string().optional().describe("Open this address there right away, in a tab of your own."),
+      browser: z.enum(["edge", "chrome"]).optional().describe("Which, when the user connected both."),
+      wait_seconds: z.number().optional().describe("Wait this long for the user to connect it (default 0, at most 300)."),
+    },
+    maxSeconds: 330, run: (box, caller, args) => box.browser.attached.attach(caller, args),
+  },
+  {
+    name: "browser_detach", group: "browser", title: "Leave the user's browser",
+    description: "Give the user's own browser back and go on in your private one. Tabs you opened there stay open for the user unless close_tabs is set; tabs they shared are never closed.",
+    schema: { close_tabs: z.boolean().optional().describe("Close the tabs you opened there.") },
+    run: (box, caller, args) => box.browser.attached.detach(caller, args),
+  },
+  {
+    name: "browser_handoff", group: "browser", title: "Hand the page to the user",
+    description: "When a page needs the user themselves (a login, a second factor, a captcha, a payment), put it in front of them in a real window and wait until they are done. Then you go on where they ended, with the sign-in. " +
+      "Never type a password you were not given, and never try to get past a captcha: hand it over. If they are not done within the wait you get an id: carry on with other work, or call again with it.",
+    schema: {
+      reason: z.string().optional().describe('What they should do, e.g. "Sign in to GitHub, with the code from your phone".'),
+      tab: tab(),
+      id: z.string().optional().describe("Keep waiting for a handoff started earlier."),
+      wait_seconds: z.number().optional().describe("How long to wait (default 50, at most 840)."),
+    },
+    maxSeconds: 900, run: (box, caller, args) => box.browser.handoffs.tool(caller, args),
+  },
+  {
+    name: "browser_downloads", group: "browser", title: "Files the browser downloads",
+    description: "What your browser downloaded or is downloading. list: all of them, with progress and path. wait: until the running one (or the next to start) is complete. save: a copy of a finished one into your project. Click what starts the download first.",
+    schema: {
+      action: z.enum(["list", "wait", "save"]),
+      id: z.string().optional().describe('One download, e.g. "d2". Default: the running or the latest one.'),
+      save_to: z.string().optional().describe("Where in your project to put a copy (wait and save): a path, or a folder ending in /."),
+      timeout_seconds: z.number().optional().describe("wait: give up after this long (default 60, at most 600)."),
+    },
+    maxSeconds: 610, run: (box, caller, args) => box.browser.downloads.tool(caller, args),
+  },
+  {
+    name: "browser_script", group: "browser", title: "Save and rerun a flow",
+    description: "Keep what you just did in a tab as a named script for this project, run it again in one call, or write it out as a Playwright test. save: takes your successful actions in this tab, elements named by role and text; params makes values changeable, and a typed password always becomes a parameter. " +
+      "run: does the steps and stops at the first that fails, with the page as it is then. export: a Playwright test file (save_to). list: this project's scripts, also those other agents saved.",
+    schema: {
+      action: z.enum(["save", "run", "list", "export"]),
+      name: z.string().optional().describe('The script, e.g. "sign-in".'),
+      params: z.record(z.string(), z.string()).optional().describe('save: values you typed that should be changeable, e.g. {"email":"a@b.c"}. run: their values this time.'),
+      last: z.number().int().min(1).optional().describe("save: only your last so many steps."),
+      description: z.string().optional().describe("save: what it does, in a few words."),
+      from_step: z.number().int().min(1).optional().describe("run: begin at this step."),
+      save_to: z.string().optional().describe('export: the file in your project, e.g. "tests/sign-in.spec.ts".'),
+      tab: tab(),
+    },
+    maxSeconds: 600, run: (box, caller, args) => box.browser.scripts.tool(caller, args),
+  },
 
   {
     name: "serve_start", group: "toolbox", title: "Start a dev server",

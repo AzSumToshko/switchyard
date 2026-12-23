@@ -32,6 +32,8 @@ import { BRAIN_SCHEMA, CUSTOM_BRAIN_NOTE, Jarvis, parseBrainText, type Lang } fr
 import { TOOLS, ToolchainError, ToolchainService, type ToolId } from "./toolchain";
 // The browser and tools agents work with (src/toolbox), and registering them with the agents' own programs.
 import { Toolbox } from "./toolbox/service";
+import { browserRoute } from "./toolbox/browser-routes";
+import { LINK_PATH, type LinkData } from "./toolbox/browser-user";
 import { PLAYWRIGHT_MAP, ToolsetupError, toolsetup } from "./toolbox/install";
 // Agents of one project seeing each other, claiming files and talking (src/coord.ts), and the hooks that tell them.
 import { CoordError, Coordination, projectKey, type TaskInfo } from "./coord";
@@ -762,14 +764,17 @@ function serve(): void {
 
   let server: ReturnType<typeof Bun.serve>;
   const listen = (port: number) =>
-    Bun.serve({
+    Bun.serve<LinkData>({
       hostname: "127.0.0.1",
       port,
       idleTimeout: 255,
       maxRequestBodySize: MAX_BODY_BYTES,
-      async fetch(req) {
+      websocket: toolbox.browser.user.websocket, // toolbox: the extension in the user's own browser
+      async fetch(req, self) {
         const url = new URL(req.url);
         const path = url.pathname;
+        // toolbox: a browser extension cannot send the token as a header; it proves it knows the pairing code instead (browser-user.ts)
+        if (path === LINK_PATH) return toolbox.browser.user.upgrade(req, self);
         if (path === "/health") return json({ ok: true, pid: process.pid, version: VERSION, busy: hub.hasActiveTasks(), autoUpdate: hub.getConfig().auto_update });
         // Workers run with broad permissions; a browser page must not be able to start one.
         // A page cannot read the token, and a cross-site request cannot set the header without a preflight we never grant.
@@ -1017,6 +1022,9 @@ function serve(): void {
               const frame = await toolbox.browser.frame(url.searchParams.get("key") ?? "", url.searchParams.get("tab") ?? undefined);
               return frame ? json({ dataUrl: `data:${frame.mime};base64,${frame.data}`, url: frame.url, title: frame.title, width: frame.width, height: frame.height }) : json({ error: "That browser is no longer open." }, 404);
             }
+            // The live view, the user's clicks in it, and pairing the user's own browser (browser-routes.ts).
+            const browserAnswer = await browserRoute(toolbox, { path, method: req.method, body, query: url.searchParams, port: Number(server.port) });
+            if (browserAnswer) return browserAnswer;
             if (path === "/tools/browser/stop" && post) return json({ stopped: await toolbox.browser.close(String(body.key ?? ""), true) });
             if (path === "/tools/serve/stop" && post) return json({ stopped: await toolbox.serve.stopById(String(body.id ?? "")) });
             // The kill switch: every agent stops moving, typing and running until the user lets them go on.
