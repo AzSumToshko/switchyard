@@ -81,11 +81,14 @@ const TS_SETTINGS = { suggest: { completeFunctionCalls: false }, inlayHints: { p
 
 /** The servers, in the order they are preferred for a language. The choice per language follows Zed's defaults. */
 const SERVERS: ServerSpec[] = [
+  // vtsls keeps to the TypeScript it came with. Zed lets it take the project's own copy
+  // (autoUseWorkspaceTsdk), which is a program from the repository run as soon as a file is
+  // opened; that waits for a question about trusting the folder (docs/security-audit.md, E3).
   {
     id: "vtsls", name: "vtsls", languages: ["typescript", "typescriptreact", "javascript", "javascriptreact"],
     find: () => zedNode("vtsls", "@vtsls/language-server/bin/vtsls.js", ["--stdio"]) ?? onPath("vtsls", ["--stdio"]) ?? onPath("typescript-language-server", ["--stdio"]),
     hint: "Open a TypeScript file in Zed once (it installs vtsls), or run: npm install -g @vtsls/language-server",
-    settings: { typescript: TS_SETTINGS, javascript: TS_SETTINGS, vtsls: { experimental: { completion: { enableServerSideFuzzyMatch: true, entriesLimit: 5000 } }, autoUseWorkspaceTsdk: true } },
+    settings: { typescript: TS_SETTINGS, javascript: TS_SETTINGS, vtsls: { experimental: { completion: { enableServerSideFuzzyMatch: true, entriesLimit: 5000 } }, autoUseWorkspaceTsdk: false } },
   },
   {
     id: "rust-analyzer", name: "rust-analyzer", languages: ["rust"],

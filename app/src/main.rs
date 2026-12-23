@@ -242,6 +242,11 @@ async fn api(app: AppHandle, method: String, path: String, body: Option<Value>) 
     if !path.starts_with('/') || path.starts_with("//") || path.contains('@') || path.contains('\\') || !matches!(method.as_str(), "GET" | "POST") {
         return Err("invalid request".into());
     }
+    // The proof that this is the app (see `prove`) is asked for by Rust alone. The page has no use
+    // for it, and what the page never holds cannot be taken from it.
+    if path.split('?').next() == Some("/owner/session") {
+        return Err("invalid request".into());
+    }
     tauri::async_runtime::spawn_blocking(move || call_daemon(&app.state::<AppState>(), &method, &path, body))
         .await
         .map_err(|e| e.to_string())?
