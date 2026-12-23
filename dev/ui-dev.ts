@@ -19,6 +19,7 @@ import { connect } from "../src/client";
 import { scanLive } from "../src/live";
 import { build } from "../ui/build";
 import { demoCoord, demoCoordSetup, demoJarvis, DEMO_JARVIS, demoState, demoTaskApi, demoToolchain, demoVoice } from "./demo";
+import { demoComputer, demoToolsView } from "./demo-computer";
 import { demoDigest, demoEditor, demoInsights, demoStats } from "./demo-pages";
 
 const demo = process.env.DEMO === "1";
@@ -91,9 +92,11 @@ const server = Bun.serve({
       { id: "codex", label: "Codex", path: "C:\\Users\\you\\.codex\\config.toml", present: true, installed: false, current: false, entry: "" },
       { id: "cursor", label: "Cursor", path: "C:\\Users\\you\\.cursor\\mcp.json", present: false, installed: false, current: false, entry: "" },
     ]);
+    // What agents do on this computer (dev/demo-computer.ts), for the Computer page.
+    const computer = demo ? demoComputer(url.pathname, url.searchParams, req.method, req.method === "POST" ? await req.clone().json().catch(() => ({})) : {}) : undefined;
+    if (computer !== undefined) return Response.json(computer);
     if (demo && url.pathname === "/api/tools/view") return Response.json({
-      browsers: [{ key: "task-demo", label: "Checkout page", tabs: [{ id: "t1", url: "http://localhost:5173/checkout", title: "Checkout", active: true }] }],
-      servers: [{ id: "s1", name: "web", owner: "task-demo", command: "bun run dev", url: "http://127.0.0.1:5173", state: "running" }],
+      ...demoToolsView(),
       asks: process.env.ASK ? [{ id: "a1", from: "Checkout page", question: "Delete the old exports folder?", detail: "It holds 212 files from March.", options: ["Delete", "Keep"], freeText: false }] : [],
     });
     if (demo && url.pathname === "/api/tools/playwright") return Response.json((await import("../src/toolbox/install")).PLAYWRIGHT_MAP);

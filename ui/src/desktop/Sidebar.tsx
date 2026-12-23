@@ -8,7 +8,7 @@ import { VoiceBlock } from "./settings/voice";
 import { outsideAgents, useApp, VIEWS, type ViewId } from "./state";
 
 // Nine destinations in one flat list read as nine equal things; grouped, the two that matter all day come first.
-const NAV_GROUPS: [string, ViewId[]][] = [["", ["tasks", "code", "map", "coord"]], ["Activity", ["today", "history"]], ["Automation", ["schedules"]], ["System", ["usage", "versions", "cleanup", "settings"]]];
+const NAV_GROUPS: [string, ViewId[]][] = [["", ["tasks", "code", "map", "coord", "computer"]], ["Activity", ["today", "history"]], ["Automation", ["schedules"]], ["System", ["usage", "versions", "cleanup", "settings"]]];
 
 export function Sidebar() {
   const view = useApp((s) => s.view);

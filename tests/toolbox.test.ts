@@ -552,7 +552,11 @@ describe("the browser", () => {
     // One caller's tab id means nothing to the other, and closing one browser leaves the other alone.
     expect(await failure(browser.snapshot(b, { tab: "t9" }))).toMatch(/You have no tab t9/);
     expect(browser.views().map((view) => view.key).sort()).toEqual(["session-b", "task-a"]);
-    expect((await browser.frame("task-a"))?.mime).toBe("image/jpeg");
+    const seen = (await browser.frame("task-a"))!;
+    expect(seen.mime).toBe("image/jpeg");
+    // The picture and the part of the page it shows have the same shape, so a click on one can be found on the other.
+    expect(seen.page.width / seen.page.height).toBeCloseTo(seen.width / seen.height, 1);
+    expect(seen.user).toBe(false);
     await browser.tabs(b, { action: "close_all" });
     expect(browser.has("session-b")).toBe(false);
     expect((await browser.snapshot(a, { text: "none" })).text).toContain('button "Save"');

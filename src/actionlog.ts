@@ -131,15 +131,15 @@ export class ActionLog {
     }
   }
 
-  /** Actions since a moment (default the last day), newest first; of one task or one caller when asked. */
-  async read(want: { since?: number; task?: string; caller?: string; limit?: number } = {}): Promise<Action[]> {
+  /** Actions since a moment (default the last day) and before another, newest first; of one task or one caller when asked. */
+  async read(want: { since?: number; until?: number; task?: string; caller?: string; limit?: number } = {}): Promise<Action[]> {
     await this.flush();
     const since = want.since ?? Date.now() - 86_400_000;
     const limit = Math.min(Math.max(Math.round(want.limit ?? 1000), 1), MAX_ANSWER);
     const out: Action[] = [];
     let files: string[] = [];
     try {
-      files = readdirSync(this.dir).filter((name) => DAY.test(name) && name >= `${dayOf(since)}.jsonl`).sort().reverse();
+      files = readdirSync(this.dir).filter((name) => DAY.test(name) && name >= `${dayOf(since)}.jsonl` && (want.until === undefined || name <= `${dayOf(want.until)}.jsonl`)).sort().reverse();
     } catch {
       return [];
     }
@@ -149,7 +149,7 @@ export class ActionLog {
         if (!lines[i]) continue;
         try {
           const action = JSON.parse(lines[i]!) as Action;
-          if (action.at < since || (want.task && action.taskId !== want.task) || (want.caller && action.caller !== want.caller)) continue;
+          if (action.at < since || (want.until !== undefined && action.at >= want.until) || (want.task && action.taskId !== want.task) || (want.caller && action.caller !== want.caller)) continue;
           out.push(action);
         } catch {
           // a line cut off by a power cut

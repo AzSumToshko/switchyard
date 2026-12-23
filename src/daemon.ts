@@ -1148,7 +1148,7 @@ function serve(): void {
             if (path === "/tools/playwright" && !post) return json(PLAYWRIGHT_MAP);
             if (path === "/tools/frame" && !post) {
               const frame = await toolbox.browser.frame(url.searchParams.get("key") ?? "", url.searchParams.get("tab") ?? undefined);
-              return frame ? json({ dataUrl: `data:${frame.mime};base64,${frame.data}`, url: frame.url, title: frame.title, width: frame.width, height: frame.height }) : json({ error: "That browser is no longer open." }, 404);
+              return frame ? json({ dataUrl: `data:${frame.mime};base64,${frame.data}`, url: frame.url, title: frame.title, width: frame.width, height: frame.height, page: frame.page, user: frame.user }) : json({ error: "That browser is no longer open." }, 404);
             }
             // The live view, the user's clicks in it, and pairing the user's own browser (browser-routes.ts).
             const browserAnswer = await browserRoute(toolbox, { path, method: req.method, body, query: url.searchParams, port: Number(server.port) });
