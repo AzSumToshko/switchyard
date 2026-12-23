@@ -217,7 +217,8 @@ function serve(): void {
       // The key is stored only once the rest was saved, and only when one was typed (or cleared).
       if (body.clearKey === true) setKey(key, undefined);
       else if (typeof body.apiKey === "string" && body.apiKey.trim()) setKey(key, body.apiKey.trim());
-      void customHealth.check(key);
+      // Waited for briefly, so the list comes back saying whether the server answers.
+      await Promise.race([customHealth.check(key).catch(() => {}), Bun.sleep(5000)]);
       return { id: key, ...list() };
     }
     if (path === "/custom-models/remove") {
@@ -758,7 +759,19 @@ function serve(): void {
           if (path === "/config" && !post) return json(hub.getConfig());
           if (path === "/config" && post) {
             const voiceBefore = JSON.stringify(hub.getConfig().voice);
-            config = saveConfig(body);
+            // Custom models are changed on their own (/custom-models/...), at once. A settings form
+            // loaded before such a change would otherwise put back what it saw then.
+            // What the form did change on one (its routing, in the Agents list) is kept.
+            let next = body;
+            if (body?.agents) {
+              const models = { ...(hub.getConfig().custom_models ?? {}) };
+              for (const [id, agent] of Object.entries(body.agents as Config["agents"])) {
+                if (agent?.custom !== id || !models[id]) continue;
+                models[id] = { ...models[id]!, enabled: agent.enabled, kinds: agent.kinds, never: agent.never, permissions: agent.permissions, options: agent.options ?? {} };
+              }
+              next = withCustomModels({ ...body, custom_models: models });
+            }
+            config = saveConfig(next);
             configProblem = undefined;
             hub.setConfig(config);
             remote.apply(config);

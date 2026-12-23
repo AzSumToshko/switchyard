@@ -68,14 +68,18 @@ function headers(endpoint: Endpoint): Record<string, string> {
 export function explain(err: unknown, url: string, timeoutMs: number): string {
   const text = `${(err as { code?: string })?.code ?? ""} ${(err as Error)?.message ?? err}`;
   let where = url;
+  // Ollama answers only its own computer unless told otherwise: the likeliest reason another one gets no answer.
+  let ollamaElsewhere = false;
   try {
-    where = new URL(url).host;
+    const parsed = new URL(url);
+    where = parsed.host;
+    ollamaElsewhere = parsed.port === "11434" && !/^(localhost|127\.|\[::1\])/.test(parsed.hostname);
   } catch {
     // as given
   }
   if (/timeout|timed out|aborted/i.test(text)) return `${where} did not answer within ${Math.round(timeoutMs / 1000)} seconds. The server may be busy loading the model, or the address may lead nowhere.`;
   if (/ENOTFOUND|getaddrinfo|DNS|could not resolve|FailedToResolve/i.test(text)) return `The name in ${where} could not be found. Check the address; for a computer on Tailscale, check that Tailscale is connected.`;
-  if (/refused|ECONNREFUSED|ConnectionRefused|Unable to connect|FailedToOpenSocket/i.test(text)) return `Nothing answered at ${where}. Is the model server running and listening on that address? (Ollama listens only on this computer unless OLLAMA_HOST=0.0.0.0 is set.)`;
+  if (/refused|ECONNREFUSED|ConnectionRefused|Unable to connect|FailedToOpenSocket/i.test(text)) return `Nothing answered at ${where}. Is the model server running and listening on that address?${ollamaElsewhere ? " Ollama answers only its own computer unless it was started with OLLAMA_HOST=0.0.0.0." : ""}`;
   if (/ECONNRESET|socket.*closed|ConnectionClosed/i.test(text)) return `${where} closed the connection. Check that the address is the model server's and whether it needs https.`;
   if (/certificate|SSL|TLS/i.test(text)) return `The secure connection to ${where} failed (${text.trim().slice(0, 120)}).`;
   return `The request to ${where} failed: ${text.trim().slice(0, 200)}`;

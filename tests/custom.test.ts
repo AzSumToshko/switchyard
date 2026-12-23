@@ -39,7 +39,7 @@ function fakeServer(options: FakeOptions) {
     hostname: "127.0.0.1",
     async fetch(req) {
       const path = new URL(req.url).pathname;
-      const body = req.method === "POST" ? await req.json().catch(() => ({})) : undefined;
+      const body: any = req.method === "POST" ? await req.json().catch(() => ({})) : undefined;
       const auth = req.headers.get("authorization");
       const xKey = req.headers.get("x-api-key");
       requests.push({ method: req.method, path, auth, xKey, body });
@@ -489,6 +489,23 @@ permissions = "allow"
     expect(routed.routeReason).toContain("Desk box skipped, its server does not answer");
     const doctor = await call("GET", "/doctor");
     expect(doctor.customModels.find((m: any) => m.id === id)).toMatchObject({ state: "down" });
+  });
+
+  test("the settings form, saved after a model changed on its own, keeps the change and its own routing edits", async () => {
+    const { id: kept } = await call("POST", "/custom-models/save", { label: "Kept", api: "ollama", base_url: ollama.url, model: "qwen3-coder:30b" });
+    const { id: dropped } = await call("POST", "/custom-models/save", { label: "Dropped", api: "ollama", base_url: ollama.url, model: "gpt-oss:20b" });
+    // The Settings page as loaded now: then one model is removed and the other changed, while the page is open.
+    const form = await call("GET", "/config");
+    await call("POST", "/custom-models/remove", { id: dropped });
+    await call("POST", "/custom-models/save", { id: kept, model: "gpt-oss:20b" });
+    form.agents[kept].kinds = ["planning"];
+    await call("POST", "/config", form);
+    const after = await call("GET", "/config");
+    expect(after.custom_models[dropped]).toBeUndefined();
+    expect(after.agents[dropped]).toBeUndefined();
+    expect(after.custom_models[kept]).toMatchObject({ model: "gpt-oss:20b", kinds: ["planning"] });
+    expect(after.agents[kept]).toMatchObject({ custom: kept, kinds: ["planning"] });
+    await call("POST", "/custom-models/remove", { id: kept });
   });
 
   test("turning one off and removing it, with its key", async () => {

@@ -939,3 +939,13 @@ button.flip .icon { transform: rotate(180deg); }
 .map-chip.claim { display: block; flex: 0 1 auto; min-width: 32px; max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .map-claims { display: flex; flex-direction: column; gap: 4px; font-size: 12px; }
 .map-claims > div { display: flex; align-items: center; gap: 8px; min-width: 0; }
+
+/* ---------- custom models (custom.js) ---------- */
+.custom-model-name { font-weight: 400; font-size: 12px; margin-left: 8px; }
+.custom-model-list { display: flex; flex-wrap: wrap; gap: 4px 16px; max-height: 120px; overflow-y: auto; }
+.custom-model-pick { font-size: 12px; gap: 6px; }
+.custom-model-pick input { width: auto; height: auto; }
+.row.wrap { flex-wrap: wrap; }
+.dialog-body .field > .row > input { flex: 1; min-width: 0; }
+.custom-result:empty { display: none; }
+.custom-result { gap: 4px; }

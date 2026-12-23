@@ -52,6 +52,15 @@ Bulgarian and English.
   dev servers, HTTP requests, and questions to you that also reach the phone
   (`switchyard tools install`).
 
+### Custom models
+- Your own model servers (Ollama, LM Studio, llama.cpp, vLLM, here or on another computer) can
+  be added, tested, turned off and removed in Settings > Custom models. A task on one is run by
+  Claude Code or Codex talking to your server, with settings given only to that run, so it does
+  not use your plan. Choose one in the new-task dialog, on the phone, with `run --agent`, through
+  `delegate`, or by routing; a server that does not answer is skipped with the reason.
+- `switchyard ask "<question>"` and the `ask_model` MCP tool put a quick question to one, and
+  Jarvis can use one to understand commands, falling back to Claude.
+
 ### Versions and models
 - A Versions page shows the installed and latest Claude Code, Codex and Cursor CLIs and agent
   adapters, and updates them when nothing is running. New models, such as Opus 5.6, are found
