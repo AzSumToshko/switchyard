@@ -28,6 +28,9 @@ export interface Root {
   git: boolean;
 }
 
+/** How many files outside the open folders stay readable after a language server named them. */
+const MAX_POINTED = 4000;
+
 /** A path on another computer. Looking at one makes Windows sign in to that server, so none is ever followed. */
 const networkPath = (path: string) => path.startsWith("\\\\") || path.startsWith("//");
 const lower = (path: string) => (process.platform === "win32" ? path.toLowerCase() : path);
@@ -54,6 +57,8 @@ export function inGit(folder: string): boolean {
 export class Workspace {
   private roots: string[] = [];
   private recent: string[] = [];
+  /** Files outside the open folders that a language server named, oldest first. Not kept across a restart. */
+  private pointed = new Set<string>();
 
   constructor(private readonly statePath = IDE_STATE_PATH) {
     const saved = readJson<{ roots?: unknown; recent?: unknown }>(statePath, {});
@@ -117,6 +122,32 @@ export class Workspace {
     const root = this.rootOf(path);
     if (!root) throw new IdeError("That path is not inside an open folder.", 403);
     return { root, path, rel: relative(root, path).split(sep).join("/") };
+  }
+
+  /**
+   * A language server pointed at this file (the definition of something from a library, which
+   * lies outside every open folder). It may be read from then on, and never written.
+   */
+  pointAt(path: string): void {
+    if (!isAbsolute(path) || networkPath(path)) return;
+    const key = lower(resolve(path));
+    // Taken out first so that a file named again counts as the newest.
+    this.pointed.delete(key);
+    this.pointed.add(key);
+    if (this.pointed.size > MAX_POINTED) this.pointed.delete(this.pointed.values().next().value!);
+  }
+
+  /**
+   * A path from the interface, as a file that may be read: one inside an open folder, or one a
+   * language server pointed at. `outside` says it is the second kind, which is shown read-only.
+   */
+  readable(given: unknown): { path: string; outside: boolean } {
+    try {
+      return { path: this.resolve(given).path, outside: false };
+    } catch (err) {
+      if (typeof given === "string" && isAbsolute(given) && !networkPath(given) && this.pointed.has(lower(resolve(given)))) return { path: canonical(given), outside: true };
+      throw err;
+    }
   }
 
   /** One of the open folders, named by its path. */

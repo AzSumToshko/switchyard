@@ -27,6 +27,8 @@ export interface Buffer {
   eol: "lf" | "crlf";
   bom: boolean;
   encoding: "utf-8" | "utf-16le";
+  /** A file outside the open folders, shown because a language server pointed at it. It cannot be saved. */
+  readOnly?: boolean;
 }
 
 const buffers = new Map<string, Buffer>();
@@ -148,6 +150,10 @@ export function ensureBuffer(path: string): Promise<Buffer> {
         buffer.encoding = content.encoding;
         buffer.view = makeView(buffer, content.text);
         buffer.saved = buffer.view.state.doc;
+        if (content.readOnly) {
+          buffer.readOnly = true;
+          buffer.view.dispatch({ effects: readOnly(true) });
+        }
       }
       buffers.set(key, buffer);
       setMark(path, { dirty: false, conflict: false, missing: false });
@@ -204,7 +210,7 @@ const isConflict = (err: unknown): boolean => /changed on disk/i.test(String((er
 export async function saveBuffer(path: string, options: { force?: boolean; quiet?: boolean; format?: boolean } = {}): Promise<boolean> {
   const buffer = bufferFor(path);
   const view = buffer?.view;
-  if (!buffer || !view) return false;
+  if (!buffer || !view || buffer.readOnly) return false;
   clearTimeout(autosaveTimers.get(buffer.path));
   if (options.format ?? (code.get().settings.formatOnSave && !options.quiet)) {
     try { await formatBuffer(path); } catch { /* a server that cannot format does not stop the save */ }

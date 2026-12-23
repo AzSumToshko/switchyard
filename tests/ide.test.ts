@@ -6,6 +6,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { matchPaths } from "../src/ide/fuzzy";
 import { IdeService } from "../src/ide/service";
 import { IdeError } from "../src/ide/workspace";
@@ -292,6 +293,28 @@ describe("language servers", () => {
     // The server's own question never reaches the editor: the daemon answered it, with the server's settings.
     expect(seen.some((message) => message.method === "workspace/configuration")).toBe(false);
     expect(seen.find((message) => message.method === "fake/configuration")?.params.result).toEqual([{ answer: 42 }]);
+
+    // A file outside the open folder can be read once a server's answer pointed at it, and only
+    // read. The same address in something the server sent unasked (it repeats what the editor
+    // told it was open) opens nothing.
+    const library = project({ "lib.fake": "the library", "other.fake": "not pointed at" });
+    const uriOf = (file: string) => pathToFileURL(join(library, file)).href;
+    expect(await status(get("/fs/read", { path: join(library, "lib.fake") }))).toBe(403);
+    await send({ jsonrpc: "2.0", method: "textDocument/didOpen", params: { textDocument: { uri: uriOf("other.fake"), languageId: "fake", version: 1, text: "x" } } });
+    await send({ jsonrpc: "2.0", id: 2, method: "textDocument/definition", params: { fake_target: uriOf("lib.fake") } });
+    for (let round = 0; round < 20 && !seen.some((message) => message.id === 2); round++) {
+      const answer = await get("/lsp/receive", { id: session.id, after, wait: 3000 });
+      after = answer.next;
+      seen.push(...answer.messages.map((message: string) => JSON.parse(message)));
+      if (answer.closed !== undefined) break;
+    }
+    expect(seen.some((message) => message.method === "textDocument/publishDiagnostics" && message.params.uri === uriOf("other.fake"))).toBe(true);
+    expect(await get("/fs/read", { path: join(library, "lib.fake") })).toMatchObject({ kind: "text", text: "the library", readOnly: true });
+    expect(await status(post("/fs/write", { path: join(library, "lib.fake"), text: "changed" }))).toBe(403);
+    expect(await status(post("/fs/delete", { path: join(library, "lib.fake") }))).toBe(403);
+    expect(await status(get("/fs/list", { path: library }))).toBe(403);
+    expect(await status(get("/fs/read", { path: join(library, "other.fake") }))).toBe(403);
+    expect(readFileSync(join(library, "lib.fake"), "utf8")).toBe("the library");
 
     await post("/lsp/close", { id: session.id });
     const ended = await get("/lsp/receive", { id: session.id, after, wait: 0 }).catch((err: unknown) => err);

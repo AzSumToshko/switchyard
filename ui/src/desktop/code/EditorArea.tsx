@@ -78,11 +78,11 @@ function TabBar({ pane, lone }: { pane: Pane; lone: boolean }) {
 function Crumbs({ tab }: { tab: Tab }) {
   const root = rootFor(tab.path);
   const rel = root ? (relativeTo(root.path, tab.path) ?? "") : tab.path;
-  const parts = rel.split("/").filter(Boolean);
+  const parts = rel.split(/[\\/]/).filter(Boolean);
   return (
     <div className="code-crumbs" aria-label="Path">
       {root ? <span className="crumb root">{root.name}</span> : null}
-      {parts.map((part, index) => <span key={index} className={`crumb ${index === parts.length - 1 ? "last" : ""}`}><Icon name="chevronRight" />{part}</span>)}
+      {parts.map((part, index) => <span key={index} className={`crumb ${index === parts.length - 1 ? "last" : ""}`}>{root || index > 0 ? <Icon name="chevronRight" /> : null}{part}</span>)}
     </div>
   );
 }
@@ -104,6 +104,14 @@ function Notice({ tab }: { tab: Tab }) {
       <div className="code-notice warn" role="status">
         <Icon name="alert" /><span className="grow">This file is no longer on disk.</span>
         <button className="small" onClick={() => void attempt(() => saveBuffer(tab.path, { force: true }))}>Save it again</button>
+      </div>
+    );
+  }
+  // `mark` is set when the buffer is made, so this is drawn again once the file is there.
+  if (bufferFor(tab.path)?.readOnly) {
+    return (
+      <div className="code-notice" role="status">
+        <Icon name="open" /><span className="grow">Read-only. This file is outside the open folders; a language server pointed here.</span>
       </div>
     );
   }

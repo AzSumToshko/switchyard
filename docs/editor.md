@@ -87,7 +87,8 @@ file changed since it was read, for the same reason.
 - **Language servers.** Problems in the editor and in a list, completions, hover, signature
   help, go to definition, declaration, type and implementation, find references, rename,
   format (also on save). Servers: vtsls, rust-analyzer, basedpyright, JSON, CSS, HTML, YAML,
-  Bash, gopls, clangd — the copies Zed installed, or the ones on the `PATH`.
+  Bash, gopls, clangd: the copies Zed installed, or the ones on the `PATH`. A jump that leads
+  into a library outside the open folders opens that file read-only.
 - **Outline** of the open file, **problems** panel, a status bar with the branch, problems,
   servers, the cursor, line endings, encoding and language.
 - **Agents.** "New task here" starts a task in the open project with the file or the selection

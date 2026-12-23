@@ -35,6 +35,8 @@ export interface FileText {
   bom: boolean;
   encoding: "utf-8" | "utf-16le";
   size: number;
+  /** True for a file outside the open folders that a language server pointed at: it can be read and not saved. */
+  readOnly?: boolean;
 }
 export type FileContent = FileText | { kind: "image"; dataUrl: string; size: number; version: string } | { kind: "binary" | "large"; size: number; version: string };
 
@@ -93,7 +95,7 @@ export class Files {
   }
 
   read(given: unknown): FileContent & { path: string } {
-    const { path } = this.workspace.resolve(given);
+    const { path, outside } = this.workspace.readable(given);
     let stat;
     try {
       stat = statSync(path);
@@ -102,7 +104,8 @@ export class Files {
     }
     if (stat.isDirectory()) throw new IdeError("That is a folder.");
     const version = `${Math.round(stat.mtimeMs)}:${stat.size}`;
-    const image = IMAGES[extname(path).toLowerCase()];
+    // Outside the open folders only text is shown: what a language server points at is source.
+    const image = outside ? undefined : IMAGES[extname(path).toLowerCase()];
     if (image) {
       if (stat.size > MAX_IMAGE_BYTES) return { path, kind: "large", size: stat.size, version };
       return { path, kind: "image", dataUrl: `data:${image};base64,${readFileSync(path).toString("base64")}`, size: stat.size, version };
@@ -116,7 +119,7 @@ export class Files {
     const raw = utf16 ? new TextDecoder("utf-16le").decode(bytes.subarray(2)) : new TextDecoder("utf-8").decode(bom ? bytes.subarray(3) : bytes);
     const crlf = (raw.match(/\r\n/g) ?? []).length;
     const eol = crlf > 0 && crlf >= (raw.match(/\n/g) ?? []).length / 2 ? "crlf" : "lf";
-    return { path, kind: "text", text: raw.replace(/\r\n?/g, "\n"), version, eol, bom, encoding: utf16 ? "utf-16le" : "utf-8", size: stat.size };
+    return { path, kind: "text", text: raw.replace(/\r\n?/g, "\n"), version, eol, bom, encoding: utf16 ? "utf-16le" : "utf-8", size: stat.size, ...(outside ? { readOnly: true } : {}) };
   }
 
   /**

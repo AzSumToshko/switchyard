@@ -8,7 +8,7 @@
 // is not installed is reported with what to install.
 import { existsSync, readdirSync } from "node:fs";
 import { basename, join } from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { viaShell, type Launch } from "../config";
 import { guard, release } from "../procguard";
 import { IdeError, type Workspace } from "./workspace";
@@ -245,6 +245,27 @@ export class LanguageServers {
     }
   }
 
+  /**
+   * A server answers "where is this defined" with the address of a file, and for something from
+   * a library that file is outside every open folder. Each file named in a server's answer is
+   * noted, so the editor may show it (read-only). What a server sends on its own is not looked
+   * at: there it repeats the addresses the editor gave it. This keeps reading to what a jump
+   * needs; it is not a wall against the app's own page, which chooses the open folders anyway.
+   */
+  private notePointedFiles(message: string): void {
+    if (!message.includes("file://")) return;
+    let found = 0;
+    for (const match of message.matchAll(/"(?:uri|targetUri)"\s*:\s*"(file:\/\/[^"\\]*)"/g)) {
+      try {
+        this.workspace.pointAt(fileURLToPath(match[1]!));
+      } catch {
+        // not an address of a file on this computer
+      }
+      // A list of completions or symbols can name thousands; the first ones are the answer to a jump.
+      if (++found >= 400) break;
+    }
+  }
+
   private async readErrors(session: Session): Promise<void> {
     const decoder = new TextDecoder();
     try {
@@ -269,7 +290,12 @@ export class LanguageServers {
     } catch {
       return true;
     }
-    if (message.id === undefined || typeof message.method !== "string") return false;
+    if (typeof message.method !== "string") {
+      // An answer to something the editor asked: the place a jump to a definition gets its file from.
+      if (message.id !== undefined) this.notePointedFiles(raw);
+      return false;
+    }
+    if (message.id === undefined) return false;
     let result: unknown;
     if (message.method === "workspace/configuration") {
       result = (Array.isArray(message.params?.items) ? message.params.items : []).map((item: { section?: string }) => {
