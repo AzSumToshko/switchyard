@@ -624,10 +624,13 @@ export class PolicyService {
     }
     if (path === "/policy/frozen" && !post) return { frozen: this.frozen ?? null };
     if (path === "/policy/actions" && !post) {
-      const since = query.get("since");
-      const at = since ? (Number(since) || Date.parse(since)) : undefined;
-      if (at !== undefined && !Number.isFinite(at)) throw new PolicyError('"since" is a time in milliseconds or a date.');
-      return { actions: await this.actions.read({ since: at, task: query.get("task") || undefined, caller: query.get("caller") || undefined, limit: Number(query.get("limit")) || undefined }) };
+      const moment = (name: string) => {
+        const given = query.get(name);
+        const at = given ? (Number(given) || Date.parse(given)) : undefined;
+        if (at !== undefined && !Number.isFinite(at)) throw new PolicyError(`"${name}" is a time in milliseconds or a date.`);
+        return at;
+      };
+      return { actions: await this.actions.read({ since: moment("since"), until: moment("until"), task: query.get("task") || undefined, caller: query.get("caller") || undefined, limit: Number(query.get("limit")) || undefined }) };
     }
     if (path === "/policy/mcp" && !post) return this.mcp.view();
     if (path === "/policy/mcp/list" && post) {

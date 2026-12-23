@@ -44,7 +44,7 @@ API (with the daemon's token):
 | `GET /policy/effective?agent=&project=` | the value of every entry for that agent in that project, and the rule it comes from |
 | `GET /policy/catalog` | the list above |
 | `GET /policy/frozen` | the kill switch's state |
-| `GET /policy/actions?since=&task=&caller=&limit=` | the action log, newest first |
+| `GET /policy/actions?since=&until=&task=&caller=&limit=` | the action log, newest first, from `since` up to but not including `until` |
 | `GET /policy/mcp`, `POST /policy/mcp/list|set|save|remove` | the MCP hub (below) |
 
 Changing a rule answers questions that wait for the user about something that is now simply on or off.

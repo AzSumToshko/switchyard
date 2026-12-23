@@ -168,6 +168,9 @@ interface Saved {
   viewport?: Tab["viewport"];
 }
 
+/** The most of a page's height, in its own pixels, that a picture for someone looking on shows. */
+const FRAME_HEIGHT = 1400;
+
 export interface BrowserView {
   key: string;
   label: string;
@@ -2132,14 +2135,19 @@ export class BrowserService {
     return { connected: this.attached.connected(), attached: this.attached.view(), handoffs: this.handoffs.open(), downloads: this.downloads.running() };
   }
 
-  /** What a caller's tab shows right now, small, for someone looking on. Never touches the page. */
-  async frame(key: string, tabId?: string): Promise<{ data: string; mime: string; url: string; title: string; width: number; height: number } | undefined> {
+  /**
+   * What a caller's tab shows right now, small, for someone looking on. Never touches the page.
+   * `page` is the part of the page the picture shows, in the page's own pixels, which is what the
+   * user's clicks are measured in (Live.input); `user` says that the user has the tab.
+   */
+  async frame(key: string, tabId?: string): Promise<{ data: string; mime: string; url: string; title: string; width: number; height: number; page: { width: number; height: number }; user: boolean } | undefined> {
     const session = this.sessions.get(key);
     const tab = session && (tabId ? session.tabs.find((candidate) => candidate.id === tabId) : session.active);
     if (!session || !tab || tab.crashed) return undefined;
     try {
-      const shot = await this.grab(session, tab, { format: "jpeg", quality: 55, maxSide: 900, maxHeight: 1400 });
-      return { data: shot.data.toString("base64"), mime: "image/jpeg", url: tab.url, title: tab.title, width: shot.width, height: shot.height };
+      const shot = await this.grab(session, tab, { format: "jpeg", quality: 55, maxSide: 900, maxHeight: FRAME_HEIGHT });
+      const page = { width: tab.viewport.width, height: Math.min(tab.viewport.height, FRAME_HEIGHT) };
+      return { data: shot.data.toString("base64"), mime: "image/jpeg", url: tab.url, title: tab.title, width: shot.width, height: shot.height, page, user: this.userActive(tab) };
     } catch {
       return undefined;
     }

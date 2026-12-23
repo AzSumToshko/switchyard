@@ -404,6 +404,15 @@ describe("the action log", () => {
     expect(readdirSync(dir)).toEqual(["notes.txt"]);
   });
 
+  test("one earlier day can be read by itself", async () => {
+    const log = new ActionLog(temp("actions"));
+    const midnight = (back: number) => { const d = new Date(); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() - back); return d.getTime(); };
+    const [today, yesterday] = [midnight(0), midnight(1)];
+    for (const [at, tool] of [[yesterday - 1, "before"], [yesterday, "first"], [today - 1, "last"], [today, "after"]] as const) log.add({ at, kind: "call", tool, caller: "task-a", ok: true });
+    expect((await log.read({ since: yesterday, until: today })).map((action) => action.tool)).toEqual(["last", "first"]);
+    expect((await log.read({ since: yesterday })).map((action) => action.tool)).toEqual(["after", "last", "first"]);
+  });
+
   test("the names a tool goes by are one capability", () => {
     expect(builtinId("claude", "BashOutput")).toBe("builtin:claude:TaskOutput");
     expect(builtinId("codex", "exec_command")).toBe("builtin:codex:shell");

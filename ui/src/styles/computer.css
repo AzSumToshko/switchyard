@@ -1,0 +1,71 @@
+/* The Computer page (desktop/pages/ComputerPage.tsx, desktop/computer/). The grid, the type and
+   the colours are those at the top of desktop.css; only what no other page has is here. */
+.computer .set-row { gap: 12px; }
+.computer .set-row > button { align-self: center; }
+.computer .set-row > select { width: 172px; }
+.computer .set-row p.row { gap: 8px; }
+.computer .set-row p.status { display: flex; }
+.computer .set-row p.status.warn, .computer .set-row h2.status.warn { color: var(--warn); }
+.computer-regular { font-weight: 400; font-size: 12px; min-width: 0; }
+.computer h2.status, .computer h2.row { min-width: 0; }
+.computer-ended .text { color: var(--text-2); }
+.computer-chip { flex: none; font-size: 11px; line-height: 16px; color: var(--text-3); border: 1px solid var(--line-strong); border-radius: var(--r-chip); padding: 0 6px; }
+
+/* Whose something is: a mark and a name; the name of a task opens it. */
+.computer-who { display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 320px; }
+button.computer-link { display: inline-block; height: auto; padding: 0; border: none; background: none; min-width: 0; flex: 0 1 auto; font: inherit; color: inherit; text-align: left; text-decoration: underline; text-decoration-color: var(--line-strong); text-underline-offset: 2px; padding-bottom: 1px; }
+button.computer-link:hover:not(:disabled) { background: none; text-decoration-color: currentColor; }
+
+/* ---------- desktops ---------- */
+.computer-cursor { width: 12px; height: 12px; border-radius: 50%; flex: none; align-self: flex-start; margin-top: 4px; }
+.computer-screens { position: relative; width: 100%; }
+.computer-screens .screen { position: absolute; padding: 2px; }
+.computer-screens .screen::before { content: ""; position: absolute; inset: 2px; border: 1px solid var(--line-strong); border-radius: var(--r-control); background: var(--surface-2); }
+.computer-screens .screen span { position: absolute; left: 10px; bottom: 8px; right: 10px; font-size: 11px; line-height: 16px; color: var(--text-3); }
+/* The cursor's own colour comes from the daemon and is always a middle tone, so white is read on it. */
+.computer-screens .pointer { position: absolute; font-size: 11px; line-height: 16px; font-weight: 600; color: #fff; padding: 0 6px; border-radius: 2px 8px 8px 8px; white-space: nowrap; transition: left 0.3s, top 0.3s; }
+.computer-picture { display: block; width: 100%; height: auto; border-top: 1px solid var(--line); background: var(--surface-2); }
+.computer-picture.waiting { display: flex; align-items: center; justify-content: center; gap: 8px; min-height: 160px; font-size: 12px; color: var(--text-3); }
+.computer-steps { display: flex; flex-direction: column; gap: 8px; padding: 12px 16px; border-top: 1px solid var(--line); font-size: 12px; line-height: 16px; color: var(--text-2); }
+.computer-steps ol { margin: 0; padding-left: 20px; display: flex; flex-direction: column; gap: 4px; overflow-wrap: anywhere; }
+.computer-steps code { padding: 4px 8px; border-radius: var(--r-chip); background: var(--surface-3); overflow-wrap: anywhere; }
+
+/* ---------- the action log ---------- */
+.computer-filters { display: grid; grid-template-columns: 140px repeat(4, minmax(0, 1fr)) auto; align-items: center; gap: 8px; margin-bottom: 12px; }
+.computer-action + .computer-action { border-top: 1px solid var(--line); }
+.computer-action .line { display: grid; grid-template-columns: 14px 64px minmax(0, 176px) minmax(0, 1fr) auto; justify-content: stretch; align-items: center; gap: 12px; width: 100%; height: 36px; padding: 0 16px; border: none; border-radius: 0; background: transparent; text-align: left; font-size: 12px; }
+.computer-action .line:hover:not(:disabled), .computer-action.open .line { background: var(--surface-2); }
+.computer-action .line:focus-visible { outline-offset: -2px; }
+.computer-action .line b { font-weight: 600; }
+.computer-action .details { padding: 4px 16px 12px 42px; background: var(--surface-2); font-size: 12px; line-height: 16px; }
+.computer-action dl { display: grid; grid-template-columns: 80px minmax(0, 1fr); gap: 6px 12px; }
+.computer-action dt { color: var(--text-3); }
+.computer-action .text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.computer-action pre { margin: 0; max-height: 240px; overflow: auto; font: 12px/16px var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+.computer-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 12px; min-height: 24px; }
+
+/* ---------- browsers ---------- */
+.computer-browser + .computer-browser { border-top: 1px solid var(--line); }
+.computer-browser ul { list-style: none; margin: 0; padding: 0 8px 8px; }
+.computer-browser .note { padding: 0 16px 12px; }
+.computer-browser li button { width: 100%; height: 28px; padding: 0 8px; border: none; background: transparent; justify-content: flex-start; font-size: 12px; }
+.computer-browser li button:hover:not(:disabled), .computer-browser li button.on { background: var(--surface-3); }
+.computer-browser li .url { flex: 1; min-width: 0; text-align: left; }
+.computer-progress { width: 180px; flex: none; display: flex; flex-direction: column; gap: 4px; }
+.computer-progress .meter { flex: none; }
+.computer-code { overflow-wrap: anywhere; }
+.computer-live .surface { display: flex; justify-content: center; background: var(--surface-3); border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+.computer-live .surface.driving { cursor: default; touch-action: none; box-shadow: inset 0 0 0 2px var(--focus); }
+.computer-live .surface.driving:focus-visible { outline-offset: 2px; }
+.computer-live img { display: block; max-width: 100%; max-height: 64vh; width: auto; height: auto; }
+.computer-live .surface .waiting { display: flex; align-items: center; justify-content: center; min-height: 240px; font-size: 12px; color: var(--text-3); }
+.computer-live > .help { padding: 8px 16px; }
+
+/* ---------- extras ---------- */
+.computer textarea { resize: vertical; }
+.computer-profile { margin: 0; padding: 12px 16px; max-height: 360px; overflow: auto; border: 1px solid var(--line); border-radius: var(--r-box); background: var(--surface-2); font: 12px/18px var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+
+@media (max-width: 1000px) {
+  .computer-filters { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .computer-action .line { grid-template-columns: 14px 64px minmax(0, 112px) minmax(0, 1fr) auto; gap: 8px; }
+}

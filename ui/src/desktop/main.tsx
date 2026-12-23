@@ -7,6 +7,7 @@ import "../styles/agent.css";
 import "../styles/jarvis-avatar.css";
 import "../styles/kit.css";
 import "../styles/access.css";
+import "../styles/computer.css";
 import { restoreColours } from "../lib/themed";
 import { App } from "./App";
 
