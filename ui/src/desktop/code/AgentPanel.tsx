@@ -6,6 +6,7 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import { AgentMark, ElapsedLabel, IconButton, StatusIcon, Ticking } from "../../components/basics";
 import { ChangeView } from "../../components/ChangeView";
 import { Icon, type IconName } from "../../components/icons";
+import { ToolCall } from "../../components/kit/ToolCall";
 import { Markdown } from "../../components/Markdown";
 import { confirmAction, openMenu, type MenuEntry } from "../../components/overlay";
 import { lineDiff } from "../../lib/diff";
@@ -41,25 +42,6 @@ function editorContext(): EditorContext | null {
 }
 
 // ---------------- the conversation ----------------
-
-/** One step the agent took. Drawn again only when what it shows changes: the log is read anew every second. */
-const Step = memo(function Step({ id, text, status, detail, at, running, open, toggle }: { id: string; text: string; status?: string; detail?: string; at: number; running: boolean; open: boolean; toggle: (id: string) => void }) {
-  const more = detail && detail.trim() !== text.trim() ? detail : null;
-  const flip = () => toggle(id);
-  const mark = status === "completed" ? <span className="status ok landed"><Icon name="check" size={14} /></span>
-    : status === "failed" ? <span className="status bad landed"><Icon name="x" size={14} /></span>
-    : running ? <span className="spinner" /> : <span className="status idle"><Icon name="slashCircle" size={14} /></span>;
-  return (
-    <div className={`chat-step ${running ? "running" : ""}`}>
-      <div className="line" title={text} {...(more ? { role: "button", tabIndex: 0, "aria-expanded": open, onClick: flip, onKeyDown: pressKey(flip) } : {})}>
-        {mark}<span className="truncate selectable grow">{text.replace(/\s+/g, " ")}</span>
-        {running ? <span className="faint num"><Ticking start={at} /></span> : null}
-        {more ? <Icon name={open ? "chevronDown" : "chevronRight"} size={14} /> : null}
-      </div>
-      {more && open ? <pre className="detail selectable">{more}</pre> : null}
-    </div>
-  );
-});
 
 /** Anything else in the log: what was asked, what the agent wrote, what it thought, an error, a note. */
 const Message = memo(function Message({ id, type, text, from, open, first, manager, thinking, toggle }: { id: string; type: LogEntry["type"]; text: string; from?: string; open: boolean; first: boolean; manager: string; thinking: boolean; toggle: (id: string) => void }) {
@@ -110,8 +92,8 @@ function Timeline({ task, opened, toggle }: { task: TaskDetail; opened: Readonly
       <div className="chat-steps" key={id}>
         {steps.length > 6 ? <button className="quiet small fold" aria-expanded={all} onClick={() => toggle(id)}><Icon name={all ? "chevronDown" : "chevronRight"} size={14} />{all ? "Show fewer steps" : `${steps.length - 4} earlier steps`}</button> : null}
         {shown.map(({ index, entry }) => (
-          <Step key={index} id={`e:${index}`} text={entry.text} status={entry.status} detail={entry.detail} at={entry.t} open={opened.has(`e:${index}`)} toggle={toggle}
-            running={active && last && !FINISHED_STEP.has(entry.status ?? "")} />
+          <ToolCall key={index} id={`e:${index}`} text={entry.text} status={entry.status} detail={entry.detail} kind={entry.kind} args={entry.args} result={entry.result} at={entry.t} endedAt={entry.endedAt}
+            open={opened.has(`e:${index}`)} toggle={toggle} running={active && last && !FINISHED_STEP.has(entry.status ?? "")} />
         ))}
       </div>,
     );

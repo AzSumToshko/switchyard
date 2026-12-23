@@ -1,16 +1,18 @@
 // The Usage page: each provider's subscription limits with how fast they are being used, where
 // the tokens went, how the agents are doing, and totals for the work delegated here.
-import { useMemo, type CSSProperties } from "react";
+import { useEffect, useMemo, type CSSProperties } from "react";
 import { AgentLabel, AgentMark, Meter } from "../../components/basics";
 import { Icon } from "../../components/icons";
+import { Heatmap } from "../../components/kit/Heatmap";
 import { attempt, toast } from "../../components/overlay";
 import { bridge } from "../../lib/bridge";
 import { agentName, ESTIMATE_NOTE, formatAgo, formatClock, formatDuration, formatSpan, formatTokens, isActive, pace, percent, usageLive } from "../../lib/format";
-import { useNow } from "../../lib/store";
+import { useNow, useStore } from "../../lib/store";
 import type { Config, LimitWindow, TaskRow, UsageSnapshot } from "../../lib/types";
+import { openDay } from "../pages/TodayPage";
 import { app, useApp } from "../state";
 import { InsightsSection } from "./insights";
-import { PerformanceSection } from "./performance";
+import { loadStats, PerformanceSection, statsStore } from "./performance";
 
 const USAGE_STATUS: Record<string, string> = { ok: "Live", estimated: "Estimated", stale: "Last known reading", needsAuth: "Sign-in needed", error: "Unavailable", absent: "Not set up", off: "Not read" };
 
@@ -45,6 +47,27 @@ function Provider({ snapshot, now }: { snapshot: UsageSnapshot; now: number }) {
       })}
       {snapshot.note || !snapshot.windows.length ? <div className="provider-note">{snapshot.note || "No limits reported."}</div> : null}
     </div>
+  );
+}
+
+const isoDay = (time: number) => { const d = new Date(time); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
+
+/** A year of delegated work, a square a day. A day opens on the Today page. `beat` says when to look for newer figures. */
+function CalendarSection({ beat, now }: { beat: string; now: number }) {
+  const stats = useStore(statsStore, (s) => s.stats);
+  useEffect(() => loadStats(), [beat]);
+  const days = useMemo(() => (stats?.days ?? []).map((day) => ({ date: day.date, count: day.tasks, note: day.failed ? `${day.failed} failed` : undefined })), [stats]);
+  // An older service answers without the days: then there is no calendar to show.
+  if (!stats?.days) return null;
+  const total = days.reduce((sum, day) => sum + day.count, 0);
+  return (
+    <section>
+      <div className="section-head">
+        <div className="grow"><h2>Tasks per day</h2><p>Every task delegated here in the last year, by the day it started. Pick a day to see what was done on it.</p></div>
+        <span className="faint num">{`${total.toLocaleString()} ${total === 1 ? "task" : "tasks"}`}</span>
+      </div>
+      <Heatmap days={days} today={isoDay(now)} label="Tasks started each day in the last year" unit={["task", "tasks"]} onSelect={openDay} />
+    </section>
   );
 }
 
@@ -120,6 +143,7 @@ export function UsagePage() {
           </div>
           <div className="stack">{usage.map((snapshot) => <Provider key={snapshot.provider} snapshot={snapshot} now={now} />)}</div>
         </section>
+        <CalendarSection beat={beat} now={now} />
         <InsightsSection beat={beat} />
         <PerformanceSection beat={beat} />
         <section>

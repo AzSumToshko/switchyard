@@ -1,6 +1,6 @@
 // One step of an agent as a row: what kind it is, what it did, how long it took and how it ended;
 // opened, what it was called with and what came back. Ported from affectUI's tool-call-card (MIT,
-// Copyright (c) 2026 Florian Höller; ui/NOTICE.md), as rows of a list instead of cards of their
+// Copyright (c) 2026 Florian Höller (adfects); ui/NOTICE.md), as rows of a list instead of cards of their
 // own. Everything shown is the agent's text: React children only, coloured by splitting it.
 import { memo, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { pressKey } from "../../lib/keys";

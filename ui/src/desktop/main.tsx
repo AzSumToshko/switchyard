@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import "../styles/desktop.css";
 import "../styles/code.css";
 import "../styles/agent.css";
+import "../styles/kit.css";
 import { restoreColours } from "../lib/themed";
 import { App } from "./App";
 

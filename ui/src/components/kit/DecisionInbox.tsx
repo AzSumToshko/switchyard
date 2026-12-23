@@ -1,6 +1,6 @@
 // What waits for the user, each with its answers as buttons. An answered row says what was
 // answered for a moment, then folds away. Ported from affectUI's decision-inbox (MIT, Copyright
-// (c) 2026 Florian Höller; ui/NOTICE.md). There an answer counts at once; here only when the
+// (c) 2026 Florian Höller (adfects); ui/NOTICE.md). There an answer counts at once; here only when the
 // daemon has taken it, and a question may have more than two answers.
 import { useEffect, useRef, useState } from "react";
 import { Icon } from "../icons";

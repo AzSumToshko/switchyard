@@ -11,6 +11,7 @@ import { createStore, useNow, useStore } from "../../lib/store";
 import { navigate, setView } from "../navigate";
 import { useApp } from "../state";
 import { openNewTask } from "../tasks/NewTask";
+import { ChangesCard, InboxCard } from "./today-cards";
 import { useKeptScroll } from "./kept-scroll";
 
 /** One project's day (DigestProject in src/digest.ts). */
@@ -35,7 +36,7 @@ interface Digest {
 }
 
 // Kept between visits: the day that was open and what was read for it, so the page shows it at once while it asks again.
-const today = createStore({ date: "", digest: null as Digest | null, loading: false, open: new Set<string>(), error: "", readAt: 0 });
+const today = createStore({ date: "", digest: null as Digest | null, before: null as Digest | null, loading: false, open: new Set<string>(), error: "", readAt: 0 });
 const isoDay = (time: number): string => { const d = new Date(time); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
 const dayParts = (date: string): [number, number, number] => { const [y = 0, m = 1, d = 1] = date.split("-").map(Number); return [y, m, d]; };
 const shiftDay = (date: string, by: number): string => { const [y, m, d] = dayParts(date); return isoDay(new Date(y, m - 1, d + by).getTime()); };
@@ -46,6 +47,15 @@ function loadToday(): void {
   bridge.get<Digest>(`/digest?date=${today.get().date}`)
     .then((digest) => today.set({ digest, readAt: Date.now(), error: "", loading: false }))
     .catch((err) => today.set({ error: String(err.message ?? err), loading: false }));
+  // The day before, to say what changed. Without it the figures are shown alone.
+  bridge.get<Digest>(`/digest?date=${shiftDay(today.get().date, -1)}`).then((before) => today.set({ before })).catch(() => {});
+}
+
+/** Opens the page on one day (YYYY-MM-DD), from the calendar on the Usage page. */
+export function openDay(date: string): void {
+  today.set({ date });
+  setView("today");
+  loadToday();
 }
 
 /** The digest as plain text, for pasting into a note or a message. */
@@ -82,6 +92,7 @@ export function TodayPage() {
   const isToday = view.date === isoDay(Date.now());
   const [y, m, d] = dayParts(view.date);
   const digest = view.digest?.date === view.date ? view.digest : null;
+  const before = view.before?.date === shiftDay(view.date, -1) ? view.before : null;
   const go = (date: string) => { today.set({ date }); loadToday(); };
   const toggleCommits = (path: string) => { const open = new Set(view.open); if (!open.delete(path)) open.add(path); today.set({ open }); };
   return (
@@ -97,6 +108,12 @@ export function TodayPage() {
       </header>
       <div className="page-body padded" ref={body}>
         <div className="narrow" id="today-body">
+          {digest || isToday ? (
+            <div className="kit-pair">
+              {digest ? <ChangesCard day={digest} before={before} isToday={isToday} /> : null}
+              {isToday ? <InboxCard /> : null}
+            </div>
+          ) : null}
           {view.error && !digest ? <ListState kind="error" title="The day could not be put together" text={view.error} action={{ label: "Try again", icon: "refresh", run: loadToday }} />
             : !digest ? <ListState kind="loading" text="Putting the day together…" />
             : !digest.projects.length ? (

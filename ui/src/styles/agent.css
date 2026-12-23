@@ -50,20 +50,7 @@
 /* ---------- the steps an agent takes ---------- */
 .chat-steps { display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: var(--r-box); overflow: hidden; background: var(--z-editor-background); }
 .chat-steps .fold { width: 100%; height: 26px; border-radius: 0; justify-content: flex-start; padding: 0 10px; color: var(--text-3); border-bottom: 1px solid var(--line); }
-.chat-step + .chat-step { border-top: 1px solid var(--line); }
-.chat-step { animation: chat-step-in 0.18s ease-out; }
-@keyframes chat-step-in { from { opacity: 0; transform: translateX(-6px); } }
-.chat-step .line { display: flex; align-items: center; gap: 8px; height: 28px; padding: 0 10px; font: 12px/16px var(--mono); color: var(--text-2); }
-.chat-step .line[role="button"] { cursor: pointer; }
-.chat-step .line[role="button"]:hover { background: var(--z-ghost-element-hover); color: var(--text); }
-.chat-step .line > svg { flex: none; color: var(--text-3); }
-.chat-step .spinner { width: 12px; height: 12px; margin: 1px; }
-.chat-step .num { font-family: var(--sans); }
-.chat-step.running .line { color: var(--text); background: linear-gradient(90deg, transparent, var(--z-ghost-element-hover), transparent) 0 0 / 50% 100% no-repeat; animation: chat-sweep 1.6s linear infinite; }
-@keyframes chat-sweep { from { background-position: -100% 0; } to { background-position: 300% 0; } }
-.chat-step .detail, .chat-card .detail { margin: 0; padding: 8px 10px; max-height: 220px; overflow: auto; border-top: 1px solid var(--line); background: var(--z-panel-background); font: 12px/18px var(--mono); color: var(--text-2); white-space: pre-wrap; overflow-wrap: anywhere; }
-.status.landed { animation: chat-pop 0.28s cubic-bezier(0.3, 1.6, 0.6, 1); }
-@keyframes chat-pop { from { transform: scale(0.3); opacity: 0; } }
+.chat-card .detail { margin: 0; padding: 8px 10px; max-height: 220px; overflow: auto; border-top: 1px solid var(--line); background: var(--z-panel-background); font: 12px/18px var(--mono); color: var(--text-2); white-space: pre-wrap; overflow-wrap: anywhere; }
 
 /* ---------- cards: the check, the review loop, other agents, files, questions ---------- */
 .chat-card { display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: var(--r-box); background: var(--z-editor-background); overflow: hidden; flex: none; }

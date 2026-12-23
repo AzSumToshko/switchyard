@@ -7,14 +7,29 @@ import { trapFocus } from "../lib/keys";
 import { createStore, useStore } from "../lib/store";
 import { Icon, type IconName } from "./icons";
 
-interface DialogLayer { id: number; build: (close: () => void) => ReactNode; className: string; opener: HTMLElement | null }
+interface DialogLayer { id: number; build: (close: () => void) => ReactNode; className: string; opener: HTMLElement | null; leaving?: boolean }
 export interface MenuItem { label: string; icon?: IconName; danger?: boolean; disabled?: boolean; hint?: string; run: () => void }
 export type MenuEntry = MenuItem | "-" | null | undefined | false;
 interface MenuLayer { anchor: HTMLElement; items: (MenuItem | "-")[] }
-interface ToastItem { id: number; message: string; kind: "" | "error" }
+interface ToastItem { id: number; message: string; kind: "" | "error"; leaving?: boolean }
 
 const layers = createStore({ dialogs: [] as DialogLayer[], menu: null as MenuLayer | null, toasts: [] as ToastItem[] });
 let nextId = 1;
+/** How long a dialog and a toast take to leave (desktop.css), in ms. They stay on the page meanwhile, not answering. */
+const DIALOG_LEAVE_MS = 140;
+const TOAST_LEAVE_MS = 180;
+
+/** Closes a dialog: it fades out, leaves the page, and the focus goes back to what opened it. Closing it twice does nothing. */
+function dismiss(id: number): void {
+  const layer = layers.get().dialogs.find((other) => other.id === id);
+  if (!layer || layer.leaving) return;
+  layers.set((state) => ({ dialogs: state.dialogs.map((other) => (other.id === id ? { ...other, leaving: true } : other)) }));
+  setTimeout(() => {
+    layers.set((state) => ({ dialogs: state.dialogs.filter((other) => other.id !== id) }));
+    // After the dialog has left the page, so the focus does not land on something that is going away.
+    setTimeout(() => { if (layer.opener?.isConnected) layer.opener.focus(); });
+  }, DIALOG_LEAVE_MS);
+}
 
 // ---------------- dialogs ----------------
 
@@ -26,18 +41,13 @@ let nextId = 1;
 export function openDialog(build: (close: () => void) => ReactNode, extraClass = ""): { close: () => void } {
   const id = nextId++;
   const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-  const close = () => {
-    if (!layers.get().dialogs.some((layer) => layer.id === id)) return;
-    layers.set((state) => ({ dialogs: state.dialogs.filter((layer) => layer.id !== id) }));
-    // After the dialog has left the page, so the focus does not land on something that is going away.
-    setTimeout(() => { if (opener?.isConnected) opener.focus(); });
-  };
+  const close = () => dismiss(id);
   layers.set((state) => ({ dialogs: [...state.dialogs, { id, build, className: extraClass, opener }] }));
   return { close };
 }
 
-/** Whether a dialog is open: shortcuts of the page behind it do nothing meanwhile. */
-export const dialogOpen = (): boolean => layers.get().dialogs.length > 0;
+/** Whether a dialog is open: shortcuts of the page behind it do nothing meanwhile. One on its way out no longer counts. */
+export const dialogOpen = (): boolean => layers.get().dialogs.some((layer) => !layer.leaving);
 export const menuOpen = (): boolean => layers.get().menu !== null;
 export const closeDialogs = (): void => layers.set({ dialogs: [] });
 
@@ -57,11 +67,7 @@ export function confirmAction(title: string, text: string, actionLabel: string, 
 
 function Dialog({ layer }: { layer: DialogLayer }) {
   const box = useRef<HTMLDivElement>(null);
-  const close = () => layers.set((state) => ({ dialogs: state.dialogs.filter((other) => other.id !== layer.id) }));
-  const closeAndRestore = () => {
-    close();
-    setTimeout(() => { if (layer.opener?.isConnected) layer.opener.focus(); });
-  };
+  const closeAndRestore = () => dismiss(layer.id);
   useEffect(() => {
     const el = box.current!;
     // Nothing inside asked for the focus: give it to the dialog, so Escape and Tab work at once.
@@ -70,7 +76,7 @@ function Dialog({ layer }: { layer: DialogLayer }) {
     return trapFocus(el, false);
   }, []);
   return (
-    <div className="overlay" onMouseDown={(event) => { if (event.target === event.currentTarget) closeAndRestore(); }}
+    <div className={`overlay ${layer.leaving ? "leaving" : ""}`} onMouseDown={(event) => { if (event.target === event.currentTarget) closeAndRestore(); }}
       onKeyDown={(event) => { if (event.key === "Escape") { event.stopPropagation(); closeAndRestore(); } }}>
       <div ref={box} className={`dialog ${layer.className}`} role="dialog" aria-modal="true" aria-labelledby="dialog-title" tabIndex={-1}>
         {layer.build(closeAndRestore)}
@@ -129,7 +135,9 @@ function Menu({ layer }: { layer: MenuLayer }) {
 export function toast(message: string, kind: "" | "error" = ""): void {
   const id = nextId++;
   layers.set((state) => ({ toasts: [...state.toasts, { id, message, kind }] }));
-  setTimeout(() => layers.set((state) => ({ toasts: state.toasts.filter((item) => item.id !== id) })), kind === "error" ? 6000 : 2600);
+  const shown = kind === "error" ? 6000 : 2600;
+  setTimeout(() => layers.set((state) => ({ toasts: state.toasts.map((item) => (item.id === id ? { ...item, leaving: true } : item)) })), shown - TOAST_LEAVE_MS);
+  setTimeout(() => layers.set((state) => ({ toasts: state.toasts.filter((item) => item.id !== id) })), shown);
 }
 
 /** What attempt() gives back: the action's result, or `true` when it has none; `undefined` when it failed. */
@@ -160,7 +168,7 @@ export function OverlayHost() {
     <>
       {dialogs.map((layer) => <Dialog key={layer.id} layer={layer} />)}
       {menu ? <Menu key={nextMenuKey(menu)} layer={menu} /> : null}
-      {toasts.length ? <div className="toasts" role="status" aria-live="polite">{toasts.map((item) => <div key={item.id} className={`toast ${item.kind}`}>{item.message}</div>)}</div> : null}
+      {toasts.length ? <div className="toasts" role="status" aria-live="polite">{toasts.map((item) => <div key={item.id} className={`toast ${item.kind} ${item.leaving ? "leaving" : ""}`}>{item.message}</div>)}</div> : null}
     </>,
     document.body,
   );

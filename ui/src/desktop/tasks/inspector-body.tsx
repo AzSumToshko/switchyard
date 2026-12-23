@@ -1,9 +1,10 @@
 // What the inspector's tabs show, apart from the pictures and the report: the activity log, the
 // file changes, the task's details and its prompt.
-import { memo, useEffect, type ReactNode } from "react";
+import { memo, useCallback, useEffect, type ReactNode } from "react";
 import { AgentLabel, Meter } from "../../components/basics";
 import { ChangeView } from "../../components/ChangeView";
 import { Icon } from "../../components/icons";
+import { ToolCall } from "../../components/kit/ToolCall";
 import { Markdown } from "../../components/Markdown";
 import { copyText } from "../../components/overlay";
 import { bridge } from "../../lib/bridge";
@@ -15,14 +16,6 @@ import { openFolder, select, useApp } from "../state";
 import { effortName, settingName } from "./actions";
 
 // ---------------- activity ----------------
-
-/** One tool call of the log. Drawn again only when what it shows changes: the log is read anew every second. */
-const ToolLine = memo(function ToolLine({ text, status, active }: { text: string; status?: string; active: boolean }) {
-  const mark = status === "completed" ? <span className="status ok"><Icon name="check" size={14} /></span>
-    : status === "failed" ? <span className="status bad"><Icon name="x" size={14} /></span>
-    : active ? <span className="spinner" /> : <span className="status idle"><Icon name="slashCircle" size={14} /></span>;
-  return <div className="tool" title={text}>{mark}<span className="truncate selectable">{text.replace(/\s+/g, " ")}</span></div>;
-});
 
 /** Anything else in the log: what was asked, what the agent wrote, what it thought, an error, a note. */
 const Entry = memo(function Entry({ type, text, from, index, open, manager, toggle }: { type: LogEntry["type"]; text: string; from?: string; index: number; open: boolean; manager: string; toggle: (index: number) => void }) {
@@ -52,6 +45,9 @@ const Entry = memo(function Entry({ type, text, from, index, open, manager, togg
 /** The log as a timeline. Tool calls that follow one another are listed together. */
 export function Activity({ task, opened, toggle }: { task: TaskDetail; opened: ReadonlySet<number>; toggle: (index: number) => void }) {
   const active = isActive(task);
+  const flip = useCallback((id: string) => toggle(Number(id)), [toggle]);
+  // Only the steps after the agent last wrote or thought can still be going on; an older one that never said it ended did not.
+  const lastWord = task.log.findLastIndex((entry) => entry.type !== "tool");
   const nodes: ReactNode[] = [];
   let tools: ReactNode[] | null = null;
   let toolsAt = 0;
@@ -62,7 +58,8 @@ export function Activity({ task, opened, toggle }: { task: TaskDetail; opened: R
   task.log.forEach((entry, index) => {
     if (entry.type === "tool") {
       if (!tools) { tools = []; toolsAt = index; }
-      tools.push(<ToolLine key={index} text={entry.text} status={entry.status} active={active} />);
+      tools.push(<ToolCall key={index} id={String(index)} text={entry.text} status={entry.status} detail={entry.detail} kind={entry.kind} args={entry.args} result={entry.result} at={entry.t} endedAt={entry.endedAt}
+        open={opened.has(index)} toggle={flip} running={active && index > lastWord && entry.status !== "completed" && entry.status !== "failed"} />);
       return;
     }
     flush();

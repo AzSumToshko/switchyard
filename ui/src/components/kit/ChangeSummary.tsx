@@ -1,5 +1,5 @@
 // What moved since last time, one figure per row, on a tray. Ported from affectUI's change-summary
-// (MIT, Copyright (c) 2026 Florian Höller; ui/NOTICE.md), restyled with the app's own colours.
+// (MIT, Copyright (c) 2026 Florian Höller (adfects); ui/NOTICE.md), restyled with the app's own colours.
 import { Icon } from "../icons";
 
 export interface Change {
