@@ -20,6 +20,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { HOME, type VoiceConfig } from "./config";
+import { KeptBrain, type BrainStarter } from "./jarvis-brain";
 import { confirmation, type Lang } from "./jarvis-words";
 import { guard, release } from "./procguard";
 import SERVICE from "../voice/jarvis_voice.py" with { type: "text" };
@@ -538,19 +539,36 @@ For stop_task, stop_live, stop_all and sleep, say must be a short question that 
 };
 
 /**
- * Claude Code, headless: no tools, no MCP servers, no settings (so no hooks fire for a voice
- * command), no saved session, low effort, and the answer as JSON in the brain's schema. About
- * 3 to 4 seconds, half of which is Claude Code starting.
+ * How Claude Code is started as the brain: no tools, no MCP servers, no settings (so no hooks fire
+ * for a voice command), no saved session, low effort, and the answer in the brain's schema.
  */
-export async function askClaude(prompt: string, system: string, model: string, timeoutMs = 60_000): Promise<BrainReply> {
+function brainCommand(system: string, model: string, io: string[]): string[] {
   const claude = Bun.which("claude") ?? [join(homedir(), ".local", "bin", "claude.exe"), join(homedir(), ".local", "bin", "claude")].find((path) => existsSync(path));
   if (!claude) throw new Error("Claude Code was not found, and Jarvis needs it to understand commands.");
-  mkdirSync(VOICE_DIR, { recursive: true });
-  const args = [claude, "-p", "--model", model, "--output-format", "json", "--tools", "", "--strict-mcp-config", "--no-session-persistence", "--disable-slash-commands", "--setting-sources", "", "--effort", "low", "--system-prompt", system, "--json-schema", JSON.stringify(BRAIN_SCHEMA)];
   // A .cmd shim cannot take these arguments safely through cmd.exe; the real executable can.
   if (/\.(cmd|bat)$/i.test(claude)) throw new Error("Claude Code is installed as a script shim; install the native build (claude.exe) for Jarvis.");
+  mkdirSync(VOICE_DIR, { recursive: true });
+  return [claude, "-p", "--model", model, ...io, "--tools", "", "--strict-mcp-config", "--no-session-persistence", "--disable-slash-commands", "--setting-sources", "", "--effort", "low", "--system-prompt", system, "--json-schema", JSON.stringify(BRAIN_SCHEMA)];
+}
+
+/** The reply in Claude Code's result message. */
+function replyIn(result: any): BrainReply {
+  if (result.is_error) throw new Error(String(result.result ?? "Claude reported an error.").slice(0, 300));
+  let reply = result.structured_output;
+  if (!reply && typeof result.result === "string") {
+    try {
+      reply = JSON.parse(result.result);
+    } catch {
+      reply = { say: result.result, action: "none" };
+    }
+  }
+  return normaliseReply(reply);
+}
+
+/** Asks Claude Code started for this one command: 3 to 5 seconds, half of which is it starting. */
+export async function askClaude(prompt: string, system: string, model: string, timeoutMs = 60_000): Promise<BrainReply> {
   // Run in Jarvis's own folder, so no project's CLAUDE.md is read into a voice command.
-  const child = Bun.spawn(args, { cwd: VOICE_DIR, stdin: new Blob([prompt]), stdout: "pipe", stderr: "pipe", windowsHide: true });
+  const child = Bun.spawn(brainCommand(system, model, ["--output-format", "json"]), { cwd: VOICE_DIR, stdin: new Blob([prompt]), stdout: "pipe", stderr: "pipe", windowsHide: true });
   guard(child.pid, "jarvis brain");
   const timer = setTimeout(() => child.kill(), timeoutMs);
   const [out, err, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
@@ -562,17 +580,36 @@ export async function askClaude(prompt: string, system: string, model: string, t
   } catch {
     throw new Error(code === 0 ? "Claude's answer could not be read." : `Claude did not answer (${(err || out).trim().split("\n").at(-1)?.slice(0, 200) ?? code}).`);
   }
-  if (parsed.is_error) throw new Error(String(parsed.result ?? "Claude reported an error.").slice(0, 300));
-  let reply = parsed.structured_output;
-  if (!reply && typeof parsed.result === "string") {
-    try {
-      reply = JSON.parse(parsed.result);
-    } catch {
-      reply = { say: parsed.result, action: "none" };
-    }
-  }
-  return normaliseReply(reply);
+  return replyIn(parsed);
 }
+
+/** Both languages at once: a process that is kept open is given its instructions before anyone has spoken. */
+const KEPT_PROMPT = `The user speaks English or Bulgarian; every message says which, and you answer in that one. Your instructions follow in both languages and say the same.\n\n${SYSTEM_PROMPTS.en}\n\n${SYSTEM_PROMPTS.bg}`;
+
+/** Starts the Claude Code that is kept open between commands (src/jarvis-brain.ts). */
+export const startKeptClaude: BrainStarter = (model, onLine) => {
+  const child = Bun.spawn(brainCommand(KEPT_PROMPT, model, ["--input-format", "stream-json", "--output-format", "stream-json", "--verbose"]), { cwd: VOICE_DIR, stdin: "pipe", stdout: "pipe", stderr: "ignore", windowsHide: true });
+  guard(child.pid, "jarvis brain");
+  void (async () => {
+    const reader = lineReader(onLine);
+    try {
+      for await (const chunk of child.stdout) reader.push(chunk);
+    } catch {
+      // the process went away mid-read
+    }
+  })();
+  return {
+    write: (line) => {
+      child.stdin.write(`${line}\n`);
+      void child.stdin.flush();
+    },
+    kill: () => child.kill(),
+    exited: child.exited.then((code) => {
+      release(child.pid);
+      return code;
+    }),
+  };
+};
 
 /** Told to a custom model as the brain, which cannot be held to the schema the way Claude Code holds Claude. */
 export const CUSTOM_BRAIN_NOTE = `Answer with one JSON object and nothing else, no code fence. Its fields: "say" (what you say out loud), "action" (one of ${ACTIONS.join(", ")}), and when the action needs them "task_id", "live_id", "prompt", "agent", "project", "message".`;
@@ -774,6 +811,8 @@ export interface JarvisDeps {
   call: ApiCall;
   /** Defaults to the profiles' and recent work's projects read through the API. */
   ask?: (prompt: string, system: string, model: string) => Promise<BrainReply>;
+  /** Starts the Claude Code that is kept open between commands; `ask` replaces it altogether. */
+  startBrain?: BrainStarter;
   /** Asks a custom model (voice.brain_custom) instead of Claude; Claude answers when it cannot. */
   askCustom?: (target: string, prompt: string, system: string) => Promise<BrainReply>;
   spawn?: (config: VoiceConfig, muted: boolean) => Spawner;
@@ -807,16 +846,41 @@ export class Jarvis {
   private agentTurn: { id: string; done: (event: VoiceEvent) => void; fail: (err: Error) => void } | undefined;
   private agentSeq = 0;
 
-  constructor(private readonly deps: JarvisDeps) {}
+  /** Claude, kept open between commands. */
+  private readonly brain: KeptBrain;
+
+  constructor(private readonly deps: JarvisDeps) {
+    this.brain = new KeptBrain(deps.startBrain ?? startKeptClaude);
+  }
 
   private get config(): VoiceConfig {
     return this.deps.config();
+  }
+
+  /** Has Claude ready before the first word, unless something else is the brain. */
+  private warmBrain(): void {
+    if ((this.deps.ask && !this.deps.startBrain) || this.config.brain_custom) return;
+    this.brain.warm(this.config.brain_model);
+  }
+
+  /** Claude's answer from the process that is kept open, or, when that fails, from one started for it. */
+  private async askBrain(prompt: string, lang: Lang): Promise<BrainReply> {
+    const slow = this.deps.ask ?? askClaude;
+    const model = this.config.brain_model;
+    if (this.deps.ask && !this.deps.startBrain) return slow(prompt, SYSTEM_PROMPTS[lang], model);
+    try {
+      return replyIn(await this.brain.ask(prompt, model));
+    } catch (err) {
+      this.deps.log?.(`jarvis: the brain kept open did not answer (${(err as Error).message}); asking a new one`);
+      return slow(prompt, SYSTEM_PROMPTS[lang], model);
+    }
   }
 
   /** Brings the service in line with the settings: started when enabled and installed, stopped otherwise. */
   async apply(): Promise<void> {
     const config = this.config;
     if (!config.enabled) {
+      this.brain.close();
       await this.supervisor?.stop();
       this.supervisor = undefined;
       this.state = this.install.state === "running" ? "installing" : "off";
@@ -853,12 +917,14 @@ export class Jarvis {
   }
 
   async stop(): Promise<void> {
+    this.brain.close();
     await this.supervisor?.stop();
     this.supervisor = undefined;
   }
 
   /** The daemon is exiting: end the service now. */
   halt(): void {
+    this.brain.close();
     this.supervisor?.halt();
     this.supervisor = undefined;
   }
@@ -955,6 +1021,9 @@ export class Jarvis {
 
   setMuted(muted: boolean): boolean {
     this.muted = muted;
+    // Muted, nobody is about to say a command; the process is not kept for nothing.
+    if (muted) this.brain.close();
+    else if (this.supervisor?.running) this.warmBrain();
     if (this.state === "listening" || this.state === "muted" || this.state === "heard") this.state = muted ? "muted" : "listening";
     return this.supervisor?.send({ cmd: muted ? "mute" : "unmute" }) ?? false;
   }
@@ -1013,6 +1082,7 @@ export class Jarvis {
         this.error = undefined;
         this.state = event.muted || this.muted ? "muted" : "listening";
         if (this.muted && !event.muted) this.supervisor?.send({ cmd: "mute" });
+        if (!this.muted) this.warmBrain();
         break;
       case "listening":
         this.mode = event.mode;
@@ -1021,6 +1091,7 @@ export class Jarvis {
       case "wake":
         this.state = "heard";
         this.partial = undefined;
+        this.warmBrain(); // nearly always there already
         break;
       case "partial":
         this.partial = event.text;
@@ -1086,7 +1157,7 @@ export class Jarvis {
     ]);
     const projects = knownProjects(state, profiles);
     const brainPrompt = this.prompt(text, lang, state, projects);
-    const claude = () => (this.deps.ask ?? askClaude)(brainPrompt, SYSTEM_PROMPTS[lang], this.config.brain_model);
+    const claude = () => this.askBrain(brainPrompt, lang);
     const custom = this.config.brain_custom;
     try {
       // A custom model as the brain: when it cannot answer, Claude does, and the settings say so.
