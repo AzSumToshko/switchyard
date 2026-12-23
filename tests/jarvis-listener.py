@@ -218,4 +218,81 @@ lst.names = expected
 hear(lst, "Jarvis")
 hear(lst, "what is running")
 assert lst.recognizer.names == expected
+
+# ---- sentence by sentence: the first is heard while the later ones are still being made
+assert jv.sentences("One. Two!  Three?\nFour") == ["One.", "Two!", "Three?", "Four"]
+assert jv.sentences("Има 2 задачи, т.е. малко. Готово.") == ["Има 2 задачи, т.е. малко.", "Готово."]
+assert jv.sentences("1. First thing. 2. Second.") == ["1. First thing.", "2. Second."]
+assert jv.sentences("It took 3.5 s") == ["It took 3.5 s"] and jv.sentences(" ... ") == []
+
+heard_sound = []
+
+
+class Loudspeaker:
+    """Plays at once, and notes what was played."""
+
+    def __init__(self, rate, channels):
+        self.rate, self.closed = rate, None
+        speakers.append(self)
+
+    def play(self, audio, stop):
+        heard_sound.append(float(audio[0]))
+        played_at.append(time.monotonic())
+        return not stop.wait(play_seconds)
+
+    def close(self, at_once=False):
+        self.closed = "at once" if at_once else "after"
+
+
+speakers, played_at, play_seconds = [], [], 0.02
+jv.Player = Loudspeaker
+
+
+def voice_with(make):
+    events.clear()
+    for one in (heard_sound, speakers, played_at):
+        one.clear()
+    made = jv.Voice("edge", {}, {}, "")
+    made._edge = lambda part, lang: make(part)
+    made._piper = lambda part, lang: (np.full(2400, 0.9, np.float32), 24_000)
+    made._sapi = lambda part, lang: events.append(("sapi", part))
+    return made
+
+
+def slow(part):
+    time.sleep(0.15)
+    return np.full(2400, int(part[0]) / 10, np.float32), 24_000
+
+
+voice = voice_with(slow)
+began = time.monotonic()
+assert voice.speak("1 one. 2 two. 3 three.", "en") == "edge"
+assert [round(x, 1) for x in heard_sound] == [0.1, 0.2, 0.3], heard_sound
+assert played_at[0] - began < 0.3 < 0.4 < played_at[2] - began, "the first sentence waited for the rest"
+assert names() == ["loudness"] * 3 and events[0][1] == {"levels": "99", "step_ms": 50}, events
+assert len(speakers) == 1 and speakers[0].closed == "after"
+
+# Stopped in the middle: nothing more is played, and nothing more is made.
+play_seconds = 5
+asked = []
+voice = voice_with(lambda part: (asked.append(part), slow(part))[1])
+threading.Timer(0.3, voice.stop).start()
+began = time.monotonic()
+voice.speak("1 one. 2 two. 3 three. 4 four. 5 five. 6 six.", "en")
+assert time.monotonic() - began < 1 and len(heard_sound) == 1 and speakers[0].closed == "at once"
+time.sleep(0.4)
+assert len(asked) <= 4, asked
+play_seconds = 0.02
+
+
+# The online voice fails after the first sentence: the offline one goes on from there.
+def breaks(part):
+    if part.startswith("2"):
+        raise RuntimeError("offline")
+    return slow(part)
+
+
+voice = voice_with(breaks)
+assert voice.speak("1 one. 2 two. 3 three.", "en") == "piper"
+assert [round(x, 1) for x in heard_sound] == [0.1, 0.9, 0.9], heard_sound
 print("ok")

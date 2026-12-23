@@ -49,6 +49,8 @@ export type VoiceEvent =
   | { event: "final"; text: string; lang: string; ms: number; audio_ms: number }
   | { event: "heard"; text: string; lang: string }
   | { event: "speaking"; text: string }
+  /** How loud the sentence that begins now is, a digit (0 to 9) for every step_ms. A reply has one for each sentence. */
+  | { event: "loudness"; levels: string; step_ms: number }
   /** The user ended what was being said: by voice, in the app, or by holding to talk. "spoken" follows. */
   | { event: "interrupted"; by: "voice" | "app" | "ptt"; text: string }
   | { event: "spoken"; engine: string; id?: string; stopped?: boolean }
@@ -93,6 +95,8 @@ export function parseEvent(line: string): VoiceEvent | null {
       const lang = raw.lang === "bg" ? "bg" : "en";
       return raw.event === "final" ? { event: "final", text, lang, ms: num(raw.ms), audio_ms: num(raw.audio_ms) } : { event: "heard", text, lang };
     }
+    case "loudness":
+      return typeof raw.levels === "string" && /^[0-9]{1,6000}$/.test(raw.levels) && num(raw.step_ms) >= 10 && num(raw.step_ms) <= 1000 ? { event: "loudness", levels: raw.levels, step_ms: num(raw.step_ms) } : null;
     case "interrupted":
       return { event: "interrupted", by: raw.by === "voice" || raw.by === "ptt" ? raw.by : "app", text: str(raw.text, 200) };
     case "spoken":

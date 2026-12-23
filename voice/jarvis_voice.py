@@ -5,6 +5,7 @@ said, turns the command that follows into text with Whisper (on the GPU when the
 speaks replies. It talks to the daemon with one JSON object per line:
 
   stdout (events)  ready, listening, wake, partial, final {text, lang}, speaking,
+                   loudness {levels, step_ms} (one for each sentence, as its sound begins),
                    interrupted {by, text}, spoken {engine, id?, stopped?}, muted, unmuted, progress, mics,
                    answer {id, text, lang, reason}, error, log
   stdin (commands) mute, unmute, speak {text, lang, listen?, id?}, ptt_start, ptt_stop,
@@ -419,6 +420,44 @@ def script_language(text: str, fallback: str) -> str:
 # ---------------------------------------------------------------- speech out
 
 
+LOUDNESS_STEP_MS = 50
+
+
+def loudness(audio, rate: int) -> str:
+    """How loud each 50 ms of a reply is, as one digit from 0 to 9 a step, relative to its loudest
+    part. Worked out once from the finished audio, so it costs nothing while the reply plays."""
+    import numpy as np
+
+    mono = np.asarray(audio, dtype="float32")
+    if mono.ndim > 1:
+        mono = mono.mean(axis=1)
+    step = max(1, int(rate * LOUDNESS_STEP_MS / 1000))
+    # Five minutes at most; no reply is that long, and the daemon takes no more.
+    mono = mono[: step * 6000]
+    if not len(mono):
+        return "0"
+    padded = np.pad(mono, (0, -len(mono) % step)).reshape(-1, step)
+    rms = np.sqrt((padded**2).mean(axis=1))
+    top = float(rms.max())
+    if top < 1e-4:
+        return "0" * len(rms)
+    # The square root lifts the quieter syllables, as the ear does.
+    return "".join(str(int(round(9 * float(value)))) for value in np.sqrt(rms / top))
+
+
+def sentences(text: str) -> list[str]:
+    """The text cut where a voice pauses anyway. "т.е. това" and "2. Second" are not ends of sentences."""
+    parts: list[str] = []
+    for piece in re.split(r"(?<=[.!?…])\s+|\s*\n+\s*", text.strip()):
+        if not re.search(r"\w", piece):
+            continue
+        if parts and re.search(r"(?:^|[\s.(])(?:\w|\d{1,3})\.$", parts[-1]):
+            parts[-1] += " " + piece
+        else:
+            parts.append(piece)
+    return parts
+
+
 CHIME_RATE = 24_000
 
 
@@ -453,6 +492,35 @@ def play_chime(kind: str) -> None:
     threading.Thread(target=play, daemon=True).start()
 
 
+class Player:
+    """The loudspeaker, open for one reply, so its sentences follow each other without a gap."""
+
+    def __init__(self, rate: int, channels: int):
+        import sounddevice as sd
+
+        self.rate = rate
+        self.channels = channels
+        self.stream = sd.OutputStream(samplerate=rate, channels=channels, dtype="float32")
+        self.stream.start()
+
+    def play(self, audio, stop: threading.Event) -> bool:
+        """Plays it a twentieth of a second at a time; false when it was told to stop."""
+        audio = audio.reshape(-1, self.channels).astype("float32")
+        step = max(1, self.rate // 20)
+        for start in range(0, len(audio), step):
+            if stop.is_set():
+                return False
+            self.stream.write(audio[start:start + step])
+        return True
+
+    def close(self, at_once: bool = False) -> None:
+        try:
+            # stop() plays what is still in the buffer; abort() drops it.
+            self.stream.abort() if at_once else self.stream.stop()
+        finally:
+            self.stream.close()
+
+
 class Voice:
     """Spoken replies. Piper's voices run here, offline; Edge's neural voices sound better but
     send the text to Microsoft, so they are used only when chosen. Windows' own voices are the
@@ -473,14 +541,16 @@ class Voice:
             return ""
         self.stop_flag.clear()
         order = {"edge": ["edge", "piper", "windows"], "piper": ["piper", "windows"], "windows": ["windows"]}.get(self.engine, ["piper"])
+        parts = sentences(text) or [text]
+        self.said = 0  # sentences said so far: an engine that fails half way is followed from there
         for engine in order:
             try:
                 if engine == "edge":
-                    self._edge(text, lang)
+                    self._stream(parts, lambda part: self._edge(part, lang))
                 elif engine == "piper":
-                    self._piper(text, lang)
+                    self._stream(parts, lambda part: self._piper(part, lang))
                 elif os.name == "nt":
-                    self._sapi(text, lang)
+                    self._sapi(" ".join(parts[self.said:]), lang)
                 else:
                     continue
                 return engine
@@ -509,19 +579,17 @@ class Voice:
             voice = self.loaded[name] = PiperVoice.load(path)
         return voice
 
-    def _piper(self, text: str, lang: str) -> None:
+    def _piper(self, text: str, lang: str):
         import numpy as np
-        import sounddevice as sd
 
         voice = self._piper_voice(lang)
         audio = np.concatenate([chunk.audio_float_array for chunk in voice.synthesize(text)])  # type: ignore[attr-defined]
-        self._play(sd, audio, voice.config.sample_rate)  # type: ignore[attr-defined]
+        return audio, voice.config.sample_rate  # type: ignore[attr-defined]
 
-    def _edge(self, text: str, lang: str) -> None:
+    def _edge(self, text: str, lang: str):
         import asyncio
 
         import edge_tts
-        import sounddevice as sd
         import soundfile as sf
 
         voice = self.voices.get(lang) or self.voices.get("en") or "en-US-GuyNeural"
@@ -533,22 +601,71 @@ class Voice:
                     data.extend(chunk["data"])
             return bytes(data)
 
-        audio, rate = sf.read(io.BytesIO(asyncio.run(fetch())), dtype="float32")
-        self._play(sd, audio, rate)
+        return sf.read(io.BytesIO(asyncio.run(fetch())), dtype="float32")
 
-    def _play(self, sd, audio, rate: int) -> None:
-        if self.out_file:
+    def _stream(self, parts: list[str], make) -> None:
+        """Plays the sentences still to be said, making the next one while one plays: the first is
+        heard as soon as it is ready, however long the reply. Raises what `make` raised, once
+        everything made before it has been played."""
+        ready: queue.Queue = queue.Queue(maxsize=2)
+        over = threading.Event()  # nobody plays any more: stopped, or playing failed
+
+        def put(item) -> bool:
+            while not (over.is_set() or self.stop_flag.is_set()):
+                try:
+                    ready.put(item, timeout=0.05)
+                    return True
+                except queue.Full:
+                    pass
+            return False
+
+        def produce() -> None:
+            try:
+                for part in parts[self.said:]:
+                    if over.is_set() or self.stop_flag.is_set() or not put(make(part)):
+                        return
+                put(None)
+            except Exception as err:  # noqa: BLE001 - told to whoever plays
+                put(err)
+
+        threading.Thread(target=produce, daemon=True).start()
+        saved = []
+        player = None
+        try:
+            while not self.stop_flag.is_set():
+                try:
+                    item = ready.get(timeout=0.05)
+                except queue.Empty:
+                    continue
+                if isinstance(item, Exception):
+                    raise item
+                if item is None:
+                    break
+                audio, rate = item
+                if self.out_file:
+                    saved.append((audio, rate))
+                else:
+                    if player is None or player.rate != rate:
+                        if player is not None:
+                            player.close()
+                        player = Player(rate, 1 if audio.ndim == 1 else audio.shape[1])
+                    try:
+                        # For the picture of Jarvis in the app, which moves with the voice.
+                        emit("loudness", levels=loudness(audio, rate), step_ms=LOUDNESS_STEP_MS)
+                    except Exception as err:  # noqa: BLE001 - a reply is spoken whether or not it can be drawn
+                        log(f"loudness not known: {err}")
+                    if not player.play(audio, self.stop_flag):
+                        break
+                self.said += 1
+        finally:
+            over.set()
+            if player is not None:
+                player.close(at_once=self.stop_flag.is_set())
+        if saved:
+            import numpy as np
             import soundfile as sf
 
-            sf.write(self.out_file, audio, rate)
-            return
-        sd.play(audio, rate)
-        ends = time.monotonic() + len(audio) / rate + 0.2
-        while time.monotonic() < ends:
-            if self.stop_flag.wait(0.05):
-                sd.stop()
-                return
-        sd.wait()
+            sf.write(self.out_file, np.concatenate([audio for audio, _rate in saved]), saved[0][1])
 
     def _sapi(self, text: str, lang: str) -> None:
         # Windows' built-in voices through System.Speech, with the text passed on stdin so

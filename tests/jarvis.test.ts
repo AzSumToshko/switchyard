@@ -39,6 +39,8 @@ describe("the speech service's protocol", () => {
     expect(parseEvent('{"event":"listening","mode":"followup"}')).toEqual({ event: "listening", mode: "followup" });
     expect(parseEvent('{"event":"error","message":"no mic","fatal":true}')).toEqual({ event: "error", message: "no mic", fatal: true });
     expect(parseEvent('{"event":"ready","device":"cuda","compute":"int8_float16","model":"large-v3-turbo","mic":"Mic","tts":"piper","load_ms":9000}')).toMatchObject({ event: "ready", device: "cuda", gpu_note: null, muted: false });
+    expect(parseEvent('{"event":"loudness","levels":"0379","step_ms":50}')).toEqual({ event: "loudness", levels: "0379", step_ms: 50 });
+    expect(parseEvent('{"event":"loudness","levels":"03x9","step_ms":50}')).toBeNull();
     // An unknown language is not passed on as one.
     expect(parseEvent('{"event":"final","text":"hi","lang":"ru"}')).toMatchObject({ lang: "en" });
   });
