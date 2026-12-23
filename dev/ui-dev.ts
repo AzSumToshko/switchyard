@@ -1,6 +1,7 @@
 // Serves the desktop interface in a normal browser, with /api forwarded to the daemon.
 // Lets the interface be worked on without rebuilding the desktop app.
 // Usage: bun dev/ui-dev.ts   then open http://127.0.0.1:47616/index.html or /popup.html (PORT=<n> for another port)
+// Jarvis in every state: DEMO=1, then /jarvis-states.html, or /index.html?jarvis=cycle
 // With DEMO=1 the work shown is made up (dev/demo.ts) and nothing can be changed, which is how
 // the screenshots in the README are taken.
 //
@@ -17,7 +18,7 @@ import { DAEMON_INFO_PATH } from "../src/config";
 import { connect } from "../src/client";
 import { scanLive } from "../src/live";
 import { build } from "../ui/build";
-import { demoCoord, demoCoordSetup, demoState, demoTaskApi, demoToolchain, demoVoice } from "./demo";
+import { demoCoord, demoCoordSetup, demoJarvis, DEMO_JARVIS, demoState, demoTaskApi, demoToolchain, demoVoice } from "./demo";
 
 const demo = process.env.DEMO === "1";
 const port = Number(process.env.PORT || process.env.UI_PORT) || 47616;
@@ -73,6 +74,14 @@ const server = Bun.serve({
     const url = new URL(req.url);
     if (!own(req)) return new Response("refused", { status: 403 });
     // Jarvis in the middle of a question, so its block and settings can be looked at (VOICE=off hides it).
+    // A page opened with ?jarvis=thinking (any state of dev/demo.ts's DEMO_JARVIS, or "cycle") gets that state;
+    // /jarvis-states.html shows all of them side by side, as the window on the screen draws them.
+    const from = req.headers.get("referer");
+    const jarvis = demo && url.pathname === "/api/voice" && from ? new URL(from).searchParams.get("jarvis") : null;
+    if (jarvis) return Response.json(demoJarvis(jarvis));
+    if (demo && url.pathname === "/jarvis-states.html") return new Response(
+      `<!doctype html><meta charset="utf-8"><title>Jarvis, every state</title><style>body{margin:0;background:#1b2130;color:#dfe4f0;font:14px "Segoe UI",sans-serif;display:grid;grid-template-columns:repeat(3,400px);gap:8px 20px;padding:8px}figure{margin:0;text-align:center}iframe{border:0;width:400px;height:440px}</style>${DEMO_JARVIS.map((state) => `<figure><iframe src="/jarvis.html?jarvis=${state}&rest=stay"></iframe><figcaption>${state}</figcaption></figure>`).join("")}<figure><iframe src="/jarvis.html?jarvis=sleeping"></iframe><figcaption>quiet for a while: a dot</figcaption></figure>`,
+      { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } });
     if (demo && url.pathname === "/api/voice") return Response.json(demoVoice(process.env.VOICE));
     if (demo && url.pathname === "/api/toolchain") return Response.json(demoToolchain());
     // Tools for agents (ui/src/desktop/settings/tools.tsx): two programs to register with, a browser and a server running, one question.

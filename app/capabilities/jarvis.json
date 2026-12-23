@@ -1,0 +1,6 @@
+{
+  "identifier": "jarvis",
+  "description": "Jarvis on the screen: the daemon's API (its state, mute, hold to talk, yes and no), dragging itself, and saying which places on it take clicks",
+  "windows": ["jarvis"],
+  "permissions": ["core:default", "core:window:allow-start-dragging", "allow-api", "allow-jarvis-window-get", "allow-jarvis-window-areas"]
+}

@@ -143,6 +143,36 @@ export function demoCoordSetup(): any {
   };
 }
 
+/** Every state of Jarvis's picture (ui/src/components/jarvis-avatar/state.ts), as the daemon would report it. */
+export const DEMO_JARVIS = ["sleeping", "woken", "listening", "thinking", "speaking", "confirm", "acting", "done", "error", "muted", "starting", "offline"];
+
+/** Jarvis held in one state, or going through all of them, a few seconds each ("cycle"). */
+export function demoJarvis(wanted: string): any {
+  const now = Date.now();
+  const state = wanted === "cycle" ? DEMO_JARVIS[Math.floor(now / 4000) % DEMO_JARVIS.length]! : wanted;
+  const base = { ...demoVoice(), heard: null as unknown, reply: null as unknown };
+  const heard = { text: "stop the invoice export", lang: "en", at: now - 4000 };
+  const quiet = { now, changedAt: now, wokeAt: null, speech: null, deed: null, failedAt: null };
+  const said = "Three tasks are running. The invoice export is waiting for your approval.";
+  // The same sentence over and over, with a loudness made up from its letters.
+  const speech = { text: said, at: now - (now % 6000), playAt: now - (now % 6000), stepMs: 80, levels: [...said].map((c) => (/[aeiou]/i.test(c) ? 9 : /[a-z]/i.test(c) ? 4 : 0)).join("") };
+  switch (state) {
+    case "woken": return { ...base, state: "heard", mode: "command", signals: { ...quiet, wokeAt: now } };
+    case "listening": return { ...base, state: "heard", mode: "command", partial: "stop the invoice", signals: quiet };
+    case "thinking": return { ...base, state: "thinking", heard, signals: quiet };
+    case "speaking": return { ...base, state: "speaking", heard: { ...heard, text: "what is running?" }, reply: { text: said, lang: "en", at: now }, signals: { ...quiet, speech } };
+    case "confirm": return { ...base, state: "listening", mode: "followup", heard, reply: { text: "Shall I stop Add CSV export to invoices?", lang: "en", at: now },
+      pending: { question: "Shall I stop “Add CSV export to invoices”?", action: "stop_task", expiresAt: now + (wanted === "cycle" ? 24_000 - (now % 4000) * 2 : 20_000) }, signals: quiet };
+    case "acting": return { ...base, state: "listening", heard, signals: { ...quiet, deed: { kind: "stop_task", at: now, endedAt: null, ok: false } } };
+    case "done": return { ...base, state: "listening", heard, reply: { text: "Stopped.", lang: "en", at: now }, signals: { ...quiet, deed: { kind: "stop_task", at: now - 1500, endedAt: now - 1400, ok: true } } };
+    case "error": return { ...base, state: "listening", heard, reply: { text: "That did not work: the task has finished.", lang: "en", at: now }, signals: { ...quiet, deed: { kind: "stop_task", at: now - 1500, endedAt: now - 1400, ok: false } } };
+    case "muted": return { ...base, state: "muted", muted: true, signals: quiet };
+    case "starting": return { ...base, state: "starting", signals: quiet };
+    case "offline": return { ...base, state: "failed", error: "The microphone could not be opened.", signals: quiet };
+    default: return { ...base, signals: quiet };
+  }
+}
+
 export function demoVoice(mode = "listening"): any {
   const now = Date.now();
   const base = {

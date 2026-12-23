@@ -41,6 +41,12 @@ its own; every action goes through the daemon's local API.
 - **Usage gauge** (`ui/src/windows/gauge`): an always-on-top strip with each agent's session
   and weekly usage and the number of working agents. Its position and whether it is shown
   are kept in `~/.switchyard/gauge.json`.
+- **Jarvis on the screen** (`ui/src/windows/jarvis`, `app/src/jarvis_window.rs`): off until
+  turned on (Settings > Voice, or the button in the sidebar's Jarvis box). A transparent,
+  always-on-top, unfocusable window with the picture of Jarvis and a bubble of what it heard
+  and says. Clicks go through it except on the places the page names as solid; the app checks
+  the mouse against them a few times a second. Its position and settings are kept in
+  `~/.switchyard/jarvis-window.json`.
 - **Tray icon**: left-click for the quick look (usage rings, running tasks, approve/cancel,
   a quick-task box); right-click for the menu.
 - **Main window**: the manager/worker graph, per-task detail (prompt, model, effort, mode,
@@ -145,6 +151,15 @@ microphone -> speech service (Python) --JSON lines--> daemon (src/jarvis.ts) --c
   written to `~/.switchyard/voice/app`; uv makes the environment from the bundled lock file
   (adding the CUDA libraries when the card's own cannot be found), then the model and voices
   are downloaded. The running service works offline (`HF_HUB_OFFLINE=1`).
+- **The picture of Jarvis** (`ui/src/components/jarvis-avatar`): `state.ts` turns `GET /voice`
+  into one of twelve states (offline, starting, sleeping, woken, listening, thinking, speaking,
+  confirm, acting, done, error, muted); `renderer.ts` draws it with WebGL 2 and two small
+  shaders, at most 20 pictures a second while it sleeps, none while muted, off or hidden, and
+  60 while something happens. Without a graphics card, or with reduced motion, a flat SVG
+  (`FlatJarvis.tsx`) is shown. The daemon adds `rev` and `signals` to the status
+  (`src/jarvis-signals.ts`), and `GET /voice?since=<rev>` waits for the next change. The
+  speech service reports each reply's loudness (`loudness`, a digit every 50 ms) just before
+  it plays, and the mouth follows it.
 - **API**: `GET /voice`, `GET /voice/mics`, `POST /voice/{enable,disable,mute,unmute,say,install,ptt,confirm,command}`.
 - Measure it without a microphone: `bun dev/voice-test.ts --speak clip.wav ...` runs recorded
   commands through the service and the brain and reports times, without acting on anything.

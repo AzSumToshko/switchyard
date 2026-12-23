@@ -294,7 +294,11 @@ What Switchyard does, with the file to start reading in for each.
   voices if chosen) and shown in the sidebar and as a notification. Stopping work and sleeping
   always ask first, by voice or with Yes and No in the sidebar. A follow-up within a few
   seconds needs no name, and the last few minutes of conversation are kept for it. The sidebar
-  also has mute and hold-to-talk. Installed from Settings > Voice into `~/.switchyard/voice`
+  also has mute and hold-to-talk. Jarvis has a face: a glass orb with eyes and rings of light
+  in the sidebar (click to mute, hold to talk) and, if turned on in Settings > Voice, in a
+  small window on top of the others. Each state has its own colour, face and motion (asleep,
+  woken, listening, thinking, speaking with a mouth that follows the voice, waiting for yes or
+  no with the time left, doing something, done, error, muted, starting, offline). Installed from Settings > Voice into `~/.switchyard/voice`
   (Python by uv, the model and two voices, about 2 GB). Why these models:
   [voice research](voice-research.md).
 - **Code page** (`src/ide/`, `ui/src/desktop/code/`, [editor.md](editor.md)): an editor in the

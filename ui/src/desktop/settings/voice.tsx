@@ -6,45 +6,14 @@ import { IconButton, Meter, Toggle } from "../../components/basics";
 import { Icon } from "../../components/icons";
 import { attempt } from "../../components/overlay";
 import { bridge } from "../../lib/bridge";
-import { createStore, useStore } from "../../lib/store";
+import { useStore } from "../../lib/store";
+import { fresh, useVoiceReading, voice, type VoiceStatus } from "../../lib/voice";
+import { JarvisButton } from "../../components/jarvis-avatar/JarvisButton";
+import { useAvatar } from "../../components/jarvis-avatar/JarvisAvatar";
+import { JarvisScreenButton, JarvisScreenRows } from "./jarvis-screen";
 import { setView } from "../navigate";
 import { useSettings } from "./draft";
 import { Section } from "./fields";
-
-interface Said { text: string; at: number }
-/** GET /voice (src/jarvis.ts, status()). */
-interface VoiceStatus {
-  state: string;
-  enabled?: boolean;
-  muted?: boolean;
-  installed?: boolean;
-  problem?: string | null;
-  error?: string | null;
-  device?: string | null;
-  compute?: string | null;
-  gpuNote?: string | null;
-  heard?: Said | null;
-  partial?: string | null;
-  reply?: Said | null;
-  pending?: { question: string } | null;
-  install?: { state?: string; progress?: number | null; message?: string };
-  dir?: string;
-}
-
-const VOICE_STATES: Record<string, string> = {
-  off: "Off",
-  not_installed: "Not installed",
-  installing: "Installing",
-  starting: "Starting",
-  listening: "Listening",
-  heard: "Heard you",
-  thinking: "Thinking",
-  speaking: "Speaking",
-  muted: "Muted",
-  failed: "Stopped",
-};
-
-const voice = createStore({ status: null as VoiceStatus | null });
 
 function voicePost(path: string, body?: unknown) {
   return attempt(async () => {
@@ -53,36 +22,10 @@ function voicePost(path: string, body?: unknown) {
   });
 }
 
-/** Recent enough to still be worth showing. */
-const fresh = (item: Said | null | undefined): item is Said => Boolean(item) && Date.now() - item!.at < 120_000;
-
-/** Reads Jarvis's state often while it is on, rarely while it is off. */
-function usePolling(): void {
-  useEffect(() => {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    let stopped = false;
-    const poll = async () => {
-      clearTimeout(timer);
-      let status: VoiceStatus | null;
-      try {
-        status = await bridge.get<VoiceStatus>("/voice");
-      } catch {
-        status = null;
-      }
-      if (stopped) return;
-      // A new object on every reading, so the block is drawn again and what is no longer fresh leaves it.
-      voice.set({ status: status ? { ...status } : null });
-      const busy = status?.enabled || status?.install?.state === "running";
-      timer = setTimeout(poll, document.hidden ? 5000 : busy ? 700 : 5000);
-    };
-    void poll();
-    return () => { stopped = true; clearTimeout(timer); };
-  }, []);
-}
-
 /** The block in the sidebar, just above its foot. Draws nothing while voice is off. */
 export function VoiceBlock() {
-  usePolling();
+  useVoiceReading();
+  const avatar = useAvatar();
   const status = useStore(voice, (s) => s.status);
   const [held, setHeld] = useState(false);
   const holding = useRef(false);
@@ -96,7 +39,6 @@ export function VoiceBlock() {
   if (!held || !drawn.current) drawn.current = status;
   const s = drawn.current;
   const state = s.state;
-  const label = VOICE_STATES[state] ?? state;
   const live = ["listening", "heard", "thinking", "speaking", "muted"].includes(state);
   const release = () => {
     if (!holding.current) return;
@@ -107,11 +49,13 @@ export function VoiceBlock() {
   // The wrap keeps at least 16 between the block and what is above it, and pushes it to the bottom.
   return (
     <div className="side-voice-wrap"><div className={`side-voice is-${state}`} role="status" aria-live="polite">
-      <div className="side-voice-head">
-        <span className={`voice-dot is-${state}`} />
-        <span className="voice-name">Jarvis</span>
-        <span className="voice-state grow truncate" title={s.error ?? ""}>{state === "thinking" ? <span className="spinner" /> : null}{label}</span>
-        <IconButton icon={s.muted ? "micOff" : "mic"} label={s.muted ? "Listen again" : "Stop listening"} disabled={!live} onClick={() => void voicePost(s.muted ? "/voice/unmute" : "/voice/mute")} />
+      <div className="side-jarvis">
+        <JarvisButton avatar={avatar} size={64} live={live} muted={status.muted === true} onMute={() => void voicePost(status.muted ? "/voice/unmute" : "/voice/mute")} />
+        <div className="side-jarvis-words"><span className="voice-name">Jarvis</span><span className="voice-state" title={s.error ?? ""}>{avatar.words}</span></div>
+        <div className="side-jarvis-tools">
+          <IconButton icon={s.muted ? "micOff" : "mic"} label={s.muted ? "Listen again" : "Stop listening"} disabled={!live} onClick={() => void voicePost(s.muted ? "/voice/unmute" : "/voice/mute")} />
+          <JarvisScreenButton />
+        </div>
       </div>
       {s.partial && state === "heard" ? <p className="voice-heard">{`“${s.partial}…”`}</p> : fresh(s.heard) ? <p className="voice-heard" title={s.heard.text}>{`“${s.heard.text}”`}</p> : null}
       {s.pending ? (
@@ -209,6 +153,7 @@ export function VoiceSection() {
           select("brain_model", [["haiku", "Claude Haiku"], ["sonnet", "Claude Sonnet"]], "Answers come from"))}
         {row("Follow-up without the name (seconds)", "After a reply, the next words need no wake word for this long. 0 turns this off.",
           <input type="number" min={0} max={60} defaultValue={first?.followup_seconds ?? 6} onChange={(event) => set("followup_seconds", Math.max(0, Number(event.target.value) || 0))} />)}
+        <JarvisScreenRows row={row} />
         {row("Ask before starting tasks", "Ask before a spoken command starts or messages a task.",
           <Toggle checked={v.confirm_tasks !== false} onChange={(value) => set("confirm_tasks", value)} label="Ask before a spoken command starts or messages a task" />)}
         {s.state && ["listening", "muted", "speaking"].includes(s.state) ? row("Try it", "Says a sentence in each language with the chosen voice.",

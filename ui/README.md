@@ -5,7 +5,7 @@ the page a paired phone opens. Bun bundles it (`ui/build.ts`); there is no other
 
 ```
 ui/
-  desktop/*.html      one page per desktop window: index (main), popup, gauge, terminal
+  desktop/*.html      one page per desktop window: index (main), popup, gauge, terminal, jarvis
   phone/index.html    the phone's page
   public/             files copied beside the desktop pages as they are (illustrations)
   src/
@@ -13,10 +13,10 @@ ui/
     components/       what every surface shares: icons, agent marks, dialogs, menus, toasts, markdown
     desktop/          the main window: state.ts, App.tsx, Sidebar.tsx, and a folder per page
                       (code/ is the editor: see docs/editor.md)
-    windows/          the tray popup, the usage gauge, the terminal window
+    windows/          the tray popup, the usage gauge, the terminal window, Jarvis on the screen
     phone/            the phone's page
     styles/           desktop.css (main window, popup, gauge), code.css (the editor, every rule
-                      under .code), terminal.css, phone.css
+                      under .code), terminal.css, phone.css, jarvis-avatar.css
     assets/           files the bundler takes in (the logo)
   zed/                what the editor reuses from Zed, unchanged: languages, themes, icons,
                       keymap (NOTICE.md has the licences; tools/import-zed.ts renews it)

@@ -4,6 +4,7 @@ import "../styles/desktop.css";
 import "@xterm/xterm/css/xterm.css";
 import "../styles/code.css";
 import "../styles/agent.css";
+import "../styles/jarvis-avatar.css";
 import { restoreColours } from "../lib/themed";
 import { App } from "./App";
 
