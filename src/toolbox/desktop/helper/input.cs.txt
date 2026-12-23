@@ -185,9 +185,22 @@ namespace SwitchyardDesktop {
 
     public static object PostText(Args a) {
       IntPtr h = Reader(a); if (h == IntPtr.Zero) return new Out().Set("no", "the control does not read messages");
-      if (a.Bool("clear", false)) { IntPtr r; Native.SendMessageTimeoutW(h, 0x00B1, IntPtr.Zero, new IntPtr(-1), 2, 1000, out r); Post(h, 0x0102, new IntPtr(8), IntPtr.Zero); }
+      string text = a.Str("text", "").Replace("\r\n", "\n"); IntPtr r;
+      // Edit boxes take the text at the caret in one message, line breaks included, as a paste would put it.
+      if (Native.Class(h).IndexOf("EDIT", StringComparison.OrdinalIgnoreCase) >= 0) {
+        if (a.Bool("clear", false)) Native.SendMessageTimeoutW(h, 0x00B1, IntPtr.Zero, new IntPtr(-1), 2, 1000, out r);
+        if (Native.SendMessageTimeoutW(h, 0x00C2, new IntPtr(1), text.Replace("\n", "\r\n"), 2, 5000, out r) == IntPtr.Zero) throw new Said("hung");
+        return new Out().Set("did", "typed").Set("control", h.ToInt64());
+      }
+      if (a.Bool("clear", false)) { Native.SendMessageTimeoutW(h, 0x00B1, IntPtr.Zero, new IntPtr(-1), 2, 1000, out r); Post(h, 0x0102, new IntPtr(8), IntPtr.Zero); }
       int n = 0;
-      foreach (char c in a.Str("text", "").Replace("\r\n", "\n")) { if (Program.Frozen) throw new Said("stopped"); Post(h, 0x0102, new IntPtr(c == '\n' ? '\r' : c), new IntPtr(1)); if (++n % 200 == 0) Flush(h); }
+      foreach (char c in text) {
+        if (Program.Frozen) throw new Said("stopped");
+        // A line break is a whole press of enter, as some controls drop a lone character 13.
+        if (c == '\n') { Post(h, 0x0100, new IntPtr(0x0D), new IntPtr(0x001C0001)); Post(h, 0x0102, new IntPtr('\r'), new IntPtr(0x001C0001)); Post(h, 0x0101, new IntPtr(0x0D), new IntPtr(unchecked((int)0xC01C0001))); }
+        else Post(h, 0x0102, new IntPtr(c), new IntPtr(1));
+        if (++n % 200 == 0) Flush(h);
+      }
       Flush(h);
       return new Out().Set("did", "typed").Set("control", h.ToInt64());
     }

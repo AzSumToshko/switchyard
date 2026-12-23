@@ -218,13 +218,14 @@ function closeness(a: string, b: string): number {
   return [...x].filter((gram) => y.has(gram)).length / Math.max(1, Math.min(x.size, y.size));
 }
 
-function closest(items: Item[], wanted: string): string {
+/** What comes nearest to a name that matched nothing, from `pool` (all items when not given); `items` is the whole list. */
+function closest(items: Item[], wanted: string, pool: Item[] = items): string {
   const q = norm(wanted);
-  const scored = items.filter((item) => item.name && !isContainer(item)).map((item) => ({ item, score: closeness(norm(item.name).slice(0, 60), q) })).filter((entry) => entry.score >= 0.5).sort((a, b) => b.score - a.score || Number(isControl(b.item)) - Number(isControl(a.item)));
+  const scored = pool.filter((item) => item.name && !isContainer(item)).map((item) => ({ item, score: closeness(norm(item.name).slice(0, 60), q) })).filter((entry) => entry.score >= 0.5).sort((a, b) => b.score - a.score || Number(isControl(b.item)) - Number(isControl(a.item)));
   const seen = new Set<string>();
   const best = scored.filter((entry) => !seen.has(entry.item.name) && seen.add(entry.item.name)).slice(0, 4).map((entry) => entry.item);
   if (best.length) return ` Closest: ${describe(items, best)}.`;
-  const some = items.filter((item) => isControl(item) && item.name && !has(item, "offscreen"));
+  const some = pool.filter((item) => isControl(item) && item.name && !has(item, "offscreen"));
   return some.length ? ` The window has: ${describe(items, some)}.` : " The window shows no controls that can be read. desktop_screenshot or desktop_ocr shows what is there, and a point \"x,y\" can be clicked.";
 }
 
@@ -260,7 +261,7 @@ export function resolve(items: Item[], target: Exclude<Target, { point: Point }>
     const found = exact.length ? exact : ofRole.filter((item) => norm(item.name).includes(q));
     if (found.length) return pick(found, `${target.role} ${quote(target.name)}`);
     const other = items.filter((item) => norm(item.name) === q);
-    return { error: `There is no ${target.role} named ${quote(target.name)}.${other.length ? ` ${quote(target.name)} is there as: ${describe(items, other)}.` : closest(ofRole.length ? ofRole : items, target.name)}` };
+    return { error: `There is no ${target.role} named ${quote(target.name)}.${other.length ? ` ${quote(target.name)} is there as: ${describe(items, other)}.` : closest(items, target.name, ofRole.length ? ofRole : items)}` };
   }
   const q = norm(target.text);
   if (!q) return { error: "The target is empty. Give a ref from desktop_snapshot, a text, or a point." };

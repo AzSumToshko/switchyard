@@ -618,11 +618,14 @@ export class DesktopService {
               if (err instanceof BackendError) return { items: [] as Item[] };
               throw err;
             });
-            const visible = items.filter((item) => !has(item, "offscreen"));
+            const shown = (item: Item | undefined) => (item && !has(item, "offscreen") ? item : undefined);
+            const visible = items.filter((item) => shown(item));
             const q = norm(args.text);
-            const hit = args.text ? visible.find((item) => norm(item.name).includes(q) || norm(item.value).includes(q)) : resolve(visible, sought!).item;
-            const there = Boolean(hit) || (Boolean(sought) && / controls match /.test(resolve(visible, sought!).error ?? ""));
-            if (there !== (args.for === "gone") && (hit || args.for === "gone" || there)) return { text: args.for === "gone" ? `Gone ${took()}.` : `There ${took()}: ${hit ? line(hit, 160) : args.target}` };
+            // Matched against the whole list, whose order says what is inside what, and counted only when in view.
+            const found = sought ? resolve(items, sought) : undefined;
+            const hit = args.text ? visible.find((item) => norm(item.name).includes(q) || norm(item.value).includes(q)) : shown(found!.item);
+            const there = Boolean(hit) || / controls match /.test(found?.error ?? "");
+            if (there !== (args.for === "gone")) return { text: args.for === "gone" ? `Gone ${took()}.` : `There ${took()}: ${hit ? line(hit, 160) : args.target}` };
             last = visible.filter(isControl).slice(0, 5).map((item) => line(item, 40)).join("; ");
           }
         }
@@ -687,7 +690,7 @@ export class DesktopService {
     return { ...spot, window, items, item: now, point: centre(now.box) };
   }
 
-  type(caller: Caller, args: { target?: string; text: string; window?: string; nth?: number; clear?: boolean; submit?: boolean; real?: boolean; wait_seconds?: number }): Promise<ToolResult> {
+  type(caller: Caller, args: { target?: string; text: string; secret?: string; window?: string; nth?: number; clear?: boolean; submit?: boolean; real?: boolean; wait_seconds?: number }): Promise<ToolResult> {
     return this.work(caller, "typing", async (seat, desktop) => {
       const wait = this.waitFor(args);
       const spot: Spot = args.target ? await this.spot(seat, desktop, { target: args.target, window: args.window, nth: args.nth }, { field: true }) : await this.place(seat, desktop, args.window).then(async (place) => ({ ...place, items: (await this.read(seat, desktop, place.window)).items, point: centre(place.window.bounds) }));
@@ -699,7 +702,7 @@ export class DesktopService {
       const clear = args.clear ?? (item ? item.role !== "document" : false);
       const inDocument = item?.role === "document";
       const label = item ? line({ ...item, value: undefined, states: undefined, keys: undefined }) : "the focused control";
-      const what = `${args.text.length} character${args.text.length === 1 ? "" : "s"}`;
+      const what = args.secret ? `the secret ${quote(args.secret)}` : `${args.text.length} character${args.text.length === 1 ? "" : "s"}`;
       const enter = args.submit ? [[0x0d]] : [];
       if (!args.real) {
         await this.userLeaves(seat, desktop, spot.window, wait, { at: spot.point });

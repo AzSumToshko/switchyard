@@ -3,6 +3,8 @@
 import { z } from "zod";
 import type { Toolbox } from "../service";
 import type { ToolArea, ToolDef } from "../tooldef";
+import { ToolError } from "../outputs";
+import { secretsOf } from "../secrets/index";
 import { HelperBackend } from "./helper";
 import { DesktopService } from "./service";
 
@@ -90,12 +92,22 @@ const tools: ToolDef[] = [
     name: "desktop_type", group: "desktop", title: "Type in a window",
     description: "Type text into a field of a window, named by its label, text or ref; without a target, where that window's caret is. Works on windows in the background. A field's content is replaced, a document is added to at the caret; clear says otherwise. Answers with what changed.",
     schema: {
-      target: target().optional(), text: z.string().describe("The text. An empty text with a target clears the field."), window: windowArg(), nth: nth(),
+      target: target().optional(), text: z.string().optional().describe("The text. An empty text with a target clears the field."), window: windowArg(), nth: nth(),
+      secret: z.string().optional().describe("Instead of text: a stored secret by its name (secret_list), typed in without you ever seeing it, when the user's rules for it allow."),
       clear: z.boolean().optional().describe("true: replace what is there. false: add to it."),
       submit: z.boolean().optional().describe("Press enter afterwards."),
       real: real(), wait_seconds: waitSeconds(),
     },
-    maxSeconds: 660, run: (box, caller, args) => desktopService(box).type(caller, args),
+    maxSeconds: 900, run: async (box, caller, args) => {
+      if (args.secret === undefined) {
+        if (args.text === undefined) throw new ToolError("Give the text to type, or the name of a stored secret.");
+        return desktopService(box).type(caller, args);
+      }
+      if (args.text !== undefined) throw new ToolError("Give text or secret, not both.");
+      // The user's rules for the secret decide, and may ask them; its value is hidden from every answer from then on.
+      const value = await secretsOf(box).resolveForEnv(caller, args.secret, `typing it into ${args.window ?? "a window"}${args.target ? ` (${args.target})` : ""}`);
+      return desktopService(box).type(caller, { ...args, text: value });
+    },
   },
   {
     name: "desktop_press", group: "desktop", title: "Press keys in a window",

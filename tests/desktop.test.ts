@@ -137,6 +137,8 @@ describe("reading a window", () => {
     expect(resolve(items, { aid: "Street" }).item?.id).toBe("e1");
     expect(resolve(items, { text: "open..." }).item?.id).toBe("m1");
     expect(resolve(items, { role: "button", name: "Street" }).error).toContain('is there as: d3 textbox "Street"');
+    // Suggestions name where each one is, from the whole window, also when only buttons were looked among.
+    expect(resolve(items, { role: "button", name: "Nope" }).error).toMatch(/There is no button named "Nope". The window has: .*button "Save" in group "Address"/);
     expect(resolve(items, { text: "Delte" }).error).toContain('Closest: d7 button "Delete"');
     expect(resolve(items, { ref: "d99" }).error).toContain("not in the window any more");
   });
