@@ -179,7 +179,8 @@ function cleanUrl(raw: string): string {
   let url = raw.replace(/[.,;:!?'"*_~]+$/, "");
   // A closing bracket belongs to the address only when it opened one.
   while (/[)\]]$/.test(url) && (url.match(/\(/g)?.length ?? 0) < (url.match(/\)/g)?.length ?? 0)) url = url.slice(0, -1).replace(/[.,;:!?'"*_~]+$/, "");
-  return url;
+  // A site's root reads better without its slash; the address is the same.
+  return /^https?:\/\/[^/]+\/$/i.test(url) ? url.slice(0, -1) : url;
 }
 
 const shortHost = (url: URL) => `${url.host}${url.pathname !== "/" ? url.pathname.replace(/\/$/, "") : ""}`.slice(0, 70);

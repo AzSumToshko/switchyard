@@ -26,7 +26,8 @@ export interface Shot {
 
 /** Takes pictures of an address at a desktop and a phone size. Throws when the page cannot be opened. */
 export interface Camera {
-  shoot(url: string, key: string): Promise<Shot[]>;
+  /** `folder` is the project's: a page on disk is opened only from inside it. */
+  shoot(url: string, key: string, folder?: string): Promise<Shot[]>;
 }
 
 /** What the screenshots need from the daemon: its browser, and its way of starting servers. Both optional. */
@@ -74,8 +75,8 @@ export const plainCamera: Camera = {
 /** Pictures through the toolbox's own browser, with a phone's screen size and touch, in a browser context of its own that is closed afterwards. */
 export function toolboxCamera(browser: Pick<BrowserService, "open" | "screenshot" | "close">): Camera {
   return {
-    async shoot(url, key) {
-      const caller: Caller = { key, label: "Report screenshots", roots: [], client: "switchyard" };
+    async shoot(url, key, folder) {
+      const caller: Caller = { key, label: "Report screenshots", roots: folder ? [folder] : [], cwd: folder, client: "switchyard" };
       try {
         const opened = await browser.open(caller, { url, wait: "idle", timeout_seconds: 30, snapshot: false });
         if (/^Could not open/m.test(opened.text)) throw new Error(opened.text.split("\n")[0]);
@@ -160,7 +161,7 @@ export async function autoShots(input: ShotInput, folder: string, tools: ShotToo
   };
   const attempt = async (url: string, what: string): Promise<boolean> => {
     try {
-      const shots = await camera.shoot(url, key);
+      const shots = await camera.shoot(url, key, input.cwd);
       keep(shots, url, what);
       if (result.images.length) result.note = `Switchyard took these itself after the work ended, from ${url}.`;
       return result.images.length > 0;

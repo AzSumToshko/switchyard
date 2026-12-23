@@ -779,7 +779,14 @@ fn watch(app: AppHandle) {
         loop {
             match call_daemon(&app.state::<AppState>(), "GET", "/state", None) {
                 Ok(state) => {
-                    for task in state.get("tasks").and_then(|t| t.as_array()).cloned().unwrap_or_default() {
+                    let tasks = state.get("tasks").and_then(|t| t.as_array()).cloned().unwrap_or_default();
+                    // A task another task started is part of that one's work: its end is told with the parent's, not on its own.
+                    let working: std::collections::HashSet<String> = tasks
+                        .iter()
+                        .filter(|t| !matches!(t.get("status").and_then(|s| s.as_str()), Some("done" | "failed" | "cancelled" | "interrupted")))
+                        .filter_map(|t| t.get("id").and_then(|i| i.as_str()).map(str::to_string))
+                        .collect();
+                    for task in tasks {
                         let field = |name: &str| task.get(name).and_then(|v| v.as_str()).unwrap_or("").to_string();
                         let (id, status, title, agent) = (field("id"), field("status"), field("title"), capitalize(&field("agent")));
                         // A review loop ends on its own schedule; say how it ended.
@@ -791,6 +798,7 @@ fn watch(app: AppHandle) {
                             }
                         }
                         let in_loop = task.get("pipeline").map(|p| !p.is_null()).unwrap_or(false);
+                        let helper = task.get("parentId").and_then(|p| p.as_str()).map(|p| working.contains(p)).unwrap_or(false);
                         let previous = seen.insert(id, status.clone());
                         // Only report changes seen while the app is running, not history at startup.
                         if first || previous.as_deref() == Some(status.as_str()) {
@@ -802,6 +810,7 @@ fn watch(app: AppHandle) {
                         match status.as_str() {
                             // Inside a loop the builder finishes several times; the loop's own notice is the one that matters.
                             "done" if in_loop => {}
+                            "done" | "failed" if helper => {}
                             "done" => notify(&app, &format!("{agent} finished"), &body),
                             "failed" => notify(&app, &format!("{agent} failed"), &body),
                             "needs_approval" => notify(&app, &format!("{agent} needs your approval"), &title),
