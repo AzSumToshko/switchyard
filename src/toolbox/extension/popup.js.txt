@@ -26,7 +26,7 @@ async function draw() {
     const code = make("input", undefined, { placeholder: "Pairing code", ariaLabel: "Pairing code", autocomplete: "off", spellcheck: false });
     const pair = button("Pair", () => ({ do: "pair", code: code.value }), true);
     code.onkeydown = (event) => { if (event.key === "Enter") pair.click(); };
-    out.push(make("h1", "Pair with Switchyard"), make("p", "Paste the code Switchyard shows under Settings, Tools for agents, Your own browser."), code, pair);
+    out.push(make("h1", "Pair with Switchyard"), make("p", "Paste the code that \"switchyard tools browser\" prints in a terminal."), code, pair);
   } else if (now.blocked) {
     out.push(make("h1", "Agents are kept out"), make("p", "You ended their access to this browser. They cannot open or use a tab here until you let them in."), button("Let agents in again", () => ({ do: "allow" }), true));
   } else {

@@ -145,8 +145,8 @@ describe("the user's own browser", () => {
     const info = await (await ask("/tools/browser/extension"))!.json() as any;
     expect(info.code).toBe(`4321-${token()}`);
     const manifest = JSON.parse(readFileSync(join(info.folder, "manifest.json"), "utf8"));
-    expect(manifest).toMatchObject({ manifest_version: 3, permissions: ["debugger", "tabGroups", "storage", "alarms"], background: { service_worker: "worker.js" }, action: { default_popup: "popup.html" } });
-    // Nothing that reads the user's browsing: no history, no cookies, no access to every site.
+    expect(manifest).toMatchObject({ manifest_version: 3, permissions: ["debugger", "tabGroups", "storage", "alarms", "webNavigation"], background: { service_worker: "worker.js" }, action: { default_popup: "popup.html" } });
+    // Nothing that reads the user's browsing: no history, no cookies, no list of tabs.
     expect(manifest.host_permissions).toBeUndefined();
     for (const file of ["worker.js", "popup.html", "popup.js"]) expect(existsSync(join(info.folder, file))).toBe(true);
     // Both sides refuse the same commands.
@@ -160,7 +160,7 @@ describe("the user's own browser", () => {
   });
 
   test("without a connected browser the agent is told what the user has to do", async () => {
-    expect(await failure(browser.attached.attach(a, {}))).toContain("Your own browser");
+    expect(await failure(browser.attached.attach(a, {}))).toContain("switchyard tools browser");
     expect((await browser.attached.detach(a, {})).text).toContain("private browser already");
   });
 

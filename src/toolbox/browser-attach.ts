@@ -10,7 +10,7 @@ import { formatSnapshot } from "./snapshot";
 const userKey = (key: string) => `${key}@user`;
 
 const NOT_CONNECTED =
-  "The user's own browser is not connected to Switchyard. That takes them a minute, once: in the Switchyard app, Settings, Tools for agents, Your own browser, they load the extension and paste the pairing code. " +
+  "The user's own browser is not connected to Switchyard. That takes them a minute, once: `switchyard tools browser` in a terminal shows them how to load the extension, and the pairing code. " +
   "Ask them with ask_user if the task needs their sign-ins; otherwise go on in your private browser, or let them sign in there with browser_handoff.";
 
 export class Attachments {

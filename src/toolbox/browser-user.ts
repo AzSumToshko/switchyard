@@ -45,6 +45,9 @@ export function ownerOf(caller: Caller): Owner {
 interface TabMark {
   owner: string;
   how: "opened" | "shared";
+  /** A dialog is open: the page answers nothing until it is closed, which is not the tab being starved. */
+  dialog?: boolean;
+  wokenAt?: number;
 }
 
 export type LinkSocket = ServerWebSocket<LinkData>;
@@ -53,6 +56,9 @@ export interface LinkData {
   timer?: ReturnType<typeof setTimeout>;
   link?: UserLink;
 }
+
+/** A command unanswered for this long makes us look whether the tab gets any time at all. */
+const STARVED_MS = 3000;
 
 const tabTarget = (id: number) => `tab-${id}`;
 const tabNumber = (target: unknown) => Number(/^tab-(\d+)$/.exec(String(target))?.[1] ?? NaN);
@@ -88,7 +94,7 @@ export class UserLink implements CdpConnection {
     return new Promise<T>((resolve, reject) => {
       const timer = setTimeout(() => {
         this.waiting.delete(id);
-        reject(new CdpError(`The user's browser did not answer ${String(what.method ?? what.do)} within ${Math.round(timeoutMs / 1000)} seconds.`));
+        reject(new CdpError(`The user's browser did not answer ${String(what.method ?? what.do)} within ${Math.round(timeoutMs / 1000)} seconds.${what.do === "command" && this.tabs.get(Number(what.tab))?.how === "shared" ? " A tab the user is not looking at gets no time when the computer is busy: ask them to bring it to the front." : ""}`));
       }, timeoutMs);
       this.waiting.set(id, { resolve, reject, timer });
       this.say({ id, ...what });
@@ -109,7 +115,13 @@ export class UserLink implements CdpConnection {
     const tab = Number(message.tab);
     switch (message.event) {
       case "cdp":
-        if (this.tabs.has(tab)) this.emit(String(message.method), message.params ?? {}, tabTarget(tab));
+        {
+          const mark = this.tabs.get(tab);
+          if (!mark) break;
+          if (message.method === "Page.javascriptDialogOpening") mark.dialog = true;
+          else if (message.method === "Page.javascriptDialogClosed") mark.dialog = false;
+          this.emit(String(message.method), message.params ?? {}, tabTarget(tab));
+        }
         break;
       case "shared":
         this.tabs.set(tab, { owner: String(message.owner), how: "shared" });
@@ -204,7 +216,20 @@ export class UserLink implements CdpConnection {
     const tab = tabNumber(sessionId);
     if (!this.tabs.has(tab)) throw new CdpError("That tab of the user's browser is not yours any more.");
     if (!ALLOWED.test(method) || REFUSED.test(method)) throw new CdpError(`${method} is not offered in the user's own browser.`);
-    return this.request<T>({ do: "command", tab, method, params }, timeoutMs);
+    const late = setTimeout(() => void this.wake(tab), STARVED_MS);
+    return this.request<T>({ do: "command", tab, method, params }, timeoutMs).finally(() => clearTimeout(late));
+  }
+
+  /**
+   * A tab in the background runs at the lowest priority, and on a computer that is busy it may not
+   * get a turn for minutes. When one answers not even a trifle, the extension puts it in a window of its own.
+   */
+  private async wake(tab: number): Promise<void> {
+    const mark = this.tabs.get(tab);
+    if (!mark || mark.dialog || mark.how !== "opened" || Date.now() - (mark.wokenAt ?? 0) < 30_000) return;
+    mark.wokenAt = Date.now();
+    const alive = await this.request({ do: "command", tab, method: "Runtime.evaluate", params: { expression: "1" } }, 1500).then(() => true, () => false);
+    if (!alive && !mark.dialog) await this.request({ do: "wake", tab }, 10_000).catch(() => {});
   }
 
   on(handler: CdpHandler): () => void {
