@@ -24,6 +24,8 @@ export interface AgentConfig {
   options: Record<string, string | boolean>;
   /** "allow" answers the worker's permission prompts automatically; "ask" parks them for the dashboard. */
   permissions: "allow" | "ask";
+  /** Set on an agent made from a custom model endpoint (`[custom_models.<id>]`): that endpoint's id. Never written under [agents]. */
+  custom?: string;
 }
 
 export interface Config {
@@ -72,6 +74,8 @@ export interface Config {
   voice?: VoiceConfig;
   /** Updates of the agent CLIs and adapters (src/toolchain.ts). Always filled in by loadConfig. */
   updates?: UpdatesConfig;
+  /** Model servers of the user's own (src/custom.ts), by id. Each enabled one is also in `agents`. Always filled in by loadConfig. */
+  custom_models?: Record<string, CustomModelConfig>;
 }
 
 // ---- Jarvis (voice) settings ----
@@ -95,6 +99,8 @@ export interface VoiceConfig {
   voice_en: string;
   /** Claude model that answers and decides what to do. */
   brain_model: string;
+  /** A custom model ("<endpoint id>" or "<endpoint id>/<model>") to use as the brain instead; Claude is the fallback. "" = Claude. */
+  brain_custom?: string;
   /** Seconds after a reply in which a follow-up needs no wake word. 0 = always say the name. */
   followup_seconds: number;
   /**
@@ -136,6 +142,139 @@ ${ids.map((id) => `${id} = ${value.tools[id]}`).join("\n")}
 `;
 }
 // ---- end toolchain updates ----
+
+// ---- custom models (src/custom.ts) ----
+/**
+ * A model server of the user's own (Ollama, LM Studio, llama.cpp, vLLM, on this computer or another
+ * one). Its tasks run through an existing agent (Claude Code or Codex) pointed at the server. The
+ * API key is not kept here but in model-keys.json beside this file.
+ */
+export interface CustomModelConfig {
+  enabled: boolean;
+  label: string;
+  description: string;
+  /** The API the server speaks: "openai" (/v1/chat/completions), "anthropic" (/v1/messages) or "ollama" (Ollama, which speaks both). */
+  api: "openai" | "anthropic" | "ollama";
+  /** Where the server listens, as given (http://localhost:11434, http://home:1234/v1). */
+  base_url: string;
+  /** The model a task uses unless another is chosen. */
+  model: string;
+  /** The models offered for tasks, the default among them. */
+  models: string[];
+  /** Tokens the model can take in; 0 when unknown. Tells the agent when to compact its conversation. */
+  context_window: number;
+  /** Which agent runs its tasks: "auto" picks by the API, or "claude" (Claude Code) or "codex". */
+  harness: "auto" | "claude" | "codex";
+  kinds: string[];
+  never: string[];
+  permissions: "allow" | "ask";
+  options: Record<string, string | boolean>;
+}
+
+export const CUSTOM_APIS = ["openai", "anthropic", "ollama"] as const;
+/** Names a custom model may not take: the agents' own, and words the routing gives a meaning. */
+export const RESERVED_IDS = ["claude", "codex", "cursor", "auto", "you", "schedule", "all"];
+
+/** The custom models with anything missing or unknown replaced by a default; entries that cannot work are left out. */
+export function readCustomModels(raw: unknown): Record<string, CustomModelConfig> {
+  const out: Record<string, CustomModelConfig> = {};
+  if (!raw || typeof raw !== "object") return out;
+  const strings = (value: unknown, lower: boolean) => (Array.isArray(value) ? [...new Set(value.map((v) => String(v).trim()).map((v) => (lower ? v.toLowerCase() : v)).filter(Boolean))] : []);
+  for (const [id, entry] of Object.entries(raw as Record<string, any>)) {
+    if (!/^[a-z0-9_-]+$/.test(id) || RESERVED_IDS.includes(id) || !entry || typeof entry !== "object") continue;
+    const base = String(entry.base_url ?? "").trim().replace(/\/+$/, "");
+    if (!/^https?:\/\/[^\s/]+/.test(base)) continue;
+    const model = String(entry.model ?? "").trim();
+    const models = strings(entry.models, false);
+    if (model && !models.includes(model)) models.unshift(model);
+    const window = Number(entry.context_window);
+    out[id] = {
+      enabled: entry.enabled !== false,
+      label: String(entry.label ?? "").trim().slice(0, 60) || id,
+      description: String(entry.description ?? "").trim().slice(0, 400),
+      api: CUSTOM_APIS.includes(entry.api) ? entry.api : "openai",
+      base_url: base,
+      model: model || models[0] || "",
+      models,
+      context_window: Number.isFinite(window) && window > 0 ? Math.round(window) : 0,
+      harness: entry.harness === "claude" || entry.harness === "codex" ? entry.harness : "auto",
+      kinds: strings(entry.kinds, true),
+      never: strings(entry.never, true),
+      permissions: entry.permissions === "allow" ? "allow" : "ask",
+      options: entry.options && typeof entry.options === "object" ? entry.options : {},
+    };
+  }
+  return out;
+}
+
+/** Which agent runs a custom model's tasks: Claude Code for a server with Anthropic's API, Codex for one with OpenAI's. */
+export function harnessOf(model: Pick<CustomModelConfig, "api" | "harness">): "claude" | "codex" {
+  if (model.harness !== "auto") return model.harness;
+  return model.api === "openai" ? "codex" : "claude";
+}
+
+/** The roster entry a custom model appears as, so routing, the task dialogs and delegation treat it like any agent. */
+export function customAgent(id: string, model: CustomModelConfig): AgentConfig {
+  let host = model.base_url;
+  try {
+    host = new URL(model.base_url).host;
+  } catch {
+    // shown as given
+  }
+  const harness = harnessOf(model) === "claude" ? "Claude Code" : "Codex";
+  return {
+    enabled: model.enabled,
+    label: model.label,
+    description: model.description || `${model.model || "A model"} on your own server (${host}), run through ${harness}. Does not use your Claude or Codex plan.`,
+    kinds: [...model.kinds],
+    never: [...model.never],
+    // Claude Code asks before every edit unless told otherwise; Switchyard's own Claude agent is set the same way.
+    options: { ...(harnessOf(model) === "claude" ? { mode: "acceptEdits" } : {}), ...model.options },
+    permissions: model.permissions,
+    custom: id,
+  };
+}
+
+/** The config with each custom model also in the roster. Running it again changes nothing. */
+export function withCustomModels(config: Config): Config {
+  const agents: Record<string, AgentConfig> = {};
+  for (const [id, agent] of Object.entries(config.agents)) if (!agent.custom) agents[id] = agent;
+  for (const [id, model] of Object.entries(config.custom_models ?? {})) {
+    // A name the roster already uses stays the roster's.
+    if (!(id in agents)) agents[id] = customAgent(id, model);
+  }
+  return { ...config, agents };
+}
+
+function customModelsToml(models: Record<string, CustomModelConfig> | undefined, agents: Record<string, AgentConfig>): string {
+  const str = JSON.stringify;
+  let toml = "";
+  for (const [id, raw] of Object.entries(readCustomModels(models ?? {}))) {
+    // The Agents settings edit a custom model's roster entry like any other; what was changed there is kept.
+    const agent = agents[id]?.custom === id ? agents[id] : undefined;
+    const model = agent ? { ...raw, enabled: agent.enabled, kinds: agent.kinds, never: agent.never, permissions: agent.permissions, options: agent.options ?? {} } : raw;
+    const list = (values: string[]) => `[${values.map((v) => str(v)).join(", ")}]`;
+    toml += `
+[custom_models.${id}]
+enabled = ${model.enabled !== false}
+label = ${str(model.label)}
+description = ${str(model.description)}
+api = ${str(model.api)}
+base_url = ${str(model.base_url)}
+model = ${str(model.model)}
+models = ${list(model.models)}
+context_window = ${model.context_window}
+harness = ${str(model.harness)}
+kinds = ${list(model.kinds.map((k) => String(k).trim().toLowerCase()).filter(Boolean))}
+never = ${list(model.never.map((k) => String(k).trim().toLowerCase()).filter(Boolean))}
+permissions = ${str(model.permissions === "allow" ? "allow" : "ask")}
+[custom_models.${id}.options]
+${Object.entries(model.options ?? {}).filter(([key]) => /^[\w-]+$/.test(key)).map(([key, value]) => `${key} = ${typeof value === "boolean" ? value : str(String(value))}`).join("\n")}
+`;
+  }
+  return toml;
+}
+// ---- end custom models ----
 
 /** Budget mode keeps one agent's subscription limit for the work only it should do. */
 export interface BudgetConfig {
@@ -285,8 +424,12 @@ export function loadConfig(): Config {
       never: list(raw?.never, base.never),
       options: raw?.options && typeof raw.options === "object" ? raw.options : base.options ?? {},
     };
+    delete agents[id]!.custom; // only custom_models makes one
   }
-  const number = (value: unknown, fallback: number, min: number) => (typeof value === "number" && Number.isFinite(value) && value >= min ? Math.round(value) : fallback);
+  // custom models: each one joins the roster under its own id
+  const customModels = readCustomModels((user as { custom_models?: unknown }).custom_models);
+  for (const [id, model] of Object.entries(customModels)) if (!(id in agents)) agents[id] = customAgent(id, model);
+  const number =(value: unknown, fallback: number, min: number) => (typeof value === "number" && Number.isFinite(value) && value >= min ? Math.round(value) : fallback);
   return {
     port: number(user.port, defaults.port, 1024),
     default_agent: [user.default_agent, defaults.default_agent, Object.keys(agents)[0]].find((id): id is string => typeof id === "string" && id in agents) ?? defaults.default_agent,
@@ -321,6 +464,7 @@ export function loadConfig(): Config {
     agents,
     voice: voiceConfig(user.voice, defaults.voice!),
     updates: readUpdates((user as { updates?: unknown }).updates),
+    custom_models: customModels,
   };
 }
 
@@ -345,6 +489,8 @@ export function voiceConfig(raw: Partial<VoiceConfig> | undefined, defaults: Voi
     voice_bg: /^[\w-]+$/.test(String(raw?.voice_bg ?? "")) ? String(raw!.voice_bg) : defaults.voice_bg,
     voice_en: /^[\w-]+$/.test(String(raw?.voice_en ?? "")) ? String(raw!.voice_en) : defaults.voice_en,
     brain_model: /^[\w.\[\]-]+$/.test(String(raw?.brain_model ?? "")) ? String(raw!.brain_model) : defaults.brain_model,
+    // A model's name may hold ":" and "/" (qwen3-coder:30b, org/model), but nothing that needs quoting.
+    brain_custom: /^[a-z0-9_-]+(\/[\w.:\/@+-]+)?$/.test(String(raw?.brain_custom ?? "")) ? String(raw!.brain_custom) : "",
     followup_seconds: Number.isFinite(followup) && followup >= 0 ? Math.min(60, Math.round(followup)) : defaults.followup_seconds,
     confirm_tasks: raw?.confirm_tasks !== false,
   };
@@ -366,6 +512,7 @@ tts = ${str(v.tts)}
 voice_bg = ${str(v.voice_bg)}
 voice_en = ${str(v.voice_en)}
 brain_model = ${str(v.brain_model)}
+brain_custom = ${str(v.brain_custom ?? "")}
 followup_seconds = ${v.followup_seconds}
 confirm_tasks = ${v.confirm_tasks}
 `;
@@ -423,10 +570,11 @@ screen = ${input.remote?.screen === true}
 roots = [${(Array.isArray(input.remote?.roots) ? input.remote.roots : []).map((root) => String(root).trim()).filter(Boolean).map((root) => str(root)).join(", ")}]
 device_days = ${int(input.remote?.device_days ?? 30, 1, "remote.device_days")}
 ${voiceToml(input.voice)}
-${writeUpdates(input.updates)}`;
+${writeUpdates(input.updates)}${customModelsToml(input.custom_models, input.agents)}`;
   for (const id of ids) {
     if (!/^[a-z0-9_-]+$/.test(id)) throw new Error(`Agent id "${id}" may only contain lowercase letters, digits, - and _.`);
     const agent = input.agents[id]!;
+    if (agent.custom) continue; // written with its custom model above
     toml += `
 [agents.${id}]
 enabled = ${agent.enabled !== false}
@@ -449,6 +597,10 @@ export interface Launch {
   args: string[];
   /** Pass the arguments to the process exactly as written (needed for cmd.exe). */
   verbatim?: boolean;
+  /** Added to the daemon's environment for this process only (a custom model's address and key). Never logged. */
+  env?: Record<string, string>;
+  /** Sent as `_meta` with the ACP session it opens (a custom model's settings for Claude Code). */
+  sessionMeta?: Record<string, unknown>;
 }
 
 /**

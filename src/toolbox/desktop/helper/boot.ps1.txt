@@ -1,0 +1,35 @@
+# Compiles the helper into SY_DIR when it is not there yet, then runs it. The two assemblies are
+# written under other names and moved into place, so a second daemon never loads half of one.
+$ErrorActionPreference = 'Stop'
+$dir = $env:SY_DIR
+$dll = Join-Path $dir 'helper.dll'
+$uia = Join-Path $dir 'Interop.UIA.dll'
+try {
+  [Environment]::CurrentDirectory = $dir
+  if (-not (Test-Path $dll)) {
+    if (-not (Test-Path $uia)) {
+      # UI Automation's COM interfaces as .NET types, made from the type library inside Windows itself.
+      Add-Type -TypeDefinition @'
+using System; using System.Reflection; using System.Reflection.Emit; using System.Runtime.InteropServices;
+public class SwitchyardTypes : ITypeLibImporterNotifySink {
+  [DllImport("oleaut32.dll", CharSet = CharSet.Unicode, PreserveSig = false)] static extern void LoadTypeLibEx(string f, int k, [MarshalAs(UnmanagedType.Interface)] out object t);
+  public void ReportEvent(ImporterEventKind k, int c, string m) { }
+  public Assembly ResolveRef(object t) { return null; }
+  public static void Make(string file) { object t; LoadTypeLibEx("UIAutomationCore.dll", 2, out t); AssemblyBuilder b = new TypeLibConverter().ConvertTypeLibToAssembly(t, file, 0, new SwitchyardTypes(), null, null, "UIA", null); b.Save(file); }
+}
+'@
+      [SwitchyardTypes]::Make('Interop.UIA.dll')
+    }
+    $sources = Get-ChildItem $dir -Filter *.cs | ForEach-Object FullName
+    $part = "helper-$PID.tmp.dll"
+    Add-Type -Path $sources -OutputAssembly (Join-Path $dir $part) -OutputType Library -IgnoreWarnings -WarningAction SilentlyContinue -ReferencedAssemblies @($uia, 'System', 'System.Core', 'Microsoft.CSharp', 'System.Drawing', 'System.Windows.Forms', 'System.Web.Extensions')
+    try { Move-Item (Join-Path $dir $part) $dll } catch { if (-not (Test-Path $dll)) { throw } }
+  }
+  [void][Reflection.Assembly]::LoadFrom($uia)
+  $helper = [Reflection.Assembly]::LoadFrom($dll)
+} catch {
+  $lines = @($Error | ForEach-Object { "$_" }) | Select-Object -Unique -First 8
+  [Console]::Out.WriteLine((ConvertTo-Json -Compress @{ event = 'failed'; text = ($lines -join ' | ') }))
+  exit 1
+}
+$helper.GetType('SwitchyardDesktop.Program').GetMethod('Main').Invoke($null, @(($env:SY_OVERLAY -eq '1'), ($env:SY_HOTKEY -eq '1'), ($env:SY_BORROW -eq '1')))

@@ -164,6 +164,11 @@ export interface ProcessTree {
   how: "tree" | "job" | "recorded" | "none";
   /** Ends every process in the tree, including those whose parent has already exited. Safe to call twice. */
   kill(): void;
+  /**
+   * Stops every process in the tree where it is (true), or lets them go on (false). What they start
+   * meanwhile is stopped too. False when it could not be done: only a tree with a job of its own can.
+   */
+  freeze(on: boolean): boolean;
 }
 
 /**
@@ -177,7 +182,7 @@ export interface ProcessTree {
  * milliseconds) are found by their parent links and put in the job too.
  */
 export function guardTree(pid: number | undefined, what: string): ProcessTree {
-  if (!pid) return { how: "none", kill: () => {} };
+  if (!pid) return { how: "none", kill: () => {}, freeze: () => false };
   const k = loadKernel();
   let own: unknown;
   if (k) {
@@ -196,6 +201,15 @@ export function guardTree(pid: number | undefined, what: string): ProcessTree {
   let ended = false;
   return {
     how,
+    freeze: (on) => {
+      if (ended || !own || !k) return false;
+      // JOBOBJECT_FREEZE_INFORMATION, 16 bytes: which operation (1: freeze) at 0, on or off at 4.
+      // Not in the SDK's documentation, but what Windows containers are paused with since Windows 8.
+      const info = new Uint8Array(16);
+      new DataView(info.buffer).setUint32(0, 1, true);
+      info[4] = on ? 1 : 0;
+      return Boolean(k.SetInformationJobObject(own, 18 /* JobObjectFreezeInformation */, pointer!(info), info.length));
+    },
     kill: () => {
       if (ended) return;
       ended = true;

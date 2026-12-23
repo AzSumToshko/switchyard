@@ -8,6 +8,9 @@
 //   FAKE sleep <ms>                          wait (cancellable)
 //   FAKE wait-file <name>                    wait (cancellable, at most two minutes) until <state>/<name> exists
 //   FAKE ask <title>                         ask for permission before going on
+//   FAKE ask-tool <json> <title>             ask for permission as an adapter does for a tool; the JSON is merged into the
+//                                            request ({"toolCall":{"kind":"execute"}}, {"_meta":{...}}); says allowed or refused
+//   FAKE mcp                                 say the names of the MCP servers its session was given, as JSON with their settings
 //   FAKE limit-once <key>                    the first time, stop with a usage-limit notice
 //   FAKE crash                               exit abruptly
 //   FAKE crash-once <key>                    exit abruptly the first time this key is seen
@@ -24,7 +27,10 @@
 //   FAKE question <question|answer|...>      put a question to the user with the ask_user tool, wait for the answer
 //                                            and say it
 //   FAKE show <path> [line]                  show the user that file with the open_for_user tool, and say the answer
+//   FAKE use <tool> <json>                   call one of the toolbox's tools with the worker's own token, and say the answer
 //   FAKE echo-prompt                         say the whole prompt it was given (the brief included)
+//   FAKE env <NAME...>                       say NAME=<value> for each variable of its own environment
+//   FAKE meta                                say the _meta its session was opened with, as JSON
 // A review brief is answered with a verdict: NEEDS CHANGES while a file named NEEDS_FIX exists
 // in the folder, READY otherwise. A message that passes on review findings removes NEEDS_FIX,
 // and one that reports a failed check writes fixed.txt.
@@ -39,7 +45,7 @@ const STATE = () => process.env.FAKE_AGENT_STATE ?? process.cwd();
 /** A process that does nothing for a minute, then ends by itself: long enough for any test, never left behind for good. */
 const IDLE = "setTimeout(() => {}, 60000)";
 
-const sessions = new Map<string, { cwd: string; cancelled: boolean; env?: Record<string, string> }>();
+const sessions = new Map<string, { cwd: string; cancelled: boolean; env?: Record<string, string>; meta?: unknown; mcp?: unknown }>();
 let nextId = 1;
 const pending = new Map<number, (result: any) => void>();
 
@@ -106,6 +112,20 @@ async function prompt(sessionId: string, text: string): Promise<string> {
       });
       say(sessionId, answer?.outcome?.outcome === "selected" && answer.outcome.optionId === "yes" ? "allowed " : "refused ");
       said = true;
+    } else if (verb === "ask-tool") {
+      const at = rest.lastIndexOf("}") + 1;
+      const extra = JSON.parse(rest.slice(0, at) || "{}");
+      const answer = await request("session/request_permission", {
+        sessionId,
+        ...extra,
+        toolCall: { toolCallId: `p${nextId++}`, title: rest.slice(at).trim() || "a tool", ...extra.toolCall },
+        options: [{ optionId: "always", name: "Always", kind: "allow_always" }, { optionId: "yes", name: "Allow", kind: "allow_once" }, { optionId: "no", name: "Reject", kind: "reject_once" }],
+      });
+      say(sessionId, answer?.outcome?.outcome === "selected" && answer.outcome.optionId !== "no" ? "allowed " : "refused ");
+      said = true;
+    } else if (verb === "mcp") {
+      say(sessionId, `${JSON.stringify(session.mcp ?? [])}\n`);
+      said = true;
     } else if (verb === "limit-once") {
       // The first time, answer the way an agent does when its subscription limit has run out.
       const marker = join(process.env.FAKE_AGENT_STATE ?? cwd, `limited-${rest}`);
@@ -157,6 +177,23 @@ async function prompt(sessionId: string, text: string): Promise<string> {
       const answer = (await res.json().catch(() => ({}))) as { text?: string; error?: string };
       say(sessionId, `[coord ${action}] ${answer.text ?? answer.error ?? res.status}\n`);
       said = true;
+    } else if (verb === "use") {
+      const [, tool = "", args = "{}"] = rest.match(/^(\S+)\s*(.*)$/) ?? [];
+      const env = session.env ?? {};
+      const res = await fetch(`http://127.0.0.1:${env.SWITCHYARD_PORT}/tools/call/${tool}`, {
+        method: "POST",
+        headers: { "x-switchyard-token": env.SWITCHYARD_TOKEN ?? "", "x-switchyard-scope": env.SWITCHYARD_SCOPE ?? "", "content-type": "application/json" },
+        body: JSON.stringify({ args: JSON.parse(args || "{}") }),
+      }).catch((err) => new Response(JSON.stringify({ error: String(err) }), { status: 599 }));
+      const answer = (await res.json().catch(() => ({}))) as { text?: string; error?: string };
+      say(sessionId, `[use ${tool}] ${answer.text ?? answer.error ?? res.status}\n`);
+      said = true;
+    } else if (verb === "env") {
+      say(sessionId, `${rest.split(/\s+/).filter(Boolean).map((name) => `${name}=${process.env[name] ?? "(unset)"}`).join("\n")}\n`);
+      said = true;
+    } else if (verb === "meta") {
+      say(sessionId, `${JSON.stringify(sessions.get(sessionId)?.meta ?? null)}\n`);
+      said = true;
     } else if (verb === "echo-prompt") {
       say(sessionId, `[prompt] ${text}\n`);
       said = true;
@@ -202,7 +239,7 @@ async function handle(message: any): Promise<void> {
       const sessionId = `fake-${process.pid}-${nextId++}`;
       // The environment Switchyard gives the worker's own MCP server, which the coord directive uses.
       const env = Object.fromEntries(((params.mcpServers?.[0]?.env ?? []) as { name: string; value: string }[]).map((pair) => [pair.name, pair.value]));
-      sessions.set(sessionId, { cwd: params.cwd, cancelled: false, env });
+      sessions.set(sessionId, { cwd: params.cwd, cancelled: false, env, meta: params._meta, mcp: params.mcpServers });
       // FAKE_AGENT_MODELS="id=Name,id2=Name 2" makes the session offer those models (for the model probe).
       const models = (process.env.FAKE_AGENT_MODELS ?? "").split(",").filter(Boolean).map((pair) => pair.split("="));
       if (!models.length) return void reply({ sessionId });
@@ -215,7 +252,7 @@ async function handle(message: any): Promise<void> {
       });
     }
     case "session/resume":
-      sessions.set(params.sessionId, { cwd: params.cwd, cancelled: false, env: Object.fromEntries(((params.mcpServers?.[0]?.env ?? []) as { name: string; value: string }[]).map((pair) => [pair.name, pair.value])) });
+      sessions.set(params.sessionId, { cwd: params.cwd, cancelled: false, env: Object.fromEntries(((params.mcpServers?.[0]?.env ?? []) as { name: string; value: string }[]).map((pair) => [pair.name, pair.value])), meta: params._meta, mcp: params.mcpServers });
       return void reply({});
     case "session/prompt": {
       const text = (params.prompt ?? []).map((part: any) => part.text ?? "").join("");

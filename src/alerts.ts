@@ -7,7 +7,7 @@ export interface Alert {
   id: number;
   at: number;
   /** What it is about; the app uses it to choose where a click leads. */
-  kind: "outside" | "collision" | "forecast" | "digest" | "stuck" | "voice" | "update" | "agent";
+  kind: "outside" | "collision" | "forecast" | "digest" | "stuck" | "voice" | "update" | "agent" | "report";
   title: string;
   body: string;
 }

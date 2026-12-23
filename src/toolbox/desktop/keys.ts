@@ -1,0 +1,49 @@
+// "ctrl+shift+s" as Windows' key codes.
+import { ToolError } from "../outputs";
+
+const NAMED: Record<string, number> = {
+  ctrl: 0x11, control: 0x11, shift: 0x10, alt: 0x12, win: 0x5b, windows: 0x5b, meta: 0x5b, cmd: 0x5b, super: 0x5b,
+  enter: 0x0d, return: 0x0d, tab: 0x09, escape: 0x1b, esc: 0x1b, space: 0x20, backspace: 0x08, delete: 0x2e, del: 0x2e, insert: 0x2d, ins: 0x2d,
+  up: 0x26, down: 0x28, left: 0x25, right: 0x27, arrowup: 0x26, arrowdown: 0x28, arrowleft: 0x25, arrowright: 0x27,
+  home: 0x24, end: 0x23, pageup: 0x21, pgup: 0x21, pagedown: 0x22, pgdn: 0x22, printscreen: 0x2c, pause: 0x13, menu: 0x5d, apps: 0x5d, capslock: 0x14,
+  plus: 0xbb, "=": 0xbb, minus: 0xbd, "-": 0xbd, ",": 0xbc, comma: 0xbc, ".": 0xbe, period: 0xbe, "/": 0xbf, "\\": 0xdc, ";": 0xba, "'": 0xde, "[": 0xdb, "]": 0xdd, "`": 0xc0,
+};
+const MODIFIERS = new Set([0x10, 0x11, 0x12, 0x5b]);
+
+function code(name: string): number | undefined {
+  const key = name.toLowerCase();
+  if (NAMED[key] !== undefined) return NAMED[key];
+  if (/^[a-z0-9]$/.test(key)) return key.toUpperCase().charCodeAt(0);
+  const f = /^f(\d{1,2})$/.exec(key);
+  if (f && Number(f[1]) >= 1 && Number(f[1]) <= 24) return 0x6f + Number(f[1]);
+  return undefined;
+}
+
+/** One shortcut as key codes, modifiers first. */
+export function chord(text: string): number[] {
+  const given = text.trim();
+  // "ctrl++" is ctrl and plus.
+  const parts = given === "+" ? ["plus"] : given.replace(/\+\+$/, "+plus").split("+").map((part) => part.trim());
+  const keys = parts.map((part) => {
+    const found = part ? code(part) : undefined;
+    if (found === undefined) throw new ToolError(`"${part || given}" is not a key. Keys look like enter, tab, esc, f5, a, ctrl+s, alt+f4, ctrl+shift+left. To type text use desktop_type.`);
+    return found;
+  });
+  const modifiers = keys.filter((key) => MODIFIERS.has(key));
+  const rest = keys.filter((key) => !MODIFIERS.has(key));
+  if (rest.length > 1) throw new ToolError(`"${given}" holds more than one key besides ctrl, shift, alt and win. Give several shortcuts as a list, pressed in order.`);
+  const has = (...codes: number[]) => codes.every((key) => keys.includes(key));
+  if (has(0x5b, 0x4c)) throw new ToolError("win+l would lock the user's computer.");
+  if (has(0x11, 0x12, 0x2e)) throw new ToolError("Windows lets no program press ctrl+alt+delete.");
+  if (has(0x11, 0x12, 0x10, 0x1b)) throw new ToolError("That is the user's shortcut for stopping all agents.");
+  return [...new Set([...modifiers, ...rest])];
+}
+
+export const chords = (keys: string | string[]): number[][] => {
+  const list = Array.isArray(keys) ? keys : [keys];
+  if (!list.length) throw new ToolError("Say which keys to press.");
+  return list.map(chord);
+};
+
+/** alt+f4: asking a window to close has a message of its own, which needs no keyboard. */
+export const isClose = (codes: number[]) => codes.length === 2 && codes[0] === 0x12 && codes[1] === 0x73;

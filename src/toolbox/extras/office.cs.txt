@@ -1,0 +1,647 @@
+// The part of the Office tools that talks to Excel, Word, Outlook and PowerPoint. Compiled at run
+// time by PowerShell's Add-Type (C# 5) and run in one hidden, long-lived process (see office.ts):
+// one JSON request per line on stdin, one JSON answer per line on stdout.
+//
+// It works with the program the user has open, and starts one only to open a file or for Outlook.
+// It never closes a document, never quits a program and never keeps hold of one between requests:
+// a reference left behind would keep Excel running, unseen, after the user closed it.
+// With own = true (the tests) it works in hidden programs it starts itself, and ends those.
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
+using System.Web.Script.Serialization;
+
+[ComImport, Guid("00000016-0000-0000-C000-000000000046"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+public interface SyIMessageFilter {
+  [PreserveSig] int HandleInComingCall(int type, IntPtr caller, int ticks, IntPtr info);
+  [PreserveSig] int RetryRejectedCall(IntPtr callee, int ticks, int rejectType);
+  [PreserveSig] int MessagePending(IntPtr callee, int ticks, int pendingType);
+}
+
+// An Office program refuses calls while a cell is being edited or a dialog is open. Most of that
+// is over in a moment, so a refused call is tried again for a few seconds before it fails.
+public class SyRetry : SyIMessageFilter {
+  [DllImport("ole32.dll")] static extern int CoRegisterMessageFilter(SyIMessageFilter filter, out SyIMessageFilter old);
+  public static void Register() { SyIMessageFilter old; CoRegisterMessageFilter(new SyRetry(), out old); }
+  public int HandleInComingCall(int type, IntPtr caller, int ticks, IntPtr info) { return 0; }
+  public int RetryRejectedCall(IntPtr callee, int ticks, int rejectType) { return ticks < 8000 ? 250 : -1; }
+  public int MessagePending(IntPtr callee, int ticks, int pendingType) { return 2; }
+}
+
+// A mistake the agent can fix, said in words it can act on.
+public class SyMistake : Exception { public SyMistake(string message) : base(message) {} }
+
+public static class SyOffice {
+  static bool own;
+  static readonly Dictionary<string, object> mine = new Dictionary<string, object>();
+  static readonly List<int> minePids = new List<int>();
+  static readonly JavaScriptSerializer json = new JavaScriptSerializer { MaxJsonLength = int.MaxValue, RecursionLimit = 50 };
+
+  public static void Run(TextReader input, bool ownPrograms) {
+    own = ownPrograms;
+    // Excel refuses calls from a thread whose language it has no files for.
+    Thread.CurrentThread.CurrentCulture = new CultureInfo("en-US");
+    SyRetry.Register();
+    var output = new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false)) { AutoFlush = true, NewLine = "\n" };
+    output.WriteLine("{\"ready\":true}");
+    string line;
+    while ((line = input.ReadLine()) != null) {
+      if (line.Trim().Length == 0) continue;
+      string answer = Handle(line);
+      GC.Collect(); GC.WaitForPendingFinalizers(); GC.Collect();
+      output.WriteLine(answer);
+    }
+    QuitOwn();
+  }
+
+  [MethodImpl(MethodImplOptions.NoInlining)]
+  static string Handle(string line) {
+    object id = null;
+    var answer = new Dictionary<string, object>();
+    try {
+      var q = (Dictionary<string, object>)json.DeserializeObject(line);
+      q.TryGetValue("id", out id);
+      answer["ok"] = true;
+      answer["result"] = Do(Str(q, "app"), Str(q, "action"), q);
+    } catch (Exception raw) {
+      Exception err = raw;
+      while (err is System.Reflection.TargetInvocationException && err.InnerException != null) err = err.InnerException;
+      var com = err as COMException;
+      string text = err.Message;
+      bool mistake = err is SyMistake;
+      if (com != null) {
+        uint code = (uint)com.ErrorCode;
+        if (code == 0x80010001 || code == 0x8001010A || code == 0x800AC472) { mistake = true; text = "The program is busy: a cell or a dialog is open in it. Ask the user to finish that, then try again."; }
+        else if (code == 0x800706BA || code == 0x80010108) { mistake = true; text = "The program was closed while it was being used. Try again."; }
+      }
+      answer["ok"] = false;
+      answer["error"] = text;
+      answer["mistake"] = mistake;
+      answer["where"] = mistake ? null : err.GetType().Name;
+    }
+    answer["id"] = id;
+    if (own) answer["started"] = minePids;
+    return json.Serialize(answer);
+  }
+
+  static object Do(string app, string action, Dictionary<string, object> q) {
+    if (own && action == "quit") { QuitOwn(); return true; }
+    switch (app) {
+      case "excel": return Excel(action, q);
+      case "word": return Word(action, q);
+      case "outlook": return Outlook(action, q);
+      case "powerpoint": return PowerPoint(action, q);
+    }
+    throw new SyMistake("Unknown program " + app + ".");
+  }
+
+  // ---- what was asked ----
+
+  static string Str(Dictionary<string, object> q, string name) { object v; return q.TryGetValue(name, out v) && v != null ? Convert.ToString(v, CultureInfo.InvariantCulture) : null; }
+  static bool Flag(Dictionary<string, object> q, string name) { object v; return q.TryGetValue(name, out v) && v is bool && (bool)v; }
+  static int Int(Dictionary<string, object> q, string name, int fallback) { object v; return q.TryGetValue(name, out v) && v != null ? Convert.ToInt32(v, CultureInfo.InvariantCulture) : fallback; }
+  static object[] List(Dictionary<string, object> q, string name) { object v; return q.TryGetValue(name, out v) && v is object[] ? (object[])v : new object[0]; }
+  static Dictionary<string, object> Row(params object[] pairs) {
+    var row = new Dictionary<string, object>();
+    for (int i = 0; i + 1 < pairs.Length; i += 2) row[(string)pairs[i]] = pairs[i + 1];
+    return row;
+  }
+  static string When(DateTime at) { return at.Year >= 4000 ? null : at.TimeOfDay == TimeSpan.Zero ? at.ToString("yyyy-MM-dd") : at.ToString("yyyy-MM-dd HH:mm"); }
+
+  // ---- the programs ----
+
+  static object Attach(string progId) {
+    try { return Marshal.GetActiveObject(progId); } catch (COMException) { return null; }
+  }
+
+  /** The user's running program; with `start`, a new one when none runs. */
+  static object App(string progId, bool start, out bool started) {
+    started = false;
+    object app;
+    if (own) {
+      if (mine.TryGetValue(progId, out app)) return app;
+      // These two only ever run once: a running one is the user's, and tests keep off it.
+      if ((progId == "PowerPoint.Application" || progId == "Outlook.Application") && Attach(progId) != null) throw new SyMistake("The user's own program is running.");
+      string process = progId == "Excel.Application" ? "excel" : progId == "Word.Application" ? "winword" : progId == "Outlook.Application" ? "outlook" : "powerpnt";
+      var before = new HashSet<int>();
+      foreach (var one in System.Diagnostics.Process.GetProcessesByName(process)) before.Add(one.Id);
+      app = Activator.CreateInstance(Type.GetTypeFromProgID(progId, true));
+      mine[progId] = app;
+      started = true;
+      foreach (var one in System.Diagnostics.Process.GetProcessesByName(process)) if (!before.Contains(one.Id)) minePids.Add(one.Id);
+      if (progId == "Excel.Application") { ((dynamic)app).DisplayAlerts = false; }
+      if (progId == "Word.Application") { ((dynamic)app).DisplayAlerts = 0; }
+      return app;
+    }
+    app = Attach(progId);
+    if (app != null || !start) return app;
+    app = Activator.CreateInstance(Type.GetTypeFromProgID(progId, true));
+    started = true;
+    return app;
+  }
+
+  static void QuitOwn() {
+    foreach (var entry in mine) {
+      try {
+        dynamic app = entry.Value;
+        if (entry.Key == "Word.Application") app.Quit(0); else app.Quit();
+        Marshal.FinalReleaseComObject(entry.Value);
+      } catch (Exception) { }
+    }
+    mine.Clear();
+    GC.Collect(); GC.WaitForPendingFinalizers();
+  }
+
+  /** One of the open documents, by name, name without its ending, or full path; the active one when none is named. */
+  static dynamic Pick(dynamic all, string wanted, Func<object> active, string kind) {
+    int count = all.Count;
+    if (count == 0) throw new SyMistake("No " + kind + " is open.");
+    if (string.IsNullOrEmpty(wanted)) {
+      object current = null;
+      try { current = active(); } catch (Exception) { }
+      if (current != null) return current;
+      if (count == 1) return all[1];
+      throw new SyMistake("Several " + kind + "s are open. Name one: " + Names(all) + ".");
+    }
+    string want = wanted.Replace('/', '\\').Trim();
+    foreach (dynamic one in all) if (string.Equals((string)one.FullName, want, StringComparison.OrdinalIgnoreCase)) return one;
+    foreach (dynamic one in all) {
+      string name = one.Name;
+      if (string.Equals(name, want, StringComparison.OrdinalIgnoreCase) || string.Equals(Path.GetFileNameWithoutExtension(name), want, StringComparison.OrdinalIgnoreCase)) return one;
+    }
+    throw new SyMistake("No open " + kind + " is called \"" + wanted + "\". Open now: " + Names(all) + ". Use open for a file that is not open yet.");
+  }
+
+  static string Names(dynamic all) {
+    var names = new List<string>();
+    foreach (dynamic one in all) names.Add((string)one.Name);
+    return names.Count == 0 ? "none" : string.Join(", ", names.ToArray());
+  }
+
+  /** The document with this path if it is open already. */
+  static dynamic Already(dynamic all, string path) {
+    foreach (dynamic one in all) if (string.Equals((string)one.FullName, path, StringComparison.OrdinalIgnoreCase)) return one;
+    return null;
+  }
+
+  // ---- Excel ----
+
+  static object Excel(string action, Dictionary<string, object> q) {
+    bool started;
+    dynamic app = App("Excel.Application", action == "open", out started);
+    if (app == null) { if (action == "list_open") return Row("running", false, "documents", new object[0]); throw new SyMistake("Excel is not running. Use open with the file's path first."); }
+    if (action == "open") {
+      string path = Str(q, "path");
+      if (started && !own) { app.Visible = true; app.UserControl = true; }
+      dynamic opened = path == null ? app.Workbooks.Add() : (Already(app.Workbooks, path) ?? app.Workbooks.Open(path));
+      return Row("name", (string)opened.Name, "path", (string)opened.FullName, "sheets", Sheets(opened), "started", started, "readOnly", (bool)opened.ReadOnly);
+    }
+    if (action == "list_open") {
+      string current = null;
+      try { current = app.ActiveWorkbook == null ? null : (string)app.ActiveWorkbook.FullName; } catch (Exception) { }
+      var books = new List<object>();
+      foreach (dynamic one in app.Workbooks) books.Add(Row("name", (string)one.Name, "path", (string)one.FullName, "saved", (bool)one.Saved, "readOnly", (bool)one.ReadOnly, "active", (string)one.FullName == current, "sheets", Sheets(one)));
+      return Row("running", true, "documents", books);
+    }
+    dynamic book = Pick(app.Workbooks, Str(q, "workbook"), (Func<object>)(() => app.ActiveWorkbook), "workbook");
+    string name = book.Name;
+    if (action == "recalc") { app.Calculate(); return Row("name", name); }
+    if (action == "save") return Save(book, Str(q, "path"), name, (Action<string>)(path => book.SaveAs(path, path.EndsWith(".xlsm", StringComparison.OrdinalIgnoreCase) ? 52 : 51)));
+    if (action == "close" && own) { book.Close(false); return true; }
+    if (action == "add_sheet") {
+      dynamic last = book.Sheets[(int)book.Sheets.Count];
+      dynamic added = book.Worksheets.Add(Type.Missing, last);
+      string title = Str(q, "sheet");
+      if (!string.IsNullOrEmpty(title)) {
+        try { added.Name = title; }
+        catch (Exception) {
+          // Not left behind under another name: the sheet was asked for by this one.
+          bool alerts = app.DisplayAlerts; app.DisplayAlerts = false;
+          try { added.Delete(); } finally { app.DisplayAlerts = alerts; }
+          throw new SyMistake("A sheet cannot be called \"" + title + "\": the name is taken, longer than 31 characters, or holds one of : \\ / ? * [ ].");
+        }
+      }
+      return Row("name", name, "sheet", (string)added.Name);
+    }
+    dynamic sheet = Sheet(book, Str(q, "sheet"));
+    if (action == "read_range") {
+      dynamic range = Str(q, "range") == null ? sheet.UsedRange : Range(sheet, Str(q, "range"));
+      if ((int)range.Areas.Count > 1) throw new SyMistake("Give one block of cells, not several.");
+      long rows = range.Rows.Count, cols = range.Columns.Count, total = rows, wide = cols;
+      // Whole columns ("A:C") reach a million rows down; only what is filled is of interest.
+      if (rows * cols > 100000) {
+        dynamic filled = app.Intersect(range, sheet.UsedRange);
+        if (filled == null) return Row("name", name, "sheet", (string)sheet.Name, "range", (string)range.Address(false, false), "rows", new object[0], "totalRows", 0, "totalColumns", 0);
+        range = filled; rows = total = range.Rows.Count; cols = wide = range.Columns.Count;
+      }
+      int max = Int(q, "maxCells", 5000);
+      if (cols > max) cols = max;
+      if (rows * cols > max) rows = Math.Max(1, max / cols);
+      if (rows != total || cols != wide) range = range.Resize[(int)rows, (int)cols];
+      object values = Flag(q, "formulas") ? (object)range.Formula : (object)range.Value;
+      return Row("name", name, "sheet", (string)sheet.Name, "range", (string)range.Address(false, false), "rows", Cells(values), "totalRows", total, "totalColumns", wide);
+    }
+    if (action == "write_range") {
+      object[] rowsIn = List(q, "values");
+      int height = rowsIn.Length, width = 0;
+      foreach (object r in rowsIn) width = Math.Max(width, ((object[])r).Length);
+      if (height == 0 || width == 0) throw new SyMistake("Give the values as rows, for example [[\"Name\",\"Total\"],[\"Ana\",12]].");
+      dynamic target = Range(sheet, Str(q, "range") ?? "A1");
+      if (height == 1 && width == 1) target.Value2 = Cell(((object[])rowsIn[0])[0]);
+      else {
+        int targetRows = target.Rows.Count, targetColumns = target.Columns.Count;
+        if ((targetRows != 1 || targetColumns != 1) && (targetRows != height || targetColumns != width)) throw new SyMistake("The values are " + height + " rows by " + width + " columns, but " + (string)target.Address(false, false) + " is " + targetRows + " by " + targetColumns + ". Give only the first cell, or a range of the same size.");
+        var grid = new object[height, width];
+        for (int r = 0; r < height; r++) { var from = (object[])rowsIn[r]; for (int c = 0; c < from.Length; c++) grid[r, c] = Cell(from[c]); }
+        target = target.Resize[height, width];
+        target.Value2 = grid;
+      }
+      return Row("name", name, "sheet", (string)sheet.Name, "range", (string)target.Address(false, false), "cells", (long)target.Cells.CountLarge);
+    }
+    throw new SyMistake("Unknown action " + action + ".");
+  }
+
+  static List<object> Sheets(dynamic book) {
+    var sheets = new List<object>();
+    foreach (dynamic sheet in book.Worksheets) {
+      string used = "";
+      try { used = (string)sheet.UsedRange.Address(false, false); } catch (Exception) { }
+      sheets.Add(Row("name", (string)sheet.Name, "used", used, "hidden", (int)sheet.Visible != -1));
+    }
+    return sheets;
+  }
+
+  static dynamic Sheet(dynamic book, string wanted) {
+    if (string.IsNullOrEmpty(wanted)) {
+      dynamic active = book.ActiveSheet;
+      try { object probe = active.UsedRange; return active; } catch (Exception) { return book.Worksheets[1]; } // a chart is in front
+    }
+    foreach (dynamic sheet in book.Worksheets) if (string.Equals((string)sheet.Name, wanted, StringComparison.OrdinalIgnoreCase)) return sheet;
+    throw new SyMistake("There is no sheet \"" + wanted + "\" in " + (string)book.Name + ". It has: " + Names(book.Worksheets) + ".");
+  }
+
+  static dynamic Range(dynamic sheet, string address) {
+    try { return sheet.Range[address]; } catch (COMException err) {
+      if ((uint)err.ErrorCode == 0x800A03EC) throw new SyMistake("\"" + address + "\" is not a range on the sheet " + (string)sheet.Name + ". Write it as B2 or A1:D20, or the name of a range.");
+      throw;
+    }
+  }
+
+  static object Cell(object value) {
+    if (value is int || value is long || value is decimal) return Convert.ToDouble(value, CultureInfo.InvariantCulture);
+    if (value is Dictionary<string, object> || value is object[]) throw new SyMistake("Each cell takes one value: a text, a number, true or false, or null for empty.");
+    return value;
+  }
+
+  static object Shown(object value) {
+    if (value is DateTime) return When((DateTime)value);
+    if (value is decimal) return Convert.ToDouble(value, CultureInfo.InvariantCulture);
+    if (value is int) {
+      // Numbers in cells are always doubles; a whole number is one of Excel's errors.
+      switch ((int)value & 0xFFFF) { case 2000: return "#NULL!"; case 2007: return "#DIV/0!"; case 2015: return "#VALUE!"; case 2023: return "#REF!"; case 2029: return "#NAME?"; case 2036: return "#NUM!"; case 2042: return "#N/A"; }
+      return "#ERROR";
+    }
+    return value;
+  }
+
+  static List<object> Cells(object values) {
+    var rows = new List<object>();
+    var grid = values as Array;
+    if (grid == null || grid.Rank != 2) { rows.Add(new List<object> { Shown(values) }); return rows; }
+    for (int r = grid.GetLowerBound(0); r <= grid.GetUpperBound(0); r++) {
+      var row = new List<object>();
+      for (int c = grid.GetLowerBound(1); c <= grid.GetUpperBound(1); c++) row.Add(Shown(grid.GetValue(r, c)));
+      rows.Add(row);
+    }
+    return rows;
+  }
+
+  /** Saves in place. A document that was never saved has no place yet, so it needs a path; one that has is not moved. */
+  static object Save(dynamic doc, string path, string name, Action<string> saveAs) {
+    bool placed = !string.IsNullOrEmpty((string)doc.Path);
+    if (placed && path != null && !string.Equals((string)doc.FullName, path, StringComparison.OrdinalIgnoreCase)) throw new SyMistake(name + " is already kept at " + (string)doc.FullName + ". Save it there (leave path out); its file is not moved.");
+    if (!placed) {
+      if (path == null) throw new SyMistake(name + " was never saved. Say where with path.");
+      if (File.Exists(path)) throw new SyMistake("There is already a file at " + path + ". Choose another name.");
+      saveAs(path);
+    } else {
+      if ((bool)doc.ReadOnly) throw new SyMistake(name + " is open read-only, so it cannot be saved.");
+      doc.Save();
+    }
+    return Row("name", (string)doc.Name, "path", (string)doc.FullName);
+  }
+
+  // ---- Word ----
+
+  static object Word(string action, Dictionary<string, object> q) {
+    bool started;
+    dynamic app = App("Word.Application", action == "open", out started);
+    if (app == null) { if (action == "list_open") return Row("running", false, "documents", new object[0]); throw new SyMistake("Word is not running. Use open with the file's path first."); }
+    if (action == "open") {
+      string path = Str(q, "path");
+      if (started && !own) app.Visible = true;
+      dynamic opened = path == null ? app.Documents.Add() : (Already(app.Documents, path) ?? app.Documents.Open(path));
+      return Row("name", (string)opened.Name, "path", (string)opened.FullName, "started", started, "readOnly", (bool)opened.ReadOnly);
+    }
+    if (action == "list_open") {
+      string current = null;
+      try { if ((int)app.Documents.Count > 0) current = (string)app.ActiveDocument.FullName; } catch (Exception) { }
+      var docs = new List<object>();
+      foreach (dynamic one in app.Documents) docs.Add(Row("name", (string)one.Name, "path", (string)one.FullName, "saved", (bool)one.Saved, "readOnly", (bool)one.ReadOnly, "active", (string)one.FullName == current, "words", (int)one.ComputeStatistics(0)));
+      return Row("running", true, "documents", docs);
+    }
+    dynamic doc = Pick(app.Documents, Str(q, "document"), (Func<object>)(() => app.ActiveDocument), "document");
+    string name = doc.Name;
+    if (action == "close" && own) { doc.Close(0); return true; }
+    if (action == "read") return Row("name", name, "text", Lines((string)doc.Content.Text), "trackChanges", (bool)doc.TrackRevisions);
+    if (action == "save") return Save(doc, Str(q, "path"), name, (Action<string>)(path => doc.SaveAs2(path, 16)));
+    if (action == "export_pdf") { doc.ExportAsFixedFormat(Str(q, "path"), 17); return Row("name", name); }
+    if (action == "replace" || action == "insert") {
+      // One step in the user's undo list, whatever it took.
+      dynamic undo = app.UndoRecord;
+      undo.StartCustomRecord("Switchyard");
+      try { return action == "replace" ? Replace(doc, name, q) : Insert(app, doc, name, q); } finally { undo.EndCustomRecord(); }
+    }
+    throw new SyMistake("Unknown action " + action + ".");
+  }
+
+  static string Lines(string text) { return text.Replace("\r\a", "\t").Replace("\a", "\t").Replace('\r', '\n').Replace('\v', '\n').Replace('\f', '\n').TrimEnd('\n'); }
+
+  /** Sets a range to look for a text exactly as written, onwards from where it starts. */
+  static dynamic Find(dynamic range, string text, bool matchCase) {
+    string escaped = text.Replace("^", "^^").Replace("\r\n", "^p").Replace("\n", "^p");
+    if (escaped.Length > 255) throw new SyMistake("Word can look for at most 255 characters. Use a shorter part of the text.");
+    dynamic find = range.Find;
+    find.ClearFormatting();
+    find.Text = escaped; find.Forward = true; find.Wrap = 0; find.Format = false; find.MatchCase = matchCase; find.MatchWholeWord = false; find.MatchWildcards = false; find.MatchSoundsLike = false; find.MatchAllWordForms = false;
+    return find;
+  }
+
+  static object Replace(dynamic doc, string name, Dictionary<string, object> q) {
+    string find = Str(q, "find"), with = (Str(q, "text") ?? "").Replace("\r\n", "\r").Replace('\n', '\r');
+    if (string.IsNullOrEmpty(find)) throw new SyMistake("Say which text to replace (find).");
+    dynamic range = doc.Content;
+    dynamic search = Find(range, find, Flag(q, "matchCase"));
+    bool all = !Flag(q, "first");
+    int count = 0;
+    while (count < 5000 && (bool)search.Execute()) {
+      if (with.Length == 0) range.Delete(); else range.Text = with;
+      count++;
+      if (!all) break;
+      range.Collapse(0);
+    }
+    return Row("name", name, "count", count);
+  }
+
+  static object Insert(dynamic app, dynamic doc, string name, Dictionary<string, object> q) {
+    string text = (Str(q, "text") ?? "").Replace("\r\n", "\r").Replace('\n', '\r'), at = Str(q, "at") ?? "end", after = Str(q, "after"), style = Str(q, "style");
+    if (text.Length == 0) throw new SyMistake("Write the text to insert.");
+    object styled = null;
+    if (style != null) {
+      try { styled = doc.Styles[BuiltIn(style)]; } catch (COMException) { throw new SyMistake(name + " has no style called \"" + style + "\". Nothing was inserted."); }
+    }
+    dynamic range;
+    if (after != null) {
+      range = doc.Content;
+      if (!(bool)Find(range, after, false).Execute()) throw new SyMistake("\"" + after + "\" is not in " + name + ".");
+      range.Collapse(0);
+    } else if (at == "cursor") { range = doc.ActiveWindow.Selection.Range; range.Collapse(0); }
+    else if (at == "start") range = doc.Range(0, 0);
+    else {
+      // On a line of its own when the last line holds something.
+      range = doc.Content;
+      if (((string)doc.Paragraphs[(int)doc.Paragraphs.Count].Range.Text).Trim('\r', '\n').Length > 0) range.InsertParagraphAfter();
+      range = doc.Content; range.Collapse(0);
+    }
+    range.InsertAfter(text);
+    if (styled != null) range.Style = styled;
+    return Row("name", name, "characters", text.Length);
+  }
+
+  /** Word's own styles have other names in other languages; by number they are the same everywhere. */
+  static object BuiltIn(string style) {
+    string name = style.Trim().ToLowerInvariant();
+    if (name.Length == 9 && name.StartsWith("heading ") && name[8] >= '1' && name[8] <= '9') return -1 - (name[8] - '0');
+    switch (name) { case "normal": return -1; case "title": return -63; case "subtitle": return -75; case "list bullet": return -49; case "list number": return -50; }
+    return style;
+  }
+
+  // ---- PowerPoint ----
+
+  static object PowerPoint(string action, Dictionary<string, object> q) {
+    bool started;
+    dynamic app = App("PowerPoint.Application", false, out started);
+    if (app == null) { if (action == "list_open") return Row("running", false, "documents", new object[0]); throw new SyMistake("PowerPoint is not running. Open the presentation for the user first (open_for_user)."); }
+    if (action == "open" && own) { dynamic opened = app.Presentations.Open(Str(q, "path"), -1, 0, 0); return Row("name", (string)opened.Name, "path", (string)opened.FullName); }
+    if (action == "list_open") {
+      string current = null;
+      try { current = (string)app.ActivePresentation.FullName; } catch (Exception) { }
+      var shows = new List<object>();
+      foreach (dynamic one in app.Presentations) shows.Add(Row("name", (string)one.Name, "path", (string)one.FullName, "saved", (int)one.Saved != 0, "readOnly", (int)one.ReadOnly != 0, "active", (string)one.FullName == current, "slides", (int)one.Slides.Count));
+      return Row("running", true, "documents", shows);
+    }
+    dynamic show = Pick(app.Presentations, Str(q, "presentation"), (Func<object>)(() => app.ActivePresentation), "presentation");
+    string name = show.Name;
+    if (action == "close" && own) { show.Close(); return true; }
+    if (action == "export_pdf") { show.SaveCopyAs(Str(q, "path"), 32); return Row("name", name); }
+    if (action == "read") {
+      var slides = new List<object>();
+      foreach (dynamic slide in show.Slides) {
+        var texts = new List<object>();
+        foreach (dynamic shape in slide.Shapes) ShapeText(shape, texts);
+        string notes = "";
+        try { foreach (dynamic shape in slide.NotesPage.Shapes) if ((int)shape.Type == 14 && (int)shape.PlaceholderFormat.Type == 2) notes = Lines((string)shape.TextFrame.TextRange.Text); } catch (Exception) { }
+        slides.Add(Row("number", (int)slide.SlideIndex, "texts", texts, "notes", notes, "hidden", (int)slide.SlideShowTransition.Hidden != 0));
+      }
+      return Row("name", name, "slides", slides);
+    }
+    throw new SyMistake("Unknown action " + action + ".");
+  }
+
+  static void ShapeText(dynamic shape, List<object> texts) {
+    if ((int)shape.Type == 6) { foreach (dynamic part in shape.GroupItems) ShapeText(part, texts); return; }
+    if ((int)shape.HasTable != 0) {
+      foreach (dynamic row in shape.Table.Rows) {
+        var cells = new List<string>();
+        foreach (dynamic cell in row.Cells) cells.Add(Lines((string)cell.Shape.TextFrame.TextRange.Text));
+        texts.Add(string.Join(" | ", cells.ToArray()));
+      }
+      return;
+    }
+    if ((int)shape.HasTextFrame == 0) return;
+    string text = Lines((string)shape.TextFrame.TextRange.Text);
+    if (text.Trim().Length > 0) texts.Add(text);
+  }
+
+  // ---- Outlook ----
+
+  static object Outlook(string action, Dictionary<string, object> q) {
+    bool started;
+    dynamic app = App("Outlook.Application", true, out started);
+    dynamic session = app.GetNamespace("MAPI");
+    switch (action) {
+      case "list_folders": {
+        var folders = new List<object>();
+        foreach (dynamic store in session.Folders) Folders(store, (string)store.Name, 0, folders);
+        return Row("folders", folders);
+      }
+      case "search": {
+        dynamic folder = Folder(session, Str(q, "folder"));
+        var tests = new List<string>();
+        string words = Str(q, "query"), from = Str(q, "from");
+        if (!string.IsNullOrEmpty(words)) { string w = Quote(words); tests.Add("(\"urn:schemas:httpmail:subject\" LIKE '%" + w + "%' OR \"urn:schemas:httpmail:textdescription\" LIKE '%" + w + "%' OR \"urn:schemas:httpmail:fromname\" LIKE '%" + w + "%')"); }
+        if (!string.IsNullOrEmpty(from)) { string w = Quote(from); tests.Add("(\"urn:schemas:httpmail:fromname\" LIKE '%" + w + "%' OR \"urn:schemas:httpmail:fromemail\" LIKE '%" + w + "%')"); }
+        if (Flag(q, "unread")) tests.Add("\"urn:schemas:httpmail:read\" = 0");
+        dynamic items = folder.Items;
+        if (tests.Count > 0) items = items.Restrict("@SQL=" + string.Join(" AND ", tests.ToArray()));
+        items.Sort("[ReceivedTime]", true);
+        int max = Int(q, "max", 20), days = Int(q, "days", 0);
+        DateTime oldest = days > 0 ? DateTime.Now.AddDays(-days) : DateTime.MinValue;
+        var found = new List<object>();
+        bool more = false;
+        for (dynamic item = items.GetFirst(); item != null; item = items.GetNext()) {
+          if ((int)item.Class != 43) continue; // a meeting request, a delivery report
+          DateTime at = item.ReceivedTime;
+          if (at < oldest) break;
+          if (found.Count >= max) { more = true; break; }
+          string body = (string)item.Body ?? "";
+          found.Add(Row("entry", (string)item.EntryID, "store", (string)folder.StoreID, "from", Sender(item), "subject", (string)item.Subject, "at", When(at), "unread", (bool)item.UnRead, "attachments", (int)item.Attachments.Count, "start", body.Substring(0, Math.Min(body.Length, 400))));
+        }
+        return Row("folder", (string)folder.FolderPath, "mails", found, "more", more);
+      }
+      case "read": {
+        dynamic mail = Item(session, q);
+        var files = new List<object>();
+        foreach (dynamic file in mail.Attachments) files.Add((string)file.FileName);
+        return Row("from", Sender(mail), "to", (string)mail.To, "cc", (string)mail.CC, "subject", (string)mail.Subject, "at", When((DateTime)mail.ReceivedTime), "body", ((string)mail.Body ?? "").Replace("\r\n", "\n"), "files", files);
+      }
+      case "draft":
+      case "send": {
+        dynamic mail;
+        bool sending = action == "send";
+        if (sending && Str(q, "entry") != null) {
+          mail = Item(session, q);
+          if ((bool)mail.Sent) throw new SyMistake("That mail is not a draft; it was sent already.");
+        } else {
+          if (Str(q, "replyEntry") != null) {
+            dynamic original = session.GetItemFromID(Str(q, "replyEntry"), Str(q, "replyStore"));
+            mail = Flag(q, "replyAll") ? original.ReplyAll() : original.Reply();
+            mail.Body = Str(q, "body") + "\r\n" + (string)mail.Body;
+          } else { mail = app.CreateItem(0); mail.Body = Str(q, "body") ?? ""; }
+          if (Str(q, "to") != null) mail.To = Str(q, "to");
+          if (Str(q, "cc") != null) mail.CC = Str(q, "cc");
+          if (Str(q, "subject") != null) mail.Subject = Str(q, "subject");
+          foreach (object file in List(q, "files")) mail.Attachments.Add((string)file);
+        }
+        if (!sending) {
+          mail.Save();
+          if (Flag(q, "show")) mail.Display(false);
+          return Row("entry", (string)mail.EntryID, "store", (string)mail.Parent.StoreID, "to", (string)mail.To, "subject", (string)mail.Subject);
+        }
+        if ((int)mail.Recipients.Count == 0) throw new SyMistake("Say who the mail goes to.");
+        if (!(bool)mail.Recipients.ResolveAll()) {
+          var unknown = new List<string>();
+          foreach (dynamic one in mail.Recipients) if (!(bool)one.Resolved) unknown.Add((string)one.Name);
+          throw new SyMistake("Outlook does not know these recipients: " + string.Join(", ", unknown.ToArray()) + ". Use full addresses. Nothing was sent.");
+        }
+        string to = mail.To, about = mail.Subject;
+        dynamic outbox = session.GetDefaultFolder(4);
+        mail.Send();
+        // Without a window of its own Outlook ends when it is let go of, so the mail is seen out first.
+        bool left = false;
+        try { session.SendAndReceive(false); } catch (Exception) { }
+        for (int i = 0; i < 40 && !left; i++) { left = (int)outbox.Items.Count == 0; if (!left) Thread.Sleep(500); }
+        return Row("to", to, "subject", about, "left", left);
+      }
+      case "calendar_list": {
+        dynamic items = session.GetDefaultFolder(9).Items;
+        items.Sort("[Start]");
+        items.IncludeRecurrences = true;
+        DateTime start = Date(Str(q, "start"), DateTime.Today), end = Date(Str(q, "end"), start.AddDays(7));
+        items = items.Restrict("[Start] < '" + end.ToString("yyyy-MM-dd HH:mm") + "' AND [End] > '" + start.ToString("yyyy-MM-dd HH:mm") + "'");
+        var events = new List<object>();
+        int max = Int(q, "max", 50);
+        // With repeating entries the list has no known length: it is walked until it ends or is long enough.
+        for (dynamic item = items.GetFirst(); item != null && events.Count < max; item = items.GetNext())
+          events.Add(Row("subject", (string)item.Subject, "start", When((DateTime)item.Start), "end", When((DateTime)item.End), "allDay", (bool)item.AllDayEvent, "where", (string)item.Location, "organizer", (string)item.Organizer, "repeats", (bool)item.IsRecurring));
+        return Row("from", When(start), "to", When(end), "events", events);
+      }
+      case "calendar_create": {
+        if (string.IsNullOrEmpty(Str(q, "subject")) || Str(q, "start") == null) throw new SyMistake("An entry needs a subject and a start.");
+        dynamic item = app.CreateItem(1);
+        DateTime start = Date(Str(q, "start"), DateTime.Now);
+        item.Subject = Str(q, "subject");
+        bool allDay = Str(q, "start").Trim().Length <= 10 && Str(q, "end") == null;
+        item.AllDayEvent = allDay;
+        item.Start = start;
+        item.End = allDay ? start.AddDays(1) : Date(Str(q, "end"), start.AddHours(1));
+        if ((DateTime)item.End < start) throw new SyMistake("The end is before the start.");
+        if (Str(q, "location") != null) item.Location = Str(q, "location");
+        if (Str(q, "body") != null) item.Body = Str(q, "body");
+        object[] people = List(q, "attendees");
+        if (people.Length == 0) item.Save();
+        else {
+          item.MeetingStatus = 1;
+          foreach (object one in people) item.Recipients.Add((string)one);
+          if (!(bool)item.Recipients.ResolveAll()) throw new SyMistake("Outlook does not know all the people invited. Use full addresses. Nothing was created.");
+          item.Send();
+          try { session.SendAndReceive(false); } catch (Exception) { }
+        }
+        return Row("subject", Str(q, "subject"), "start", When(start), "invited", people.Length);
+      }
+      case "delete_draft": {
+        if (!own) break;
+        dynamic draft = Item(session, q);
+        if ((bool)draft.Sent) throw new SyMistake("Not a draft.");
+        // Moved to Deleted Items first, then deleted from there: gone, not just out of sight.
+        dynamic moved = draft.Move(session.GetDefaultFolder(3));
+        moved.Delete();
+        return true;
+      }
+    }
+    throw new SyMistake("Unknown action " + action + ".");
+  }
+
+  static string Quote(string text) { return text.Replace("'", "''"); }
+  static dynamic Item(dynamic session, Dictionary<string, object> q) {
+    try { return session.GetItemFromID(Str(q, "entry"), Str(q, "store")); } catch (COMException) { throw new SyMistake("That mail is no longer where it was. Search for it again."); }
+  }
+  static string Sender(dynamic mail) {
+    string name = mail.SenderName, address = mail.SenderEmailAddress;
+    return string.IsNullOrEmpty(address) || address.StartsWith("/") || address == name ? name : name + " <" + address + ">";
+  }
+  static DateTime Date(string text, DateTime fallback) {
+    if (string.IsNullOrEmpty(text)) return fallback;
+    DateTime at;
+    if (DateTime.TryParse(text, CultureInfo.InvariantCulture, DateTimeStyles.AssumeLocal, out at)) return at;
+    throw new SyMistake("\"" + text + "\" is not a date. Write it as 2026-12-24 or 2026-12-24T15:30.");
+  }
+  static void Folders(dynamic folder, string path, int depth, List<object> into) {
+    foreach (dynamic one in folder.Folders) {
+      if (into.Count >= 300) return;
+      string here = path + "\\" + (string)one.Name;
+      bool mail = (int)one.DefaultItemType == 0;
+      if (mail) into.Add(Row("path", here, "items", (int)one.Items.Count, "unread", (int)one.UnReadItemCount));
+      if (depth < 4) Folders(one, here, depth + 1, into);
+    }
+  }
+  static dynamic Folder(dynamic session, string wanted) {
+    if (string.IsNullOrEmpty(wanted) || wanted.Equals("inbox", StringComparison.OrdinalIgnoreCase)) return session.GetDefaultFolder(6);
+    if (wanted.Equals("sent", StringComparison.OrdinalIgnoreCase)) return session.GetDefaultFolder(5);
+    if (wanted.Equals("drafts", StringComparison.OrdinalIgnoreCase)) return session.GetDefaultFolder(16);
+    dynamic at = null;
+    foreach (string part in wanted.Split(new[] { '\\', '/' }, StringSplitOptions.RemoveEmptyEntries)) {
+      dynamic next = null;
+      foreach (dynamic one in at == null ? session.Folders : at.Folders) if (string.Equals((string)one.Name, part, StringComparison.OrdinalIgnoreCase)) { next = one; break; }
+      if (next == null) throw new SyMistake("There is no folder \"" + wanted + "\". list_folders shows them all.");
+      at = next;
+    }
+    return at;
+  }
+}

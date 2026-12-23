@@ -47,6 +47,10 @@ Browser:
 | `browser_dialog` | How alerts, confirms and prompts are answered (accepted by default, and reported) |
 | `browser_a11y` | An accessibility check with axe-core, most serious first |
 | `browser_record` | Record a flow as a strip of frames, one per step |
+| `browser_script` | Keep a flow as a named script, run it again with other values, write it out as a Playwright test |
+| `browser_downloads` | What the browser downloads: progress, waiting until one is complete, a copy into the project |
+| `browser_handoff` | Put a page in front of the user (login, second factor, captcha, payment) and go on when they are done |
+| `browser_attach`, `browser_detach` | Work in the user's own signed-in browser, and leave it again |
 
 Toolbox:
 
@@ -103,6 +107,108 @@ browser_screenshot { "viewports": ["desktop", "phone"], "schemes": ["light", "da
 A site that needs a sign-in you want kept between tasks: `browser_open { "url": "...", "profile": "shop-admin" }`
 uses a named profile, kept in `~/.switchyard/browser/profiles/`. Without `profile`, a browser
 starts clean and is forgotten when its task or session ends.
+
+## Handing a page to the user
+
+`browser_handoff { "reason": "Sign in to GitHub, with the code from your phone" }` asks the user in the
+app and by notification, with **Done** and **Cancel**, and opens a real browser window at the page.
+The agent's browser has no window and cannot get one while it runs, so this is a second browser on a
+throwaway profile that starts with the agent's cookies and the page's own storage. When the user presses
+Done, or closes the window, the cookies and storage are carried back and the agent's tab opens where
+the user ended. The call waits (`wait_seconds`, default 50); after that it returns an id to wait on
+again. Until the user is done the agent cannot act on that tab.
+
+A site that keeps its sign-in in IndexedDB (some Firebase apps) is not carried over; use
+`browser_attach` for those. Closing the window within a second of signing in may lose the last step:
+Done never does.
+
+## The user's own browser
+
+`browser_attach` lets an agent work in the Edge or Chrome you use, signed in as you are. It is off
+until you connect the browser, once:
+
+1. Run `switchyard tools browser` (or `switchyard tools browser edge`, which also opens the browser and
+   the folder). It prints the steps and your pairing code.
+2. Open `edge://extensions` or `chrome://extensions`, turn on Developer mode, press **Load unpacked** and
+   choose the folder it printed (`~/.switchyard/browser/extension`). A browser opens that page only when
+   you type or paste its address yourself.
+3. Press the Switchyard button in the toolbar, paste the code, press **Pair**.
+
+After an update of Switchyard that changes the extension, press its reload button on that page.
+
+What an agent gets there:
+
+- **Tabs it opens itself**, in a tab group with its name ("Claude", "Codex") and a colour, and tabs
+  those pages open when it clicks. It does not take you away from the tab you are in.
+- **Tabs you share**: press the Switchyard button on the page and choose the agent. Nothing else is
+  ever listed, read or touched; the extension itself refuses, whatever it is asked.
+- Not your cookies, your other tabs, history, files on disk, or browser settings. A page it works in
+  is signed in as you, though, so it can read and do there what you can.
+- Questions a page asks (confirm, prompt) wait for a deliberate answer in your browser; in an agent's
+  own browser they are accepted.
+
+The browser shows its "is debugging this browser" bar all the while. Pressing **Cancel** on it, or
+**Stop all agents** in the popup, takes every tab back and keeps agents out until you press **Let agents
+in again**. When a task ends your browser is given back at once and its tabs stay open for you.
+
+A browser runs tabs nobody sees at the lowest priority. When the computer is so busy that the agent's
+tab gets no turn, its group is moved to a window of its own, without the focus. A tab you shared is
+never moved, so bring it to the front if it does not answer.
+
+There, downloads go to your Downloads folder and are not followed by `browser_downloads`; pages are
+web addresses only, no files; and `browser_record` sees frames only while the tab is in view.
+
+How the connection is kept to Switchyard: the extension connects to 127.0.0.1 only. A web page cannot
+connect (its address is refused), and both sides prove that they know the pairing code without sending
+it. `switchyard tools browser new-code` ends every pairing.
+
+## Scripts
+
+Every action that works is remembered with its element named by role and text. `browser_script` turns
+them into something to keep:
+
+```
+browser_script { "action": "save", "name": "sign-in", "params": { "email": "a@b.c" } }
+browser_script { "action": "run", "name": "sign-in", "params": { "email": "x@y.z", "password": "…" } }
+browser_script { "action": "export", "name": "sign-in", "save_to": "tests/sign-in.spec.ts" }
+```
+
+A run stops at the first step that fails, says why and shows the page; `from_step` goes on from there. A
+password typed into a password field is never written down: it becomes a parameter. Scripts belong to
+the project (`~/.switchyard/tools/scripts/<project>/`), so every agent working on it has them.
+An exported test is written from the names and has not been run.
+
+## Watching, and taking over
+
+For the desktop app, with the daemon's own token (a worker's is refused):
+
+| Request | What it does |
+| --- | --- |
+| `GET /tools/browser/stream?key=&tab=` | Server-sent events: `frame` `{ data (JPEG, base64), width, height }`, `page` `{ tab, url, title, width, height, user, handoff, lastAction }`, `end`. Without `tab` it follows the agent |
+| `POST /tools/browser/input` | `{ key, tab?, type, … }`: `click` (`x`, `y`, `button`, `double`), `down`, `move`, `up`, `wheel` (`dx`, `dy`), `key` (`keys`: "Control+A"), `text`, `take`, `release` |
+| `GET /tools/browser/extension` | The extension's folder, the pairing code, connected browsers, the steps. `POST` with `action: "new_code"` makes a new code |
+| `POST /tools/browser/extension/open` | Opens the browser (`browser`: edge or chrome) and the folder; answers with the address to paste |
+| `GET /tools/view` | `browsers` (with `where`: own or user) and `browserExtras`: `connected`, `attached`, `handoffs`, `downloads` |
+
+`x` and `y` are in the page's own pixels: the frame's `width` and `height`, not the picture's size. While
+the user clicks or types in a tab, and for four seconds after, the agent's actions on it wait and it is
+told so; `take` holds the tab for two minutes, `release` lets go. A handoff is answered like any question:
+`POST /tools/asks/answer { id, answer: "Done" }`.
+
+## Values an agent may use and not see
+
+Secrets are typed by the secrets broker's `secret_fill` (`docs/tools-secrets.md`), through
+`box.browser.fillSecret`, which checks the page's site and sets the value in one step inside the page.
+The browser adds to it:
+
+- it waits while the user is using the tab, and refuses while the tab is with the user or agents are stopped;
+- `hideValue(caller, value)`: from then on the value is taken out of what that caller's browser answers and
+  of the text files it writes (response bodies, long `browser_eval` results, reports), the app's view and
+  saved scripts. The toolbox's redactor already cleans every answer; the files are what this adds;
+- a saved script keeps the field, not the value. Run again, it stops at that step and says to use
+  `secret_fill`, then go on with `from_step`.
+
+An agent that runs JavaScript in the page can still transform a value and read that; the page has it.
 
 ## From Playwright's tools to these
 

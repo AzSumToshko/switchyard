@@ -94,6 +94,19 @@ export async function runMcp(): Promise<void> {
     }
   };
 
+  // ---- policy (src/policygate.ts): each tool asks the daemon first whether the user lets it be used ----
+  const register = server.registerTool.bind(server) as (name: string, config: object, run: (args: any, extra: any) => unknown) => unknown;
+  (server as { registerTool: unknown }).registerTool = (name: string, config: object, run: (args: any, extra: any) => unknown) =>
+    register(name, config, async (args, extra) => {
+      const meta = extra?._meta ?? {};
+      const session = [process.env.SWITCHYARD_SESSION, process.env.CLAUDE_CODE_SESSION_ID, meta.sessionId, meta.threadId].find((id) => typeof id === "string" && id) ?? `mcp-${process.pid}`;
+      const cwd = args?.cwd?.trim?.() || (await resolveCwd().catch(() => process.env.CLAUDE_PROJECT_DIR || process.cwd()));
+      // A daemon that cannot answer this cannot carry out the call either, which then says why.
+      const verdict = await client.policyCheck(name, args, { id: session, client: managerName(), cwd }).catch(() => ({ allow: true as const, reason: "" }));
+      return verdict.allow ? run(args, extra) : text(verdict.reason, true);
+    });
+  // ---- end policy ----
+
   /** Identical delegate calls in this session, so that a call repeated after a timeout does not start the work twice. */
   const recent = new Map<string, { id: string; at: number }>();
 
@@ -328,6 +341,33 @@ export async function runMcp(): Promise<void> {
           .join("\n"),
       ),
   );
+
+  // ---- custom models (src/custom.ts): a quick question to one of the user's own models ----
+  // Offered only when the user has set one up; delegating a whole task to one goes through delegate.
+  const ownModels = roster.filter((a) => a.custom);
+  if (ownModels.length) {
+    server.registerTool(
+      "ask_model",
+      {
+        title: "Ask one of the user's own models",
+        description:
+          `Send one question to a model on the user's own server and get its answer back. No tools, no files, no project: only the text you send. ` +
+          `It costs nothing on any subscription, so use it for small self-contained jobs (summarise this text, draft a message, a quick second opinion). For work in the project, delegate to it instead.\n\n` +
+          `Models:\n${ownModels.map((a) => `- ${a.id}: ${a.custom!.model}${a.available ? "" : ` (UNAVAILABLE: ${a.unavailableReason})`}`).join("\n")}`,
+        inputSchema: {
+          question: z.string().describe("The whole question, with any text it is about. The model knows nothing else."),
+          model: z.string().optional().describe(`Which one: ${ownModels.map((a) => a.id).join(", ")}, or "<id>/<model name>". Defaults to the first that answers.`),
+          system: z.string().optional().describe("Instructions for how to answer (tone, format, length)."),
+        },
+      },
+      ({ question, model, system }) =>
+        guard(async () => {
+          const answer = await client.ask(question, model, system);
+          return `${answer.answer || "(The model gave an empty answer.)"}\n\n[${answer.label}: ${answer.model}, ${(answer.ms / 1000).toFixed(1)} s]`;
+        }),
+    );
+  }
+  // ---- end custom models ----
 
   // ---- coordination with the other agents working on the same project (src/coord.ts) ----
   /**

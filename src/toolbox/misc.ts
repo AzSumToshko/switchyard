@@ -28,7 +28,8 @@ async function powershell(script: string, env: Record<string, string>, options: 
   return { ok: code === 0, out, err: err.trim() };
 }
 
-export async function httpRequest(caller: Caller, args: { url: string; method?: string; headers?: Record<string, string>; body?: string; json?: unknown; timeout_seconds?: number; max_chars?: number; save_to?: string; follow_redirects?: boolean }): Promise<ToolResult> {
+/** `clean` hides the values of secrets in the answer and in the file it is saved to. */
+export async function httpRequest(caller: Caller, args: { url: string; method?: string; headers?: Record<string, string>; body?: string; json?: unknown; timeout_seconds?: number; max_chars?: number; save_to?: string; follow_redirects?: boolean }, clean: (text: string) => string = (text) => text): Promise<ToolResult> {
   let url: URL;
   try {
     url = new URL(/^[a-z]+:\/\//i.test(args.url) ? args.url : `http://${args.url}`);
@@ -47,16 +48,20 @@ export async function httpRequest(caller: Caller, args: { url: string; method?: 
     const message = String((err as Error).message ?? err);
     throw new ToolError(`${method} ${url.href} got no answer: ${/refused|ECONNREFUSED|Unable to connect/i.test(message) ? "nothing is listening there (is the server running? serve_start starts one)" : /timed? ?out|abort/i.test(message) ? "it timed out" : message}.`);
   }
-  const bytes = Buffer.from(await response.arrayBuffer());
+  let bytes: Buffer = Buffer.from(await response.arrayBuffer());
   const ms = Date.now() - started;
   const type = response.headers.get("content-type") ?? "";
   const textual = /json|text|xml|javascript|html|csv|urlencoded|yaml|svg/i.test(type) || (!type && !bytes.subarray(0, 512).includes(0));
+  // Before it is written or cut: a server may echo what it was sent.
+  const raw = textual ? bytes.toString("utf8") : bytes.toString("latin1");
+  const cleaned = clean(raw);
+  if (cleaned !== raw) bytes = Buffer.from(cleaned, textual ? "utf8" : "latin1");
   const ext = /json/i.test(type) ? "json" : /html/i.test(type) ? "html" : /xml/i.test(type) ? "xml" : textual ? "txt" : (extname(url.pathname).slice(1) || "bin").slice(0, 8);
   const path = outputPath(caller, "http", `${url.hostname}${url.pathname}`, ext);
   writeFileSync(path, bytes);
   const copy = saveCopy(caller, path, args.save_to);
-  const shownHeaders = ["content-type", "content-length", "location", "set-cookie", "cache-control", "www-authenticate", "retry-after", "x-request-id"].flatMap((name) => (response.headers.get(name) ? [`${name}: ${String(response.headers.get(name)).slice(0, 200)}`] : []));
-  const head = `${response.status} ${response.statusText || ""}`.trim() + ` for ${method} ${response.url || url.href} in ${ms}ms, ${kb(bytes.length)}${response.redirected ? " (after a redirect)" : ""}`;
+  const shownHeaders = ["content-type", "content-length", "location", "set-cookie", "cache-control", "www-authenticate", "retry-after", "x-request-id"].flatMap((name) => (response.headers.get(name) ? [`${name}: ${clean(String(response.headers.get(name))).slice(0, 200)}`] : []));
+  const head = `${response.status} ${response.statusText || ""}`.trim() + ` for ${method} ${clean(response.url || url.href)} in ${ms}ms, ${kb(bytes.length)}${response.redirected ? " (after a redirect)" : ""}`;
   const max = Math.min(Math.max(args.max_chars ?? 4000, 200), 40_000);
   const shown = !bytes.length ? "(no body)" : textual ? prettyBody(bytes.toString("utf8"), type, max) : `(a ${kb(bytes.length)} ${type || "binary"} body; not shown)`;
   return { text: [head, ...shownHeaders, "", shown, "", `All of it: ${path}`, copy ? `Copy: ${copy}` : ""].filter((part, index) => part !== "" || index === shownHeaders.length + 1 || index === shownHeaders.length + 3).join("\n"), isError: false };

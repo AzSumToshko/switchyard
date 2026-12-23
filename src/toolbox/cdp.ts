@@ -11,8 +11,20 @@ export type CdpHandler = (method: string, params: any, sessionId?: string) => vo
 
 export class CdpError extends Error {}
 
+/**
+ * A way to a browser's tabs, whatever carries it: the socket of a browser started here (Cdp), or
+ * the extension in the user's own browser (browser-user.ts). The browser tools know only this.
+ */
+export interface CdpConnection {
+  readonly closed: boolean;
+  onClose: () => void;
+  send<T = any>(method: string, params?: Record<string, unknown>, sessionId?: string, timeoutMs?: number): Promise<T>;
+  on(handler: CdpHandler): () => void;
+  close(): void;
+}
+
 /** One connection to a browser. Commands for a tab carry that tab's session id. */
-export class Cdp {
+export class Cdp implements CdpConnection {
   private next = 1;
   private waiting = new Map<number, { resolve: (value: any) => void; reject: (err: Error) => void; timer: ReturnType<typeof setTimeout> }>();
   private handlers = new Set<CdpHandler>();
@@ -116,7 +128,7 @@ export function findBrowser(): string | undefined {
 }
 
 export interface BrowserProcess {
-  cdp: Cdp;
+  cdp: CdpConnection;
   pid: number;
   /** Its profile folder. */
   dir: string;
@@ -125,10 +137,27 @@ export interface BrowserProcess {
 }
 
 /**
- * Starts a browser without a window on `dir` as its profile and connects to it. It listens for
- * the protocol on a port of its own choosing on 127.0.0.1, which it writes into its profile folder.
+ * Starts a browser on `dir` as its profile, without a window unless `headed`, and connects to it.
+ * It listens for the protocol on a port of its own choosing on 127.0.0.1, which it writes into its profile folder.
  */
 export async function launchBrowser(dir: string, options: { headed?: boolean; timeoutMs?: number } = {}): Promise<BrowserProcess> {
+  // A browser that was just closed on the same profile can take a few seconds to let go of it (a
+  // restart of the service, a slow machine). Until it has, a new one hands over to it and ends at
+  // once, so that is tried again for a while before it counts as a failure.
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await startBrowser(dir, options);
+    } catch (err) {
+      if (!(err instanceof ProfileBusy) || attempt >= 5) throw err;
+      await Bun.sleep(500 * attempt);
+    }
+  }
+}
+
+/** The browser ended right after it started: most likely another one still holds the profile. */
+class ProfileBusy extends CdpError {}
+
+async function startBrowser(dir: string, options: { headed?: boolean; timeoutMs?: number }): Promise<BrowserProcess> {
   const exe = findBrowser();
   if (!exe) throw new CdpError("No browser was found. Switchyard drives the Microsoft Edge or Google Chrome installed on this computer; install one, or set SWITCHYARD_BROWSER to its path.");
   mkdirSync(dir, { recursive: true });
@@ -140,10 +169,12 @@ export async function launchBrowser(dir: string, options: { headed?: boolean; ti
     "--no-first-run", "--no-default-browser-check", "--disable-sync", "--disable-extensions", "--disable-component-update", "--disable-default-apps",
     "--disable-background-networking", "--disable-background-timer-throttling", "--disable-backgrounding-occluded-windows", "--disable-renderer-backgrounding",
     "--disable-features=Translate,msEdgeSidebarV2,msUndersideButton,EdgeCollections,msImplicitSignin,OptimizationHints,MediaRouter", "--disable-popup-blocking",
-    "--hide-scrollbars", "--mute-audio", "--password-store=basic", "--use-mock-keychain", "--window-size=1280,800",
+    // A window is for a person, who scrolls and listens.
+    ...(options.headed ? [] : ["--hide-scrollbars", "--mute-audio"]),
+    "--password-store=basic", "--use-mock-keychain", "--window-size=1280,800",
     "about:blank",
   ];
-  const child = Bun.spawn([exe, ...args], { stdout: "ignore", stderr: "ignore", stdin: "ignore", windowsHide: true });
+  const child = Bun.spawn([exe, ...args], { stdout: "ignore", stderr: "ignore", stdin: "ignore", windowsHide: !options.headed });
   // It ends with the daemon, like every process Switchyard starts.
   guard(child.pid, "browser");
   const kill = () => {
@@ -174,7 +205,7 @@ export async function launchBrowser(dir: string, options: { headed?: boolean; ti
         }
       }
     }
-    if (exited) throw new CdpError("The browser ended as soon as it started. Another browser may be using the same profile folder.");
+    if (exited) throw new ProfileBusy("The browser ended as soon as it started. Another browser may be using the same profile folder.");
     if (Date.now() > deadline) {
       kill();
       throw new CdpError("The browser did not start in time.");

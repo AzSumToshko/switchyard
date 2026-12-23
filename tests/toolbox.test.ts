@@ -8,7 +8,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BrowserService } from "../src/toolbox/browser";
-import { findBrowser } from "../src/toolbox/cdp";
+import { findBrowser, launchBrowser } from "../src/toolbox/cdp";
 import { SERVER_NAME, toolsetup, withCodexServer, withJsoncServer, withJsonServer, withoutCodexServer, withoutJsoncServer, withoutJsonServer, type TargetPaths } from "../src/toolbox/install";
 import { sessionName } from "../src/toolbox/mcp";
 import { Asks } from "../src/toolbox/misc";
@@ -226,7 +226,8 @@ describe("who is calling", () => {
 
   test("tools have unique names, and descriptions an agent can choose by", () => {
     expect(new Set(TOOLS.map((tool) => tool.name)).size).toBe(TOOLS.length);
-    expect(TOOLS.length).toBeLessThanOrEqual(32);
+    // The browser and the small tools stay few; each area (src/toolbox/<area>/) answers for its own.
+    expect(TOOLS.filter((tool) => tool.group === "browser" || tool.group === "toolbox").length).toBeLessThanOrEqual(36);
     for (const tool of TOOLS) expect(tool.description.length).toBeGreaterThan(60);
   });
 });
@@ -556,6 +557,24 @@ describe("the browser", () => {
     expect(browser.has("session-b")).toBe(false);
     expect((await browser.snapshot(a, { text: "none" })).text).toContain('button "Save"');
   }, 90_000);
+  // What made the restart test fail on a slow machine: the old browser still held the profile.
+  browserTest("a browser started while the last one on its profile is still closing waits for it", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "switchyard-profile-"));
+    const first = await launchBrowser(dir);
+    setTimeout(() => {
+      first.cdp.close();
+      first.kill();
+    }, 800);
+    const second = await launchBrowser(dir);
+    try {
+      expect(second.pid).not.toBe(first.pid);
+      expect(second.product).toBe(first.product);
+    } finally {
+      second.cdp.close();
+      second.kill();
+    }
+  }, 60_000);
+
   browserTest("after a restart of the service, a caller's page and cookies are there again", async () => {
     await browser.open(a, { url, snapshot: false });
     await browser.evaluate(a, { code: "() => { document.cookie = 'kept=yes; max-age=3600'; }" });

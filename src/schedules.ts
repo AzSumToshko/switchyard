@@ -1,9 +1,12 @@
 // Recurring tasks: "every weekday at 18:00, review today's changes in this project".
+// A schedule may wait for an event instead of a time (a file, a web request, a failing check...):
+// what those are and how they are watched is in src/toolbox/extras/triggers.ts.
 import { randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
 import { readJson, writeJson } from "./store";
 import { join } from "node:path";
 import { HOME } from "./config";
+import { TriggerWatcher, cleanTrigger, eventPrompt, secretMatches, type Speed, type Trigger, type TriggerEvent } from "./toolbox/extras/triggers";
 import type { CreateTaskRequest, Task } from "./types";
 
 export const SCHEDULES_PATH = join(HOME, "schedules.json");
@@ -26,6 +29,9 @@ export interface Schedule {
   weekday: number;
   /** Interval for "hours". */
   hours: number;
+  /** Set when an event starts it instead of the clock; `every`, `time`, `weekday` and `hours` then mean nothing. */
+  trigger?: Trigger;
+  /** When it runs next; 0 for one started by an event, which nobody can tell. */
   nextRunAt: number;
   lastRunAt?: number;
   lastTaskId?: string;
@@ -50,7 +56,7 @@ export function nextRun(schedule: Pick<Schedule, "every" | "time" | "weekday" | 
   return candidate.getTime();
 }
 
-function clean(raw: any, now: number, strict = true): Schedule {
+function clean(raw: any, now: number, strict = true, known?: Schedule): Schedule {
   const text = (value: unknown, max: number) => (typeof value === "string" ? value.slice(0, max) : "");
   const every = ["day", "weekdays", "week", "hours"].includes(raw?.every) ? raw.every : "day";
   const time = /^([01]\d|2[0-3]):[0-5]\d$/.test(raw?.time ?? "") ? raw.time : "09:00";
@@ -72,11 +78,13 @@ function clean(raw: any, now: number, strict = true): Schedule {
     time,
     weekday: Number.isInteger(raw?.weekday) && raw.weekday >= 0 && raw.weekday <= 6 ? raw.weekday : 1,
     hours: Number.isFinite(raw?.hours) && raw.hours >= 1 ? Math.min(Math.round(raw.hours), 168) : 6,
+    trigger: cleanTrigger(raw?.trigger, strict, known?.trigger),
     nextRunAt: 0,
     lastRunAt: typeof raw?.lastRunAt === "number" ? raw.lastRunAt : undefined,
     lastTaskId: typeof raw?.lastTaskId === "string" ? raw.lastTaskId : undefined,
     lastNote: typeof raw?.lastNote === "string" ? raw.lastNote : undefined,
   };
+  if (schedule.trigger) return schedule;
   // A stored due time is kept only if it still matches the rule; an edited rule gets a fresh one.
   const stored = typeof raw?.nextRunAt === "number" ? raw.nextRunAt : 0;
   const sameRule = raw?._rule === ruleKey(schedule);
@@ -108,6 +116,10 @@ const STALE_MS = 15 * 60_000;
 export class Scheduler {
   private schedules: Schedule[];
   private timer?: ReturnType<typeof setInterval>;
+  /** Watches for the events of schedules that have a trigger; made by start(). */
+  private triggers?: TriggerWatcher;
+  /** Why nothing may start on an event right now (the kill switch is on), or undefined. Set by the daemon. */
+  held: () => string | undefined = () => undefined;
 
   constructor(
     private create: (request: CreateTaskRequest) => Task,
@@ -117,16 +129,20 @@ export class Scheduler {
     this.schedules = loadSchedules(this.now());
     // A run that came due while the service was off is not replayed hours later: it moves to its next slot.
     for (const schedule of this.schedules) {
-      if (schedule.nextRunAt < this.now() - STALE_MS) schedule.nextRunAt = nextRun(schedule, this.now());
+      if (!schedule.trigger && schedule.nextRunAt < this.now() - STALE_MS) schedule.nextRunAt = nextRun(schedule, this.now());
     }
   }
 
-  start(): void {
+  start(speed?: Partial<Speed>): void {
     this.timer = setInterval(() => this.tick(), 30_000);
+    this.triggers = new TriggerWatcher((id, event) => void this.fire(id, event), (id) => this.waits(this.schedules.find((s) => s.id === id)) !== undefined, speed);
+    this.triggers.sync(this.schedules);
   }
 
   stop(): void {
     clearInterval(this.timer);
+    this.triggers?.stop();
+    this.triggers = undefined;
   }
 
   list(): Schedule[] {
@@ -138,7 +154,7 @@ export class Scheduler {
     if (!Array.isArray(input)) throw new Error("Expected a list of schedules.");
     const before = new Map(this.schedules.map((schedule) => [schedule.id, schedule]));
     this.schedules = input.map((item) => {
-      const next = clean(item, this.now());
+      const next = clean(item, this.now(), true, before.get(item?.id));
       const known = before.get(next.id);
       if (!known) return next;
       // What the scheduler itself keeps track of is never taken from the caller, whose copy may be stale.
@@ -146,12 +162,51 @@ export class Scheduler {
       next.lastTaskId = known.lastTaskId;
       next.lastNote = known.lastNote;
       // An unchanged rule keeps its due time; editing the name or the task must not postpone the next run.
-      if (ruleKey(known) === ruleKey(next)) next.nextRunAt = known.nextRunAt;
+      if (!next.trigger && !known.trigger && ruleKey(known) === ruleKey(next)) next.nextRunAt = known.nextRunAt;
       return next;
     });
     write(this.schedules);
+    this.triggers?.sync(this.schedules);
     return this.schedules;
   }
+
+  // ---- schedules started by an event ----
+
+  /** Why an event would not start this schedule now, or undefined when it would. */
+  private waits(schedule: Schedule | undefined): string | undefined {
+    if (!schedule) return "That schedule no longer exists.";
+    if (!schedule.enabled) return "The schedule is paused.";
+    const held = this.held();
+    if (held) return `Skipped a run because ${held}.`;
+    if (schedule.lastTaskId && this.taskActive(schedule.lastTaskId)) return "Skipped a run because the previous one was still working.";
+    return undefined;
+  }
+
+  /** Something a schedule waits for happened: starts its task, with what happened added to the prompt, unless it has to be skipped. */
+  fire(id: string, event: TriggerEvent): { started: true; task: string } | { started: false; reason: string } {
+    const schedule = this.schedules.find((s) => s.id === id);
+    let reason = this.waits(schedule);
+    if (schedule && !reason) {
+      try {
+        return { started: true, task: this.run(schedule, event).id };
+      } catch (err) {
+        reason = `Could not start: ${(err as Error).message}`;
+      }
+    }
+    if (schedule?.enabled) {
+      schedule.lastNote = reason;
+      write(this.schedules);
+    }
+    return { started: false, reason: reason! };
+  }
+
+  /** The schedule a web request is for, when it named its secret; undefined otherwise, whichever part was wrong. */
+  hook(id: string, secret: string): Schedule | undefined {
+    const schedule = this.schedules.find((s) => s.id === id);
+    return schedule?.trigger?.type === "webhook" && secretMatches(schedule.trigger.secret, secret) ? schedule : undefined;
+  }
+
+  // ---- end schedules started by an event ----
 
   /** Starts a schedule's task now, without moving its next due time. */
   runNow(id: string): Task {
@@ -164,7 +219,7 @@ export class Scheduler {
     const now = this.now();
     let changed = false;
     for (const schedule of this.schedules) {
-      if (!schedule.enabled || schedule.nextRunAt > now) continue;
+      if (!schedule.enabled || schedule.trigger || schedule.nextRunAt > now) continue;
       const late = now - schedule.nextRunAt;
       schedule.nextRunAt = nextRun(schedule, now);
       changed = true;
@@ -187,10 +242,10 @@ export class Scheduler {
     if (changed) write(this.schedules);
   }
 
-  private run(schedule: Schedule): Task {
+  private run(schedule: Schedule, event?: TriggerEvent): Task {
     if (!existsSync(schedule.cwd)) throw new Error(`the folder ${schedule.cwd} was not found`);
     const task = this.create({
-      prompt: schedule.prompt,
+      prompt: event ? eventPrompt(schedule.prompt, event) : schedule.prompt,
       title: schedule.name,
       cwd: schedule.cwd,
       agent: schedule.agent,

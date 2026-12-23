@@ -15,7 +15,7 @@ if (command === "hook") {
 const { CONFIG_PATH, DAEMON_LOG_PATH } = await import("./config");
 
 /** Flags that take a value; every other flag is a switch. */
-const VALUED = new Set(["agent", "kind", "cwd", "timeout", "title", "file", "selection", "row", "only", "tool"]);
+const VALUED = new Set(["agent", "kind", "cwd", "timeout", "title", "file", "selection", "row", "only", "tool", "model", "system"]);
 const SHORT: Record<string, string> = { f: "follow", j: "json", h: "help" };
 
 /** The command line after the command: words in order, and flags (`--name value`, `--switch`, `-f`). */
@@ -41,12 +41,15 @@ function parse(args: string[]): { words: string[]; flags: Map<string, string | t
   return { words, flags };
 }
 
+// ---- policy: "tools call" takes the tool's arguments in --json, and the session to act as ----
+if (command === "tools" && argv[0] === "call") for (const name of ["json", "as"]) VALUED.add(name);
+if (command === "tools" && argv[0] === "list") VALUED.add("as");
 const { words, flags } = parse(argv);
 const flag = (name: string): string | undefined => {
   const value = flags.get(name);
   return typeof value === "string" ? value : undefined;
 };
-const json = flags.has("json");
+const json = flags.get("json") === true;
 
 /** Exit codes, so scripts and agents running these commands can tell outcomes apart. */
 const EXIT = { ok: 0, failed: 1, usage: 2, daemon: 3, timeout: 124 } as const;
@@ -68,6 +71,12 @@ Tasks
   switchyard report <id>            The task's written report
   switchyard open <id>              Bring up the Switchyard app for a task, and print where it stands
 
+Your own models (Settings > Custom models)
+  switchyard ask "<question>"       Ask one of them and print the answer  [--model <name>] [--system "<text>"]
+                                    (with no question given, it is read from standard input)
+  switchyard models                 Your custom models and whether their servers answer
+        Run a task on one: switchyard run "<task>" --agent <its id>
+
 Agents and the daemon
   switchyard agents                 Show the roster and what is available
   switchyard ui                     Open the dashboard (run it in a Zed terminal tab)
@@ -81,7 +90,16 @@ Tools for agents (a browser of their own, dev servers, requests, questions to yo
   switchyard tools install [claude] [codex] [cursor] [zed]
                                     Register it with those programs (all that are set up here, when none is named)
   switchyard tools remove [...]     Take it out again
+  switchyard tools browser [edge|chrome]
+                                    Connect your own browser, so an agent can work in tabs there: the steps and the
+                                    pairing code. With a name, opens that browser and the extension's folder too.
+  switchyard tools browser new-code Make a new pairing code; browsers paired with the old one are disconnected
   switchyard tools playwright       What replaces each Playwright MCP tool, and how to turn that server off
+  switchyard tools list             Every tool and MCP server, and whether you let it be used in this folder  [--agent <id>]
+  switchyard tools call <tool>      Use one of Switchyard's tools from here  [--json '{"url":"..."}', or --json - to read
+                                    it from standard input]  [--as <session name>: a browser of its own per name]
+  switchyard stop-all               Stop every agent on this computer until you say "go-on": tasks are paused, tools refused
+  switchyard go-on                  Let them go on; the paused tasks continue where they were
   switchyard tools mcp              Run the tools server (started by agents, not by hand)  [--only browser|toolbox]
 
 Agents working on the same project
@@ -197,11 +215,64 @@ switch (command) {
       await runToolsMcp(flag("only"));
       break;
     }
+    // ---- policy (src/policygate.ts): the tools from the command line, under the same permissions ----
+    if (sub === "call" || sub === "list") {
+      await run(async () => {
+        const client = await daemon();
+        const env = process.env;
+        // An agent that runs this command counts as itself: what is off for it is off here too.
+        const agent = flag("agent") ?? env.SWITCHYARD_AGENT ?? (env.CLAUDECODE || env.CLAUDE_CODE_SESSION_ID ? "claude" : env.CODEX_SESSION_ID || env.CODEX_THREAD_ID ? "codex" : env.CURSOR_AGENT || env.CURSOR_SESSION_ID ? "cursor" : undefined);
+        if (sub === "list") {
+          const [{ groups }, { values }] = await Promise.all([client.policyCatalog(), client.policyEffective(agent ?? "", process.cwd())]);
+          out({ agent: agent ?? null, folder: process.cwd(), groups: groups.map((group) => ({ ...group, entries: group.entries.map((entry) => ({ ...entry, value: values[entry.id]?.value ?? null })) })) }, () =>
+            groups.map((group) => `${group.title}\n${group.entries.filter((entry) => values[entry.id]).map((entry) => `  ${values[entry.id]!.value.padEnd(4)} ${entry.risk.padEnd(8)} ${entry.id.padEnd(44)} ${entry.title}`).join("\n")}`).filter((text) => text.includes("\n  ")).join("\n\n"));
+          return;
+        }
+        const tool = words[1];
+        if (!tool) usage("switchyard tools call <tool> [--json '{...}'] [--as <session name>]");
+        const given = flags.get("json");
+        const source = given === "-" ? await new Response(Bun.stdin.stream()).text() : typeof given === "string" ? given : "{}";
+        let args: unknown;
+        try {
+          args = JSON.parse(source.trim() || "{}");
+        } catch (err) {
+          usage(`switchyard tools call ${tool} --json '{"name":"value"}'. What was given is not JSON: ${(err as Error).message}`);
+        }
+        if (!args || typeof args !== "object" || Array.isArray(args)) usage("the tool's arguments are a JSON object, e.g. --json '{\"url\":\"http://localhost:3000\"}'");
+        const id = flag("as") ?? env.SWITCHYARD_SESSION ?? env.CLAUDE_CODE_SESSION_ID ?? env.CODEX_SESSION_ID ?? "command-line";
+        // The tool waits for its own time; this only ends a call nothing answers any more.
+        const result = await client.tool(tool, args, { id, client: agent ?? "command line", cwd: process.cwd(), roots: [process.cwd()] }, 20 * 60_000);
+        (result.isError ? console.error : console.log)(result.text);
+        for (const image of result.images ?? []) if (!result.text.includes(image.path)) console.log(`Picture: ${image.path}`);
+        return result.isError ? EXIT.failed : EXIT.ok;
+      });
+      break;
+    }
+    // ---- end policy ----
     // These change other programs' settings, so a flag they do not know (a --dry-run, say) stops them.
     const unknown = [...flags.keys()].filter((name) => name !== "json");
     if (unknown.length) {
-      console.error(`"switchyard tools" takes no --${unknown[0]}. Usage: switchyard tools status | install [claude] [codex] [cursor] [zed] | remove [...] | playwright | mcp`);
+      console.error(`"switchyard tools" takes no --${unknown[0]}. Usage: switchyard tools status | install [claude] [codex] [cursor] [zed] | remove [...] | browser [edge|chrome|new-code] | playwright | mcp`);
       process.exit(EXIT.usage);
+    }
+    if (sub === "browser") {
+      const { connect } = await import("./client");
+      const daemon = await connect();
+      const what = words[1];
+      if (what && !["edge", "chrome", "new-code"].includes(what)) {
+        console.error("Usage: switchyard tools browser [edge | chrome | new-code]");
+        process.exit(EXIT.usage);
+      }
+      if (what === "new-code") await daemon.newBrowserCode();
+      else if (what) await daemon.openBrowserExtension(what);
+      const info = await daemon.browserExtension();
+      if (json) console.log(JSON.stringify(info, null, 2));
+      else {
+        console.log(info.connected.length ? `Connected now: ${info.connected.map((one) => one.browser).join(", ")}` : "No browser of yours is connected yet.");
+        for (const browser of info.browsers) if (!what || what === "new-code" || browser.name === what) console.log(`\n${browser.name === "edge" ? "Edge" : "Chrome"}:\n${browser.steps.map((step, index) => `  ${index + 1}. ${step}`).join("\n")}`);
+        console.log(`\nPairing code (keep it to yourself): ${info.code}`);
+      }
+      break;
     }
     const { PLAYWRIGHT_MAP, ToolsetupError, toolsetup } = await import("./toolbox/install");
     const { selfCommand } = await import("./self");
@@ -227,7 +298,7 @@ switch (command) {
         console.log("\nSwitchyard never turns Playwright's server off for you. Where it is registered:");
         show(toolsetup.status(server).filter((target) => target.playwright));
       } else {
-        console.error("Usage: switchyard tools status | install [claude] [codex] [cursor] [zed] | remove [...] | playwright | mcp");
+        console.error("Usage: switchyard tools status | install [claude] [codex] [cursor] [zed] | remove [...] | browser [edge|chrome|new-code] | playwright | mcp");
         process.exit(EXIT.usage);
       }
     } catch (err) {
@@ -337,6 +408,18 @@ switch (command) {
       out(task, () => `Sent to ${task.id} (now ${task.status}). Follow it with: switchyard logs ${task.id} -f`);
     });
     break;
+  // ---- policy: the kill switch ----
+  case "stop-all":
+  case "go-on":
+    await run(async () => {
+      const { daemonRunning } = await import("./client");
+      if (!(await daemonRunning())) fail("The Switchyard daemon is not running, so no agent of Switchyard's is working, and agents outside it cannot be reached.", EXIT.daemon);
+      const stop = command === "stop-all";
+      const result = await (await daemon(false)).freeze(stop, words.join(" ").trim() || "stopped from the command line");
+      out(result, () => (stop ? "All agents are stopped. Their tools only look at things until you run: switchyard go-on" : "Agents may go on; the tasks that were paused continue."));
+    });
+    break;
+  // ---- end policy ----
   case "stop":
   case "shutdown": {
     const { daemonRunning } = await import("./client");
@@ -440,6 +523,29 @@ switch (command) {
       return outcome(task);
     });
     break;
+  // ---- custom models (src/custom.ts) ----
+  case "ask":
+    await run(async () => {
+      let question = words.join(" ").trim();
+      // With no question on the command line it is read from standard input (switchyard ask < notes.txt).
+      // Only then: an agent running the command may leave its input open, and reading it would never end.
+      if (!question && !process.stdin.isTTY) question = (await new Response(Bun.stdin.stream()).text()).trim();
+      if (!question) usage('switchyard ask "<question>" [--model <name>] [--system "<text>"]');
+      const answer = await (await daemon()).ask(question, flag("model"), flag("system"));
+      out(answer, () => answer.answer || "(The model gave an empty answer.)");
+      if (!json) console.error(`\n[${answer.label}: ${answer.model}, ${(answer.ms / 1000).toFixed(1)} s]`);
+    });
+    break;
+  case "models":
+    await run(async () => {
+      const { models } = await (await daemon()).customModels();
+      out(models, () => (models.length ? models.map((m) => {
+        const state = !m.enabled ? "turned off" : m.unavailableReason ? m.unavailableReason : m.health.state === "ok" ? `answers${m.health.latencyMs != null ? ` (${m.health.latencyMs} ms)` : ""}` : "not checked yet";
+        return `${m.enabled && m.health.state !== "down" ? "+" : "-"} ${m.id.padEnd(12)} ${m.label}\n    ${m.models.join(", ") || "no model chosen"} on ${m.base_url}, run through ${m.harnessUsed === "claude" ? "Claude Code" : "Codex"}\n    ${state}`;
+      }).join("\n") : "No custom models. Add one in the app: Settings > Custom models."));
+    });
+    break;
+  // ---- end custom models ----
   case "scan-usage": {
     // Started by the daemon in its own process, because the session logs are large.
     const { scan } = await import("./insights");

@@ -422,6 +422,20 @@
     return { focused: e.ownerDocument.activeElement === e, empty: !(e.value !== undefined ? e.value : e.textContent) };
   }
 
+  const address = () => location.href;
+
+  /** Puts a secret into a field if the page is where it should be. With `dots` it is not readable in a plain text field either, so no picture holds it. */
+  function fillSecret(ref, origin, value, dots) {
+    if (location.origin !== origin) return { error: "the page is now on " + location.origin + ", so nothing was filled in" };
+    const e = el(ref);
+    if (!e || !e.isConnected) return { error: "it is no longer on the page" };
+    if (e.ownerDocument.defaultView.location.origin !== origin) return { error: "it is in a frame of another site, so nothing was filled in" };
+    if (e.disabled || e.readOnly) return { error: "it cannot be changed (disabled or read-only)" };
+    if (dots) e.style.setProperty("-webkit-text-security", "disc", "important");
+    e.focus();
+    return setValue(ref, value).value === value ? {} : { error: "it did not take the whole value" };
+  }
+
   /** Sets a value the way a framework notices: through the element's own setter, then the events a person's edit fires. */
   function setValue(ref, value) {
     const e = el(ref);
@@ -453,6 +467,6 @@
     return { selected: picked.map((o) => clean(o.label || o.text, 50)) };
   }
 
-  globalThis.__sy = { counter: () => counter, el, refOf, collect, query, prepare, settle, kind, focusAll, setValue, selectOptions, describe: (ref) => describe(el(ref)) };
+  globalThis.__sy = { counter: () => counter, el, refOf, collect, query, prepare, settle, kind, focusAll, setValue, address, fillSecret, selectOptions, describe: (ref) => describe(el(ref)) };
   return counter;
 })

@@ -1,0 +1,136 @@
+// The facts a report is made of (src/reportkit.ts): what kind of work it was, which links it
+// printed and which of them are live, where each change is, and that no secret reaches a report.
+import "./home";
+import { describe, expect, test } from "bun:test";
+import { commandKind, commandsFrom, deployFacts, detectKind, extractLinks, hunkLocations, locationText, notableCommands, redact, type CommandRun } from "../src/reportkit";
+
+describe("kind of work", () => {
+  test("a deploy command makes it a deploy, whatever was asked", () => {
+    expect(detectKind({ prompt: "Fix the header and ship it", files: ["src/Header.tsx"], commands: ["npm run build", "vercel deploy --prod"] }).kind).toBe("deploy");
+    expect(detectKind({ prompt: "Promote staging to prod", files: [], commands: ["ssh home 'cd app && git pull && systemctl restart app'"] }).kind).toBe("deploy");
+    expect(detectKind({ prompt: "Cut a release", files: ["package.json"], commands: ["gh release create v1.2.0 --notes x"] }).kind).toBe("deploy");
+  });
+
+  test("a bug fix is told from the prompt, and its files do not make it a feature", () => {
+    const kind = detectKind({ prompt: "The cart total is wrong when a coupon is applied, fix it", files: ["src/cart.ts", "src/Cart.tsx"], commands: ["bun test"] });
+    expect(kind.kind).toBe("bugfix");
+    expect(kind.visible).toBe(true);
+  });
+
+  test("a new page is a feature people can see; docs only are docs; plain code is a refactor or other", () => {
+    const feature = detectKind({ prompt: "Build a hangout planner PWA", files: ["index.html", "src/app.tsx", "public/manifest.json"], added: ["index.html", "src/app.tsx"], commands: ["npm install"] });
+    expect(feature).toMatchObject({ kind: "feature", visible: true });
+    expect(detectKind({ prompt: "Update the readme", files: ["README.md", "docs/setup.md"], commands: [] }).kind).toBe("docs");
+    expect(detectKind({ prompt: "Refactor the store into smaller modules", files: ["src/store.ts", "src/store/read.ts"], commands: [] }).kind).toBe("refactor");
+    expect(detectKind({ prompt: "Tidy up", files: ["src/util.ts"], commands: [] }).visible).toBe(false);
+  });
+});
+
+describe("links", () => {
+  const deploy = (text: string) => extractLinks([{ text, from: "deploy" }], { deploying: true });
+
+  test("the address each host prints after a deploy is the live link", () => {
+    const vercel = deploy("Vercel CLI 37.0.0\n🔍  Inspect: https://vercel.com/me/hangout/9xYz [2s]\n✅  Production: https://hangout-pwa.vercel.app [3s]");
+    expect(vercel[0]).toMatchObject({ url: "https://hangout-pwa.vercel.app", kind: "live" });
+    const netlify = deploy("Deploy is live!\n\nLogs:              https://app.netlify.com/sites/hangout/deploys/abc\nUnique deploy URL: https://abc123--hangout.netlify.app\nWebsite URL:       https://hangout.netlify.app");
+    expect(netlify.find((link) => link.url === "https://hangout.netlify.app")?.kind).toBe("live");
+    expect(netlify.find((link) => link.url === "https://abc123--hangout.netlify.app")?.label).toMatch(/preview/i);
+    const cloudflare = deploy("✨ Success! Uploaded 12 files\n✨ Deployment complete! Take a peek over at https://4f2a.hangout.pages.dev");
+    expect(cloudflare[0]?.url).toBe("https://4f2a.hangout.pages.dev");
+    expect(cloudflare[0]?.kind).toBe("live");
+    const worker = deploy("Uploaded api (2.1 sec)\nDeployed api triggers (0.4 sec)\n  https://api.someone.workers.dev\nCurrent Version ID: 1234");
+    expect(worker[0]).toMatchObject({ url: "https://api.someone.workers.dev", kind: "live" });
+    const fly = deploy("Visit your newly deployed app at https://hangout.fly.dev/");
+    expect(fly[0]).toMatchObject({ url: "https://hangout.fly.dev", kind: "live" });
+  });
+
+  test("release pages, pull requests and pushed tags are named for what they are", () => {
+    const links = extractLinks([
+      { text: "https://github.com/me/app/releases/tag/v1.4.0", from: "deploy" },
+      { text: "https://github.com/me/app/pull/42", from: "deploy" },
+      { text: "remote: Create a pull request for 'fix' on GitHub by visiting:\nremote:      https://github.com/me/app/pull/new/fix", from: "command" },
+    ]);
+    expect(links.find((l) => l.kind === "release")?.label).toContain("v1.4.0");
+    expect(links.find((l) => l.kind === "pr")?.label).toContain("#42");
+    expect(links.some((l) => l.url.endsWith("/pull/new/fix"))).toBe(true);
+    // Live first, then releases and pull requests.
+    const mixed = extractLinks([{ text: "See https://github.com/me/app/pull/42 and the site at https://hangout.someone.dev", from: "message" }], { deploying: true });
+    expect(mixed[0]?.url).toBe("https://hangout.someone.dev");
+    const facts = deployFacts([{ command: "git push origin v1.4.0", output: " * [new tag]         v1.4.0 -> v1.4.0", at: 0 }], [], "");
+    expect(facts.tags).toContain("v1.4.0");
+    expect(facts.version).toBe("1.4.0");
+  });
+
+  test("links are kept once, local servers are named by port, and noise is dropped", () => {
+    const links = extractLinks([
+      { text: "Open http://localhost:5173/ to see it. Also http://localhost:5173", from: "message" },
+      { text: "npm warn see https://docs.npmjs.com/cli/v10 and https://registry.npmjs.org/react", from: "command" },
+      { text: "Local:   http://localhost:5173/", from: "server" },
+    ]);
+    expect(links.filter((l) => l.url.startsWith("http://localhost:5173"))).toHaveLength(1);
+    expect(links[0]).toMatchObject({ kind: "preview" });
+    expect(links[0]?.label).toContain("5173");
+    expect(links.some((l) => l.url.includes("npmjs"))).toBe(false);
+  });
+
+  test("a deploy to a server says where it runs and how to check it", () => {
+    const runs: CommandRun[] = [{ command: "ssh home 'cd /srv/app && git pull && sudo systemctl restart hangout'", output: "", exitCode: 0, at: 0 }];
+    const facts = deployFacts(runs, [{ url: "https://hangout.example.com", label: "Live site", kind: "live", from: "message" }], '+  "version": "2.3.0",');
+    expect(facts.where.join(" ")).toContain("home");
+    expect(facts.version).toBe("2.3.0");
+    expect(facts.check.join(" ")).toContain("https://hangout.example.com");
+    expect(facts.check.join(" ")).toMatch(/systemctl status hangout/);
+  });
+});
+
+describe("places changed", () => {
+  test("each hunk gives the new lines it covers, close changes merged", () => {
+    const diff = [
+      "diff --git a/src/cart.ts b/src/cart.ts", "--- a/src/cart.ts", "+++ b/src/cart.ts",
+      "@@ -10,7 +10,8 @@ export function total()", " a", " b", " c", "-  return sum;", "+  const off = coupon ? sum * coupon.rate : 0;", "+  return sum - off;", " d", " e", " f",
+      "@@ -80,3 +81,3 @@", " x", "-old", "+new", " y",
+      "diff --git a/README.md b/README.md", "new file mode 100644", "--- /dev/null", "+++ b/README.md", "@@ -0,0 +1,2 @@", "+# Hi", "+there",
+    ].join("\n");
+    const locations = hunkLocations(diff);
+    expect(locations[0]).toMatchObject({ path: "src/cart.ts", start: 13, end: 14, added: 2, removed: 1 });
+    expect(locations[1]).toMatchObject({ path: "src/cart.ts", start: 82, end: 82 });
+    expect(locations[2]).toMatchObject({ path: "README.md", start: 1, end: 2 });
+    expect(locationText(locations)).toEqual(["src/cart.ts:13-14, 82", "README.md:1-2"]);
+  });
+});
+
+describe("secrets", () => {
+  test("tokens and keys are taken out of commands and output", () => {
+    const text = [
+      "curl -H 'Authorization: Bearer abcdefghijklmnop1234567890' https://api.example.com",
+      "export GITHUB_TOKEN=ghp_abcdefghijklmnopqrstuvwxyz0123456789",
+      "git push https://me:hunter2secret@github.com/me/app.git",
+      "OPENAI_API_KEY=sk-proj-abcdefghijklmnopqrstuvwxyz123456",
+      "npm publish --otp 123456 --token npm_abcdefghijklmnopqrstuvwxyz0123456789",
+      '{"password": "correct horse battery staple"}',
+      "aws AKIAABCDEFGHIJKLMNOP",
+      "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQ\n-----END OPENSSH PRIVATE KEY-----",
+    ].join("\n");
+    const clean = redact(text);
+    for (const secret of ["abcdefghijklmnop1234567890", "ghp_abcdefghijklmnopqrstuvwxyz0123456789", "hunter2secret", "sk-proj-abcdefghijklmnopqrstuvwxyz123456", "npm_abcdefghijklmnopqrstuvwxyz0123456789", "correct horse battery staple", "AKIAABCDEFGHIJKLMNOP", "b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQ"]) {
+      expect(clean).not.toContain(secret);
+    }
+    expect(clean).toContain("[redacted]");
+    // What is not a secret stays readable.
+    expect(clean).toContain("https://api.example.com");
+    expect(clean).toContain("github.com/me/app.git");
+    expect(redact("bun test src/token.test.ts && echo done")).toBe("bun test src/token.test.ts && echo done");
+  });
+
+  test("the commands a report lists are redacted too", () => {
+    const runs = commandsFrom([
+      { t: 1, ev: "tool", id: "a", kind: "execute", input: "VERCEL_TOKEN=abc123def456ghi789jkl vercel deploy --prod" },
+      { t: 2, ev: "tool_end", id: "a", output: "Production: https://x.vercel.app", exitCode: 0 },
+    ]);
+    const notable = notableCommands(runs);
+    expect(notable[0]).toMatchObject({ kind: "deploy", outcome: "passed" });
+    expect(notable[0]?.command).not.toContain("abc123def456ghi789jkl");
+    expect(commandKind("git push origin main")).toBe("push");
+    expect(commandKind("bun test")).toBeUndefined();
+  });
+});

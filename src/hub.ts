@@ -3,12 +3,14 @@ import { tmpdir } from "node:os";
 import { extname, isAbsolute, join, relative } from "node:path";
 import type * as acp from "@agentclientprotocol/sdk";
 import { runCheck } from "./checks";
-import { TASK_DIR, resolveLaunch, type Config } from "./config";
+import { TASK_DIR, harnessOf, withCustomModels, type Config } from "./config";
+import { agentLaunch, unavailableReason as customUnavailable, type Health } from "./custom";
 import { GitError, branchName, commit, diffOf, inspect, type CommitRequest, type RepoInfo } from "./gitops";
 import { catalog } from "./models";
 import { loadProjects, profileFor, saveProjects, type ProjectProfile } from "./projects";
 import { PICTURES_BRIEF } from "./report";
 import { TOOLBOX_BRIEF } from "./toolbox/brief";
+import type { PolicyService } from "./policygate"; // policy
 import { captureScreen, capture, capturePage, imageDir, inside, keepImage, previewTarget, IMAGE_TYPES } from "./shots";
 import { writeJson } from "./store";
 import type { AgentInfo, CreateTaskRequest, FileChange, LogEntry, OptionChoice, Task, TaskImage, TaskSummary } from "./types";
@@ -59,7 +61,7 @@ interface Runtime {
   worker?: Worker;
   idleTimer?: ReturnType<typeof setTimeout>;
   /** Permission requests waiting for the user, oldest first. */
-  permissions: { id: string; title: string; detail?: string; options: { optionId: string; name: string; kind: string }[]; resolve: (optionId: string | null) => void }[];
+  permissions: { id: string; title: string; detail?: string; options: { optionId: string; name: string; kind: string }[]; resolve: (optionId: string | null) => void; /** The tool permissions say to ask: "allow everything" does not answer it. */ policy?: boolean }[];
   cancelRequested?: boolean;
   /** Timer of a scheduled task. */
   startTimer?: ReturnType<typeof setTimeout>;
@@ -116,6 +118,20 @@ export class Hub {
   turnNote: (task: Task) => string = () => "";
   /** The address and the token a worker's MCP server uses: valid only for that task and what it delegates. Set by the daemon. */
   scopeToken: (taskId: string) => { port: number; token: string } | undefined = () => undefined;
+  // ---- policy (src/policygate.ts) ----
+  /** The tool permissions: which tools and MCP servers a worker gets, and what it must ask for. Set by the daemon. */
+  policy?: Pick<PolicyService, "prepare" | "permission" | "decided">;
+  /** The kill switch: while held, no waiting task starts. */
+  private held = false;
+  hold(on: boolean): void {
+    this.held = on;
+    if (!on) this.pump();
+  }
+  // ---- end policy ----
+  /** Whether a custom model's server answered at its last check (src/custom.ts). Set by the daemon. */
+  customHealth: (id: string) => Health = () => ({ state: "unknown" });
+  /** Asks a custom model's server again when the last check is too old to start a task on. Set by the daemon. */
+  freshHealth: (id: string) => Promise<Health> = async (id) => this.customHealth(id);
 
   /** True when `id` is `scope` or was delegated, directly or further down, by it. */
   within(scope: string, id: string): boolean {
@@ -132,6 +148,8 @@ export class Hub {
     /** Current subscription limits, used to avoid routing to an agent that has none left. */
     private limits: () => UsageSnapshot[] = () => [],
   ) {
+    // custom models: each is in the roster as an agent of its own (config.ts), however the config was made
+    this.config = withCustomModels(config);
     this.loadHistory();
   }
 
@@ -155,8 +173,18 @@ export class Hub {
 
   agents(): AgentInfo[] {
     return Object.entries(this.config.agents).map(([id, agent]) => {
-      const launch = resolveLaunch(id, agent);
-      const unavailableReason = !agent.enabled ? "disabled in config" : "error" in launch ? launch.error : undefined;
+      const launch = agentLaunch(this.config, id, agent);
+      // ---- custom models: the server they run on must answer ----
+      const model = agent.custom ? this.config.custom_models?.[agent.custom] : undefined;
+      const health = model ? this.customHealth(agent.custom!) : undefined;
+      const unavailableReason = !agent.enabled ? "disabled in config" : "error" in launch ? launch.error : model ? customUnavailable(model, health!) : undefined;
+      const custom: AgentInfo["custom"] = model ? { api: model.api, baseUrl: model.base_url, model: model.model, harness: harnessOf(model), state: health!.state, checkedAt: health!.checkedAt, latencyMs: health!.latencyMs } : undefined;
+      // Its models are the ones chosen for it on its page; what the agent running it says it offers are Claude's or OpenAI's.
+      const remembered = this.choices[id] ?? [];
+      const choices = model
+        ? [...(model.models.length ? [{ id: "model", name: "Model", values: model.models.map((m) => ({ value: m, name: m })) }] : []), ...remembered.filter((c) => c.id !== "model")]
+        : catalog.merge(id, remembered); // toolchain: completed with the models the adapter itself reported (src/models.ts)
+      // ---- end custom models ----
       return {
         id,
         label: agent.label,
@@ -168,10 +196,11 @@ export class Hub {
         unavailableReason,
         running: [...this.tasks.values()].filter((t) => t.agent === id && !FINISHED.has(t.status) && t.status !== "scheduled" && t.status !== "paused").length,
         permissions: agent.permissions,
-        defaults: agent.options,
-        // toolchain: completed with the models the adapter itself reported (src/models.ts)
-        choices: catalog.merge(id, this.choices[id] ?? []),
-        limit: this.tightestLimit(id),
+        defaults: model ? { ...agent.options, model: model.model } : agent.options,
+        choices,
+        // A custom model runs on the user's own server: no subscription limit applies to it.
+        limit: model ? undefined : this.tightestLimit(id),
+        ...(custom ? { custom } : {}),
       };
     });
   }
@@ -182,7 +211,8 @@ export class Hub {
 
   /** Applies an edited config. Running tasks keep the settings they started with. */
   setConfig(config: Config): void {
-    this.config = config;
+    this.config = withCustomModels(config);
+    this.pump(); // more tasks may be allowed at once now
   }
 
   hasActiveTasks(): boolean {
@@ -215,9 +245,15 @@ export class Hub {
     // into the limit says the same.
     const withQuota = allowed.filter((a) => (a.limit ? a.limit.used < LIMIT_EXHAUSTED : !this.recentlyLimited(a.id)));
     const pool = withQuota.length ? withQuota : allowed;
+    // A custom model whose server does not answer would have been picked: say it was passed over, and why.
+    const down = roster.filter((a) => a.enabled && a.custom?.state === "down" && !a.available && (kind ? a.kinds.includes(kind) && !a.never.includes(kind) : a.id === this.config.default_agent));
     const skipped = (picked: string) => {
       const out = allowed.filter((a) => !pool.includes(a) && a.id !== picked).map((a) => a.label);
-      return out.length ? `; ${out.join(" and ")} skipped, limit reached` : "";
+      const parts = [
+        out.length ? `${out.join(" and ")} skipped, limit reached` : "",
+        down.length ? `${down.map((a) => a.label).join(" and ")} skipped, ${down.length === 1 ? "its server does" : "their servers do"} not answer` : "",
+      ].filter(Boolean);
+      return parts.length ? `; ${parts.join("; ")}` : "";
     };
 
     // Budget mode: the protected agent keeps only the kinds of work reserved for it; everything
@@ -657,7 +693,9 @@ export class Hub {
     this.log(task, { type: "info", text: mode === "ask" ? "You will be asked before it acts" : "Its requests are approved automatically from now on" });
     const rt = this.runtime.get(id);
     if (mode === "allow" && rt?.permissions.length) {
-      for (const pending of rt.permissions.splice(0)) {
+      // What the tool permissions say to ask about keeps waiting for an answer.
+      for (const pending of rt.permissions.splice(0, rt.permissions.length, ...rt.permissions.filter((one) => one.policy))) {
+        if (pending.policy) continue;
         const allow = pending.options.find((o) => o.kind === "allow_once") ?? pending.options.find((o) => o.kind === "allow_always") ?? pending.options[0];
         this.log(task, { type: "info", text: `approved: ${pending.title}` });
         pending.resolve(allow?.optionId ?? null);
@@ -1009,7 +1047,7 @@ export class Hub {
   async oneShot(agentId: string, cwd: string, prompt: string, options: { timeoutMs?: number; thorough?: boolean } = {}): Promise<string> {
     const agent = this.config.agents[agentId];
     if (!agent) throw new RoutingError(`Unknown agent "${agentId}".`);
-    const launch = resolveLaunch(agentId, agent);
+    const launch = agentLaunch(this.config, agentId, agent);
     if ("error" in launch) throw new RoutingError(launch.error);
     let text = "";
     const worker = await Worker.start({
@@ -1117,18 +1155,25 @@ export class Hub {
   }
 
   private async acquireSlot(): Promise<void> {
-    if (this.active < this.config.max_concurrent) {
+    if (!this.held && this.active < this.config.max_concurrent) {
       this.active++;
       return;
     }
-    // A released slot is handed straight to the next waiter, so `active` stays put.
+    // Whoever lets it go on (pump) has counted it as active already.
     await new Promise<void>((resolve) => this.queue.push(resolve));
   }
 
   private releaseSlot(): void {
-    const next = this.queue.shift();
-    if (next) next();
-    else this.active--;
+    this.active--;
+    this.pump();
+  }
+
+  /** Starts as many waiting tasks, oldest first, as the limit allows: when one ends, when the limit is raised, when the stop is lifted. */
+  private pump(): void {
+    while (!this.held && this.queue.length && this.active < this.config.max_concurrent) {
+      this.active++;
+      this.queue.shift()!();
+    }
   }
 
   private async runTurn(task: Task, promptText: string, shownText: string | undefined, from?: LogEntry["from"]): Promise<void> {
@@ -1322,7 +1367,18 @@ export class Hub {
   private async startWorker(task: Task, rt: Runtime, signal?: AbortSignal): Promise<Worker> {
     const agent = this.config.agents[task.agent];
     if (!agent) throw new Error(`Agent "${task.agent}" is no longer in the config.`);
-    const launch = resolveLaunch(task.agent, agent);
+    // ---- custom models: the model goes to the agent at its start, and its server must answer ----
+    // A task on a custom model names its model in its options; the agent running it learns it from
+    // its environment, not as a session option (which would list Claude's or OpenAI's models).
+    const { model: chosenModel, ...taskOptions } = task.options ?? {};
+    const { model: defaultModel, ...agentOptions } = agent.options;
+    const customModel = agent.custom ? String(chosenModel ?? defaultModel ?? this.config.custom_models?.[agent.custom]?.model ?? "") : undefined;
+    if (agent.custom) {
+      const health = await this.freshHealth(agent.custom);
+      if (health.state === "down") throw new Error(`${agent.label}'s server does not answer, so the task was not started: ${health.error ?? "no answer"}`);
+    }
+    let launch = agentLaunch(this.config, task.agent, agent, customModel);
+    // ---- end custom models ----
     if ("error" in launch) throw new Error(launch.error);
     if (!existsSync(task.cwd)) throw new Error(`The working directory no longer exists: ${task.cwd}`);
 
@@ -1345,13 +1401,21 @@ export class Hub {
     // the caller as this task, so its browser and its files are this task's and nobody else's.
     if (this.mcpCommand.args.at(-1) === "mcp") mcpServers.push({ ...mcpServers[0]!, name: "switchyard-tools", args: [...this.mcpCommand.args.slice(0, -1), "tools", "mcp"] });
     // ---- end toolbox ----
+    // ---- policy: the user's other MCP servers, and the tools that are off or to be asked about ----
+    if (this.policy) {
+      const plan = this.policy.prepare(task, launch);
+      launch = plan.launch;
+      mcpServers.push(...plan.servers);
+      for (const note of plan.notes) this.log(task, { type: "info", text: note });
+    }
+    // ---- end policy ----
 
     let worker: Worker | undefined;
     worker = await Worker.start({
       launch,
       cwd: task.cwd,
       mcpServers,
-      options: { ...agent.options, ...this.budgetOptions(task.agent), ...task.options },
+      options: agent.custom ? { ...agentOptions, ...taskOptions } : { ...agent.options, ...this.budgetOptions(task.agent), ...task.options },
       resumeSessionId: task.sessionId,
       signal,
       handlers: {
@@ -1377,8 +1441,15 @@ export class Hub {
   }
 
   private rememberOptions(task: Task, options: acp.SessionConfigOption[]): void {
-    if (!options.length) return;
+    // A custom model's task shows the model it runs, not the aliases the agent running it reports.
+    const agent = this.config.agents[task.agent];
+    const custom = agent?.custom ? String(task.options?.model ?? agent.options.model ?? this.config.custom_models?.[agent.custom]?.model ?? "") : "";
+    if (!options.length) {
+      if (custom) task.settings = { ...task.settings, model: custom };
+      return;
+    }
     task.settings = Object.fromEntries(options.map((o) => [o.id, String(o.currentValue)]));
+    if (custom) task.settings.model = custom;
     this.choices[task.agent] = options
       .filter((o) => o.type === "select")
       .map((o) => ({
@@ -1424,7 +1495,8 @@ export class Hub {
         this.rememberOptions(task, u.configOptions ?? []);
         break;
       case "usage_update":
-        task.usage = { ...task.usage, used: u.used, size: u.size, cost: u.cost?.amount ?? task.usage?.cost };
+        // An agent prices a custom model's tokens as if they were its own provider's; they cost nothing there.
+        task.usage = { ...task.usage, used: u.used, size: u.size, cost: this.config.agents[task.agent]?.custom ? undefined : u.cost?.amount ?? task.usage?.cost };
         break;
       default:
         return;
@@ -1466,9 +1538,19 @@ export class Hub {
     if (rtNow) rtNow.lastActivity = Date.now();
     // Being paused or redirected: nothing new is started.
     if (task.status === "paused" || rtNow?.pauseRequested || rtNow?.redirect) return { outcome: { outcome: "cancelled" } };
-    if (this.allowsUnasked(task)) {
+    // ---- policy: off is refused, "ask" reaches the user whatever the agent's own permissions say ----
+    const rule = this.policy?.permission(task, request);
+    if (rule?.value === "off") {
+      const refuse = pick(["reject_once"]) ?? pick(["reject_always"]);
+      this.log(task, { type: "info", text: `refused: ${title} (${rule.reason})` });
+      this.policy!.decided(task, title, rule.capability, `Refused: ${rule.reason}`);
+      return { outcome: refuse ? { outcome: "selected", optionId: refuse.optionId } : { outcome: "cancelled" } };
+    }
+    // ---- end policy ----
+    if (rule?.value !== "ask" && this.allowsUnasked(task)) {
       const allow = pick(["allow_once"]) ?? pick(["allow_always"]) ?? request.options[0]!;
       this.log(task, { type: "info", text: `auto-approved: ${title}` });
+      this.policy?.decided(task, title, rule?.capability, "Approved automatically", "allow_once");
       return { outcome: { outcome: "selected", optionId: allow.optionId } };
     }
 
@@ -1477,9 +1559,11 @@ export class Hub {
     // An agent can ask for several things at once. They are answered one at a time, oldest first.
     this.log(task, { type: "info", text: `waiting for approval: ${title}` });
     const optionId = await new Promise<string | null>((resolve) => {
-      rt.permissions.push({ id: `${task.id}.${++this.seq}`, title, detail: permissionDetail(request.toolCall), options: request.options.map(({ optionId, name, kind }) => ({ optionId, name, kind })), resolve });
+      rt.permissions.push({ id: `${task.id}.${++this.seq}`, title, detail: permissionDetail(request.toolCall), options: request.options.map(({ optionId, name, kind }) => ({ optionId, name, kind })), resolve, policy: rule?.value === "ask" });
       this.showNextPermission(task, rt);
     });
+    const chosen = request.options.find((option) => option.optionId === optionId);
+    this.policy?.decided(task, title, rule?.capability, chosen ? `You answered: ${chosen.name}` : "Not answered", chosen?.kind);
     return optionId ? { outcome: { outcome: "selected", optionId } } : { outcome: { outcome: "cancelled" } };
   }
 

@@ -22,6 +22,30 @@ What Switchyard does, with the file to start reading in for each.
   hold up or fail a task; one cut off by a restart is made on the next start. Any finished task,
   old ones included, can have one made from the Report tab or the phone. Finish notifications
   carry its one line, and worker briefs ask agents to photograph visible work.
+- **What a report leads with** (`src/reportkit.ts`, `src/reportshots.ts`): the kind of work is
+  read from the prompt, the files, the commands and the agent's last message (a deploy or release
+  command makes it a deploy; fix words a bug fix; only docs, docs; new or visible files a
+  feature), and the helper agent may correct it. Links are taken from the last message and from
+  command output (only deploy, release and pull request commands count for outside addresses),
+  each once, live ones first and named for what they are. A bug fix lists the cause and the line
+  ranges of each change; a deploy its version, tags, servers and services, and how to check it is
+  live. The helper agent is asked for HEADLINE, KIND, SUMMARY, CAUSE, TRY and OPEN; each falls
+  back to one made from the facts. Automatic screenshots (desktop 1280 px, phone 390 px, through
+  the toolbox's browser) try, in order: a live link, a server the task left running or a local
+  address it printed that still answers, the project's preview page, its dev server (started
+  through the toolbox's server tool for a known setup, and always stopped again), and a page on
+  disk; they stop after about 90 seconds and are skipped for tasks another task started.
+  Everything a report writes goes through `redact()`, which takes out tokens, keys, passwords
+  and credentials in addresses.
+- **Reports of outside sessions** (`src/turnlog.ts`): a Claude Code or Codex session started
+  elsewhere gets a report when it was busy, then waits for its user with its log unchanged for 20
+  seconds, and that turn edited files or deployed, released, pushed or opened a pull request.
+  The turn is read from the session's log: the prompt, the final message, each edited file with
+  its text before the turn, commands with their output and exit codes, what its sub-agents did,
+  and screenshots it took. Sub-agents never get their own. The report has an id of its own
+  (`out-…`), is listed by `GET /reports/sessions` (`?live=<agent id>`, `?since=<ms>`), shows on
+  the session's map panel and on Today, and is announced as "Report ready" on the computer and
+  the phone (unless notices about outside sessions are off).
 - **Reviews**: any finished task can be handed to another agent for review; the review is
   listed under the task, and its findings can be sent back to the original agent's session.
 - **Limit-aware routing**: an agent whose subscription limit is used up is skipped when
@@ -168,6 +192,24 @@ What Switchyard does, with the file to start reading in for each.
   user's answer in the app. Settings lists the browsers and servers running now, lets you look
   on at an agent's browser (a picture a second; nothing is touched) and stop either. What is
   open survives a restart of the daemon: tabs and cookies are put back on the next call.
+- **Custom models** (`src/custom.ts`, Settings > Custom models; its React settings section is still to be ported): model
+  servers you run yourself (Ollama, LM Studio, llama.cpp, vLLM, on this computer or another one
+  on the network or Tailscale) become agents. Each has a name, the kind of API it speaks
+  (OpenAI-compatible, Anthropic-compatible or Ollama's own), an address, an optional key, its
+  models (listed from the server, or typed) and a context window. Test lists the models, sends a
+  tiny prompt and checks the API the agent running its tasks needs, with the time each took and
+  what went wrong in words. Tasks on it are run by Claude Code (Anthropic-compatible and Ollama
+  servers, through `ANTHROPIC_BASE_URL` and the model variables) or Codex (OpenAI-compatible
+  servers, through a `model_provider` given in `CODEX_CONFIG`), each in a home of its own under
+  `~/.switchyard/custom/`; your own Claude and Codex settings are not touched and the work does
+  not count against your plans. It is chosen like any agent: in the new-task dialog and on the
+  phone (with its models), `switchyard run --agent <name>`, the MCP `delegate` tool, and routing
+  by kind. Every minute each server is asked whether it answers; one that does not is passed over
+  by routing with the reason, refused when named, and shown in Settings > Health. `switchyard ask
+  "<question>" [--model <name>]` (and the MCP tool `ask_model`) puts a quick question to one, and
+  Jarvis can use one as its brain with Claude as the fallback. Endpoints live in `config.toml`
+  under `[custom_models.<id>]`; keys live in `~/.switchyard/model-keys.json` and are shown only
+  masked.
 - **Open in terminal** (`app/src/terminal.rs`, `ui/src/windows/terminal`, `ui/src/desktop/terminal-open.tsx`):
   any agent's conversation (a task, a live session on the map, a session in History) opens in
   Switchyard's own terminal window, in the folder it was held in, to be taken over by hand:

@@ -27,6 +27,7 @@ export async function runToolsMcp(only?: string): Promise<void> {
     instructions:
       "Switchyard's tools for agents. browser_*: a browser that is yours alone (own tabs, cookies and storage), with compact page snapshots, clicking and typing by visible text, and screenshots returned inline and saved in your own folder. " +
       "Start with browser_check (open a page and get its screenshot, console errors and failed requests in one call) or browser_open. After an action you are told what changed, so you do not need a new snapshot each time. " +
+      "When a page needs the user (a login, a captcha, a payment) use browser_handoff; browser_attach works in the user's own signed-in browser. " +
       "serve_start runs a dev server on a free port and waits until it answers. http_request, screen_capture, clipboard, open_for_user, notify_user and ask_user cover the rest.",
   });
   const session = sessionName();
@@ -66,6 +67,15 @@ export async function runToolsMcp(only?: string): Promise<void> {
       }
     });
   }
+
+  // ---- extras: the machine profile, for clients that read resources (src/toolbox/extras/machine.ts) ----
+  if (!only || only === "extras") {
+    server.registerResource("machine", "switchyard://machine", { title: "This computer", description: "What this computer is and has: system, screens, developer tools, ssh hosts, projects, browsers, Office, and the user's notes about it.", mimeType: "text/markdown" }, async (uri) => {
+      const result = await client.tool("machine_profile", {}, await caller(), 120_000);
+      return { contents: [{ uri: uri.href, mimeType: "text/markdown", text: result.text }] };
+    });
+  }
+  // ---- end extras ----
 
   // Exit with the agent that started us, so no server process is left behind.
   process.stdin.on("end", () => process.exit(0));

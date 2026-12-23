@@ -32,6 +32,7 @@ import { readJson, writeJson } from "./store";
 import type { Plan, StepDraft } from "./plans";
 import type { Reports } from "./report";
 import type { Schedule } from "./schedules";
+import { describeTrigger } from "./toolbox/extras/triggers";
 import type { Task } from "./types";
 import type { UsageSnapshot } from "./usage";
 import { PowerError, type PhoneWake } from "./power";
@@ -225,13 +226,17 @@ export interface RemoteSources {
   dismissOutside?: (id: string, on: boolean) => unknown;
   /** What one of Switchyard's tasks is waiting on. */
   taskWaits?: (id: string) => Wait[];
+  // ---- policy: a question about a tool a task wants to use (src/policygate.ts), shaped like a permission request ----
+  toolAsk?: (taskId: string) => Task["pendingPermission"];
+  answerToolAsk?: (askId: string, option: string) => void;
+  // ---- end policy ----
   /** Finished tasks' reports (src/report.ts): the phone reads them and may ask for one to be made again. */
-  reports?: Pick<Reports, "read" | "file" | "regenerate">;
+  reports?: Pick<Reports, "read" | "file" | "regenerate" | "sessions">;
 }
 
 const DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 /** When a schedule runs, in words. */
-const rhythm = (s: Schedule) => (s.every === "hours" ? `Every ${s.hours === 1 ? "hour" : `${s.hours} hours`}`
+const rhythm = (s: Schedule) => (s.trigger ? describeTrigger(s.trigger) : s.every === "hours" ? `Every ${s.hours === 1 ? "hour" : `${s.hours} hours`}`
   : `${s.every === "day" ? "Every day" : s.every === "weekdays" ? "Monday to Friday" : `Every ${DAYS[s.weekday]}`} at ${s.time}`);
 const DAY_MS = 86_400_000;
 /** A file as the last two parts of its path: enough to recognise it, without the folders above. */
@@ -544,7 +549,7 @@ export class Remote {
     const midnight = new Date(now).setHours(0, 0, 0, 0);
     const config = this.hub.getConfig?.();
     const label = (id: string) => config?.agents?.[id]?.label ?? (id ? id[0]!.toUpperCase() + id.slice(1) : "Agent");
-    const tasks = [...this.hub.list()].sort((a, b) => b.createdAt - a.createdAt);
+    const tasks = this.hub.list().map((task) => this.withAsk(task)).sort((a, b) => b.createdAt - a.createdAt);
     const everyone = this.sources.live();
     const live = everyone.filter((agent) => !agent.taskId);
     const plans = (this.sources.plans?.() ?? []).filter((p) => p.state !== "discarded" && (p.state !== "applied" || now - p.createdAt < DAY_MS)).sort((a, b) => b.createdAt - a.createdAt);
@@ -608,8 +613,8 @@ export class Remote {
         id: p.id, goal: short(p.goal, 200), state: p.state, project: this.nameOf(projectRoot(p.projectRoot)),
         done: p.steps.filter((s) => s.state === "done").length, total: p.steps.length, running: p.steps.filter((s) => s.state === "running").length,
       })),
-      schedules: [...(this.sources.schedules?.() ?? [])].sort((a, b) => Number(b.enabled) - Number(a.enabled) || (a.nextRunAt ?? Infinity) - (b.nextRunAt ?? Infinity)).slice(0, 8).map((s) => ({
-        id: s.id, name: short(s.name, 120), when: rhythm(s), project: this.nameOf(projectRoot(s.cwd), s.cwd), enabled: s.enabled, nextRunAt: s.enabled ? s.nextRunAt : undefined, lastRunAt: s.lastRunAt,
+      schedules: [...(this.sources.schedules?.() ?? [])].sort((a, b) => Number(b.enabled) - Number(a.enabled) || (a.nextRunAt || Infinity) - (b.nextRunAt || Infinity)).slice(0, 8).map((s) => ({
+        id: s.id, name: short(s.name, 120), when: rhythm(s), project: this.nameOf(projectRoot(s.cwd), s.cwd), enabled: s.enabled, nextRunAt: s.enabled ? s.nextRunAt || undefined : undefined, lastRunAt: s.lastRunAt,
       })),
       today: this.today(),
       alerts: this.sources.alerts().slice(-6).reverse().map((a) => ({ title: short(a.title, 160), body: short(a.body, 300), at: a.at, kind: a.kind })),
@@ -766,6 +771,11 @@ export class Remote {
         check: r.check, tests: r.tests.slice(-8), commits: r.commits.slice(0, 8), error: r.error, updatedAt: r.updatedAt,
         images: r.images.map((image) => ({ name: image.name, caption: image.caption, source: image.source })),
         failed: r.parts.filter((part) => part.state === "failed").map((part) => `${part.title}: ${part.note ?? "failed"}`),
+        // What the report's kind of work calls for: the links first (live ones on top), the places changed, where it runs.
+        title: r.title, work: r.work?.kind, links: (r.links ?? []).slice(0, 10), cause: short(r.cause, 600), open: (r.open ?? []).slice(0, 6),
+        locations: (r.locations ?? []).slice(0, 30), deploy: r.deploy, shots: r.shots, finalMessage: short(r.finalMessage, 6000),
+        helpers: (r.helpers ?? []).slice(0, 10), origin: r.origin ? { provider: r.origin.provider, project: r.origin.project, liveId: r.origin.liveId } : undefined,
+        agent: r.agent, durationMs: r.durationMs, tokens: r.tokens, cost: r.cost, taskStatus: r.taskStatus,
       },
     };
   }
@@ -780,7 +790,7 @@ export class Remote {
         const agent = id ? everyone.find((one) => one.id === id) ?? everyone.find((one) => one.id === id.split("/")[0]) : undefined;
         return agent ? (agent.taskId ? `task:${agent.taskId}` : agent.id) : undefined;
       };
-      const tasks = this.hub.list().sort((a, b) => b.createdAt - a.createdAt).slice(0, 40).map((t) => ({
+      const tasks = this.hub.list().sort((a, b) => b.createdAt - a.createdAt).slice(0, 40).map((task) => this.withAsk(task)).map((t) => ({
         id: t.id, title: t.title, status: t.status, agent: t.agent, kind: t.kind, active: ACTIVE.has(t.status),
         project: this.nameOf(taskRoot(t), t.cwd), parentId: t.parentId, manager: t.manager, from: startedBy(t.managerSession), limitHit: t.limitHit,
         canResume: Boolean(t.limitHit) && FINISHED.has(t.status) && Boolean(t.sessionId), createdAt: t.createdAt, endedAt: t.endedAt, runAt: t.runAt,
@@ -843,7 +853,7 @@ export class Remote {
           })),
         schedules: (this.sources.schedules?.() ?? []).map((s) => ({
           id: s.id, name: s.name, enabled: s.enabled, when: rhythm(s), project: this.nameOf(projectRoot(s.cwd), s.cwd),
-          nextRunAt: s.nextRunAt, lastRunAt: s.lastRunAt, lastNote: s.lastNote,
+          nextRunAt: s.nextRunAt || undefined, lastRunAt: s.lastRunAt, lastNote: s.lastNote,
         })),
         // toolchain: installed and newest versions of the agents' software, read only (Update all is the one action)
         versions: ((snapshot) => snapshot && { auto: snapshot.auto, checkedAt: snapshot.checkedAt, tools: snapshot.tools.filter((t) => t.state !== "not-installed").map((t) => ({ id: t.id, label: t.label, current: t.current, latest: t.latest, state: t.state, detail: t.state === "waiting" || t.state === "failed" ? short(t.detail, 200) : undefined })) })(this.sources.toolchain?.()),
@@ -864,6 +874,8 @@ export class Remote {
       return this.sources.updateAll();
     }
     if (path === "/api/digest" && !post) return this.sources.digest(url.searchParams.get("date") ?? undefined);
+    // Reports of sessions started outside Switchyard (src/turnlog.ts), newest first.
+    if (path === "/api/reports/sessions" && !post) return { reports: this.sources.reports?.sessions({ liveId: url.searchParams.get("live") ?? undefined, since: Number(url.searchParams.get("since")) || undefined, limit: 30 }) ?? [] };
     if (path === "/api/glance" && !post) return this.glance();
     if (path === "/api/events/ack" && post) {
       this.ack(Number(body.seq));
@@ -954,8 +966,9 @@ export class Remote {
     }
     const one = path.match(/^\/api\/tasks\/([\w-]+)$/);
     if (one && !post) {
-      const t = this.hub.get(one[1]!);
-      if (!t) throw new Error("That task is no longer in the list.");
+      const found = this.hub.get(one[1]!);
+      if (!found) throw new Error("That task is no longer in the list.");
+      const t = this.withAsk(found);
       const working = t.status === "running" || t.status === "needs_approval";
       const open = !t.worktree || t.worktree.state === "active";
       const label = (id: string) => this.hub.agents().find((agent) => agent.id === id)?.label ?? id;
@@ -1134,18 +1147,27 @@ export class Remote {
       else if (verb === "resume") this.hub.resume(id);
       else if (verb === "start") this.hub.startNow(id);
       else {
-        const pending = this.hub.get(id)?.pendingPermission;
+        const own = this.hub.get(id)?.pendingPermission;
+        const pending = own ?? this.sources.toolAsk?.(id);
         // The answer must name the question it was given for: another one may be showing by now.
         if (!pending || typeof body?.ask !== "string" || body.ask !== pending.id) throw new Conflict("That request was already answered.");
         // A particular answer ("allow always", say), or simply allow or deny.
         const chosen = typeof body.option === "string" ? pending.options.find((o) => o.optionId === body.option) : undefined;
         if (typeof body.option === "string" && !chosen) throw new Conflict("That answer is not offered any more.");
         const wanted = body.allow === true ? ["allow_once", "allow_always"] : ["reject_once", "reject_always"];
-        this.hub.resolvePermission(id, chosen?.optionId ?? pending.options.find((o) => wanted.includes(o.kind))?.optionId ?? null, pending.id);
+        const answer = chosen?.optionId ?? pending.options.find((o) => wanted.includes(o.kind))?.optionId ?? null;
+        if (own) this.hub.resolvePermission(id, answer, pending.id);
+        else if (answer) this.sources.answerToolAsk?.(pending.id, answer); // policy
       }
       return { ok: true };
     }
     return undefined;
+  }
+
+  /** policy: a task whose tool waits for the user's word shows that as its open request, when it has none of its own. */
+  private withAsk<T extends { id: string; status: string; pendingPermission?: Task["pendingPermission"] }>(task: T): T {
+    const ask = task.pendingPermission || !ACTIVE.has(task.status) ? undefined : this.sources.toolAsk?.(task.id);
+    return ask ? { ...task, pendingPermission: ask } : task;
   }
 
   private nameOf(root: string, folder?: string): string {

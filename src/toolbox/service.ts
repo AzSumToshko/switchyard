@@ -8,6 +8,8 @@ import { CdpError } from "./cdp";
 import { Asks, clipboard, httpRequest, openForUser, screenCapture, type Ask } from "./misc";
 import { PathError, ToolError, pruneOutputs, safeKey, type Caller, type ToolResult } from "./outputs";
 import { ServeService, freePort, type Served } from "./serve";
+import { AREAS } from "./areas";
+import { riskOf, type AreaRequest, type ToolDef } from "./tooldef";
 import { toolByName } from "./tools";
 
 export interface ToolboxHooks {
@@ -19,6 +21,26 @@ export interface ToolboxHooks {
    * editor is not open or the file is not in a folder open in it.
    */
   showInEditor?(request: { path: string; line?: number; changes?: boolean; from: string; key: string; taskId?: string }): boolean;
+}
+
+/**
+ * Whether a caller may use a tool right now. Set by the tool permissions (src/policy.ts); until
+ * then everything is allowed. "ask" is answered by the gate itself (it asks the user and waits).
+ */
+export type ToolGate = (tool: ToolDef, caller: Caller, args: Record<string, unknown>) => Promise<{ allow: true } | { allow: false; reason: string }>;
+
+/** One finished tool call, as the action log (and a task's report) keeps it. */
+export interface ToolCallRecord {
+  tool: string;
+  risk: string;
+  caller: string;
+  taskId?: string;
+  args: Record<string, unknown>;
+  ok: boolean;
+  text: string;
+  images: string[];
+  startedAt: number;
+  ms: number;
 }
 
 /** What the caller's MCP process says about itself, when it is not a worker with a token of its own. */
@@ -35,9 +57,23 @@ export class Toolbox {
   readonly browser: BrowserService;
   readonly serve = new ServeService();
   readonly asks = new Asks();
+  /** Decides whether a call may run. Replaced by the tool permissions when the daemon starts. */
+  gate: ToolGate = async () => ({ allow: true });
+  /** Every finished call goes here too (the action log); empty until someone listens. */
+  onCall: (record: ToolCallRecord) => void = () => {};
+  /** Hides the values of secrets in use in what leaves the daemon. Set by the secrets area. */
+  redact: (text: string) => string = (text) => text;
+  private services = new Map<string, unknown>();
+  private taskEnders: Array<(key: string, taskId: string) => void> = [];
+  private stoppers: Array<() => void> = [];
+  private waiters: Array<(taskId: string) => Wait[]> = [];
+  private freezers: Array<(frozen: boolean, reason: string) => void> = [];
+  /** Set by the kill switch: nothing but looking is allowed until the user lets agents go on. */
+  frozen: { since: number; reason: string } | undefined;
 
-  constructor(private hub: Hub, private hooks: ToolboxHooks) {
-    this.browser = new BrowserService({ attach: (taskId, path, caption, folder) => this.attach(taskId, path, caption, folder), log: hooks.log });
+  constructor(readonly hub: Hub, readonly hooks: ToolboxHooks) {
+    this.browser = new BrowserService({ attach: (taskId, path, caption, folder) => this.attach(taskId, path, caption, folder), log: hooks.log, asks: this.asks, redact: (text) => this.redact(text) });
+    this.onFreeze((frozen) => (this.browser.frozen = frozen)); // browser: nothing is clicked or typed while the kill switch is on
     this.asks.onAsk = (ask) => hooks.notify(`${ask.from} asks: ${ask.question.slice(0, 120)}`, ask.options.length ? `Answer in Switchyard: ${ask.options.join(" / ")}` : "Answer in Switchyard.");
     // When a task ends, what it started ends with it: its servers at once, its browser a little
     // later (a follow-up to the task finds its pages still open). Chained onto whoever listens already.
@@ -48,12 +84,86 @@ export class Toolbox {
       const key = `task-${task.id}`;
       void this.serve.stopFor(key).then((stopped) => stopped && hooks.log(`stopped ${stopped} server${stopped === 1 ? "" : "s"} of task ${task.id}`)).catch(() => {});
       this.browser.closeSoon(key);
+      for (const ender of this.taskEnders) {
+        try {
+          ender(key, task.id);
+        } catch (err) {
+          hooks.log(`ending task ${task.id}'s tools: ${(err as Error).message}`);
+        }
+      }
     };
     try {
       pruneOutputs();
     } catch {
       // nothing to remove
     }
+    for (const area of AREAS) {
+      try {
+        area.init?.(this);
+      } catch (err) {
+        hooks.log(`toolbox area ${area.name} did not start: ${(err as Error).stack ?? err}`);
+      }
+    }
+  }
+
+  // ---- for the areas (src/toolbox/<area>/) ----
+
+  /** One shared instance per name, made on first use: an area's service lives as long as the daemon. */
+  service<T>(name: string, make: () => T): T {
+    if (!this.services.has(name)) this.services.set(name, make());
+    return this.services.get(name) as T;
+  }
+
+  /** Runs when a task ends (done, failed, cancelled): `key` is its caller key, "task-<id>". */
+  onTaskEnd(fn: (key: string, taskId: string) => void): void {
+    this.taskEnders.push(fn);
+  }
+
+  /** Runs when the daemon stops. */
+  onShutdown(fn: () => void): void {
+    this.stoppers.push(fn);
+  }
+
+  /** What an area has running for a task, shown on the map as things the task waits on. */
+  onWaits(fn: (taskId: string) => Wait[]): void {
+    this.waiters.push(fn);
+  }
+
+  /** Runs when the kill switch is pressed (true) or released (false): stop moving, typing, running. */
+  onFreeze(fn: (frozen: boolean, reason: string) => void): void {
+    this.freezers.push(fn);
+  }
+
+  /** The kill switch. Every area stops what it is doing; calls that change anything are refused until unfreeze(). */
+  freeze(reason: string): void {
+    this.frozen = { since: Date.now(), reason };
+    this.hooks.log(`agents frozen: ${reason}`);
+    for (const fn of this.freezers) {
+      try {
+        fn(true, reason);
+      } catch (err) {
+        this.hooks.log(`freezing: ${(err as Error).message}`);
+      }
+    }
+  }
+
+  unfreeze(): void {
+    if (!this.frozen) return;
+    this.frozen = undefined;
+    this.hooks.log("agents may go on");
+    for (const fn of this.freezers) {
+      try {
+        fn(false, "");
+      } catch {
+        // an area that cannot resume says so on its next call
+      }
+    }
+  }
+
+  /** A request from the app to one area: `/tools/area/<name>/<rest>`. Undefined when nobody answers it. */
+  async route(name: string, req: AreaRequest): Promise<unknown> {
+    const area = AREAS.find((entry) => entry.name === name);
+    return area?.route ? await area.route(this, req) : undefined;
   }
 
   /** Adds a picture to a task's report. Says so in a few words, or why not; never throws. */
@@ -88,17 +198,45 @@ export class Toolbox {
   async call(name: string, caller: Caller, args: Record<string, unknown>): Promise<ToolResult> {
     const tool = toolByName(name);
     if (!tool) return { text: `There is no tool "${name}".`, isError: true };
-    try {
-      return await tool.run(this, caller, args ?? {});
-    } catch (err) {
-      if (err instanceof ToolError || err instanceof PathError || err instanceof CdpError) return { text: err.message, isError: true };
-      this.hooks.log(`tool ${name} failed for ${caller.key}: ${(err as Error).stack ?? err}`);
-      return { text: `${name} failed: ${(err as Error).message}`, isError: true };
+    args = args ?? {};
+    if (this.frozen && riskOf(tool, args) !== "observe") {
+      return { text: `The user stopped all agents (${this.frozen.reason}). Only tools that look are allowed until they let you go on; ask_user can ask them.`, isError: true };
     }
+    const gate = await this.gate(tool, caller, args).catch((err) => ({ allow: false as const, reason: `The tool permissions could not be read: ${(err as Error).message}` }));
+    if (!gate.allow) return { text: gate.reason, isError: true };
+    const startedAt = Date.now();
+    let result: ToolResult;
+    try {
+      result = await tool.run(this, caller, args);
+    } catch (err) {
+      if (err instanceof ToolError || err instanceof PathError || err instanceof CdpError) result = { text: err.message, isError: true };
+      else {
+        this.hooks.log(this.redact(`tool ${name} failed for ${caller.key}: ${(err as Error).stack ?? err}`));
+        result = { text: `${name} failed: ${(err as Error).message}`, isError: true };
+      }
+    }
+    result = { ...result, text: this.redact(result.text), ...(result.images ? { images: result.images.map((image) => (image.caption ? { ...image, caption: this.redact(image.caption) } : image)) } : {}) };
+    try {
+      args = this.redactArgs(args);
+      this.onCall({ tool: name, risk: riskOf(tool, args), caller: caller.key, taskId: caller.taskId, args, ok: !result.isError, text: result.text.slice(0, 2000), images: (result.images ?? []).map((image) => image.path), startedAt, ms: Date.now() - startedAt });
+    } catch {
+      // the log is never in the way of the answer
+    }
+    return result;
+  }
+
+  /** What a call was given, for the log: an agent may pass on a value it got from elsewhere. */
+  private redactArgs(args: Record<string, unknown>): Record<string, unknown> {
+    const walk = (part: unknown): unknown =>
+      typeof part === "string" ? this.redact(part)
+        : Array.isArray(part) ? part.map(walk)
+        : part && typeof part === "object" ? Object.fromEntries(Object.entries(part).map(([key, value]) => [key, walk(value)]))
+        : part;
+    return walk(args) as Record<string, unknown>;
   }
 
   port = (preferred?: number) => freePort(preferred);
-  http = (caller: Caller, args: any) => httpRequest(caller, args);
+  http = (caller: Caller, args: any) => httpRequest(caller, args, this.redact);
   screen = (caller: Caller, args: any) => screenCapture(caller, args, (taskId, path, caption) => this.attach(taskId, path, caption, undefined));
   clip = (args: any) => clipboard(args);
   openFor = (caller: Caller, args: any) => openForUser(caller, args, this.hooks.showInEditor);
@@ -121,16 +259,31 @@ export class Toolbox {
 
   // ---- for the app ----
 
-  view(): { browsers: BrowserView[]; servers: Served[]; asks: Ask[] } {
-    return { browsers: this.browser.views(), servers: this.serve.list().filter((entry) => entry.state === "running" || entry.state === "starting"), asks: this.asks.open() };
+  view(): { browsers: BrowserView[]; browserExtras: ReturnType<BrowserService["extras"]>; servers: Served[]; asks: Ask[]; frozen?: { since: number; reason: string }; areas: Record<string, unknown> } {
+    const areas: Record<string, unknown> = {};
+    for (const area of AREAS) {
+      try {
+        if (area.view) areas[area.name] = area.view(this);
+      } catch (err) {
+        areas[area.name] = { error: (err as Error).message };
+      }
+    }
+    return { browsers: this.browser.views(), browserExtras: this.browser.extras(), servers: this.serve.list().filter((entry) => entry.state === "running" || entry.state === "starting"), asks: this.asks.open(), frozen: this.frozen, areas };
   }
 
   waitsFor(taskId: string): Wait[] {
-    return this.serve.waitsFor(taskId);
+    return [...this.serve.waitsFor(taskId), ...this.waiters.flatMap((fn) => fn(taskId))];
   }
 
   shutdown(): void {
     this.serve.shutdown();
     this.browser.shutdown();
+    for (const fn of this.stoppers) {
+      try {
+        fn();
+      } catch {
+        // the daemon is going away regardless
+      }
+    }
   }
 }

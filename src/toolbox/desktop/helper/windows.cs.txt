@@ -1,0 +1,285 @@
+// Windows, screens and programs: listing them, moving them, starting them.
+using System;
+using System.Collections.Generic;
+using System.ComponentModel;
+using System.Diagnostics;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Threading;
+
+namespace SwitchyardDesktop {
+  public static class Win {
+    static List<MONITORINFOEX> Monitors(List<double> scales) {
+      List<MONITORINFOEX> list = new List<MONITORINFOEX>();
+      Native.EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, delegate(IntPtr m, IntPtr dc, ref RECT r, IntPtr l) {
+        MONITORINFOEX i = new MONITORINFOEX(); i.cbSize = Marshal.SizeOf(typeof(MONITORINFOEX));
+        if (Native.GetMonitorInfoW(m, ref i)) {
+          uint x, y; double scale = Native.GetDpiForMonitor(m, 0, out x, out y) == 0 ? x / 96.0 : 1;
+          // The primary screen is number 1, the rest as Windows lists them.
+          if ((i.dwFlags & 1) != 0) { list.Insert(0, i); scales.Insert(0, scale); } else { list.Add(i); scales.Add(scale); }
+        }
+        return true;
+      }, IntPtr.Zero);
+      return list;
+    }
+
+    public static object Screens() {
+      List<double> scales = new List<double>();
+      List<MONITORINFOEX> list = Monitors(scales);
+      List<object> result = new List<object>();
+      for (int i = 0; i < list.Count; i++) result.Add(new Out().Set("number", i + 1).Set("primary", (list[i].dwFlags & 1) != 0).Set("bounds", Native.Box(list[i].rcMonitor)).Set("work", Native.Box(list[i].rcWork)).Set("scale", scales[i]));
+      return result;
+    }
+
+    static int ScreenOf(IntPtr h, List<MONITORINFOEX> monitors) {
+      MONITORINFOEX i = new MONITORINFOEX(); i.cbSize = Marshal.SizeOf(typeof(MONITORINFOEX));
+      if (!Native.GetMonitorInfoW(Native.MonitorFromWindow(h, 2), ref i)) return 1;
+      for (int n = 0; n < monitors.Count; n++) if (monitors[n].szDevice == i.szDevice) return n + 1;
+      return 1;
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)] static extern IntPtr OpenProcess(uint a, bool i, uint pid);
+    [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern bool QueryFullProcessImageNameW(IntPtr h, int f, System.Text.StringBuilder s, ref int n);
+    [DllImport("advapi32.dll", SetLastError = true)] static extern bool OpenProcessToken(IntPtr p, uint a, out IntPtr t);
+    [DllImport("advapi32.dll", SetLastError = true)] static extern bool GetTokenInformation(IntPtr t, int c, out int v, int n, out int got);
+
+    /// The program's name, and whether it runs as administrator (which keeps this process from driving it).
+    public static string ProcessName(uint pid, out bool elevated) {
+      elevated = false;
+      IntPtr p = OpenProcess(0x1000, false, pid);
+      if (p == IntPtr.Zero) { elevated = Marshal.GetLastWin32Error() == 5; try { return Process.GetProcessById((int)pid).ProcessName; } catch { return ""; } }
+      try {
+        IntPtr t;
+        if (OpenProcessToken(p, 8, out t)) { int v, got; if (GetTokenInformation(t, 20, out v, 4, out got)) elevated = v != 0; CloseHandle(t); }
+        else elevated = Marshal.GetLastWin32Error() == 5;
+        System.Text.StringBuilder s = new System.Text.StringBuilder(1024); int n = 1024;
+        return QueryFullProcessImageNameW(p, 0, s, ref n) ? Path.GetFileNameWithoutExtension(s.ToString()) : "";
+      } finally { CloseHandle(p); }
+    }
+
+    /// Whether this process is an administrator itself, and so may drive programs that are.
+    static readonly bool Elevated = new System.Security.Principal.WindowsPrincipal(System.Security.Principal.WindowsIdentity.GetCurrent()).IsInRole(System.Security.Principal.WindowsBuiltInRole.Administrator);
+
+    static bool IsPopup(string cls) { return cls == "#32768" || cls == "ComboLBox" || cls == "Auto-Suggest Dropdown"; }
+
+    /// Top-level windows a person would call a window, front to back. `all` keeps menus and nameless popups too.
+    public static List<IntPtr> Tops(bool all) {
+      List<IntPtr> list = new List<IntPtr>();
+      Native.EnumWindows(delegate(IntPtr h, IntPtr l) {
+        if (!Native.IsWindowVisible(h) || Native.Cloaked(h)) return true;
+        RECT r; Native.GetWindowRect(h, out r);
+        if (r.R - r.L <= 1 || r.B - r.T <= 1) return true;
+        if (Overlay.Owns(h)) return true;
+        if (!all) {
+          string cls = Native.Class(h);
+          if (cls == "Progman" || cls == "WorkerW" || cls == "Shell_TrayWnd" || cls == "Shell_SecondaryTrayWnd" || IsPopup(cls)) return true;
+          if (Native.Title(h).Length == 0) return true;
+        }
+        list.Add(h);
+        return true;
+      }, IntPtr.Zero);
+      return list;
+    }
+
+    public static Out Describe(IntPtr h, List<MONITORINFOEX> monitors, IntPtr foreground) {
+      bool elevated; uint pid = Native.Pid(h); string process = ProcessName(pid, out elevated);
+      IntPtr owner = Native.GetWindow(h, 4);
+      Out o = new Out().Set("hwnd", h.ToInt64()).Set("title", Native.Title(h)).Set("process", process).Set("pid", pid).Set("cls", Native.Class(h))
+        .Set("bounds", Native.Box(Native.Frame(h))).Set("screen", ScreenOf(h, monitors)).Set("minimized", Native.IsIconic(h)).Set("maximized", Native.IsZoomed(h)).Set("foreground", h == foreground);
+      if (owner != IntPtr.Zero) o.Set("owner", owner.ToInt64());
+      if (elevated && !Elevated) o.Set("elevated", true);
+      if (!Native.IsWindowEnabled(h)) o.Set("disabled", true);
+      if (Native.IsHungAppWindow(h)) o.Set("hung", true);
+      return o;
+    }
+
+    public static object List(bool all) {
+      List<MONITORINFOEX> monitors = Monitors(new List<double>());
+      IntPtr fg = Native.GetForegroundWindow();
+      List<object> result = new List<object>();
+      foreach (IntPtr h in Tops(all)) result.Add(Describe(h, monitors, fg));
+      return result;
+    }
+
+    /// The menus, dropdowns and dialogs a window has open: windows of their own to Windows, part of it to a person.
+    public static List<IntPtr> Popups(IntPtr main) {
+      List<IntPtr> list = new List<IntPtr>();
+      uint pid; uint thread = Native.GetWindowThreadProcessId(main, out pid);
+      Native.EnumWindows(delegate(IntPtr h, IntPtr l) {
+        uint p;
+        if (h == main || !Native.IsWindowVisible(h)) return true;
+        uint t = Native.GetWindowThreadProcessId(h, out p);
+        if (p != pid) return true;
+        RECT r; Native.GetWindowRect(h, out r);
+        if (r.R - r.L <= 1 || r.B - r.T <= 1 || Native.Cloaked(h)) return true;
+        bool owned = false;
+        for (IntPtr o = Native.GetWindow(h, 4); o != IntPtr.Zero; o = Native.GetWindow(o, 4)) if (o == main) { owned = true; break; }
+        if (owned || (t == thread && IsPopup(Native.Class(h)))) list.Add(h);
+        return true;
+      }, IntPtr.Zero);
+      return list;
+    }
+
+    public static object CloseMenus(Args a) {
+      IntPtr main = Need(a); uint pid; uint thread = Native.GetWindowThreadProcessId(main, out pid); int n = 0;
+      List<IntPtr> open = new List<IntPtr>();
+      Native.EnumWindows(delegate(IntPtr h, IntPtr l) {
+        uint p; if (!Native.IsWindowVisible(h) || Native.GetWindowThreadProcessId(h, out p) != thread || h == main) return true;
+        // A menu: no title, no frame, on top. A dialog has a title bar and is left alone.
+        long style = Native.GetWindowLongPtrW(h, -16).ToInt64();
+        if (IsPopup(Native.Class(h)) || ((style & 0x00C00000) == 0 && (style & 0x80000000L) != 0 && Native.Title(h).Length == 0)) open.Add(h);
+        return true;
+      }, IntPtr.Zero);
+      foreach (IntPtr h in open) if (Native.IsWindowVisible(h)) { Native.PostMessageW(h, 0x0100, new IntPtr(0x1B), new IntPtr(0x00010001)); Native.PostMessageW(h, 0x0101, new IntPtr(0x1B), new IntPtr(unchecked((int)0xC0010001))); Thread.Sleep(40); n++; }
+      // Windows Forms stays in its menu mode after that, and takes every key for the menu. A press of the middle
+      // button on the title bar ends the mode, as any click beside a menu does, and means nothing else.
+      if (Native.Class(main).StartsWith("WindowsForms10.", StringComparison.Ordinal)) Native.PostMessageW(main, 0x00A7, new IntPtr(2), IntPtr.Zero);
+      return n;
+    }
+
+    // ---- the user's window stays in front ----
+
+    public static bool Raise(IntPtr h) {
+      if (Native.GetForegroundWindow() == h) return true;
+      uint pid; uint me = Native.GetCurrentThreadId();
+      uint front = Native.GetWindowThreadProcessId(Native.GetForegroundWindow(), out pid);
+      uint target = Native.GetWindowThreadProcessId(h, out pid);
+      // Windows lets only the thread with the input change the front window: join it for a moment.
+      bool a = front != 0 && front != me && Native.AttachThreadInput(me, front, true);
+      bool b = target != 0 && target != me && target != front && Native.AttachThreadInput(me, target, true);
+      try { Native.BringWindowToTop(h); Native.SetForegroundWindow(h); }
+      finally { if (b) Native.AttachThreadInput(me, target, false); if (a) Native.AttachThreadInput(me, front, false); }
+      for (int i = 0; i < 20 && Native.GetForegroundWindow() != h; i++) Thread.Sleep(5);
+      return Native.GetForegroundWindow() == h;
+    }
+
+    /// Watches for the agent's window jumping to the front by itself, and gives the front back to the user's.
+    public static bool KeepFront(IntPtr before, uint agentPid, int ms) {
+      if (before == IntPtr.Zero || Native.Pid(before) == agentPid) return false;
+      Stopwatch w = Stopwatch.StartNew();
+      do {
+        IntPtr now = Native.GetForegroundWindow();
+        if (now != before && now != IntPtr.Zero && Native.Pid(now) == agentPid) return Native.IsWindow(before) && Raise(before);
+        Thread.Sleep(10);
+      } while (w.ElapsedMilliseconds < ms);
+      return false;
+    }
+
+    public static IntPtr Need(Args a) {
+      IntPtr h = a.Hwnd("window");
+      if (h == IntPtr.Zero || !Native.IsWindow(h)) throw new Said("gone");
+      return h;
+    }
+
+    public static object Manage(Args a) {
+      IntPtr h = Need(a); string what = a.Str("action", "");
+      IntPtr before = Native.GetForegroundWindow(); uint pid = Native.Pid(h);
+      const uint quiet = 0x0004 | 0x0010 | 0x4000; // keep the order, do not activate, do not wait for the window
+      switch (what) {
+        case "focus":
+          Real.CheckIdle(a);
+          if (Native.IsIconic(h)) Native.ShowWindow(h, 9);
+          if (!Raise(h)) throw new Said("Windows did not let the window come to the front");
+          break;
+        case "minimize": Native.ShowWindowAsync(h, 7); break;
+        case "maximize": Native.ShowWindowAsync(h, 3); KeepFront(before, pid, 200); break;
+        case "restore": Native.ShowWindowAsync(h, Native.IsIconic(h) ? 4 : 9); KeepFront(before, pid, 200); break;
+        case "close": if (!Native.PostMessageW(h, 0x0010, IntPtr.Zero, IntPtr.Zero)) throw new Said(Denied()); break;
+        case "place":
+          if (Native.IsZoomed(h) || Native.IsIconic(h)) { Native.ShowWindow(h, 4); }
+          // Given as the window looks; Windows counts its invisible border in.
+          RECT frame = Native.Frame(h), full; Native.GetWindowRect(h, out full);
+          int x = a.Int("x", frame.L), y = a.Int("y", frame.T), w = a.Int("width", frame.R - frame.L), t = a.Int("height", frame.B - frame.T);
+          if (!Native.SetWindowPos(h, IntPtr.Zero, x + full.L - frame.L, y + full.T - frame.T, w + (full.R - full.L) - (frame.R - frame.L), t + (full.B - full.T) - (frame.B - frame.T), quiet)) throw new Said(Denied());
+          break;
+        default: throw new Said("unknown action " + what);
+      }
+      Thread.Sleep(what == "close" ? 250 : 120);
+      if (!Native.IsWindow(h) || !Native.IsWindowVisible(h)) return new Out().Set("gone", true);
+      return new Out().Set("window", Describe(h, Monitors(new List<double>()), Native.GetForegroundWindow()));
+    }
+
+    public static string Denied() { int e = Marshal.GetLastWin32Error(); return e == 5 ? "denied" : "Windows error " + e; }
+
+    // ---- programs ----
+
+    /// What the Start menu can start: name and application id, classic and packaged programs alike.
+    public static object Apps() {
+      List<object> result = new List<object>(); Exception failed = null;
+      Thread t = new Thread(delegate() {
+        try {
+          dynamic shell = Activator.CreateInstance(Type.GetTypeFromProgID("Shell.Application"));
+          dynamic folder = shell.NameSpace("shell:AppsFolder");
+          foreach (dynamic item in folder.Items()) {
+            string target = null;
+            try { target = item.ExtendedProperty("System.Link.TargetParsingPath") as string; } catch { }
+            result.Add(new Out().Set("name", (string)item.Name).Set("id", (string)item.Path).Set("path", target));
+          }
+        } catch (Exception e) { failed = e; }
+      });
+      t.SetApartmentState(ApartmentState.STA); t.IsBackground = true; t.Start();
+      if (!t.Join(20000)) throw new Said("the list of programs took too long to read");
+      if (failed != null) throw new Said("the list of programs could not be read: " + failed.Message);
+      return result;
+    }
+
+    [ComImport, Guid("2e941141-7f97-4756-ba1d-9decde894a3d"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IApplicationActivationManager { [PreserveSig] int ActivateApplication([MarshalAs(UnmanagedType.LPWStr)] string id, [MarshalAs(UnmanagedType.LPWStr)] string args, int options, out uint pid); }
+
+    static HashSet<uint> Family(uint root) {
+      HashSet<uint> set = new HashSet<uint>(); if (root == 0) return set;
+      set.Add(root);
+      try {
+        // Two rounds: a launcher that starts the program that starts the window.
+        for (int i = 0; i < 2; i++) foreach (KeyValuePair<uint, uint> p in Parents()) if (set.Contains(p.Value)) set.Add(p.Key);
+      } catch { }
+      return set;
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] struct PROCESSENTRY32 { public uint dwSize, cntUsage, pid; public IntPtr heap; public uint module, threads, parent; public int pri; public uint flags; [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)] public string exe; }
+    [DllImport("kernel32.dll")] static extern IntPtr CreateToolhelp32Snapshot(uint f, uint p);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern bool Process32FirstW(IntPtr s, ref PROCESSENTRY32 e);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern bool Process32NextW(IntPtr s, ref PROCESSENTRY32 e);
+    static Dictionary<uint, uint> Parents() {
+      Dictionary<uint, uint> map = new Dictionary<uint, uint>(); IntPtr s = CreateToolhelp32Snapshot(2, 0);
+      PROCESSENTRY32 e = new PROCESSENTRY32(); e.dwSize = (uint)Marshal.SizeOf(typeof(PROCESSENTRY32));
+      for (bool ok = Process32FirstW(s, ref e); ok; ok = Process32NextW(s, ref e)) map[e.pid] = e.parent;
+      CloseHandle(s); return map;
+    }
+
+    public static object Launch(Args a, long begun) {
+      HashSet<IntPtr> before = new HashSet<IntPtr>(Tops(false));
+      IntPtr front = Native.GetForegroundWindow(); uint pid = 0; string id = a.Str("app"), path = a.Str("path"), args = a.Str("args", ""), wanted = a.Str("process", "");
+      if (id != null && id.Contains("!") ) {
+        IApplicationActivationManager m = (IApplicationActivationManager)Activator.CreateInstance(Type.GetTypeFromCLSID(new Guid("45BA127D-10A8-46EA-8AB7-56EA9078943C")));
+        int hr = m.ActivateApplication(id, args, 0, out pid);
+        if (hr < 0) throw new Said("Windows could not start it: " + Marshal.GetExceptionForHR(hr).Message);
+      } else {
+        ProcessStartInfo i = path != null ? new ProcessStartInfo(path, args) : new ProcessStartInfo("explorer.exe", "shell:AppsFolder\\" + id);
+        i.UseShellExecute = true; i.WindowStyle = ProcessWindowStyle.Normal;
+        string dir = a.Str("cwd"); if (dir != null) i.WorkingDirectory = dir;
+        try { using (Process p = Process.Start(i)) if (p != null && path != null) pid = (uint)p.Id; }
+        catch (Win32Exception e) { throw new Said("Windows could not start it: " + e.Message); }
+      }
+      Stopwatch w = Stopwatch.StartNew(); int limit = a.Int("timeout", 15000); IntPtr found = IntPtr.Zero, other = IntPtr.Zero; long otherAt = 0; bool kept = false;
+      while (w.ElapsedMilliseconds < limit && found == IntPtr.Zero && !Program.Stopped(a.Str("key"), begun)) {
+        Thread.Sleep(40);
+        HashSet<uint> family = null;
+        foreach (IntPtr h in Tops(false)) {
+          if (before.Contains(h)) continue;
+          if (family == null) family = Family(pid);
+          uint p = Native.Pid(h); bool elevated;
+          if (family.Contains(p) || (wanted.Length > 0 && string.Equals(ProcessName(p, out elevated), wanted, StringComparison.OrdinalIgnoreCase))) { found = h; break; }
+          if (other == IntPtr.Zero) { other = h; otherAt = w.ElapsedMilliseconds; }
+        }
+        // A window of some other process may be the program's (a launcher handed over), or something the
+        // user just opened. It is taken only when nothing closer shows up.
+        if (found == IntPtr.Zero && other != IntPtr.Zero && w.ElapsedMilliseconds - otherAt > 2500) found = other;
+      }
+      if (found == IntPtr.Zero) return new Out().Set("pid", pid);
+      if (!a.Bool("focus", false)) kept = KeepFront(front, Native.Pid(found), 400);
+      return new Out().Set("pid", pid).Set("window", Describe(found, Monitors(new List<double>()), Native.GetForegroundWindow())).Set("sure", found != other).Set("kept", kept);
+    }
+  }
+}

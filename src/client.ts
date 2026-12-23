@@ -186,9 +186,23 @@ export class Client {
   kill = (id: string) => this.call<Task>("POST", `/tasks/${id}/kill`);
   interrupt = (id: string, message: string) => this.call<Task>("POST", `/tasks/${id}/interrupt`, { message });
   attach = (id: string, path: string, caption?: string) => this.call<{ file: string }>("POST", `/tasks/${id}/attach`, { path, caption });
+  // toolbox: connecting the user's own browser (src/toolbox/browser-routes.ts)
+  browserExtension = () => this.call<{ folder: string; code: string; connected: { browser: string }[]; browsers: { name: string; steps: string[] }[] }>("GET", "/tools/browser/extension");
+  newBrowserCode = () => this.call<{ code: string }>("POST", "/tools/browser/extension", { action: "new_code" });
+  openBrowserExtension = (browser: string) => this.call<{ address: string }>("POST", "/tools/browser/extension/open", { browser });
   // toolbox (src/toolbox): one call of a tool; the daemon knows a worker by its token, anyone else by `caller`
   tool = (name: string, args: unknown, caller: unknown, timeoutMs = 120_000) => this.call<{ text: string; images?: { path: string; mime: string; data?: string; caption?: string }[]; isError?: boolean }>("POST", `/tools/call/${name}`, { args, caller }, timeoutMs);
+  // ---- policy (src/policygate.ts) ----
+  /** Whether a tool of the "switchyard" server may be used; waits for the user a while when they are to be asked. */
+  policyCheck = (tool: string, args: unknown, caller: unknown) => this.call<{ allow: boolean; reason: string }>("POST", "/policy/check", { tool, args, caller }, 60_000);
+  policyCatalog = () => this.call<{ agents: { id: string; label: string; harness: string }[]; groups: { id: string; title: string; entries: { id: string; title: string; risk: string; agents: string[] }[] }[] }>("GET", "/policy/catalog");
+  policyEffective = (agent: string, project: string) => this.call<{ values: Record<string, { value: string }> }>("GET", `/policy/effective?agent=${encodeURIComponent(agent)}&project=${encodeURIComponent(project)}`);
+  freeze = (frozen: boolean, reason?: string) => this.call<{ frozen: { since: number; reason: string } | null }>("POST", "/tools/freeze", { frozen, reason });
+  // ---- end policy ----
   /** Coordination with the other agents of a project (src/coord.ts): peers, claim, release, send, inbox. Each answers with `text` for the agent. */
   coord = (action: "peers" | "claim" | "release" | "send" | "inbox", body: Record<string, unknown>) => this.call<{ id: string; text: string } & Record<string, unknown>>("POST", `/coord/${action}`, body, 10_000);
+  /** One question to a custom model (src/custom.ts); `model` is its id, "<id>/<model>", its name or a model's name. */
+  ask = (prompt: string, model?: string, system?: string) => this.call<{ answer: string; id: string; model: string; label: string; ms: number }>("POST", "/custom-models/ask", { prompt, model, system }, 300_000);
+  customModels = () => this.call<{ models: any[] }>("GET", "/custom-models");
   capture = (id: string, target?: string, caption?: string) => this.call<{ file: string }>("POST", `/tasks/${id}/capture`, { kind: "page", target, caption }, 90_000);
 }

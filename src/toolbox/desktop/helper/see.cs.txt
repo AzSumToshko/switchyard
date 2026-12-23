@@ -1,0 +1,143 @@
+// Pictures of windows and screens, numbered boxes on them, and reading the text in them.
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
+using System.IO;
+using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Threading.Tasks;
+
+namespace SwitchyardDesktop {
+  public static class See {
+    /// A window as it draws itself, whatever covers it; or a stretch of the screen. `origin` is where the picture starts.
+    static Bitmap Take(Args a, out Point origin, out bool blank) {
+      blank = false; IntPtr h = a.Hwnd("window"); int[] region = a.Ints("region"); Bitmap whole;
+      if (h != IntPtr.Zero) {
+        if (!Native.IsWindow(h)) throw new Said("gone");
+        if (Native.IsIconic(h)) throw new Said("minimized");
+        RECT full, frame = Native.Frame(h); Native.GetWindowRect(h, out full);
+        int w = full.R - full.L, t = full.B - full.T; if (w <= 0 || t <= 0) throw new Said("the window has no size");
+        // A program that does not know the screen's scale is drawn by Windows at its own size and stretched;
+        // it is pictured at its own size too, and stretched here the same way, so its controls are where they are seen.
+        uint mx, my; int own = Native.GetDpiForWindow(h);
+        double k = own > 0 && Native.GetDpiForMonitor(Native.MonitorFromWindow(h, 2), 0, out mx, out my) == 0 && mx != own ? mx / (double)own : 1;
+        using (Bitmap raw = new Bitmap(w, t, PixelFormat.Format32bppRgb)) {
+          using (Bitmap drawn = new Bitmap(Math.Max(1, (int)Math.Round(w / k)), Math.Max(1, (int)Math.Round(t / k)), PixelFormat.Format32bppRgb)) {
+            using (Graphics g = Graphics.FromImage(drawn)) { IntPtr dc = g.GetHdc(); try { Native.PrintWindow(h, dc, 2); } finally { g.ReleaseHdc(dc); } }
+            using (Graphics g = Graphics.FromImage(raw)) { g.InterpolationMode = k == 1 ? InterpolationMode.NearestNeighbor : InterpolationMode.HighQualityBicubic; g.PixelOffsetMode = PixelOffsetMode.Half; g.DrawImage(drawn, 0, 0, w, t); }
+          }
+          blank = Blank(raw);
+          Rectangle cut = Rectangle.Intersect(new Rectangle(0, 0, w, t), new Rectangle(frame.L - full.L, frame.T - full.T, frame.R - frame.L, frame.B - frame.T));
+          whole = raw.Clone(cut, PixelFormat.Format24bppRgb); origin = new Point(full.L + cut.X, full.T + cut.Y);
+        }
+      } else {
+        Rectangle r = region != null ? new Rectangle(region[0], region[1], region[2], region[3]) : new Rectangle(Native.GetSystemMetrics(76), Native.GetSystemMetrics(77), Native.GetSystemMetrics(78), Native.GetSystemMetrics(79));
+        whole = new Bitmap(r.Width, r.Height, PixelFormat.Format24bppRgb); origin = r.Location;
+        try { using (Graphics g = Graphics.FromImage(whole)) g.CopyFromScreen(r.X, r.Y, 0, 0, r.Size); } catch { whole.Dispose(); throw new Said("the screen could not be read: it is locked, or nobody is signed in"); }
+        return whole;
+      }
+      if (region != null) {
+        Rectangle r = Rectangle.Intersect(new Rectangle(region[0] - origin.X, region[1] - origin.Y, region[2], region[3]), new Rectangle(0, 0, whole.Width, whole.Height));
+        if (r.Width <= 0 || r.Height <= 0) { whole.Dispose(); throw new Said("the region is outside the window"); }
+        Bitmap part = whole.Clone(r, PixelFormat.Format24bppRgb); whole.Dispose(); whole = part; origin.Offset(r.Location);
+      }
+      return whole;
+    }
+
+    static bool Blank(Bitmap b) {
+      int first = b.GetPixel(b.Width / 2, b.Height / 2).ToArgb();
+      for (int y = 1; y < 24; y++) for (int x = 1; x < 24; x++) if (b.GetPixel(b.Width * x / 24, b.Height * y / 24).ToArgb() != first) return false;
+      return true;
+    }
+
+    static void Jpeg(Image i, string path, long quality) {
+      foreach (ImageCodecInfo c in ImageCodecInfo.GetImageEncoders()) if (c.MimeType == "image/jpeg") { EncoderParameters p = new EncoderParameters(1); p.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, quality); i.Save(path, c, p); return; }
+    }
+
+    public static object Screenshot(Args a) {
+      Point at; bool blank;
+      using (Bitmap b = Take(a, out at, out blank)) {
+        List<Args> marks = a.List("marks"); if (marks.Count > 0) Mark(b, at, marks);
+        Jpeg(b, a.Str("path"), 88);
+        int max = a.Int("inline", 0); Out o = new Out().Set("origin", new int[] { at.X, at.Y }).Set("size", new int[] { b.Width, b.Height }).Set("blank", blank);
+        if (max > 0) {
+          double k = Math.Min(1.0, Math.Min(max / (double)b.Width, max / (double)b.Height)); int w = Math.Max(1, (int)(b.Width * k)), h = Math.Max(1, (int)(b.Height * k));
+          using (Bitmap s = new Bitmap(w, h, PixelFormat.Format24bppRgb)) using (MemoryStream m = new MemoryStream()) {
+            using (Graphics g = Graphics.FromImage(s)) { g.InterpolationMode = InterpolationMode.HighQualityBicubic; g.PixelOffsetMode = PixelOffsetMode.HighQuality; g.DrawImage(b, 0, 0, w, h); }
+            foreach (ImageCodecInfo c in ImageCodecInfo.GetImageEncoders()) if (c.MimeType == "image/jpeg") { EncoderParameters p = new EncoderParameters(1); p.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, 72L); s.Save(m, c, p); }
+            o.Set("data", Convert.ToBase64String(m.ToArray())).Set("scale", k);
+          }
+        }
+        return o;
+      }
+    }
+
+    static readonly string[] inks = { "#d6336c", "#1971c2", "#2f9e44", "#e8590c", "#7048e8", "#0c8599" };
+    static void Mark(Bitmap b, Point at, List<Args> marks) {
+      float s = Math.Max(1f, b.Width / 1400f);
+      using (Graphics g = Graphics.FromImage(b)) using (Font f = new Font("Segoe UI", 11f * s, FontStyle.Bold, GraphicsUnit.Pixel)) {
+        g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit; int n = 0;
+        foreach (Args m in marks) {
+          int[] box = m.Ints("box"); Color c = ColorTranslator.FromHtml(inks[n++ % inks.Length]); string label = m.Str("label");
+          Rectangle r = new Rectangle(box[0] - at.X, box[1] - at.Y, box[2], box[3]); SizeF z = g.MeasureString(label, f);
+          using (Pen p = new Pen(c, 1.5f * s)) using (Brush fill = new SolidBrush(Color.FromArgb(225, c))) {
+            g.DrawRectangle(p, r);
+            float x = Math.Max(0, Math.Min(b.Width - z.Width, r.X)), y = r.Height > z.Height * 1.8 ? r.Y : r.Y - z.Height + 2 * s; if (y < 0) y = r.Y;
+            g.FillRectangle(fill, x, y, z.Width, z.Height - 1); g.DrawString(label, f, Brushes.White, x, y);
+          }
+        }
+      }
+    }
+
+    // ---- OCR: Windows' own engine, reached by name since its types cannot be referenced at compile time ----
+
+    static Type Rt(string name, string home) { return Type.GetType(name + ", " + home + ", ContentType=WindowsRuntime", true); }
+    static object Await(object op, Type result) {
+      Assembly helpers = Assembly.Load("System.Runtime.WindowsRuntime, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089");
+      foreach (MethodInfo m in helpers.GetType("System.WindowsRuntimeSystemExtensions").GetMethods())
+        if (m.Name == "AsTask" && m.IsGenericMethod && m.GetParameters().Length == 1 && m.GetParameters()[0].ParameterType.Name == "IAsyncOperation`1") {
+          Task t = (Task)m.MakeGenericMethod(result).Invoke(null, new object[] { op });
+          if (!t.Wait(30000)) throw new Said("reading the text took too long");
+          return t.GetType().GetProperty("Result").GetValue(t, null);
+        }
+      throw new Said("Windows' text recognition could not be reached");
+    }
+    static object Get(object o, string p) { return o.GetType().GetProperty(p).GetValue(o, null); }
+
+    public static object Ocr(Args a) {
+      Point at; bool blank; Bitmap b = Take(a, out at, out blank);
+      try {
+        Type engineType = Rt("Windows.Media.Ocr.OcrEngine", "Windows.Foundation"), bitmapType = Rt("Windows.Graphics.Imaging.SoftwareBitmap", "Windows.Foundation"), formatType = Rt("Windows.Graphics.Imaging.BitmapPixelFormat", "Windows.Foundation"), langType = Rt("Windows.Globalization.Language", "Windows.Foundation");
+        object engine = null; string lang = a.Str("language");
+        if (lang != null) { try { engine = engineType.GetMethod("TryCreateFromLanguage").Invoke(null, new object[] { Activator.CreateInstance(langType, new object[] { lang }) }); } catch (TargetInvocationException) { } }
+        else engine = engineType.GetMethod("TryCreateFromUserProfileLanguages").Invoke(null, null);
+        if (engine == null) {
+          List<string> have = new List<string>(); foreach (object l in (IEnumerable)engineType.GetProperty("AvailableRecognizerLanguages").GetValue(null, null)) have.Add((string)Get(l, "LanguageTag"));
+          throw new Said("Windows cannot read text in " + (lang ?? "your languages") + " here. It has: " + (have.Count > 0 ? string.Join(", ", have.ToArray()) : "none") + ".");
+        }
+        uint most = (uint)engineType.GetProperty("MaxImageDimension").GetValue(null, null);
+        // Screen text is small for the engine: twice the size reads far better, when that still fits.
+        double k = Math.Min(Math.Max(b.Width, b.Height) <= 2600 ? 2.0 : 1.0, most / (double)Math.Max(b.Width, b.Height)); int w = (int)(b.Width * k), h = (int)(b.Height * k); byte[] bytes = new byte[w * h * 4];
+        using (Bitmap big = new Bitmap(w, h, PixelFormat.Format32bppRgb)) {
+          using (Graphics g = Graphics.FromImage(big)) { g.InterpolationMode = InterpolationMode.HighQualityBicubic; g.DrawImage(b, 0, 0, w, h); }
+          BitmapData d = big.LockBits(new Rectangle(0, 0, w, h), ImageLockMode.ReadOnly, PixelFormat.Format32bppRgb); Marshal.Copy(d.Scan0, bytes, 0, bytes.Length); big.UnlockBits(d);
+        }
+        Assembly helpers = Assembly.Load("System.Runtime.WindowsRuntime, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089");
+        object buffer = helpers.GetType("System.Runtime.InteropServices.WindowsRuntime.WindowsRuntimeBufferExtensions").GetMethod("AsBuffer", new Type[] { typeof(byte[]) }).Invoke(null, new object[] { bytes });
+        object soft = null;
+        foreach (MethodInfo m in bitmapType.GetMethods()) if (m.Name == "CreateCopyFromBuffer" && m.GetParameters().Length == 4) soft = m.Invoke(null, new object[] { buffer, Enum.Parse(formatType, "Bgra8"), w, h });
+        object result = Await(engineType.GetMethod("RecognizeAsync").Invoke(engine, new object[] { soft }), Rt("Windows.Media.Ocr.OcrResult", "Windows.Foundation"));
+        List<object> lines = new List<object>();
+        foreach (object line in (IEnumerable)Get(result, "Lines")) {
+          double l = double.MaxValue, t = double.MaxValue, r = 0, e = 0;
+          foreach (object word in (IEnumerable)Get(line, "Words")) { object q = Get(word, "BoundingRect"); double x = (double)Get(q, "X"), y = (double)Get(q, "Y"); l = Math.Min(l, x); t = Math.Min(t, y); r = Math.Max(r, x + (double)Get(q, "Width")); e = Math.Max(e, y + (double)Get(q, "Height")); }
+          lines.Add(new Out().Set("text", (string)Get(line, "Text")).Set("box", new int[] { at.X + (int)(l / k), at.Y + (int)(t / k), (int)((r - l) / k), (int)((e - t) / k) }));
+        }
+        return new Out().Set("lines", lines).Set("blank", blank).Set("origin", new int[] { at.X, at.Y }).Set("size", new int[] { b.Width, b.Height });
+      } finally { b.Dispose(); }
+    }
+  }
+}

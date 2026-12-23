@@ -1,0 +1,446 @@
+// What a report says about the work besides its diff, worked out from what the agent was asked,
+// what it changed, the commands it ran and what it wrote at the end: the kind of work, the links
+// it left (a deployed site, a release, a pull request, a dev server), the exact places each file
+// changed, what a deploy put where, and the secrets that must never reach a report.
+//
+// Everything here is plain functions over text, so each can be tested on its own and none can fail
+// a report: the report calls them inside its parts, which catch anything that goes wrong.
+
+export type WorkKind = "feature" | "bugfix" | "deploy" | "refactor" | "docs" | "other";
+export const WORK_KINDS: WorkKind[] = ["feature", "bugfix", "deploy", "refactor", "docs", "other"];
+
+/** A link the work left behind. "live" is something deployed that people can open now. */
+export interface ReportLink {
+  url: string;
+  label: string;
+  kind: "live" | "release" | "pr" | "preview" | "other" | "commit";
+  /** Where it was found: the agent's last message, a deploy command's output, another command. */
+  from: string;
+}
+
+/** One stretch of lines a file changed, as line numbers in the file after the change. */
+export interface ReportLocation {
+  path: string;
+  start: number;
+  end: number;
+  added: number;
+  removed: number;
+}
+
+/** A command the agent ran, with how it went. */
+export interface CommandRun {
+  id?: string;
+  command: string;
+  output: string;
+  exitCode?: number;
+  status?: string;
+  at: number;
+  durationMs?: number;
+}
+
+export interface NotableCommand {
+  command: string;
+  outcome: "passed" | "failed" | "unknown";
+  kind: "deploy" | "release" | "push" | "pr" | "server";
+  output?: string;
+}
+
+export interface DeployFacts {
+  version?: string;
+  tags: string[];
+  /** Where it went: platforms and servers, in words ("Vercel", "server home"). */
+  where: string[];
+  /** Steps that show it is live. */
+  check: string[];
+}
+
+const MAX_SECRET_SCAN = 4_000_000;
+
+// ---------------- secrets ----------------
+
+/** Hides values known exactly, whatever they look like: the user's stored secrets (src/toolbox/secrets). */
+let hideKnown: (text: string) => string = (text) => text;
+export function hideAlso(fn: (text: string) => string): void {
+  hideKnown = fn;
+}
+
+/**
+ * Tokens, keys and passwords in commands and outputs, replaced by "[redacted]". Reports are kept,
+ * exported and sent to phones, so nothing that grants access may be written into one. Errs on the
+ * side of hiding: a setting that merely looks like a secret is hidden too.
+ */
+export function redact(text: string): string;
+export function redact(text: string | undefined): string | undefined;
+export function redact(text: string | undefined): string | undefined {
+  if (!text) return text;
+  if (text.length > MAX_SECRET_SCAN) text = text.slice(0, MAX_SECRET_SCAN);
+  const hidden = "[redacted]";
+  return hideKnown(text)
+    .replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g, "[redacted private key]")
+    // Well-known token shapes, wherever they appear.
+    .replace(/\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{16,}|npm_[A-Za-z0-9]{30,}|xox[abposr]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{30,}|sk-(?:ant-|proj-|live-|test-)?[A-Za-z0-9_-]{16,}|(?:rk|pk|sk)_(?:live|test)_[A-Za-z0-9]{16,}|hf_[A-Za-z0-9]{30,}|tskey-[A-Za-z0-9-]{16,})/g, hidden)
+    .replace(/\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g, hidden)
+    // A password in an address: https://user:password@host.
+    .replace(/\b([a-z][a-z0-9+.-]*:\/\/[^\s/:@'"]+:)[^\s/@'"]+@/gi, `$1${hidden}@`)
+    // Headers: "Authorization: Bearer x", "x-switchyard-token: x", "X-Api-Key: x".
+    .replace(/\b(authorization|proxy-authorization|x-[\w-]*(?:token|key|secret)|api-key|cookie)(["']?\s*[:=]\s*["']?)(?:(?:bearer|basic|token)\s+)?[^\s"',;]+/gi, `$1$2${hidden}`)
+    .replace(/\b(bearer\s+)[A-Za-z0-9._~+/=-]{12,}/gi, `$1${hidden}`)
+    // Settings in the environment's style: API_TOKEN=..., DB_PASSWORD: ...
+    .replace(/\b([A-Z][A-Z0-9_]*(?:TOKEN|SECRET|PASSWORD|PASSWD|PWD|API_KEY|APIKEY|ACCESS_KEY|PRIVATE_KEY|CREDENTIALS?|AUTH)[A-Z0-9_]*)(\s*[=:]\s*)("[^"\n]*"|'[^'\n]*'|[^\s"'\n]+)/g, `$1$2${hidden}`)
+    // And in code, JSON and addresses: token=..., "password": "...", ?api_key=... (not the mark «secret:name»)
+    .replace(/((?:["'])?(?<!«)\b(?:token|secret|password|passwd|api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|client[_-]?secret|private[_-]?key|auth[_-]?token)(?:["'])?\s*[:=]\s*)("[^"\n]{3,}"|'[^'\n]{3,}'|[^\s"',&}\n]{3,})/gi, `$1${hidden}`)
+    // Command-line flags: --token x, --password=x.
+    .replace(/(--?(?:token|password|passwd|secret|api-key|apikey|auth-token|access-token|client-secret)(?:=|\s+))(?!\[redacted\])("[^"]*"|'[^']*'|\S+)/gi, `$1${hidden}`);
+}
+
+// ---------------- the kind of work ----------------
+
+const DOC_FILE = /(?:^|\/)(?:docs?\/|readme|changelog|license|contributing|security)|\.(?:md|mdx|txt|rst|adoc)$/i;
+const VISIBLE_FILE = /\.(?:tsx|jsx|vue|svelte|astro|html?|css|scss|sass|less|styl|ejs|hbs|njk|liquid|erb|cshtml|razor|webmanifest)$|(?:^|\/)(?:components?|pages|views|screens|layouts?|ui|public|static|styles?|templates|app\/(?!api\/))\/|(?:^|\/)(?:manifest\.json|sw\.js|service-worker\.[jt]s)$/i;
+
+/** Commands that put the work somewhere: a deploy, a release, a publish, a server restart. */
+const DEPLOY_COMMAND = new RegExp([
+  String.raw`\bvercel\b(?:[^\n|;&]*\s--prod\b|\s+(?:deploy|promote|--prod)\b)`,
+  String.raw`\bnetlify\s+deploy\b`,
+  String.raw`\bwrangler\s+(?:pages\s+)?(?:deploy|publish)\b`,
+  String.raw`\bfly(?:ctl)?\s+deploy\b`,
+  String.raw`\bfirebase\s+deploy\b`,
+  String.raw`\b(?:npm|pnpm|bun|cargo)\s+publish\b`, String.raw`\byarn\s+(?:npm\s+)?publish\b`,
+  String.raw`\bdocker\s+(?:push|stack\s+deploy)\b`, String.raw`\bdocker[- ]compose\b[^\n]*\bup\b`,
+  String.raw`\bkubectl\s+(?:apply|rollout|set\s+image)\b`, String.raw`\bhelm\s+(?:upgrade|install)\b`,
+  String.raw`\bterraform\s+apply\b`, String.raw`\bpulumi\s+up\b`, String.raw`\brailway\s+up\b`, String.raw`\bgit\s+push\s+heroku\b`,
+  String.raw`\b(?:serverless|sls)\s+deploy\b`, String.raw`\bansible-playbook\b`, String.raw`\beas\s+(?:submit|update)\b`,
+  String.raw`\bsystemctl\s+(?:--user\s+)?(?:restart|reload|start|enable)\b`, String.raw`\bpm2\s+(?:restart|reload|start|deploy)\b`,
+  String.raw`(?:(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?|make\s+|just\s+|\.\/|bash\s+|sh\s+|pwsh\s+(?:-\w+\s+)*|powershell\s+(?:-\w+\s+)*)[\w./\\-]*(?:deploy|release|publish|promote)[\w.-]*`,
+  String.raw`\bscp\s`, String.raw`\brsync\s[^\n]*\s[\w.@-]+:\S`,
+  String.raw`\bssh\s[^\n]*\b(?:git\s+pull|docker|systemctl|pm2|deploy|restart|compose|install|nginx|caddy|service\s)`,
+].join("|"), "i");
+const RELEASE_COMMAND = /\bgh\s+release\s+(?:create|upload|edit)\b|\bgit\s+push\b[^\n]*(?:--tags|--follow-tags|\s(?:refs\/tags\/)?v\d[\w.-]*)|\bgit\s+tag\s+(?:-a\s+|-s\s+)?v?\d/i;
+const PUSH_COMMAND = /\bgit\s+push\b/i;
+const PR_COMMAND = /\bgh\s+pr\s+(?:create|merge)\b|\bglab\s+mr\s+create\b/i;
+const SERVER_COMMAND = /\b(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:dev|start|serve|preview)\b|\bvite(?:\s+(?:dev|preview|serve))?\b|\bnext\s+(?:dev|start)\b|\bastro\s+(?:dev|preview)\b|\bpython\d*\s+-m\s+http\.server\b|\bnpx\s+(?:serve|http-server)\b/i;
+
+/** What kind of command it is, when it is one worth listing in a report. */
+export function commandKind(command: string): NotableCommand["kind"] | undefined {
+  if (/\bgh\s+release\b|\bgit\s+tag\b/i.test(command) || RELEASE_COMMAND.test(command)) return "release";
+  if (DEPLOY_COMMAND.test(command)) return "deploy";
+  if (PR_COMMAND.test(command)) return "pr";
+  if (PUSH_COMMAND.test(command)) return "push";
+  if (SERVER_COMMAND.test(command)) return "server";
+  return undefined;
+}
+
+const has = (rule: RegExp, ...texts: (string | undefined)[]) => texts.some((text) => text && rule.test(text));
+
+/**
+ * The kind of work, from what was asked, what changed, what ran and what the agent said, with the
+ * reason in a few words. A deploy is told by its commands, not by the word alone; a fix by what was
+ * asked; documentation by the files; a feature by new files, visible files or what was asked.
+ */
+export function detectKind(input: { prompt: string; finalMessage?: string; files: string[]; added?: string[]; commands: string[] }): { kind: WorkKind; why: string; visible: boolean } {
+  const prompt = input.prompt.slice(0, 6000);
+  const said = (input.finalMessage ?? "").slice(0, 6000);
+  const files = input.files.map((file) => file.replace(/\\/g, "/"));
+  const visible = files.some((file) => VISIBLE_FILE.test(file));
+  const deploys = input.commands.filter((command) => DEPLOY_COMMAND.test(command) || RELEASE_COMMAND.test(command));
+  const askedToShip = /\b(?:deploy(?:ed|ing|s)?|release|promote|publish|ship\s+it|go\s+live|roll\s*out|to\s+prod(?:uction)?|on\s+the\s+server|live\s+on)\b/i.test(prompt);
+  if (deploys.length && (askedToShip || !files.length || deploys.some((command) => DEPLOY_COMMAND.test(command)))) {
+    return { kind: "deploy", why: `it ran ${oneCommand(deploys[0]!)}`, visible };
+  }
+  if (askedToShip && input.commands.some((command) => PUSH_COMMAND.test(command))) return { kind: "deploy", why: "it was asked to ship the work and pushed it", visible };
+  const fixWords = /\b(?:fix(?:es|ed|ing)?|bug(?:s|gy)?|broken|crash(?:es|ed|ing)?|error|regression|does(?:n't| not) work|not working|fails?|failing|wrong|exception|issue|glitch|flaky)\b/i;
+  if (has(fixWords, prompt)) return { kind: "bugfix", why: "it was asked to fix something", visible };
+  if (files.length && files.every((file) => DOC_FILE.test(file))) return { kind: "docs", why: "only documentation changed", visible: false };
+  if (/\b(?:refactor(?:ing)?|clean\s*up|rename|restructure|simplif(?:y|ied)|tidy|reorgani[sz]e|extract|dedupe|move\s+\w+\s+to)\b/i.test(prompt)) return { kind: "refactor", why: "it was asked to restructure code", visible };
+  if (/\b(?:add|build|create|implement|make|new|feature|page|screen|app|pwa|ui|design|redesign|support)\b/i.test(prompt) || (input.added?.length ?? 0) > 0 || visible) {
+    return { kind: "feature", why: visible ? "it changed what people see" : input.added?.length ? "it added new files" : "it was asked to add something", visible };
+  }
+  if (has(fixWords, said) && files.length) return { kind: "bugfix", why: "the agent says it fixed something", visible };
+  return { kind: "other", why: "", visible };
+}
+
+const oneCommand = (command: string) => {
+  const flat = command.replace(/\s+/g, " ").trim();
+  return flat.length > 60 ? `${flat.slice(0, 59)}…` : flat;
+};
+
+// ---------------- links ----------------
+
+const URL_IN_TEXT = /\bhttps?:\/\/[^\s"'<>`\]\[{}|\\^]+/gi;
+/** Addresses that are never what someone wants to open from a report. */
+const JUNK_URL = /(?:json-schema\.org|w3\.org|schemas\.|xmlns|example\.(?:com|org)|localhost:\d+\/__|registry\.npmjs\.org|npmjs\.(?:com|org)\/(?:package\/)?npm|docs\.npmjs|nodejs\.org\/api|go\.microsoft\.com\/fwlink|aka\.ms\/|\$\{|%7B|\.git$|github\.com\/[^/\s]+\/[^/\s]+\/(?:blob|tree|raw)\/|githubusercontent\.com|gravatar|shields\.io|fonts\.(?:googleapis|gstatic)\.com|cdn\.jsdelivr|unpkg\.com)/i;
+const LOCAL_HOST = /^(?:localhost|127\.\d+\.\d+\.\d+|0\.0\.0\.0|\[::1?\]|[\w-]+\.localhost)$/i;
+const LAN_HOST = /^(?:10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(?:1[6-9]|2\d|3[01])\.\d+\.\d+|[\w-]+\.local)$/i;
+const DEPLOY_HOST = /\.(?:vercel\.app|netlify\.app|pages\.dev|workers\.dev|fly\.dev|herokuapp\.com|onrender\.com|railway\.app|up\.railway\.app|web\.app|firebaseapp\.com|github\.io|azurewebsites\.net|azurestaticapps\.net|cloudfront\.net|amplifyapp\.com|surge\.sh|deno\.dev|ts\.net|vercel\.sh|render\.com|glitch\.me|replit\.app|run\.app|appspot\.com)$/i;
+const DASHBOARD = /^(?:vercel\.com|app\.netlify\.com|dash\.cloudflare\.com|fly\.io|console\.firebase\.google\.com|dashboard\.heroku\.com|dashboard\.render\.com|railway\.app|console\.cloud\.google\.com|portal\.azure\.com)$/i;
+/** Words before an address that say it is the deployed thing. */
+const LIVE_WORDS = /\b(?:production|prod|live|deployed|deployment complete|visit|website url|site url|available at|running at|is up at|now at|published|hosted|url:|domain|aliased|open it)\b/i;
+const PREVIEW_WORDS = /\b(?:preview|unique deploy|staging|draft)\b/i;
+const DASH_WORDS = /\b(?:inspect|logs?|build logs|dashboard|monitor|admin|settings)\b/i;
+
+const RANK: Record<ReportLink["kind"], number> = { live: 0, release: 1, pr: 2, preview: 3, other: 4, commit: 5 };
+
+/** One address cleaned of what sentences put around it: a closing bracket, a full stop, a quote. */
+function cleanUrl(raw: string): string {
+  let url = raw.replace(/[.,;:!?'"*_~]+$/, "");
+  // A closing bracket belongs to the address only when it opened one.
+  while (/[)\]]$/.test(url) && (url.match(/\(/g)?.length ?? 0) < (url.match(/\)/g)?.length ?? 0)) url = url.slice(0, -1).replace(/[.,;:!?'"*_~]+$/, "");
+  // A site's root reads better without its slash; the address is the same.
+  return /^https?:\/\/[^/]+\/$/i.test(url) ? url.slice(0, -1) : url;
+}
+
+const shortHost = (url: URL) => `${url.host}${url.pathname !== "/" ? url.pathname.replace(/\/$/, "") : ""}`.slice(0, 70);
+
+/**
+ * The links the work left, from the texts it produced: the agent's last message, the output of
+ * its deploy and release commands, and any other command's output (where only pull requests,
+ * releases and local servers count; everything else there is mostly noise). Each address once,
+ * the deployed ones first.
+ */
+export function extractLinks(sources: { text: string; from: "message" | "deploy" | "command" | "server" }[], options: { deploying?: boolean } = {}): ReportLink[] {
+  const found = new Map<string, ReportLink & { order: number }>();
+  let order = 0;
+  for (const source of sources) {
+    for (const line of source.text.slice(0, 400_000).split("\n")) {
+      if (!line.includes("http")) continue;
+      for (const match of line.matchAll(URL_IN_TEXT)) {
+        const url = cleanUrl(match[0]);
+        if (JUNK_URL.test(url) || url.length > 400) continue;
+        let parsed: URL;
+        try {
+          parsed = new URL(url);
+        } catch {
+          continue;
+        }
+        const before = line.slice(0, match.index).slice(-60);
+        const link = classify(parsed, url, before, source.from, options.deploying === true);
+        if (!link) continue;
+        const key = url.replace(/\/$/, "").toLowerCase();
+        const known = found.get(key);
+        if (!known || RANK[link.kind] < RANK[known.kind]) found.set(key, { ...link, order: known?.order ?? order++ });
+      }
+    }
+  }
+  return [...found.values()].sort((a, b) => RANK[a.kind] - RANK[b.kind] || a.order - b.order).slice(0, 14).map(({ order: _order, ...link }) => link);
+}
+
+function classify(url: URL, href: string, before: string, from: string, deploying: boolean): ReportLink | undefined {
+  const host = url.hostname.toLowerCase();
+  const path = url.pathname;
+  const port = url.port ? ` (port ${url.port})` : "";
+  if (LOCAL_HOST.test(host)) return { url: href, kind: "preview", label: `This computer${port}`, from };
+  if (LAN_HOST.test(host)) return { url: href, kind: from === "message" || from === "deploy" ? "live" : "preview", label: `${url.host} on your network`, from };
+  if (/^(?:github\.com|gitlab\.com|bitbucket\.org)$/.test(host)) {
+    const release = path.match(/\/releases\/tag\/([^/]+)/);
+    if (release) return { url: href, kind: "release", label: `Release ${decodeURIComponent(release[1]!)}`, from };
+    if (/\/releases\/?$/.test(path)) return { url: href, kind: "release", label: "Releases", from };
+    const pr = path.match(/\/(?:pull|merge_requests|pull-requests)\/(\d+)/);
+    if (pr) return { url: href, kind: "pr", label: `Pull request #${pr[1]}`, from };
+    const opening = path.match(/\/pull\/new\/(.+)$/);
+    if (opening) return { url: href, kind: "other", label: `Open a pull request for ${decodeURIComponent(opening[1]!)}`, from };
+    const commit = path.match(/\/commit\/([0-9a-f]{7,40})/i);
+    if (commit) return { url: href, kind: "commit", label: `Commit ${commit[1]!.slice(0, 8)}`, from };
+    const run = path.match(/\/actions\/runs\/(\d+)/);
+    if (run) return { url: href, kind: "other", label: "Build run", from };
+    // A repository's own page, named in passing, is not worth a link unless the agent wrote it.
+    return from === "message" ? { url: href, kind: "other", label: shortHost(url), from } : undefined;
+  }
+  if (DASHBOARD.test(host) || (DASH_WORDS.test(before) && !LIVE_WORDS.test(before))) {
+    return from === "message" || from === "deploy" ? { url: href, kind: "other", label: `${DASHBOARD.test(host) ? "Dashboard" : "Logs"}: ${shortHost(url)}`, from } : undefined;
+  }
+  if (from === "command") return undefined;
+  if (DEPLOY_HOST.test(host) || /\.ts\.net$/.test(host) || from === "deploy" || LIVE_WORDS.test(before) || (deploying && from === "message")) {
+    const preview = PREVIEW_WORDS.test(before) || /--/.test(host.split(".")[0] ?? "");
+    return { url: href, kind: "live", label: `${preview ? "Deploy preview: " : ""}${shortHost(url)}`, from };
+  }
+  return { url: href, kind: "other", label: shortHost(url), from };
+}
+
+// ---------------- where each file changed ----------------
+
+/** The stretches of lines each file in a unified diff changed, numbered as in the file after it. */
+export function hunkLocations(diff: string): ReportLocation[] {
+  const out: ReportLocation[] = [];
+  let path = "";
+  let newLine = 0;
+  let current: ReportLocation | undefined;
+  let gap = 0;
+  let inHunk = false;
+  const close = () => {
+    if (current) out.push(current);
+    current = undefined;
+  };
+  for (const line of diff.split("\n")) {
+    const file = line.match(/^diff --git a\/.+? b\/(.+)$/);
+    if (file) {
+      close();
+      path = file[1]!;
+      inHunk = false;
+      continue;
+    }
+    const hunk = line.match(/^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/);
+    if (hunk) {
+      close();
+      newLine = Number(hunk[1]);
+      gap = 0;
+      inHunk = true;
+      continue;
+    }
+    // The file's header (names, modes) comes before its first hunk.
+    if (!path || !inHunk) continue;
+    const type = line[0];
+    if (type === "+" || type === "-") {
+      // Changes a few unchanged lines apart are one place, not two.
+      if (current && gap > 3) close();
+      const at = Math.max(1, newLine);
+      current ??= { path, start: at, end: at, added: 0, removed: 0 };
+      if (type === "+") {
+        current.added++;
+        current.end = Math.max(current.end, newLine);
+        newLine++;
+      } else {
+        current.removed++;
+        current.end = Math.max(current.end, at);
+      }
+      gap = 0;
+    } else if (type === " ") {
+      newLine++;
+      gap++;
+    }
+  }
+  close();
+  return out.slice(0, 120);
+}
+
+/** "src/a.ts:12-30, 45" for each file, in the order of the diff. */
+export function locationText(locations: ReportLocation[]): string[] {
+  const byFile = new Map<string, string[]>();
+  for (const at of locations) byFile.set(at.path, [...(byFile.get(at.path) ?? []), at.start === at.end ? `${at.start}` : `${at.start}-${at.end}`]);
+  return [...byFile].map(([path, ranges]) => `${path}:${ranges.join(", ")}`);
+}
+
+// ---------------- commands ----------------
+
+/** A minimal view of the activity record, so this file needs nothing from the report itself. */
+interface ActivityLike {
+  t: number;
+  ev: string;
+  id?: string;
+  title?: string;
+  kind?: string;
+  status?: string;
+  input?: string;
+  output?: string;
+  exitCode?: number;
+}
+
+const LOOKS_LIKE_COMMAND = /^(?:[\w./\\-]+\s|cd\s|git\s|gh\s|npm\s|npx\s|bun\s|bunx\s|pnpm\s|yarn\s|ssh\s|scp\s|docker\s|kubectl\s|python|node\s|cargo\s|go\s|make\s|curl\s|powershell|pwsh)/i;
+
+/** The shell commands among an agent's tool calls, each with its output and how it ended. */
+export function commandsFrom(activity: ActivityLike[]): CommandRun[] {
+  const ends = new Map(activity.filter((a) => a.ev === "tool_end" && a.id).map((a) => [a.id!, a]));
+  const out: CommandRun[] = [];
+  for (const call of activity) {
+    if (call.ev !== "tool") continue;
+    const input = (call.input ?? "").trim();
+    const isCommand = call.kind === "execute" || (input && !input.startsWith("{") && LOOKS_LIKE_COMMAND.test(input));
+    if (!isCommand || !input) continue;
+    const end = call.id ? ends.get(call.id) : undefined;
+    out.push({ id: call.id, command: input, output: end?.output ?? "", exitCode: end?.exitCode, status: end?.status ?? call.status, at: call.t, durationMs: end ? end.t - call.t : undefined });
+  }
+  return out;
+}
+
+const outcomeOf = (run: CommandRun): NotableCommand["outcome"] =>
+  typeof run.exitCode === "number" ? (run.exitCode === 0 ? "passed" : "failed")
+  : run.status === "failed" ? "failed"
+  : /\b(?:error|failed|fatal|denied|rejected)\b/i.test(run.output.slice(-2000)) && !/\b0 (?:errors?|failed)\b/i.test(run.output.slice(-2000)) ? "failed"
+  : run.status === "completed" ? "passed" : "unknown";
+
+/** The commands that shipped, pushed or served something: what a reader of the report needs to know ran. */
+export function notableCommands(runs: CommandRun[]): NotableCommand[] {
+  const out: NotableCommand[] = [];
+  for (const run of runs) {
+    const kind = commandKind(run.command);
+    if (!kind) continue;
+    out.push({ command: redact(run.command).slice(0, 400), outcome: outcomeOf(run), kind, output: run.output ? redact(run.output.slice(-1500)) : undefined });
+  }
+  return out.slice(-20);
+}
+
+// ---------------- deploys ----------------
+
+const PLATFORMS: [RegExp, string][] = [
+  [/\bvercel\b/i, "Vercel"], [/\bnetlify\b/i, "Netlify"], [/\bwrangler\b/i, "Cloudflare"], [/\bfly(?:ctl)?\s+deploy\b/i, "Fly.io"],
+  [/\bfirebase\b/i, "Firebase"], [/\bgh\s+release\b/i, "GitHub Releases"], [/\bnpm\s+publish\b|\bpnpm\s+publish\b|\byarn\s+(?:npm\s+)?publish\b|\bbun\s+publish\b/i, "npm"],
+  [/\bcargo\s+publish\b/i, "crates.io"], [/\bdocker\s+push\b/i, "a container registry"], [/\bkubectl\b|\bhelm\b/i, "Kubernetes"], [/\brailway\b/i, "Railway"],
+  [/\bheroku\b/i, "Heroku"], [/\bterraform\b/i, "Terraform"],
+];
+
+/** What a deploy put where: the version, the tags pushed, the servers and platforms, and how to see it is live. */
+export function deployFacts(runs: CommandRun[], links: ReportLink[], diff = ""): DeployFacts {
+  const tags = new Set<string>();
+  const where = new Set<string>();
+  const check: string[] = [];
+  const services: { host: string; unit: string; tool: string }[] = [];
+  for (const run of runs) {
+    const command = run.command;
+    for (const match of command.matchAll(/\bgit\s+tag\s+(?:-[as]\s+)?(?:-m\s+(?:"[^"]*"|'[^']*'|\S+)\s+)?(v?\d[\w.+-]*)/gi)) tags.add(match[1]!);
+    for (const match of command.matchAll(/\bgit\s+push\b[^\n;&|]*?\s(?:refs\/tags\/)?(v\d[\w.+-]*)\b/gi)) tags.add(match[1]!);
+    for (const match of command.matchAll(/\bgh\s+release\s+create\s+(v?\d[\w.+-]*)/gi)) tags.add(match[1]!);
+    for (const match of run.output.matchAll(/\[new tag\]\s+(\S+)/g)) tags.add(match[1]!);
+    for (const [rule, name] of PLATFORMS) if (rule.test(command) && (DEPLOY_COMMAND.test(command) || RELEASE_COMMAND.test(command))) where.add(name);
+    // A server reached over ssh, scp or rsync, by the name the user gave it.
+    const ssh = command.match(/\bssh\s+(?:-\w+(?:\s+(?!-)[^\s@]+)?\s+)*(?:[\w.-]+@)?([\w.-]+)/i);
+    if (ssh && DEPLOY_COMMAND.test(command)) where.add(`the server "${ssh[1]}"`);
+    const copy = command.match(/\b(?:scp|rsync)\b[^\n]*?\s(?:[\w.-]+@)?([\w.-]+):\S/i);
+    if (copy) where.add(`the server "${copy[1]}"`);
+    const unit = command.match(/\bsystemctl\s+(?:--user\s+)?(?:restart|reload|start)\s+([\w@.-]+)/i);
+    if (unit) services.push({ host: ssh?.[1] ?? "", unit: unit[1]!, tool: "systemctl" });
+    const pm2 = command.match(/\bpm2\s+(?:restart|reload|start)\s+([\w@.-]+)/i);
+    if (pm2) services.push({ host: ssh?.[1] ?? "", unit: pm2[1]!, tool: "pm2" });
+    if (/\bdocker[- ]compose\b[^\n]*\bup\b/i.test(command)) services.push({ host: ssh?.[1] ?? "", unit: "", tool: "docker" });
+  }
+  // A version the diff set, when no tag says it.
+  const bumped = diff.match(/^\+\s*"version"\s*:\s*"([^"]+)"/m)?.[1] ?? diff.match(/^\+\s*version\s*=\s*"([^"]+)"/m)?.[1];
+  const version = [...tags].find((tag) => /^v?\d+\.\d+/.test(tag))?.replace(/^v/, "") ?? bumped;
+  for (const link of links) {
+    if (link.kind !== "live") continue;
+    try {
+      const host = new URL(link.url).host;
+      if (![...where].some((place) => place.includes(host))) where.add(host);
+    } catch {
+      // not an address after all
+    }
+  }
+  const live = links.filter((link) => link.kind === "live").slice(0, 2);
+  for (const link of live) check.push(`Open ${link.url} and check it shows the change${version ? ` (version ${version})` : ""}.`);
+  if (live[0]) check.push(`Or from a terminal: curl -sI ${live[0].url} (expect HTTP 200).`);
+  for (const service of services.slice(0, 2)) {
+    const on = service.host ? `ssh ${service.host} ` : "";
+    if (service.tool === "systemctl") check.push(`See that the service runs: ${on}systemctl status ${service.unit}`);
+    else if (service.tool === "pm2") check.push(`See that the process runs: ${on}pm2 status ${service.unit}`);
+    else check.push(`See that the containers run: ${on}docker ps`);
+  }
+  const release = links.find((link) => link.kind === "release");
+  if (release) check.push(`Open the release page and check its notes and files: ${release.url}`);
+  if (where.has("npm")) check.push("Check the published version: npm view <package> version");
+  if (!check.length && tags.size) check.push(`Check the tag reached the remote: git ls-remote --tags origin ${[...tags][0]}`);
+  return { version, tags: [...tags].slice(0, 6), where: [...where].slice(0, 6), check: check.slice(0, 5) };
+}
+
+// ---------------- what the agent said ----------------
+
+const sentences = (text: string) => text.replace(/```[\s\S]*?```/g, " ").split(/(?<=[.!?])\s+|\n+/).map((s) => s.replace(/^[\s>#*\-•\d.)]+/, "").replace(/\*\*|__|`/g, "").trim()).filter((s) => s.length > 12);
+
+/** What the agent said caused a bug, when it said so. */
+export function causeFrom(text: string): string | undefined {
+  const found = sentences(text).find((s) => /\b(?:root cause|the cause|caused by|was caused|because|the (?:bug|problem|issue) was|due to|happened when|the reason)\b/i.test(s));
+  return found ? (found.length > 400 ? `${found.slice(0, 399)}…` : found) : undefined;
+}
+
+/** What the agent said it left open, could not do, or wants checked. */
+export function openFrom(text: string): string[] {
+  return sentences(text).filter((s) => /\b(?:todo|not yet|left open|remaining|still need|could not|couldn't|can't|cannot|didn't|did not|wasn't able|unable|skipped|manual(?:ly)?|follow-?up|known issue|risk|caveat|warning|be aware|untested|not tested|needs? (?:a )?(?:review|check|restart))\b/i.test(s))
+    .slice(0, 5).map((s) => (s.length > 300 ? `${s.slice(0, 299)}…` : s));
+}

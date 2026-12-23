@@ -1,7 +1,9 @@
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { closeSync, existsSync, openSync, readFileSync, renameSync, rmSync, statSync, writeSync } from "node:fs";
 import { join } from "node:path";
-import { CONFIG_PATH, DAEMON_INFO_PATH, DAEMON_LOG_PATH, HOME, configError, loadConfig, resolveLaunch, saveConfig } from "./config";
+import { CONFIG_PATH, DAEMON_INFO_PATH, DAEMON_LOG_PATH, HOME, RESERVED_IDS, configError, harnessOf, loadConfig, resolveLaunch, saveConfig, withCustomModels, type Config } from "./config";
+// Model servers of the user's own, run through Claude Code or Codex (src/custom.ts).
+import { CustomHealth, CustomModelError, askModel, describe as describeCustom, findTarget, formEndpoint, newId, readForm, setKey, testEndpoint } from "./custom";
 import { Hub, RoutingError } from "./hub";
 import { Alerts, LiveWatch, type Editor } from "./alerts";
 import { buildDigest } from "./digest";
@@ -17,7 +19,9 @@ import { ZedError, markSetupDone, registerWithZed, setupDone, zedStatus } from "
 import { applySuggestion, routingStats } from "./stats";
 import { corruptFiles, migrateState, writeJson } from "./store";
 import { Remote, push, tailscaleAddress, type PhoneEvent } from "./remote";
-import { Reports, reportLine } from "./report";
+import { Reports, SESSION_REPORT, reportLine, type Report } from "./report";
+import { toolboxCamera } from "./reportshots";
+import { TurnWatch, turnOrigin, turnTask } from "./turnlog";
 import { pruneScreens, shotPath } from "./shots";
 import { jobActive, reapLeftovers } from "./procguard";
 import { UsageService } from "./usage";
@@ -25,10 +29,17 @@ import { Power, PowerError } from "./power";
 // Stopping and dismissing agents Switchyard did not start, and what every agent is waiting on.
 import { Dismissals, OutsideError, stopOutside, stopWait } from "./outside";
 import { taskWaits } from "./waits";
-import { Jarvis, type Lang } from "./jarvis";
+import { BRAIN_SCHEMA, CUSTOM_BRAIN_NOTE, Jarvis, parseBrainText, type Lang } from "./jarvis";
 import { TOOLS, ToolchainError, ToolchainService, type ToolId } from "./toolchain";
 // The browser and tools agents work with (src/toolbox), and registering them with the agents' own programs.
 import { Toolbox } from "./toolbox/service";
+import { browserRoute } from "./toolbox/browser-routes";
+import { LINK_PATH, type LinkData } from "./toolbox/browser-user";
+// The tool permissions, the MCP servers handed to workers, the kill switch and the action log.
+import { McpHubError } from "./mcphub";
+import { PolicyError } from "./policy";
+import { PolicyService, editsOnly } from "./policygate";
+import { agentVoice } from "./toolbox/extras/voice";
 import { PLAYWRIGHT_MAP, ToolsetupError, toolsetup } from "./toolbox/install";
 // Agents of one project seeing each other, claiming files and talking (src/coord.ts), and the hooks that tell them.
 import { CoordError, Coordination, projectKey, type TaskInfo } from "./coord";
@@ -194,6 +205,81 @@ function serve(): void {
   const usage: UsageService = new UsageService(() => hub.getConfig().usage_refresh_seconds * 1000, undefined, () => hub.getConfig().read_usage);
   const [mcpExe, ...mcpArgs] = selfCommand("mcp") as [string, ...string[]];
   const hub: Hub = new Hub(config, { command: mcpExe, args: mcpArgs }, () => usage.all());
+  // ---- custom models (src/custom.ts) ----
+  // Each enabled one's server is asked every minute whether it answers; the roster and routing go by that.
+  const customHealth = new CustomHealth(() => hub.getConfig().custom_models ?? {});
+  hub.customHealth = (id) => customHealth.get(id);
+  hub.freshHealth = (id) => customHealth.fresh(id);
+  /** Saves the custom models as given, with the roster entries made from them, and fixes what pointed at one that went. */
+  const saveCustomModels = (models: NonNullable<Config["custom_models"]>) => {
+    const current = hub.getConfig();
+    const next = withCustomModels({ ...current, custom_models: models });
+    const gone = (id: string) => !(id in next.agents);
+    const firstOther = Object.keys(next.agents)[0]!;
+    if (gone(next.default_agent)) next.default_agent = "claude" in next.agents ? "claude" : firstOther;
+    if (gone(next.utility_agent)) next.utility_agent = "codex" in next.agents ? "codex" : next.default_agent;
+    const brain = next.voice?.brain_custom?.split("/")[0];
+    if (brain && !models[brain] && next.voice) next.voice = { ...next.voice, brain_custom: "" };
+    config = saveConfig(next);
+    hub.setConfig(config);
+    return config;
+  };
+  const customRoute = async (path: string, body: any): Promise<unknown> => {
+    const current = hub.getConfig();
+    const models = { ...(current.custom_models ?? {}) };
+    const id = typeof body.id === "string" && body.id ? body.id : undefined;
+    const known = (wanted: string | undefined) => {
+      if (!wanted || !models[wanted]) throw new CustomModelError("That custom model is no longer in the settings.");
+      return models[wanted]!;
+    };
+    const list = () => ({ models: describeCustom(hub.getConfig(), customHealth) });
+    if (path === "/custom-models/save") {
+      const existing = id ? known(id) : undefined;
+      const entry = readForm(body, existing);
+      const key = id ?? newId(entry.label, (taken) => taken in models || taken in current.agents || RESERVED_IDS.includes(taken));
+      models[key] = entry;
+      saveCustomModels(models);
+      // The key is stored only once the rest was saved, and only when one was typed (or cleared).
+      if (body.clearKey === true) setKey(key, undefined);
+      else if (typeof body.apiKey === "string" && body.apiKey.trim()) setKey(key, body.apiKey.trim());
+      // Waited for briefly, so the list comes back saying whether the server answers.
+      await Promise.race([customHealth.check(key).catch(() => {}), Bun.sleep(5000)]);
+      return { id: key, ...list() };
+    }
+    if (path === "/custom-models/remove") {
+      known(id);
+      delete models[id!];
+      saveCustomModels(models);
+      setKey(id!, undefined);
+      return list();
+    }
+    if (path === "/custom-models/enable") {
+      models[id!] = { ...known(id), enabled: body.enabled === true };
+      saveCustomModels(models);
+      if (body.enabled === true) void customHealth.check(id!);
+      return list();
+    }
+    if (path === "/custom-models/test" || path === "/custom-models/list") {
+      const stored = id ? models[id] : undefined;
+      const endpoint = formEndpoint(body, stored, id);
+      const listOnly = path === "/custom-models/list";
+      const harness = harnessOf({ api: endpoint.api, harness: ["claude", "codex"].includes(body.harness) ? body.harness : stored?.harness ?? "auto" });
+      const result = await testEndpoint(endpoint, String(body.model ?? stored?.model ?? ""), { listOnly, harness });
+      // A test of the stored server counts as a health check of it.
+      if (id && stored && endpoint.base_url === stored.base_url.replace(/\/+$/, "") && endpoint.api === stored.api) customHealth.record(id, result);
+      return result;
+    }
+    if (path === "/custom-models/ask") {
+      const answer = await askModel(current, typeof body.model === "string" ? body.model : undefined, String(body.prompt ?? ""), {
+        system: typeof body.system === "string" && body.system.trim() ? body.system.slice(0, 20_000) : undefined,
+        maxTokens: Math.min(Math.max(Math.round(Number(body.maxTokens) || 2048), 16), 32_000),
+        health: (one) => customHealth.get(one),
+      });
+      return { answer: answer.text, id: answer.id, model: answer.model, label: answer.label, ms: answer.ms };
+    }
+    throw new RoutingError("not found");
+  };
+  // ---- end custom models ----
   const plans = new Plans(hub);
   // After the plans: both listen for tasks settling, and the reports chain onto what is already there.
   const reports = new Reports(hub);
@@ -328,6 +414,9 @@ function serve(): void {
       return task ? taskWaits(task, (other) => hub.get(other)?.startedAt) : [];
     },
     reports,
+    // policy: a question about a tool a task wants to use, answered from the phone like a permission request
+    toolAsk: (id) => policy.taskAsk(id),
+    answerToolAsk: (askId, option) => policy.answerAsk(askId, option),
     // toolchain: the phone's compact Versions card
     toolchain: () => toolchain.snapshot(),
     updateAll: () => toolchain.update("all"),
@@ -336,7 +425,8 @@ function serve(): void {
   // ---- toolchain: versions, updates and models of the agents' software (src/toolchain.ts) ----
   const toolchain = new ToolchainService({
     updates: () => hub.getConfig().updates ?? { auto: true, check_hours: 6, tools: {} },
-    agents: () => Object.entries(hub.getConfig().agents).map(([id, agent]) => ({ id, label: agent.label, enabled: agent.enabled, launch: resolveLaunch(id, agent) })),
+    // A custom model is not software of its own to keep current; the agent that runs it is.
+    agents: () => Object.entries(hub.getConfig().agents).filter(([, agent]) => !agent.custom).map(([id, agent]) => ({ id, label: agent.label, enabled: agent.enabled, launch: resolveLaunch(id, agent) })),
     activeTasks: (agent) => hub.agents().find((info) => info.id === agent)?.running ?? 0,
     alert: (title, body) => void alerts.add("update", title, body),
   });
@@ -358,7 +448,36 @@ function serve(): void {
     // The editor's service is made further down; by the time an agent calls a tool it is there.
     showInEditor: (request) => ide.show(request),
   });
+  // Screenshots for reports are taken with the toolbox's browser, and a project's dev server started with its server tool.
+  reports.shots = { camera: toolboxCamera(toolbox.browser), serve: toolbox.serve };
+  scheduler.held = () => (toolbox.frozen ? "agents are stopped" : undefined); // extras: an event starts nothing while the kill switch is on
   // ---- end toolbox ----
+  // ---- policy (src/policygate.ts): what each agent may use, the kill switch, the action log ----
+  const policy = new PolicyService({
+    hub, toolbox,
+    notify: (title, body) => void alerts.add("agent", title, body),
+    log: (message) => console.error(`[${stamp()}] ${message}`),
+    identify: (tool, session, subagent) => coord.identify(tool, session, subagent),
+    folders: () => [...hub.getProjects().map((project) => project.path), ...hub.list().slice(-40).map((task) => task.projectRoot ?? task.worktree?.repo ?? task.cwd)],
+  });
+  hub.policy = policy;
+  reports.actions = (task) => policy.taskActions(task.id, task.createdAt);
+  // A question about a task's tool is an approval: the phone gets it with the buttons that answer it, and not a second time as an alert.
+  let phoneKnows = false;
+  const askBefore = toolbox.asks.onAsk;
+  toolbox.asks.onAsk = (ask) => {
+    if (!policy.isAsking || !ask.taskId) return askBefore(ask);
+    phoneKnows = true;
+    try {
+      alerts.add("agent", "An agent needs your approval", ask.question);
+    } finally {
+      phoneKnows = false;
+    }
+    void notify({ kind: "approval", title: "An agent needs your approval", body: ask.question, task: ask.from, taskId: ask.taskId, askId: ask.id });
+  };
+  // ---- end policy ----
+  // Sessions started outside Switchyard get a report when a turn that changed files or shipped something ends (src/turnlog.ts).
+  const turns = new TurnWatch({ onTurn: (agent, turn) => void reports.fromTurn(turnTask(agent, turn), turnOrigin(agent), turn.activity, { pictures: turn.pictures, helpers: turn.helpers }) });
   const watch = new LiveWatch(alerts, () => hub.getConfig().notify_outside);
   // ---- coordination between agents (src/coord.ts) ----
   const coordTasks = (): TaskInfo[] => hub.list().map((task) => {
@@ -494,6 +613,7 @@ function serve(): void {
     // A task's isolated copy has its own paths, so only tasks working in the project itself can collide.
     for (const task of hub.list()) if (task.status === "running" && !task.worktree && task.filesChanged.length) editing(`task:${task.id}`, task.title, task.filesChanged);
     watch.look(agents.filter((agent) => !agent.taskId), [...editors.values()]);
+    turns.look(agents);
     // Agents in a collision are told, and claims follow who is still around.
     for (const collision of watch.collisions) coord.collision(collision.file, collision.agents, collision.titles);
     coord.tick();
@@ -537,6 +657,9 @@ function serve(): void {
       void notify({ kind: "approval", title: `${label(task.agent)} needs your approval`, body: text, task: task.title, taskId: task.id, askId: task.pendingPermission?.id });
       return;
     }
+    // A task another task started is part of that one's work: its end is told with the parent's report, not on its own.
+    const parent = task.parentId ? hub.get(task.parentId) : undefined;
+    if (type === "finished" && parent && !["done", "failed", "cancelled", "interrupted"].includes(parent.status)) return;
     const title = type === "pipeline" ? `Loop ended: ${task.title}` : `${label(task.agent)} ${task.status === "done" ? "finished" : task.status === "cancelled" ? "stopped" : "failed"}: ${task.title}`;
     const pictures = type === "finished" && task.images?.length ? `\n${task.images.length} ${task.images.length === 1 ? "picture" : "pictures"} attached.` : "";
     // The one line of the task's report: what it did, the files, the check. Made from the task at once, so the notice is not held up.
@@ -544,8 +667,31 @@ function serve(): void {
     void notify({ kind: type === "pipeline" ? "loop" : task.status === "done" ? "finished" : "failed", title, body: `${text}${line}${pictures}`, taskId: task.id });
   };
   plans.onEvent = (plan, text) => void notify({ kind: "plan", title: `Plan: ${plan.goal.slice(0, 80)}`, body: text, planId: plan.id });
-  // Jarvis's replies are shown on this computer only; the phone is not told about them.
-  alerts.onAlert = (alert) => void (alert.kind === "voice" ? undefined : notify({ kind: "alert", title: alert.title, body: alert.body, alert: alert.kind }));
+  // Jarvis's replies are shown on this computer only; a session's report reaches the phone through onReady below, which opens it there.
+  alerts.onAlert = (alert) => void (alert.kind === "voice" || alert.kind === "report" || phoneKnows ? undefined : notify({ kind: "alert", title: alert.title, body: alert.body, alert: alert.kind }));
+  /**
+   * A report made by itself is told about once it is ready, with what matters at a glance: the
+   * headline, the first live link and how many screenshots it has. A task's report replaces the
+   * phone's "finished" notice for that task (and is sent only when it adds links or pictures to it);
+   * a report of a session started elsewhere is told on the desktop and the phone, unless the
+   * user turned notices about outside sessions off.
+   */
+  reports.onReady = (report: Report, task) => {
+    if (report.state === "failed") return;
+    const live = report.links?.find((link) => link.kind === "live" || link.kind === "release");
+    const pictures = report.images.filter((image) => image.source !== "before").length;
+    const body = [report.headline, live ? `${live.label}: ${live.url}` : "", pictures ? `${pictures} ${pictures === 1 ? "screenshot" : "screenshots"} in the report.` : ""].filter(Boolean).join("\n");
+    if (SESSION_REPORT.test(report.taskId)) {
+      if (!hub.getConfig().notify_outside) return;
+      alerts.add("report", `Report ready: ${report.title}`, body);
+      void notify({ kind: "finished", title: `Report ready: ${report.title}`, body, taskId: report.taskId });
+      return;
+    }
+    const parent = task.parentId ? hub.get(task.parentId) : undefined;
+    if (task.reviewOf || task.pipeline || (parent && !["done", "failed", "cancelled", "interrupted"].includes(parent.status))) return;
+    if (!live && !pictures) return;
+    void notify({ kind: task.status === "done" ? "finished" : "failed", title: `Report ready: ${task.title}`, body, taskId: task.id });
+  };
   usage.onForecast = (provider, window) => {
     const minutes = Math.max(1, Math.round(((window.exhaustsAt ?? Date.now()) - Date.now()) / 60_000));
     const reset = window.resetsAt ? ` It resets in ${Math.max(1, Math.round((window.resetsAt - Date.now()) / 60_000))} min.` : "";
@@ -563,7 +709,16 @@ function serve(): void {
     },
     notify: (title, body) => void alerts.add("voice", title, body),
     log: (message) => console.error(`[${stamp()}] ${message}`),
+    // custom models: one may be the brain; a server known to be down is not waited for
+    askCustom: async (target, prompt, system) => {
+      const found = findTarget(hub.getConfig(), target);
+      const health = customHealth.get(found.id);
+      if (health.state === "down") throw new CustomModelError(health.error ?? "its server does not answer");
+      const answer = await askModel(hub.getConfig(), `${found.id}/${found.model}`, prompt, { system: `${system}\n\n${CUSTOM_BRAIN_NOTE}`, schema: BRAIN_SCHEMA, maxTokens: 800, timeoutMs: 30_000 });
+      return parseBrainText(answer.text);
+    },
   });
+  agentVoice(toolbox).jarvis = jarvis; // extras: agents speak and ask out loud through the same voice
   const voiceRoute = async (path: string, body: any): Promise<unknown> => {
     const setEnabled = (enabled: boolean) => {
       config = saveConfig({ ...hub.getConfig(), voice: { ...hub.getConfig().voice!, enabled } });
@@ -617,8 +772,12 @@ function serve(): void {
   const WORKER_FIELDS = ["prompt", "title", "agent", "kind", "cwd", "manager", "isolate", "reviewOf", "note", "pipeline", "key"];
   const scopedAllows = (scope: string, method: string, path: string, body: any): boolean => {
     if (path === "/agents" && method === "GET") return true;
+    // A quick question to one of the user's own models costs nothing on any plan.
+    if (path === "/custom-models/ask" && method === "POST") return true;
     // toolbox: a worker may call the tools; the daemon takes who it is from its token, never from what it says
     if (path.startsWith("/tools/call/") && method === "POST") return true;
+    // policy: its tools server asks whether a tool may be used, always as itself
+    if (path === "/policy/check" && method === "POST") return true;
     // Coordinating with the other agents of its project, always as itself.
     if (/^\/coord\/(peers|claim|release|send|inbox)$/.test(path) && method === "POST") return true;
     if (path === "/tasks") {
@@ -657,11 +816,13 @@ function serve(): void {
     clearInterval(tellTimer);
     toolchain.stop();
     usage.stop();
+    customHealth.stop();
     power.stop();
     insights.stop();
     scheduler.stop();
     remote.stop();
     jarvis.halt();
+    policy.close(); // policy: what is left of the action log is written
     toolbox.shutdown(); // toolbox: its browsers and servers end with the daemon
     hub.shutdown();
     try {
@@ -680,11 +841,12 @@ function serve(): void {
 
   let server: ReturnType<typeof Bun.serve>;
   const listen = (port: number) =>
-    Bun.serve({
+    Bun.serve<LinkData>({
       hostname: "127.0.0.1",
       port,
       idleTimeout: 255,
       maxRequestBodySize: MAX_BODY_BYTES,
+      websocket: toolbox.browser.user.websocket, // toolbox: the extension in the user's own browser
       async fetch(req, listener) {
         const url = new URL(req.url);
         const path = url.pathname;
@@ -692,7 +854,20 @@ function serve(): void {
         // its own at 127.0.0.1 (DNS rebinding) sends that name here, and is turned away.
         const host = req.headers.get("host");
         if (host !== `127.0.0.1:${listener.port}` && host !== `localhost:${listener.port}`) return json({ error: "misdirected" }, 421);
+        // toolbox: a browser extension cannot send the token as a header; it proves it knows the pairing code instead (browser-user.ts)
+        if (path === LINK_PATH) return toolbox.browser.user.upgrade(req, listener);
         if (path === "/health") return json({ ok: true, pid: process.pid, version: VERSION, busy: hub.hasActiveTasks(), autoUpdate: hub.getConfig().auto_update });
+        // ---- extras: a schedule started by a web request (src/toolbox/extras/triggers.ts) ----
+        // Its address holds a secret of its own, which is all a script or another computer needs to know.
+        const hook = path.match(/^\/hooks\/([\w-]+)\/([\w-]+)$/);
+        if (hook) {
+          const schedule = req.method === "POST" ? scheduler.hook(hook[1]!, hook[2]!) : undefined;
+          if (!schedule) return json({ error: "not found" }, 404);
+          const sent = await req.text().catch(() => "");
+          const answer = scheduler.fire(schedule.id, { what: "a request to its web address.", label: "The request's body", text: sent });
+          return json(answer, answer.started ? 202 : 200);
+        }
+        // ---- end extras ----
         // Workers run with broad permissions; a browser page must not be able to start one.
         // A page cannot read the token, and a cross-site request cannot set the header without a preflight we never grant.
         const who = caller(req);
@@ -724,6 +899,9 @@ function serve(): void {
             }
           } else {
             if (!scopedAllows(who.scope, req.method, path, body)) return json({ error: "A worker's token does not allow this." }, 403);
+            // policy: what the user turned off stays off, whichever way the request comes
+            const refusal = policy.scopedRefusal(who.scope, req.method, path);
+            if (refusal) return json({ error: refusal }, 403);
             if (path === "/tasks" && !post) return json(hub.list().filter((task) => hub.within(who.scope, task.id) && task.id !== who.scope));
           }
 
@@ -740,7 +918,19 @@ function serve(): void {
           if (path === "/config" && !post) return json(hub.getConfig());
           if (path === "/config" && post) {
             const voiceBefore = JSON.stringify(hub.getConfig().voice);
-            config = saveConfig(body);
+            // Custom models are changed on their own (/custom-models/...), at once. A settings form
+            // loaded before such a change would otherwise put back what it saw then.
+            // What the form did change on one (its routing, in the Agents list) is kept.
+            let next = body;
+            if (body?.agents) {
+              const models = { ...(hub.getConfig().custom_models ?? {}) };
+              for (const [id, agent] of Object.entries(body.agents as Config["agents"])) {
+                if (agent?.custom !== id || !models[id]) continue;
+                models[id] = { ...models[id]!, enabled: agent.enabled, kinds: agent.kinds, never: agent.never, permissions: agent.permissions, options: agent.options ?? {} };
+              }
+              next = withCustomModels({ ...body, custom_models: models });
+            }
+            config = saveConfig(next);
             configProblem = undefined;
             hub.setConfig(config);
             remote.apply(config);
@@ -875,10 +1065,12 @@ function serve(): void {
               readUsage: hub.getConfig().read_usage,
               gh: Bun.which("gh") !== null,
               remote: { ...remote.status, enabled: hub.getConfig().remote.enabled, tailscale: Boolean(tailscaleAddress()), paired: remote.paired },
-              agents: Object.entries(hub.getConfig().agents).map(([id, agent]) => {
+              agents: Object.entries(hub.getConfig().agents).filter(([, agent]) => !agent.custom).map(([id, agent]) => {
                 const launch = resolveLaunch(id, agent);
                 return { id, label: agent.label, enabled: agent.enabled, ...("error" in launch ? { ok: false, detail: launch.error } : { ok: true, detail: [launch.cmd, ...launch.args].join(" ") }) };
               }),
+              // custom models: whether each server answered at its last check
+              customModels: describeCustom(hub.getConfig(), customHealth).map((model) => ({ id: model.id, label: model.label, enabled: model.enabled, base_url: model.base_url, model: model.model, harness: model.harnessUsed, state: model.health.state, checkedAt: model.health.checkedAt ?? null, latencyMs: model.health.latencyMs ?? null, error: model.health.error ?? model.unavailableReason ?? null })),
               usage: usage.all().map(({ provider, status, note, fetchedAt }) => ({ provider, status, note, fetchedAt })),
             });
           }
@@ -933,6 +1125,13 @@ function serve(): void {
           }
           if (path === "/models" && !post) return json(toolchain.models());
           // ---- end toolchain ----
+          // ---- custom models (src/custom.ts) ----
+          if (path === "/custom-models" && !post) return json({ models: describeCustom(hub.getConfig(), customHealth) });
+          if (path.startsWith("/custom-models/") && post) {
+            server.timeout(req, 0); // a test or a question waits for the model, which may still be loading
+            return json(await customRoute(path, body));
+          }
+          // ---- end custom models ----
           // ---- toolbox (src/toolbox) ----
           if (path.startsWith("/tools/")) {
             server.timeout(req, 0); // a tool may wait: for a page, a server coming up, or the user's answer
@@ -944,8 +1143,28 @@ function serve(): void {
               const frame = await toolbox.browser.frame(url.searchParams.get("key") ?? "", url.searchParams.get("tab") ?? undefined);
               return frame ? json({ dataUrl: `data:${frame.mime};base64,${frame.data}`, url: frame.url, title: frame.title, width: frame.width, height: frame.height }) : json({ error: "That browser is no longer open." }, 404);
             }
+            // The live view, the user's clicks in it, and pairing the user's own browser (browser-routes.ts).
+            const browserAnswer = await browserRoute(toolbox, { path, method: req.method, body, query: url.searchParams, port: Number(server.port) });
+            if (browserAnswer) return browserAnswer;
             if (path === "/tools/browser/stop" && post) return json({ stopped: await toolbox.browser.close(String(body.key ?? ""), true) });
             if (path === "/tools/serve/stop" && post) return json({ stopped: await toolbox.serve.stopById(String(body.id ?? "")) });
+            // The kill switch: every agent stops moving, typing and running until the user lets them go on.
+            if (path === "/tools/freeze" && post) {
+              // policy: it also pauses Switchyard's tasks and stops sessions outside through their hook
+              if (body.frozen === false) policy.unfreeze();
+              else policy.freeze(String(body.reason ?? "stopped from the app").slice(0, 200));
+              return json({ frozen: toolbox.frozen ?? null });
+            }
+            // Each area of the toolbox (src/toolbox/<area>/) answers its own requests from the app.
+            const area = path.match(/^\/tools\/area\/([\w-]+)\/?(.*)$/);
+            if (area) {
+              try {
+                const answer = await toolbox.route(area[1]!, { path: area[2] ?? "", method: req.method, body, query: url.searchParams });
+                if (answer !== undefined) return answer instanceof Response ? answer : json(answer);
+              } catch (err) {
+                return json({ error: (err as Error).message }, 400);
+              }
+            }
             if (path === "/tools/asks/answer" && post) {
               try {
                 return json(toolbox.asks.answer(String(body.id ?? ""), String(body.answer ?? "")));
@@ -967,11 +1186,23 @@ function serve(): void {
             return json({ error: "not found" }, 404);
           }
           // ---- end toolbox ----
+          // ---- policy (src/policygate.ts) ----
+          if (path === "/policy" || path.startsWith("/policy/")) {
+            server.timeout(req, 0); // a question waits for the user, and MCP servers take a while to start
+            if (path === "/policy/check" && post) return json(await policy.check(String(body.tool ?? ""), who, body.caller, body.args ?? {}));
+            const answer = await policy.route(req.method, path, body, url.searchParams);
+            return answer === undefined ? json({ error: "not found" }, 404) : json(answer);
+          }
+          // ---- end policy ----
           // ---- coordination between agents (src/coord.ts) ----
           if (path === "/coord/hook" && post) {
             const tool = String(body.tool ?? "");
             if (!HOOK_TOOLS.includes(tool as HookTool)) return json({ output: null });
-            return json({ output: coord.hook(tool as HookTool, String(body.event ?? ""), body.input ?? {}) ?? null });
+            // policy: a tool the user turned off, or wants to be asked about, is answered first
+            const event = String(body.event ?? "");
+            const verdict = policy.hook(tool as HookTool, event, body.input ?? {});
+            if (verdict) return json({ output: verdict });
+            return json({ output: coord.hook(tool as HookTool, event, editsOnly(tool as HookTool, event, body.input ?? {})) ?? null });
           }
           if (/^\/coord\/(peers|claim|release|send|inbox)$/.test(path) && post) return json(coordRoute(path, who, body));
           if (path === "/coord" && !post) return json(coord.view(url.searchParams.get("project") || undefined));
@@ -995,6 +1226,8 @@ function serve(): void {
             return json({ ok: true });
           }
           // ---- task reports (src/report.ts) ----
+          // Reports of sessions started outside Switchyard, newest first; ?live=<agent id> for one session, ?since=<ms> for a day.
+          if (path === "/reports/sessions" && !post) return json({ reports: reports.sessions({ liveId: url.searchParams.get("live") ?? undefined, since: Number(url.searchParams.get("since")) || undefined, limit: Number(url.searchParams.get("limit")) || undefined }) });
           const reportRoute = path.match(/^\/tasks\/([\w-]+)\/report(?:\/(file|regenerate|export))?$/);
           if (reportRoute) {
             const [, id, what] = reportRoute as unknown as [string, string, string | undefined];
@@ -1068,7 +1301,7 @@ function serve(): void {
         } catch (err) {
           if (err instanceof IdeError) return json({ error: err.message }, err.status);
           // Requests the caller got wrong are answered with the reason; anything else is a fault and is logged.
-          if (err instanceof RoutingError || err instanceof PlanError || /^\/tasks\/[^/]+\/report/.test(path) || err instanceof ZedError || err instanceof LeftoverError || err instanceof PowerError || err instanceof OutsideError || err instanceof ToolchainError || err instanceof CoordError || err instanceof HookSetupError || path === "/config" || path.startsWith("/schedules") || path.startsWith("/remote") || path.startsWith("/stats")) return json({ error: (err as Error).message }, 400);
+          if (err instanceof RoutingError || err instanceof PlanError || /^\/tasks\/[^/]+\/report/.test(path) || err instanceof ZedError || err instanceof LeftoverError || err instanceof PowerError || err instanceof OutsideError || err instanceof ToolchainError || err instanceof CoordError || err instanceof PolicyError || err instanceof McpHubError || err instanceof HookSetupError || err instanceof CustomModelError || path === "/config" || path.startsWith("/schedules") || path.startsWith("/remote") || path.startsWith("/stats")) return json({ error: (err as Error).message }, 400);
           console.error(`[${stamp()}] ${req.method} ${path} failed:`, err);
           return json({ error: (err as Error).message }, 500);
         }
@@ -1095,6 +1328,7 @@ function serve(): void {
   announce();
   // Only now is this the one daemon: a second instance must not query the vendors before stepping aside.
   usage.start();
+  customHealth.start();
   insights.start();
   scheduler.start();
   // toolchain: looks for updates and new models soon after the start, then every few hours

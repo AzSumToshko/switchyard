@@ -5,7 +5,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Coordination, covers, editedFiles, overlaps, patternOf, type Mode, type TaskInfo } from "../src/coord";
+import { Coordination, covers, editedFiles, overlaps, patternOf, projectKey, type Mode, type TaskInfo } from "../src/coord";
 import type { LiveAgent } from "../src/live";
 
 /** A folder that looks like a repository (a .git folder is all the lookups need). */
@@ -318,5 +318,18 @@ describe("storage", () => {
     const kept = second.recent(undefined, 1000);
     expect(kept.length).toBeLessThanOrEqual(300);
     expect(kept.at(-1)!.text).toBe("note 349");
+  });
+});
+
+describe("one project, two spellings", () => {
+  // Windows can name a folder by its short name too (RUNNER~1 for runneradmin); git gives the long one.
+  test.skipIf(process.platform !== "win32")("a folder's short name is the same project as its long name", () => {
+    const long = join(mkdtempSync(join(tmpdir(), "switchyard-names-")), "a folder with a long name");
+    mkdirSync(long);
+    const short = Bun.spawnSync(["powershell", "-NoProfile", "-Command", "(New-Object -ComObject Scripting.FileSystemObject).GetFolder($env:TARGET_FOLDER).ShortPath"], { stdout: "pipe", env: { ...process.env, TARGET_FOLDER: long } }).stdout.toString().trim();
+    if (!short.includes("~")) return; // short names are turned off on this drive
+    expect(projectKey(short)).toBe(projectKey(long));
+    expect(projectKey(`${short}\\`)).toBe(projectKey(long));
+    expect(projectKey(join(long, "..", "gone~1"))).not.toBe(projectKey(long)); // a folder that is not there keeps its name
   });
 });

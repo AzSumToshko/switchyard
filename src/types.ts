@@ -173,6 +173,8 @@ export interface AgentInfo {
   choices: OptionChoice[];
   /** The agent's tightest subscription limit right now, when known. */
   limit?: { label: string; used: number; resetsAt?: number };
+  /** Set for a custom model (src/custom.ts): the server it runs on, the agent that runs it, and whether the server answered at its last check. */
+  custom?: { api: string; baseUrl: string; model: string; harness: "claude" | "codex"; state: "ok" | "down" | "unknown"; checkedAt?: number; latencyMs?: number };
 }
 
 export interface OptionChoice {
