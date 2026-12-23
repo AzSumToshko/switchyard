@@ -143,9 +143,13 @@ describe("the user's own browser", () => {
 
   test("the app is given the folder to load, the code and the steps, and opening the browser starts nothing else", async () => {
     const box = { browser } as unknown as Toolbox;
-    const ask = async (path: string, method = "GET", body: any = {}, open: (command: string[]) => void = () => {}) => browserRoute(box, { path, method, body, query: new URLSearchParams(), port: 4321 }, open);
+    const ask = async (path: string, method = "GET", body: any = {}, open: (command: string[]) => void = () => {}) => browserRoute(box, { path, method, body, query: new URLSearchParams(), port: 4321, owner: true }, open);
     const info = await (await ask("/tools/browser/extension"))!.json() as any;
     expect(info.code).toBe(`4321-${token()}`);
+    // Anyone else holding the token gets the steps, never the code (security audit C6).
+    const other = await (await browserRoute(box, { path: "/tools/browser/extension", method: "GET", body: {}, query: new URLSearchParams(), port: 4321 }))!.json() as any;
+    expect(other.code).toBeNull();
+    expect(other.folder).toBe(info.folder);
     const manifest = JSON.parse(readFileSync(join(info.folder, "manifest.json"), "utf8"));
     expect(manifest).toMatchObject({ manifest_version: 3, permissions: ["debugger", "tabGroups", "storage", "alarms", "webNavigation"], background: { service_worker: "worker.js" }, action: { default_popup: "popup.html" } });
     // Nothing that reads the user's browsing: no history, no cookies, no list of tabs.
