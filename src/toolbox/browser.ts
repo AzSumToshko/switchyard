@@ -1096,6 +1096,47 @@ export class BrowserService {
     });
   }
 
+  // ---- secrets (src/toolbox/secrets) ----
+
+  /** Where a tab is, for a rule about sites: read from the page itself, not from what was asked for. */
+  where(caller: Caller, id?: string): Promise<{ tab: string; url: string }> {
+    return this.run(caller, async (session) => {
+      const tab = this.tab(session, id);
+      return { tab: tab.id, url: await this.sy<string>(session, tab, "address") };
+    });
+  }
+
+  /**
+   * Puts a secret (src/toolbox/secrets) into a field, only while the page is on `origin`. The check
+   * and the change are one step inside one document, so a page that moves on in between gets
+   * nothing. The answer says which field, never what was put into it.
+   */
+  fillSecret(caller: Caller, args: { target: string; nth?: number; tab: string; origin: string; value: string; dots: boolean }): Promise<{ field: string; news: string }> {
+    return this.run(caller, async (session) => {
+      const tab = this.tab(session, args.tab);
+      const { item } = await this.locate(session, tab, args.target, { nth: args.nth, want: "field" });
+      if (!item) throw new ToolError("A field is named by its label, its placeholder, a ref or a selector, not by a point.");
+      const name = this.label(item);
+      const kind = await this.sy<{ error?: string; kind: string; ref: string; describe: string }>(session, tab, "kind", [item.ref]);
+      if (kind.error) throw new ToolError(`${name} is no longer on the page.`);
+      if (kind.kind !== "text") throw new ToolError(`${name} is not a text field (${kind.describe}). Give the field itself.`);
+      await this.prepare(session, tab, { ...item, ref: kind.ref }, "fill in", { force: true, timeoutMs: 4000 });
+      const contextId = await this.world(session, tab);
+      const result = await session.proc.browser.cdp
+        .send<any>("Runtime.evaluate", { expression: `__sy.fillSecret(${JSON.stringify(kind.ref)}, ${JSON.stringify(args.origin)}, ${JSON.stringify(args.value)}, ${args.dots})`, contextId, returnByValue: true }, tab.sessionId)
+        .catch(() => undefined);
+      const done = result?.result?.value as { error?: string } | undefined;
+      if (!done || result.exceptionDetails) throw new ToolError("The page changed while the field was being filled in, so nothing was put into it. Look at the page and call again.");
+      if (done.error) throw new ToolError(`${name}: ${done.error}.`);
+      session.lastAction = `Filled in ${name}.`;
+      tab.recording?.steps.push({ at: Date.now(), text: session.lastAction });
+      if (!tab.dialog) await this.quiet(session, tab, 2000);
+      return { field: name, news: this.news(session, tab) };
+    });
+  }
+
+  // ---- end secrets ----
+
   press(caller: Caller, args: { keys: string | string[]; target?: string; tab?: string }): Promise<ToolResult> {
     return this.run(caller, async (session) => {
       const tab = this.tab(session, args.tab);
