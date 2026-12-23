@@ -129,6 +129,13 @@ export interface Pipeline {
   reviewId?: string;
   /** Why the loop ended or what it is waiting for, in plain words. */
   note?: string;
+  /**
+   * For a conversation (the editor's chat): the loop starts again with every message the user
+   * sends, and a turn in which the agent changed no file is not reviewed.
+   */
+  everyTurn?: boolean;
+  /** How many file changes the task had recorded when this turn began. */
+  changesAtStart?: number;
 }
 
 export interface FileChange {
@@ -185,7 +192,7 @@ export interface CreateTaskRequest {
   /** What the reviewer should look at most closely (with reviewOf). */
   note?: string;
   /** Build, then have this agent review, then send findings back, up to maxRounds times. */
-  pipeline?: { reviewer: string; maxRounds?: number };
+  pipeline?: { reviewer: string; maxRounds?: number; everyTurn?: boolean };
   compareId?: string;
   batchId?: string;
   /** Start no earlier than this time (ms since epoch). */

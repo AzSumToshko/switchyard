@@ -145,6 +145,28 @@ describe("the build, review and fix loop", () => {
     expect(task.check?.status).toBe("passed");
     hub.setProjects([]);
   });
+
+  test("a conversation is reviewed turn by turn, and a turn that changed nothing is not", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "switchyard-e2e-"));
+    const running = () => task.pipeline !== undefined && ["building", "reviewing", "fixing"].includes(task.pipeline.state);
+    // A question: answered, nothing changed, so no reviewer is started.
+    const task = hub.create({ prompt: "FAKE say an answer", cwd: dir, manager: "you", pipeline: { reviewer: "beta", maxRounds: 2, everyTurn: true } });
+    await until("the first turn to end", () => task.status === "done" && !running());
+    expect(task.pipeline).toMatchObject({ state: "ready", round: 0, everyTurn: true });
+    expect(task.pipeline!.reviewId).toBeUndefined();
+    // The next message changes a file: the loop begins again and this turn is reviewed.
+    hub.send(task.id, "FAKE write NEEDS_FIX x\nFAKE say built");
+    expect(task.pipeline).toMatchObject({ state: "building", round: 0, changesAtStart: 0 });
+    await until("the second turn's loop to end", () => task.turns >= 2 && task.status === "done" && !running());
+    expect(task.pipeline).toMatchObject({ state: "ready", round: 1 });
+    expect(hub.get(task.pipeline!.reviewId!)).toMatchObject({ agent: "beta", reviewOf: task.id });
+    // And a question after that is again left alone, with the reviewer kept for later.
+    const reviewId = task.pipeline!.reviewId;
+    const turns = task.turns;
+    hub.send(task.id, "FAKE say another answer");
+    await until("the last turn to end", () => task.turns > turns && task.status === "done" && !running());
+    expect(task.pipeline).toMatchObject({ state: "ready", round: 0, reviewId });
+  });
 });
 
 describe("plans", () => {

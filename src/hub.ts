@@ -325,7 +325,7 @@ export class Hub {
       capture: req.capture === true || undefined,
       screenOnFinish: req.screenOnFinish === true || undefined,
       key,
-      pipeline: req.pipeline && !reviewed ? { reviewer: req.pipeline.reviewer, maxRounds: Math.min(Math.max(Math.round(req.pipeline.maxRounds ?? 2), 1), 5), round: 0, state: "building" } : undefined,
+      pipeline: req.pipeline && !reviewed ? { reviewer: req.pipeline.reviewer, maxRounds: Math.min(Math.max(Math.round(req.pipeline.maxRounds ?? 2), 1), 5), round: 0, state: "building", ...(req.pipeline.everyTurn === true ? { everyTurn: true, changesAtStart: 0 } : {}) } : undefined,
     };
     this.tasks.set(id, task);
     this.runtime.set(id, { turn: 0, permissions: [] });
@@ -464,6 +464,12 @@ export class Hub {
     if (!FINISHED.has(task.status)) throw new RoutingError(`Task ${id} is still ${task.status}; interrupt it to say something now, or wait for it.`);
     if (!task.sessionId) throw new RoutingError(`Task ${id} has no session to continue.`);
     if (task.worktree && task.worktree.state !== "active") throw new RoutingError(`The isolated copy of task ${id} was already ${task.worktree.state}, so it cannot continue.`);
+    // A conversation is checked and reviewed turn by turn: a new message begins the loop again.
+    // While the loop runs, the messages are its own (a failed check, a review) and change nothing here.
+    const loop = task.pipeline;
+    if (loop?.everyTurn && !["building", "reviewing", "fixing"].includes(loop.state)) {
+      task.pipeline = { reviewer: loop.reviewer, maxRounds: loop.maxRounds, reviewId: loop.reviewId, everyTurn: true, round: 0, state: "building", changesAtStart: task.changes.length };
+    }
     task.status = "queued";
     task.error = undefined;
     task.endedAt = undefined;
@@ -912,6 +918,14 @@ export class Hub {
 
       if (task === builder) {
         if (task.status !== "done") return end("stopped", `${label(task.agent)} did not finish (${task.status}).`);
+        // In a conversation, a turn that changed no file (a question answered) has nothing to check
+        // or review. It ends quietly: nobody needs to be told that nothing happened.
+        if (loop.everyTurn && loop.state === "building" && task.changes.length <= (loop.changesAtStart ?? 0)) {
+          builder.pipeline = { ...loop, state: "ready", note: "Nothing was changed in this turn, so there was nothing to review." };
+          this.persist(builder);
+          this.changed(builder);
+          return;
+        }
         // A failing check goes straight back to the builder: there is no point reviewing work that does not pass.
         if (task.check?.status === "failed") {
           if (loop.round >= loop.maxRounds) return end("exhausted", `The check still fails after ${loop.round} ${loop.round === 1 ? "round" : "rounds"} of fixes.`);
