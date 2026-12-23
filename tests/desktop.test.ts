@@ -1,0 +1,382 @@
+// The desktop tools without a desktop: reading a window's controls compactly, saying which one is
+// meant, deciding whether the user is in the way, taking turns, and what a call does in which
+// order, against a desktop made of plain objects. No process is started and nothing is touched.
+import { afterAll, describe, expect, test } from "bun:test";
+import "./home";
+import { Lock, userIn, type Occupied } from "../src/toolbox/desktop/inuse";
+import { desktopService } from "../src/toolbox/desktop/index";
+import { chord, isClose } from "../src/toolbox/desktop/keys";
+import { BackendError, type BorrowStep, type DesktopBackend, type Node, type UserState, type WindowInfo } from "../src/toolbox/desktop/protocol";
+import { DesktopService, pickApp, pickWindow, placed, windowId } from "../src/toolbox/desktop/service";
+import { compact, diff, find, marks, parseTarget, resolve, under, write, type Item } from "../src/toolbox/desktop/tree";
+import type { Caller } from "../src/toolbox/outputs";
+import { Toolbox } from "../src/toolbox/service";
+import { TOOLS } from "../src/toolbox/tools";
+
+const node = (id: string, role: string, name: string, extra: Partial<Node> = {}): Node => ({ id, role, name, depth: 0, box: [0, 0, 80, 20], ...extra });
+const refs = () => {
+  const map = new Map<string, string>();
+  return (id: string) => {
+    if (!map.has(id)) map.set(id, `d${map.size + 1}`);
+    return map.get(id)!;
+  };
+};
+const idle: UserState = { pointer: [5000, 5000], over: [9], foreground: [9], idleMs: 60_000, buttons: false };
+
+describe("is the user in the window", () => {
+  const window: Occupied = { hwnds: [1], bounds: [100, 100, 400, 300] };
+
+  test("the pointer on it, or on a dialog of it, is the user being there", () => {
+    expect(userIn({ ...idle, pointer: [200, 200], over: [11, 1, 1] }, window)).toContain("pointer");
+    expect(userIn({ ...idle, pointer: [2000, 200], over: [12, 12, 1] }, window)).toContain("pointer");
+    expect(userIn({ ...idle, pointer: [99, 200], over: [7] }, window)).toBeUndefined();
+  });
+
+  test("a window behind the user's own is free to work in, but not to bring forward", () => {
+    const covered = { ...idle, pointer: [200, 200] as [number, number], over: [7, 7, 7] };
+    expect(userIn(covered, window)).toBeUndefined();
+    expect(userIn(covered, window, true)).toContain("pointer");
+    expect(userIn(covered, { ...window, minimized: true }, true)).toBeUndefined();
+  });
+
+  test("typing counts in the front window only, for three seconds", () => {
+    expect(userIn({ ...idle, foreground: [1, 1, 1], idleMs: 2900 }, window)).toContain("working");
+    expect(userIn({ ...idle, foreground: [1, 1, 1], idleMs: 3100 }, window)).toBeUndefined();
+    expect(userIn({ ...idle, idleMs: 100 }, window)).toBeUndefined();
+  });
+
+  test("dragging stops everything, and borrowing needs a still user anywhere", () => {
+    expect(userIn({ ...idle, buttons: true }, window)).toContain("dragging");
+    expect(userIn({ ...idle, idleMs: 1400 }, window, true)).toContain("typing or moving");
+    expect(userIn({ ...idle, idleMs: 1600 }, window, true)).toBeUndefined();
+  });
+});
+
+test("one borrow at a time, in turn, and whoever stops waiting leaves the line", async () => {
+  const lock = new Lock();
+  const order: string[] = [];
+  let release = () => {};
+  const first = lock.run("a", () => new Promise<void>((done) => (release = done)));
+  const quit = new AbortController();
+  const second = lock.run("b", async () => void order.push("b"), quit.signal);
+  const third = lock.run("c", async () => void order.push("c"));
+  await Bun.sleep(5);
+  expect(lock.holder).toBe("a");
+  expect(order).toEqual([]);
+  quit.abort(new Error("stopped"));
+  await expect(second).rejects.toThrow("stopped");
+  release();
+  await Promise.all([first, third]);
+  expect(order).toEqual(["c"]);
+  expect(lock.holder).toBeUndefined();
+  await expect(lock.run("d", async () => Promise.reject(new Error("x")))).rejects.toThrow("x");
+  expect(lock.holder).toBeUndefined();
+});
+
+test("shortcuts become key codes, and what would lock or stop the computer is refused", () => {
+  expect(chord("ctrl+s")).toEqual([0x11, 0x53]);
+  expect(chord("s+Ctrl+Shift")).toEqual([0x11, 0x10, 0x53]);
+  expect(chord("ctrl++")).toEqual([0x11, 0xbb]);
+  expect(chord("F5")).toEqual([0x74]);
+  expect(isClose(chord("alt+f4"))).toBe(true);
+  for (const [keys, why] of [["win+l", /lock/], ["ctrl+alt+del", /no program/], ["ctrl+alt+shift+esc", /stopping all agents/], ["hello", /not a key/], ["a+b", /more than one key/]] as const) expect(() => chord(keys)).toThrow(why);
+});
+
+describe("reading a window", () => {
+  const nodes = [
+    node("p", "pane", ""),
+    node("b1", "button", "&Save", { depth: 1, can: ["invoke"], box: [10, 10, 60, 20] }),
+    node("b1t", "text", "Save", { depth: 2, box: [12, 12, 40, 14] }),
+    node("g", "group", "Address", { depth: 1, box: [0, 40, 300, 100] }),
+    node("e1", "textbox", "Street", { depth: 2, can: ["value"], value: "Main 1", aid: "street", box: [10, 50, 100, 20] }),
+    node("b2", "button", "Save", { depth: 2, can: ["invoke"], box: [120, 50, 60, 20] }),
+    node("m", "menuitem", "File", { depth: 1, can: ["expand"], states: ["collapsed"] }),
+    node("m1", "menuitem", "Open…\tCtrl+O", { depth: 2, can: ["invoke"] }),
+    node("s", "button", "Delete", { depth: 1, states: ["disabled"], can: ["invoke"] }),
+    node("i", "img", "", { depth: 1 }),
+  ];
+  const items = compact(nodes, refs());
+
+  test("wrappers, repeated captions and nameless pictures are left out", () => {
+    expect(items.map((item) => item.id)).toEqual(["b1", "g", "e1", "b2", "m", "m1", "s"]);
+    expect(items.find((item) => item.id === "e1")!.depth).toBe(1);
+    const { text } = write(items);
+    expect(text).toContain('[group "Address"]');
+    expect(text).toContain('textbox "Street" = "Main 1"');
+    expect(text).toContain('button "Delete" [disabled]');
+    // What a closed menu would show is not in view, but can be named.
+    expect(text).not.toContain("Open");
+    expect(text).toContain("1 more hidden");
+  });
+
+  test("a long list is summed up and the budget is kept", () => {
+    const long = compact([node("l", "list", "Cities", { can: ["scroll"], scrolled: 40 }), ...Array.from({ length: 60 }, (_, i) => node(`c${i}`, "listitem", `City ${i}`, { depth: 1, can: ["select"] }))], refs());
+    const { text } = write(long);
+    expect(text).toContain("scrolls, at 40%");
+    expect(text).toContain("48 more listitems like these (d14 to d61)");
+    const tight = write(long, { budget: 300, offset: 1 });
+    expect(tight.text.length).toBeLessThan(420);
+    expect(tight.next).toBeGreaterThan(5);
+  });
+
+  test("targets are read as agents write them", () => {
+    expect(parseTarget("d12")).toEqual({ ref: "d12" });
+    expect(parseTarget("#12")).toEqual({ ref: "d12" });
+    expect(parseTarget('d4 button "Save" [disabled]')).toEqual({ ref: "d4" });
+    expect(parseTarget("-1200, 40")).toEqual({ point: [-1200, 40] });
+    expect(parseTarget("id=saveButton")).toEqual({ aid: "saveButton" });
+    expect(parseTarget('input "Name"')).toEqual({ role: "textbox", name: "Name" });
+    expect(parseTarget("Save as…")).toEqual({ text: "Save as…" });
+  });
+
+  test("several matches are named with where they are; none gives the closest", () => {
+    const both = resolve(items, { text: "save" });
+    expect(both.error).toContain("2 controls match");
+    expect(both.error).toContain('in group "Address"');
+    expect(resolve(items, { text: "save" }, { nth: 2 }).item?.id).toBe("b2");
+    expect(resolve(items, { aid: "Street" }).item?.id).toBe("e1");
+    expect(resolve(items, { text: "open..." }).item?.id).toBe("m1");
+    expect(resolve(items, { role: "button", name: "Street" }).error).toContain('is there as: d3 textbox "Street"');
+    expect(resolve(items, { text: "Delte" }).error).toContain('Closest: d7 button "Delete"');
+    expect(resolve(items, { ref: "d99" }).error).toContain("not in the window any more");
+  });
+
+  test("a bare number is a name first, a painted ref second", () => {
+    const pad = compact([node("a", "button", "7", { can: ["invoke"] }), node("b", "button", "Clear", { can: ["invoke"] })], refs());
+    expect(resolve(pad, { text: "7" }).item?.id).toBe("a");
+    expect(resolve(pad, { text: "2" }).item?.id).toBe("b");
+  });
+
+  test("changes are told in a few lines, and a redrawn control is no change", () => {
+    const id = refs();
+    const before = compact([node("t", "text", "0 items"), node("n", "checkbox", "News", { can: ["toggle"], states: ["unchecked"] }), node("x", "button", "Old", { can: ["invoke"] })], id);
+    const after = compact([node("t", "text", "1 item"), node("n", "checkbox", "News", { can: ["toggle"], states: ["checked"] }), node("x2", "button", "Old", { can: ["invoke"] }), node("y", "button", "New", { can: ["invoke"] })], id);
+    expect(diff(before, after).split("\n")).toEqual(['~ "0 items" -> "1 item"', '~ d2 checkbox "News" now checked', '+ d5 button "New"']);
+    expect(diff(before, before)).toBe("");
+  });
+
+  test("a point on a small control is that control; one on a canvas is a point", () => {
+    expect(under(items, [15, 15])?.id).toBe("b1");
+    expect(under(items, [250, 100])).toBeUndefined();
+    expect(marks(items, [0, 0, 400, 400]).map((item) => item.id)).toEqual(["b1", "e1", "b2", "m"]);
+    expect(find(items, "main")).toContain("d3 textbox");
+  });
+});
+
+const win = (hwnd: number, title: string, process: string, extra: Partial<WindowInfo> = {}): WindowInfo => ({ hwnd, title, process, pid: hwnd * 10, cls: "X", bounds: [100, 100, 400, 300], screen: 1, minimized: false, maximized: false, foreground: false, ...extra });
+
+test("windows and programs are found by what an agent knows of them", () => {
+  const windows = [win(26, "notes.txt - Notepad", "notepad"), win(27, "todo.txt - Notepad", "notepad"), win(28, "Budget", "EXCEL")];
+  expect(pickWindow(windows, "w1a").window?.hwnd).toBe(26);
+  expect(pickWindow(windows, "todo").window?.hwnd).toBe(27);
+  expect(pickWindow(windows, "excel.exe").window?.hwnd).toBe(28);
+  expect(pickWindow(windows, "Notepad").error).toContain("2 windows match");
+  expect(pickWindow(windows, "Word").error).toContain("Open windows:");
+  const apps = [{ name: "Word", id: "a" }, { name: "WordPad", id: "b" }, { name: "Visual Studio Code", id: "c", path: "C:\\x\\Code.exe" }];
+  expect(pickApp(apps, "word").app?.id).toBe("a");
+  expect(pickApp(apps, "code").app?.id).toBe("c");
+  expect(pickApp(apps, "studio 2022").error).toContain("Close: Visual Studio Code");
+  const screens = [{ number: 1, primary: true, bounds: [0, 0, 1920, 1080], work: [0, 0, 1920, 1040], scale: 1.25 }, { number: 2, primary: false, bounds: [1920, 0, 1280, 720], work: [1920, 0, 1280, 700], scale: 1 }] as any;
+  expect(placed({ bounds: [1000, 100, 900, 900], screen: 1 }, screens, { action: "move", screen: 2 })).toEqual({ x: 2300, y: 0, width: 900, height: 700 });
+  expect(() => placed({ bounds: [0, 0, 1, 1], screen: 1 }, screens, { action: "move", screen: 3 })).toThrow("2 screens");
+});
+
+// ---- a desktop of plain objects ----
+
+class Fake implements DesktopBackend {
+  readonly shared = true;
+  did: string[] = [];
+  state: UserState = { ...idle };
+  windowList = [win(1, "Form", "form")];
+  nodes: Node[] = [node("save", "button", "Save", { can: ["invoke"], box: [110, 110, 60, 20] }), node("canvas", "pane", "Board", { box: [110, 150, 300, 200] }), node("said", "text", "ready")];
+  steps: BorrowStep[][] = [];
+  busy = 0;
+  screens = async () => [];
+  windows = async () => this.windowList;
+  user = async () => this.state;
+  snapshot = async (window: number) => {
+    const found = this.windowList.find((entry) => entry.hwnd === window);
+    if (!found) throw new BackendError("gone");
+    return { window: found, items: structuredClone(this.nodes), truncated: false, ms: 1 };
+  };
+  act = async (_window: number, element: string, doing: string) => {
+    if (element === "canvas") return { no: "no pattern for it" };
+    this.did.push(`${doing} ${element}`);
+    this.nodes[2]!.name = "saved";
+    return { did: "pressed" };
+  };
+  text = async () => ({ no: "x" });
+  keys = async () => ({ no: "x" });
+  wheel = async () => ({ did: "scrolled" });
+  closeMenus = async () => {};
+  borrow = async (_window: number, steps: BorrowStep[]) => {
+    if (this.busy-- > 0) throw new BackendError("busy: the user is typing or moving the mouse");
+    this.did.push("borrow");
+    this.steps.push(steps);
+    return { ms: 40, pointerBack: true, frontBack: true, menu: [] };
+  };
+  manage = async () => ({});
+  apps = async () => [];
+  launch = async () => ({});
+  screenshot = async () => ({ origin: [0, 0] as [number, number], size: [1, 1] as [number, number], blank: false });
+  ocr = async () => ({ lines: [], blank: false, origin: [0, 0] as [number, number], size: [1, 1] as [number, number] });
+  cursor = async (look: { label: string }, at: [number, number], options: { text?: string } = {}) => void this.did.push(`cursor ${look.label} ${at.join(",")}${options.text ? ` "${options.text}"` : ""}`);
+  bubble = async (_key: string, text: string | undefined) => void this.did.push(`bubble ${text ?? "-"}`);
+  hideCursor = async (key: string, remove = false) => void this.did.push(`${remove ? "remove" : "hide"} ${key}`);
+  stop = async (key?: string) => void this.did.push(`stop ${key}`);
+  freeze = async () => {};
+  close = () => {};
+}
+
+const claude: Caller = { key: "task-a", label: "A", roots: [], client: "claude" };
+const codex: Caller = { key: "task-b", label: "B", roots: [], client: "codex" };
+const rig = () => {
+  const fake = new Fake();
+  const service = new DesktopService({ log: () => {}, attach: () => undefined, frozen: () => undefined });
+  service.provide("shared", () => fake);
+  return { fake, service };
+};
+
+describe("working in a window beside the user", () => {
+  test("a control is pressed without the pointer, under the agent's drawn cursor, and the change is told", async () => {
+    const { fake, service } = rig();
+    const { text } = await service.click(claude, { target: "Save", window: "Form" });
+    expect(text).toContain('Pressed d1 button "Save".');
+    expect(text).toContain('~ "ready" -> "saved"');
+    expect(fake.did).toEqual(["cursor Claude 140,120", "click save"]);
+    const [cursor] = service.view().cursors;
+    expect(cursor).toMatchObject({ key: "task-a", label: "Claude", position: [140, 120], window: { id: "w1", title: "Form" }, visible: true, mode: "shared" });
+  });
+
+  test("it waits while the user is in the window, says so, and goes on by itself", async () => {
+    const { fake, service } = rig();
+    fake.state = { ...idle, pointer: [150, 150], over: [1, 1, 1] };
+    const call = service.click(claude, { target: "Save", window: "Form" });
+    await Bun.sleep(120);
+    expect(service.view().cursors[0]?.waiting).toBe("Waiting for you to move away…");
+    expect(fake.did).toEqual(['cursor Claude 140,120 "Waiting for you to move away…"']);
+    fake.state = { ...idle };
+    expect((await call).text).toContain("Pressed");
+    expect(fake.did.slice(1)).toEqual(["bubble -", "cursor Claude 140,120", "click save"]);
+    expect(service.view().cursors[0]?.waiting).toBeUndefined();
+  });
+
+  test("when the user stays, nothing is done and the answer says why", async () => {
+    const { fake, service } = rig();
+    fake.state = { ...idle, foreground: [1, 1, 1], idleMs: 10 };
+    await expect(service.click(claude, { target: "Save", window: "Form", wait_seconds: 0.1 })).rejects.toThrow(/Not done: the user is working in the window/);
+    expect(fake.did.some((entry) => entry.startsWith("click"))).toBe(false);
+    expect(service.view().cursors[0]?.waiting).toBeUndefined();
+  });
+
+  test("what takes only real clicks borrows the pointer, again when the user came back in between", async () => {
+    const { fake, service } = rig();
+    fake.busy = 1;
+    const { text } = await service.click(claude, { target: "Board", window: "Form" });
+    expect(text).toContain("borrowed the pointer and keyboard for 40 ms");
+    expect(fake.steps).toHaveLength(1);
+    expect(fake.steps[0]).toEqual([{ move: [260, 250] }, { sleep: 15 }, { down: "left" }, { up: "left" }]);
+    // A point on the canvas goes there exactly.
+    await service.click(claude, { target: "300,200" });
+    expect(fake.steps[1]![0]).toEqual({ move: [300, 200] });
+    await expect(service.click(claude, { target: "900,900" })).rejects.toThrow("outside the window");
+  });
+
+  test("another agent's window, Switchyard's own and an administrator's are left alone", async () => {
+    const { fake, service } = rig();
+    fake.windowList.push(win(2, "Switchyard", "Switchyard"), win(3, "Registry", "regedit", { elevated: true }), win(4, "Editor", "ed", { disabled: true }), win(5, "Save?", "ed", { owner: 4 }));
+    await service.click(claude, { target: "Save", window: "Form" });
+    await expect(service.click(codex, { target: "Save", window: "Form" })).rejects.toThrow("Claude, another agent, is working in");
+    await expect(service.click(codex, { target: "Save", window: "w2" })).rejects.toThrow("Switchyard itself");
+    await expect(service.click(codex, { target: "Save", window: "w3" })).rejects.toThrow("runs as administrator");
+    await expect(service.click(codex, { target: "Save", window: "Editor" })).rejects.toThrow(/waits for its dialog.*w5/);
+    expect((await service.snapshot(codex, { window: "w2" })).text).toContain("Save");
+  });
+
+  test("stopping one caller ends its wait at once and leaves the others", async () => {
+    const { fake, service } = rig();
+    fake.state = { ...idle, buttons: true };
+    const one = service.click(claude, { target: "Save", window: "Form" });
+    one.catch(() => {});
+    await Bun.sleep(30);
+    expect(service.stopCaller("task-a")).toBe(true);
+    const before = Date.now();
+    await expect(one).rejects.toThrow("Stopped: the user stopped it");
+    expect(Date.now() - before).toBeLessThan(200);
+    expect(service.stopCaller("task-b")).toBe(false);
+    fake.state = { ...idle };
+    expect((await service.click(claude, { target: "Save" })).text).toContain("Pressed");
+  });
+
+  test("a task that ends takes its cursor, refs and hold with it", async () => {
+    const { fake, service } = rig();
+    await service.click(claude, { target: "Save", window: "Form" });
+    service.end("task-a");
+    await Bun.sleep(5);
+    expect(fake.did).toContain("remove task-a");
+    expect(service.view().cursors).toEqual([]);
+    expect((await service.click(codex, { target: "Save", window: "Form" })).text).toContain("Pressed");
+  });
+
+  test("two agents of a kind are told apart by name and colour", async () => {
+    const { service } = rig();
+    await service.windows(claude);
+    await service.windows({ ...claude, key: "task-c" });
+    const [a, b] = service.view().cursors;
+    expect([a!.label, b!.label]).toEqual(["Claude", "Claude 2"]);
+    expect(a!.color).not.toBe(b!.color);
+  });
+
+  test("an agent set to its own desktop is told when there is none, and works on it when there is", async () => {
+    const { service } = rig();
+    service.setMode("task-a", "own");
+    await expect(service.windows(claude)).rejects.toThrow("not available yet");
+    const own = new Fake();
+    Object.assign(own, { shared: false, state: { ...idle, pointer: [150, 150], over: [1], buttons: true } });
+    service.provide("own", () => own);
+    // Nobody else is on that desktop: no waiting.
+    expect((await service.click(claude, { target: "Save", window: "Form" })).text).toContain("Pressed");
+    expect(service.view().cursors[0]?.mode).toBe("own");
+    expect(() => service.setMode("task-a", "other" as any)).toThrow("shared");
+  });
+});
+
+describe("in the toolbox", () => {
+  const hub = { onSettled: () => {}, get: (id: string) => ({ id, title: "Fill the form", cwd: "C:/work", agent: "claude" }), attachImage: () => {} } as any;
+  const box = new Toolbox(hub, { notify: () => {}, log: () => {} });
+  const fake = new Fake();
+  desktopService(box).provide("shared", () => fake);
+  const caller = box.caller({ scope: "t1" });
+  afterAll(() => box.shutdown());
+
+  test("every tool says how much it can change", () => {
+    const own = TOOLS.filter((tool) => tool.group === "desktop");
+    expect(own.filter((tool) => tool.risk === "observe").map((tool) => tool.name).sort()).toEqual(["desktop_ocr", "desktop_screenshot", "desktop_snapshot", "desktop_wait", "desktop_windows"]);
+    expect(own.filter((tool) => (tool.risk ?? "act") === "act").map((tool) => tool.name).sort()).toEqual(["app_launch", "desktop_action", "desktop_click", "desktop_press", "desktop_type", "window_manage"]);
+  });
+
+  test("the kill switch ends a wait, refuses acting and still lets an agent look", async () => {
+    fake.state = { ...idle, buttons: true };
+    const call = box.call("desktop_click", caller, { target: "Save", window: "Form" });
+    await Bun.sleep(30);
+    box.freeze("the stop hotkey");
+    expect((await call).text).toContain("the user stopped all agents (the stop hotkey)");
+    expect((await box.call("desktop_click", caller, { target: "Save", window: "Form" })).isError).toBe(true);
+    expect((await box.call("desktop_snapshot", caller, { window: "Form" })).text).toContain("Save");
+    box.unfreeze();
+    fake.state = { ...idle };
+    expect((await box.call("desktop_click", caller, { target: "Save", window: "Form" })).text).toContain("Pressed");
+  });
+
+  test("the app sees the cursors and can stop one or change its desktop", async () => {
+    const request = (path: string, method: string, body: any = {}) => box.route("desktop", { path, method, body, query: new URLSearchParams() }) as Promise<any>;
+    expect((box.view().areas.desktop as any).cursors[0].key).toBe("task-t1");
+    expect((await request("cursors", "GET")).cursors).toHaveLength(1);
+    expect(await request("stop", "POST", { key: "task-t1" })).toEqual({ stopped: false });
+    expect(await request("mode", "POST", { key: "task-t1", mode: "own" })).toEqual({ key: "task-t1", mode: "own" });
+    expect(await request("nothing", "GET")).toBeUndefined();
+    hub.onSettled({ id: "t1", status: "done" });
+    expect(desktopService(box).mode("task-t1")).toBe("shared");
+    expect(windowId(26)).toBe("w1a");
+  });
+});

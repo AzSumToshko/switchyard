@@ -1,0 +1,174 @@
+// The drawn cursors: one small see-through window per agent, above everything, that clicks and the
+// focus pass straight through. Only this file's thread touches them.
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
+using System.Drawing.Text;
+using System.Threading;
+using System.Windows.Forms;
+
+namespace SwitchyardDesktop {
+  /// A window that is only a picture: never focused, never clicked, not in the task bar.
+  class Ghost : NativeWindow {
+    public Ghost(bool top) {
+      CreateParams p = new CreateParams(); p.Style = unchecked((int)0x80000000);
+      // TRANSPARENT | LAYERED | TOOLWINDOW | NOACTIVATE, and TOPMOST
+      p.ExStyle = 0x20 | 0x80000 | 0x80 | 0x08000000 | (top ? 8 : 0);
+      p.Width = 1; p.Height = 1; CreateHandle(p);
+      lock (Overlay.Handles) Overlay.Handles.Add(Handle);
+    }
+    protected override void WndProc(ref Message m) {
+      if (m.Msg == 0x84) { m.Result = new IntPtr(-1); return; }
+      if (m.Msg == 0x21) { m.Result = new IntPtr(3); return; }
+      base.WndProc(ref m);
+    }
+    public void Close() { lock (Overlay.Handles) Overlay.Handles.Remove(Handle); DestroyHandle(); }
+    public void Draw(Bitmap b, int x, int y, byte alpha) {
+      IntPtr screen = Native.GetDC(IntPtr.Zero), dc = Native.CreateCompatibleDC(screen), hb = b.GetHbitmap(Color.FromArgb(0)), old = Native.SelectObject(dc, hb);
+      POINT at = new POINT(), from = new POINT(); at.X = x; at.Y = y; SIZE s = new SIZE(); s.W = b.Width; s.H = b.Height;
+      BLENDFUNCTION f = new BLENDFUNCTION(); f.Alpha = alpha; f.Format = 1;
+      Native.UpdateLayeredWindow(Handle, screen, ref at, ref s, dc, ref from, 0, ref f, 2);
+      Native.SelectObject(dc, old); Native.DeleteObject(hb); Native.DeleteDC(dc); Native.ReleaseDC(IntPtr.Zero, screen);
+    }
+  }
+
+  class Pointer {
+    public string Key, Label = "", Text; public Color Colour; public double X, Y, FromX, FromY; public int ToX, ToY; public long Start, Length, Shown, Ripple = -10000; public IntPtr Window;
+    public Ghost Ghost, Outline; public bool Visible, Dirty; public string Region = ""; public ManualResetEvent Arrived = new ManualResetEvent(true); public Size Drawn;
+  }
+
+  public static class Overlay {
+    public static readonly HashSet<IntPtr> Handles = new HashSet<IntPtr>();
+    static readonly Dictionary<string, Pointer> pointers = new Dictionary<string, Pointer>();
+    static readonly Stopwatch clock = Stopwatch.StartNew();
+    static Control ui; static System.Windows.Forms.Timer timer; static bool on;
+    const int Pad = 40, IdleMs = 20000;
+
+    public static bool Owns(IntPtr h) { lock (Handles) return Handles.Contains(h); }
+
+    public static void Start(bool enabled) {
+      on = enabled; ui = new Control(); ui.CreateControl(); IntPtr h = ui.Handle;
+      timer = new System.Windows.Forms.Timer(); timer.Interval = 15; timer.Tick += delegate { Tick(); };
+    }
+
+    static void OnUi(Action a) { ui.BeginInvoke(new Action(delegate { try { a(); } catch (Exception e) { Program.Log("drawing: " + e.Message); } })); }
+
+    /// Glides an agent's cursor to a point and answers when it is there, so that what it does is seen to come from it.
+    public static object Point(Args a, long begun) {
+      if (!on || Program.Frozen) return false;
+      string key = a.Str("key", "agent"); ManualResetEvent arrived = new ManualResetEvent(false); int x = a.Int("x", 0), y = a.Int("y", 0);
+      OnUi(delegate {
+        if (Program.Frozen) { arrived.Set(); return; }
+        Pointer p;
+        if (!pointers.TryGetValue(key, out p)) { p = new Pointer(); p.Key = key; p.Ghost = new Ghost(true); p.X = x + 90; p.Y = y + 70; pointers[key] = p; }
+        p.Arrived.Set(); p.Arrived = arrived;
+        p.Label = a.Str("label", p.Label); try { p.Colour = ColorTranslator.FromHtml(a.Str("color", "#7c5cff")); } catch { p.Colour = Color.MediumSlateBlue; }
+        p.Window = a.Hwnd("window"); p.Text = a.Str("text");
+        p.FromX = p.X; p.FromY = p.Y; p.ToX = x; p.ToY = y; p.Start = clock.ElapsedMilliseconds;
+        double far = Math.Sqrt((x - p.X) * (x - p.X) + (y - p.Y) * (y - p.Y));
+        p.Length = far < 2 ? 0 : (long)Math.Min(320, 120 + far / 5);
+        if (a.Bool("ripple", false)) p.Ripple = p.Start + p.Length;
+        p.Shown = p.Start; p.Visible = true; p.Dirty = true; timer.Start();
+      });
+      if (a.Bool("wait", true)) arrived.WaitOne(500);
+      return true;
+    }
+
+    public static void Bubble(string key, string text) {
+      if (!on || key == null) return;
+      OnUi(delegate { Pointer p; if (!pointers.TryGetValue(key, out p)) return; p.Text = string.IsNullOrEmpty(text) ? null : text; p.Shown = clock.ElapsedMilliseconds; p.Dirty = true; if (p.Text != null && !Program.Frozen) p.Visible = true; timer.Start(); });
+    }
+
+    static void Vanish(Pointer p) {
+      p.Visible = false; p.Text = null; p.Length = 0; p.Arrived.Set(); Native.ShowWindow(p.Ghost.Handle, 0); if (p.Outline != null) Native.ShowWindow(p.Outline.Handle, 0); p.Region = "";
+    }
+
+    public static void Hide(string key, bool remove) {
+      if (!on || key == null) return;
+      OnUi(delegate { Pointer p; if (!pointers.TryGetValue(key, out p)) return; Vanish(p); if (remove) { p.Ghost.Close(); if (p.Outline != null) p.Outline.Close(); pointers.Remove(key); } });
+    }
+
+    public static void HideAll() { if (on) OnUi(delegate { foreach (Pointer p in pointers.Values) Vanish(p); }); }
+
+    static void Tick() {
+      long now = clock.ElapsedMilliseconds; bool any = false;
+      foreach (Pointer p in pointers.Values) {
+        if (!p.Visible) continue;
+        // One that is waiting says so for as long as it waits.
+        if (p.Text == null && now - p.Shown > IdleMs) { Vanish(p); continue; }
+        any = true;
+        double t = p.Length <= 0 ? 1 : Math.Min(1, (now - p.Start) / (double)p.Length), ease = 1 - Math.Pow(1 - t, 3);
+        double x = p.FromX + (p.ToX - p.FromX) * ease, y = p.FromY + (p.ToY - p.FromY) * ease;
+        bool rippling = now >= p.Ripple && now - p.Ripple < 420;
+        if (x != p.X || y != p.Y || p.Dirty || rippling || (p.Ripple >= 0 && now - p.Ripple < 520)) { p.X = x; p.Y = y; p.Dirty = false; Paint(p, rippling ? (now - p.Ripple) / 420.0 : -1); }
+        if (t >= 1) p.Arrived.Set();
+        Frame(p);
+      }
+      if (!any) timer.Stop(); else timer.Interval = Still(now) ? 100 : 15;
+    }
+    static bool Still(long now) { foreach (Pointer p in pointers.Values) if (p.Visible && (p.Dirty || now - p.Start < p.Length + 40 || now - p.Ripple < 540)) return false; return true; }
+
+    static GraphicsPath Round(RectangleF r, float c) { GraphicsPath g = new GraphicsPath(); float d = c * 2; g.AddArc(r.X, r.Y, d, d, 180, 90); g.AddArc(r.Right - d, r.Y, d, d, 270, 90); g.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90); g.AddArc(r.X, r.Bottom - d, d, d, 90, 90); g.CloseFigure(); return g; }
+
+    /// The arrow with its label, the ripple of a click, and the bubble with what it waits for. Public so a picture can be made without a screen.
+    public static Bitmap Picture(string label, string text, Color colour, double ripple, float s) {
+      if (string.IsNullOrEmpty(text)) text = null;
+      using (Font f = new Font("Segoe UI", 12f * s, FontStyle.Bold, GraphicsUnit.Pixel)) using (Font small = new Font("Segoe UI", 12.5f * s, FontStyle.Regular, GraphicsUnit.Pixel)) {
+        SizeF ls, ts = SizeF.Empty;
+        using (Bitmap probe = new Bitmap(1, 1)) using (Graphics g = Graphics.FromImage(probe)) { ls = g.MeasureString(label, f); if (text != null) ts = g.MeasureString(text, small, (int)(300 * s)); }
+        float pad = Pad * s, lx = pad + 15 * s, ly = pad + 19 * s, lw = ls.Width + 10 * s, lh = ls.Height + 4 * s, tw = text == null ? 0 : ts.Width + 18 * s, th = text == null ? 0 : ts.Height + 12 * s;
+        Bitmap b = new Bitmap((int)Math.Ceiling(lx + Math.Max(lw, tw) + 6 * s), (int)Math.Ceiling(ly + lh + (text == null ? 0 : th + 6 * s) + 6 * s), PixelFormat.Format32bppPArgb);
+        using (Graphics g = Graphics.FromImage(b)) {
+          g.SmoothingMode = SmoothingMode.AntiAlias; g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+          if (ripple >= 0) { float r = (float)(6 + 28 * ripple) * s; using (Pen ring = new Pen(Color.FromArgb((int)(220 * (1 - ripple)), colour), 3 * s)) g.DrawEllipse(ring, pad - r, pad - r, r * 2, r * 2); }
+          PointF[] arrow = { new PointF(0, 0), new PointF(0, 17), new PointF(4.6f, 13), new PointF(7.6f, 19.6f), new PointF(10.6f, 18.2f), new PointF(7.7f, 11.8f), new PointF(13.4f, 11.8f) };
+          for (int i = 0; i < arrow.Length; i++) arrow[i] = new PointF(pad + arrow[i].X * s, pad + arrow[i].Y * s);
+          using (Brush fill = new SolidBrush(colour)) using (Brush white = new SolidBrush(Color.White)) using (Pen edge = new Pen(Color.White, 1.6f * s)) {
+            edge.LineJoin = LineJoin.Round;
+            // A faint dark line outside the white one, so the arrow is seen on white pages too.
+            using (Pen shade = new Pen(Color.FromArgb(70, 0, 0, 0), 3.2f * s)) { shade.LineJoin = LineJoin.Round; g.DrawPolygon(shade, arrow); }
+            g.FillPolygon(fill, arrow); g.DrawPolygon(edge, arrow);
+            using (GraphicsPath tag = Round(new RectangleF(lx, ly, lw, lh), 5 * s)) g.FillPath(fill, tag);
+            g.DrawString(label, f, white, lx + 5 * s, ly + 2 * s);
+            if (text != null) {
+              RectangleF r = new RectangleF(lx, ly + lh + 5 * s, tw, th);
+              using (GraphicsPath box = Round(r, 8 * s)) using (Brush dark = new SolidBrush(Color.FromArgb(238, 28, 28, 34))) using (Pen line = new Pen(colour, 1.4f * s)) { g.FillPath(dark, box); g.DrawPath(line, box); }
+              g.DrawString(text, small, white, new RectangleF(r.X + 9 * s, r.Y + 6 * s, ts.Width + 2, ts.Height + 2));
+            }
+          }
+        }
+        return b;
+      }
+    }
+
+    static float ScaleAt(int x, int y) { POINT p = new POINT(); p.X = x; p.Y = y; uint dx, dy; return Native.GetDpiForMonitor(Native.MonitorFromPoint(p, 2), 0, out dx, out dy) == 0 ? dx / 96f : 1f; }
+
+    static void Paint(Pointer p, double ripple) {
+      float s = ScaleAt(p.ToX, p.ToY);
+      using (Bitmap b = Picture(p.Label, p.Text, p.Colour, ripple, s)) p.Ghost.Draw(b, (int)Math.Round(p.X - Pad * s), (int)Math.Round(p.Y - Pad * s), 255);
+      // On top without being activated: shown, not moved, not sized, not focused.
+      Native.SetWindowPos(p.Ghost.Handle, new IntPtr(-1), 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010 | 0x0040);
+    }
+
+    /// A thin line around the window the agent works in, kept just above that window and below what covers it.
+    static void Frame(Pointer p) {
+      if (p.Window == IntPtr.Zero || !Native.IsWindowVisible(p.Window) || Native.IsIconic(p.Window)) { if (p.Outline != null) Native.ShowWindow(p.Outline.Handle, 0); p.Region = ""; return; }
+      RECT r = Native.Frame(p.Window); IntPtr above = Native.GetWindow(p.Window, 3);
+      string now = r.L + "," + r.T + "," + r.R + "," + r.B + "," + p.Window + "," + p.Colour.ToArgb();
+      if (p.Outline == null) p.Outline = new Ghost(false);
+      if (now == p.Region && above == p.Outline.Handle) return;
+      int w = r.R - r.L, h = r.B - r.T;
+      if (now != p.Region) {
+        p.Region = now;
+        using (Bitmap b = new Bitmap(w, h, PixelFormat.Format32bppPArgb)) {
+          using (Graphics g = Graphics.FromImage(b)) using (Pen line = new Pen(Color.FromArgb(200, p.Colour), 2)) g.DrawRectangle(line, 1, 1, w - 2, h - 2);
+          p.Outline.Draw(b, r.L, r.T, 255);
+        }
+      }
+      Native.SetWindowPos(p.Outline.Handle, above == IntPtr.Zero ? IntPtr.Zero : above, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010 | 0x0040);
+    }
+  }
+}

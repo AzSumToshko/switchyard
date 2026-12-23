@@ -1,0 +1,218 @@
+// Real input, and the messages that stand in for it. Borrowing the pointer happens here in one
+// uninterrupted piece: look that the user is idle, act, put everything back.
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Threading;
+
+namespace SwitchyardDesktop {
+  public static class Real {
+    public static bool Allowed;
+    static readonly object borrowing = new object();
+    static uint ownInput; static uint lastUserInput;
+
+    /// When the user last touched the mouse or keyboard. Windows counts input this process sends too, so that is left out.
+    static uint UserInputAt() {
+      LASTINPUTINFO i = new LASTINPUTINFO(); i.cbSize = 8; Native.GetLastInputInfo(ref i);
+      if (ownInput != 0 && i.dwTime <= ownInput && ownInput - i.dwTime < 2000) return lastUserInput;
+      return lastUserInput = i.dwTime;
+    }
+    static long IdleMs() { uint at = UserInputAt(); return unchecked((uint)Environment.TickCount - at); }
+
+    static bool Down(int vk) { return (Native.GetAsyncKeyState(vk) & 0x8000) != 0; }
+    static bool Buttons() { return Down(1) || Down(2) || Down(4); }
+
+    static long[] Roots(IntPtr h) { return h == IntPtr.Zero ? new long[0] : new long[] { h.ToInt64(), Native.GetAncestor(h, 2).ToInt64(), Native.GetAncestor(h, 3).ToInt64() }; }
+
+    /// Where the user is: what the daemon decides "in use" from.
+    public static object User() {
+      POINT p; Native.GetCursorPos(out p);
+      return new Out().Set("pointer", new int[] { p.X, p.Y }).Set("over", Roots(Native.WindowFromPoint(p))).Set("foreground", Roots(Native.GetForegroundWindow())).Set("idleMs", IdleMs()).Set("buttons", Buttons());
+    }
+
+    public static void CheckIdle(Args a) {
+      if (IdleMs() < a.Int("idle", 1500)) throw new Said("busy: the user is typing or moving the mouse");
+      if (Buttons() || Down(0x10) || Down(0x11) || Down(0x12) || Down(0x5B) || Down(0x5C)) throw new Said("busy: the user is holding a button or a key");
+    }
+
+    static INPUT Mouse(uint flags, int x, int y, uint data) {
+      INPUT i = new INPUT(); i.type = 0; i.u.mi.dwFlags = flags; i.u.mi.mouseData = data;
+      if ((flags & 0x8000) != 0) {
+        int l = Native.GetSystemMetrics(76), t = Native.GetSystemMetrics(77), w = Native.GetSystemMetrics(78), h = Native.GetSystemMetrics(79);
+        i.u.mi.dx = (int)Math.Ceiling((x - l) * 65536.0 / w); i.u.mi.dy = (int)Math.Ceiling((y - t) * 65536.0 / h);
+      }
+      return i;
+    }
+    static readonly HashSet<int> extended = new HashSet<int> { 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x2D, 0x2E, 0x5B, 0x5C, 0x5D, 0x6F, 0xA3, 0xA5 };
+    static INPUT Key(int vk, bool up) {
+      INPUT i = new INPUT(); i.type = 1; i.u.ki.wVk = (ushort)vk; i.u.ki.wScan = (ushort)Native.MapVirtualKeyW((uint)vk, 0);
+      i.u.ki.dwFlags = (up ? 2u : 0u) | (extended.Contains(vk) ? 1u : 0u); return i;
+    }
+    static void AddText(List<INPUT> list, string text) {
+      foreach (char c in text.Replace("\r\n", "\n")) {
+        if (c == '\n' || c == '\t') { int vk = c == '\n' ? 0x0D : 0x09; list.Add(Key(vk, false)); list.Add(Key(vk, true)); continue; }
+        for (int up = 0; up < 2; up++) { INPUT i = new INPUT(); i.type = 1; i.u.ki.wScan = c; i.u.ki.dwFlags = 4u | (up == 1 ? 2u : 0u); list.Add(i); }
+      }
+    }
+    static void Send(List<INPUT> list) {
+      if (list.Count == 0) return;
+      UserInputAt();
+      uint sent = Native.SendInput((uint)list.Count, list.ToArray(), Marshal.SizeOf(typeof(INPUT)));
+      ownInput = (uint)Environment.TickCount + 16;
+      if (sent != list.Count) throw new Said(Marshal.GetLastWin32Error() == 5 ? "denied" : "Windows did not take the input");
+    }
+    static void MoveTo(int x, int y) { List<INPUT> m = new List<INPUT>(); m.Add(Mouse(0x8000 | 0x4000 | 1, x, y, 0)); Send(m); Native.SetCursorPos(x, y); }
+
+    static bool Belongs(IntPtr at, IntPtr window) {
+      uint a, b; Native.GetWindowThreadProcessId(at, out a); Native.GetWindowThreadProcessId(window, out b);
+      IntPtr root = Native.GetAncestor(at, 2);
+      return root == window || Native.GetAncestor(at, 3) == Native.GetAncestor(window, 3) || (a == b && Native.GetWindow(root, 4) != IntPtr.Zero);
+    }
+
+    /// Takes the pointer, keyboard and front window, runs the steps and gives them back.
+    public static object Borrow(Args a, long begun) {
+      if (!Allowed) throw new Said("borrowing is switched off");
+      IntPtr window = Win.Need(a); string key = a.Str("key");
+      lock (borrowing) {
+        CheckIdle(a);
+        POINT saved; Native.GetCursorPos(out saved);
+        RECT r; Native.GetWindowRect(window, out r);
+        if (saved.X >= r.L && saved.X < r.R && saved.Y >= r.T && saved.Y < r.B) throw new Said("busy: the user's pointer is over the window");
+        if (Program.Stopped(key, begun)) throw new Said("stopped");
+        IntPtr front = Native.GetForegroundWindow(); Stopwatch w = Stopwatch.StartNew();
+        uint held = 0; List<int> keysDown = new List<int>(); string cut = null; List<string> menu = new List<string>(); HashSet<IntPtr> popups = new HashSet<IntPtr>(Win.Popups(window)); bool moved = false; POINT last = saved;
+        try {
+          if (Native.IsIconic(window)) Native.ShowWindow(window, 9);
+          if (!Win.Raise(window)) throw new Said("Windows did not let the window come to the front");
+          foreach (Args step in a.List("steps")) {
+            if (Program.Stopped(key, begun)) { cut = "stopped"; break; }
+            POINT now; Native.GetCursorPos(out now);
+            // The user took the mouse in the middle of it: it is theirs.
+            if (moved && step.Has("move") && (Math.Abs(now.X - last.X) > 3 || Math.Abs(now.Y - last.Y) > 3)) { cut = "the user moved the mouse"; break; }
+            int[] to = step.Ints("move");
+            if (to != null) {
+              MoveTo(to[0], to[1]); last.X = to[0]; last.Y = to[1]; moved = true;
+              if (held == 0) { IntPtr at = Native.WindowFromPoint(last); if (!Belongs(at, window)) throw new Said("covered: " + Native.Title(Native.GetAncestor(at, 2))); }
+            }
+            string down = step.Str("down"), up = step.Str("up");
+            if (down != null) { List<INPUT> m = new List<INPUT>(); uint f = down == "right" ? 8u : down == "middle" ? 0x20u : 2u; m.Add(Mouse(f, 0, 0, 0)); held = f * 2; Send(m); }
+            if (up != null) { List<INPUT> m = new List<INPUT>(); m.Add(Mouse(up == "right" ? 0x10u : up == "middle" ? 0x40u : 4u, 0, 0, 0)); Send(m); held = 0; }
+            if (step.Has("wheel")) { List<INPUT> m = new List<INPUT>(); m.Add(Mouse(step.Bool("across", false) ? 0x1000u : 0x800u, 0, 0, unchecked((uint)step.Int("wheel", 0)))); Send(m); }
+            int[] chord = step.Ints("chord");
+            if (chord != null) {
+              List<INPUT> m = new List<INPUT>();
+              foreach (int vk in chord) { m.Add(Key(vk, false)); keysDown.Add(vk); }
+              for (int i = chord.Length - 1; i >= 0; i--) m.Add(Key(chord[i], true));
+              Send(m); keysDown.Clear();
+            }
+            string text = step.Str("text");
+            if (text != null) { List<INPUT> m = new List<INPUT>(); AddText(m, text); Send(m); }
+            string pick = step.Str("pick");
+            if (pick != null) { string wrong = Pick(window, pick, popups, menu, begun, key); if (wrong != null) { cut = wrong; break; } }
+            if (step.Has("sleep")) Thread.Sleep(Math.Min(1000, step.Int("sleep", 0)));
+          }
+          // The window takes its input from its queue; leaving before it has would cut a click short.
+          Settle(window);
+        } finally {
+          List<INPUT> undo = new List<INPUT>();
+          if (held != 0) undo.Add(Mouse(held, 0, 0, 0));
+          foreach (int vk in keysDown) undo.Add(Key(vk, true));
+          try { Send(undo); } catch { }
+          if (moved && cut != "the user moved the mouse") Native.SetCursorPos(saved.X, saved.Y);
+          UserInputAt(); ownInput = (uint)Environment.TickCount + 16;
+          if (front != IntPtr.Zero && front != window && Native.IsWindow(front) && !a.Bool("stay", false)) Win.Raise(front);
+        }
+        POINT end; Native.GetCursorPos(out end);
+        return new Out().Set("ms", w.ElapsedMilliseconds).Set("cut", cut).Set("menu", menu).Set("pointerBack", end.X == saved.X && end.Y == saved.Y).Set("frontBack", Native.GetForegroundWindow() == front);
+      }
+    }
+
+    static string Plain(string s) { int tab = s.IndexOf('\t'); if (tab >= 0) s = s.Substring(0, tab); return s.Replace("&", "").Trim().TrimEnd('.', '\u2026').Trim().ToLowerInvariant(); }
+
+    /// In the menu a right click just opened: clicks the entry a path names ("New > Folder"), or only reads it ("").
+    /// A menu closes when its window loses the front, so this cannot wait for another call.
+    static string Pick(IntPtr window, string path, HashSet<IntPtr> before, List<string> menu, long begun, string key) {
+      string[] parts = path.Split(new string[] { ">" }, StringSplitOptions.RemoveEmptyEntries); int part = 0; string wrong = null;
+      HashSet<string> had = new HashSet<string>();
+      do {
+        Stopwatch w = Stopwatch.StartNew(); List<KeyValuePair<string, POINT>> items = null; bool hit = false;
+        while (w.ElapsedMilliseconds < 900 && !hit) {
+          if (Program.Stopped(key, begun)) return "stopped";
+          items = Uia.MenuItems(window, before);
+          if (parts.Length == 0 && items.Count > 0) break;
+          // From the end: a submenu's entries come after those of the menu it hangs from.
+          if (part < parts.Length) for (int i = items.Count - 1; i >= 0; i--) if (Plain(items[i].Key) == Plain(parts[part])) {
+            POINT p = items[i].Value; MoveTo(p.X, p.Y); Thread.Sleep(20);
+            List<INPUT> m = new List<INPUT>(); m.Add(Mouse(2, 0, 0, 0)); m.Add(Mouse(4, 0, 0, 0)); Send(m); hit = true; break;
+          }
+          if (!hit) Thread.Sleep(30);
+        }
+        if (!hit) {
+          foreach (KeyValuePair<string, POINT> i in items) if (i.Key.Length > 0 && had.Add(i.Key)) menu.Add(i.Key);
+          if (parts.Length > 0) wrong = items.Count == 0 ? "no menu" : "not in the menu: " + parts[part].Trim();
+          List<INPUT> esc = new List<INPUT>(); for (int i = 0; i <= part; i++) { esc.Add(Key(0x1B, false)); esc.Add(Key(0x1B, true)); }
+          if (items.Count > 0) Send(esc);
+          return wrong;
+        }
+        part++; Thread.Sleep(60);
+      } while (part < parts.Length);
+      return null;
+    }
+
+    static void Settle(IntPtr window) { IntPtr r; Thread.Sleep(12); Native.SendMessageTimeoutW(window, 0, IntPtr.Zero, IntPtr.Zero, 2, 150, out r); }
+
+    // ---- messages: input for one control, without the keyboard ----
+
+    static readonly string[] classic = { "Edit", "RichEdit", "RICHEDIT", "WindowsForms10.", "Scintilla", "ListBox", "ComboBox", "SysListView32", "SysTreeView32", "ConsoleWindowClass", "Button" };
+    static bool Classic(IntPtr h) { string c = Native.Class(h); foreach (string s in classic) if (c.StartsWith(s, StringComparison.Ordinal)) return true; return false; }
+
+    /// The control messages go to: the one named, or the one with the focus inside the window. None when it would not read them.
+    static IntPtr Reader(Args a) {
+      IntPtr window = Win.Need(a), h = a.Hwnd("control");
+      if (h == IntPtr.Zero) {
+        GUITHREADINFO g = new GUITHREADINFO(); g.cbSize = Marshal.SizeOf(typeof(GUITHREADINFO)); uint pid;
+        uint thread = Native.GetWindowThreadProcessId(window, out pid);
+        if (Native.GetGUIThreadInfo(thread, ref g)) h = g.hwndFocus;
+        // The focus may be in another window of the same program.
+        if (h != IntPtr.Zero && h != window && Native.GetAncestor(h, 2) != window) h = IntPtr.Zero;
+      }
+      return h != IntPtr.Zero && Native.IsWindow(h) && Classic(h) ? h : IntPtr.Zero;
+    }
+
+    static void Post(IntPtr h, uint m, IntPtr w, IntPtr l) { if (!Native.PostMessageW(h, m, w, l)) throw new Said(Win.Denied()); }
+    static void Flush(IntPtr h) { IntPtr r; Native.SendMessageTimeoutW(h, 0, IntPtr.Zero, IntPtr.Zero, 2, 1000, out r); }
+
+    public static object PostText(Args a) {
+      IntPtr h = Reader(a); if (h == IntPtr.Zero) return new Out().Set("no", "the control does not read messages");
+      if (a.Bool("clear", false)) { IntPtr r; Native.SendMessageTimeoutW(h, 0x00B1, IntPtr.Zero, new IntPtr(-1), 2, 1000, out r); Post(h, 0x0102, new IntPtr(8), IntPtr.Zero); }
+      int n = 0;
+      foreach (char c in a.Str("text", "").Replace("\r\n", "\n")) { if (Program.Frozen) throw new Said("stopped"); Post(h, 0x0102, new IntPtr(c == '\n' ? '\r' : c), new IntPtr(1)); if (++n % 200 == 0) Flush(h); }
+      Flush(h);
+      return new Out().Set("did", "typed").Set("control", h.ToInt64());
+    }
+
+    public static object PostKeys(Args a) {
+      IntPtr h = Reader(a); if (h == IntPtr.Zero) return new Out().Set("no", "the control does not read messages");
+      List<Args> chords = a.List("chords"); string cls = Native.Class(h); bool edit = cls.IndexOf("edit", StringComparison.OrdinalIgnoreCase) >= 0;
+      // All or nothing: half a list by message and half by keyboard would arrive out of order.
+      foreach (Args c in chords) { int[] v = c.Ints("vks"); if (v.Length != 1 && !(edit && v.Length == 2 && v[0] == 0x11 && Array.IndexOf(new int[] { 0x41, 0x5A }, v[1]) >= 0)) return new Out().Set("no", "shortcuts need the real keyboard"); }
+      foreach (Args c in chords) {
+        int[] v = c.Ints("vks");
+        if (v.Length == 2) { if (v[1] == 0x41) Post(h, 0x00B1, IntPtr.Zero, new IntPtr(-1)); else Post(h, 0x0304, IntPtr.Zero, IntPtr.Zero); Flush(h); continue; }
+        long scan = Native.MapVirtualKeyW((uint)v[0], 0) << 16 | (extended.Contains(v[0]) ? 1L << 24 : 0);
+        Post(h, 0x0100, new IntPtr(v[0]), new IntPtr(1 | scan)); Post(h, 0x0101, new IntPtr(v[0]), new IntPtr(unchecked((int)(1 | scan | 0xC0000000L))));
+        Flush(h);
+      }
+      return new Out().Set("did", "pressed").Set("control", h.ToInt64());
+    }
+
+    public static object PostWheel(Args a) {
+      IntPtr window = Win.Need(a), h = a.Hwnd("control"); int[] at = a.Ints("at"); int delta = a.Int("delta", -120);
+      if (h == IntPtr.Zero) h = window;
+      for (int left = Math.Abs(delta); left > 0; left -= 120) Post(h, a.Bool("across", false) ? 0x020Eu : 0x020Au, new IntPtr((long)(short)(delta < 0 ? -120 : 120) << 16), new IntPtr(unchecked((int)((uint)(ushort)at[1] << 16 | (ushort)at[0]))));
+      Flush(h);
+      return new Out().Set("did", "scrolled");
+    }
+  }
+}

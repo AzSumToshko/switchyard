@@ -1,7 +1,201 @@
-// The "desktop" part of the toolbox. Filled in by its own work stream; listed in src/toolbox/areas.ts.
-import type { ToolArea } from "../tooldef";
+// The "desktop" part of the toolbox: the user's real Windows desktop, worked by agents beside the
+// user, each with a drawn cursor of its own. The tools here say what they are; service.ts does it.
+import { z } from "zod";
+import type { Toolbox } from "../service";
+import type { ToolArea, ToolDef } from "../tooldef";
+import { HelperBackend } from "./helper";
+import { DesktopService } from "./service";
+
+const TARGET =
+  'Which control: a ref from a snapshot ("d12"), its visible text ("Save"), role and name (button "Save"), its automation id (id=saveButton), or a screen point "x,y". ' +
+  "When several match you are told which, and pick one by ref or nth.";
+const target = () => z.string().describe(TARGET);
+const windowArg = () => z.string().optional().describe('The window: its id from desktop_windows ("w1a2b"), a part of its title, or its program\'s name. Default: the window you are in.');
+const nth = () => z.number().int().min(1).optional().describe("Which of several matches, counted from 1.");
+const waitSeconds = () => z.number().min(0).max(600).optional().describe("How long to wait while the user is using that window (default 60). It goes on by itself when they leave.");
+const real = () => z.boolean().optional().describe("Use the real pointer and keyboard for a moment, when the program ignored the ordinary way (canvas, games, some web content).");
+
+/** A setting from the environment: "0" turns it off. */
+const on = (name: string) => process.env[name] !== "0";
+
+/** The daemon's one desktop service, made on first use. */
+export function desktopService(box: Toolbox): DesktopService {
+  return box.service("desktop", () => {
+    const service = new DesktopService({
+      log: box.hooks.log,
+      attach: (taskId, path, caption, folder) => {
+        try {
+          box.hub.attachImage(taskId, path, caption, "page", [folder]);
+          return "Added to your task's report.";
+        } catch (err) {
+          return `Not added to the task's report: ${(err as Error).message}`;
+        }
+      },
+      frozen: () => (box.frozen ? `the user stopped all agents (${box.frozen.reason})` : undefined),
+    });
+    const helper = new HelperBackend({
+      overlay: on("SWITCHYARD_DESKTOP_CURSORS"),
+      hotkey: on("SWITCHYARD_DESKTOP_HOTKEY"),
+      borrow: on("SWITCHYARD_DESKTOP_BORROW"),
+      log: box.hooks.log,
+      onHotkey: () => box.freeze("the stop hotkey"),
+    });
+    service.provide("shared", () => helper);
+    box.onFreeze((frozen, reason) => {
+      service.freeze(frozen, reason);
+      void helper.freeze(frozen);
+    });
+    box.onTaskEnd((key) => service.end(key));
+    box.onShutdown(() => helper.close());
+    return service;
+  });
+}
+
+const tools: ToolDef[] = [
+  {
+    name: "desktop_windows", risk: "observe", group: "desktop", title: "List the open windows",
+    description: "The windows open on the user's Windows desktop, front to back, with an id (w1a2b), title, program, which screen and where, and the screens there are. Start here, then desktop_snapshot reads one.",
+    schema: {},
+    run: (box, caller) => desktopService(box).windows(caller),
+  },
+  {
+    name: "desktop_snapshot", risk: "observe", group: "desktop", title: "Read a window",
+    description: "A window's controls as compact text: each with a ref (d12), its role, name, value and state, open menus and dialogs included. Works on windows behind others and does not disturb the user. " +
+      "Long lists are summed up and the whole stays inside a budget; find looks for a text instead. Actions already answer with what they changed, so you rarely need this after one. For web pages use the browser_* tools.",
+    schema: {
+      window: windowArg(),
+      scope: z.string().optional().describe("Read only inside this control (a target). On a text field or document: its text."),
+      find: z.string().optional().describe("Only the controls whose name, value or id holds this text."),
+      changes_only: z.boolean().optional().describe("Only what is different from your last look."),
+      budget: z.number().optional().describe("Most characters to return (default 6000)."),
+      offset: z.number().int().optional().describe("Continue from here, as a cut-off snapshot told you."),
+      boxes: z.boolean().optional().describe("Also say where each control is, as x,y,width,height."),
+    },
+    run: (box, caller, args) => desktopService(box).snapshot(caller, args),
+  },
+  {
+    name: "desktop_click", group: "desktop", title: "Click in a window",
+    description: "Click a control in a window on the user's desktop. It is pressed directly, without moving the user's pointer or taking their keyboard; your own drawn cursor shows where. " +
+      "Where a program takes only real clicks, the pointer is borrowed for a split second while the user is still, and put back. If the user is in that window it waits until they leave. Answers with what changed.",
+    schema: {
+      target: target(), window: windowArg(), nth: nth(),
+      button: z.enum(["left", "right", "middle"]).optional().describe("right reads the context menu; add choose to pick from it."),
+      double: z.boolean().optional(),
+      choose: z.string().optional().describe('Right-click and take this entry of the context menu, e.g. "Rename" or "New > Folder".'),
+      real: real(), wait_seconds: waitSeconds(),
+    },
+    maxSeconds: 660, run: (box, caller, args) => desktopService(box).click(caller, args),
+  },
+  {
+    name: "desktop_type", group: "desktop", title: "Type in a window",
+    description: "Type text into a field of a window, named by its label, text or ref; without a target, where that window's caret is. Works on windows in the background. A field's content is replaced, a document is added to at the caret; clear says otherwise. Answers with what changed.",
+    schema: {
+      target: target().optional(), text: z.string().describe("The text. An empty text with a target clears the field."), window: windowArg(), nth: nth(),
+      clear: z.boolean().optional().describe("true: replace what is there. false: add to it."),
+      submit: z.boolean().optional().describe("Press enter afterwards."),
+      real: real(), wait_seconds: waitSeconds(),
+    },
+    maxSeconds: 660, run: (box, caller, args) => desktopService(box).type(caller, args),
+  },
+  {
+    name: "desktop_press", group: "desktop", title: "Press keys in a window",
+    description: "Press a key or shortcut in a window: enter, esc, tab, down, f5, ctrl+s, alt+f4, or a list pressed in order. Plain keys go to the control directly; most shortcuts borrow the keyboard for a moment. To type text use desktop_type; for a menu entry desktop_action menu needs no keyboard.",
+    schema: {
+      keys: z.union([z.string(), z.array(z.string())]).describe('One key or shortcut, or a list, e.g. ["down","down","enter"].'),
+      window: windowArg(), target: z.string().optional().describe("The control to press them in. Default: the one with the focus."),
+      real: real(), wait_seconds: waitSeconds(),
+    },
+    maxSeconds: 660, run: (box, caller, args) => desktopService(box).press(caller, args),
+  },
+  {
+    name: "desktop_action", group: "desktop", title: "Menus, lists, sliders, scrolling, dragging",
+    description: "What a click is not enough for: menu (\"File > Save As\"; with a target, that control's context menu), select a list entry or tab, expand or collapse, toggle, set_value (a field, a slider, a dropdown's entry, a checkbox on/off), scroll, focus, invoke, and drag to another control or point. All but drag work without the pointer. Answers with what changed.",
+    schema: {
+      action: z.enum(["invoke", "toggle", "select", "expand", "collapse", "scroll", "set_value", "focus", "menu", "drag"]),
+      target: target().optional(), window: windowArg(), nth: nth(),
+      menu: z.string().optional().describe('For menu: the way through it, e.g. "File > Save As".'),
+      value: z.string().optional().describe("For set_value: the text, the number, the dropdown's entry, or on/off."),
+      direction: z.enum(["up", "down", "left", "right", "top", "bottom", "into_view"]).optional().describe("For scroll. into_view (default with a target) brings the target into view."),
+      amount: z.number().optional().describe("For scroll: how many pages (default 1)."),
+      to: z.string().optional().describe("For drag: where to, a target or \"x,y\"."),
+      add: z.boolean().optional().describe("For select: keep what is selected already."),
+      real: real(), wait_seconds: waitSeconds(),
+    },
+    maxSeconds: 660, run: (box, caller, args) => desktopService(box).action(caller, args),
+  },
+  {
+    name: "desktop_wait", risk: "observe", group: "desktop", title: "Wait for something in a window",
+    description: "Wait until a window appears, a text or control shows in a window, or one of them is gone. Better than taking snapshots in a loop.",
+    schema: {
+      for: z.enum(["window", "text", "element", "gone"]).describe("gone: until the text, target or window given is no longer there."),
+      window: z.string().optional().describe("The window to wait for (a part of its title), or to look in."),
+      text: z.string().optional(), target: z.string().optional().describe("The control, for element or gone."),
+      timeout: z.number().min(0).max(600).optional().describe("Seconds (default 30)."),
+    },
+    maxSeconds: 620, run: (box, caller, args) => desktopService(box).waitUntil(caller, args),
+  },
+  {
+    name: "desktop_screenshot", risk: "observe", group: "desktop", title: "Picture of a window or screen",
+    description: "A picture of one window (also when it is behind others, without bringing it forward), of a screen, or of a region, shown to you and kept with your task's report. marks paints each control's ref on it, to use as a target. A snapshot is cheaper when you only need the text.",
+    schema: {
+      window: windowArg(), screen: z.number().int().optional().describe("A whole screen by its number from desktop_windows."),
+      region: z.string().optional().describe('Only this part: "x,y,width,height" in screen coordinates.'),
+      marks: z.boolean().optional().describe("Paint refs over the controls that can be clicked."),
+      caption: z.string().optional().describe("What the picture shows, for the task report."),
+      save_to: z.string().optional().describe("Also save a copy at this path inside your project."),
+      inline: z.boolean().optional().describe("false: only save it, do not show it to you."),
+    },
+    run: (box, caller, args) => desktopService(box).screenshot(caller, args),
+  },
+  {
+    name: "desktop_ocr", risk: "observe", group: "desktop", title: "Read text off a picture of a window",
+    description: "Reads the text drawn in a window with Windows' own text recognition, each line with where it is. For programs whose snapshot is empty (canvas, games, remote desktops, pictures).",
+    schema: {
+      window: windowArg(), region: z.string().optional().describe('Only this part: "x,y,width,height" in screen coordinates.'),
+      find: z.string().optional().describe("Only lines holding this text."),
+      language: z.string().optional().describe('A language tag such as "en-US" or "bg-BG". Default: the user\'s languages.'),
+    },
+    run: (box, caller, args) => desktopService(box).ocr(caller, args),
+  },
+  {
+    name: "window_manage", group: "desktop", title: "Move, size, minimize or close a window",
+    description: "Bring a window to the front for the user, minimize, maximize, restore, move (to a point or another screen), resize or close it. All but focus leave the user's own window in front. close asks politely: a program with unsaved work asks back, and you are told.",
+    schema: {
+      window: windowArg(), action: z.enum(["focus", "minimize", "maximize", "restore", "move", "resize", "close"]),
+      x: z.number().int().optional().describe("Left edge on the desktop; on that screen when screen is given."), y: z.number().int().optional(),
+      width: z.number().int().optional(), height: z.number().int().optional(),
+      screen: z.number().int().optional().describe("For move: the screen to put it on."),
+      wait_seconds: waitSeconds(),
+    },
+    maxSeconds: 660, run: (box, caller, args) => desktopService(box).manage(caller, args),
+  },
+  {
+    name: "app_launch", group: "desktop", title: "Start a program",
+    description: "Start a program by its Start-menu name (Notepad, Excel, Calculator, also Store apps) or its path, and get the window it opens. The user's own window stays in front. The program stays open after your task unless you close it with window_manage.",
+    schema: {
+      name: z.string().optional().describe("As in the Start menu."), path: z.string().optional().describe("Or the path of a program or document."),
+      args: z.string().optional().describe("Arguments, as on a command line."),
+      focus: z.boolean().optional().describe("Let its window come to the front, when it is meant for the user."),
+      timeout: z.number().optional().describe("Seconds to wait for its window (default 20)."),
+    },
+    maxSeconds: 160, run: (box, caller, args) => desktopService(box).launch(caller, args),
+  },
+];
 
 export const area: ToolArea = {
   name: "desktop",
-  tools: [],
+  tools,
+  init: (box) => void desktopService(box),
+  view: (box) => desktopService(box).view(),
+  route: (box, req) => {
+    const service = desktopService(box);
+    if (req.path === "cursors" && req.method === "GET") return service.view();
+    if (req.path === "stop" && req.method === "POST") return { stopped: service.stopCaller(String(req.body?.key ?? "")) };
+    // Which desktop a caller works on: { key, mode: "shared" | "own" }.
+    if (req.path === "mode" && req.method === "POST") {
+      service.setMode(String(req.body?.key ?? ""), req.body?.mode);
+      return { key: req.body?.key, mode: service.mode(String(req.body?.key ?? "")) };
+    }
+    return undefined;
+  },
 };
