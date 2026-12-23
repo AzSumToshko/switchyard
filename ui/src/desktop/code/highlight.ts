@@ -222,7 +222,8 @@ export function highlighting(language: LoadedLanguage) {
 
 // ---- the outline ----
 
-export interface OutlineItem { text: string; name: string; from: number; to: number; depth: number; line: number }
+/** `kind` is what the grammar calls the piece of syntax ("function_declaration"); lib/symbols.ts makes a symbol's kind of it. */
+export interface OutlineItem { text: string; name: string; kind: string; from: number; to: number; depth: number; line: number }
 
 /** The symbols of a file — functions, classes, headings — as Zed's outline query finds them. */
 export function outlineOf(view: EditorView): OutlineItem[] {
@@ -241,7 +242,7 @@ export function outlineOf(view: EditorView): OutlineItem[] {
         .filter((capture) => capture.name === "name" || capture.name === "context")
         .sort((a, b) => a.node.startIndex - b.node.startIndex)
         .map((capture) => doc.sliceString(capture.node.startIndex, Math.min(capture.node.endIndex, capture.node.startIndex + 120)).split(/\s+/).join(" "));
-      items.push({ text: parts.join(" "), name: doc.sliceString(name.node.startIndex, Math.min(name.node.endIndex, name.node.startIndex + 120)), from: item.node.startIndex, to: item.node.endIndex, depth: 0, line: doc.lineAt(name.node.startIndex).number });
+      items.push({ text: parts.join(" "), name: doc.sliceString(name.node.startIndex, Math.min(name.node.endIndex, name.node.startIndex + 120)), kind: item.node.type, from: item.node.startIndex, to: item.node.endIndex, depth: 0, line: doc.lineAt(name.node.startIndex).number });
     }
   } catch (err) {
     console.warn("The outline could not be read:", err);

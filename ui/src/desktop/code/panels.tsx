@@ -5,6 +5,7 @@ import { ListState } from "../../components/basics";
 import { Icon } from "../../components/icons";
 import { openMenu } from "../../components/overlay";
 import { agentName, isActive } from "../../lib/format";
+import { SYMBOL_MARKS, symbolKind } from "../../lib/symbolkind";
 import { openThread, toggleAgentPanel, useAgent } from "./agent";
 import { useApp } from "../state";
 import { fileName, pathKey, relativeTo } from "./api";
@@ -21,11 +22,21 @@ const activePath = (s: ReturnType<typeof code.get>): string | null => {
   return tab?.kind === "file" ? tab.path : null;
 };
 
+// The outline is of a file's text, whichever way the file is shown in the active tab: as text, as its changes or as it reads.
+const shownPath = (s: ReturnType<typeof code.get>): string | null => {
+  const pane = s.panes.find((candidate) => candidate.id === s.activePane);
+  return pane?.tabs.find((candidate) => candidate.id === pane.active)?.path ?? null;
+};
+
 export function OutlinePanel() {
-  const path = useCode(activePath);
+  const path = useCode(shownPath);
+  const asText = useCode(activePath) !== null;
   const version = useCode((s) => s.outlineVersion);
   const line = useCode((s) => s.cursor?.line ?? 0);
   const [filter, setFilter] = useState("");
+  // The symbols folded shut, by where they start: they open again when another file is shown.
+  const [folded, setFolded] = useState<ReadonlySet<number>>(new Set());
+  useEffect(() => setFolded(new Set()), [path]);
   const items = useMemo<OutlineItem[]>(() => {
     const view = path ? bufferFor(path)?.view : null;
     return view ? outlineOf(view) : [];
@@ -40,18 +51,38 @@ export function OutlinePanel() {
   useEffect(() => { document.querySelector(".outline-row.current")?.scrollIntoView({ block: "nearest" }); }, [current]);
 
   if (!path) return <div className="side-body"><ListState kind="empty" title="No file is open" /></div>;
-  const shown = filter.trim() ? items.filter((item) => item.text.toLowerCase().includes(filter.trim().toLowerCase())) : items;
+  const searching = Boolean(filter.trim());
+  // Under a folded symbol everything deeper is left out, up to the next symbol at its depth or above.
+  let hiddenBelow = Infinity;
+  const shown = searching ? items.filter((item) => item.text.toLowerCase().includes(filter.trim().toLowerCase())) : items.filter((item) => {
+    if (item.depth > hiddenBelow) return false;
+    hiddenBelow = folded.has(item.from) ? item.depth : Infinity;
+    return true;
+  });
+  const fold = (item: OutlineItem) => setFolded((before) => { const next = new Set(before); if (!next.delete(item.from)) next.add(item.from); return next; });
+  const go = (item: OutlineItem) => {
+    // A file shown as its changes or as it reads is opened as text first: that is where a line can be gone to.
+    void (asText ? Promise.resolve(activeView()) : openFile(path)).then((view) => { if (view) { goTo(view, item.line); view.focus(); } });
+  };
   return (
     <>
       <div className="search-form"><input value={filter} placeholder="Filter symbols" spellCheck={false} aria-label="Filter symbols" onChange={(event) => setFilter(event.target.value)} /></div>
       <div className="side-body outline">
-        {!items.length ? <div className="side-hint muted">{`${fileName(path)} has no outline. It appears for languages whose grammar is installed.`}</div> : null}
-        {shown.map((item) => (
-          <button key={`${item.from}:${item.text}`} className={`outline-row quiet ${items[current] === item ? "current" : ""}`} style={{ paddingLeft: 8 + (filter.trim() ? 0 : item.depth) * 14 }} title={`Line ${item.line}`}
-            onClick={() => { const view = activeView(); if (view) { goTo(view, item.line); view.focus(); } }}>
-            <span className="truncate">{item.text}</span>
-          </button>
-        ))}
+        {!items.length ? <div className="side-hint muted">{bufferFor(path)?.view ? `${fileName(path)} has no outline. It appears for languages whose grammar is installed.` : `Open ${fileName(path)} as text to see its outline.`}</div> : null}
+        {shown.map((item) => {
+          const mark = SYMBOL_MARKS[symbolKind(item.kind)];
+          const parent = !searching && items[items.indexOf(item) + 1]?.depth! > item.depth;
+          const split = item.text.lastIndexOf(item.name);
+          return (
+            <button key={`${item.from}:${item.text}`} className={`outline-row quiet ${items[current] === item ? "current" : ""}`} style={{ paddingLeft: 6 + (searching ? 0 : item.depth) * 12 }} title={`${mark.word}, line ${item.line}`} onClick={() => go(item)}>
+              {parent
+                ? <span className="twist" role="button" aria-label={folded.has(item.from) ? "Unfold" : "Fold"} onClick={(event) => { event.stopPropagation(); fold(item); }}><Icon name={folded.has(item.from) ? "chevronRight" : "chevronDown"} size={12} /></span>
+                : <span className="twist" />}
+              <span className={`sym hl-${mark.syntax}`} aria-hidden="true">{mark.letter}</span>
+              <span className="truncate">{split > 0 ? <span className="context">{item.text.slice(0, split)}</span> : null}{split >= 0 ? item.text.slice(split) : item.text}</span>
+            </button>
+          );
+        })}
       </div>
     </>
   );
@@ -128,18 +159,18 @@ export function StatusBar() {
       {status ? <button className="quiet" title="Switch branch" onClick={() => ui.openPicker("branches")}><Icon name="branch" /><span className="truncate">{status.branch}</span>{status.upstream && (status.ahead || status.behind) ? <span className="num">{`↑${status.ahead} ↓${status.behind}`}</span> : null}</button> : null}
       {status?.files.length ? <button className="quiet num" title="Files changed since the last commit" onClick={() => { code.set({ side: "git" }); }}>{`${status.files.length} changed`}</button> : null}
       <button className={`quiet num ${errors ? "bad" : ""}`} title="Problems found by the language servers" onClick={() => code.set((s) => ({ bottom: s.bottom === "problems" ? null : "problems" }))}><Icon name="xCircle" />{errors}<Icon name="alert" />{warnings}</button>
-      {list.length ? <span className="item muted" title={list.map((server) => `${server.name}: ${server.state === "running" ? "running" : server.state === "starting" ? "starting" : server.state === "missing" ? "not installed" : "stopped"}`).join("\n")}>{starting ? <span className="spinner" /> : <Icon name="bolt" />}{list.filter((server) => server.state !== "missing").map((server) => server.name).join(", ") || "No language server"}</span> : null}
+      {list.length ? <span className="item muted servers" title={list.map((server) => `${server.name}: ${server.state === "running" ? "running" : server.state === "starting" ? "starting" : server.state === "missing" ? "not installed" : "stopped"}`).join("\n")}>{starting ? <span className="spinner" /> : <Icon name="bolt" />}<span className="names">{list.filter((server) => server.state !== "missing").map((server) => server.name).join(", ") || "No language server"}</span></span> : null}
       <span className="grow" />
       {working.length ? (
         <button className="quiet" title="Agents working in this project. Their changes appear in the editor as they are written." onClick={(event) => openMenu(event.currentTarget, working.slice(0, 12).map((task) => ({ label: `${agentName(task.agent)}: ${task.title.length > 48 ? `${task.title.slice(0, 47)}…` : task.title}`, run: () => openThread(task.id) })))}>
           <span className="spinner" />{`${working.length} ${working.length === 1 ? "agent" : "agents"} working here`}
         </button>
       ) : null}
-      <button className={`quiet ${agentOpen ? "on" : ""}`} aria-pressed={agentOpen} title="Talk to an agent about this project, with the open file or the selection sent along" onClick={() => toggleAgentPanel()}><Icon name="spark" />Agent</button>
+      <button className={`quiet ${agentOpen ? "on" : ""}`} aria-pressed={agentOpen} title="Talk to an agent about this project, with the open file or the selection sent along" aria-label="Agent" onClick={() => toggleAgentPanel()}><Icon name="spark" /></button>
       <button className={`quiet ${bottom === "terminal" ? "on" : ""}`} aria-pressed={bottom === "terminal"} title={`Terminal (${keysFor("terminal_panel::Toggle")})`} aria-label="Terminal" onClick={() => runCommand("terminal_panel::Toggle")}><Icon name="terminal" /></button>
-      {autosave ? <span className="item muted" title="Files are saved a moment after you stop typing">Autosave</span> : null}
+      {autosave ? <span className="item muted autosave" title="Files are saved a moment after you stop typing">Autosave</span> : null}
       {buffer?.view && cursor ? <button className="quiet num" title="Go to line" onClick={() => ui.openPicker("line")}>{`Ln ${cursor.line}, Col ${cursor.column}${cursor.selected ? ` (${cursor.selected} selected)` : ""}${cursor.cursors > 1 ? ` · ${cursor.cursors} cursors` : ""}`}</button> : null}
-      {buffer?.view ? <span className="item muted" title="Line endings and encoding of this file">{`${buffer.eol.toUpperCase()} · ${buffer.encoding.toUpperCase()}${buffer.bom ? " BOM" : ""}`}</span> : null}
+      {buffer?.view ? <span className="item muted encoding" title="Line endings and encoding of this file">{`${buffer.eol.toUpperCase()} · ${buffer.encoding.toUpperCase()}${buffer.bom ? " BOM" : ""}`}</span> : null}
       {buffer?.view ? <span className="item muted" title="Language">{buffer.language?.name ?? "Plain text"}</span> : null}
     </footer>
   );

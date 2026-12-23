@@ -63,8 +63,8 @@ function Side({ panel, focusKey }: { panel: SidePanel; focusKey: number }) {
         <strong>{PANELS.find(([id]) => id === panel)?.[1]}</strong><span className="grow" />
         {panel === "files" ? (
           <>
-            <button className="small quiet icon-button" title="New file" aria-label="New file" onClick={() => newInTree("file")}><Icon name="plus" /></button>
-            <button className="small quiet icon-button" title="New folder" aria-label="New folder" onClick={() => newInTree("dir")}><Icon name="folder" /></button>
+            <button className="small quiet icon-button" title="New file" aria-label="New file" onClick={() => newInTree("file")}><Icon name="filePlus" /></button>
+            <button className="small quiet icon-button" title="New folder" aria-label="New folder" onClick={() => newInTree("dir")}><Icon name="folderPlus" /></button>
             <button className={`small quiet icon-button ${showIgnored ? "" : "on"}`} title={showIgnored ? "Hide files git ignores" : "Show files git ignores"} aria-label="Files git ignores" aria-pressed={!showIgnored} onClick={() => code.set((s) => ({ settings: { ...s.settings, showIgnored: !s.settings.showIgnored } }))}><Icon name="slashCircle" /></button>
           </>
         ) : null}

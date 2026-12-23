@@ -123,7 +123,9 @@ function Menu({ layer }: { layer: MenuLayer }) {
     <div ref={box} className="menu" role="menu">
       {layer.items.map((item, index) => item === "-" ? <div key={index} className="sep" /> : (
         <button key={index} role="menuitem" className={item.danger ? "danger" : ""} disabled={item.disabled} title={item.hint ?? ""} onClick={() => { close(); item.run(); }}>
-          {item.icon ? <Icon name={item.icon} /> : null}{item.label}
+          {item.icon ? <Icon name={item.icon} /> : null}<span className="menu-label">{item.label}</span>
+          {/* A short hint is a shortcut or a state and is worth seeing; a long one is an explanation and stays a tooltip. */}
+          {item.hint && item.hint.length <= 22 ? <span className="menu-hint">{item.hint}</span> : null}
         </button>
       ))}
     </div>

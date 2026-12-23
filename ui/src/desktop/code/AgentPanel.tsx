@@ -16,14 +16,14 @@ import { navigate } from "../navigate";
 import { useApp } from "../state";
 import { taskMenu } from "../tasks/actions";
 import { openOutput } from "../tasks/banners";
-import { fileName, relativeTo } from "./api";
+import { fileName, pathKey, relativeTo } from "./api";
 import {
   agentPanel, answerAsk, answerPermission, editsByFile, keepEdit, keptKey, newThread, openThread, panelHooks, refreshAsks, refreshThread, sendMessage,
   splitContext, steerThread, threadFamily, threadFolder, threadsHere, toggleAgentPanel, undoEdit, useAgent, type Ask, type EditorContext, type FileEdit,
 } from "./agent";
 import { keysFor } from "./commands";
 import { FileIcon } from "./FileIcon";
-import { activeTab, code, useCode } from "./state";
+import { activeTab, code, useCode, type Problem } from "./state";
 import { activeView, openFile } from "./workbench";
 
 const TUNABLE_OPTIONS = ["model", "effort", "reasoning_effort", "mode"];
@@ -360,30 +360,38 @@ function EditsCard({ task }: { task: TaskDetail }) {
 }
 
 /**
- * What the editor itself still marks in the files a finished turn changed. The project's check
- * and the review can both pass while a language server underlines a mistake, and "ready" beside
- * a red underline would be a contradiction, so it is said here.
+ * What the editor itself still marks after a turn that changed files: in those files, and in
+ * the others of the folder, since a change in one file is often what breaks another. The
+ * project's check and the review can both pass while a language server underlines a mistake,
+ * and "ready" beside a red underline would be a contradiction, so it is said here.
  */
 function EditorProblems({ task }: { task: TaskDetail }) {
   const problems = useCode((s) => s.problems);
   if (isActive(task)) return null;
-  let errors = 0, warnings = 0, first: { path: string; line: number; column: number } | null = null;
-  for (const edit of editsByFile(task)) {
-    for (const problem of problems[edit.key] ?? []) {
-      if (problem.severity === 1) { errors++; first ??= problem; } else if (problem.severity === 2) warnings++;
+  const edits = editsByFile(task);
+  if (!edits.length) return null;
+  const changed = new Set(edits.map((edit) => edit.key));
+  const folder = task.worktree?.path ?? task.cwd;
+  let inChanged = 0, elsewhere = 0, first: Problem | null = null;
+  for (const [key, list] of Object.entries(problems)) {
+    for (const problem of list) {
+      if (problem.severity !== 1) continue;
+      if (changed.has(key)) { inChanged++; if (!first || !changed.has(pathKey(first.path))) first = problem; }
+      else if (relativeTo(folder, problem.path) !== undefined) { elsewhere++; first ??= problem; }
     }
   }
-  if (!errors) return null;
-  const found = first as { path: string; line: number; column: number } | null;
+  if (!inChanged && !elsewhere) return null;
+  const found = first as Problem | null;
+  const where = inChanged && elsewhere ? `${count(inChanged, "error", "errors")} in the files changed and ${elsewhere} elsewhere in the folder` : inChanged ? `${count(inChanged, "error", "errors")} in the files changed` : `${count(elsewhere, "error", "errors")} in other files of the folder`;
   return (
     <section className="chat-card warn">
       <div className="card-head">
         <span className="status warn"><Icon name="alert" /></span>
-        <span className="grow">{`The editor shows ${count(errors, "error", "errors")} in the files changed`}</span>
+        <span className="grow">{`The editor shows ${where}`}</span>
         {found ? <button className="small quiet" onClick={() => void openFile(found.path, { line: found.line, column: found.column })}>Go to it</button> : null}
         <button className="small quiet" onClick={() => code.set({ bottom: "problems" })}>Problems</button>
       </div>
-      <p className="card-note">{`${warnings ? `${count(warnings, "warning", "warnings")} as well. ` : ""}The language server marks them; the project's check does not look for them.`}</p>
+      <p className="card-note">The language server marks them. The project's check does not look for them, and they may have been there before this turn.</p>
     </section>
   );
 }

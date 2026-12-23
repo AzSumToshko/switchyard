@@ -19,9 +19,11 @@ interface SearchState extends Required<Pick<SearchQuery, "query" | "regex" | "ca
   busy: boolean;
   error: string | null;
   closed: Record<string, boolean>;
+  /** The match opened last, so the list still shows where one was. */
+  current: string | null;
 }
 // Kept outside the component, so the search is still there after a look at another panel.
-const search = createStore<SearchState>({ query: "", regex: false, caseSensitive: false, wholeWord: false, include: "", exclude: "", replacement: "", replacing: false, filters: false, result: null, busy: false, error: null, closed: {} });
+const search = createStore<SearchState>({ query: "", regex: false, caseSensitive: false, wholeWord: false, include: "", exclude: "", replacement: "", replacing: false, filters: false, result: null, busy: false, error: null, closed: {}, current: null });
 
 let run = 0;
 async function runSearch(): Promise<void> {
@@ -124,7 +126,8 @@ export function SearchPanel({ focusKey }: { focusKey: number }) {
                 // Long lines are shown from a little before the match, so the match is in view.
                 const lead = Math.max(0, start - 28);
                 return (
-                  <button key={index} className="found-line quiet" title={`Line ${match.line}`} onClick={() => void openFile(full, { line: match.line, column: from + 1, length: to - from, preview: true })}>
+                  <button key={index} className={`found-line quiet ${state.current === `${key}|${index}` ? "current" : ""}`} title={`Line ${match.line}`} aria-current={state.current === `${key}|${index}` ? "true" : undefined}
+                    onClick={() => { search.set({ current: `${key}|${index}` }); void openFile(full, { line: match.line, column: from + 1, length: to - from, preview: true }); }}>
                     <span className="line-no num">{match.line}</span>
                     <span className="text">{lead ? "…" : ""}{match.text.slice(lead, start)}<mark>{match.text.slice(start, end)}</mark>{match.text.slice(end, end + 160)}</span>
                   </button>
