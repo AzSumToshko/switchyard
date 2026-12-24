@@ -82,8 +82,8 @@ export function appProgram(): string {
 }
 
 /**
- * Whether a request came from the desktop app or from the daemon itself (the voice assistant calls
- * its own API). Not the command line, although it is the same executable as the daemon: a compiled
+ * Whether a request came from the desktop app. Not the daemon's own process, where agents' web
+ * requests are fetched too; not the command line, although it is the same executable as the daemon: a compiled
  * bun program can be started as plain bun (BUN_BE_BUN=1) and made to run any script, so "it is
  * switchyardd.exe" says nothing about what is asking. The app is not a script runner.
  *
@@ -95,7 +95,9 @@ export function fromOwnProgram(clientPort: number | undefined, serverPort: numbe
   if (!clientPort) return false;
   const pid = connectionOwner(clientPort, serverPort);
   if (!pid) return false;
-  if (pid === process.pid) return true;
+  // Not the daemon itself: an agent's http_request is fetched from this process, so a request from
+  // it proves nothing. The voice assistant, which does call its own API, shows the owner's proof.
+  if (pid === process.pid) return false;
   const image = processImage(pid);
   return Boolean(image) && sameFile(image!, appProgram());
 }

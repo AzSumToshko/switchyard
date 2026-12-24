@@ -96,14 +96,14 @@ const FIXED: Setting[] = [
 
   { key: "default_agent", group: "routing", title: "Default agent", text: "Takes work that no agent is preferred for.", type: "choice", choices: [], phone: "yes" },
   { key: "utility_agent", group: "routing", title: "Helper agent", text: "Does small jobs such as writing a commit message.", type: "choice", choices: [], phone: "yes" },
-  { key: "max_depth", group: "routing", title: "Delegation depth", text: "With 1, a worker cannot hand work on to another agent.", type: "number", min: 1, max: 5, phone: "yes" },
+  { key: "max_depth", group: "routing", title: "Delegation depth", text: "With 1, a worker cannot hand work on to another agent.", type: "number", min: 1, max: 5, phone: { only: 1 } },
   { key: "wait_for_reset", group: "routing", title: "Wait for a limit to reset", text: "A task for an agent with nothing left is held and starts after the reset, instead of failing.", type: "switch", phone: "yes" },
   { key: "auto_resume", group: "routing", title: "Continue after a usage limit", text: "A task that stopped at its limit goes on in the same session once the limit has reset.", type: "switch", phone: "yes" },
   { key: "tasks.auto_resumes", group: "routing", title: "Continue at most", text: "How many times one task is continued like that.", type: "number", min: 0, max: 20, unit: "times", zero: "Never", phone: "yes" },
   { key: "tasks.reserve_percent", group: "routing", title: "Leave unused of each limit", text: "Kept for your own sessions: once only this much is left, tasks go to another agent or wait for the reset.", type: "number", min: 0, max: 50, step: 5, unit: "%", zero: "Nothing", phone: "yes" },
   { key: "read_usage", group: "routing", title: "Read usage limits", text: "Asks each provider how much of your plan is used, with the sign-in its own tool saved on the computer.", type: "switch", phone: { only: false } },
   { key: "usage_refresh_seconds", group: "routing", title: "Read limits again every", text: "A provider that asks for a pause gets it.", type: "number", min: 15, max: 3600, step: 15, unit: "s", phone: "yes" },
-  { key: "coordination_mode", group: "routing", title: "When an agent reaches for another's file", text: "It is told who has the file either way. Asking works in Claude Code only.", type: "choice", choices: pairs([["warn", "Warn the agent"], ["ask", "Ask me"], ["block", "Stop the edit"]]), phone: "yes" },
+  { key: "coordination_mode", group: "routing", title: "When an agent reaches for another's file", text: "It is told who has the file either way. Asking works in Claude Code only.", type: "choice", choices: pairs([["warn", "Warn the agent"], ["ask", "Ask me"], ["block", "Stop the edit"]]), phone: { only: "block" } },
 
   { key: "budget.enabled", group: "budget", title: "Budget mode", text: "Work goes to the other agents unless it is one of the kinds kept for the saved one. Naming an agent yourself always wins.", type: "switch", phone: "yes" },
   { key: "budget.protect", group: "budget", title: "Agent to save", text: "The one whose limit is spared.", type: "choice", choices: [], phone: "yes" },

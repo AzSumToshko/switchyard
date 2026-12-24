@@ -67,7 +67,7 @@ const MAX_WAIT_MS = 15 * 60_000;
 const MAX_LOG_BYTES = 2 * 1024 * 1024;
 const MAX_BODY_BYTES = 2 * 1024 * 1024;
 const FINISHED_STATES = new Set(["done", "failed", "cancelled", "interrupted"]);
-export const VERSION = "0.17.0";
+export const VERSION = "0.17.1";
 
 /** Keeps one previous log and starts a fresh one, so the log cannot grow without bound. */
 function rotateLog(): void {
@@ -793,7 +793,9 @@ function serve(): void {
     call: async (method, path, body) => {
       const refused = phoneVoice.refuses(method, path, body);
       if (refused) return { status: 403, data: { error: refused } };
-      const res = await fetch(`http://127.0.0.1:${server.port}${path}`, { method, headers: { "x-switchyard-token": token, "content-type": "application/json" }, body: method === "POST" ? JSON.stringify(body ?? {}) : undefined });
+      // With the owner's proof: a call from inside this process is not trusted for being from it, since
+      // an agent's http_request runs here too (see peer.ts).
+      const res = await fetch(`http://127.0.0.1:${server.port}${path}`, { method, headers: { "x-switchyard-token": token, "x-switchyard-owner": ownerSecret.toString(), "content-type": "application/json" }, body: method === "POST" ? JSON.stringify(body ?? {}) : undefined });
       return { status: res.status, data: await res.json().catch(() => ({})) };
     },
     // The phone shows the answer to its own command; nothing pops up on the computer for it.

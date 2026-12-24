@@ -198,7 +198,10 @@ export function Popup() {
     setProject(projects.some((p) => p.path === chosen) ? chosen : projects[0]?.path ?? "");
   }
 
+  // Enter pressed twice, or a click while the first start is still on its way, must not start two agents.
+  const starting = useRef(false);
   async function quickStart() {
+    if (starting.current) return;
     const box = promptBox.current!;
     const prompt = box.value.trim();
     if (!prompt) return box.focus();
@@ -206,8 +209,13 @@ export function Popup() {
     // Without a known folder the full form is the right place: it has the folder picker.
     if (!cwd) return openMain("new");
     try { localStorage.setItem("quickProject", cwd); } catch { /* only means it is not remembered */ }
-    const created = await attempt(() => bridge.post("/tasks", { prompt, cwd, manager: "you", agent }), "Task started");
-    if (created) box.value = "";
+    starting.current = true;
+    try {
+      const created = await attempt(() => bridge.post("/tasks", { prompt, cwd, manager: "you", agent }), "Task started");
+      if (created) box.value = "";
+    } finally {
+      starting.current = false;
+    }
   }
 
   return (

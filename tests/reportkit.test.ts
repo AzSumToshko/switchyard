@@ -122,6 +122,16 @@ describe("secrets", () => {
     expect(redact("bun test src/token.test.ts && echo done")).toBe("bun test src/token.test.ts && echo done");
   });
 
+  test("a secret's name may carry a prefix, and a long word costs no time", () => {
+    for (const line of ["db_password=hunter22x", 'github_token: "abcdef123456"', '"clientSecret": "s3cr3tvalue"', 'myApiKey = "k-12345678"', "accessToken=xyz12345"]) {
+      expect(redact(line)).toContain("[redacted]");
+    }
+    expect(redact("const tokenizer = 3; max_tokens: 4096")).toBe("const tokenizer = 3; max_tokens: 4096");
+    const started = Date.now();
+    redact(`${"a".repeat(20_000)}!`);
+    expect(Date.now() - started).toBeLessThan(500);
+  });
+
   test("the commands a report lists are redacted too", () => {
     const runs = commandsFrom([
       { t: 1, ev: "tool", id: "a", kind: "execute", input: "VERCEL_TOKEN=abc123def456ghi789jkl vercel deploy --prod" },

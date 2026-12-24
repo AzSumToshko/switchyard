@@ -321,7 +321,9 @@ function App() {
     else if (input === "x") void act("cleared finished tasks", (c) => c.clear());
     else if ((input === "a" || input === "d") && detail?.pendingPermission) {
       const wanted = input === "a" ? ["allow_once", "allow_always"] : ["reject_once", "reject_always"];
-      const option = detail.pendingPermission.options.find((o) => wanted.includes(o.kind));
+      // Once before always: a plan's approval lists "allow, and stop asking" first.
+      const options = detail.pendingPermission.options;
+      const option = options.find((o) => o.kind === wanted[0]) ?? options.find((o) => o.kind === wanted[1]);
       void act(input === "a" ? "approved" : "denied", (c) => c.permission(detail.id, option?.optionId ?? null));
     }
   });

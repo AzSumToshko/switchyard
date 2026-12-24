@@ -1739,13 +1739,17 @@ export class Hub {
       this.keepChangedImages(task);
       if (task.screenOnFinish) void this.captureFor(task.id, "screen", undefined, "The screen when it finished").catch((err) => this.log(task, { type: "info", text: (err as Error).message }));
     }
-    if (task.limitHit && this.config.auto_resume && (task.autoResumes ?? 0) < (this.config.tasks?.auto_resumes ?? 3) && task.sessionId) {
+    // Continued after its limit, the task has not really ended: its loop or plan moves on when the
+    // continued turn ends, not now (which would read "running" as "did not finish" and stop a review loop).
+    const resuming = Boolean(task.limitHit && this.config.auto_resume && (task.autoResumes ?? 0) < (this.config.tasks?.auto_resumes ?? 3) && task.sessionId);
+    if (resuming) {
       task.autoResumes = (task.autoResumes ?? 0) + 1;
       queueMicrotask(() => {
         try {
           this.resume(task.id, true);
         } catch {
-          // left as it is; the user can resume it by hand
+          // Left as it is; the user can resume it by hand, and what waits on it moves on now.
+          this.advance(task);
         }
       });
     }
@@ -1757,7 +1761,7 @@ export class Hub {
     if (!inLoop && (status === "done" || status === "failed")) {
       this.onEvent({ type: "finished", task, text: status === "done" ? (task.check?.status === "failed" ? "Finished, but the project's check failed." : "Finished.") : task.error ?? "Failed." });
     }
-    queueMicrotask(() => this.advance(task));
+    if (!resuming) queueMicrotask(() => this.advance(task));
   }
 
   /** Saves a working task soon, at most every SAVE_EVERY_MS, so that a crash loses only the last moments. */
@@ -1805,6 +1809,8 @@ export class Hub {
   }
 
   private loadHistory(): void {
+    // A first start, or a test's fresh home: no history yet is not an error.
+    if (!existsSync(TASK_DIR)) return;
     const all = readdirSync(TASK_DIR);
     /** Tasks cut off with work in an isolated copy that was never recorded. */
     const recover: Task[] = [];

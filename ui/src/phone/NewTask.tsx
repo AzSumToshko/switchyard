@@ -25,7 +25,12 @@ export function NewView({ s }: { s: Ui }) {
   const agents: [string, string][] = [["auto", "Automatic"], ...available.map((a): [string, string] => [a.id, a.label])];
   const chosen = state.agents.find((a) => a.id === draft.agent);
   const askDefault = chosen ? chosen.permissions === "ask" : false;
-  const picks = chosen ? (chosen.choices || []).filter((c) => c.values && c.values.length > 1) : [];
+  // A phone takes freedom back, never grants it: "don't ask" and the modes that act unasked are
+  // offered only for an agent the computer already lets act by itself (the daemon checks too).
+  const mayAllow = chosen ? chosen.permissions === "allow" : available.every((a) => a.permissions === "allow");
+  const picks = chosen ? (chosen.choices || [])
+    .map((c) => (c.id === "mode" && !mayAllow ? { ...c, values: (c.values || []).filter((v) => /^(default|plan|read-?only|ask)$/i.test(v.value)) } : c))
+    .filter((c) => c.values && c.values.length > 1) : [];
   const folder = draft.folder;
   const custom = folder && !state.projects.some((p) => p.path === folder.path);
   const start = async () => {
@@ -77,7 +82,7 @@ export function NewView({ s }: { s: Ui }) {
         <option value="">{"Default" + (chosen && chosen.defaults && chosen.defaults[c.id] ? " (" + (c.values?.find((v) => v.value === chosen.defaults![c.id])?.name ?? chosen.defaults[c.id]) + ")" : "")}</option>
         {(c.values || []).map((v) => <option key={v.value} value={v.value}>{v.name}</option>)}</select>])}
       <label>Before it runs commands or edits files</label>
-      <div className="chips"><Chip label="Ask me" on={draft.permissions === "ask" || (!draft.permissions && askDefault)} click={() => setDraft({ permissions: "ask" })} /><Chip label="Don't ask" on={draft.permissions === "allow" || (!draft.permissions && !askDefault)} click={() => setDraft({ permissions: "allow" })} /></div>
+      <div className="chips"><Chip label="Ask me" on={draft.permissions === "ask" || (!draft.permissions && askDefault)} click={() => setDraft({ permissions: "ask" })} />{mayAllow ? <Chip label="Don't ask" on={draft.permissions === "allow" || (!draft.permissions && !askDefault)} click={() => setDraft({ permissions: "allow" })} /> : null}</div>
       {draft.more ? <>
         <label>Kind of work (picks the agent when it is automatic)</label><div className="chips">{["", ...state.kinds].map((kind) => <Chip key={kind} label={kind ? cap(kind) : "Not set"} on={draft.kind === kind} click={() => setDraft({ kind })} />)}</div>
         <label>Where it works</label><div className="chips"><Chip label="In the project" on={!draft.isolate} click={() => setDraft({ isolate: false })} /><Chip label="In a copy, I apply it later" on={draft.isolate} click={() => setDraft({ isolate: true })} /></div>

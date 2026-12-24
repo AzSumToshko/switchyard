@@ -941,8 +941,8 @@ fn watch(app: AppHandle) {
                             // The first reading after launch only sets the baseline; a window that reset drops back to 0 on its own.
                             if let Some(before) = before {
                                 if level > before {
-                                    let mut name = provider[..1].to_uppercase();
-                                    name.push_str(&provider[1..]);
+                                    // By characters, not bytes: an empty or non-ASCII name must not panic this thread.
+                                    let name = capitalize(&provider);
                                     tell("limits", &format!("{name}: {:.0}% of {label} used", used * 100.0), if level == 2 { "The limit is nearly reached." } else { "Open Usage to see when it resets." });
                                 }
                             }

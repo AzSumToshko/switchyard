@@ -1,5 +1,36 @@
 # Changelog
 
+## 0.17.1
+
+Fixes from a review of 0.17.0, most of them about what an agent or a phone may decide.
+
+### Security
+- **An agent could pass for the app** by sending a web request through its own `http_request`
+  tool to Switchyard's service, which took requests from its own process for the app's. It no
+  longer does; Catalina, the only part that calls the service from inside, shows the app's proof.
+- **Allow on the phone answers "once"**: in the notification, the widgets, the map and the task
+  sheet it no longer picks "Yes, and use auto mode" when a plan asks to be approved. The `a` key
+  of the terminal dashboard is fixed the same way.
+- **A phone takes freedom back, it never grants it**: "Don't ask", a mode that acts unasked, and
+  switching asking off for a running task are offered on the phone only for an agent that the
+  computer already lets act by itself. Delegation depth and "When an agent reaches for another's
+  file" can only be made stricter there.
+- **A phone pushed out by a ninth pairing** stops receiving events at once.
+- **More secrets are hidden** in logs and reports: names such as `db_password`, `github_token`,
+  `clientSecret` and `myApiKey`, not only the bare words.
+
+### Fixes
+- **Undo in the editor's agent panel** no longer deletes a file that Claude wrote over: when the
+  agent's record does not say what a file held before and git knows the file, it is left for the
+  Git panel.
+- **Continuing after a usage limit** no longer ends a review loop as "did not finish": the loop
+  goes on when the continued turn ends.
+- **Quick start in the tray window** starts one task, however often Enter is pressed while it
+  starts.
+- **The tray app no longer stops updating** (usage, notifications) when a usage reading comes with
+  an empty provider name.
+- The task list loads on a first start with no task folder yet.
+
 ## 0.17.0
 
 Switchyard becomes a whole development environment. It has an editor beside the agents, the

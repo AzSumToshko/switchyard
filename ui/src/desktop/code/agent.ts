@@ -345,8 +345,13 @@ export async function undoEdit(taskId: string, edit: FileEdit): Promise<void> {
       throw new Error("The file has been deleted since the agent edited it. Restore it in the Git panel instead.");
     }
     if (now.kind !== "text" || now.text.replace(/\r\n/g, "\n") !== edit.newText.replace(/\r\n/g, "\n")) throw new Error("The file has changed since the agent edited it. Compare it in the Git panel instead.");
-    if (edit.oldText === null) await ide.remove(edit.path);
-    else await ide.write({ path: edit.path, text: edit.oldText, force: true });
+    if (edit.oldText === null) {
+      // "No old text" is also what Claude reports when it writes over a file that was already there,
+      // so a file git knows about is not removed: that would delete the user's own file for good.
+      const known = await ide.gitVersions(edit.path).catch(() => null);
+      if (!known || known.head !== null || known.index !== null) throw new Error("The agent's record does not say what this file held before, so it is not removed. Restore or delete it in the Git panel.");
+      await ide.remove(edit.path);
+    } else await ide.write({ path: edit.path, text: edit.oldText, force: true });
     return true;
   }, edit.oldText === null ? "File removed" : "Change undone");
   if (done) keepEdit(taskId, edit);

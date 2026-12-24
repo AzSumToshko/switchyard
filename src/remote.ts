@@ -182,6 +182,9 @@ const realName = (path: string) => {
 };
 const pathKey = (path: string) => realName(path).replace(/\//g, "\\").replace(/\\+$/, "").toLowerCase();
 class Conflict extends Error {}
+
+/** The modes in which an agent still asks first, or only plans or reads: what a phone may choose. */
+const NARROW_MODE = /^(default|plan|read-?only|ask)$/i;
 // ---- seeing and deciding ----
 /** How many lines of one file's changes go to the phone at once; the page says so and asks for the next ones. */
 const DIFF_PAGE = 2000;
@@ -770,6 +773,8 @@ export class Remote {
     const now = Date.now();
     this.sessions = [...this.sessions, { id: randomBytes(6).toString("hex"), hash: hash(token), createdAt: now, lastSeen: now, name: name.slice(0, 60) }].slice(-MAX_PHONES);
     this.save();
+    // The oldest phone, if a ninth pushed it out, stops hearing what happens at once.
+    this.closeStrangers();
     return { token };
   }
 
@@ -800,6 +805,14 @@ export class Remote {
    * A phone starts work only in projects the computer already knows, or in a folder below one the
    * user opened to it, whatever folder it names.
    */
+  /** Whether the computer already lets this agent act unasked ("auto": every agent it may pick). */
+  private mayAllow(agent: string): boolean {
+    if (!this.config) return false;
+    const agents = this.config.agents;
+    if (agent === "auto") return Object.values(agents).every((one) => !one.enabled || one.permissions === "allow");
+    return agents[agent]?.permissions === "allow";
+  }
+
   private knownProject(cwd: unknown): { path: string; name: string } {
     const asked = String(cwd ?? "");
     const project = this.projects().find((candidate) => pathKey(candidate.path) === pathKey(asked));
@@ -1237,6 +1250,14 @@ export class Remote {
       for (const [key, value] of Object.entries(body.options && typeof body.options === "object" ? body.options : {})) {
         if (typeof value === "string" && offered.some((choice) => choice.id === key && choice.values.some((v) => v.value === value))) options[key] = value;
       }
+      // A phone takes freedom back, it never grants it (the same rule as its settings): "don't ask" and a
+      // mode that acts unasked only for an agent already set at the computer to approve by itself.
+      const rival = typeof body.rival === "string" && body.rival && body.rival !== agent ? body.rival : undefined;
+      for (const id of [agent, ...(rival ? [rival] : [])]) {
+        if (this.mayAllow(id)) continue;
+        if (body.permissions === "allow") throw new Error("From the phone a task can only be made to ask more. To let it act without asking, set that on the computer.");
+        if (id === agent && options.mode !== undefined && !NARROW_MODE.test(options.mode)) throw new Error("That mode lets the agent act without asking. It can only be chosen on the computer.");
+      }
       const runAt = Number(body.runAt);
       const base = {
         prompt, title: short(body.title, 120).trim() || undefined, cwd: project.path, manager: "you", kind: typeof body.kind === "string" && body.kind ? body.kind : undefined,
@@ -1245,11 +1266,11 @@ export class Remote {
         runAt: Number.isFinite(runAt) && runAt > Date.now() ? runAt : undefined,
       } as const;
       // The same task for two agents, side by side in copies of their own.
-      if (typeof body.rival === "string" && body.rival && body.rival !== agent) {
+      if (rival) {
         if (agent === "auto") throw new Error("To compare, choose the first agent yourself.");
         const group = `g${Date.now().toString(36)}`;
         const first = this.hub.create({ ...base, agent, options: Object.keys(options).length ? options : undefined, isolate: true, compareId: group });
-        const second = this.hub.create({ ...base, agent: body.rival, isolate: true, compareId: group });
+        const second = this.hub.create({ ...base, agent: rival, isolate: true, compareId: group });
         for (const task of [first, second]) this.attach(task.id, pictures);
         return { id: first.id, ids: [first.id, second.id] };
       }
@@ -1584,7 +1605,10 @@ export class Remote {
       else if (verb === "pause") this.hub.pause(id);
       else if (verb === "unpause") this.hub.unpause(id, typeof body.text === "string" ? short(body.text, 20_000) : undefined);
       else if (verb === "interrupt") this.hub.interrupt(id, short(body.text, 20_000));
-      else if (verb === "permissions") this.hub.setPermissions(id, body.mode);
+      else if (verb === "permissions") {
+        if (body.mode === "allow" && !this.mayAllow(this.hub.get(id)?.agent ?? "")) throw new Error("From the phone a task can only be made to ask more. To let it act without asking, set that on the computer.");
+        this.hub.setPermissions(id, body.mode);
+      }
       else if (verb === "message") this.hub.send(id, short(body.text, 20_000));
       else if (verb === "apply") await this.hub.apply(id);
       else if (verb === "discard") await this.hub.discard(id);
@@ -1598,8 +1622,10 @@ export class Remote {
         // A particular answer ("allow always", say), or simply allow or deny.
         const chosen = typeof body.option === "string" ? pending.options.find((o) => o.optionId === body.option) : undefined;
         if (typeof body.option === "string" && !chosen) throw new Conflict("That answer is not offered any more.");
+        // The narrowest answer first: a plan's approval lists "allow, and stop asking" before "allow once",
+        // and a tap from the phone, the widget or a notification must not switch an agent to auto mode.
         const wanted = body.allow === true ? ["allow_once", "allow_always"] : ["reject_once", "reject_always"];
-        const answer = chosen?.optionId ?? pending.options.find((o) => wanted.includes(o.kind))?.optionId ?? null;
+        const answer = chosen?.optionId ?? (pending.options.find((o) => o.kind === wanted[0]) ?? pending.options.find((o) => o.kind === wanted[1]))?.optionId ?? null;
         if (own) this.hub.resolvePermission(id, answer, pending.id);
         else if (answer) this.sources.answerToolAsk?.(pending.id, answer); // policy
       }

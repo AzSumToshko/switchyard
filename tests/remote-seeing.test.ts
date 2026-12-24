@@ -326,3 +326,28 @@ test("a phone that is not paired gets none of it", async () => {
     delete process.env.SWITCHYARD_TAILNET_ADDRESS;
   }
 });
+
+describe("a phone takes freedom back, it never grants it", () => {
+  test("Allow is the narrowest answer offered, even when a wider one is listed first", async () => {
+    // How a plan's approval looks: "allow, and stop asking" comes before "allow once".
+    const options = [{ optionId: "auto", name: "Yes, and use auto mode", kind: "allow_always" }, { optionId: "once", name: "Yes", kind: "allow_once" }, { optionId: "no", name: "No", kind: "reject_once" }];
+    const answered: (string | null)[] = [];
+    const task = made({ status: "needs_approval", pendingPermission: { id: "p1", title: "Exit plan", options } as any });
+    const call = asker(new Remote(fakeHub([task], { resolvePermission: (_id: string, answer: string | null) => void answered.push(answer) })));
+    await call("POST", "/api/tasks/t1/permission", { allow: true, ask: "p1" });
+    await call("POST", "/api/tasks/t1/permission", { allow: false, ask: "p1" });
+    expect(answered).toEqual(["once", "no"]);
+  });
+
+  test("asking is switched off only for an agent the computer lets act by itself", async () => {
+    const switched: string[] = [];
+    const tasks = [made({ id: "t1", agent: "alpha" }), made({ id: "t2", agent: "beta" })];
+    const phone = new Remote(fakeHub(tasks, { setPermissions: (id: string, mode: string) => void switched.push(`${id}:${mode}`) }));
+    phone.configure({ ...config, agents: { ...config.agents, beta: agent({ label: "Beta", permissions: "ask" }) } });
+    const call = asker(phone);
+    await expect(call("POST", "/api/tasks/t2/permissions", { mode: "allow" })).rejects.toThrow(/only be made to ask more/);
+    await call("POST", "/api/tasks/t2/permissions", { mode: "ask" });
+    await call("POST", "/api/tasks/t1/permissions", { mode: "allow" });
+    expect(switched).toEqual(["t2:ask", "t1:allow"]);
+  });
+});
