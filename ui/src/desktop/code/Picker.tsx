@@ -5,7 +5,7 @@ import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
 import { Icon, type IconName } from "../../components/icons";
 import { attempt, openDialog, toast } from "../../components/overlay";
 import { fileName, ide, joinPath, pathKey, relativeTo } from "./api";
-import { COMMANDS, keysFor, runCommand } from "./commands";
+import { COMMANDS, keysFor, offered, runCommand } from "./commands";
 import { FileIcon } from "./FileIcon";
 import { outlineOf } from "./highlight";
 import { recentFirst } from "../../lib/recent";
@@ -113,7 +113,7 @@ const commandSource = (): Source => ({
   icon: "terminal",
   empty: "No command matches.",
   items(query) {
-    const usable = COMMANDS.filter((command) => !command.editor || activeView());
+    const usable = COMMANDS.filter(offered);
     const item = (command: (typeof COMMANDS)[number], positions: number[], section?: string): Item => ({ key: command.id, label: command.title, positions, hint: keysFor(command.id), section, run: () => { noteCommand(command.id); setTimeout(() => runCommand(command.id), 30); } });
     // Nothing typed yet: what was run from here lately comes first, since it is the likeliest to be wanted again.
     if (!query.trim()) {

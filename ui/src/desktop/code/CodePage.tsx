@@ -9,7 +9,7 @@ import { AgentPanel } from "./AgentPanel";
 import { toggleAgentPanel, useAgent } from "./agent";
 import { fileName, pathKey } from "./api";
 import { applyEditorSettings } from "./buffers";
-import { goPlace, handleKey, keysFor, ui } from "./commands";
+import { goPlace, handleKey, keysFor, ui, useKeymapVersion } from "./commands";
 import { EditorArea } from "./EditorArea";
 import { Explorer, newInTree } from "./Explorer";
 import { GitPanel } from "./GitPanel";
@@ -18,6 +18,7 @@ import { openPicker } from "./Picker";
 import { SearchPanel } from "./SearchPanel";
 import { code, useCode, type SidePanel } from "./state";
 import { TerminalPanel } from "./TerminalPanel";
+import { loadUserFiles } from "./userfiles";
 import { addFolders, closeFolder, loadWorkspace, pickFolder, restoreTabs, startEvents } from "./workbench";
 
 const PANELS: [SidePanel, string, IconName, string][] = [["files", "Files", "folder", "project_panel::ToggleFocus"], ["search", "Search", "search", "pane::DeploySearch"], ["git", "Git", "branch", "git_panel::ToggleFocus"], ["outline", "Outline", "list", "outline_panel::ToggleFocus"]];
@@ -84,9 +85,12 @@ export function CodePage() {
   const bottomHeight = useCode((s) => s.bottomHeight);
   const fontSize = useCode((s) => s.settings.fontSize);
   const [focusKey, setFocusKey] = useState(0);
+  // The keys written on the page (beside the buttons, in the welcome text) are drawn again when the user's keymap was put in force.
+  useKeymapVersion();
 
   useEffect(() => {
     void loadWorkspace().then(() => { restoreTabs(); startEvents(); });
+    loadUserFiles();
     ui.openPicker = openPicker;
     ui.newFile = () => newInTree("file");
     ui.focusPanel = (panel) => {

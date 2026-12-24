@@ -1,6 +1,7 @@
 // The middle of the Code page: one or two panes, each with its tabs and the file that is open in
 // it — an editor for text, a picture for a picture, and a side-by-side comparison for a diff.
-// Tabs out of git's past (a file's history, a commit, a file as it was) are drawn by history.tsx.
+// Tabs out of git's past (a file's history, a commit, a file as it was) are drawn by history.tsx,
+// and the tabs of the user's own keymap and snippets by userfiles.tsx.
 import { MergeView } from "@codemirror/merge";
 import { EditorState } from "@codemirror/state";
 import { EditorView, lineNumbers } from "@codemirror/view";
@@ -22,6 +23,7 @@ import { activateTab, addFolders, closeTab, closeTabs, diskCompare, keepTab, mov
 import { CommitView, FileHistoryView, VersionView } from "./history";
 import { MarkdownPreview } from "./MarkdownPreview";
 import { revealInTree } from "./Explorer";
+import { UserFileView } from "./userfiles";
 
 const DRAG = "application/x-switchyard-tab";
 
@@ -63,8 +65,9 @@ function TabBar({ pane, lone }: { pane: Pane; lone: boolean }) {
     { label: "Close all", run: () => void closeTabs(pane.id, () => true) },
     "-",
     { label: "Move to the other side", icon: "columns", run: () => { activateTab(pane.id, tab.id); splitRight(); } },
-    { label: "Show in the file tree", icon: "folder", run: () => { code.set({ side: "files" }); revealInTree(tab.path); } },
-    { label: "Copy path", icon: "copy", run: () => void copyText(tab.path, "Path copied") },
+    // The user's keymap and snippets are in no open folder, and their tab does not know where they are kept: it shows that itself.
+    tab.kind === "user" ? null : { label: "Show in the file tree", icon: "folder", run: () => { code.set({ side: "files" }); revealInTree(tab.path); } },
+    tab.kind === "user" ? null : { label: "Copy path", icon: "copy", run: () => void copyText(tab.path, "Path copied") },
     tab.kind === "file" && rootFor(tab.path)?.git ? { label: "Show changes", icon: "branch", run: () => openDiff(tab.path) } : null,
     (tab.kind === "file" || tab.kind === "diff" || tab.kind === "preview") && rootFor(tab.path)?.git ? { label: "File history", icon: "clock", hint: keysFor("git::FileHistory"), run: () => openHistory(tab.path) } : null,
     tab.kind === "file" && isMarkdown(tab.path) ? { label: "Show as it reads", icon: "columns", hint: keysFor("markdown::OpenPreviewToTheSide"), run: () => { activateTab(pane.id, tab.id); openPreview(tab.path, true); } } : null,
@@ -77,13 +80,13 @@ function TabBar({ pane, lone }: { pane: Pane; lone: boolean }) {
         onScroll={measure} onWheel={(event) => { if (!event.deltaX && event.deltaY) event.currentTarget.scrollLeft += event.deltaY; }}
         onDragOver={(event) => { if (event.dataTransfer.types.includes(DRAG)) event.preventDefault(); }} onDrop={(event) => drop(event)}>
       {pane.tabs.map((tab) => {
-        const mark = tab.kind === "file" ? marks[pathKey(tab.path)] : undefined;
+        const mark = tab.kind === "file" || tab.kind === "user" ? marks[pathKey(tab.path)] : undefined;
         const name = fileName(tab.path);
         // What the tab is called. A commit's first line is git's text: it goes in as text, like the rest.
         const label = tab.kind === "diff" ? `${name} (${tab.staged ? "staged" : "changes"})` : tab.kind === "preview" ? `${name} (preview)` : tab.kind === "history" ? `History of ${name}`
           : tab.kind === "commit" ? `${(tab.rev ?? "").slice(0, 7)} ${tab.title ?? ""}` : tab.kind === "version" ? `${name} @ ${(tab.rev ?? "").slice(0, 7)}` : name;
         return (
-          <div key={tab.id} role="tab" tabIndex={0} aria-selected={pane.active === tab.id} title={tab.kind === "commit" ? label : tab.path}
+          <div key={tab.id} role="tab" tabIndex={0} aria-selected={pane.active === tab.id} title={tab.kind === "commit" ? label : tab.kind === "user" ? `Your own ${tab.path === "keymap.json" ? "keys" : "snippets"} for the editor` : tab.path}
             className={["code-tab", pane.active === tab.id ? "on" : "", tab.preview ? "preview" : "", mark?.dirty ? "dirty" : "", mark?.conflict ? "conflict" : "", mark?.missing ? "missing" : "", over === tab.id ? "drop" : ""].filter(Boolean).join(" ")}
             draggable onDragStart={(event) => { event.dataTransfer.setData(DRAG, `${pane.id}|${tab.id}`); event.dataTransfer.effectAllowed = "move"; }}
             onDragOver={(event) => { if (event.dataTransfer.types.includes(DRAG)) { event.preventDefault(); setOver(tab.id); } }} onDragLeave={() => setOver(null)} onDrop={(event) => { event.stopPropagation(); drop(event, tab.id); }}
@@ -326,10 +329,10 @@ function PaneView({ pane, lone }: { pane: Pane; lone: boolean }) {
   return (
     <section className={`code-pane ${active ? "active" : ""}`} aria-label={lone ? "Editor" : `Editor, pane ${pane.id}`} onMouseDownCapture={() => { if (code.get().activePane !== pane.id) code.set({ activePane: pane.id }); }}>
       {pane.tabs.length ? <TabBar pane={pane} lone={lone} /> : null}
-      {tab ? <Crumbs tab={tab} /> : null}
+      {tab && tab.kind !== "user" ? <Crumbs tab={tab} /> : null}
       <div className="code-pane-body">
         {!tab ? <Welcome /> : tab.kind === "diff" ? <DiffView key={tab.id} tab={tab} /> : tab.kind === "preview" ? <MarkdownPreview key={tab.id} tab={tab} />
-          : tab.kind === "history" ? <FileHistoryView key={tab.id} tab={tab} /> : tab.kind === "commit" ? <CommitView key={tab.id} tab={tab} /> : tab.kind === "version" ? <VersionView key={tab.id} tab={tab} /> : <FileView key={tab.id} tab={tab} />}
+          : tab.kind === "history" ? <FileHistoryView key={tab.id} tab={tab} /> : tab.kind === "commit" ? <CommitView key={tab.id} tab={tab} /> : tab.kind === "version" ? <VersionView key={tab.id} tab={tab} /> : tab.kind === "user" ? <UserFileView key={tab.id} tab={tab} /> : <FileView key={tab.id} tab={tab} />}
       </div>
     </section>
   );

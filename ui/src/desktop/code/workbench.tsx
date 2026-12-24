@@ -13,7 +13,8 @@ import { fileName, ide, joinPath, parentOf, pathKey, relativeTo, type IdeEvent, 
 import { allBuffers, bufferFor, dropBuffer, ensureBuffer, hooks, refreshOriginal, reloadBuffer, saveBuffer, attachServer } from "./buffers";
 import { setFileOpener, stopServers, stopServersIn } from "./lsp";
 import { noteFile } from "./recent";
-import { activePane, activeTab, code, commitTabId, diffTabId, fileTabId, findFileTab, historyTabId, markOf, paneById, previewTabId, rootFor, setPanes, versionTabId, type Pane, type Tab } from "./state";
+import { createStore } from "../../lib/store";
+import { activePane, activeTab, code, commitTabId, diffTabId, fileTabId, findFileTab, historyTabId, isUserFile, markOf, paneById, previewTabId, rootFor, setPanes, userTabId, versionTabId, type Pane, type Tab, type UserFileName } from "./state";
 
 // ---- folders ----
 
@@ -176,7 +177,7 @@ export function openPreview(path: string, beside = false): void {
   setPanes((all) => all.map((pane) => (pane.id === target.id ? { ...pane, tabs: [...pane.tabs, tab], active: id } : pane)), beside ? from.id : target.id);
 }
 
-/** Shows a tab out of git's past: the one already open (which takes what is new in `tab`), or a new one at the end of the active pane. */
+/** Shows a tab that is one of a kind (something out of git's past, the user's keymap): the one already open (which takes what is new in `tab`), or a new one at the end of the active pane. */
 function showPast(tab: Tab): void {
   const have = code.get().panes.find((pane) => pane.tabs.some((other) => other.id === tab.id));
   const target = have ?? activePane();
@@ -197,6 +198,22 @@ export function openCommit(root: string, rev: string, title: string): void {
 /** A file as it was at a commit, read-only. `path` is where the file was then. */
 export function openVersion(path: string, rev: string): void {
   showPast({ id: versionTabId(path, rev), kind: "version", path, rev });
+}
+
+/** What the tabs of the user's keymap and snippets need done. Set by userfiles.ts, which this file must not import (it reaches the commands, which reach this file). */
+export const userTabs = {
+  /** Saves what is typed in the tab. Resolves to whether it was saved. */
+  save: async (_name: UserFileName): Promise<boolean> => false,
+  /** Lets go of the tab's editor (the tab was closed). */
+  drop: (_name: UserFileName): void => {},
+};
+/** Whether the list of every command and its key is open under the keymap. */
+export const keymapTab = createStore({ commands: false });
+
+/** Shows the user's keymap or snippets in a tab; `commands` opens the list of every command and its key under the keymap. */
+export function openUserFile(name: UserFileName, options: { commands?: boolean } = {}): void {
+  if (options.commands) keymapTab.set({ commands: true });
+  showPast({ id: userTabId(name), kind: "user", path: name });
 }
 
 export function activateTab(paneId: number, tabId: string): void {
@@ -234,6 +251,7 @@ function removeTab(paneId: number, tabId: string): void {
     return kept.length ? kept : [next[0]!];
   });
   if (tab.kind === "file" && !findFileTab(tab.path)) dropBuffer(tab.path);
+  if (tab.kind === "user" && isUserFile(tab.path)) userTabs.drop(tab.path);
   const now = activeTab();
   if (now?.kind === "file") {
     const view = bufferFor(now.path)?.view;
@@ -242,18 +260,19 @@ function removeTab(paneId: number, tabId: string): void {
   } else code.set({ cursor: null });
 }
 
-/** Closes a tab. A file with unsaved text asks first. Resolves to whether it was closed. */
+/** Closes a tab. A file with unsaved text (the user's keymap or snippets too) asks first. Resolves to whether it was closed. */
 export function closeTab(paneId: number, tabId: string): Promise<boolean> {
   const tab = paneById(paneId)?.tabs.find((candidate) => candidate.id === tabId);
   if (!tab) return Promise.resolve(false);
-  if (tab.kind !== "file" || !markOf(tab.path).dirty) { removeTab(paneId, tabId); return Promise.resolve(true); }
+  if ((tab.kind !== "file" && tab.kind !== "user") || !markOf(tab.path).dirty) { removeTab(paneId, tabId); return Promise.resolve(true); }
+  const save = (): Promise<boolean> => (tab.kind === "user" && isUserFile(tab.path) ? userTabs.save(tab.path) : saveBuffer(tab.path));
   return new Promise((resolve) => {
     let answered = false;
     const answer = (close: () => void, how: "save" | "discard" | "cancel") => async () => {
       answered = true;
       close();
       if (how === "cancel") return resolve(false);
-      if (how === "save" && !(await attempt(() => saveBuffer(tab.path)))) return resolve(false);
+      if (how === "save" && !(await attempt(save))) return resolve(false);
       removeTab(paneId, tabId);
       resolve(true);
     };
@@ -342,6 +361,7 @@ export function stepTab(step: number): void {
 
 export async function saveActive(): Promise<void> {
   const tab = activeTab();
+  if (tab?.kind === "user" && isUserFile(tab.path)) { const name = tab.path; return void (await attempt(() => userTabs.save(name))); }
   if (tab?.kind !== "file") return;
   keepTab(activePane().id, tab.id);
   await attempt(() => saveBuffer(tab.path));

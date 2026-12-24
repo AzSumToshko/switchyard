@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { matchPaths } from "../src/ide/fuzzy";
 import { IdeService } from "../src/ide/service";
+import { MAX_USER_FILE_BYTES } from "../src/ide/userfiles";
 import { IdeError } from "../src/ide/workspace";
 import { ownerOnly } from "../src/peer";
 
@@ -24,14 +25,14 @@ function project(files: Record<string, string>): string {
   return folder;
 }
 
-function service(...roots: string[]): { ide: IdeService; get: (path: string, query?: Record<string, string | number>) => Promise<any>; post: (path: string, body?: unknown) => Promise<any> } {
+function service(...roots: string[]): { ide: IdeService; home: string; get: (path: string, query?: Record<string, string | number>) => Promise<any>; post: (path: string, body?: unknown) => Promise<any> } {
   const state = join(mkdtempSync(join(tmpdir(), "switchyard-ide-state-")), "ide.json");
   // The built-in search is used: these tests are to pass on a machine without ripgrep too.
-  const ide = new IdeService(() => [], { statePath: state, extensionsDir: join(state, "..", "none"), ripgrep: false });
+  const ide = new IdeService(() => [], { statePath: state, extensionsDir: join(state, "..", "none"), ripgrep: false, userFilesDir: join(state, "..", "editor") });
   services.push(ide);
   const call = (method: "GET" | "POST") => (path: string, extra?: unknown) =>
     ide.handle({ method, path, query: new URLSearchParams(method === "GET" ? Object.entries((extra as Record<string, string | number>) ?? {}).map(([key, value]): [string, string] => [key, String(value)]) : []), body: method === "POST" ? (extra ?? {}) : undefined });
-  const made = { ide, get: call("GET") as any, post: call("POST") as any };
+  const made = { ide, home: join(state, ".."), get: call("GET") as any, post: call("POST") as any };
   if (roots.length) ide.handle({ method: "POST", path: "/workspace", query: new URLSearchParams(), body: { roots } });
   return made;
 }
@@ -702,12 +703,83 @@ describe("language servers", () => {
   });
 });
 
+describe("the user's own keymap and snippets", () => {
+  test("with no file yet there is a text to start from, and saving makes the file", async () => {
+    const { get, post, home } = service();
+    const first = await get("/user/keymap");
+    expect(first.exists).toBe(false);
+    expect(first.path).toBe(join(home, "editor", "keymap.json"));
+    // The starting text shows how a keymap is written without putting any key in force.
+    expect(first.text).toContain('"bindings"');
+    expect(first.text.split("\n").filter((line: string) => line.trim() && !line.trim().startsWith("//")).join("")).toBe("[]");
+    expect(existsSync(first.path)).toBe(false);
+
+    const text = '// mine\n[{ "bindings": { "ctrl-k ctrl-l": "editor::ToggleSoftWrap", }, },]\n';
+    expect(await post("/user/keymap", { text })).toEqual({ text, exists: true, path: first.path });
+    expect(readFileSync(first.path, "utf8")).toBe(text);
+    expect(await get("/user/keymap")).toEqual({ text, exists: true, path: first.path });
+    // Text that is not JSON at all is kept as it is too: reading it is the editor's work, not the daemon's.
+    await post("/user/keymap", { text: "[ {" });
+    expect((await get("/user/keymap")).text).toBe("[ {");
+  });
+
+  test("the snippets are a second file beside the keymap", async () => {
+    const { get, post, home } = service();
+    const first = await get("/user/snippets");
+    expect(first).toMatchObject({ exists: false, path: join(home, "editor", "snippets.json") });
+    expect(first.text).toContain('"prefix"');
+    await post("/user/snippets", { text: '{ "Log": { "prefix": "log", "body": "console.log($1)" } }' });
+    expect((await get("/user/snippets")).text).toContain("console.log");
+    expect((await get("/user/keymap")).exists).toBe(false);
+  });
+
+  test("a request cannot say where to write: only its text is taken, into the one file of its route", async () => {
+    const elsewhere = project({ "keep.txt": "untouched" });
+    const { get, post, home } = service(elsewhere);
+    const target = join(elsewhere, "keep.txt");
+    await post("/user/keymap", { text: "[]", path: target, file: target, name: "..\\..\\keep.txt", kind: "snippets", dir: elsewhere });
+    expect(readFileSync(target, "utf8")).toBe("untouched");
+    expect(readFileSync(join(home, "editor", "keymap.json"), "utf8")).toBe("[]");
+    expect(existsSync(join(home, "editor", "snippets.json"))).toBe(false);
+    // The same for reading, and for a route that only looks like one of the two.
+    expect((await get("/user/keymap", { path: target })).text).toBe("[]");
+    for (const path of ["/user/keymap/../snippets", "/user/keymap.json", "/user/other", "/user", "/user/keymap/"]) {
+      expect([path, await status(get(path))]).toEqual([path, 404]);
+      expect([path, await status(post(path, { text: "x" }))]).toEqual([path, 404]);
+    }
+  });
+
+  test("only a text is taken, and not more of it than a keymap could need", async () => {
+    const { get, post } = service();
+    for (const body of [{}, { text: 7 }, { text: ["[]"] }, { text: null }, { text: { toString: "[]" } }]) expect([body, await status(post("/user/keymap", body))]).toEqual([body, 400]);
+    expect(await status(post("/user/snippets", { text: "x".repeat(MAX_USER_FILE_BYTES + 1) }))).toBe(413);
+    // Counted in bytes as the file will hold them, not in letters.
+    expect(await status(post("/user/snippets", { text: "ж".repeat(MAX_USER_FILE_BYTES / 2 + 1) }))).toBe(413);
+    expect(await status(post("/user/snippets", { text: "x".repeat(MAX_USER_FILE_BYTES) }))).toBe(200);
+    expect((await get("/user/keymap")).exists).toBe(false);
+  });
+
+  test("a file put there by hand that is too large, or is not a file, is not read", async () => {
+    const { get, post, home } = service();
+    mkdirSync(join(home, "editor", "keymap.json"), { recursive: true });
+    expect(await status(get("/user/keymap"))).toBe(409);
+    expect(await status(post("/user/keymap", { text: "[]" }))).toBe(409);
+    writeFileSync(join(home, "editor", "snippets.json"), "x".repeat(MAX_USER_FILE_BYTES + 1));
+    expect(await status(get("/user/snippets"))).toBe(413);
+    // A byte order mark some editors put first is not part of the text.
+    writeFileSync(join(home, "editor", "snippets.json"), "\uFEFF{}");
+    expect((await get("/user/snippets")).text).toBe("{}");
+  });
+});
+
 describe("who may use the editor's routes", () => {
   test("only Switchyard's own programs, for reading as well as writing", () => {
     for (const path of ["/ide/workspace", "/ide/fs/read", "/ide/fs/list", "/ide/find", "/ide/git/status", "/ide/lsp/receive", "/ide/events"]) expect([path, ownerOnly("GET", path)]).toEqual([path, true]);
     // Reading the past of a repository and its stashes is asked with POST, and is no more open than the rest.
     for (const path of ["/ide/git/file-log", "/ide/git/file-at", "/ide/git/show", "/ide/git/stash"]) for (const method of ["GET", "POST"]) expect([path, method, ownerOnly(method, path)]).toEqual([path, method, true]);
     for (const path of ["/ide/fs/write", "/ide/fs/delete", "/ide/git/commit", "/ide/git/sync", "/ide/git/message", "/ide/git/message/cancel", "/ide/lsp/open", "/ide/replace"]) expect([path, ownerOnly("POST", path)]).toEqual([path, true]);
+    // The user's keymap and snippets: an agent holding the daemon's token may neither read them nor change what the user's keys do.
+    for (const path of ["/ide/user/keymap", "/ide/user/snippets"]) for (const method of ["GET", "POST"]) expect([path, method, ownerOnly(method, path)]).toEqual([path, method, true]);
     // A path that only starts with the same letters is not one of them.
     expect(ownerOnly("GET", "/ideas")).toBe(false);
   });

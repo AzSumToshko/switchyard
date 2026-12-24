@@ -481,3 +481,29 @@
 .code .cm-minimap canvas { display: block; }
 .code .cm-minimap-box { position: absolute; top: 0; left: 0; right: 0; background: var(--z-scrollbar-thumb-background, color-mix(in srgb, var(--z-editor-foreground) 14%, transparent)); box-shadow: inset 1px 0 0 var(--line-strong); pointer-events: none; }
 .code .cm-scroller.cm-has-minimap .cm-content { padding-right: 80px; }
+
+/* The user's own keymap and snippets (userfiles.tsx): the file's text in an editor, a head with where it is kept and Save, and under the editor what is wrong with the text and, for the keymap, every command with its key. Last, the sign a snippet has among the completions, as the other kinds have theirs. */
+.code .userfile-head { display: flex; align-items: center; gap: 8px; height: 34px; flex: none; padding: 0 8px 0 12px; font-size: 12px; color: var(--text-2); border-bottom: 1px solid var(--line); background: var(--z-toolbar-background); }
+.code .userfile-head svg { flex: none; }
+.code-userfile { flex: 1 1 120px; min-height: 120px; min-width: 0; overflow: hidden; }
+.code .userfile-below { flex: 0 1 auto; min-height: 0; max-height: 45%; overflow: auto; border-top: 1px solid var(--line); background: var(--z-panel-background); font-size: 12px; }
+.code .userfile-summary { margin: 0; padding: 6px 12px; color: var(--text-2); }
+.code .userfile-summary.bad { color: var(--z-error); }
+.code .userfile-problems { list-style: none; margin: 0; padding: 0 12px 6px 8px; }
+.code .userfile-problems li { display: flex; align-items: flex-start; gap: 6px; padding: 2px 0; line-height: 20px; color: var(--text); }
+.code .userfile-problems li svg { flex: none; margin: 2px 0 0 4px; color: var(--z-warning); }
+.code .userfile-problems li.error svg { color: var(--z-error); }
+.code .userfile-problems li.note { color: var(--text-2); }
+.code .userfile-problems li.note svg { color: var(--text-3); }
+.code .userfile-problems li button { flex: none; height: 20px; min-height: 0; padding: 0 6px; font-variant-numeric: tabular-nums; }
+.code .userfile-problems li span { min-width: 0; overflow-wrap: anywhere; }
+.code .userfile-commands { border-top: 1px solid var(--line); padding: 0 8px 6px; }
+.code .userfile-commands summary { padding: 6px 4px; cursor: pointer; font-weight: 600; color: var(--text-2); }
+.code .userfile-commands summary:hover { color: var(--text); }
+.code .userfile-commands input { width: min(360px, 100%); height: 24px; margin: 0 4px 6px; padding: 0 8px; border: 1px solid var(--z-border); border-radius: var(--r-control); font-size: 12px; }
+.code button.userfile-command { display: flex; align-items: center; justify-content: flex-start; gap: 12px; width: 100%; height: 24px; min-height: 0; padding: 0 4px; font-weight: 400; text-align: left; }
+.code .userfile-command code { flex: none; font: 12px var(--mono); color: var(--text); }
+.code .userfile-command span { flex: 1; min-width: 0; color: var(--text-2); }
+.code .userfile-command kbd { flex: none; }
+.code .userfile-commands p { margin: 0; padding: 4px; }
+.code .cm-completionIcon-snippet::after { content: "\2261"; }

@@ -14,6 +14,7 @@ import { languageForPath, loadExtensionLanguages, lspLanguageId, type LanguageDe
 import { clientOf, serverExtension } from "./lsp";
 import { inlayHintSlot, inlayHints } from "./lspmore";
 import { minimap, minimapSlot } from "./minimap";
+import { fileInfo, languageNames } from "./snippets";
 import { stickyScroll, stickySlot } from "./sticky";
 import { attempt } from "../../components/overlay";
 import { visited } from "../../lib/places";
@@ -102,6 +103,8 @@ function makeView(buffer: Buffer, text: string): EditorView {
       hunkHost.of({ stage: async (staged) => (await attempt(() => stagePart(buffer, staged))) !== undefined }),
       blameHost.of((now) => (rootFor(buffer.path)?.git && !buffer.readOnly ? ide.gitBlame(buffer.path, buffer.eol === "crlf" ? now.replace(/\n/g, "\r\n") : now) : Promise.resolve(null))),
       blameOpener.of((commit) => hooks.history(buffer.path, commit)),
+      // For the user's snippets: which languages a snippet's scope is held against, and the file's name for its variables.
+      fileInfo.of({ path: buffer.path, names: languageNames(buffer.language, buffer.path) }),
       EditorView.contentAttributes.of({ "aria-label": buffer.path, spellcheck: "false", autocorrect: "off", autocapitalize: "off" }),
     ],
   });
@@ -316,10 +319,14 @@ export async function reloadBuffer(path: string, options: { discard?: boolean } 
   setMark(buffer.path, { dirty: false, conflict: false, missing: false });
 }
 
+/** Editors made with `editorExtensions` that are not a file's (the user's keymap and snippets): they follow line wrapping and light or dark as well. */
+export const otherEditors = new Set<EditorView>();
+
 /** Changes how every open editor is set: line wrapping, light or dark, and what the settings switch on and off. */
 export function applyEditorSettings(): void {
   const settings = code.get().settings;
   const dark = isDark();
+  for (const view of otherEditors) view.dispatch({ effects: [wrapSlot.reconfigure(settings.wrap ? EditorView.lineWrapping : []), darkSlot.reconfigure(EditorView.darkTheme.of(dark))] });
   for (const buffer of buffers.values()) {
     buffer.view?.dispatch({ effects: [wrapSlot.reconfigure(settings.wrap ? EditorView.lineWrapping : []), darkSlot.reconfigure(EditorView.darkTheme.of(dark)), inlineBlameSlot.reconfigure(inlineBlame(settings.inlineBlame)), inlayHintSlot.reconfigure(inlayHints(settings.inlayHints)), ...surfaceEffects(settings)] });
   }

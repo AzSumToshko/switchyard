@@ -12,6 +12,7 @@ import { Git } from "./git";
 import { ExtensionLanguages } from "./languages";
 import { LanguageServers } from "./lsp";
 import { Search } from "./search";
+import { UserFiles } from "./userfiles";
 import { Watcher } from "./watch";
 import { IdeError, Workspace } from "./workspace";
 
@@ -45,13 +46,15 @@ export class IdeService {
   readonly servers: LanguageServers;
   readonly watcher = new Watcher();
   readonly languages: ExtensionLanguages;
+  /** The user's keymap and snippets: two files in Switchyard's own folder, not in any open one. */
+  readonly userFiles: UserFiles;
 
   private readonly ask: AskAgent | undefined;
   /** The commit messages being written, by folder, so that one can be stopped and a second asking replaces the first. */
   private writing = new Map<string, AbortController>();
 
   /** `projects` are the folders known from Settings, offered when a folder is to be opened. `ask` writes commit messages; without it that is refused. */
-  constructor(private readonly projects: () => { path: string; name: string }[] = () => [], options: { statePath?: string; extensionsDir?: string; ripgrep?: boolean; ask?: AskAgent } = {}) {
+  constructor(private readonly projects: () => { path: string; name: string }[] = () => [], options: { statePath?: string; extensionsDir?: string; ripgrep?: boolean; ask?: AskAgent; userFilesDir?: string } = {}) {
     this.ask = options.ask;
     this.workspace = new Workspace(options.statePath);
     this.files = new Files(this.workspace);
@@ -59,6 +62,7 @@ export class IdeService {
     this.git = new Git(this.workspace);
     this.servers = new LanguageServers(this.workspace);
     this.languages = new ExtensionLanguages(options.extensionsDir);
+    this.userFiles = new UserFiles(options.userFilesDir);
     this.watcher.onChange = (root) => this.finder.changed(root);
     this.watcher.sync(this.workspace.paths());
   }
@@ -200,6 +204,13 @@ export class IdeService {
       if (!grammar) throw new IdeError("That grammar is not installed.", 404);
       return grammar;
     }
+
+    // The user's own keys and snippets. Which file is meant is in the route and nowhere else: no
+    // path comes from the page, and of what it sends only the text is taken.
+    if (path === "/user/keymap" && get) return this.userFiles.read("keymap");
+    if (path === "/user/keymap" && post) return this.userFiles.write("keymap", body);
+    if (path === "/user/snippets" && get) return this.userFiles.read("snippets");
+    if (path === "/user/snippets" && post) return this.userFiles.write("snippets", body);
     throw new IdeError("not found", 404);
   }
 
