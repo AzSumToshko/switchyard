@@ -166,3 +166,7 @@ pre.detail{background:var(--press);border-radius:8px;padding:8px 10px;margin-top
 /* Part G (the React port): the root element holds the page and takes no part in its layout, so
    header, main and nav stay laid out by the body as before. */
 #root{display:contents}
+
+/* giving and steering work */
+.question .reply{min-height:88px;margin-top:12px}
+.question .b{padding-top:10px;padding-bottom:10px;line-height:20px;overflow-wrap:anywhere}

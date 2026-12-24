@@ -89,7 +89,15 @@ export interface PhoneState {
   projects: { name: string; path: string }[];
   plans: Plan[];
   schedules: Schedule[];
+  /** What agents have asked and still wait for (openAsks in src/remote.ts). */
+  asks?: PhoneAsk[];
   versions?: { auto: boolean; checkedAt?: number; tools: Tool[] } | null;
+}
+
+/** A question of an agent's. `permission` and `handoff` are Switchyard's own: a tool to be allowed, the user's turn in a browser. */
+export interface PhoneAsk {
+  id: string; from: string; taskId?: string; question: string; detail?: string; options: string[]; freeText: boolean; at: number;
+  kind?: "permission" | "handoff";
 }
 
 // ---------------- GET /api/tasks/:id ----------------

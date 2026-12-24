@@ -8,6 +8,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { build } from "../ui/build";
+import { AGENT_CHOICES, FOUR_CHOICES, giving, openAsks } from "./phone-dev-giving";
 
 const port = Number(process.env.PORT) || 47618;
 const source = join(import.meta.dir, "..", "ui");
@@ -46,7 +47,7 @@ const steps = [
 ];
 // What the map is drawn from: an approval, two agents in one file, work stopped by a limit, work waiting to be applied, a plan, a watched session.
 const tasks: any[] = [
-  { id: "t1", title: "Add CSV export endpoint", status: "needs_approval", agent: "claude", kind: "backend", active: true, project: "billing-api", manager: "you", createdAt: now - 14 * 60_000, startedAt: now - 14 * 60_000, lastAt: now - 20_000, ask: "Run: bun test api", askId: "a1", files: ["api/export.ts", "api/routes.ts"], tokens: 180_000 },
+  { id: "t1", title: "Add CSV export endpoint", status: "needs_approval", agent: "claude", kind: "backend", active: true, project: "billing-api", manager: "you", createdAt: now - 14 * 60_000, startedAt: now - 14 * 60_000, lastAt: now - 20_000, ask: "Run: bun test api", askId: "a1", askDetail: "bun test api --timeout 60000 --coverage", askOptions: FOUR_CHOICES, files: ["api/export.ts", "api/routes.ts"], tokens: 180_000 },
   { id: "t2", title: "Export button on the invoices page", status: "running", agent: "codex", kind: "frontend", active: true, project: "billing-api", manager: "you", createdAt: now - 9 * 60_000, startedAt: now - 9 * 60_000, lastAt: now - 5 * 60_000, files: ["api/routes.ts"], isolated: true, activity: "Running the project's check", waits: [{ id: "t2:check", kind: "check", label: "Check: bun test", detail: "bun run typecheck && bun test", since: now - 41_000 }] },
   { id: "t3", title: "Refactor the totals module", status: "done", agent: "claude", active: false, project: "storefront", manager: "you", createdAt: now - 50 * 60_000, endedAt: now - 30 * 60_000, limitHit: { at: now - 30 * 60_000 }, canResume: true, files: [] },
   { id: "t4", title: "Tidy the README", status: "done", agent: "codex", active: false, project: "storefront", manager: "you", createdAt: now - 40 * 60_000, endedAt: now - 20 * 60_000, pending: true, isolated: true, files: ["README.md"] },
@@ -97,6 +98,15 @@ const coord = [{
   ],
 }];
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+// ---- giving and steering work (dev/phone-dev-giving.ts): more of each kind to look at ----
+tasks.push(
+  { id: "t7", title: "Move the sign-in page to the new form", status: "failed", agent: "codex", kind: "frontend", active: false, project: "Switchyard", manager: "you", createdAt: now - 5 * 3_600_000, endedAt: now - 4 * 3_600_000, files: [], error: "The check failed: 3 tests do not pass." },
+  { id: "t8", title: "Weekly dependency check", status: "scheduled", agent: "claude", active: true, project: "billing-api", manager: "you", createdAt: now - 60_000, runAt: now + 95 * 60_000, files: [], activity: "Starts at the time you chose" },
+  { id: "t9", title: "Paginate the member list", status: "running", agent: "claude", kind: "backend", active: true, project: "storefront", manager: "you", createdAt: now - 22 * 60_000, startedAt: now - 22 * 60_000, lastAt: now - 9000, files: ["web/members.ts"], isolated: true, activity: "Codex is reviewing it", pipeline: { state: "reviewing", reviewer: "Codex", round: 1, maxRounds: 3 } },
+);
+schedules.push({ id: "s2", name: "Look into a failing build", enabled: true, when: "When the check in billing-api fails", project: "billing-api", trigger: "When the check in billing-api fails" });
+plans.push({ id: "pb", goal: "Move the shop to the new address format, in the forms, the API and the invoices", state: "blocked", project: "storefront", merged: 1, note: "A step failed. Retry it, or apply what is merged.", steps: [
+  { title: "Add the new address fields", state: "done", after: [], taskId: "t6" }, { title: "Use them in the forms", state: "failed", note: "The check failed: 3 tests do not pass.", after: [0], taskId: "t7" }, { title: "Print them on invoices", state: "waiting", after: [0, 1] }] });
 
 // ---- what the Android app's widgets and notifications are fed ----
 // The app keeps GET /api/events open; events can be sent to it from a shell:
@@ -155,6 +165,8 @@ Bun.serve({
       await fresh();
       if (buildError) return new Response(`The interface did not build:\n\n${buildError}`, { status: 500 });
     }
+    const given = giving({ tasks, schedules, plans, drafts, draftSteps: steps, projects, changed }, path, post, body);
+    if (given) return given;
     if (path === "/") return new Response(page(), { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "set-cookie": "switchyard_session=preview; Path=/; HttpOnly" } });
     if (path === "/api/glance") return json(glance());
     if (path === "/api/notify-test" && post) { emit("test"); return json({ ok: true, native: streams.size > 0 }); }
@@ -190,7 +202,8 @@ Bun.serve({
     if (path === "/api/state") {
       return json({
         app: offered(),
-        agents: [{ id: "claude", label: "Claude", available: true }, { id: "codex", label: "Codex", available: true }], kinds: ["backend", "frontend", "review"], projects,
+        asks: openAsks(),
+        agents: [{ id: "claude", label: "Claude", available: true, ...AGENT_CHOICES.claude }, { id: "codex", label: "Codex", available: true, ...AGENT_CHOICES.codex }], kinds: ["backend", "frontend", "review"], projects,
         tasks, live, alerts: [], usage, plans: [...plans, demoPlan], schedules, watches: [...watches],
         collisions: [{ file: "api/routes.ts", agents: ["task:t1", "task:t2"] }],
         coord,
@@ -226,9 +239,10 @@ Bun.serve({
       if (!task) return json({ error: "That task is no longer in the list." }, 400);
       const finished = !task.active;
       return json({
-        ...task, prompt: task.title, output: finished ? "Shortened four labels on the checkout page." : "", log: [], turns: 1, toolCalls: 9, usage: { totalTokens: task.tokens ?? 44_000 },
-        model: "gpt-5-codex", effort: "medium", permissions: "allow", images: [], children: [], compare: [],
-        canStop: !finished, canRerun: finished, canMessage: finished, canReview: finished && task.status === "done", canCapture: true,
+        ...task, prompt: task.prompt ?? task.title, output: finished ? "Shortened four labels on the checkout page." : "", log: task.log ?? [], turns: 1, toolCalls: 9, usage: { totalTokens: task.tokens ?? 44_000 },
+        model: "gpt-5-codex", effort: "medium", permissions: task.permissions ?? "allow", images: [], children: [], compare: [],
+        pendingPermission: task.ask ? { id: task.askId, title: task.ask, detail: task.askDetail, options: task.askOptions } : undefined,
+        canPause: !finished && task.status !== "paused", canStop: !finished, canRerun: finished, canMessage: finished, canReview: finished && task.status === "done", canCapture: true,
         report: !finished ? null : task.id === "t6" ? {
           state: "ready", work: "feature", headline: "A hangout planner that installs as an app: pick a day, invite friends, vote on a place", agent: "Claude",
           summary: "A new installable web app for planning hangouts. The start page lists upcoming plans; New plan picks a day, invites friends by link and lets everyone vote on a place.",

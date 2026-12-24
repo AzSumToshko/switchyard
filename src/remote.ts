@@ -37,6 +37,7 @@ import type { Task } from "./types";
 import type { UsageSnapshot } from "./usage";
 import { PowerError, type PhoneWake } from "./power";
 import type { Wait } from "./waits";
+import type { Ask } from "./toolbox/misc";
 
 const SESSIONS_PATH = join(HOME, "remote.json");
 const CODE_TTL_MS = 10 * 60_000;
@@ -232,6 +233,11 @@ export interface RemoteSources {
   // ---- end policy ----
   /** Finished tasks' reports (src/report.ts): the phone reads them and may ask for one to be made again. */
   reports?: Pick<Reports, "read" | "file" | "regenerate" | "sessions">;
+  // ---- giving and steering work ----
+  /** What agents have asked the user and still wait for (src/toolbox/misc.ts, class Asks). */
+  asks?: () => Ask[];
+  answerAsk?: (id: string, answer: string) => unknown;
+  // ---- end of giving and steering work ----
 }
 
 const DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
@@ -840,6 +846,7 @@ export class Remote {
           // Model, effort and mode, as the agent offered them the last time it ran.
           choices: agent.choices.filter((choice) => ["model", "effort", "reasoning_effort", "mode"].includes(choice.id)),
         })),
+        asks: this.openAsks(),
         folders: this.roots().length > 0,
         screen: this.config?.remote.screen === true,
         kinds: [...new Set(agents.flatMap((agent) => agent.kinds))].sort(),
@@ -1112,6 +1119,20 @@ export class Remote {
       this.sources.setSchedule!(id, verb === "resume");
       return { ok: true };
     }
+    // ---- giving and steering work ----
+    // The answer to a question an agent asked: one of its choices, or the user's own words where it takes them.
+    if (path === "/api/asks/answer" && post) {
+      if (!this.sources.answerAsk || !this.sources.asks) throw new Error("Not available.");
+      if (typeof body.id !== "string" || typeof body.answer !== "string") throw new Error("Give the question and its answer.");
+      const answer = short(body.answer, 4000).trim();
+      if (!answer) throw new Error("Write an answer first.");
+      const open = this.sources.asks().find((ask) => ask.id === body.id);
+      if (!open) throw new Conflict("That question was already answered.");
+      if (!open.freeText && !open.options.includes(answer)) throw new Conflict("That answer is not offered any more.");
+      this.sources.answerAsk(open.id, answer);
+      return { ok: true };
+    }
+    // ---- end of giving and steering work ----
     const commitInfo = path.match(/^\/api\/tasks\/([\w-]+)\/commit$/);
     if (commitInfo && !post) return this.hub.commitInfo(commitInfo[1]!);
     const action = path.match(/^\/api\/tasks\/([\w-]+)\/(permission|cancel|message|apply|discard|resume|start|pause|unpause|kill|interrupt|permissions|rerun|review|capture|commit|commit-message)$/);
@@ -1168,6 +1189,20 @@ export class Remote {
   private withAsk<T extends { id: string; status: string; pendingPermission?: Task["pendingPermission"] }>(task: T): T {
     const ask = task.pendingPermission || !ACTIVE.has(task.status) ? undefined : this.sources.toolAsk?.(task.id);
     return ask ? { ...task, pendingPermission: ask } : task;
+  }
+
+  /**
+   * The questions agents wait on, for the phone. A request to use a tool that a task's own page
+   * already shows with its answers (withAsk) is left out, so nothing is asked twice.
+   */
+  private openAsks(): { id: string; from: string; taskId?: string; question: string; detail?: string; options: string[]; freeText: boolean; at: number; kind?: Ask["kind"] }[] {
+    return (this.sources.asks?.() ?? []).filter((ask) => {
+      const task = ask.kind === "permission" && ask.taskId ? this.hub.get(ask.taskId) : undefined;
+      return !task || this.withAsk(task).pendingPermission?.id !== ask.id;
+    }).slice(-20).map((ask) => ({
+      id: ask.id, from: short(ask.from, 160), taskId: ask.taskId && this.hub.get(ask.taskId) ? ask.taskId : undefined, question: short(ask.question, 600), detail: ask.detail ? short(ask.detail, 2000) : undefined,
+      options: ask.options, freeText: ask.freeText, at: ask.at, kind: ask.kind,
+    }));
   }
 
   private nameOf(root: string, folder?: string): string {

@@ -3,6 +3,7 @@
 import { cap } from "../lib/format";
 import { canOpenLink, linesOf, placesByFile, WORK_KIND } from "../lib/report";
 import type { Made, ReportView, TaskDetail } from "./api";
+import { AskCard } from "./Asks";
 import { Approval, Clip, Composer, Fact, gap8, join, PictureTile, Sheet, ToggleRow, WaitList, Who } from "./parts";
 import { act, ask, flipExpanded, menu, openCommit, openDiff, openTask, setCompose, written, type Open, type OpenTask, type Ui } from "./state";
 import { ago, count, span, STATUS, taskTone, tokens } from "./words";
@@ -150,6 +151,7 @@ export function TaskSheet({ s, open }: { s: Ui; open: OpenTask }) {
         <span className={"dot " + taskTone(t)} /></div>
         {paused ? <div className="m" style={{ marginTop: "8px" }}>Its session is kept. Resume it as it was, or with a message saying what to do differently.</div> : null}</div>
       {t.pendingPermission ? <Approval taskId={t.id} p={t.pendingPermission} /> : null}
+      {(state.asks ?? []).filter((one) => one.taskId === t.id).map((one) => <AskCard key={one.id} s={s} ask={one} bare />)}
       <WaitList waits={t.waits} agent={null} />
       {t.canResume ? <div className="card attn"><div className="t">{cap(t.agent) + " ran out of quota before it finished"}</div><div className="m">Continue it in the same session. If the limit has not reset yet, it waits and continues by itself.</div></div> : null}
       {t.error ? <div className="card"><div className="t bad">Error</div><div className="m">{t.error}</div></div> : null}

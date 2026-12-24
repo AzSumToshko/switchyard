@@ -422,6 +422,10 @@ function serve(): void {
     // toolchain: the phone's compact Versions card
     toolchain: () => toolchain.snapshot(),
     updateAll: () => toolchain.update("all"),
+    // ---- giving and steering work from the phone ----
+    asks: () => toolbox.asks.open(),
+    answerAsk: (id, answer) => toolbox.asks.answer(id, answer),
+    // ---- end of giving and steering work ----
   });
   const alerts = new Alerts();
   // ---- toolchain: versions, updates and models of the agents' software (src/toolchain.ts) ----

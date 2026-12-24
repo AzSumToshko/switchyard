@@ -2,6 +2,7 @@
 // bottom, and whatever page is open over them.
 import { useEffect, useRef, type ReactNode } from "react";
 import { useStore } from "../lib/store";
+import { AsksView } from "./Asks";
 import { MapView } from "./Map";
 import { MoreView } from "./More";
 import { NewView } from "./NewTask";
@@ -82,13 +83,14 @@ export function App() {
   usePull(main);
   const state = s.state;
   const tab = s.tab;
-  const waiting = state ? state.tasks.filter((t) => t.ask).length + state.tasks.filter((t) => t.limitHit && !t.active).length + state.live.filter((a) => a.state === "limited" && a.kind === "session").length + state.plans.filter((p) => p.state === "ready" || p.state === "blocked").length : 0;
+  const waiting = state ? (state.asks ?? []).length + state.tasks.filter((t) => t.ask).length + state.tasks.filter((t) => t.limitHit && !t.active).length + state.live.filter((a) => a.state === "limited" && a.kind === "session").length + state.plans.filter((p) => p.state === "ready" || p.state === "blocked").length : 0;
   return (
     <>
       <header><h1 id="title">{TITLES[tab]}</h1><span className={s.pill.off ? "pill off" : "pill"} id="status">{s.pill.text}</span></header>
       <main id="main" ref={main}>
         {state ? <Kept still={Boolean(s.open)}>
           {s.offline ? <div className="card attn" role="alert"><div className="t">Can't reach your computer</div><div className="m">What is shown may be out of date. Check that Tailscale is on and the computer is awake.</div><div className="btns"><button className="b" onClick={() => void load()}>Try again</button></div></div> : null}
+          {tab === "now" ? <AsksView s={s} /> : null}
           {tab === "now" ? <NowView s={s} /> : tab === "map" ? <MapView s={s} /> : tab === "new" ? <NewView s={s} /> : tab === "usage" ? <UsageView state={state} /> : <MoreView s={s} />}
         </Kept> : null}
       </main>
