@@ -6,7 +6,6 @@
 // read, must not be enough to call them.
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
-import { isAbsolute } from "node:path";
 import { canonical } from "../gitops";
 import { cleanMessage, commitPrompt, type WrittenMessage } from "./commitmessage";
 import { Files } from "./files";
@@ -113,12 +112,17 @@ export class IdeService {
    * settings a folder has for agents (its instructions, for some agents commands and servers to
    * run) and runs what the folder holds, so a folder the user has not vouched for gets no agent
    * from the app until they have. A folder that is not open in the editor is not the editor's to
-   * judge, and a folder of a registered project is trusted already. The daemon asks this for a
-   * task the desktop app starts (POST /tasks) and answers 423 with these words.
+   * judge, and a folder of a registered project is trusted already. The daemon asks this for every
+   * request of the desktop app's that starts an agent (agentFolders in src/daemon.ts) and answers
+   * 423 with these words.
    */
   agentRefusal(folder: unknown): string | undefined {
-    if (typeof folder !== "string" || !folder || !isAbsolute(folder) || networkPath(folder)) return undefined;
-    const root = this.workspace.rootOf(canonical(folder));
+    if (typeof folder !== "string" || !folder.trim()) return undefined;
+    // Windows' long spelling of a path on this computer (\\?\C:\code) names the same folder.
+    const given = folder.trim().replace(/^[\\/]{2}[?.][\\/](?=[A-Za-z]:)/, "");
+    // A path on another computer is in no open folder, and is not looked at.
+    if (networkPath(given)) return undefined;
+    const root = this.workspace.rootOf(canonical(given));
     return root && !this.trust.of(root).trusted ? AGENT_OFF_TEXT : undefined;
   }
 
@@ -163,6 +167,17 @@ export class IdeService {
     } finally {
       if (this.writing.get(change.root) === stop) this.writing.delete(change.root);
     }
+  }
+
+  /**
+   * The gate before every route under /git/: each folder or file the request names must lie in an
+   * open folder that is trusted. A request that names none is refused, so that a route added later
+   * which takes its folder under another name does not work until it is taught here.
+   */
+  private requireGit(query: URLSearchParams, body: { root?: unknown; path?: unknown } | undefined): void {
+    const named = [query.get("root"), query.get("path"), body?.root, body?.path].filter((given) => given !== null && given !== undefined);
+    if (!named.length) throw new IdeError("No folder was given.");
+    for (const given of named) this.gitRunner.require(this.workspace.resolve(given).root);
   }
 
   /** Stops the writing of a folder's commit message, if one is being written. */
@@ -231,8 +246,10 @@ export class IdeService {
     // The branch as the folder's .git/HEAD names it: a file read, never git, so it is answered whatever the folder's trust.
     if (path === "/branch" && get) return this.git.head(query.get("root"));
 
-    // Every route under /git/ that starts git answers 423 for a folder that is not trusted, before
-    // any process starts: git is started in one place only (GitRunner), which asks first.
+    // Every route under /git/ answers 423 for a folder that is not trusted, before it looks at
+    // anything else. A route that forgot to come through here would still start nothing: git is
+    // started in one place only (GitRunner), which asks again at every start.
+    if (path.startsWith("/git/")) this.requireGit(query, body);
     if (path === "/git/status" && get) return this.git.status(query.get("root"));
     if (path === "/git/versions" && get) return this.git.versions(query.get("path"));
     if (path === "/git/branches" && get) return this.git.branches(query.get("root"));

@@ -196,6 +196,12 @@ describe("search and replace", () => {
 });
 
 describe("git", () => {
+  // Git is started only in a trusted folder (tests/ide-git-trust.test.ts), and a folder made for a test is nobody's project.
+  const trusted = (...roots: string[]) => {
+    const made = service(...roots);
+    for (const root of roots) void made.post("/trust", { root, trusted: true });
+    return made;
+  };
   function repo(): string {
     const root = project({ "a.txt": "one\n", "b.txt": "two\n" });
     git(root, "init", "-q", "-b", "main");
@@ -206,7 +212,7 @@ describe("git", () => {
 
   test("changes are listed, staged, committed and discarded", async () => {
     const root = repo();
-    const { get, post } = service(root);
+    const { get, post } = trusted(root);
     writeFileSync(join(root, "a.txt"), "one changed\n");
     writeFileSync(join(root, "new.txt"), "new\n");
     let state = await get("/git/status", { root });
@@ -239,7 +245,7 @@ describe("git", () => {
 
   test("branches are listed, made and switched to", async () => {
     const root = repo();
-    const { get, post } = service(root);
+    const { get, post } = trusted(root);
     const made = await post("/git/switch", { root, branch: "feature/x", create: true });
     expect(made.branch).toBe("feature/x");
     const { branches, current } = await get("/git/branches", { root });
@@ -255,7 +261,7 @@ describe("git", () => {
     git(top, "add", "-A");
     git(top, "commit", "-q", "-m", "first");
     const root = join(top, "sub");
-    const { post } = service(root);
+    const { post } = trusted(root);
     writeFileSync(join(root, "a.txt"), "one changed\n");
     // The answer is the state of the whole repository, whose top is not an open folder.
     let state = await post("/git/stage", { root, paths: ["sub/a.txt"] });
@@ -271,7 +277,7 @@ describe("git", () => {
     git(root, "init", "-q", "-b", "main");
     git(root, "add", "-A");
     git(root, "commit", "-q", "-m", "first");
-    const { get, post } = service(root);
+    const { get, post } = trusted(root);
     const file = join(root, "poem.txt");
     writeFileSync(file, "ONE\r\ntwo\r\nthree\r\nFOUR\r\n");
     // The page sends the staged text with the first change put in, with plain line ends.
@@ -293,7 +299,7 @@ describe("git", () => {
 
   test("each line says which commit it comes from", async () => {
     const root = repo();
-    const { post } = service(root);
+    const { post } = trusted(root);
     const file = join(root, "a.txt");
     writeFileSync(file, "one\nadded later\n");
     git(root, "commit", "-q", "-am", "second thoughts");
@@ -313,7 +319,7 @@ describe("git", () => {
 
   test("files outside the open folder are not git's to touch", async () => {
     const root = repo();
-    const { post } = service(root);
+    const { post } = trusted(root);
     expect(await status(post("/git/stage", { root, paths: ["../elsewhere.txt"] }))).toBe(403);
     expect(await status(post("/git/discard", { root, paths: ["..\\..\\elsewhere.txt"] }))).toBe(403);
   });
@@ -345,7 +351,7 @@ describe("git", () => {
     expect(await status(post("/git/message/cancel", { root: other }))).toBe(403);
     expect(asked).toEqual([]);
     // Without an agent to ask (no daemon behind the service) it says so, after the folder was checked.
-    const plain = service(root);
+    const plain = trusted(root);
     writeFileSync(join(root, "a.txt"), "one changed\n");
     expect(await status(plain.post("/git/message", { root: other }))).toBe(403);
     expect(await status(plain.post("/git/message", { root }))).toBe(503);
@@ -425,7 +431,7 @@ describe("git", () => {
 
   test("a file's commits are listed through a rename, and the file is read as it was at each", async () => {
     const root = repo();
-    const { post } = service(root);
+    const { post } = trusted(root);
     writeFileSync(join(root, "a.txt"), "one\nadded later\n");
     git(root, "commit", "-q", "-am", "second thoughts");
     mkdirSync(join(root, "moved"));
@@ -478,7 +484,7 @@ describe("git", () => {
 
   test("a commit says what it is and lists the files it changed", async () => {
     const root = repo();
-    const { post } = service(root);
+    const { post } = trusted(root);
     const first = git(root, "rev-parse", "HEAD").trim();
     writeFileSync(join(root, "a.txt"), "one\nand more\n");
     writeFileSync(join(root, "new file.txt"), "new\nlines\n");
@@ -527,7 +533,7 @@ describe("git", () => {
 
   test("a file both sides changed is listed as a conflict until it is staged", async () => {
     const root = repo();
-    const { get, post } = service(root);
+    const { get, post } = trusted(root);
     git(root, "switch", "-q", "-c", "other");
     writeFileSync(join(root, "a.txt"), "theirs\n");
     git(root, "commit", "-q", "-am", "theirs");
@@ -552,7 +558,7 @@ describe("git", () => {
     expect(readFileSync(join(root, ".git", "HEAD"), "utf8")).toContain("refs/heads/main");
     git(root, "config", "user.name", "Test");
     git(root, "config", "user.email", "test@example.invalid");
-    const { get, post } = service(root);
+    const { get, post } = trusted(root);
     const text = (name: string) => readFileSync(join(root, name), "utf8").replace(/\r\n/g, "\n");
     expect((await post("/git/stash", { root, action: "list" })).stashes).toEqual([]);
     expect(await status(post("/git/stash", { root, action: "push" }))).toBe(400);
@@ -892,8 +898,6 @@ describe("trusting a folder", () => {
     await post("/workspace", { roots: [root] });
     expect(await status(post("/git/message", { root }))).toBe(NOT_TRUSTED);
     expect(asked).toEqual([]);
-    // Git itself answers in the same folder.
-    expect((await ide.handle({ method: "GET", path: "/git/status", query: new URLSearchParams({ root }), body: undefined }) as { files: unknown[] }).files.length).toBe(1);
     await post("/trust", { root, trusted: true });
     expect((await post("/git/message", { root })).message).toBe("Change one");
     expect(asked.length).toBe(1);

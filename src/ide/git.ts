@@ -196,7 +196,8 @@ export class Git {
       if (!stat.isFile() || stat.size > 1024) return none;
       const text = readFileSync(file.path, "utf8").trim();
       const ref = /^ref: refs\/heads\/([^\s\x00-\x1f\x7f]{1,200})$/.exec(text);
-      if (ref) return { branch: ref[1]!, detached: false };
+      // A repository that keeps its branches in git's newer format (reftable) has this word here, and the branch elsewhere.
+      if (ref) return ref[1] === ".invalid" ? none : { branch: ref[1]!, detached: false };
       return /^[0-9a-f]{40,64}$/.test(text) ? { branch: text.slice(0, 7), detached: true } : none;
     } catch {
       return none;
