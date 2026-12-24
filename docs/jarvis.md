@@ -181,7 +181,9 @@ check. `DEMO=1 bun dev/ui-dev.ts` has made-up answers for all three (`dev/demo-v
 ## Routes
 
 All need the daemon's own token (the desktop app). A worker's token is refused, and the phone page has
-none of them.
+none of them. A paired phone writes to her through routes of its own (`/api/voice`,
+`src/phone-voice.ts`): always silently, and held to what the phone may do by itself, so she does not
+turn her microphone on or off, remember, or set a reminder for it.
 
 | Route | |
 | --- | --- |

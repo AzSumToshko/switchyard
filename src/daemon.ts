@@ -57,7 +57,7 @@ const MAX_WAIT_MS = 15 * 60_000;
 const MAX_LOG_BYTES = 2 * 1024 * 1024;
 const MAX_BODY_BYTES = 2 * 1024 * 1024;
 const FINISHED_STATES = new Set(["done", "failed", "cancelled", "interrupted"]);
-export const VERSION = "0.16.0";
+export const VERSION = "0.17.0";
 
 /** Keeps one previous log and starts a fresh one, so the log cannot grow without bound. */
 function rotateLog(): void {

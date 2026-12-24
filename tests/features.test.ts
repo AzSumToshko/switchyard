@@ -4,11 +4,13 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runCheck } from "../src/checks";
-import type { AgentConfig, Config } from "../src/config";
+import { ensureHome, type AgentConfig, type Config } from "../src/config";
 import { GitError, branchName, commit, inspect } from "../src/gitops";
 import { Hub } from "../src/hub";
 import { profileFor, saveProjects, type ProjectProfile } from "../src/projects";
 import type { UsageSnapshot } from "../src/usage";
+
+ensureHome();
 
 const agent = (over: Partial<AgentConfig>): AgentConfig => ({
   enabled: true, label: "", description: "", kinds: [], never: [], options: {}, permissions: "allow", command: ["node"], ...over,

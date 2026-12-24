@@ -354,7 +354,7 @@ Restart the daemon after editing the config: `switchyard shutdown`.
   page content is sent anywhere but back to the agent that asked.
 - The phone page is served on the Tailscale address only, so it is reachable from your own
   devices and no others. A paired phone can do what the desktop app can, in any project the
-  computer knows; the folder list is a convenience, not a boundary. A picture of the screen is
+  computer knows; the folder list is a convenience, not a boundary. It changes no settings. A picture of the screen is
   given only while that is switched on, and a forgotten phone is disconnected at once. Pairing codes are single-use, expire after ten minutes and are
   withdrawn after five wrong guesses.
 - The wake relay (`tools/wake-relay`) listens only on its machine's Tailscale address, and the

@@ -1,9 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.17.0
 
-Groundwork for Switchyard as a whole development environment: one interface codebase, a
-toolchain that is all Bun, and a security pass over everything.
+Switchyard becomes a whole development environment. It has an editor beside the agents, the
+voice assistant is Catalina with a woman's voice and does the work you ask for, and the phone can
+give, steer and judge work as the computer can.
 
 ### The editor
 - A **Code** page: Switchyard is an editor as well. Open one folder or several, browse and
@@ -92,10 +93,29 @@ toolchain that is all Bun, and a security pass over everything.
 - In a narrow window the agent panel on the Code page opens over the editor instead of
   squeezing it, and the file panel steps aside while it is open.
 - The desktop app's windows and the phone's page are one React and TypeScript codebase (`ui/`),
-  typechecked against the daemon's own types and bundled by Bun. It looks and behaves as before.
+  typechecked against the daemon's own types and bundled by Bun.
   The plain-JavaScript files under `app/ui` and `app/mobile` are gone.
 - The two Python scripts that drew the icons and illustrations are Bun scripts now
   (`tools/build-assets.ts`, `tools/apply-icon.ts`); building needs no Python.
+
+### The phone
+- **Give work as on the computer**: a new task takes pictures (with the new Android app),
+  templates, recent prompts, review rounds, several projects, and shows which agent would get it.
+  Change a task and run it again, or add to one that is waiting.
+- **Agents' questions** are shown on Now and answered there, with their choices or in your own
+  words, and a permission request has every choice the agent offers.
+- **Write to Catalina** from the phone: "start a review of billing" and she does it. She answers in
+  writing, the computer stays silent, and she can do no more than the phone itself may.
+- **Read a task's changes** file by file and apply or discard them, follow an agent's work live, and
+  open any step to see what it ran. Compare two agents' work and keep one.
+- Ask for a **review** with a note, send its findings back, or end the review loop.
+- **Plans** are changed step by step before they start, and a failed step is tried again.
+  **Schedules** are opened, changed and followed.
+- **Search every task**, reread past conversations, see who works on which files in every project
+  and write to them, stop all agents and let them go on, and see where the tokens went.
+- A pull request always gets a branch of its own. The app's update offer and pull to refresh no
+  longer interrupt typing.
+- The Android app is 0.17.0: it can choose pictures. Install it from the phone's page.
 
 ### Catalina (until now Jarvis)
 - The voice assistant is called **Catalina**. She answers to "Catalina" and "Каталина", and
