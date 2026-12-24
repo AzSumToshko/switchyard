@@ -19,7 +19,7 @@ export interface MapView {
   /** The key of the only project shown; empty for all. */
   focus: string;
   range: MapRange;
-  /** 0 = fit the width by itself; anything else is a zoom the user chose. */
+  /** 0 = fit the window by itself, across and down; anything else is a zoom the user chose. */
   zoom: number;
   collapsed: ReadonlySet<string>;
   order: string[];
@@ -68,7 +68,8 @@ export const drawn = {
   /** The last request to show a card that was carried out. */
   revealed: 0,
   scale: undefined as number | undefined,
-  size: null as { natural: number; height: number } | null,
+  /** The size that fits the window, and what it was worked out for (fitScale in MapPage.tsx). */
+  fit: null as { key: string; scale: number } | null,
   /** How far the surface was scrolled when the page was left. */
   scroll: { left: 0, top: 0 },
   /** The follow-up being written in the panel, and for which card. */

@@ -21,11 +21,13 @@ let cleanupTimer: ReturnType<typeof setTimeout> | undefined;
 /** Shows the last look at once and keeps asking while a new one is under way: looking takes a while on a busy machine. */
 function loadCleanup(fresh = false): void {
   clearTimeout(cleanupTimer);
+  // A new look was asked for: the button says so at once, and cannot be pressed again until it is over.
+  if (fresh) cleanup.set({ loading: true });
   bridge.get<LeftoversAnswer>(`/leftovers${fresh ? "?fresh=1" : ""}`).then((data) => {
     cleanup.set({ data, readAt: Date.now(), error: "", loading: data.scanning });
     if (data.scanning && app.get().view === "cleanup") cleanupTimer = setTimeout(() => loadCleanup(), 2000);
   }).catch((err) => {
-    cleanup.set({ error: String(err.message ?? err) });
+    cleanup.set({ error: String(err.message ?? err), loading: false });
   });
 }
 
@@ -65,6 +67,8 @@ export function CleanupPage() {
   useEffect(() => loadCleanup(), []);
 
   const looked = data?.scannedAt ? data : null;
+  // A look is under way: one that was asked for, or the first one, which the page waits for.
+  const looking = loading || (!looked && !error);
   const count = looked ? looked.copies.length + looked.servers.length : 0;
   const byRepo = new Map<string, LeftoverCopy[]>();
   for (const copy of looked?.copies ?? []) byRepo.set(copy.repo, [...(byRepo.get(copy.repo) ?? []), copy]);
@@ -75,7 +79,7 @@ export function CleanupPage() {
         <h1>Cleanup</h1>
         <span className="faint" id="cleanup-count">{looked ? `${count ? `${count} ${count === 1 ? "thing" : "things"} left behind · ` : ""}${loading ? "looking again…" : `looked ${formatAgo(looked.scannedAt, now)}`}` : ""}</span>
         <span className="grow" />
-        <button onClick={() => loadCleanup(true)}><Icon name="refresh" size={14} />Look again</button>
+        <button disabled={looking} onClick={() => loadCleanup(true)}>{looking ? <span className="spinner" /> : <Icon name="refresh" size={14} />}{looking ? "Looking…" : "Look again"}</button>
       </header>
       <div className="page-body padded" ref={body}>
         <div className="narrow" id="cleanup-body">

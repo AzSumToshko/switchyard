@@ -82,7 +82,7 @@ function ScheduleRow({ schedule, schedules }: { schedule: Schedule; schedules: S
   // The switch shows what was just chosen while it is being saved; the row itself follows the next reading.
   const [chosen, setChosen] = useState<boolean | null>(null);
   return (
-    <div className={`set-row${schedule.enabled ? "" : " is-stale"}`}>
+    <div className={`set-row schedule-row${schedule.enabled ? "" : " is-paused"}`}>
       <Toggle checked={chosen ?? schedule.enabled} onChange={(value) => { setChosen(value); void save(schedules.map((s) => (s.id === schedule.id ? { ...s, enabled: value } : s))); }} label={`Enable ${schedule.name}`} />
       <div className="text">
         <h2 className="truncate">{schedule.name}</h2>
@@ -96,7 +96,7 @@ function ScheduleRow({ schedule, schedules }: { schedule: Schedule; schedules: S
       </div>
       <button className="small" onClick={() => void attempt(() => bridge.post<{ id?: string }>(`/schedules/${schedule.id}/run`), "Started").then((task) => { if (task?.id) navigate(`task:${task.id}`); })}><Icon name="play" size={14} />Run now</button>
       <button className="small" onClick={() => openSchedule(schedule, schedules)}>Edit</button>
-      <IconButton icon="x" label="Delete this schedule" onClick={() => confirmAction("Delete this schedule?", `"${schedule.name}" will no longer run. Tasks it already started stay in the list.`, "Delete", () => save(schedules.filter((s) => s.id !== schedule.id), "Schedule deleted"))} />
+      <IconButton icon="trash" label="Delete this schedule" className="quiet danger" onClick={() => confirmAction("Delete this schedule?", `"${schedule.name}" will no longer run. Tasks it already started stay in the list.`, "Delete", () => save(schedules.filter((s) => s.id !== schedule.id), "Schedule deleted"))} />
     </div>
   );
 }

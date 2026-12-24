@@ -1,6 +1,6 @@
 // Map: every project with the agents on it and who started whom.
 import { useEffect, type ReactNode } from "react";
-import { cap } from "../lib/format";
+import { cap, level } from "../lib/format";
 import { saved } from "../lib/storage";
 import { api, type DigestSession, type LiveAgent, type Made, type PhoneState, type PhoneTask, type Plan, type PlanStep, type Schedule } from "./api";
 import { Glyph, ICONS, join, useHold, Who } from "./parts";
@@ -240,7 +240,7 @@ export function MapView({ s }: { s: Ui }) {
         const worst = [...u.windows].sort((a, b) => b.used - a.used)[0]!;
         const soon = limitSoon(state, u.provider);
         const used = Math.round(worst.used * 100);
-        return <div key={u.provider} className="limit"><Who id={u.provider} /><div className="grow"><div className={"bar" + (used >= 90 ? " bad" : used >= 70 ? " warn" : "")}><i style={{ width: Math.min(100, used) + "%" }} /></div></div><span className={soon ? "warn" : ""}>{soon ? span(soon) + " left" : used + "%"}</span></div>;
+        return <div key={u.provider} className="limit"><Who id={u.provider} /><div className="grow"><div className={"bar " + level(worst.used)}><i style={{ width: Math.min(100, used) + "%" }} /></div></div><span className={soon ? "warn" : ""}>{soon ? span(soon) + " left" : used + "%"}</span></div>;
       })}</div> : null}
       <div className="chips seg" role="group" aria-label="What the map shows">
         {chip("All", !only, () => ui.set({ mapOnly: "" }))}

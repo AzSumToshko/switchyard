@@ -2,9 +2,10 @@
 import { useEffect, useRef, useState, type MouseEvent } from "react";
 import { AgentMark, ElapsedLabel, Meter, StatusIcon } from "../../components/basics";
 import { Icon } from "../../components/icons";
-import { attempt, OverlayHost } from "../../components/overlay";
+import { attempt, openMenu, OverlayHost } from "../../components/overlay";
 import { bridge } from "../../lib/bridge";
 import { agentName, baseName, ESTIMATE_NOTE, formatAgo, formatSpan, isActive, pace, percent, taskModel, usageLive } from "../../lib/format";
+import { pressKey } from "../../lib/keys";
 import { saved } from "../../lib/storage";
 import { useNow } from "../../lib/store";
 import type { DaemonState, LiveAgent, TaskRow, UsageSnapshot } from "../../lib/types";
@@ -52,39 +53,75 @@ function Limits({ usage }: { usage: UsageSnapshot[] }) {
   );
 }
 
-function decide(task: TaskRow, allow: boolean) {
-  const pending = task.pendingPermission;
-  if (!pending) return;
-  const wanted = allow ? ["allow_once", "allow_always"] : ["reject_once", "reject_always"];
-  const option = pending.options.find((o) => wanted.includes(o.kind));
-  void attempt(() => bridge.post(`/tasks/${task.id}/permission`, { optionId: option?.optionId ?? null, askId: pending.id }));
-}
+type Pending = NonNullable<TaskRow["pendingPermission"]>;
+type Answer = Pending["options"][number];
+
+/**
+ * The order the answers are offered in: the ones that hold for this once before the ones that
+ * last, so "Always allow" is never the nearest button, and an answer of a kind this version does
+ * not know comes last.
+ */
+const ANSWER_ORDER = ["allow_once", "reject_once", "reject_always", "allow_always"];
+const answerRank = (kind: string): number => { const at = ANSWER_ORDER.indexOf(kind); return at < 0 ? ANSWER_ORDER.length : at; };
+/** How many answers get a button of their own; the rest are under More. */
+const ANSWERS_SHOWN = 3;
+/** The same looks as in the main window: the one-time yes stands out, a no is red. */
+const answerLook = (kind: string): string => (kind === "allow_once" ? "primary" : kind.startsWith("allow") ? "" : "danger");
+
+/** Sends the answer that was pressed, by its own id: nothing is picked by its place in the list. */
+const answer = (task: TaskRow, pending: Pending, option: Answer) =>
+  void attempt(() => bridge.post(`/tasks/${task.id}/permission`, { optionId: option.optionId, askId: pending.id }));
 
 /** For a button inside a row: the press is the button's alone, the row does not open. */
-const stopClick = (run: () => void) => (event: MouseEvent) => {
+const stopClick = <E extends HTMLElement>(run: (event: MouseEvent<E>) => void) => (event: MouseEvent<E>) => {
   event.stopPropagation();
-  run();
+  run(event);
 };
+
+/**
+ * What an agent asks permission for, with every answer it offered in its own words ("Allow once",
+ * "Always allow", "Deny"), as the main window shows them.
+ */
+function Answers({ task, pending }: { task: TaskRow; pending: Pending }) {
+  const options = [...pending.options].sort((a, b) => answerRank(a.kind) - answerRank(b.kind));
+  const shown = options.length > ANSWERS_SHOWN ? options.slice(0, ANSWERS_SHOWN - 1) : options;
+  const rest = options.slice(shown.length);
+  return (
+    <div className="pop-answers">
+      {shown.map((option) => <button key={option.optionId} className={`small ${answerLook(option.kind)}`} onClick={stopClick(() => answer(task, pending, option))}>{option.name}</button>)}
+      {rest.length ? (
+        <button className="small" aria-haspopup="menu" title="The other answers it offered" onClick={stopClick<HTMLButtonElement>((event) => openMenu(event.currentTarget, rest.map((option) => ({ label: option.name, danger: !option.kind.startsWith("allow"), run: () => answer(task, pending, option) })), { start: true }))}>
+          More<Icon name="chevronDown" size={12} />
+        </button>
+      ) : null}
+      {/* It offered no answers of its own: the main window shows the request in full. */}
+      {options.length ? null : <button className="small" onClick={stopClick(() => openMain(`task:${task.id}`))}>See the request</button>}
+    </div>
+  );
+}
 
 function PopTask({ task }: { task: TaskRow }) {
   // "5m ago" goes stale without a redraw when the minute turns.
   useNow(60_000);
   const pending = task.pendingPermission;
+  const open = () => openMain(`task:${task.id}`);
   return (
-    <div className="pop-task" onClick={() => openMain(`task:${task.id}`)}>
+    <div className={`pop-task ${pending ? "asking" : ""}`} role="button" tabIndex={0} onClick={open} onKeyDown={pressKey(open)}>
       <StatusIcon status={task.status} />
       <div className="lines">
         <div className="title truncate">{task.title}</div>
         <div className="sub">
           {pending
-            ? <span className="truncate">{`Asks to: ${pending.title}`}</span>
+            ? <span className="truncate" title={pending.title}>{`${agentName(task.agent)} asks to: ${pending.title}`}</span>
             : <><AgentMark id={task.agent} size={13} /><span className="truncate">{[agentName(task.agent), taskModel(task)].filter(Boolean).join(" · ")}</span></>}
         </div>
+        {/* What exactly it wants to do: the command, the file, the address. */}
+        {pending?.detail && pending.detail !== pending.title ? <div className="pop-detail mono truncate" title={pending.detail}>{pending.detail}</div> : null}
+        {pending ? <Answers task={task} pending={pending} /> : null}
       </div>
-      {pending
-        ? <><button className="small primary" onClick={stopClick(() => decide(task, true))}>Allow</button><button className="small danger" onClick={stopClick(() => decide(task, false))}>Deny</button></>
+      {pending ? null
         : isActive(task)
-          ? <><span className="when"><ElapsedLabel task={task} /></span><button className="quiet icon-button" title="Stop this task" onClick={stopClick(() => void attempt(() => bridge.post(`/tasks/${task.id}/cancel`), "Stopping the task"))}><Icon name="stop" size={14} /></button></>
+          ? <><span className="when"><ElapsedLabel task={task} /></span><button className="quiet icon-button" title="Stop this task" aria-label="Stop this task" onClick={stopClick(() => void attempt(() => bridge.post(`/tasks/${task.id}/cancel`), "Stopping the task"))}><Icon name="stop" size={14} /></button></>
           : <span className="when">{formatAgo(task.endedAt ?? task.createdAt)}</span>}
     </div>
   );
@@ -93,7 +130,7 @@ function PopTask({ task }: { task: TaskRow }) {
 /** An agent Switchyard did not start: shown so it is not forgotten, opened on the map. */
 function OutsideRow({ agent }: { agent: LiveAgent }) {
   return (
-    <div className="pop-task" onClick={() => openMain("map")} title={`${agent.title}\n${agent.activity ?? ""}`}>
+    <div className="pop-task" role="button" tabIndex={0} onClick={() => openMain("map")} onKeyDown={pressKey(() => openMain("map"))} title={`${agent.title}\n${agent.activity ?? ""}`}>
       <span className="status"><span className="spinner" /></span>
       <div className="lines">
         <div className="title truncate">{agent.title}</div>
@@ -104,12 +141,18 @@ function OutsideRow({ agent }: { agent: LiveAgent }) {
   );
 }
 
-/** What the lists are drawn from: who works outside Switchyard, the tasks under way, and the last few that ended. */
+/**
+ * What the lists are drawn from: the tasks that wait for an answer, who works outside Switchyard,
+ * the other tasks under way, and the last few that ended. The ones that wait come first: the
+ * window is small, and they are what it was opened for.
+ */
 function sorted(latest: DaemonState) {
   const outside = (latest.live ?? []).filter((agent) => !agent.taskId && agent.state === "working");
   const active = latest.tasks.filter(isActive).sort((a, b) => b.createdAt - a.createdAt);
+  const asking = active.filter((task) => task.pendingPermission);
+  const running = active.filter((task) => !task.pendingPermission);
   const recent = latest.tasks.filter((t) => !isActive(t)).sort((a, b) => (b.endedAt ?? 0) - (a.endedAt ?? 0)).slice(0, active.length ? 3 : 5);
-  return { outside, active, recent };
+  return { outside, active, asking, running, recent };
 }
 
 export function Popup() {
@@ -129,7 +172,7 @@ export function Popup() {
     return () => document.removeEventListener("keydown", onKey);
   }, []);
 
-  const { outside, active, recent } = latest ? sorted(latest) : { outside: [], active: [], recent: [] };
+  const { outside, active, asking, running, recent } = latest ? sorted(latest) : { outside: [], active: [], asking: [], running: [], recent: [] };
   const waiting = active.filter((t) => t.status === "needs_approval").length;
   const summary = offline ? "Not connected" : !latest ? "" : waiting ? `${waiting} waiting for you` : active.length + outside.length ? `${active.length + outside.length} working` : "Idle";
   const nothing = Boolean(latest) && !active.length && !recent.length && !outside.length;
@@ -179,7 +222,8 @@ export function Popup() {
         <div className="pop-list" id="tasks" style={nothing ? { display: "flex" } : undefined}>
           {offline ? <div className="pop-label">Switchyard is not answering. It restarts by itself; open the main window to check.</div> : (
             <>
-              {active.length ? <><div className="pop-label">Running</div>{active.map((task) => <PopTask key={task.id} task={task} />)}</> : null}
+              {asking.length ? <><div className="pop-label">Waiting for you</div>{asking.map((task) => <PopTask key={task.id} task={task} />)}</> : null}
+              {running.length ? <><div className="pop-label">Running</div>{running.map((task) => <PopTask key={task.id} task={task} />)}</> : null}
               {outside.length ? <><div className="pop-label">Working outside Switchyard</div>{outside.slice(0, 6).map((item) => <OutsideRow key={item.id} agent={item} />)}</> : null}
               {recent.length ? <><div className="pop-label">Recent</div>{recent.map((task) => <PopTask key={task.id} task={task} />)}</> : null}
               {nothing ? <div className="empty"><p>Nothing has been delegated yet.</p></div> : null}

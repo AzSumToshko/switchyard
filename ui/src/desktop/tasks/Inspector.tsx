@@ -1,7 +1,7 @@
 // The panel beside the task list that shows one task: what it is doing, a permission it asks for,
 // its isolated copy, its tabs, and the box that replies to its agent.
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { AgentLabel, ElapsedLabel, IconButton, Skeleton, StatusIcon } from "../../components/basics";
+import { AgentLabel, ElapsedLabel, IconButton, Skeleton, StatusIcon, Tabs, type TabItem } from "../../components/basics";
 import { Icon } from "../../components/icons";
 import { attempt, confirmAction } from "../../components/overlay";
 import { bridge } from "../../lib/bridge";
@@ -75,7 +75,10 @@ function Frame({ task }: { task: AnyTask }) {
   };
 
   const changeCount = detail?.changes?.length ?? task.filesChanged.length;
-  const tabs: ([InspectorTab, string, number?] | null)[] = [active ? null : ["report", "Report"], ["activity", "Activity"], ["changes", "Changes", changeCount], pictures ? ["preview", "Pictures", task.images?.length] : null, ["details", "Details"], ["prompt", "Prompt"]];
+  const tabs: TabItem<InspectorTab>[] = [
+    ...(active ? [] : [{ id: "report" as const, label: "Report" }]), { id: "activity", label: "Activity" }, { id: "changes", label: "Changes", count: changeCount },
+    ...(pictures ? [{ id: "preview" as const, label: "Pictures", count: task.images?.length }] : []), { id: "details", label: "Details" }, { id: "prompt", label: "Prompt" },
+  ];
 
   return (
     <>
@@ -83,13 +86,7 @@ function Frame({ task }: { task: AnyTask }) {
       <Stats task={task} />
       <div id="insp-approval"><Approval task={task} /></div>
       <div className="notices"><div id="insp-isolated"><Isolated task={task} /></div><div id="insp-banners"><TaskBanners task={task} /></div></div>
-      <div className="insp-tabs">
-        <div className="tabs" id="insp-tabs" role="tablist">
-          {tabs.map((item) => item && (
-            <button key={item[0]} className={tab === item[0] ? "on" : ""} role="tab" aria-selected={tab === item[0]} onClick={() => app.set({ tab: item[0] })}>{item[1]}{item[2] ? <span className="count">{item[2]}</span> : null}</button>
-          ))}
-        </div>
-      </div>
+      <div className="insp-tabs"><Tabs variant="navigation" id="insp-tabs" label="Parts of this task" items={tabs} value={tab} onChange={(next) => app.set({ tab: next })} /></div>
       <div className="insp-body" id="insp-body" role="tabpanel" ref={body} onScroll={onScroll}>
         {tab === "activity" ? (detail ? <Activity task={detail} opened={opened} toggle={toggle} /> : <Skeleton widths={[70, 90, 55]} className="padding-0" />)
           : tab === "details" ? <Details task={task} />
@@ -236,7 +233,7 @@ function Composer({ task }: { task: AnyTask }) {
             {paused ? <button className="primary small" onClick={() => void steer("unpause", "Resumed")}><Icon name="play" size={14} />Resume</button>
               : <button className="small" title="Stops after the step it is on and keeps the session" onClick={() => void steer("pause", "Paused")}><Icon name="pause" size={14} />Pause</button>}
             <button className="danger small" onClick={() => void attempt(() => bridge.post(`/tasks/${task.id}/cancel`), "Stopping the task")}><Icon name="stop" size={14} />Stop</button>
-            {busy || paused ? <IconButton icon="bolt" label="Kill now: ends it and everything it started at once" className="danger" onClick={() => confirmAction("Kill this task now?", KILL_TEXT, "Kill", () => steer("kill", "Killed"))} /> : null}
+            {busy || paused ? <button className="danger small" title="Ends it and everything it started at once, mid-step. For when Stop does not work." onClick={() => confirmAction("Kill this task now?", KILL_TEXT, "Kill", () => steer("kill", "Killed"))}><Icon name="xCircle" size={14} />Kill</button> : null}
           </>
         ) : null}
       </div>

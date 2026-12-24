@@ -2,7 +2,7 @@
 // Each keeps its element from one redraw to the next (React keys them by the card's id), so a
 // card slides to a new place instead of jumping, and one under the pointer or with a pressed
 // button is not replaced by the refresh that comes every second.
-import { useCallback, useRef, useState, type MouseEvent, type RefObject } from "react";
+import { useCallback, useRef, useState, type KeyboardEvent, type MouseEvent, type RefObject } from "react";
 import { AgentMark } from "../../components/basics";
 import { Icon } from "../../components/icons";
 import { openMenu } from "../../components/overlay";
@@ -36,19 +36,42 @@ export function SinceClock({ since, now }: { since: number; now: number }) {
   return <span className={`map-time num ${at - since > MAP_WAIT_LONG_MS ? "warn" : ""}`} data-since={String(since)}>{formatDuration(at - since)}</span>;
 }
 
-/** The few buttons that appear on a card when the pointer or the keyboard is on it. */
-export function QuickBar({ actions, anchor }: { actions: MapActionEntry[]; anchor: RefObject<HTMLElement | null> }) {
+/** A press on a button of a card is that button's alone: the card under it is neither selected nor opened. */
+const own = { onDoubleClick: (event: MouseEvent) => event.stopPropagation() };
+const alone = <E extends HTMLElement>(run: (event: MouseEvent<E>) => void) => (event: MouseEvent<E>) => { event.stopPropagation(); run(event); };
+
+/**
+ * A card answers the keyboard as it answers the mouse: Enter and Space do what a click does, and
+ * Enter on a card that is already selected does what a double click does. Keys pressed on one of
+ * the card's own buttons are that button's.
+ */
+const cardKeys = (click: (event: KeyboardEvent<HTMLElement>) => void, again?: (() => void) | null) => (event: KeyboardEvent<HTMLElement>) => {
+  if (event.target !== event.currentTarget || (event.key !== "Enter" && event.key !== " ")) return;
+  event.preventDefault();
+  if (event.key === "Enter" && again) again();
+  else click(event);
+};
+
+/**
+ * A card's buttons. More is always there and opens everything that can be done with the card, the
+ * same list a right click opens; the few most useful actions come out beside it when the pointer
+ * or the keyboard is on the card, and Tab goes through them.
+ */
+export function QuickBar({ actions }: { actions: MapActionEntry[] }) {
   const quick = actions.filter((action): action is MapAction => action !== "-" && Boolean(action.quick) && !action.disabled).slice(0, 3);
-  const stop = (run: () => void) => (event: MouseEvent) => { event.stopPropagation(); run(); };
   return (
-    <div className="map-quick">
-      {quick.map((action, index) => (
-        <button key={index} className={`icon-button ${action.primary ? "primary" : action.danger ? "danger" : ""}`} title={action.hint ? `${action.label}\n${action.hint}` : action.label} aria-label={action.label} tabIndex={-1} onClick={stop(action.run)}>
-          <Icon name={action.icon ?? ""} size={14} />
-        </button>
-      ))}
-      <button className="icon-button" title="More" aria-label="More actions" tabIndex={-1} onClick={stop(() => { if (anchor.current) openMenu(anchor.current, actions); })}><Icon name="more" size={14} /></button>
-    </div>
+    <>
+      {quick.length ? (
+        <div className="map-quick">
+          {quick.map((action, index) => (
+            <button key={index} className={`icon-button ${action.primary ? "primary" : action.danger ? "danger" : ""}`} title={action.hint ? `${action.label}\n${action.hint}` : action.label} aria-label={action.label} onClick={alone(action.run)} {...own}>
+              <Icon name={action.icon ?? ""} size={14} />
+            </button>
+          ))}
+        </div>
+      ) : null}
+      <button className="icon-button quiet map-more-button" title="More actions" aria-label="More actions" aria-haspopup="menu" onClick={alone<HTMLButtonElement>((event) => openMenu(event.currentTarget, actions))} {...own}><Icon name="more" size={14} /></button>
+    </>
   );
 }
 
@@ -68,14 +91,14 @@ export function HubCard({ project, x, y, collapsed }: { project: ShownProject; x
       className={`map-hub ${waiting ? "needs" : ""} ${collapsed ? "collapsed" : ""} ${card.enter}`}
       style={{ left: `${x - HUB_W / 2}px`, top: `${y - HUB_H / 2}px`, width: `${HUB_W}px`, height: `${HUB_H}px` }}
       title={`${project.path}\nClick for what can be done here`}
-      onClick={menu} onContextMenu={(event) => { event.preventDefault(); menu(event); }}>
+      onClick={menu} onKeyDown={cardKeys((event) => openMenu(event.currentTarget, projectActions(project)))} onContextMenu={(event) => { event.preventDefault(); menu(event); }}>
       <Icon name={collapsed ? "chevronRight" : "folder"} />
       <div className="truncate">
         <b className="truncate">{project.name}</b>
         <span className="truncate">{[working ? `${working} working` : `${agents.length} ${agents.length === 1 ? "agent" : "agents"}`, waiting ? `${waiting} ${waiting === 1 ? "needs" : "need"} you` : "", collapsed ? "hidden" : ""].filter(Boolean).join(" · ")}</span>
         {todayText ? <span className="truncate map-today" title="Today in this project: tasks that ended, commits, tokens used">{`Today ${todayText}`}</span> : null}
       </div>
-      <QuickBar actions={actions} anchor={card.el} />
+      <QuickBar actions={actions} />
     </div>
   );
 }
@@ -97,11 +120,12 @@ export function WaitCard({ node, x, y, now, selected }: { node: MapNode & { wait
       // A command an agent waits on is shown with its agent: clicking it selects the agent, whose panel lists it in full.
       onClick={() => selectOnMap(owner.id)}
       onDoubleClick={() => { if (task) navigate(`task:${task.id}`); }}
+      onKeyDown={cardKeys(() => selectOnMap(owner.id), task && owner.id === selected ? () => navigate(`task:${task.id}`) : null)}
       onContextMenu={(event) => { event.preventDefault(); openMenu(event.currentTarget, waitActions(node)); }}>
       <span className="map-glyph"><Icon name={kind.icon} size={14} /></span>
       <span className="map-wait-label truncate">{wait.label}</span>
       <SinceClock since={wait.since} now={now} />
-      <QuickBar actions={actions} anchor={card.el} />
+      <QuickBar actions={actions} />
     </div>
   );
 }
@@ -127,10 +151,11 @@ export function NodeCard({ node, x, y, now, selected, soon }: { node: MapNode; x
         node.watched ? "You will be told when it stops" : ""].filter(Boolean).join("\n")}
       onClick={() => selectOnMap(node.id)}
       onDoubleClick={() => { if (task) navigate(`task:${task.id}`); }}
+      onKeyDown={cardKeys(() => selectOnMap(node.id), task && node.id === selected ? () => navigate(`task:${task.id}`) : null)}
       onContextMenu={(event) => { event.preventDefault(); openMenu(event.currentTarget, nodeActions(node)); }}>
       {node.provider ? <AgentMark id={node.provider} size={18} /> : <span className="map-glyph"><Icon name={node.schedule ? "calendar" : "tasks"} size={16} /></span>}
       <div className="map-text">
-        <div className="map-top"><span className="map-title truncate">{node.title}</span>{time ? <span className={`map-time num ${quiet ? "warn" : ""}`}>{time}</span> : null}</div>
+        <div className="map-top"><span className="map-title">{node.title}</span>{time ? <span className={`map-time num ${quiet ? "warn" : ""}`}>{time}</span> : null}</div>
         <div className="map-sub truncate">
           <span className={`status ${meta.tone}`}>{node.state === "working" ? <span className="spinner" /> : <i className={`map-dot ${node.state}`} />}</span>
           <span className="truncate map-doing">{node.clash ? "Same file as another" : node.detail ?? meta.label}</span>
@@ -142,7 +167,7 @@ export function NodeCard({ node, x, y, now, selected, soon }: { node: MapNode; x
           {node.watched ? <span className="map-chip"><Icon name="bell" size={12} /></span> : null}
         </div>
       </div>
-      <QuickBar actions={actions} anchor={card.el} />
+      <QuickBar actions={actions} />
     </div>
   );
 }

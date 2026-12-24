@@ -88,10 +88,13 @@ export function HistoryPage() {
       <header className="page-head">
         <h1>History</h1>
         <span className="faint" id="history-count">{count ? `${count}${count >= 100 ? "+" : ""} sessions` : ""}</span>
-        <span className="grow" />
+      </header>
+      {/* What narrows the list has a row of its own, as on the Tasks page; the header keeps the title and the count. */}
+      <div className="page-sub">
         <label className="row muted head-check" title="Sessions Switchyard started are in the task list, so they are hidden here by default.">
           <Toggle checked={delegated} onChange={(value) => { sessionsView.set({ delegated: value }); loadHistory(); }} label="Include delegated sessions" />Include delegated
         </label>
+        <span className="grow" />
         <select id="history-project" className="project-filter" aria-label="Project" value={project} onChange={(event) => { sessionsView.set({ project: event.target.value }); loadHistory(); }}>
           {result ? <><option value="">All projects</option>{result.projects.map((name) => <option key={name} value={name}>{name}</option>)}</> : null}
         </select>
@@ -106,13 +109,13 @@ export function HistoryPage() {
             // Down from the search box goes into the results.
             onKeyDown={(event) => { if (event.key === "ArrowDown") { event.preventDefault(); list.current?.querySelector<HTMLElement>(".hist-row[role=button]")?.focus(); } }} />
         </div>
-      </header>
+      </div>
       <div className="hist-row hist-head" id="history-head" hidden={!count}>
         <span className="hist-mark" /><span className="grow">Asked</span><span className="hist-meta c-project">Project</span>
         <span className="hist-meta c-num">Prompts</span><span className="hist-meta c-num">Tokens</span><span className="hist-meta c-when">Last active</span>
       </div>
       <div className="page-body" id="history-list" ref={list}>
-        {error && !result ? <ListState kind="error" title="The history could not be read" text={error} action={{ label: "Try again", icon: "refresh", run: loadHistory }} />
+        {error && !result ? <ListState kind="error" title="The history could not be read" text="Your sessions could not be loaded just now. Nothing is lost: they are read from the agents' own logs." details={error} action={{ label: "Try again", icon: "refresh", run: loadHistory }} />
           : !result ? <ListState kind="loading" text="Reading your session logs…" />
           : (
             <>

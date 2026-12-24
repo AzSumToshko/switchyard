@@ -14,12 +14,13 @@ export const MAP_DONE_MS = 10 * 60_000;
 export const MAP_QUIET_MS = 2 * 60_000;
 /** A limit that runs out within this long is mentioned on the cards of the agent it belongs to. */
 export const MAP_LIMIT_SOON_MS = 45 * 60_000;
-export const CARD_W = 248;
-export const CARD_H = 56;
-export const HUB_W = 216;
+/** An agent's card: wide and tall enough for a title of two lines above its line of state, and the More button beside them. */
+export const CARD_W = 272;
+export const CARD_H = 68;
+export const HUB_W = 248;
 export const HUB_H = 76;
 /** A command or check an agent waits on is drawn as a smaller card under it. */
-export const WAIT_W = 208;
+export const WAIT_W = 232;
 export const WAIT_H = 32;
 /** At most this many of an agent's waits are drawn; the panel lists them all. */
 export const MAP_WAITS_SHOWN = 4;

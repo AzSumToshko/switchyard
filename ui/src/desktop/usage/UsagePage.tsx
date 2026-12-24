@@ -139,7 +139,7 @@ export function UsagePage() {
         <section>
           <div className="section-head">
             <div className="grow"><h2>Subscription limits</h2><p>Read with each tool's own sign-in on this computer. You are notified when a limit passes 80% and 95%.</p></div>
-            <div className="legend"><span><i />Time passed in the window</span></div>
+            <div className="legend"><span><i className="tick-sample" />Time passed in the window</span></div>
           </div>
           <div className="stack">{usage.map((snapshot) => <Provider key={snapshot.provider} snapshot={snapshot} now={now} />)}</div>
         </section>
