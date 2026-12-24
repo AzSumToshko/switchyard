@@ -1,10 +1,12 @@
 // Every file of the open folders, for "go to file": typed letters in, the likeliest files out.
 // The list comes from git where there is a repository (so ignored files stay out, as in Zed),
-// and from walking the folder where there is none.
+// and from walking the folder where there is none, or where the folder is not trusted: git is
+// not started there (src/ide/gitrun.ts).
 import { readdirSync } from "node:fs";
 import { basename, join } from "node:path";
 import { EXCLUDED } from "./files";
 import { matchPaths } from "./fuzzy";
+import type { GitRunner } from "./gitrun";
 import { inGit } from "./workspace";
 
 const MAX_FILES = 150_000;
@@ -18,18 +20,6 @@ export interface FoundFile {
   /** Places in `path` where the typed letters matched. */
   positions: number[];
   score: number;
-}
-
-async function gitFiles(root: string): Promise<string[] | undefined> {
-  try {
-    // Tracked files and untracked ones that are not ignored. -z: names as they are, whatever characters they hold.
-    const child = Bun.spawn(["git", "-C", root, "ls-files", "-z", "--cached", "--others", "--exclude-standard"], { stdout: "pipe", stderr: "ignore", stdin: "ignore", windowsHide: true });
-    const out = await new Response(child.stdout).text();
-    if ((await child.exited) !== 0) return undefined;
-    return out.split("\0").filter(Boolean).slice(0, MAX_FILES);
-  } catch {
-    return undefined;
-  }
 }
 
 function walk(root: string): string[] {
@@ -58,13 +48,28 @@ export class Finder {
   private lists = new Map<string, { files: string[]; at: number; stale: boolean; loading?: Promise<string[]> }>();
   private timers = new Map<string, ReturnType<typeof setTimeout>>();
 
+  /** `git` lists a repository's files; without it, and in a folder that is not trusted, the folder is walked. */
+  constructor(private readonly git?: GitRunner) {}
+
+  /** The files git knows in an open folder; undefined when git may not be started there, is missing, or fails. */
+  private async gitFiles(root: string): Promise<string[] | undefined> {
+    if (!this.git?.allowed(root)) return undefined;
+    try {
+      // Tracked files and untracked ones that are not ignored. -z: names as they are, whatever characters they hold.
+      const ran = await this.git.run(root, root, ["ls-files", "-z", "--cached", "--others", "--exclude-standard"]);
+      return ran.ok ? ran.out.split("\0").filter(Boolean).slice(0, MAX_FILES) : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
   /** The files of a root. Read again when something in the root changed, at most every two seconds. */
   async files(root: string): Promise<string[]> {
     const known = this.lists.get(root);
     if (known && (!known.stale || Date.now() - known.at < 2000)) return known.files;
     if (known?.loading) return known.files.length ? known.files : known.loading;
     const loading = (async () => {
-      const files = (inGit(root) ? await gitFiles(root) : undefined) ?? walk(root);
+      const files = (inGit(root) ? await this.gitFiles(root) : undefined) ?? walk(root);
       this.lists.set(root, { files, at: Date.now(), stale: false });
       return files;
     })();

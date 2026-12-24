@@ -4,14 +4,19 @@
 // commits that touched a file, what one commit changed, a file as it was at a commit, and the
 // stashes.
 //
-// Every command is an argument list with "--" before paths, never a shell line. The daemon turns
-// off core.fsmonitor for every git it starts (src/daemon.ts), so a repository cannot name a
-// program for these commands to run.
+// Every command is an argument list with "--" before paths, never a shell line.
+//
+// Git obeys the repository's own config and hooks, which can name programs for it to start. So
+// git is started only for an open folder that is trusted, and only through GitRunner
+// (src/ide/gitrun.ts), which refuses with 423 before any process starts. Every method here first
+// names the open folder it works for (`open`, `repo`), and nothing here can start git without
+// one. In a trusted folder the repository's hooks and filters run as they do in a terminal.
 import { existsSync, readFileSync, rmSync, statSync } from "node:fs";
 import { dirname, join, relative, sep } from "node:path";
 import { canonical } from "../gitops";
 import { MAX_DIFF, type PendingChange } from "./commitmessage";
 import { MAX_TEXT_BYTES } from "./files";
+import type { GitRunner, Ran, RunOptions } from "./gitrun";
 import { IdeError, within, type Workspace } from "./workspace";
 
 export interface GitFile {
@@ -37,6 +42,13 @@ export interface GitStatus {
   ahead: number;
   behind: number;
   files: GitFile[];
+}
+
+/** The answer of GET /ide/branch: the branch as .git/HEAD names it, or null when that file does not say (or is not the folder's own). */
+export interface GitHead {
+  branch: string | null;
+  /** True when HEAD is on a commit and not on a branch; `branch` is then the start of the commit's hash. */
+  detached: boolean;
 }
 
 /** Who last changed the lines of a file. */
@@ -109,56 +121,48 @@ const MAX_COMMIT_FILES = 300;
 const MAX_MESSAGE_CHARS = 20_000;
 const MAX_STASHES = 200;
 
-interface Ran { ok: boolean; out: string; err: string }
-
-async function git(cwd: string, args: string[], options: { env?: Record<string, string>; input?: string; timeoutMs?: number } = {}): Promise<Ran> {
-  try {
-    const child = Bun.spawn(["git", "-C", cwd, ...args], {
-      timeout: options.timeoutMs,
-      stdout: "pipe", stderr: "pipe", stdin: options.input === undefined ? "ignore" : "pipe", windowsHide: true,
-      // Never a prompt in a window nobody sees: a command that needs a password fails and says so.
-      // Nor a write nobody asked for: reading the status may not refresh the index file, which the watcher would
-      // report as a change in git and the interface would answer by reading the status again.
-      env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never", GIT_OPTIONAL_LOCKS: "0", ...options.env },
-    });
-    if (options.input !== undefined && child.stdin) {
-      child.stdin.write(options.input);
-      await child.stdin.end();
-    }
-    const [out, err, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
-    return { ok: code === 0, out, err: err.trim() };
-  } catch (err) {
-    return { ok: false, out: "", err: (err as Error).message };
-  }
-}
-
-/** A file as git stores it, byte for byte; null when git has none under that name. */
-async function blob(cwd: string, spec: string): Promise<Uint8Array | null> {
-  try {
-    const child = Bun.spawn(["git", "-C", cwd, "cat-file", "blob", spec], { stdout: "pipe", stderr: "ignore", stdin: "ignore", windowsHide: true, env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" } });
-    const [bytes, code] = await Promise.all([new Response(child.stdout).arrayBuffer(), child.exited]);
-    return code === 0 ? new Uint8Array(bytes) : null;
-  } catch {
-    return null;
-  }
-}
-
-async function must(cwd: string, args: string[], what: string): Promise<string> {
-  const ran = await git(cwd, args);
-  if (!ran.ok) throw new IdeError(`${what}: ${ran.err || ran.out.trim() || "git failed"}`);
-  return ran.out;
-}
+/**
+ * Where git runs for one request. `root` is the open folder the request is for: its trust decides
+ * whether git starts at all (GitRunner). `top` is the folder git is started in: the top of the
+ * repository, which lies above `root` when a subfolder of a repository is what is open.
+ */
+interface Place { root: string; top: string }
 
 export class Git {
-  constructor(private readonly workspace: Workspace) {}
+  constructor(private readonly workspace: Workspace, private readonly runner: GitRunner) {}
 
-  /** The repository a folder of the workspace is in. */
-  private async repo(given: unknown): Promise<string> {
-    const { path } = this.workspace.resolve(given);
+  private git(at: Place, args: string[], options: RunOptions = {}): Promise<Ran> {
+    return this.runner.run(at.root, at.top, args, options);
+  }
+
+  /** A file as git stores it, byte for byte; null when git has none under that name. */
+  private blob(at: Place, spec: string): Promise<Uint8Array | null> {
+    return this.runner.bytes(at.root, at.top, ["cat-file", "blob", spec]);
+  }
+
+  private async must(at: Place, args: string[], what: string): Promise<string> {
+    const ran = await this.git(at, args);
+    if (!ran.ok) throw new IdeError(`${what}: ${ran.err || ran.out.trim() || "git failed"}`);
+    return ran.out;
+  }
+
+  /**
+   * A path from the interface as a file inside an open folder whose git may be used. Refused
+   * (423) when that folder is not trusted, before anything else about the request is looked at.
+   */
+  private open(given: unknown): { root: string; path: string } {
+    const { root, path } = this.workspace.resolve(given);
+    this.runner.require(root);
+    return { root, path };
+  }
+
+  /** The repository a file or folder of the workspace is in. */
+  private async repo(given: unknown): Promise<Place> {
+    const { root, path } = this.open(given);
     const folder = existsSync(path) && statSync(path).isDirectory() ? path : join(path, "..");
-    const top = await git(folder, ["rev-parse", "--show-toplevel"]);
+    const top = await this.runner.run(root, folder, ["rev-parse", "--show-toplevel"]);
     if (!top.ok) throw new IdeError("This folder is not in a git repository.", 404);
-    return canonical(top.out.trim());
+    return { root, top: canonical(top.out.trim()) };
   }
 
   /** Paths from the interface as paths inside `repo`. Each must lie in the repository and in an open folder. */
@@ -171,6 +175,34 @@ export class Git {
     });
   }
 
+  /**
+   * The branch an open folder is on, read from its .git/HEAD as a plain file. No git is started,
+   * so this answers for a folder that is not trusted too, where the status bar would otherwise
+   * say nothing. Only a .git folder that is the open folder's own is read, through the same check
+   * as every other file: a .git file that points elsewhere (a worktree, a submodule), a link that
+   * leads out of the folder, and a repository that begins above the folder are not followed, and
+   * the answer is then no branch. With HEAD on a commit and not on a branch, the start of its hash.
+   */
+  head(given: unknown): GitHead {
+    const root = this.workspace.root(given);
+    const none: GitHead = { branch: null, detached: false };
+    const same = (a: string, b: string) => within(a, b) && within(b, a);
+    try {
+      const dir = this.workspace.resolve(join(root, ".git"));
+      if (dir.root !== root || !same(dir.path, join(root, ".git")) || !statSync(dir.path).isDirectory()) return none;
+      const file = this.workspace.resolve(join(dir.path, "HEAD"));
+      if (file.root !== root || !same(file.path, join(dir.path, "HEAD"))) return none;
+      const stat = statSync(file.path);
+      if (!stat.isFile() || stat.size > 1024) return none;
+      const text = readFileSync(file.path, "utf8").trim();
+      const ref = /^ref: refs\/heads\/([^\s\x00-\x1f\x7f]{1,200})$/.exec(text);
+      if (ref) return { branch: ref[1]!, detached: false };
+      return /^[0-9a-f]{40,64}$/.test(text) ? { branch: text.slice(0, 7), detached: true } : none;
+    } catch {
+      return none;
+    }
+  }
+
   async status(root: unknown): Promise<GitStatus> {
     return this.statusOf(await this.repo(root));
   }
@@ -180,8 +212,9 @@ export class Git {
    * with this and not with `status`: the top of a repository is itself outside the open folders
    * when one of its subfolders is what is open, and `status` would refuse it.
    */
-  private async statusOf(repo: string): Promise<GitStatus> {
-    const out = await must(repo, ["status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all"], "Could not read the changes");
+  private async statusOf(at: Place): Promise<GitStatus> {
+    const repo = at.top;
+    const out = await this.must(at, ["status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all"], "Could not read the changes");
     const status: GitStatus = { repo, branch: "", detached: false, ahead: 0, behind: 0, files: [] };
     const parts = out.split("\0");
     for (let i = 0; i < parts.length; i++) {
@@ -214,13 +247,14 @@ export class Git {
    * editor. A side that does not exist (a new file, a deleted one) is null.
    */
   async versions(given: unknown): Promise<{ repo: string; path: string; head: string | null; index: string | null }> {
-    const { path } = this.workspace.resolve(given);
-    const repo = await this.repo(path);
+    const { path } = this.open(given);
+    const at = await this.repo(path);
+    const repo = at.top;
     const rel = relative(repo, path).split(sep).join("/");
     const show = async (spec: string): Promise<string | null> => {
-      const size = await git(repo, ["cat-file", "-s", spec]);
+      const size = await this.git(at, ["cat-file", "-s", spec]);
       if (!size.ok || Number(size.out.trim()) > MAX_TEXT_BYTES) return null;
-      const ran = await git(repo, ["show", "--no-textconv", spec]);
+      const ran = await this.git(at, ["show", "--no-textconv", spec]);
       return ran.ok && !ran.out.includes("\0") ? ran.out.replace(/\r\n?/g, "\n") : null;
     };
     return { repo, path: rel, head: await show(`HEAD:${rel}`), index: await show(`:${rel}`) };
@@ -232,16 +266,17 @@ export class Git {
    * out, and the rest of the file stays staged as it was. The working file is not touched.
    */
   async stageText(body: { path?: unknown; text?: unknown }): Promise<GitStatus> {
-    const { path } = this.workspace.resolve(body.path);
+    const { path } = this.open(body.path);
     if (typeof body.text !== "string" || body.text.length > MAX_TEXT_BYTES) throw new IdeError("The text to stage is missing or too large.");
-    const repo = await this.repo(path);
+    const at = await this.repo(path);
+    const repo = at.top;
     const rel = relative(repo, path).split(sep).join("/");
     // The file must be in the index already, as one plain file: its entry is replaced, never invented.
-    const listed = await git(repo, ["--literal-pathspecs", "ls-files", "-s", "-z", "--", rel]);
+    const listed = await this.git(at, ["--literal-pathspecs", "ls-files", "-s", "-z", "--", rel]);
     const entries = listed.out.split("\0").filter(Boolean);
     const entry = entries.length === 1 ? /^(100644|100755) [0-9a-f]+ 0\t/.exec(entries[0]!) : null;
     if (!listed.ok || !entry) throw new IdeError("Git does not have this file yet, or it is in a conflict. Stage the whole file instead.");
-    const staged = await blob(repo, `:${rel}`);
+    const staged = await this.blob(at, `:${rel}`);
     if (!staged) throw new IdeError("Could not read what is staged for this file.");
     let before: string;
     try {
@@ -253,11 +288,11 @@ export class Git {
     let text = body.text.replace(/\r\n?/g, "\n");
     if (before.includes("\r\n")) text = text.replace(/\n/g, "\r\n");
     if (before.startsWith("\uFEFF") && !text.startsWith("\uFEFF")) text = `\uFEFF${text}`;
-    const hashed = await git(repo, ["hash-object", "-w", "--no-filters", "--stdin"], { input: text });
+    const hashed = await this.git(at, ["hash-object", "-w", "--no-filters", "--stdin"], { input: text });
     const hash = hashed.out.trim();
     if (!hashed.ok || !/^[0-9a-f]{40,64}$/.test(hash)) throw new IdeError(`Could not stage this part: ${hashed.err || "git failed"}`);
-    await must(repo, ["update-index", "--cacheinfo", entry[1]!, hash, rel], "Could not stage this part");
-    return this.statusOf(repo);
+    await this.must(at, ["update-index", "--cacheinfo", entry[1]!, hash, rel], "Could not stage this part");
+    return this.statusOf(at);
   }
 
   /**
@@ -265,12 +300,13 @@ export class Git {
    * lines are those of the text, and the ones not committed yet say so.
    */
   async blame(body: { path?: unknown; text?: unknown }): Promise<Blame> {
-    const { path } = this.workspace.resolve(body.path);
-    const repo = await this.repo(path);
+    const { path } = this.open(body.path);
+    const at = await this.repo(path);
+    const repo = at.top;
     const rel = relative(repo, path).split(sep).join("/");
     const given = typeof body.text === "string" && body.text.length <= MAX_TEXT_BYTES ? body.text : undefined;
     const args = ["--literal-pathspecs", "blame", "--porcelain", ...(given === undefined ? [] : ["--contents", "-"]), "--", rel];
-    const ran = await git(repo, args, { input: given, timeoutMs: 30_000 });
+    const ran = await this.git(at, args, { input: given, timeoutMs: 30_000 });
     if (!ran.ok) throw new IdeError(/no such path|fatal: no such ref|does not have any commits/i.test(ran.err) ? "This file has not been committed yet." : `Could not read who changed this file: ${ran.err || "git took too long"}`, 404);
     const blame: Blame = { lines: [], commits: {} };
     let current = "";
@@ -289,43 +325,46 @@ export class Git {
   }
 
   async stage(body: { root?: unknown; paths?: unknown }): Promise<GitStatus> {
-    const repo = await this.repo(body.root);
-    await must(repo, ["--literal-pathspecs", "add", "-A", "--", ...this.inside(repo, body.paths)], "Could not stage");
-    return this.statusOf(repo);
+    const at = await this.repo(body.root);
+    const repo = at.top;
+    await this.must(at, ["--literal-pathspecs", "add", "-A", "--", ...this.inside(repo, body.paths)], "Could not stage");
+    return this.statusOf(at);
   }
 
   async unstage(body: { root?: unknown; paths?: unknown }): Promise<GitStatus> {
-    const repo = await this.repo(body.root);
+    const at = await this.repo(body.root);
+    const repo = at.top;
     const paths = this.inside(repo, body.paths);
     // Before the first commit there is no HEAD to restore from; taking the file out of the index is the same thing.
-    const hasHead = (await git(repo, ["rev-parse", "--verify", "-q", "HEAD"])).ok;
-    await must(repo, hasHead ? ["--literal-pathspecs", "restore", "--staged", "--", ...paths] : ["--literal-pathspecs", "rm", "--cached", "-r", "-q", "--", ...paths], "Could not unstage");
-    return this.statusOf(repo);
+    const hasHead = (await this.git(at, ["rev-parse", "--verify", "-q", "HEAD"])).ok;
+    await this.must(at, hasHead ? ["--literal-pathspecs", "restore", "--staged", "--", ...paths] : ["--literal-pathspecs", "rm", "--cached", "-r", "-q", "--", ...paths], "Could not unstage");
+    return this.statusOf(at);
   }
 
   /** Throws away the changes to the named files: tracked files go back to what is staged, untracked ones are deleted. */
   async discard(body: { root?: unknown; paths?: unknown }): Promise<GitStatus> {
-    const repo = await this.repo(body.root);
+    const at = await this.repo(body.root);
+    const repo = at.top;
     const paths = this.inside(repo, body.paths);
-    const before = await this.statusOf(repo);
+    const before = await this.statusOf(at);
     const untracked = new Set(before.files.filter((file) => file.index === "?").map((file) => file.path));
     const tracked = paths.filter((path) => !untracked.has(path));
-    if (tracked.length) await must(repo, ["--literal-pathspecs", "restore", "--worktree", "--", ...tracked], "Could not discard the changes");
+    if (tracked.length) await this.must(at, ["--literal-pathspecs", "restore", "--worktree", "--", ...tracked], "Could not discard the changes");
     for (const path of paths) if (untracked.has(path)) rmSync(join(repo, path), { force: true, recursive: true });
-    return this.statusOf(repo);
+    return this.statusOf(at);
   }
 
   /** Commits what is staged; with `all`, every change to a tracked file and every new file first. The repository's own hooks run. */
   async commit(body: { root?: unknown; message?: unknown; all?: unknown; amend?: unknown }): Promise<GitStatus & { committed: string }> {
-    const repo = await this.repo(body.root);
+    const at = await this.repo(body.root);
     const message = typeof body.message === "string" ? body.message.trim() : "";
     if (!message && body.amend !== true) throw new IdeError("Write a commit message.");
-    if (body.all === true) await must(repo, ["add", "-A"], "Could not stage");
+    if (body.all === true) await this.must(at, ["add", "-A"], "Could not stage");
     const args = ["commit", ...(body.amend === true ? ["--amend"] : []), ...(message ? ["-F", "-"] : ["--no-edit"])];
-    const ran = await git(repo, args, { input: message ? `${message}\n` : undefined });
+    const ran = await this.git(at, args, { input: message ? `${message}\n` : undefined });
     if (!ran.ok) throw new IdeError(`The commit was not made: ${ran.err || ran.out.trim()}`);
-    const head = (await git(repo, ["rev-parse", "--short", "HEAD"])).out.trim();
-    return { ...(await this.statusOf(repo)), committed: head };
+    const head = (await this.git(at, ["rev-parse", "--short", "HEAD"])).out.trim();
+    return { ...(await this.statusOf(at)), committed: head };
   }
 
   /**
@@ -337,18 +376,20 @@ export class Git {
   async pending(given: unknown): Promise<PendingChange & { root: string }> {
     const root = this.workspace.root(given);
     await this.repo(root);
+    // Git runs in the open folder itself here, not at the top of its repository.
+    const here: Place = { root, top: root };
     const plain = ["--no-ext-diff", "--no-textconv", "--no-color"];
-    const staged = (await git(root, ["diff", "--cached", "--name-only", "-z", "--", "."])).out.split("\0").some(Boolean);
+    const staged = (await this.git(here, ["diff", "--cached", "--name-only", "-z", "--", "."])).out.split("\0").some(Boolean);
     // Before the first commit there is no HEAD to compare with; what is staged is then compared with nothing, by git itself.
-    const hasHead = (await git(root, ["rev-parse", "--verify", "-q", "HEAD"])).ok;
+    const hasHead = (await this.git(here, ["rev-parse", "--verify", "-q", "HEAD"])).ok;
     const against = staged ? ["--cached"] : hasHead ? ["HEAD"] : [];
-    const read = await git(root, ["diff", ...plain, ...against, "--", "."], { timeoutMs: 30_000 });
+    const read = await this.git(here, ["diff", ...plain, ...against, "--", "."], { timeoutMs: 30_000 });
     if (!read.ok) throw new IdeError(`Could not read the changes: ${read.err || "git took too long"}`);
     let whole = read.out;
-    const summary = (await git(root, ["diff", ...plain, "--stat=120", ...against, "--", "."], { timeoutMs: 30_000 })).out.trimEnd().slice(0, 6000);
+    const summary = (await this.git(here, ["diff", ...plain, "--stat=120", ...against, "--", "."], { timeoutMs: 30_000 })).out.trimEnd().slice(0, 6000);
     const fresh: string[] = [];
     if (!staged) {
-      const listed = await git(root, ["ls-files", "--others", "--exclude-standard", "-z", "--", "."]);
+      const listed = await this.git(here, ["ls-files", "--others", "--exclude-standard", "-z", "--", "."]);
       fresh.push(...listed.out.split("\0").filter(Boolean).slice(0, 200));
       // Git has no earlier version of a new file to compare with, so its text is given as it is,
       // while there is room. Each is read as any file of the folder is: a link that leads out of it is not followed.
@@ -366,14 +407,14 @@ export class Git {
       }
     }
     const diff = whole.length > MAX_DIFF ? whole.slice(0, whole.lastIndexOf("\n", MAX_DIFF) + 1 || MAX_DIFF) : whole;
-    const log = await git(root, ["log", "-n10", "--format=%s"]);
+    const log = await this.git(here, ["log", "-n10", "--format=%s"]);
     const subjects = log.ok ? log.out.split("\n").map((line) => line.trim().slice(0, 200)).filter(Boolean) : [];
     return { root, staged, summary, diff, diffLength: whole.length, fresh, subjects };
   }
 
   async branches(root: unknown): Promise<{ current: string; branches: { name: string; current: boolean; upstream?: string; at: number }[] }> {
-    const repo = await this.repo(root);
-    const out = await must(repo, ["for-each-ref", "--sort=-committerdate", "--format=%(refname:short)%00%(HEAD)%00%(upstream:short)%00%(committerdate:unix)", "refs/heads"], "Could not list the branches");
+    const at = await this.repo(root);
+    const out = await this.must(at, ["for-each-ref", "--sort=-committerdate", "--format=%(refname:short)%00%(HEAD)%00%(upstream:short)%00%(committerdate:unix)", "refs/heads"], "Could not list the branches");
     const branches = out.split("\n").filter(Boolean).map((line) => {
       const [name, head, upstream, at] = line.split("\0");
       return { name: name!, current: head === "*", ...(upstream ? { upstream } : {}), at: Number(at) * 1000 };
@@ -383,29 +424,29 @@ export class Git {
 
   /** Moves to another branch, or makes one (`create`) from where HEAD is. */
   async switchTo(body: { root?: unknown; branch?: unknown; create?: unknown }): Promise<GitStatus> {
-    const repo = await this.repo(body.root);
+    const at = await this.repo(body.root);
     const name = typeof body.branch === "string" ? body.branch.trim() : "";
     // The name is checked by git itself before it is used as one, so it cannot be read as an option or a path.
-    if (!name || name.startsWith("-") || !(await git(repo, ["check-ref-format", "--branch", name])).ok) throw new IdeError("That is not a branch name git accepts.");
-    await must(repo, body.create === true ? ["switch", "-c", name] : ["switch", name], body.create === true ? "Could not make the branch" : "Could not switch");
-    return this.statusOf(repo);
+    if (!name || name.startsWith("-") || !(await this.git(at, ["check-ref-format", "--branch", name])).ok) throw new IdeError("That is not a branch name git accepts.");
+    await this.must(at, body.create === true ? ["switch", "-c", name] : ["switch", name], body.create === true ? "Could not make the branch" : "Could not switch");
+    return this.statusOf(at);
   }
 
   /** fetch, pull (fast-forward only) or push, with what git said. Nothing is asked for: without saved credentials it fails and says so. */
   async sync(body: { root?: unknown; action?: unknown }): Promise<GitStatus & { output: string }> {
-    const repo = await this.repo(body.root);
+    const at = await this.repo(body.root);
     const args = body.action === "fetch" ? ["fetch", "--prune"] : body.action === "pull" ? ["pull", "--ff-only"] : body.action === "push" ? ["push"] : undefined;
     if (!args) throw new IdeError("Unknown action.");
-    let ran = await git(repo, args);
+    let ran = await this.git(at, args);
     // A new branch has nowhere to push to yet; the usual answer is to push it to origin under its own name.
-    if (!ran.ok && body.action === "push" && /no upstream branch/.test(ran.err)) ran = await git(repo, ["push", "--set-upstream", "origin", "HEAD"]);
+    if (!ran.ok && body.action === "push" && /no upstream branch/.test(ran.err)) ran = await this.git(at, ["push", "--set-upstream", "origin", "HEAD"]);
     if (!ran.ok) throw new IdeError(`${String(body.action)} failed: ${ran.err || ran.out.trim()}`);
-    return { ...(await this.statusOf(repo)), output: (ran.err || ran.out).trim().slice(0, 4000) };
+    return { ...(await this.statusOf(at)), output: (ran.err || ran.out).trim().slice(0, 4000) };
   }
 
   async log(root: unknown, limit = 50): Promise<{ hash: string; author: string; at: number; subject: string }[]> {
-    const repo = await this.repo(root);
-    const ran = await git(repo, ["log", `-n${Math.min(Math.max(Math.floor(limit), 1), 500)}`, "--format=%H%x00%an%x00%at%x00%s"]);
+    const at = await this.repo(root);
+    const ran = await this.git(at, ["log", `-n${Math.min(Math.max(Math.floor(limit), 1), 500)}`, "--format=%H%x00%an%x00%at%x00%s"]);
     if (!ran.ok) return []; // a repository without commits
     return ran.out.split("\n").filter(Boolean).map((line) => {
       const [hash, author, at, subject] = line.split("\0");
@@ -416,12 +457,12 @@ export class Git {
   // ---- the past: a file's commits, a commit's files, a file at a commit ----
 
   /** The repository a path is in, for a path whose folder may be gone by now (a file as it was before its folder was deleted). */
-  private async repoAbove(path: string): Promise<string> {
+  private async repoAbove(root: string, path: string): Promise<Place> {
     let folder = existsSync(path) && statSync(path).isDirectory() ? path : dirname(path);
     while (!existsSync(folder) && dirname(folder) !== folder) folder = dirname(folder);
-    const top = await git(folder, ["rev-parse", "--show-toplevel"]);
+    const top = await this.runner.run(root, folder, ["rev-parse", "--show-toplevel"]);
     if (!top.ok) throw new IdeError("This folder is not in a git repository.", 404);
-    return canonical(top.out.trim());
+    return { root, top: canonical(top.out.trim()) };
   }
 
   /** A checked path as git names it inside `repo`. */
@@ -432,9 +473,9 @@ export class Git {
   }
 
   /** The full hash of the commit the page named. The name is held to the letters of a hash, so git reads it as nothing else. */
-  private async commitOf(repo: string, given: unknown): Promise<string> {
+  private async commitOf(at: Place, given: unknown): Promise<string> {
     if (typeof given !== "string" || !REV.test(given)) throw new IdeError("That is not a commit.");
-    const ran = await git(repo, ["rev-parse", "--verify", "--quiet", `${given}^{commit}`]);
+    const ran = await this.git(at, ["rev-parse", "--verify", "--quiet", `${given}^{commit}`]);
     const hash = ran.out.trim();
     if (!ran.ok || !HASH.test(hash)) throw new IdeError("That commit is not in this repository.", 404);
     return hash;
@@ -445,9 +486,10 @@ export class Git {
    * `limit` page through them; each commit says where the file was then, so that version can be asked for.
    */
   async fileLog(body: { path?: unknown; skip?: unknown; limit?: unknown }): Promise<FileHistory> {
-    const { path } = this.workspace.resolve(body.path);
+    const { root, path } = this.open(body.path);
     if (existsSync(path) && statSync(path).isDirectory()) throw new IdeError("That is a folder.");
-    const repo = await this.repoAbove(path);
+    const at = await this.repoAbove(root, path);
+    const repo = at.top;
     const rel = this.relIn(repo, path);
     const whole = (value: unknown, least: number, most: number, otherwise: number) => (typeof value === "number" && Number.isFinite(value) ? Math.min(Math.max(Math.floor(value), least), most) : otherwise);
     const limit = whole(body.limit, 1, 200, 50);
@@ -456,7 +498,7 @@ export class Git {
     // dropped below: git loses a renamed file's trail when it is told to skip them itself. Each commit starts with
     // a byte no hash has; the names come apart at NUL bytes, so a name with a space, a quote or a line break in it
     // is still one name.
-    const ran = await git(repo, ["--literal-pathspecs", "log", "--follow", `-n${skip + limit + 1}`, "-z", "--name-status", "--no-ext-diff", "--no-textconv", "--format=%x01%H%x00%P%x00%at%x00%an%x00%s%x00", "--", rel], { timeoutMs: 30_000 });
+    const ran = await this.git(at, ["--literal-pathspecs", "log", "--follow", `-n${skip + limit + 1}`, "-z", "--name-status", "--no-ext-diff", "--no-textconv", "--format=%x01%H%x00%P%x00%at%x00%an%x00%s%x00", "--", rel], { timeoutMs: 30_000 });
     if (!ran.ok) {
       // A repository without commits has no history to read, which is not a failure.
       if (/does not have any commits|bad default revision|unknown revision/i.test(ran.err)) return { repo, path: rel, commits: [], more: false };
@@ -499,16 +541,17 @@ export class Git {
    * is larger than the editor opens, is refused.
    */
   async fileAt(body: { path?: unknown; rev?: unknown }): Promise<FileAtCommit> {
-    const { path } = this.workspace.resolve(body.path);
-    const repo = await this.repoAbove(path);
+    const { root, path } = this.open(body.path);
+    const at = await this.repoAbove(root, path);
+    const repo = at.top;
     const rel = this.relIn(repo, path);
-    const rev = await this.commitOf(repo, body.rev);
+    const rev = await this.commitOf(at, body.rev);
     const spec = `${rev}:${rel}`;
-    const kind = await git(repo, ["cat-file", "-t", spec]);
+    const kind = await this.git(at, ["cat-file", "-t", spec]);
     if (!kind.ok || kind.out.trim() !== "blob") return { repo, path: rel, rev, text: null };
-    const size = await git(repo, ["cat-file", "-s", spec]);
+    const size = await this.git(at, ["cat-file", "-s", spec]);
     if (!size.ok || !(Number(size.out.trim()) <= MAX_TEXT_BYTES)) throw new IdeError("This version of the file is too large to show here.", 413);
-    const bytes = await blob(repo, spec);
+    const bytes = await this.blob(at, spec);
     if (!bytes) throw new IdeError("Could not read this version of the file.");
     const utf16 = bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0xfe;
     // The same test as for a file on disk (files.ts): a zero byte does not occur in text.
@@ -520,15 +563,16 @@ export class Git {
 
   /** What one commit is: who made it, when, its message, and the files it changed against the commit before it. */
   async show(body: { root?: unknown; rev?: unknown }): Promise<CommitDetail> {
-    const repo = await this.repo(body.root);
-    const hash = await this.commitOf(repo, body.rev);
-    const head = (await must(repo, ["show", "--no-patch", "--format=%P%x00%an%x00%at%x00%B", hash], "Could not read the commit")).split("\0");
+    const at = await this.repo(body.root);
+    const repo = at.top;
+    const hash = await this.commitOf(at, body.rev);
+    const head = (await this.must(at, ["show", "--no-patch", "--format=%P%x00%an%x00%at%x00%B", hash], "Could not read the commit")).split("\0");
     const parents = (head[0] ?? "").split(" ").filter((parent) => HASH.test(parent));
     const message = (head.slice(3).join("\0")).trim().slice(0, MAX_MESSAGE_CHARS);
     const detail: CommitDetail = { repo, hash, parent: parents[0] ?? null, parents: parents.length, author: head[1] ?? "", at: Number(head[2]) * 1000, subject: message.split("\n")[0] ?? "", message, files: [], left: 0 };
     // Against the first parent, so a merge shows what it brought in; the first commit against nothing.
     const range = detail.parent ? [detail.parent, hash] : ["--root", "--no-commit-id", hash];
-    const diff = (how: string) => git(repo, ["diff-tree", "-r", "-M", "-z", how, "--no-ext-diff", "--no-textconv", ...range], { timeoutMs: 30_000 });
+    const diff = (how: string) => this.git(at, ["diff-tree", "-r", "-M", "-z", how, "--no-ext-diff", "--no-textconv", ...range], { timeoutMs: 30_000 });
     const [names, counts] = await Promise.all([diff("--name-status"), diff("--numstat")]);
     if (!names.ok || !counts.ok) throw new IdeError(`Could not read what the commit changed: ${names.err || counts.err || "git took too long"}`);
     const byPath = new Map<string, CommitFile>();
@@ -559,8 +603,8 @@ export class Git {
 
   // ---- stashes ----
 
-  private async stashes(repo: string): Promise<Stash[]> {
-    const ran = await git(repo, ["stash", "list", `-n${MAX_STASHES}`, "--format=%H%x00%ct%x00%gs"]);
+  private async stashes(at: Place): Promise<Stash[]> {
+    const ran = await this.git(at, ["stash", "list", `-n${MAX_STASHES}`, "--format=%H%x00%ct%x00%gs"]);
     if (!ran.ok) return [];
     return ran.out.split("\n").filter(Boolean).map((line, index) => {
       const [hash, at, ...subject] = line.split("\0");
@@ -576,29 +620,29 @@ export class Git {
    * still holds the stash the page was looking at, since anything else that stashes moves them all.
    */
   async stash(body: { root?: unknown; action?: unknown; index?: unknown; hash?: unknown; message?: unknown }): Promise<{ stashes: Stash[]; status?: GitStatus; conflicts?: true }> {
-    const repo = await this.repo(body.root);
+    const at = await this.repo(body.root);
     const action = body.action;
-    if (action === "list") return { stashes: await this.stashes(repo) };
+    if (action === "list") return { stashes: await this.stashes(at) };
     if (action === "push") {
       const message = typeof body.message === "string" ? body.message.replace(/\s+/g, " ").trim().slice(0, 200) : "";
       if (!(await this.status(body.root)).files.length) throw new IdeError("There is nothing to stash.");
       // The note is one argument joined to its option, so a note that starts with a dash is still a note.
-      const ran = await git(repo, ["stash", "push", "--include-untracked", ...(message ? [`--message=${message}`] : [])]);
+      const ran = await this.git(at, ["stash", "push", "--include-untracked", ...(message ? [`--message=${message}`] : [])]);
       if (!ran.ok) throw new IdeError(`The changes were not stashed: ${ran.err || ran.out.trim() || "git failed"}`);
-      return { stashes: await this.stashes(repo), status: await this.status(body.root) };
+      return { stashes: await this.stashes(at), status: await this.status(body.root) };
     }
     if (action !== "apply" && action !== "pop" && action !== "drop") throw new IdeError("Unknown action.");
     const index = body.index;
     if (typeof index !== "number" || !Number.isInteger(index) || index < 0 || index >= 100_000) throw new IdeError("That is not a stash.");
     const name = `stash@{${index}}`;
-    const there = await git(repo, ["rev-parse", "--verify", "--quiet", name]);
+    const there = await this.git(at, ["rev-parse", "--verify", "--quiet", name]);
     if (!there.ok) throw new IdeError("That stash is no longer there.", 404);
     if (body.hash !== undefined && (typeof body.hash !== "string" || !HASH.test(body.hash) || there.out.trim() !== body.hash)) throw new IdeError("The list of stashes has changed. Look at it again.", 409);
-    const ran = await git(repo, ["stash", action, name]);
+    const ran = await this.git(at, ["stash", action, name]);
     // Changes that do not fit on top of what is there now come back as conflicts in the files. That is
     // an answer, not a failure: the files are marked, and git keeps the stash on the list.
     const conflicts = !ran.ok && action !== "drop" && /CONFLICT/.test(`${ran.out}\n${ran.err}`);
     if (!ran.ok && !conflicts) throw new IdeError(`${action === "drop" ? "The stash was not dropped" : "The stash could not be brought back"}: ${(ran.err || ran.out.trim() || "git failed").slice(0, 2000)}`, 409);
-    return { stashes: await this.stashes(repo), status: await this.status(body.root), ...(conflicts ? { conflicts: true as const } : {}) };
+    return { stashes: await this.stashes(at), status: await this.status(body.root), ...(conflicts ? { conflicts: true as const } : {}) };
   }
 }

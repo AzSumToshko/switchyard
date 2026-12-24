@@ -49,6 +49,7 @@ import { HOOK_TOOLS, HookSetupError, hookStatus, installHooks, removeHooks, type
 import { activity as taskActivity } from "./taskview";
 // The editor: open folders, files, search, git and language servers (src/ide).
 import { IdeError, IdeService } from "./ide/service";
+import { NOT_TRUSTED } from "./ide/trust";
 
 const MAX_WAIT_MS = 15 * 60_000;
 const MAX_LOG_BYTES = 2 * 1024 * 1024;
@@ -1285,7 +1286,18 @@ function serve(): void {
           // ---- end coordination ----
           if (path === "/stop-all" && post) return json({ cancelled: await hub.cancelAll() });
           if (path === "/tasks" && !post) return json(hub.list());
-          if (path === "/tasks" && post) return json(hub.create(body));
+          if (path === "/tasks" && post) {
+            // ---- the editor's trust (src/ide/trust.ts) ----
+            // The app starts no agent in a folder that is open in the editor and not trusted: an agent
+            // reads and runs what the folder holds. Decided here, with the daemon's own list, so a page
+            // that is behind cannot start one. Only the app is held to it: the command line and the
+            // agents' tools start tasks in the folder they are run from, which is their user's own
+            // doing, and a worker's token is scoped to its own tasks.
+            const agentRefused = who === "full" ? ide.agentRefusal(body.reviewOf ? hub.get(String(body.reviewOf))?.cwd : body.cwd) : undefined;
+            if (agentRefused && fromApp()) return json({ error: agentRefused }, NOT_TRUSTED);
+            // ---- end of the editor's trust ----
+            return json(hub.create(body));
+          }
           if (path === "/clear" && post) return json(hub.clearFinished());
           if (path === "/shutdown" && post) {
             setTimeout(stop, 50);
