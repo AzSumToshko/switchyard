@@ -125,15 +125,15 @@ const sameText = (a: string, b: string) => {
 };
 
 const STYLE = `<style>
-:root{--bg:#fff;--card:#f6f6f7;--line:#dedee3;--text:#18181b;--muted:#5d5d67;--ok:#177a41;--bad:#c9323e;--warn:#9a6400;--ink:#18181b;--on:#fff}
-@media(prefers-color-scheme:dark){:root{--bg:#111113;--card:#1c1c20;--line:#303037;--text:#ececef;--muted:#a3a3ad;--ok:#4cb873;--bad:#ea6b74;--warn:#dcab4c;--ink:#ececef;--on:#141416}}
-*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:15px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif;padding:16px 14px 40px;max-width:560px;margin-inline:auto}
-h1{font-size:18px;margin:4px 0 2px}p.sub{color:var(--muted);margin:0 0 16px;font-size:13px}h2{font-size:13px;color:var(--muted);font-weight:500;margin:20px 2px 8px}
-.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px 14px;margin-bottom:10px}.t{font-weight:600;word-break:break-word}.m{color:var(--muted);font-size:13px;margin-top:2px}
-.ask{margin-top:10px;padding-top:10px;border-top:1px solid var(--line)}.ask b{color:var(--warn)}.row{display:flex;gap:8px;margin-top:10px}
-button{flex:1;font:inherit;font-weight:600;height:44px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--text)}button.go{background:var(--ink);color:var(--on);border-color:var(--ink)}button.no{color:var(--bad)}
-.s{font-size:12px;font-weight:600}.done{color:var(--ok)}.failed{color:var(--bad)}.needs_approval{color:var(--warn)}.empty{color:var(--muted);text-align:center;padding:30px 0}
-input{flex:1;min-width:0;font:inherit;font-weight:600;height:44px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--text);padding:0 12px;letter-spacing:.08em;text-transform:uppercase}
+:root{--bg:#f4f4f5;--card:#fff;--line:#e2e2e7;--text:#18181b;--muted:#5d5d67;--ok:#177a41;--bad:#c9323e;--warn:#9a6400;--ink:#18181b;--on:#fff}
+@media(prefers-color-scheme:dark){:root{--bg:#0e0e10;--card:#18181b;--line:#2a2a31;--text:#ececef;--muted:#a3a3ad;--ok:#4cb873;--bad:#ea6b74;--warn:#dcab4c;--ink:#ececef;--on:#141416}}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}body{margin:0 auto;background:var(--bg);color:var(--text);font:16px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;padding:24px 16px;max-width:560px;min-height:100dvh;display:flex;flex-direction:column;justify-content:center}
+h1{font-size:24px;line-height:32px;margin:0 4px}p.sub{color:var(--muted);margin:4px 4px 24px;font-size:14px;line-height:20px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:16px;animation:rise .36s cubic-bezier(.2,.8,.2,1) backwards}.t{font-weight:600;overflow-wrap:anywhere}.m{color:var(--muted);font-size:14px;line-height:20px;margin-top:4px}
+.row{display:flex;gap:8px;margin-top:12px}.failed{color:var(--bad)}.failed:empty{display:none}
+button{flex:1;font:inherit;font-weight:600;min-height:48px;border-radius:12px;border:1px solid var(--line);background:var(--bg);color:var(--text);transition:transform .2s,opacity .2s}button:active{transform:scale(.97);opacity:.85}button.go{background:var(--ink);color:var(--on);border-color:var(--ink)}
+input{flex:1;min-width:0;font:inherit;font-size:20px;font-weight:600;text-align:center;min-height:56px;border-radius:12px;border:1px solid var(--line);background:var(--bg);color:var(--text);padding:0 12px;letter-spacing:.12em;text-transform:uppercase}input:focus{outline:none;border-color:var(--muted)}
+@keyframes rise{from{opacity:0;transform:translateY(10px)}}@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 </style>`;
 const HEAD = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark"><title>Switchyard</title>${STYLE}</head>`;
 

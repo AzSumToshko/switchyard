@@ -1,6 +1,11 @@
 # Changelog
 
-## Unreleased
+## 0.17.0
+
+Switchyard becomes a whole development environment. It has an editor beside the agents, the
+voice assistant is Catalina with a woman's voice and does the work you ask for, and the phone can
+give, steer and judge work as the computer can. Agents share a long-term memory, and Settings has
+room for everything, on the computer and on the phone.
 
 ### Settings
 - **A much larger Settings page**: an overview, search over everything (Ctrl+F), and new sections
@@ -39,12 +44,6 @@
 - **Settings > Agent instructions**: every text Switchyard sends to agents by itself, 21 in all,
   can be read, edited, compared with the original and put back, and the whole message a task
   starts with can be previewed.
-
-## 0.17.0
-
-Switchyard becomes a whole development environment. It has an editor beside the agents, the
-voice assistant is Catalina with a woman's voice and does the work you ask for, and the phone can
-give, steer and judge work as the computer can.
 
 ### The editor
 - A **Code** page: Switchyard is an editor as well. Open one folder or several, browse and
