@@ -42,7 +42,8 @@ src/ide/                 the daemon's side: everything that touches the disk or 
                          a file's history, a commit's contents, stash
   commitmessage.ts       what an agent is asked when it writes a commit message
   lsp.ts                 language servers: started here, their messages passed to and from the editor
-  trust.ts               whether a folder is trusted, and why (language servers start only in one that is)
+  trust.ts               whether a folder is trusted, and why (language servers, git and agents start only in one that is)
+  gitrun.ts              the one place git is started, only for a trusted folder
   userfiles.ts           the user's own keymap and snippets files, under the Switchyard home
   languages.ts           the languages of Zed extensions installed on this computer
   service.ts             the routes under /ide/
@@ -211,8 +212,9 @@ file changed since it was read, for the same reason.
   the editor says so, with "Trust this folder" and "Not now"; the status bar shows "Not trusted"
   and offers the same on a click. Ctrl+Shift+Alt+S (Zed's `workspace::ToggleWorktreeSecurity`)
   trusts the current folder or stops trusting it, asking first. Stopping ends the folder's
-  servers. What waits for trust: language servers, the list of scripts to run, and the agent that
-  writes a commit message. Git, search, the outline and highlighting do not.
+  servers. What waits for trust: language servers, source control, the
+  list of scripts to run, and agents started from the app. A terminal asked for there starts in
+  your home folder. Reading, editing, search, the outline and highlighting do not wait.
 - **The project's TypeScript.** In a trusted folder with `node_modules/typescript/lib`, the
   TypeScript server uses that copy, as Zed does; elsewhere it uses its own.
 - **Your own keys.** `keymap.json` in the `editor` folder of the Switchyard home holds your keys
@@ -245,7 +247,7 @@ Shortcuts are Zed's defaults for Windows, with your keymap over them. One differ
 | Semantic tokens, call hierarchy, code lenses | not yet |
 | Code actions that rename or delete files | refused; do it in the tree |
 | Installing language servers by itself | uses the ones Zed installed or on the `PATH` |
-| Restricted mode also holds back a folder's git hooks and settings | trust holds back language servers, scripts and the commit-message agent; git reads the repository's own settings (security-audit.md, E3) |
+| Restricted mode also holds back a folder's git hooks and settings | the same: git is not run at all until the folder is trusted |
 | Indentation and folding from the syntax tree | by the line above, and by indentation |
 | Tasks with arguments and a run mark beside each test, debugger, REPL and notebooks | scripts and the usual commands of a folder, typed into a terminal; the rest not yet |
 | Collaboration, channels, calls | not planned |

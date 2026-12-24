@@ -142,6 +142,9 @@ A full audit is in `docs/security-audit.md`, with what was fixed and what is ope
   other agents: the daemon does those only for the desktop app. An agent that reads the key and
   calls the API is refused. The terminal dashboard can therefore no longer answer permission
   requests; use the app or the phone.
+- **Source control is off in a folder until you trust it**, so a downloaded repository cannot run
+  its own programs just by being opened. The app starts no agent there either, and offers to trust
+  the folder; a terminal opened for it starts in your home folder and says why.
 - An adapter is never fetched with `npx` as a task starts (it ran in the task's project
   folder). Install adapters on the Versions page or in Zed.
 - Catalina asks "shall I?" before a spoken command starts a task or messages one (Settings,
