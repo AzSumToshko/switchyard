@@ -15,6 +15,10 @@ spec.loader.exec_module(jv)
 
 events = []
 jv.emit = lambda event, **data: events.append((event, data))
+# No chime ever reaches the loudspeaker from here: the real one opens a sound device in a thread
+# of its own, which is a sound in a test and an error at exit when the test ends first.
+played = []
+jv.play_chime = played.append
 names = lambda: [event for event, _ in events]
 
 
@@ -169,8 +173,7 @@ wait(lambda: "spoken" in names(), "stopped")
 assert events[names().index("spoken")][1] == {"engine": "fake", "id": "a1", "stopped": True} and lst.mode == "wake"
 
 # ---- the chimes: made here, short, quiet, without a click; one when it waits, one when it is done
-played = []
-jv.play_chime = played.append
+played.clear()
 for kind in ("wake", "end"):
     sound = jv.chime(kind)
     assert 0.1 < len(sound) / jv.CHIME_RATE < 0.3 and 0.02 < float(np.abs(sound).max()) < 0.2
