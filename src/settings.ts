@@ -138,7 +138,7 @@ const FIXED: Setting[] = [
   { key: "voice.confirm_tasks", group: "voice", title: "Ask before starting work", text: "A spoken command that starts a task is repeated back first.", type: "switch", phone: { only: true } },
   { key: "voice.approve", group: "voice", title: "Answer permission requests by voice", text: "A spoken yes lets an agent do what it asked.", type: "switch", phone: { only: false } },
 
-  { key: "auto_update", group: "updates", title: "Install new versions of Switchyard", text: "By itself, when no task is running and the window is closed.", type: "switch", phone: "yes" },
+  { key: "auto_update", group: "updates", title: "Install new versions of Switchyard", text: "Without asking, when no task is running and the window is closed. Off, you are asked first.", type: "switch", phone: "yes" },
   { key: "updates.auto", group: "updates", title: "Keep the agents' tools current", text: "Claude Code, Codex, Cursor and their adapters, when nothing is using them.", type: "switch", phone: "yes" },
   { key: "updates.check_hours", group: "updates", title: "Look for new versions every", text: "For the agents' tools.", type: "number", min: 1, max: 168, unit: "h", phone: "yes" },
 

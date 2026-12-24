@@ -315,8 +315,10 @@ What Switchyard does, with the file to start reading in for each.
   task form; a model that was not there before is marked New for three days and announced
   once. `GET /models` returns the list.
 - **Updates**: the app looks for a newer signed release when it starts and every few hours,
-  and installs it by itself when no task is running and its window is closed. With
-  "Install updates automatically" off (Settings) it only tells you, and you install it there.
+  and asks once per version whether to install it now; a yes installs it as soon as no task
+  is running and nothing runs in a terminal, a no leaves it to Settings, Updates. With
+  "Install updates automatically" on (off by default) it does not ask, and installs it when no
+  task is running and its window is closed.
 - **Catalina** (`src/jarvis.ts`, `voice/jarvis_voice.py`, `ui/src/desktop/settings/voice.tsx`): a voice assistant
   in Bulgarian and English. Say "Catalina" (or "Каталина") and a command: what is running, start
   a task in a project, send a running task a follow-up, stop a task or an agent started

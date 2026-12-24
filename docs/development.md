@@ -153,16 +153,33 @@ A test fails when the sources and the recorded fingerprint differ, so this canno
    `VERSION` in `src/daemon.ts` (a test fails if they differ), and add it to `CHANGELOG.md`.
 2. Commit, then push a tag: `git tag v0.5.0 && git push origin v0.5.0`.
 
-The release workflow builds the Android app and the installer that carries it, signs them,
-and publishes them with `latest.json`, the file the desktop app's updater reads.
-`tools/publish-release.sh <tag>` then copies the files to the releases repository,
-`switchyard-releases`, which is where installed copies look for updates; the workflow does
-that itself when the secret `RELEASES_TOKEN` is set.
+If a dependency changed, run `bun tools/notices.ts` first and commit the new
+`THIRD-PARTY-NOTICES.txt`: CI and the release fail when it no longer matches `bun.lock` and
+`app/Cargo.lock`. It lists what the daemon, the interface and the desktop app carry, with their
+licences; the installer ships it and Settings, Updates opens it.
 
-Switchyard is under the GPL, and [SOURCE.md](../SOURCE.md) offers the source of a version to
-whoever has a copy and asks in an issue on the releases repository. To answer one, run
-`tools/send-source.sh <tag>`: it attaches the source archive of that tag to its public release.
-Running it with every release puts the source beside the installer from the start.
+The release workflow (`.github/workflows/release.yml`) runs in three jobs, each given only
+what it needs:
+
+- **test** runs the typecheck, every test, the desktop app's Rust tests (`cargo test`) and the
+  check of `THIRD-PARTY-NOTICES.txt`. Nothing is built or uploaded unless all pass.
+- **build** builds the Android app and the desktop app, then signs them. The desktop app is
+  compiled (`cargo tauri build --no-bundle`, which runs the crates' build scripts) before the
+  certificate and the update key are given to the one step that makes and signs the installer
+  (`cargo tauri bundle`); the certificate is removed from the runner's store afterwards.
+- **publish** makes the release with `latest.json`, the file the desktop app's updater reads,
+  then runs `tools/publish-release.sh <tag>` when the secret `RELEASES_TOKEN` is set.
+
+`tools/publish-release.sh <tag>` copies the release to the public releases repository,
+`switchyard-releases`, where installed copies look for updates, and attaches the source of that
+version (`switchyard-X.Y.Z-source.tar.gz`, `git archive` of the tag) and
+`THIRD-PARTY-NOTICES.txt` beside the installer, as the GPL asks. Without `RELEASES_TOKEN`, run
+it by hand in a checkout that has the tag, once the workflow has finished, and check that the
+public `latest.json` names the new version.
+
+Switchyard is under the GPL, and [SOURCE.md](../SOURCE.md) says where the source of each version
+is and offers it on request too. `tools/send-source.sh <tag>` attaches the source archive to a
+release published without it.
 
 Three keys are involved. Whoever holds them can publish updates that installed copies
 accept, so they are kept out of the repository, in its secrets and on the machine that
@@ -170,6 +187,12 @@ created them:
 
 | Key | Secrets | What it is for |
 | --- | --- | --- |
-| Update signing key | `TAURI_SIGNING_PRIVATE_KEY` | The desktop app installs an update only when it is signed with this key. |
+| Update signing key | `TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | The desktop app installs an update only when it is signed with this key. Its password is kept in the Windows Credential Manager on the machine that holds it (`app/tools/update-key-password.ps1`), where `app/tools/install.ps1` finds it. |
 | Code-signing certificate (self-signed, `CN=Switchyard`) | `WINDOWS_CERTIFICATE`, `WINDOWS_CERTIFICATE_PASSWORD` | Lets anyone check that an executable came from this project. Windows does not trust it, so SmartScreen still asks on a first install. |
 | Android keystore | `ANDROID_KEYSTORE`, `ANDROID_KEYSTORE_PASSWORD` | Android installs a newer app over an older one only when both are signed with this key. Losing it means every phone has to remove the app and install it again. |
+
+`bun tools/protect-update-key.ts` puts a new random password on the update signing key without
+changing the key, so installed copies keep accepting updates. It saves the password in the
+Credential Manager, and with `--github <owner/repo>` also sets the two secrets above;
+`--print-password` shows it, to keep a copy in a password manager, and `--verify` checks that
+the saved password opens the key.

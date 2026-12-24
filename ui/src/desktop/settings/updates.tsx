@@ -1,5 +1,5 @@
-// Settings, Updates: whether a newer version of Switchyard installs itself, looking for one now,
-// and the licence with how to get the source (the offer in SOURCE.md).
+// Settings, Updates: whether a newer version of Switchyard installs itself or asks first, looking
+// for one now, and the licence with where the source is (SOURCE.md) and what else the app carries.
 import { useState } from "react";
 import { Toggle } from "../../components/basics";
 import { Icon } from "../../components/icons";
@@ -11,9 +11,11 @@ import { Section } from "./fields";
 
 interface Update { version: string; notes?: string }
 
-/** Where the installers are, and where the source of a version is asked for. */
-const RELEASES = "https://github.com/AzSumToshko/switchyard-releases";
+/** Where the installers are, each with the source it was built from. */
+const RELEASES = "https://github.com/AzSumToshko/switchyard-releases/releases";
 const openReleases = () => attempt(async () => { if (inApp) await bridge.invoke("open_link", { url: RELEASES }); else window.open(RELEASES, "_blank", "noopener,noreferrer"); });
+/** The list of the other software inside Switchyard and their licences, installed beside the app. */
+const openNotices = () => attempt(() => bridge.invoke("open_notices"));
 
 export function UpdateSection() {
   const { draft, doctor, edit } = useSettings();
@@ -50,11 +52,11 @@ export function UpdateSection() {
     }
   };
   return (
-    <Section id="updates" title="Updates" keys={["auto_update", "updates.auto", "updates.check_hours"]} text="Switchyard looks for a newer version when it starts and every few hours."
+    <Section id="updates" title="Updates" keys={["auto_update", "updates.auto", "updates.check_hours"]} text="Switchyard looks for a newer version when it starts and every few hours, and asks before installing it."
       more={["Downloads are verified against the project's key before they run.", "The Android app updates itself from this computer, so it follows along."]}>
       <div className="table-box">
-        <div className="set-row"><div className="text"><h2>Install updates automatically</h2><p>A newer version is installed by itself when no task is running and this window is closed. Turned off, you are told about it and install it here.</p></div>
-          <Toggle checked={draft.config.auto_update !== false} onChange={(value) => edit((d) => { d.config.auto_update = value; })} label="Install updates automatically" /></div>
+        <div className="set-row"><div className="text"><h2>Install updates automatically</h2><p>A newer version is installed without asking when no task is running and this window is closed. Turned off, Switchyard asks first, and you can also install it here.</p></div>
+          <Toggle checked={draft.config.auto_update === true} onChange={(value) => edit((d) => { d.config.auto_update = value; })} label="Install updates automatically" /></div>
         <SettingRow k="updates.auto" title="Keep the agents' tools current" />
         <SettingRow k="updates.check_hours" />
         <div className="set-row"><div className="text"><h2>Version</h2><p>{status}</p></div>
@@ -63,8 +65,11 @@ export function UpdateSection() {
               ? <button className="small primary" disabled={installing} onClick={() => void install()}>{`Install ${update.version}`}</button>
               : <button className="small" disabled={checking} onClick={() => void check()}><Icon name="refresh" size={14} />Check for updates</button>}
           </div></div>
-        <div className="set-row"><div className="text"><h2>Licence and source</h2><p>Switchyard is free software under the GNU General Public License, version 3 or later, and comes with no warranty. Whoever has a copy may have the source of that version: ask with an issue on the releases page, naming the version.</p></div>
-          <div className="row"><button className="small" onClick={() => void openReleases()}><Icon name="globe" size={14} />Releases page</button></div></div>
+        <div className="set-row"><div className="text"><h2>Licence and source</h2><p>Switchyard is free software under the GNU General Public License, version 3 or later, and comes with no warranty. Each version on the releases page has its complete source attached, next to the installer. It also carries other free software, listed with their licences.</p></div>
+          <div className="row">
+            {inApp && <button className="small" onClick={() => void openNotices()}>Licences</button>}
+            <button className="small" onClick={() => void openReleases()}><Icon name="globe" size={14} />Releases page</button>
+          </div></div>
       </div>
     </Section>
   );

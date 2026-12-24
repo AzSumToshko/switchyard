@@ -5,6 +5,7 @@
 import { existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { build as buildInterface } from "../ui/build";
+import { DAEMON_ENTRY, noDevtools } from "./lib/daemon-bundle";
 
 const root = join(import.meta.dir, "..");
 const outDir = join(root, "app", "binaries");
@@ -22,18 +23,11 @@ if (!existsSync(apk)) writeFileSync(apk, "");
 await buildInterface();
 
 const result = await Bun.build({
-  entrypoints: [join(root, "src", "cli.ts")],
+  entrypoints: [DAEMON_ENTRY],
   minify: true,
   target: "bun",
   compile: { target: "bun-windows-x64", outfile },
-  plugins: [{
-    name: "no-devtools",
-    setup(build) {
-      // Ink imports React's devtools client, which only matters when debugging Ink itself.
-      build.onResolve({ filter: /^react-devtools-core$/ }, () => ({ path: "react-devtools-core", namespace: "stub" }));
-      build.onLoad({ filter: /.*/, namespace: "stub" }, () => ({ contents: "export default { initialize() {}, connectToDevTools() {} };", loader: "js" }));
-    },
-  }],
+  plugins: [noDevtools],
 });
 if (!result.success) {
   for (const log of result.logs) console.error(log);

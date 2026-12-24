@@ -55,6 +55,25 @@ function inline(dir: string): string {
 }
 
 /**
+ * The grammars copied from npm packages: the file a language asks for, and the package it is in.
+ * tools/notices.ts lists these packages too, since their files ship with the app.
+ */
+export const GRAMMAR_PACKAGES: Record<string, string> = {
+  "tree-sitter-bash": "tree-sitter-bash", "tree-sitter-c": "tree-sitter-c", "tree-sitter-cpp": "tree-sitter-cpp", "tree-sitter-css": "tree-sitter-css",
+  "tree-sitter-go": "tree-sitter-go", "tree-sitter-html": "tree-sitter-html", "tree-sitter-javascript": "tree-sitter-javascript", "tree-sitter-jsdoc": "tree-sitter-jsdoc",
+  "tree-sitter-json": "tree-sitter-json", "tree-sitter-python": "tree-sitter-python", "tree-sitter-regex": "tree-sitter-regex", "tree-sitter-rust": "tree-sitter-rust",
+  "tree-sitter-tsx": "tree-sitter-typescript", "tree-sitter-typescript": "tree-sitter-typescript", "tree-sitter-yaml": "@tree-sitter-grammars/tree-sitter-yaml",
+};
+
+/** The pages the interface is built from: the desktop windows, then the phone's page. */
+export function pageEntrypoints(): { desktop: string[]; phone: string } {
+  return {
+    desktop: readdirSync(join(root, "desktop")).filter((name) => name.endsWith(".html")).map((name) => join(root, "desktop", name)),
+    phone: join(root, "phone", "index.html"),
+  };
+}
+
+/**
  * What the editor loads by address while it runs: the grammars (tree-sitter parsers compiled to
  * WebAssembly, from the npm packages in ui/package.json and from ui/zed/grammars), tree-sitter's
  * own runtime, and Zed's file icons. Each grammar is named by the file a language asks for
@@ -70,13 +89,7 @@ function copyEditorFiles(desktop: string): void {
   const grammars = join(desktop, "grammars");
   mkdirSync(grammars, { recursive: true });
   cpSync(find("web-tree-sitter/web-tree-sitter.wasm"), join(grammars, "web-tree-sitter.wasm"));
-  const packaged: Record<string, string> = {
-    "tree-sitter-bash": "tree-sitter-bash", "tree-sitter-c": "tree-sitter-c", "tree-sitter-cpp": "tree-sitter-cpp", "tree-sitter-css": "tree-sitter-css",
-    "tree-sitter-go": "tree-sitter-go", "tree-sitter-html": "tree-sitter-html", "tree-sitter-javascript": "tree-sitter-javascript", "tree-sitter-jsdoc": "tree-sitter-jsdoc",
-    "tree-sitter-json": "tree-sitter-json", "tree-sitter-python": "tree-sitter-python", "tree-sitter-regex": "tree-sitter-regex", "tree-sitter-rust": "tree-sitter-rust",
-    "tree-sitter-tsx": "tree-sitter-typescript", "tree-sitter-typescript": "tree-sitter-typescript", "tree-sitter-yaml": "@tree-sitter-grammars/tree-sitter-yaml",
-  };
-  for (const [grammar, pkg] of Object.entries(packaged)) cpSync(find(`${pkg}/${grammar}.wasm`), join(grammars, `${grammar}.wasm`));
+  for (const [grammar, pkg] of Object.entries(GRAMMAR_PACKAGES)) cpSync(find(`${pkg}/${grammar}.wasm`), join(grammars, `${grammar}.wasm`));
   for (const name of readdirSync(join(root, "zed", "grammars"))) if (name.endsWith(".wasm")) cpSync(join(root, "zed", "grammars", name), join(grammars, name));
   cpSync(join(root, "zed", "icons", "file_icons"), join(desktop, "file-icons"), { recursive: true });
 }
@@ -85,14 +98,14 @@ export async function build(options: BuildOptions = {}): Promise<{ desktop: stri
   const dev = options.dev === true;
   const out = options.out ?? dist;
   const desktop = join(out, "desktop");
-  const pages = readdirSync(join(root, "desktop")).filter((name) => name.endsWith(".html")).map((name) => join(root, "desktop", name));
-  await bundle(pages, desktop, dev);
+  const pages = pageEntrypoints();
+  await bundle(pages.desktop, desktop, dev);
   // Files the pages name by address (pictures drawn through CSS, the window icon) are copied as they are.
   if (existsSync(join(root, "public"))) cpSync(join(root, "public"), desktop, { recursive: true });
   copyEditorFiles(desktop);
 
   const staging = join(out, ".phone");
-  await bundle([join(root, "phone", "index.html")], staging, dev);
+  await bundle([pages.phone], staging, dev);
   const phone = join(out, "phone", "index.html");
   mkdirSync(join(out, "phone"), { recursive: true });
   writeFileSync(phone, inline(staging));
