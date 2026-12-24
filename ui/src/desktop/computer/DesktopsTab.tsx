@@ -1,6 +1,6 @@
 // Agents on the desktop: who works on the user's own desktop and where, which desktop each agent is
 // given, and the separate Windows an agent can have to itself, with a picture of it.
-import { useEffect, useState } from "react";
+import { useEffect, useState, type CSSProperties } from "react";
 import { ListState, Ticking } from "../../components/basics";
 import { Icon } from "../../components/icons";
 import { attempt, confirmAction, copyText, toast } from "../../components/overlay";
@@ -13,14 +13,29 @@ import type { OwnDesktops, OwnView } from "../../../../src/toolbox/desktop/own/s
 import type { CursorView, DesktopMode } from "../../../../src/toolbox/desktop/service";
 import type { ScreenInfo } from "../../../../src/toolbox/extras/machine";
 import { openFolder, useApp } from "../state";
+import { openPicture } from "../tasks/pictures";
 import { readComputer, useComputer, usePoll, useWho } from "./data";
 import { Group, Missing, WhoLabel } from "./parts";
 
 const AREA = "/tools/area/desktop";
 type Picture = NonNullable<Awaited<ReturnType<OwnDesktops["picture"]>>>;
 
-// What is read once and kept between visits: whether Windows Sandbox is there, the screens, the user's choice of desktop.
-const kept = createStore({ health: null as OwnHealth | null, healthFailed: false, checking: false, screens: [] as ScreenInfo[], config: null as Config | null });
+// What is read once and kept between visits: whether Windows Sandbox is there, the screens, the user's choice of desktop, and
+// whether the picture of the screens is open (null until the user says: then the window's height decides).
+const kept = createStore({ health: null as OwnHealth | null, healthFailed: false, checking: false, screens: [] as ScreenInfo[], config: null as Config | null, mapOpen: null as boolean | null });
+
+/** A window this short has no room for the picture of the screens above the rows it explains (the same height computer.css uses). */
+const SHORT_WINDOW = "(max-height: 760px)";
+function useShortWindow(): boolean {
+  const [short, setShort] = useState(() => matchMedia(SHORT_WINDOW).matches);
+  useEffect(() => {
+    const media = matchMedia(SHORT_WINDOW);
+    const changed = () => setShort(media.matches);
+    media.addEventListener("change", changed);
+    return () => media.removeEventListener("change", changed);
+  }, []);
+  return short;
+}
 
 async function checkHealth(): Promise<void> {
   if (kept.get().checking) return;
@@ -52,8 +67,9 @@ function ScreenMap({ screens, cursors }: { screens: ScreenInfo[]; cursors: Curso
   const left = Math.min(...screens.map((s) => s.x)), top = Math.min(...screens.map((s) => s.y));
   const width = Math.max(...screens.map((s) => s.x + s.width)) - left, height = Math.max(...screens.map((s) => s.y + s.height)) - top;
   const share = (value: number, whole: number) => `${(value / whole) * 100}%`;
+  // The screens give the shape; how large the picture may be is the stylesheet's to say (computer.css).
   return (
-    <div className="computer-screens" style={{ aspectRatio: `${width} / ${height}`, maxWidth: Math.min(560, (180 * width) / height) }} role="img" aria-label="Where the agents' cursors are on your screens">
+    <div className="computer-screens" style={{ aspectRatio: `${width} / ${height}`, "--wide": width / height } as CSSProperties} role="img" aria-label="Where the agents' cursors are on your screens">
       {screens.map((screen) => (
         <div key={`${screen.x},${screen.y}`} className="screen" style={{ left: share(screen.x - left, width), top: share(screen.y - top, height), width: share(screen.width, width), height: share(screen.height, height) }}>
           <span className="truncate">{screenName(screens, screen)}</span>
@@ -81,7 +97,7 @@ function CursorRow({ cursor, borrowing, screens, canOwn }: { cursor: CursorView;
     if (answer) { toast(answer.stopped === false ? "It was not doing anything on the desktop" : "Stopped"); void readComputer(); }
   };
   return (
-    <div className="set-row">
+    <div className="computer-row">
       <span className="computer-cursor" style={{ background: cursor.color }} aria-hidden="true" />
       <div className="text">
         <h2 className="row"><span>{cursor.label}</span><span className="faint computer-regular truncate">{who.task || who.live ? <WhoLabel who={who} /> : null}</span></h2>
@@ -90,11 +106,13 @@ function CursorRow({ cursor, borrowing, screens, canOwn }: { cursor: CursorView;
           : borrowing ? <p className="status warn"><Icon name="user" size={14} />Using your pointer for a moment</p>
           : <p className="truncate">{cursor.doing ?? "Idle"}</p>}
       </div>
-      <select aria-label={`Desktop of ${cursor.label}`} value={cursor.mode} onChange={(event) => choose(event.target.value as DesktopMode)}>
-        <option value="shared">Your desktop</option>
-        <option value="own" disabled={!canOwn && cursor.mode !== "own"}>Its own desktop</option>
-      </select>
-      <button className="small danger" disabled={!cursor.doing} onClick={() => void stop()}><Icon name="stop" size={14} />Stop</button>
+      <div className="actions">
+        <select aria-label={`Desktop of ${cursor.label}`} value={cursor.mode} onChange={(event) => choose(event.target.value as DesktopMode)}>
+          <option value="shared">Your desktop</option>
+          <option value="own" disabled={!canOwn && cursor.mode !== "own"}>Its own desktop</option>
+        </select>
+        <button className="small danger" disabled={!cursor.doing} onClick={() => void stop()}><Icon name="stop" size={14} />Stop</button>
+      </div>
     </div>
   );
 }
@@ -156,18 +174,26 @@ function OwnCard({ own }: { own: OwnView }) {
   };
   return (
     <div className="computer-own table-box">
-      <div className="set-row">
+      <div className="computer-row">
         <div className="text">
           <h2><WhoLabel who={who} /></h2>
-          <p className="row"><span className={`status ${state.tone}`}>{state.label}</span>{running || own.state === "starting" ? <span className="num">for <Ticking start={own.startedAt} /></span> : own.why ? <span>{own.why}</span> : null}</p>
+          {own.why && !running && own.state !== "starting" ? <p>{own.why}</p> : null}
         </div>
-        <button className="small" title={own.files} onClick={() => void openFolder(own.files)}><Icon name="folder" size={14} />Shared files</button>
-        <button className="small" disabled={!running} onClick={() => void show()}><Icon name="open" size={14} />Show</button>
-        <button className="small danger" disabled={!running && own.state !== "starting"} onClick={() => confirmAction("Close this desktop?", "Everything in it is gone, except the files in its shared folder. The agent is told that you closed it.", "Close it", async () => {
-          if (await attempt(() => bridge.post(`${AREA}/own/stop`, { key: own.key }), "Closed")) void readComputer();
-        })}><Icon name="stop" size={14} />Stop</button>
+        <div className="state"><span className={`status ${state.tone}`}>{state.label}</span>{running || own.state === "starting" ? <span className="num"> for <Ticking start={own.startedAt} /></span> : null}</div>
+        <div className="actions">
+          <button className="small" title={own.files} onClick={() => void openFolder(own.files)}><Icon name="folder" size={14} />Shared files</button>
+          <button className="small" disabled={!running} onClick={() => void show()}><Icon name="open" size={14} />Show</button>
+          <button className="small danger" disabled={!running && own.state !== "starting"} onClick={() => confirmAction("Close this desktop?", "Everything in it is gone, except the files in its shared folder. The agent is told that you closed it.", "Close it", async () => {
+            if (await attempt(() => bridge.post(`${AREA}/own/stop`, { key: own.key }), "Closed")) void readComputer();
+          })}><Icon name="stop" size={14} />Stop</button>
+        </div>
       </div>
-      {running ? picture ? <img className="computer-picture" src={picture.dataUrl} width={picture.width} height={picture.height} alt={`What ${who.name} sees on its own desktop`} /> : <div className="computer-picture waiting"><span className="spinner" />Waiting for a picture</div> : null}
+      {/* The picture is data from the agent's desktop: an image and nothing else. A click shows the same picture at full size. */}
+      {running ? picture ? (
+        <button className="computer-picture" title="Click to open full size" onClick={() => openPicture(picture.dataUrl, who.name)}>
+          <img src={picture.dataUrl} width={picture.width} height={picture.height} alt={`What ${who.name} sees on its own desktop`} />
+        </button>
+      ) : <div className="computer-picture waiting"><span className="spinner" />Waiting for a picture</div> : null}
     </div>
   );
 }
@@ -178,12 +204,12 @@ function Health() {
   if (!health) return healthFailed ? <Missing what="The state of Windows Sandbox is" /> : <div className="note">Checking whether Windows Sandbox is there…</div>;
   return (
     <div className="table-box">
-      <div className="set-row">
+      <div className="computer-row">
         <div className="text">
           <h2 className={`status ${health.ready ? "ok" : "warn"}`}><Icon name={health.ready ? "checkCircle" : "alert"} />{health.message}</h2>
           {health.ready ? <p>An agent that asks for a desktop of its own gets one in about a minute. One can be open at a time.</p> : null}
         </div>
-        {again}
+        <div className="actions">{again}</div>
       </div>
       {health.steps.length ? (
         <div className="computer-steps">
@@ -203,7 +229,11 @@ function Health() {
 
 export function DesktopsTab() {
   const desktop = useComputer((s) => s.desktop);
-  const { screens, health } = useStore(kept, (s) => s);
+  const { screens, health, mapOpen: chosen } = useStore(kept, (s) => s);
+  // In a short window the picture of the screens is closed until it is asked for, so the rows are what is seen first.
+  const short = useShortWindow();
+  const mapOpen = chosen ?? !short;
+  const count = (many: number, one: string) => `${many} ${one}${many === 1 ? "" : "s"}`;
   const placed = desktop?.cursors.filter((cursor) => cursor.mode === "shared" && cursor.position) ?? [];
   const wantScreens = placed.length > 0 && !screens.length;
   useEffect(() => { void checkHealth(); void readConfig(); }, []);
@@ -215,7 +245,12 @@ export function DesktopsTab() {
       <Group title="Working on a desktop" text="Agents that use windows and programs. On your desktop each has a cursor of its own, and waits while you use the window it needs.">
         {desktop.cursors.length ? (
           <div className="stack">
-            {placed.length && screens.length ? <ScreenMap screens={screens} cursors={placed} /> : null}
+            {placed.length && screens.length ? (
+              <>
+                <button className="quiet small disclosure" aria-expanded={mapOpen} onClick={() => kept.set({ mapOpen: !mapOpen })}><Icon name={mapOpen ? "chevronDown" : "chevronRight"} size={14} />{`${count(screens.length, "screen")} · ${count(placed.length, "agent")}`}</button>
+                {mapOpen ? <ScreenMap screens={screens} cursors={placed} /> : null}
+              </>
+            ) : null}
             <div className="table-box">{desktop.cursors.map((cursor) => <CursorRow key={cursor.key} cursor={cursor} borrowing={desktop.borrowing === cursor.key} screens={screens} canOwn={health?.ready !== false} />)}</div>
           </div>
         ) : <div className="note">No agent is using the desktop.</div>}

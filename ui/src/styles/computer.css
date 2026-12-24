@@ -1,11 +1,27 @@
 /* The Computer page (desktop/pages/ComputerPage.tsx, desktop/computer/). The grid, the type and
    the colours are those at the top of desktop.css; only what no other page has is here. */
+.computer { --screens-tall: 240px; }
+/* The one form on the page (which desktop agents are given) keeps the settings row. */
 .computer .set-row { gap: 12px; }
-.computer .set-row > button { align-self: center; }
 .computer .set-row > select { width: 172px; }
-.computer .set-row p.row { gap: 8px; }
-.computer .set-row p.status { display: flex; }
-.computer .set-row p.status.warn, .computer .set-row h2.status.warn { color: var(--warn); }
+
+/* A row for something an agent has open or is doing. It is not a settings row, nothing in it is a form: what it is on the left, its
+   state in a column of its own so states line up down a list, and what can be done with it on the right. In a narrow window the
+   buttons go under the text together instead of squeezing it. */
+.computer-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; min-height: 64px; padding: 8px 16px; }
+.computer-row.compact { min-height: 48px; padding: 6px 16px; }
+.computer-row + .computer-row { border-top: 1px solid var(--line); }
+.computer-row > .text { flex: 1 1 280px; min-width: 0; }
+.computer-row .text p { color: var(--text-2); font-size: 12px; line-height: 16px; margin-top: 2px; max-width: 68ch; }
+.computer-row > .state { flex: none; width: 176px; font-size: 12px; line-height: 16px; }
+/* A row with a state gives its text a fixed share of the width, so the states stand in one column down the page whatever buttons each row has. */
+.computer-row:has(> .state) > .text { flex: 0 1 44%; }
+.computer-row > .actions { flex: none; display: flex; align-items: center; justify-content: flex-end; gap: 8px; margin-left: auto; }
+.computer-row .actions select { width: 172px; flex: none; }
+.computer-row > .switch { flex: none; }
+.computer-row p.row { gap: 8px; }
+.computer-row p.status { display: flex; }
+.computer-row p.status.warn, .computer-row h2.status.warn { color: var(--warn); }
 .computer-regular { font-weight: 400; font-size: 12px; min-width: 0; }
 .computer h2.status, .computer h2.row { min-width: 0; }
 .computer-ended .text { color: var(--text-2); }
@@ -18,14 +34,22 @@ button.computer-link:hover:not(:disabled) { background: none; text-decoration-co
 
 /* ---------- desktops ---------- */
 .computer-cursor { width: 12px; height: 12px; border-radius: 50%; flex: none; align-self: flex-start; margin-top: 4px; }
-.computer-screens { position: relative; width: 100%; }
+/* The picture of the screens takes the width there is, up to a height the page can spare: its shape (--wide, width over height)
+   comes from the screens themselves. */
+.computer-screens { position: relative; width: 100%; max-width: min(760px, calc(var(--screens-tall) * var(--wide, 1.6))); }
 .computer-screens .screen { position: absolute; padding: 2px; }
 .computer-screens .screen::before { content: ""; position: absolute; inset: 2px; border: 1px solid var(--line-strong); border-radius: var(--r-control); background: var(--surface-2); }
 .computer-screens .screen span { position: absolute; left: 10px; bottom: 8px; right: 10px; font-size: 11px; line-height: 16px; color: var(--text-3); }
 /* The cursor's own colour comes from the daemon and is always a middle tone, so white is read on it. */
 .computer-screens .pointer { position: absolute; font-size: 11px; line-height: 16px; font-weight: 600; color: #fff; padding: 0 6px; border-radius: 2px 8px 8px 8px; white-space: nowrap; transition: left 0.3s, top 0.3s; }
-.computer-picture { display: block; width: 100%; height: auto; border-top: 1px solid var(--line); background: var(--surface-2); }
-.computer-picture.waiting { display: flex; align-items: center; justify-content: center; gap: 8px; min-height: 160px; font-size: 12px; color: var(--text-3); }
+/* What an agent sees on a desktop of its own: as wide as the box, but never taller than a bit over half the window, so the rows under
+   it stay within reach. A smaller one stands in the middle. It is a button: a click opens the picture at full size. */
+.computer-picture { display: flex; justify-content: center; width: 100%; border-top: 1px solid var(--line); background: var(--surface-2); }
+button.computer-picture { height: auto; padding: 0; border-width: 1px 0 0; border-radius: 0; cursor: zoom-in; }
+button.computer-picture:hover:not(:disabled), button.computer-picture:active:not(:disabled) { background: var(--surface-2); }
+button.computer-picture:focus-visible { outline-offset: -2px; }
+.computer-picture img { display: block; width: auto; height: auto; max-width: 100%; max-height: 56vh; }
+.computer-picture.waiting { align-items: center; gap: 8px; min-height: 160px; font-size: 12px; color: var(--text-3); }
 .computer-steps { display: flex; flex-direction: column; gap: 8px; padding: 12px 16px; border-top: 1px solid var(--line); font-size: 12px; line-height: 16px; color: var(--text-2); }
 .computer-steps ol { margin: 0; padding-left: 20px; display: flex; flex-direction: column; gap: 4px; overflow-wrap: anywhere; }
 .computer-steps code { padding: 4px 8px; border-radius: var(--r-chip); background: var(--surface-3); overflow-wrap: anywhere; }
@@ -51,7 +75,7 @@ button.computer-link:hover:not(:disabled) { background: none; text-decoration-co
 .computer-browser li button { width: 100%; height: 28px; padding: 0 8px; border: none; background: transparent; justify-content: flex-start; font-size: 12px; }
 .computer-browser li button:hover:not(:disabled), .computer-browser li button.on { background: var(--surface-3); }
 .computer-browser li .url { flex: 1; min-width: 0; text-align: left; }
-.computer-progress { width: 180px; flex: none; display: flex; flex-direction: column; gap: 4px; }
+.computer-progress { display: flex; flex-direction: column; gap: 4px; }
 .computer-progress .meter { flex: none; }
 .computer-code { overflow-wrap: anywhere; }
 .computer-live .surface { display: flex; justify-content: center; background: var(--surface-3); border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
@@ -65,6 +89,8 @@ button.computer-link:hover:not(:disabled) { background: none; text-decoration-co
 .computer textarea { resize: vertical; }
 .computer-profile { margin: 0; padding: 12px 16px; max-height: 360px; overflow: auto; border: 1px solid var(--line); border-radius: var(--r-box); background: var(--surface-2); font: 12px/18px var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
 
+/* A short window spares the picture of the screens less height when it is opened there (DesktopsTab closes it at this height). */
+@media (max-height: 760px) { .computer { --screens-tall: 160px; } }
 @media (max-width: 1000px) {
   .computer-filters { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .computer-action .line { grid-template-columns: 14px 64px minmax(0, 112px) minmax(0, 1fr) auto; gap: 8px; }

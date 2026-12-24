@@ -63,14 +63,14 @@ function TriggerRow({ schedule }: { schedule: Schedule & { trigger: Trigger } })
     setChosen(null);
   };
   return (
-    <div className="set-row">
+    <div className="computer-row">
       <Toggle checked={chosen ?? schedule.enabled} disabled={chosen !== null} onChange={(value) => void turn(value)} label={`Turn on ${schedule.name}`} />
       <div className="text">
         <h2 className="truncate">{schedule.name}</h2>
         <p className="truncate" title={describeTrigger(schedule.trigger)}>{describeTrigger(schedule.trigger)}</p>
         <p>{`${schedule.agent === "auto" ? "Routed automatically" : agentName(schedule.agent)} · ${baseName(schedule.cwd)}${schedule.lastRunAt ? ` · last started ${formatAgo(schedule.lastRunAt)}` : " · not started yet"}`}{schedule.lastNote ? ` · ${schedule.lastNote}` : ""}</p>
       </div>
-      {lastTask ? <button className="small" onClick={() => navigate(`task:${lastTask}`)}>Last task</button> : null}
+      {lastTask ? <div className="actions"><button className="small" onClick={() => navigate(`task:${lastTask}`)}>Last task</button></div> : null}
     </div>
   );
 }
@@ -125,8 +125,8 @@ export function ExtrasTab() {
       {voice || office ? (
         <Group title="Voice and Office">
           <div className="table-box">
-            {voice ? <div className="set-row compact"><div className="text"><h2>Speaking with you</h2><p>{voice.speaking ? "An agent is speaking right now." : voice.problem ? `Windows' own voices are used. ${voice.problem}` : voice.jarvis === "off" ? "Agents can speak. They can listen only while Jarvis is on." : "Agents can speak and listen through Jarvis."}</p></div></div> : null}
-            {office ? <div className="set-row compact"><div className="text"><h2>Office</h2><p>{office.installed === null ? "Looking for it…" : office.installed.length ? `Agents can work in ${office.installed.join(", ")}.` : "Not found on this computer."}</p></div></div> : null}
+            {voice ? <div className="computer-row compact"><div className="text"><h2>Speaking with you</h2><p>{voice.speaking ? "An agent is speaking right now." : voice.problem ? `Windows' own voices are used. ${voice.problem}` : voice.jarvis === "off" ? "Agents can speak. They can listen only while Jarvis is on." : "Agents can speak and listen through Jarvis."}</p></div></div> : null}
+            {office ? <div className="computer-row compact"><div className="text"><h2>Office</h2><p>{office.installed === null ? "Looking for it…" : office.installed.length ? `Agents can work in ${office.installed.join(", ")}.` : "Not found on this computer."}</p></div></div> : null}
           </div>
         </Group>
       ) : null}

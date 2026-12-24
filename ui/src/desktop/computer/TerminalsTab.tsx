@@ -35,14 +35,17 @@ function Row({ row }: { row: TermRow }) {
     if (await attempt(() => bridge.post("/tools/area/terminal/close", { id: row.id }), terminal ? "Terminal closed" : "Process stopped")) void readComputer();
   };
   return (
-    <div className={`set-row${running ? "" : " computer-ended"}`}>
+    <div className={`computer-row${running ? "" : " computer-ended"}`}>
       <div className="text">
-        <h2 className="row"><span className="truncate">{row.name}</span><span className={`status computer-regular ${running ? "ok" : bad ? "bad" : "idle"}`}>{running ? <span className="num">Running <Ticking start={row.startedAt} /></span> : `${row.state === "closed" ? "Closed" : bad ? `Ended with code ${row.exitCode}` : "Ended"}${row.endedAt ? ` ${formatAgo(row.endedAt)}` : ""}`}</span></h2>
+        <h2 className="truncate">{row.name}</h2>
         <p className="mono truncate" title={row.command}>{row.command}</p>
         <p className="row"><WhoLabel who={who} /><span className="faint truncate" title={row.cwd}>{baseName(row.cwd)}</span>{row.byUser ? <span className="faint">opened by you</span> : null}</p>
       </div>
-      <OpenButtons who={who} cwd={row.cwd} />
-      {running ? <button className="small danger" onClick={() => confirmAction(terminal ? `Close ${row.name}?` : `Stop ${row.name}?`, "Everything started in it ends too. The agent sees that it is gone the next time it looks.", terminal ? "Close it" : "Stop it", end)}><Icon name="stop" size={14} />{terminal ? "Close" : "Stop"}</button> : null}
+      <div className={`state status ${running ? "ok" : bad ? "bad" : "idle"}`}>{running ? <span className="num">Running <Ticking start={row.startedAt} /></span> : `${row.state === "closed" ? "Closed" : bad ? `Ended with code ${row.exitCode}` : "Ended"}${row.endedAt ? ` ${formatAgo(row.endedAt)}` : ""}`}</div>
+      <div className="actions">
+        <OpenButtons who={who} cwd={row.cwd} />
+        {running ? <button className="small danger" onClick={() => confirmAction(terminal ? `Close ${row.name}?` : `Stop ${row.name}?`, "Everything started in it ends too. The agent sees that it is gone the next time it looks.", terminal ? "Close it" : "Stop it", end)}><Icon name="stop" size={14} />{terminal ? "Close" : "Stop"}</button> : null}
+      </div>
     </div>
   );
 }
@@ -50,16 +53,19 @@ function Row({ row }: { row: TermRow }) {
 function ServerRow({ server }: { server: Server }) {
   const who = useWho()(server.owner);
   return (
-    <div className="set-row">
+    <div className="computer-row">
       <div className="text">
-        <h2 className="row"><span className="truncate">{server.name}</span><span className={`status computer-regular ${server.state === "running" ? "ok" : "warn"}`}>{server.state === "running" ? "Running" : "Starting"}</span></h2>
+        <h2 className="truncate">{server.name}</h2>
         <p className="mono truncate" title={server.command}>{`${server.url} · ${server.command}`}</p>
         <p className="row"><WhoLabel who={who} />{server.cwd ? <span className="faint truncate" title={server.cwd}>{baseName(server.cwd)}</span> : null}{server.keep ? <span className="faint">stays after the task</span> : null}</p>
       </div>
-      <IconButton icon="copy" label="Copy the address" onClick={() => void copyText(server.url, "Address copied")} />
-      <button className="small danger" onClick={() => confirmAction(`Stop ${server.name}?`, `${server.url} no longer answers after that.`, "Stop it", async () => {
-        if (await attempt(() => bridge.post("/tools/serve/stop", { id: server.id }), "Server stopped")) void readComputer();
-      })}><Icon name="stop" size={14} />Stop</button>
+      <div className={`state status ${server.state === "running" ? "ok" : "warn"}`}>{server.state === "running" ? "Running" : "Starting"}</div>
+      <div className="actions">
+        <IconButton icon="copy" label="Copy the address" onClick={() => void copyText(server.url, "Address copied")} />
+        <button className="small danger" onClick={() => confirmAction(`Stop ${server.name}?`, `${server.url} no longer answers after that.`, "Stop it", async () => {
+          if (await attempt(() => bridge.post("/tools/serve/stop", { id: server.id }), "Server stopped")) void readComputer();
+        })}><Icon name="stop" size={14} />Stop</button>
+      </div>
     </div>
   );
 }
