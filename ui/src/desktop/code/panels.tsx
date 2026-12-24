@@ -158,7 +158,9 @@ export function StatusBar() {
   const bottom = useCode((s) => s.bottom);
   // Read again when the outline changes: that is also when the language of a new file is known.
   useCode((s) => s.outlineVersion);
-  const root = path ? rootFor(path) : code.get().roots[0];
+  // For a tab that is not a file (its changes, its history) the folder is still that tab's own.
+  const tabPath = useCode((s) => { const pane = s.panes.find((candidate) => candidate.id === s.activePane); return pane?.tabs.find((candidate) => candidate.id === pane.active)?.path; });
+  const root = path ? rootFor(path) : (tabPath ? rootFor(tabPath) : undefined) ?? code.get().roots[0];
   const status = root ? git[root.path] : null;
   const buffer = path ? bufferFor(path) : undefined;
   const { errors, warnings } = countProblems(problems);

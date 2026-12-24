@@ -17,7 +17,7 @@ export const GIT_OFF_WHY = "Git can run programs that a folder's own settings na
 /** What stands over the box for an agent in such a folder. */
 export const AGENT_OFF_TEXT = "Agents are not started here until you trust this folder.";
 /** What a trusted folder is allowed, for the questions that ask before trusting one. */
-export const TRUSTING_TEXT = "Language servers and source control are turned on in it, and agents can work there. All of these can run the folder's own code, so trust it only if you know where its code comes from.";
+export const TRUSTING_TEXT = "Trusting it turns on language servers and source control, and lets agents work there. All of these can run the folder's own code, so trust it only if you know where its code comes from.";
 /** Said over a terminal that was asked for in such a folder. */
 export const TERMINAL_HOME_TEXT = "The folder is not trusted yet, so this terminal started in your home folder.";
 

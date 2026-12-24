@@ -18,7 +18,7 @@ import { applyTheme, pickTheme, THEMES } from "./theme";
 import { applyEditorSettings } from "./buffers";
 import { untrustedOf } from "../../lib/foldertrust";
 import { inTrusted } from "./trust";
-import { inUntrusted, trustFolder } from "./trust";
+import { inUntrusted, trustedFor } from "./trust";
 import { activeView, addFolders, currentRoot, goTo, openFile, pickFolder, refreshGit } from "./workbench";
 
 export type PickerMode = "files" | "commands" | "line" | "symbols" | "projectSymbols" | "themes" | "branches" | "projects" | "run";
@@ -260,7 +260,7 @@ function branchSource(): Source {
     async items(query) {
       if (!root) return [];
       // Git is not run there: the one thing to choose is to trust the folder.
-      if (inUntrusted(root)) return [{ key: "+trust", label: GIT_OFF_TEXT, hint: "Trust it", icon: <Icon name="branch" />, run: () => trustFolder(root) }];
+      if (inUntrusted(root)) return [{ key: "+trust", label: GIT_OFF_TEXT, hint: "Trust it…", icon: <Icon name="branch" />, run: () => trustedFor(root, `${GIT_OFF_TEXT}.`) }];
       known ??= ide.gitBranches(root);
       const { branches } = await known.catch(() => ({ branches: [] as { name: string; current: boolean }[] }));
       const switchTo = (name: string, create: boolean) => async () => {

@@ -16,8 +16,9 @@ export const askYes = (title: string, text: string, yes: string): Promise<boolea
       <div className="dialog-body"><h1 id="dialog-title">{title}</h1><p className="muted">{text}</p></div>
       <div className="dialog-foot">
         <span className="grow" />
-        <button onClick={close}>Cancel</button>
-        <button className="primary" id="confirm-yes" autoFocus onClick={() => { resolve(true); close(); }}>{yes}</button>
+        {/* Cancel has the keyboard: these questions come right after an Enter (a message sent, a command picked), and a second one must not be a yes. */}
+        <button autoFocus onClick={close}>Cancel</button>
+        <button className="primary" onClick={() => { resolve(true); close(); }}>{yes}</button>
       </div>
     </>
   ), "confirm");
