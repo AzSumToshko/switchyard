@@ -1,0 +1,148 @@
+// The memory bank and the editable instructions through a real daemon with fake agents: what a task
+// is told, what it saves with its own token, the step after the work, and what only the user may do.
+import "./home";
+import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { ownerOnly } from "../src/peer";
+import type { Task } from "../src/types";
+
+setDefaultTimeout(180_000);
+const ROOT = join(import.meta.dir, "..");
+const home = mkdtempSync(join(tmpdir(), "switchyard-memd-"));
+const fake = JSON.stringify([process.execPath, join(import.meta.dir, "fake-agent.ts")]);
+writeFileSync(join(home, "config.toml"), `port = ${40000 + Math.floor(Math.random() * 9000)}
+default_agent = "alpha"
+utility_agent = "alpha"
+max_concurrent = 4
+[agents.alpha]
+label = "Alpha"
+command = ${fake}
+permissions = "allow"
+[agents.alpha.options]
+`);
+let daemon: ReturnType<typeof Bun.spawn> | undefined;
+let info: { port: number; token: string };
+
+const call = async (method: "GET" | "POST", path: string, body?: unknown) => {
+  const res = await fetch(`http://127.0.0.1:${info.port}${path}`, { method, headers: { "x-switchyard-token": info.token, "content-type": "application/json" }, body: body ? JSON.stringify(body) : undefined });
+  const data = (await res.json()) as any;
+  if (!res.ok) throw new Error(data?.error ?? res.status);
+  return data;
+};
+async function until<T>(what: string, probe: () => Promise<T | undefined | false>, ms = 90_000): Promise<T> {
+  const end = Date.now() + ms;
+  for (;;) {
+    const value = await probe().catch(() => undefined);
+    if (value) return value;
+    if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
+    await Bun.sleep(100);
+  }
+}
+const run = async (cwd: string, prompt: string, title = "A task") => {
+  const { id } = (await call("POST", "/tasks", { cwd, manager: "you", title, prompt })) as Task;
+  return until(`task ${id} to finish`, async () => { const task = (await call("GET", `/tasks/${id}`)) as Task; return ["done", "failed", "cancelled"].includes(task.status) && task; });
+};
+const repo = (name: string) => {
+  const dir = join(mkdtempSync(join(tmpdir(), "switchyard-memrepo-")), name);
+  mkdirSync(join(dir, ".git"), { recursive: true });
+  return dir;
+};
+
+beforeAll(async () => {
+  const env = { ...process.env, SWITCHYARD_HOME: home, SWITCHYARD_NO_TOOLCHAIN: "1", FAKE_AGENT_STATE: home };
+  daemon = Bun.spawn([process.execPath, join(ROOT, "src", "cli.ts"), "daemon"], { env, stdout: "ignore", stderr: "ignore" });
+  info = await until("the daemon to start", async () => {
+    if (!existsSync(join(home, "daemon.json"))) return undefined;
+    const found = JSON.parse(readFileSync(join(home, "daemon.json"), "utf8"));
+    const res = await fetch(`http://127.0.0.1:${found.port}/health`);
+    return res.ok && found;
+  }, 60_000);
+});
+afterAll(async () => {
+  await call("POST", "/shutdown").catch(() => {});
+  await Promise.race([daemon?.exited, Bun.sleep(5000)]);
+  daemon?.kill();
+});
+
+describe("a task and the memory", () => {
+  test("what one task saves, the next one in that project is told, and one elsewhere is not", async () => {
+    const [shop, other] = [repo("shop"), repo("other")];
+    const first = await run(shop, 'FAKE use memory_save {"title":"Cart totals round half even","body":"The bank rounds this way.","type":"decision"}\nFAKE write a.txt x', "Rounding");
+    expect(first.output).toContain("Saved as [[cart-totals-round-half-even]]");
+    // It saved something itself, so it was not asked again.
+    expect(first.log.some((entry) => entry.text.includes("Asked what the memory should keep"))).toBe(false);
+    const second = await run(shop, "Look at how cart totals round\nFAKE echo-prompt", "Second");
+    expect(second.output).toContain("[[cart-totals-round-half-even]]");
+    expect(second.output).toContain("The bank rounds this way.");
+    expect(second.output).toContain("**Rounding** by alpha");
+    expect((await run(other, "Look at how cart totals round\nFAKE echo-prompt")).output).not.toContain("half-even");
+    const page = await call("GET", "/memory");
+    expect(page.notes.find((note: any) => note.id === "cart-totals-round-half-even")).toMatchObject({ by: "alpha", source: `task:${first.id}`, type: "decision" });
+    expect(await call("GET", `/memory?version=${page.version}`)).toEqual({ version: page.version, on: true });
+  });
+
+  test("one that changed files and saved nothing is asked once; its report stays its report", async () => {
+    const shop = repo("wrap");
+    writeFileSync(join(home, "remember"), JSON.stringify({ title: "The build needs Node 24", body: "Older versions fail." }));
+    const task = await run(shop, "FAKE write b.txt y\nFAKE say All done, tests pass.");
+    rmSync(join(home, "remember"));
+    expect(task.status).toBe("done");
+    expect(task.output).toBe("All done, tests pass.");
+    expect(task.log.some((entry) => entry.type === "thought" && entry.text.includes("Wrap-up: Saved as"))).toBe(true);
+    expect((await call("GET", "/memory/note?id=the-build-needs-node-24")).project.toLowerCase()).toContain("wrap");
+    const looked = await run(shop, "FAKE say Only looked.");
+    expect(looked.log.some((entry) => entry.text.includes("Asked what the memory"))).toBe(false);
+  });
+
+  test("the user's changes to a note, the trash, and its earlier versions", async () => {
+    const made = await call("POST", "/memory/save", { title: "Mine", body: "One.", type: "preference", pinned: true });
+    expect(made).toMatchObject({ by: "you", pinned: true, project: "" });
+    await call("POST", "/memory/save", { id: made.id, body: "Two." });
+    const { versions } = await call("GET", `/memory/note?id=${made.id}`);
+    expect((await call("POST", "/memory/revert", { id: made.id, version: versions[0].version })).body).toBe("One.");
+    await call("POST", "/memory/delete", { id: made.id });
+    expect((await call("GET", "/memory/trash")).map((one: any) => one.id)).toContain(made.id);
+    expect((await call("POST", "/memory/restore", { id: made.id })).body).toBe("One.");
+    expect(call("POST", "/memory/save", { id: "nope", body: "x" })).rejects.toThrow(/no note/);
+  });
+});
+
+describe("the memory from the command line", () => {
+  const cli = async (cwd: string, ...args: string[]) => {
+    // Without the variables of whatever agent runs these tests: this is a person at a shell.
+    const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(SWITCHYARD|CLAUDE|CODEX|CURSOR)/.test(name)));
+    const child = Bun.spawn([process.execPath, join(ROOT, "src", "cli.ts"), "memory", ...args], { cwd, env: { ...env, SWITCHYARD_HOME: home }, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+    const [text, error] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text()]);
+    return { code: await child.exited, text: text + error };
+  };
+
+  test("a note is added, found and shown in its project, and not in another", async () => {
+    const dir = repo("shellshop");
+    expect(await cli(dir, "add", "Seed the shop before the tests", "--text", "Run the seed script, or every test fails.", "--type", "howto", "--tag", "tests,setup")).toMatchObject({ code: 0, text: expect.stringContaining("[[seed-the-shop-before-the-tests]]") });
+    expect((await cli(dir, "search", "seed", "tests")).text).toContain("[[seed-the-shop-before-the-tests]]");
+    const shown = await cli(dir, "show", "seed-the-shop-before-the-tests");
+    expect(shown.text).toContain("or every test fails");
+    expect(shown.text).toContain("tests, setup");
+    expect((await cli(repo("othershop"), "show", "seed-the-shop-before-the-tests")).code).toBe(1);
+    expect((await cli(dir, "nonsense")).code).toBe(2);
+  });
+});
+
+describe("the instructions agents get", () => {
+  test("an edited text is what the next task is told, and a preview shows it", async () => {
+    const shop = repo("texts");
+    await call("POST", "/prompts/save", { id: "extra", text: "Answer in Bulgarian." });
+    expect((await call("GET", `/prompts/preview?cwd=${encodeURIComponent(shop)}&task=Hello`)).text).toMatch(/Answer in Bulgarian\.[\s\S]*Task:\nHello$/);
+    expect((await run(shop, "FAKE echo-prompt")).output).toContain("Answer in Bulgarian.");
+    await call("POST", "/prompts/reset", { id: "extra" });
+    expect((await run(shop, "FAKE echo-prompt")).output).not.toContain("Answer in Bulgarian.");
+    expect(call("POST", "/prompts/save", { id: "brief", text: "No task here" })).rejects.toThrow(/must contain/);
+  });
+
+  test("an agent with the daemon's token changes neither them nor the user's notes", () => {
+    for (const path of ["/prompts/save", "/prompts/reset", "/memory/save", "/memory/delete", "/memory/revert", "/memory/restore", "/memory/import"]) expect(ownerOnly("POST", path)).toBe(true);
+    expect(ownerOnly("GET", "/memory")).toBe(false);
+  });
+});

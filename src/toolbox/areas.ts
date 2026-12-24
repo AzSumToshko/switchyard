@@ -6,5 +6,6 @@ import { area as terminal } from "./terminal/index";
 import { area as system } from "./system/index";
 import { area as secrets } from "./secrets/index";
 import { area as extras } from "./extras/index";
+import { area as memory } from "./memory/index";
 
-export const AREAS: ToolArea[] = [desktop, terminal, system, secrets, extras];
+export const AREAS: ToolArea[] = [desktop, terminal, system, secrets, extras, memory];

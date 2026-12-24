@@ -1,5 +1,6 @@
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { closeSync, existsSync, openSync, readFileSync, renameSync, rmSync, statSync, writeSync } from "node:fs";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import { CONFIG_PATH, DAEMON_INFO_PATH, DAEMON_LOG_PATH, HOME, RESERVED_IDS, configError, harnessOf, loadConfig, resolveLaunch, saveConfig, withCustomModels, type Config } from "./config";
 // Model servers of the user's own, run through Claude Code or Codex (src/custom.ts).
@@ -52,6 +53,11 @@ import { activity as taskActivity } from "./taskview";
 // The editor: open folders, files, search, git and language servers (src/ide).
 import { IdeError, IdeService } from "./ide/service";
 import { NOT_TRUSTED } from "./ide/trust";
+// The memory bank: notes agents keep for each other (src/memory.ts), and the instructions agents get (src/prompts.ts).
+import { MemoryError, MemoryStore } from "./memory";
+import { MemoryAgent } from "./memoryagent";
+import { memoryRoutes } from "./memoryroutes";
+import { PromptError, listPrompts, resetPrompt, savePrompt } from "./prompts";
 
 const MAX_WAIT_MS = 15 * 60_000;
 const MAX_LOG_BYTES = 2 * 1024 * 1024;
@@ -466,6 +472,22 @@ function serve(): void {
     hub.setConfig(config);
   };
   // ---- end toolchain ----
+  // ---- memory bank ----
+  const notes = new MemoryStore();
+  const memory = new MemoryAgent(notes, { config: () => hub.getConfig().memory!, label: (root) => projectLabel(root, hub.getProjects()) });
+  hub.memoryBrief = (task) => memory.brief(task);
+  hub.memoryWrapUp = (task, since) => memory.wrapUp(task, since);
+  plans.memoryNotes = (cwd, goal) => memory.planNotes(cwd, goal);
+  const settledForJournal = hub.onSettled;
+  hub.onSettled = (task) => {
+    settledForJournal(task);
+    try {
+      memory.journal(task);
+    } catch (err) {
+      console.error(`[${stamp()}] the journal could not be written: ${(err as Error).message}`);
+    }
+  };
+  // ---- end memory bank ----
   // ---- toolbox (src/toolbox): every agent's own browser, dev servers and small tools ----
   // After the plans and the reports: it too listens for tasks ending, to stop what they started.
   const toolbox = new Toolbox(hub, {
@@ -473,6 +495,7 @@ function serve(): void {
     // The editor's service is made further down; by the time an agent calls a tool it is there.
     showInEditor: (request) => ide.show(request),
   });
+  toolbox.memory = memory;
   // Screenshots for reports are taken with the toolbox's browser, and a project's dev server started with its server tool.
   reports.shots = { camera: toolboxCamera(toolbox.browser), serve: toolbox.serve };
   scheduler.held = () => (toolbox.frozen ? "agents are stopped" : undefined); // extras: an event starts nothing while the kill switch is on
@@ -514,6 +537,8 @@ function serve(): void {
     tasks: coordTasks,
     label: (root, folder) => projectLabel(root, hub.getProjects(), folder),
     mode: () => hub.getConfig().coordination_mode ?? "warn",
+    // A session Switchyard is starting itself has the memory in its brief, or is a helper that needs none.
+    memory: (moment, who) => (moment !== "edit" && hub.startingIn(who.cwd) ? "" : memory.hook(moment, who)),
   });
   hub.coordBrief = (task) => coord.brief(task.id, task.cwd);
   hub.turnNote = (task) => coord.turnNote(task.id, task.cwd);
@@ -897,6 +922,7 @@ function serve(): void {
     clearInterval(watchTimer);
     ide.stop();
     coord.save();
+    notes.saveUsage();
     clearTimeout(tellSoon);
     clearInterval(tellTimer);
     toolchain.stop();
@@ -1058,6 +1084,14 @@ function serve(): void {
             if (JSON.stringify(config.voice) !== voiceBefore) void jarvis.apply().catch(() => {});
             return json(config);
           }
+          if (path === "/memory" || path.startsWith("/memory/")) {
+            const answer = memoryRoutes(path, post, url.searchParams, body, { store: notes, agent: memory, label: (root) => projectLabel(root, hub.getProjects()) });
+            if (answer !== undefined) return json(answer);
+          }
+          if (path === "/prompts" && !post) return json(listPrompts());
+          if (path === "/prompts/save" && post) return json(savePrompt(String(body.id ?? ""), body.text));
+          if (path === "/prompts/reset" && post) return json(resetPrompt(String(body.id ?? "")));
+          if (path === "/prompts/preview" && !post) return json({ text: hub.previewBrief(url.searchParams.get("cwd") || homedir(), url.searchParams.get("task") ?? "") });
           if (path === "/budget" && post) {
             // The one switch people flip often gets its own call, so it does not need the whole settings form.
             config = saveConfig({ ...hub.getConfig(), budget: { ...hub.getConfig().budget, enabled: body.enabled === true } });
@@ -1426,7 +1460,7 @@ function serve(): void {
         } catch (err) {
           if (err instanceof IdeError || err instanceof VoiceError) return json({ error: err.message }, err.status);
           // Requests the caller got wrong are answered with the reason; anything else is a fault and is logged.
-          if (err instanceof RoutingError || err instanceof PlanError || /^\/tasks\/[^/]+\/report/.test(path) || err instanceof ZedError || err instanceof LeftoverError || err instanceof PowerError || err instanceof OutsideError || err instanceof ToolchainError || err instanceof CoordError || err instanceof PolicyError || err instanceof McpHubError || err instanceof HookSetupError || err instanceof CustomModelError || path === "/config" || path.startsWith("/schedules") || path.startsWith("/remote") || path.startsWith("/stats")) return json({ error: (err as Error).message }, 400);
+          if (err instanceof RoutingError || err instanceof PlanError || /^\/tasks\/[^/]+\/report/.test(path) || err instanceof ZedError || err instanceof LeftoverError || err instanceof PowerError || err instanceof OutsideError || err instanceof ToolchainError || err instanceof CoordError || err instanceof PolicyError || err instanceof McpHubError || err instanceof HookSetupError || err instanceof CustomModelError || err instanceof MemoryError || err instanceof PromptError || path === "/config" || path.startsWith("/schedules") || path.startsWith("/remote") || path.startsWith("/stats")) return json({ error: (err as Error).message }, 400);
           console.error(`[${stamp()}] ${req.method} ${path} failed:`, err);
           return json({ error: (err as Error).message }, 500);
         }

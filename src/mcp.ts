@@ -5,6 +5,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 import { connect, type Client } from "./client";
+import { prompt } from "./prompts";
 import { activity, isFinished, liveLine, resultText, span, statusText, taskLine } from "./taskview";
 import type { Task } from "./types";
 
@@ -51,15 +52,7 @@ export async function runMcp(): Promise<void> {
   const server = new McpServer(
     { name: "switchyard", version: "0.2.0" },
     {
-      instructions:
-        "Switchyard hands work to other coding agents (Claude, Codex, Cursor) and brings their results back.\n" +
-        "- delegate: give a self-contained brief; the worker knows nothing of your conversation. Name files with context_files instead of pasting them.\n" +
-        "- To run several tasks at once: delegate each with wait_seconds 0, then collect them with one task_wait call that lists all ids. It returns as soon as one finishes; call it again with the ids still running.\n" +
-        "- task_wait never fails because time ran out: it says what each task is doing. Do not poll in a tight loop; each call already waits.\n" +
-        "- Use isolate: true when tasks may touch the same files, or when you are editing the project yourself meanwhile.\n" +
-        "- task_status says what a worker is doing right now; stop ends a task (or, outside a worker, an agent from list_live).\n" +
-        "- Other agents may be working on the same project at the same time. Before changing code, call peers to see who is working on what; claim the files you are about to change; " +
-        "when a file is claimed or was just edited by another agent, message it with send instead of overwriting its work; read inbox when told you have messages.",
+      instructions: prompt("server"),
     },
   );
 

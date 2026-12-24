@@ -646,7 +646,7 @@ export class Remote {
     const working: Glance["working"] = [
       ...tasks.filter((t) => ACTIVE.has(t.status)).map((t) => ({
         id: t.id, source: "task" as const, title: short(t.title, 160), agent: label(t.agent), project: this.nameOf(taskRoot(t), t.cwd), status: t.status,
-        activity: t.pendingPermission ? `Asks: ${short(t.pendingPermission.title, 120)}` : t.phase === "checking" ? "Running the project's check" : t.status === "queued" ? "Waiting for a free slot" : t.status === "scheduled" ? short(t.scheduledReason ?? "Scheduled", 120) : short(this.lastStep(t), 120),
+        activity: t.pendingPermission ? `Asks: ${short(t.pendingPermission.title, 120)}` : t.phase === "checking" ? "Running the project's check" : t.phase === "remembering" ? "Saving what it learned" : t.status === "queued" ? "Waiting for a free slot" : t.status === "scheduled" ? short(t.scheduledReason ?? "Scheduled", 120) : short(this.lastStep(t), 120),
         startedAt: t.startedAt ?? t.createdAt, tokens: t.usage?.totalTokens, isolated: Boolean(t.worktree),
       })),
       ...live.filter((a) => a.state === "working" || a.state === "stalled").map((a) => ({
@@ -1016,7 +1016,7 @@ export class Remote {
         id: t.id, title: t.title, status: t.status, agent: t.agent, kind: t.kind, active: ACTIVE.has(t.status),
         project: this.nameOf(taskRoot(t), t.cwd), parentId: t.parentId, manager: t.manager, from: startedBy(t.managerSession), limitHit: t.limitHit,
         canResume: Boolean(t.limitHit) && FINISHED.has(t.status) && Boolean(t.sessionId), createdAt: t.createdAt, endedAt: t.endedAt, runAt: t.runAt,
-        activity: t.phase === "checking" ? "Running the project's check" : t.status === "queued" ? "Waiting for a free slot" : t.status === "scheduled" ? t.scheduledReason ?? "Scheduled" : undefined,
+        activity: t.phase === "checking" ? "Running the project's check" : t.phase === "remembering" ? "Saving what it learned" : t.status === "queued" ? "Waiting for a free slot" : t.status === "scheduled" ? t.scheduledReason ?? "Scheduled" : undefined,
         pending: t.worktree?.state === "active" && !t.worktree.pending && FINISHED.has(t.status),
         ask: t.pendingPermission?.title, askId: t.pendingPermission?.id, askDetail: t.pendingPermission?.detail,
         askOptions: t.pendingPermission?.options.map((o) => ({ id: o.optionId, name: o.name, kind: o.kind })),

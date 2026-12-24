@@ -45,6 +45,7 @@ export function activity(task: Task): { now: string; since?: number; quietMs: nu
   const quietMs = Date.now() - (last?.t ?? task.startedAt ?? task.createdAt);
   if (task.status === "needs_approval") return { now: `waiting for the user to approve "${task.pendingPermission?.title ?? "a request"}"${task.pendingPermission?.detail ? ` (${task.pendingPermission.detail.split("\n")[0]})` : ""}`, quietMs };
   if (task.phase === "checking") return { now: `running the project's check${task.check?.command ? ` (${task.check.command})` : ""}`, quietMs };
+  if (task.phase === "remembering") return { now: "saving what it learned to the memory", quietMs };
   if (task.phase === "capturing") return { now: "taking screenshots of the preview", quietMs };
   if (task.status === "queued") return { now: "waiting for a free slot or for its agent to start", quietMs };
   if (task.status === "scheduled") return { now: `not started: ${task.scheduledReason ?? "scheduled"}, around ${new Date(task.runAt ?? Date.now()).toLocaleString()}`, quietMs };

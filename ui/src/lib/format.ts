@@ -40,6 +40,7 @@ export function activityLabel(task: Pick<AnyTask, "status" | "scheduledReason" |
   if (task.status === "needs_approval") return "Paused until you answer";
   if (task.phase === "checking") return "Running the project's check";
   if (task.phase === "capturing") return "Taking a screenshot";
+  if (task.phase === "remembering") return "Saving what it learned";
   return `${agentName(task.agent)} is working`;
 }
 

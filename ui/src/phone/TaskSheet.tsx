@@ -167,7 +167,7 @@ export function TaskSheet({ s, open }: { s: Ui; open: OpenTask }) {
   return (
     <Sheet title={t.title || "Task"} actions={actions}>
       <div className={"card" + (paused ? " attn" : "")}><div className="row"><Who id={t.agent} /><div className="grow">
-        <div className="t">{t.status === "scheduled" ? t.scheduledReason || "Waiting to start" : t.limitHit && !t.canStop ? "Stopped by a usage limit" : paused ? "Paused" : t.phase === "checking" ? "Running the project's check" : STATUS[t.status] || t.status}</div>
+        <div className="t">{t.status === "scheduled" ? t.scheduledReason || "Waiting to start" : t.limitHit && !t.canStop ? "Stopped by a usage limit" : paused ? "Paused" : t.phase === "checking" ? "Running the project's check" : t.phase === "remembering" ? "Saving what it learned" : STATUS[t.status] || t.status}</div>
         <div className="m">{join([agentName(t.agent), t.project, t.kind, t.runAt && t.status === "scheduled" ? "starts in " + span(t.runAt - Date.now()) : ""])}</div></div>
         <span className={"dot " + taskTone(t)} /></div>
         {paused ? <div className="m" style={{ marginTop: "8px" }}>Its session is kept. Resume it as it was, or with a message saying what to do differently.</div> : null}</div>

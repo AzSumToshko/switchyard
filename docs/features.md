@@ -170,6 +170,19 @@ What Switchyard does, with the file to start reading in for each.
   their claims (which you can clear) and their messages, and lets you write to one agent or all
   of them; the phone shows the same in short. Codex runs new hooks only once you trust them
   (`/hooks` in Codex). Cursor's hooks can warn only after an edit; set to stop, they refuse it.
+- **Memory** (`src/memory.ts`, `src/memoryagent.ts`, the Memory page in `ui/src/desktop/memory`,
+  Settings > Memory): one long-term memory for all agents. Notes have a type (preference,
+  decision, trap, how-to, knowledge, reference), tags, the files they are about, and `[[links]]`
+  to each other; each belongs to a project or holds everywhere. A task is told of the pinned
+  notes and those that fit its prompt; `memory_search`, `memory_read`, `memory_save`,
+  `memory_edit` and `memory_forget` do the rest, without asking for permission unless Tool
+  permissions say otherwise. A task that did real work and saved nothing is asked once at its end what is
+  worth keeping; its report stays the report of the work. A journal per project gets a line for
+  each task. Sessions with Switchyard's hooks are told of the notes at their start, and of the
+  ones about a file when they change it. Deleted notes wait in a trash, and earlier versions are kept.
+- **Agent instructions** (`src/prompts.ts`, Settings > Agent instructions): every text Switchyard
+  sends to agents by itself, with the names it fills in, can be edited and put back. Edits are in
+  `~/.switchyard/prompts.json`; when the built-in text changes later, the edit stays and says so.
 - **Tools for agents** (`src/toolbox/`, Settings > Tools for agents in
   `ui/src/desktop/settings/tools.tsx`, [browser-mcp.md](browser-mcp.md)): a second MCP server,
   `switchyard-tools`, that every worker has and that sessions started elsewhere get with `switchyard tools install` (Claude Code,

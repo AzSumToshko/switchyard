@@ -103,7 +103,7 @@ export interface Task {
   /** The session started elsewhere (in an editor or a terminal) that this task continues. */
   resumedSession?: string;
   /** What the task is doing after the agent's turn ended and before it counts as finished. */
-  phase?: "checking" | "capturing";
+  phase?: "checking" | "capturing" | "remembering";
   /** Result of the project's check command for the latest turn. */
   check?: CheckResult;
   /** Set on a task that runs in a build, review and fix loop. */

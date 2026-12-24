@@ -283,6 +283,7 @@ const AREA_TITLES: Record<ToolGroup, [string, string]> = {
   terminal: ["Terminals", "Terminals that stay open, and other computers over SSH."],
   system: ["System", "Processes, software, the network and files of this computer."],
   secrets: ["Secrets", "Stored passwords and keys, used without being shown."],
+  memory: ["Memory", "The notes agents keep for the agents after them, and yours."],
   extras: ["Extras", "Voice, events, this computer's profile and Office files."],
 };
 

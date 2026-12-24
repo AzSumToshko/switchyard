@@ -13,6 +13,7 @@ import { CodePage } from "./code/CodePage";
 import { useCode } from "./code/state";
 import { applyTheme, pickTheme } from "./code/theme";
 import { MapPage } from "./map/MapPage";
+import { MemoryPage } from "./memory/MemoryPage";
 import { navigate, setView } from "./navigate";
 import { CleanupPage } from "./pages/CleanupPage";
 import { ComputerPage } from "./pages/ComputerPage";
@@ -63,7 +64,7 @@ function Banner() {
 }
 
 const PAGES: Record<Exclude<ViewId, "tasks" | "code">, () => ReactNode> = {
-  map: MapPage, coord: CoordPage, computer: ComputerPage, today: TodayPage, history: HistoryPage, schedules: SchedulesPage, usage: UsagePage, versions: VersionsPage, cleanup: CleanupPage, settings: SettingsPage,
+  map: MapPage, coord: CoordPage, memory: MemoryPage, computer: ComputerPage, today: TodayPage, history: HistoryPage, schedules: SchedulesPage, usage: UsagePage, versions: VersionsPage, cleanup: CleanupPage, settings: SettingsPage,
 };
 
 /** In place of a page that threw while drawing: the rest of the window stays usable. */

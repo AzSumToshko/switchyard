@@ -117,6 +117,7 @@ let config: Config = {
   agents: { claude: agent("Claude", ["backend", "review", "planning"]), codex: agent("Codex", ["ui", "design"]), cursor: agent("Cursor", ["general"]) },
   voice: { enabled: true, name: "Catalina", call_me: "", style: "warm", greet: false, wake_word: "catalina", model: "large-v3-turbo", device: "auto", mic: "default", languages: ["bg", "en"], tts: "piper", tts_bg: "edge", tts_en: "", voice_bg: "bg-BG-KalinaNeural", voice_en: "en-US-AvaNeural", piper_bg: "bg_BG-dimitar-medium", piper_en: "en_US-amy-medium", rate: 0, pitch: 0, volume: 100, brain_model: "haiku", followup_seconds: 6, confirm_tasks: true,
     interrupt: true, chimes: true, memory: true, reminders: true, announce: true, owner_check: false, approve: false, quiet_from: "22:00", quiet_to: "08:00" },
+  memory: { enabled: true, brief_chars: 6000, wrap_up: true, outside: true, journal: true },
   updates: { auto: true, check_hours: 6, tools: {} }, custom_models: {},
   desktop: { mode: "shared", agents: { codex: "own" }, memory_mb: 4096, vgpu: false },
 };

@@ -9,6 +9,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { HOME } from "./config";
 import type { Hub } from "./hub";
+import { prompt } from "./prompts";
 import { readJson, writeJson } from "./store";
 import type { Task } from "./types";
 import { WorktreeError, applyWorktree, createWorktree, discardWorktree, sealWorktree, type Worktree } from "./worktree";
@@ -95,6 +96,8 @@ export class Plans {
   private chains = new Map<string, Promise<unknown>>();
   /** Called when a plan reaches a state worth a notification. */
   onEvent: (plan: Plan, text: string) => void = () => {};
+  /** What the memory holds that bears on a goal (src/memoryagent.ts). Set by the daemon. */
+  memoryNotes: (cwd: string, goal: string) => string = () => "";
 
   constructor(private hub: Hub) {
     const stored = readJson<Plan[]>(PLANS_PATH, []);
@@ -152,18 +155,13 @@ export class Plans {
     const roster = this.hub.agents().filter((a) => a.enabled && a.available);
     const kinds = [...new Set(roster.flatMap((a) => a.kinds))];
     const profile = this.hub.profile(cwd);
-    const prompt = [
-      "You are planning work that other coding agents will carry out. Do not make any changes yourself; read files in this folder to understand the project.",
-      `Goal:\n${goal.trim()}`,
-      profile?.notes.trim() ? `About this project, from its owner:\n${profile.notes.trim()}` : "",
-      `Break the goal into ${MAX_STEPS} or fewer steps. Use as few as the goal honestly needs; one or two is fine for a small goal.`,
-      "Rules for the steps:\n" +
-        "- Each step is done by a separate agent that knows nothing but its own prompt and what is in the folder. Write each prompt so it stands alone: what to build, which files, and what done looks like.\n" +
-        "- Steps without a dependency run at the same time, each in its own copy of the repository, and are merged afterwards. Two steps that edit the same file must not run at the same time: make one depend on the other.\n" +
-        "- A step that needs another step's result lists it in dependsOn, by step number (the first step is 1).\n" +
-        `- Give each step a kind from this list, which decides the agent that gets it: ${kinds.join(", ")}.`,
-      'Reply with JSON only, in exactly this shape:\n{"steps":[{"title":"short title","kind":"one of the kinds","dependsOn":[],"prompt":"the full, self-contained instructions"}]}',
-    ].filter(Boolean).join("\n\n");
+    const question = prompt("planner", {
+      goal,
+      project: profile?.notes.trim() ? `About this project, from its owner:\n${profile.notes.trim()}` : "",
+      memory: this.memoryNotes(cwd, goal),
+      max_steps: String(MAX_STEPS),
+      kinds: kinds.join(", "),
+    });
     let scratch: Awaited<ReturnType<typeof createWorktree>>;
     try {
       scratch = await createWorktree(`draft-${Date.now().toString(36)}${randomBytes(2).toString("hex")}`, cwd);
@@ -171,7 +169,7 @@ export class Plans {
       throw new PlanError((err as Error).message);
     }
     try {
-      return parseDraft(await this.hub.oneShot(agent, scratch.cwd, prompt, { timeoutMs: DRAFT_TIMEOUT_MS, thorough: true }), kinds);
+      return parseDraft(await this.hub.oneShot(agent, scratch.cwd, question, { timeoutMs: DRAFT_TIMEOUT_MS, thorough: true }), kinds);
     } finally {
       await discardWorktree(scratch.worktree).catch(() => {});
     }

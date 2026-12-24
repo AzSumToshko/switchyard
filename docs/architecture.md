@@ -213,6 +213,51 @@ claims, 300 messages (a day at most), 300 agents heard of by their hooks.
   `%CLAUDE_CONFIG_DIR%\settings.json` or `~/.claude/settings.json`; Codex `%CODEX_HOME%\hooks.json`
   or `~/.codex/hooks.json`; Cursor `~/.cursor/hooks.json`.
 
+## Memory
+
+`src/memory.ts` keeps the notes, `src/memoryagent.ts` decides what agents see of them and when.
+
+- **Files.** A note is one Markdown file with a header (`~/.switchyard/memory/<project>/<id>.md`,
+  `global/` for those that hold everywhere), so it can be read and edited with anything, Obsidian
+  included; the daemon looks for changes every few seconds, and header lines it does not know
+  stay. The id is the file's name and what `[[links]]` use; it never changes. Earlier versions are
+  in `.history/<id>/`, deleted notes in `.trash/`, how often agents read each note in `.usage.json`.
+- **Finding.** Words are weighed by how rare they are (BM25, the title, tags and files counting
+  more), in memory, with no model and no network: a question over a thousand notes takes
+  milliseconds. The same weights find notes that say much the same, which is how an agent about to
+  save a second note on a subject is shown the first, and what the map draws as "similar".
+- **Who sees what.** A caller sees the notes of its project (`projectRoot`, so an isolated copy
+  counts as the project it was made from) and the global ones, never another project's. Agents
+  may not change pinned notes or the journal.
+- **When.** `hub.memoryBrief` puts pinned and fitting notes in the brief, up to `brief_chars`.
+  After a turn that changed files or used many tools, and in which nothing was saved,
+  `hub.remember` sends one more message in the same session (phase `remembering`); only the memory
+  tools are allowed in it, and its words do not become the task's result. Outside sessions
+  are told through the hooks of [Coordination](#coordination).
+- **Routes.** `GET /memory`, `/memory/note`, `/memory/search`, `/memory/brief`, `/memory/trash`,
+  `/memory/import`; `POST /memory/save|delete|restore|revert|import` for the desktop app alone.
+- **Instructions.** `src/prompts.ts` holds every text sent to agents, with `{{names}}` filled in when
+  it is sent. A text that must keep something to work (a verdict line, `{{task}}`) is refused
+  without it. `GET /prompts`, `/prompts/preview`; `POST /prompts/save|reset` for the desktop app alone.
+- **The graph** (`ui/src/desktop/memory/GraphView.tsx`, `graph/`). `graph/layout.ts` settles the
+  notes of each project with d3-force-3d in two dimensions, notes of one type leaning to the same
+  side, then pushes the cards apart as rectangles so none overlap, and packs the regions to the
+  shape of a window. `graph/draw.ts` draws it on a 2D canvas in the colours of the theme and takes
+  the pointer. How near the view is decides what a note is: a dot, a badge with its name, or a
+  card. What was moved by hand stays until the window is closed.
+- **What both pictures share** is in `relations.ts`: links, unwritten notes, what the filters leave.
+- **The universe** (`ui/src/desktop/memory`). `layout.ts` places the notes with d3-force-3d before
+  anything is drawn: a tilted disc per project, a round cluster in the middle for what holds in
+  every project. The same notes give the same sky, filters dim or hide notes without moving the
+  others, and one more note only nudges its neighbours. `space/engine.ts` draws it with three.js
+  and knows nothing of the page; `space/shaders.ts` has the sky, the galaxies and the stars, all
+  worked out from noise, so no picture is loaded. `UniverseView.tsx` decides what is lit, where the
+  camera goes and which names fit.
+- **What it costs.** It draws every picture only while something moves, about 30 a second while
+  space drifts, about ten while another window is in front, and none when the drift is off or the
+  system asks for less motion. A computer that cannot keep up gets a less sharp picture, a step at
+  a time. Without a usable graphics card the page says so and offers the list.
+
 ## Tools for agents
 
 `src/toolbox/` is the browser and the tools agents work with ([browser-mcp.md](browser-mcp.md)

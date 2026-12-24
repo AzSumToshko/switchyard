@@ -23,6 +23,7 @@ import { demoSettings } from "./demo-settings";
 import { demoComputer, demoToolsView, demoVoiceSettings } from "./demo-computer";
 import { DEMO_REFUSED, demoDigest, demoEditor, demoInsights, demoSessions, demoStats } from "./demo-pages";
 import { demoAccess } from "./demo-access";
+import { demoMemory } from "./demo-memory";
 import { demoVoiceLists } from "./demo-voice";
 
 const demo = process.env.DEMO === "1";
@@ -101,6 +102,9 @@ const server = Bun.serve({
     // Tool permissions, MCP servers, secrets and the kill switch (dev/demo-access.ts).
     const access = demo ? await demoAccess(req, url, port) : undefined;
     if (access) return access;
+    // The memory bank and the instructions agents get (dev/demo-memory.ts).
+    const memory = demo ? demoMemory(url, req.method === "POST", req.method === "POST" ? ((await req.clone().json().catch(() => ({}))) as Record<string, unknown>) : {}) : undefined;
+    if (memory) return memory;
     // Tools for agents (ui/src/desktop/settings/tools.tsx): two programs to register with, a browser and a server running, one question.
     if (demo && url.pathname === "/api/tools/setup") return Response.json([
       { id: "claude", label: "Claude Code", path: "C:\\Users\\you\\.claude.json", present: true, installed: true, current: true, playwright: "playwright", playwrightHint: "claude mcp remove playwright --scope user", entry: "" },

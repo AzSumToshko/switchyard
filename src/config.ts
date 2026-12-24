@@ -74,6 +74,8 @@ export interface Config {
   voice?: VoiceConfig;
   /** Updates of the agent CLIs and adapters (src/toolchain.ts). Always filled in by loadConfig. */
   updates?: UpdatesConfig;
+  /** The memory bank (src/memoryagent.ts). Always filled in by loadConfig. */
+  memory?: MemoryConfig;
   /** Model servers of the user's own (src/custom.ts), by id. Each enabled one is also in `agents`. Always filled in by loadConfig. */
   custom_models?: Record<string, CustomModelConfig>;
   /** Which desktop agents work on, and what their own one gets (src/toolbox/desktop/). Always filled in by loadConfig. */
@@ -198,6 +200,42 @@ export interface VoiceConfig {
   confirm_tasks: boolean;
 }
 // ---- end Jarvis (voice) settings ----
+
+// ---- memory bank (src/memory.ts, src/memoryagent.ts) ----
+/** What agents are told of the memory, and what is written to it without their asking. */
+export interface MemoryConfig {
+  enabled: boolean;
+  /** Most characters of notes in a task's brief. */
+  brief_chars: number;
+  /** Ask a task that did real work and saved nothing what is worth keeping, before it ends. */
+  wrap_up: boolean;
+  /** Tell sessions started outside Switchyard too, through the hooks. */
+  outside: boolean;
+  /** Keep a journal per project: one line for each task that ends. */
+  journal: boolean;
+}
+
+export function readMemory(raw: any): MemoryConfig {
+  const chars = Number(raw?.brief_chars);
+  return {
+    enabled: raw?.enabled !== false,
+    brief_chars: Number.isFinite(chars) && chars > 0 ? Math.min(Math.max(Math.round(chars), 1000), 30_000) : 6000,
+    wrap_up: raw?.wrap_up !== false, outside: raw?.outside !== false, journal: raw?.journal !== false,
+  };
+}
+
+function writeMemory(memory: MemoryConfig | undefined): string {
+  const value = readMemory(memory);
+  return `
+[memory]
+enabled = ${value.enabled}
+brief_chars = ${value.brief_chars}
+wrap_up = ${value.wrap_up}
+outside = ${value.outside}
+journal = ${value.journal}
+`;
+}
+// ---- end memory bank ----
 
 // ---- toolchain updates (src/toolchain.ts) ----
 /** Keeping the agents' CLIs and ACP adapters current. */
@@ -470,6 +508,14 @@ vgpu = false
 auto = true
 check_hours = 6
 
+# The memory bank: notes agents keep for the agents after them (~/.switchyard/memory, the Memory page).
+[memory]
+enabled = true
+brief_chars = 6000
+wrap_up = true
+outside = true
+journal = true
+
 # kinds: work this agent is preferred for.   never: work it must not receive.
 # options: ACP session options applied to its worker sessions.
 # permissions: "allow" auto-approves the worker's prompts, "ask" parks them for you (in the app and on the phone).
@@ -583,6 +629,7 @@ export function loadConfig(): Config {
     voice: voiceConfig(user.voice, defaults.voice!),
     updates: readUpdates((user as { updates?: unknown }).updates),
     desktop: readDesktop((user as { desktop?: unknown }).desktop),
+    memory: readMemory((user as { memory?: unknown }).memory),
     custom_models: customModels,
   };
 }
@@ -742,7 +789,7 @@ screen = ${input.remote?.screen === true}
 roots = [${(Array.isArray(input.remote?.roots) ? input.remote.roots : []).map((root) => String(root).trim()).filter(Boolean).map((root) => str(root)).join(", ")}]
 device_days = ${int(input.remote?.device_days ?? 30, 1, "remote.device_days")}
 ${voiceToml(input.voice)}
-${writeUpdates(input.updates)}${writeDesktop(input.desktop)}${customModelsToml(input.custom_models, input.agents)}`;
+${writeUpdates(input.updates)}${writeMemory(input.memory)}${writeDesktop(input.desktop)}${customModelsToml(input.custom_models, input.agents)}`;
   for (const id of ids) {
     if (!/^[a-z0-9_-]+$/.test(id)) throw new Error(`Agent id "${id}" may only contain lowercase letters, digits, - and _.`);
     const agent = input.agents[id]!;
