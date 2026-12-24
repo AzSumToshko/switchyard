@@ -37,6 +37,12 @@ import type { Task } from "./types";
 import type { UsageSnapshot } from "./usage";
 import { PowerError, type PhoneWake } from "./power";
 import type { Wait } from "./waits";
+// ---- seeing and deciding: a task's changes and steps for the phone, and what the phone sees of the computer ----
+import { editedFile, parseDiff, type ChangedFile } from "./phonediff";
+import { redact } from "./reportkit";
+import type { Insights } from "./insights";
+import type { Ask } from "./toolbox/misc";
+import type { TaskSummary } from "./types";
 
 const SESSIONS_PATH = join(HOME, "remote.json");
 const CODE_TTL_MS = 10 * 60_000;
@@ -170,6 +176,28 @@ const realName = (path: string) => {
 };
 const pathKey = (path: string) => realName(path).replace(/\//g, "\\").replace(/\\+$/, "").toLowerCase();
 class Conflict extends Error {}
+// ---- seeing and deciding ----
+/** How many lines of one file's changes go to the phone at once; the page says so and asks for the next ones. */
+const DIFF_PAGE = 2000;
+/** A diff longer than this is cut before it is read into files; the page says so. */
+const DIFF_CHARS = 4_000_000;
+/** How many entries of a task's conversation, and how many tasks of the list, go to the phone at once. */
+const LOG_PAGE = 60;
+const TASK_PAGE = 30;
+const TASK_STATES = ["active", "waiting", "done", "failed", "stopped"];
+/** How a stop of every agent pressed on a phone begins its reason: a phone lifts only such a stop. */
+const PHONE_STOP = "From the phone";
+/** A task's changes as the phone reads them: from its isolated copy (git), from the diff its report kept, or from the edits its agent reported. */
+interface ChangeSet { source: "copy" | "report" | "edits" | "none"; files: ChangedFile[]; cut?: boolean }
+/** A whole number that is not negative, from the address; undefined when it was not given. Anything else is refused. */
+function wholeNumber(query: URLSearchParams, name: string): number | undefined {
+  const given = query.get(name);
+  if (given === null) return undefined;
+  const n = Number(given);
+  if (given.trim() === "" || !Number.isInteger(n) || n < 0) throw new Error(`"${name}" has to be a whole number.`);
+  return n;
+}
+// ---- end of seeing and deciding ----
 
 /** What the phone is shown besides the tasks. Supplied by the daemon. */
 export interface RemoteSources {
@@ -232,6 +260,21 @@ export interface RemoteSources {
   // ---- end policy ----
   /** Finished tasks' reports (src/report.ts): the phone reads them and may ask for one to be made again. */
   reports?: Pick<Reports, "read" | "file" | "regenerate" | "sessions">;
+  // ---- seeing and deciding ----
+  /** Questions agents put to the user that are still open (src/toolbox/misc.ts). The phone lists them; answering them is another route's work. */
+  asks?: () => Ask[];
+  /** The stop of every agent (the kill switch): whether it is pressed, and pressing or lifting it. */
+  frozen?: () => { since: number; reason: string } | undefined;
+  freeze?: (on: boolean, reason: string) => void;
+  /** Reads every agent's limits again. */
+  refreshUsage?: () => Promise<unknown>;
+  /** Where the tokens went in the last days, by day and by project. */
+  insights?: () => Pick<Insights, "days" | "projects"> & { scanning?: boolean };
+  /** Looks for newer versions of the agents' software. */
+  checkVersions?: () => Promise<unknown>;
+  /** What agents keep open on the computer: their browsers and the servers they started. */
+  computer?: () => { browsers: { label: string; lastAction?: string }[]; servers: { name: string; url: string }[] };
+  // ---- end of seeing and deciding ----
 }
 
 const DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
@@ -374,6 +417,12 @@ export class Remote {
   private served?: string;
   /** A picture of the screen being taken; one at a time. */
   private screening?: Promise<boolean>;
+  // ---- seeing and deciding ----
+  /** The changes of the tasks last looked at, kept briefly: a phone asks for one file after another. */
+  private changeSets = new Map<string, { key: string; at: number; set: ChangeSet }>();
+  /** When the limits were last read again for a phone, so a phone cannot have them read without pause. */
+  private usageReadAt = 0;
+  // ---- end of seeing and deciding ----
 
   constructor(
     private hub: Hub,
@@ -779,6 +828,82 @@ export class Remote {
       },
     };
   }
+
+  // ---- seeing and deciding ----
+  /**
+   * What a task changed, as files with their lines. Found from the task alone: its isolated copy
+   * while that is open, else the diff its report kept, else the edits its agent reported. The phone
+   * never names a path; it names a file by its place in this list.
+   */
+  private async changesOf(id: string): Promise<ChangeSet> {
+    const t = this.hub.get(id);
+    if (!t) throw new Error("That task is no longer in the list.");
+    const key = [t.status, t.turns, t.endedAt ?? 0, t.worktree?.state ?? "", t.changes.length, t.filesChanged.length].join(":");
+    const kept = this.changeSets.get(id);
+    if (kept && kept.key === key && Date.now() - kept.at < 20_000) return kept.set;
+    const fromDiff = (source: ChangeSet["source"], diff: string): ChangeSet => ({ source, files: parseDiff(diff.slice(0, DIFF_CHARS)), cut: diff.length > DIFF_CHARS || undefined });
+    let set: ChangeSet | undefined;
+    if (t.worktree?.state === "active" && !t.worktree.pending) set = fromDiff("copy", await this.hub.diff(id));
+    else if (FINISHED.has(t.status)) {
+      // The name is this code's own, never the phone's; the report serves only files it lists itself.
+      const diff = this.sources.reports?.file(id, "changes.diff");
+      if (diff && diff.size > 0) set = fromDiff("report", await Bun.file(diff.path).text());
+    }
+    if (!set?.files.length && t.changes.length) set = { source: "edits", files: t.changes.slice(0, 200).map((change) => editedFile(change, change.path.startsWith(t.cwd) ? change.path.slice(t.cwd.length).replace(/^[\\/]+/, "").replace(/\\/g, "/") : fileName(change.path))) };
+    set ??= { source: "none", files: [] };
+    // A few tasks at most: each set can hold a large diff.
+    for (const old of [...this.changeSets.keys()].slice(0, Math.max(0, this.changeSets.size - 3))) this.changeSets.delete(old);
+    this.changeSets.set(id, { key, at: Date.now(), set });
+    return set;
+  }
+
+  /** Every task the computer still lists, newest first, narrowed by words, state, project and agent, a page at a time. */
+  private taskList(query: URLSearchParams): unknown {
+    const words = short(query.get("q"), 200).toLowerCase().split(/\s+/).filter(Boolean);
+    const state = short(query.get("state"), 20);
+    if (state && !TASK_STATES.includes(state)) throw new Error("That is not one of the states the list can be narrowed to.");
+    const project = short(query.get("project"), 200);
+    const agent = short(query.get("agent"), 60);
+    const from = wholeNumber(query, "from") ?? 0;
+    const waits = (t: TaskSummary) => t.worktree?.state === "active" && !t.worktree.pending && FINISHED.has(t.status);
+    const inState = (t: TaskSummary) => !state || (state === "active" ? ACTIVE.has(t.status) : state === "waiting" ? waits(t) : state === "stopped" ? t.status === "cancelled" || t.status === "interrupted" : t.status === state);
+    const all = this.hub.list().map((t) => ({ t, name: this.nameOf(taskRoot(t), t.cwd) })).sort((a, b) => b.t.createdAt - a.t.createdAt);
+    const matched = all.filter(({ t, name }) => inState(t) && (!project || name === project) && (!agent || t.agent === agent)
+      && (!words.length || ((text) => words.every((word) => text.includes(word)))(`${t.title}\n${t.prompt}\n${t.agent}\n${t.kind ?? ""}\n${name}`.toLowerCase())));
+    return {
+      total: matched.length, from, cap: TASK_PAGE, more: matched.length > from + TASK_PAGE,
+      // What the list can be narrowed to: the projects and agents that have tasks at all.
+      projects: [...new Set(all.map((one) => one.name))].sort((a, b) => a.localeCompare(b)).slice(0, 60), agents: [...new Set(all.map((one) => one.t.agent))].sort(),
+      tasks: matched.slice(from, from + TASK_PAGE).map(({ t, name }) => ({
+        id: t.id, title: short(t.title, 200), status: t.status, agent: t.agent, kind: t.kind, active: ACTIVE.has(t.status), project: name, manager: t.manager,
+        createdAt: t.createdAt, startedAt: t.startedAt, endedAt: t.endedAt, limitHit: t.limitHit, canResume: Boolean(t.limitHit) && FINISHED.has(t.status) && Boolean(t.sessionId),
+        pending: waits(t), paused: t.status === "paused", ask: t.pendingPermission?.title, tokens: t.usage?.totalTokens, cost: t.usage?.cost, isolated: Boolean(t.worktree),
+        files: t.worktree?.filesChanged ?? t.filesChanged.length, check: t.check?.status, review: Boolean(t.reviewOf), committed: Boolean(t.committed),
+      })),
+    };
+  }
+
+  /** What the phone is shown of the computer besides the tasks: whether the agents are stopped, how each agent answers requests, the projects, what agents keep open. Read only. */
+  private computer(): unknown {
+    const config = this.hub.getConfig();
+    const frozen = this.sources.frozen?.();
+    return {
+      frozen: frozen ? { since: frozen.since, reason: short(frozen.reason, 200), byPhone: frozen.reason.startsWith(PHONE_STOP) } : null,
+      canFreeze: Boolean(this.sources.freeze && this.sources.frozen),
+      defaultAgent: config.default_agent, helper: config.utility_agent, atOnce: config.max_concurrent, waitForReset: config.wait_for_reset, continueAfterLimit: config.auto_resume, tellOutside: config.notify_outside,
+      push: Boolean(config.notify_url), screen: config.remote.screen === true, days: config.remote.device_days,
+      agents: this.hub.agents().map((agent) => ({
+        id: agent.id, label: agent.label, enabled: agent.enabled, available: agent.available, unavailable: agent.unavailableReason ? short(agent.unavailableReason, 200) : undefined, permissions: agent.permissions, kinds: agent.kinds.slice(0, 12),
+        // Only the options a person chooses between; whatever else the config holds for an agent stays on the computer.
+        defaults: Object.fromEntries(Object.entries(agent.defaults).filter(([key, value]) => ["model", "effort", "reasoning_effort", "mode"].includes(key) && typeof value === "string").map(([key, value]) => [key, short(value, 80)])),
+        desktop: config.desktop?.agents?.[agent.id] ?? config.desktop?.mode,
+      })),
+      projects: this.hub.getProjects().slice(0, 60).map((profile) => ({ name: short(profile.name, 120), check: short(profile.check, 200) || undefined, agent: profile.agent || undefined, isolate: profile.isolate || undefined, preview: Boolean(profile.preview) || undefined })),
+      folders: this.roots().map((root) => root.name),
+      open: this.sources.computer ? ((open) => ({ browsers: open.browsers.slice(0, 12).map((b) => ({ label: short(b.label, 120), lastAction: b.lastAction ? short(b.lastAction, 160) : undefined })), servers: open.servers.slice(0, 12).map((s) => ({ name: short(s.name, 120), url: short(s.url, 200) })) }))(this.sources.computer()) : null,
+    };
+  }
+  // ---- end of seeing and deciding ----
 
   async api(url: URL, post: boolean, body: any): Promise<unknown> {
     const path = url.pathname;
