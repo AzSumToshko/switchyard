@@ -1,7 +1,8 @@
 // Everything the Code page can be told to do, by the name Zed gives the same action
 // ("workspace::Save", "editor::GoToDefinition"), and the keys for it: Zed's own default keymap
 // for Windows (ui/zed/keymaps) is read, and each binding to an action that exists here is used.
-// So the shortcuts are the ones a Zed user's hands already know.
+// So the shortcuts are the ones a Zed user's hands already know. Over them goes the user's own
+// keymap file, in Zed's format (lib/keymap.ts reads both; userfiles.ts brings the file).
 import { addCursorAbove, addCursorBelow, copyLineDown, copyLineUp, cursorMatchingBracket, deleteLine, indentLess, indentMore, moveLineDown, moveLineUp, redo, selectAll, selectLine, toggleBlockComment, toggleComment, undo } from "@codemirror/commands";
 import { foldAll, foldCode, unfoldAll, unfoldCode } from "@codemirror/language";
 import { nextDiagnostic, previousDiagnostic } from "@codemirror/lint";
@@ -11,6 +12,8 @@ import type { EditorView } from "@codemirror/view";
 import { KEYMAP_WINDOWS } from "../../../zed";
 import { attempt, openMenu, toast, type MenuEntry } from "../../components/overlay";
 import { SELECTION_ASKS } from "../../lib/agentasks";
+import { defaultBindings, keysLabel, keysOf, mergeKeymaps, readUserKeymap, stepsFor, strokeOf, type Keys, type KeymapProblem, type Scope } from "../../lib/keymap";
+import { createStore, useStore } from "../../lib/store";
 import { agentPanel, newThread, toggleAgentPanel } from "./agent";
 import { askAbout, askToFix, problemsAt } from "./asks";
 import { applyEditorSettings } from "./buffers";
@@ -25,7 +28,7 @@ import { lastRun, run } from "./run";
 import { newTerminal, terminalKey, toggleTerminal } from "./terminal";
 import { noServerText, toggleTrust } from "./trust";
 import { forget, step } from "../../lib/places";
-import { activeView, closeFolder, closeTab, closeTabs, currentRoot, focusPane, newTaskHere, openFile, openHistory, openPreview, pickFolder, reopenClosed, restartServers, revertFile, saveActive, saveAll, splitRight, stepTab, terminalHere } from "./workbench";
+import { activeView, closeFolder, closeTab, closeTabs, currentRoot, focusPane, newTaskHere, openFile, openHistory, openPreview, openUserFile, pickFolder, reopenClosed, restartServers, revertFile, saveActive, saveAll, splitRight, stepTab, terminalHere } from "./workbench";
 
 export interface CodeCommand {
   /** Zed's name for the action; "switchyard::…" for what only Switchyard has. */
@@ -34,6 +37,8 @@ export interface CodeCommand {
   run(): unknown;
   /** Only offered (and only answers to its keys) while an editor is the active tab. */
   editor?: boolean;
+  /** Only offered (and only answers to its keys) while this holds, for what is not tied to a file's editor alone. */
+  when?(): boolean;
 }
 
 /** Things the page itself provides (the pickers and panels are components): set by CodePage. */
@@ -182,7 +187,8 @@ export const COMMANDS: CodeCommand[] = [
   { id: "workspace::ToggleWorktreeSecurity", title: "Trust this folder, or stop trusting it", run: () => toggleTrust(currentRoot()) },
   { id: "workspace::NewFile", title: "New file", run: () => ui.newFile() },
 
-  { id: "workspace::Save", title: "Save", editor: true, run: saveActive },
+  // A file's text, or the user's keymap or snippets in their tab.
+  { id: "workspace::Save", title: "Save", when: () => Boolean(activeView()) || activeTab()?.kind === "user", run: saveActive },
   { id: "workspace::SaveAll", title: "Save all", run: saveAll },
   { id: "editor::ReloadFile", title: "Revert file to what is on disk", editor: true, run: () => { const tab = activeTab(); if (tab) revertFile(tab.path); } },
   { id: "pane::CloseActiveItem", title: "Close tab", run: () => { const pane = activePane(); if (pane.active) void closeTab(pane.id, pane.active); } },
@@ -293,15 +299,24 @@ export const COMMANDS: CodeCommand[] = [
   { id: "switchyard::ToggleAutosave", title: "Toggle saving automatically", run: () => { updateSettings({ autosave: !code.get().settings.autosave }); toast(code.get().settings.autosave ? "Files are saved a moment after you stop typing" : "Files are saved when you ask"); } },
   { id: "switchyard::ToggleFormatOnSave", title: "Toggle formatting on save", run: () => { updateSettings({ formatOnSave: !code.get().settings.formatOnSave }); toast(code.get().settings.formatOnSave ? "Files are formatted when saved" : "Files are saved as typed"); } },
   { id: "switchyard::ToggleIgnored", title: "Show or hide files git ignores", run: () => updateSettings({ showIgnored: !code.get().settings.showIgnored }) },
+
+  // The user's own keys and snippets: two files in Switchyard's folder, each opened in a tab. Zed's
+  // "open keymap" shows a table of every command with its keys; here that table stands under the file.
+  { id: "zed::OpenKeymap", title: "Keys: your keymap, and every command with its key", run: () => openUserFile("keymap.json", { commands: true }) },
+  { id: "zed::OpenKeymapFile", title: "Keys: open your keymap file", run: () => openUserFile("keymap.json") },
+  { id: "snippets::ConfigureSnippets", title: "Snippets: open your snippets file", run: () => openUserFile("snippets.json") },
 ];
 
 const byId = new Map(COMMANDS.map((command) => [command.id, command]));
 export const commandById = (id: string): CodeCommand | undefined => byId.get(id);
 
+/** Whether a command can be run as things stand: one for a file's editor needs one to be the active tab. */
+export const offered = (command: CodeCommand): boolean => (!command.editor || Boolean(activeView())) && (!command.when || command.when());
+
 /** Runs a command. Returns false when it did not apply (no editor for an editor command). */
 export function runCommand(id: string): boolean {
   const command = byId.get(id);
-  if (!command || (command.editor && !activeView())) return false;
+  if (!command || !offered(command)) return false;
   try {
     const result = command.run();
     if (result instanceof Promise) result.catch((err) => toast(String((err as Error)?.message ?? err), "error"));
@@ -314,81 +329,46 @@ export function runCommand(id: string): boolean {
 
 // ---- keys ----
 
-const MODIFIERS = ["ctrl", "alt", "shift", "cmd"] as const;
-
-/** "shift-ctrl-P" and "ctrl-shift-p" are the same keystroke: this is the one way it is written here. */
-function canonical(stroke: string): string {
-  const parts = stroke.toLowerCase().split("-");
-  // A keystroke that ends in "-" is the minus key itself ("ctrl--").
-  let key = parts.pop() ?? "";
-  if (key === "" && parts.length && parts[parts.length - 1] === "") { parts.pop(); key = "-"; }
-  // Zed writes the key with Shift held as the sign it types: ctrl-" is Ctrl+Shift+'.
-  if (key === '"') { key = "'"; parts.push("shift"); }
-  const names = parts.map((part) => (part === "control" ? "ctrl" : part === "super" || part === "win" || part === "secondary" ? "ctrl" : part));
-  return [...MODIFIERS.filter((modifier) => names.includes(modifier)), key].join("-");
-}
-
-const CODE_KEYS: Record<string, string> = {
-  BracketLeft: "[", BracketRight: "]", Backslash: "\\", Slash: "/", Backquote: "`", Minus: "-", Equal: "=", Comma: ",", Period: ".", Semicolon: ";", Quote: "'",
-  ArrowLeft: "left", ArrowRight: "right", ArrowUp: "up", ArrowDown: "down", Escape: "escape", Enter: "enter", NumpadEnter: "enter", Backspace: "backspace", Delete: "delete",
-  PageUp: "pageup", PageDown: "pagedown", Home: "home", End: "end", Tab: "tab", Space: "space", Insert: "insert",
-};
-
-/**
- * The keystroke of a key event, written as Zed's keymap writes it. Letters and signs are taken
- * from where the key is on the keyboard, not from what it types, so the shortcuts are the same
- * on a Cyrillic layout as on a Latin one.
- */
-export function strokeOf(event: KeyboardEvent): string | null {
-  const { code: at } = event;
-  let key: string | undefined;
-  if (/^Key[A-Z]$/.test(at)) key = at.slice(3).toLowerCase();
-  else if (/^Digit\d$/.test(at)) key = at.slice(5);
-  else if (/^F\d{1,2}$/.test(at)) key = at.toLowerCase();
-  else key = CODE_KEYS[at];
-  if (!key) return null;
-  return [event.ctrlKey || event.metaKey ? "ctrl" : "", event.altKey ? "alt" : "", event.shiftKey ? "shift" : "", key].filter(Boolean).join("-");
-}
-
-type Scope = "page" | "editor";
-interface Binding { strokes: string[]; id: string; scope: Scope }
-
-// Zed's contexts that mean something here. A binding in any other context (the agent panel, the
-// debugger, the terminal) is for a part of Zed this page does not have.
-const SCOPES: Record<string, Scope> = { "": "page", Workspace: "page", Pane: "page", Editor: "editor", "Editor && mode == full": "editor", "Editor && !agent_diff": "editor", "Editor && extension == md": "editor", "!AcpThread > Editor && mode == full": "editor", "!Terminal": "page" };
 // Keys that stay with Switchyard or with the text field they are typed in.
 const NOT_TAKEN = new Set(["ctrl-n"]);
-
-const bindings: Binding[] = [];
-for (const section of KEYMAP_WINDOWS) {
-  const scope = SCOPES[section.context ?? ""];
-  if (!scope) continue;
-  for (const [keys, action] of Object.entries(section.bindings)) {
-    const id = typeof action === "string" ? action : Array.isArray(action) ? action[0] : null;
-    if (!id || !byId.has(id)) continue;
-    const strokes = keys.trim().split(/\s+/).map(canonical);
-    if (strokes.length > 2 || NOT_TAKEN.has(strokes[0]!)) continue;
-    bindings.push({ strokes, id, scope });
-  }
-}
 // What Zed leaves to its menus and this page has no menu for.
-for (const [keys, id] of [["ctrl-alt-n", "switchyard::NewTaskHere"], ["ctrl-shift-alt-s", "workspace::SaveAll"]] as const) {
-  if (!bindings.some((binding) => binding.id === id)) bindings.push({ strokes: [keys], id, scope: "page" });
+const EXTRA = [["ctrl-alt-n", "switchyard::NewTaskHere"]] as const;
+const known = (id: string): boolean => byId.has(id);
+const defaults = defaultBindings(KEYMAP_WINDOWS, known, { notTaken: NOT_TAKEN, extra: EXTRA });
+
+/** The keys in force: Zed's defaults, and over them the user's keymap once it was read. */
+let keys: Keys = { mine: [], defaults };
+/** Goes up when the keys change, so that whatever shows a key beside a command is drawn again. */
+const keymap = createStore({ version: 0 });
+export const useKeymapVersion = (): number => useStore(keymap, (state) => state.version);
+
+/**
+ * Reads a keymap text (the user's file, or what is typed in its tab) and says what there is to
+ * say about it: what cannot be read, which bindings are left out, and which default keys it
+ * takes away. `ok` is false when nothing of it can be used.
+ */
+export function checkKeymap(text: string): { ok: boolean; problems: KeymapProblem[]; keys: Keys | null } {
+  const read = readUserKeymap(text, known);
+  if (!read.ok) return { ok: false, problems: read.problems, keys: null };
+  const merged = mergeKeymaps(defaults, read.bindings);
+  return { ok: true, problems: [...read.problems, ...merged.notes].sort((a, b) => (a.line ?? 0) - (b.line ?? 0)), keys: merged.keys };
 }
 
-/** One keystroke as it is shown: "ctrl-shift-p" is "Ctrl+Shift+P". The key itself may be a minus ("ctrl--"). */
-function strokeLabel(stroke: string): string {
-  const minus = stroke.endsWith("-");
-  const parts = (minus ? stroke.slice(0, -1) : stroke).split("-").filter(Boolean);
-  if (minus) parts.push("-");
-  return parts.map((part) => (part.length === 1 ? part.toUpperCase() : part[0]!.toUpperCase() + part.slice(1))).join("+");
+/** Puts a keymap text in force, at once. A text that cannot be read changes nothing: the keys from before stay. */
+export function applyKeymap(text: string): { ok: boolean; problems: KeymapProblem[] } {
+  const checked = checkKeymap(text);
+  if (checked.keys) {
+    keys = checked.keys;
+    pending = null;
+    keymap.set((state) => ({ version: state.version + 1 }));
+  }
+  return { ok: checked.ok, problems: checked.problems };
 }
 
-/** The keys for a command, as shown beside it: "Ctrl+K Ctrl+S". */
+/** The keys for a command, as shown beside it: "Ctrl+K Ctrl+S". The user's own key when they gave it one. */
 export function keysFor(id: string): string {
-  const binding = bindings.find((candidate) => candidate.id === id);
-  if (!binding) return "";
-  return binding.strokes.map(strokeLabel).join(" ");
+  const strokes = keysOf(keys, id);
+  return strokes ? keysLabel(strokes) : "";
 }
 
 /** The first keystroke of a two-key shortcut that was pressed, waiting for the second. */
@@ -397,8 +377,9 @@ let pending: { stroke: string; until: number } | null = null;
 const FIELD_KEYS = new Set(["ctrl-a", "ctrl-c", "ctrl-v", "ctrl-x", "ctrl-z", "ctrl-y", "ctrl-shift-z", "ctrl-left", "ctrl-right", "ctrl-backspace", "ctrl-delete", "ctrl-shift-left", "ctrl-shift-right", "ctrl-home", "ctrl-end"]);
 
 /**
- * Looks at a key pressed somewhere on the Code page and runs the command Zed's keymap has for
- * it. Returns true when the key was used (the caller then keeps it from doing anything else).
+ * Looks at a key pressed somewhere on the Code page and runs the command the keymap has for it:
+ * the user's own first, then Zed's. Returns true when the key was used (the caller then keeps it
+ * from doing anything else).
  */
 export function handleKey(event: KeyboardEvent): boolean {
   if (event.isComposing) return false;
@@ -416,14 +397,10 @@ export function handleKey(event: KeyboardEvent): boolean {
   const scopes: Scope[] = inCode ? ["editor", "page"] : ["page"];
   const first = pending && pending.until > Date.now() ? pending.stroke : null;
   pending = null;
-  for (const scope of scopes) {
-    const found = bindings.find((binding) => binding.scope === scope && (first ? binding.strokes.length === 2 && binding.strokes[0] === first && binding.strokes[1] === stroke : binding.strokes.length === 1 && binding.strokes[0] === stroke));
-    if (found && runCommand(found.id)) return true;
+  for (const step of stepsFor(keys, scopes, first, stroke)) {
+    if ("wait" in step) { pending = { stroke, until: Date.now() + 2500 }; return true; }
+    if (runCommand(step.run)) return true;
   }
-  if (first) return true;
-  if (bindings.some((binding) => binding.strokes.length === 2 && binding.strokes[0] === stroke && (inCode || binding.scope === "page"))) {
-    pending = { stroke, until: Date.now() + 2500 };
-    return true;
-  }
-  return false;
+  // The second key of a shortcut that leads nowhere is still used up, so that it does not type.
+  return first !== null;
 }

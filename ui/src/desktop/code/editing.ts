@@ -16,6 +16,7 @@ import { hunkExtensions } from "./hunks";
 import { inlineAskExtensions } from "./inlineask";
 import { inlayHintSlot, inlayHints } from "./lspmore";
 import { minimapSlot } from "./minimap";
+import { snippetCompletions } from "./snippets";
 import { stickySlot } from "./sticky";
 
 // Each of these holds a part of an editor's setup that can be changed while it is open.
@@ -183,6 +184,8 @@ export function editorExtensions(hooks: EditorHooks): Extension[] {
     simpleIndent,
     dedentOnClose,
     autocompletion({ activateOnTyping: true, maxRenderedOptions: 60 }),
+    // The user's own snippets, beside what the language server and the words of the file offer.
+    snippetCompletions,
     search({ top: true }),
     keymap.of([
       { key: "Tab", run: (view) => (view.state.selection.ranges.some((range) => !range.empty) ? indentMore(view) : (view.dispatch(view.state.replaceSelection(view.state.facet(indentUnit))), true)), shift: indentLess },

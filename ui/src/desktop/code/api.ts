@@ -8,10 +8,11 @@ import type { ExtensionLanguage } from "../../../../src/ide/languages";
 import type { ServerInfo } from "../../../../src/ide/lsp";
 import type { SearchQuery, SearchResult } from "../../../../src/ide/search";
 import type { FolderTrust } from "../../../../src/ide/trust";
+import type { UserFile } from "../../../../src/ide/userfiles";
 import type { IdeEvent } from "../../../../src/ide/watch";
 import type { Root } from "../../../../src/ide/workspace";
 
-export type { Entry, FileContent, FoundFile, FolderTrust, GitStatus, ExtensionLanguage, ServerInfo, SearchQuery, SearchResult, IdeEvent, Root };
+export type { Entry, FileContent, FoundFile, FolderTrust, GitStatus, ExtensionLanguage, ServerInfo, SearchQuery, SearchResult, IdeEvent, Root, UserFile };
 export type { FileText } from "../../../../src/ide/files";
 export type { CommitDetail, CommitFile, FileCommit, FileHistory, GitFile, Stash } from "../../../../src/ide/git";
 export type { SearchMatch } from "../../../../src/ide/search";
@@ -77,6 +78,10 @@ export const ide = {
   lspSend: (id: string, message: string) => bridge.post<{ ok: true }>("/ide/lsp/send", { id, message }),
   lspReceive: (id: string, after: number, wait: number) => bridge.get<{ next: number; messages: string[]; closed?: string }>(`/ide/lsp/receive${q({ id, after, wait })}`),
   lspClose: (id: string) => bridge.post<{ ok: true }>("/ide/lsp/close", { id }),
+
+  /** The user's own keymap or snippets: one fixed file each, whose place the daemon decides. With no file yet, a text to start from. */
+  userFile: (kind: "keymap" | "snippets") => bridge.get<UserFile>(`/ide/user/${kind}`),
+  saveUserFile: (kind: "keymap" | "snippets", text: string) => bridge.post<UserFile>(`/ide/user/${kind}`, { text }),
 
   languages: () => bridge.get<ExtensionLanguage[]>("/ide/languages"),
   grammar: (name: string) => bridge.get<{ name: string; wasm: string }>(`/ide/languages/grammar${q({ name })}`),

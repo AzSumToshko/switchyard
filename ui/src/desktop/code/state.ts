@@ -7,13 +7,14 @@ import { pathKey, type GitStatus, type Root } from "./api";
 
 /**
  * One tab: a file being edited, a file's changes against what git has, a Markdown file as it
- * reads; or something out of git's past: the commits that touched a file ("history"), what one
- * commit changed ("commit"), a file as it was at a commit ("version").
+ * reads; something out of git's past: the commits that touched a file ("history"), what one
+ * commit changed ("commit"), a file as it was at a commit ("version"); or one of the user's own
+ * two files for the editor, their keymap or their snippets ("user").
  */
 export interface Tab {
   id: string;
-  kind: "file" | "diff" | "preview" | "history" | "commit" | "version";
-  /** The file. For a commit: the open folder whose repository the commit is in. */
+  kind: "file" | "diff" | "preview" | "history" | "commit" | "version" | "user";
+  /** The file. For a commit: the open folder whose repository the commit is in. For the user's keymap or snippets: only its name, since where it is kept is the daemon's to know. */
   path: string;
   /** The commit's hash, for a commit and for a file as it was; for a history, the commit to show first (optional). */
   rev?: string;
@@ -25,6 +26,10 @@ export interface Tab {
   preview?: boolean;
 }
 export interface Pane { id: number; tabs: Tab[]; active: string | null }
+/** The two files of the user's own that open in a tab. */
+export const USER_FILES = ["keymap.json", "snippets.json"] as const;
+export type UserFileName = (typeof USER_FILES)[number];
+export const isUserFile = (name: unknown): name is UserFileName => USER_FILES.some((known) => known === name);
 export type SidePanel = "files" | "search" | "git" | "outline";
 export type BottomPanel = "problems" | "terminal";
 
@@ -117,7 +122,7 @@ const rememberedPast = (tab: Tab): boolean => {
 const cleanPanes = (panes: unknown): Pane[] => {
   if (!Array.isArray(panes)) return [];
   return panes.slice(0, 2).map((pane, index) => {
-    const tabs = (Array.isArray(pane?.tabs) ? pane.tabs : []).filter((tab: Tab) => tab && typeof tab.path === "string" && typeof tab.id === "string" && (tab.kind === "file" || tab.kind === "diff" || tab.kind === "preview" || rememberedPast(tab))).map((tab: Tab) => ({ ...tab, preview: false }));
+    const tabs = (Array.isArray(pane?.tabs) ? pane.tabs : []).filter((tab: Tab) => tab && typeof tab.path === "string" && typeof tab.id === "string" && (tab.kind === "file" || tab.kind === "diff" || tab.kind === "preview" || (tab.kind === "user" && isUserFile(tab.path)) || rememberedPast(tab))).map((tab: Tab) => ({ ...tab, preview: false }));
     return { id: index + 1, tabs, active: tabs.some((tab: Tab) => tab.id === pane?.active) ? pane.active : (tabs[0]?.id ?? null) };
   });
 };
@@ -161,6 +166,7 @@ export const previewTabId = (path: string) => `p:${pathKey(path)}`;
 export const historyTabId = (path: string) => `h:${pathKey(path)}`;
 export const commitTabId = (root: string, rev: string) => `c:${rev}:${pathKey(root)}`;
 export const versionTabId = (path: string, rev: string) => `v:${rev}:${pathKey(path)}`;
+export const userTabId = (name: UserFileName) => `u:${name}`;
 
 export const paneById = (id: number): Pane | undefined => code.get().panes.find((pane) => pane.id === id);
 export const activePane = (): Pane => paneById(code.get().activePane) ?? code.get().panes[0]!;
