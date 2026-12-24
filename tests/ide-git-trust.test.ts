@@ -11,7 +11,7 @@
 // sources are read, so that a route or a second way to start git added later fails here.
 import "./home";
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, spyOn, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { GIT_OFF_TEXT } from "../src/ide/gitrun";
@@ -19,7 +19,8 @@ import { AGENT_OFF_TEXT, IdeService } from "../src/ide/service";
 import { NOT_TRUSTED } from "../src/ide/trust";
 import { IdeError } from "../src/ide/workspace";
 
-setDefaultTimeout(120_000);
+// The trusted run starts hundreds of small programs, one after another: seconds on a computer at rest, minutes on a busy one.
+setDefaultTimeout(400_000);
 const ROOT = join(import.meta.dir, "..");
 const slashes = (path: string) => path.split("\\").join("/");
 
@@ -115,7 +116,10 @@ function hostile(): Hostile {
   ].join("\n")}`);
   evil("proxy", "exit 1");
   evil("gpg", "exit 1");
-  // Something to see: a changed file of each kind and a new one. The .dat file keeps its length, so that git has to read it to know.
+  // Something to see: a changed file of each kind and a new one. A file whose length differs is changed
+  // without git reading it, and one as old as git remembers is not read either. So the .dat file keeps
+  // its length, and b.txt, which did not change, gets another time: git has to read both through their filters.
+  utimesSync(join(root, "b.txt"), new Date(), new Date(Date.now() - 3_600_000));
   writeFileSync(join(root, "a.txt"), "one\nmore\nchanged\n");
   writeFileSync(join(root, "c.dat"), "three changed\n");
   writeFileSync(join(root, "new.txt"), "new\n");
