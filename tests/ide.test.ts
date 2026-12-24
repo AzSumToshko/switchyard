@@ -8,7 +8,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { matchPaths } from "../src/ide/fuzzy";
+import { vtslsSettings } from "../src/ide/lsp";
 import { IdeService } from "../src/ide/service";
+import { NOT_TRUSTED } from "../src/ide/trust";
 import { IdeError } from "../src/ide/workspace";
 import { ownerOnly } from "../src/peer";
 
@@ -306,6 +308,8 @@ describe("git", () => {
     services.push(ide);
     const post = (path: string, body?: unknown): Promise<any> => ide.handle({ method: "POST", path, query: new URLSearchParams(), body: body ?? {} });
     void post("/workspace", { roots: [root] });
+    // An agent is started only in a trusted folder, and a folder made for a test is nobody's project.
+    void post("/trust", { root, trusted: true });
     return { post, asked };
   }
 
@@ -645,6 +649,8 @@ describe("language servers", () => {
     const { ide, get, post } = service(root);
     ide.servers.specs = [{ id: "fake", name: "Fake server", languages: ["fake"], hint: "It ships with the tests.", settings: { fake: { answer: 42 } }, find: () => ({ cmd: process.execPath, args: [join(import.meta.dir, "fake-language-server.ts")] }) }];
     expect(await get("/lsp/servers", { language: "fake" })).toMatchObject([{ id: "fake", available: true }]);
+    // A server is started only in a trusted folder (see "trusting a folder" below).
+    await post("/trust", { root, trusted: true });
 
     const session = await post("/lsp/open", { root, language: "fake" });
     expect(session.rootUri.startsWith("file:///")).toBe(true);
@@ -697,17 +703,234 @@ describe("language servers", () => {
     const root = project({});
     const { ide, post } = service(root);
     ide.servers.specs = [{ id: "absent", name: "Absent server", languages: ["absent"], hint: "Install it first.", find: () => undefined }];
+    await post("/trust", { root, trusted: true });
     expect(await post("/lsp/open", { root, language: "absent" })).toEqual({ missing: true, name: "Absent server", hint: "Install it first." });
     expect(await status(post("/lsp/open", { root, language: "no-such-language" }))).toBe(404);
   });
 });
 
+describe("trusting a folder", () => {
+  const FAKE = { cmd: process.execPath, args: [join(import.meta.dir, "fake-language-server.ts")] };
+
+  /** A service that knows `projects` as the folders registered in Switchyard; the list can be changed afterwards. */
+  function withProjects(projects: { path: string; name: string }[], state = join(mkdtempSync(join(tmpdir(), "switchyard-ide-state-")), "ide.json")) {
+    const ide = new IdeService(() => projects, { statePath: state, extensionsDir: join(state, "..", "none"), ripgrep: false });
+    services.push(ide);
+    const get = (path: string, query: Record<string, string> = {}): Promise<any> => ide.handle({ method: "GET", path, query: new URLSearchParams(query), body: undefined });
+    const post = (path: string, body?: unknown): Promise<any> => ide.handle({ method: "POST", path, query: new URLSearchParams(), body: body ?? {} });
+    return { ide, get, post, state };
+  }
+  /** A folder as the file system spells it, in small letters: how the answers are compared here. */
+  const real = (path: string) => realpathSync.native(path).toLowerCase();
+  const trustOf = (folders: { path: string; trusted: boolean; reason?: string; by?: string }[], path: string) => {
+    const found = folders.find((folder) => folder.path.toLowerCase() === real(path));
+    return found ? { trusted: found.trusted, reason: found.reason, by: found.by?.toLowerCase() } : undefined;
+  };
+
+  test("a folder nobody vouched for is not trusted", async () => {
+    const root = project({ "a.txt": "a" });
+    const { get, post } = service(root);
+    expect(trustOf((await get("/trust")).folders, root)).toEqual({ trusted: false, reason: undefined, by: undefined });
+    // Everything that only reads and writes files goes on as before.
+    expect((await get("/fs/read", { path: join(root, "a.txt") })).text).toBe("a");
+    await post("/fs/write", { path: join(root, "a.txt"), text: "b", force: true });
+    expect((await post("/search", { query: "b" })).files.length).toBe(1);
+  });
+
+  test("a registered project is trusted, and so is a folder inside one, however its path is written", async () => {
+    const home = project({ "package.json": "{}", "packages/app/index.ts": "export {};" });
+    const stranger = project({ "a.txt": "a" });
+    // The project is written as a person might type it in the settings: other case, other slashes, a slash at the end.
+    const projects = [{ path: `${home.toUpperCase().split("\\").join("/")}/`, name: "home" }];
+    const { get, post } = withProjects(projects);
+    await post("/workspace", { roots: [home, join(home, "packages", "app"), stranger] });
+    const { folders } = await get("/trust");
+    expect(folders.length).toBe(3);
+    expect(trustOf(folders, home)).toEqual({ trusted: true, reason: "project", by: undefined });
+    expect(trustOf(folders, join(home, "packages", "app"))).toEqual({ trusted: true, reason: "project", by: real(home) });
+    expect(trustOf(folders, stranger)?.trusted).toBe(false);
+    // A project's trust is not the editor's to take away, and stopping it changes nothing.
+    expect(trustOf((await post("/trust", { root: home, trusted: false })).folders, home)?.reason).toBe("project");
+    // Taken out of the settings, the project is a folder like any other.
+    projects.length = 0;
+    expect(trustOf((await get("/trust")).folders, home)?.trusted).toBe(false);
+    // A folder that only has a project inside it is not trusted for that.
+    projects.push({ path: join(home, "packages", "app"), name: "app" });
+    const again = (await get("/trust")).folders;
+    expect(trustOf(again, home)?.trusted).toBe(false);
+    expect(trustOf(again, join(home, "packages", "app"))).toEqual({ trusted: true, reason: "project", by: undefined });
+  });
+
+  test("a folder is trusted when the user says so, which is remembered outside the folder", async () => {
+    const root = project({ "a.txt": "a" });
+    const { get, post, state } = withProjects([]);
+    await post("/workspace", { roots: [root] });
+    expect(trustOf((await post("/trust", { root, trusted: true })).folders, root)).toEqual({ trusted: true, reason: "chosen", by: undefined });
+    // Said twice, it is kept once.
+    await post("/trust", { root: root.toUpperCase(), trusted: true });
+    expect(JSON.parse(readFileSync(state, "utf8")).trusted.map((path: string) => path.toLowerCase())).toEqual([real(root)]);
+    // Nothing was written into the folder that is trusted.
+    expect((await get("/fs/list", { path: root })).entries.map((entry: { name: string }) => entry.name)).toEqual(["a.txt"]);
+    // Another run of the daemon reads it back.
+    const later = withProjects([], state);
+    expect(trustOf((await later.get("/trust")).folders, root)?.reason).toBe("chosen");
+    expect(trustOf((await later.post("/trust", { root, trusted: false })).folders, root)?.trusted).toBe(false);
+    expect(JSON.parse(readFileSync(state, "utf8")).trusted).toEqual([]);
+  });
+
+  test("a folder inside a trusted folder is trusted, until either is no longer", async () => {
+    const parent = project({ "a.txt": "a", "inner/b.txt": "b", "other/c.txt": "c" });
+    const inner = join(parent, "inner");
+    const { get, post } = withProjects([]);
+    await post("/workspace", { roots: [parent, inner] });
+    expect(trustOf((await get("/trust")).folders, inner)?.trusted).toBe(false);
+    const folders = (await post("/trust", { root: parent, trusted: true })).folders;
+    expect(trustOf(folders, parent)?.reason).toBe("chosen");
+    expect(trustOf(folders, inner)).toEqual({ trusted: true, reason: "parent", by: real(parent) });
+    // The parent need not stay open for that, and a folder opened later is covered too.
+    await post("/workspace", { roots: [inner, join(parent, "other")] });
+    expect((await get("/trust")).folders.map((folder: { reason?: string }) => folder.reason)).toEqual(["parent", "parent"]);
+    // Stopping the trust of the inner folder ends what it rested on, though that folder is not open to be named.
+    const after = (await post("/trust", { root: inner, trusted: false })).folders;
+    expect(after.map((folder: { trusted: boolean }) => folder.trusted)).toEqual([false, false]);
+    await post("/workspace", { roots: [parent] });
+    expect(trustOf((await get("/trust")).folders, parent)?.trusted).toBe(false);
+  });
+
+  test("only an open folder can be trusted or asked about, and the answer must be said outright", async () => {
+    const root = project({ "sub/a.txt": "a" });
+    const other = project({ "b.txt": "b" });
+    const { get, post, state } = withProjects([]);
+    await post("/workspace", { roots: [root] });
+    expect(await status(post("/trust", { root: other, trusted: true }))).toBe(403);
+    expect(await status(post("/trust", { root: join(root, ".."), trusted: true }))).toBe(403);
+    // A folder inside an open one is not itself open.
+    expect(await status(post("/trust", { root: join(root, "sub"), trusted: true }))).toBe(403);
+    expect(await status(post("/trust", { root: other, trusted: false }))).toBe(403);
+    expect(await status(post("/trust", { trusted: true }))).toBe(400);
+    expect(await status(post("/trust", { root }))).toBe(400);
+    expect(await status(post("/trust", { root, trusted: "yes" }))).toBe(400);
+    // Nothing of it was kept, and only the open folder is listed.
+    expect(JSON.parse(readFileSync(state, "utf8")).trusted ?? []).toEqual([]);
+    expect((await get("/trust")).folders).toEqual([{ path: realpathSync.native(root), trusted: false }]);
+  });
+
+  test("no language server is started in a folder until it is trusted, and stopping the trust stops its servers", async () => {
+    const root = project({ "a.fake": "x" });
+    const { ide, get, post } = service(root);
+    let looked = 0;
+    const settingsFor: string[] = [];
+    ide.servers.specs = [{ id: "fake", name: "Fake server", languages: ["fake"], hint: "It ships with the tests.", settings: (folder) => { settingsFor.push(folder); return { fake: { answer: 42 } }; }, find: () => { looked++; return FAKE; } }];
+
+    // Refused with a status of its own, before a server is looked for or its settings are made.
+    const refused = await post("/lsp/open", { root, language: "fake" }).catch((err: unknown) => err);
+    expect(refused).toBeInstanceOf(IdeError);
+    expect((refused as IdeError).status).toBe(NOT_TRUSTED);
+    expect((refused as IdeError).message).toContain("not trusted");
+    expect(await status(post("/lsp/open", { root, server: "fake" }))).toBe(NOT_TRUSTED);
+    expect(ide.servers.running()).toEqual([]);
+    expect([looked, settingsFor]).toEqual([0, []]);
+    // A folder that is not open is refused as before, whatever its trust.
+    expect(await status(post("/lsp/open", { root: join(root, ".."), language: "fake" }))).toBe(403);
+
+    await post("/trust", { root, trusted: true });
+    const session = await post("/lsp/open", { root, language: "fake" });
+    expect(ide.servers.running().map((server) => server.id)).toEqual([session.id]);
+    expect(settingsFor.length).toBe(1);
+
+    expect(trustOf((await post("/trust", { root, trusted: false })).folders, root)?.trusted).toBe(false);
+    expect(ide.servers.running()).toEqual([]);
+    const ended = await get("/lsp/receive", { id: session.id, after: 0, wait: 0 }).catch((err: unknown) => err);
+    expect(ended instanceof IdeError || ended.closed !== undefined).toBe(true);
+    expect(await status(post("/lsp/open", { root, language: "fake" }))).toBe(NOT_TRUSTED);
+  });
+
+  test("a server is ended when its folder stops being a project", async () => {
+    const root = project({ "a.fake": "x" });
+    const projects = [{ path: root, name: "p" }];
+    const { ide, post } = withProjects(projects);
+    await post("/workspace", { roots: [root] });
+    ide.servers.specs = [{ id: "fake", name: "Fake server", languages: ["fake"], hint: "", find: () => FAKE }];
+    await post("/lsp/open", { root, language: "fake" });
+    expect(ide.servers.endUntrusted()).toBe(0);
+    expect(ide.servers.running().length).toBe(1);
+    projects.length = 0;
+    // The daemon looks every half minute; here it is asked to look now.
+    expect(ide.servers.endUntrusted()).toBe(1);
+    expect(ide.servers.running()).toEqual([]);
+  });
+
+  test("no agent writes a commit message in a folder that is not trusted", async () => {
+    const root = project({ "a.txt": "one\n" });
+    git(root, "init", "-q");
+    git(root, "add", "-A");
+    git(root, "commit", "-q", "-m", "first");
+    writeFileSync(join(root, "a.txt"), "one changed\n");
+    const state = join(mkdtempSync(join(tmpdir(), "switchyard-ide-state-")), "ide.json");
+    const asked: string[] = [];
+    const ide = new IdeService(() => [], { statePath: state, extensionsDir: join(state, "..", "none"), ripgrep: false, ask: async (folder) => { asked.push(folder); return "Change one"; } });
+    services.push(ide);
+    const post = (path: string, body?: unknown): Promise<any> => ide.handle({ method: "POST", path, query: new URLSearchParams(), body: body ?? {} });
+    await post("/workspace", { roots: [root] });
+    expect(await status(post("/git/message", { root }))).toBe(NOT_TRUSTED);
+    expect(asked).toEqual([]);
+    // Git itself answers in the same folder.
+    expect((await ide.handle({ method: "GET", path: "/git/status", query: new URLSearchParams({ root }), body: undefined }) as { files: unknown[] }).files.length).toBe(1);
+    await post("/trust", { root, trusted: true });
+    expect((await post("/git/message", { root })).message).toBe("Change one");
+    expect(asked.length).toBe(1);
+  });
+
+  test("the TypeScript server takes the project's own TypeScript only in a trusted folder that has one", async () => {
+    const withOwn = project({ "node_modules/typescript/lib/tsserver.js": "// the project's TypeScript", "a.fake": "x" });
+    const without = project({ "a.fake": "x" });
+    const bundled = { autoUseWorkspaceTsdk: false, tsdk: undefined };
+    const choice = (settings: any) => ({ autoUseWorkspaceTsdk: settings.vtsls.autoUseWorkspaceTsdk, tsdk: settings.typescript.tsdk });
+    expect(choice(vtslsSettings(withOwn, true))).toEqual({ autoUseWorkspaceTsdk: true, tsdk: "node_modules/typescript/lib" });
+    expect(choice(vtslsSettings(without, true))).toEqual(bundled);
+    // Not trusted: the copy in the folder is not even looked for.
+    expect(choice(vtslsSettings(withOwn, false))).toEqual(bundled);
+    expect(choice(vtslsSettings(without, false))).toEqual(bundled);
+    // A file of that name is no TypeScript, and the rest of the settings are the same in every case.
+    expect(choice(vtslsSettings(project({ "node_modules/typescript/lib": "a file" }), true))).toEqual(bundled);
+    expect((vtslsSettings(withOwn, true) as any).typescript.inlayHints).toEqual((vtslsSettings(without, false) as any).typescript.inlayHints);
+    expect((vtslsSettings(withOwn, true) as any).javascript.tsdk).toBeUndefined();
+
+    // Through a server: the choice is made for the folder the server is started in, when it is started.
+    const { ide, get, post } = service(withOwn, without);
+    const made: [string, boolean][] = [];
+    // The stand-in server asks for the section "fake", so vtsls's own settings are handed to it under that name.
+    ide.servers.specs = [{ id: "fake", name: "Fake server", languages: ["fake"], hint: "", find: () => FAKE, settings: (folder) => { const settings = vtslsSettings(folder, true); made.push([folder.toLowerCase(), (settings.vtsls as any).autoUseWorkspaceTsdk]); return { fake: settings.vtsls }; } }];
+    const asks = async (root: string): Promise<unknown> => {
+      const session = await post("/lsp/open", { root, language: "fake" });
+      await post("/lsp/send", { id: session.id, message: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { rootUri: session.rootUri, capabilities: {} } }) });
+      let after = 0;
+      for (let round = 0; round < 20; round++) {
+        const answer = await get("/lsp/receive", { id: session.id, after, wait: 3000 });
+        after = answer.next;
+        const told = answer.messages.map((message: string) => JSON.parse(message)).find((message: { method?: string }) => message.method === "fake/configuration");
+        if (told) return told.params.result[0].autoUseWorkspaceTsdk;
+        if (answer.closed !== undefined) break;
+      }
+      return undefined;
+    };
+    // Not trusted: refused, and no settings were made for the folder with a TypeScript of its own.
+    expect(await status(post("/lsp/open", { root: withOwn, language: "fake" }))).toBe(NOT_TRUSTED);
+    expect(made).toEqual([]);
+    await post("/trust", { root: withOwn, trusted: true });
+    await post("/trust", { root: without, trusted: true });
+    expect(await asks(withOwn)).toBe(true);
+    expect(await asks(without)).toBe(false);
+    expect(made).toEqual([[real(withOwn), true], [real(without), false]]);
+  });
+});
+
 describe("who may use the editor's routes", () => {
   test("only Switchyard's own programs, for reading as well as writing", () => {
-    for (const path of ["/ide/workspace", "/ide/fs/read", "/ide/fs/list", "/ide/find", "/ide/git/status", "/ide/lsp/receive", "/ide/events"]) expect([path, ownerOnly("GET", path)]).toEqual([path, true]);
+    for (const path of ["/ide/workspace", "/ide/trust", "/ide/fs/read", "/ide/fs/list", "/ide/find", "/ide/git/status", "/ide/lsp/receive", "/ide/events"]) expect([path, ownerOnly("GET", path)]).toEqual([path, true]);
     // Reading the past of a repository and its stashes is asked with POST, and is no more open than the rest.
     for (const path of ["/ide/git/file-log", "/ide/git/file-at", "/ide/git/show", "/ide/git/stash"]) for (const method of ["GET", "POST"]) expect([path, method, ownerOnly(method, path)]).toEqual([path, method, true]);
-    for (const path of ["/ide/fs/write", "/ide/fs/delete", "/ide/git/commit", "/ide/git/sync", "/ide/git/message", "/ide/git/message/cancel", "/ide/lsp/open", "/ide/replace"]) expect([path, ownerOnly("POST", path)]).toEqual([path, true]);
+    for (const path of ["/ide/fs/write", "/ide/fs/delete", "/ide/git/commit", "/ide/git/sync", "/ide/git/message", "/ide/git/message/cancel", "/ide/lsp/open", "/ide/replace", "/ide/trust"]) expect([path, ownerOnly("POST", path)]).toEqual([path, true]);
     // A path that only starts with the same letters is not one of them.
     expect(ownerOnly("GET", "/ideas")).toBe(false);
   });

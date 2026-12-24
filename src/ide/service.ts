@@ -12,6 +12,7 @@ import { Git } from "./git";
 import { ExtensionLanguages } from "./languages";
 import { LanguageServers } from "./lsp";
 import { Search } from "./search";
+import { Trust, type FolderTrust } from "./trust";
 import { Watcher } from "./watch";
 import { IdeError, Workspace } from "./workspace";
 
@@ -38,6 +39,7 @@ export type AskAgent = (folder: string, prompt: string, stop: AbortSignal) => Pr
 
 export class IdeService {
   readonly workspace: Workspace;
+  readonly trust: Trust;
   readonly files: Files;
   readonly finder = new Finder();
   readonly search: Search;
@@ -50,14 +52,15 @@ export class IdeService {
   /** The commit messages being written, by folder, so that one can be stopped and a second asking replaces the first. */
   private writing = new Map<string, AbortController>();
 
-  /** `projects` are the folders known from Settings, offered when a folder is to be opened. `ask` writes commit messages; without it that is refused. */
+  /** `projects` are the folders known from Settings: offered when a folder is to be opened, and trusted (src/ide/trust.ts). `ask` writes commit messages; without it that is refused. */
   constructor(private readonly projects: () => { path: string; name: string }[] = () => [], options: { statePath?: string; extensionsDir?: string; ripgrep?: boolean; ask?: AskAgent } = {}) {
     this.ask = options.ask;
     this.workspace = new Workspace(options.statePath);
+    this.trust = new Trust(this.workspace, projects);
     this.files = new Files(this.workspace);
     this.search = new Search(this.workspace, this.finder, options.ripgrep !== false);
     this.git = new Git(this.workspace);
-    this.servers = new LanguageServers(this.workspace);
+    this.servers = new LanguageServers(this.workspace, this.trust);
     this.languages = new ExtensionLanguages(options.extensionsDir);
     this.watcher.onChange = (root) => this.finder.changed(root);
     this.watcher.sync(this.workspace.paths());
@@ -103,11 +106,14 @@ export class IdeService {
    * Has an agent write the commit message for what is staged in an open folder (for every change,
    * when nothing is staged). Nothing is committed and nothing in the folder is changed: the text
    * comes back for the commit box. The folder is checked before anything is read or anyone is asked.
+   * In a folder that is not trusted no agent is started: an agent reads the settings a folder has
+   * for agents (its instructions, and for some agents commands to run), which there are a stranger's.
    */
   private async writeMessage(body: { root?: unknown }): Promise<WrittenMessage> {
     const change = await this.git.pending(body?.root);
     if (!change.diff.trim() && !change.fresh.length) throw new IdeError("There is nothing to commit.");
     if (!this.ask) throw new IdeError("No agent is set up to write it.", 503);
+    this.trust.require(change.root, "This folder is not trusted yet, so no agent is started in it. Trust the folder first.");
     this.writing.get(change.root)?.abort();
     const stop = new AbortController();
     this.writing.set(change.root, stop);
@@ -133,6 +139,18 @@ export class IdeService {
     return { stopped: Boolean(stop) };
   }
 
+  /**
+   * The user trusts an open folder, or stops trusting one. Stopping ends the language servers of
+   * every folder that is left without trust. `root` must be an open folder; `trusted` must be
+   * said outright, so that a request with a field missing changes nothing.
+   */
+  private setTrust(body: { root?: unknown; trusted?: unknown }): { folders: FolderTrust[] } {
+    if (typeof body?.trusted !== "boolean") throw new IdeError("Say whether the folder is trusted.");
+    const folders = body.trusted ? this.trust.trust(body.root) : this.trust.forget(body.root);
+    if (!body.trusted) this.servers.endUntrusted();
+    return { folders };
+  }
+
   private setRoots(paths: unknown) {
     this.workspace.set(paths);
     const roots = this.workspace.paths();
@@ -155,6 +173,8 @@ export class IdeService {
       const closing = this.workspace.root(body.path);
       return this.setRoots(this.workspace.paths().filter((root) => root !== closing));
     }
+    if (path === "/trust" && get) return { folders: this.trust.list() };
+    if (path === "/trust" && post) return this.setTrust(body);
     if (path === "/events" && get) return this.watcher.since(Number(query.get("after")) || 0, wait());
 
     if (path === "/fs/list" && get) return this.files.list(query.get("path"));
