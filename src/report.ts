@@ -1288,7 +1288,7 @@ export class Reports {
       const copy = task.worktree;
       if (copy && copy.state === "active" && !copy.pending && existsSync(copy.path)) {
         diff = await within(GIT_TIMEOUT_MS * 2, "Reading the isolated copy's diff", worktreeDiff(copy));
-        const log = await git(copy.path, ["log", "--format=%h%x09%s", "--max-count=40", `${copy.base}..HEAD`]);
+        const log = await git(copy.path, ["log", "--no-show-signature", "--format=%h%x09%s", "--max-count=40", `${copy.base}..HEAD`]);
         report.commits = log.out.split("\n").filter(Boolean).map((line) => {
           const [sha = "", ...subject] = line.split("\t");
           return { sha, subject: subject.join("\t") };
@@ -1303,7 +1303,7 @@ export class Reports {
         if (!task.changes.length && copy?.files?.length) part.note = `The isolated copy was ${copy.state}; ${plural(copy.files.length, "file")} changed (${copy.summary ?? ""}), but its diff is no longer available.`;
         // Commits made in the project while it worked, if it is a repository.
         if (task.startedAt && task.endedAt && !copy) {
-          const log = await git(task.cwd, ["log", "--format=%h%x09%at%x09%s", "--max-count=20", `--since=${new Date(task.startedAt - 1000).toISOString()}`]);
+          const log = await git(task.cwd, ["log", "--no-show-signature", "--format=%h%x09%at%x09%s", "--max-count=20", `--since=${new Date(task.startedAt - 1000).toISOString()}`]);
           report.commits = log.out.split("\n").filter(Boolean).map((line) => {
             const [sha = "", at = "0", ...subject] = line.split("\t");
             return { sha, at: Number(at) * 1000, subject: subject.join("\t") };

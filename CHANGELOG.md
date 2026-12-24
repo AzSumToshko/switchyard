@@ -128,6 +128,9 @@ toolchain that is all Bun, and a security pass over everything.
 - She is **one blue orb** in every state; what she is doing shows in the colour and shape of
   its rings and glow. Her window has a visible microphone button, "Hold to talk" and a handle
   to drag it by, and the speech bubble has a tail, more room and scrolls when it is long.
+- Settings has a **section of her own**, under her name, in eight parts: about her, voice,
+  hearing, mind, speaking up, what she may do, on screen and activity. Voices are heard before
+  one is chosen, and renaming her also changes the word she wakes to.
 - Settings shows **what she remembers** (change or forget a fact, forget everything, add
   one), lists her **reminders** soonest first (cancel one, or add one with a date and time),
   and **teaches her your voice**: the phrase to read, how many are in, why one was not taken.
@@ -139,10 +142,13 @@ A full audit is in `docs/security-audit.md`, with what was fixed and what is ope
   other agents: the daemon does those only for the desktop app. An agent that reads the key and
   calls the API is refused. The terminal dashboard can therefore no longer answer permission
   requests; use the app or the phone.
+- **Source control is off in a folder until you trust it**, so a downloaded repository cannot run
+  its own programs just by being opened. The app starts no agent there either, and offers to trust
+  the folder; a terminal opened for it starts in your home folder and says why.
 - An adapter is never fetched with `npx` as a task starts (it ran in the task's project
   folder). Install adapters on the Versions page or in Zed.
 - Catalina asks "shall I?" before a spoken command starts a task or messages one (Settings,
-  Voice, to turn that off), and treats titles as data.
+  Catalina, to turn that off), and treats titles as data.
 - "Ask before it acts" now also asks before the project's check runs. Only the word `allow`
   approves automatically; anything else asks.
 - A worker can pass only a fixed list of fields when it delegates, and cannot give a sub-task

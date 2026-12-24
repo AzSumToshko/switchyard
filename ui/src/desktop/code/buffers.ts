@@ -19,7 +19,7 @@ import { stickyScroll, stickySlot } from "./sticky";
 import { attempt } from "../../components/overlay";
 import { visited } from "../../lib/places";
 import { isDark } from "../../lib/themed";
-import { code, rootFor, setMark, type CodeSettings } from "./state";
+import { code, inUntrusted, rootFor, setMark, type CodeSettings } from "./state";
 import { loadLanguage } from "./treesitter";
 
 export interface Buffer {
@@ -101,7 +101,7 @@ function makeView(buffer: Buffer, text: string): EditorView {
       editorExtensions({ onUpdate: (update) => onUpdate(buffer, update), keys: [] }),
       // Git for this file: staging one changed part of it, and who last changed each line.
       hunkHost.of({ stage: async (staged) => (await attempt(() => stagePart(buffer, staged))) !== undefined }),
-      blameHost.of((now) => (rootFor(buffer.path)?.git && !buffer.readOnly ? ide.gitBlame(buffer.path, buffer.eol === "crlf" ? now.replace(/\n/g, "\r\n") : now) : Promise.resolve(null))),
+      blameHost.of((now) => (rootFor(buffer.path)?.git && !buffer.readOnly && !inUntrusted(buffer.path) ? ide.gitBlame(buffer.path, buffer.eol === "crlf" ? now.replace(/\n/g, "\r\n") : now) : Promise.resolve(null))),
       blameOpener.of((commit) => hooks.history(buffer.path, commit)),
       // For the user's snippets: which languages a snippet's scope is held against, and the file's name for its variables.
       fileInfo.of({ path: buffer.path, names: languageNames(buffer.language, buffer.path) }),
@@ -148,6 +148,8 @@ export async function attachServer(buffer: Buffer): Promise<void> {
 /** Reads what git has for a file, so the editor can mark the lines that differ from it. */
 export async function refreshOriginal(buffer: Buffer): Promise<void> {
   if (!buffer.view || !rootFor(buffer.path)?.git) return;
+  // Git is not run in a folder that is not trusted: no marks, and those from before its trust ended go.
+  if (inUntrusted(buffer.path)) return void buffer.view.dispatch({ effects: [setOriginal.of(null), blameAgain.of(null)] });
   try {
     const versions = await ide.gitVersions(buffer.path);
     // Git's state moved, or the file was just opened: who changed its lines is asked again too.

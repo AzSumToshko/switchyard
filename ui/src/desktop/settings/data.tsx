@@ -10,6 +10,7 @@ import { NeedsNewer, SettingRow } from "./controls";
 import { useSettings } from "./draft";
 import { Row, Section } from "./fields";
 import { openSettings } from "./place";
+import { nameOf } from "../../lib/voice-panel";
 
 export const DATA_KEYS = ["tasks.history", "reports.keep"];
 
@@ -68,8 +69,8 @@ export function PrivacySection() {
     { title: "Usage limits", to: "Each agent's provider", what: "A request for your plan's usage, signed with the sign-in the agent's own tool saved here.", on: config.read_usage === true, icon: "gauge", open: () => openSettings("behaviour"), where: "Limits and safety" },
     { title: "Push notifications", to: config.notify_url ? host(config.notify_url) : "The ntfy address you enter", what: config.notifications?.hide_details && config.notifications.hide_details !== "off" ? "Only that something happened: details are hidden." : "The title of the task and a line about it.", on: Boolean(config.notify_url) && config.notifications?.phone !== false, icon: "bell", open: () => openSettings("notifications"), where: "Notifications" },
     { title: "The phone page", to: "Phones you paired, over your Tailscale network", what: config.remote.screen ? "What the page shows, and a picture of the screen when a phone asks for one." : "What the page shows: tasks, conversations, changes and pictures.", on: config.remote.enabled === true, icon: "phone", open: () => openSettings("phone"), where: "Phone" },
-    { title: "Voice commands", to: voice?.brain_custom ? "Your own model" : "Anthropic, through Claude Code", what: "The words of a command as text, with a short summary of your tasks. Never sound.", on: voice?.enabled === true, icon: "mic", open: () => openSettings("voice"), where: "Voice" },
-    { title: "Spoken replies", to: "Microsoft's speech service", what: "The text of each reply, for a language with an online voice.", on: engines.includes("edge"), icon: "mic", open: () => openSettings("voice"), where: "Voice" },
+    { title: "Voice commands", to: voice?.brain_custom ? "Your own model" : "Anthropic, through Claude Code", what: "The words of a command as text, with a short summary of your tasks. Never sound.", on: voice?.enabled === true, icon: "mic", open: () => openSettings("voice"), where: nameOf(voice?.name) },
+    { title: "Spoken replies", to: "Microsoft's speech service", what: "The text of each reply, for a language with an online voice.", on: engines.includes("edge"), icon: "mic", open: () => openSettings("voice"), where: nameOf(voice?.name) },
     { title: "Looking for updates", to: "GitHub, npm and the tools' own servers", what: "Ordinary download requests, also when nothing installs by itself. Nothing about you or your tasks.", on: true, icon: "download", open: () => openSettings("updates"), where: "Updates" },
   ];
   const active = flows.filter((flow) => flow.on).length;

@@ -196,8 +196,8 @@ fn request(info: &DaemonInfo, method: &str, path: &str, body: &Option<Value>) ->
 
 /// How long a call may take. Most answer at once; a few wait on an agent or on the network.
 fn timeout_for(path: &str) -> Duration {
-    // The editor's git commands may wait on the network, and a search on a large folder.
-    let slow = path.starts_with("/ide/git/") || path == "/ide/search" || path == "/ide/replace" || path == "/plans/draft" || path.ends_with("/commit-message") || path.ends_with("/commit") || path.ends_with("/wait") || path.starts_with("/plans/") || path.starts_with("/leftovers") || path.starts_with("/digest");
+    // The editor's git commands may wait on the network, a search on a large folder, and a sample of a voice on Microsoft.
+    let slow = path.starts_with("/ide/git/") || path == "/ide/search" || path == "/ide/replace" || path == "/plans/draft" || path.ends_with("/commit-message") || path.ends_with("/commit") || path.ends_with("/wait") || path.starts_with("/plans/") || path.starts_with("/leftovers") || path.starts_with("/digest") || path == "/voice/preview";
     Duration::from_secs(if slow { 480 } else { 30 })
 }
 

@@ -6,7 +6,6 @@ import { Icon } from "../../components/icons";
 import { attempt, confirmAction, copyText, openMenu, toast, type MenuEntry } from "../../components/overlay";
 import { saved } from "../../lib/storage";
 import { createStore, useStore } from "../../lib/store";
-import { openNewTask } from "../tasks/NewTask";
 import { newTerminal } from "./terminal";
 import { fileName, ide, joinPath, parentOf, pathKey, relativeTo, type Entry, type GitStatus, type Root } from "./api";
 import { renameBuffer } from "./buffers";
@@ -14,7 +13,7 @@ import { ui } from "./commands";
 import { FileIcon } from "./FileIcon";
 import { AgentOn, usePresence } from "./presence";
 import { activeTab, code, findFileTab, useCode } from "./state";
-import { closeFolder, closeTab, openFile, openHistory, pickFolder } from "./workbench";
+import { closeFolder, closeTab, newTaskIn, openFile, openHistory, pickFolder } from "./workbench";
 
 interface TreeState {
   /** What is in each folder that was read, by pathKey. */
@@ -199,7 +198,7 @@ function menuFor(row: Row): MenuEntry[] {
     { label: "Copy path", run: () => void copyText(row.path, "Path copied") },
     row.isRoot ? null : { label: "Copy relative path", run: () => void copyText(rel, "Path copied") },
     "-",
-    { label: row.kind === "dir" ? "New agent task in this folder" : "New agent task about this file", icon: "spark", run: () => openNewTask({ prompt: row.isRoot ? "" : `In ${rel}${row.kind === "dir" ? "/" : ""}: `, cwd: row.root.path }) },
+    { label: row.kind === "dir" ? "New agent task in this folder" : "New agent task about this file", icon: "spark", run: () => void newTaskIn(row.root.path, row.isRoot ? "" : `In ${rel}${row.kind === "dir" ? "/" : ""}: `) },
     { label: "Open a terminal here", icon: "terminal", run: () => newTerminal(folder) },
     row.kind === "file" && row.name.toLowerCase() === "package.json" ? { label: "Run a script…", icon: "play", run: () => ui.openPicker("run", folder) } : null,
     row.kind === "dir" ? { label: "Refresh", icon: "refresh", run: () => void load(row.path) } : null,

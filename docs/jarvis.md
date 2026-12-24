@@ -140,11 +140,26 @@ check restarts the service.
 They are saved through `POST /config` like the others. Settings that hold no `name` are from before
 0.17: a wake word of "jarvis" and the two men's voices that were the defaults are moved to hers, once.
 
-## In Settings, Voice
+## In Settings, under her name
 
-The section is in five groups: Listening, Understanding, Speaking, What it may do, What it keeps.
-Every setting in the table above has a switch there and is saved with Save changes. Three lists sit
-under their switches and change the daemon at once, without Save changes:
+The section carries her configured name; its id is still `voice`. The top shows what she is doing,
+turns her on and mutes her, and says where your words go. Below are eight parts:
+
+| Part | What is there |
+| --- | --- |
+| About her | Her name, what she calls you, the words she answers to, how she talks, the greeting |
+| Voice | Saying answers aloud, a sentence to try, speed, pitch and loudness, and for each language the engine and its voices, each with a sample |
+| Hearing | Microphone, languages, follow-up time, stopping her, the short sounds, the voice check, the speech service and its model |
+| Mind | The model that answers, and memory |
+| Speaking up | News of tasks, quiet hours, reminders |
+| What she may do | Asking before she starts work, permission requests by voice, and what you can ask her |
+| On screen | Her window, and what each of her faces means |
+| Activity | A field to write to her, and the last exchanges with what came of each |
+
+A sample uses the speed, pitch and loudness on the page, saved or not. A voice that is not on this
+computer can be downloaded there, or just chosen: she then fetches it herself. Renaming her also
+changes the word she wakes to, where that was her old name. Settings count when saved with Save
+changes; three lists change the daemon at once:
 
 - **What Catalina remembers** (`/voice/memory`): the facts, each with Change and Forget, "Forget
   everything" behind a confirmation, and a field to add one. A refusal (a secret, more than 300

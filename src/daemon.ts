@@ -54,6 +54,7 @@ import { HOOK_TOOLS, HookSetupError, hookStatus, installHooks, removeHooks, type
 import { activity as taskActivity } from "./taskview";
 // The editor: open folders, files, search, git and language servers (src/ide).
 import { IdeError, IdeService } from "./ide/service";
+import { NOT_TRUSTED } from "./ide/trust";
 
 const MAX_WAIT_MS = 15 * 60_000;
 const MAX_LOG_BYTES = 2 * 1024 * 1024;
@@ -939,6 +940,23 @@ function serve(): void {
     // A commit message for the Git panel is written by the helper agent, as a task's commit message is (Hub.commitMessage).
     ask: (folder, prompt, signal) => hub.oneShot(hub.getConfig().utility_agent, folder, prompt, { signal }),
   });
+  /**
+   * The folders an agent would be started in by a request, for the routes that start or continue
+   * one; none for every other request. The editor says whether each is trusted (ide.agentRefusal).
+   * An isolated copy counts as the project it was made from: it holds the same files. A message to
+   * an agent that is working starts nothing, so it is not among them.
+   */
+  const agentFolders = (path: string, body: any): unknown[] => {
+    const ofTask = (id: string): unknown[] => { const task = hub.get(id); return task ? [task.cwd, task.worktree?.repo] : []; };
+    if (path === "/tasks") return body.reviewOf ? ofTask(String(body.reviewOf)) : [body.cwd];
+    if (path === "/plans" || path === "/plans/draft") return [body.cwd];
+    const plan = plans.list().find((known) => path === `/plans/${known.id}/retry`);
+    if (plan) return [plan.projectRoot, plan.cwd];
+    if (path === "/live/resume" || path === "/live/continue") return [live.peek().find((agent) => agent.id === body.id)?.cwd];
+    const [, id, action] = path.match(/^\/tasks\/([^/]+)\/(message|interrupt|unpause|resume|rerun|start|commit-message)$/) ?? [];
+    if (!id || (action === "interrupt" && ["running", "needs_approval"].includes(hub.get(id)?.status ?? ""))) return [];
+    return ofTask(id);
+  };
   // ---- end of the editor ----
 
   let server: ReturnType<typeof Bun.serve>;
@@ -1019,6 +1037,13 @@ function serve(): void {
           if (path.startsWith("/ide/")) {
             if (url.searchParams.has("wait") || path.startsWith("/ide/git/") || path === "/ide/search" || path === "/ide/replace") server.timeout(req, 0);
             return json(await ide.handle({ method: req.method, path: path.slice(4), query: url.searchParams, body }));
+          }
+          // The app starts no agent in a folder that is open in the editor and not trusted. Only the app
+          // is held to it: the command line and the agents' tools start tasks in the folder they are run
+          // from, which is their user's own doing, and a worker's token reaches only its own tasks.
+          if (post && who === "full") {
+            const refused = agentFolders(path, body).map((folder) => ide.agentRefusal(folder)).find(Boolean);
+            if (refused && fromApp()) return json({ error: refused }, NOT_TRUSTED);
           }
           // ---- end of the editor ----
           if (path === "/agents") return json(hub.agents());

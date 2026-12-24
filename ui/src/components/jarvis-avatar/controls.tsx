@@ -4,7 +4,7 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { bridge } from "../../lib/bridge";
 import { useStore } from "../../lib/store";
-import { voice } from "../../lib/voice";
+import { useName, voice } from "../../lib/voice";
 import { Icon } from "../icons";
 import { answersOf, secondsLeft } from "./words";
 
@@ -22,6 +22,7 @@ export function AnswerButtons({ action, onAnswer }: { action: string | null | un
 /** How long a question still waits, counted down by this page's clock set right by the daemon's. */
 export function Waits({ until, short }: { until: number; short?: boolean }) {
   const skew = useStore(voice, (s) => s.skew);
+  const name = useName();
   const [, again] = useState(0);
   useEffect(() => {
     const timer = setInterval(() => again((n) => n + 1), 500);
@@ -29,12 +30,13 @@ export function Waits({ until, short }: { until: number; short?: boolean }) {
   }, []);
   // A timer is not read out at every tick; the question beside it is.
   const left = secondsLeft(until, Date.now() - skew);
-  return <span className="jarvis-waits" role="timer" aria-live="off" title="Jarvis waits this long for your answer">{short ? `${left} s` : `${left} s left`}</span>;
+  return <span className="jarvis-waits" role="timer" aria-live="off" title={`${name} waits this long for your answer`}>{short ? `${left} s` : `${left} s left`}</span>;
 }
 
 /** Shown exactly while something is being said (`status.speaking`). `plain` leaves the sign out, where the words alone have to fit beside others. */
 export function StopSpeaking({ onStop, plain }: { onStop: () => void; plain?: boolean }) {
-  return <button className="small jarvis-stop" title="Jarvis stops talking at once" onClick={onStop}>{plain ? null : <Icon name="stop" size={12} />}Stop speaking</button>;
+  const name = useName();
+  return <button className="small jarvis-stop" title={`${name} stops talking at once`} onClick={onStop}>{plain ? null : <Icon name="stop" size={12} />}Stop speaking</button>;
 }
 
 /** Push-to-talk lasts as long as the button is held, wherever the pointer goes meanwhile. Space or Enter held down does the same. */
@@ -57,7 +59,7 @@ export function HoldToTalk({ disabled, onHeld }: { disabled: boolean; onHeld?: (
   };
   return (
     // Not disabled while it is held: a disabled button hears nothing of the release.
-    <button className={`small jarvis-hold${held ? " on" : ""}`} disabled={disabled && !held} aria-pressed={held} title="Hold while you speak. No need to say the name."
+    <button className={`small jarvis-hold${held ? " on" : ""}`} disabled={disabled && !held} aria-pressed={held} title="Hold while you speak. No need to say her name."
       onPointerDown={(event) => { if (event.button !== 0) return; event.currentTarget.setPointerCapture(event.pointerId); talk(true); }}
       onPointerUp={() => talk(false)} onPointerCancel={() => talk(false)} onKeyDown={key(true)} onKeyUp={key(false)} onBlur={() => talk(false)}>
       <Icon name="mic" size={14} />Hold to talk

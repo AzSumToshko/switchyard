@@ -16,10 +16,12 @@ import { flushSync } from "react-dom";
 import { attempt, toast } from "../../components/overlay";
 import { bridge, inApp } from "../../lib/bridge";
 import { baseName } from "../../lib/format";
+import { TERMINAL_HOME_TEXT } from "../../lib/foldertrust";
 import { createStore } from "../../lib/store";
 import { plainLine } from "../../lib/runnables";
 import { clipboardKey, copyOrPaste, fontList, listenReady, termTheme, type Info, type Piece, type Snapshot } from "../../lib/term";
 import { code } from "./state";
+import { shellFolder } from "./trust";
 
 interface Docked {
   info: Info;
@@ -38,7 +40,7 @@ interface Docked {
 
 export interface DockTab { info: Info; alive: boolean }
 
-export const dock = createStore({ tabs: [] as DockTab[], active: null as number | null });
+export const dock = createStore({ tabs: [] as DockTab[], active: null as number | null, /** A line shown over a terminal, by its id: why it did not start where it was asked for. */ notes: {} as Record<number, string> });
 const docked = new Map<number, Docked>();
 /** What Settings, Editor says about terminals: the size of their text (the editor's unless it has its own), how far back they keep, the cursor. */
 const termSettings = () => {
@@ -148,11 +150,21 @@ export async function closeTerminal(id: number): Promise<void> {
   if (dock.get().active === id) selectTerminal(left.at(-1)?.info.id);
 }
 
-/** A new shell in a folder, docked here. The app answers with an event, which adds and shows its tab. */
+/**
+ * A new shell in a folder, docked here. The app answers with an event, which adds and shows its
+ * tab. In a folder that is not trusted it starts in the user's home folder, and a line over it
+ * says why. That is decided here, where the page asks for the terminal: the app starts a shell in
+ * whatever folder it is given.
+ */
 export function newTerminal(cwd: string | null | undefined): void {
   if (!inApp) return void toast("The terminal is part of the desktop app.", "error");
   if (!cwd) return void toast("Open a folder first.");
-  void start().then(() => attempt(() => bridge.invoke("terminal_dock", { cwd, title: baseName(cwd) })));
+  void start().then(() => attempt(async () => {
+    const at = await shellFolder(cwd);
+    if (!at) return;
+    const id = await bridge.invoke<number>("terminal_dock", { cwd: at.cwd, title: baseName(at.cwd) });
+    if (at.moved && typeof id === "number") dock.set((state) => ({ notes: { ...state.notes, [id]: TERMINAL_HOME_TEXT } }));
+  }));
 }
 
 /**

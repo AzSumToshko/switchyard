@@ -110,13 +110,19 @@ export function demoLog(task: { id: string; title: string; status: string; start
 // Whether the demo's open folder is trusted. TRUST=off starts it untrusted, so the bar that asks can be looked at; the page's two answers then flip it.
 let demoTrusted = process.env.TRUST !== "off";
 
+/** What demoEditor gives for a request the daemon would refuse for want of trust: the dev server answers it with 423. */
+export const DEMO_REFUSED = { error: "Source control is off until you trust this folder." };
+
 /** What the Code page reads first: one open folder with a few files. `post` says the page is changing something, not reading. */
 export function demoEditor(path: string, post = false): unknown {
   if (path === "/api/ide/trust") {
     if (post) demoTrusted = !demoTrusted;
     return { folders: [demoTrusted ? { path: WEB, trusted: true, reason: process.env.TRUST === "off" ? "chosen" : "project" } : { path: WEB, trusted: false }] };
   }
-  if (path === "/api/ide/workspace") return { roots: [{ path: WEB, name: "storefront" }], recent: [], projects: [{ path: API, name: "billing-api" }] };
+  if (path === "/api/ide/workspace") return { roots: [{ path: WEB, name: "storefront", git: true }], recent: [], projects: [{ path: API, name: "billing-api" }], home: "C:\\Users\\you" };
+  // Without git: only the branch, as .git/HEAD names it. Every git route is refused while the folder is not trusted, as the daemon does.
+  if (path === "/api/ide/branch") return { branch: "checkout-rewrite", detached: false };
+  if (path.startsWith("/api/ide/git/") && !demoTrusted) return DEMO_REFUSED;
   if (path === "/api/ide/git/status") return { repo: WEB, branch: "checkout-rewrite", detached: false, ahead: 0, behind: 0, files: [] };
   if (path === "/api/ide/fs/list") return { path: WEB, entries: [{ name: "src", kind: "dir" }, { name: "tests", kind: "dir" }, { name: "package.json", kind: "file" }, { name: "README.md", kind: "file" }] };
   return undefined;

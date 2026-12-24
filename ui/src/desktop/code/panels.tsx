@@ -4,7 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import { ListState } from "../../components/basics";
 import { Icon } from "../../components/icons";
 import { openMenu } from "../../components/overlay";
-import { untrustedOf } from "../../lib/foldertrust";
+import { GIT_OFF_TEXT, untrustedOf } from "../../lib/foldertrust";
 import { agentName, isActive } from "../../lib/format";
 import { SYMBOL_MARKS, symbolKind } from "../../lib/symbolkind";
 import { openThread, toggleAgentPanel, useAgent } from "./agent";
@@ -153,18 +153,24 @@ export function StatusBar() {
   const problems = useCode((s) => s.problems);
   const servers = useCode((s) => s.servers);
   const git = useCode((s) => s.git);
+  const heads = useCode((s) => s.heads);
   const autosave = useCode((s) => s.settings.autosave);
   const bottom = useCode((s) => s.bottom);
   // Read again when the outline changes: that is also when the language of a new file is known.
   useCode((s) => s.outlineVersion);
-  const root = path ? rootFor(path) : code.get().roots[0];
+  // For a tab that is not a file (its changes, its history) the folder is still that tab's own.
+  const tabPath = useCode((s) => { const pane = s.panes.find((candidate) => candidate.id === s.activePane); return pane?.tabs.find((candidate) => candidate.id === pane.active)?.path; });
+  const root = path ? rootFor(path) : (tabPath ? rootFor(tabPath) : undefined) ?? code.get().roots[0];
   const status = root ? git[root.path] : null;
   const buffer = path ? bufferFor(path) : undefined;
   const { errors, warnings } = countProblems(problems);
   const list = Object.values(servers);
   const starting = list.some((server) => server.state === "starting");
-  // Folders whose language servers are off until they are trusted. Said here also after the bar over the editors was put away.
+  // Folders whose language servers and source control are off until they are trusted. Said here also after the bar over the editors was put away.
   const untrusted = untrustedOf(useCode((s) => s.roots), useCode((s) => s.trust), pathKey);
+  // Git is not run in such a folder: in the place of its state stands the branch's name, read from a file, and that the rest is off.
+  const gitOff = root?.git && untrusted.some((folder) => folder.path === root.path) ? root : null;
+  const offBranch = gitOff ? heads[gitOff.path]?.branch : null;
   // The agents Switchyard has working in this project right now: the editor and the tasks are one program.
   const tasks = useApp((s) => s.tasks);
   const agentOpen = useAgent((s) => s.open);
@@ -172,11 +178,16 @@ export function StatusBar() {
   return (
     <footer className="code-status">
       {status ? <button className="quiet" title="Switch branch" onClick={() => ui.openPicker("branches")}><Icon name="branch" /><span className="truncate">{status.branch}</span>{status.upstream && (status.ahead || status.behind) ? <span className="num">{`↑${status.ahead} ↓${status.behind}`}</span> : null}</button> : null}
+      {gitOff ? (
+        <button className="quiet git-off" title={`${GIT_OFF_TEXT}.`} onClick={(event) => openMenu(event.currentTarget, [{ label: `Trust ${gitOff.name}`, hint: "Turns on source control and language servers", icon: "check", run: () => void trustFolder(gitOff.path) }], { start: true })}>
+          <Icon name="branch" />{offBranch ? <span className="truncate">{offBranch}</span> : null}<span className="muted">Source control is off</span>
+        </button>
+      ) : null}
       {status?.files.length ? <button className="quiet num" title="Files changed since the last commit" onClick={() => { code.set({ side: "git" }); }}>{`${status.files.length} changed`}</button> : null}
       <button className={`quiet num ${errors ? "bad" : ""}`} title="Problems found by the language servers" onClick={() => code.set((s) => ({ bottom: s.bottom === "problems" ? null : "problems" }))}><Icon name="xCircle" />{errors}<Icon name="alert" />{warnings}</button>
       {list.length ? <span className="item muted servers" title={list.map((server) => `${server.name}: ${server.state === "running" ? "running" : server.state === "starting" ? "starting" : server.state === "missing" ? "not installed" : "stopped"}`).join("\n")}>{starting ? <span className="spinner" /> : <Icon name="bolt" />}<span className="names">{list.filter((server) => server.state !== "missing").map((server) => server.name).join(", ") || "No language server"}</span></span> : null}
       {untrusted.length ? (
-        <button className="quiet servers" title={`Not trusted yet: ${untrusted.map((folder) => folder.name).join(", ")}. Language servers are off there. Click to trust ${untrusted.length === 1 ? "it" : "one"}.`}
+        <button className="quiet servers" title={`Not trusted yet: ${untrusted.map((folder) => folder.name).join(", ")}. Language servers and source control are off there. Click to trust ${untrusted.length === 1 ? "it" : "one"}.`}
           onClick={(event) => openMenu(event.currentTarget, untrusted.slice(0, 12).map((folder) => ({ label: `Trust ${folder.name}`, hint: folder.path, icon: "check" as const, run: () => void trustFolder(folder.path) })), { start: true })}>
           <Icon name="alert" /><span className="names">Not trusted</span>
         </button>

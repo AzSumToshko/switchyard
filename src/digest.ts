@@ -44,7 +44,7 @@ export function dayRange(date?: string): { date: string; from: number; to: numbe
 async function commitsIn(repo: string, from: number, to: number): Promise<DigestProject["commits"]> {
   if (!existsSync(repo)) return [];
   try {
-    const child = Bun.spawn(["git", "log", "--all", `--since=${new Date(from).toISOString()}`, `--until=${new Date(to).toISOString()}`, "--format=%h%x09%at%x09%an%x09%s", "--max-count=60"], { cwd: repo, stdout: "pipe", stderr: "ignore", stdin: "ignore", windowsHide: true });
+    const child = Bun.spawn(["git", "log", "--no-show-signature", "--all", `--since=${new Date(from).toISOString()}`, `--until=${new Date(to).toISOString()}`, "--format=%h%x09%at%x09%an%x09%s", "--max-count=60"], { cwd: repo, stdout: "pipe", stderr: "ignore", stdin: "ignore", windowsHide: true });
     const [out, code] = await Promise.all([new Response(child.stdout).text(), child.exited]);
     if (code !== 0) return [];
     return out.split("\n").filter(Boolean).map((line) => {

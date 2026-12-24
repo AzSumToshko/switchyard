@@ -41,7 +41,7 @@ export function avatarOf(status: VoiceStatus | null, now: number): Avatar {
   if (!status) return make("offline", "Not connected");
   const signals = status.signals ?? QUIET;
   const failed = signals.failedAt !== null && now < signals.failedAt + ERROR_MS ? signals.failedAt + ERROR_MS : null;
-  // Its name said again is a new start: how the last thing ended no longer matters.
+  // Her name said again is a new start: how the last thing ended no longer matters.
   const wokeSince = (at: number) => signals.wokeAt !== null && signals.wokeAt > at;
 
   switch (status.state) {
@@ -77,7 +77,7 @@ export function avatarOf(status: VoiceStatus | null, now: number): Avatar {
     const lapses = signals.changedAt ? signals.changedAt + LISTENING_MS : null;
     if (lapses === null || now < lapses) return make("listening", status.mode === "followup" ? "Go on, no need for the name" : "Listening", lapses);
   }
-  return make("sleeping", "Waiting for its name");
+  return make("sleeping", "Waiting for her name");
 }
 
 const VOWELS = /[aeiouyаеиоуъюя]/i;

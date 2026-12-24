@@ -10,6 +10,7 @@ import { bridge } from "../../lib/bridge";
 import { useStore } from "../../lib/store";
 import { mergeChanges, putAt, showValue, valueAt } from "../../lib/settings";
 import type { Config, SettingsEntry, SettingsView, SettingValue, StorageView } from "../../lib/types";
+import { nameOf } from "../../lib/voice-panel";
 import { app } from "../state";
 import { ADVANCED_KEYS, AdvancedSection } from "./advanced";
 import { AgentsSection } from "./agents";
@@ -35,7 +36,7 @@ import { ShortcutsSection } from "./shortcuts";
 import { StopSection } from "./stop";
 import { ToolsSection } from "./tools";
 import { UpdateSection } from "./updates";
-import { VoiceSection } from "./voice";
+import { VoiceSection } from "./voice-section";
 import { BEHAVIOUR_KEYS, BehaviourSection, REPORT_KEYS, ReportsSection, ROUTING_KEYS, RoutingSection, TASK_KEYS, TasksSection } from "./work";
 
 /** One reading of everything the page shows. `settings` is missing when the config could not be read. */
@@ -75,9 +76,13 @@ function workingCopy(settings: Settings): Settings {
 interface Entry {
   id: string;
   title: string;
+  /** For a section titled by a setting: its title as that is saved now, in place of `title`. */
+  named?: (settings: Settings) => string;
   draw: (reading: Reading) => ReactNode;
   /** The part of the working copy the section edits. Left out when everything in the section applies at once. */
   part?: (settings: Settings) => unknown;
+  /** What the bar says about when a change to `part` takes effect, in place of "tasks started after saving". */
+  takes?: string;
   /** What the bar says in place of "Changes here apply at once", for a section that has nothing to change. */
   note?: string;
   /** What it edits is another section's too, which is the one that is marked as having unsaved changes. */
@@ -125,7 +130,7 @@ const GROUPS: { title: string; sections: Entry[] }[] = [
   ] },
   { title: "Phone and voice", sections: [
     { id: "phone", title: "Phone", draw: () => <PhoneSection />, part: named(["remote.enabled", "remote.settings", "remote.screen", "remote.roots", "remote.device_days", "notify_url", "notify_token"]) },
-    { id: "voice", title: "Voice", draw: () => <VoiceSection />, part: fields("voice") },
+    { id: "voice", title: "Catalina", named: (settings) => nameOf(settings.config.voice?.name), draw: () => <VoiceSection />, part: fields("voice"), takes: "She takes on changes when you save." },
   ] },
   { title: "Editor and app", sections: [
     { id: "editor", title: "Editor", draw: () => <EditorSection /> },
@@ -232,7 +237,7 @@ export function SettingsPage() {
   useEffect(() => { lastDraft = draft && last?.settings && countChanges(last.settings, draft) ? draft : null; }, [draft]);
 
   // The sections there are now, and the one shown: the one that was asked for, or the first when there is no such section.
-  const groups = useMemo(() => GROUPS.map((group) => ({ ...group, sections: group.sections.filter((entry) => !reading || !entry.when || entry.when(reading)) })).filter((group) => group.sections.length), [reading]);
+  const groups = useMemo(() => GROUPS.map((group) => ({ ...group, sections: group.sections.filter((entry) => !reading || !entry.when || entry.when(reading)).map((entry) => (entry.named && reading?.settings ? { ...entry, title: entry.named(reading.settings) } : entry)) })).filter((group) => group.sections.length), [reading]);
   const entries = useMemo(() => groups.flatMap((group) => group.sections), [groups]);
   const shown = entries.find((entry) => entry.id === place) ?? entries[0]!;
   const at = shown.id;
@@ -387,7 +392,7 @@ export function SettingsPage() {
           </>
         ) : shown.part ? (
           <>
-            <span className="help grow">Changes are used by tasks started after saving.</span>
+            <span className="help grow">{shown.takes ?? "Changes are used by tasks started after saving."}</span>
             <button className="primary" disabled>Save changes</button>
           </>
         ) : <span className="help grow">{shown.note ?? "Changes here apply at once."}</span>}

@@ -13,11 +13,12 @@ import { fileName, ide, pathKey, relativeTo } from "./api";
 import { bufferFor, ensureBuffer, reloadBuffer, saveBuffer, type Buffer } from "./buffers";
 import { isMarkdown, keysFor } from "./commands";
 import { FileIcon } from "./FileIcon";
+import { GitOff } from "./GitOff";
 import { AgentOn, usePresence } from "./presence";
 import { highlighting } from "./highlight";
 import { languageForPath } from "./languages";
 import { isDark } from "../../lib/themed";
-import { code, rootFor, useCode, type Pane, type Tab } from "./state";
+import { code, inUntrusted, rootFor, useCode, type Pane, type Tab } from "./state";
 import { loadLanguage } from "./treesitter";
 import { activateTab, addFolders, closeTab, closeTabs, diskCompare, keepTab, moveTab, openDiff, openFile, openHistory, openPreview, pickFolder, refreshGit, splitRight } from "./workbench";
 import { CommitView, FileHistoryView, VersionView } from "./history";
@@ -323,15 +324,21 @@ function Welcome() {
   );
 }
 
+/** A tab whose content is git's to say. The comparison with the file on disk is not: it is made of two texts the page has. */
+const fromGit = (tab: Tab): boolean => tab.kind === "history" || tab.kind === "commit" || tab.kind === "version" || (tab.kind === "diff" && (tab.staged === true || !diskCompare.has(pathKey(tab.path))));
+
 function PaneView({ pane, lone }: { pane: Pane; lone: boolean }) {
   const active = useCode((s) => s.activePane === pane.id);
   const tab = pane.tabs.find((candidate) => candidate.id === pane.active);
+  // Drawn again when a folder is trusted, so such a tab comes to life by itself.
+  useCode((s) => s.trust);
+  const off = tab && fromGit(tab) && inUntrusted(tab.path) ? rootFor(tab.path)!.path : null;
   return (
     <section className={`code-pane ${active ? "active" : ""}`} aria-label={lone ? "Editor" : `Editor, pane ${pane.id}`} onMouseDownCapture={() => { if (code.get().activePane !== pane.id) code.set({ activePane: pane.id }); }}>
       {pane.tabs.length ? <TabBar pane={pane} lone={lone} /> : null}
       {tab && tab.kind !== "user" ? <Crumbs tab={tab} /> : null}
       <div className="code-pane-body">
-        {!tab ? <Welcome /> : tab.kind === "diff" ? <DiffView key={tab.id} tab={tab} /> : tab.kind === "preview" ? <MarkdownPreview key={tab.id} tab={tab} />
+        {!tab ? <Welcome /> : off ? <GitOff root={off} /> : tab.kind === "diff" ? <DiffView key={tab.id} tab={tab} /> : tab.kind === "preview" ? <MarkdownPreview key={tab.id} tab={tab} />
           : tab.kind === "history" ? <FileHistoryView key={tab.id} tab={tab} /> : tab.kind === "commit" ? <CommitView key={tab.id} tab={tab} /> : tab.kind === "version" ? <VersionView key={tab.id} tab={tab} /> : tab.kind === "user" ? <UserFileView key={tab.id} tab={tab} /> : <FileView key={tab.id} tab={tab} />}
       </div>
     </section>

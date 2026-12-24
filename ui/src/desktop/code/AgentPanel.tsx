@@ -9,6 +9,7 @@ import { Icon, type IconName } from "../../components/icons";
 import { Markdown } from "../../components/Markdown";
 import { confirmAction, openMenu, type MenuEntry } from "../../components/overlay";
 import { lineDiff } from "../../lib/diff";
+import { AGENT_OFF_TEXT } from "../../lib/foldertrust";
 import { activityLabel, agentName, formatAgo, formatDuration, isActive, RELAYED, statusMeta, taskModel } from "../../lib/format";
 import { pressKey } from "../../lib/keys";
 import type { AgentInfo, AnyTask, LogEntry, TaskDetail, TaskRow } from "../../lib/types";
@@ -19,11 +20,12 @@ import { openOutput } from "../tasks/banners";
 import { fileName, pathKey, relativeTo } from "./api";
 import {
   agentPanel, answerAsk, answerPermission, editsByFile, keepEdit, keptKey, newThread, openThread, panelHooks, refreshAsks, refreshThread, sendMessage,
-  splitContext, steerThread, threadFamily, threadFolder, threadsHere, toggleAgentPanel, undoEdit, useAgent, type Ask, type EditorContext, type FileEdit,
+  splitContext, steerThread, taskFolder, threadFamily, threadFolder, threadsHere, toggleAgentPanel, undoEdit, useAgent, type Ask, type EditorContext, type FileEdit,
 } from "./agent";
 import { keysFor } from "./commands";
 import { FileIcon } from "./FileIcon";
-import { activeTab, code, useCode, type Problem } from "./state";
+import { activeTab, code, inUntrusted, rootFor, useCode, type Problem } from "./state";
+import { trustFolder } from "./trust";
 import { activeView, openFile } from "./workbench";
 
 const TUNABLE_OPTIONS = ["model", "effort", "reasoning_effort", "mode"];
@@ -491,6 +493,26 @@ function AgentPicker({ agents }: { agents: AgentInfo[] }) {
 const REVIEW_ON = "After each turn that changes files, the project's check runs and another agent reviews; what it finds goes back to be fixed, and then you see it. Click to turn off.";
 const REVIEW_OFF = "Turns are not reviewed. Click to have another agent review each turn that changes files.";
 
+/** In a folder that is not trusted no agent is started: said over the box before anything is typed, with the button that trusts it. */
+function TrustNote({ task }: { task: AnyTask | null }) {
+  // The folder of a new conversation follows the active tab.
+  useCode((s) => s.trust);
+  useCode((s) => s.roots);
+  useCode((s) => s.panes);
+  useCode((s) => s.activePane);
+  // An agent that is at work already can still be talked to.
+  if (task && (task.status === "running" || task.status === "needs_approval")) return null;
+  const folder = task ? taskFolder(task) : threadFolder(activeTab()?.path);
+  const root = folder && inUntrusted(folder) ? rootFor(folder) : undefined;
+  if (!root) return null;
+  return (
+    <div className="code-notice trust-bar" role="status">
+      <Icon name="alert" /><span className="grow">{AGENT_OFF_TEXT}</span>
+      <button className="small" onClick={() => void trustFolder(root.path)}>Trust this folder</button>
+    </div>
+  );
+}
+
 function Composer({ task }: { task: AnyTask | null }) {
   // The box is the page's own, not React's: its text, caret and grown height stay through every refresh.
   const box = useRef<HTMLTextAreaElement>(null);
@@ -745,6 +767,7 @@ function Panel() {
       </div>
       {task?.plan?.length && live ? <PlanStrip plan={task.plan} /> : null}
       {task && live && task.status !== "scheduled" ? <Working task={task} /> : null}
+      <TrustNote task={task} />
       <Composer key={threadId ?? "new"} task={task} />
     </aside>
   );
