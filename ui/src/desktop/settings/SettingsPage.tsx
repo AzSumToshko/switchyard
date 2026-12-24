@@ -95,7 +95,7 @@ const GROUPS: { title: string; sections: Entry[] }[] = [
     { id: "phone", title: "Phone", draw: () => <PhoneSection />, part: fields("remote", "notify_url", "notify_token") },
     { id: "voice", title: "Voice", draw: () => <VoiceSection />, part: fields("voice") },
   ] },
-  { title: "App", sections: [
+  { title: "Editor and app", sections: [
     { id: "editor", title: "Editor", draw: () => <EditorSection /> },
     { id: "app", title: "App", draw: (reading) => <AppSection autostart={reading.autostart} gaugeOn={reading.gaugeOn} /> },
     { id: "updates", title: "Updates", draw: () => <UpdateSection />, part: fields("auto_update") },
