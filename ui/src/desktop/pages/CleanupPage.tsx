@@ -79,8 +79,8 @@ export function CleanupPage() {
       </header>
       <div className="page-body padded" ref={body}>
         <div className="narrow" id="cleanup-body">
-          {!looked ? (error ? <ListState kind="error" title="Could not look through your projects" text={error} action={{ label: "Try again", icon: "refresh", run: () => loadCleanup(true) }} />
-            : <ListState kind="loading" text="Looking through your projects. This takes a little while when the computer is busy." />)
+          {!looked ? (error ? <ListState full kind="error" title="Could not look through your projects" text={error} action={{ label: "Try again", icon: "refresh", run: () => loadCleanup(true) }} />
+            : <ListState full kind="loading" text="Looking through your projects. This takes a little while when the computer is busy." />)
             : (
               <>
                 {error ? <StaleNote readAt={readAt} retry={() => loadCleanup(true)} /> : null}

@@ -112,8 +112,8 @@ export function HistoryPage() {
         <span className="hist-meta c-num">Prompts</span><span className="hist-meta c-num">Tokens</span><span className="hist-meta c-when">Last active</span>
       </div>
       <div className="page-body" id="history-list" ref={list}>
-        {error && !result ? <ListState kind="error" title="The history could not be read" text={error} action={{ label: "Try again", icon: "refresh", run: loadHistory }} />
-          : !result ? <ListState kind="loading" text="Reading your session logs…" />
+        {error && !result ? <ListState full kind="error" title="The history could not be read" text={error} action={{ label: "Try again", icon: "refresh", run: loadHistory }} />
+          : !result ? <ListState full kind="loading" text="Reading your session logs…" />
           : (
             <>
               {error ? <StaleNote readAt={readAt} retry={loadHistory} /> : null}

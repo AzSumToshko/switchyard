@@ -128,7 +128,7 @@ export function UsagePage() {
     <>
       <header className="page-head"><h1>Usage</h1><span className="grow" />
         <button onClick={() => void attempt(refreshUsage)}><Icon name="refresh" />Refresh</button></header>
-      <div className="page-body padded"><div className="narrow">
+      <div className="page-body padded"><div className="narrow wide">
         {usage.length && usage.every((u) => u.status === "off") ? (
           <div className="banner-note">
             <div className="grow"><b>Usage limits are not being read</b>

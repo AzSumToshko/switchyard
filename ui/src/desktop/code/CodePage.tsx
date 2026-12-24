@@ -140,7 +140,7 @@ export function CodePage() {
 
   return (
     <div className="code" ref={root}>
-      {error ? <ListState kind="error" title="The editor could not reach the background service" text={error} action={{ label: "Try again", icon: "refresh", run: () => void loadWorkspace() }} /> : !loaded ? <ListState kind="loading" /> : (
+      {error ? <ListState full kind="error" title="The editor could not reach the background service" text={error} action={{ label: "Try again", icon: "refresh", run: () => void loadWorkspace() }} /> : !loaded ? <ListState full kind="loading" /> : (
         <>
           <ProjectBar />
           <div className="code-body">

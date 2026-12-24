@@ -274,13 +274,20 @@ textarea.mono { font: 12px/20px var(--mono); }
 
 /* ---------- shell ---------- */
 .app { display: grid; grid-template-columns: 224px minmax(0, 1fr); height: 100%; }
-.sidebar { background: var(--canvas); border-right: 1px solid var(--line); display: flex; flex-direction: column; padding: 12px; min-height: 0; overflow-y: auto; }
+.sidebar { background: var(--canvas); border-right: 1px solid var(--line); display: flex; flex-direction: column; padding: 12px; min-height: 0; overflow: hidden; }
+/* Only the middle scrolls when the window is too short for all of it: the switch that stops every agent, Jarvis and the service line stay
+   in sight. The scrollbar takes its room from the sidebar's own gutter, so nothing in the list moves when it appears. */
+.side-scroll { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow-y: auto; scrollbar-gutter: stable; margin: -4px -12px 0; padding: 4px 0 8px 12px; }
+.side-scroll > * { flex: none; }
+.side-pinned { flex: none; display: flex; flex-direction: column; margin: 0 -12px; padding: 4px 12px 0; border-top: 1px solid var(--line); }
 .sidebar nav { display: flex; flex-direction: column; gap: 2px; }
 .brand { display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 8px; margin-bottom: 12px; font: 600 14px/20px var(--display); letter-spacing: -0.01em; }
 .brand .logo { width: 20px; height: 20px; background: var(--text); -webkit-mask: url("../assets/img/logo.svg") center / contain no-repeat; mask: url("../assets/img/logo.svg") center / contain no-repeat; flex: none; }
-.nav-item { display: flex; align-items: center; gap: 8px; width: 100%; height: var(--control-h); padding: 0 8px; border: none; border-radius: var(--r-control); background: transparent; color: var(--text-2); justify-content: flex-start; }
+.nav-item { position: relative; display: flex; align-items: center; gap: 8px; width: 100%; height: var(--control-h); padding: 0 8px; border: none; border-radius: var(--r-control); background: transparent; color: var(--text-2); justify-content: flex-start; }
 .nav-item:hover:not(.on) { background: var(--surface-3); color: var(--text); }
-.nav-item.on { background: var(--surface-3); color: var(--text); font-weight: 600; }
+/* The page that is open is not the row under the pointer: its fill is tinted and it carries a stripe, so the two are told apart at a glance. */
+.nav-item.on, .nav-item.on:hover:not(:disabled) { background: color-mix(in srgb, var(--focus) 16%, transparent); color: var(--text); font-weight: 600; }
+.nav-item.on::before { content: ""; position: absolute; left: 0; top: 6px; bottom: 6px; width: 2px; border-radius: 1px; background: var(--focus); }
 .nav-item .count { margin-left: auto; }
 .side-label { font-size: 12px; line-height: 16px; color: var(--text-3); padding: 0 8px; margin: 24px 0 4px; }
 .side-agent { display: flex; align-items: center; gap: 8px; height: var(--control-h); padding: 0 8px; border-radius: var(--r-control); }
@@ -302,10 +309,14 @@ textarea.mono { font: 12px/20px var(--mono); }
 /* A page arrives with a short fade and a small rise. It runs each time a page is shown: a page is drawn anew, or goes from hidden to shown. */
 @keyframes page-in { from { opacity: 0; transform: translateY(4px); } }
 .page-head { display: flex; align-items: center; gap: 12px; height: 56px; padding: 0 var(--gutter-page); border-bottom: 1px solid var(--line); flex: none; }
-.page-head h1 { margin-right: 4px; }
+/* A page's title is a step above the section titles under it (14/20). */
+.page-head h1 { margin-right: 4px; font-size: 18px; }
 .page-body { flex: 1; min-height: 0; overflow: auto; }
 .page-body.padded { padding: 24px var(--gutter-page) 40px; }
 .narrow { max-width: 880px; display: flex; flex-direction: column; gap: 32px; }
+/* 880 is a form's width. A page of rows and tables gets more of a wide window. */
+.narrow.medium { max-width: 1040px; }
+.narrow.wide { max-width: 1120px; }
 .banner { display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 8px var(--gutter-page); font-size: 12px; line-height: 16px; background: var(--bad-bg); color: var(--bad); border-bottom: 1px solid var(--line); flex: none; }
 .banner.info { background: var(--warn-bg); color: var(--warn); }
 .search { position: relative; width: 220px; flex: none; }
@@ -586,6 +597,12 @@ body.popup { background: var(--surface); border: 1px solid var(--line-strong); }
   .side-foot { justify-content: center; padding-inline: 0; }
   .search { width: 152px; }
 }
+/* A window of middling width gives the sidebar less of itself. The gutter stays; the picture of Jarvis is smaller, so the words beside it
+   have the room they have in the wide sidebar. */
+@media (min-width: 761px) and (max-width: 1200px) {
+  .app { grid-template-columns: 200px minmax(0, 1fr); }
+  .sidebar .side-jarvis .jarvis-avatar { width: 40px !important; height: 40px !important; }
+}
 
 
 /* ---------- history, schedules, plans, performance ---------- */
@@ -717,6 +734,13 @@ button.flip .icon { transform: rotate(180deg); }
 .empty.state-loading .spinner { width: 20px; height: 20px; }
 .empty.state-error h2 { color: var(--text); }
 .page-body > .empty, .narrow > .empty { margin-top: 48px; }
+/* A state that is all a page has to show: larger, and in the middle of the page rather than under its header. */
+.empty.full { margin-top: 0; min-height: 64vh; max-width: 480px; justify-content: center; gap: 12px; }
+/* It stands in the middle of the page, not of the column the page's content would have had. */
+.narrow:has(> .empty.full) { max-width: none; }
+.empty.full h2 { font: 600 16px/24px var(--display); }
+.empty.full p { font-size: 13px; line-height: 20px; }
+.empty.full.state-loading .spinner { width: 32px; height: 32px; border-width: 2px; }
 .kind.bad { color: var(--bad); border-color: var(--bad); }
 .template.on { border-color: var(--text); color: var(--text); box-shadow: inset 0 0 0 1px var(--text); font-weight: 600; }
 .head-check { font-size: 12px; cursor: pointer; }
@@ -906,7 +930,7 @@ button.flip .icon { transform: rotate(180deg); }
 
 /* ---- Jarvis (voice): the sidebar block, app/ui/jarvis.js ---- */
 /* It sits at the bottom of the sidebar, just above the service line. */
-.side-voice-wrap { margin-top: auto; padding-top: 16px; }
+.side-voice-wrap { margin-top: auto; padding-top: 8px; }
 .side-voice { padding: 8px; border: 1px solid var(--line); border-radius: var(--r-box); background: var(--surface); display: flex; flex-direction: column; gap: 8px; font-size: 12px; line-height: 16px; }
 .side-voice-wrap + .side-foot { margin-top: 0; }
 #set-voice .set-row > select { width: 220px; }
@@ -929,6 +953,16 @@ button.flip .icon { transform: rotate(180deg); }
 .side-voice > button.small.on { background: var(--ink); color: var(--on-ink); border-color: var(--ink); }
 @media (prefers-reduced-motion: reduce) { .voice-dot.is-heard, .voice-dot.is-speaking { animation: none; } }
 @media (max-width: 760px) { .side-voice-wrap { display: none; } }
+/* In a short window Jarvis is one row: its picture small, its name and state, and the microphone. What it heard and said is left out;
+   a question that waits for a yes or no, and an error, still show. */
+@media (max-height: 900px) {
+  .sidebar .side-voice { padding: 4px 2px; gap: 4px; }
+  /* Narrow gaps: the picture has clear room of its own around the face, and "Waiting for its name" has to fit on one line in the narrower sidebar too. */
+  .sidebar .side-jarvis { margin: 0; gap: 4px; min-height: 32px; }
+  .sidebar .side-jarvis .jarvis-avatar { width: 24px !important; height: 24px !important; }
+  .sidebar .side-jarvis-tools > button:not(:first-child), .sidebar .side-voice > .voice-heard, .sidebar .side-voice > .voice-reply, .sidebar .side-voice > button.small { display: none; }
+  .sidebar .voice-ask, .sidebar .voice-error { margin: 0 4px 4px; }
+}
 /* ---- end Jarvis (voice) ---- */
 /* ---- the Report tab of a finished task (app/ui/report.js) ---- */
 .report-bar { display: flex; align-items: center; gap: 8px; margin-bottom: 16px; }

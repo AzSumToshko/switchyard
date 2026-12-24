@@ -219,7 +219,7 @@ export function VersionsPage() {
         <button className="primary" id="versions-all" disabled={read ? !outdated || busy.has("all") : false} onClick={() => void updateTool("all")}>{outdated ? `Update all (${outdated})` : "Update all"}</button>
       </header>
       <div className="page-body padded" ref={body}>
-        <div className="narrow" id="versions-body">
+        <div className="narrow wide" id="versions-body">
           {error && !data ? <ListState kind="error" title="Could not read the versions" text={error} action={{ label: "Try again", icon: "refresh", run: () => loadVersions() }} />
             : !read ? <ListState kind="loading" text="Looking at what is installed and what is newest." />
             : (

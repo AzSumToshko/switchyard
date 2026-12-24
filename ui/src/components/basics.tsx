@@ -66,11 +66,12 @@ export interface ListAction { label: string; run: () => void; icon?: IconName }
 /**
  * What a list shows when it has no rows to show: it is loading, it is empty, or loading it
  * failed. One look for each on every page, so a failure never passes for an empty list.
+ * `full` is for a state that is all a page has to show: larger, and in the middle of the page.
  */
-export function ListState({ kind, title, text, action }: { kind: "loading" | "empty" | "error"; title?: ReactNode; text?: ReactNode; action?: ListAction | null }) {
+export function ListState({ kind, title, text, action, full }: { kind: "loading" | "empty" | "error"; title?: ReactNode; text?: ReactNode; action?: ListAction | null; full?: boolean }) {
   return (
-    <div className={`empty state-${kind}`} role={kind === "error" ? "alert" : "status"}>
-      {kind === "loading" ? <span className="spinner" /> : kind === "error" ? <span className="status bad"><Icon name="alert" size={20} /></span> : null}
+    <div className={`empty state-${kind}${full ? " full" : ""}`} role={kind === "error" ? "alert" : "status"}>
+      {kind === "loading" ? <span className="spinner" /> : kind === "error" ? <span className="status bad"><Icon name="alert" size={full ? 32 : 20} /></span> : null}
       {title ? <h2>{title}</h2> : null}
       {text ? <p>{text}</p> : null}
       {action ? <div className="row"><button className={kind === "empty" ? "primary" : ""} onClick={action.run}>{action.icon ? <Icon name={action.icon} size={14} /> : null}{action.label}</button></div> : null}
