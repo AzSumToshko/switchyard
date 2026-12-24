@@ -1,4 +1,4 @@
-"""Jarvis's speech service for Switchyard.
+"""The speech service of Switchyard's voice assistant (Catalina unless renamed; the code calls her Jarvis).
 
 Listens to the microphone, finds speech with Silero VAD, looks for the wake word in what was
 said, turns the command that follows into text with Whisper (on the GPU when there is one) and
@@ -11,6 +11,8 @@ speaks replies. It talks to the daemon with one JSON object per line:
   stdin (commands) mute, unmute, speak {text, lang, listen?, id?, confirm?}, ptt_start, ptt_stop,
                    listen {seconds}, ask {id, text, lang, seconds, language?}, cancel_ask {id},
                    stop_speaking, names {names}, enrol, cancel_enrol,
+                   voice {tts, tts_bg, tts_en, voice_bg, voice_en, piper_bg, piper_en, rate, pitch, volume}
+                   (how she speaks from the next reply on; no model is loaded again for it),
                    shutdown
 
 Audio never touches the disk: it is held in memory for one utterance at a time and dropped
@@ -19,6 +21,7 @@ it can never keep the microphone open on its own.
 
 Other modes, for installing and testing:
   --download        fetch the configured model, with progress events, then exit
+  --download-voice NAME  fetch one of Piper's voices only, then exit
   --list-mics       print the input devices, then exit
   --download-speaker  fetch the model of the owner's voice check only, then exit
   --check-gpu       say whether the GPU can be used, then exit
@@ -36,7 +39,9 @@ import io
 import json
 import os
 import queue
+import math
 import re
+import shutil
 import subprocess
 import sys
 import threading
@@ -54,9 +59,23 @@ MODELS = {
     "small": "Systran/faster-whisper-small",
 }
 
-# How "Jarvis" comes out of Whisper in either language, including near misses it makes on short clips.
-JARVIS = ["jarvis", "jarvi", "jarviz", "jervis", "jarves", "jarvus", "charvis", "garvis",
-          "джарвис", "джарвиз", "джарвес", "джервис", "жарвис", "джървис", "чарвис", "дарвис", "джарви"]
+# How the names she has had come out of Whisper in either language, including near misses it makes on
+# short clips. src/jarvis-words.ts has the same lists for what is typed.
+KNOWN_NAMES = [
+    ["catalina", "katalina", "catalena", "katalena", "cathalina", "kathalina", "cattalina", "kattalina", "catelina", "katelina",
+     "catlina", "katlina", "catalino", "catalyna", "cataleena",
+     "каталина", "катлина", "каталена", "каталино", "кателина", "катълина", "катталина", "гаталина"],
+    ["jarvis", "jarvi", "jarviz", "jervis", "jarves", "jarvus", "charvis", "garvis",
+     "джарвис", "джарвиз", "джарвес", "джервис", "жарвис", "джървис", "чарвис", "дарвис", "джарви"],
+]
+# Words that sound like one of those names and are not it: people's names above all. They count only
+# when she is really called that.
+OTHER_WORDS = {
+    "catalan", "catalans", "catalonia", "catalonian", "catalog", "catalogs", "catalogue", "catalyst", "caterina", "catarina", "katerina", "katarina",
+    "ekaterina", "carolina", "karolina", "catherine", "katrina", "angelina",
+    "каталан", "каталани", "каталуня", "каталония", "каталог", "каталога", "каталози", "катализатор", "катерина", "катарина", "екатерина", "каролина",
+    "катрина", "катина", "ангелина", "дарвин", "darwin", "travis", "jarvik",
+}
 
 # What Whisper writes for noise it mistakes for speech (it learned them from subtitles).
 HALLUCINATIONS = ["субтитри", "абонирайте се", "thanks for watching", "thank you for watching", "subtitles by"]
@@ -157,8 +176,11 @@ def download_voices(models_dir: str, names: list[str]) -> None:
 
     target = Path(models_dir) / "piper"
     target.mkdir(parents=True, exist_ok=True)
+    # What a download that was cut off left behind: Piper's own cleaning up never ran.
+    for left in target.glob(".piper-download-*"):
+        shutil.rmtree(left, ignore_errors=True)
     for name in names:
-        if not (target / f"{name}.onnx").is_file():
+        if not all((target / f"{name}{ending}").is_file() for ending in (".onnx", ".onnx.json")):
             emit("progress", stage="voice", model=name)
             download_voice(name, target)
 
@@ -324,11 +346,38 @@ def normalise(text: str) -> list[str]:
     return re.findall(r"[\w']+", text.lower())
 
 
+GREETINGS = ("hey", "hi", "ok", "okay", "хей", "ей", "абе", "ало")
+
+# A name in the other alphabet, letter by letter; the longer spellings are looked for first.
+_CYRILLIC = {"sht": "щ", "dzh": "дж", "sh": "ш", "ch": "ч", "zh": "ж", "ts": "ц", "th": "т", "ph": "ф", "ck": "к", "qu": "ку", "ee": "и", "oo": "у",
+             "ya": "я", "yu": "ю", **dict(zip("abcdefghijklmnopqrstuvwxz", ["а", "б", "к", "д", "е", "ф", "г", "х", "и", "дж", "к", "л", "м", "н", "о", "п", "к", "р", "с", "т", "у", "в", "у", "кс", "з"]))}
+_LATIN_NAMES = {"дж": "j", **dict(zip("абвгдежзийклмнопрстуфхцчшщъьюяыэ", ["a", "b", "v", "g", "d", "e", "zh", "z", "i", "y", "k", "l", "m", "n", "o", "p", "r", "s", "t", "u", "f", "h", "ts", "ch", "sh", "sht", "a", "y", "yu", "ya", "y", "e"]))}
+
+
+def other_alphabet(name: str) -> str:
+    """The name written in the other alphabet: "luna" is "луна", "мила" is "mila". src/jarvis-words.ts does the same."""
+    if re.search(r"[\u0400-\u04FF]", name):
+        return re.sub("дж|.", lambda m: _LATIN_NAMES.get(m.group(0), m.group(0)), name)
+    name = re.sub(r"([a-z])\1", lambda m: m.group(0) if m.group(1) in "eo" else m.group(1), name)
+    name = re.sub(r"c(?=[eiy])", "s", name)
+    name = re.sub(r"(?<![aeiou])y(?![aeiou])", "i", name)  # "Mary", but not "Maya" or "Friday"
+    return re.sub("|".join(sorted(_CYRILLIC, key=len, reverse=True)) + "|y", lambda m: _CYRILLIC.get(m.group(0), "й"), name)
+
+
 def wake_variants(wake: str) -> list[str]:
-    words = [w.strip().lower() for w in re.split(r"[,;]", wake) if w.strip()]
-    if not words or "jarvis" in words:
-        words = sorted(set(words) | set(JARVIS))
-    return words
+    """Every way the wake words are taken: as written, in the other alphabet, and as Whisper mishears the
+    names it is known to. One of several words ("Mary Ann") is held as one, the way find_wake looks for it."""
+    out: list[str] = []
+    for entry in re.split(r"[,;]", wake) + ([] if normalise(wake) else ["catalina"]):
+        words = normalise(entry)
+        # "Hey Catalina": the greeting may be said, and need not be.
+        while len(words) > 1 and words[0] in GREETINGS:
+            words = words[1:]
+        name = "".join(words)
+        if name:
+            forms = [name, other_alphabet(name)]
+            out += forms + [heard for known in KNOWN_NAMES if any(form in known for form in forms) for heard in known]
+    return list(dict.fromkeys(out))
 
 
 def find_wake(text: str, variants: list[str]) -> tuple[bool, str]:
@@ -338,14 +387,35 @@ def find_wake(text: str, variants: list[str]) -> tuple[bool, str]:
     for index, match in enumerate(words):
         if 3 <= index < len(words) - 2:
             continue
-        word = match.group(0).lower()
-        if is_name(word, variants):
-            rest = (text[: match.start()] + " " + text[match.end():]).strip()
+        count = name_length([w.group(0).lower() for w in words[index:index + NAME_WORDS]], variants)
+        if count:
+            rest = (text[: match.start()] + " " + text[words[index + count - 1].end():]).strip()
             # Drop a greeting before the name and the punctuation around it.
-            rest = re.sub(r"^\s*(hey|hi|ok|okay|хей|ей|абе|ало)\b[\s,.!?]*", "", rest, flags=re.IGNORECASE)
+            rest = re.sub(rf"^\s*({'|'.join(GREETINGS)})\b[\s,.!?]*", "", rest, flags=re.IGNORECASE)
             rest = re.sub(r"^[\s,.!?;:-]+|[\s,;:-]+$", "", rest)
             return True, rest
     return False, text
+
+
+NAME_WORDS = 3  # how many words a name may be of, or be heard as ("Cata Lina")
+
+
+def name_length(words: list[str], variants: list[str]) -> int:
+    """How many of the words, from the first on, are the name: 0 when it is not said there. A name heard
+    in pieces has to be right to the letter; only a single word may be a near miss."""
+    if words and is_name(words[0], variants):
+        return 1
+    return next((count for count in range(2, min(NAME_WORDS, len(words)) + 1) if "".join(words[:count]) in variants), 0)
+
+
+def names_joined(words: list[str], variants: list[str]) -> list[str]:
+    """The words with a name of several of them made one, so that what follows need not know."""
+    out, at = [], 0
+    while at < len(words):
+        count = max(1, name_length(words[at:at + NAME_WORDS], variants))
+        out.append("".join(words[at:at + count]))
+        at += count
+    return out
 
 
 # Said while Jarvis speaks, any of these ends what it is saying.
@@ -358,7 +428,9 @@ STOP_FILLERS = {"it", "now", "please", "ok", "okay", "hey", "be", "се", "се�
 
 
 def is_name(word: str, variants: list[str]) -> bool:
-    return any(word == v or (len(word) >= 5 and difflib.SequenceMatcher(None, word, v).ratio() >= 0.8) for v in variants)
+    if word in variants:
+        return True
+    return len(word) >= 5 and word not in OTHER_WORDS and any(difflib.SequenceMatcher(None, word, v).ratio() >= 0.8 for v in variants)
 
 
 def said_stop(heard: str, own: str, variants: list[str]) -> bool:
@@ -368,8 +440,8 @@ def said_stop(heard: str, own: str, variants: list[str]) -> bool:
     like them, are taken out first, and only when nothing but a stop word is left did the user say
     it. A "stop" that is also in the reply does not count, unless the name comes right before it:
     then it cannot be an echo, for Jarvis does not say its own name and "stop" together."""
-    words = normalise(heard)
-    ours = normalise(own)
+    words = names_joined(normalise(heard), variants)
+    ours = names_joined(normalise(own), variants)
     if not any(is_name(word, variants) for word in ours):
         plain = [word for word in words if word not in STOP_FILLERS]
         if any(is_name(a, variants) and b in STOP_WORDS for a, b in zip(plain, plain[1:])):
@@ -545,26 +617,61 @@ class Player:
             self.stream.close()
 
 
-class Voice:
-    """Spoken replies. Piper's voices run here, offline; Edge's neural voices sound better but
-    send the text to Microsoft, so they are used only when chosen. Windows' own voices are the
-    last resort."""
+def speech_settings(given: dict) -> dict:
+    """How she speaks, from the arguments or from a "voice" command: what Voice.use() takes. Anything
+    missing or not understood is as if it had been left out."""
+    engine = lambda key, fallback: given.get(key) if given.get(key) in ("piper", "edge", "windows", "off") else fallback
+    name = lambda key: value if isinstance(value := given.get(key), str) and re.fullmatch(r"[\w-]{1,80}", value) else ""
 
-    def __init__(self, engine: str, voices: dict[str, str], piper_voices: dict[str, str], models_dir: str):
-        self.engine = engine
-        self.voices = voices
-        self.piper_voices = piper_voices
+    def number(key: str, low: int, high: int, fallback: int) -> int:
+        value = given.get(key)
+        return max(low, min(high, round(value))) if isinstance(value, (int, float)) and math.isfinite(value) else fallback
+
+    return {
+        "engine": engine("tts", "piper"), "engines": {lang: engine(f"tts_{lang}", "") for lang in ("bg", "en")},
+        "voices": {"bg": name("voice_bg") or "bg-BG-KalinaNeural", "en": name("voice_en") or "en-US-AvaNeural"},
+        "piper_voices": {"bg": name("piper_bg") or "bg_BG-dimitar-medium", "en": name("piper_en") or "en_US-amy-medium"},
+        "rate": number("rate", -50, 100, 0), "pitch": number("pitch", -50, 50, 0), "volume": number("volume", 0, 100, 100),
+    }
+
+
+class Voice:
+    """Spoken replies, each language with an engine and a voice of its own. Piper's voices run here,
+    offline; Edge's neural voices sound better but send the text to Microsoft, so they are used only
+    when chosen. Windows' own voices are the last resort."""
+
+    def __init__(self, engine: str, voices: dict[str, str], piper_voices: dict[str, str], models_dir: str, **more):
         self.piper_dir = os.path.join(models_dir, "piper")
         self.loaded: dict[str, object] = {}
         self.stop_flag = threading.Event()
         self.out_file: str | None = None  # --say --out: write the reply to a file instead of playing it
+        self.use(engine, voices, piper_voices, **more)
+
+    def use(self, engine: str, voices: dict[str, str], piper_voices: dict[str, str], engines: dict[str, str] | None = None,
+            rate: int = 0, pitch: int = 0, volume: int = 100) -> None:
+        """The engines, voices, speed (percent), pitch (Hz) and loudness (0 to 100) from here on. Called
+        between two replies, never within one."""
+        self.engine = engine
+        self.engines = engines or {}
+        self.voices = voices
+        self.piper_voices = piper_voices
+        self.rate, self.pitch, self.volume = rate, pitch, volume
+        # A voice that is not spoken with any more is let go of: it holds some 100 MB.
+        self.loaded = {name: voice for name, voice in self.loaded.items() if name in piper_voices.values()}
+
+    def engine_for(self, lang: str) -> str:
+        """"off" is for every language; otherwise a language may have an engine of its own."""
+        return "off" if self.engine == "off" else self.engines.get(lang) or self.engine
 
     def speak(self, text: str, lang: str) -> str:
         """Speaks and returns the engine that did it, or "" when nothing could."""
-        if self.engine == "off" or not text.strip():
+        chosen = self.engine_for(lang)
+        if chosen == "off" or not text.strip():
             return ""
         self.stop_flag.clear()
-        order = {"edge": ["edge", "piper", "windows"], "piper": ["piper", "windows"], "windows": ["windows"]}.get(self.engine, ["piper"])
+        order = {"edge": ["edge", "piper", "windows"], "piper": ["piper", "windows"], "windows": ["windows"]}.get(chosen, ["piper"])
+        if self.out_file:
+            order = [chosen]  # a sample of one voice in another would be a wrong answer
         parts = sentences(text) or [text]
         self.said = 0  # sentences said so far: an engine that fails half way is followed from there
         for engine in order:
@@ -583,9 +690,10 @@ class Voice:
         return ""
 
     def preload(self) -> None:
-        """Loads the offline voices ahead of the first reply, which would otherwise wait for them."""
-        if self.engine in ("piper", "edge"):
-            for lang in ("bg", "en"):
+        """Loads the offline voices ahead of the first reply, which would otherwise wait for them.
+        Those of the online engine too: it falls back on them when the internet is gone."""
+        for lang in ("bg", "en"):
+            if self.engine_for(lang) in ("piper", "edge"):
                 try:
                     self._piper_voice(lang)
                 except Exception as err:  # noqa: BLE001
@@ -599,15 +707,26 @@ class Voice:
         if voice is None:
             path = os.path.join(self.piper_dir, f"{name}.onnx")
             if not os.path.isfile(path):
-                raise RuntimeError(f"the voice {name} is not downloaded")
-            voice = self.loaded[name] = PiperVoice.load(path)
+                # Until the chosen voice is here, another one of the language says it, except in a sample.
+                others = [] if self.out_file else sorted(glob.glob(os.path.join(glob.escape(self.piper_dir), f"{lang}_*.onnx")))
+                if not others:
+                    raise RuntimeError(f"the voice {name} is not downloaded")
+                log(f"the voice {name} is not downloaded; {os.path.basename(others[0])} speaks instead")
+                path = others[0]
+                name = os.path.basename(path)[: -len(".onnx")]
+                voice = self.loaded.get(name)
+            if voice is None:
+                voice = self.loaded[name] = PiperVoice.load(path)
         return voice
 
     def _piper(self, text: str, lang: str):
         import numpy as np
+        from piper_tts.config import SynthesisConfig
 
         voice = self._piper_voice(lang)
-        audio = np.concatenate([chunk.audio_float_array for chunk in voice.synthesize(text)])  # type: ignore[attr-defined]
+        # The length of each sound is what Piper can change: twice as fast is half as long.
+        how = SynthesisConfig(length_scale=voice.config.length_scale * 100 / (100 + self.rate), volume=self.volume / 100)  # type: ignore[attr-defined]
+        audio = np.concatenate([chunk.audio_float_array for chunk in voice.synthesize(text, how)])  # type: ignore[attr-defined]
         return audio, voice.config.sample_rate  # type: ignore[attr-defined]
 
     def _edge(self, text: str, lang: str):
@@ -616,11 +735,13 @@ class Voice:
         import edge_tts
         import soundfile as sf
 
-        voice = self.voices.get(lang) or self.voices.get("en") or "en-US-GuyNeural"
+        voice = self.voices.get(lang) or self.voices.get("en") or "en-US-AvaNeural"
+        # Each is relative to the voice's own and needs its sign.
+        how = {"rate": f"{self.rate:+d}%", "pitch": f"{self.pitch:+d}Hz", "volume": f"{self.volume - 100:+d}%"}
 
         async def fetch() -> bytes:
             data = bytearray()
-            async for chunk in edge_tts.Communicate(text, voice).stream():
+            async for chunk in edge_tts.Communicate(text, voice, **how).stream():
                 if chunk["type"] == "audio":
                     data.extend(chunk["data"])
             return bytes(data)
@@ -692,21 +813,27 @@ class Voice:
             sf.write(self.out_file, np.concatenate([audio for audio, _rate in saved]), saved[0][1])
 
     def _sapi(self, text: str, lang: str) -> None:
-        # Windows' built-in voices through System.Speech, with the text passed on stdin so
-        # nothing in it is ever read as a command.
-        culture = "bg-BG" if lang == "bg" else "en-US"
+        # Windows' built-in voices through System.Speech, with the text passed on stdin and the file's
+        # name in the environment, so nothing in them is ever read as a command. The voice is the
+        # language's own, a woman's before a man's: src/jarvis-voices.ts lists the same one.
         script = (
             "Add-Type -AssemblyName System.Speech;"
             "$s = New-Object System.Speech.Synthesis.SpeechSynthesizer;"
-            f"$v = $s.GetInstalledVoices() | Where-Object {{ $_.VoiceInfo.Culture.Name -eq '{culture}' }} | Select-Object -First 1;"
+            f"$v = $s.GetInstalledVoices() | Where-Object {{ $_.Enabled -and $_.VoiceInfo.Culture.TwoLetterISOLanguageName -eq '{'bg' if lang == 'bg' else 'en'}' }}"
+            " | Sort-Object { $_.VoiceInfo.Gender -ne 'Female' }, { $_.VoiceInfo.Culture.Name -ne 'en-US' }, { $_.VoiceInfo.Name } | Select-Object -First 1;"
             "if ($v) { $s.SelectVoice($v.VoiceInfo.Name) };"
+            # Windows' speeds go from -10, a third of the voice's own, to 10, three times it.
+            f"$s.Rate = {round(10 * math.log(1 + self.rate / 100, 3))};"
+            f"$s.Volume = {int(self.volume)};"
+            "if ($env:SY_OUT) { $s.SetOutputToWaveFile($env:SY_OUT) };"
             "[Console]::InputEncoding = [Text.Encoding]::UTF8;"
-            "$s.Speak([Console]::In.ReadToEnd())"
+            "$s.Speak([Console]::In.ReadToEnd());"
+            "$s.Dispose()"
         )
         proc = subprocess.Popen(
             ["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
             stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            env={**os.environ, "SY_OUT": self.out_file or ""}, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
         assert proc.stdin
         proc.stdin.write(text.encode("utf-8"))
@@ -1122,6 +1249,10 @@ class Listener:
                         self.cancelled.discard(item[4])
                     else:
                         self.say(*item[1:])
+                elif item[0] == "voice":
+                    # In turn with what is said, so no reply changes its voice half way.
+                    self.voice.use(**speech_settings(item[1]))
+                    threading.Thread(target=self.voice.preload, daemon=True).start()
                 elif item[0] == "ask":
                     self.ask(*item[1:])
                 else:
@@ -1229,19 +1360,24 @@ def read_wav(path: str):
 
 
 def parse_args(argv=None):
-    p = argparse.ArgumentParser(description="Jarvis speech service for Switchyard")
+    p = argparse.ArgumentParser(description="The speech service of Switchyard's voice assistant")
     p.add_argument("--models-dir", default=os.path.join(os.path.expanduser("~"), ".switchyard", "voice", "models"))
     p.add_argument("--model", default="large-v3-turbo", choices=sorted(MODELS))
     p.add_argument("--device", default="auto", choices=["auto", "cuda", "cpu"])
     p.add_argument("--languages", default="bg,en")
     p.add_argument("--compute", default="", help="CTranslate2 compute type on the GPU (default int8_float16)")
-    p.add_argument("--wake", default="jarvis", help="the wake word, or several separated by commas")
+    p.add_argument("--wake", default="catalina", help="the wake word, or several separated by commas")
     p.add_argument("--mic", default="default", help="device index or part of its name")
     p.add_argument("--tts", default="piper", choices=["piper", "edge", "windows", "off"])
+    p.add_argument("--tts-bg", default="", choices=["", "piper", "edge", "windows"], help="the engine for Bulgarian, when it is not --tts")
+    p.add_argument("--tts-en", default="", choices=["", "piper", "edge", "windows"], help="the engine for English, when it is not --tts")
     p.add_argument("--piper-bg", default="bg_BG-dimitar-medium")
-    p.add_argument("--piper-en", default="en_GB-alan-medium")
-    p.add_argument("--voice-bg", default="bg-BG-BorislavNeural")
-    p.add_argument("--voice-en", default="en-GB-RyanNeural")
+    p.add_argument("--piper-en", default="en_US-amy-medium")
+    p.add_argument("--voice-bg", default="bg-BG-KalinaNeural")
+    p.add_argument("--voice-en", default="en-US-AvaNeural")
+    p.add_argument("--rate", type=int, default=0, help="speed in percent of the voice's own, -50 to 100")
+    p.add_argument("--pitch", type=int, default=0, help="Hz above or below the voice's own, -50 to 50 (Edge's voices only)")
+    p.add_argument("--volume", type=int, default=100, help="loudness, 0 to 100")
     p.add_argument("--end-silence-ms", type=int, default=700)
     p.add_argument("--max-seconds", type=int, default=20)
     p.add_argument("--command-seconds", type=float, default=8)
@@ -1254,6 +1390,7 @@ def parse_args(argv=None):
     p.add_argument("--debug", action="store_true", help="also report speech that held no wake word")
     p.add_argument("--download", action="store_true")
     p.add_argument("--download-speaker", action="store_true")
+    p.add_argument("--download-voice", metavar="NAME", help="fetch one of Piper's voices, then exit")
     p.add_argument("--list-mics", action="store_true")
     p.add_argument("--check-gpu", action="store_true", help="say whether the GPU can be used, then exit")
     p.add_argument("--test-file", nargs="+")
@@ -1283,6 +1420,14 @@ def main(argv=None) -> int:
             return 5
         emit("progress", stage="done", model=speaker_id.MODEL_FILE, size=speaker_id.MODEL_BYTES)
         return 0
+    if args.download_voice:
+        try:
+            download_voices(args.models_dir, [args.download_voice])
+        except Exception as err:  # noqa: BLE001
+            emit("error", message=f"The voice could not be downloaded: {err}")
+            return 5
+        emit("progress", stage="done", model=args.download_voice)
+        return 0
     if args.download:
         if not model_ready(args.models_dir, args.model):
             download(args.models_dir, args.model)
@@ -1301,7 +1446,7 @@ def main(argv=None) -> int:
         emit("gpu", devices=devices, problem=gpu_problem() if devices else "no NVIDIA GPU was found")
         return 0
     if args.say is not None:
-        voice = Voice(args.tts, {"bg": args.voice_bg, "en": args.voice_en}, {"bg": args.piper_bg, "en": args.piper_en}, args.models_dir)
+        voice = Voice(models_dir=args.models_dir, **speech_settings(vars(args)))
         voice.out_file = args.out
         started = time.perf_counter()
         engine = voice.speak(args.say, args.lang or script_language(args.say, "en"))
@@ -1310,8 +1455,7 @@ def main(argv=None) -> int:
 
     add_cuda_dirs()
     languages = [lang.strip() for lang in args.languages.split(",") if lang.strip()] or ["bg", "en"]
-    voice = Voice("off" if args.test_file else args.tts, {"bg": args.voice_bg, "en": args.voice_en},
-                  {"bg": args.piper_bg, "en": args.piper_en}, args.models_dir)
+    voice = Voice(models_dir=args.models_dir, **{**speech_settings(vars(args)), **({"engine": "off"} if args.test_file else {})})
     try:
         recognizer = Recognizer(args.models_dir, args.model, args.device, languages, args.compute)
     except Exception as err:  # noqa: BLE001
@@ -1374,6 +1518,8 @@ def main(argv=None) -> int:
             listener.cancel_ask(str(msg.get("id", "")))
         elif cmd == "stop_speaking":
             listener.interrupt("app")
+        elif cmd == "voice":
+            listener.out.put(("voice", msg))
         elif cmd == "names":
             names = msg.get("names")
             listener.names = [str(name)[:60] for name in names[:40]] if isinstance(names, list) else []
