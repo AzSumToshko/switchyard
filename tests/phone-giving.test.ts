@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { ensureHome } from "../src/config";
 import type { Hub } from "../src/hub";
 import { Remote, type RemoteSources } from "../src/remote";
+import { PhoneVoiceGone } from "../src/phone-voice";
 import { Asks } from "../src/toolbox/misc";
 
 ensureHome();
@@ -68,5 +69,29 @@ describe("questions from agents", () => {
     const state = await phone("GET", "/api/state");
     expect(state.tasks[0].askId).toBe(own.id);
     expect(state.asks.map((ask: any) => ask.id)).toEqual([outside.id]);
+  });
+});
+
+describe("the assistant, typed to", () => {
+  test("her routes take only a sentence, or a yes or no, and a question that is gone is said to be", async () => {
+    const told: any[] = [];
+    let open = true;
+    const view = { name: "Catalina", enabled: true, busy: false, exchanges: [], pending: { question: "Shall I?", action: "sleep", expiresAt: 5, left: 5 } };
+    const voice = { view: () => view, command: (text: string) => { told.push(text); return { ...view, settled: Promise.reject(new Error("later")) }; }, confirm: async (yes: boolean) => { if (!open) throw new PhoneVoiceGone("That question is no longer open."); open = false; told.push(yes); return view; } };
+    const phone = phoneFor(fakeHub(), { voice: () => voice as any });
+    expect((await phone("GET", "/api/state")).voice).toEqual({ name: "Catalina", enabled: true, pending: "Shall I?" });
+    expect(await phone("GET", "/api/voice")).toEqual(view);
+    for (const text of [undefined, 5, "   ", ["stop"]]) await expect(phone("POST", "/api/voice/command", { text })).rejects.toThrow(/Write what/);
+    expect(await phone("POST", "/api/voice/command", { text: ` ${"x".repeat(3000)}`, aloud: true, lang: "bg" })).toEqual(view);
+    expect(told).toEqual(["x".repeat(1999)]);
+    await expect(phone("POST", "/api/voice/confirm", { yes: "true" })).rejects.toThrow(/yes or no/);
+    await phone("POST", "/api/voice/confirm", { yes: true });
+    await expect(phone("POST", "/api/voice/confirm", { yes: true })).rejects.toThrow(/no longer open/);
+    await expect(phoneFor(fakeHub(), {})("GET", "/api/voice")).rejects.toThrow(/Not available/);
+  });
+
+  test("a phone may have her work only in the folders it may use itself", () => {
+    const remote = new Remote(fakeHub() as unknown as Hub, quiet as unknown as RemoteSources);
+    expect([known, second, elsewhere, "", `${known}\\..`].map((cwd) => remote.mayWorkIn(cwd))).toEqual([true, true, false, false, false]);
   });
 });

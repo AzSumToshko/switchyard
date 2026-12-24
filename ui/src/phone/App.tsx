@@ -3,6 +3,7 @@
 import { useEffect, useRef, type ReactNode } from "react";
 import { useStore } from "../lib/store";
 import { AsksView } from "./Asks";
+import { VoiceEntry, VoiceSheet } from "./Catalina";
 import { MapView } from "./Map";
 import { MoreView } from "./More";
 import { NewView } from "./NewTask";
@@ -32,6 +33,7 @@ function OpenSheet({ s }: { s: Ui }) {
     case "diff": return <DiffSheet key={key} open={open} />;
     case "commit": return <CommitSheet key={key} open={open} />;
     case "screen": return <ScreenSheet key={key} open={open} />;
+    case "voice": return <VoiceSheet key={key} s={s} />;
     case "folders": return <FoldersSheet key={key} open={open} />;
     default: return <TaskSheet key={key} s={s} open={open} />;
   }
@@ -90,7 +92,7 @@ export function App() {
       <main id="main" ref={main}>
         {state ? <Kept still={Boolean(s.open)}>
           {s.offline ? <div className="card attn" role="alert"><div className="t">Can't reach your computer</div><div className="m">What is shown may be out of date. Check that Tailscale is on and the computer is awake.</div><div className="btns"><button className="b" onClick={() => void load()}>Try again</button></div></div> : null}
-          {tab === "now" ? <AsksView s={s} /> : null}
+          {tab === "now" ? <><VoiceEntry s={s} /><AsksView s={s} /></> : null}
           {tab === "now" ? <NowView s={s} /> : tab === "map" ? <MapView s={s} /> : tab === "new" ? <NewView s={s} /> : tab === "usage" ? <UsageView state={state} /> : <MoreView s={s} />}
         </Kept> : null}
       </main>

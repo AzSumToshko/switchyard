@@ -89,6 +89,8 @@ export interface PhoneState {
   projects: { name: string; path: string }[];
   plans: Plan[];
   schedules: Schedule[];
+  /** The assistant's name, whether she is on, and her question to something typed on a phone. */
+  voice?: { name: string; enabled: boolean; pending?: string } | null;
   /** What agents have asked and still wait for (openAsks in src/remote.ts). */
   asks?: PhoneAsk[];
   versions?: { auto: boolean; checkedAt?: number; tools: Tool[] } | null;

@@ -38,6 +38,7 @@ import type { UsageSnapshot } from "./usage";
 import { PowerError, type PhoneWake } from "./power";
 import type { Wait } from "./waits";
 import type { Ask } from "./toolbox/misc";
+import { PhoneVoiceGone, type PhoneVoice } from "./phone-voice";
 
 const SESSIONS_PATH = join(HOME, "remote.json");
 const CODE_TTL_MS = 10 * 60_000;
@@ -237,6 +238,8 @@ export interface RemoteSources {
   /** What agents have asked the user and still wait for (src/toolbox/misc.ts, class Asks). */
   asks?: () => Ask[];
   answerAsk?: (id: string, answer: string) => unknown;
+  /** The voice assistant, for what is typed to her on the phone (src/phone-voice.ts holds her to what a phone may do). */
+  voice?: () => Pick<PhoneVoice, "view" | "command" | "confirm">;
   // ---- end of giving and steering work ----
 }
 
@@ -743,6 +746,15 @@ export class Remote {
     throw new Error("Choose one of the projects in the list.");
   }
 
+  /** Whether a phone may start work in this folder: the same check its own new task goes through. */
+  mayWorkIn(cwd: string): boolean {
+    try {
+      return Boolean(this.knownProject(cwd));
+    } catch {
+      return false;
+    }
+  }
+
   /** The folders inside `path` (a root, or a folder below one), for choosing where a task works. */
   private browse(path: string): { path: string; name: string; parent?: string; repo: boolean; folders: { name: string; path: string; repo: boolean }[] } {
     const roots = this.roots();
@@ -847,6 +859,7 @@ export class Remote {
           choices: agent.choices.filter((choice) => ["model", "effort", "reasoning_effort", "mode"].includes(choice.id)),
         })),
         asks: this.openAsks(),
+        voice: ((v) => v && { name: v.name, enabled: v.enabled, pending: v.pending?.question })(this.sources.voice?.().view()),
         folders: this.roots().length > 0,
         screen: this.config?.remote.screen === true,
         kinds: [...new Set(agents.flatMap((agent) => agent.kinds))].sort(),
@@ -1131,6 +1144,30 @@ export class Remote {
       if (!open.freeText && !open.options.includes(answer)) throw new Conflict("That answer is not offered any more.");
       this.sources.answerAsk(open.id, answer);
       return { ok: true };
+    }
+    // The assistant, typed to and read: nothing is said aloud on the computer. The answer to a command comes with a later GET.
+    if (path === "/api/voice" && !post) {
+      if (!this.sources.voice) throw new Error("Not available.");
+      return this.sources.voice().view();
+    }
+    if (path === "/api/voice/command" && post) {
+      if (!this.sources.voice) throw new Error("Not available.");
+      if (typeof body.text !== "string") throw new Error("Write what you want to ask.");
+      const text = short(body.text, 2000).trim();
+      if (!text) throw new Error("Write what you want to ask.");
+      const { settled, ...view } = this.sources.voice().command(text);
+      void settled.catch(() => {});
+      return view;
+    }
+    if (path === "/api/voice/confirm" && post) {
+      if (!this.sources.voice) throw new Error("Not available.");
+      if (typeof body.yes !== "boolean") throw new Error("Answer yes or no.");
+      try {
+        return await this.sources.voice().confirm(body.yes);
+      } catch (err) {
+        if (err instanceof PhoneVoiceGone) throw new Conflict(err.message);
+        throw err;
+      }
     }
     // ---- end of giving and steering work ----
     const commitInfo = path.match(/^\/api\/tasks\/([\w-]+)\/commit$/);

@@ -44,8 +44,9 @@ const exchanges: Exchange[] = [
 ];
 const voice = () => {
   if (pending && pending.expiresAt < Date.now()) pending = null;
-  return { name: process.env.VOICE_NAME ?? "Catalina", enabled: process.env.VOICE !== "off", busy: exchanges.some((one) => one.state === "thinking"), exchanges: exchanges.slice(-30), pending: pending && { question: pending.question, action: pending.action, expiresAt: pending.expiresAt } };
+  return { name: process.env.VOICE_NAME ?? "Catalina", enabled: process.env.VOICE !== "off", busy: exchanges.some((one) => one.state === "thinking"), exchanges: exchanges.slice(-30), pending: pending && { question: pending.question, action: pending.action, left: pending.expiresAt - Date.now() } };
 };
+export const voiceBrief = () => { const v = voice(); return { name: v.name, enabled: v.enabled, pending: v.pending?.question }; };
 function say(text: string) {
   const one: Exchange = { id: seq++, at: Date.now(), text, state: "thinking" };
   exchanges.push(one);

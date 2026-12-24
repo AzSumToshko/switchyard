@@ -8,7 +8,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { build } from "../ui/build";
-import { AGENT_CHOICES, FOUR_CHOICES, giving, openAsks } from "./phone-dev-giving";
+import { AGENT_CHOICES, FOUR_CHOICES, giving, openAsks, voiceBrief } from "./phone-dev-giving";
 
 const port = Number(process.env.PORT) || 47618;
 const source = join(import.meta.dir, "..", "ui");
@@ -203,6 +203,7 @@ Bun.serve({
       return json({
         app: offered(),
         asks: openAsks(),
+        voice: voiceBrief(),
         agents: [{ id: "claude", label: "Claude", available: true, ...AGENT_CHOICES.claude }, { id: "codex", label: "Codex", available: true, ...AGENT_CHOICES.codex }], kinds: ["backend", "frontend", "review"], projects,
         tasks, live, alerts: [], usage, plans: [...plans, demoPlan], schedules, watches: [...watches],
         collisions: [{ file: "api/routes.ts", agents: ["task:t1", "task:t2"] }],
