@@ -217,10 +217,10 @@ pre.detail.tall{max-height:50vh}
 .msg.thought{align-self:stretch;max-width:none;padding:4px 12px;border-left:2px dashed var(--line);border-radius:0;font-size:14px;color:var(--muted)}
 .msg.asked{max-width:none;align-self:stretch}
 .msg.asked small{display:block;font-size:12px;line-height:16px;color:var(--muted);margin-bottom:4px}
-.live{display:flex;align-items:center;gap:8px;margin:12px 4px}
-.live .dot{animation:breathe 1.6s ease-in-out infinite}
+.livenote{display:flex;align-items:center;gap:8px;margin:12px 4px}
+.livenote .dot{animation:breathe 1.6s ease-in-out infinite}
 @keyframes breathe{50%{opacity:.3}}
-@media(prefers-reduced-motion:reduce){.live .dot{animation:none}}
+@media(prefers-reduced-motion:reduce){.livenote .dot{animation:none}}
 .end{height:1px}
 .stats{display:flex;flex-wrap:wrap;gap:12px 20px;margin:12px 0 4px}
 .stats b,.stats small{display:block}
@@ -250,3 +250,7 @@ pre.detail.tall{max-height:50vh}
 .fact small{display:block;font-size:12px;line-height:16px;color:var(--muted)}
 .line.link{display:block;width:100%;min-height:44px;border-width:1px 0 0;background:none;font:inherit;font-size:14px;line-height:20px;text-align:left}
 .placelink{display:block;width:100%;min-height:44px;padding:8px 0;border:0;background:none;color:inherit;font:inherit;text-align:left;text-decoration:underline;overflow-wrap:anywhere}
+.card>.more{align-self:flex-start;padding:0}
+/* A switch is 32 high; a finger is not that exact. */
+.switch::before{content:"";position:absolute;inset:-8px -4px}
+section+section h2:first-child{margin-top:24px}

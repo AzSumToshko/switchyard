@@ -1,6 +1,6 @@
 // One task: what it is doing, what it asks, the conversation, its report and pictures, and
 // everything that can be done to it.
-import { cap } from "../lib/format";
+import { cap, RELAYED } from "../lib/format";
 import { canOpenLink, linesOf, placesByFile, WORK_KIND } from "../lib/report";
 import type { Made, ReportView, TaskDetail } from "./api";
 import { Approval, Clip, Composer, Fact, gap8, join, PictureTile, Sheet, ToggleRow, WaitList, Who } from "./parts";
@@ -132,7 +132,7 @@ export function TaskSheet({ s, open }: { s: Ui; open: OpenTask }) {
   const hasText = log.some((entry) => entry.type === "text");
   const chat = (
     <div className="chat">
-      {shown.map((entry, index) => entry.type === "user" || entry.type === "text" ? <div key={log.length - shown.length + index} className={"msg " + entry.type}>{entry.text}</div>
+      {shown.map((entry, index) => entry.from ? <div key={log.length - shown.length + index} className="msg info">{"↻ " + (RELAYED[entry.from] ?? "A message from Switchyard")}</div> : entry.type === "user" || entry.type === "text" ? <div key={log.length - shown.length + index} className={"msg " + entry.type}>{entry.text}</div>
         : <div key={log.length - shown.length + index} className={"msg " + entry.type} title={entry.text}>{(entry.type === "tool" ? (entry.status === "failed" ? "✕ " : entry.status === "completed" ? "✓ " : "… ") : "") + entry.text}</div>)}
       <button className="b" onClick={() => openOutput(t)}>{t.canStop ? "Follow the whole conversation" : "Read the whole conversation"}</button>
     </div>

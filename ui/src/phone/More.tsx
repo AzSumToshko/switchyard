@@ -16,9 +16,9 @@ import { ago, count, span, tokens } from "./words";
 function DayTotals({ digest, before }: { digest: Digest; before?: Digest }) {
   const now = digest.totals, was = before?.totals;
   if (!now) return null;
-  const against = (n: number, m: number | undefined) => (m === undefined ? "" : n === m ? "as the day before" : n > m ? "from " + m : "down from " + m);
+  const against = (n: number, m: number | undefined) => (m === undefined ? "" : n === m ? "the same" : n > m ? "from " + m : "down from " + m);
   const cell = (label: string, n: number, m?: number) => <div><b>{n}</b><small>{label}</small><small>{against(n, m)}</small></div>;
-  return <div className="card"><div className="stats">{cell("Conversations", now.sessions, was?.sessions)}{cell("Tasks", now.tasks, was?.tasks)}{cell("Commits", now.commits, was?.commits)}</div>{now.tokens ? <div className="m">{join([tokens(now.tokens), was?.tokens ? (tokens(was.tokens) + " the day before") : ""])}</div> : null}</div>;
+  return <div className="card"><div className="stats">{cell("Conversations", now.sessions, was?.sessions)}{cell("Tasks", now.tasks, was?.tasks)}{cell("Commits", now.commits, was?.commits)}</div>{now.tokens ? <div className="m">{join([tokens(now.tokens), was?.tokens ? tokens(was.tokens) + " the day before" : ""])}</div> : null}</div>;
 }
 
 /** What sessions outside Switchyard reported that day, each opening its report. */

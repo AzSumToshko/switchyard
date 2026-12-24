@@ -217,11 +217,11 @@ export function MapView({ s }: { s: Ui }) {
   // Drawing the map is what asks for the day's summary, as often as it is worth asking.
   useEffect(() => loadMapDigest());
   const all = [...mapNodes(s).values()];
-  const needing = all.filter((n) => n.needs);
   const busy = all.filter((n) => n.busy && !n.plan).length;
   // One project alone. A project that left the map gives the whole map back.
   const picked = useStore(see, (v) => v.mapProject);
   const alone = picked && all.some((n) => n.project === picked) ? picked : "";
+  const needing = all.filter((n) => n.needs && (!alone || n.project === alone));
   const providers = [...new Set(all.map((n) => n.provider).filter((id): id is string => Boolean(id)))].sort();
   // An agent that left the map takes its filter with it.
   const gone = Boolean(s.mapOnly && s.mapOnly !== "needs" && s.mapOnly !== "busy" && !providers.includes(s.mapOnly));

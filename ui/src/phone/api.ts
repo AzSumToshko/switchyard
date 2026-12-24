@@ -102,7 +102,7 @@ export interface PhoneState {
 
 // ---------------- GET /api/tasks/:id ----------------
 
-export interface LogEntry { type: string; t?: number; status?: string; text: string }
+export interface LogEntry { type: string; t?: number; status?: string; from?: string; text: string }
 type WorkKind = NonNullable<Report["work"]>["kind"];
 /** One line of GET /api/reports/sessions. */
 export type SessionReport = SessionReportBrief;

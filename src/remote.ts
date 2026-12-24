@@ -1264,7 +1264,7 @@ export class Remote {
         createdAt: t.createdAt, startedAt: t.startedAt, endedAt: t.endedAt, turns: t.turns, toolCalls: t.toolCalls, phase: t.phase,
         prompt: short(t.prompt, 8000), output: short(t.output, 20_000), error: t.error,
         // The whole conversation, newest last: what was said to it, what it answered, what it did.
-        log: t.log.slice(-80).map((entry) => ({ type: entry.type, t: entry.t, status: entry.status, text: short(entry.text, entry.type === "text" || entry.type === "user" ? 4000 : 300) })),
+        log: t.log.slice(-80).map((entry) => ({ type: entry.type, t: entry.t, status: entry.status, from: entry.from, text: short(entry.text, entry.type === "text" || entry.type === "user" ? 4000 : 300) })),
         model: t.settings?.model, effort: t.settings?.effort ?? t.settings?.reasoning_effort, mode: t.settings?.mode,
         usage: t.usage, files: t.filesChanged.slice(0, 60).map(fileName), changes: t.changes.length,
         permissions: t.permissions ?? this.hub.getConfig().agents[t.agent]?.permissions ?? "allow",

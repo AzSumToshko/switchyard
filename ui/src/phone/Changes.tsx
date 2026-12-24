@@ -72,7 +72,7 @@ function FileView({ open, list, reread }: { open: Open & { kind: "changes" }; li
       <button className="b" disabled={at === list.files.length - 1} onClick={() => go(at + 1)}>Next file</button></> : null}>
       <div ref={top} className="m" style={{ margin: "4px 4px 0" }}>{file.path}</div>
       <div className="row filehead"><span className="grow m">{join([CHANGE[file.change], file.from ? "was " + file.from : "", counts(file)]) || "Changed"}</span>
-        <button className={"chip" + (wrap ? " on" : "")} aria-pressed={wrap} onClick={() => { saved.set("diffWrap", !wrap); setWrap(!wrap); }}>Wrap lines</button></div>
+        {file.binary ? null : <button className={"chip" + (wrap ? " on" : "")} aria-pressed={wrap} onClick={() => { saved.set("diffWrap", !wrap); setWrap(!wrap); }}>Wrap lines</button>}</div>
       {error ? <div className="card attn"><div className="t">The changes could not be read</div><div className="m">{error}</div><div className="btns"><button className="b" onClick={() => void read(0)}>Try again</button></div></div> : null}
       {!part && !error ? <div className="empty">Loading…</div> : null}
       {part ? file.binary ? <div className="empty">This file is not text, so there are no lines to show.</div>

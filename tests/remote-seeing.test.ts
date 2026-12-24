@@ -38,6 +38,8 @@ function newRepo(files: Record<string, string> = { "README.md": "# demo\n" }): s
   git(repo, "init", "-q", "-b", "main");
   git(repo, "config", "user.name", "Test");
   git(repo, "config", "user.email", "test@localhost");
+  // Lines end the way the test wrote them, whatever this computer's git makes of them.
+  git(repo, "config", "core.autocrlf", "false");
   for (const [name, text] of Object.entries(files)) { mkdirSync(join(repo, name, ".."), { recursive: true }); writeFileSync(join(repo, name), text); }
   git(repo, "add", "-A");
   git(repo, "commit", "-q", "-m", "init");
@@ -66,7 +68,7 @@ describe("a diff cut into files", () => {
     writeFileSync(join(repo, "снимка.png"), new Uint8Array([0x89, 0x50, 0, 1, 2, 0, 3]));
     writeFileSync(join(repo, "empty b"), "");
     git(repo, "add", "-A");
-    const files = Object.fromEntries(parseDiff(git(repo, "-c", "core.autocrlf=false", "diff", "--cached", "-M")).map((file) => [file.path, file]));
+    const files = Object.fromEntries(parseDiff(git(repo, "diff", "--cached", "-M")).map((file) => [file.path, file]));
     expect(Object.keys(files).sort()).toEqual(["a b/new name.txt", "crlf.txt", "empty b", "gone.txt", "my picture.png", "кафе.txt", "снимка.png"].sort());
     expect(files["a b/new name.txt"]).toMatchObject({ change: "renamed", from: "a b/old name.txt", added: 0, removed: 0 });
     expect(files["gone.txt"]).toMatchObject({ change: "removed", removed: 1 });
