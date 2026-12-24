@@ -246,6 +246,23 @@ describe("git", () => {
     expect(await status(post("/git/switch", { root, branch: "--orphan" }))).not.toBe(200);
   });
 
+  test("a file is staged and unstaged when the open folder is a subfolder of its repository", async () => {
+    const top = project({ "sub/a.txt": "one\n", "other.txt": "two\n" });
+    git(top, "init", "-q", "-b", "main");
+    git(top, "add", "-A");
+    git(top, "commit", "-q", "-m", "first");
+    const root = join(top, "sub");
+    const { post } = service(root);
+    writeFileSync(join(root, "a.txt"), "one changed\n");
+    // The answer is the state of the whole repository, whose top is not an open folder.
+    let state = await post("/git/stage", { root, paths: ["sub/a.txt"] });
+    expect(state.files.find((file: { path: string }) => file.path === "sub/a.txt")).toMatchObject({ index: "M", worktree: "." });
+    state = await post("/git/unstage", { root, paths: ["sub/a.txt"] });
+    expect(state.files.find((file: { path: string }) => file.path === "sub/a.txt")).toMatchObject({ index: ".", worktree: "M" });
+    // A file of the repository outside the open folder is still refused.
+    expect(await status(post("/git/stage", { root, paths: ["other.txt"] }))).toBe(403);
+  });
+
   test("one changed part of a file is staged, the rest of it is not", async () => {
     const root = project({ "poem.txt": "one\r\ntwo\r\nthree\r\nfour\r\n" });
     git(root, "init", "-q", "-b", "main");

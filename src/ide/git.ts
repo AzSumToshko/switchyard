@@ -172,7 +172,15 @@ export class Git {
   }
 
   async status(root: unknown): Promise<GitStatus> {
-    const repo = await this.repo(root);
+    return this.statusOf(await this.repo(root));
+  }
+
+  /**
+   * The state of a repository that `repo()` already found. What is done in a repository answers
+   * with this and not with `status`: the top of a repository is itself outside the open folders
+   * when one of its subfolders is what is open, and `status` would refuse it.
+   */
+  private async statusOf(repo: string): Promise<GitStatus> {
     const out = await must(repo, ["status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all"], "Could not read the changes");
     const status: GitStatus = { repo, branch: "", detached: false, ahead: 0, behind: 0, files: [] };
     const parts = out.split("\0");
@@ -249,7 +257,7 @@ export class Git {
     const hash = hashed.out.trim();
     if (!hashed.ok || !/^[0-9a-f]{40,64}$/.test(hash)) throw new IdeError(`Could not stage this part: ${hashed.err || "git failed"}`);
     await must(repo, ["update-index", "--cacheinfo", entry[1]!, hash, rel], "Could not stage this part");
-    return this.status(repo);
+    return this.statusOf(repo);
   }
 
   /**
@@ -283,7 +291,7 @@ export class Git {
   async stage(body: { root?: unknown; paths?: unknown }): Promise<GitStatus> {
     const repo = await this.repo(body.root);
     await must(repo, ["--literal-pathspecs", "add", "-A", "--", ...this.inside(repo, body.paths)], "Could not stage");
-    return this.status(repo);
+    return this.statusOf(repo);
   }
 
   async unstage(body: { root?: unknown; paths?: unknown }): Promise<GitStatus> {
@@ -292,19 +300,19 @@ export class Git {
     // Before the first commit there is no HEAD to restore from; taking the file out of the index is the same thing.
     const hasHead = (await git(repo, ["rev-parse", "--verify", "-q", "HEAD"])).ok;
     await must(repo, hasHead ? ["--literal-pathspecs", "restore", "--staged", "--", ...paths] : ["--literal-pathspecs", "rm", "--cached", "-r", "-q", "--", ...paths], "Could not unstage");
-    return this.status(repo);
+    return this.statusOf(repo);
   }
 
   /** Throws away the changes to the named files: tracked files go back to what is staged, untracked ones are deleted. */
   async discard(body: { root?: unknown; paths?: unknown }): Promise<GitStatus> {
     const repo = await this.repo(body.root);
     const paths = this.inside(repo, body.paths);
-    const before = await this.status(repo);
+    const before = await this.statusOf(repo);
     const untracked = new Set(before.files.filter((file) => file.index === "?").map((file) => file.path));
     const tracked = paths.filter((path) => !untracked.has(path));
     if (tracked.length) await must(repo, ["--literal-pathspecs", "restore", "--worktree", "--", ...tracked], "Could not discard the changes");
     for (const path of paths) if (untracked.has(path)) rmSync(join(repo, path), { force: true, recursive: true });
-    return this.status(repo);
+    return this.statusOf(repo);
   }
 
   /** Commits what is staged; with `all`, every change to a tracked file and every new file first. The repository's own hooks run. */
@@ -317,7 +325,7 @@ export class Git {
     const ran = await git(repo, args, { input: message ? `${message}\n` : undefined });
     if (!ran.ok) throw new IdeError(`The commit was not made: ${ran.err || ran.out.trim()}`);
     const head = (await git(repo, ["rev-parse", "--short", "HEAD"])).out.trim();
-    return { ...(await this.status(repo)), committed: head };
+    return { ...(await this.statusOf(repo)), committed: head };
   }
 
   /**
@@ -380,7 +388,7 @@ export class Git {
     // The name is checked by git itself before it is used as one, so it cannot be read as an option or a path.
     if (!name || name.startsWith("-") || !(await git(repo, ["check-ref-format", "--branch", name])).ok) throw new IdeError("That is not a branch name git accepts.");
     await must(repo, body.create === true ? ["switch", "-c", name] : ["switch", name], body.create === true ? "Could not make the branch" : "Could not switch");
-    return this.status(repo);
+    return this.statusOf(repo);
   }
 
   /** fetch, pull (fast-forward only) or push, with what git said. Nothing is asked for: without saved credentials it fails and says so. */
@@ -392,7 +400,7 @@ export class Git {
     // A new branch has nowhere to push to yet; the usual answer is to push it to origin under its own name.
     if (!ran.ok && body.action === "push" && /no upstream branch/.test(ran.err)) ran = await git(repo, ["push", "--set-upstream", "origin", "HEAD"]);
     if (!ran.ok) throw new IdeError(`${String(body.action)} failed: ${ran.err || ran.out.trim()}`);
-    return { ...(await this.status(repo)), output: (ran.err || ran.out).trim().slice(0, 4000) };
+    return { ...(await this.statusOf(repo)), output: (ran.err || ran.out).trim().slice(0, 4000) };
   }
 
   async log(root: unknown, limit = 50): Promise<{ hash: string; author: string; at: number; subject: string }[]> {
