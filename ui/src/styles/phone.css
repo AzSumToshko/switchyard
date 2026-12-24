@@ -166,3 +166,91 @@ pre.detail{background:var(--press);border-radius:8px;padding:8px 10px;margin-top
 /* Part G (the React port): the root element holds the page and takes no part in its layout, so
    header, main and nav stay laid out by the body as before. */
 #root{display:contents}
+
+/* seeing and deciding */
+.two{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere}
+.cap{margin:8px 4px 12px}
+button.card{width:100%;font:inherit;color:inherit;text-align:left}
+.card.list{padding:0 4px;overflow:hidden}
+.filehead{margin:4px 4px 8px;min-height:44px}
+.pageof{flex:none;align-self:center;font-size:14px;color:var(--muted);white-space:nowrap}
+.filerow{display:flex;align-items:center;gap:12px;width:100%;min-height:56px;padding:8px 12px;border:0;border-top:1px solid var(--line);background:none;color:inherit;font:inherit;text-align:left}
+.filerow:first-child{border-top:0}
+.filerow:active{background:var(--press)}
+.filerow b,.filerow small{display:block}
+.filerow b{font-size:15px;line-height:20px;font-weight:600}
+.filerow b.gone{text-decoration:line-through;color:var(--muted)}
+.filerow small{font-size:12px;line-height:16px;color:var(--muted)}
+.plusminus{flex:none;display:flex;gap:8px;font-size:14px;font-variant-numeric:tabular-nums}
+.plusminus i{font-style:normal}
+/* The lines of one file. Each says with a sign as well as a colour whether it came or went. */
+.lines{margin:0 -16px;padding:4px 0;font:12px/18px ui-monospace,Consolas,monospace;white-space:pre;overflow-x:auto;background:var(--card);border-top:1px solid var(--line);border-bottom:1px solid var(--line)}
+.lines div{position:relative;padding:0 12px 0 24px;min-height:18px;width:max-content;min-width:100%}
+.lines.wrap{white-space:pre-wrap;overflow-wrap:anywhere;overflow-x:hidden}
+.lines.wrap div{width:auto}
+.lines .add{background:rgba(23,122,65,.15)}
+.lines .del{background:rgba(201,50,62,.13)}
+.lines .add::before,.lines .del::before{position:absolute;left:10px}
+.lines .add::before{content:"+";color:var(--ok)}
+.lines .del::before{content:"−";color:var(--bad)}
+.lines .hunk{padding:4px 12px;margin:4px 0;color:var(--muted);background:var(--press);font-family:inherit}
+.doing{gap:2px;align-items:flex-start}
+.doing em{font-style:normal}
+.doing .under{text-decoration:underline}
+.ownstep{display:flex;gap:12px;padding:6px 0;font-size:15px;line-height:20px}
+.ownstep>span:first-child{flex:none;width:16px;text-align:center;color:var(--faint)}
+.ownstep.completed{color:var(--muted)}.ownstep.completed>span:first-child{color:var(--ok)}
+.ownstep.in_progress{font-weight:600}.ownstep.in_progress>span:first-child{color:var(--text)}
+.toolstep{border-left:2px solid var(--line);margin-left:4px}
+.toolstep.failed{border-color:var(--bad)}
+.toolstep>button{display:flex;align-items:flex-start;gap:8px;width:100%;min-height:44px;padding:12px 4px 12px 10px;border:0;background:none;color:var(--muted);font:inherit;font-size:14px;line-height:20px;text-align:left}
+.toolstep>button:active{background:var(--press)}
+.toolstep .grow.whole{overflow-wrap:anywhere;color:var(--text)}
+.toolstep .mark{flex:none;width:14px;text-align:center}
+.toolstep.failed .mark{color:var(--bad)}
+.toolstep small{flex:none;font-size:12px;color:var(--faint)}
+.toolstep .inside{padding:0 4px 12px 32px}
+.toolstep .inside .m{margin-top:8px}
+.toolstep .inside .detail{margin-top:4px}
+pre.detail.tall{max-height:50vh}
+.msg.whole{white-space:pre-wrap;overflow:visible}
+.msg.thought{align-self:stretch;max-width:none;padding:4px 12px;border-left:2px dashed var(--line);border-radius:0;font-size:14px;color:var(--muted)}
+.msg.asked{max-width:none;align-self:stretch}
+.msg.asked small{display:block;font-size:12px;line-height:16px;color:var(--muted);margin-bottom:4px}
+.livenote{display:flex;align-items:center;gap:8px;margin:12px 4px}
+.livenote .dot{animation:breathe 1.6s ease-in-out infinite}
+@keyframes breathe{50%{opacity:.3}}
+@media(prefers-reduced-motion:reduce){.livenote .dot{animation:none}}
+.end{height:1px}
+.stats{display:flex;flex-wrap:wrap;gap:12px 20px;margin:12px 0 4px}
+.stats b,.stats small{display:block}
+.stats b{font-size:16px;line-height:22px;font-variant-numeric:tabular-nums}
+.stats small{font-size:12px;line-height:16px;color:var(--muted)}
+.rival .own{margin-top:8px;color:var(--muted)}
+.rival .own pre{font:inherit;font-size:14px;line-height:1.45}
+.pair{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:8px}
+.pair select{min-width:0;text-overflow:ellipsis}
+.question{gap:4px;align-items:flex-start}
+.peer{padding:12px;border-top:1px solid var(--line)}
+.peer:first-child{border-top:0}
+.held{display:flex;align-items:center;gap:12px;margin-top:8px;padding-left:12px;border-left:2px solid var(--line)}
+.held b,.held small{display:block;overflow-wrap:anywhere}
+.held b{font-size:14px;line-height:20px;font-weight:600}
+.held small{font-size:12px;line-height:16px;color:var(--muted)}
+.held .b{flex:none;min-width:80px;min-height:44px}
+.note{padding:10px 0;border-top:1px solid var(--line);font-size:15px;line-height:21px;overflow-wrap:anywhere;white-space:pre-wrap}
+.note:first-child{border-top:0}
+.note small{display:block;font-size:12px;line-height:16px;color:var(--muted)}
+.bar.paced{position:relative;overflow:visible}
+.bar.paced u{position:absolute;top:-3px;bottom:-3px;width:2px;margin-left:-1px;border-radius:1px;background:var(--text)}
+.share{padding:10px 0;border-top:1px solid var(--line);font-size:14px;line-height:20px}
+.share:first-child{border-top:0}
+.share .bar{height:6px;margin:4px 0}
+.fact.did span:first-child{width:128px}
+.fact small{display:block;font-size:12px;line-height:16px;color:var(--muted)}
+.line.link{display:block;width:100%;min-height:44px;border-width:1px 0 0;background:none;font:inherit;font-size:14px;line-height:20px;text-align:left}
+.placelink{display:block;width:100%;min-height:44px;padding:8px 0;border:0;background:none;color:inherit;font:inherit;text-align:left;text-decoration:underline;overflow-wrap:anywhere}
+.card>.more{align-self:flex-start;padding:0}
+/* A switch is 32 high; a finger is not that exact. */
+.switch::before{content:"";position:absolute;inset:-8px -4px}
+section+section h2:first-child{margin-top:24px}

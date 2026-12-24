@@ -64,7 +64,7 @@ describe("speak", () => {
   test("goes through Jarvis while it runs, and waits until it is said", async () => {
     const { voice, jarvis, said } = await make();
     const answer = await voice.speak(caller, { text: "Готово е." });
-    expect(answer.text).toContain("Bulgarian with Jarvis's voice");
+    expect(answer.text).toContain("Bulgarian with Catalina's voice");
     expect(said).toEqual([]);
     // Jarvis does not listen on for a command after an agent's words.
     expect(jarvis.busy()).toBeUndefined();
@@ -72,11 +72,11 @@ describe("speak", () => {
 
   test("with Jarvis off, its voice is used on its own; without it, Windows' voice, and the answer says so", async () => {
     const off = await make({ enabled: false }, true, false);
-    expect((await off.voice.speak(caller, { text: "Done." })).text).toContain("Jarvis itself is off");
+    expect((await off.voice.speak(caller, { text: "Done." })).text).toContain("Catalina herself is off");
     expect(off.said).toEqual(["once en: Done."]);
     const none = await make({ enabled: false }, false, false);
     const answer = await none.voice.speak(caller, { text: "Готово." });
-    expect(answer.text).toContain("Settings > Voice");
+    expect(answer.text).toContain("Settings > Catalina");
     expect(answer.text).toContain("no Bulgarian voice");
     expect(none.said).toEqual(["windows bg: Готово."]);
     await none.voice.speak(caller, { text: "Hi", voice: "Zira" });
@@ -131,7 +131,7 @@ describe("listen", () => {
     expect(Date.now() - before).toBeGreaterThan(300);
     jarvis.pushToTalk(true);
     await until(() => jarvis.busy() !== undefined);
-    await refused(voice.listen(caller, { prompt: "ok" }), /not asked: Jarvis is (listening|busy)/);
+    await refused(voice.listen(caller, { prompt: "ok" }), /not asked: Catalina is (listening|busy)/);
   });
 
   test("ends with the task that asked, not with another's, and with the service", async () => {

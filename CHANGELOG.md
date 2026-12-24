@@ -100,6 +100,12 @@ toolchain that is all Bun, and a security pass over everything.
 ### Catalina (until now Jarvis)
 - The voice assistant is called **Catalina**. She answers to "Catalina" and "Каталина", and
   settings from before move to her name and her voice by themselves. Any other name works too.
+- **She speaks with a woman's voice**, and each language can have its own: 44 to choose from, with
+  a sample to hear first, and her speed, pitch and loudness. English is spoken on this computer
+  (Amy, downloaded once). There is no such voice for Bulgarian, so by default **what she says in
+  Bulgarian is sent to Microsoft to be spoken** (Kalina); choose Dimitar to keep it here.
+- She can be **warm, brief, playful or formal**, call you by a name you choose, and open her first
+  answer of a day with a greeting and what is waiting.
 - She does more of the work from a sentence. She can pause a task and let it go on, answer a
   question an agent put to you with one of its choices, open a page or a task in the app
   ("show me the map"), and tell you what a finished task said and how many files it changed.

@@ -1,6 +1,7 @@
 // The phone page's way to the computer: same-origin requests to /api with the pairing cookie, and
 // the shapes of what comes back (src/remote.ts, `api`).
 import type { Report, SessionReportBrief } from "../lib/types";
+import type { Rival } from "./see"; // seeing and deciding
 
 /** The message of whatever was thrown. */
 export const message = (err: unknown): string => (err instanceof Error ? err.message : String(err));
@@ -48,10 +49,12 @@ export interface LiveAgent {
   state: "working" | "waiting" | "done" | "stalled" | "limited" | (string & {});
   activity?: string; note?: string; startedAt?: number; files?: string[]; project: string; source?: string; tokens?: number; lastAt: number;
   waitingFor?: boolean; canContinue?: boolean; waits?: Wait[]; canStop?: boolean; canDismiss?: boolean;
+  /** seeing and deciding: what it was last asked, its model and its branch. */
+  asked?: string; model?: string; branch?: string;
 }
 
-export interface UsageWindow { label: string; used: number; resetsAt?: number; exhaustsAt?: number }
-export interface Usage { provider: string; status: string; windows: UsageWindow[] }
+export interface UsageWindow { label: string; used: number; resetsAt?: number; exhaustsAt?: number; windowMs?: number }
+export interface Usage { provider: string; status: string; windows: UsageWindow[]; plan?: string; note?: string; fetchedAt?: number }
 export interface Choice { id: string; name: string; values?: { value: string; name: string }[] }
 export interface Agent {
   id: string; label: string; available: boolean; permissions?: string;
@@ -78,7 +81,7 @@ export interface PhoneState {
   tasks: PhoneTask[];
   live: LiveAgent[];
   usage: Usage[];
-  alerts: { title: string; body: string; at: number }[];
+  alerts: { title: string; body: string; at: number; kind?: string }[];
   collisions?: { file: string; agents: string[] }[];
   coord?: CoordProject[];
   watches?: string[];
@@ -90,11 +93,16 @@ export interface PhoneState {
   plans: Plan[];
   schedules: Schedule[];
   versions?: { auto: boolean; checkedAt?: number; tools: Tool[] } | null;
+  // ---- seeing and deciding ----
+  /** Questions agents asked that wait for an answer. */
+  questions?: { id: string; from: string; taskId?: string; question: string; kind?: string; at: number }[];
+  /** Set while every agent is stopped: since when, why, and whether a phone did it (only then may a phone lift it). */
+  frozen?: { since: number; reason: string; byPhone: boolean };
 }
 
 // ---------------- GET /api/tasks/:id ----------------
 
-export interface LogEntry { type: string; t?: number; status?: string; text: string }
+export interface LogEntry { type: string; t?: number; status?: string; from?: string; text: string }
 type WorkKind = NonNullable<Report["work"]>["kind"];
 /** One line of GET /api/reports/sessions. */
 export type SessionReport = SessionReportBrief;
@@ -103,11 +111,13 @@ export interface ReportView {
   state: string; title?: string; agent?: string; work?: WorkKind; headline?: string; summary?: string; tryIt?: string[];
   totals?: { files: number; added: number; removed: number };
   check?: { status: string } | null;
-  tests?: { outcome: string }[];
+  tests?: { outcome: string; command?: string }[];
   images?: { name: string; caption: string; source: string }[];
   failed?: string[];
   links?: Report["links"]; cause?: string; open?: string[]; locations?: Report["locations"]; deploy?: Report["deploy"];
   shots?: Report["shots"]; finalMessage?: string; helpers?: Report["helpers"];
+  // seeing and deciding
+  commits?: { sha: string; subject: string }[]; durationMs?: number; tokens?: number; cost?: number;
 }
 export interface TaskDetail {
   id: string; title: string; status: string; agent: string; kind?: string; project?: string;
@@ -115,7 +125,7 @@ export interface TaskDetail {
   createdAt: number; startedAt?: number; endedAt?: number; turns?: number; phase?: string;
   prompt: string; output?: string; error?: string; log?: LogEntry[];
   model?: string; effort?: string; mode?: string;
-  usage?: { totalTokens?: number }; files?: string[]; changes?: number; permissions?: string;
+  usage?: { totalTokens?: number; used?: number; size?: number; cost?: number }; files?: string[]; changes?: number; permissions?: string;
   pendingPermission?: Permission;
   images?: { file: string; caption?: string }[];
   shots?: { before?: unknown; after?: unknown };
@@ -128,6 +138,11 @@ export interface TaskDetail {
   canMessage?: boolean; canPause?: boolean; canStop?: boolean; canRerun?: boolean; canReview?: boolean; canCommit?: boolean; canCapture?: boolean;
   waits?: Wait[];
   report?: ReportView | null;
+  // ---- seeing and deciding ----
+  toolCalls?: number; routeReason?: string; planSteps?: { text: string; status: string }[]; plan?: { id: string };
+  /** The review of a task that is in a loop; and for a review, the task it judges. */
+  reviewId?: string; reviewed?: { id: string; title: string; agent: string; canMessage: boolean };
+  isolated?: boolean; canDecide?: boolean; rivals?: Rival[];
 }
 
 // ---------------- the rest ----------------
@@ -141,7 +156,8 @@ export interface Committed { committed?: { sha: string; pushed?: boolean } }
 export interface FolderList { path: string; name: string; parent: string; folders: { name: string; path: string; repo?: boolean }[] }
 export interface DigestSession { provider: string; title: string; prompts: number; tokens?: number; lastAt: number }
 export interface Digest {
-  projects: { name: string; sessions: DigestSession[]; tasks: { title?: string; agent?: string; status?: string }[]; commits: { subject?: string }[]; open: string[]; tokens?: number }[];
+  projects: { name: string; sessions: DigestSession[]; tasks: { id?: string; title?: string; agent?: string; status?: string }[]; commits: { subject?: string }[]; open: string[]; tokens?: number }[];
+  totals?: { sessions: number; tasks: number; commits: number; tokens: number };
 }
 export interface FoundSession { id?: string; provider: string; title: string; project?: string; turns?: number; lastAt: number; match?: string }
 export interface DraftStep { title: string; prompt: string; kind?: string; agent?: string; after?: number[] }

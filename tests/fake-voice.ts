@@ -15,7 +15,7 @@ if (mode === "fatal") {
 if (mode === "junk") {
   process.stdout.write("Loading model...\n{not json\n");
   // A Cyrillic event written in two pieces, split inside a character.
-  const bytes = Buffer.from(`${JSON.stringify({ event: "final", text: "Джарвис, какво работи?", lang: "bg" })}\n`);
+  const bytes = Buffer.from(`${JSON.stringify({ event: "final", text: "Каталина, какво работи?", lang: "bg" })}\n`);
   process.stdout.write(bytes.subarray(0, 42));
   await Bun.sleep(20);
   process.stdout.write(bytes.subarray(42));

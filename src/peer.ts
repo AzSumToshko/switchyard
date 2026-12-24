@@ -115,7 +115,8 @@ export function ownerOnly(method: string, path: string): boolean {
   // of an agent's browser.
   if (path.startsWith("/tools/area/") || path === "/tools/browser/stream") return true;
   // What Jarvis remembers, the reminders it keeps and the owner's voice print are the user's to read.
-  if (/^\/voice\/(memory|reminders|owner)$/.test(path)) return true;
+  // The list of voices is for the settings page alone.
+  if (/^\/voice\/(memory|reminders|owner|voices)$/.test(path)) return true;
   if (method !== "POST") return false;
   // The user's tool permissions and MCP servers; typing into an agent's browser as the user; opening
   // the extension page or making a new pairing code (it disconnects the user's browsers); their own model servers (custom models), which run agents and hold keys.

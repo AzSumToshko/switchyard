@@ -1,5 +1,5 @@
 // Jarvis speaking up by itself: reminders the user asked for, and news of the agents' work.
-// Both are off until the user turns them on (Settings, Voice).
+// Both are off until the user turns them on (Settings, her section).
 //
 // Schedules (src/schedules.ts) start tasks; a reminder starts nothing, it is only said, so it has a
 // small list of its own. Speaking goes the way an agent's words do (Jarvis.agentSpeak): it waits
@@ -7,7 +7,7 @@
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { HOME, type VoiceConfig } from "./config";
-import { plain, type Lang } from "./jarvis-words";
+import { afterName, isNotRunning, plain, type Lang } from "./jarvis-words";
 import { readJson, writeJson } from "./store";
 
 export const REMINDERS_PATH = join(HOME, "jarvis-reminders.json");
@@ -96,8 +96,8 @@ export interface WhenAndWhat {
  * no reminder, or one this does not understand; the brain is asked then. "At 7" is the next seven
  * o'clock there is, morning or evening, and Jarvis says which one it took.
  */
-export function reminderIn(text: string, now: number): WhenAndWhat | undefined {
-  const said = text.trim().replace(/^(?:jarvis|джарвис)[\s,.!:]*/iu, "").replace(/[\s.!?]+$/u, "").replace(/’/g, "'");
+export function reminderIn(text: string, now: number, names?: string[]): WhenAndWhat | undefined {
+  const said = afterName(text, names).replace(/[\s.!?]+$/u, "").replace(/’/g, "'");
   const asked = said.match(/^(?:please |моля те,? )?(?:remind me|set a reminder|напомни ми|подсети ме)[\s,:]+(.+)$/iu)?.[1];
   if (!asked) return undefined;
   let at: number | undefined;
@@ -260,7 +260,7 @@ export class Spokesman {
       const late = this.now() - one.at > TOO_LATE_MS;
       const busy = this.deps.busy();
       // While Jarvis is talking with the user it waits for the next look, a few seconds away.
-      if (!late && busy && busy !== "Jarvis is not running") return;
+      if (!late && busy && !isNotRunning(busy)) return;
       // Off the list first: said twice is worse than said once and cut off.
       reminders.cancel(one.id);
       const bg = one.lang === "bg";

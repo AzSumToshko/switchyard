@@ -1,4 +1,4 @@
-# Notices for Jarvis's speech service
+# Notices for Catalina's speech service
 
 ## Voice check (`speaker_id.py`)
 
