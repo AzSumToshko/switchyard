@@ -295,10 +295,10 @@ What Switchyard does, with the file to start reading in for each.
   always ask first, by voice or with Yes and No in the sidebar. A follow-up within a few
   seconds needs no name, and the last few minutes of conversation are kept for it. The sidebar
   also has mute and hold-to-talk. Catalina has a face: a glass orb with eyes and rings of light
-  in the sidebar (click to mute, hold to talk) and, if turned on in Settings > Voice, in a
+  in the sidebar (click to mute, hold to talk) and, if turned on in Settings > Catalina, in a
   small window on top of the others. Each state has its own colour, face and motion (asleep,
   woken, listening, thinking, speaking with a mouth that follows the voice, waiting for yes or
-  no with the time left, doing something, done, error, muted, starting, offline). Installed from Settings > Voice into `~/.switchyard/voice`
+  no with the time left, doing something, done, error, muted, starting, offline). Installed from Settings > Catalina into `~/.switchyard/voice`
   (Python by uv, the model and two voices, about 2 GB). Why these models:
   [voice research](voice-research.md).
 - **Code page** (`src/ide/`, `ui/src/desktop/code/`, [editor.md](editor.md)): an editor in the

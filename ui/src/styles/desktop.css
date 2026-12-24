@@ -1254,7 +1254,7 @@ button.link:hover:not(:disabled), button.link:active:not(:disabled) { background
   /* The short form: one row, the newest exchange while it is fresh, and the field to type in (a laptop's window is this short, and typing is how Jarvis is used in silence). Hold to talk and what was said earlier are left out. Stop stands in the row, and a question that waits shows under it with its answers. */
   .sidebar .voice-actions, .sidebar .voice-earlier, .sidebar .voice-turn:not(.is-last) { display: none; }
   .sidebar .voice-talk, .sidebar .voice-type { margin: 0 4px 4px; }
-  .sidebar .voice-log { max-height: 72px; }
+  .sidebar .voice-log { max-height: 64px; }
   .sidebar .side-jarvis-tools { flex-direction: row; }
   .sidebar .side-jarvis-tools > button.voice-stop-icon { display: inline-flex; }
   .sidebar .voice-ask-text { max-height: 96px; }
