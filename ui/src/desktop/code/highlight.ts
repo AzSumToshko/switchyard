@@ -18,7 +18,7 @@ const MAX_INJECTIONS = 200;
 
 const rehighlight = StateEffect.define<null>();
 
-interface Span { from: number; to: number; layer: number; pattern: number; cls: string }
+interface Span { from: number; to: number; layer: number; pattern: number; cls: string; name: string }
 
 const marks = new Map<string, Decoration>();
 const markFor = (cls: string): Decoration => {
@@ -122,10 +122,10 @@ class Highlighter {
         for (const capture of query.captures(tree.rootNode, { startIndex: from, endIndex: to })) {
           // A name that starts with "_" is only there for the query's own conditions.
           if (capture.name.startsWith("_")) continue;
-          spans.push({ from: capture.node.startIndex, to: capture.node.endIndex, layer: 0, pattern: capture.patternIndex, cls: classesFor(capture.name) });
+          spans.push({ from: capture.node.startIndex, to: capture.node.endIndex, layer: 0, pattern: capture.patternIndex, cls: classesFor(capture.name), name: capture.name });
         }
         this.inject(tree, from, to, spans);
-        paint(spans, from, to, builder);
+        paint(spans, from, to, (start, end, span) => { if (span.cls) builder.add(start, end, markFor(span.cls)); });
       }
     } catch (err) {
       console.warn("Highlighting failed:", err);
@@ -180,7 +180,7 @@ class Highlighter {
     try {
       for (const capture of query.captures(tree.rootNode, { startIndex: Math.max(from, ranges[0]!.startIndex), endIndex: Math.min(to, ranges[ranges.length - 1]!.endIndex) })) {
         if (capture.name.startsWith("_")) continue;
-        spans.push({ from: capture.node.startIndex, to: capture.node.endIndex, layer: 1, pattern: capture.patternIndex, cls: classesFor(capture.name) });
+        spans.push({ from: capture.node.startIndex, to: capture.node.endIndex, layer: 1, pattern: capture.patternIndex, cls: classesFor(capture.name), name: capture.name });
       }
     } finally {
       tree.delete();
@@ -192,8 +192,9 @@ class Highlighter {
  * Turns spans that lie inside one another into pieces that do not overlap. Where several cover
  * the same text, the innermost wins; of two on the very same text, code inside code wins over
  * its host and a later pattern of a query over an earlier one — the order Zed gives them.
+ * Each piece is handed to `add` with the span that won it, from left to right.
  */
-function paint(spans: Span[], from: number, to: number, builder: RangeSetBuilder<Decoration>): void {
+function paint(spans: Span[], from: number, to: number, add: (from: number, to: number, span: Span) => void): void {
   spans.sort((a, b) => a.from - b.from || b.to - a.to || a.layer - b.layer || a.pattern - b.pattern);
   const open: Span[] = [];
   let pos = from;
@@ -203,7 +204,7 @@ function paint(spans: Span[], from: number, to: number, builder: RangeSetBuilder
       const top = open[open.length - 1];
       if (!top) { pos = target; return; }
       const end = Math.min(top.to, target);
-      if (top.cls && end > pos) builder.add(pos, end, markFor(top.cls));
+      if (end > pos) add(pos, end, top);
       pos = end;
     }
   };
@@ -218,6 +219,33 @@ function paint(spans: Span[], from: number, to: number, builder: RangeSetBuilder
 /** The extension that colours an editor's text as `language`. */
 export function highlighting(language: LoadedLanguage) {
   return ViewPlugin.define((view) => new Highlighter(view, language), { decorations: (plugin) => plugin.decorations });
+}
+
+/** A stretch of text with the classes that colour it and the name the query gave it ("function.method"). */
+export interface Piece { from: number; to: number; cls: string; name: string }
+
+/**
+ * The coloured pieces of [from, to) as the editor paints them, for showing the same text
+ * somewhere else (the lines pinned at the top, the minimap). Code inside code is left out: it
+ * would mean parsing again, and these are asked for often.
+ */
+export function piecesOf(view: EditorView, from: number, to: number): Piece[] {
+  const syntax = syntaxOf.get(view);
+  const query = syntax?.language.queries.highlights;
+  if (!syntax || !query || to <= from) return [];
+  const spans: Span[] = [];
+  const pieces: Piece[] = [];
+  try {
+    for (const capture of query.captures(syntax.tree.rootNode, { startIndex: from, endIndex: to })) {
+      if (capture.name.startsWith("_")) continue;
+      spans.push({ from: capture.node.startIndex, to: capture.node.endIndex, layer: 0, pattern: capture.patternIndex, cls: classesFor(capture.name), name: capture.name });
+    }
+    paint(spans, from, to, (start, end, span) => { if (span.cls) pieces.push({ from: start, to: end, cls: span.cls, name: span.name }); });
+  } catch (err) {
+    console.warn("Highlighting failed:", err);
+    return [];
+  }
+  return pieces;
 }
 
 // ---- the outline ----

@@ -235,6 +235,19 @@ export function restoreHunk(view: EditorView, pos = view.state.selection.main.he
   return true;
 }
 
+/** The changed parts themselves. The same value for as long as nothing about them changed, so it tells when to draw them again. */
+export const hunksOf = (state: EditorState): readonly Chunk[] => state.field(hunks, false) ?? NONE;
+
+/** The changed parts as lines of the editor's text (from one), for marking them outside the gutter (the minimap). Lines taken out are one line: the one now in their place. */
+export function changedLines(state: EditorState): { from: number; to: number; kind: "added" | "modified" | "deleted" }[] {
+  const { doc } = state;
+  return hunksOf(state).map((chunk) => {
+    const from = doc.lineAt(Math.min(chunk.fromB, doc.length)).number;
+    if (chunk.fromB >= chunk.toB) return { from, to: from, kind: "deleted" as const };
+    return { from, to: doc.lineAt(Math.min(doc.length, Math.max(chunk.fromB, chunk.endB - 1))).number, kind: chunk.fromA >= chunk.toA ? "added" as const : "modified" as const };
+  });
+}
+
 /** How many parts of the file differ from git's text. */
 export const hunkCount = (state: EditorState): number => (state.field(hunks, false) ?? NONE).length;
 

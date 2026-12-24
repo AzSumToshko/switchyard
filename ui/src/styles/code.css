@@ -434,3 +434,27 @@
 /* The note of who changed the line can be clicked where the editor has somewhere to take the click (blame.ts). */
 .code .cm-blame-note.link { pointer-events: auto; cursor: pointer; }
 .code .cm-blame-note.link:hover { opacity: 1; text-decoration: underline; }
+
+/* Sticky scroll (sticky.ts): the lines that open the scopes on screen, pinned over the top of the editor. The layer takes no room in the scrolling element and sticks to its top left corner; its sizes come from the editor as --sticky-* lengths. */
+.code .cm-scroller > .cm-sticky-anchor { position: sticky; top: 0; left: 0; width: 0; height: 0; flex: none; z-index: 250; transform: none; }
+.code .cm-sticky { position: absolute; top: 0; left: 0; overflow: hidden; background: var(--z-editor-background); box-shadow: 0 1px 0 var(--line-strong); cursor: pointer; user-select: none; }
+.code .cm-sticky-row { position: relative; height: var(--sticky-row); line-height: var(--sticky-row); overflow: hidden; background-color: var(--z-editor-background); }
+.code .cm-sticky-row:hover { background-image: linear-gradient(var(--z-editor-active-line-background, transparent), var(--z-editor-active-line-background, transparent)); }
+.code .cm-sticky-code { position: absolute; top: 0; left: var(--sticky-gutter); padding-left: var(--sticky-pad); white-space: pre; transform: translateX(var(--sticky-x, 0px)); }
+.code .cm-sticky-gutter { position: absolute; top: 0; bottom: 0; left: 0; width: var(--sticky-gutter); background-color: var(--z-editor-background); background-image: linear-gradient(var(--z-editor-gutter-background, transparent), var(--z-editor-gutter-background, transparent)); color: var(--z-editor-line-number); }
+.code .cm-sticky-row:hover .cm-sticky-gutter { color: var(--z-editor-active-line-number); }
+.code .cm-sticky-number { position: absolute; top: 0; left: var(--sticky-number-left); width: var(--sticky-number-width); box-sizing: border-box; padding: 0 6px 0 12px; text-align: right; white-space: nowrap; }
+
+/* Indent guides (guides.ts): a hairline at each step of a line's indentation, drawn as the line's background from the start of its text; --guide-w is how wide the indentation is, --guide-step one step of it, --guide-at where the guide of the cursor's block stands. */
+.code .cm-line.cm-guides { background-image: repeating-linear-gradient(to right, var(--z-editor-indent-guide, var(--line)) 0 1px, transparent 1px var(--guide-step)); background-size: calc(var(--guide-w) - 1px) 100%; background-position: 0 0; background-repeat: no-repeat; background-origin: content-box; }
+.code .cm-line.cm-guides.cm-guide-on { background-image: linear-gradient(var(--z-editor-indent-guide-active, var(--line-strong)), var(--z-editor-indent-guide-active, var(--line-strong))), repeating-linear-gradient(to right, var(--z-editor-indent-guide, var(--line)) 0 1px, transparent 1px var(--guide-step)); background-size: 1px 100%, calc(var(--guide-w) - 1px) 100%; background-position: var(--guide-at) 0, 0 0; }
+/* A wrapped line's further rows begin at the left edge: the guides stop after its first row instead of crossing that text. */
+.code .cm-lineWrapping .cm-line.cm-guides { background-size: calc(var(--guide-w) - 1px) 1lh; }
+.code .cm-lineWrapping .cm-line.cm-guides.cm-guide-on { background-size: 1px 1lh, calc(var(--guide-w) - 1px) 1lh; }
+
+/* The minimap (minimap.ts): an overview of the file, 80 pixels wide, over the right edge of the editor beside the scrollbar. The text keeps clear of it. */
+.code .cm-scroller > .cm-minimap-anchor { position: sticky; top: 0; left: 0; width: 0; height: 0; flex: none; z-index: 260; transform: none; }
+.code .cm-minimap { position: absolute; top: 0; width: 80px; overflow: hidden; background: var(--z-editor-background); box-shadow: -1px 0 0 var(--line); cursor: default; touch-action: none; user-select: none; }
+.code .cm-minimap canvas { display: block; }
+.code .cm-minimap-box { position: absolute; top: 0; left: 0; right: 0; background: var(--z-scrollbar-thumb-background, color-mix(in srgb, var(--z-editor-foreground) 14%, transparent)); box-shadow: inset 1px 0 0 var(--line-strong); pointer-events: none; }
+.code .cm-scroller.cm-has-minimap .cm-content { padding-right: 80px; }

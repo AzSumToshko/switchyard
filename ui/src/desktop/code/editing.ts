@@ -11,9 +11,12 @@ import { EditorView, crosshairCursor, drawSelection, dropCursor, highlightActive
 import type { LanguageConfig } from "../../../zed/types";
 import { blameExtensions } from "./blame";
 import { conflictExtensions } from "./conflicts";
+import { guideSlot } from "./guides";
 import { hunkExtensions } from "./hunks";
 import { inlineAskExtensions } from "./inlineask";
 import { inlayHintSlot, inlayHints } from "./lspmore";
+import { minimapSlot } from "./minimap";
+import { stickySlot } from "./sticky";
 
 // Each of these holds a part of an editor's setup that can be changed while it is open.
 export const languageSlot = new Compartment();
@@ -191,6 +194,10 @@ export function editorExtensions(hooks: EditorHooks): Extension[] {
     wrapSlot.of([]),
     darkSlot.of(EditorView.darkTheme.of(true)),
     readOnlySlot.of([]),
+    // Sticky scroll, indent guides and the minimap: each is put in or taken out by a setting (buffers.ts).
+    stickySlot.of([]),
+    guideSlot.of([]),
+    minimapSlot.of([]),
     EditorView.updateListener.of(hooks.onUpdate),
   ];
 }

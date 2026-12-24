@@ -42,6 +42,12 @@ export interface CodeSettings {
   inlineBlame: boolean;
   /** Show the names and types a language server writes between the code. */
   inlayHints: boolean;
+  /** Keep the lines that open the scopes on screen (class, function) pinned at the top. */
+  stickyScroll: boolean;
+  /** Draw a thin line at each level of indentation. */
+  indentGuides: boolean;
+  /** Show an overview of the whole file at the right edge. */
+  minimap: boolean;
 }
 
 /** What is to be known about an open file besides its text. */
@@ -93,7 +99,7 @@ export interface CodeState {
   outlineVersion: number;
 }
 
-const DEFAULT_SETTINGS: CodeSettings = { theme: null, fontSize: 13, wrap: false, formatOnSave: false, autosave: false, showIgnored: true, inlineBlame: true, inlayHints: true };
+const DEFAULT_SETTINGS: CodeSettings = { theme: null, fontSize: 13, wrap: false, formatOnSave: false, autosave: false, showIgnored: true, inlineBlame: true, inlayHints: true, stickyScroll: true, indentGuides: true, minimap: false };
 
 interface Session { panes: Pane[]; activePane: number; side: SidePanel | null; sideWidth: number; bottom: BottomPanel | null; bottomHeight: number }
 const session = saved.get<Partial<Session>>("code.session", {});
