@@ -65,6 +65,7 @@ export type Open =
   | { kind: "planform" | "schedform"; id: "new" }
   | { kind: "voice"; id: "voice" }
   | { kind: "prompts"; id: "prompts" }
+  | { kind: "review"; id: string; title: string }
   | { kind: "diff"; id: string; title: string; data: DiffData | null }
   | OpenCommit
   | OpenScreen
@@ -134,7 +135,7 @@ export const ui = createStore<Ui>({
 });
 
 /** Pages that are being typed in: the app's update offer must not cover them. */
-const FORMS = new Set(["task", "planform", "schedform", "commit", "diff", "screen", "folders", "voice"]);
+const FORMS = new Set(["task", "planform", "schedform", "commit", "diff", "screen", "folders", "voice", "prompts", "review"]);
 
 /**
  * Which kind of page is open. (The old page let a task's own kind of work, "backend" or "review",
@@ -437,7 +438,7 @@ export function start(): void {
   window.switchyardBack = () => {
     const { layers, open, tab } = ui.get();
     if (layers.length) { dropLayer(); return true; }
-    if (open && (open.kind === "diff" || open.kind === "commit")) { void openTask(open.id); return true; }
+    if (open && (open.kind === "diff" || open.kind === "commit" || open.kind === "review")) { void openTask(open.id); return true; }
     if (open) { setOpen(null); return true; }
     if (tab !== "now") { go("now"); return true; }
     return false;

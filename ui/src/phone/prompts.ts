@@ -30,7 +30,8 @@ export const rememberPrompt = (one: Omit<Recent, "at">): void => saved.set("phon
 
 /** Puts a text into the new task and the cursor on its first [placeholder], to be typed over. */
 export function usePrompt(prompt: string, fields: { cwd?: string; agent?: string; kind?: string } = {}): void {
-  setDraft({ prompt, ...fields });
+  // Another agent has other options; what was chosen for the last one does not carry over.
+  setDraft({ prompt, ...fields, ...(fields.agent ? { options: {} } : {}) });
   setOpen(null);
   setTimeout(() => {
     const field = document.querySelector<HTMLTextAreaElement>("#main textarea");

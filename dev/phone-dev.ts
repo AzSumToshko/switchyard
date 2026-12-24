@@ -102,6 +102,7 @@ const json = (body: unknown, status = 200) => new Response(JSON.stringify(body),
 tasks.push(
   { id: "t7", title: "Move the sign-in page to the new form", status: "failed", agent: "codex", kind: "frontend", active: false, project: "Switchyard", manager: "you", createdAt: now - 5 * 3_600_000, endedAt: now - 4 * 3_600_000, files: [], error: "The check failed: 3 tests do not pass." },
   { id: "t8", title: "Weekly dependency check", status: "scheduled", agent: "claude", active: true, project: "billing-api", manager: "you", createdAt: now - 60_000, runAt: now + 95 * 60_000, files: [], activity: "Starts at the time you chose" },
+  { id: "t10", title: "Review: Translate the strings", reviewOf: "t6", status: "done", agent: "claude", kind: "review", active: false, project: "billing-api", manager: "you", createdAt: now - 2 * 3_600_000, endedAt: now - 100 * 60_000, files: [] },
   { id: "t9", title: "Paginate the member list", status: "running", agent: "claude", kind: "backend", active: true, project: "storefront", manager: "you", createdAt: now - 22 * 60_000, startedAt: now - 22 * 60_000, lastAt: now - 9000, files: ["web/members.ts"], isolated: true, activity: "Codex is reviewing it", pipeline: { state: "reviewing", reviewer: "Codex", round: 1, maxRounds: 3 } },
 );
 schedules.push({ id: "s2", name: "Look into a failing build", enabled: true, when: "When the check in billing-api fails", project: "billing-api", trigger: "When the check in billing-api fails" });
@@ -240,7 +241,7 @@ Bun.serve({
       if (!task) return json({ error: "That task is no longer in the list." }, 400);
       const finished = !task.active;
       return json({
-        ...task, prompt: task.prompt ?? task.title, output: finished ? "Shortened four labels on the checkout page." : "", log: task.log ?? [], turns: 1, toolCalls: 9, usage: { totalTokens: task.tokens ?? 44_000 },
+        ...task, prompt: task.prompt ?? task.title, output: finished ? "Shortened four labels on the checkout page." : "", log: task.log ?? [], turns: task.status === "scheduled" ? 0 : 1, toolCalls: 9, usage: { totalTokens: task.tokens ?? 44_000 },
         model: "gpt-5-codex", effort: "medium", permissions: task.permissions ?? "allow", images: [], children: [], compare: [],
         pendingPermission: task.ask ? { id: task.askId, title: task.ask, detail: task.askDetail, options: task.askOptions } : undefined,
         canPause: !finished && task.status !== "paused", canStop: !finished, canRerun: finished, canMessage: finished, canReview: finished && task.status === "done", canCapture: true,

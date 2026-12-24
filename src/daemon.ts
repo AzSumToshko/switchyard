@@ -395,7 +395,7 @@ function serve(): void {
       else if (live.peek().some((agent) => agent.id === id)) watch.watched.add(id);
       else throw new Error("That agent is no longer running.");
     },
-    draftPlan: (goal, cwd) => plans.draft(goal, cwd, hub.getConfig().default_agent),
+    draftPlan: (goal, cwd, agent) => plans.draft(goal, cwd, agent ?? hub.getConfig().default_agent),
     startPlan: (input) => plans.start(input),
     addSchedule: (schedule) => {
       const before = new Set(scheduler.list().map((known) => known.id));
@@ -427,6 +427,8 @@ function serve(): void {
     asks: () => toolbox.asks.open(),
     answerAsk: (id, answer) => toolbox.asks.answer(id, answer),
     voice: () => phoneVoice,
+    retryStep: (planId, stepId) => plans.retry(planId, stepId),
+    changeSchedule: (id, fields) => void scheduler.save(scheduler.list().map((schedule) => (schedule.id === id ? { ...schedule, ...fields, id } : schedule))),
     // ---- end of giving and steering work ----
   });
   const alerts = new Alerts();

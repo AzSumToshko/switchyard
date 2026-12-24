@@ -192,7 +192,7 @@ export interface RemoteSources {
   runSchedule?: (id: string) => Task;
   setSchedule?: (id: string, enabled: boolean) => void;
   /** Asks an agent to break a goal into steps. Takes as long as the agent needs to read the project. */
-  draftPlan?: (goal: string, cwd: string) => Promise<StepDraft[]>;
+  draftPlan?: (goal: string, cwd: string, agent?: string) => Promise<StepDraft[]>;
   startPlan?: (input: { goal: string; cwd: string; steps: StepDraft[] }) => Promise<Plan>;
   addSchedule?: (schedule: Record<string, unknown>) => Schedule;
   removeSchedule?: (id: string) => void;
@@ -239,6 +239,10 @@ export interface RemoteSources {
   /** What agents have asked the user and still wait for (src/toolbox/misc.ts, class Asks). */
   asks?: () => Ask[];
   answerAsk?: (id: string, answer: string) => unknown;
+  /** Runs a plan's failed or unmerged step again. */
+  retryStep?: (planId: string, stepId: string) => Promise<unknown>;
+  /** Changes a schedule. What the scheduler keeps track of, and what starts it when that is an event, stay as they are. */
+  changeSchedule?: (id: string, fields: Partial<Schedule>) => void;
   /** The voice assistant, for what is typed to her on the phone (src/phone-voice.ts holds her to what a phone may do). */
   voice?: () => Pick<PhoneVoice, "view" | "command" | "confirm">;
   // ---- end of giving and steering work ----
@@ -249,6 +253,9 @@ const DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", 
 const rhythm = (s: Schedule) => (s.trigger ? describeTrigger(s.trigger) : s.every === "hours" ? `Every ${s.hours === 1 ? "hour" : `${s.hours} hours`}`
   : `${s.every === "day" ? "Every day" : s.every === "weekdays" ? "Monday to Friday" : `Every ${DAYS[s.weekday]}`} at ${s.time}`);
 const DAY_MS = 86_400_000;
+const RHYTHMS = ["day", "weekdays", "week", "hours"] as const;
+/** Where a step a plan depends on stands in the list: the planner names them "s1", "s2"…, and -1 is none. */
+const stepIndex = (step: unknown) => (typeof step === "number" ? step : /^s(\d+)$/.test(String(step)) ? Number(String(step).slice(1)) - 1 : -1);
 /** A file as the last two parts of its path: enough to recognise it, without the folders above. */
 const fileName = (path: string) => path.split(/[\\/]/).filter(Boolean).slice(-2).join("/");
 
@@ -889,6 +896,8 @@ export class Remote {
         schedules: (this.sources.schedules?.() ?? []).map((s) => ({
           id: s.id, name: s.name, enabled: s.enabled, when: rhythm(s), project: this.nameOf(projectRoot(s.cwd), s.cwd),
           nextRunAt: s.nextRunAt || undefined, lastRunAt: s.lastRunAt, lastNote: s.lastNote,
+          // Its last task, while that is still kept, and whether an event starts it instead of the clock.
+          lastTaskId: s.lastTaskId && this.hub.get(s.lastTaskId) ? s.lastTaskId : undefined, event: Boolean(s.trigger) || undefined,
         })),
         // toolchain: installed and newest versions of the agents' software, read only (Update all is the one action)
         versions: ((snapshot) => snapshot && { auto: snapshot.auto, checkedAt: snapshot.checkedAt, tools: snapshot.tools.filter((t) => t.state !== "not-installed").map((t) => ({ id: t.id, label: t.label, current: t.current, latest: t.latest, state: t.state, detail: t.state === "waiting" || t.state === "failed" ? short(t.detail, 200) : undefined })) })(this.sources.toolchain?.()),
@@ -1120,7 +1129,7 @@ export class Remote {
       const id = `d${randomBytes(6).toString("hex")}`;
       const draft: { goal: string; cwd: string; at: number; steps?: StepDraft[]; error?: string } = { goal, cwd: project.path, at: Date.now() };
       this.drafts.set(id, draft);
-      void this.sources.draftPlan(goal, project.path).then((steps) => { draft.steps = steps; }, (err) => { draft.error = err instanceof Error ? err.message : String(err); });
+      void this.sources.draftPlan(goal, project.path, this.knownAgent(body.agent)).then((steps) => { draft.steps = steps; }, (err) => { draft.error = err instanceof Error ? err.message : String(err); });
       return { id };
     }
     const drafted = path.match(/^\/api\/plans\/draft\/([\w-]+)$/);
@@ -1129,13 +1138,14 @@ export class Remote {
       if (!draft) throw new Error("That draft is gone. Ask for the plan again.");
       return {
         state: draft.error ? "failed" : draft.steps ? "ready" : "working", error: draft.error, project: this.nameOf(projectRoot(draft.cwd), draft.cwd),
-        steps: draft.steps?.map((step) => ({ title: short(step.title, 120), prompt: short(step.prompt, 600), kind: step.kind, agent: step.agent, after: step.dependsOn })),
+        steps: draft.steps?.map((step) => ({ title: short(step.title, 120), prompt: short(step.prompt, 20_000), kind: step.kind, agent: step.agent, after: step.dependsOn.map(stepIndex).filter((index) => index >= 0) })),
       };
     }
     if (path === "/api/plans" && post) {
       const draft = this.drafts.get(String(body.draft ?? ""));
       if (!draft?.steps || !this.sources.startPlan) throw new Error("That draft is gone. Ask for the plan again.");
-      const plan = await this.sources.startPlan({ goal: draft.goal, cwd: draft.cwd, steps: draft.steps });
+      // The goal and the folder stay the draft's. The steps may come back changed by the user, each field checked.
+      const plan = await this.sources.startPlan({ goal: draft.goal, cwd: draft.cwd, steps: body.edited === undefined ? draft.steps : this.editedSteps(body.edited) });
       this.drafts.delete(String(body.draft));
       return { id: plan.id };
     }
@@ -1145,7 +1155,7 @@ export class Remote {
       // Only what a schedule is made of is taken from the phone: never an id, and never what the scheduler keeps track of itself.
       const made = this.sources.addSchedule({
         name: short(body.name, 80), prompt: short(body.prompt, 20_000), cwd: project.path, agent: typeof body.agent === "string" ? body.agent : "auto",
-        kind: typeof body.kind === "string" ? body.kind : "", every: body.every, time: body.time, weekday: body.weekday, hours: body.hours, enabled: true,
+        kind: typeof body.kind === "string" ? body.kind : "", every: body.every, time: body.time, weekday: body.weekday, hours: body.hours, enabled: true, isolate: body.isolate === true,
       });
       return { id: made.id };
     }
@@ -1187,6 +1197,47 @@ export class Remote {
       const answer = await this.api(url, post, body);
       this.attach(withPics[1]!, paths);
       return answer;
+    }
+    // A plan's steps in full: the list the phone keeps has only their titles.
+    const planRead = path.match(/^\/api\/plans\/([\w-]+)$/);
+    if (planRead && !post) {
+      const plan = this.sources.plans?.().find((p) => p.id === planRead[1]);
+      if (!plan) throw new Error("That plan is no longer in the list.");
+      return { steps: plan.steps.map((step) => ({ title: short(step.title, 120), prompt: short(step.prompt, 20_000), kind: step.kind, agent: step.agent })) };
+    }
+    const planRetry = path.match(/^\/api\/plans\/([\w-]+)\/retry$/);
+    if (planRetry && post) {
+      if (!this.sources.retryStep) throw new Error("Not available.");
+      const plan = this.sources.plans?.().find((p) => p.id === planRetry[1]);
+      const step = Number.isInteger(body.step) ? plan?.steps[body.step] : undefined;
+      if (!plan || !step) throw new Error("That step no longer exists.");
+      await this.sources.retryStep(plan.id, step.id);
+      return { ok: true };
+    }
+    const scheduleOne = path.match(/^\/api\/schedules\/([\w-]+)$/);
+    if (scheduleOne) {
+      const known = this.sources.schedules?.().find((s) => s.id === scheduleOne[1]);
+      if (!known) throw new Error("That schedule no longer exists.");
+      // What starts it is told in words only: a web request's address holds a secret.
+      if (!post) return { id: known.id, name: known.name, prompt: known.prompt, cwd: known.cwd, project: this.nameOf(projectRoot(known.cwd), known.cwd), agent: known.agent, kind: known.kind, isolate: known.isolate, every: known.every, time: known.time, weekday: known.weekday, hours: known.hours, trigger: known.trigger ? describeTrigger(known.trigger) : undefined, mine: this.mayWorkIn(known.cwd) };
+      if (!this.sources.changeSchedule) throw new Error("Not available.");
+      // Its folder must be one the phone may use even when it is not changed: other words for a schedule are other work in that folder.
+      const project = this.knownProject(body.cwd ?? known.cwd);
+      const prompt = typeof body.prompt === "string" ? body.prompt.trim().slice(0, 20_000) : "";
+      if (!prompt) throw new Error("Write what should be done.");
+      const fields: Partial<Schedule> = {
+        name: typeof body.name === "string" ? body.name.trim().slice(0, 80) : known.name, prompt, cwd: project.path, isolate: body.isolate === true,
+        agent: body.agent === known.agent ? known.agent : this.knownAgent(body.agent) ?? "auto", kind: body.kind === known.kind ? known.kind : this.knownKind(body.kind),
+      };
+      if (!known.trigger) {
+        if (!RHYTHMS.includes(body.every)) throw new Error("Choose how often it runs.");
+        if (body.every !== "hours" && !(typeof body.time === "string" && /^([01]\d|2[0-3]):[0-5]\d$/.test(body.time))) throw new Error("Choose a time of day.");
+        if (body.every === "week" && !(Number.isInteger(body.weekday) && body.weekday >= 0 && body.weekday <= 6)) throw new Error("Choose a day of the week.");
+        if (body.every === "hours" && !(Number.isInteger(body.hours) && body.hours >= 1 && body.hours <= 168)) throw new Error("Between 1 and 168 hours.");
+        Object.assign(fields, { every: body.every, ...(body.every === "hours" ? { hours: body.hours } : { time: body.time }), ...(body.every === "week" ? { weekday: body.weekday } : {}) });
+      }
+      this.sources.changeSchedule(known.id, fields);
+      return { id: known.id };
     }
     // Ends a review loop after the step it is on; the work done so far stays.
     const loop = path.match(/^\/api\/tasks\/([\w-]+)\/stop-loop$/);
@@ -1275,6 +1326,34 @@ export class Remote {
   private withAsk<T extends { id: string; status: string; pendingPermission?: Task["pendingPermission"] }>(task: T): T {
     const ask = task.pendingPermission || !ACTIVE.has(task.status) ? undefined : this.sources.toolAsk?.(task.id);
     return ask ? { ...task, pendingPermission: ask } : task;
+  }
+
+  /** The agent a phone named, when it is one that is set up here; undefined for "auto" and for none. */
+  private knownAgent(id: unknown): string | undefined {
+    if (id === undefined || id === null || id === "" || id === "auto") return undefined;
+    const agent = this.hub.agents().find((candidate) => candidate.enabled && candidate.id === id);
+    if (!agent) throw new Error("Choose one of the agents in the list.");
+    return agent.id;
+  }
+
+  /** A kind of work some agent here is set up for, or "" for none in particular. */
+  private knownKind(kind: unknown): string {
+    if (kind === undefined || kind === null || kind === "") return "";
+    if (typeof kind === "string" && this.hub.agents().some((agent) => agent.kinds.includes(kind))) return kind;
+    throw new Error("Choose one of the kinds of work in the list.");
+  }
+
+  /** The steps of a drafted plan as the user changed them on the phone. A step can wait only for earlier ones. */
+  private editedSteps(edited: unknown): StepDraft[] {
+    if (!Array.isArray(edited) || !edited.length || edited.length > 12) throw new Error("A plan has between 1 and 12 steps.");
+    return edited.map((step: any, index) => {
+      const title = typeof step?.title === "string" ? step.title.trim().slice(0, 90) : "";
+      const prompt = typeof step?.prompt === "string" ? step.prompt.trim().slice(0, 20_000) : "";
+      if (!prompt) throw new Error(`Step ${index + 1} has no instructions.`);
+      const after = Array.isArray(step.after) ? [...new Set(step.after as unknown[])] : [];
+      if (after.some((n) => !Number.isInteger(n) || (n as number) < 0 || (n as number) >= index)) throw new Error(`Step ${index + 1} can only wait for an earlier step.`);
+      return { title: title || `Step ${index + 1}`, prompt, kind: this.knownKind(step.kind), agent: this.knownAgent(step.agent) ?? "auto", dependsOn: after.map((n) => `s${(n as number) + 1}`) };
+    });
   }
 
   /**

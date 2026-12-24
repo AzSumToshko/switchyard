@@ -132,6 +132,7 @@ export interface TaskDetail {
   worktree?: { state: string; summary?: string };
   check?: { status: string; command: string; output?: string };
   pipeline?: { state: string; reviewer: string; round: number; maxRounds: number; note?: string };
+  reviewOf?: string;
   committed?: { sha: string; branch: string; pushed?: boolean; pullRequest?: string };
   children?: { id: string; title: string; status: string; agent: string; review?: boolean }[];
   compare?: { id: string; agent: string; status: string }[];
