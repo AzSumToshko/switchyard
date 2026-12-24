@@ -3,7 +3,7 @@
 import "./home";
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import { loadConfig, type VoiceConfig } from "../src/config";
+import { DEFAULT_TOML, voiceConfig, type VoiceConfig } from "../src/config";
 import { MAX_SAMPLE_CHARS, CATALOGUE } from "../src/jarvis-voices";
 import { FACES } from "../ui/src/components/jarvis-avatar/words";
 import { AVATAR_STATES } from "../ui/src/components/jarvis-avatar/state";
@@ -13,7 +13,9 @@ import {
   startFilter, styles, unsavedIn, voiceKind, voiceLabel, voiceToTry, volumeWords, wakeChange, wakeOffer, wakeSetting, wakeWords, withEngine, withVoice, type VoiceInfo,
 } from "../ui/src/lib/voice-panel";
 
-const defaults = loadConfig().voice!;
+// The settings as they ship, not as they are saved: other tests save theirs in the same home.
+const shipped = (Bun.TOML.parse(DEFAULT_TOML) as { voice: VoiceConfig }).voice;
+const defaults = voiceConfig(shipped, shipped);
 const set = (over: Partial<VoiceConfig> = {}): VoiceConfig => ({ ...defaults, ...over });
 const voice = (id: string, name: string, over: Partial<VoiceInfo> = {}): VoiceInfo => ({ id, name, engine: "edge", lang: "en", gender: "female", accent: "American", online: true, installed: true, ...over });
 
