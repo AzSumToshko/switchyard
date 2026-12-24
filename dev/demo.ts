@@ -67,7 +67,6 @@ export function demoState(real: any): any {
   };
 }
 
-/** Jarvis as the sidebar and Settings show it: "listening" (the default), "ask" (waiting for a yes) or "off". */
 // ---- coordination (src/coord.ts) ----
 const STORE = "C:\\work\\storefront";
 const BILLING = "C:\\work\\billing-api";
@@ -144,7 +143,7 @@ export function demoCoordSetup(): any {
   };
 }
 
-/** Every state of Jarvis's picture (ui/src/components/jarvis-avatar/state.ts), as the daemon would report it. */
+/** Every state of the assistant's picture (ui/src/components/jarvis-avatar/state.ts), as the daemon would report it. */
 export const DEMO_JARVIS = ["sleeping", "woken", "listening", "thinking", "speaking", "confirm", "acting", "done", "error", "muted", "starting", "offline"];
 /** The same states in a harder case, for looking at: a long question whose spoken yes was not taken, a long answer. `?jarvis=confirm:long`. */
 export const DEMO_JARVIS_MORE = ["confirm:long", "speaking:long"];
@@ -158,13 +157,13 @@ function demoRecent(now: number): { at: number; heard: string; reply: string; ac
     { at: ago(14), heard: "start a task in storefront to tidy the checkout copy", reply: "Shall I start a task in storefront: tidy the checkout copy?", action: "delegate" },
     { at: ago(14) + 6000, heard: "yes", reply: "Started.", action: "delegate" },
     { at: ago(9), heard: "напомни ми в 7 да пусна прегледа", reply: "Ще ти напомня в 19:00: да пуснеш прегледа.", action: "remind" },
-    // Jarvis spoke first: a task needed approval, and nothing was heard before it.
+    // She spoke first: a task needed approval, and nothing was heard before it.
     { at: ago(5), heard: "", reply: "Claude asks to run the invoice tests. Shall I allow it?", action: "approve" },
     { at: ago(5) + 7000, heard: "yes", reply: "Allowed.", action: "approve" },
   ];
 }
 
-// ---- what the demo's Jarvis was told through its buttons and its field ----
+// ---- what the demo's assistant was told through its buttons and its field ----
 /** A typed command is thought about, then answered on the screen: like the daemon, not aloud. */
 const THINKS_MS = 1800;
 let typed: { text: string; at: number }[] = [];
@@ -205,7 +204,7 @@ function withTyped(status: any, now: number): any {
   return recent.at(-1)?.heard === last.text ? { ...status, reply: { text: typedReply(last.text), lang: "en", at: last.at + THINKS_MS, action: "none" }, recent } : { ...status, recent };
 }
 
-/** Jarvis held in one state, or going through all of them, a few seconds each ("cycle"). */
+/** The assistant held in one state, or going through all of them, a few seconds each ("cycle"). */
 export function demoJarvis(wanted: string): any {
   const now = Date.now();
   const [named, variant] = wanted.split(":") as [string, string | undefined];
@@ -251,17 +250,21 @@ export function demoJarvis(wanted: string): any {
   return withTyped(made(), now);
 }
 
-/** Jarvis as the page without ?jarvis= sees it, following what was typed to it. */
+/** The assistant as the page without ?jarvis= sees it, following what was typed to her. */
 export const demoVoiceNow = (mode?: string): any => withTyped(demoVoice(mode), Date.now());
 
+/** The assistant as the sidebar and Settings show her: "listening" (the default), "ask" (waiting for a yes), "off", "missing" (not installed), "installing" or "failed". */
 export function demoVoice(mode = "listening"): any {
   const now = Date.now();
   const base = {
-    enabled: mode !== "off", muted: false, mode: "wake", installed: true, problem: null, error: null, device: "cuda", compute: "int8_float16",
+    name: "Catalina", enabled: mode !== "off", muted: false, mode: "wake", installed: true, problem: null, error: null, device: "cuda", compute: "int8_float16",
     model: "large-v3-turbo", mic: "Microphone (USB Audio)", gpuNote: null, tts: "piper", partial: null, restarts: 0, speaking: false,
     install: { state: "idle", step: "", progress: null, message: "" }, dir: "C:\\Users\\you\\.switchyard\\voice",
   };
   if (mode === "off") return { ...base, state: "off" };
+  if (mode === "missing") return { ...base, state: "not_installed", installed: false, problem: "Voice is not installed yet.", error: "Voice is not installed yet.", device: null, compute: null };
+  if (mode === "installing") return { ...base, state: "installing", installed: false, problem: "Voice is not installed yet.", device: null, compute: null, install: { state: "running", step: "model", progress: 0.42, message: "Downloading the speech model large-v3-turbo (680 of 1620 MB)" } };
+  if (mode === "failed") return { ...base, state: "failed", error: "The microphone could not be opened. Another program may be using it.", recent: demoRecent(now) };
   if (mode === "ask") {
     const question = "Да спра ли задачата „Add CSV export to invoices“?";
     return { ...base, state: "listening", mode: "followup", heard: { text: "спри експорта на фактурите", lang: "bg", at: now - 4000 },

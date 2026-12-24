@@ -1259,3 +1259,180 @@ button.link:hover:not(:disabled), button.link:active:not(:disabled) { background
   .sidebar .side-jarvis-tools > button.voice-stop-icon { display: inline-flex; }
   .sidebar .voice-ask-text { max-height: 96px; }
 }
+
+/* ---- The assistant's section of Settings (settings/voice-section.tsx and the voice-*.tsx beside it): her header, the strip of parts, cards to choose from, sliders, and the pages of each part ---- */
+.narrow:has(> .set-pane:not([hidden]) > .her) { max-width: 1040px; }
+.her-part { display: flex; flex-direction: column; gap: 24px; padding-top: 20px; }
+.her .voice-group-head { display: flex; align-items: flex-end; gap: 16px; }
+.her .voice-group-head > .tabs { flex: none; }
+#set-voice.her .set-row > .her-field { width: 240px; flex: none; }
+#set-voice.her .set-row > .her-field.wide { width: 320px; }
+.her .voice-group-head p { max-width: 96ch; }
+.her-link { height: auto; padding: 0; border: none; background: none; font-size: 12px; line-height: 16px; color: inherit; text-decoration: underline; text-decoration-color: var(--line-strong); text-underline-offset: 2px; }
+.her-link:hover:not(:disabled), .her-link:active:not(:disabled) { background: none; text-decoration-color: currentColor; }
+
+/* Her header. The picture's rings reach past the orb, so its box is pulled in on every side. */
+.her-top { border: 1px solid var(--line); border-radius: var(--r-dialog); background: var(--surface-2); overflow: hidden; }
+.her-hero { display: flex; align-items: center; gap: 16px; padding: 16px 20px 12px 16px; }
+.her-face { width: 104px; height: 104px; flex: none; }
+.her-who { flex: 1; min-width: 0; }
+.her-who h2 { font: 600 18px/24px var(--display); overflow-wrap: anywhere; }
+.her-state { color: var(--text-2); }
+.her-facts { list-style: none; margin: 8px 0 0; padding: 0; display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: 12px; line-height: 16px; color: var(--text-2); }
+.her-facts li { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.her-facts li > svg { color: var(--text-3); }
+.her-facts li > span { overflow-wrap: anywhere; }
+.her-controls { flex: none; align-self: stretch; display: flex; flex-direction: column; align-items: flex-end; justify-content: space-between; gap: 12px; padding: 4px 0; }
+.her-power { display: flex; align-items: center; gap: 8px; font-weight: 600; cursor: pointer; }
+.her-missing { display: flex; align-items: center; gap: 12px; padding: 12px 20px; border-top: 1px solid var(--line); background: var(--surface); font-size: 12px; line-height: 16px; color: var(--text-2); }
+.her-missing p { max-width: 80ch; overflow-wrap: anywhere; }
+.her-missing p b { color: var(--text); font-weight: 600; }
+.her-how { padding: 0 20px 8px 12px; }
+.her-how > div { padding: 4px 0 8px 28px; display: flex; flex-direction: column; gap: 4px; font-size: 12px; line-height: 16px; color: var(--text-2); }
+.her-installing { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 8px; }
+.her-progress { position: relative; height: 4px; border-radius: 2px; background: var(--track); overflow: hidden; }
+.her-progress i { position: absolute; inset: 0 auto 0 0; border-radius: 2px; background: var(--focus); transition: width 0.3s; }
+.her-progress.is-unknown i, .her-loading { width: 35%; animation: her-slide 1.4s ease-in-out infinite alternate; }
+@keyframes her-slide { from { left: 0; } to { left: 65%; } }
+
+/* The strip of parts: it stays in sight while the part under it scrolls, at the very top of the page's body, whose padding is 24. */
+.her > .her-tabs { position: sticky; top: -24px; z-index: 3; min-height: 40px; margin-top: 16px; background: var(--surface); border-bottom: 1px solid var(--line); overflow-x: auto; scrollbar-width: none; }
+.her-tabs::-webkit-scrollbar { display: none; }
+.her-tabs button { flex: none; padding: 0 12px; }
+/* The chosen one is bold, and bold is wider: each keeps the room of its bold form, so choosing one moves none of the others. */
+.her-steady { display: inline-grid; justify-items: center; }
+.her-steady::after { content: attr(data-text); height: 0; overflow: hidden; visibility: hidden; font-weight: 600; }
+.her-tabs[role="tablist"] button.on::after { bottom: 0; }
+
+/* Cards to choose one from: the way she talks, her voice. The input is over none of it: the label is, and the card shows its focus. */
+.her-card { position: relative; min-width: 0; border: 1px solid var(--line-strong); border-radius: var(--r-box); background: var(--surface); transition: border-color 0.1s, background 0.1s; }
+.her-card input[type="radio"], .her-segments input { position: absolute; width: 1px; height: 1px; margin: 0; padding: 0; opacity: 0; pointer-events: none; }
+.her-card:not(.is-plain, .is-away):hover { border-color: var(--control); }
+.her-card.on, .her-card.on:hover { border-color: var(--focus); box-shadow: inset 0 0 0 1px var(--focus); background: color-mix(in srgb, var(--focus) 8%, var(--surface)); }
+.her-card:has(input:focus-visible) { outline: 2px solid var(--focus); outline-offset: 2px; }
+.her-mark { width: 16px; height: 16px; flex: none; display: grid; place-items: center; border: 1px solid var(--control); border-radius: 50%; color: var(--surface); }
+.her-card.on .her-mark { border-color: var(--focus); background: var(--focus); }
+.her-styles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+.her-style { display: flex; flex-direction: column; gap: 2px; padding: 12px; cursor: pointer; }
+.her-card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.her-card-text { font-size: 12px; line-height: 16px; color: var(--text-2); }
+.her-quote { flex: 1; margin-top: 8px; padding: 8px; border-radius: var(--r-control); background: var(--surface-2); font-size: 12px; line-height: 16px; overflow-wrap: anywhere; }
+.her-card.on .her-quote { background: var(--surface); }
+.her-wake > .tags { width: 320px; flex: none; }
+.set-row .text p.her-offer { margin-top: 8px; }
+.set-row .text p.her-waking { margin-top: 4px; color: var(--text); overflow-wrap: anywhere; }
+
+/* Sliders. The track is filled between the usual value and the one it stands at; both are given by the slider as shares of its length. */
+.her-slider { min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.her-slider-head { display: flex; align-items: baseline; gap: 8px; min-height: 20px; }
+.her-slider-head label { font-weight: 600; }
+.her-slider-words { flex: 1; min-width: 0; font-size: 12px; color: var(--text-2); }
+.her-slider-figure { font-size: 12px; color: var(--text-3); }
+.her-slider input[type="range"] { --span: calc(100% - 16px); appearance: none; height: 20px; padding: 0; border: none; background: transparent; box-shadow: none; cursor: pointer; }
+.her-slider input[type="range"]::-webkit-slider-runnable-track {
+  height: 4px; border-radius: 2px;
+  background:
+    linear-gradient(to right, transparent calc(8px + var(--span) * var(--from)), var(--focus) 0 calc(8px + var(--span) * var(--to)), transparent 0),
+    var(--track);
+}
+.her-slider input[type="range"]::-webkit-slider-thumb { appearance: none; width: 16px; height: 16px; margin-top: -6px; border-radius: 50%; background: var(--surface); border: 2px solid var(--focus); box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2); }
+.her-slider input[type="range"]:hover::-webkit-slider-thumb { background: color-mix(in srgb, var(--focus) 20%, var(--surface)); }
+.her-slider input[type="range"]:focus-visible::-webkit-slider-thumb { outline: 2px solid var(--focus); outline-offset: 2px; }
+.her-slider-foot { display: flex; align-items: center; gap: 8px; min-height: 24px; font-size: 12px; line-height: 16px; color: var(--text-3); }
+.her-slider-foot button { margin-right: -8px; }
+.her-slider.is-off label, .her-slider.is-off .her-slider-words { color: var(--text-3); }
+.her-slider.is-off input[type="range"] { cursor: default; }
+.her-slider.is-off input[type="range"]::-webkit-slider-runnable-track { background: var(--track); }
+.her-slider.is-off input[type="range"]::-webkit-slider-thumb { border-color: var(--control); background: var(--surface-2); box-shadow: none; }
+.her-slider-row > .her-slider { position: relative; width: 320px; flex: none; }
+.her-slider-row .her-slider-foot { position: absolute; top: -2px; right: 0; }
+
+/* A strip of choices of which one is taken. */
+.her-segments { display: flex; flex: none; padding: 2px; gap: 2px; border: 1px solid var(--line-strong); border-radius: var(--r-control); background: var(--surface-2); }
+.her-segments label { position: relative; display: flex; align-items: center; height: 26px; padding: 0 10px; border-radius: var(--r-chip); font-size: 12px; color: var(--text-2); white-space: nowrap; cursor: pointer; }
+.her-segments label:hover { color: var(--text); }
+.her-segments label.on { background: var(--surface); color: var(--text); font-weight: 600; box-shadow: 0 0 0 1px var(--line-strong), 0 1px 2px rgba(0, 0, 0, 0.12); }
+.her-segments label:has(input:focus-visible) { outline: 2px solid var(--focus); outline-offset: 1px; }
+
+/* Voice: trying a sentence, and a gallery for each language. */
+.her-tuning { padding: 16px; }
+.her-try { display: flex; align-items: center; gap: 8px; }
+.her-hear { min-width: 112px; }
+.her-hear .spinner { width: 12px; height: 12px; border-color: color-mix(in srgb, var(--on-ink) 40%, transparent); border-top-color: var(--on-ink); }
+.her-try-note { margin-top: 6px; font-size: 12px; line-height: 16px; color: var(--text-3); }
+.her-sliders { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 24px; margin-top: 16px; }
+.her-langs { display: flex; flex-direction: column; gap: 16px; }
+.her-lang-head { display: flex; align-items: center; gap: 12px; min-height: 48px; padding: 8px 16px; border-bottom: 1px solid var(--line); }
+.her-lang-head h3 { font: 600 14px/20px var(--display); }
+.her-lang-head > .grow { font-size: 12px; color: var(--text-2); }
+.her-gallery { display: grid; grid-template-columns: repeat(auto-fill, minmax(272px, 1fr)); gap: 12px; padding: 16px; }
+.her-voice { display: flex; align-items: center; gap: 12px; height: 72px; padding: 0 12px; overflow: hidden; }
+.her-voice > label, .her-voice-text { flex: 1; min-width: 0; display: flex; flex-direction: column; font-size: 12px; line-height: 16px; color: var(--text-2); }
+.her-voice > label { cursor: pointer; }
+/* All of the card takes the click, under its buttons. */
+.her-voice > label::after { content: ""; position: absolute; inset: 0; }
+.her-voice > button { position: relative; z-index: 1; }
+.her-voice b { font-size: 13px; line-height: 20px; font-weight: 600; color: var(--text); }
+.her-voice.is-away > label { cursor: default; }
+.her-voice.is-away b { color: var(--text-2); }
+.her-voice .her-where { display: flex; align-items: center; gap: 6px; min-width: 0; color: var(--text-3); }
+.her-play { position: relative; width: 32px; height: 32px; padding: 0; border-radius: 50%; }
+.her-play.is-playing { border-color: transparent; color: var(--focus); }
+.her-play-ring { position: absolute; inset: -1px; width: 32px; height: 32px; transform: rotate(-90deg); fill: none; stroke: var(--focus); stroke-width: 2; }
+.her-play-ring circle { stroke-dasharray: 100; animation: her-ring var(--seconds) linear forwards; }
+@keyframes her-ring { from { stroke-dashoffset: 100; } to { stroke-dashoffset: 0; } }
+.her-loading { position: absolute; left: 0; bottom: 0; height: 2px; background: var(--focus); }
+.her-note { display: flex; align-items: center; gap: 8px; padding: 12px 16px 0; font-size: 12px; line-height: 16px; }
+.her-none { padding: 0 16px 16px; color: var(--text-2); }
+.her-failed { padding: 8px 12px; border-radius: var(--r-box); background: var(--bad-bg); color: var(--bad); }
+.her-windows > p { padding: 16px 16px 0; max-width: 80ch; font-size: 12px; line-height: 16px; color: var(--text-2); }
+.her-windows > p:last-child { padding-bottom: 16px; }
+
+/* Speaking up: the day with its quiet hours. */
+.her-quiet { align-items: flex-start; padding-block: 12px; }
+.her-day { max-width: 480px; margin-top: 12px; }
+.her-day-bar { position: relative; height: 8px; border-radius: 4px; background: var(--track); overflow: hidden; }
+.her-day-bar i { position: absolute; top: 0; bottom: 0; background: color-mix(in srgb, var(--focus) 55%, var(--track)); }
+.her-day-bar b { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: var(--text); }
+.her-day-hours span { position: absolute; transform: translateX(-50%); }
+.her-day-hours span:first-child { transform: none; }
+.her-day-hours span:last-child { transform: translateX(-100%); }
+.her-day-hours { position: relative; height: 16px; margin-top: 4px; font-size: 11px; line-height: 16px; color: var(--text-3); font-variant-numeric: tabular-nums; }
+
+/* What she can be asked, what her face says, and what was said lately. */
+.her-asks { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.her-ask { display: flex; flex-direction: column; gap: 4px; padding: 12px 16px; border: 1px solid var(--line); border-radius: var(--r-box); font-size: 12px; line-height: 16px; }
+.her-ask h3 { font: 600 13px/20px var(--sans); }
+.her-ask > p { color: var(--text-2); }
+.her-ask > .her-said { display: flex; gap: 8px; margin-top: 4px; color: var(--text); overflow-wrap: anywhere; }
+.her-said > span { flex: none; width: 20px; color: var(--text-3); font-size: 11px; user-select: none; }
+.her-ask > .her-needs { display: flex; gap: 8px; margin-top: auto; padding-top: 6px; color: var(--warn); }
+.her-faces { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(232px, 1fr)); gap: 12px; }
+.her-faces li { display: flex; align-items: center; gap: 12px; padding: 12px; border: 1px solid var(--line); border-radius: var(--r-box); }
+.her-faces .jarvis-avatar { width: 48px; height: 48px; }
+.her-faces li > span:last-child { min-width: 0; display: flex; flex-direction: column; font-size: 12px; line-height: 16px; color: var(--text-2); }
+.her-faces b { font-size: 13px; line-height: 20px; font-weight: 600; color: var(--text); }
+.her-write { display: flex; flex-direction: column; gap: 12px; }
+.her-write .voice-type input { height: var(--control-h); padding: 0 36px 0 12px; font-size: 13px; }
+.her-write .voice-type-row > button, .her-write .voice-type-busy { top: 4px; right: 4px; }
+.her-log { list-style: none; margin: 0; padding: 0; border: 1px solid var(--line); border-radius: var(--r-box); }
+.her-log li { display: flex; align-items: flex-start; gap: 16px; padding: 12px 16px; }
+.her-log li + li { border-top: 1px solid var(--line); }
+.her-log time { width: 60px; white-space: nowrap; line-height: 20px; flex: none; font-size: 12px; color: var(--text-3); font-variant-numeric: tabular-nums; }
+.her-log-words { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.her-heard { color: var(--text-2); }
+.her-log .status { width: 176px; gap: 6px; font-size: 12px; line-height: 20px; }
+
+@media (max-width: 1240px) {
+  .her-styles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .her-tabs button { padding: 0 9px; }
+  .her-tabs[role="tablist"] button.on::after { left: 9px; right: 9px; }
+  .her-sliders { gap: 16px; }
+  .her-slider-row > .her-slider, .her-wake > .tags { width: 256px; }
+  #set-voice.her .set-row > .her-field.wide { width: 256px; }
+  .her-log .status { width: 144px; }
+}
+@media (max-width: 900px) {
+  .her-asks, .her-sliders { grid-template-columns: minmax(0, 1fr); }
+  .her-try, .her-lang-head { flex-wrap: wrap; }
+}

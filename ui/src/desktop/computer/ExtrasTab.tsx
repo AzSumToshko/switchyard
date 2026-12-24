@@ -7,6 +7,7 @@ import { attempt } from "../../components/overlay";
 import { bridge } from "../../lib/bridge";
 import { agentName, baseName, formatAgo } from "../../lib/format";
 import { createStore, useNow, useStore } from "../../lib/store";
+import { useName } from "../../lib/voice";
 import type { Schedule } from "../../../../src/schedules";
 import type { Trigger } from "../../../../src/toolbox/extras/triggers";
 import { navigate, setView } from "../navigate";
@@ -98,6 +99,7 @@ function Notes({ notes }: { notes: string }) {
 }
 
 export function ExtrasTab() {
+  const name = useName();
   useNow(60_000);
   const extras = useComputer((s) => s.extras);
   const { schedules, schedulesFailed, profile, profileFailed, looking } = useStore(extrasView, (s) => s);
@@ -125,7 +127,7 @@ export function ExtrasTab() {
       {voice || office ? (
         <Group title="Voice and Office">
           <div className="table-box">
-            {voice ? <div className="computer-row compact"><div className="text"><h2>Speaking with you</h2><p>{voice.speaking ? "An agent is speaking right now." : voice.problem ? `Windows' own voices are used. ${voice.problem}` : voice.jarvis === "off" ? "Agents can speak. They can listen only while Jarvis is on." : "Agents can speak and listen through Jarvis."}</p></div></div> : null}
+            {voice ? <div className="computer-row compact"><div className="text"><h2>Speaking with you</h2><p>{voice.speaking ? "An agent is speaking right now." : voice.problem ? `Windows' own voices are used. ${voice.problem}` : voice.jarvis === "off" ? `Agents can speak. They can listen only while ${name} is on.` : `Agents can speak and listen through ${name}.`}</p></div></div> : null}
             {office ? <div className="computer-row compact"><div className="text"><h2>Office</h2><p>{office.installed === null ? "Looking for it…" : office.installed.length ? `Agents can work in ${office.installed.join(", ")}.` : "Not found on this computer."}</p></div></div> : null}
           </div>
         </Group>

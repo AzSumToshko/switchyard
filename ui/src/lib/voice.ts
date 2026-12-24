@@ -2,17 +2,24 @@
 // store it is kept in, and the reading of it. The sidebar and Jarvis's own window share this.
 import { useEffect } from "react";
 import { bridge } from "./bridge";
-import { createStore } from "./store";
+import { createStore, useStore } from "./store";
+import { DEFAULT_NAME, nameOf } from "./voice-panel";
 import type { Said, VoiceStatus } from "./voice-status";
 
 export type { VoiceStatus };
 
-/** `skew` is how far this page's clock is ahead of the daemon's, whose clock every time in the status is on. */
-export const voice = createStore({ status: null as VoiceStatus | null, skew: 0 });
+/**
+ * `skew` is how far this page's clock is ahead of the daemon's, whose clock every time in the status is on.
+ * `name` is what the assistant is called: the last one read, so it stays while the daemon is away.
+ */
+export const voice = createStore({ status: null as VoiceStatus | null, skew: 0, name: DEFAULT_NAME });
+
+/** What the assistant is called, for every text that names her. */
+export const useName = (): string => useStore(voice, (s) => s.name);
 
 export function takeStatus(status: VoiceStatus | null): void {
   // A new object on every reading, so what is no longer fresh leaves the page.
-  voice.set({ status: status ? { ...status } : null, skew: status?.signals ? Date.now() - status.signals.now : 0 });
+  voice.set({ status: status ? { ...status } : null, skew: status?.signals ? Date.now() - status.signals.now : 0, ...(status ? { name: nameOf(status.name) } : {}) });
 }
 
 let readers = 0;

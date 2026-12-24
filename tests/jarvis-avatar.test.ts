@@ -1,4 +1,4 @@
-// From what the daemon reports about Jarvis to what its picture shows, and the daemon's side of
+// From what the daemon reports about the assistant to what her picture shows, and the daemon's side of
 // it: signals, and a reader that waits for the next change.
 import "./home";
 import { describe, expect, test } from "bun:test";
@@ -11,8 +11,10 @@ import { join } from "node:path";
 import { ACCENT, CORE, FRAMES, LOOKS, STATE_COLOURS, type Look } from "../ui/src/components/jarvis-avatar/look";
 import { answersOf, deedOf, heardNow, refusedNote, secondsLeft, SENT_MS, TALK_MS, talkOf, unanswered } from "../ui/src/components/jarvis-avatar/words";
 import { presenceOf, REST_MS } from "../ui/src/windows/jarvis/presence";
+import type { VoicesAnswer } from "../ui/src/lib/voice-panel";
 import type { VoiceStatus } from "../ui/src/lib/voice-status";
 import { DEMO_JARVIS, DEMO_JARVIS_MORE, demoJarvis, demoVoicePost } from "../dev/demo";
+import { demoVoiceLists } from "../dev/demo-voice";
 
 const T = 1_000_000;
 const signals = (over: Partial<JarvisSignals> = {}): JarvisSignals => ({ now: T, changedAt: T, wokeAt: null, speech: null, deed: null, failedAt: null, ...over });
@@ -141,7 +143,7 @@ describe("the words beside the picture", () => {
     expect(new Set(["short", "no", "unknown"].map((why) => refusedNote(why, "Yes"))).size).toBe(3);
   });
 
-  test("what Jarvis did is a small word, and asking is not doing", () => {
+  test("what she did is a small word, and asking is not doing", () => {
     expect(deedOf("none", "Three tasks are running.")).toBeNull();
     expect(deedOf(null, "Hello.")).toBeNull();
     expect(deedOf("stop_task", "Shall I stop it?")).toBe("asked first");
@@ -177,7 +179,7 @@ describe("the words beside the picture", () => {
     expect(talkOf(status("listening", { recent, heard: { text: "what is running?", at: T - 62_000 } }), T).open).toBeNull();
   });
 
-  test("where Jarvis spoke first, nothing was heard", () => {
+  test("where she spoke first, nothing was heard", () => {
     const asks = status("listening", { heard: { text: "what is running?", at: T - 50_000 }, recent: [exchange(48_000, "what is running?", "Three tasks."), exchange(2000, "", "Claude asks to run the tests. Shall I allow it?", "approve")] });
     const talk = talkOf(asks, T);
     expect(talk.going.at(-1)).toMatchObject({ heard: "", deed: "asked first" });
@@ -205,7 +207,7 @@ describe("the words beside the picture", () => {
   });
 });
 
-describe("the demo's Jarvis", () => {
+describe("the demo's assistant", () => {
   test("has a conversation to show, with a line of its own", () => {
     const recent = demoJarvis("sleeping").recent as { heard: string; reply: string }[];
     expect(recent.length).toBeGreaterThan(3);
@@ -228,6 +230,22 @@ describe("the demo's Jarvis", () => {
     expect(after.recent.at(-1)).toMatchObject({ heard: "what needs me?" });
     expect(after.reply.text).toBe(after.recent.at(-1).reply);
   });
+
+  test("has voices to choose, a sample with no sound in it, and a download to watch", async () => {
+    const ask = async (path: string, body?: object, query = "") => (await demoVoiceLists(path, Boolean(body), { ...body }, new URLSearchParams(query), {}))!;
+    const { voices, installing } = (await (await ask("/api/voice/voices")).json()) as VoicesAnswer;
+    expect(installing).toBeNull();
+    for (const lang of ["bg", "en"]) for (const engine of ["edge", "piper", "windows"]) expect(voices.some((voice) => voice.lang === lang && voice.engine === engine)).toBe(!(lang === "bg" && engine === "windows"));
+    const one = voices.find((voice) => voice.engine === "edge")!;
+    const made = await (await ask("/api/voice/preview", { lang: one.lang, engine: "edge", voice: one.id, text: "Hi." })).json() as { mime: string; audio: string };
+    const file = Buffer.from(made.audio, "base64");
+    expect([made.mime, file.toString("latin1", 0, 4), file.subarray(44).every((byte) => byte === 0)]).toEqual(["audio/wav", "RIFF", true]);
+    const away = voices.find((voice) => !voice.installed)!;
+    expect((await ask("/api/voice/preview", { lang: away.lang, engine: away.engine, voice: away.id, text: "Hi." })).status).toBe(409);
+    expect((await ask("/api/voice/voices/install", { id: "nothing" })).status).toBe(400);
+    expect((await ask("/api/voice/voices/install", { id: away.id })).status).toBe(200);
+    expect(((await (await ask("/api/voice/voices")).json()) as VoicesAnswer).installing).toBe(away.id);
+  });
 });
 
 describe("the mouth", () => {
@@ -249,7 +267,7 @@ describe("the mouth", () => {
   });
 });
 
-describe("Jarvis on the screen", () => {
+describe("the assistant on the screen", () => {
   const sleeping = status("listening");
   const at = (rest: "dot" | "hide" | "stay", ms: number, pointed = false) => presenceOf(sleeping, avatarOf(sleeping, T), T, T + ms, rest, pointed);
   test("steps back when it has been quiet, unless told to stay or pointed at", () => {

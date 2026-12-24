@@ -72,7 +72,7 @@ const pageFailed = (retry: () => void) => <ListState full kind="error" title="Th
 export function App() {
   const view = useApp((s) => s.view);
   const inspecting = useApp((s) => s.selectedId !== null && s.view === "tasks");
-  // "Jarvis, show me the map": the page is opened and the window comes to the front.
+  // "Catalina, show me the map": the page is opened and the window comes to the front.
   useShown((target) => {
     navigate(target);
     void bridge.invoke("open_main", { view: null });
