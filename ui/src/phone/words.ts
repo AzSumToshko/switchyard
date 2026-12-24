@@ -40,22 +40,3 @@ export function limitSoon(state: PhoneState, provider: string): number {
   const ends = (u ? u.windows : []).map((w) => w.exhaustsAt).filter((at): at is number => Boolean(at && at > Date.now() && at - Date.now() < SOON_MS));
   return ends.length ? Math.min(...ends) - Date.now() : 0;
 }
-
-/** The lines of two versions of a file, marked as kept, removed or added; long unchanged stretches shortened. */
-export function lineDiff(before: string, after: string): [string, string][] {
-  const a = before.split("\n"), b = after.split("\n");
-  if (a.length * b.length > 400000) return [...a.map((x): [string, string] => ["del", x]), ...b.map((x): [string, string] => ["add", x])];
-  const L = Array.from({ length: a.length + 1 }, () => new Uint32Array(b.length + 1));
-  for (let i = a.length - 1; i >= 0; i--) for (let j = b.length - 1; j >= 0; j--) L[i]![j] = a[i] === b[j] ? L[i + 1]![j + 1]! + 1 : Math.max(L[i + 1]![j]!, L[i]![j + 1]!);
-  const out: [string, string][] = [];
-  let i = 0, j = 0;
-  while (i < a.length || j < b.length) {
-    if (i < a.length && j < b.length && a[i] === b[j]) { out.push(["", a[i]!]); i++; j++; }
-    else if (i < a.length && (j >= b.length || L[i + 1]![j]! >= L[i]![j + 1]!)) out.push(["del", a[i++]!]);
-    else out.push(["add", b[j++]!]);
-  }
-  const near = out.map((_, k) => out.slice(Math.max(0, k - 3), k + 4).some((line) => line[0] !== ""));
-  const short: [string, string][] = [];
-  out.forEach((line, k) => { if (near[k]) short.push(line); else if (k === 0 || near[k - 1]) short.push(["hunk", "⋯"]); });
-  return short;
-}

@@ -257,8 +257,14 @@ What Switchyard does, with the file to start reading in for each.
   wired adapter may wake the computer and fixes it with one administrator prompt; the relay is a
   Python script for an always-on Linux machine at home, installed over ssh with
   `tools/wake-relay/install.sh` as a user service.
-- **Phone** (`src/remote.ts`): a page served only on the Tailscale address that can watch
-  tasks, answer permission requests and stop a task. A phone is paired once with a
+- **Phone** (`src/remote.ts`): a page served only on the Tailscale address. It can do
+  most of what the desktop does to give, steer and judge work: start tasks with pictures and
+  templates or in several projects, answer permission requests and agents' questions, write to
+  Catalina (`src/phone-voice.ts`), run reviews, change plans and schedules. A task's page shows
+  what its agent is doing now, its steps, its cost and the files it changed; tap a file to read its
+  lines, and apply or discard the work there. Two agents' work is compared side by side, every task
+  can be searched, and the computer page shows the agents, projects and setup; settings are
+  changed on a screen of their own, below. A phone is paired once with a
   ten-minute, single-use code from Settings and then recognised by a cookie; the address
   itself holds nothing secret. Optional ntfy push notifications, with an access token for
   servers that require one, for a phone without the app.

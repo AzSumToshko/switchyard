@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { build } from "../ui/build";
 import { readNotifications } from "../src/config";
 import { demoConfig, demoPhoneSettings } from "./demo-settings";
+import { AGENT_CHOICES, FOUR_CHOICES, giving, openAsks, voiceBrief } from "./phone-dev-giving";
 import { parseDiff } from "../src/phonediff"; // seeing and deciding
 
 const port = Number(process.env.PORT) || 47618;
@@ -49,7 +50,7 @@ const steps = [
 ];
 // What the map is drawn from: an approval, two agents in one file, work stopped by a limit, work waiting to be applied, a plan, a watched session.
 const tasks: any[] = [
-  { id: "t1", title: "Add CSV export endpoint", status: "needs_approval", agent: "claude", kind: "backend", active: true, project: "billing-api", manager: "you", createdAt: now - 14 * 60_000, startedAt: now - 14 * 60_000, lastAt: now - 20_000, ask: "Run: bun test api", askId: "a1", files: ["api/export.ts", "api/routes.ts"], tokens: 180_000 },
+  { id: "t1", title: "Add CSV export endpoint", status: "needs_approval", agent: "claude", kind: "backend", active: true, project: "billing-api", manager: "you", createdAt: now - 14 * 60_000, startedAt: now - 14 * 60_000, lastAt: now - 20_000, ask: "Run: bun test api", askId: "a1", askDetail: "bun test api --timeout 60000 --coverage", askOptions: FOUR_CHOICES, files: ["api/export.ts", "api/routes.ts"], tokens: 180_000 },
   { id: "t2", title: "Export button on the invoices page", status: "running", agent: "codex", kind: "frontend", active: true, project: "billing-api", manager: "you", createdAt: now - 9 * 60_000, startedAt: now - 9 * 60_000, lastAt: now - 5 * 60_000, files: ["api/routes.ts"], isolated: true, activity: "Running the project's check", waits: [{ id: "t2:check", kind: "check", label: "Check: bun test", detail: "bun run typecheck && bun test", since: now - 41_000 }] },
   { id: "t3", title: "Refactor the totals module", status: "done", agent: "claude", active: false, project: "storefront", manager: "you", createdAt: now - 50 * 60_000, endedAt: now - 30 * 60_000, limitHit: { at: now - 30 * 60_000 }, canResume: true, files: [] },
   { id: "t4", title: "Tidy the README", status: "done", agent: "codex", active: false, project: "storefront", manager: "you", createdAt: now - 40 * 60_000, endedAt: now - 20 * 60_000, pending: true, isolated: true, files: ["README.md"] },
@@ -101,7 +102,7 @@ const coord = [{
 }];
 // ---- seeing and deciding ----
 // A finished task with a report and five changed files, one that is working with output arriving, a
-// failed one, two agents that did the same work, a review, questions, and the computer's own facts.
+// failed one, two agents that did the same work, a review, and the computer's own facts.
 const long = Array.from({ length: 2600 }, (_, i) => `+  { id: ${i}, name: "Member ${i}", plan: "${["monthly", "yearly", "day pass"][i % 3]}" },`).join("\n");
 const DEMO_DIFF = `diff --git a/web/src/components/checkout/OrderSummary.tsx b/web/src/components/checkout/OrderSummary.tsx
 --- a/web/src/components/checkout/OrderSummary.tsx
@@ -164,10 +165,6 @@ tasks.push(
 const older = Array.from({ length: 34 }, (_, i) => ({ id: `o${i}`, title: ["Shorten the labels on the settings page", "Find out why the nightly export is slow", "Write tests for the refund rules", "Rename the invoice module"][i % 4]!, status: i % 7 === 3 ? "failed" : i % 9 === 5 ? "cancelled" : "done", agent: i % 3 ? "claude" : "codex", kind: "backend", active: false, project: i % 2 ? "storefront" : "billing-api", manager: "you", createdAt: now - (6 + i * 5) * 3_600_000, endedAt: now - (5 + i * 5) * 3_600_000, files: ["a"], tokens: 20_000 + i * 3000 }));
 live[0].asked = "The checkout still loses the cart when the user goes back from the payment page. Find out why, fix it, and add a test that fails without the fix."; live[0].model = "opus"; live[0].branch = "fix/checkout-back"; live[0].startedAt = now - 47 * 60_000;
 let demoStop: { since: number; reason: string; byPhone: boolean } | undefined;
-const questions = [
-  { id: "q1", from: "Claude", taskId: "s2", question: "Should the search also look through members who cancelled, or only the active ones? The list shows both today.", at: now - 2 * 60_000 },
-  { id: "q2", from: "Codex in a terminal", question: "May I use the clipboard to copy the generated key?", kind: "permission", at: now - 40_000 },
-];
 // Extra facts for the shared usage readings: how long each window is, so its pace can be said.
 Object.assign(usage[0]!, { plan: "max" }); Object.assign(usage[0]!.windows[0]!, { windowMs: 5 * 3_600_000, resetsAt: now + 2 * 3_600_000 });
 (usage[0]!.windows as any[]).push({ label: "Weekly", used: 0.44, windowMs: 7 * 86_400_000, resetsAt: now + 3 * 86_400_000 });
@@ -200,13 +197,13 @@ const rivals = () => ["s1", "s4"].map((id) => tasks.find((t) => t.id === id)!).m
 function demoDetail(id: string): object {
   const task = tasks.find((t) => t.id === id);
   if (!task) return {};
-  const both = { log: demoLog(id).map(({ type, t, status, from, text }) => ({ type, t, status, from, text })), usage: { totalTokens: task.tokens ?? 44_000, cost: 1.84, used: 88_000, size: 200_000 }, toolCalls: 21, routeReason: "Claude does frontend work here, and has room left in its limit.", canDecide: Boolean(task.pending) };
+  const both = { log: [...(/^s\d$/.test(id) || !task.log ? demoLog(id).map(({ type, t, status, from, text }) => ({ type, t, status, from, text })) : []), ...(task.log ?? [])], usage: { totalTokens: task.tokens ?? 44_000, cost: 1.84, used: 88_000, size: 200_000 }, toolCalls: 21, routeReason: "Claude does frontend work here, and has room left in its limit.", canDecide: Boolean(task.pending) };
   if (id === "s1") return { ...both, prompt: "When a voucher is used, the total on the checkout page is sometimes a cent off. Find out why and fix it.", model: "opus", effort: "high", changes: 5, worktree: task.pending ? { state: "active", summary: "5 files changed, 2617 insertions(+), 5 deletions(-)" } : { state: gone.has(id) ? "discarded" : "applied" }, check: { status: "passed", command: "bun run typecheck && bun test", output: " 214 pass\n 0 fail\nRan 214 tests across 31 files. [8.12s]" },
     canCommit: !task.pending && !gone.has(id), pipeline: { state: "ready", reviewer: "codex", round: 1, maxRounds: 2 }, reviewId: "s5", children: [{ id: "s5", title: "Review: Fix the checkout total", status: "done", agent: "codex", review: true }], compare: [{ id: "s4", agent: "codex", status: "done" }], rivals: rivals(),
     report: { state: "ready", work: "bugfix", headline: "The checkout total no longer loses a cent when a voucher is used", agent: "Claude", summary: "Amounts are kept in whole cents and turned into text only when shown. The voucher is taken off once, after adding up.", cause: "Prices were added up as fractions, and the voucher was rounded for each item instead of once.",
       tryIt: ["Add three items at 0.10 and a voucher of 33%.", "The total and the saved amount add up to the price without the voucher."], totals: { files: 5, added: 2617, removed: 5 }, check: { status: "passed" }, tests: [{ command: "bun test checkout", outcome: "passed" }, { command: "bun test members", outcome: "failed" }], failed: [], images: [], links: [], durationMs: 18 * 60_000, tokens: 212_000, cost: 1.84,
       locations: [{ path: "web/src/components/checkout/OrderSummary.tsx", start: 16, end: 23 }, { path: "web/src/lib/money.ts", start: 1, end: 6 }], open: ["The invoice PDF still rounds in its own way."], helpers: [{ id: "s5", title: "Review", status: "done", headline: "Ready, one remark about the PDF", files: 0 }] } };
-  if (id === "s2") return { ...both, model: "opus", planSteps: [{ text: "Read how the list gets its members", status: "completed" }, { text: "Add the search box", status: "in_progress" }, { text: "Test it", status: "pending" }], changes: 1, pipeline: { state: "building", reviewer: "codex", round: 0, maxRounds: 2 }, worktree: undefined };
+  if (id === "s2") return { ...both, model: "opus", planSteps: [{ text: "Read how the list gets its members", status: "completed" }, { text: "Add the search box", status: "in_progress" }, { text: "Test it", status: "pending" }], changes: 1, pipeline: task.pipeline ?? { state: "building", reviewer: "codex", round: 0, maxRounds: 2 }, worktree: undefined };
   if (id === "s3") return { ...both, error: "Codex stopped: the registry refused the new version (403 Forbidden).", check: { status: "failed", command: "bun test", output: "✕ charges a card\n  TypeError: client.charge is not a function\n    at test/pay.test.ts:18:22\n\n 41 pass\n 1 fail" }, report: { state: "none" } };
   if (id === "s4") return { ...both, changes: 1, worktree: { state: task.pending ? "active" : "discarded", summary: "1 file changed" }, compare: [{ id: "s1", agent: "claude", status: "done" }], rivals: rivals() };
   if (id === "s5") return { ...both, output: "Ready. One remark:\n\n1. web/src/lib/money.ts:5: the invoice PDF has a rounding of its own and still shows 0.01 less.\n\nI could not check the emails.", reviewOf: "s1", reviewed: { id: "s1", title: "Fix the checkout total when a voucher is used", agent: "claude", canMessage: true } };
@@ -221,7 +218,7 @@ function seeing(path: string, post: boolean, body: any, query: URLSearchParams):
     const found = all.filter((t: any) => (!state || (state === "active" ? t.active : state === "waiting" ? t.pending : state === "stopped" ? t.status === "cancelled" : t.status === state)) && (!query.get("project") || t.project === query.get("project")) && (!query.get("agent") || t.agent === query.get("agent")) && q.every((word) => `${t.title} ${t.project}`.toLowerCase().includes(word)));
     return json({ total: found.length, from, cap: 30, more: found.length > from + 30, projects: ["billing-api", "storefront"], agents: ["claude", "codex"], tasks: found.slice(from, from + 30).map((t: any) => ({ ...t, files: t.files.length, cost: t.tokens / 110_000, check: t.status === "failed" ? "failed" : undefined })) });
   }
-  const one = path.match(/^\/api\/tasks\/(\w+)\/(changes|log|step|stop-loop|apply|discard|message|review|commit|commit-message)$/);
+  const one = path.match(/^\/api\/tasks\/(\w+)\/(changes|log|step|apply|discard|commit|commit-message)$/);
   if (one) {
     const [, id, what] = one as unknown as [string, string, string];
     const task = tasks.find((t) => t.id === id);
@@ -239,8 +236,6 @@ function seeing(path: string, post: boolean, body: any, query: URLSearchParams):
     if (what === "commit") return body.pullRequest && !body.newBranch ? json({ error: "A pull request needs a new branch. Name one first." }, 400) : json({ committed: { sha: "4f1c2ab9", branch: body.newBranch || "main", pushed: body.push } });
     if (what === "commit-message") return json({ message: "Keep the checkout total in whole cents\n\nA voucher is taken off once, after adding up." });
     if (what === "apply" || what === "discard") { task.pending = false; if (what === "discard") gone.add(id); changed(); return json({ ok: true }); }
-    if (what === "review") return json({ id: "s5" });
-    if (what === "stop-loop") return json({ state: "stopped" });
     return json({ ok: true });
   }
   if (path === "/api/computer") return json({
@@ -267,6 +262,16 @@ function seeing(path: string, post: boolean, body: any, query: URLSearchParams):
 }
 // ---- end of seeing and deciding ----
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+// ---- giving and steering work (dev/phone-dev-giving.ts): more of each kind to look at ----
+tasks.push(
+  { id: "t7", title: "Move the sign-in page to the new form", status: "failed", agent: "codex", kind: "frontend", active: false, project: "Switchyard", manager: "you", createdAt: now - 5 * 3_600_000, endedAt: now - 4 * 3_600_000, files: [], error: "The check failed: 3 tests do not pass." },
+  { id: "t8", title: "Weekly dependency check", status: "scheduled", agent: "claude", active: true, project: "billing-api", manager: "you", createdAt: now - 60_000, runAt: now + 95 * 60_000, files: [], activity: "Starts at the time you chose" },
+  { id: "t10", title: "Review: Translate the strings", reviewOf: "t6", status: "done", agent: "claude", kind: "review", active: false, project: "billing-api", manager: "you", createdAt: now - 2 * 3_600_000, endedAt: now - 100 * 60_000, files: [] },
+  { id: "t9", title: "Paginate the member list", status: "running", agent: "claude", kind: "backend", active: true, project: "storefront", manager: "you", createdAt: now - 22 * 60_000, startedAt: now - 22 * 60_000, lastAt: now - 9000, files: ["web/members.ts"], isolated: true, activity: "Codex is reviewing it", pipeline: { state: "reviewing", reviewer: "Codex", round: 1, maxRounds: 3 } },
+);
+schedules.push({ id: "s2", name: "Look into a failing build", enabled: true, when: "When the check in billing-api fails", project: "billing-api", trigger: "When the check in billing-api fails", event: true });
+plans.push({ id: "pb", goal: "Move the shop to the new address format, in the forms, the API and the invoices", state: "blocked", project: "storefront", merged: 1, note: "A step failed. Retry it, or apply what is merged.", steps: [
+  { title: "Add the new address fields", state: "done", after: [], taskId: "t6" }, { title: "Use them in the forms", state: "failed", note: "The check failed: 3 tests do not pass.", after: [0], taskId: "t7" }, { title: "Print them on invoices", state: "waiting", after: [0, 1] }] });
 
 // ---- what the Android app's widgets and notifications are fed ----
 // The app keeps GET /api/events open; events can be sent to it from a shell:
@@ -325,6 +330,8 @@ Bun.serve({
       await fresh();
       if (buildError) return new Response(`The interface did not build:\n\n${buildError}`, { status: 500 });
     }
+    const given = giving({ tasks, schedules, plans, drafts, draftSteps: steps, projects, changed }, path, post, body);
+    if (given) return given;
     if (path === "/") return new Response(page(), { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "set-cookie": "switchyard_session=preview; Path=/; HttpOnly" } });
     if (path === "/api/glance") return json(glance());
     if (path === "/api/notify-test" && post) { emit("test"); return json({ ok: true, native: streams.size > 0 }); }
@@ -369,8 +376,10 @@ Bun.serve({
       return json({
         defaults, marks: { warn: warn_percent / 100, alarm: alarm_percent / 100 },
         app: offered(),
-        agents: [{ id: "claude", label: "Claude", available: true }, { id: "codex", label: "Codex", available: true }], kinds: ["backend", "frontend", "review"], projects,
-        questions, frozen: demoStop, // seeing and deciding
+        asks: openAsks(),
+        voice: voiceBrief(),
+        frozen: demoStop, // seeing and deciding
+        agents: [{ id: "claude", label: "Claude", available: true, ...AGENT_CHOICES.claude }, { id: "codex", label: "Codex", available: true, ...AGENT_CHOICES.codex }], kinds: ["backend", "frontend", "review"], projects,
         tasks, live, alerts: [{ kind: "forecast", title: "Claude's limit runs out soon", body: "At this pace in 18 minutes.", at: now - 3 * 60_000 }], usage, plans: [...plans, demoPlan], schedules, watches: [...watches],
         collisions: [{ file: "api/routes.ts", agents: ["task:t1", "task:t2"] }],
         coord,
@@ -406,9 +415,10 @@ Bun.serve({
       if (!task) return json({ error: "That task is no longer in the list." }, 400);
       const finished = !task.active;
       return json({
-        ...task, prompt: task.title, output: finished ? "Shortened four labels on the checkout page." : "", log: [], turns: 1, toolCalls: 9, usage: { totalTokens: task.tokens ?? 44_000 },
-        model: "gpt-5-codex", effort: "medium", permissions: "allow", images: [], children: [], compare: [],
-        canStop: !finished, canRerun: finished, canMessage: finished, canReview: finished && task.status === "done", canCapture: true,
+        ...task, prompt: task.prompt ?? task.title, output: finished ? "Shortened four labels on the checkout page." : "", log: task.log ?? [], turns: task.status === "scheduled" ? 0 : 1, toolCalls: 9, usage: { totalTokens: task.tokens ?? 44_000 },
+        model: "gpt-5-codex", effort: "medium", permissions: task.permissions ?? "allow", images: [], children: [], compare: [],
+        pendingPermission: task.ask ? { id: task.askId, title: task.ask, detail: task.askDetail, options: task.askOptions } : undefined,
+        canPause: !finished && task.status !== "paused", canStop: !finished, canRerun: finished, canMessage: finished, canReview: finished && task.status === "done", canCapture: true,
         report: !finished ? null : task.id === "t6" ? {
           state: "ready", work: "feature", headline: "A hangout planner that installs as an app: pick a day, invite friends, vote on a place", agent: "Claude",
           summary: "A new installable web app for planning hangouts. The start page lists upcoming plans; New plan picks a day, invites friends by link and lets everyone vote on a place.",

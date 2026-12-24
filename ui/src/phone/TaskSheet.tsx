@@ -3,9 +3,14 @@
 import { cap, RELAYED } from "../lib/format";
 import { canOpenLink, linesOf, placesByFile, WORK_KIND } from "../lib/report";
 import type { Made, ReportView, TaskDetail } from "./api";
+import { AskCard } from "./Asks";
 import { Approval, Clip, Composer, Fact, gap8, join, PictureTile, Sheet, ToggleRow, WaitList, Who } from "./parts";
+import { clearPictures, picturesOf } from "./pictures";
+import { saveTemplate } from "./prompts";
 import { act, ask, flipExpanded, menu, openCommit, openTask, setCompose, written, type Open, type OpenTask, type Ui } from "./state";
+import { changeAndRun } from "./Steering";
 import { ago, count, lasted, span, STATUS, taskTone, tokens } from "./words";
+import { PicturePick } from "./Writing";
 import { ChangesCard } from "./Changes";
 import { FindingsCard, LoopCard, openReview, openRivals } from "./Deciding";
 import { DoingNow, OwnSteps } from "./Output";
@@ -93,13 +98,22 @@ export function TaskSheet({ s, open }: { s: Ui; open: OpenTask }) {
 
   const stopIt = () => ask("Stop this task? It finishes the step it is on and stops.", "Stop task", () => post("cancel", {}, "Stopping"));
   const pauseIt = () => void post("pause", {}, "Paused");
-  const resumeIt = () => void post("unpause", { text: (compose[t.id] || "").trim() || undefined }, "Resumed").then(() => setCompose(t.id, ""));
+  // The words and the pictures go together, and are kept here when they did not arrive.
+  const say = async (verb: string, text: string | undefined, done: string) => {
+    const pictures = picturesOf(t.id);
+    if (pictures === null || (pictures && !text && !written(t.id))) return;
+    if ((await act("POST", `/tasks/${t.id}/${verb}`, { text, pictures }, done)) === undefined) return;
+    setCompose(t.id, "");
+    clearPictures(t.id);
+    void openTask(t.id, true);
+  };
+  const resumeIt = () => void say("unpause", (compose[t.id] || "").trim() || undefined, "Resumed");
   const rerun = () => menu("Run it again", [
+    { label: "Change the task first", run: () => changeAndRun(t) },
     { label: "With " + agentName(t.agent), tone: "go", run: () => act<Made>("POST", `/tasks/${t.id}/rerun`, {}, "Started again").then(opened) },
     ...others.filter((a) => a.id !== t.agent).map((a) => ({ label: "With " + a.label, run: () => act<Made>("POST", `/tasks/${t.id}/rerun`, { agent: a.id }, "Started with " + a.label).then(opened) }))]);
   const capture = (kind: "page" | "screen") => void post("capture", { kind, target: kind === "page" ? (compose["url" + t.id] || "").trim() || undefined : undefined }, kind === "screen" ? "Screen photographed" : "Page photographed");
-  // The message is sent and the box emptied, whether or not it arrived (as the page always did).
-  const send = (verb: string, done: string) => { const text = written(t.id); if (text) void post(verb, { text }, done).then(() => setCompose(t.id, "")); };
+  const send = (verb: string, done: string) => { const text = written(t.id); if (text) void say(verb, text, done); };
   // An address an agent's work gave is opened only when it is a plain https one.
   const pullRequest = t.committed?.pullRequest;
 
@@ -111,7 +125,7 @@ export function TaskSheet({ s, open }: { s: Ui; open: OpenTask }) {
         <button className="b no" onClick={() => ask("Discard this work? It cannot be brought back.", "Discard", () => post("discard", {}, "Discarded"))}>Discard</button>
         <button className="b go" onClick={() => void post("apply", {}, "Applied to the project")}>Apply to project</button></>
     : t.canStop ? <><button className="b" onClick={pauseIt}>Pause</button><button className="b no" onClick={stopIt}>Stop</button></>
-    : t.canRerun ? <button className="b" onClick={rerun}>Run again</button> : null;
+    : t.canRerun ? <button className="b" onClick={rerun}>{t.status === "failed" ? "Try again" : "Run again"}</button> : null;
 
   // Everything that can be done to it, in one place.
   const controls = [
@@ -120,6 +134,7 @@ export function TaskSheet({ s, open }: { s: Ui; open: OpenTask }) {
     t.canStop ? <button key="stop" className="b no" onClick={stopIt}>Stop</button> : null,
     t.canStop && (working || paused) ? <button key="kill" className="b no" onClick={() => ask("Kill it now? Its agent and everything it started end at once, mid-step. Use this when Stop does not work.", "Kill", () => post("kill", {}, "Killed"))}>Kill now</button> : null,
     t.canRerun ? <button key="rerun" className="b" onClick={rerun}>Run again</button> : null,
+    t.prompt.length < 8000 && !t.reviewOf && <button key="template" className="b" onClick={() => saveTemplate(t.prompt, t.kind ?? "")}>Save as template</button>,
     t.canReview ? <button key="review" className="b" onClick={() => openReview(t)}>Have it reviewed</button> : null,
     t.changes || t.worktree ? <button key="diff" className="b" onClick={() => openChanges(t)}>See the changes</button> : null,
     t.canCommit ? <button key="commit" className="b" onClick={() => void openCommit(t)}>Commit</button> : null,
@@ -143,7 +158,9 @@ export function TaskSheet({ s, open }: { s: Ui; open: OpenTask }) {
     ...(t.shots && t.shots.after ? [["/api/tasks/" + t.id + "/shot/after", "After"] as [string, string]] : []),
     ...(t.images || []).slice().reverse().map((image): [string, string] => ["/api/tasks/" + t.id + "/images/" + encodeURIComponent(image.file), image.caption || image.file]),
   ];
-  const composeLabel = working ? "Tell it something now" : paused ? "Resume with a message (optional)" : t.canMessage ? "Follow up" : "";
+  // Not started yet: what is written is added to its instructions (src/hub.ts, interrupt).
+  const unstarted = t.status === "scheduled" && !t.turns;
+  const composeLabel = unstarted ? "Add to its instructions" : working ? "Tell it something now" : paused ? "Resume with a message (optional)" : t.canMessage ? "Follow up" : "";
   const settings = join([t.model, t.effort ? t.effort + " effort" : "", t.mode]);
   const asks = t.permissions === "ask";
   const asked = <div className="card"><Clip s={s} name={"ask" + t.id} text={t.prompt} /></div>;
@@ -156,6 +173,7 @@ export function TaskSheet({ s, open }: { s: Ui; open: OpenTask }) {
         {paused ? <div className="m" style={{ marginTop: "8px" }}>Its session is kept. Resume it as it was, or with a message saying what to do differently.</div> : null}</div>
       <DoingNow t={t} />
       {t.pendingPermission ? <Approval taskId={t.id} p={t.pendingPermission} /> : null}
+      {(state.asks ?? []).filter((one) => one.taskId === t.id).map((one) => <AskCard key={one.id} s={s} ask={one} bare />)}
       <WaitList waits={t.waits} agent={null} />
       {t.canResume ? <div className="card attn"><div className="t">{cap(t.agent) + " ran out of quota before it finished"}</div><div className="m">Continue it in the same session. If the limit has not reset yet, it waits and continues by itself.</div></div> : null}
       {t.error ? <div className="card"><div className="t bad">Error</div><div className="m">{t.error}</div></div> : null}
@@ -165,8 +183,9 @@ export function TaskSheet({ s, open }: { s: Ui; open: OpenTask }) {
         {t.check.output && t.check.status === "passed" ? <button className="more" onClick={() => flipExpanded("passed" + t.id)}>{s.expanded["passed" + t.id] ? "Hide what it printed" : "Show what it printed"}</button> : null}</div> : null}
       {t.worktree ? <div className={"card" + (waitingCopy ? " attn" : "")}><div className="t">{t.worktree.state === "active" ? "Work waiting in an isolated copy" : "Isolated copy " + t.worktree.state}</div><div className="m">{t.worktree.summary || ""}</div></div> : null}
       {t.committed ? <div className="card"><div className="t okc">{"Committed " + t.committed.sha.slice(0, 8)}</div><div className="m">{join(["on " + t.committed.branch, t.committed.pushed ? "pushed" : "not pushed", t.committed.pullRequest ? "pull request opened" : ""])}</div></div> : null}
-      {composeLabel ? <><h2>{composeLabel}</h2><Composer s={s} name={t.id} placeholder={working ? "It stops what it is doing, reads this, and carries on" : paused ? "What to do differently, or leave it empty" : "Send a follow-up to " + agentName(t.agent)} />
-        {working || !paused ? <div className="btns">{working
+      {composeLabel ? <><h2>{composeLabel}</h2><Composer s={s} name={t.id} placeholder={unstarted ? "It reads this together with the task when it starts" : working ? "It stops what it is doing, reads this, and carries on" : paused ? "What to do differently, or leave it empty" : "Send a follow-up to " + agentName(t.agent)} />
+        <PicturePick where={t.id} />
+        {working || !paused ? <div className="btns">{unstarted ? <button className="b go" onClick={() => send("interrupt", "Added")}>Add</button> : working
           ? <button className="b go" onClick={() => send("interrupt", "Sent. It reads it now")}>Interrupt and send</button>
           : <button className="b go" onClick={() => send("message", "Sent")}>Send</button>}</div> : null}</> : null}
       <OwnSteps t={t} />

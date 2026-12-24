@@ -2,6 +2,7 @@ package dev.switchyard.mobile;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.ClipData;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.res.Configuration;
@@ -13,6 +14,8 @@ import android.view.ViewGroup;
 import android.view.WindowInsets;
 import android.webkit.CookieManager;
 import android.webkit.JavascriptInterface;
+import android.webkit.ValueCallback;
+import android.webkit.WebChromeClient;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
@@ -20,6 +23,9 @@ import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.EditText;
 import android.widget.FrameLayout;
+
+import java.util.ArrayList;
+import java.util.List;
 
 /**
  * Switchyard on the phone: a full-screen window onto the Switchyard that runs on the computer.
@@ -37,6 +43,9 @@ public class MainActivity extends Activity {
     /** True once the computer's page has loaded, so a route can be handed to it without loading it again. */
     private boolean pageReady;
     private static final int ASK_NOTIFICATIONS = 1;
+    private static final int PICK_PICTURES = 2;
+    /** Where the page waits for the pictures being chosen; it has to be answered even when none are. */
+    private ValueCallback<Uri[]> picking;
 
     @Override
     protected void onCreate(Bundle saved) {
@@ -70,6 +79,28 @@ public class MainActivity extends Activity {
             getOnBackInvokedDispatcher().registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::handleBack);
         }
         web.addJavascriptInterface(new Bridge(), "SwitchyardApp");
+        web.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> answer, FileChooserParams wanted) {
+                // Only the computer's own page may ask, and only for pictures.
+                if (offline || server().isEmpty() || view.getUrl() == null || !view.getUrl().startsWith(server() + "/")) return false;
+                if (picking != null) picking.onReceiveValue(null);
+                picking = answer;
+                // Android's own chooser: the app gets the pictures chosen there and no permission to see others.
+                Intent choose = new Intent(Intent.ACTION_GET_CONTENT)
+                    .addCategory(Intent.CATEGORY_OPENABLE)
+                    .setType("image/*")
+                    .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, wanted.getMode() == FileChooserParams.MODE_OPEN_MULTIPLE);
+                try {
+                    startActivityForResult(choose, PICK_PICTURES);
+                } catch (Exception e) {
+                    // no app can choose pictures
+                    picking = null;
+                    return false;
+                }
+                return true;
+            }
+        });
         web.setWebViewClient(new WebViewClient() {
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
@@ -120,6 +151,35 @@ public class MainActivity extends Activity {
         if (connect(getIntent())) return;
         if (server().isEmpty()) askServer();
         else open(getIntent());
+    }
+
+    @Override
+    protected void onActivityResult(int request, int result, Intent data) {
+        super.onActivityResult(request, result, data);
+        if (request != PICK_PICTURES || picking == null) return;
+        ValueCallback<Uri[]> answer = picking;
+        picking = null;
+        List<Uri> chosen = new ArrayList<>();
+        if (result == RESULT_OK && data != null) {
+            ClipData several = data.getClipData();
+            if (several != null) {
+                for (int i = 0; i < several.getItemCount(); i++) shared(several.getItemAt(i).getUri(), chosen);
+            } else {
+                shared(data.getData(), chosen);
+            }
+        }
+        answer.onReceiveValue(chosen.isEmpty() ? null : chosen.toArray(new Uri[0]));
+    }
+
+    /**
+     * Takes a picture another app shares. A path to a file is refused, and so is anything of this
+     * app's own: the app that was asked could otherwise name the pairing kept here.
+     */
+    private void shared(Uri picture, List<Uri> into) {
+        if (picture == null || !"content".equals(picture.getScheme())) return;
+        String from = picture.getAuthority();
+        if (from == null || from.contains(getPackageName())) return;
+        into.add(picture);
     }
 
     private boolean isNight() {
@@ -394,6 +454,12 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public int version() {
             return BuildConfig.VERSION_CODE;
+        }
+
+        /** Tells the page that a picture field opens the chooser here; apps before 0.17 ignored it. */
+        @JavascriptInterface
+        public boolean picksFiles() {
+            return true;
         }
 
         /** Hands the download of the newer app to the browser, which is allowed to install what it downloads. */

@@ -498,7 +498,7 @@ export interface RemoteConfig {
   settings?: boolean;
 }
 
-const DEFAULT_TOML = `# Switchyard configuration. Restart the daemon after editing: switchyard stop
+export const DEFAULT_TOML = `# Switchyard configuration. Restart the daemon after editing: switchyard stop
 port = 47615
 default_agent = "claude"
 max_depth = 2

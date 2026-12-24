@@ -2,8 +2,30 @@
 
 ## Unreleased
 
-Groundwork for Switchyard as a whole development environment: one interface codebase, a
-toolchain that is all Bun, and a security pass over everything.
+### Settings
+- **A much larger Settings page**: an overview, search over everything (Ctrl+F), and new sections
+  for notifications, new tasks, reports, limits and safety, appearance, shortcuts, data and
+  storage, privacy, backup and history, and advanced settings.
+- **Notifications by topic**: for each kind of news the computer, the phone, both or neither;
+  quiet hours; when a limit warns; and hiding what a notification is about.
+- **What a new task starts with**, how often a task is continued after a limit, how much of a
+  limit is left for your own sessions, and what reports hold and how many are kept.
+- **Appearance**: size, row height, accent colour, motion, clock, the first page and what the
+  sidebar lists. More settings for the editor and the terminal.
+- **History**: the last 30 changes with who made them, each with a way back. Settings can be saved to a
+  file and read in again, without keys.
+- Changes you have not saved are still there after you look at another page, and saving keeps
+  what was changed elsewhere meanwhile.
+- **Settings on the phone** (the gear): theme, text size, first tab and refresh for the phone, and
+  the computer's settings with search. What gives agents more freedom can be taken back from a
+  phone, but only granted at the computer. "Change settings from the phone" (Settings, Phone)
+  turns it off.
+
+## 0.17.0
+
+Switchyard becomes a whole development environment. It has an editor beside the agents, the
+voice assistant is Catalina with a woman's voice and does the work you ask for, and the phone can
+give, steer and judge work as the computer can.
 
 ### The editor
 - A **Code** page: Switchyard is an editor as well. Open one folder or several, browse and
@@ -73,25 +95,6 @@ toolchain that is all Bun, and a security pass over everything.
 - The routes behind it (`/ide/*`) are for the desktop app only and reach only the folders you
   opened. The phone has no editor yet.
 
-### Settings
-- **A much larger Settings page**: an overview, search over everything (Ctrl+F), and new sections
-  for notifications, new tasks, reports, limits and safety, appearance, shortcuts, data and
-  storage, privacy, backup and history, and advanced settings.
-- **Notifications by topic**: for each kind of news the computer, the phone, both or neither;
-  quiet hours; when a limit warns; and hiding what a notification is about.
-- **What a new task starts with**, how often a task is continued after a limit, how much of a
-  limit is left for your own sessions, and what reports hold and how many are kept.
-- **Appearance**: size, row height, accent colour, motion, clock, the first page and what the
-  sidebar lists. More settings for the editor and the terminal.
-- **History**: the last 30 changes with who made them, each with a way back. Settings can be saved to a
-  file and read in again, without keys.
-- Changes you have not saved are still there after you look at another page, and saving keeps
-  what was changed elsewhere meanwhile.
-- **Settings on the phone** (the gear): theme, text size, first tab and refresh for the phone, and
-  the computer's settings with search. What gives agents more freedom can be taken back from a
-  phone, but only granted at the computer. "Change settings from the phone" (Settings, Phone)
-  turns it off.
-
 ### Interface
 - A design pass over every page, after an outside audit. Comments, line numbers and small grey
   text are lifted to a contrast that can be read in every theme, the keyboard's focus ring is
@@ -111,10 +114,29 @@ toolchain that is all Bun, and a security pass over everything.
 - In a narrow window the agent panel on the Code page opens over the editor instead of
   squeezing it, and the file panel steps aside while it is open.
 - The desktop app's windows and the phone's page are one React and TypeScript codebase (`ui/`),
-  typechecked against the daemon's own types and bundled by Bun. It looks and behaves as before.
+  typechecked against the daemon's own types and bundled by Bun.
   The plain-JavaScript files under `app/ui` and `app/mobile` are gone.
 - The two Python scripts that drew the icons and illustrations are Bun scripts now
   (`tools/build-assets.ts`, `tools/apply-icon.ts`); building needs no Python.
+
+### The phone
+- **Give work as on the computer**: a new task takes pictures (with the new Android app),
+  templates, recent prompts, review rounds, several projects, and shows which agent would get it.
+  Change a task and run it again, or add to one that is waiting.
+- **Agents' questions** are shown on Now and answered there, with their choices or in your own
+  words, and a permission request has every choice the agent offers.
+- **Write to Catalina** from the phone: "start a review of billing" and she does it. She answers in
+  writing, the computer stays silent, and she can do no more than the phone itself may.
+- **Read a task's changes** file by file and apply or discard them, follow an agent's work live, and
+  open any step to see what it ran. Compare two agents' work and keep one.
+- Ask for a **review** with a note, send its findings back, or end the review loop.
+- **Plans** are changed step by step before they start, and a failed step is tried again.
+  **Schedules** are opened, changed and followed.
+- **Search every task**, reread past conversations, see who works on which files in every project
+  and write to them, stop all agents and let them go on, and see where the tokens went.
+- A pull request always gets a branch of its own. The app's update offer and pull to refresh no
+  longer interrupt typing.
+- The Android app is 0.17.0: it can choose pictures. Install it from the phone's page.
 
 ### Catalina (until now Jarvis)
 - The voice assistant is called **Catalina**. She answers to "Catalina" and "Каталина", and

@@ -72,6 +72,7 @@ export function taskDefaults(state: PhoneState): Partial<Draft> {
   return {
     isolate: defaults.isolate === "last" ? saved.get("isolate", false) : defaults.isolate === "on",
     capture: defaults.capture,
+    rounds: defaults.rounds,
     after: defaults.review && others.length > 1 ? `review:${others.at(-1)!.id}` : "",
   };
 }
