@@ -47,6 +47,8 @@ const ACTION_WORDS: Record<string, string[]> = {
   stop_task: ["stop", "спри", "спирай"], stop_live: ["stop", "спри", "спирай"],
   stop_all: ["stop", "all", "everything", "спри", "спирай", "всичко", "всички"],
   sleep: ["sleep", "заспивай", "приспи", "приспивай"],
+  approve: ["allow", "approve", "it", "разреши", "одобри", "позволи"], deny: ["refuse", "deny", "it", "откажи", "забрани"],
+  answer: ["answer", "send", "tell", "отговори", "изпрати", "кажи"], resume: ["go", "on", "continue", "resume", "продължи", "продължавай"],
 };
 
 /** Takes the phrases off the start of the words, longest first, as often as they come. */
@@ -182,6 +184,8 @@ const MISHEARD: [RegExp, string][] = [
   [/(?<=(?<![\p{L}\p{N}])(?:ask|tell|have|let|кажи на|питай|накарай) )(?:cloud|clod|claud|clawed|клауд|клоуд)(?![\p{L}\p{N}])/giu, "Claude"],
   [/(?<=(?<![\p{L}\p{N}])(?:ask|tell|have|let|кажи на|питай|накарай) )(?:codecs|codex's|kodak|кодак|кодексът)(?![\p{L}\p{N}])/giu, "Codex"],
   [/(?<![\p{L}\p{N}])(?:code x|kodex|codeks)(?![\p{L}\p{N}])/giu, "Codex"],
+  // Bulgarian "Клод" comes out of speech recognition as "Код" ("code"). After "tell", "ask" and the like it can only be the agent.
+  [/(?<=(?<![\p{L}\p{N}])(?:кажи на|питай|накарай|пусни|нека) )(?:код|кода|клод)(?![\p{L}\p{N}])/giu, "Claude"],
   [/(?<=(?<![\p{L}\p{N}])(?:ask|tell|кажи на|питай|накарай) )(?:the cursor|curser|курсор|курсора|кърсър)(?![\p{L}\p{N}])/giu, "Cursor"],
 ];
 

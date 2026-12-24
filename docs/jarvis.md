@@ -12,6 +12,30 @@ its code (`voice/NOTICE.md`).
   only repeats the question ("yes, stop the export") count. "Yes, cancel" is a no. "Yes, but not that
   one" and "да, ама не сега" are new commands, and the question lapses. (`confirmation` in
   `src/jarvis-words.ts`)
+- **What a command can do.** Start a task in a project, message, stop, pause or let a task go on,
+  stop a session or everything, put the computer to sleep, set a reminder, answer a question an agent
+  put to you, allow or refuse what a task asks permission for, and open a page or a task in the app
+  ("show me the map", "open that task"). The brain is told what each waiting task asks, what the
+  three newest finished ones said at their end and how many files they changed, and the questions
+  agents wait on, so "what did it do?" and "what does it want?" have answers. (`routeAction` and
+  `summarize` in `src/jarvis.ts`)
+- **The desk.** Work that belongs to no project ("find out when the shop opens") starts in
+  `voice/desk` under the Switchyard home, made the first time it is used. The brain knows it as the
+  project "desk".
+- **Permission requests** (`approve`, off by default). "Allow it" or "refuse it" reads out what the
+  agent asked, in the request's own words (its title and the command, file or address), and waits for
+  a yes. The yes answers that one request, once: a standing "always" is never given by voice, and
+  when the request changed while Jarvis asked, nothing is answered. With the setting on, Jarvis also
+  asks by itself when a task comes to need approval. With it off the same words are answered with
+  where to turn it on.
+- **An agent's question** is answered with one of its choices, matched from what was said, or in
+  free words where the question allows that. Asked about first unless `confirm_tasks` is off.
+- **Typed commands.** `POST /voice/command` takes text as the user's own words. It works without the
+  speech service, and its answers are shown and not said, the question and its outcome alike; a
+  question is answered with Yes and No on the screen (`POST /voice/confirm`) or by typing.
+- **How its own work ended.** A task started by a spoken command is told aloud when it finishes,
+  fails or needs approval, whatever `announce` says. In the quiet hours only when the user spoke to
+  Jarvis in the last 15 minutes. Tasks started by typing follow `announce` like any other.
 - **Claude is kept open** between commands (`src/jarvis-brain.ts`). Measured with
   `bun dev/brain-latency.ts`, six commands each way, in turns: the middle answer took 1.6 s instead of
   3.7 s. A custom model as the brain is a server that is already running, so nothing changes for it.
@@ -55,6 +79,7 @@ its code (`voice/NOTICE.md`).
 | `announce` | `false` | Say when tasks finish, fail or need approval |
 | `quiet_from`, `quiet_to` | `"22:00"`, `"08:00"` | No news between these; both `""` = always. Reminders keep their time |
 | `owner_check` | `false` | A spoken yes counts only in the owner's voice |
+| `approve` | `false` | A command may allow or refuse a permission request, once, after a yes; Jarvis asks by itself when a task needs approval |
 
 They are saved through `POST /config` like the others, which restarts the speech service.
 
@@ -66,6 +91,8 @@ none of them.
 | Route | |
 | --- | --- |
 | `POST /voice/stop` | Ends what is being said: `{ stopped }`, false when nothing was |
+| `POST /voice/command` | `{ text, lang?, aloud? }`: a typed command. Answered in `recent` and `reply` of `GET /voice`; said as well only with `aloud: true` |
+| `POST /voice/confirm` | `{ yes }`: the answer on the screen to the question in `pending` |
 | `GET /voice/memory` | `{ enabled, max, sent, facts: [{ id, text, at }] }` |
 | `POST /voice/memory` | `{ text }` adds a fact, `{ id, text }` changes one; 400 with the reason when it is refused |
 | `POST /voice/memory/forget` | `{ id }`, or `{ all: true }` |
@@ -82,6 +109,11 @@ says why the last one was not taken (`short`, `different`) or why it ended (`sil
 
 `GET /voice` also has `speaking` (show a Stop button), `interrupted: { at, by }` and, in `pending`,
 `refused` (`short`, `no` or `unknown`): a yes was said but not taken, so point at the Yes button.
+`pending.action` says what the yes would do (`delegate`, `approve`, `deny`, `answer`, …). `recent` is
+the last twelve exchanges, oldest first, `{ at, heard, reply, action }`; `heard` is empty where Jarvis
+spoke first. `show` is `{ at, target }`, the page (`map`, `code`, …) or `task:<id>` a command last
+asked to see: the main window opens it and comes to the front when `at` is new to it
+(`ui/src/lib/voice-show.ts`).
 
 ## Events of the speech service
 

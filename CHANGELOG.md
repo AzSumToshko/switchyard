@@ -84,6 +84,20 @@ toolchain that is all Bun, and a security pass over everything.
 - The two Python scripts that drew the icons and illustrations are Bun scripts now
   (`tools/build-assets.ts`, `tools/apply-icon.ts`); building needs no Python.
 
+### Jarvis
+- Jarvis does more of the work from a sentence. It can pause a task and let it go on, answer a
+  question an agent put to you with one of its choices, open a page or a task in the app
+  ("show me the map"), and tell you what a finished task said and how many files it changed.
+- Work that belongs to no project goes to **the desk**, a folder of Jarvis's own: "find out
+  when the shop opens tomorrow" starts an agent there.
+- **Permission requests by voice** (Settings, Voice; off by default): "allow it" reads out what
+  the agent asked and waits for your yes, and with the setting on Jarvis asks by itself when a
+  task needs approval. It allows or refuses once, never "always".
+- A task you started by voice is told aloud when it ends, even with news turned off; in the
+  quiet hours only if you spoke to Jarvis in the last quarter of an hour.
+- You can **type to Jarvis** instead of speaking. The answer is shown and not said, and it
+  works while the microphone and the speech service are off.
+
 ### Security
 A full audit is in `docs/security-audit.md`, with what was fixed and what is open. In short:
 - The key in `daemon.json` is no longer enough to change the settings, answer an agent's

@@ -169,6 +169,9 @@ export function quietNow(from: string | undefined, to: string | undefined, now: 
 export interface News {
   kind: "done" | "failed" | "approval";
   title: string;
+  taskId?: string;
+  /** The user started it by a spoken command: its news answers what they said. */
+  own?: boolean;
   /** Whether it is still so when its turn comes: an approval may have been given meanwhile. */
   still?: () => boolean;
 }
@@ -183,6 +186,10 @@ export interface SpokesmanDeps {
   show(title: string, body: string): void;
   /** The language news is told in. */
   lang(): Lang;
+  /** The user spoke to Jarvis a short while ago, so they are there to hear. */
+  recent?: () => boolean;
+  /** Asks whether a task's request may go ahead (voice.approve). False when it did not ask. */
+  offer?: (taskId: string) => Promise<boolean>;
   now?: () => number;
 }
 
@@ -207,10 +214,21 @@ export class Spokesman {
     this.timer = undefined;
   }
 
-  /** Something happened to a task. Told only when the user wants that, and not in the quiet hours. */
+  /**
+   * Whether a piece of news is said. News of other work only when the user wants news, and not in
+   * the quiet hours. News of work they started by voice always, as the answer to what they said;
+   * in the quiet hours only while they are still there, having spoken a short while ago.
+   */
+  private may(one: News, config: VoiceConfig): boolean {
+    if (!config.enabled) return false;
+    const quiet = quietNow(config.quiet_from, config.quiet_to, new Date(this.now()));
+    if (one.own) return !quiet || (this.deps.recent?.() ?? false);
+    return config.announce === true && !quiet;
+  }
+
+  /** Something happened to a task. */
   tell(one: News): void {
-    const config = this.deps.config();
-    if (!config.enabled || !config.announce || quietNow(config.quiet_from, config.quiet_to, new Date(this.now()))) return;
+    if (!this.may(one, this.deps.config())) return;
     this.news = [...this.news, { at: this.now(), one }].slice(-20);
     void this.tick();
   }
@@ -245,14 +263,18 @@ export class Spokesman {
   }
 
   private async tellNews(config: VoiceConfig): Promise<void> {
-    this.news = this.news.filter(({ at, one }) => this.now() - at < STALE_NEWS_MS && (one.still?.() ?? true));
+    this.news = this.news.filter(({ at, one }) => this.now() - at < STALE_NEWS_MS && (one.still?.() ?? true) && this.may(one, config));
     if (!this.news.length) return;
-    if (!config.announce || quietNow(config.quiet_from, config.quiet_to, new Date(this.now()))) return void (this.news = []);
     if (this.deps.busy()) return;
     const all = this.news.map(({ one }) => one);
     this.news = [];
     const lang = this.deps.lang();
-    await this.deps.speak(newsText(all, lang), lang);
+    // One request, and Jarvis may answer such: it asks about it, last, so that the yes can follow.
+    const requests = all.filter((one) => one.kind === "approval");
+    const asked = config.approve && this.deps.offer && requests.length === 1 && requests[0]!.taskId ? requests[0]! : undefined;
+    const told = all.filter((one) => one !== asked);
+    if (told.length) await this.deps.speak(newsText(told, lang), lang);
+    if (asked && !(await this.deps.offer!(asked.taskId!))) await this.deps.speak(newsText([asked], lang), lang);
   }
 }
 

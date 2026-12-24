@@ -7,6 +7,7 @@ import { closeDialogs, dialogOpen, OverlayHost } from "../components/overlay";
 import { bridge } from "../lib/bridge";
 import { formatClock } from "../lib/format";
 import type { Config, DaemonState } from "../lib/types";
+import { useShown } from "../lib/voice-show";
 import { applyEditorSettings } from "./code/buffers";
 import { CodePage } from "./code/CodePage";
 import { useCode } from "./code/state";
@@ -71,6 +72,11 @@ const pageFailed = (retry: () => void) => <ListState full kind="error" title="Th
 export function App() {
   const view = useApp((s) => s.view);
   const inspecting = useApp((s) => s.selectedId !== null && s.view === "tasks");
+  // "Jarvis, show me the map": the page is opened and the window comes to the front.
+  useShown((target) => {
+    navigate(target);
+    void bridge.invoke("open_main", { view: null });
+  });
 
   useEffect(() => {
     const stop = bridge.subscribe(onState, applyOffline);
