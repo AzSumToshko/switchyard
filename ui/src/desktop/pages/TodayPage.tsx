@@ -109,9 +109,11 @@ export function TodayPage() {
         <h1 id="today-title">{isToday ? "Today" : new Date(y, m - 1, d).toLocaleDateString([], { weekday: "long", day: "numeric", month: "long" })}</h1>
         <span className="faint" id="today-count">{digest ? `${digest.totals.sessions} ${digest.totals.sessions === 1 ? "conversation" : "conversations"} · ${digest.totals.tasks} ${digest.totals.tasks === 1 ? "task" : "tasks"} · ${digest.totals.commits} ${digest.totals.commits === 1 ? "commit" : "commits"}${digest.totals.tokens ? ` · ${formatTokens(digest.totals.tokens)} tokens` : ""}` : ""}</span>
         <span className="grow" />
-        <IconButton icon="chevronRight" label="The day before" className="quiet flip" onClick={() => go(shiftDay(today.get().date, -1))} />
-        <button className="small" onClick={() => go(isoDay(Date.now()))}>Today</button>
-        <IconButton icon="chevronRight" label="The day after" onClick={() => { if (today.get().date < isoDay(Date.now())) go(shiftDay(today.get().date, 1)); }} />
+        <div className="day-nav" role="group" aria-label="Which day">
+          <IconButton icon="chevronRight" label="The day before" className="quiet flip" onClick={() => go(shiftDay(today.get().date, -1))} />
+          <button className="quiet" onClick={() => go(isoDay(Date.now()))}>Today</button>
+          <IconButton icon="chevronRight" label="The day after" disabled={isToday} onClick={() => { if (today.get().date < isoDay(Date.now())) go(shiftDay(today.get().date, 1)); }} />
+        </div>
         <button onClick={() => { const read = today.get().digest; if (read) void copyText(digestText(read), "Summary copied"); }}><Icon name="copy" size={14} />Copy as text</button>
       </header>
       <div className="page-body padded" ref={body}>

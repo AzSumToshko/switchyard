@@ -1,5 +1,5 @@
 // Usage: how much of each agent's limits is used, and the versions of the agents' software.
-import { cap } from "../lib/format";
+import { cap, level } from "../lib/format";
 import type { PhoneState } from "./api";
 import { Who } from "./parts";
 import { act } from "./state";
@@ -34,7 +34,7 @@ export function UsageView({ state }: { state: PhoneState }) {
         {u.windows.map((w, index) => { const pct = Math.round(w.used * 100); return (
           <div key={index} style={{ marginTop: "16px" }}>
             <div className="row"><span className="grow m">{w.label}</span><b>{pct + "%"}</b></div>
-            <div className={"bar " + (w.used >= 0.9 ? "bad" : w.used >= 0.75 ? "warn" : "")}><i style={{ width: Math.min(100, pct) + "%" }} /></div>
+            <div className={"bar " + level(w.used)}><i style={{ width: Math.min(100, pct) + "%" }} /></div>
             <div className="m" style={{ marginTop: "4px" }}>{w.resetsAt ? "Resets in " + span(w.resetsAt - Date.now()) : ""}</div>
             {w.exhaustsAt ? <div className="m warn">{"At this pace it is used up in " + span(w.exhaustsAt - Date.now())}</div> : null}</div>
         ); })}</div>)}

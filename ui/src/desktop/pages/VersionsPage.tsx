@@ -118,7 +118,7 @@ function VersionRow({ tool, globalAuto, busySet, flipped }: { tool: ToolStatus; 
     : [tool.current ? `In use ${tool.current}` : "Version unknown", tool.latest ? `newest ${tool.latest}` : tool.latestError ? tool.latestError : null].filter(Boolean).join(" · ");
   const action = !tool.canUpdate ? null
     : tool.state === "not-installed" ? <button className="small" disabled={busy} onClick={() => confirmAction(`Install ${tool.label}?`, `This runs Cursor's official installer: ${tool.command}`, "Install", () => updateTool(tool.id))}>Install</button>
-    : ["update-available", "failed", "waiting"].includes(tool.state) || tool.id === "cursor-cli" ? <button className={`small ${tool.state === "update-available" ? "primary" : ""}`} disabled={busy} title={tool.command ? `Runs: ${tool.command}` : undefined} onClick={() => void updateTool(tool.id)}>{busy ? <span className="spinner" /> : null}{tool.state === "waiting" ? "Try now" : "Update"}</button>
+    : ["update-available", "failed", "waiting"].includes(tool.state) || tool.id === "cursor-cli" ? <button className="small" disabled={busy} title={tool.command ? `Runs: ${tool.command}` : undefined} onClick={() => void updateTool(tool.id)}>{busy ? <span className="spinner" /> : null}{tool.state === "waiting" ? "Try now" : "Update"}</button>
     : null;
   return (
     <div className="set-row version-row">
@@ -133,7 +133,7 @@ function VersionRow({ tool, globalAuto, busySet, flipped }: { tool: ToolStatus; 
       {/* Fixed slots, so the same control sits in the same place on every row. */}
       <div className="version-actions">
         {tool.canUpdate && tool.state !== "not-installed" && tool.id !== "cursor-cli" ? (
-          <label className="row version-auto" title={globalAuto ? "Update this one automatically" : "Automatic updates are off for everything"}><span className="note">Auto</span>
+          <label className="row version-auto" title={globalAuto ? `Update ${tool.label} by itself when a newer one comes out` : "Automatic updates are off for every tool: turn them on at the top of the page"}><span className="note">Auto-update</span>
             <Toggle checked={flipped[tool.id] ?? tool.auto} disabled={!globalAuto} label={`Update ${tool.label} automatically`} onChange={(value) => setAuto(tool.id, value)} /></label>
         ) : <span />}
         {tool.notes ? <IconButton icon="open" label="Release notes" onClick={() => openNotes(tool.notes)} /> : <span />}
@@ -207,14 +207,20 @@ export function VersionsPage() {
   const read = data && !(!data.tools.length && data.checking) ? data : null;
   const outdated = read ? read.tools.filter((t) => t.canUpdate && t.installed.length && ["update-available", "failed", "waiting"].includes(t.state)).length : 0;
   const checking = Boolean(read && (read.checking || busy.has("check")));
+  // What the switch at the top covers: it lets the tools update by themselves, and each tool can still be left out below.
+  const autoOn = read ? flipped.all ?? read.auto : false;
+  const eligible = read ? read.tools.filter((t) => t.canUpdate && t.state !== "not-installed" && t.id !== "cursor-cli") : [];
+  const following = eligible.filter((t) => flipped[t.id] ?? t.auto).length;
+  const autoScope = !read ? "" : !autoOn ? "off for every tool" : following === eligible.length ? "on for every tool" : `on for ${following} of ${eligible.length} tools`;
   return (
     <>
       <header className="page-head">
         <h1>Versions</h1>
         <span className="faint" id="versions-checked">{read ? (checking ? "checking…" : read.checkedAt ? `checked ${formatAgo(read.checkedAt, now)}` : "") : ""}</span>
         <span className="grow" />
-        <label className="row" title="Install updates by themselves, when nothing is using the tool"><span className="muted">Update automatically</span>
-          <span id="versions-auto">{read ? <Toggle checked={flipped.all ?? read.auto} label="Update automatically" onChange={(value) => setAuto("all", value)} /> : null}</span></label>
+        <label className="row" title="Lets tools install their updates by themselves, when nothing is using them. Each tool can be left out with its own switch below."><span className="muted">Automatic updates</span>
+          {autoScope ? <span className="note" id="versions-auto-scope">{autoScope}</span> : null}
+          <span id="versions-auto">{read ? <Toggle checked={autoOn} label={`Automatic updates, ${autoScope}`} onChange={(value) => setAuto("all", value)} /> : null}</span></label>
         <button id="versions-check" disabled={checking} onClick={() => void checkVersions()}><Icon name="refresh" size={14} />Check now</button>
         <button className="primary" id="versions-all" disabled={read ? !outdated || busy.has("all") : false} onClick={() => void updateTool("all")}>{outdated ? `Update all (${outdated})` : "Update all"}</button>
       </header>

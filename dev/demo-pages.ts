@@ -68,6 +68,23 @@ export function demoDigest(date: string | null): unknown {
   return { date: day, projects, totals: { sessions: sum((p) => p.sessions.length), tasks: sum((p) => p.tasks.length), commits: sum((p) => p.commits.length), tokens: sum((p) => p.tokens) } };
 }
 
+/** GET /sessions: conversations of the last days, wherever they were started. */
+export function demoSessions(): unknown {
+  const session = (id: string, provider: string, project: string, title: string, turns: number, tokens: number, minutesAgo: number, match?: string) =>
+    ({ id, provider, cwd: project === "storefront" ? WEB : API, project, startedAt: Date.now() - (minutesAgo + 40) * 60_000, lastAt: Date.now() - minutesAgo * 60_000, tokens, delegated: false, title, turns, ...(match ? { match } : {}) });
+  return {
+    scanning: false, projects: ["billing-api", "storefront"],
+    sessions: [
+      session("s1", "claude", "storefront", "Rewrite the checkout flow around the new cart", 6, 420_000, 9),
+      session("s2", "codex", "billing-api", "Why does the invoice total differ by a cent?", 2, 96_000, 95, "round the totals once, at the end, and add a test for it"),
+      session("s3", "claude", "storefront", "Find every caller of the old cart API and list what each one needs from it before the rewrite starts", 4, 212_000, 260),
+      session("s4", "codex", "storefront", "Shorter labels on the checkout page", 1, 31_000, 1500),
+      session("s5", "claude", "billing-api", "Rate limits for the public API", 9, 640_000, 2900),
+      session("s6", "codex", "billing-api", "Retry webhooks on failure", 3, 0, 4400),
+    ],
+  };
+}
+
 /** What a task's log holds: a question, thoughts, and steps in every state a step can be in. */
 export function demoLog(task: { id: string; title: string; status: string; startedAt: number }): unknown[] {
   const t = task.startedAt;

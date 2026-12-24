@@ -117,7 +117,12 @@ function CoordBody({ data, error, project }: { data: CoordView | null; error: st
       </section>
       <section>
         <div className="section-head"><div className="grow"><h2>Messages</h2><p>What the agents told each other, and what Switchyard told them when two reached for the same file.</p></div></div>
-        {project.messages.length ? <div className="table-box coord-msgs">{[...project.messages].reverse().map((message) => <MessageRow key={message.id} message={message} />)}</div> : <div className="note">None yet.</div>}
+        {project.messages.length ? (
+          <div className="table-box coord-msgs">
+            <div className="coord-msg coord-msg-head" aria-hidden="true"><span>Time</span><span>From and to</span><span>Message</span></div>
+            {[...project.messages].reverse().map((message) => <MessageRow key={message.id} message={message} />)}
+          </div>
+        ) : <div className="note">None yet.</div>}
       </section>
     </>
   );

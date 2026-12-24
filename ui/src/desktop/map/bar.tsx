@@ -1,5 +1,5 @@
 // Above the map: the usage of each agent, the filters, and the strip of what waits for the user.
-import { AgentMark, IconButton, Meter } from "../../components/basics";
+import { AgentMark, IconButton, Meter, Tabs } from "../../components/basics";
 import { Icon } from "../../components/icons";
 import { agentName, percent } from "../../lib/format";
 import type { UsageSnapshot } from "../../lib/types";
@@ -27,24 +27,16 @@ export function MapUsage({ usage, now }: { usage: UsageSnapshot[]; now: number }
   );
 }
 
-function Tab({ value, current, label, count = 0, set }: { value: string; current: string; label: string; count?: number; set: (value: string) => void }) {
-  return <button className={current === value ? "on" : ""} aria-pressed={current === value} onClick={() => set(value)}>{label}{count ? <span className="count">{count}</span> : null}</button>;
-}
-
 /** Which agents the map shows: all, the working ones, the ones that need the user; and of which kind. */
 export function MapTabs({ only, agent, busy, needing, providers }: { only: string; agent: string; busy: number; needing: number; providers: string[] }) {
   const setOnly = (value: string) => mapView.set({ only: value });
   const setAgent = (value: string) => mapView.set({ agent: value });
   return (
     <>
-      <div className="tabs" id="map-only" role="group" aria-label="Which agents">
-        <Tab value="" current={only} label="All" set={setOnly} />
-        <Tab value="working" current={only} label="Working" count={busy} set={setOnly} />
-        <Tab value="needs" current={only} label="Needs you" count={needing} set={setOnly} />
-      </div>
-      <div className="tabs" id="map-agent" role="group" aria-label="Which kind of agent">
-        {providers.length > 1 ? <><Tab value="" current={agent} label="Any agent" set={setAgent} />{providers.map((id) => <Tab key={id} value={id} current={agent} label={agentName(id)} set={setAgent} />)}</> : null}
-      </div>
+      <Tabs variant="filter" id="map-only" label="Which agents" value={only} onChange={setOnly}
+        items={[{ id: "", label: "All" }, { id: "working", label: "Working", count: busy }, { id: "needs", label: "Needs you", count: needing }]} />
+      <Tabs variant="filter" id="map-agent" label="Which kind of agent" value={agent} onChange={setAgent}
+        items={providers.length > 1 ? [{ id: "", label: "Any agent" }, ...providers.map((id) => ({ id, label: agentName(id) }))] : []} />
     </>
   );
 }
@@ -77,7 +69,9 @@ export function MapNeeds({ model, needing, selected }: { model: MapModel; needin
       <div className="map-needs-list">
         {needing.slice(0, 3).map((node) => {
           const asks = node.task?.pendingPermission?.title;
-          const actions = nodeActions(node).filter((action): action is MapAction => action !== "-" && Boolean(action.primary || (node.state === "asking" && action.quick)));
+          // There is room for two: the one it waits for, then a no; an answer that lasts ("Always allow") is on the card and in its panel.
+          const order = (action: MapAction) => (action.primary ? 0 : action.danger ? 1 : 2);
+          const actions = nodeActions(node).filter((action): action is MapAction => action !== "-" && Boolean(action.primary || (node.state === "asking" && action.quick))).sort((a, b) => order(a) - order(b));
           return (
             <div key={node.id} className={`map-need ${node.id === selected ? "on" : ""}`}>
               <button className="quiet map-need-name" title={node.clash ?? asks ?? mapState(node.state)?.label} onClick={() => step(0, node.id)}>

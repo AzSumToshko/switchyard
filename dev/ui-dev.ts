@@ -21,7 +21,7 @@ import { build } from "../ui/build";
 import { demoCoord, demoCoordSetup, demoJarvis, DEMO_JARVIS, demoState, demoTaskApi, demoToolchain, demoVoice } from "./demo";
 import { demoSettings } from "./demo-settings";
 import { demoComputer, demoToolsView } from "./demo-computer";
-import { demoDigest, demoEditor, demoInsights, demoStats } from "./demo-pages";
+import { demoDigest, demoEditor, demoInsights, demoSessions, demoStats } from "./demo-pages";
 import { demoAccess } from "./demo-access";
 
 const demo = process.env.DEMO === "1";
@@ -117,6 +117,8 @@ const server = Bun.serve({
     if (demo && url.pathname === "/api/insights") return Response.json(demoInsights());
     if (demo && url.pathname === "/api/stats") return Response.json(demoStats());
     if (demo && url.pathname === "/api/digest") return Response.json(demoDigest(url.searchParams.get("date")));
+    // The History page; opened with ?history=bad it gets an answer it cannot use, to show how it says so.
+    if (demo && url.pathname === "/api/sessions") return Response.json(from && new URL(from).searchParams.get("history") === "bad" ? [] : demoSessions());
     // News of changed files is asked for again as soon as it is answered: there is none, slowly.
     if (demo && url.pathname === "/api/ide/events") return Bun.sleep(15_000).then(() => Response.json({ next: 0, events: [] }));
     const editor = demo ? demoEditor(url.pathname) : undefined;

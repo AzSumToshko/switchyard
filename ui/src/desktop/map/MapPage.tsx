@@ -12,16 +12,36 @@ import { navigate } from "../navigate";
 import { useApp } from "../state";
 import { MapNeeds, MapTabs, MapUsage } from "./bar";
 import { HubCard, NodeCard, WaitCard } from "./cards";
-import { bow, clashLines, edgePath, layoutProject, packProjects, type Spot } from "./layout";
+import { bow, clashLines, edgePath, layoutProject, packProjects, type ProjectLayout, type Spot } from "./layout";
 import { BUSY, MAP_RANGES, filterMap, limitSoon, mapModel, type MapNode, type MapRange } from "./model";
 import { MapPanel } from "./Panel";
 import { drawn, loadMapExtras, mapView, saveMapChoices, selectOnMap, useMapView, type HubEntry } from "./view";
 
+/** The smallest the map is ever drawn. */
+const MIN_SCALE = 0.4;
+
 /** Makes everything larger or smaller by a factor, within what stays readable. */
 function zoomBy(factor: number): void {
   const now = drawn.scale ?? 1;
-  mapView.set({ zoom: Math.round(Math.max(0.4, Math.min(1.5, now * factor)) * 100) / 100 });
+  mapView.set({ zoom: Math.round(Math.max(MIN_SCALE, Math.min(1.5, now * factor)) * 100) / 100 });
   saveMapChoices();
+}
+
+/**
+ * The size the map is drawn at when the user chose none: the largest at which all of it is in the
+ * window, across and down, so no project starts out below the fold. Drawn smaller there is more
+ * room across, and projects that stood one under another may fit side by side: so the projects
+ * are packed again at each size tried, from the one that fits the width downwards. Trying sizes
+ * costs a packing each, so the answer is kept until the projects or the window change.
+ */
+function fitScale<L extends ProjectLayout>(choices: L[][], natural: number, room: { width: number; height: number }): number {
+  const mark = (layout: L) => `${Math.round(layout.width)}x${Math.round(layout.height)}:${layout.shapes.reduce((sum, shape) => sum + shape.left * 3 + shape.top * 7 + shape.right * 11 + shape.bottom * 13, 0).toFixed(0)}`;
+  const key = `${room.width}x${room.height}|${choices.map((versions) => versions.map(mark).join(",")).join("|")}`;
+  if (drawn.fit?.key === key) return drawn.fit.scale;
+  let scale = Math.max(MIN_SCALE, Math.min(1, room.width / natural));
+  while (scale > MIN_SCALE && room.height > 0 && packProjects(choices, room.width / scale).height * scale > room.height - 1) scale = Math.max(MIN_SCALE, Math.round((scale - 0.05) * 100) / 100);
+  drawn.fit = { key, scale };
+  return scale;
 }
 
 export function MapPage() {
@@ -136,10 +156,9 @@ export function MapPage() {
   } else if (ready) {
     const choices = projects.map((project) => [0, 4, 2].map((rows) => layoutProject(project, room.width, room.height, rows)));
     const natural = Math.max(...choices.map((versions) => versions[0]?.width ?? 0)) + 80;
-    // Left alone, the map is never drawn so small that its text falls under the 11px floor; a map wider than that scrolls.
-    scale = view.zoom || Math.max(0.85, Math.min(1, room.width / natural));
+    // Left alone, the map is drawn so that all of it is in the window; only a map too large for that even at its smallest scrolls.
+    scale = view.zoom || fitScale(choices, natural, room);
     const size = packProjects(choices, room.width / scale);
-    drawn.size = { natural, height: size.height };
 
     const lines: ReactNode[] = [];
     const cards: { key: string; card: ReactNode }[] = [];
@@ -228,12 +247,8 @@ export function MapPage() {
     el?.focus({ preventScroll: true });
   }, [reveal]);
 
-  const fitAll = () => {
-    const el = body.current;
-    const size = drawn.size;
-    mapView.set({ zoom: size && el ? Math.round(Math.max(0.4, Math.min(1, el.clientWidth / (size.natural + 16), el.clientHeight / (size.height + 16))) * 100) / 100 : 0 });
-    saveMapChoices();
-  };
+  // Fitting is what the map does when no size was chosen, so it goes on fitting as the window and the map change.
+  const setZoom = (zoom: number) => { mapView.set({ zoom }); saveMapChoices(); };
   const selected = view.selected ? byKey.get(view.selected) : undefined;
 
   return (
@@ -245,9 +260,9 @@ export function MapPage() {
         <span className="grow" />
         <div className="map-zoom" role="group" aria-label="Zoom">
           <IconButton icon="minus" label="Smaller (Ctrl + scroll)" onClick={() => zoomBy(1 / 1.15)} />
-          <button className="quiet num" id="map-zoom" title="Back to the size that fits the width" onClick={() => { mapView.set({ zoom: 0 }); saveMapChoices(); }}>{`${Math.round(scale * 100)}%`}</button>
+          <button className="quiet num" id="map-zoom" title="Show at full size (100%)" onClick={() => setZoom(1)}>{`${Math.round(scale * 100)}%`}</button>
           <IconButton icon="plus" label="Larger (Ctrl + scroll)" onClick={() => zoomBy(1.15)} />
-          <button className="quiet" title="Make everything fit in the window" onClick={fitAll}>Fit all</button>
+          <button className={`quiet ${view.zoom ? "" : "on"}`} aria-pressed={!view.zoom} title="Make everything fit in the window, and keep it fitting" onClick={() => setZoom(0)}>Fit all</button>
         </div>
       </header>
       <div className="page-sub map-bar">

@@ -1,7 +1,7 @@
 // The Tasks page: the tree of tasks (who manages whom) with its filters and search, and beside it
 // the inspector of the selected task.
 import { useEffect, useRef, type CSSProperties, type ReactNode } from "react";
-import { AgentLabel, AgentMark, ElapsedLabel, Skeleton, StatusIcon } from "../../components/basics";
+import { AgentLabel, AgentMark, ElapsedLabel, Skeleton, StatusIcon, Tabs } from "../../components/basics";
 import { Icon } from "../../components/icons";
 import { dialogOpen, menuOpen } from "../../components/overlay";
 import { agentName, formatAgo, isActive, statusMeta, taskElapsed, taskModel } from "../../lib/format";
@@ -177,11 +177,7 @@ function moveSelection(delta: number): void {
 function Filter() {
   const filter = useApp((s) => s.filter);
   const active = useApp((s) => s.tasks.filter(isActive).length);
-  return (
-    <div className="tabs" id="filter">
-      {FILTERS.map(([id, label]) => <button key={id} className={id === filter ? "on" : ""} aria-pressed={id === filter} onClick={() => setFilter(id)}>{label}{id === "active" && active ? <span className="count">{active}</span> : null}</button>)}
-    </div>
-  );
+  return <Tabs variant="filter" id="filter" label="Which tasks" items={FILTERS.map(([id, label]) => ({ id, label, count: id === "active" ? active : null }))} value={filter} onChange={setFilter} />;
 }
 
 function ProjectFilter() {
@@ -236,6 +232,8 @@ function Splitter() {
 
 export function TasksPage() {
   const query = useApp((s) => s.query);
+  // The Model column is there only while some task names its model; otherwise the titles get its room.
+  const showModel = useApp((s) => s.tasks.some((task) => Boolean(taskModel(task))));
   const search = useRef<HTMLInputElement>(null);
 
   // The page's keys: "/" goes to the search, Escape leaves a field or closes the inspector, Up and
@@ -275,8 +273,8 @@ export function TasksPage() {
         <div className="search" id="search-box"><Icon name="search" /><input id="search" ref={search} type="search" placeholder="Search tasks" aria-label="Search tasks" spellCheck={false} autoComplete="off" value={query} onChange={(event) => app.set({ query: event.target.value })} /></div>
       </div>
       <div className="split">
-        <div className="tree-wrap">
-          <div className="tree-cols" aria-hidden="true"><span>Task</span><span>Agent</span><span className="c-model">Model</span><span className="c-project">Project</span><span>Time</span></div>
+        <div className={`tree-wrap ${showModel ? "" : "no-model"}`}>
+          <div className="tree-cols" aria-hidden="true"><span className="c-task">Task</span><span>Agent</span><span className="c-model">Model</span><span className="c-project">Project</span><span>Time</span></div>
           <Tree />
         </div>
         <Splitter />

@@ -1,6 +1,7 @@
 // Small pieces every window uses: an agent's mark, a task's status, a usage bar, a ticking
-// duration, an icon-only button, a switch, and what a list shows when it has nothing to show.
-import type { ButtonHTMLAttributes, ReactNode } from "react";
+// duration, an icon-only button, a switch, a strip of tabs, and what a list shows when it has
+// nothing to show.
+import type { ButtonHTMLAttributes, KeyboardEvent, ReactNode } from "react";
 import { agentName, formatClock, formatDuration, isActive, level, statusMeta, taskElapsed } from "../lib/format";
 import { useNow } from "../lib/store";
 import type { AnyTask } from "../lib/types";
@@ -61,6 +62,42 @@ export function Toggle({ checked, onChange, label, disabled }: { checked: boolea
   return <span className="switch"><input type="checkbox" role="switch" checked={checked} disabled={disabled} aria-label={label} onChange={(event) => onChange(event.target.checked)} /><i /></span>;
 }
 
+export interface TabItem<T extends string> { id: T; label: string; count?: number | null }
+
+/**
+ * A strip of choices, in one of two looks, so the same kind of choice looks the same on every page.
+ * "navigation" changes which part of a page or a panel is shown: underlined, a tab list to
+ * assistive technology, with Left and Right moving along it. "filter" narrows a list that stays
+ * where it is: filled chips that are pressed or not.
+ */
+export function Tabs<T extends string>({ variant, items, value, onChange, label, id }: { variant: "navigation" | "filter"; items: TabItem<T>[]; value: T; onChange: (id: T) => void; label: string; id?: string }) {
+  const count = (item: TabItem<T>) => (item.count ? <span className="count">{item.count}</span> : null);
+  if (variant === "filter") {
+    return (
+      <div className="tabs" id={id} role="group" aria-label={label}>
+        {items.map((item) => <button key={item.id} className={item.id === value ? "on" : ""} aria-pressed={item.id === value} onClick={() => onChange(item.id)}>{item.label}{count(item)}</button>)}
+      </div>
+    );
+  }
+  // One tab takes the Tab key; the arrows go to the others, and showing follows the focus.
+  const move = (event: KeyboardEvent<HTMLDivElement>) => {
+    const at = items.findIndex((item) => item.id === value);
+    const next = event.key === "ArrowRight" ? at + 1 : event.key === "ArrowLeft" ? at - 1 : event.key === "Home" ? 0 : event.key === "End" ? items.length - 1 : null;
+    const item = next === null ? undefined : items[(next + items.length) % items.length];
+    if (!item) return;
+    event.preventDefault();
+    onChange(item.id);
+    event.currentTarget.querySelectorAll<HTMLElement>("[role=tab]")[items.indexOf(item)]?.focus();
+  };
+  // The strip can always be reached: when none of its tabs is the one shown, the first takes the Tab key.
+  const stop = items.some((item) => item.id === value) ? value : items[0]?.id;
+  return (
+    <div className="tabs" id={id} role="tablist" aria-label={label} onKeyDown={move}>
+      {items.map((item) => <button key={item.id} className={item.id === value ? "on" : ""} role="tab" aria-selected={item.id === value} tabIndex={item.id === stop ? 0 : -1} onClick={() => onChange(item.id)}>{item.label}{count(item)}</button>)}
+    </div>
+  );
+}
+
 export interface ListAction { label: string; run: () => void; icon?: IconName }
 
 /**
@@ -68,12 +105,13 @@ export interface ListAction { label: string; run: () => void; icon?: IconName }
  * failed. One look for each on every page, so a failure never passes for an empty list.
  * `full` is for a state that is all a page has to show: larger, and in the middle of the page.
  */
-export function ListState({ kind, title, text, action, full }: { kind: "loading" | "empty" | "error"; title?: ReactNode; text?: ReactNode; action?: ListAction | null; full?: boolean }) {
+export function ListState({ kind, title, text, details, action, full }: { kind: "loading" | "empty" | "error"; title?: ReactNode; text?: ReactNode; /** What failed, as the program put it: kept out of the way, for whoever needs it. */ details?: string | null; action?: ListAction | null; full?: boolean }) {
   return (
     <div className={`empty state-${kind}${full ? " full" : ""}`} role={kind === "error" ? "alert" : "status"}>
       {kind === "loading" ? <span className="spinner" /> : kind === "error" ? <span className="status bad"><Icon name="alert" size={full ? 32 : 20} /></span> : null}
       {title ? <h2>{title}</h2> : null}
       {text ? <p>{text}</p> : null}
+      {details ? <details className="state-details"><summary>Details</summary><pre className="selectable">{details}</pre></details> : null}
       {action ? <div className="row"><button className={kind === "empty" ? "primary" : ""} onClick={action.run}>{action.icon ? <Icon name={action.icon} size={14} /> : null}{action.label}</button></div> : null}
     </div>
   );

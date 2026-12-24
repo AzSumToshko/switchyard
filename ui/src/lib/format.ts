@@ -105,7 +105,11 @@ export const percent = (used: number): number => Math.round(used * 100);
 export const usageLive = (snapshot: Pick<UsageSnapshot, "status">): boolean => snapshot.status === "ok" || snapshot.status === "estimated";
 /** Says, in a tooltip, that a limit's value is an estimate. */
 export const ESTIMATE_NOTE = "Estimated: the last reading plus what this computer used since. Use on other devices shows at the next reading.";
-export const level = (used: number): "" | "warn" | "bad" => (used >= 0.9 ? "bad" : used >= 0.75 ? "warn" : "");
+/**
+ * How full a limit is, for the colour of its bar. The steps are the ones a notification is sent at
+ * (app/src/main.rs, and Render.java on the phone): a bar turns when the user is told, not before.
+ */
+export const level = (used: number): "" | "warn" | "bad" => (used >= 0.95 ? "bad" : used >= 0.8 ? "warn" : "");
 
 export interface Pace { elapsed: number; tone: "" | "warn" | "bad"; text: string }
 
