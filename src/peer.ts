@@ -116,6 +116,10 @@ export function ownerOnly(method: string, path: string): boolean {
   // screen, the use of stored secrets, its desktop (src/toolbox/<area>/). So does the live picture
   // of an agent's browser.
   if (path.startsWith("/tools/area/") || path === "/tools/browser/stream") return true;
+  // What every agent has running, with the keys that tell them apart, a picture of any agent's
+  // browser, and closing one agent's browser or server: for the Computer page, not for one agent to
+  // look at or end another's.
+  if (["/tools/view", "/tools/frame", "/tools/browser/stop", "/tools/serve/stop"].includes(path)) return true;
   // What Jarvis remembers, the reminders it keeps and the owner's voice print are the user's to read.
   // The list of voices is for the settings page alone.
   if (/^\/voice\/(memory|reminders|owner|voices)$/.test(path)) return true;

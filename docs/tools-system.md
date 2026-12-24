@@ -20,16 +20,16 @@ still be asked before anything changes, and the kill switch leaves the looking o
 | `ports` | observe | Who listens on which port, and whether the network can reach it |
 | `software` | observe | `list` installed, `where` a command comes from, `search` and `info` in winget, `upgrades`, `job` to wait for an installation |
 | `software_change` | system | `install`, `upgrade`, `uninstall` with winget; `cancel` |
-| `env` | observe | The user's variables: `list`, `get`, `path` entry by entry |
+| `env` | observe (`reveal`: outward) | The user's variables: `list`, `get`, `path` entry by entry. Showing a value that looks like a secret asks first by default. |
 | `env_change` | system | `set`, `unset`, `path_add`, `path_remove`, for the user only |
 | `services` | observe | Services, scheduled tasks and startup programs: `list`, `status` |
 | `services_change` | system | `start`, `stop`, `restart`, `enable`, `disable` one of them |
 | `wsl` | observe | Linux distributions and their state |
-| `wsl_run` | act | Runs a command in a distribution; `stop` one, `shutdown` all |
+| `wsl_run` | act | Runs a command in a distribution; `stop` one, `shutdown` all. Asks first by default, and follows the agent's own shell tool when that is off or ask. |
 | `docker` | observe | `status`, `containers`, `images`, `projects`, `logs`, `stats` |
 | `docker_control` | act | `start`, `stop`, `restart` a container or compose project, `compose_up`, `start_docker` |
 | `docker_remove` | system | Removes a container, image, volume, network or project, or unused images |
-| `network` | observe | `status`, `wifi`, `tailscale`, `dns`, `ping`, `trace`, `port`, `public_ip`, `ensure_home` (only reports) |
+| `network` | observe | `status`, `wifi`, `tailscale`, `dns`, `ping`, `trace`, `port`, `public_ip`, `ensure_home` (only reports; those that ask the network wait while the kill switch is on) |
 | `network_change` | system | `wifi_connect` to a saved network, `ensure_home` (switches when it has to) |
 | `file_search` | observe | Files anywhere: name, extension, size, date, content |
 | `recent_files` | observe | Newest downloads with the site they came from, and files the user opened lately |

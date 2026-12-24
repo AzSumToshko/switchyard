@@ -11,7 +11,7 @@ import { BrowserService } from "../src/toolbox/browser";
 import { findBrowser, launchBrowser } from "../src/toolbox/cdp";
 import { SERVER_NAME, toolsetup, withCodexServer, withJsoncServer, withJsonServer, withoutCodexServer, withoutJsoncServer, withoutJsonServer, type TargetPaths } from "../src/toolbox/install";
 import { sessionName } from "../src/toolbox/mcp";
-import { Asks } from "../src/toolbox/misc";
+import { Asks, MAX_RESPONSE_BYTES, addressKind, editorProgram, guardOwnPort, httpRequest, refuseNear } from "../src/toolbox/misc";
 import { PathError, callerDir, outputPath, projectPath, safeKey, type Caller } from "../src/toolbox/outputs";
 import { ServeService, freePort, printedUrl, splitEnvPrefix } from "../src/toolbox/serve";
 import { Toolbox } from "../src/toolbox/service";
@@ -204,6 +204,22 @@ describe("who is calling", () => {
     expect(box.caller("full", { id: "../x" }).key).toBe("session-___x");
   });
 
+  test("a session's name belongs to the tools server that proved it first; another that names itself the same gets a key of its own", () => {
+    const id = `named-${Date.now().toString(36)}`;
+    const mine = box.caller("full", { id, proof: "a".repeat(48) });
+    expect(mine.key).toBe(`session-${id}`);
+    expect(box.caller("full", { id, proof: "a".repeat(48) }).key).toBe(mine.key);
+    const posing = box.caller("full", { id, proof: "b".repeat(48) });
+    expect(posing.key).not.toBe(mine.key);
+    expect(box.caller("full", { id }).key).toBe(`session-${id}-unproven`);
+    expect(box.caller("full", { id, proof: "short" }).key).toBe(`session-${id}-unproven`);
+    // The daemon started again still knows whose name it is, and reopens that one's browser for it alone.
+    const again = new Toolbox(hub, { notify: () => {}, log: () => {} });
+    expect(again.caller("full", { id, proof: "b".repeat(48) }).key).toBe(posing.key);
+    expect(again.caller("full", { id, proof: "a".repeat(48) }).key).toBe(mine.key);
+    again.shutdown();
+  });
+
   test("a session keeps its name when the agent says which session it is", () => {
     expect(sessionName({ CLAUDE_CODE_SESSION_ID: "edec6bb1-c07b" })).toBe("edec6bb1-c07b");
     expect(sessionName({ SWITCHYARD_SESSION: "coord:1", CLAUDE_CODE_SESSION_ID: "x" })).toBe("coord_1");
@@ -229,6 +245,78 @@ describe("who is calling", () => {
     // The browser and the small tools stay few; each area (src/toolbox/<area>/) answers for its own.
     expect(TOOLS.filter((tool) => tool.group === "browser" || tool.group === "toolbox").length).toBeLessThanOrEqual(36);
     for (const tool of TOOLS) expect(tool.description.length).toBeGreaterThan(60);
+  });
+});
+
+describe("where an agent's request may go", () => {
+  const me: Caller = { key: "task-h1", label: "t", taskId: "h1", cwd: TEST_HOME, roots: [TEST_HOME] };
+  const hops: string[] = [];
+  const big = Buffer.alloc(MAX_RESPONSE_BYTES + 1_000_000, 97);
+  const server = Bun.serve({
+    hostname: "127.0.0.1", port: 0,
+    fetch(req) {
+      const url = new URL(req.url);
+      hops.push(`${req.method} ${url.pathname} ${req.headers.get("authorization") ?? ""}`);
+      if (url.pathname === "/to-metadata") return new Response(null, { status: 302, headers: { location: "http://169.254.169.254/latest/meta-data/" } });
+      if (url.pathname === "/to-ipv6-local") return new Response(null, { status: 307, headers: { location: "http://[fe80::1]/" } });
+      if (url.pathname === "/to-here") return new Response(null, { status: 303, headers: { location: "/here" } });
+      if (url.pathname === "/big") return new Response(big, { headers: { "content-type": "application/octet-stream" } });
+      return new Response("arrived");
+    },
+  });
+  const at = `http://127.0.0.1:${server.port}`;
+  afterAll(() => server.stop(true));
+
+  test("link-local, unspecified and loopback addresses are told apart in every way they are written", () => {
+    for (const address of ["169.254.169.254", "::ffff:169.254.169.254", "::ffff:a9fe:a9fe", "fe80::1", "[fe80::1%12]"]) expect([address, addressKind(address)]).toEqual([address, "link-local"]);
+    for (const address of ["127.0.0.1", "127.8.9.10", "::1", "::ffff:127.0.0.1", "::ffff:7f00:1", "[::1]"]) expect([address, addressKind(address)]).toEqual([address, "loopback"]);
+    for (const address of ["0.0.0.0", "::"]) expect(addressKind(address)).toBe("unspecified");
+    for (const address of ["10.0.0.1", "192.168.1.5", "8.8.8.8", "2001:db8::1", "fec0::1"]) expect([address, addressKind(address)]).toEqual([address, "other"]);
+  });
+
+  test("a secret never goes to this computer, and nothing goes to a link-local address or to Switchyard itself", async () => {
+    expect(await failure(refuseNear(new URL("http://169.254.169.254/")))).toContain("link-local");
+    expect(await failure(refuseNear(new URL("http://localhost:3000/"), { loopback: false }))).toContain("this computer itself");
+    expect(await failure(refuseNear(new URL("http://[::ffff:7f00:1]:3000/"), { loopback: false }))).toContain("this computer itself");
+    expect(await failure(refuseNear(new URL("http://0.0.0.0:3000/"), { loopback: false }))).toContain("this computer itself");
+    expect(await failure(refuseNear(new URL("http://app.localhost:3000/"), { loopback: false }))).toContain("this computer itself");
+    expect(await refuseNear(new URL("http://localhost:3000/"))).toBeUndefined();
+    const own = await freePort();
+    guardOwnPort(own);
+    expect(await failure(refuseNear(new URL(`http://localhost:${own}/health`)))).toContain("Switchyard's own address");
+    expect(await failure(httpRequest(me, { url: `127.0.0.1:${own}/tasks` }))).toContain("Switchyard's own address");
+  });
+
+  test("redirects are followed one at a time, each address checked, and a sign-in is not carried to another site", async () => {
+    expect(await failure(httpRequest(me, { url: `${at}/to-metadata` }))).toContain("link-local");
+    expect(await failure(httpRequest(me, { url: `${at}/to-ipv6-local`, headers: { Authorization: "Bearer x" } }))).toContain("link-local");
+    hops.length = 0;
+    const moved = await httpRequest(me, { url: `${at}/to-here`, method: "POST", body: "x" });
+    expect(moved.text).toMatch(/^200 .* for GET .*\/here .*after a redirect/);
+    expect(hops).toEqual(["POST /to-here ", "GET /here "]);
+    const kept = await httpRequest(me, { url: `${at}/to-here`, follow_redirects: false });
+    expect(kept.text).toMatch(/^303/);
+  });
+
+  test("a body larger than the cap is cut, not read whole", async () => {
+    const result = await httpRequest(me, { url: `${at}/big` });
+    expect(result.text).toContain("cut at 20.0 MB");
+    const file = result.text.match(/All of it: (.*)/)![1]!;
+    expect(readFileSync(file).length).toBe(MAX_RESPONSE_BYTES);
+  }, 30_000);
+});
+
+describe("starting programs without a shell", () => {
+  test("an editor's .cmd is passed over for its own program beside it", () => {
+    const dir = mkdtempSync(join(tmpdir(), "editor-"));
+    mkdirSync(join(dir, "Code", "bin"), { recursive: true });
+    writeFileSync(join(dir, "Code", "Code.exe"), "");
+    writeFileSync(join(dir, "Code", "bin", "code.cmd"), "");
+    expect(editorProgram(join(dir, "Code", "bin", "code.cmd"), "VS Code")).toBe(join(dir, "Code", "Code.exe"));
+    mkdirSync(join(dir, "Cursor", "resources", "app", "bin"), { recursive: true });
+    writeFileSync(join(dir, "Cursor", "Cursor.exe"), "");
+    expect(editorProgram(join(dir, "Cursor", "resources", "app", "bin", "cursor.cmd"), "Cursor")).toBe(join(dir, "Cursor", "Cursor.exe"));
+    expect(editorProgram(join(dir, "elsewhere", "bin", "code.cmd"), "VS Code")).toBeUndefined();
   });
 });
 
@@ -276,6 +364,13 @@ describe("servers agents start", () => {
     await Bun.sleep(300);
     expect(await fetch(url, { signal: AbortSignal.timeout(1500) }).then(() => "up", () => "down")).toBe("down");
   }, 60_000);
+
+  test("a wrong ready_log is told before anything starts", async () => {
+    const said = await failure(serve.start(caller, { command: `${JSON.stringify(process.execPath)} server.ts`, name: "badlog", ready_log: "up(" }));
+    expect(said).toContain("ready_log is not a regular expression");
+    expect(said).toContain("Nothing was started");
+    expect(serve.waitsFor("s1")).toEqual([]);
+  });
 
   test("a command that ends at once is an error with its output", async () => {
     expect(await failure(serve.start(caller, { command: `${JSON.stringify(process.execPath)} fail.ts`, name: "broken", timeout_seconds: 20 }))).toMatch(/ended right away with code 3[\s\S]*cannot find the config/);

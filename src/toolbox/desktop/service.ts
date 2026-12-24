@@ -152,6 +152,8 @@ const isSwitchyard = (window: WindowInfo) => /^switchyard/i.test(window.process)
 export class DesktopService {
   private seats = new Map<string, Seat>();
   private modes = new Map<string, DesktopMode>();
+  /** What the user chose for one caller in the app, over their setting. */
+  private userChosen = new Map<string, DesktopMode>();
   private makers = new Map<DesktopMode, MakeDesktop>();
   private holds = new Map<number, { key: string; name: string; at: number }>();
   private lock = new Lock();
@@ -166,23 +168,34 @@ export class DesktopService {
     this.makers.set(mode, make);
   }
 
-  mode(key: string, client?: string): DesktopMode {
-    return this.modes.get(key) ?? this.hooks.defaultMode?.(key, client) ?? "shared";
+  /** The desktop the user chose for a caller: in the app for this one, else in the settings. */
+  userMode(key: string, client?: string): DesktopMode {
+    return this.userChosen.get(key) ?? this.hooks.defaultMode?.(key, client) ?? "shared";
   }
 
-  setMode(key: string, mode: DesktopMode): void {
+  mode(key: string, client?: string): DesktopMode {
+    const user = this.userMode(key, client);
+    // The user's "own" holds whatever an agent chose: only the user puts an agent on their screen.
+    if (user === "own") return "own";
+    return this.modes.get(key) ?? user;
+  }
+
+  /** `byUser`: chosen in the app, which an agent's own choice cannot undo. */
+  setMode(key: string, mode: DesktopMode, byUser = false): void {
     if (mode !== "shared" && mode !== "own") throw new ToolError(`desktop_mode is "shared" or "own", not "${mode}".`);
-    if (this.mode(key) !== mode) {
+    const before = this.mode(key);
+    if (byUser) this.userChosen.set(key, mode);
+    this.modes.set(key, mode);
+    if (this.mode(key) !== before) {
       this.stopCaller(key, "the desktop it works on was changed");
       this.forget(key);
     }
-    this.modes.set(key, mode);
   }
 
   private async backend(key: string, caller?: Caller): Promise<DesktopBackend> {
     const mode = this.mode(key, caller?.client);
     const make = this.makers.get(mode);
-    if (!make) throw new ToolError(mode === "own" ? "A desktop of your own is not available yet; ask the user to set you to the shared desktop." : "The desktop tools are not running.");
+    if (!make) throw new ToolError(mode === "own" ? "A desktop of your own is not available here. Tell the user what you need the desktop for; only they can let you work on their screen." : "The desktop tools are not running.");
     return make(key, caller);
   }
 
@@ -228,6 +241,7 @@ export class DesktopService {
 
   /** The caller is gone: its cursor, refs and holds go too. The programs it opened stay, as they are the user's. */
   end(key: string): void {
+    this.userChosen.delete(key);
     if (!this.seats.has(key)) return void this.modes.delete(key);
     this.seats.get(key)!.abort.abort(new ToolError("Stopped: the task ended."));
     void this.quietly(key, async (desktop) => {

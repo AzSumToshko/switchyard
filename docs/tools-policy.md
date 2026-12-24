@@ -1,8 +1,16 @@
 # Tool permissions, the MCP hub, the kill switch and the action log
 
 Every tool, MCP server and instrument an agent can use is in one list, and the user decides, for each
-of them, whether agents may use it: **on**, **ask** or **off**. Everything is on until the user says
-otherwise. A choice can be made for everyone, for one agent (Claude, Codex, Cursor, each custom model),
+of them, whether agents may use it: **on**, **ask** or **off**. Until the user says otherwise, an
+agent's built-in tools and other MCP servers are on (their programs ask by themselves), and so are
+Switchyard's own tools that only look or work in the agent's own space. Switchyard's tools that
+change the computer, reach outside or use a secret ask first, and so do those that run programs
+like a shell (`term_open`, `proc_start`, `serve_start`, `wsl_run`, `app_launch`, `open_for_user`),
+`browser_attach`, sending mail in Outlook, and clicking or typing on the user's own screen. When
+the agent's own command tool (`builtin:claude:Bash`, `builtin:codex:shell`, `builtin:cursor:Shell`)
+is off or ask, the shell-like tools are off or ask as well. A rule the user saved wins over every
+default; `GET /policy/effective` marks a value that comes from a default with `by: "default"`, and
+one that follows the command tool with `by: "shell"`. A choice can be made for everyone, for one agent (Claude, Codex, Cursor, each custom model),
 for one project, or for one agent in one project.
 
 This is a guard rail, not a sandbox. An agent with a shell and the daemon's token could change the
@@ -32,7 +40,8 @@ A rule's capability may also be a pattern: `mcp:github:*`, `mcp:*`.
 The most specific scope wins: agent and project, then project, then agent, then everyone. Within one
 scope a whole name beats a pattern, and a longer pattern beats a shorter one. A project is its
 repository's root, so a sub-folder or an isolated copy counts as the same project. "on" is kept only
-where it overrides another rule; otherwise it simply removes the rule.
+where it overrides another rule or may cover one of Switchyard's own tools (some of which ask by
+default); otherwise it simply removes the rule.
 
 API (with the daemon's token):
 
@@ -101,7 +110,9 @@ trusted.
 `POST /tools/freeze` (or `switchyard stop-all [reason]`) stops everything:
 
 - running tasks are paused, and no waiting task starts;
-- Switchyard's tools only look at things;
+- Switchyard's tools only look at this computer: opening or checking a page, a picture of one
+  window (it comes to the front), revealing an environment variable, Outlook, and asking the
+  network about a host wait too;
 - sessions outside get every tool that is not read-only denied through their hook;
 - the user is told on the computer and the phone.
 

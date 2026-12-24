@@ -339,7 +339,7 @@ describe("working in a window beside the user", () => {
   test("an agent set to its own desktop is told when there is none, and works on it when there is", async () => {
     const { service } = rig();
     service.setMode("task-a", "own");
-    await expect(service.windows(claude)).rejects.toThrow("not available yet");
+    await expect(service.windows(claude)).rejects.toThrow("only they can let you work on their screen");
     const own = new Fake();
     Object.assign(own, { shared: false, state: { ...idle, pointer: [150, 150], over: [1], buttons: true } });
     service.provide("own", () => own);

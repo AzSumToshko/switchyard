@@ -6,6 +6,7 @@ import { describe, expect, test } from "bun:test";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { AREAS } from "../src/toolbox/areas";
+import { allowedWhileFrozen, riskOf } from "../src/toolbox/tooldef";
 import { parseDistros, parseJsonLines, shortPorts } from "../src/toolbox/system/containers";
 import { expand, looksSecret, pathWith, pathWithout } from "../src/toolbox/system/env";
 import { fits, globRule, indexSql, parseSince, parseSize, urlPath, zoneSource, type Query } from "../src/toolbox/system/files";
@@ -34,7 +35,19 @@ describe("what the tools are", () => {
     const risk = (name: string) => tools.find((tool) => tool.name === name)!.risk;
     for (const name of ["proc_kill", "software_change", "env_change", "services_change", "docker_remove", "network_change", "trash", "trash_restore"]) expect(risk(name)).toBe("system");
     for (const name of ["wsl_run", "docker_control"]) expect(risk(name)).toBe("act");
-    for (const name of ["sys_info", "proc_find", "ports", "software", "env", "services", "wsl", "docker", "network", "file_search", "recent_files", "trash_list"]) expect(risk(name)).toBe("observe");
+    for (const name of ["sys_info", "proc_find", "ports", "software", "services", "wsl", "docker", "network", "file_search", "recent_files", "trash_list"]) expect(risk(name)).toBe("observe");
+  });
+
+  test("showing a secret's value is not looking, and asking the network waits while everything is stopped", () => {
+    const tool = (name: string) => tools.find((one) => one.name === name)!;
+    expect(riskOf(tool("env"), { action: "get", name: "PATH" })).toBe("observe");
+    expect(riskOf(tool("env"), { action: "get", name: "API_KEY", reveal: true })).toBe("outward");
+    expect(tool("wsl_run")).toMatchObject({ shellLike: true, asksFirst: true });
+    expect(allowedWhileFrozen(tool("network"), { action: "status" })).toBe(true);
+    expect(allowedWhileFrozen(tool("network"), { action: "ping", host: "example.com" })).toBe(false);
+    expect(allowedWhileFrozen(tool("software"), { action: "list" })).toBe(true);
+    expect(allowedWhileFrozen(tool("software"), { action: "search", query: "x" })).toBe(false);
+    expect(allowedWhileFrozen(tool("env"), { action: "get", name: "X", reveal: true })).toBe(false);
   });
 });
 

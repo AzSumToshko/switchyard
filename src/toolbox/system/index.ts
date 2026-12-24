@@ -97,6 +97,9 @@ const of = (box: Toolbox) => box.service("system", () => new SystemService());
 const limit = (what: string) => z.number().int().optional().describe(`How many to show (default ${what}).`);
 const wait = (seconds: number) => z.number().optional().describe(`How long to wait for it (default ${seconds}, at most 600). It goes on in the background after that.`);
 
+// env with reveal hands a secret to the agent, so it asks first. Looking up packages online or
+// asking the network about a host reaches outside, so it waits while the kill switch is on.
+// wsl_run runs commands as a shell does and follows what the user set for the agent's own shell.
 const tools: ToolDef[] = [
   {
     name: "sys_info", risk: "observe", group: "system", title: "About this computer",
@@ -142,7 +145,7 @@ const tools: ToolDef[] = [
     maxSeconds: 60, run: (box, _caller, args) => ports(of(box).shell, args),
   },
   {
-    name: "software", risk: "observe", group: "system", title: "Look up software",
+    name: "software", risk: "observe", reachesOut: (args) => ["search", "info", "upgrades"].includes(String(args.action)), group: "system", title: "Look up software",
     description: "What is installed and what could be. list: installed programs. where: which file a command runs, and its version. search and info: packages winget offers. upgrades: what has a newer version. job: wait for an installation you started. software_change installs, upgrades and removes.",
     schema: {
       action: z.enum(["list", "where", "search", "info", "upgrades", "job"]),
@@ -166,7 +169,7 @@ const tools: ToolDef[] = [
     maxSeconds: 620, run: (box, caller, args) => softwareChange(of(box).jobs, caller, args, box.hooks.notify),
   },
   {
-    name: "env", risk: "observe", group: "system", title: "Read environment variables",
+    name: "env", risk: "outward", riskFor: (args) => (args.reveal ? "outward" : "observe"), group: "system", title: "Read environment variables",
     description: "The user's own environment variables as Windows keeps them (what programs started from now on get). list, get one, or path: PATH entry by entry, with folders that do not exist marked. Values that look like secrets are hidden unless you ask with reveal. env_change changes them.",
     schema: {
       action: z.enum(["list", "get", "path"]).optional().describe("Default list, or get when a name is given."),
@@ -217,7 +220,7 @@ const tools: ToolDef[] = [
     schema: {}, maxSeconds: 60, run: () => wslRead(),
   },
   {
-    name: "wsl_run", risk: "act", group: "system", title: "Run a command in Linux (WSL)",
+    name: "wsl_run", risk: "act", shellLike: true, asksFirst: true, group: "system", title: "Run a command in Linux (WSL)",
     description: "Run a shell command in a Linux distribution (sh -lc) and get its code and output, without quoting for two shells. Windows drives are under /mnt/c. Also stops one distribution, or shuts all of WSL down (refused while Docker lives in it, unless force).",
     schema: {
       action: z.enum(["run", "stop", "shutdown"]).optional().describe("Default run."),
@@ -267,7 +270,7 @@ const tools: ToolDef[] = [
     maxSeconds: 150, run: (box, caller, args) => of(box).stoppable(caller, (signal) => dockerRemove(args, signal)),
   },
   {
-    name: "network", risk: "observe", group: "system", title: "Look at the network",
+    name: "network", risk: "observe", reachesOut: (args) => ["dns", "ping", "trace", "port", "public_ip", "ensure_home"].includes(String(args.action)), group: "system", title: "Look at the network",
     description: 'Adapters and addresses (status), Wi-Fi with networks in range and saved ones, Tailscale devices, and questions: dns, ping, trace, port (is host:port open), public_ip. ensure_home says whether the homelab ("ssh home") can be reached and what is missing; network_change switches Wi-Fi for it.',
     schema: {
       action: z.enum(["status", "wifi", "tailscale", "dns", "ping", "trace", "port", "public_ip", "ensure_home"]).optional().describe("Default status."),

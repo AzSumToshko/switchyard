@@ -46,7 +46,7 @@ function ValueField({ label, input, onFilled }: { label: string; input: RefObjec
 /** Who may use a secret, and where: the same fields for a new one and one that is there. */
 interface Rules { description: string; agents: string[] | null; projects: string[] | null; hosts: string[]; ask: boolean }
 const limit = (values: string[] | undefined) => (values?.length ? values : null);
-const rulesOf = (from?: Partial<SecretMeta>): Rules => ({ description: from?.description ?? "", agents: limit(from?.agents), projects: limit(from?.projects), hosts: from?.hosts ?? [], ask: from?.ask ?? false });
+const rulesOf = (from?: Partial<SecretMeta>): Rules => ({ description: from?.description ?? "", agents: limit(from?.agents), projects: limit(from?.projects), hosts: from?.hosts ?? [], ask: from?.ask ?? true });
 const rulesReady = (rules: Rules) => rules.agents?.length !== 0 && rules.projects?.length !== 0;
 const rulesBody = (rules: Rules) => ({ description: rules.description.trim(), agents: rules.agents ?? [], projects: rules.projects ?? [], hosts: rules.hosts, ask: rules.ask });
 
@@ -57,7 +57,7 @@ function RulesFields({ rules, names, onChange }: { rules: Rules; names: NameList
       <label className="field"><span className="label">What it is for</span><input value={rules.description} maxLength={500} onChange={(event) => set({ description: event.target.value })} placeholder="Agents read this to know when to use it" /></label>
       <div className="field"><span className="label">Sites it may be used on</span>
         <TagInput values={rules.hosts} onChange={(hosts) => set({ hosts })} placeholder="example.com" label="Sites it may be used on" />
-        <span className="help">{rules.hosts.length ? "Only these get it. *.example.com stands for every part of a site. You are asked before a program gets it." : "With no site, it is not filled in on any page, but it may be sent in a request to any address."}</span></div>
+        <span className="help">{rules.hosts.length ? "Only these get it. *.example.com stands for every part of a site. You are asked before a program gets it." : "With no site, it is not filled in on any page, and you are asked before each request or program that gets it."}</span></div>
       <div className="dialog-grid">
         <LimitField label="Agents" all="Every agent" some="Only these agents" options={names.agents} value={rules.agents} onChange={(agents) => set({ agents })} />
         <LimitField label="Projects" all="Every project" some="Only these projects" options={names.projects} value={rules.projects} onChange={(projects) => set({ projects })} />
@@ -163,7 +163,7 @@ const listed = (values: string[]) => values.join(", ");
 function SecretRow({ secret, names, done }: { secret: Secret; names: NameLists; done: () => void }) {
   const now = useNow(60_000);
   const who = `${secret.agents.length ? `Only ${listed(secret.agents.map(names.agent))}` : "Every agent"}${secret.projects.length ? `, only in ${listed(secret.projects.map(names.project))}` : ""}`;
-  const where = secret.hosts.length ? `on ${listed(secret.hosts)}` : "in requests to any address, not on pages";
+  const where = secret.hosts.length ? `on ${listed(secret.hosts)}` : "in requests and programs you allow each time, not on pages";
   const used = secret.uses ? `Used ${secret.uses === 1 ? "once" : `${secret.uses} times`}${secret.lastUsedAt ? `, last ${formatAgo(secret.lastUsedAt, now)}` : ""}.` : "Not used yet.";
   return (
     <div className="set-row">

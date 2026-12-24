@@ -27,6 +27,22 @@ export interface ToolDef {
   risk?: Risk;
   /** For a tool whose actions differ in risk (reading a sheet, writing to it): the risk of one call. `risk` is then the highest. */
   riskFor?(args: Record<string, unknown>): Risk;
+  /**
+   * The user is asked before a call when no rule of theirs names the tool, whatever its risk: it
+   * starts programs as freely as a shell, or reaches the user's own browser or screen. A function
+   * decides per call (the desktop tools ask on the user's screen, not on an agent's own desktop).
+   */
+  asksFirst?: boolean | ((box: Toolbox, caller: Caller, args: Record<string, unknown>) => boolean);
+  /**
+   * It runs programs as a shell does, so when the user set the agent's own command tool (Bash, shell,
+   * Shell) to off or ask, this one is off or asks too.
+   */
+  shellLike?: boolean;
+  /**
+   * A call that only looks, but still reaches outside the computer or takes the focus: refused
+   * while the kill switch is on, which lets through only what looks at this computer.
+   */
+  reachesOut?: boolean | ((args: Record<string, unknown>) => boolean);
   /** The longest a call may take, in seconds; calls that wait say so here. */
   maxSeconds?: number;
   run(box: Toolbox, caller: Caller, args: any): Promise<ToolResult> | ToolResult;
@@ -58,3 +74,7 @@ export interface ToolArea {
 
 /** How risky a tool is, or, with the call's arguments, how risky that one call is. */
 export const riskOf = (tool: Pick<ToolDef, "risk" | "riskFor">, args?: Record<string, unknown>): Risk => (args && tool.riskFor ? tool.riskFor(args) : tool.risk ?? "act");
+
+/** Whether a call may run while the kill switch is on: it only looks, and only at this computer. */
+export const allowedWhileFrozen = (tool: Pick<ToolDef, "risk" | "riskFor" | "reachesOut">, args: Record<string, unknown> = {}): boolean =>
+  riskOf(tool, args) === "observe" && !(typeof tool.reachesOut === "function" ? tool.reachesOut(args) : tool.reachesOut);

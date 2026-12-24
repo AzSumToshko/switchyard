@@ -1,8 +1,10 @@
 // The small tools around the browser: an HTTP request that keeps its answer, a picture of the
 // screen or of one window, the clipboard, opening something for the user, telling the user
 // something, and asking the user a question and waiting for the answer.
+import { lookup } from "node:dns/promises";
 import { existsSync, statSync, writeFileSync } from "node:fs";
-import { extname, isAbsolute, join, resolve } from "node:path";
+import { isIP } from "node:net";
+import { dirname, extname, isAbsolute, join, resolve } from "node:path";
 import { guard, release } from "../procguard";
 import { captureScreen } from "../shots";
 import { prettyBody } from "./browser";
@@ -28,8 +30,90 @@ async function powershell(script: string, env: Record<string, string>, options: 
   return { ok: code === 0, out, err: err.trim() };
 }
 
-/** `clean` hides the values of secrets in the answer and in the file it is saved to. */
-export async function httpRequest(caller: Caller, args: { url: string; method?: string; headers?: Record<string, string>; body?: string; json?: unknown; timeout_seconds?: number; max_chars?: number; save_to?: string; follow_redirects?: boolean }, clean: (text: string) => string = (text) => text): Promise<ToolResult> {
+// ---- where an agent's request may go ----
+
+/** The ports Switchyard itself listens on here (the daemon): an agent's request is never sent to them. */
+const ownPorts = new Set<number>();
+export function guardOwnPort(port: number): void {
+  if (port > 0) ownPorts.add(port);
+}
+
+/** The most of a response's body that is read; the rest is left unread and said to be cut. */
+export const MAX_RESPONSE_BYTES = 20 * 1024 * 1024;
+const MAX_REDIRECTS = 10;
+
+/** What kind of place an IP address is, for the few kinds a request must not reach. */
+export function addressKind(address: string): "loopback" | "link-local" | "unspecified" | "other" {
+  let ip = address.replace(/^\[|\]$/g, "").toLowerCase().replace(/%.*$/, "");
+  // An IPv4 address written as IPv6 is the IPv4 address: ::ffff:127.0.0.1, or ::ffff:7f00:1 as URL writes it.
+  const hex = ip.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
+  if (hex) ip = [parseInt(hex[1]!, 16) >> 8, parseInt(hex[1]!, 16) & 255, parseInt(hex[2]!, 16) >> 8, parseInt(hex[2]!, 16) & 255].join(".");
+  ip = ip.replace(/^::ffff:(?=\d+\.\d+\.\d+\.\d+$)/, "");
+  const four = ip.match(/^(\d+)\.(\d+)\.\d+\.\d+$/);
+  if (four) {
+    const [a, b] = [Number(four[1]), Number(four[2])];
+    if (a === 127) return "loopback";
+    if (a === 0) return "unspecified";
+    return a === 169 && b === 254 ? "link-local" : "other";
+  }
+  if (ip === "::1") return "loopback";
+  if (ip === "::") return "unspecified";
+  return /^fe[89ab][0-9a-f]:/.test(ip) ? "link-local" : "other";
+}
+
+/**
+ * Refuses an address an agent's request must not reach: link-local addresses (where a cloud
+ * computer keeps its own credentials), Switchyard's own listener, and with `loopback: false` this
+ * computer at all. A name is looked up first, so one that points at such an address is refused too.
+ */
+export async function refuseNear(url: URL, options: { loopback?: boolean } = {}): Promise<void> {
+  const host = url.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  const port = Number(url.port || (url.protocol === "https:" ? 443 : 80));
+  let addresses: string[] = [];
+  if (isIP(host)) addresses = [host];
+  else if (host === "localhost" || host.endsWith(".localhost")) addresses = ["127.0.0.1"];
+  else {
+    try {
+      addresses = (await lookup(host, { all: true, verbatim: true })).map((found) => found.address);
+    } catch {
+      // A name that does not resolve reaches nothing; the request itself says so.
+    }
+  }
+  for (const address of addresses) {
+    const kind = addressKind(address);
+    if (kind === "link-local") throw new ToolError(`${url.host} is a link-local address (${address}). Requests there are refused: it is where a cloud computer keeps its own keys.`);
+    if (kind === "other") continue;
+    if (options.loopback === false) throw new ToolError(`${url.host} is this computer itself. A secret is not sent there: any program here could be the one listening.`);
+    if (ownPorts.has(port)) throw new ToolError(`${url.host} is Switchyard's own address. Agents use Switchyard through its tools, not with requests.`);
+  }
+}
+
+/** The body, read up to `MAX_RESPONSE_BYTES`. */
+async function readCapped(response: Response): Promise<{ bytes: Buffer; cut: boolean }> {
+  const reader = response.body?.getReader();
+  if (!reader) return { bytes: Buffer.alloc(0), cut: false };
+  const parts: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) return { bytes: Buffer.concat(parts), cut: false };
+    if (size + value.length > MAX_RESPONSE_BYTES) {
+      parts.push(value.subarray(0, MAX_RESPONSE_BYTES - size));
+      await reader.cancel().catch(() => {});
+      return { bytes: Buffer.concat(parts), cut: true };
+    }
+    parts.push(value);
+    size += value.length;
+  }
+}
+
+const CREDENTIALS = /^(authorization|proxy-authorization|cookie)$/i;
+
+/**
+ * `clean` hides the values of secrets in the answer and in the file it is saved to. With `loopback:
+ * false` (a request that carries a secret) nothing on this computer is reached.
+ */
+export async function httpRequest(caller: Caller, args: { url: string; method?: string; headers?: Record<string, string>; body?: string; json?: unknown; timeout_seconds?: number; max_chars?: number; save_to?: string; follow_redirects?: boolean }, clean: (text: string) => string = (text) => text, options: { loopback?: boolean } = {}): Promise<ToolResult> {
   let url: URL;
   try {
     url = new URL(/^[a-z]+:\/\//i.test(args.url) ? args.url : `http://${args.url}`);
@@ -37,18 +121,41 @@ export async function httpRequest(caller: Caller, args: { url: string; method?: 
     throw new ToolError(`"${args.url}" is not an address.`);
   }
   if (!/^https?:$/.test(url.protocol)) throw new ToolError("Only http and https addresses can be requested.");
-  const method = (args.method ?? (args.body !== undefined || args.json !== undefined ? "POST" : "GET")).toUpperCase();
-  const headers: Record<string, string> = { ...(args.json !== undefined ? { "content-type": "application/json" } : {}), ...args.headers };
-  const body = args.json !== undefined ? JSON.stringify(args.json) : args.body;
+  let method = (args.method ?? (args.body !== undefined || args.json !== undefined ? "POST" : "GET")).toUpperCase();
+  let headers: Record<string, string> = { ...(args.json !== undefined ? { "content-type": "application/json" } : {}), ...args.headers };
+  let body = args.json !== undefined ? JSON.stringify(args.json) : args.body;
   const started = Date.now();
+  const signal = AbortSignal.timeout(Math.min(Math.max(args.timeout_seconds ?? 30, 1), 300) * 1000);
   let response: Response;
-  try {
-    response = await fetch(url, { method, headers, body: method === "GET" || method === "HEAD" ? undefined : body, redirect: args.follow_redirects === false ? "manual" : "follow", signal: AbortSignal.timeout(Math.min(Math.max(args.timeout_seconds ?? 30, 1), 300) * 1000) });
-  } catch (err) {
-    const message = String((err as Error).message ?? err);
-    throw new ToolError(`${method} ${url.href} got no answer: ${/refused|ECONNREFUSED|Unable to connect/i.test(message) ? "nothing is listening there (is the server running? serve_start starts one)" : /timed? ?out|abort/i.test(message) ? "it timed out" : message}.`);
+  let redirected = false;
+  // Redirects are followed here, one at a time, so every address on the way is checked like the first.
+  for (let hop = 0; ; hop++) {
+    await refuseNear(url, options);
+    try {
+      response = await fetch(url, { method, headers, body: method === "GET" || method === "HEAD" ? undefined : body, redirect: "manual", signal });
+    } catch (err) {
+      const message = String((err as Error).message ?? err);
+      throw new ToolError(`${method} ${url.href} got no answer: ${/refused|ECONNREFUSED|Unable to connect/i.test(message) ? "nothing is listening there (is the server running? serve_start starts one)" : /timed? ?out|abort/i.test(message) ? "it timed out" : message}.`);
+    }
+    const location = response.headers.get("location");
+    if (args.follow_redirects === false || ![301, 302, 303, 307, 308].includes(response.status) || !location || !URL.canParse(location, url.href)) break;
+    if (hop >= MAX_REDIRECTS) throw new ToolError(`${method} ${args.url} was sent on more than ${MAX_REDIRECTS} times. Nothing more was followed.`);
+    const next = new URL(location, url);
+    if (!/^https?:$/.test(next.protocol)) break;
+    await response.body?.cancel().catch(() => {});
+    // As browsers do: 303, and 301 or 302 after a POST, become a GET without the body.
+    if (response.status === 303 || ((response.status === 301 || response.status === 302) && method === "POST")) {
+      method = "GET";
+      body = undefined;
+      headers = Object.fromEntries(Object.entries(headers).filter(([name]) => !/^content-type$/i.test(name)));
+    }
+    // What signs the request in is not handed to another site.
+    if (next.origin !== url.origin) headers = Object.fromEntries(Object.entries(headers).filter(([name]) => !CREDENTIALS.test(name)));
+    url = next;
+    redirected = true;
   }
-  let bytes: Buffer = Buffer.from(await response.arrayBuffer());
+  const read = await readCapped(response);
+  let bytes: Buffer = read.bytes;
   const ms = Date.now() - started;
   const type = response.headers.get("content-type") ?? "";
   const textual = /json|text|xml|javascript|html|csv|urlencoded|yaml|svg/i.test(type) || (!type && !bytes.subarray(0, 512).includes(0));
@@ -61,7 +168,7 @@ export async function httpRequest(caller: Caller, args: { url: string; method?: 
   writeFileSync(path, bytes);
   const copy = saveCopy(caller, path, args.save_to);
   const shownHeaders = ["content-type", "content-length", "location", "set-cookie", "cache-control", "www-authenticate", "retry-after", "x-request-id"].flatMap((name) => (response.headers.get(name) ? [`${name}: ${clean(String(response.headers.get(name))).slice(0, 200)}`] : []));
-  const head = `${response.status} ${response.statusText || ""}`.trim() + ` for ${method} ${clean(response.url || url.href)} in ${ms}ms, ${kb(bytes.length)}${response.redirected ? " (after a redirect)" : ""}`;
+  const head = `${response.status} ${response.statusText || ""}`.trim() + ` for ${method} ${clean(url.href)} in ${ms}ms, ${kb(bytes.length)}${read.cut ? ` (cut at ${kb(MAX_RESPONSE_BYTES)}; the rest was not read)` : ""}${redirected ? " (after a redirect)" : ""}`;
   const max = Math.min(Math.max(args.max_chars ?? 4000, 200), 40_000);
   const shown = !bytes.length ? "(no body)" : textual ? prettyBody(bytes.toString("utf8"), type, max) : `(a ${kb(bytes.length)} ${type || "binary"} body; not shown)`;
   return { text: [head, ...shownHeaders, "", shown, "", `All of it: ${path}`, copy ? `Copy: ${copy}` : ""].filter((part, index) => part !== "" || index === shownHeaders.length + 1 || index === shownHeaders.length + 3).join("\n"), isError: false };
@@ -131,6 +238,21 @@ export async function clipboard(args: { action: "read" | "write"; text?: string 
   return { text: text.length > 20_000 ? `${text.slice(0, 20_000)}\n… cut at 20000 of ${text.length} characters.` : text };
 }
 
+/**
+ * The editor's program for its command-line shim: VS Code keeps code.cmd in bin\ beside Code.exe's
+ * folder, Cursor deeper, in resources\app\bin\. Undefined when there is none, so no shell is needed.
+ */
+export function editorProgram(shim: string, label: "VS Code" | "Cursor"): string | undefined {
+  const names = label === "VS Code" ? ["Code.exe", "Code - Insiders.exe"] : ["Cursor.exe"];
+  let folder = dirname(shim);
+  for (let up = 0; up < 4; up++) {
+    folder = dirname(folder);
+    const found = names.map((name) => join(folder, name)).find((path) => existsSync(path));
+    if (found) return found;
+  }
+  return undefined;
+}
+
 /** Opens a web address in the user's browser, or a file of the caller's project in the user's editor. */
 export async function openForUser(
   caller: Caller, args: { target: string; line?: number; changes?: boolean; with?: "default" | "editor" | "browser" | "folder" },
@@ -182,8 +304,11 @@ export async function openForUser(
     }
     for (const [name, label] of [["code", "VS Code"], ["cursor", "Cursor"]] as const) {
       const found = Bun.which(name);
-      if (!found) continue;
-      start(process.platform === "win32" ? ["cmd", "/d", "/c", found, "-g", where] : [found, "-g", where]);
+      // On Windows these are .cmd files, which only cmd.exe runs, and cmd.exe would read & or | in a
+      // file's name as a command. The editor's own program beside it takes the same arguments.
+      const program = found && /\.(cmd|bat)$/i.test(found) ? editorProgram(found, label) : found;
+      if (!program) continue;
+      start([program, "-g", where]);
       return { text: `Opened ${where} in ${label}.` };
     }
     if (args.with === "editor") throw new ToolError("No editor was found on this computer's PATH (zed, code or cursor).");

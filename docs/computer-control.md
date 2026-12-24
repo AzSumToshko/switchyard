@@ -24,8 +24,18 @@ itself in `docs/tools-<area>.md`.
   and says so with a bubble under its drawn cursor ("Waiting for you to move away…"); it goes on
   by itself when the user leaves. The user can have two screens (laptop 1536×864 primary, monitor
   1920×1080 to its right); coordinates are virtual-screen coordinates.
-- **Every tool is on by default.** The tool-permissions panel lets the user turn any tool off, or
-  set it to ask first, globally, per agent (claude, codex, cursor, custom models) and per project.
+- **Safe defaults** (decided for 1.0, replacing "every tool on"). Tools that only look, or act in the
+  agent's own space (its browser, its own desktop), are on. Tools that change the computer, reach
+  outside or use a secret (`system`, `outward`) ask first. So do the tools that run programs as a
+  shell does (`term_open`, `proc_start`, `serve_start`, `wsl_run`, `app_launch`, `open_for_user`),
+  working in the user's own browser (`browser_attach`), sending mail, and clicking or typing on the
+  user's own screen (the shared desktop). When the user sets the agent's own command tool (Bash,
+  `shell`, `Shell`) to off or ask, the shell-like tools are off or ask too. A rule the user saved
+  always wins over a default. The tool-permissions panel lets the user change any of it, globally,
+  per agent (claude, codex, cursor, custom models) and per project.
+- **The user's "own desktop" setting binds.** When `[desktop] mode = "own"` (or the user chose it
+  for an agent in the app), `desktop_mode "shared"` is refused: only the user puts an agent on
+  their screen.
 - **Backend on the `computer-control` branch** (off `main`); **the panels are built in the React
   interface on the `ade` branch**, after the backend exists.
 
@@ -38,7 +48,9 @@ itself in `docs/tools-<area>.md`.
 - Every tool sets `risk`: `observe` (only looks), `act` (does something in its own space or on
   screen), `system` (changes the computer), `outward` (reaches people or services outside, or uses
   a secret). The central gate (`Toolbox.call` in `src/toolbox/service.ts`) refuses everything but
-  `observe` while the kill switch is on, and asks the policy for the rest.
+  `observe` while the kill switch is on, and asks the policy for the rest. A tool that only looks
+  but still sends a request out or takes the focus sets `reachesOut`, and waits while the kill
+  switch is on too. `asksFirst` and `shellLike` set its default (see above).
 - Services that live as long as the daemon: `box.service(name, make)`. Clean-up when a task ends:
   `box.onTaskEnd((key, taskId) => …)` (`key` is the caller key, `task-<id>`); at shutdown
   `box.onShutdown`; on the kill switch `box.onFreeze((frozen) => …)`: stop moving, typing and
@@ -47,7 +59,10 @@ itself in `docs/tools-<area>.md`.
   into `GET /tools/view` under `areas.<name>`.
 - A caller (`Caller` in `outputs.ts`) is a task (`task-<id>`) or an outside session
   (`session-<id>`). What one caller starts belongs to it: other callers cannot see or touch it, and
-  it ends with the task.
+  it ends with the task. An outside session's tools server sends a secret of its own (`proof`) with
+  every call; the first to use a session's name keeps it, and another program naming itself the
+  same gets a key beside it (`Toolbox.bind`). The lists of every caller's browsers, servers and
+  terminals (`/tools/view`, `/tools/frame`, stopping one) are for the app only.
 - Files a tool makes go to `outputPath(caller, …)` (`~/.switchyard/tools/<caller>/`); a copy into
   the caller's project only with `save_to` through `saveCopy`. Pictures for a task's report go
   through the toolbox's attach (see `screenCapture` in `misc.ts`).

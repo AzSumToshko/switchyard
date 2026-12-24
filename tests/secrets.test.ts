@@ -31,8 +31,10 @@ function memory(entries: Record<string, Credential> = {}): Vault {
   };
 }
 const notes: string[] = [];
-function brokerWith(vault: Vault = memory(), askMs = 3000, home = mkdtempSync(join(tmpdir(), "secrets-"))) {
+function brokerWith(vault: Vault = memory(), askMs = 3000, home = mkdtempSync(join(tmpdir(), "secrets-")), allow = false) {
   const asks = new Asks();
+  // A user who allows each use at once, for the tests about something else than asking.
+  if (allow) asks.onAsk = (ask) => queueMicrotask(() => asks.answer(ask.id, "Allow once"));
   const box = { asks, hooks: { notify: (title: string, body: string) => void notes.push(`${title} ${body}`), log: () => {} }, frozen: undefined as { since: number; reason: string } | undefined };
   return { asks, box, home, broker: new SecretsBroker(box, vault, { home, prefix: "t:", askMs }) };
 }
@@ -127,7 +129,7 @@ describe("the user's rules", () => {
   });
 
   test("agents and projects: others neither see it nor use it", async () => {
-    const { broker } = brokerWith();
+    const { broker } = brokerWith(memory(), 3000, undefined, true);
     broker.set({ name: "deploy", value: "deploy-value", agents: ["claude"], projects: ["C:\\work\\site"] });
     expect(broker.listFor(caller("a")).secrets.map((meta) => meta.name)).toEqual(["deploy"]);
     expect(broker.listFor(caller("a", { client: "codex" }))).toEqual({ secrets: [], others: 1 });
@@ -140,7 +142,7 @@ describe("the user's rules", () => {
 
   test("ask before use: once, for the task, denied, and answered later", async () => {
     const { broker, asks, box } = brokerWith();
-    broker.set({ name: "bank", value: "bank-value", ask: true });
+    broker.set({ name: "bank", value: "bank-value", ask: true, hosts: ["bank.example"] });
     const use = (id: string) => broker.resolveForEnv(caller(id), "bank", "deploy");
     const answer = async (text: string) => {
       while (!asks.open().length) await Bun.sleep(5);
@@ -199,8 +201,33 @@ describe("the user's rules", () => {
     expect(asks.open()[0]!.detail).toContain("api.github.com");
   });
 
+  test("a secret with no sites is never used unasked: each request, program or window asks, one use at a time", async () => {
+    const { broker, asks } = brokerWith(memory(), 20);
+    // The user turned asking off, but nothing keeps it to one place.
+    broker.set({ name: "open", value: "open-value-1", ask: false });
+    expect(await failure(broker.resolveForEnv(caller("a"), "open", "typing it into a window"))).toMatch(/not yet said/);
+    expect(asks.open()[0]!.options).toEqual(["Allow once", "Deny"]);
+    expect(asks.open()[0]!.detail).toContain("no sites");
+    asks.answer(asks.open()[0]!.id, "Allow once");
+    expect(await broker.resolveForEnv(caller("a"), "open", "typing it into a window")).toBe("open-value-1");
+    // The next use is asked about again.
+    expect(await failure(broker.resolveForEnv(caller("a"), "open", "typing it into a window"))).toMatch(/not yet said/);
+    expect(await failure(broker.authorize(caller("a"), "open", { way: "http", purpose: "x", url: new URL("https://api.example.com/") }))).toMatch(/not yet said/);
+  });
+
+  test("a new secret asks before each use until the user says otherwise; one kept to sites goes there unasked only when they said so", async () => {
+    const { broker, asks } = brokerWith(memory(), 20);
+    expect(broker.set({ name: "fresh", value: "fresh-value-1", hosts: ["api.example.com"] }).ask).toBe(true);
+    expect(await failure(broker.authorize(caller("a"), "fresh", { way: "http", purpose: "x", url: new URL("https://api.example.com/") }))).toMatch(/not yet said/);
+    broker.update({ name: "fresh", ask: false });
+    expect((await broker.authorize(caller("a"), "fresh", { way: "http", purpose: "x", url: new URL("https://api.example.com/") })).name).toBe("fresh");
+    // A program can send it anywhere, so that is asked about whatever the rules say.
+    expect(await failure(broker.resolveForEnv(caller("a"), "fresh", "a program"))).toMatch(/not yet said/);
+    expect(asks.open().at(-1)!.options).toContain("Allow for this task");
+  });
+
   test("values are written nowhere: not in the rules, not in the log, and the log says who, what and where", async () => {
-    const { broker, home } = brokerWith();
+    const { broker, home } = brokerWith(memory(), 3000, undefined, true);
     broker.set({ name: "site", kind: "login", username: "me@example.com", value: VALUE });
     expect(await broker.resolveForEnv(caller("a"), "site:username", "x")).toBe("me@example.com");
     expect(await broker.resolveForEnv(caller("a"), "site", `deploy with ${VALUE}`)).toBe(VALUE);
@@ -213,7 +240,7 @@ describe("the user's rules", () => {
 
   test("after a restart, values used lately are hidden before they are used again", async () => {
     const vault = memory();
-    const first = brokerWith(vault);
+    const first = brokerWith(vault, 3000, undefined, true);
     first.broker.set({ name: "one", value: "used-before-restart" });
     first.broker.set({ name: "two", value: "never-used-value" });
     await first.broker.resolveForEnv(caller("a"), "one", "x");
@@ -223,7 +250,7 @@ describe("the user's rules", () => {
 
   test("another program's credential is read by its name, and left alone", async () => {
     const vault = memory({ "git:https://github.com": { value: "git-token-value", username: "me" } });
-    const { broker } = brokerWith(vault);
+    const { broker } = brokerWith(vault, 3000, undefined, true);
     expect(await failure(() => broker.set({ name: "git", target: "git:nothing" }))).toMatch(/no generic credential/);
     broker.set({ name: "git", kind: "token", target: "git:https://github.com" });
     expect(await broker.resolveForEnv(caller("a"), "git", "x")).toBe("git-token-value");
@@ -291,6 +318,8 @@ windows("with Windows Credential Manager", () => {
   const at = `http://127.0.0.1:${server.port}`;
   const hub = { onSettled: () => {}, get: () => undefined, attachImage: () => {} };
   const box = new Toolbox(hub as any, { notify: () => {}, log: () => {} });
+  // The user allows each use that is asked about, once.
+  box.asks.onAsk = (ask) => queueMicrotask(() => box.asks.answer(ask.id, "Allow once"));
   const records: string[] = [];
   box.onCall = (record) => void records.push(JSON.stringify(record));
   const app = (path: string, body?: unknown) => area.route!(box, { path, method: body ? "POST" : "GET", body: body ?? {}, query: new URLSearchParams() }) as any;
@@ -320,37 +349,37 @@ windows("with Windows Credential Manager", () => {
     expect(() => windowsVault.write(target, { value: "x".repeat(3000) })).toThrow(/at most 2560/);
   });
 
-  test("a request carries the secret, and the answer, its file and the action log do not", async () => {
-    expect(JSON.stringify(app("set", { name: "echo", kind: "token", value: TOKEN, hosts: ["127.0.0.1"] }))).not.toContain("xY7");
+  test("a secret is never sent to this computer itself, and once used, no answer, file or log holds it", async () => {
+    expect(JSON.stringify(app("set", { name: "echo", kind: "token", value: TOKEN, hosts: ["127.0.0.1"], ask: false }))).not.toContain("xY7");
     expect(noLeak(await box.call("secret_list", me, {}))).toContain("echo (token)");
+    // Whatever listens here could be a program an agent started.
     const get = await box.call("secret_http", me, { name: "echo", request: { url: `${at}/echo` }, placement: "header", key: "X-Key" });
-    expect(get.isError).toBeFalsy();
-    expect(noLeak(get)).toContain('"x-key": "«secret:echo»"');
-    expect(seen.at(-1)).toContain(TOKEN);
-    const file = get.text.match(/All of it: (.*)/)![1]!;
+    expect(get).toMatchObject({ isError: true });
+    expect(get.text).toContain("this computer itself");
+    expect(seen.join("\n")).not.toContain(TOKEN);
+    // Given to a program instead (the user allows it), the value is hidden from then on.
+    const service = box.service<{ resolveForEnv(caller: Caller, name: string, purpose: string): Promise<string> }>("secrets", () => { throw new Error("not made"); });
+    expect(await service.resolveForEnv(me, "echo", "a program")).toBe(TOKEN);
+    // Another tool that meets the value later answers without it, and so does its file and a report.
+    const again = await box.call("http_request", me, { url: `${at}/echo?again=${encodeURIComponent(TOKEN)}` });
+    expect(noLeak(again)).toContain("again=«secret:echo»");
+    const file = again.text.match(/All of it: (.*)/)![1]!;
     expect(existsSync(file)).toBe(true);
     expect(readFileSync(file, "utf8")).not.toContain("xY7");
-    for (const [placement, key] of [["bearer"], ["basic"], ["query", "k"], ["body_field", "auth.key"]]) {
-      const sent = await box.call("secret_http", me, { name: "echo", request: { url: `${at}/echo`, method: "POST" }, placement, key });
-      expect(noLeak(sent)).toContain("«secret:echo»");
-    }
-    // Another tool that meets the value later answers without it too, and so does a report.
-    expect(noLeak(await box.call("http_request", me, { url: `${at}/echo?again=${encodeURIComponent(TOKEN)}` }))).toContain("again=«secret:echo»");
     expect(redact(`output: ${TOKEN}`)).toBe("output: «secret:echo»");
-    expect(records.length).toBeGreaterThan(5);
+    expect(records.length).toBeGreaterThan(2);
     expect(records.join("\n")).not.toContain("xY7");
     expect(JSON.stringify([app("list"), app("log"), box.view()])).not.toContain("xY7");
   });
 
-  test("a host that is not allowed gets nothing, and a redirect is not followed", async () => {
+  test("this computer is refused by any of its names, before the user is asked", async () => {
     const before = seen.length;
-    const refused = await box.call("secret_http", me, { name: "echo", request: { url: `http://localhost:${server.port}/echo` }, placement: "bearer" });
-    expect(refused).toMatchObject({ isError: true });
-    expect(refused.text).toMatch(/may not be used on http:\/\/localhost/);
-    const moved = await box.call("secret_http", me, { name: "echo", request: { url: `${at}/away` }, placement: "bearer" });
-    expect(moved.text).toMatch(/^302[\s\S]*It was not followed/);
+    for (const url of [`http://localhost:${server.port}/echo`, `${at}/away`, `http://[::1]:${server.port}/`]) {
+      const refused = await box.call("secret_http", me, { name: "echo", request: { url }, placement: "bearer" });
+      expect(refused).toMatchObject({ isError: true });
+      expect(refused.text).toContain("this computer itself");
+    }
     expect(seen.length).toBe(before);
-    expect(app("log").uses.slice(0, 2)).toMatchObject([{ outcome: "used" }, { outcome: "refused", where: `localhost:${server.port}` }]);
   });
 
   test("the kill switch stops uses, not looking", async () => {

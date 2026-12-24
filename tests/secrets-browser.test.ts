@@ -48,7 +48,7 @@ run("secret_fill", () => {
   });
 
   test("signs in without the value in any answer, and only on the secret's sites", async () => {
-    app("set", { name: "demo", kind: "login", username: "me@example.com", value: PASSWORD, hosts: [`127.0.0.1:${server.port}`] });
+    app("set", { name: "demo", kind: "login", username: "me@example.com", value: PASSWORD, hosts: [`127.0.0.1:${server.port}`], ask: false });
     app("set", { name: "nosite", value: "value-without-a-site" });
     expect((await call("browser_open", { url: `http://127.0.0.1:${server.port}/` })).text).toContain("Sign in");
     const user = await call("secret_fill", { name: "demo", field: "username", target: "Email" });

@@ -1,7 +1,11 @@
 // The toolbox as the daemon holds it: the browser, the servers agents start, the questions they
 // ask the user, and the small tools. Everything an agent's call needs lives here, in the daemon,
 // so it survives the MCP process that carried the call.
+import { createHash } from "node:crypto";
+import { join } from "node:path";
+import { HOME } from "../config";
 import type { Hub } from "../hub";
+import { readJson, writeJson } from "../store";
 import { MemoryError } from "../memory";
 import type { MemoryAgent } from "../memoryagent";
 import type { Wait } from "../waits";
@@ -11,7 +15,7 @@ import { Asks, clipboard, httpRequest, openForUser, screenCapture, type Ask } fr
 import { PathError, ToolError, pruneOutputs, safeKey, type Caller, type ToolResult } from "./outputs";
 import { ServeService, freePort, type Served } from "./serve";
 import { AREAS } from "./areas";
-import { riskOf, type AreaRequest, type ToolDef } from "./tooldef";
+import { allowedWhileFrozen, riskOf, type AreaRequest, type ToolDef } from "./tooldef";
 import { toolByName } from "./tools";
 
 export interface ToolboxHooks {
@@ -48,12 +52,22 @@ export interface ToolCallRecord {
 /** What the caller's MCP process says about itself, when it is not a worker with a token of its own. */
 export interface CallerClaim {
   id?: string;
+  /**
+   * A secret the tools server made up when it started and sends with every call. The first server
+   * to use a name keeps it: another one naming itself the same gets a key of its own, so it can
+   * never reach the first one's browser, terminals or servers.
+   */
+  proof?: string;
   cwd?: string;
   client?: string;
   roots?: string[];
 }
 
 const FINISHED = new Set(["done", "failed", "cancelled", "interrupted"]);
+/** Which tools server proved each session name, as a hash of its proof: kept over a restart, when the daemon reopens their browsers. */
+const PROOFS_PATH = join(HOME, "tool-callers.json");
+const PROOF_DAYS = 30;
+const MAX_PROOFS = 5000;
 
 export class Toolbox {
   readonly browser: BrowserService;
@@ -72,6 +86,7 @@ export class Toolbox {
   private stoppers: Array<() => void> = [];
   private waiters: Array<(taskId: string) => Wait[]> = [];
   private freezers: Array<(frozen: boolean, reason: string) => void> = [];
+  private proofs: Map<string, { hash: string; at: number }> | undefined;
   /** Set by the kill switch: nothing but looking is allowed until the user lets agents go on. */
   frozen: { since: number; reason: string } | undefined;
 
@@ -182,8 +197,8 @@ export class Toolbox {
 
   /**
    * Who is calling. A worker is known by its token, which names its task: nothing it says can make
-   * it someone else. Any other caller holds the daemon's own token and names itself; its key is
-   * what keeps its browser apart from the others'.
+   * it someone else. Any other caller holds the daemon's own token and names itself, proven by its
+   * tools server's secret (see bind); its key is what keeps its browser apart from the others'.
    */
   caller(who: "full" | { scope: string }, claim: CallerClaim = {}): Caller {
     if (who !== "full") {
@@ -191,11 +206,39 @@ export class Toolbox {
       const roots = [task?.cwd, task?.worktree?.path, task?.worktree?.repo, task?.projectRoot].filter((folder): folder is string => Boolean(folder));
       return { key: `task-${who.scope}`, label: task?.title ?? `Task ${who.scope}`, taskId: who.scope, cwd: task?.cwd, roots: [...new Set(roots)], client: task?.agent };
     }
-    const id = safeKey(String(claim.id ?? "").trim() || "shared");
+    const id = this.bind(safeKey(String(claim.id ?? "").trim() || "shared"), claim.proof);
     const cwd = typeof claim.cwd === "string" && claim.cwd ? claim.cwd : undefined;
     const roots = [...new Set([...(Array.isArray(claim.roots) ? claim.roots.filter((root) => typeof root === "string") : []), ...(cwd ? [cwd] : [])])];
     const where = cwd ? cwd.split(/[\\/]/).filter(Boolean).at(-1) : undefined;
     return { key: `session-${id}`, label: `${claim.client || "An agent"}${where ? ` in ${where}` : ""}`, cwd, roots, client: claim.client };
+  }
+
+  /**
+   * The name a caller's key is made from. The first tools server to prove a name keeps it; another
+   * that names itself the same, with another proof or none, gets a name beside it. So a caller that
+   * read another session's name from a log or a file still cannot act on that session's things.
+   */
+  private bind(id: string, proof: unknown): string {
+    if (!this.proofs) {
+      const saved = readJson<Record<string, { hash?: string; at?: number }>>(PROOFS_PATH, {}, () => {});
+      const fresh = Date.now() - PROOF_DAYS * 86_400_000;
+      this.proofs = new Map(Object.entries(saved).filter(([, one]) => typeof one?.hash === "string" && Number(one.at) > fresh).map(([name, one]) => [name, { hash: one.hash!, at: Number(one.at) }]));
+    }
+    if (typeof proof !== "string" || proof.length < 16) return this.proofs.has(id) ? `${id}-unproven` : id;
+    const hash = createHash("sha256").update(proof).digest("hex");
+    const bound = this.proofs.get(id);
+    if (bound && bound.hash !== hash) return `${id}-${hash.slice(0, 8)}`;
+    // Written down once a day per name at most, so every call does not write a file.
+    if (!bound || Date.now() - bound.at > 86_400_000) {
+      this.proofs.set(id, { hash, at: Date.now() });
+      if (this.proofs.size > MAX_PROOFS) this.proofs.delete(this.proofs.keys().next().value!);
+      try {
+        writeJson(PROOFS_PATH, Object.fromEntries(this.proofs), { mode: 0o600 });
+      } catch (err) {
+        this.hooks.log(`the tools' callers could not be saved: ${(err as Error).message}`);
+      }
+    }
+    return id;
   }
 
   /** Runs one tool for a caller. Mistakes the caller can fix come back as an answer marked as an error. */
@@ -203,8 +246,9 @@ export class Toolbox {
     const tool = toolByName(name);
     if (!tool) return { text: `There is no tool "${name}".`, isError: true };
     args = args ?? {};
-    if (this.frozen && riskOf(tool, args) !== "observe") {
-      return { text: `The user stopped all agents (${this.frozen.reason}). Only tools that look are allowed until they let you go on; ask_user can ask them.`, isError: true };
+    // Looking at a page or a window elsewhere still sends a request out or takes the focus: only what looks at this computer goes on.
+    if (this.frozen && !allowedWhileFrozen(tool, args)) {
+      return { text: `The user stopped all agents (${this.frozen.reason}). Only tools that look at this computer are allowed until they let you go on; ask_user can ask them.`, isError: true };
     }
     const gate = await this.gate(tool, caller, args).catch((err) => ({ allow: false as const, reason: `The tool permissions could not be read: ${(err as Error).message}` }));
     if (!gate.allow) return { text: gate.reason, isError: true };

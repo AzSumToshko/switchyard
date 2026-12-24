@@ -16,9 +16,13 @@ const nth = () => z.number().int().min(1).optional().describe("Which of several 
 const tab = () => z.string().optional().describe("A tab id from browser_tabs. Default: the tab you are in.");
 const saveTo = () => z.string().optional().describe("Also save a copy at this path inside your project (relative to your working folder, or absolute).");
 
+// Risks, which set what asks first (src/policygate.ts): opening or checking a page sends a request
+// out, so it is not "observe"; an HTTP request reaches outside; a picture of one window brings it to
+// the front; the clipboard may hold a password the user just copied, so reading it is "outward".
+// serve_start and open_for_user start programs as a shell would, so they ask until the user allows them.
 const BASE_TOOLS: ToolDef[] = [
   {
-    name: "browser_open", risk: "observe", group: "browser", title: "Open a page",
+    name: "browser_open", risk: "act", group: "browser", title: "Open a page",
     description: "Open an address in your own browser and get a compact snapshot of the page: its controls with refs, headings and text. Your browser is yours alone: other agents cannot see or touch your tabs, cookies or storage. " +
       "Takes a web address, localhost:3000, or a file in your project. Also goes back, forward or reloads. Console errors and failed requests are reported with every answer.",
     schema: {
@@ -35,7 +39,7 @@ const BASE_TOOLS: ToolDef[] = [
     maxSeconds: 130, run: (box, caller, args) => box.browser.open(caller, args),
   },
   {
-    name: "browser_check", risk: "observe", group: "browser", title: "Check a page in one call",
+    name: "browser_check", risk: "act", group: "browser", title: "Check a page in one call",
     description: "Open a page (or take the one you are on), wait until it is quiet, and report how it is doing: a screenshot you can see, console errors, failed requests, load time, and a compact snapshot. " +
       "Use it to verify a page after a change instead of separate open, screenshot, console and network calls. Optionally in several window sizes and with an accessibility check.",
     schema: {
@@ -297,7 +301,7 @@ const BASE_TOOLS: ToolDef[] = [
     maxSeconds: 90, run: (box, caller, args) => box.browser.record(caller, args),
   },
   {
-    name: "browser_attach", risk: "outward", group: "browser", title: "Work in the user's own browser",
+    name: "browser_attach", risk: "outward", asksFirst: true, group: "browser", title: "Work in the user's own browser",
     description: "Work in the user's own Edge or Chrome, signed in as they are, instead of your private browser. Only for tasks that need their sign-ins; anything else belongs in your private browser. " +
       "You get tabs you open yourself (in a tab group with your name) and tabs the user shares with you, never others. The other browser_* tools then act there until browser_detach. The user connects their browser once; if it is not connected you are told what they have to do.",
     schema: {
@@ -354,7 +358,7 @@ const BASE_TOOLS: ToolDef[] = [
   },
 
   {
-    name: "serve_start", group: "toolbox", title: "Start a dev server",
+    name: "serve_start", shellLike: true, asksFirst: true, group: "toolbox", title: "Start a dev server",
     description: "Start a dev server or any long-running command on a port that is free, and wait until it answers. The port is given to the command as the PORT variable and wherever you write {port}. " +
       "You get its address and first output; it keeps running after this call. It is stopped when your Switchyard task ends, or with serve_stop. Use this instead of picking a port and running the server in the background yourself.",
     schema: {
@@ -394,7 +398,7 @@ const BASE_TOOLS: ToolDef[] = [
     run: async (box, _caller, args) => ({ text: String(await box.port(args.preferred)) }),
   },
   {
-    name: "http_request", group: "toolbox", title: "Make an HTTP request",
+    name: "http_request", risk: "outward", group: "toolbox", title: "Make an HTTP request",
     description: "Call an HTTP API: method, headers, body. You get the status, the main headers and the body, JSON indented and cut to a budget; the whole response is saved to a file in your folder. Use it to test an endpoint without writing a curl command.",
     schema: {
       url: z.string(),
@@ -410,7 +414,7 @@ const BASE_TOOLS: ToolDef[] = [
     maxSeconds: 320, run: (box, caller, args) => box.http(caller, args),
   },
   {
-    name: "screen_capture", risk: "observe", group: "toolbox", title: "Screenshot the desktop or a window",
+    name: "screen_capture", risk: "act", riskFor: (args) => (args.window ? "act" : "observe"), group: "toolbox", title: "Screenshot the desktop or a window",
     description: "A picture of the user's screen, or of one application window by (part of) its title. For desktop apps, installers, terminals: anything that is not a web page. Works only while the user is signed in and the screen is unlocked.",
     schema: {
       window: z.string().optional().describe("Part of the window's title. Omit for the whole screen."),
@@ -441,13 +445,13 @@ const BASE_TOOLS: ToolDef[] = [
     maxSeconds: 900, run: (box, caller, args) => box.ask(caller, args),
   },
   {
-    name: "clipboard", group: "toolbox", title: "Read or write the clipboard",
+    name: "clipboard", risk: "outward", riskFor: (args) => (args.action === "write" ? "act" : "outward"), group: "toolbox", title: "Read or write the clipboard",
     description: "Read the text on the user's clipboard, or put text there for them to paste (a command, a link, a snippet).",
     schema: { action: z.enum(["read", "write"]), text: z.string().optional() },
     run: (box, _caller, args) => box.clip(args),
   },
   {
-    name: "open_for_user", group: "toolbox", title: "Open something for the user",
+    name: "open_for_user", shellLike: true, asksFirst: true, group: "toolbox", title: "Open something for the user",
     description: "Open a web address in the user's own browser, or a file in their editor (at a line), or a folder in the file manager, so they can look at it themselves. This is their screen, not your browser: to look at a page yourself use browser_open.",
     schema: {
       target: z.string().describe("An http(s) address, or a file or folder path."),

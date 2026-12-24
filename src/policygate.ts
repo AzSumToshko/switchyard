@@ -21,11 +21,25 @@ import { projectRoot } from "./roots";
 import { readJson, writeJson } from "./store";
 import { ToolError, safeKey, type Caller } from "./toolbox/outputs";
 import type { CallerClaim, Toolbox } from "./toolbox/service";
-import { riskOf, type Risk, type ToolDef } from "./toolbox/tooldef";
+import { allowedWhileFrozen, riskOf, type Risk, type ToolDef } from "./toolbox/tooldef";
 import { TOOLS, toolByName } from "./toolbox/tools";
 import type { Task } from "./types";
 
 export type Verdict = { allow: true } | { allow: false; reason: string };
+
+/**
+ * A capability's value and where it comes from: a rule of the user's, the server being off, the
+ * default for a tool nobody set (`default`), or the agent's own command tool being off or ask (`shell`).
+ */
+export interface Resolved {
+  value: PolicyValue;
+  reason: string;
+  by?: "server" | "rule" | "default" | "shell";
+  rule?: { capability: string; scope: object };
+}
+
+/** The tool each program runs commands with: what the shell-like toolbox tools follow. */
+const SHELLS: Record<Harness, string> = { claude: "Bash", codex: "shell", cursor: "Shell" };
 
 /**
  * How long a call waits for the user before it is told to come again. The tools server gives a call
@@ -131,14 +145,27 @@ export class PolicyService {
     return task ? taskProject(task) : caller.cwd ?? caller.roots[0];
   }
 
-  /** What the user set for a capability, and in words why it is off. */
-  resolve(capability: string, agent: string, project?: string): { value: PolicyValue; reason: string; by?: "server" | "rule"; rule?: { capability: string; scope: object } } {
+  /**
+   * What the user set for a capability, and in words why it is off. With a call (its arguments and
+   * caller), the default of a tool that has none set is judged for that call: reading mail only looks,
+   * sending it reaches people, and the desktop tools ask on the user's screen but not on an agent's own.
+   */
+  resolve(capability: string, agent: string, project?: string, call?: { args?: Record<string, unknown>; caller?: Caller }): Resolved {
+    const shell = this.shellRule(capability, agent, project);
+    // Off for running commands is off for every tool that runs them as freely; ask is at least ask.
+    if (shell === "off") return { value: "off", by: "shell", reason: `The user turned "Run commands" off for you in Switchyard's tool permissions, and "${this.title(capability)}" runs commands too. Do the work without it, or tell them what you need it for.` };
+    const own = this.ownRule(capability, agent, project, call);
+    return shell === "ask" && own.value === "on" ? { value: "ask", by: "shell", reason: "" } : own;
+  }
+
+  private ownRule(capability: string, agent: string, project?: string, call?: { args?: Record<string, unknown>; caller?: Caller }): Resolved {
     const server = serverOf(capability);
     if (server && !OWN.has(server) && this.mcp.chosenOff(server, agent, project)) {
       return { value: "off", by: "server", reason: `The user turned the MCP server "${server}" off for you in Switchyard. Do the work without it, or ask them to turn it on.` };
     }
     const rule = this.rules.decide(capability, agent, project);
-    if (!rule) return { value: "on", reason: "" };
+    // A rule the user saved wins over every default.
+    if (!rule) return this.byDefault(capability, call) === "ask" ? { value: "ask", by: "default", reason: "" } : { value: "on", reason: "" };
     const where = [rule.scope.agent ? ` for ${this.label(agent)}` : "", rule.scope.project ? " in this project" : ""].join("");
     return {
       value: rule.value, by: "rule", rule: { capability: rule.capability, scope: rule.scope },
@@ -146,8 +173,36 @@ export class PolicyService {
     };
   }
 
-  private decide(capability: string, caller: Caller) {
-    return this.resolve(capability, this.agentOf(caller), this.projectOf(caller));
+  /**
+   * What a tool is when the user set nothing for it. Switchyard's own tools that only look or work in
+   * the agent's own space are on; those that change the computer, reach outside or use a secret ask,
+   * and so do those that run programs like a shell or work on the user's own browser or screen.
+   * Everything else (an agent's built-in tools, other MCP servers) is on, as their programs ask by themselves.
+   */
+  private byDefault(capability: string, call?: { args?: Record<string, unknown>; caller?: Caller }): PolicyValue {
+    const [kind, owner, ...rest] = capability.split(":");
+    const tool = kind === "mcp" && owner === "switchyard-tools" ? toolByName(rest.join(":")) : undefined;
+    if (!tool) return "on";
+    const risk = riskOf(tool, call?.args);
+    if (risk === "system" || risk === "outward") return "ask";
+    const first = tool.asksFirst;
+    // Without a caller (the panel, a worker's start) a tool that decides per call is shown as asking.
+    if (typeof first === "function") return !call?.caller || first(this.deps.toolbox, call.caller, call.args ?? {}) ? "ask" : "on";
+    return first ? "ask" : "on";
+  }
+
+  /** For a tool that runs programs like a shell: "off" or "ask" when that is what the user set for the agent's own command tool. */
+  private shellRule(capability: string, agent: string, project?: string): "off" | "ask" | undefined {
+    const [kind, owner, ...rest] = capability.split(":");
+    if (kind !== "mcp" || owner !== "switchyard-tools" || !toolByName(rest.join(":"))?.shellLike) return undefined;
+    const name = SHELLS[this.harnessOf(agent) as Harness];
+    if (!name) return undefined;
+    const value = this.rules.value(builtinId(this.harnessOf(agent), name), agent, project);
+    return value === "on" ? undefined : value;
+  }
+
+  private decide(capability: string, caller: Caller, args?: Record<string, unknown>) {
+    return this.resolve(capability, this.agentOf(caller), this.projectOf(caller), { args, caller });
   }
 
   private label(agent: string): string {
@@ -223,10 +278,19 @@ export class PolicyService {
     return this.asking;
   }
 
+  /** Whether a call only looks at this computer: all that may run while the kill switch is on. */
+  private looksOnly(capability: string, args?: Record<string, unknown>): boolean {
+    const [kind, owner, ...rest] = capability.split(":");
+    const tool = kind === "mcp" && owner === "switchyard-tools" ? toolByName(rest.join(":")) : undefined;
+    // Without its arguments a tool counts as what its riskiest call does.
+    if (tool) return args ? allowedWhileFrozen(tool, args) : riskOf(tool) === "observe" && !tool.reachesOut;
+    return this.risk(capability, args) === "observe";
+  }
+
   private stopped(capability: string, args?: Record<string, unknown>): string | undefined {
     const { frozen } = this.deps.toolbox;
-    if (!frozen || this.risk(capability, args) === "observe") return undefined;
-    return `The user stopped all agents${frozen.reason ? ` (${frozen.reason})` : ""}. Until they let you go on, only tools that look at things work. Wait, and do not try to get around it.`;
+    if (!frozen || this.looksOnly(capability, args)) return undefined;
+    return `The user stopped all agents${frozen.reason ? ` (${frozen.reason})` : ""}. Until they let you go on, only tools that look at this computer work. Wait, and do not try to get around it.`;
   }
 
   /** Decides about one call of one of Switchyard's own tools; for "ask" it waits for the user a while. */
@@ -237,7 +301,7 @@ export class PolicyService {
     };
     const stopped = this.stopped(capability, args);
     if (stopped) return refuse(stopped);
-    const now = this.decide(capability, caller);
+    const now = this.decide(capability, caller, args);
     if (now.value === "off") return refuse(now.reason);
     if (now.value === "on") return { allow: true };
     let state = this.settle(caller, capability, args);
@@ -251,7 +315,8 @@ export class PolicyService {
     if (state.state === "waiting") return { allow: false, reason: `The user is asked before "${this.title(capability)}" is used, and has not answered yet. Nothing was done. Call it again with the same arguments to keep waiting, or carry on with something else first.` };
     if (state.state === "denied") return state.error ? refuse(state.error) : { allow: false, reason: `The user did not allow "${this.title(capability)}" this time. Do the work without it, or tell them why you need it.` };
     // Much can happen while a question waits: everything stopped, or the tool turned off after all.
-    const late = this.stopped(capability, args) ?? (this.decide(capability, caller).value === "off" ? this.decide(capability, caller).reason : undefined);
+    const after = this.decide(capability, caller, args);
+    const late = this.stopped(capability, args) ?? (after.value === "off" ? after.reason : undefined);
     return late ? refuse(late) : { allow: true };
   }
 
@@ -379,7 +444,7 @@ export class PolicyService {
   permission(task: Task, request: acp.RequestPermissionRequest): { value: PolicyValue; capability?: string; reason: string } {
     const capability = this.requested(task, request);
     const { frozen } = this.deps.toolbox;
-    if (frozen && (!capability || this.risk(capability) !== "observe")) return { value: "off", capability, reason: "you stopped all agents" };
+    if (frozen && (!capability || !this.looksOnly(capability))) return { value: "off", capability, reason: "you stopped all agents" };
     if (!capability) return { value: "on", reason: "" };
     const { value } = this.resolve(capability, task.agent, taskProject(task));
     const server = serverOf(capability);
@@ -455,7 +520,7 @@ export class PolicyService {
       return program === "cursor" ? { permission: "deny", user_message: reason, agent_message: reason } : { hookSpecificOutput: { hookEventName: event, permissionDecision: "deny", permissionDecisionReason: reason } };
     };
 
-    const stopped = this.stopped(capability);
+    const stopped = this.stopped(capability, args && typeof args === "object" ? args : {});
     if (stopped) return deny(stopped);
     const now = this.resolve(capability, agent, task ? taskProject(task) : cwd || undefined);
     if (now.value === "off") return deny(now.reason);

@@ -9,12 +9,12 @@ it later, as a person does.
 
 | Tool | Risk | What it does |
 | --- | --- | --- |
-| `term_open` | act | Opens a terminal: a shell (`powershell` by default, `pwsh`, `cmd`, `bash`, `wsl`), one command, or `ssh` to a `host`. Answers with its id and first screen. |
+| `term_open` | act | Opens a terminal: a shell (`powershell` by default, `pwsh`, `cmd`, `bash`, `wsl`), one command, or `ssh` to a `host`. Answers with its id and first screen. Asks first by default, and follows the agent's own shell tool when that is off or ask. |
 | `term_send` | act | Types `text`, then presses `keys`, then Enter with `enter: true`. Answers with what that changed. |
 | `term_read` | observe | The `screen` with the cursor and what is highlighted, only what is `new` since the last look, or the `scrollback`. |
 | `term_wait` | observe | Waits for a pattern (`for`), for quiet (`quiet_ms`) or for the end (`exit`), whichever is first. |
 | `term_list`, `term_resize`, `term_close` | observe, act, act | The caller's terminals; their size; closing one with everything started in it. |
-| `proc_start` | act | Runs a command in the background, for what needs no typing: watchers, builds, tunnels, `docker compose up`. |
+| `proc_start` | act | Runs a command in the background, for what needs no typing: watchers, builds, tunnels, `docker compose up`. Asks first by default, like `term_open`. |
 | `proc_logs`, `proc_list`, `proc_stop` | observe, observe, act | Its output (`filter`, `new`), the list, and stopping it. |
 | `host_check` | observe | Whether an ssh host can be reached now, and what is likely wrong if not. |
 

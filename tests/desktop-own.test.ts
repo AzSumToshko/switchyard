@@ -141,7 +141,7 @@ function rig(times: Partial<OwnTimes> = {}) {
   const stopped = { why: undefined as string | undefined };
   const setting = { mode: "shared" as DesktopMode };
   const service = new DesktopService({ log: () => {}, attach: () => undefined, frozen: () => stopped.why, defaultMode: () => setting.mode });
-  const own = new OwnDesktops({ log: (text) => logs.push(text), frozen: () => stopped.why, settings: () => ({ memory_mb: 3000, vgpu: false }), setMode: (key, mode) => service.setMode(key, mode), mode: (caller) => service.mode(caller.key, caller.client) }, windows, { returnMs: 600, bootMs: 3000, port: () => freePort(), ...times });
+  const own = new OwnDesktops({ log: (text) => logs.push(text), frozen: () => stopped.why, settings: () => ({ memory_mb: 3000, vgpu: false }), setMode: (key, mode) => service.setMode(key, mode), mode: (caller) => service.mode(caller.key, caller.client), userMode: (caller) => service.userMode(caller.key, caller.client) }, windows, { returnMs: 600, bootMs: 3000, port: () => freePort(), ...times });
   service.provide("own", (key, caller) => own.backend(key, caller));
   ended.push(() => own.shutdown());
   const project = mkdtempSync(join(tmpdir(), "own-project-"));
@@ -279,8 +279,23 @@ describe("an agent on its own desktop", () => {
     expect(service.mode(a.key)).toBe("own");
     expect(service.mode(b.key)).toBe("shared");
     setting.mode = "own";
+    // Only the user puts an agent on their screen: in the app, not by the agent's own choice.
     service.setMode(b.key, "shared");
+    expect(service.mode(b.key)).toBe("own");
+    service.setMode(b.key, "shared", true);
     expect(service.mode(b.key)).toBe("shared");
+  });
+
+  test("the user's own desktop binds: an agent cannot switch itself to the user's screen, and is not told to", async () => {
+    const { own, service, setting, a, b } = rig();
+    setting.mode = "own";
+    const said = await refusal(own.setMode(a, "shared"));
+    expect(said).toContain("only they can change it");
+    expect(said).not.toContain('desktop_mode "shared"');
+    expect(service.mode(a.key)).toBe("own");
+    // Where the user left the choice to the agent, it may go either way.
+    setting.mode = "shared";
+    expect((await own.setMode(b, "shared")).text).toContain("user's desktop");
   });
 
   test("a start that takes long is said, and goes on meanwhile", async () => {
