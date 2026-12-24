@@ -40,7 +40,8 @@ import type { Wait } from "./waits";
 // ---- seeing and deciding: a task's changes and steps for the phone, and what the phone sees of the computer ----
 import { editedFile, parseDiff, type ChangedFile } from "./phonediff";
 import { redact } from "./reportkit";
-import type { Insights } from "./insights";
+import type { Insights, Session as Conversation } from "./insights";
+import type { RoutingStats } from "./stats";
 import type { Ask } from "./toolbox/misc";
 import type { TaskSummary } from "./types";
 
@@ -188,7 +189,9 @@ const TASK_STATES = ["active", "waiting", "done", "failed", "stopped"];
 /** How a stop of every agent pressed on a phone begins its reason: a phone lifts only such a stop. */
 const PHONE_STOP = "From the phone";
 /** A task's changes as the phone reads them: from its isolated copy (git), from the diff its report kept, or from the edits its agent reported. */
-interface ChangeSet { source: "copy" | "report" | "edits" | "none"; files: ChangedFile[]; cut?: boolean }
+interface ChangeSet { source: "copy" | "report" | "edits" | "none"; files: ChangedFile[]; cut?: boolean; /** Tells one list of files from the next, so a file asked for by its place is never another file by then. */ stamp: string }
+/** How long a phone waits before it may have the limits read, or newer versions looked for, once more. */
+const AGAIN_MS = 60_000;
 /** A whole number that is not negative, from the address; undefined when it was not given. Anything else is refused. */
 function wholeNumber(query: URLSearchParams, name: string): number | undefined {
   const given = query.get(name);
@@ -269,7 +272,11 @@ export interface RemoteSources {
   /** Reads every agent's limits again. */
   refreshUsage?: () => Promise<unknown>;
   /** Where the tokens went in the last days, by day and by project. */
-  insights?: () => Pick<Insights, "days" | "projects"> & { scanning?: boolean };
+  insights?: () => Pick<Insights, "days" | "projects"> & { scanning?: boolean; scannedAt?: number };
+  /** How each agent did with each kind of work (src/stats.ts). */
+  stats?: () => Pick<RoutingStats, "cells" | "sample">;
+  /** One earlier conversation, with what the user typed in it. */
+  session?: (id: string) => Pick<Conversation, "id" | "provider" | "project" | "startedAt" | "lastAt" | "prompts" | "tokens" | "delegated"> | undefined;
   /** Looks for newer versions of the agents' software. */
   checkVersions?: () => Promise<unknown>;
   /** What agents keep open on the computer: their browsers and the servers they started. */
@@ -422,6 +429,8 @@ export class Remote {
   private changeSets = new Map<string, { key: string; at: number; set: ChangeSet }>();
   /** When the limits were last read again for a phone, so a phone cannot have them read without pause. */
   private usageReadAt = 0;
+  /** The same, for looking for newer versions. */
+  private versionsCheckedAt = 0;
   // ---- end of seeing and deciding ----
 
   constructor(
@@ -841,20 +850,47 @@ export class Remote {
     const key = [t.status, t.turns, t.endedAt ?? 0, t.worktree?.state ?? "", t.changes.length, t.filesChanged.length].join(":");
     const kept = this.changeSets.get(id);
     if (kept && kept.key === key && Date.now() - kept.at < 20_000) return kept.set;
-    const fromDiff = (source: ChangeSet["source"], diff: string): ChangeSet => ({ source, files: parseDiff(diff.slice(0, DIFF_CHARS)), cut: diff.length > DIFF_CHARS || undefined });
-    let set: ChangeSet | undefined;
-    if (t.worktree?.state === "active" && !t.worktree.pending) set = fromDiff("copy", await this.hub.diff(id));
+    const fromDiff = (source: ChangeSet["source"], diff: string): Omit<ChangeSet, "stamp"> => {
+      const files = parseDiff(diff.slice(0, DIFF_CHARS));
+      const tooLong = diff.length > DIFF_CHARS;
+      // Where it was cut, the file ends in the middle.
+      if (tooLong && files.length) files.at(-1)!.truncated = true;
+      return { source, files, cut: tooLong || undefined };
+    };
+    let found: Omit<ChangeSet, "stamp"> | undefined;
+    if (t.worktree?.state === "active" && !t.worktree.pending) found = fromDiff("copy", await this.hub.diff(id));
     else if (FINISHED.has(t.status)) {
       // The name is this code's own, never the phone's; the report serves only files it lists itself.
       const diff = this.sources.reports?.file(id, "changes.diff");
-      if (diff && diff.size > 0) set = fromDiff("report", await Bun.file(diff.path).text());
+      if (diff && diff.size > 0) found = fromDiff("report", await Bun.file(diff.path).text());
     }
-    if (!set?.files.length && t.changes.length) set = { source: "edits", files: t.changes.slice(0, 200).map((change) => editedFile(change, change.path.startsWith(t.cwd) ? change.path.slice(t.cwd.length).replace(/^[\\/]+/, "").replace(/\\/g, "/") : fileName(change.path))) };
-    set ??= { source: "none", files: [] };
+    if (!found?.files.length && t.changes.length) found = { source: "edits", files: t.changes.slice(0, 200).map((change) => editedFile(change, this.insideTask(t.cwd, change.path))), cut: t.changes.length > 200 || undefined };
+    found ??= { source: "none", files: [] };
+    const set: ChangeSet = { ...found, stamp: hash(found.files.map((file) => `${file.path}|${file.change}|${file.added}|${file.removed}`).join("\n")).slice(0, 16) };
     // A few tasks at most: each set can hold a large diff.
     for (const old of [...this.changeSets.keys()].slice(0, Math.max(0, this.changeSets.size - 3))) this.changeSets.delete(old);
     this.changeSets.set(id, { key, at: Date.now(), set });
     return set;
+  }
+
+  /** A path as the task knows it: below its folder without the folder, anywhere else only its last two parts. */
+  private insideTask(cwd: string, path: string): string {
+    const plain = (text: string) => text.replace(/\\/g, "/").replace(/\/+$/, "");
+    const base = `${plain(cwd)}/`, full = plain(path);
+    return full.toLowerCase().startsWith(base.toLowerCase()) ? full.slice(base.length) : fileName(path);
+  }
+
+  /** A task's conversation, its newest entries last. What a step was called with and what came back are not here: they are asked for one step at a time. */
+  private conversation(t: Task, last: number): unknown {
+    const entries = t.log.slice(-last);
+    return {
+      total: t.log.length, status: t.status, phase: t.phase, startedAt: t.startedAt, endedAt: t.endedAt, toolCalls: t.toolCalls, usage: t.usage,
+      entries: entries.map((entry) => ({
+        t: entry.t, type: entry.type, status: entry.status, from: entry.from, kind: entry.kind, endedAt: entry.endedAt, step: entry.toolId ? short(entry.toolId, 200) : undefined,
+        opens: Boolean(entry.toolId && (entry.args || entry.result || entry.detail)) || undefined,
+        text: entry.type === "tool" ? redact(short(entry.text, 300)) : short(entry.text, entry.type === "thought" ? 1500 : 6000), long: entry.type !== "tool" && entry.text.length > 6000 ? true : undefined,
+      })),
+    };
   }
 
   /** Every task the computer still lists, newest first, narrowed by words, state, project and agent, a page at a time. */
@@ -881,6 +917,30 @@ export class Remote {
         files: t.worktree?.filesChanged ?? t.filesChanged.length, check: t.check?.status, review: Boolean(t.reviewOf), committed: Boolean(t.committed),
       })),
     };
+  }
+
+  /** The tasks that were given the same work to compare, each with what a choice between them rests on. */
+  private rivals(compareId: string): unknown[] {
+    return this.hub.list().filter((other) => other.compareId === compareId).sort((a, b) => a.createdAt - b.createdAt).slice(0, 8).map((other) => ({
+      id: other.id, agent: other.agent, model: other.settings?.model, status: other.status, active: ACTIVE.has(other.status), startedAt: other.startedAt, endedAt: other.endedAt, check: other.check?.status,
+      tokens: other.usage?.totalTokens, cost: other.usage?.cost, toolCalls: other.toolCalls, files: other.worktree?.files?.length ?? other.filesChanged.length, summary: other.worktree?.summary, copy: other.worktree?.state,
+      output: short(this.hub.get(other.id)?.output, 700) || undefined, decide: other.worktree?.state === "active" && !other.worktree.pending && FINISHED.has(other.status),
+    }));
+  }
+
+  /** What Switchyard's own tasks used in the last seven days, for each agent. */
+  private delegated(): { agent: string; tasks: number; tokens: number; cost?: number }[] {
+    const since = Date.now() - 7 * DAY_MS;
+    const sums = new Map<string, { agent: string; tasks: number; tokens: number; cost?: number }>();
+    for (const t of this.hub.list()) {
+      if (t.createdAt < since) continue;
+      const sum = sums.get(t.agent) ?? { agent: t.agent, tasks: 0, tokens: 0 };
+      sum.tasks++;
+      sum.tokens += t.usage?.totalTokens ?? 0;
+      if (t.usage?.cost) sum.cost = (sum.cost ?? 0) + t.usage.cost;
+      sums.set(t.agent, sum);
+    }
+    return [...sums.values()].sort((a, b) => b.tasks - a.tasks);
   }
 
   /** What the phone is shown of the computer besides the tasks: whether the agents are stopped, how each agent answers requests, the projects, what agents keep open. Read only. */
@@ -982,8 +1042,94 @@ export class Remote {
         })),
         // toolchain: installed and newest versions of the agents' software, read only (Update all is the one action)
         versions: ((snapshot) => snapshot && { auto: snapshot.auto, checkedAt: snapshot.checkedAt, tools: snapshot.tools.filter((t) => t.state !== "not-installed").map((t) => ({ id: t.id, label: t.label, current: t.current, latest: t.latest, state: t.state, detail: t.state === "waiting" || t.state === "failed" ? short(t.detail, 200) : undefined })) })(this.sources.toolchain?.()),
+        // ---- seeing and deciding ----
+        // Questions agents asked that wait for the user. One about a tool a task wants to use is on that task already (withAsk).
+        questions: (this.sources.asks?.() ?? []).filter((ask) => !(ask.kind === "permission" && ask.taskId)).slice(0, 20).map((ask) => ({ id: ask.id, from: short(ask.from, 120), taskId: ask.taskId, question: short(ask.question, 600), kind: ask.kind, at: ask.at })),
+        frozen: ((stop) => (stop ? { since: stop.since, reason: short(stop.reason, 200), byPhone: stop.reason.startsWith(PHONE_STOP) } : undefined))(this.sources.frozen?.()),
+        // ---- end of seeing and deciding ----
       };
     }
+    // ---- seeing and deciding ----
+    // Each is for a paired phone only, like everything here, and takes only the named fields it checks.
+    if (path === "/api/tasks" && !post) return this.taskList(url.searchParams);
+    const look = path.match(/^\/api\/tasks\/([\w-]+)\/(changes|log|step)$/);
+    if (look && !post) {
+      const [, id, what] = look as unknown as [string, string, "changes" | "log" | "step"];
+      const t = this.hub.get(id);
+      if (!t) throw new Error("That task is no longer in the list.");
+      if (what === "log") return this.conversation(t, Math.min(Math.max(wholeNumber(url.searchParams, "last") ?? LOG_PAGE, 1), 500));
+      if (what === "step") {
+        // Commands and what they print can hold a key; those are hidden before they leave the computer.
+        const step = short(url.searchParams.get("id"), 200);
+        const entry = step ? t.log.findLast((one) => one.toolId !== undefined && short(one.toolId, 200) === step) : undefined;
+        if (!entry) throw new Error("That step is no longer kept.");
+        return { text: redact(short(entry.text, 2000)), status: entry.status, kind: entry.kind, t: entry.t, endedAt: entry.endedAt, command: redact(entry.detail && short(entry.detail, 8000)), args: redact(entry.args && short(entry.args, 8000)), result: redact(entry.result && short(entry.result, 20_000)) };
+      }
+      const file = wholeNumber(url.searchParams, "file");
+      const from = wholeNumber(url.searchParams, "from") ?? 0;
+      const set = await this.changesOf(id);
+      if (file === undefined) return { source: set.source, stamp: set.stamp, cut: set.cut, files: set.files.slice(0, 500).map(({ lines, ...facts }) => ({ ...facts, lines: lines.length })), total: set.files.length };
+      const stamp = short(url.searchParams.get("stamp"), 40);
+      if (stamp && stamp !== set.stamp) throw new Conflict("The changes are not the same any more. The list was read again.");
+      const one = set.files[file];
+      if (!one) throw new Error("That file is not among the changes.");
+      const { lines, ...facts } = one;
+      return { ...facts, stamp: set.stamp, from, total: lines.length, cap: DIFF_PAGE, lines: lines.slice(from, from + DIFF_PAGE) };
+    }
+    const loop = path.match(/^\/api\/tasks\/([\w-]+)\/stop-loop$/);
+    if (loop && post) {
+      if (!this.hub.get(loop[1]!)) throw new Error("That task is no longer in the list.");
+      return { state: this.hub.stopPipeline(loop[1]!).pipeline?.state };
+    }
+    if (path === "/api/computer" && !post) return this.computer();
+    if (path === "/api/freeze" && post) {
+      if (!this.sources.freeze || !this.sources.frozen) throw new Error("Not available.");
+      if (typeof body.on !== "boolean") throw new Error("Say whether the agents should stop.");
+      const now = this.sources.frozen();
+      if (body.on) {
+        // Pressing it again would replace the reason, and with it who may lift it.
+        if (now) throw new Conflict("All agents are already stopped.");
+        const why = short(body.reason, 120).trim();
+        this.sources.freeze(true, why ? `${PHONE_STOP}: ${why}` : PHONE_STOP);
+      } else {
+        if (!now) throw new Conflict("The agents are not stopped.");
+        // Whoever stopped them at the computer had a reason to; a phone may be in anyone's hands.
+        if (!now.reason.startsWith(PHONE_STOP)) throw new Conflict("This stop was made on the computer. Let the agents go on there.");
+        this.sources.freeze(false, "");
+      }
+      return { frozen: Boolean(this.sources.frozen()) };
+    }
+    if (path === "/api/usage/refresh" && post) {
+      if (!this.sources.refreshUsage) throw new Error("Not available.");
+      if (Date.now() - this.usageReadAt < AGAIN_MS) throw new Conflict("The limits were read less than a minute ago.");
+      this.usageReadAt = Date.now();
+      await this.sources.refreshUsage();
+      return { ok: true };
+    }
+    if (path === "/api/insights" && !post) {
+      const read = this.sources.insights?.();
+      const stats = this.sources.stats?.();
+      return {
+        scanning: read?.scanning || undefined, scannedAt: read?.scannedAt || undefined,
+        // Folders stay on the computer; a project's name is enough here.
+        days: (read?.days ?? []).slice(-30), projects: (read?.projects ?? []).slice(0, 20).map((project) => ({ name: short(project.name, 120), claude: project.claude, codex: project.codex, lastActive: project.lastActive })),
+        delegated: this.delegated(), stats: stats ? { sample: stats.sample, cells: stats.cells.slice(0, 80) } : undefined,
+      };
+    }
+    if (path === "/api/toolchain/check" && post) {
+      if (!this.sources.checkVersions) throw new Error("Not available.");
+      if (Date.now() - this.versionsCheckedAt < AGAIN_MS) throw new Conflict("Newer versions were looked for less than a minute ago.");
+      this.versionsCheckedAt = Date.now();
+      await this.sources.checkVersions();
+      return { ok: true };
+    }
+    if (path === "/api/session" && !post) {
+      // In the address as a value, not a part of the path: a conversation's id holds a colon or a slash.
+      const found = this.sources.session?.(short(url.searchParams.get("id"), 300));
+      if (!found) throw new Error("That conversation is no longer in the history.");
+      return { id: found.id, provider: found.provider, project: found.project, startedAt: found.startedAt, lastAt: found.lastAt, tokens: found.tokens, delegated: found.delegated, turns: found.prompts.length, prompts: found.prompts.slice(-200).map((prompt) => ({ t: prompt.t, text: short(prompt.text, 4000) })) };
+    }
+    // ---- end of seeing and deciding ----
     // ---- coordination ----
     if (path === "/api/coord/post" && post) {
       if (!this.sources.coordPost) throw new Error("Not available.");
@@ -1129,6 +1275,11 @@ export class Remote {
         // What it is waiting on right now: a command, the project's check, its reviewer.
         waits: ACTIVE.has(t.status) ? this.sources.taskWaits?.(t.id)?.map((wait) => ({ ...wait, detail: wait.detail ? short(wait.detail, 600) : undefined })) : undefined,
         report: this.reportFor(t.id)?.report ?? null,
+        // ---- seeing and deciding ----
+        routeReason: short(t.routeReason, 400) || undefined, planSteps: t.plan?.slice(0, 40).map((step) => ({ text: short(step.content, 300), status: step.status })),
+        reviewId: t.pipeline?.reviewId, isolated: Boolean(t.worktree), rivals: t.compareId ? this.rivals(t.compareId) : undefined,
+        plan: t.planId ? { id: t.planId } : undefined, canDecide: t.worktree?.state === "active" && !t.worktree.pending && FINISHED.has(t.status),
+        // ---- end of seeing and deciding ----
       };
     }
     if (path === "/api/live/resume" && post) {
@@ -1257,6 +1408,8 @@ export class Remote {
       }
       if (verb === "commit-message") return { message: await this.hub.commitMessage(id) };
       if (verb === "commit") {
+        // Pushing the branch that is checked out and asking to merge it into itself helps nobody; the desktop asks for a branch too.
+        if (body.pullRequest === true && !(typeof body.newBranch === "string" && body.newBranch.trim())) throw new Error("A pull request needs a new branch. Name one first.");
         const t = await this.hub.commitTask(id, { message: short(body.message, 5000), newBranch: typeof body.newBranch === "string" && body.newBranch.trim() ? body.newBranch.trim() : undefined, push: body.push === true, pullRequest: body.pullRequest === true });
         return { committed: t.committed };
       }
@@ -1387,7 +1540,7 @@ export class Remote {
           }
           // The page asks for a commit message or a capture and waits for it.
           // Stopping an agent started elsewhere first asks Windows about its processes.
-          if (/\/(commit-message|capture)$|^\/api\/screen$|^\/api\/live\/stop/.test(url.pathname)) server.timeout(req, 0);
+          if (/\/(commit-message|capture|usage\/refresh|toolchain\/check)$|^\/api\/screen$|^\/api\/live\/stop/.test(url.pathname)) server.timeout(req, 0);
           if (url.pathname === "/" && !post) return new Response(MOBILE, { headers: MOBILE_HEADERS });
           if (url.pathname === "/api/events" && !post) {
             // A stream stays open for as long as the phone listens; the beat keeps it from looking idle.

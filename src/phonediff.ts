@@ -21,21 +21,36 @@ export interface ChangedFile {
 
 /** No single line is sent longer than this: a minified file is one line of megabytes. */
 const LINE_CHARS = 2000;
-const cut = (text: string) => (text.length > LINE_CHARS ? `${text.slice(0, LINE_CHARS)} …` : text);
+/** A line as it is shown: without the carriage return Windows files end it with, and never megabytes long. */
+const cut = (text: string) => ((line) => (line.length > LINE_CHARS ? `${line.slice(0, LINE_CHARS)} …` : line))(text.endsWith("\r") ? text.slice(0, -1) : text);
 
 /** Git quotes a name with unusual characters: "a/caf\303\251.txt". Given back as it is on disk. */
 function unquote(name: string): string {
   if (!name.startsWith('"') || !name.endsWith('"')) return name;
   const bytes: number[] = [];
-  const body = name.slice(1, -1);
+  // By whole characters: git leaves a character it does not mind (an emoji, with core.quotePath off) as it is.
+  const body = [...name.slice(1, -1)];
   for (let i = 0; i < body.length; i++) {
     if (body[i] !== "\\") { bytes.push(...new TextEncoder().encode(body[i]!)); continue; }
-    const octal = body.slice(i + 1, i + 4);
+    const octal = body.slice(i + 1, i + 4).join("");
     if (/^[0-7]{3}$/.test(octal)) { bytes.push(parseInt(octal, 8)); i += 3; continue; }
     const next = body[++i] ?? "";
     bytes.push(...new TextEncoder().encode(next === "n" ? "\n" : next === "t" ? "\t" : next));
   }
   return new TextDecoder().decode(new Uint8Array(bytes));
+}
+
+/**
+ * The name in "diff --git a/<name> b/<name>", for the files that have no other line naming them: a
+ * binary file, an empty one, one whose mode changed. Both names are the same there, so the row is
+ * cut in the middle; a name with spaces cannot be found any other way.
+ */
+function headerName(row: string): string {
+  const names = row.slice("diff --git ".length);
+  const quoted = names.match(/ ("b\/(?:[^"\\]|\\.)*")$/);
+  if (quoted) return unquote(quoted[1]!).slice(2);
+  const half = names.slice((names.length + 1) / 2);
+  return names === `a/${half.slice(2)} b/${half.slice(2)}` ? half.slice(2) : names.replace(/^.* b\//, "");
 }
 
 /** A unified diff (git diff, with a/ and b/ before the names) as its files, in git's order. */
@@ -44,9 +59,7 @@ export function parseDiff(diff: string): ChangedFile[] {
   for (const chunk of diff.split(/^(?=diff --git )/m)) {
     if (!chunk.startsWith("diff --git ")) continue;
     const rows = chunk.split("\n");
-    // The names in the first line cannot be told apart when they hold spaces; the lines below it can.
-    const header = rows[0]!.match(/^diff --git "?a\/(.+?)"? "?b\/(.+?)"?$/);
-    const file: ChangedFile = { path: header?.[2] ?? "", change: "changed", added: 0, removed: 0, lines: [] };
+    const file: ChangedFile = { path: headerName(rows[0]!.replace(/\r$/, "")), change: "changed", added: 0, removed: 0, lines: [] };
     let body = false;
     for (let i = 1; i < rows.length; i++) {
       const row = rows[i]!;
