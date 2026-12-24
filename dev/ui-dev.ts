@@ -121,7 +121,7 @@ const server = Bun.serve({
     if (demo && url.pathname === "/api/sessions") return Response.json(from && new URL(from).searchParams.get("history") === "bad" ? [] : demoSessions());
     // News of changed files is asked for again as soon as it is answered: there is none, slowly.
     if (demo && url.pathname === "/api/ide/events") return Bun.sleep(15_000).then(() => Response.json({ next: 0, events: [] }));
-    const editor = demo ? demoEditor(url.pathname) : undefined;
+    const editor = demo ? demoEditor(url.pathname, req.method === "POST") : undefined;
     if (editor !== undefined) return Response.json(editor);
     // A made-up task's details and report (dev/demo.ts).
     const made = demo ? demoTaskApi(url.pathname, url.searchParams) : undefined;

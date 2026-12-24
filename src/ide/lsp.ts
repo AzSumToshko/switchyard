@@ -6,11 +6,15 @@
 // server belongs to which language, and where a copy of it is found, follows Zed: the copies Zed
 // installed on this computer are used, or one on the PATH. Nothing is downloaded: a server that
 // is not installed is reported with what to install.
-import { existsSync, readdirSync } from "node:fs";
+//
+// A server is started only in a folder that is trusted (src/ide/trust.ts): some servers run the
+// project's own code, so opening a file of a stranger's repository must not be enough to start one.
+import { existsSync, readdirSync, statSync } from "node:fs";
 import { basename, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { viaShell, type Launch } from "../config";
 import { guard, release } from "../procguard";
+import type { Trust } from "./trust";
 import { IdeError, type Workspace } from "./workspace";
 
 const ZED = join(process.env.LOCALAPPDATA ?? "", "Zed");
@@ -73,8 +77,12 @@ interface ServerSpec {
   hint: string;
   /** Sent with `initialize`. */
   initializationOptions?: unknown;
-  /** Answered when the server asks for its settings (`workspace/configuration`), by section name. */
-  settings?: Record<string, unknown>;
+  /**
+   * Answered when the server asks for its settings (`workspace/configuration`), by section name.
+   * A function when they depend on what the folder holds: it is called once, as the server is
+   * started, and so only ever for a trusted folder.
+   */
+  settings?: Record<string, unknown> | ((root: string) => Record<string, unknown>);
 }
 
 // The hints are worked out only when the editor asks for them, which it does while they are switched on there.
@@ -84,17 +92,44 @@ const TS_HINTS = {
   functionLikeReturnTypes: { enabled: true }, enumMemberValues: { enabled: true },
 };
 const TS_SETTINGS = { suggest: { completeFunctionCalls: false }, inlayHints: TS_HINTS, tsserver: { maxTsServerMemory: 8092 } };
+/** Where a project keeps its own TypeScript, from the folder's top: the place Zed looks. */
+const WORKSPACE_TSDK = "node_modules/typescript/lib";
+
+/**
+ * The settings vtsls gets in a folder. `trusted` is whether the folder is trusted.
+ *
+ * In a trusted folder that has its own TypeScript, the server uses that copy, as Zed does
+ * (autoUseWorkspaceTsdk): the project is then checked by the version it is built with. That
+ * copy is a program out of the folder, so anywhere else, and wherever there is none, the server
+ * keeps to the TypeScript it came with. A folder that is not trusted gets no server at all;
+ * `trusted` is asked for here as well so that this choice can never be made for one by mistake.
+ */
+export function vtslsSettings(root: string, trusted: boolean): Record<string, unknown> {
+  let own = false;
+  if (trusted) {
+    try {
+      own = statSync(join(root, WORKSPACE_TSDK)).isDirectory();
+    } catch {
+      // the project has no TypeScript of its own
+    }
+  }
+  return {
+    typescript: own ? { ...TS_SETTINGS, tsdk: WORKSPACE_TSDK } : TS_SETTINGS,
+    javascript: TS_SETTINGS,
+    vtsls: { experimental: { completion: { enableServerSideFuzzyMatch: true, entriesLimit: 5000 } }, autoUseWorkspaceTsdk: own },
+  };
+}
 
 /** The servers, in the order they are preferred for a language. The choice per language follows Zed's defaults. */
 const SERVERS: ServerSpec[] = [
-  // vtsls keeps to the TypeScript it came with. Zed lets it take the project's own copy
-  // (autoUseWorkspaceTsdk), which is a program from the repository run as soon as a file is
-  // opened; that waits for a question about trusting the folder (docs/security-audit.md, E3).
+  // vtsls takes the project's own TypeScript where there is one, as in Zed. That copy is a
+  // program from the repository, which is why its settings are made per folder, at the start of
+  // a server, and a server is started only in a trusted folder (docs/security-audit.md, E3).
   {
     id: "vtsls", name: "vtsls", languages: ["typescript", "typescriptreact", "javascript", "javascriptreact"],
     find: () => zedNode("vtsls", "@vtsls/language-server/bin/vtsls.js", ["--stdio"]) ?? onPath("vtsls", ["--stdio"]) ?? onPath("typescript-language-server", ["--stdio"]),
     hint: "Open a TypeScript file in Zed once (it installs vtsls), or run: npm install -g @vtsls/language-server",
-    settings: { typescript: TS_SETTINGS, javascript: TS_SETTINGS, vtsls: { experimental: { completion: { enableServerSideFuzzyMatch: true, entriesLimit: 5000 } }, autoUseWorkspaceTsdk: false } },
+    settings: (root) => vtslsSettings(root, true),
   },
   {
     id: "rust-analyzer", name: "rust-analyzer", languages: ["rust"],
@@ -159,6 +194,8 @@ interface Session {
   server: string;
   root: string;
   child: ReturnType<typeof Bun.spawn>;
+  /** The server's settings in this folder, decided when it was started. */
+  settings: Record<string, unknown>;
   /** Messages from the server that the editor has not fetched yet. */
   queue: { seq: number; message: string }[];
   seq: number;
@@ -179,7 +216,7 @@ export class LanguageServers {
   /** How servers are started; a test puts its own stand-in server here. */
   specs: ServerSpec[] = SERVERS;
 
-  constructor(private readonly workspace: Workspace) {}
+  constructor(private readonly workspace: Workspace, private readonly trust: Trust) {}
 
   /** The servers for a language (all of them when none is named), with whether each is installed. */
   list(language?: string): ServerInfo[] {
@@ -190,9 +227,13 @@ export class LanguageServers {
    * Starts the server for a language in an open folder and returns the session to talk to it
    * through. A server already running for that folder is ended first: the editor that asks is a
    * new one (a window opened again), and a server takes `initialize` only once.
+   *
+   * Refused (NotTrustedError) for a folder that is not trusted, before anything else is looked
+   * at: no server is found, none is started, and no settings are made for it.
    */
   open(body: { root?: unknown; language?: unknown; server?: unknown }): { id: string; server: string; name: string; rootUri: string; initializationOptions?: unknown } | { missing: true; name: string; hint: string } {
     const root = this.workspace.root(body.root);
+    this.trust.require(root);
     const language = String(body.language ?? "");
     const candidates = this.specs.filter((spec) => (typeof body.server === "string" ? spec.id === body.server : spec.languages.includes(language)));
     if (!candidates.length) throw new IdeError("There is no language server for this language.", 404);
@@ -200,6 +241,8 @@ export class LanguageServers {
     if (!found?.launch) return { missing: true, name: candidates[0]!.name, hint: candidates[0]!.hint };
     const { spec, launch } = found;
     for (const session of this.sessions.values()) if (session.server === spec.id && session.root === root) this.end(session, "replaced");
+    // Here and nowhere else: this line is reached only for a trusted folder.
+    const settings = typeof spec.settings === "function" ? spec.settings(root) : (spec.settings ?? {});
 
     let child: ReturnType<typeof Bun.spawn>;
     try {
@@ -208,9 +251,9 @@ export class LanguageServers {
       throw new IdeError(`${spec.name} could not be started: ${(err as Error).message}`);
     }
     guard(child.pid, `language server ${spec.id}`);
-    const session: Session = { id: `ls${++this.count}-${Date.now().toString(36)}`, server: spec.id, root, child, queue: [], seq: 0, waiting: new Set(), lastAsked: Date.now(), log: [] };
+    const session: Session = { id: `ls${++this.count}-${Date.now().toString(36)}`, server: spec.id, root, child, settings, queue: [], seq: 0, waiting: new Set(), lastAsked: Date.now(), log: [] };
     this.sessions.set(session.id, session);
-    void this.read(session, spec);
+    void this.read(session);
     void this.readErrors(session);
     void child.exited.then((code) => {
       release(child.pid);
@@ -226,7 +269,7 @@ export class LanguageServers {
   }
 
   /** Reads the server's messages: each is a header naming its length, an empty line, then that many bytes of JSON. */
-  private async read(session: Session, spec: ServerSpec): Promise<void> {
+  private async read(session: Session): Promise<void> {
     let buffer = Buffer.alloc(0);
     try {
       for await (const chunk of session.child.stdout as unknown as AsyncIterable<Uint8Array>) {
@@ -242,7 +285,7 @@ export class LanguageServers {
           if (buffer.length < headerEnd + 4 + length) break;
           const message = buffer.subarray(headerEnd + 4, headerEnd + 4 + length).toString("utf8");
           buffer = buffer.subarray(headerEnd + 4 + length);
-          if (!this.answer(session, spec, message)) {
+          if (!this.answer(session, message)) {
             session.queue.push({ seq: ++session.seq, message });
             if (session.queue.length > KEEP_MESSAGES) session.queue.splice(0, session.queue.length - KEEP_MESSAGES);
             this.wake(session);
@@ -292,7 +335,7 @@ export class LanguageServers {
    * register for a feature, a progress token, the folders. Answered here, so the server is never
    * left waiting on a request the editor does not know. True when the message was dealt with.
    */
-  private answer(session: Session, spec: ServerSpec, raw: string): boolean {
+  private answer(session: Session, raw: string): boolean {
     let message: { id?: unknown; method?: unknown; params?: any };
     try {
       message = JSON.parse(raw);
@@ -308,7 +351,7 @@ export class LanguageServers {
     let result: unknown;
     if (message.method === "workspace/configuration") {
       result = (Array.isArray(message.params?.items) ? message.params.items : []).map((item: { section?: string }) => {
-        let value: any = spec.settings ?? {};
+        let value: any = session.settings;
         for (const part of String(item?.section ?? "").split(".").filter(Boolean)) value = value?.[part];
         return value ?? null;
       });
@@ -392,6 +435,19 @@ export class LanguageServers {
 
   private endIdle(): void {
     for (const session of this.sessions.values()) if (session.closed || Date.now() - session.lastAsked > IDLE_MS) this.end(session, "idle");
+    // A project taken out of the settings ends the trust of its folders without telling the editor: this notices.
+    this.endUntrusted();
+  }
+
+  /** Ends the servers of folders that are not trusted (any more). Returns how many were ended. */
+  endUntrusted(): number {
+    let ended = 0;
+    for (const session of [...this.sessions.values()]) {
+      if (session.closed || this.trust.of(session.root).trusted) continue;
+      this.end(session, "folder not trusted");
+      ended++;
+    }
+    return ended;
   }
 
   /** Ends the servers of folders that are no longer open. */

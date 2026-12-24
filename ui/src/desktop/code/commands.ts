@@ -23,6 +23,7 @@ import { openInlineAsk } from "./inlineask";
 import { actionTitle, codeActions, runCodeAction } from "./lspmore";
 import { lastRun, run } from "./run";
 import { newTerminal, terminalKey, toggleTerminal } from "./terminal";
+import { noServerText, toggleTrust } from "./trust";
 import { forget, step } from "../../lib/places";
 import { activeView, closeFolder, closeTab, closeTabs, currentRoot, focusPane, newTaskHere, openFile, openHistory, openPreview, pickFolder, reopenClosed, restartServers, revertFile, saveActive, saveAll, splitRight, stepTab, terminalHere } from "./workbench";
 
@@ -73,7 +74,7 @@ async function showCodeActions(): Promise<void> {
   const view = activeView();
   const tab = activeTab();
   if (!view || !tab) return;
-  if (!clientOf(view)) return void toast("There is no language server for this file.");
+  if (!clientOf(view)) return void toast(noServerText(tab.path));
   const doc = view.state.doc;
   const problems = problemsAt(view, tab.path);
   let actions: Awaited<ReturnType<typeof codeActions>> = null;
@@ -133,7 +134,7 @@ const take = (side: "current" | "incoming" | "both") => () => { const view = act
 const withServer = (command: (view: EditorView) => boolean) => () => {
   const view = activeView();
   if (!view) return false;
-  if (!clientOf(view)) { toast("There is no language server for this file."); return true; }
+  if (!clientOf(view)) { toast(noServerText(activeTab()?.path)); return true; }
   view.focus();
   return command(view);
 };
@@ -177,6 +178,8 @@ export const COMMANDS: CodeCommand[] = [
   { id: "workspace::Open", title: "Open a folder", run: pickFolder },
   { id: "workspace::AddFolderToProject", title: "Add a folder to the workspace", run: pickFolder },
   { id: "switchyard::CloseFolder", title: "Close the current folder", run: () => { const root = currentRoot(); if (root) void closeFolder(root); } },
+  // Zed's action for its restricted mode, with Zed's key. Here it asks about the folder of the active file (src/ide/trust.ts).
+  { id: "workspace::ToggleWorktreeSecurity", title: "Trust this folder, or stop trusting it", run: () => toggleTrust(currentRoot()) },
   { id: "workspace::NewFile", title: "New file", run: () => ui.newFile() },
 
   { id: "workspace::Save", title: "Save", editor: true, run: saveActive },

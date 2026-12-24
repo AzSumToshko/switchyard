@@ -7,10 +7,11 @@ import type { CommitDetail, FileAtCommit, FileHistory, GitStatus, Stash } from "
 import type { ExtensionLanguage } from "../../../../src/ide/languages";
 import type { ServerInfo } from "../../../../src/ide/lsp";
 import type { SearchQuery, SearchResult } from "../../../../src/ide/search";
+import type { FolderTrust } from "../../../../src/ide/trust";
 import type { IdeEvent } from "../../../../src/ide/watch";
 import type { Root } from "../../../../src/ide/workspace";
 
-export type { Entry, FileContent, FoundFile, GitStatus, ExtensionLanguage, ServerInfo, SearchQuery, SearchResult, IdeEvent, Root };
+export type { Entry, FileContent, FoundFile, FolderTrust, GitStatus, ExtensionLanguage, ServerInfo, SearchQuery, SearchResult, IdeEvent, Root };
 export type { FileText } from "../../../../src/ide/files";
 export type { CommitDetail, CommitFile, FileCommit, FileHistory, GitFile, Stash } from "../../../../src/ide/git";
 export type { SearchMatch } from "../../../../src/ide/search";
@@ -28,6 +29,10 @@ export const ide = {
   setRoots: (roots: string[]) => bridge.post<WorkspaceView>("/ide/workspace", { roots }),
   openRoots: (paths: string[]) => bridge.post<WorkspaceView>("/ide/workspace/open", { paths }),
   closeRoot: (path: string) => bridge.post<WorkspaceView>("/ide/workspace/close", { path }),
+  /** Whether each open folder is trusted, and why (src/ide/trust.ts). */
+  trust: () => bridge.get<{ folders: FolderTrust[] }>("/ide/trust"),
+  /** Trusts an open folder, or stops trusting it. The answer is the same list, as it is afterwards. */
+  setTrust: (root: string, trusted: boolean) => bridge.post<{ folders: FolderTrust[] }>("/ide/trust", { root, trusted }),
   events: (after: number, wait: number) => bridge.get<{ next: number; events: IdeEvent[]; reset?: true }>(`/ide/events${q({ after, wait })}`),
 
   list: (path: string) => bridge.get<{ path: string; entries: Entry[] }>(`/ide/fs/list${q({ path })}`),

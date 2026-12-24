@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import { ListState } from "../../components/basics";
 import { Icon } from "../../components/icons";
 import { openMenu } from "../../components/overlay";
+import { untrustedOf } from "../../lib/foldertrust";
 import { agentName, isActive } from "../../lib/format";
 import { SYMBOL_MARKS, symbolKind } from "../../lib/symbolkind";
 import { openThread, toggleAgentPanel, useAgent } from "./agent";
@@ -15,6 +16,7 @@ import { keysFor, runCommand, ui } from "./commands";
 import { FileIcon } from "./FileIcon";
 import { outlineOf, type OutlineItem } from "./highlight";
 import { code, rootFor, useCode, type Problem } from "./state";
+import { trustFolder } from "./trust";
 import { activeView, goTo, openFile } from "./workbench";
 
 const activePath = (s: ReturnType<typeof code.get>): string | null => {
@@ -105,6 +107,7 @@ export function ProblemsPanel() {
   const files = Object.values(problems).filter((list) => list.length).sort((a, b) => Math.min(...a.map((p) => p.severity)) - Math.min(...b.map((p) => p.severity)) || a[0]!.path.localeCompare(b[0]!.path));
   const { errors, warnings } = countProblems(problems);
   const missing = Object.values(servers).filter((server) => server.state === "missing");
+  const untrusted = untrustedOf(useCode((s) => s.roots), useCode((s) => s.trust), pathKey);
   return (
     <section className="code-bottom" aria-label="Problems">
       <div className="bottom-head">
@@ -114,6 +117,7 @@ export function ProblemsPanel() {
       </div>
       <div className="bottom-body">
         {missing.map((server) => <div key={server.name} className="side-hint muted">{`${server.name} is not installed, so its files are not checked. ${server.hint ?? ""}`}</div>)}
+        {untrusted.map((folder) => <div key={folder.path} className="side-hint muted">{`${folder.name} is not trusted yet, so its language servers are off and its files are not checked.`}</div>)}
         {!files.length ? <div className="side-hint muted">{Object.keys(servers).length ? "The language servers found no problems in the files they have looked at." : "Problems are listed here once a file with a language server is open."}</div> : null}
         {files.map((list) => {
           const path = list[0]!.path;
@@ -159,6 +163,8 @@ export function StatusBar() {
   const { errors, warnings } = countProblems(problems);
   const list = Object.values(servers);
   const starting = list.some((server) => server.state === "starting");
+  // Folders whose language servers are off until they are trusted. Said here also after the bar over the editors was put away.
+  const untrusted = untrustedOf(useCode((s) => s.roots), useCode((s) => s.trust), pathKey);
   // The agents Switchyard has working in this project right now: the editor and the tasks are one program.
   const tasks = useApp((s) => s.tasks);
   const agentOpen = useAgent((s) => s.open);
@@ -169,6 +175,12 @@ export function StatusBar() {
       {status?.files.length ? <button className="quiet num" title="Files changed since the last commit" onClick={() => { code.set({ side: "git" }); }}>{`${status.files.length} changed`}</button> : null}
       <button className={`quiet num ${errors ? "bad" : ""}`} title="Problems found by the language servers" onClick={() => code.set((s) => ({ bottom: s.bottom === "problems" ? null : "problems" }))}><Icon name="xCircle" />{errors}<Icon name="alert" />{warnings}</button>
       {list.length ? <span className="item muted servers" title={list.map((server) => `${server.name}: ${server.state === "running" ? "running" : server.state === "starting" ? "starting" : server.state === "missing" ? "not installed" : "stopped"}`).join("\n")}>{starting ? <span className="spinner" /> : <Icon name="bolt" />}<span className="names">{list.filter((server) => server.state !== "missing").map((server) => server.name).join(", ") || "No language server"}</span></span> : null}
+      {untrusted.length ? (
+        <button className="quiet servers" title={`Not trusted yet: ${untrusted.map((folder) => folder.name).join(", ")}. Language servers are off there. Click to trust ${untrusted.length === 1 ? "it" : "one"}.`}
+          onClick={(event) => openMenu(event.currentTarget, untrusted.slice(0, 12).map((folder) => ({ label: `Trust ${folder.name}`, hint: folder.path, icon: "check" as const, run: () => void trustFolder(folder.path) })), { start: true })}>
+          <Icon name="alert" /><span className="names">Not trusted</span>
+        </button>
+      ) : null}
       <span className="grow" />
       {working.length ? (
         <button className="quiet" title="Agents working in this project. Their changes appear in the editor as they are written." onClick={(event) => openMenu(event.currentTarget, working.slice(0, 12).map((task) => ({ label: `${agentName(task.agent)}: ${task.title.length > 48 ? `${task.title.slice(0, 47)}…` : task.title}`, run: () => openThread(task.id) })))}>
