@@ -4,6 +4,7 @@
 import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
 import { Icon, type IconName } from "../../components/icons";
 import { attempt, openDialog, toast } from "../../components/overlay";
+import { GIT_OFF_TEXT } from "../../lib/foldertrust";
 import { fileName, ide, joinPath, pathKey, relativeTo } from "./api";
 import { COMMANDS, keysFor, offered, runCommand } from "./commands";
 import { FileIcon } from "./FileIcon";
@@ -17,6 +18,7 @@ import { applyTheme, pickTheme, THEMES } from "./theme";
 import { applyEditorSettings } from "./buffers";
 import { untrustedOf } from "../../lib/foldertrust";
 import { inTrusted } from "./trust";
+import { inUntrusted, trustFolder } from "./trust";
 import { activeView, addFolders, currentRoot, goTo, openFile, pickFolder, refreshGit } from "./workbench";
 
 export type PickerMode = "files" | "commands" | "line" | "symbols" | "projectSymbols" | "themes" | "branches" | "projects" | "run";
@@ -257,6 +259,8 @@ function branchSource(): Source {
     empty: "This folder is not in a git repository.",
     async items(query) {
       if (!root) return [];
+      // Git is not run there: the one thing to choose is to trust the folder.
+      if (inUntrusted(root)) return [{ key: "+trust", label: GIT_OFF_TEXT, hint: "Trust it", icon: <Icon name="branch" />, run: () => trustFolder(root) }];
       known ??= ide.gitBranches(root);
       const { branches } = await known.catch(() => ({ branches: [] as { name: string; current: boolean }[] }));
       const switchTo = (name: string, create: boolean) => async () => {

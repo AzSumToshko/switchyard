@@ -1,6 +1,6 @@
 // The bar over the editors that says an open folder is not trusted yet, with the two answers.
-// It asks about one folder at a time and blocks nothing: files are read, edited, searched and
-// compared as always; only the language servers wait for the answer (src/ide/trust.ts).
+// It asks about one folder at a time and blocks nothing: files are read, edited and searched as
+// always; language servers, source control and agents wait for the answer (src/ide/trust.ts).
 import { Icon } from "../../components/icons";
 import { NOT_TRUSTED_TEXT, askedAbout } from "../../lib/foldertrust";
 import { pathKey } from "./api";

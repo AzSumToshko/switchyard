@@ -3,7 +3,7 @@ import { bridge } from "../../lib/bridge";
 import type { WrittenMessage } from "../../../../src/ide/commitmessage";
 import type { Entry, FileContent } from "../../../../src/ide/files";
 import type { FoundFile } from "../../../../src/ide/finder";
-import type { CommitDetail, FileAtCommit, FileHistory, GitStatus, Stash } from "../../../../src/ide/git";
+import type { CommitDetail, FileAtCommit, FileHistory, GitHead, GitStatus, Stash } from "../../../../src/ide/git";
 import type { ExtensionLanguage } from "../../../../src/ide/languages";
 import type { ServerInfo } from "../../../../src/ide/lsp";
 import type { SearchQuery, SearchResult } from "../../../../src/ide/search";
@@ -12,12 +12,12 @@ import type { UserFile } from "../../../../src/ide/userfiles";
 import type { IdeEvent } from "../../../../src/ide/watch";
 import type { Root } from "../../../../src/ide/workspace";
 
-export type { Entry, FileContent, FoundFile, FolderTrust, GitStatus, ExtensionLanguage, ServerInfo, SearchQuery, SearchResult, IdeEvent, Root, UserFile };
+export type { Entry, FileContent, FoundFile, FolderTrust, GitHead, GitStatus, ExtensionLanguage, ServerInfo, SearchQuery, SearchResult, IdeEvent, Root, UserFile };
 export type { FileText } from "../../../../src/ide/files";
 export type { CommitDetail, CommitFile, FileCommit, FileHistory, GitFile, Stash } from "../../../../src/ide/git";
 export type { SearchMatch } from "../../../../src/ide/search";
 
-export interface WorkspaceView { roots: Root[]; recent: string[]; projects: { path: string; name: string }[] }
+export interface WorkspaceView { roots: Root[]; recent: string[]; projects: { path: string; name: string }[]; /** The user's home folder: where a terminal starts that is not to start in an untrusted folder. */ home: string }
 export type LspSession = { id: string; server: string; name: string; rootUri: string; initializationOptions?: unknown } | { missing: true; name: string; hint: string };
 
 const q = (params: Record<string, string | number | undefined>) => {
@@ -34,6 +34,8 @@ export const ide = {
   trust: () => bridge.get<{ folders: FolderTrust[] }>("/ide/trust"),
   /** Trusts an open folder, or stops trusting it. The answer is the same list, as it is afterwards. */
   setTrust: (root: string, trusted: boolean) => bridge.post<{ folders: FolderTrust[] }>("/ide/trust", { root, trusted }),
+  /** The branch of an open folder as its .git/HEAD names it, read as a file: git is not run, so this answers for a folder that is not trusted too. */
+  branch: (root: string) => bridge.get<GitHead>(`/ide/branch${q({ root })}`),
   events: (after: number, wait: number) => bridge.get<{ next: number; events: IdeEvent[]; reset?: true }>(`/ide/events${q({ after, wait })}`),
 
   list: (path: string) => bridge.get<{ path: string; entries: Entry[] }>(`/ide/fs/list${q({ path })}`),

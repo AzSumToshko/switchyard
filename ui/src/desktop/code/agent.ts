@@ -14,7 +14,9 @@ import type { AgentInfo, CreateTaskRequest, FileChange, TaskDetail, TaskRow } fr
 import type { Toolbox } from "../../../../src/toolbox/service";
 import { app } from "../state";
 import { ide, pathKey, relativeTo } from "./api";
-import { code } from "./state";
+import { readTrust } from "./lsp";
+import { code, inUntrusted } from "./state";
+import { trustedFor } from "./trust";
 
 /** A question an agent put to the user (src/toolbox), as GET /tools/view lists it. */
 export type Ask = ReturnType<Toolbox["view"]>["asks"][number];
@@ -204,6 +206,27 @@ function reviewerFor(agents: AgentInfo[], worker: string): string | undefined {
   return (others.find((agent) => agent.kinds.includes("review")) ?? others[0])?.id;
 }
 
+/** The open folder a task works in: for one in an isolated copy, the project the copy was made of. */
+export const taskFolder = (task: Pick<TaskRow, "cwd" | "worktree">): string => task.worktree?.repo ?? task.cwd;
+
+/**
+ * Asks the daemon to set an agent to work in `folder`. In a folder that is not trusted it
+ * refuses, so the user is asked to trust it first; without that nothing is sent, and what was
+ * typed stays where it is.
+ */
+async function startWork<T>(folder: string, path: string, body: unknown): Promise<T | undefined> {
+  const allowed = () => trustedFor(folder, "An agent is not started in a folder that is not trusted.");
+  if (!(await allowed())) return undefined;
+  try {
+    return await bridge.post<T>(path, body);
+  } catch (err) {
+    // A refusal reaches the page as its words alone: reading the trust again tells whether it was the reason.
+    await readTrust();
+    if (!inUntrusted(folder)) { toast(String((err as Error)?.message ?? err), "error"); return undefined; }
+    return (await allowed()) ? ((await attempt(() => bridge.post<T>(path, body))) as T | undefined) : undefined;
+  }
+}
+
 /**
  * Sends what was typed: as a new task when no conversation is open, else to the open one (at
  * once when its agent is working, as an answer when it is paused, as the next turn when it is done).
@@ -230,7 +253,7 @@ export async function sendMessage(message: string, context: EditorContext | null
         ...(picked && Object.keys(state.options).length ? { options: state.options } : {}),
         ...(reviewer ? { pipeline: { reviewer, maxRounds: 2, everyTurn: true } } : {}),
       };
-      const task = await attempt(() => bridge.post<TaskDetail>("/tasks", request));
+      const task = await startWork<TaskDetail>(folder, "/tasks", request);
       if (!task?.id) return false;
       agentPanel.set({ threadId: task.id, detail: task, asks: [] });
       return true;
@@ -238,7 +261,9 @@ export async function sendMessage(message: string, context: EditorContext | null
     const route = current.status === "paused" ? "unpause" : current.status === "running" || current.status === "needs_approval" ? "interrupt" : isActive(current) ? null : "message";
     if (!route) { toast("It has not started yet. Wait a moment, or stop it.", "error"); return false; }
     const body = text ? withContext(text, attach ? context : null, current.cwd) : undefined;
-    const sent = await attempt(() => bridge.post(`/tasks/${current.id}/${route}`, { message: body }));
+    const path = `/tasks/${current.id}/${route}`;
+    // An agent that is at work already is only told something; the others are started again.
+    const sent = route === "interrupt" ? await attempt(() => bridge.post(path, { message: body })) : await startWork(taskFolder(current), path, { message: body });
     if (sent) void refreshThread();
     return Boolean(sent);
   } finally {
@@ -254,6 +279,9 @@ export async function sendMessage(message: string, context: EditorContext | null
  */
 export async function askAgent(message: string, context: EditorContext | null, options: { current?: boolean; focus?: boolean; folder?: string } = {}): Promise<boolean> {
   if (agentPanel.get().sending) { toast("The message before this one is still being sent."); return false; }
+  // Asked before the panel turns to a new conversation, so that "no" leaves everything as it is.
+  const folder = options.folder ?? threadFolder(context?.file);
+  if (folder && !(await trustedFor(folder, "An agent is not started in a folder that is not trusted."))) return false;
   const continued = options.current === true && agentPanel.get().threadId !== null;
   agentPanel.set(continued ? { open: true } : { open: true, threadId: null, detail: null, asks: [] });
   if (options.focus !== false) setTimeout(() => panelHooks.focus(), 40);

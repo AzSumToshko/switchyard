@@ -12,6 +12,7 @@ import type { EditorView } from "@codemirror/view";
 import { KEYMAP_WINDOWS } from "../../../zed";
 import { attempt, openMenu, toast, type MenuEntry } from "../../components/overlay";
 import { SELECTION_ASKS } from "../../lib/agentasks";
+import { GIT_OFF_TEXT } from "../../lib/foldertrust";
 import { defaultBindings, keysLabel, keysOf, mergeKeymaps, readUserKeymap, stepsFor, strokeOf, type Keys, type KeymapProblem, type Scope } from "../../lib/keymap";
 import { createStore, useStore } from "../../lib/store";
 import { agentPanel, newThread, toggleAgentPanel } from "./agent";
@@ -26,7 +27,7 @@ import { openInlineAsk } from "./inlineask";
 import { actionTitle, codeActions, runCodeAction } from "./lspmore";
 import { lastRun, run } from "./run";
 import { newTerminal, terminalKey, toggleTerminal } from "./terminal";
-import { noServerText, toggleTrust } from "./trust";
+import { inUntrusted, noServerText, toggleTrust, trustedFor } from "./trust";
 import { forget, step } from "../../lib/places";
 import { activeView, closeFolder, closeTab, closeTabs, currentRoot, focusPane, newTaskHere, openFile, openHistory, openPreview, openUserFile, pickFolder, reopenClosed, restartServers, revertFile, saveActive, saveAll, splitRight, stepTab, terminalHere } from "./workbench";
 
@@ -144,6 +145,13 @@ const withServer = (command: (view: EditorView) => boolean) => () => {
   return command(view);
 };
 
+/** A command about the active file's changes in git. Git is not run in a folder that is not trusted, so there the trust is asked for instead of saying that nothing changed. */
+const withGit = (command: () => void) => () => {
+  const path = activeTab()?.path;
+  if (path !== undefined && inUntrusted(path)) return void trustedFor(path, `${GIT_OFF_TEXT}.`);
+  command();
+};
+
 // The bottom panel comes back showing what it showed last: the terminal or the problems.
 let lastBottom: BottomPanel = "terminal";
 code.subscribe(() => { const { bottom } = code.get(); if (bottom) lastBottom = bottom; });
@@ -241,18 +249,18 @@ export const COMMANDS: CodeCommand[] = [
   { id: "editor::Rename", title: "Rename symbol", editor: true, run: withServer(renameSymbol) },
   { id: "editor::ToggleCodeActions", title: "Quick fixes and refactorings here", editor: true, run: () => void showCodeActions() },
   { id: "editor::ToggleInlayHints", title: "Show or hide inlay hints (names and types from the language server)", run: () => { updateSettings({ inlayHints: !code.get().settings.inlayHints }); applyEditorSettings(); toast(code.get().settings.inlayHints ? "Inlay hints are shown" : "Inlay hints are hidden"); } },
-  { id: "editor::ToggleSelectedDiffHunks", title: "Git: show or hide what was here before", editor: true, run: () => { const view = activeView(); if (view && !toggleHunk(view)) toast("Nothing is changed on this line."); } },
-  { id: "editor::ExpandAllDiffHunks", title: "Git: show or hide every changed part of this file", editor: true, run: () => { const view = activeView(); if (view && !toggleAllHunks(view)) toast("This file has no changes."); } },
-  { id: "editor::GoToHunk", title: "Git: go to the next changed part", editor: true, run: () => { const view = activeView(); if (view && !goToHunk(view, 1)) toast("This file has no changes."); } },
-  { id: "editor::GoToPreviousHunk", title: "Git: go to the changed part before", editor: true, run: () => { const view = activeView(); if (view && !goToHunk(view, -1)) toast("This file has no changes."); } },
-  { id: "git::StageAndNext", title: "Git: stage this changed part and go to the next", editor: true, run: () => {
+  { id: "editor::ToggleSelectedDiffHunks", title: "Git: show or hide what was here before", editor: true, run: withGit(() => { const view = activeView(); if (view && !toggleHunk(view)) toast("Nothing is changed on this line."); }) },
+  { id: "editor::ExpandAllDiffHunks", title: "Git: show or hide every changed part of this file", editor: true, run: withGit(() => { const view = activeView(); if (view && !toggleAllHunks(view)) toast("This file has no changes."); }) },
+  { id: "editor::GoToHunk", title: "Git: go to the next changed part", editor: true, run: withGit(() => { const view = activeView(); if (view && !goToHunk(view, 1)) toast("This file has no changes."); }) },
+  { id: "editor::GoToPreviousHunk", title: "Git: go to the changed part before", editor: true, run: withGit(() => { const view = activeView(); if (view && !goToHunk(view, -1)) toast("This file has no changes."); }) },
+  { id: "git::StageAndNext", title: "Git: stage this changed part and go to the next", editor: true, run: withGit(() => {
     const view = activeView();
     if (!view) return;
     if (!hunkAt(view.state, view.state.selection.main.head)) return void toast("Nothing is changed on this line.");
     void attempt(async () => { if ((await stageHunk(view)) && hunkCount(view.state)) goToHunk(view, 1); });
-  } },
-  { id: "git::Restore", title: "Git: put this changed part back as it was", editor: true, run: () => { const view = activeView(); if (view && !restoreHunk(view)) toast("Nothing is changed on this line."); } },
-  { id: "git::Blame", title: "Git: show or hide who changed each line", editor: true, run: () => { const view = activeView(); if (view) toggleBlameColumn(view); } },
+  }) },
+  { id: "git::Restore", title: "Git: put this changed part back as it was", editor: true, run: withGit(() => { const view = activeView(); if (view && !restoreHunk(view)) toast("Nothing is changed on this line."); }) },
+  { id: "git::Blame", title: "Git: show or hide who changed each line", editor: true, run: withGit(() => { const view = activeView(); if (view) toggleBlameColumn(view); }) },
   { id: "git::FileHistory", title: "Git: history of this file", run: fileHistory },
   { id: "switchyard::NextConflict", title: "Git: go to the next conflict", editor: true, run: () => { const view = activeView(); if (view && !goToConflict(view, 1)) toast("This file has no conflicts."); } },
   { id: "switchyard::PreviousConflict", title: "Git: go to the conflict before", editor: true, run: () => { const view = activeView(); if (view && !goToConflict(view, -1)) toast("This file has no conflicts."); } },
