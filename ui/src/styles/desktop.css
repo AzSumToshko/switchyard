@@ -1182,3 +1182,42 @@ button.link:hover:not(:disabled), button.link:active:not(:disabled) { background
 .dialog-body .field > .row > input { flex: 1; min-width: 0; }
 .custom-result:empty { display: none; }
 .custom-result { gap: 4px; }
+
+/* ---- Settings, Voice: its groups, and the lists under their switches (what Jarvis remembers, its reminders, the voice it knows) ---- */
+.voice-groups { display: flex; flex-direction: column; gap: 24px; }
+.voice-group-head { margin-bottom: 8px; }
+.voice-group-head p { color: var(--text-2); font-size: 12px; line-height: 16px; max-width: 68ch; }
+/* A list belongs to the switch above it: no line between the two, and the next row has one above it again. */
+.voice-panel { display: flex; flex-direction: column; gap: 8px; padding: 0 16px 16px; }
+.voice-panel + .set-row { border-top: 1px solid var(--line); }
+.voice-panel-head { display: flex; align-items: center; gap: 8px; min-height: 24px; }
+.voice-panel-head p, .voice-none, .voice-learn { font-size: 12px; line-height: 16px; color: var(--text-2); }
+/* The text keeps to a readable width; what follows it goes to the far edge, under the switches. */
+.voice-panel-head p { max-width: 68ch; }
+.voice-panel-head p + * { margin-left: auto; }
+.voice-panel-head select.voice-lang { width: 176px; height: 24px; font-size: 12px; flex: none; }
+.voice-panel .error-text, .voice-panel-head p.error-text { font-size: 12px; line-height: 16px; color: var(--bad); }
+.voice-list { list-style: none; margin: 0; padding: 0; max-height: 292px; overflow-y: auto; border: 1px solid var(--line); border-radius: var(--r-control); background: var(--surface-2); }
+.voice-list li { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; min-height: 40px; padding: 4px 8px 4px 12px; }
+.voice-list li + li { border-top: 1px solid var(--line); }
+.voice-list li > .grow { overflow-wrap: anywhere; }
+.voice-list li > .error-text { flex-basis: 100%; }
+.voice-when { flex: none; font-size: 12px; line-height: 16px; color: var(--text-3); font-variant-numeric: tabular-nums; }
+.voice-due { flex: none; width: 216px; display: flex; flex-direction: column; }
+.voice-due b { font-weight: 600; }
+.voice-add { display: flex; gap: 8px; }
+.voice-add input[type="datetime-local"] { width: 200px; flex: none; }
+.voice-hours { flex: none; gap: 12px; color: var(--text-2); font-size: 12px; }
+.voice-hours input[type="time"] { width: 112px; }
+.set-row .text p.voice-warn, .voice-warn { color: var(--warn); }
+.set-row .text p.voice-warn { display: flex; align-items: flex-start; gap: 6px; }
+.voice-warn > svg { margin-top: 1px; }
+.voice-learn { display: flex; flex-direction: column; gap: 8px; padding: 12px; border: 1px solid var(--line); border-radius: var(--r-control); background: var(--surface-2); }
+.voice-phrase { font-size: 14px; line-height: 20px; color: var(--text); }
+.voice-steps i { width: 8px; height: 8px; flex: none; border-radius: 50%; border: 1px solid var(--control); }
+.voice-steps i.in { background: var(--ok); border-color: var(--ok); }
+.voice-steps span { margin-left: 4px; }
+/* A narrow window has no room for the time beside the text: it goes above it. */
+@media (max-width: 1180px) {
+  .voice-due { width: 100%; flex-direction: row; gap: 8px; align-items: baseline; }
+}
