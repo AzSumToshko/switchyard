@@ -207,7 +207,7 @@ function silentWav(seconds: number): string {
 async function voicesOf(path: string, body: Record<string, unknown>, look: URLSearchParams): Promise<Response | undefined> {
   const kind = look.get("voices") ?? "";
   if (path === "/api/voice/voices") {
-    if (kind === "error") return Response.json({ error: "The list of voices could not be read." }, { status: 500 });
+    if (kind === "error") return Response.json({ error: "the speech service did not answer in time." }, { status: 500 });
     if (fetching && Date.now() - fetching.since > DOWNLOAD_MS) {
       if (kind === "fails") fetchError = "The voice could not be downloaded: huggingface.co did not answer.";
       else brought.add(fetching.id);

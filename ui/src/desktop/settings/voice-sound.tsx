@@ -48,7 +48,7 @@ function PlayButton({ id, name, disabled, onPress }: { id: string; name: string;
 }
 
 /** One voice. The whole card chooses it; Play and Download are buttons of their own on top of it. */
-function VoiceCard({ voice, on, group, downloading, busy, onChoose, onPlay, onDownload }: { voice: ShownVoice; on: boolean; group: string; downloading: boolean; busy: boolean; onChoose: () => void; onPlay: () => void; onDownload: () => void }) {
+function VoiceCard({ voice, known, on, group, downloading, busy, onChoose, onPlay, onDownload }: { voice: ShownVoice; known: boolean; on: boolean; group: string; downloading: boolean; busy: boolean; onChoose: () => void; onPlay: () => void; onDownload: () => void }) {
   const here = voice.installed;
   const where = voice.online ? "Online" : here ? "On this computer" : downloading ? "Downloading" : `Not here yet${voice.sizeMb ? `, ${voice.sizeMb} MB` : ""}`;
   return (
@@ -58,7 +58,7 @@ function VoiceCard({ voice, on, group, downloading, busy, onChoose, onPlay, onDo
         {/* One that is not downloaded cannot be chosen, unless it is the one in force. */}
         <input type="radio" name={group} checked={on} disabled={!here && !on} onChange={onChoose} />
         <b className="truncate" title={voice.name}>{voice.name}</b>
-        <span className="truncate">{voiceKind(voice)}</span>
+        <span className="truncate">{voiceKind(voice, known)}</span>
         <span className="her-where" title={voice.note}><Icon name={voice.online ? "globe" : here ? "screen" : "download"} size={12} /><span className="truncate">{voice.note && here ? `${where}. ${voice.note}` : where}</span></span>
       </label>
       {here ? <span className="her-mark" aria-hidden="true">{on ? <Icon name="check" size={12} /> : null}</span>
@@ -69,8 +69,8 @@ function VoiceCard({ voice, on, group, downloading, busy, onChoose, onPlay, onDo
   );
 }
 
-/** One language: what speaks it, and the voices of that. */
-function Language({ lang, voices, installing, filter }: { lang: Lang; voices: VoiceInfo[]; installing: string | null; filter: GenderFilter }) {
+/** One language: what speaks it, and the voices of that. `known` is false while the list of voices could not be read: then nothing is said to be missing. */
+function Language({ lang, voices, known, installing, filter }: { lang: Lang; voices: VoiceInfo[]; known: boolean; installing: string | null; filter: GenderFilter }) {
   const { v, name, change } = useHer();
   const group = useId();
   const engine = engineWhenOn(v, lang);
@@ -93,6 +93,7 @@ function Language({ lang, voices, installing, filter }: { lang: Lang; voices: Vo
       {engine === "windows" ? (
         <div className="her-windows">
           <p>{windows.length ? "Windows uses a voice of its own for the language. There is nothing to choose here; more can be added in Windows, under Time and language, Speech."
+            : !known ? "Windows uses a voice of its own for the language."
             : `No voice of Windows for ${said} is known here. If there is none, she cannot speak it: choose another kind above.`}</p>
           {windows.length ? <div className="her-gallery">{windows.map((voice) => (
             <div key={voice.id} className="her-card her-voice is-plain">
@@ -103,11 +104,11 @@ function Language({ lang, voices, installing, filter }: { lang: Lang; voices: Vo
       ) : (
         <>
           <div className="her-gallery" role="radiogroup" aria-label={`The voice for ${said}`}>
-            {shown.map((voice) => <VoiceCard key={voice.id} voice={voice} group={group} on={voice.id === chosen} downloading={installing === voice.id} busy={installing !== null}
+            {shown.map((voice) => <VoiceCard key={voice.id} voice={voice} known={known} group={group} on={voice.id === chosen} downloading={installing === voice.id} busy={installing !== null}
               onChoose={() => change(withVoice(lang, engine, voice.id))} onPlay={() => hear(voice)} onDownload={() => download(voice)} />)}
           </div>
           {filter !== "all" && counts.all > 0 && !counts[filter] ? (
-            <p className="her-note her-none"><span className="grow">{`There is no ${filter === "female" ? "woman’s" : "man’s"} voice for ${said} on this computer.`}{engine === "piper" ? " The online ones have several." : ""}</span>
+            <p className="her-note her-none"><span className="grow">{`There is no ${filter === "female" ? "woman’s" : "man’s"} voice for ${said} ${engine === "piper" ? "on this computer" : "online"}.`}{engine === "piper" ? " The online ones have several." : ""}</span>
               {engine === "piper" ? <button className="small" onClick={() => change(withEngine(v, lang, "edge"))}>Use an online voice</button> : null}</p>
           ) : null}
         </>
@@ -117,7 +118,7 @@ function Language({ lang, voices, installing, filter }: { lang: Lang; voices: Vo
 }
 
 /** The sentence to try, and her speed, pitch and loudness. */
-function Tuning({ voices }: { voices: VoiceInfo[] }) {
+function Tuning({ voices, known }: { voices: VoiceInfo[]; known: boolean }) {
   const { v, name, change } = useHer();
   const langs = languagesOf(v);
   const [wanted, setLang] = useState<Lang>(langs[0]!);
@@ -142,7 +143,7 @@ function Tuning({ voices }: { voices: VoiceInfo[] }) {
         <input className="grow" aria-label="A sentence to try" lang={lang} maxLength={MAX_SAMPLE} placeholder={sampleSentence(lang, name)} value={text} onChange={(event) => typed(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && !event.nativeEvent.isComposing) hear(); }} />
         <button className="primary her-hear" disabled={!id || Boolean(away)} onClick={hear}>{state === "making" ? <span className="spinner" /> : <Icon name={state === "playing" ? "stop" : "play"} size={14} />}{state === "idle" ? "Hear her" : "Stop"}</button>
       </div>
-      <p className="her-try-note" role="status">{away ? `${away.name} is not downloaded yet, so there is nothing to hear.` : !id ? `No voice of Windows for ${LANG_NAMES[lang]} is known here.` : `${speaker({ ...v, tts: engine, tts_bg: "", tts_en: "" }, lang, voices)} says it, with the speed, pitch and loudness set below.`}</p>
+      <p className="her-try-note" role="status">{away ? `${away.name} is not downloaded yet, so there is nothing to hear.` : !id ? (known ? `No voice of Windows for ${LANG_NAMES[lang]} is known here.` : "The voices of Windows are not known yet, so there is nothing to hear.") : `${speaker({ ...v, tts: engine, tts_bg: "", tts_en: "" }, lang, voices)} says it, with the speed, pitch and loudness set below.`}</p>
       <div className="her-sliders">
         <Slider label="Speed" min={-50} max={100} step={5} usual={0} value={v.rate ?? 0} words={rateWords} figure={rateFigure} onCommit={(rate) => change({ rate })} />
         <Slider label="Pitch" min={-50} max={50} step={2} usual={0} value={v.pitch ?? 0} words={pitchWords} figure={pitchFigure} disabled={pitch.reach === "none"} onCommit={(value) => change({ pitch: value })}
@@ -184,13 +185,13 @@ export function SoundPart({ shown }: { shown: boolean }) {
       </Group>
       {speaks ? (
         <>
-          <Group title="How she sounds" text="Try a sentence, and set her speed, pitch and loudness for every voice." plain><Tuning voices={voices} /></Group>
+          <Group title="How she sounds" text="Try a sentence, and set her speed, pitch and loudness for every voice." plain><Tuning voices={voices} known={answer !== null} /></Group>
           <Group title="Her voices" text="An online voice sends what she says to Microsoft to be spoken. A voice on this computer, and Windows’ own, send nothing." plain
             actions={<Tabs variant="filter" label="Voices to show" items={FILTERS} value={filter} onChange={setFilter} />}>
             <div className="her-langs">
               {failed ? <div className="her-note her-failed" role="alert"><Icon name="alert" size={14} /><span className="grow">{`The voices could not be read: ${failed}`}</span><button className="small" onClick={() => void readVoices()}>Try again</button></div> : null}
               {answer?.error ? <div className="her-note her-failed" role="alert"><Icon name="alert" size={14} /><span className="grow">{answer.error}</span></div> : null}
-              {!answer && !failed ? <p className="voice-none" role="status">Reading the voices…</p> : languagesOf(v).map((lang) => <Language key={lang} lang={lang} voices={voices} installing={installing} filter={filter} />)}
+              {!answer && !failed ? <p className="voice-none" role="status">Reading the voices…</p> : languagesOf(v).map((lang) => <Language key={lang} lang={lang} voices={voices} known={answer !== null} installing={installing} filter={filter} />)}
             </div>
           </Group>
         </>

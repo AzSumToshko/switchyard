@@ -175,8 +175,8 @@ export function startFilter(voices: VoiceInfo[], voice: Partial<VoiceConfig>): G
   return "female";
 }
 
-/** "Woman" or "Man", then where the accent is from. */
-export const voiceKind = (voice: ShownVoice): string => (voice.unlisted ? "Not in the list" : [voice.gender === "female" ? "Woman" : "Man", voice.accent].filter(Boolean).join(" · "));
+/** "Woman" or "Man", then where the accent is from. A list that could not be read (`known` false) says nothing about the voice in use. */
+export const voiceKind = (voice: ShownVoice, known = true): string => (voice.unlisted ? (known ? "Not in the list" : "The voice in use") : [voice.gender === "female" ? "Woman" : "Man", voice.accent].filter(Boolean).join(" · "));
 
 /** What a sentence is spoken with: the chosen voice, or for Windows the first of its own that is listed; null when there is none to try. */
 export function voiceToTry(voice: Partial<VoiceConfig>, lang: Lang, engine: Engine, voices: VoiceInfo[]): string | null {

@@ -1390,8 +1390,8 @@ button.link:hover:not(:disabled), button.link:active:not(:disabled) { background
 /* Speaking up: the day with its quiet hours. */
 .her-quiet { align-items: flex-start; padding-block: 12px; }
 .her-day { max-width: 480px; margin-top: 12px; }
-.her-day-bar { position: relative; height: 8px; border-radius: 4px; background: color-mix(in srgb, var(--ok) 45%, var(--track)); overflow: hidden; }
-.her-day-bar i { position: absolute; top: 0; bottom: 0; background: var(--track); }
+.her-day-bar { position: relative; height: 8px; border-radius: 4px; background: var(--track); overflow: hidden; }
+.her-day-bar i { position: absolute; top: 0; bottom: 0; background: color-mix(in srgb, var(--focus) 55%, var(--track)); }
 .her-day-bar b { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: var(--text); }
 .her-day-hours span { position: absolute; transform: translateX(-50%); }
 .her-day-hours span:first-child { transform: none; }
