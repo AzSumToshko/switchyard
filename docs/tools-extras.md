@@ -18,24 +18,24 @@ is the highest of them.
 
 ## Voice
 
-Both tools go through Jarvis (`src/jarvis.ts`), which decides whose turn it is. An agent waits up to
-45 seconds while the user gives Jarvis a command or Jarvis answers; two agents speak one after the
+Both tools go through Catalina (`src/jarvis.ts`), which decides whose turn it is. An agent waits up to
+45 seconds while the user gives Catalina a command or Catalina answers; two agents speak one after the
 other. What the user answers an agent is never handled as a command, and after an agent's words
-Jarvis does not listen on for one.
+Catalina does not listen on for one.
 
 `speak { text, voice?, language? }`
 
 | Voice installed? | What is used |
 | --- | --- |
-| Yes, Jarvis on | Jarvis's service |
-| Yes, Jarvis off | Jarvis's voice, loaded for this one text (some seconds more); the microphone stays closed |
+| Yes, Catalina on | Catalina's service |
+| Yes, Catalina off | Catalina's voice, loaded for this one text (some seconds more); the microphone stays closed |
 | No | The voices of Windows, and the answer says so. Windows often has no Bulgarian voice; the answer says that too |
 
 `voice: "windows"`, or a part of a Windows voice's name, uses that voice. When spoken replies are set
 to "Do not speak, only show", nothing is said and the agent is pointed to `notify_user`.
 
-`listen { prompt?, seconds?, language? }` needs Jarvis on and not muted. It never opens the microphone
-by itself: with Jarvis off, muted or not installed it is refused, with the reason and a pointer to
+`listen { prompt?, seconds?, language? }` needs Catalina on and not muted. It never opens the microphone
+by itself: with Catalina off, muted or not installed it is refused, with the reason and a pointer to
 `ask_user`. `seconds` (2 to 60, default 10) is how long to wait for the answer to begin; the answer
 ends at a pause of 1.3 seconds or after 28 seconds. The recording is never written to disk. Holding
 the talk button, muting, the kill switch and the end of the task all end the question.

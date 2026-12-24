@@ -207,7 +207,7 @@ What Switchyard does, with the file to start reading in for each.
   by kind. Every minute each server is asked whether it answers; one that does not is passed over
   by routing with the reason, refused when named, and shown in Settings > Health. `switchyard ask
   "<question>" [--model <name>]` (and the MCP tool `ask_model`) puts a quick question to one, and
-  Jarvis can use one as its brain with Claude as the fallback. Endpoints live in `config.toml`
+  Catalina can use one as her brain with Claude as the fallback. Endpoints live in `config.toml`
   under `[custom_models.<id>]`; keys live in `~/.switchyard/model-keys.json` and are shown only
   masked.
 - **Open in terminal** (`app/src/terminal.rs`, `ui/src/windows/terminal`, `ui/src/desktop/terminal-open.tsx`):
@@ -284,8 +284,8 @@ What Switchyard does, with the file to start reading in for each.
 - **Updates**: the app looks for a newer signed release when it starts and every few hours,
   and installs it by itself when no task is running and its window is closed. With
   "Install updates automatically" off (Settings) it only tells you, and you install it there.
-- **Jarvis** (`src/jarvis.ts`, `voice/jarvis_voice.py`, `ui/src/desktop/settings/voice.tsx`): a voice assistant
-  in Bulgarian and English. Say "Jarvis" (or "Джарвис") and a command: what is running, start
+- **Catalina** (`src/jarvis.ts`, `voice/jarvis_voice.py`, `ui/src/desktop/settings/voice.tsx`): a voice assistant
+  in Bulgarian and English. Say "Catalina" (or "Каталина") and a command: what is running, start
   a task in a project, send a running task a follow-up, stop a task or an agent started
   elsewhere, stop everything, put the computer to sleep. Listening, the wake word and speech
   recognition (Whisper large-v3-turbo, on the graphics card when there is one) happen on this
@@ -294,7 +294,7 @@ What Switchyard does, with the file to start reading in for each.
   voices if chosen) and shown in the sidebar and as a notification. Stopping work and sleeping
   always ask first, by voice or with Yes and No in the sidebar. A follow-up within a few
   seconds needs no name, and the last few minutes of conversation are kept for it. The sidebar
-  also has mute and hold-to-talk. Jarvis has a face: a glass orb with eyes and rings of light
+  also has mute and hold-to-talk. Catalina has a face: a glass orb with eyes and rings of light
   in the sidebar (click to mute, hold to talk) and, if turned on in Settings > Voice, in a
   small window on top of the others. Each state has its own colour, face and motion (asleep,
   woken, listening, thinking, speaking with a mouth that follows the voice, waiting for yes or
