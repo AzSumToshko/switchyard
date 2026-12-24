@@ -1,7 +1,8 @@
 // Trusting a folder, on the page's side (ui/src/lib/foldertrust.ts): which folder the bar asks
 // about, when language servers have to be started or taken down, and the words for each case.
 import { expect, test } from "bun:test";
-import { askedAbout, stopTrusting, trustChanges, trustMap, untrustedOf, whyTrusted, type FolderTrust } from "../ui/src/lib/foldertrust";
+import { GIT_OFF_TEXT as DAEMON_TEXT } from "../src/ide/gitrun";
+import { GIT_OFF_TEXT, NOT_TRUSTED_TEXT, askedAbout, stopTrusting, trustChanges, trustMap, untrustedOf, whyTrusted, type FolderTrust } from "../ui/src/lib/foldertrust";
 
 const key = (path: string) => path.split("/").join("\\").replace(/\\+$/, "").toLowerCase();
 const A = "C:\\code\\app";
@@ -58,4 +59,10 @@ test("a project's trust cannot be ended in the editor, and ending a folder's say
   const inside = stopTrusting({ path: A, trusted: true, reason: "parent", by: "C:\\code" });
   expect(inside.can).toBe(true);
   expect(inside.text).toContain("This also ends the trust of C:\\code");
+});
+
+test("the page and the daemon say the same of source control, and the bar names it among what is off", () => {
+  expect(`${GIT_OFF_TEXT}.`).toBe(DAEMON_TEXT);
+  expect(NOT_TRUSTED_TEXT).toContain("source control");
+  expect(stopTrusting({ path: A, trusted: true, reason: "chosen" }).text).toContain("source control is off");
 });

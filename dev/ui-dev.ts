@@ -21,7 +21,7 @@ import { build } from "../ui/build";
 import { demoCoord, demoCoordSetup, demoJarvis, DEMO_JARVIS, DEMO_JARVIS_MORE, demoState, demoTaskApi, demoToolchain, demoVoiceNow, demoVoicePost } from "./demo";
 import { demoSettings } from "./demo-settings";
 import { demoComputer, demoToolsView, demoVoiceSettings } from "./demo-computer";
-import { demoDigest, demoEditor, demoInsights, demoSessions, demoStats } from "./demo-pages";
+import { DEMO_REFUSED, demoDigest, demoEditor, demoInsights, demoSessions, demoStats } from "./demo-pages";
 import { demoAccess } from "./demo-access";
 import { demoVoiceLists } from "./demo-voice";
 
@@ -134,7 +134,7 @@ const server = Bun.serve({
     // News of changed files is asked for again as soon as it is answered: there is none, slowly.
     if (demo && url.pathname === "/api/ide/events") return Bun.sleep(15_000).then(() => Response.json({ next: 0, events: [] }));
     const editor = demo ? demoEditor(url.pathname, req.method === "POST") : undefined;
-    if (editor !== undefined) return Response.json(editor);
+    if (editor !== undefined) return Response.json(editor, { status: editor === DEMO_REFUSED ? 423 : 200 });
     // A made-up task's details and report (dev/demo.ts).
     const made = demo ? demoTaskApi(url.pathname, url.searchParams) : undefined;
     if (made !== undefined) return Response.json(made);

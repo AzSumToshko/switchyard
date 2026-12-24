@@ -9,21 +9,21 @@ import { agentName } from "../../lib/format";
 import { openNewTask } from "../tasks/NewTask";
 import { app } from "../state";
 import { openShellHere } from "../terminal-open";
-import { fileName, ide, joinPath, parentOf, pathKey, relativeTo, type IdeEvent, type WorkspaceView } from "./api";
+import { fileName, ide, joinPath, parentOf, pathKey, relativeTo, type GitStatus, type IdeEvent, type WorkspaceView } from "./api";
 import { allBuffers, bufferFor, dropBuffer, ensureBuffer, hooks, refreshOriginal, reloadBuffer, saveBuffer, attachServer } from "./buffers";
-import { setFileOpener, stopServers, stopServersIn } from "./lsp";
+import { readTrust, setFileOpener, stopServers, stopServersIn } from "./lsp";
 import { noteFile } from "./recent";
-import { refreshTrust } from "./trust";
+import { inUntrusted, refreshTrust, shellFolder, trustHooks, trustKnown, trustedFor } from "./trust";
+import { TERMINAL_HOME_TEXT } from "../../lib/foldertrust";
 import { createStore } from "../../lib/store";
 import { activePane, activeTab, code, commitTabId, diffTabId, fileTabId, findFileTab, historyTabId, isUserFile, markOf, paneById, previewTabId, rootFor, setPanes, userTabId, versionTabId, type Pane, type Tab, type UserFileName } from "./state";
 
 // ---- folders ----
 
 function applyWorkspace(view: WorkspaceView): void {
-  code.set({ loaded: true, error: null, roots: view.roots, recent: view.recent, projects: view.projects });
-  const git = { ...code.get().git };
-  for (const key of Object.keys(git)) if (!view.roots.some((root) => root.path === key)) delete git[key];
-  code.set({ git });
+  code.set({ loaded: true, error: null, roots: view.roots, recent: view.recent, projects: view.projects, home: view.home });
+  const open = <T,>(known: Record<string, T>) => Object.fromEntries(Object.entries(known).filter(([key]) => view.roots.some((root) => root.path === key)));
+  code.set((state) => ({ git: open(state.git), heads: open(state.heads) }));
   for (const root of view.roots) void refreshGit(root.path);
   // Which of them are trusted is asked with every change of the folders, and when the page comes back (a project may have been added in Settings).
   void refreshTrust();
@@ -79,13 +79,31 @@ export async function refreshGit(root: string): Promise<void> {
   const known = code.get().roots.find((candidate) => candidate.path === root);
   if (!known) return;
   if (!known.git) { code.set((state) => ({ git: { ...state.git, [root]: null } })); return; }
-  try {
-    const status = await ide.gitStatus(root);
-    code.set((state) => ({ git: { ...state.git, [root]: status } }));
-  } catch {
+  // Git is not run in a folder that is not trusted (src/ide/gitrun.ts): only the branch's name is read, from a file.
+  await trustKnown();
+  if (inUntrusted(root)) {
     code.set((state) => ({ git: { ...state.git, [root]: null } }));
+    const head = await ide.branch(root).catch(() => null);
+    code.set((state) => ({ heads: { ...state.heads, [root]: head } }));
+    return;
   }
+  let status: GitStatus | null = null;
+  try {
+    status = await ide.gitStatus(root);
+  } catch {
+    // A refusal reaches the page as its words alone. Asking again tells a folder that lost its trust elsewhere from any other failure.
+    if ((await readTrust())?.[pathKey(root)]?.trusted === false) return refreshGit(root);
+  }
+  // Its trust ended while git was being read: that answer is not shown any more.
+  if (!inUntrusted(root)) code.set((state) => ({ git: { ...state.git, [root]: status } }));
 }
+/** A folder was trusted, or is not any more: git's side of everything on the page is read again, or taken away. */
+trustHooks.changed = (root) => {
+  void refreshGit(root);
+  for (const buffer of allBuffers()) if (rootFor(buffer.path)?.path === root) void refreshOriginal(buffer);
+  // The tree dims what git ignores.
+  code.set((state) => ({ treeVersion: state.treeVersion + 1, treeChanged: null }));
+};
 /** Several changes in a row (a commit writes many files) lead to one reading of git, a moment later. */
 function refreshGitSoon(root: string): void {
   clearTimeout(gitTimers.get(root));
@@ -505,6 +523,11 @@ export function currentRoot(): string | undefined {
   return (tab ? rootFor(tab.path)?.path : undefined) ?? code.get().roots[0]?.path;
 }
 
+/** Opens the new-task dialog for work in an open folder. One that is not trusted is asked about first: the daemon starts no agent there. */
+export async function newTaskIn(folder: string, prompt: string): Promise<void> {
+  if (await trustedFor(folder, "An agent is not started in a folder that is not trusted.")) openNewTask({ prompt, cwd: folder });
+}
+
 /** Starts a task for an agent in the current project, with the selected code (or the file) named in it. */
 export function newTaskHere(): void {
   const root = currentRoot();
@@ -520,13 +543,16 @@ export function newTaskHere(): void {
       prompt = `In ${rel} (lines ${from}-${to}):\n\n${view.state.sliceDoc(range.from, range.to).slice(0, 4000)}\n\n`;
     } else prompt = `In ${rel}: `;
   }
-  openNewTask({ prompt, ...(root ? { cwd: root } : {}) });
+  if (root) void newTaskIn(root, prompt);
+  else openNewTask({ prompt });
 }
 
-export function terminalHere(): void {
+export async function terminalHere(): Promise<void> {
   const root = currentRoot();
-  if (root) void openShellHere(root);
-  else toast("Open a folder first.");
+  if (!root) return void toast("Open a folder first.");
+  const at = await shellFolder(root);
+  if (!at) return;
+  if ((await openShellHere(at.cwd)) !== undefined && at.moved) toast(TERMINAL_HOME_TEXT);
 }
 
 export type { Pane };

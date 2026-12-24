@@ -1,6 +1,7 @@
 // Reading, writing and arranging the files of the open folders.
 import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, extname, join } from "node:path";
+import type { GitRunner } from "./gitrun";
 import { IdeError, within, type Workspace } from "./workspace";
 
 /** Larger text files are not opened for editing: the editor holds a file whole, and so does every save. */
@@ -45,23 +46,24 @@ const versionOf = (path: string): string => {
   return `${Math.round(stat.mtimeMs)}:${stat.size}`;
 };
 
-/** Which of `names` in `dir` git ignores. Empty when the folder is not in a repository or git is missing. */
-async function ignoredIn(dir: string, names: string[]): Promise<Set<string>> {
-  if (!names.length) return new Set();
-  try {
-    const child = Bun.spawn(["git", "-C", dir, "check-ignore", "--stdin", "-z"], { stdin: "pipe", stdout: "pipe", stderr: "ignore", windowsHide: true });
-    child.stdin.write(names.map((name) => `${name}\0`).join(""));
-    await child.stdin.end();
-    const out = await new Response(child.stdout).text();
-    await child.exited;
-    return new Set(out.split("\0").filter(Boolean));
-  } catch {
-    return new Set();
-  }
-}
-
 export class Files {
-  constructor(private readonly workspace: Workspace) {}
+  /** `git` says which files are ignored; without it, and in a folder that is not trusted (src/ide/gitrun.ts), none is marked. */
+  constructor(private readonly workspace: Workspace, private readonly git?: GitRunner) {}
+
+  /**
+   * Which of `names` in `dir` git ignores. Empty when the folder is not in a repository, when git
+   * is missing, and when the open folder `root` is not trusted: git is not started there, so the
+   * tree shows every file alike.
+   */
+  private async ignoredIn(root: string, dir: string, names: string[]): Promise<Set<string>> {
+    if (!names.length || !this.git?.allowed(root)) return new Set();
+    try {
+      const ran = await this.git.run(root, dir, ["check-ignore", "--stdin", "-z"], { input: names.map((name) => `${name}\0`).join("") });
+      return new Set(ran.out.split("\0").filter(Boolean));
+    } catch {
+      return new Set();
+    }
+  }
 
   /** What a folder holds: folders first, then files, each by name. */
   async list(given: unknown): Promise<{ path: string; entries: Entry[] }> {
@@ -86,11 +88,10 @@ export class Files {
       }
       entries.push({ name: item.name, kind: dir ? "dir" : "file", ...(link ? { link: true } : {}) });
     }
-    const ignored = await ignoredIn(path, entries.map((entry) => entry.name));
+    const ignored = await this.ignoredIn(root, path, entries.map((entry) => entry.name));
     for (const entry of entries) if (ignored.has(entry.name)) entry.ignored = true;
     const order = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
     entries.sort((a, b) => (a.kind === b.kind ? order.compare(a.name, b.name) : a.kind === "dir" ? -1 : 1));
-    void root;
     return { path, entries };
   }
 

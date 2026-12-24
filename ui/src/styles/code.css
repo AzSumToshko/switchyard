@@ -513,3 +513,15 @@
 .code .userfile-command kbd { flex: none; }
 .code .userfile-commands p { margin: 0; padding: 4px; }
 .code .cm-completionIcon-snippet::after { content: "\2261"; }
+
+/* A folder that is not trusted: the branch in the source control panel, the status bar's word that git is off, the notice over the agent's box, and the line over a terminal that started in the home folder. */
+.code .git-off-branch { display: flex; align-items: center; gap: 6px; height: 24px; padding: 0 6px; min-width: 0; font-size: 12px; color: var(--text-2); }
+.code .git-off-branch svg { width: 14px; height: 14px; flex: none; }
+.code-status .git-off .truncate { max-width: 160px; }
+.agent-panel .trust-bar { border-top: 1px solid var(--line); border-bottom: 0; }
+.code-term .dock-note { flex: none; padding: 4px 12px; font-size: 12px; line-height: 18px; color: var(--text-2); background: var(--z-info-background); border-bottom: 1px solid var(--line); }
+/* In a narrow column the words take a line of their own and the buttons go under them. */
+.code .trust-bar { flex-wrap: wrap; }
+.code .trust-bar > .grow { flex: 1 1 220px; }
+/* The editor's own background for its fields takes away a list's arrow and how it is placed (desktop.css): it is put back here. A dark theme's arrow comes from the stronger rule there. */
+.code select { background-image: var(--arrow-on-light); background-repeat: no-repeat; background-position: right 8px center; }

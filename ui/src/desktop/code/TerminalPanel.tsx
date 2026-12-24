@@ -34,7 +34,7 @@ function Pane({ info, showing }: { info: Info; showing: boolean }) {
 
 export function TerminalPanel() {
   const shown = useCode((s) => s.bottom === "terminal");
-  const { tabs, active } = useStore(dock, (state) => state);
+  const { tabs, active, notes } = useStore(dock, (state) => state);
   const stage = useRef<HTMLDivElement>(null);
 
   useEffect(() => { void start(); }, []);
@@ -57,6 +57,7 @@ export function TerminalPanel() {
         <span className="grow" />
         <button className="small quiet icon-button" aria-label="Hide the terminal" title="Hide (Ctrl+`). The shells keep running." onClick={() => code.set({ bottom: null })}><Icon name="x" /></button>
       </div>
+      {active !== null && notes[active] ? <div className="dock-note" role="status">{notes[active]}</div> : null}
       <div className="dock-stage" ref={stage}>
         {tabs.map((tab) => <Pane key={tab.info.id} info={tab.info} showing={tab.info.id === active} />)}
         {!inApp ? <div className="side-hint muted">The terminal is part of the desktop app. This page is open in a browser.</div>

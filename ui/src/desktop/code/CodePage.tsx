@@ -30,6 +30,7 @@ function ProjectBar() {
   const projects = useCode((s) => s.projects);
   const recent = useCode((s) => s.recent);
   const git = useCode((s) => s.git);
+  const heads = useCode((s) => s.heads);
   const agentOpen = useAgent((s) => s.open);
   const open = new Set(roots.map((root) => pathKey(root.path)));
   const more = [...projects.map((project) => ({ path: project.path, name: project.name })), ...recent.map((path) => ({ path, name: fileName(path) }))]
@@ -37,13 +38,16 @@ function ProjectBar() {
   return (
     <header className="code-bar">
       <div className="code-roots" role="list" aria-label="Open folders">
-        {roots.map((root) => (
+        {roots.map((root) => {
+          const branch = (git[root.path] ?? heads[root.path])?.branch;
+          return (
           <span key={root.path} className="code-root" role="listitem" title={root.path}>
             <Icon name="folder" /><span className="truncate">{root.name}</span>
-            {git[root.path] ? <span className="muted truncate branch">{git[root.path]!.branch}</span> : null}
+            {branch ? <span className="muted truncate branch">{branch}</span> : null}
             <button className="tab-close" aria-label={`Close ${root.name}`} title="Close this folder" onClick={() => void closeFolder(root.path)}><Icon name="x" /></button>
           </span>
-        ))}
+          );
+        })}
         <button className="small quiet" title="Open another project beside these" onClick={(event) => openMenu(event.currentTarget, [
           ...more.slice(0, 12).map((entry) => ({ label: entry.name, hint: entry.path, icon: "folder" as IconName, run: () => void addFolders([entry.path]) })),
           more.length ? "-" : null,
