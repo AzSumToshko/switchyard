@@ -7,6 +7,7 @@ import { attempt, confirmAction } from "../../components/overlay";
 import { bridge } from "../../lib/bridge";
 import type { HookFileState } from "../../../../src/hooksetup";
 import { useSettings } from "./draft";
+import { Section } from "./fields";
 
 /** GET and POST /coord/setup: the hooks as they are in each tool's settings. */
 interface HookSetup { tools: HookFileState[] }
@@ -47,9 +48,8 @@ export function CoordSection() {
     return () => { here = false; };
   }, []);
   return (
-    <section id="set-coord" data-title="Agent coordination">
-      <div className="section-head"><div className="grow"><h2>Agent coordination</h2>
-        <p>Agents working on the same project see each other, claim the files they change and can message each other. With the hooks installed, agents you start in Zed, a terminal or Cursor take part too: before they edit a file another agent holds, they are told who has it.</p></div></div>
+    <Section id="coord" title="Agent coordination" text="Agents working on the same project see each other, claim the files they change and can message each other."
+      more={["With the hooks installed, agents you start in Zed, a terminal or Cursor take part too: before they edit a file another agent holds, they are told who has it."]}>
       <div className="stack">
         <div className="table-box">
           <label className="set-row"><div className="text"><h2>When an agent reaches for another's file</h2>
@@ -65,6 +65,6 @@ export function CoordSection() {
               : <div className="set-row"><span className="spinner" /></div>}
         </div>
       </div>
-    </section>
+    </Section>
   );
 }

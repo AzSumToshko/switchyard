@@ -3,11 +3,24 @@
 import { useRef, useState, type ReactNode } from "react";
 import { Icon } from "../../components/icons";
 
-/** One section of the page. Its id and title are what the list on the left finds it by. */
-export function Section({ id, title, text, actions, grow = true, children }: { id: string; title: string; text?: ReactNode; actions?: ReactNode; grow?: boolean; children: ReactNode }) {
+/**
+ * One section of the page. Its id and title are what the list on the left finds it by. `text` is one sentence;
+ * what else is worth knowing about the section goes in `more`, a paragraph each, behind "How it works".
+ */
+export function Section({ id, title, text, more, actions, grow = true, children }: { id: string; title: string; text?: ReactNode; more?: string[]; actions?: ReactNode; grow?: boolean; children: ReactNode }) {
+  const [open, setOpen] = useState(false);
+  const moreId = `set-${id}-more`;
   return (
     <section id={`set-${id}`} data-title={title}>
-      <div className="section-head"><div className={grow ? "grow" : undefined}><h2>{title}</h2>{text ? <p>{text}</p> : null}</div>{actions ?? null}</div>
+      <div className="section-head">
+        <div className={grow ? "grow" : undefined}>
+          <h2>{title}</h2>{text ? <p>{text}</p> : null}
+          {more?.length ? <button className="quiet small disclosure" aria-expanded={open} aria-controls={moreId} onClick={() => setOpen(!open)}><Icon name={open ? "chevronDown" : "chevronRight"} size={14} />How it works</button> : null}
+        </div>
+        {actions ?? null}
+      </div>
+      {/* Below the heading and not inside it, so the buttons beside the heading stay where they are when this opens. */}
+      {more?.length && open ? <div className="section-more" id={moreId}>{more.map((line) => <p key={line}>{line}</p>)}</div> : null}
       {children}
     </section>
   );

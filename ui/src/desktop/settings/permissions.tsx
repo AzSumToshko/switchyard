@@ -162,7 +162,7 @@ export function PermissionsSection() {
 
   return (
     <Section id="permissions" title="Tool permissions"
-      text="Every tool agents can use. All are on until you change them: Ask puts the question to you first, Off refuses. Changes here apply at once."
+      text="Every tool agents can use. All are on until you change them: Ask puts the question to you first, Off refuses."
       actions={reading ? <button onClick={clear}>{agent || project ? "Use the wider settings" : "Turn all on"}</button> : null}>
       <div className="stack">
         <div className="access-bar">

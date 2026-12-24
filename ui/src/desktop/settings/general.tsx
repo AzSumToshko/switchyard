@@ -11,7 +11,7 @@ export function AppSection({ autostart, gaugeOn }: { autostart: boolean; gaugeOn
   const [starts, setStarts] = useState(autostart);
   const [gauge, setGauge] = useState(gaugeOn);
   return (
-    <Section id="app" title="App" text="These take effect at once; there is nothing to save.">
+    <Section id="app" title="App" text="How Switchyard starts and what it keeps on the screen.">
       <div className="table-box">
         <Row title="Start with Windows" text="Opens in the notification area without a window.">
           <Toggle checked={starts} onChange={(value) => { setStarts(value); void attempt(() => bridge.invoke("autostart_set", { enabled: value }), value ? "Switchyard will start with Windows" : "Switchyard will not start with Windows"); }} label="Start with Windows" /></Row>

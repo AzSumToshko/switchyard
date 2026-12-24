@@ -46,7 +46,8 @@ function AgentBlock({ id, info }: { id: string; info?: AgentInfo }) {
         <span className="grow" />
         <Toggle checked={agent.enabled} onChange={(value) => edit((d) => { d.config.agents[id]!.enabled = value; })} label={`Use ${agent.label}`} />
       </div>
-      <div className="set-agent-body">
+      {/* An agent that is off keeps its settings, and they cannot be changed until it is on again. */}
+      <fieldset className="set-agent-body" disabled={!agent.enabled}>
         <div className="field"><span className="label">Preferred for</span><TagInput values={agent.kinds} onChange={(values) => edit((d) => { d.config.agents[id]!.kinds = values; })} placeholder="Add a kind of work" label={`Kinds ${agent.label} is preferred for`} /><span className="help">Tasks of these kinds are routed here.</span></div>
         <div className="field"><span className="label">Never receives</span><TagInput values={agent.never} onChange={(values) => edit((d) => { d.config.agents[id]!.never = values; })} placeholder="Add a kind of work" label={`Kinds ${agent.label} never receives`} /><span className="help">Refused even when the agent is named.</span></div>
         <label className="field"><span className="label">When it asks for permission</span>
@@ -55,7 +56,7 @@ function AgentBlock({ id, info }: { id: string; info?: AgentInfo }) {
             <option value="ask">Ask me each time</option>
           </select></label>
         {optionIds.map((optionId) => <OptionField key={optionId} agentId={id} optionId={optionId} choice={info?.choices.find((c) => c.id === optionId)} />)}
-      </div>
+      </fieldset>
     </div>
   );
 }

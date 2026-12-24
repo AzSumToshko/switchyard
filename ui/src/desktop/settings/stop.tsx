@@ -63,7 +63,8 @@ export function StopSection() {
   const [reason, setReason] = useState("");
   const go = () => void press(true, reason.trim()).then(() => setReason(""));
   return (
-    <Section id="stop" title="Stop all agents" text="Pauses every task and starts no new one. Agents you started yourself may only look at things. It stays this way, also after a restart, until you let them go on.">
+    <Section id="stop" title="Stop all agents" text="Pauses every task and starts no new one."
+      more={["Agents you started yourself may only look at things.", "It stays this way, also after a restart, until you let them go on."]}>
       <div className={`table-box${frozen ? " stop-on" : ""}`}>
         {!known ? <div className="set-row"><div className="text"><p>Not available. The background service may be older than this window.</p></div></div>
           : frozen ? (

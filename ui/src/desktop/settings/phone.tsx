@@ -94,7 +94,8 @@ export function PhoneSection() {
   const live = saved.remote.enabled && remote.url;
   const pairedText = remote.paired ? `${remote.paired} ${remote.paired === 1 ? "phone is" : "phones are"} paired.` : "No phone is paired yet.";
   return (
-    <Section id="phone" title="Phone" grow={false} text="Run your agents from the phone. The page is served on this computer's Tailscale address only, to phones you pair. A paired phone can start, steer, pause, resume, stop and kill tasks, answer permission requests, read the whole conversation, see the changes and pictures, commit, and carry on conversations started elsewhere. It works in projects this computer knows and in the folders you open to it below. It cannot change settings.">
+    <Section id="phone" title="Phone" grow={false} text="Run your agents from the phone."
+      more={["The page is served on this computer's Tailscale address only, to phones you pair.", "A paired phone can start, steer, pause, resume, stop and kill tasks, answer permission requests, read the whole conversation, see the changes and pictures, commit, and carry on conversations started elsewhere.", "It works in projects this computer knows and in the folders you open to it below. It cannot change settings."]}>
       <div className="table-box">
         <div className="set-row"><div className="text"><h2>Phone page</h2>
           <p>{!remote.tailscale ? "Tailscale is not connected on this computer." : saved.remote.enabled ? (remote.url ? `On at ${remote.url}. ${pairedText}` : remote.reason ?? "Save to turn it on.") : "Off."}</p>
@@ -107,9 +108,11 @@ export function PhoneSection() {
           <Toggle checked={config.remote.enabled === true} onChange={(value) => edit((d) => { d.config.remote.enabled = value; })} label="Phone page" /></div>
         <div className="set-row"><div className="text"><h2>Push notifications</h2>
           <p>The address of an ntfy topic, on your own server or on ntfy.sh. Switchyard posts there when a task finishes, fails or needs approval. Task titles are part of the message, so use a server that asks for a token, or a topic only you know.</p>
-          <div className="row margin-top-8px">
-            <input defaultValue={saved.notify_url ?? ""} placeholder="https://ntfy.example.com/my-topic" spellCheck={false} aria-label="Notification address" onChange={(event) => { const value = event.target.value.trim(); edit((d) => { d.config.notify_url = value; }); }} />
-            <input type="password" defaultValue={saved.notify_token ?? ""} placeholder="Access token (optional)" autoComplete="off" spellCheck={false} className="max-width-220px" aria-label="Access token" onChange={(event) => { const value = event.target.value.trim(); edit((d) => { d.config.notify_token = value; }); }} />
+          <div className="row set-inline margin-top-8px">
+            <label className="field"><span className="label">Topic address</span>
+              <input defaultValue={saved.notify_url ?? ""} placeholder="https://ntfy.example.com/my-topic" spellCheck={false} onChange={(event) => { const value = event.target.value.trim(); edit((d) => { d.config.notify_url = value; }); }} /></label>
+            <label className="field short"><span className="label">Access token (optional)</span>
+              <input type="password" defaultValue={saved.notify_token ?? ""} autoComplete="off" spellCheck={false} onChange={(event) => { const value = event.target.value.trim(); edit((d) => { d.config.notify_token = value; }); }} /></label>
             <button className="small" disabled={!saved.notify_url} title="Save first, then send a test" onClick={() => void attempt(() => bridge.post("/notify-test"), "Test sent")}>Send test</button>
           </div></div></div>
         <div className="set-row"><div className="text"><h2>See the screen from the phone</h2>

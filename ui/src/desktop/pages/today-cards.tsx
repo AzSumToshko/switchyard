@@ -8,7 +8,7 @@ import { attempt } from "../../components/overlay";
 import { bridge } from "../../lib/bridge";
 import { agentName, formatTokens } from "../../lib/format";
 import type { Ask } from "../code/agent";
-import { navigate, setView } from "../navigate";
+import { navigate } from "../navigate";
 import { useApp } from "../state";
 
 /** What a day's digest is summed up by here (Digest in src/digest.ts). */
@@ -77,7 +77,7 @@ export function InboxCard() {
       answers: [
         ...ask.options.map((option, index) => ({ label: option, look: index === 0 ? "primary" as const : undefined, send: () => sent(attempt(() => bridge.post("/tools/asks/answer", { id: ask.id, answer: option }), "Answer sent")) })),
         // An answer of one's own is typed where the question is shown in full.
-        ...(ask.freeText || !ask.options.length ? [{ label: "Type an answer", open: () => (ask.taskId ? navigate(`task:${ask.taskId}`) : setView("settings")) }] : []),
+        ...(ask.freeText || !ask.options.length ? [{ label: "Type an answer", open: () => (ask.taskId ? navigate(`task:${ask.taskId}`) : navigate("settings:tools")) }] : []),
       ],
     })),
   ];
