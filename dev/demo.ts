@@ -56,9 +56,9 @@ export function demoState(real: any): any {
     coord: { claims: demoClaims(now), conflicts: DEMO_CONFLICTS },
     watches: ["claude:s1"],
     plans: [{ id: "p1", goal: "Invoice export end to end", projectRoot: api, cwd: api, createdAt: now - minutes(8), state: "running", note: "", steps: [
-      { id: "a", title: "Schema migration for exports", prompt: "", kind: "backend", agent: "codex", dependsOn: [], state: "running", taskId: "d4" },
-      { id: "b", title: "Backfill job", prompt: "", kind: "backend", agent: "codex", dependsOn: ["a"], state: "waiting" },
-      { id: "c", title: "Review everything", prompt: "", kind: "review", agent: "claude", dependsOn: ["a", "b"], state: "waiting" },
+      { id: "s1", title: "Schema migration for exports", prompt: "", kind: "backend", agent: "codex", dependsOn: [], state: "running", taskId: "d4" },
+      { id: "s2", title: "Backfill job", prompt: "", kind: "backend", agent: "codex", dependsOn: ["s1"], state: "waiting" },
+      { id: "s3", title: "Review everything", prompt: "", kind: "review", agent: "claude", dependsOn: ["s1", "s2"], state: "waiting" },
     ] }],
     usage: [
       { provider: "claude", status: "ok", fetchedAt: now, windows: [window("session", "Session (5h)", 0.91, 1.2, { exhaustsAt: now + minutes(18) }), window("week", "Weekly (all models)", 0.47, 80)] },
