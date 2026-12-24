@@ -10,12 +10,14 @@ This page lists everything that can leave your computer because of it, and what 
 | The agents' own work | Anthropic, OpenAI, Cursor, through the agents' own tools | Whenever an agent works | Whatever that agent sends. Switchyard starts the tool; it does not see or change that traffic. |
 | Update check | `github.com/AzSumToshko/switchyard-releases` | At start and every few hours, unless updates are turned off | An ordinary download request. Nothing about you or your tasks. |
 | Usage limits | `api.anthropic.com/api/oauth/usage`, `chatgpt.com/backend-api/wham/usage`, `cursor.com/api/usage-summary` | Only after you turn on **Read usage limits** (Settings, Behaviour). Off by default. | A request for your plan's usage, signed with the sign-in the agent's own tool saved on this computer. The sign-in goes only to the provider that issued it. |
-| Commands to Jarvis | Anthropic, through Claude Code (or your own model, when you chose one as Jarvis's brain) | Only while Jarvis, the voice assistant, is on, for each command it cannot answer by itself | The words of the command as text, a short summary of your tasks and projects, the last few minutes of the conversation, and, **if you turned memory on, the facts you asked Jarvis to remember** (the 40 that fit the command best). Never sound: speech is turned into text on this computer. |
-| Installing voice | `pypi.org`, `huggingface.co` and `github.com` | When you install or repair voice, and once when you first teach Jarvis your voice, if that model is missing | Ordinary downloads of Python packages, the speech models and the voice check's model. Nothing about you. |
-| Jarvis's replies | Microsoft's speech service | Only when you choose the online voice (the offline one is the default) | The text of the reply. |
+| Commands to Catalina | Anthropic, through Claude Code (or your own model, when you chose one as Catalina's brain) | Only while Catalina, the voice assistant, is on, for each command it cannot answer by itself | The words of the command as text, a short summary of your tasks and projects, the last few minutes of the conversation, and, **if you turned memory on, the facts you asked Catalina to remember** (the 40 that fit the command best). Never sound: speech is turned into text on this computer. |
+| Installing voice | `pypi.org`, `huggingface.co` and `github.com` | When you install or repair voice, and once when you first teach Catalina your voice, if that model is missing | Ordinary downloads of Python packages, the speech models and the voice check's model. Nothing about you. |
+| Catalina's replies | Microsoft's speech service | When the voice for that language is an online one (Edge). **Bulgarian is, by default**, because there is no offline woman's voice for it; English is offline by default. You can choose an offline voice for each language in Settings | The text of the reply. |
+| A voice sample | Microsoft's speech service | When you play a sample of an online voice in Settings | The sentence of the sample. |
+| Downloading a voice | `huggingface.co` | When you download an offline voice, and once when Catalina is on and the offline voice chosen for her is missing | An ordinary download. Nothing about you. |
 | Push notifications | The ntfy address you enter | Only when you enter one | The title of the task or alert and a line about it: which agent, what happened. |
 | Tool updates | `registry.npmjs.org`, and the agents' own update servers | Every few hours, unless turned off (Versions) | A request for the newest version of each agent tool, and its download when it is installed. |
-| Voice (Jarvis) | Anthropic, through the Claude tool on this computer; Microsoft, if you choose the Edge voices | Only while **Voice** is on. Off by default. | Listening and recognising speech happen on this computer. What you said after the wake word goes to Claude together with a short summary of Switchyard's state: the titles of running and recent tasks and of agents working outside Switchyard, project names, how much of each limit is used, and the last few exchanges. With the Edge voices, the text of each spoken reply goes to Microsoft. |
+| Voice (Catalina) | Anthropic, through the Claude tool on this computer; Microsoft, if you choose the Edge voices | Only while **Voice** is on. Off by default. | Listening and recognising speech happen on this computer. What you said after the wake word goes to Claude together with a short summary of Switchyard's state: the titles of running and recent tasks and of agents working outside Switchyard, project names, how much of each limit is used, and the last few exchanges. With the Edge voices, the text of each spoken reply goes to Microsoft. |
 | The phone page | Phones you paired, over your Tailscale network | Only while **Phone page** is on | What the page shows: tasks, their conversations, changes, pictures, and, if you allow it, a picture of the screen. |
 
 Nothing else is sent. Switchyard does not report crashes, usage of its features, or anything
@@ -37,24 +39,24 @@ Everything is under `%USERPROFILE%\.switchyard` on your computer:
 - **The service's address file** (`daemon.json`): the local port and a key that changes on
   every start. Any program running as you can read it; see the note below.
 
-- **What Jarvis remembers** (`jarvis-memory.json`): only what you asked it to with "remember
+- **What Catalina remembers** (`jarvis-memory.json`): only what you asked it to with "remember
   that …" or typed in the settings, at most 200 facts, and only while memory is on (off by
   default). What looks like a password, a key or a card number is refused. Remembered facts go to
   the brain with each command, as the table above says. You can see, change and remove them, or
   say "forget …".
 
-- **Reminders** (`jarvis-reminders.json`): those you asked Jarvis for, until they are said or
+- **Reminders** (`jarvis-reminders.json`): those you asked Catalina for, until they are said or
   cancelled. Reminders and spoken news of tasks are off by default; when on, titles are read out
   loud, so set the quiet hours if others are around.
 
-- **Your voiceprint** (`voice/owner.npy`), only if you teach Jarvis your voice for the voice check
+- **Your voiceprint** (`voice/owner.npy`), only if you teach Catalina your voice for the voice check
   (off by default): 256 numbers computed on this computer from three phrases you read aloud. That is
   biometric data. It never leaves this computer, is used only to tell whether a spoken "yes" was
   yours, and is deleted at once with **Forget my voice** (or by deleting the file). The phrases
   themselves are not kept. The check makes it harder for someone else in the room to confirm
   something; a good recording of you could still pass it.
 
-Jarvis keeps no sound. What the microphone hears is held in memory for one utterance and dropped.
+Catalina keeps no sound. What the microphone hears is held in memory for one utterance and dropped.
 
 Switchyard reads, but does not copy, the session files the agents' own tools write (for the
 map and history), and, when usage reading is on, their saved sign-ins.

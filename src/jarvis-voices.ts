@@ -6,7 +6,7 @@
 //
 // Every id was looked up in the services' own lists on 2026-12-24: Edge's as edge-tts returns it,
 // and Piper's voices.json. Edge still answers to some it no longer lists (Sonia, Libby, Ryan);
-// those are left out, for they may go any day. A voice of Edge's that speaks both languages is
+// those are left out, for they may go any day. So is Edge's child's voice: she is a grown woman. A voice of Edge's that speaks both languages is
 // here twice, once for each. Women come first, as the defaults are women's voices.
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -48,7 +48,7 @@ export const CATALOGUE: CatalogueVoice[] = [
   ...piper("bg", "male", [["bg_BG-dimitar-medium", "Dimitar", "Bulgarian", "The only Bulgarian voice that runs on this computer", 63]]),
   ...edge("en", "female", [
     ["en-US-AvaNeural", "Ava", "American", "Expressive and caring"], ["en-US-EmmaNeural", "Emma", "American", "Cheerful and clear"], ["en-US-AriaNeural", "Aria", "American", "Confident"],
-    ["en-US-JennyNeural", "Jenny", "American", "Considerate"], ["en-US-MichelleNeural", "Michelle", "American", "Friendly"], ["en-US-AnaNeural", "Ana", "American", "A child's voice"],
+    ["en-US-JennyNeural", "Jenny", "American", "Considerate"], ["en-US-MichelleNeural", "Michelle", "American", "Friendly"],
     ["en-GB-HollieNeural", "Hollie", "British"], ["en-IE-EmilyNeural", "Emily", "Irish"], ["en-AU-NatashaNeural", "Natasha", "Australian"], ["en-CA-ClaraNeural", "Clara", "Canadian"],
     ["en-NZ-MollyNeural", "Molly", "New Zealand"], ["en-ZA-LeahNeural", "Leah", "South African"], ["en-IN-NeerjaNeural", "Neerja", "Indian"], ...BOTH_WOMEN,
   ]),
