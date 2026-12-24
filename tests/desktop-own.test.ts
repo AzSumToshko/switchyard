@@ -55,7 +55,17 @@ class Inside {
         // Both in one piece, as a fast helper would.
         socket.write(`${JSON.stringify({ event: "welcome" })}\n${JSON.stringify({ event: "ready", version: 1 })}\n`);
       }));
-    }).listen(port, "127.0.0.1");
+    });
+    // The port was free a moment ago, but Windows can refuse it briefly (a port just let go of):
+    // try again for a while, as the real helper does, instead of failing the whole test file.
+    const listen = (left: number) => {
+      this.server.once("error", (err) => {
+        if (left <= 0) throw err;
+        setTimeout(() => listen(left - 1), 100);
+      });
+      this.server.listen(port, "127.0.0.1");
+    };
+    listen(30);
   }
 
   private answer(message: any, say: (message: unknown) => void): void {
