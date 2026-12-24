@@ -6,6 +6,8 @@ export interface Said { text: string; at: number }
 
 export interface VoiceStatus {
   state: string;
+  /** What she is called (Settings, her own section). A daemon older than this page does not say. */
+  name?: string;
   enabled?: boolean;
   muted?: boolean;
   mode?: "wake" | "command" | "followup" | "ptt" | "answer" | "enrol" | null;

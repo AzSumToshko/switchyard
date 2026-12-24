@@ -1,4 +1,4 @@
-// Settings, Voice: what Jarvis was asked to remember, under the switch for it. The list is the
+// Settings, the assistant's section: what she was asked to remember, under the switch for it. The list is the
 // daemon's (src/jarvis-memory.ts); a fact added, put in other words or forgotten here is changed
 // at once, not with Save changes. What the daemon refuses (a secret, too long) is said beside the field.
 import { useEffect, useRef, useState } from "react";
@@ -6,13 +6,14 @@ import { confirmAction, toast } from "../../components/overlay";
 import { bridge } from "../../lib/bridge";
 import { formatAgo } from "../../lib/format";
 import type { Fact } from "../../../../src/jarvis-memory";
-import { Panel, reason, useAnswer } from "./voice-parts";
+import { Panel, reason, useAnswer, useHer } from "./voice-parts";
 
 /** GET /voice/memory: whether the saved settings have memory on, how many facts fit, how many go with a command, and the facts. */
 interface MemoryView { enabled: boolean; max: number; sent: number; facts: Fact[] }
 
 /** `on` is the switch as the page shows it, saved or not. */
 export function VoiceMemory({ on }: { on: boolean }) {
+  const { name } = useHer();
   const { answer, failed, take, read } = useAnswer<MemoryView>("/voice/memory");
   const [text, setText] = useState("");
   const [refused, setRefused] = useState<string | null>(null);
@@ -55,13 +56,13 @@ export function VoiceMemory({ on }: { on: boolean }) {
   const forget = (id: string) => void send("/voice/memory/forget", { id }, (why) => { toast(why, "error"); void read(); });
   const count = facts.length;
   return (
-    <Panel label="What Jarvis remembers" ready={answer !== null} failed={failed} retry={() => void read()}>
+    <Panel label={`What ${name} remembers`} ready={answer !== null} failed={failed} retry={() => void read()}>
       <div className="voice-panel-head">
         <p className="grow">
-          {!on ? "Memory is off, so Jarvis does not use these, but they are still kept. " : answer && !answer.enabled ? "Jarvis starts using these when you save. " : ""}
+          {!on ? "Memory is off, so she does not use these, but they are still kept. " : answer && !answer.enabled ? "She starts using these when you save. " : ""}
           {`${count ? `${count} of at most ${answer?.max ?? 200} kept` : `At most ${answer?.max ?? 200} are kept`}. Anything that looks like a password or a key is refused. Changes to this list apply at once.`}
         </p>
-        {count ? <button className="small danger" disabled={busy} onClick={() => confirmAction("Forget everything?", `Jarvis deletes ${count === 1 ? "the one thing" : `all ${count} things`} it remembers. They cannot be brought back.`, "Forget everything", () => send("/voice/memory/forget", { all: true }, (why) => toast(why, "error")))}>Forget everything</button> : null}
+        {count ? <button className="small danger" disabled={busy} onClick={() => confirmAction("Forget everything?", `${name} deletes ${count === 1 ? "the one thing" : `all ${count} things`} she remembers. They cannot be brought back.`, "Forget everything", () => send("/voice/memory/forget", { all: true }, (why) => toast(why, "error")))}>Forget everything</button> : null}
       </div>
       {count ? (
         <ul className="voice-list">
@@ -83,7 +84,7 @@ export function VoiceMemory({ on }: { on: boolean }) {
             </li>
           ))}
         </ul>
-      ) : <p className="voice-none">Nothing is kept yet. Say “Jarvis, remember that …”, or write it here.</p>}
+      ) : <p className="voice-none">{`Nothing is kept yet. Say “${name}, remember that …”, or write it here.`}</p>}
       {on ? (
         <>
           <div className="voice-add">

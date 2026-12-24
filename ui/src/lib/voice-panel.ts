@@ -23,6 +23,14 @@ export const wakeWords = (setting: string | undefined): string[] => [...new Set(
 /** The list back in one line. An empty list falls back to her name: she has to answer to something. */
 export const wakeSetting = (words: string[], name: string): string => (words.length ? words.join(", ") : nameOf(name).toLowerCase()).slice(0, 80);
 
+/** Her name as a word to answer to, when she does not answer to it yet: offered after she is renamed. Null when there is nothing to offer. */
+export function wakeOffer(words: string[], name: string): string | null {
+  const own = nameOf(name).toLowerCase();
+  // "catalina" is heard in either alphabet (docs/jarvis.md), so its Bulgarian spelling is not another word.
+  const same = (word: string) => word === own || (own === "каталина" && word === "catalina");
+  return words.some(same) ? null : own;
+}
+
 // ---- languages and engines ----
 
 export type Lang = "bg" | "en";
@@ -85,6 +93,22 @@ export function withVoice(lang: Lang, engine: Engine, id: string): Partial<Voice
 /** Whether pitch does anything for an engine: only the online voices take it. */
 export const hasPitch = (engine: Engine | "off"): boolean => engine === "edge";
 
+/** For which of the languages she listens for pitch does something: "all", "some" (then the first that has it is named) or "none". */
+export function pitchReach(voice: Partial<VoiceConfig>): { reach: "all" | "some" | "none"; lang: Lang | null } {
+  const langs = languagesOf(voice);
+  const having = langs.filter((lang) => hasPitch(engineWhenOn(voice, lang)));
+  return { reach: !having.length ? "none" : having.length === langs.length ? "all" : "some", lang: having[0] ?? null };
+}
+
+/** What POST /voice/preview is asked for: one voice, one sentence, with her speed, pitch and loudness as they are set. */
+export interface SampleRequest { lang: Lang; engine: Engine; voice: string; text: string; rate: number; pitch: number; volume: number }
+/** The most the daemon speaks in one sample. */
+export const MAX_SAMPLE = 300;
+
+export function sampleRequest(voice: Partial<VoiceConfig>, lang: Lang, engine: Engine, id: string, text: string): SampleRequest {
+  return { lang, engine, voice: id, text: text.trim().slice(0, MAX_SAMPLE), rate: voice.rate ?? 0, pitch: hasPitch(engine) ? voice.pitch ?? 0 : 0, volume: voice.volume ?? 100 };
+}
+
 // ---- the voices (GET /voice/voices) ----
 
 export interface VoiceInfo {
@@ -120,13 +144,14 @@ export function voiceLabel(id: string): string {
 
 /**
  * The voices of one language and engine, as the gallery lists them: women first, then men; in
- * each, those ready to speak before those still to download, then by name. The filter leaves the
+ * each, those ready to speak before those still to download, those made for the language before
+ * those that speak many, then by name. The filter leaves the
  * others out, but never the chosen one: what is in force is always in sight. A chosen voice the
  * list does not have is shown first, marked as such.
  */
 export function galleryOf(voices: VoiceInfo[], lang: Lang, engine: Engine, filter: GenderFilter, chosen: string): ShownVoice[] {
   const mine = voices.filter((voice) => voice.lang === lang && voice.engine === engine);
-  const rank = (voice: VoiceInfo) => (voice.gender === "female" ? 0 : 2) + (voice.installed ? 0 : 1);
+  const rank = (voice: VoiceInfo) => (voice.gender === "female" ? 0 : 4) + (voice.installed ? 0 : 2) + (/multilingual/i.test(voice.accent) ? 1 : 0);
   const listed: ShownVoice[] = mine
     .filter((voice) => filter === "all" || voice.gender === filter || voice.id === chosen)
     .sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
@@ -153,11 +178,31 @@ export function startFilter(voices: VoiceInfo[], voice: Partial<VoiceConfig>): G
 /** "Woman" or "Man", then where the accent is from. */
 export const voiceKind = (voice: ShownVoice): string => (voice.unlisted ? "Not in the list" : [voice.gender === "female" ? "Woman" : "Man", voice.accent].filter(Boolean).join(" · "));
 
+/** What a sentence is spoken with: the chosen voice, or for Windows the first of its own that is listed; null when there is none to try. */
+export function voiceToTry(voice: Partial<VoiceConfig>, lang: Lang, engine: Engine, voices: VoiceInfo[]): string | null {
+  if (engine === "windows") return voices.find((one) => one.engine === "windows" && one.lang === lang)?.id ?? null;
+  return chosenVoice(voice, lang, engine) || null;
+}
+
+/** The chosen voice when it still has to be downloaded: until then she cannot speak with it. */
+export function notHereYet(voice: Partial<VoiceConfig>, lang: Lang, voices: VoiceInfo[]): VoiceInfo | null {
+  const engine = engineWhenOn(voice, lang), id = chosenVoice(voice, lang, engine);
+  const found = voices.find((one) => one.id === id && one.lang === lang && one.engine === engine);
+  return found && !found.installed ? found : null;
+}
+
+/** "Kalina in Bulgarian, Ava in English", or that she answers on the screen only. */
+export function speakersLine(voice: Partial<VoiceConfig>, voices: VoiceInfo[]): string {
+  if (voice.tts === "off") return "Answers on the screen only";
+  const langs = languagesOf(voice);
+  return langs.map((lang) => `${speaker(voice, lang, voices)} in ${LANG_NAMES[lang]}`).join(", ");
+}
+
 /** Who speaks a language, in a few words, for the section's header: the voice's name, or what stands in its place. */
 export function speaker(voice: Partial<VoiceConfig>, lang: Lang, voices: VoiceInfo[]): string {
   const engine = engineOf(voice, lang);
   if (engine === "off") return "Nobody";
-  if (engine === "windows") return "Windows' own voice";
+  if (engine === "windows") return "Windows’ own voice";
   const id = chosenVoice(voice, lang, engine);
   return voices.find((one) => one.id === id && one.lang === lang && one.engine === engine)?.name ?? voiceLabel(id);
 }
@@ -208,13 +253,19 @@ export const volumeFigure = (volume: number): string => `${volume}%`;
 
 export interface StyleCard { id: VoiceStyle; title: string; text: string; example: string }
 
-/** The four styles, each with the same answer (to "what is running?") as she would give it. */
-export const STYLES: StyleCard[] = [
-  { id: "warm", title: "Warm", text: "Friendly, and a little personal.", example: "Two tasks are running, and the tests just passed. That went well." },
-  { id: "brief", title: "Brief", text: "The answer and nothing else.", example: "Two running. Tests passed." },
-  { id: "playful", title: "Playful", text: "Light, with a little humour.", example: "Two tasks on the go, and the tests came back green. Not bad for a morning." },
-  { id: "formal", title: "Formal", text: "Polite and exact.", example: "Two tasks are in progress. The test run has completed successfully." },
-];
+/** The question every example below answers, so the four can be compared. */
+export const STYLE_QUESTION = "what is running?";
+
+/** The four styles, each with the same answer as she would give it. `callMe` is what she calls the user, put in where a style would use it. */
+export function styles(callMe = ""): StyleCard[] {
+  const you = callMe.trim();
+  return [
+    { id: "warm", title: "Warm", text: "Friendly, a little personal", example: `Two tasks are running${you ? `, ${you}` : ""}, and the tests just passed. That went well.` },
+    { id: "brief", title: "Brief", text: "The answer and nothing else", example: "Two tasks. The tests passed." },
+    { id: "playful", title: "Playful", text: "Light, with a little humour", example: "Two tasks on the go, and the tests came back green. I am as surprised as you are." },
+    { id: "formal", title: "Formal", text: "Polite and exact", example: `Two tasks are in progress${you ? `, ${you}` : ""}. The tests have completed successfully.` },
+  ];
+}
 
 /** Her name as a Bulgarian sentence writes it. Only the name she comes with has a spelling of its own. */
 export const nameInBulgarian = (name: string): string => (nameOf(name).toLowerCase() === "catalina" ? "Каталина" : nameOf(name));
@@ -256,7 +307,7 @@ export function abilities(name: string): Ability[] {
       en: `${en}, show me the map.`, bg: `${bg}, покажи ми картата.` },
     { id: "remember", title: "Remember", text: "Keeps a fact you tell her, and forgets it when you say so. She adds nothing by herself.",
       en: `${en}, remember that deploys go out on Fridays.`, bg: `${bg}, запомни, че пускаме в петък.`, needs: { key: "memory", part: "mind", label: "Memory is off" } },
-    { id: "remind", title: "Remind", text: "Says it at the time you gave, and repeats the time she took.",
+    { id: "remind", title: "Remind", text: "Says it at the time you gave. She repeats the time first, so you know she got it right.",
       en: `${en}, remind me at seven to run the review.`, bg: `${bg}, напомни ми в седем да пусна прегледа.`, needs: { key: "reminders", part: "speaking", label: "Reminders are off" } },
   ];
 }
@@ -285,12 +336,38 @@ export const OUTCOME_WORDS: Record<Outcome, string> = { done: "Done", asked: "As
 /** The exchanges, newest first, as the Activity part lists them. */
 export const activityOf = (recent: Exchange[] | undefined): (Exchange & { result: Outcome })[] => [...(recent ?? [])].sort((a, b) => b.at - a.at).map((item) => ({ ...item, result: outcomeOf(item) }));
 
+// ---- quiet hours ----
+
+const minutesOf = (time: string | undefined): number | null => (/^\d{2}:\d{2}$/.test(time ?? "") ? Number(time!.slice(0, 2)) * 60 + Number(time!.slice(3)) : null);
+
+/** The quiet part of a day, as shares of it from midnight to midnight: one piece, two when it goes past midnight, none when there are no quiet hours (as quietNow in src/jarvis-reminders.ts reads them). */
+export function quietSpans(from: string | undefined, to: string | undefined): { from: number; to: number }[] {
+  const start = minutesOf(from), end = minutesOf(to);
+  if (start === null || end === null || start === end) return [];
+  const share = (minutes: number) => minutes / 1440;
+  if (start < end) return [{ from: share(start), to: share(end) }];
+  return [{ from: 0, to: share(end) }, { from: share(start), to: 1 }].filter((span) => span.to > span.from);
+}
+
+/** The same in words. `clock` writes a time as the reader's computer does. */
+export function quietWords(from: string | undefined, to: string | undefined, clock: (time: string) => string = (time) => time): string {
+  const spans = quietSpans(from, to);
+  if (!spans.length) return "She may speak at any hour.";
+  const minutes = Math.round(spans.reduce((sum, span) => sum + (span.to - span.from), 0) * 1440);
+  const hours = Math.floor(minutes / 60), rest = minutes % 60;
+  const long = [hours ? `${hours} ${hours === 1 ? "hour" : "hours"}` : "", rest ? `${rest} ${rest === 1 ? "minute" : "minutes"}` : ""].filter(Boolean).join(" ");
+  return `Quiet for ${long}, from ${clock(from!)} to ${clock(to!)}.`;
+}
+
+/** How long she keeps listening after an answer (`followup_seconds`), in words. */
+export const followupWords = (seconds: number): string => (seconds <= 0 ? "Always say her name" : seconds === 1 ? "1 second" : `${seconds} seconds`);
+
 // ---- the parts of the section ----
 
 export const PARTS = [
-  { id: "her", title: "Her", text: "Who she is: her name, what she calls you, the words she answers to and how she talks." },
+  { id: "her", title: "About her", text: "Her name, what she calls you, the words she answers to and how she talks." },
   { id: "voice", title: "Voice", text: "How she sounds in each language, and how fast, how high and how loud she speaks." },
-  { id: "hearing", title: "Hearing", text: "The microphone, the languages you speak, and how she listens while you talk." },
+  { id: "hearing", title: "Hearing", text: "The microphone, the languages you speak, and what turns your words into text." },
   { id: "mind", title: "Mind", text: "The model that works out what you meant, and what she remembers." },
   { id: "speaking", title: "Speaking up", text: "When she speaks without being asked: news of your tasks, and reminders." },
   { id: "may", title: "What she may do", text: "What a spoken command may start or answer, and what you can ask her." },

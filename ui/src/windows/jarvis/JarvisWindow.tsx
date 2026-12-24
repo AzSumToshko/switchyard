@@ -11,7 +11,7 @@ import { JarvisButton } from "../../components/jarvis-avatar/JarvisButton";
 import { answersOf, heardNow, refusedNote, talkOf } from "../../components/jarvis-avatar/words";
 import { bridge, inApp } from "../../lib/bridge";
 import { useStore } from "../../lib/store";
-import { fresh, takeStatus, useVoiceReading, voice, type VoiceStatus } from "../../lib/voice";
+import { fresh, takeStatus, useName, useVoiceReading, voice, type VoiceStatus } from "../../lib/voice";
 import { useShown } from "../../lib/voice-show";
 import { isQuiet, presenceOf, REST_MS, type Rest } from "./presence";
 
@@ -46,6 +46,7 @@ export function JarvisWindow() {
   useShown((target) => void bridge.invoke("open_main", { view: target }));
   const status = useStore(voice, (s) => s.status);
   const skew = useStore(voice, (s) => s.skew);
+  const name = useName();
   const avatar = useAvatar();
   // In a browser (the dev server) there is no app to keep the setting: ?rest=stay holds the picture.
   const [rest, setRest] = useState<Rest>(() => (!inApp && new URLSearchParams(location.search).get("rest") === "stay" ? "stay" : "dot"));
@@ -61,6 +62,8 @@ export function JarvisWindow() {
     void bridge.invoke<JarvisWindowSettings>("jarvis_window_get").then((settings) => { if (settings) setRest(settings.rest); });
     return bridge.listen<JarvisWindowSettings>("jarvis-window", (settings) => setRest(settings.rest));
   }, []);
+  // The window's title is what a screen reader and Windows' own lists call it.
+  useEffect(() => { document.title = name; }, [name]);
   // It steps back by the clock: nothing else happens at that moment.
   useEffect(() => {
     if (!quiet || pointed) return;
@@ -106,7 +109,7 @@ export function JarvisWindow() {
         <span data-solid="round" style={{ position: "absolute", left: `calc(50% - ${SIZE / 2 - 14}px)`, top: `calc(50% - ${SIZE / 2 - 14}px)`, width: SIZE - 28, height: SIZE - 28 }} />
       ) : null}
       {full ? <JarvisButton avatar={avatar} size={SIZE} live={live} muted={muted} onMute={mute} onDrag={drag} /> : null}
-      {presence === "dot" ? <button className={`jarvis-dot is-${avatar.state}`} data-solid="round" title={`Jarvis: ${avatar.words}`} aria-label={`Jarvis: ${avatar.words}`} /> : null}
+      {presence === "dot" ? <button className={`jarvis-dot is-${avatar.state}`} data-solid="round" title={`${name}: ${avatar.words}`} aria-label={`${name}: ${avatar.words}`} /> : null}
       {bubble ? (
         <div className={`jarvis-bubble ${room.above ? "above" : "below"} ${room.left ? "left" : "right"}`} data-solid="box">
           <div className="jarvis-bubble-head">
@@ -129,7 +132,7 @@ export function JarvisWindow() {
         <div className={`jarvis-tools ${room.above ? "below" : "above"}${room.beside ? ` at-${room.beside}` : ""}${pointed ? " is-pointed" : ""}`} data-solid="box">
           <IconButton icon={muted ? "micOff" : "mic"} className={`quiet small${muted ? " on" : ""}`} label={muted ? "Listen again" : "Stop listening"} aria-pressed={muted} disabled={!live} onClick={mute} />
           <HoldToTalk disabled={!live || muted} />
-          <button className="quiet small icon-button jarvis-grip" title="Drag to move Jarvis" aria-label="Drag to move Jarvis" onPointerDown={(event) => { if (event.button === 0) drag(); }}><Grip /></button>
+          <button className="quiet small icon-button jarvis-grip" title={`Drag to move ${name}`} aria-label={`Drag to move ${name}`} onPointerDown={(event) => { if (event.button === 0) drag(); }}><Grip /></button>
         </div>
       ) : null}
     </div>

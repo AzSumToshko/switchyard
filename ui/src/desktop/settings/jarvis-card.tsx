@@ -7,13 +7,13 @@ import { answersOf, refusedNote, talkOf, type Exchange, type Sent } from "../../
 import { Icon } from "../../components/icons";
 import { bridge } from "../../lib/bridge";
 import { useStore } from "../../lib/store";
-import { voice, type VoiceStatus } from "../../lib/voice";
+import { useName, voice, type VoiceStatus } from "../../lib/voice";
 
 function Turn({ item, old, last }: { item: Exchange; old: boolean; last: boolean }) {
   // Only the newest is shown in full; an older one that is cut short has the rest in its tooltip.
   return (
     <div className={`voice-turn${old ? " is-earlier" : ""}${last ? " is-last" : ""}`}>
-      {/* Jarvis spoke first: its line alone. */}
+      {/* She spoke first: her line alone. */}
       {item.heard ? <p className="voice-heard" title={last ? undefined : item.heard}>{`“${item.heard}”`}</p> : null}
       <p className="voice-reply" title={last ? undefined : item.reply}>{item.reply}</p>
       {item.deed ? <span className="voice-deed">{item.deed}</span> : null}
@@ -27,6 +27,7 @@ function Turn({ item, old, last }: { item: Exchange; old: boolean; last: boolean
  */
 export function JarvisTalk({ status, sent }: { status: VoiceStatus; sent: Sent | null }) {
   const skew = useStore(voice, (s) => s.skew);
+  const name = useName();
   const [open, setOpen] = useState(false);
   const [, again] = useState(0);
   const talk = talkOf(status, Date.now() - skew);
@@ -51,7 +52,7 @@ export function JarvisTalk({ status, sent }: { status: VoiceStatus; sent: Sent |
       ) : null}
       {shown.length || waiting ? (
         // Reachable by keyboard, so it can be scrolled with the arrow keys.
-        <div className="voice-log" ref={log} role="log" aria-label="What you and Jarvis said" tabIndex={0}>
+        <div className="voice-log" ref={log} role="log" aria-label={`What you and ${name} said`} tabIndex={0}>
           {shown.map((item, index) => <Turn key={`${item.at}.${index}`} item={item} old={index < shown.length - talk.going.length} last={index === shown.length - 1 && !waiting} />)}
           {waiting ? <div className="voice-turn is-last"><p className="voice-heard">{`“${waiting}”`}</p></div> : null}
         </div>
@@ -63,12 +64,13 @@ export function JarvisTalk({ status, sent }: { status: VoiceStatus; sent: Sent |
 /** The question that waits: what was heard, what Jarvis asks, why a spoken yes did not count, and the two answers. */
 export function JarvisAsk({ status, onAnswer }: { status: VoiceStatus; onAnswer: (yes: boolean) => void }) {
   const pending = status.pending;
+  const name = useName();
   if (!pending) return null;
   // Empty where Jarvis asks by itself (a task needs approval): then there is nothing that was heard.
   const heard = status.recent?.at(-1)?.reply === pending.question ? status.recent.at(-1)!.heard || null : null;
   const refused = refusedNote(pending.refused, answersOf(pending.action).yes);
   return (
-    <div className="voice-ask" role="group" aria-label="Jarvis asks">
+    <div className="voice-ask" role="group" aria-label={`${name} asks`}>
       {/* A long question is not cut short: it scrolls, and the answers stay in sight under it. */}
       <div className="voice-ask-text" role="status" aria-live="polite">
         {/* In place of what was heard, and first: it is the news, and in sight however long the question under it is. */}
@@ -86,6 +88,7 @@ export function JarvisAsk({ status, onAnswer }: { status: VoiceStatus; onAnswer:
  * comes while the speech service is off as well.
  */
 export function JarvisType({ waiting, onSent }: { waiting: boolean; onSent: (text: string) => void }) {
+  const name = useName();
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -101,7 +104,7 @@ export function JarvisType({ waiting, onSent }: { waiting: boolean; onSent: (tex
     } catch (err) {
       // What was written is put back, unless something new was typed meanwhile.
       setText((now) => now || words);
-      setError((err as Error)?.message || "Jarvis did not take that.");
+      setError((err as Error)?.message || `${name} did not take that.`);
     } finally {
       setBusy(false);
     }
@@ -109,13 +112,13 @@ export function JarvisType({ waiting, onSent }: { waiting: boolean; onSent: (tex
   return (
     <form className="voice-type" onSubmit={(event: FormEvent) => { event.preventDefault(); void send(); }}>
       <div className="voice-type-row">
-        <input type="text" value={text} maxLength={2000} placeholder="Type to Jarvis" aria-label="Type to Jarvis" aria-invalid={error ? true : undefined} enterKeyHint="send" autoComplete="off" spellCheck={false}
+        <input type="text" value={text} maxLength={2000} placeholder={`Type to ${name}`} aria-label={`Type to ${name}`} aria-invalid={error ? true : undefined} enterKeyHint="send" autoComplete="off" spellCheck={false}
           onChange={(event) => { setText(event.target.value); setError(null); }}
           // Enter sends, but not the Enter that only picks a word while one is being composed (Bulgarian by phonetic keyboard, Chinese, …).
           onKeyDown={(event) => { if (event.key === "Enter" && !event.nativeEvent.isComposing) { event.preventDefault(); void send(); } }} />
         {busy || waiting
-          ? <span className="voice-type-busy" role="status" aria-label="Jarvis is working on it"><span className="spinner" /></span>
-          : <button type="submit" className="quiet small icon-button" title="Send to Jarvis (Enter)" aria-label="Send to Jarvis" disabled={!text.trim()}><Icon name="arrowUp" size={14} /></button>}
+          ? <span className="voice-type-busy" role="status" aria-label={`${name} is working on it`}><span className="spinner" /></span>
+          : <button type="submit" className="quiet small icon-button" title={`Send to ${name} (Enter)`} aria-label={`Send to ${name}`} disabled={!text.trim()}><Icon name="arrowUp" size={14} /></button>}
       </div>
       {error ? <p className="voice-error" role="alert">{error}</p> : null}
     </form>

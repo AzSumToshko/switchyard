@@ -5,6 +5,7 @@ import { ListState } from "../../components/basics";
 import { attempt } from "../../components/overlay";
 import { bridge } from "../../lib/bridge";
 import { useStore } from "../../lib/store";
+import { nameOf } from "../../lib/voice-panel";
 import type { Config } from "../../lib/types";
 import { app } from "../state";
 import { AgentsSection } from "./agents";
@@ -24,7 +25,7 @@ import { SecretsSection } from "./secrets";
 import { StopSection } from "./stop";
 import { ToolsSection } from "./tools";
 import { UpdateSection } from "./updates";
-import { VoiceSection } from "./voice";
+import { VoiceSection } from "./voice-section";
 
 /** One reading of everything the page shows. `settings` is missing when the config could not be read. */
 interface Reading { settings: Settings | null; doctor: Doctor | null; autostart: boolean; gaugeOn: boolean }
@@ -58,9 +59,13 @@ function workingCopy(settings: Settings): Settings {
 interface Entry {
   id: string;
   title: string;
+  /** For a section titled by a setting: its title as that is saved now, in place of `title`. */
+  named?: (settings: Settings) => string;
   draw: (reading: Reading) => ReactNode;
   /** The part of the working copy the section edits. Left out when everything in the section applies at once. */
   part?: (settings: Settings) => unknown;
+  /** What the bar says about when a change to `part` takes effect, in place of "tasks started after saving". */
+  takes?: string;
   /** What the bar says in place of "Changes here apply at once", for a section that has nothing to change. */
   note?: string;
   /** The section is listed only while this holds. */
@@ -93,7 +98,7 @@ const GROUPS: { title: string; sections: Entry[] }[] = [
   ] },
   { title: "Phone and voice", sections: [
     { id: "phone", title: "Phone", draw: () => <PhoneSection />, part: fields("remote", "notify_url", "notify_token") },
-    { id: "voice", title: "Voice", draw: () => <VoiceSection />, part: fields("voice") },
+    { id: "voice", title: "Catalina", named: (settings) => nameOf(settings.config.voice?.name), draw: () => <VoiceSection />, part: fields("voice"), takes: "She takes on changes when you save." },
   ] },
   { title: "Editor and app", sections: [
     { id: "editor", title: "Editor", draw: () => <EditorSection /> },
@@ -134,7 +139,7 @@ export function SettingsPage() {
   }, [reload]);
 
   // The sections there are now, and the one shown: the one that was asked for, or the first when there is no such section.
-  const groups = useMemo(() => GROUPS.map((group) => ({ ...group, sections: group.sections.filter((entry) => !reading || !entry.when || entry.when(reading)) })).filter((group) => group.sections.length), [reading]);
+  const groups = useMemo(() => GROUPS.map((group) => ({ ...group, sections: group.sections.filter((entry) => !reading || !entry.when || entry.when(reading)).map((entry) => (entry.named && reading?.settings ? { ...entry, title: entry.named(reading.settings) } : entry)) })).filter((group) => group.sections.length), [reading]);
   const entries = useMemo(() => groups.flatMap((group) => group.sections), [groups]);
   const shown = entries.find((entry) => entry.id === place) ?? entries[0]!;
   const at = shown.id;
@@ -236,7 +241,7 @@ export function SettingsPage() {
       <div className="save-bar">
         {shown.part ? (
           <>
-            <span className={`help grow${changes > 0 ? " unsaved" : ""}`}>{changes ? `${plural(changes)}, used by tasks started after saving.` : "Changes apply to tasks started after saving."}</span>
+            <span className={`help grow${changes > 0 ? " unsaved" : ""}`}>{changes ? `${plural(changes)}${shown.takes ? `. ${shown.takes}` : ", used by tasks started after saving."}` : shown.takes ?? "Changes apply to tasks started after saving."}</span>
             <button className="primary" disabled={!changes} onClick={() => void save()}>{changes > 1 ? `Save ${changes} changes` : "Save changes"}</button>
           </>
         ) : <span className="help grow">{`${shown.note ?? "Changes here apply at once."}${elsewhere}`}</span>}
