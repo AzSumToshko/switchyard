@@ -8,8 +8,9 @@ import { StopRow } from "./settings/stop";
 import { VoiceBlock } from "./settings/voice";
 import { outsideAgents, useApp, VIEWS, type ViewId } from "./state";
 
-// Nine destinations in one flat list read as nine equal things; grouped, the two that matter all day come first.
-const NAV_GROUPS: [string, ViewId[]][] = [["", ["tasks", "code", "map", "coord", "computer"]], ["Activity", ["today", "history"]], ["Automation", ["schedules"]], ["System", ["usage", "versions", "cleanup", "settings"]]];
+// Twelve destinations in one flat list read as twelve equal things; grouped, the work comes first. Schedules is with the work:
+// a schedule is a task that starts by itself, and a heading over one item said nothing.
+const NAV_GROUPS: [string, ViewId[]][] = [["", ["tasks", "code", "map", "coord", "computer", "schedules"]], ["Activity", ["today", "history"]], ["System", ["usage", "versions", "cleanup", "settings"]]];
 
 export function Sidebar() {
   const view = useApp((s) => s.view);
@@ -29,42 +30,47 @@ export function Sidebar() {
   return (
     <aside className="sidebar" id="sidebar">
       <div className="brand"><span className="logo" />Switchyard</div>
-      <nav aria-label="Sections">
-        {NAV_GROUPS.map(([group, ids]) => (
-          <div key={group} style={{ display: "contents" }}>
-            {group ? <div className="side-label nav-label">{group}</div> : null}
-            {VIEWS.filter(([id]) => ids.includes(id)).map(([id, label, glyph]) => (
-              <button key={id} className={`nav-item ${view === id ? "on" : ""}`} aria-current={view === id ? "page" : undefined} title={label} onClick={() => setView(id)}>
-                <Icon name={glyph} />{label}{id === "tasks" && active ? <span className="count">{`${active} running`}</span> : null}
-              </button>
-            ))}
+      {/* The middle scrolls in a short window; what is under it stays in sight (desktop.css). */}
+      <div className="side-scroll">
+        <nav aria-label="Sections">
+          {NAV_GROUPS.map(([group, ids]) => (
+            <div key={group} style={{ display: "contents" }}>
+              {group ? <div className="side-label nav-label">{group}</div> : null}
+              {VIEWS.filter(([id]) => ids.includes(id)).map(([id, label, glyph]) => (
+                <button key={id} className={`nav-item ${view === id ? "on" : ""}`} aria-current={view === id ? "page" : undefined} title={label} onClick={() => setView(id)}>
+                  <Icon name={glyph} />{label}{id === "tasks" && active ? <span className="count">{`${active} running`}</span> : null}
+                </button>
+              ))}
+            </div>
+          ))}
+        </nav>
+
+        <div className="side-label">Agents</div>
+        {agents.filter((a) => a.enabled).map((agent) => (
+          <div key={agent.id} className={`side-agent ${agent.available ? "" : "off"}`} title={agent.available ? agent.description : agent.unavailableReason}>
+            <AgentMark id={agent.id} /><span className="truncate">{agent.label}</span>
+            <span className="state">{working(agent) ? `${working(agent)} working` : !agent.available ? (agent.custom ? "Not answering" : "Not installed") : "Idle"}</span>
+            {working(agent) ? <span className="spinner" /> : null}
           </div>
         ))}
-      </nav>
 
-      <div className="side-label">Agents</div>
-      {agents.filter((a) => a.enabled).map((agent) => (
-        <div key={agent.id} className={`side-agent ${agent.available ? "" : "off"}`} title={agent.available ? agent.description : agent.unavailableReason}>
-          <AgentMark id={agent.id} /><span className="truncate">{agent.label}</span>
-          <span className="state">{working(agent) ? `${working(agent)} working` : !agent.available ? (agent.custom ? "Not answering" : "Not installed") : "Idle"}</span>
-          {working(agent) ? <span className="spinner" /> : null}
+        {limits.length ? <div className="side-label">Limits</div> : null}
+        {limits.map(({ provider, worst, stale }) => (
+          <div key={provider} className={`side-limit${stale ? " is-stale" : ""}`} role="button" tabIndex={0} title={`${worst.label}: ${percent(worst.used)}% used${stale ? " (last known)" : ""}`}
+            onClick={() => setView("usage")} onKeyDown={(event) => { if (event.key === "Enter") setView("usage"); }}>
+            <span>{agentName(provider)}</span><Meter used={worst.used} className="thin" /><span className="num">{`${percent(worst.used)}%`}</span>
+          </div>
+        ))}
+
+        {loaded ? <BudgetToggle /> : null}
+      </div>
+
+      <div className="side-pinned">
+        <StopRow />
+        <VoiceBlock />
+        <div className="side-foot" title={online ? "The background service is running" : "The background service is not responding"}>
+          <span className={`dot ${online ? "" : "off"}`} /><span>{online ? "Service running" : "Service offline"}</span>
         </div>
-      ))}
-
-      {limits.length ? <div className="side-label">Limits</div> : null}
-      {limits.map(({ provider, worst, stale }) => (
-        <div key={provider} className={`side-limit${stale ? " is-stale" : ""}`} role="button" tabIndex={0} title={`${worst.label}: ${percent(worst.used)}% used${stale ? " (last known)" : ""}`}
-          onClick={() => setView("usage")} onKeyDown={(event) => { if (event.key === "Enter") setView("usage"); }}>
-          <span>{agentName(provider)}</span><Meter used={worst.used} className="thin" /><span className="num">{`${percent(worst.used)}%`}</span>
-        </div>
-      ))}
-
-      {loaded ? <BudgetToggle /> : null}
-      <StopRow />
-      <VoiceBlock />
-
-      <div className="side-foot" title={online ? "The background service is running" : "The background service is not responding"}>
-        <span className={`dot ${online ? "" : "off"}`} /><span>{online ? "Service running" : "Service offline"}</span>
       </div>
     </aside>
   );

@@ -21,10 +21,10 @@ function Body({ tab }: { tab: ComputerTab }) {
   const Part = PARTS[tab];
   return (
     <div className="page-body padded" ref={body} role="tabpanel" id="computer-panel" aria-labelledby={`computer-tab-${tab}`}>
-      <div className="narrow computer">
+      <div className="narrow wide computer">
         {/* The log reads its own answers, so it does not wait for the others. */}
-        {tab !== "actions" && !loaded ? <ListState kind="loading" text="Looking at what agents are doing." />
-          : tab !== "actions" && error && !readAt ? <ListState kind="error" title="This could not be loaded" text={error} action={{ label: "Try again", icon: "refresh", run: () => void readComputer() }} />
+        {tab !== "actions" && !loaded ? <ListState full kind="loading" text="Looking at what agents are doing." />
+          : tab !== "actions" && error && !readAt ? <ListState full kind="error" title="This could not be loaded" text={error} action={{ label: "Try again", icon: "refresh", run: () => void readComputer() }} />
           : <>{error && readAt ? <StaleNote readAt={readAt} retry={() => void readComputer()} /> : null}<Part /></>}
       </div>
     </div>

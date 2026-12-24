@@ -66,7 +66,7 @@ const PAGES: Record<Exclude<ViewId, "tasks" | "code">, () => ReactNode> = {
 };
 
 /** In place of a page that threw while drawing: the rest of the window stays usable. */
-const pageFailed = (retry: () => void) => <ListState kind="error" title="This page could not be shown" text="Something it was given was not what it expected. The rest of Switchyard still works." action={{ label: "Try again", icon: "refresh", run: retry }} />;
+const pageFailed = (retry: () => void) => <ListState full kind="error" title="This page could not be shown" text="Something it was given was not what it expected. The rest of Switchyard still works." action={{ label: "Try again", icon: "refresh", run: retry }} />;
 
 export function App() {
   const view = useApp((s) => s.view);

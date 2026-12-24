@@ -27,14 +27,16 @@ function HandoffRow({ handoff }: { handoff: BrowserExtras["handoffs"][number] })
     if (await attempt(() => bridge.post("/tools/asks/answer", { id: handoff.id, answer: said }), said === "Done" ? "The agent goes on" : "The agent was told")) void readComputer();
   };
   return (
-    <div className="set-row">
+    <div className="computer-row">
       <div className="text">
         <h2>{handoff.reason}</h2>
         <p className="truncate selectable">{handoff.url}</p>
         <p className="row"><WhoLabel who={who} /><span className="faint">{`asked ${formatAgo(handoff.at)}`}</span></p>
       </div>
-      <button className="small" onClick={() => void answer("Cancel")}>Cancel</button>
-      <button className="small primary" onClick={() => void answer("Done")}>I am done</button>
+      <div className="actions">
+        <button className="small" onClick={() => void answer("Cancel")}>Cancel</button>
+        <button className="small primary" onClick={() => void answer("Done")}>I am done</button>
+      </div>
     </div>
   );
 }
@@ -48,12 +50,12 @@ function BrowserRow({ browser, attached, watching, watch }: { browser: Browser; 
   const mine = watching?.key === browser.key;
   return (
     <div className="computer-browser">
-      <div className="set-row compact">
+      <div className="computer-row compact">
         <div className="text">
           <h2><WhoLabel who={who} /></h2>
           <p className="truncate">{[browser.where === "user" ? `In your own browser${attached ? ` (${cap(attached.browser)})` : ""}` : browser.profile ? `Profile ${browser.profile}` : "A browser of its own", browser.recording ? "recording" : "", browser.lastAction].filter(Boolean).join(" · ")}</p>
         </div>
-        <button className="small" aria-pressed={mine} onClick={() => watch(mine && !watching?.tab ? null : { key: browser.key })}><Icon name="review" size={14} />{mine && !watching?.tab ? "Stop watching" : "Watch"}</button>
+        <div className="actions"><button className="small" aria-pressed={mine} onClick={() => watch(mine && !watching?.tab ? null : { key: browser.key })}><Icon name="review" size={14} />{mine && !watching?.tab ? "Stop watching" : "Watch"}</button></div>
       </div>
       {browser.tabs.length ? (
         <ul>
@@ -79,9 +81,9 @@ const size = (bytes: number) => (bytes < 1024 ** 2 ? `${Math.max(1, Math.round(b
 function DownloadRow({ download }: { download: BrowserExtras["downloads"][number] }) {
   const who = useWho()(download.key, download.label);
   return (
-    <div className="set-row compact">
+    <div className="computer-row">
       <div className="text"><h2 className="truncate">{download.name}</h2><p className="truncate">{download.url}</p><p><WhoLabel who={who} /></p></div>
-      <div className="computer-progress">
+      <div className="state computer-progress">
         {download.total ? <div className="meter"><i style={{ width: `${Math.min(100, (download.received / download.total) * 100)}%` }} /></div> : null}
         <span className="help num">{download.total ? `${size(download.received)} of ${size(download.total)}` : size(download.received)}</span>
       </div>
@@ -112,22 +114,24 @@ function OwnBrowser({ connected }: { connected: BrowserExtras["connected"] }) {
     <div className="stack">
       <div className="table-box">
         {connected.length ? connected.map((link) => (
-          <div key={link.id} className="set-row compact">
+          <div key={link.id} className="computer-row compact">
             <div className="text"><h2 className={`status ${link.blocked ? "warn" : "ok"}`}><Icon name={link.blocked ? "alert" : "checkCircle"} />{`${label(link.browser)}${link.version ? ` ${link.version}` : ""}`}</h2>
               <p>{link.blocked ? "Connected, but the browser does not let the extension work right now." : `Connected ${formatAgo(link.since)}`}</p></div>
           </div>
-        )) : <div className="set-row compact"><div className="text"><h2>Not connected</h2><p>Agents use browsers of their own. Connect yours to let them work where you are signed in, in tabs of their own or ones you share.</p></div></div>}
+        )) : <div className="computer-row compact"><div className="text"><h2>Not connected</h2><p>Agents use browsers of their own. Connect yours to let them work where you are signed in, in tabs of their own or ones you share.</p></div></div>}
       </div>
       {extension ? (
         <div className="table-box">
-          <div className="set-row">
+          <div className="computer-row">
             <div className="text"><h2>Pairing code</h2><p className="mono selectable computer-code">{shown ? extension.code : "•".repeat(24)}</p><p>Whoever has it can connect a browser. Paste it only into the Switchyard extension.</p></div>
-            <button className="small quiet" onClick={() => setShown(!shown)}>{shown ? "Hide" : "Show"}</button>
-            <button className="small" onClick={() => void copyText(extension.code, "Code copied")}><Icon name="copy" size={14} />Copy</button>
-            <button className="small" onClick={() => confirmAction("Make a new code?", "Browsers paired with the old one are disconnected and have to be paired again.", "New code", async () => {
-              const answer = await attempt(() => bridge.post<Extension>("/tools/browser/extension", { action: "new_code" }));
-              if (answer) { take(answer); toast("New code made"); void readComputer(); }
-            })}>New code</button>
+            <div className="actions">
+              <button className="small quiet" onClick={() => setShown(!shown)}>{shown ? "Hide" : "Show"}</button>
+              <button className="small" onClick={() => void copyText(extension.code, "Code copied")}><Icon name="copy" size={14} />Copy</button>
+              <button className="small" onClick={() => confirmAction("Make a new code?", "Browsers paired with the old one are disconnected and have to be paired again.", "New code", async () => {
+                const answer = await attempt(() => bridge.post<Extension>("/tools/browser/extension", { action: "new_code" }));
+                if (answer) { take(answer); toast("New code made"); void readComputer(); }
+              })}>New code</button>
+            </div>
           </div>
           {chosen ? (
             <div className="computer-steps">

@@ -139,7 +139,7 @@ export function CoordPage() {
         </select>
       </header>
       <div className="page-body padded" ref={body}>
-        <div className="narrow">
+        <div className="narrow medium">
           <div id="coord-body" className="stack coord-body"><CoordBody data={data} error={error} project={project} /></div>
           {/* The box to write in keeps what is being typed through every refresh. */}
           <section id="coord-compose" hidden={!data || !project}>

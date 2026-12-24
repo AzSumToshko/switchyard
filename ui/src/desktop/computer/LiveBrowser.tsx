@@ -161,15 +161,17 @@ export function LiveBrowser({ browserKey, tab, label, close }: { browserKey: str
   });
   return (
     <div className="computer-live table-box" role="group" aria-label={`Browser of ${label}`}>
-      <div className="set-row compact">
+      <div className="computer-row compact">
         <div className="text">
           <h2 className="truncate">{frame?.title || label}</h2>
           <p className="truncate selectable">{gone ? "This tab is closed, or cannot be shown right now." : frame?.url ?? "Opening…"}</p>
         </div>
-        {driving ? <button ref={release} className="small primary" onClick={giveBack}>Give it back</button>
-          : <button className="small" disabled={gone || !frame?.page} title={frame && !frame.page ? "The background service is older than this window" : "The agent waits while you use the page"} onClick={take}><Icon name="user" size={14} />Take over</button>}
-        <button className="small danger" onClick={stop}><Icon name="stop" size={14} />Close browser</button>
-        <button className="small quiet" onClick={close}>Hide</button>
+        <div className="actions">
+          {driving ? <button ref={release} className="small primary" onClick={giveBack}>Give it back</button>
+            : <button className="small" disabled={gone || !frame?.page} title={frame && !frame.page ? "The background service is older than this window" : "The agent waits while you use the page"} onClick={take}><Icon name="user" size={14} />Take over</button>}
+          <button className="small danger" onClick={stop}><Icon name="stop" size={14} />Close browser</button>
+          <button className="small quiet" onClick={close}>Hide</button>
+        </div>
       </div>
       <div ref={surface} className={`surface ${driving ? "driving" : ""}`} tabIndex={driving ? 0 : -1} role={driving ? "application" : undefined} aria-label={driving ? "The agent's page. Shift and Escape leaves it." : undefined}
         onPointerDown={down} onPointerUp={up} onPointerCancel={() => { from.current = null; }} onContextMenu={(event) => { if (driving) event.preventDefault(); }} onKeyDown={press} onPaste={paste}>
