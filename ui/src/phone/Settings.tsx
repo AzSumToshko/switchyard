@@ -98,10 +98,22 @@ type Get = (key: string) => SettingValue | undefined;
 interface Page { settings: SettingView[]; get: Get; editable: boolean }
 
 /** What the phone may do with a setting as it stands: change it, take it back, or only look at it. */
-const guarded = (one: Setting): { only: SettingValue } | null => (typeof one.phone === "object" ? one.phone : null);
+const guarded = (one: Setting): { only: SettingValue } | null => (typeof one.phone === "object" && "only" in one.phone ? one.phone : null);
+/** A limit the phone may only make stricter: smaller, and never 0 (no limit). */
+const lowerOnly = (one: Setting): boolean => typeof one.phone === "object" && "lower" in one.phone;
+/** The range the phone may move a lower-only limit in: from 1 up to where it stands now, or anywhere when there is none. */
+const lowerRange = (one: SettingView): { min: number; max: number } => {
+  const { min = 0, max = Number.MAX_SAFE_INTEGER } = one;
+  const now = Number(one.value);
+  return { min: Math.max(min, 1), max: now > 0 ? Math.min(max, now) : max };
+};
 const lockedNow = (one: SettingView): boolean => { const rule = guarded(one); return Boolean(rule && sameValue(one.value, rule.only)); };
 /** Whether the phone may put it back to what it is on a new installation. */
-const canReset = (one: SettingView): boolean => { const rule = guarded(one); return isChanged(one) && (!rule || sameValue(one.default, rule.only)); };
+const canReset = (one: SettingView): boolean => {
+  const rule = guarded(one);
+  if (lowerOnly(one)) { const back = Number(one.default), range = lowerRange(one); return isChanged(one) && back >= range.min && back <= range.max; }
+  return isChanged(one) && (!rule || sameValue(one.default, rule.only));
+};
 
 function set(one: SettingView, value: SettingValue): void {
   if (sameValue(value, one.value)) return;
@@ -133,7 +145,9 @@ function Choices<T extends string | number>({ label, value, options, off, pick }
 /** A number: a step down, the number itself to type over, a step up. */
 function Stepper({ one, off }: { one: SettingView; off: boolean }) {
   const [typed, setTyped] = useState<string | null>(null);
-  const { min = 0, max = Number.MAX_SAFE_INTEGER, step = 1 } = one;
+  // A limit the phone may only tighten has its range narrowed here too; the computer refuses the rest either way.
+  const { min = 0, max = Number.MAX_SAFE_INTEGER } = lowerOnly(one) ? lowerRange(one) : one;
+  const step = one.step ?? 1;
   const value = Number(one.value);
   const within = (n: number) => Math.min(max, Math.max(min, n));
   // From 47 in steps of 5: 50 or 45, so the round values are met on the way.
@@ -199,6 +213,7 @@ function SettingRow({ one, page, title, after }: { one: SettingView; page: Page;
       <div className="m">{one.text}{why && !(after && idle(after, page.get) === why) ? <div className="why">{why}</div> : null}</div>
       {wide ? control : null}
       {locked && page.editable ? <div className="only"><Glyph paths={DRAWN.lock!} />Can only be changed at the computer</div> : null}
+      {lowerOnly(one) && page.editable ? <div className="only"><Glyph paths={DRAWN.lock!} />Only shorter from the phone</div> : null}
       {isChanged(one) && !locked ? <div className="was"><span>{`Normally: ${showValue(one, one.default)}`}</span>{page.editable && canReset(one) ? <button className="more" onClick={() => set(one, one.default)}>Put back</button> : null}</div> : null}
     </div>
   );

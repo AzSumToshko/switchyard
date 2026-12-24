@@ -42,6 +42,8 @@ final class Api {
     static HttpURLConnection open(Context c, String path) throws IOException {
         String server = Store.server(c);
         if (server.isEmpty()) throw new Failure(0, "No computer is set yet. Open Switchyard to connect.");
+        // The cookie is the pairing: it goes over plain http only inside Tailscale.
+        if (!Net.allowed(server)) throw new Failure(0, Net.REFUSED);
         String cookie = Store.cookie(c);
         if (cookie == null) throw new Failure(401, "This phone is not paired. Open Switchyard to pair it.");
         HttpURLConnection conn = (HttpURLConnection) new URL(server + "/api" + path).openConnection();

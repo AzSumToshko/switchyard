@@ -28,8 +28,11 @@ export function CommitSheet({ open: c }: { open: OpenCommit }) {
       <div className="btns"><button className="b" disabled={c.writing} onClick={() => void writeCommitMessage(c.id)}>{c.writing ? "Writing…" : "Write it for me"}</button></div>
       <h2>Where</h2>
       <div className="card">
-        <ToggleRow title="On a new branch" text={c.branch ? null : "Otherwise it goes on " + i.branch + "."} on={c.branch} flip={() => set({ branch: !c.branch })} />
-        {c.branch ? <input type="text" value={c.name} aria-label="Branch name" style={{ marginBottom: "8px" }} onChange={(event) => set({ name: event.target.value })} /> : null}
+        {i.onDefault
+          ? <div className="toggle"><div className="grow"><div className="t">On a new branch</div><div className="m">{"The computer is on " + i.branch + ". From the phone, work goes on a branch of its own."}</div></div></div>
+          : <ToggleRow title="On a new branch" text={c.branch ? null : "Otherwise it goes on " + i.branch + "."} on={c.branch} flip={() => set({ branch: !c.branch })} />}
+        {c.branch || i.onDefault ? <input type="text" value={c.name} aria-label="Branch name" style={{ marginBottom: "8px" }} onChange={(event) => set({ name: event.target.value })} /> : null}
+        {c.branch || i.onDefault ? <div className="m" style={{ margin: "0 0 8px" }}>{"The computer stays on " + i.branch + ", with its files as they are. The branch is made beside it."}</div> : null}
         {i.remote ? <ToggleRow title={"Push to " + i.remote} on={c.push} flip={() => set({ push: !c.push })} /> : null}
         {i.remote && i.gh && c.push ? <ToggleRow title="Open a pull request" on={c.pr} flip={() => set({ pr: !c.pr })} /> : null}
       </div>

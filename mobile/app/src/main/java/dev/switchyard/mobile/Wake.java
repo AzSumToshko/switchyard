@@ -229,6 +229,8 @@ final class Wake {
         String url = relay == null ? "" : relay.optString("url").replaceAll("/+$", "");
         String secret = relay == null ? "" : relay.optString("secret");
         if (url.isEmpty() || secret.isEmpty()) return null;
+        // The secret is a bearer token: over plain http it goes only inside Tailscale.
+        if (!Net.allowed(url)) return new String[] { "failed", "The wake relay's address is not on your Tailscale network, so its secret is not sent there. Set it again on the computer: Settings, Phone." };
         HttpURLConnection conn = null;
         try {
             conn = (HttpURLConnection) new URL(url + "/wake").openConnection();

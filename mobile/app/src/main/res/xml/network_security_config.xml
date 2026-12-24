@@ -1,6 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- The computer is reached over Tailscale, which encrypts everything between the two devices
-     itself, so the page is plain http inside that tunnel. -->
+     itself, so the page is plain http inside that tunnel. This file cannot name an address range,
+     so plain http is allowed here and the app itself (Net.java) refuses every http address that
+     is not on Tailscale before it loads a page or sends the pairing cookie or the relay's secret. -->
 <network-security-config>
     <base-config cleartextTrafficPermitted="true" />
 </network-security-config>

@@ -15,6 +15,7 @@ describe("the new settings", () => {
     writeFileSync(CONFIG_PATH, "max_concurrent = 6\n");
     const old = loadConfig();
     expect(old.notifications).toEqual(defaultConfig().notifications!);
+    expect(old.notifications!.hide_details).toBe("ntfy");
     expect(old.tasks!.history).toBe(300);
     expect(old.remote.settings).toBe(true);
     old.notifications!.topics.finished = "phone";
@@ -33,6 +34,9 @@ describe("the new settings", () => {
     expect(read.notifications).toMatchObject({ warn_percent: 90, alarm_percent: 90, quiet_from: "" });
     expect(read.notifications!.topics.finished).toBe("both");
     expect(read.tasks).toMatchObject({ rounds: 5, isolate: "last" });
+    // "off" was the name for showing everything; a file that kept it now has ntfy told less, like a new one.
+    writeFileSync(CONFIG_PATH, '[notifications]\nhide_details = "off"\n');
+    expect(loadConfig().notifications!.hide_details).toBe("ntfy");
   });
 });
 
@@ -91,6 +95,21 @@ describe("a phone", () => {
     expect(() => phone("voice.confirm_tasks", false)).toThrow(/at the computer/);
   });
 
+  test("may only make the two timeouts shorter, never take them away", () => {
+    config.stuck_minutes = 15;
+    config.turn_timeout_minutes = 0;
+    expect(phone("stuck_minutes", 10).stuck_minutes).toBe(10);
+    expect(() => phone("stuck_minutes", 20)).toThrow(/only be made shorter/);
+    expect(() => phone("stuck_minutes", 0)).toThrow(/only be made shorter/);
+    // No limit yet: any limit is stricter than none, but "none" stays the computer's to choose.
+    expect(phone("turn_timeout_minutes", 120).turn_timeout_minutes).toBe(120);
+    expect(() => phone("turn_timeout_minutes", 0)).toThrow(/only be made shorter/);
+    config.turn_timeout_minutes = 60;
+    expect(() => changeSettings(config, agents, [{ key: "turn_timeout_minutes", value: 45 }, { key: "turn_timeout_minutes", value: 90 }], true)).toThrow(/only be made shorter/);
+    // The computer itself sets them as it likes.
+    expect(changeSettings(config, agents, [{ key: "turn_timeout_minutes", value: 0 }, { key: "stuck_minutes", value: 0 }]).turn_timeout_minutes).toBe(0);
+  });
+
   test("changes nothing when one change of several is refused, or when it is turned off", () => {
     expect(() => changeSettings(config, agents, [{ key: "max_concurrent", value: 2 }, { key: "port", value: 5000 }], true)).toThrow();
     config.remote.settings = false;
@@ -131,7 +150,15 @@ describe("notifications", () => {
   test("without details an approval names nothing and cannot be answered from the notification", () => {
     const event = { kind: "approval" as const, title: "Claude needs your approval", body: "rm -rf secrets", task: "Clean the secrets", taskId: "t1", askId: "a1" };
     expect(phoneWords(config, event)).toEqual(event);
+    // By default the app over the tailnet is told everything and an ntfy server only what kind of thing happened.
+    expect(config.notifications!.hide_details).toBe("ntfy");
+    const viaNtfy = phoneWords(config, event, "ntfy");
+    expect(JSON.stringify(viaNtfy)).not.toContain("secrets");
+    expect(viaNtfy.askId).toBeUndefined();
+    config.notifications!.hide_details = "show";
+    expect(phoneWords(config, event, "ntfy")).toEqual(event);
     config.notifications!.hide_details = "phone";
+    expect(JSON.stringify(phoneWords(config, event, "ntfy"))).not.toContain("secrets");
     const said = phoneWords(config, event);
     expect(JSON.stringify(said)).not.toContain("secrets");
     expect(said.askId).toBeUndefined();

@@ -87,7 +87,8 @@ function ImportDialog({ file, close, done }: { file: SettingsFile; close: () => 
   const context = importContext.current!;
   const changes = changesIn(file, context);
   const look = (file.window && !sameValue(cleanPrefs(file.window), prefs.get())) || Object.entries(editorIn(file)).some(([key, value]) => !sameValue(code.get().settings[key as keyof CodeSettings], value));
-  const loosens = changes.filter(({ setting, value }) => typeof setting.phone === "object" && !sameValue(setting.phone.only, value));
+  // A guarded setting loosens when it leaves its careful value, or, for a limit, when it grows or is taken away (0).
+  const loosens = changes.filter(({ setting, value }) => typeof setting.phone === "object" && ("only" in setting.phone ? !sameValue(setting.phone.only, value) : value === 0 || (Number(setting.value) > 0 && Number(value) > Number(setting.value))));
   const run = async () => {
     if (changes.length && !(await attempt(() => bridge.post("/settings", { changes: changes.map(({ setting, value }) => ({ key: setting.key, value })) })))) return;
     if (file.window) setPrefs(cleanPrefs(file.window));

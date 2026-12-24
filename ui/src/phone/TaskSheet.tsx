@@ -138,7 +138,7 @@ export function TaskSheet({ s, open }: { s: Ui; open: OpenTask }) {
     t.canReview ? <button key="review" className="b" onClick={() => openReview(t)}>Have it reviewed</button> : null,
     t.changes || t.worktree ? <button key="diff" className="b" onClick={() => openChanges(t)}>See the changes</button> : null,
     t.canCommit ? <button key="commit" className="b" onClick={() => void openCommit(t)}>Commit</button> : null,
-    pullRequest ? <button key="pr" className="b" onClick={() => { if (pullRequest.startsWith("https://")) window.open(pullRequest, "_blank"); }}>Pull request</button> : null,
+    pullRequest ? <button key="pr" className="b" onClick={() => { if (pullRequest.startsWith("https://")) window.open(pullRequest, "_blank", "noopener"); }}>Pull request</button> : null,
   ].filter(Boolean);
 
   // The end of the conversation; the whole of it, with what each step did, is a page of its own (Output.tsx).

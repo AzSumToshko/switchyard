@@ -119,10 +119,24 @@ added to `src/settings.ts` appears on the phone and in the desktop's search with
 
 The Android app in `mobile/` is a plain Activity with a WebView, no libraries. It asks for
 the computer's address on first start (or takes it from a `switchyard://connect` link on the
-pairing page) and shows the page. It holds one permission, internet access. In particular it
-cannot install packages: Play Protect treats a sideloaded app that can as harmful, and the
-app does not need it, because what it shows comes from the computer. When the shell itself
-has to be replaced, the page offers the newer one and the phone's browser downloads it.
+pairing page) and shows the page. It holds seven permissions (`mobile/app/src/main/AndroidManifest.xml`):
+internet access and the network's state, to reach the computer; showing notifications; a
+foreground service and its special-use type, the connection to the computer that notifications
+arrive through; starting again after the phone restarts; and asking once to be left out of
+battery optimisation, so that connection survives the phone idling. In particular it cannot
+install packages: Play Protect treats a sideloaded app that can as harmful, and the app does
+not need it, because what it shows comes from the computer. When the shell itself has to be
+replaced, the page offers the newer one and the phone's browser downloads it.
+
+Over plain http the app talks only to a Tailscale address (100.64.0.0/10 or a `*.ts.net`
+name) or to the phone itself (127.0.0.1, for the emulator through `adb reverse`); any other
+http address is refused before a page is loaded, a cookie sent or the wake relay's secret
+used. https is taken from any host. Android's network security config cannot name address
+ranges, so this is checked in the app's code (`Net.java`). The pairing cookie is renewed by the
+computer once a day while the phone is used (`src/remote.ts`), so a phone in use stays paired.
+Allowing a permission request from a notification or a widget needs the phone unlocked: through
+Android's own setting from Android 12, and through `UnlockActivity` on Android 11. The app's
+data is left out of cloud backups and device transfers.
 
 Waking the computer is the one thing the app does without the page, because a sleeping computer
 cannot serve it. While the computer is on, the app copies what waking needs (`GET /api/power`: the
