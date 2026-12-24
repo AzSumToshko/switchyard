@@ -8,10 +8,19 @@ import { NewView } from "./NewTask";
 import { NowView } from "./Now";
 import { Overlays, pullNote } from "./overlays";
 import { Glyph, ICONS } from "./parts";
-import { CommitSheet, CoordSheet, DiffSheet, FoldersSheet, LiveSheet, PlanFormSheet, PlanSheet, SchedFormSheet, ScreenSheet, SessionSheet } from "./sheets";
+import { CommitSheet, FoldersSheet, LiveSheet, PlanFormSheet, PlanSheet, SchedFormSheet, ScreenSheet, SessionSheet } from "./sheets";
 import { go, load, loadMapDigest, redraw, seenKind, TITLES, ui, type Tab, type Ui } from "./state";
 import { ReportSheet, TaskSheet } from "./TaskSheet";
 import { UsageView } from "./Usage";
+// ---- seeing and deciding ----
+import { ChangesSheet } from "./Changes";
+import { ComputerSheet } from "./Computer";
+import { ReviewSheet, RivalsSheet } from "./Deciding";
+import { PastSheet } from "./History";
+import { OutputSheet } from "./Output";
+import { AgentSheet } from "./Outside";
+import { TogetherSheet } from "./Together";
+// ---- end of seeing and deciding ----
 
 const TABS: [Tab, string, keyof typeof ICONS][] = [["now", "Now", "now"], ["map", "Map", "map"], ["new", "New task", "plus"], ["usage", "Usage", "gauge"], ["more", "More", "more"]];
 
@@ -21,15 +30,24 @@ function OpenSheet({ s }: { s: Ui }) {
   if (!open) return null;
   const key = seenKind(open) + ":" + open.id;
   switch (open.kind) {
-    case "coord": return <CoordSheet key={key} s={s} id={open.id} />;
+    case "coord": return <TogetherSheet key={key} s={s} id={open.id} />;
     case "report": return <ReportSheet key={key} s={s} open={open} />;
     case "live": return <LiveSheet key={key} s={s} id={open.id} />;
     case "plan": return <PlanSheet key={key} s={s} id={open.id} />;
     case "session": return <SessionSheet key={key} open={open} />;
     case "planform": return <PlanFormSheet key={key} s={s} />;
     case "schedform": return <SchedFormSheet key={key} s={s} />;
-    case "diff": return <DiffSheet key={key} open={open} />;
-    case "commit": return <CommitSheet key={key} open={open} />;
+    // seeing and deciding: a pull request needs a branch of its own, so choosing one chooses the other, as on the computer.
+    case "commit": return <CommitSheet key={key} open={open.pr && open.push && !open.branch ? { ...open, branch: true } : open} />;
+    case "changes": return <ChangesSheet key={key} open={open} />;
+    case "output": return <OutputSheet key={key} open={open} />;
+    case "review": return <ReviewSheet key={key} s={s} open={open} />;
+    case "rivals": return <RivalsSheet key={key} s={s} open={open} />;
+    case "computer": return <ComputerSheet key={key} s={s} />;
+    case "past": return <PastSheet key={key} open={open} />;
+    case "agent": return <AgentSheet key={key} s={s} id={open.id} />;
+    case "diff": return <ChangesSheet key={key} open={{ kind: "changes", id: open.id, title: open.title, file: null }} />;
+    // end of seeing and deciding
     case "screen": return <ScreenSheet key={key} open={open} />;
     case "folders": return <FoldersSheet key={key} open={open} />;
     default: return <TaskSheet key={key} s={s} open={open} />;
@@ -82,7 +100,9 @@ export function App() {
   usePull(main);
   const state = s.state;
   const tab = s.tab;
-  const waiting = state ? state.tasks.filter((t) => t.ask).length + state.tasks.filter((t) => t.limitHit && !t.active).length + state.live.filter((a) => a.state === "limited" && a.kind === "session").length + state.plans.filter((p) => p.state === "ready" || p.state === "blocked").length : 0;
+  const waiting = state ? state.tasks.filter((t) => t.ask).length + state.tasks.filter((t) => t.limitHit && !t.active).length + state.live.filter((a) => a.state === "limited" && a.kind === "session").length + state.plans.filter((p) => p.state === "ready" || p.state === "blocked").length
+    // seeing and deciding: questions, and finished work nobody has applied or discarded yet
+    + (state.questions ?? []).length + state.tasks.filter((t) => t.pending && !t.planId).length : 0;
   return (
     <>
       <header><h1 id="title">{TITLES[tab]}</h1><span className={s.pill.off ? "pill off" : "pill"} id="status">{s.pill.text}</span></header>

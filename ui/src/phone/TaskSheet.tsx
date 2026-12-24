@@ -1,11 +1,15 @@
 // One task: what it is doing, what it asks, the conversation, its report and pictures, and
 // everything that can be done to it.
-import { cap } from "../lib/format";
+import { cap, RELAYED } from "../lib/format";
 import { canOpenLink, linesOf, placesByFile, WORK_KIND } from "../lib/report";
 import type { Made, ReportView, TaskDetail } from "./api";
 import { Approval, Clip, Composer, Fact, gap8, join, PictureTile, Sheet, ToggleRow, WaitList, Who } from "./parts";
-import { act, ask, flipExpanded, menu, openCommit, openDiff, openTask, setCompose, written, type Open, type OpenTask, type Ui } from "./state";
-import { ago, count, span, STATUS, taskTone, tokens } from "./words";
+import { act, ask, flipExpanded, menu, openCommit, openTask, setCompose, written, type Open, type OpenTask, type Ui } from "./state";
+import { ago, count, lasted, span, STATUS, taskTone, tokens } from "./words";
+import { ChangesCard } from "./Changes";
+import { FindingsCard, LoopCard, openReview, openRivals } from "./Deciding";
+import { DoingNow, OwnSteps } from "./Output";
+import { money, openChanges, openOutput } from "./see";
 
 const opened = (made: Made | undefined) => { if (made && made.id) void openTask(made.id); };
 
@@ -22,7 +26,7 @@ function ReportLink({ link }: { link: NonNullable<ReportView["links"]>[number] }
 const Steps = ({ title, items }: { title: string; items?: string[] }) => (items?.length ? <><div className="sub">{title}</div><ol className="try">{items.map((item, index) => <li key={index}>{item}</li>)}</ol></> : null);
 
 /** `own`: the report is the whole page (an outside session's), so it has no heading and shows every picture. */
-function ReportCard({ s, t, own }: { s: Ui; t: { id: string; report?: ReportView | null }; own?: boolean }) {
+function ReportCard({ s, t, own }: { s: Ui; t: { id: string; title?: string; report?: ReportView | null }; own?: boolean }) {
   const r = t.report;
   if (!r) return null;
   const head = own ? null : <h2>Report</h2>;
@@ -39,6 +43,7 @@ function ReportCard({ s, t, own }: { s: Ui; t: { id: string; report?: ReportView
     totals.files ? count(totals.files, "file") + " · +" + totals.added + " −" + totals.removed : "No file changes",
     r.check ? "check " + r.check.status : "",
     r.tests && r.tests.length ? count(r.tests.length, "test run") + (failedTests ? ", " + failedTests + " failed" : "") : "",
+    r.durationMs ? "took " + lasted(r.durationMs) : "", tokens(r.tokens), money(r.cost),
   ]);
   return (
     <>{head}
@@ -51,12 +56,15 @@ function ReportCard({ s, t, own }: { s: Ui; t: { id: string; report?: ReportView
           : r.shots?.state === "none" ? <div className="m" style={gap8}>{r.shots.note}</div> : null}
         {r.summary ? <div className="text">{r.summary}</div> : null}
         {r.cause ? <><div className="sub">Cause</div><div className="text">{r.cause}</div></> : null}
-        {places.length ? <><div className="sub">Where it changed</div><div className="m places">{places.map(([path, list]) => <div key={path}>{path + ":" + list.map(linesOf).join(", ")}</div>)}</div></> : null}
+        {places.length ? <><div className="sub">Where it changed</div><div className="m places">{places.map(([path, list]) => own ? <div key={path}>{path + ":" + list.map(linesOf).join(", ")}</div>
+          : <button key={path} className="placelink" onClick={() => openChanges({ id: t.id, title: t.title || r.title || "" }, path)}>{path + ":" + list.map(linesOf).join(", ")}</button>)}</div></> : null}
         {deploy ? <><div className="sub">Where it runs</div><div className="m">{join([deploy.version ? "Version " + deploy.version : "", (deploy.tags || []).join(", "), (deploy.where || []).join("; ")])}</div><Steps title="How to check it is live" items={deploy.check} /></> : null}
         <Steps title="What to test" items={r.tryIt} />
         <Steps title="Left open" items={r.open} />
         {r.finalMessage ? <><div className="sub">{"In " + (r.agent || "the agent") + "'s own words"}</div><div className="own"><Clip s={s} name={"own" + t.id} text={r.finalMessage} /></div></> : null}
-        {r.helpers?.length ? <><div className="sub">Helpers</div><div className="m">{r.helpers.map((helper, index) => <div key={index}>{helper.title + (helper.headline ? ": " + helper.headline : "")}</div>)}</div></> : null}
+        {r.helpers?.length ? <><div className="sub">Helpers</div><div className="m">{r.helpers.map((helper, index) => { const id = helper.id; const text = helper.title + (helper.headline ? ": " + helper.headline : ""); return id && !own ? <button key={index} className="placelink" onClick={() => void openTask(id)}>{text}</button> : <div key={index}>{text}</div>; })}</div></> : null}
+        {r.tests?.length ? <><div className="sub">Tests it ran</div><div className="m">{r.tests.map((test, index) => <div key={index}><span className={test.outcome === "failed" ? "bad" : test.outcome === "passed" ? "okc" : ""}>{test.outcome === "passed" ? "✓ " : test.outcome === "failed" ? "✕ " : "· "}</span>{(test.command || "Tests") + (test.outcome === "passed" || test.outcome === "failed" ? " " + test.outcome : "")}</div>)}</div></> : null}
+        {r.commits?.length ? <><div className="sub">Commits</div><div className="m">{r.commits.map((c) => <div key={c.sha}>{c.sha.slice(0, 8) + " " + c.subject}</div>)}</div></> : null}
         {(r.failed || []).length ? <div className="m warn" style={{ marginTop: "8px" }}>{(r.failed || []).join(" ")}</div> : null}
         <div className="btns"><button className="b" onClick={() => window.open("/api/tasks/" + t.id + "/report/file?name=report.html", "_blank")}>Full report</button><button className="b quiet" onClick={make}>Make again</button></div>
       </div></>
@@ -89,9 +97,6 @@ export function TaskSheet({ s, open }: { s: Ui; open: OpenTask }) {
   const rerun = () => menu("Run it again", [
     { label: "With " + agentName(t.agent), tone: "go", run: () => act<Made>("POST", `/tasks/${t.id}/rerun`, {}, "Started again").then(opened) },
     ...others.filter((a) => a.id !== t.agent).map((a) => ({ label: "With " + a.label, run: () => act<Made>("POST", `/tasks/${t.id}/rerun`, { agent: a.id }, "Started with " + a.label).then(opened) }))]);
-  const review = () => menu("Who should review it?", [
-    { label: "Choose automatically", tone: "go", run: () => act<Made>("POST", `/tasks/${t.id}/review`, {}, "Review started").then(opened) },
-    ...others.map((a) => ({ label: a.label, run: () => act<Made>("POST", `/tasks/${t.id}/review`, { agent: a.id }, "Review started").then(opened) }))]);
   const capture = (kind: "page" | "screen") => void post("capture", { kind, target: kind === "page" ? (compose["url" + t.id] || "").trim() || undefined : undefined }, kind === "screen" ? "Screen photographed" : "Page photographed");
   // The message is sent and the box emptied, whether or not it arrived (as the page always did).
   const send = (verb: string, done: string) => { const text = written(t.id); if (text) void post(verb, { text }, done).then(() => setCompose(t.id, "")); };
@@ -115,21 +120,21 @@ export function TaskSheet({ s, open }: { s: Ui; open: OpenTask }) {
     t.canStop ? <button key="stop" className="b no" onClick={stopIt}>Stop</button> : null,
     t.canStop && (working || paused) ? <button key="kill" className="b no" onClick={() => ask("Kill it now? Its agent and everything it started end at once, mid-step. Use this when Stop does not work.", "Kill", () => post("kill", {}, "Killed"))}>Kill now</button> : null,
     t.canRerun ? <button key="rerun" className="b" onClick={rerun}>Run again</button> : null,
-    t.canReview ? <button key="review" className="b" onClick={review}>Have it reviewed</button> : null,
-    t.changes || t.worktree ? <button key="diff" className="b" onClick={() => void openDiff(t)}>See the changes</button> : null,
+    t.canReview ? <button key="review" className="b" onClick={() => openReview(t)}>Have it reviewed</button> : null,
+    t.changes || t.worktree ? <button key="diff" className="b" onClick={() => openChanges(t)}>See the changes</button> : null,
     t.canCommit ? <button key="commit" className="b" onClick={() => void openCommit(t)}>Commit</button> : null,
     pullRequest ? <button key="pr" className="b" onClick={() => { if (pullRequest.startsWith("https://")) window.open(pullRequest, "_blank"); }}>Pull request</button> : null,
   ].filter(Boolean);
 
-  // The conversation: what was said to it, what it answered, what it did. Its thinking is left out.
+  // The end of the conversation; the whole of it, with what each step did, is a page of its own (Output.tsx).
   const log = (t.log || []).filter((entry) => entry.type !== "thought");
-  const shown = s.expanded["log" + t.id] ? log : log.slice(-30);
+  const shown = log.slice(-8);
   const hasText = log.some((entry) => entry.type === "text");
   const chat = (
     <div className="chat">
-      {log.length > shown.length ? <button className="more" onClick={() => flipExpanded("log" + t.id)}>{"Show " + (log.length - shown.length) + " earlier"}</button> : null}
-      {shown.map((entry, index) => entry.type === "user" || entry.type === "text" ? <div key={log.length - shown.length + index} className={"msg " + entry.type}>{entry.text}</div>
+      {shown.map((entry, index) => entry.from ? <div key={log.length - shown.length + index} className="msg info">{"↻ " + (RELAYED[entry.from] ?? "A message from Switchyard")}</div> : entry.type === "user" || entry.type === "text" ? <div key={log.length - shown.length + index} className={"msg " + entry.type}>{entry.text}</div>
         : <div key={log.length - shown.length + index} className={"msg " + entry.type} title={entry.text}>{(entry.type === "tool" ? (entry.status === "failed" ? "✕ " : entry.status === "completed" ? "✓ " : "… ") : "") + entry.text}</div>)}
+      <button className="b" onClick={() => openOutput(t)}>{t.canStop ? "Follow the whole conversation" : "Read the whole conversation"}</button>
     </div>
   );
 
@@ -149,19 +154,24 @@ export function TaskSheet({ s, open }: { s: Ui; open: OpenTask }) {
         <div className="m">{join([agentName(t.agent), t.project, t.kind, t.runAt && t.status === "scheduled" ? "starts in " + span(t.runAt - Date.now()) : ""])}</div></div>
         <span className={"dot " + taskTone(t)} /></div>
         {paused ? <div className="m" style={{ marginTop: "8px" }}>Its session is kept. Resume it as it was, or with a message saying what to do differently.</div> : null}</div>
+      <DoingNow t={t} />
       {t.pendingPermission ? <Approval taskId={t.id} p={t.pendingPermission} /> : null}
       <WaitList waits={t.waits} agent={null} />
       {t.canResume ? <div className="card attn"><div className="t">{cap(t.agent) + " ran out of quota before it finished"}</div><div className="m">Continue it in the same session. If the limit has not reset yet, it waits and continues by itself.</div></div> : null}
       {t.error ? <div className="card"><div className="t bad">Error</div><div className="m">{t.error}</div></div> : null}
-      {t.pipeline ? <div className="card"><div className="t">{"Reviewed by " + t.pipeline.reviewer}</div><div className="m">{"Round " + t.pipeline.round + " of " + t.pipeline.maxRounds + " · " + t.pipeline.state + (t.pipeline.note ? " · " + t.pipeline.note : "")}</div></div> : null}
-      {t.check ? <div className="card"><div className={"t " + (t.check.status === "passed" ? "okc" : "bad")}>{"Check " + t.check.status}</div><div className="m">{t.check.command}</div>{t.check.output && t.check.status !== "passed" ? <Clip s={s} name={"check" + t.id} text={t.check.output} /> : null}</div> : null}
+      <LoopCard t={t} />
+      <FindingsCard t={t} />
+      {t.check ? <div className="card"><div className={"t " + (t.check.status === "passed" ? "okc" : "bad")}>{"Check " + t.check.status}</div><div className="m">{t.check.command}</div>{t.check.output && (t.check.status !== "passed" || s.expanded["passed" + t.id]) ? <Clip s={s} name={"check" + t.id} text={t.check.output} /> : null}
+        {t.check.output && t.check.status === "passed" ? <button className="more" onClick={() => flipExpanded("passed" + t.id)}>{s.expanded["passed" + t.id] ? "Hide what it printed" : "Show what it printed"}</button> : null}</div> : null}
       {t.worktree ? <div className={"card" + (waitingCopy ? " attn" : "")}><div className="t">{t.worktree.state === "active" ? "Work waiting in an isolated copy" : "Isolated copy " + t.worktree.state}</div><div className="m">{t.worktree.summary || ""}</div></div> : null}
       {t.committed ? <div className="card"><div className="t okc">{"Committed " + t.committed.sha.slice(0, 8)}</div><div className="m">{join(["on " + t.committed.branch, t.committed.pushed ? "pushed" : "not pushed", t.committed.pullRequest ? "pull request opened" : ""])}</div></div> : null}
       {composeLabel ? <><h2>{composeLabel}</h2><Composer s={s} name={t.id} placeholder={working ? "It stops what it is doing, reads this, and carries on" : paused ? "What to do differently, or leave it empty" : "Send a follow-up to " + agentName(t.agent)} />
         {working || !paused ? <div className="btns">{working
           ? <button className="b go" onClick={() => send("interrupt", "Sent. It reads it now")}>Interrupt and send</button>
           : <button className="b go" onClick={() => send("message", "Sent")}>Send</button>}</div> : null}</> : null}
+      <OwnSteps t={t} />
       <ReportCard s={s} t={t} />
+      <ChangesCard t={t} />
       {pictures.length ? <><h2>{"Pictures (" + pictures.length + ")"}</h2><div className="pics">{pictures.map(([src, caption]) => <PictureTile key={src} src={src} caption={caption} />)}</div></> : null}
       {t.output && !hasText ? <><h2>Answer</h2><div className="card"><Clip s={s} name={"out" + t.id} text={t.output} /></div></> : null}
       {log.length ? <><h2>Conversation</h2>{chat}</> : <><h2>Asked</h2>{asked}</>}
@@ -172,13 +182,14 @@ export function TaskSheet({ s, open }: { s: Ui; open: OpenTask }) {
       <h2>Settings</h2>
       <div className="card">
         {t.canStop || t.canMessage ? <ToggleRow title="Ask me before it acts" text={asks ? "It waits for your answer before it runs commands or edits files." : "It runs commands and edits files without asking."} on={asks} flip={() => void post("permissions", { mode: asks ? "allow" : "ask" }, asks ? "It will not ask" : "It will ask you first")} /> : null}
-        <Fact label="Model" value={settings} /><Fact label="Used" value={tokens(t.usage && t.usage.totalTokens)} /><Fact label="Turns" value={t.turns ? String(t.turns) : ""} /><Fact label="Started" value={t.startedAt ? ago(t.startedAt) : ""} />
-        <Fact label="Files" value={t.files && t.files.length ? t.files.slice(0, 12).join(", ") + (t.files.length > 12 ? " and " + (t.files.length - 12) + " more" : "") : ""} />
+        <Fact label="Model" value={settings} /><Fact label="Used" value={join([tokens(t.usage && t.usage.totalTokens), money(t.usage?.cost)])} /><Fact label="Memory" value={t.usage?.used && t.usage.size ? Math.round((t.usage.used / t.usage.size) * 100) + "% of what it can keep in mind" : ""} />
+        <Fact label="Took" value={t.startedAt ? lasted((t.endedAt || Date.now()) - t.startedAt) + (t.endedAt ? "" : " so far") : ""} /><Fact label="Steps" value={t.toolCalls ? String(t.toolCalls) : ""} /><Fact label="Chosen" value={t.routeReason} /><Fact label="Turns" value={t.turns ? String(t.turns) : ""} /><Fact label="Started" value={t.startedAt ? ago(t.startedAt) : ""} />
       </div>
       {t.children && t.children.length ? <><h2>Agents it started</h2>{t.children.map((c) => <div key={c.id} className="card tap" role="button" tabIndex={0} onClick={() => void openTask(c.id)}>
         <div className="row"><Who id={c.agent} /><div className="grow"><div className="t one">{c.title}</div><div className="m one">{(c.review ? "Review · " : "") + (STATUS[c.status] || c.status)}</div></div><span className={"dot " + taskTone(c)} /></div></div>)}</> : null}
       {t.compare && t.compare.length ? <><h2>Racing against</h2>{t.compare.map((c) => <div key={c.id} className="card tap" role="button" tabIndex={0} onClick={() => void openTask(c.id)}>
-        <div className="row"><Who id={c.agent} /><div className="grow"><div className="t">{agentName(c.agent)}</div><div className="m">{STATUS[c.status] || c.status}</div></div><span className={"dot " + taskTone(c)} /></div></div>)}</> : null}
+        <div className="row"><Who id={c.agent} /><div className="grow"><div className="t">{agentName(c.agent)}</div><div className="m">{STATUS[c.status] || c.status}</div></div><span className={"dot " + taskTone(c)} /></div></div>)}
+        <div className="btns"><button className="b" onClick={() => openRivals(t)}>Compare side by side</button></div></> : null}
       {log.length ? <><h2>Asked</h2>{asked}</> : null}
     </Sheet>
   );

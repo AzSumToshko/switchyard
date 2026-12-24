@@ -423,6 +423,20 @@ function serve(): void {
     // toolchain: the phone's compact Versions card
     toolchain: () => toolchain.snapshot(),
     updateAll: () => toolchain.update("all"),
+    // ---- seeing and deciding: the phone's lists and looks (made further down; only called once the daemon runs) ----
+    asks: () => toolbox.asks.open(),
+    frozen: () => toolbox.frozen,
+    freeze: (on, reason) => void (on ? policy.freeze(reason) : policy.unfreeze()),
+    refreshUsage: () => usage.refresh(),
+    insights: () => insights.read(),
+    stats: () => routingStats(hub.history(), hub.getConfig()),
+    session: (id) => insights.sessions().find((session) => session.id === id),
+    checkVersions: () => toolchain.check(true),
+    computer: () => ({
+      browsers: toolbox.browser.views().map((view) => ({ label: view.label, lastAction: view.lastAction })),
+      servers: toolbox.serve.list().filter((entry) => entry.state === "running" || entry.state === "starting").map((entry) => ({ name: entry.name, url: entry.url ?? "" })),
+    }),
+    // ---- end of seeing and deciding ----
   });
   const alerts = new Alerts();
   // ---- toolchain: versions, updates and models of the agents' software (src/toolchain.ts) ----
