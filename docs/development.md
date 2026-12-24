@@ -67,7 +67,7 @@ something the app would refuse fails in the browser too.
 
 Catalina's speech service (`voice/`) is Python, managed by uv with a lock file. After changing
 its dependencies run `uv lock` in `voice/`; installed copies set themselves up again from
-Settings > Voice. To try it without a microphone:
+Settings > Catalina. To try it without a microphone:
 
 ```
 python voice/jarvis_voice.py --test-file clip.wav          (with the installed venv's python)

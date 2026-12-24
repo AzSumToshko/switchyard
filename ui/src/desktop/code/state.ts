@@ -3,7 +3,7 @@
 import { createStore, useStore } from "../../lib/store";
 import { saved } from "../../lib/storage";
 import type { TrustMap } from "../../lib/foldertrust";
-import { pathKey, type GitStatus, type Root } from "./api";
+import { pathKey, type GitHead, type GitStatus, type Root } from "./api";
 
 /**
  * One tab: a file being edited, a file's changes against what git has, a Markdown file as it
@@ -82,6 +82,8 @@ export interface CodeState {
   roots: Root[];
   recent: string[];
   projects: { path: string; name: string }[];
+  /** The user's home folder. */
+  home: string;
   panes: Pane[];
   activePane: number;
   side: SidePanel | null;
@@ -92,6 +94,8 @@ export interface CodeState {
   settings: CodeSettings;
   /** Git's view of each open folder, by the folder's path; null for a folder that is not in a repository. */
   git: Record<string, GitStatus | null>;
+  /** The branch of each open folder that is not trusted, by the folder's path. Git is not run there (src/ide/gitrun.ts); this is read from a file. */
+  heads: Record<string, GitHead | null>;
   marks: Record<string, FileMark>;
   /** What the language servers found, by file (pathKey). */
   problems: Record<string, Problem[]>;
@@ -129,7 +133,7 @@ const cleanPanes = (panes: unknown): Pane[] => {
 const firstPanes = cleanPanes(session.panes);
 
 export const code = createStore<CodeState>({
-  loaded: false, error: null, roots: [], recent: [], projects: [],
+  loaded: false, error: null, roots: [], recent: [], projects: [], home: "",
   panes: firstPanes.length ? firstPanes : [{ id: 1, tabs: [], active: null }],
   activePane: firstPanes.some((pane) => pane.id === session.activePane) ? session.activePane! : 1,
   side: session.side === null ? null : (["files", "search", "git", "outline"] as const).find((panel) => panel === session.side) ?? "files",
@@ -137,7 +141,7 @@ export const code = createStore<CodeState>({
   bottom: session.bottom === "problems" || session.bottom === "terminal" ? session.bottom : null,
   bottomHeight: Math.min(900, Math.max(120, Number(session.bottomHeight) || 240)),
   settings: { ...DEFAULT_SETTINGS, ...saved.get<Partial<CodeSettings>>("code.settings", {}) },
-  git: {}, marks: {}, problems: {}, cursor: null, servers: {}, trust: {}, trustHidden: [], treeVersion: 0, treeChanged: null, outlineVersion: 0,
+  git: {}, heads: {}, marks: {}, problems: {}, cursor: null, servers: {}, trust: {}, trustHidden: [], treeVersion: 0, treeChanged: null, outlineVersion: 0,
 });
 
 export const useCode = <R,>(select: (state: CodeState) => R): R => useStore(code, select);
@@ -192,6 +196,12 @@ export function rootFor(path: string): Root | undefined {
     if ((key === base || key.startsWith(`${base}\\`)) && (!best || base.length > pathKey(best.path).length)) best = root;
   }
   return best;
+}
+
+/** Whether a file or folder is in an open folder known not to be trusted. */
+export function inUntrusted(path: string): boolean {
+  const root = rootFor(path);
+  return root !== undefined && code.get().trust[pathKey(root.path)]?.trusted === false;
 }
 
 export function setMark(path: string, change: FileMark): void {

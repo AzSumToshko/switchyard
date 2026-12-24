@@ -2,6 +2,7 @@
 // answers to a question will do, why a spoken yes was not taken, what Jarvis did in an exchange,
 // and which exchanges are still the conversation going on. No drawing and no React here.
 import type { VoiceStatus } from "../../lib/voice-status";
+import type { AvatarState } from "./state";
 
 export interface Answers { yes: string; no: string }
 
@@ -98,3 +99,19 @@ export function unanswered(sent: Sent | null, status: VoiceStatus | null, now: n
 
 /** Whole seconds until a time on the daemon's clock, never below 0. */
 export const secondsLeft = (until: number, now: number): number => Math.max(0, Math.ceil((until - now) / 1000));
+
+/** What each of her faces means, for the page that explains them (Settings, her section, On screen). */
+export const FACES: Record<AvatarState, { title: string; text: string }> = {
+  offline: { title: "Off", text: "Turned off, not installed, or stopped" },
+  starting: { title: "Starting", text: "Getting ready to listen" },
+  sleeping: { title: "Waiting", text: "Waiting to hear her name" },
+  woken: { title: "Yes?", text: "She heard her name" },
+  listening: { title: "Listening", text: "Taking in what you say" },
+  thinking: { title: "Thinking", text: "Working out what you meant" },
+  speaking: { title: "Speaking", text: "Saying her answer" },
+  confirm: { title: "Yes or no?", text: "Waiting for you; the ring is the time left" },
+  acting: { title: "Doing it", text: "Carrying out what you asked" },
+  done: { title: "Done", text: "It worked" },
+  error: { title: "Did not work", text: "Something went wrong" },
+  muted: { title: "Muted", text: "The microphone is closed" },
+};

@@ -114,7 +114,7 @@ pub fn apply(app: &AppHandle) {
     }
     AREAS.lock().unwrap().clear();
     let built = WebviewWindowBuilder::new(app, WINDOW, WebviewUrl::App("jarvis.html".into()))
-        .title("Jarvis")
+        .title("Catalina")
         .inner_size(WIDTH, HEIGHT)
         .decorations(false)
         .transparent(true)
@@ -130,7 +130,7 @@ pub fn apply(app: &AppHandle) {
     let window = match built {
         Ok(window) => window,
         Err(err) => {
-            eprintln!("could not open Jarvis's window: {err}");
+            eprintln!("could not open Catalina's window: {err}");
             return;
         }
     };

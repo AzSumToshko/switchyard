@@ -28,7 +28,7 @@ function demoConfig(): Config {
     remote: { enabled: false, port: 47617, screen: false, roots: [], device_days: 30 },
     notify_url: "", notify_token: "",
     agents: { claude: agent("Claude", ["frontend", "review"]), codex: agent("Codex", ["backend", "tests"]), ...Object.fromEntries(models.filter((m) => m.enabled).map((m) => [m.id, agent(m.label, m.kinds, { custom: m.id })])) },
-    voice: { enabled: true, name: "Catalina", call_me: "", style: "warm", greet: false, wake_word: "catalina", model: "large-v3-turbo", device: "auto", mic: "default", languages: ["bg", "en"], tts: "piper", tts_bg: "edge", tts_en: "", voice_bg: "bg-BG-KalinaNeural", voice_en: "en-US-AvaNeural", piper_bg: "bg_BG-dimitar-medium", piper_en: "en_US-amy-medium", rate: 0, pitch: 0, volume: 100, brain_model: "haiku", brain_custom: "", followup_seconds: 6, confirm_tasks: true },
+    voice: { enabled: true, name: "Catalina", call_me: "", style: "warm", greet: false, wake_word: "catalina", model: "large-v3-turbo", device: "auto", mic: "default", languages: ["bg", "en"], tts: "piper", tts_bg: "edge", tts_en: "", voice_bg: "bg-BG-KalinaNeural", voice_en: "en-US-AvaNeural", piper_bg: "bg_BG-dimitar-medium", piper_en: "en_US-amy-medium", rate: 0, pitch: 0, volume: 100, brain_model: "haiku", brain_custom: "", followup_seconds: 6, interrupt: true, chimes: true, memory: true, reminders: true, announce: true, owner_check: false, approve: false, quiet_from: "22:00", quiet_to: "08:00", confirm_tasks: true },
     updates: { auto: true, check_hours: 6, tools: {} },
     custom_models: Object.fromEntries(models.map(({ id, harnessUsed: _used, key: _key, health: _health, unavailableReason: _reason, ...model }) => [id, model])),
   };

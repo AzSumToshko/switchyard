@@ -1,7 +1,7 @@
 // Serves the desktop interface in a normal browser, with /api forwarded to the daemon.
 // Lets the interface be worked on without rebuilding the desktop app.
 // Usage: bun dev/ui-dev.ts   then open http://127.0.0.1:47616/index.html or /popup.html (PORT=<n> for another port)
-// Jarvis in every state: DEMO=1, then /jarvis-states.html (?flat for the drawing without 3D), or /index.html?jarvis=cycle
+// Catalina in every state: DEMO=1, then /jarvis-states.html (?flat for the drawing without 3D), or /index.html?jarvis=cycle
 // With DEMO=1 the work shown is made up (dev/demo.ts) and nothing can be changed, which is how
 // the screenshots in the README are taken.
 //
@@ -21,7 +21,7 @@ import { build } from "../ui/build";
 import { demoCoord, demoCoordSetup, demoJarvis, DEMO_JARVIS, DEMO_JARVIS_MORE, demoState, demoTaskApi, demoToolchain, demoVoiceNow, demoVoicePost } from "./demo";
 import { demoSettings } from "./demo-settings";
 import { demoComputer, demoToolsView, demoVoiceSettings } from "./demo-computer";
-import { demoDigest, demoEditor, demoInsights, demoSessions, demoStats } from "./demo-pages";
+import { DEMO_REFUSED, demoDigest, demoEditor, demoInsights, demoSessions, demoStats } from "./demo-pages";
 import { demoAccess } from "./demo-access";
 import { demoVoiceLists } from "./demo-voice";
 
@@ -78,24 +78,25 @@ const server = Bun.serve({
   async fetch(req) {
     const url = new URL(req.url);
     if (!own(req)) return new Response("refused", { status: 403 });
-    // Jarvis in the middle of a question, so its block and settings can be looked at (VOICE=off hides it).
+    // Catalina in the middle of a question, so her block and settings can be looked at (VOICE=off hides her).
     // A page opened with ?jarvis=thinking (any state of dev/demo.ts's DEMO_JARVIS, or "cycle") gets that state;
     // /jarvis-states.html shows all of them side by side, as the window on the screen draws them.
     const from = req.headers.get("referer");
     const jarvis = demo && url.pathname === "/api/voice" && from ? new URL(from).searchParams.get("jarvis") : null;
-    if (jarvis) return Response.json(demoJarvis(jarvis));
-    // A typed command, Stop and the answers to a question: the made-up Jarvis follows them for a few seconds, and makes no sound.
+    if (jarvis) return Response.json({ ...demoJarvis(jarvis), name: demoVoiceSettings()?.name });
+    // A typed command, Stop and the answers to a question: the made-up Catalina follows them for a few seconds, and makes no sound.
     const told = demo && req.method === "POST" && url.pathname.startsWith("/api/voice/") ? demoVoicePost(url.pathname.slice(4), await req.clone().json().catch(() => ({}))) : undefined;
     if (told) return Response.json(told.body, { status: told.status });
     if (demo && url.pathname === "/jarvis-states.html") return new Response(
-      `<!doctype html><meta charset="utf-8"><title>Jarvis, every state</title><style>body{margin:0;background:#1b2130;color:#dfe4f0;font:14px "Segoe UI",sans-serif;display:grid;grid-template-columns:repeat(3,400px);gap:8px 20px;padding:8px}figure{margin:0;text-align:center}iframe{border:0;width:400px;height:440px}</style>${[...DEMO_JARVIS, ...DEMO_JARVIS_MORE].map((state) => `<figure><iframe src="/jarvis.html?jarvis=${state}&rest=stay${url.searchParams.has("flat") ? "&flat" : ""}"></iframe><figcaption>${state}</figcaption></figure>`).join("")}<figure><iframe src="/jarvis.html?jarvis=sleeping"></iframe><figcaption>quiet for a while: a dot</figcaption></figure>`,
+      `<!doctype html><meta charset="utf-8"><title>Catalina, every state</title><style>body{margin:0;background:#1b2130;color:#dfe4f0;font:14px "Segoe UI",sans-serif;display:grid;grid-template-columns:repeat(3,400px);gap:8px 20px;padding:8px}figure{margin:0;text-align:center}iframe{border:0;width:400px;height:440px}</style>${[...DEMO_JARVIS, ...DEMO_JARVIS_MORE].map((state) => `<figure><iframe src="/jarvis.html?jarvis=${state}&rest=stay${url.searchParams.has("flat") ? "&flat" : ""}"></iframe><figcaption>${state}</figcaption></figure>`).join("")}<figure><iframe src="/jarvis.html?jarvis=sleeping"></iframe><figcaption>quiet for a while: a dot</figcaption></figure>`,
       { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } });
-    // Settings, Voice (dev/demo-voice.ts): what Jarvis remembers, its reminders and learning a voice. The page's own
-    // address chooses a state (?memory=empty, ?reminders=error, ?owner=listening, ...), and ?voice=off shows Jarvis turned off.
+    // The assistant's section of Settings (dev/demo-voice.ts): her voices and samples of them (silent), what she remembers, her
+    // reminders and learning a voice. The page's own address chooses a state (?voices=installing, ?memory=empty, ?owner=listening, ...),
+    // and ?voice=off, missing, installing or failed shows her in it.
     const look = new URLSearchParams(demo && from ? new URL(from).search : "");
-    const lists = demo && url.pathname.startsWith("/api/voice/") ? demoVoiceLists(url.pathname, req.method === "POST", req.method === "POST" ? ((await req.clone().json().catch(() => ({}))) as Record<string, unknown>) : {}, look, demoVoiceSettings()) : undefined;
+    const lists = demo && url.pathname.startsWith("/api/voice/") ? await demoVoiceLists(url.pathname, req.method === "POST", req.method === "POST" ? ((await req.clone().json().catch(() => ({}))) as Record<string, unknown>) : {}, look, demoVoiceSettings()) : undefined;
     if (lists) return lists;
-    if (demo && url.pathname === "/api/voice") return Response.json(demoVoiceNow(look.get("voice") ?? process.env.VOICE));
+    if (demo && url.pathname === "/api/voice") return Response.json({ ...demoVoiceNow(look.get("voice") ?? process.env.VOICE), name: demoVoiceSettings()?.name });
     if (demo && url.pathname === "/api/toolchain") return Response.json(demoToolchain());
     // Tool permissions, MCP servers, secrets and the kill switch (dev/demo-access.ts).
     const access = demo ? await demoAccess(req, url, port) : undefined;
@@ -108,6 +109,8 @@ const server = Bun.serve({
     ]);
     // What agents do on this computer (dev/demo-computer.ts), for the Computer page.
     const computer = demo ? demoComputer(url.pathname, url.searchParams, req.method, req.method === "POST" ? await req.clone().json().catch(() => ({})) : {}) : undefined;
+    // With ?voice=off the settings say so too: her switch and her state are the same setting.
+    if (url.pathname === "/api/config" && req.method === "GET" && look.get("voice") === "off" && computer) return Response.json({ ...computer, voice: { ...(computer as { voice?: object }).voice, enabled: false } });
     if (computer !== undefined) return Response.json(computer);
     if (demo && url.pathname === "/api/tools/view") return Response.json({
       ...demoToolsView(),
@@ -131,7 +134,7 @@ const server = Bun.serve({
     // News of changed files is asked for again as soon as it is answered: there is none, slowly.
     if (demo && url.pathname === "/api/ide/events") return Bun.sleep(15_000).then(() => Response.json({ next: 0, events: [] }));
     const editor = demo ? demoEditor(url.pathname, req.method === "POST") : undefined;
-    if (editor !== undefined) return Response.json(editor);
+    if (editor !== undefined) return Response.json(editor, { status: editor === DEMO_REFUSED ? 423 : 200 });
     // A made-up task's details and report (dev/demo.ts).
     const made = demo ? demoTaskApi(url.pathname, url.searchParams) : undefined;
     if (made !== undefined) return Response.json(made);

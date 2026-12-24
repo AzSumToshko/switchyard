@@ -2,6 +2,7 @@
 // or lets it listen again, holding it down is "hold to talk".
 import { useRef, type PointerEvent } from "react";
 import { bridge } from "../../lib/bridge";
+import { useName } from "../../lib/voice";
 import { JarvisAvatar } from "./JarvisAvatar";
 import type { Avatar } from "./state";
 
@@ -22,6 +23,7 @@ interface Props {
 }
 
 export function JarvisButton({ avatar, size, live, muted, onMute, onDrag }: Props) {
+  const name = useName();
   const press = useRef<{ x: number; y: number; timer: ReturnType<typeof setTimeout>; held: boolean } | null>(null);
   const talk = (on: boolean) => void bridge.post("/voice/ptt", { on }).catch(() => {});
   /** Ends a press and says whether it had become a hold. */
@@ -46,9 +48,9 @@ export function JarvisButton({ avatar, size, live, muted, onMute, onDrag }: Prop
     end();
     onDrag();
   };
-  const action = !live ? "" : muted ? "Click to let it listen again." : "Click to mute it, hold it down to talk.";
+  const action = !live ? "" : muted ? "Click to let her listen again." : "Click to mute her, hold down to talk.";
   return (
-    <button className="jarvis-button" title={`Jarvis: ${avatar.words}. ${action}`.trim()} aria-label={`Jarvis: ${avatar.words}. ${live ? (muted ? "Listen again" : "Stop listening") : ""}`.trim()} aria-disabled={!live}
+    <button className="jarvis-button" title={`${name}: ${avatar.words}. ${action}`.trim()} aria-label={`${name}: ${avatar.words}. ${live ? (muted ? "Listen again" : "Stop listening") : ""}`.trim()} aria-disabled={!live}
       onPointerDown={down} onPointerMove={move} onPointerCancel={() => void end()}
       onPointerUp={() => { if (press.current && !end() && live) onMute(); }}
       // The pointer is dealt with above; a click with no pointer behind it comes from the keyboard.

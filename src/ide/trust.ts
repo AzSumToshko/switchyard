@@ -1,8 +1,10 @@
 // Whether an open folder is trusted: whether the editor may start programs that act on what
 // the folder itself says. A language server can run the project's own code (rust-analyzer runs
 // build scripts and procedural macros, the TypeScript server can be the copy in node_modules),
-// and an agent started in a folder reads that folder's settings for agents. So until a folder
-// is trusted none of that is started in it; reading, editing, search and git go on as before.
+// git runs the programs a repository's own settings name (hooks, filters, a file monitor), even
+// for a plain look at what changed, and an agent started in a folder reads that folder's settings
+// for agents. So until a folder is trusted none of that is started in it (gitrun.ts holds git to
+// it); reading, editing and search go on as before.
 //
 // A folder is trusted when it is, or is inside, a project registered in Switchyard (agents are
 // already allowed to run code there), when the user said so in the editor, or when it is inside

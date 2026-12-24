@@ -8,8 +8,18 @@ export type { FolderTrust };
 /** The daemon's last answer for each open folder, by the folder's key (the page's one spelling of a path). */
 export type TrustMap = Record<string, FolderTrust>;
 
-/** The bar's words, as the owner worded them. */
-export const NOT_TRUSTED_TEXT = "This folder is not trusted yet. Language servers are off, so there are no completions, errors or go-to-definition from them. Trust it only if you know where its code comes from.";
+/** The bar's words: the owner's, with source control added when it was held to the trust too. */
+export const NOT_TRUSTED_TEXT = "This folder is not trusted yet. Language servers and source control are off, so there are no completions, errors, go-to-definition or git marks. Trust it only if you know where its code comes from.";
+
+/** What stands in the place of git in a folder that is not trusted, and why it is so. */
+export const GIT_OFF_TEXT = "Source control is off until you trust this folder";
+export const GIT_OFF_WHY = "Git can run programs that a folder's own settings name. Trust the folder only if you know where its code comes from.";
+/** What stands over the box for an agent in such a folder. */
+export const AGENT_OFF_TEXT = "Agents are not started here until you trust this folder.";
+/** What a trusted folder is allowed, for the questions that ask before trusting one. */
+export const TRUSTING_TEXT = "Trusting it turns on language servers and source control, and lets agents work there. All of these can run the folder's own code, so trust it only if you know where its code comes from.";
+/** Said over a terminal that was asked for in such a folder. */
+export const TERMINAL_HOME_TEXT = "The folder is not trusted yet, so this terminal started in your home folder.";
 
 /** The daemon's list as a table by folder. An answer that is not such a list makes an empty table: nothing is then known, and nothing is said. */
 export function trustMap(folders: unknown, key: (path: string) => string): TrustMap {
@@ -59,7 +69,7 @@ export function whyTrusted(trust: FolderTrust): string {
  */
 export function stopTrusting(trust: FolderTrust): { can: boolean; text: string } {
   if (trust.reason === "project") return { can: false, text: `${whyTrusted(trust)} Agents already run code there, so the editor trusts it too. To change that, take the project out of Settings.` };
-  const servers = "Its language servers are stopped, and none is started until you trust it again.";
+  const servers = "Its language servers are stopped, and source control is off, until you trust it again.";
   if (trust.reason === "parent" && trust.by) return { can: true, text: `${servers} This also ends the trust of ${trust.by}, which it is inside.` };
   return { can: true, text: servers };
 }

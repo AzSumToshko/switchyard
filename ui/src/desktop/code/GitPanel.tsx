@@ -1,6 +1,7 @@
 // Git for the open folders: what changed, staging, committing, branches, fetch, pull and push,
 // files in a merge conflict, the recent commits (each opens in a tab) and the stashes. Every
-// action is a call to the daemon, which runs git itself.
+// action is a call to the daemon, which runs git itself, and only in a folder that is trusted:
+// for another one the panel says that source control is off, with the button that trusts it.
 import { useEffect, useState } from "react";
 import { IconButton, ListState } from "../../components/basics";
 import { Icon } from "../../components/icons";
@@ -12,6 +13,7 @@ import { fileName, ide, joinPath, pathKey, type GitFile, type GitStatus, type St
 import { when } from "./blame";
 import { ui } from "./commands";
 import { FileIcon } from "./FileIcon";
+import { GitOff } from "./GitOff";
 import { code, rootFor, useCode } from "./state";
 import { currentRoot, openCommit, openDiff, openFile, refreshGit } from "./workbench";
 
@@ -33,7 +35,8 @@ async function act(root: string, name: string, run: () => Promise<GitStatus>, do
   panel.set({ busy: name });
   const status = await attempt(run, done);
   panel.set({ busy: null });
-  if (status) apply(root, status);
+  // Not done: what git says now is read again (the folder may have lost its trust meanwhile).
+  apply(root, status);
   return Boolean(status);
 }
 
@@ -206,6 +209,8 @@ function Stashes({ root, busy }: { root: string; busy: boolean }) {
 export function GitPanel() {
   const roots = useCode((s) => s.roots);
   const git = useCode((s) => s.git);
+  const heads = useCode((s) => s.heads);
+  const trust = useCode((s) => s.trust);
   const state = useStore(panel, (s) => s);
   const repos = roots.filter((root) => root.git);
   const root = repos.find((candidate) => candidate.path === state.root)?.path ?? repos.find((candidate) => candidate.path === currentRoot())?.path ?? repos[0]?.path;
@@ -215,6 +220,26 @@ export function GitPanel() {
 
   if (!roots.length) return <div className="side-body"><ListState kind="empty" title="No folder is open" /></div>;
   if (!root) return <div className="side-body"><ListState kind="empty" title="Not a git repository" text="None of the open folders is in a repository." /></div>;
+  // Several repositories are open: which one is looked at. Each follows its own folder's trust.
+  const chooser = repos.length > 1 ? (
+    <select aria-label="Repository" value={root} onChange={(event) => panel.set({ root: event.target.value })}>
+      {repos.map((repo) => <option key={repo.path} value={repo.path}>{repo.name}</option>)}
+    </select>
+  ) : null;
+  if (trust[pathKey(root)]?.trusted === false) {
+    const head = heads[root];
+    return (
+      <>
+        {chooser || head?.branch ? (
+          <div className="git-head">
+            {chooser}
+            {head?.branch ? <div className="git-off-branch" title="The branch this folder is on"><Icon name="branch" /><span className="truncate">{head.detached ? `${head.branch} (detached)` : head.branch}</span></div> : null}
+          </div>
+        ) : null}
+        <div className="side-body"><GitOff root={root} /></div>
+      </>
+    );
+  }
   if (!status) return <div className="side-body"><ListState kind="loading" /></div>;
 
   // A file in a conflict is neither staged nor an ordinary change: it has a group of its own until it is staged.
@@ -239,11 +264,7 @@ export function GitPanel() {
   return (
     <>
       <div className="git-head">
-        {repos.length > 1 ? (
-          <select aria-label="Repository" value={root} onChange={(event) => panel.set({ root: event.target.value })}>
-            {repos.map((repo) => <option key={repo.path} value={repo.path}>{repo.name}</option>)}
-          </select>
-        ) : null}
+        {chooser}
         <div className="git-branch">
           <button className="small quiet branch truncate" title="Switch branch" onClick={() => ui.openPicker("branches")}><Icon name="branch" /><span className="truncate">{status.detached ? `${status.branch} (detached)` : status.branch}</span></button>
           <span className="grow" />
