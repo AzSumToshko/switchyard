@@ -205,6 +205,9 @@ describe("git", () => {
   function repo(): string {
     const root = project({ "a.txt": "one\n", "b.txt": "two\n" });
     git(root, "init", "-q", "-b", "main");
+    // The editor commits with git's own settings; a build machine has no name or address set.
+    git(root, "config", "user.name", "Test");
+    git(root, "config", "user.email", "test@example.invalid");
     git(root, "add", "-A");
     git(root, "commit", "-q", "-m", "first");
     return root;
@@ -370,7 +373,7 @@ describe("git", () => {
     expect(written).toEqual({ message: "Change one to ONE\n\nThe list starts with a capital now.", staged: true, cut: false });
     expect(asked.length).toBe(1);
     const { folder, prompt } = asked[0]!;
-    expect(folder.toLowerCase()).toBe(realpathSync(root).toLowerCase());
+    expect(folder.toLowerCase()).toBe(realpathSync.native(root).toLowerCase());
     expect(prompt).toContain("Answer with the commit message only");
     expect(prompt).toContain("a subject line under 72 characters");
     expect(prompt).toContain("The change is what is staged.");
@@ -652,7 +655,7 @@ describe("a file an agent asks to show", () => {
     const shows = news.events.filter((event: { type: string }) => event.type === "show");
     expect(shows.length).toBe(1);
     expect(shows[0].show).toMatchObject({ line: 1, from: "A task", taskId: "t1" });
-    expect(shows[0].show.path.toLowerCase()).toBe(join(folder, "src", "app.ts").toLowerCase());
+    expect(shows[0].show.path.toLowerCase()).toBe(join(realpathSync.native(folder), "src", "app.ts").toLowerCase());
     expect(shows[0].show.changes).toBeUndefined();
   });
 

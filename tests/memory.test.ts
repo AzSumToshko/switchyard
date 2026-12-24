@@ -2,7 +2,7 @@
 // Code, and what agents may see and change of them.
 import { TEST_HOME } from "./home";
 import { describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, utimesSync, writeFileSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { readMemory, type MemoryConfig } from "../src/config";
@@ -145,9 +145,11 @@ describe("what agents see and may change", () => {
   const setup = (config: Partial<MemoryConfig> = {}) => {
     const store = new MemoryStore(vault());
     const agent = new MemoryAgent(store, { config: () => ({ ...readMemory({}), ...config }), label: projectName });
-    const project = repo();
+    // The agent may name its folder either way (RUNNER~1 or runneradmin); notes keep the long name.
+    const given = repo();
+    const project = realpathSync.native(given);
     const other = repo("client");
-    const caller: Caller = { key: "task-t1", label: "Task", taskId: "t1", cwd: project, roots: [project], client: "codex" };
+    const caller: Caller = { key: "task-t1", label: "Task", taskId: "t1", cwd: given, roots: [given], client: "codex" };
     return { store, agent, project, other, caller };
   };
   const task = (cwd: string, more: Partial<Task> = {}): Task => ({ id: "t1", title: "Fix the cart", prompt: "Fix the cart total rounding", agent: "codex", manager: "you", cwd, status: "done", startedAt: 1, endedAt: Date.now(), output: "Fixed the rounding. More words.", filesChanged: [], toolCalls: 0, log: [], ...more }) as unknown as Task;
@@ -278,7 +280,8 @@ describe("notes brought in from Claude Code", () => {
   });
 
   test("a project's folder is found from its name alone when no session log is left", () => {
-    const project = repo("two words (x)");
+    // Claude Code names a folder by the long spelling its process was given, so the test does too.
+    const project = realpathSync.native(repo("two words (x)"));
     const empty = mkdtempSync(join(tmpdir(), "none-"));
     const real = folderBehind(project.replace(/[^a-zA-Z0-9]/g, "-"), empty);
     expect(real?.toLowerCase()).toBe(project.toLowerCase());

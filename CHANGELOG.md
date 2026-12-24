@@ -45,6 +45,26 @@ room for everything, on the computer and on the phone.
   can be read, edited, compared with the original and put back, and the whole message a task
   starts with can be previewed.
 
+### Computer control
+- Agents can work the **whole computer**, not only files and a browser
+  ([docs/computer-control.md](docs/computer-control.md)). Each tool says what it risks (looks,
+  acts, changes the system, reaches outside), and **Settings, Tool permissions** sets every tool,
+  MCP server and secret to on, ask or off, for everyone, one agent, one project or one agent in one
+  project. Everything is on until you say otherwise; one switch (or Ctrl+Alt+Shift+Esc)
+  stops them all, and every action is in a log.
+- **The desktop**, two ways per agent: on your own screen with a **drawn cursor of its own** that
+  works windows through UI Automation without taking your pointer or keyboard, and waits while you
+  use the window it needs; or on **a desktop of its own** in Windows Sandbox, with files passed in
+  and out through one shared folder.
+- **Terminals that stay open** (type, read the screen, come back later), background processes and
+  hosts; **system tools** for processes, ports, software, services, WSL and Docker, the network,
+  files and the Recycle Bin; **secrets** used by name from Windows Credential Manager without the
+  value ever reaching the agent; extras for the machine's profile, Office and schedules started by
+  events; a **browser extension** that lets an agent work in your own browser after a pairing code.
+- **MCP hub**: the MCP servers set up in Claude Code, Codex, Cursor and Zed are listed in one place
+  and offered to every agent, each on or off per agent and project.
+- The **Computer** page shows agents' desktops, browsers, terminals and actions as they happen.
+
 ### The editor
 - A **Code** page: Switchyard is an editor as well. Open one folder or several, browse and
   change files in a tree, edit in tabs and side-by-side panes with syntax colours, search and
@@ -218,6 +238,12 @@ A full audit is in `docs/security-audit.md`, with what was fixed and what is ope
 - Automatic tool updates wait until a version has been the newest for two days.
 - The wake fix runs elevated only if the script still has the hash Switchyard wrote.
 - GitHub Actions are pinned to commits.
+
+### Fixes
+- A folder named by its short Windows name (`RUNNER~1`) is the same folder as its long name
+  (`runneradmin`) for the memory's projects, copies saved into a project, the agent's own desktop's
+  shared folder and the Recycle Bin, whose items could not be put back by path or found by id.
+
 ## 0.16.0
 
 Switchyard becomes the orchestrator for every agent on the computer: it shows what each one

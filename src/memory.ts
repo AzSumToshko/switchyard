@@ -8,6 +8,7 @@
 // This file keeps the notes: reading and writing them, finding them, how they link, their earlier
 // versions. What agents are told, and the tools they use, is in src/memoryagent.ts.
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
+import { canonical } from "./gitops";
 import { basename, join } from "node:path";
 import { HOME } from "./config";
 import { redact } from "./reportkit";
@@ -259,8 +260,20 @@ export function writeNote(note: Note, extra: string[] = []): string {
 // ---------------- the store ----------------
 
 export const samePath = (a: string, b: string) => fold(a) === fold(b);
+/** One spelling per folder: Windows can name a folder two ways (RUNNER~1 and runneradmin). */
+const longNames = new Map<string, string>();
+const longName = (path: string) => {
+  if (process.platform !== "win32" || !path.includes("~")) return path;
+  let known = longNames.get(path);
+  if (known === undefined) {
+    known = canonical(path);
+    if (longNames.size > 2000) longNames.clear();
+    longNames.set(path, known);
+  }
+  return known;
+};
 const fold = (path: string) => {
-  const plain = path.replace(/\\/g, "/").replace(/\/+$/, "");
+  const plain = longName(path).replace(/\\/g, "/").replace(/\/+$/, "");
   return process.platform === "win32" ? plain.toLowerCase() : plain;
 };
 

@@ -7,6 +7,7 @@ import { copyFileSync, existsSync, mkdirSync, readdirSync, realpathSync, rmSync,
 import { extname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { HOME } from "./config";
+import { canonical } from "./gitops";
 import { guard, release } from "./procguard";
 
 export const SHOTS_DIR = join(HOME, "shots");
@@ -114,16 +115,11 @@ export function pruneScreens(): void {
 
 /** Is `file` inside `folder`? Both are resolved first, so ".." cannot climb out. */
 export function inside(file: string, folder: string): boolean {
-  // Where the path really leads: a link or junction inside the folder that points out of it does not count as inside.
-  const real = (path: string) => {
-    try {
-      return realpathSync.native(path);
-    } catch {
-      return resolve(path); // not there (yet): nothing to follow
-    }
-  };
-  const a = real(file).toLowerCase();
-  const b = real(folder).toLowerCase().replace(/[\\/]+$/, "");
+  // Where the path really leads: a link or junction inside the folder that points out of it does not
+  // count as inside. A file that is not there yet is placed by its folder, which is followed, so a
+  // short 8.3 name (RUNNER~1) and the long one (runneradmin) are the same folder.
+  const a = canonical(file).toLowerCase();
+  const b = canonical(folder).toLowerCase().replace(/[\\/]+$/, "");
   return a === b || a.startsWith(`${b}\\`) || a.startsWith(`${b}/`);
 }
 

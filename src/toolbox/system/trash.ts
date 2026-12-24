@@ -8,6 +8,7 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, parse, resolve } from "node:path";
 import { HOME } from "../../config";
+import { canonical } from "../../gitops";
 import { inside } from "../../shots";
 import { ToolError, type Caller, type ToolResult } from "../outputs";
 import { ago, bytes, clamp, count, limited, table } from "./format";
@@ -154,7 +155,9 @@ export async function trash(shell: Shell, caller: Caller, args: { paths: string 
       failed.push(`${path}: Windows did not move it (${answer.code === 0x20 || answer.code === 0x78 || answer.code === 5 ? "it is open in a program, or not yours to delete" : `code 0x${((answer.code ?? 0) >>> 0).toString(16)}; it may be open in a program`}).`);
       continue;
     }
-    const entry = trashed(user, [parse(path).root]).find((item) => item.original.toLowerCase() === path.toLowerCase());
+    // Windows records the long spelling of the folder (runneradmin, not RUNNER~1); the item itself is a link or a file, never followed.
+    const recorded = join(canonical(dirname(path)), basename(path)).toLowerCase();
+    const entry = trashed(user, [parse(path).root]).find((item) => item.original.toLowerCase() === path.toLowerCase() || item.original.toLowerCase() === recorded);
     done.push(`  ${path} (${files === 1 ? "" : `${whole ? "" : "over "}${count(files, "file")}, `}${bytes(size)})${entry ? `, id ${entry.id}` : ""}`);
   }
   return { text: [done.length ? `Moved to the Recycle Bin:\n${done.join("\n")}\ntrash_restore puts them back.` : "", failed.length ? `Not moved:\n${failed.map((line) => `  ${line}`).join("\n")}` : ""].filter(Boolean).join("\n"), isError: !done.length };
@@ -172,9 +175,11 @@ export async function trashRestore(shell: Shell, caller: Caller, args: { id?: st
   if (!args.id && !args.path) throw new ToolError("Give the id from trash_list, or the path the thing was at.");
   const all = trashed(await sid(shell));
   const base = caller.cwd ?? caller.roots[0];
-  const wanted = args.path ? resolve(base ?? "", args.path).toLowerCase() : "";
+  const given = args.path ? resolve(base ?? "", args.path) : "";
+  // Windows records the folder by its long name; a short one (RUNNER~1) names the same place.
+  const wanted = given ? [given.toLowerCase(), join(canonical(dirname(given)), basename(given)).toLowerCase()] : [];
   // The newest first: the same path may have gone more than once.
-  const entry = args.id ? all.find((item) => item.id.toLowerCase() === args.id!.toLowerCase()) : all.find((item) => item.original.toLowerCase() === wanted);
+  const entry = args.id ? all.find((item) => item.id.toLowerCase() === args.id!.toLowerCase()) : all.find((item) => wanted.includes(item.original.toLowerCase()));
   if (!entry) throw new ToolError(`The Recycle Bin has nothing ${args.id ? `with the id ${args.id}` : `that was at ${args.path}`}. trash_list shows what is in it.`);
   if (lstatSync(entry.original, { throwIfNoEntry: false })) throw new ToolError(`There is something at ${entry.original} again; move that away first. Nothing was restored.`);
   mkdirSync(dirname(entry.original), { recursive: true });
