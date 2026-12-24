@@ -14,10 +14,12 @@
 //   ?voices=fails                  a download that is started fails after a few seconds
 //   ?voices=error                  the list of voices cannot be read
 //   ?preview=fails                 a sample cannot be made
+//   ?preview=slow                  a sample takes fifteen seconds, as an online voice sometimes does
 //   ?voice=off | missing | installing | failed    she is turned off, not installed, being installed, or has stopped (dev/demo.ts)
 // Otherwise "Learn my voice" walks through learning by the clock, in about twenty seconds: the model
 // is fetched, three phrases are read, and the second is too short the first time.
 import type { VoiceConfig } from "../src/config";
+import { CATALOGUE, type ListedVoice } from "../src/jarvis-voices";
 
 interface Fact { id: string; text: string; at: number }
 interface Reminder { id: string; text: string; at: number; lang: "en" | "bg" }
@@ -158,36 +160,11 @@ function owner(path: string, post: boolean, body: Record<string, unknown>, kind:
 
 // ---- the voices she can have (GET /voice/voices), downloading one, and a sample of one ----
 
-type DemoVoice = { id: string; engine: "piper" | "edge" | "windows"; lang: "bg" | "en"; name: string; gender: "female" | "male"; accent: string; online: boolean; installed: boolean; sizeMb?: number; note?: string };
-const edge = (lang: "bg" | "en", id: string, name: string, gender: "female" | "male", accent: string, note?: string): DemoVoice => ({ id, engine: "edge", lang, name, gender, accent, online: true, installed: true, ...(note ? { note } : {}) });
-const piper = (lang: "bg" | "en", id: string, name: string, gender: "female" | "male", accent: string, installed: boolean, sizeMb: number, note?: string): DemoVoice => ({ id, engine: "piper", lang, name, gender, accent, online: false, installed, sizeMb, ...(note ? { note } : {}) });
-const MANY = "Speaks many languages";
-const VOICES: DemoVoice[] = [
-  edge("bg", "bg-BG-KalinaNeural", "Kalina", "female", "Bulgarian"),
-  edge("bg", "bg-BG-BorislavNeural", "Borislav", "male", "Bulgarian"),
-  edge("bg", "en-US-AvaMultilingualNeural", "Ava", "female", "Multilingual", MANY),
-  edge("bg", "en-US-EmmaMultilingualNeural", "Emma", "female", "Multilingual", MANY),
-  edge("bg", "fr-FR-VivienneMultilingualNeural", "Vivienne", "female", "Multilingual", MANY),
-  edge("bg", "de-DE-SeraphinaMultilingualNeural", "Seraphina", "female", "Multilingual", MANY),
-  piper("bg", "bg_BG-dimitar-medium", "Dimitar", "male", "Bulgarian", true, 61),
-  edge("en", "en-US-AvaNeural", "Ava", "female", "American"),
-  edge("en", "en-US-EmmaNeural", "Emma", "female", "American"),
-  edge("en", "en-US-JennyNeural", "Jenny", "female", "American"),
-  edge("en", "en-GB-SoniaNeural", "Sonia", "female", "British"),
-  edge("en", "en-GB-LibbyNeural", "Libby", "female", "British"),
-  edge("en", "en-IE-EmilyNeural", "Emily", "female", "Irish"),
-  edge("en", "en-AU-NatashaNeural", "Natasha", "female", "Australian"),
-  edge("en", "en-US-AndrewNeural", "Andrew", "male", "American"),
-  edge("en", "en-GB-RyanNeural", "Ryan", "male", "British"),
-  piper("en", "en_US-amy-medium", "Amy", "female", "American", true, 61),
-  piper("en", "en_US-hfc_female-medium", "HFC", "female", "American", false, 61),
-  piper("en", "en_US-kristin-medium", "Kristin", "female", "American", false, 61),
-  piper("en", "en_GB-cori-high", "Cori", "female", "British", false, 109, "Best quality, a little slower"),
-  piper("en", "en_GB-southern_english_female-low", "Southern English", "female", "British", false, 61),
-  piper("en", "en_US-ryan-medium", "Ryan", "male", "American", false, 61),
-  piper("en", "en_GB-alan-medium", "Alan", "male", "British", true, 61),
-  { id: "Microsoft Zira Desktop", engine: "windows", lang: "en", name: "Zira", gender: "female", accent: "American", online: false, installed: true },
-];
+/** The voices of this computer that the demo starts with. */
+const HERE = new Set(["bg_BG-dimitar-medium", "en_US-amy-medium", "en_GB-alan-medium"]);
+/** The daemon's own catalogue, and the one voice Windows has: for English, and none for Bulgarian, as on most computers. */
+const VOICES: ListedVoice[] = [...CATALOGUE, { id: "Microsoft Zira Desktop", engine: "windows" as const, lang: "en" as const, name: "Zira", gender: "female" as const, accent: "American", note: "The voice Windows has for this language" }]
+  .map((voice) => ({ ...voice, online: voice.engine === "edge", installed: voice.engine !== "piper" || HERE.has(voice.id) }));
 /** How long a made-up download lasts, and the voices it brought. */
 const DOWNLOAD_MS = 9000;
 const brought = new Set<string>();
@@ -225,8 +202,8 @@ async function voicesOf(path: string, body: Record<string, unknown>, look: URLSe
   }
   if (path === "/api/voice/preview") {
     // As long as making a real one takes, so that the waiting can be seen.
-    await Bun.sleep(700);
-    if (look.get("preview") === "fails") return Response.json({ error: "The sample could not be made: Microsoft's voices did not answer. Is this computer online?" }, { status: 502 });
+    await Bun.sleep(look.get("preview") === "slow" ? 15_000 : 700);
+    if (look.get("preview") === "fails") return Response.json({ error: "Kalina did not answer. This voice needs the internet; try again in a moment." }, { status: 409 });
     if (String(body.text ?? "").length > 300) return refuse("The sentence is too long: at most 300 characters.");
     const voice = VOICES.find((one) => one.id === body.voice && one.engine === body.engine && one.lang === body.lang);
     if (!voice) return refuse("There is no such voice.");

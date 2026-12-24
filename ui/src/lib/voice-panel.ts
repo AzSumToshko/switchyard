@@ -4,6 +4,7 @@
 // and which part of the section a setting belongs to. No drawing and no React here, so the tests
 // can hold all of it (tests/voice-panel.test.ts).
 import type { VoiceConfig, VoiceEngine, VoiceStyle } from "../../../src/config";
+import { nameIn, otherAlphabet } from "../../../src/jarvis-words";
 
 /** What she is called until the settings or the status say otherwise. */
 export const DEFAULT_NAME = "Catalina";
@@ -23,12 +24,31 @@ export const wakeWords = (setting: string | undefined): string[] => [...new Set(
 /** The list back in one line. An empty list falls back to her name: she has to answer to something. */
 export const wakeSetting = (words: string[], name: string): string => (words.length ? words.join(", ") : nameOf(name).toLowerCase()).slice(0, 80);
 
-/** Her name as a word to answer to, when she does not answer to it yet: offered after she is renamed. Null when there is nothing to offer. */
+/** The same word, also when one is written in the other alphabet: every word is heard in both. */
+const sameWord = (a: string, b: string): boolean => a === b || otherAlphabet(a) === b || a === otherAlphabet(b);
+
+/** Her name as a word to answer to, when she does not answer to it. Null when there is nothing to offer. */
 export function wakeOffer(words: string[], name: string): string | null {
   const own = nameOf(name).toLowerCase();
-  // "catalina" is heard in either alphabet (docs/jarvis.md), so its Bulgarian spelling is not another word.
-  const same = (word: string) => word === own || (own === "каталина" && word === "catalina");
-  return words.some(same) ? null : own;
+  return words.some((word) => sameWord(word, own)) ? null : own;
+}
+
+/** The settings a new name changes. The daemon leaves the wake word alone, so where she answered to the old name, that word becomes the new one here. */
+export function renamed(voice: Partial<VoiceConfig>, typed: string): Partial<VoiceConfig> {
+  const name = nameTyped(typed);
+  const old = nameOf(voice.name).toLowerCase(), words = wakeWords(voice.wake_word);
+  if (!words.some((word) => sameWord(word, old))) return { name };
+  return { name, wake_word: wakeSetting([...new Set(words.map((word) => (sameWord(word, old) ? nameOf(name).toLowerCase() : word)))], name) };
+}
+
+const quoted = (words: string[]): string => words.map((word) => `“${word}”`).join(" and ");
+
+/** What a save would change about the words she wakes to; null when nothing. */
+export function wakeChange(saved: string | undefined, now: string | undefined): string | null {
+  const before = wakeWords(saved), after = wakeWords(now);
+  const gone = before.filter((word) => !after.includes(word)), added = after.filter((word) => !before.includes(word));
+  if (!gone.length && !added.length) return null;
+  return `Once you save, she wakes to ${quoted(after)}${gone.length ? ` and no longer to ${quoted(gone)}` : ""}. Her listening starts anew for that.`;
 }
 
 // ---- languages and engines ----
@@ -191,6 +211,15 @@ export function notHereYet(voice: Partial<VoiceConfig>, lang: Lang, voices: Voic
   return found && !found.installed ? found : null;
 }
 
+/** What happens about a chosen voice that is not here: the daemon fetches it by itself once she is on and it is saved, and another voice of the language speaks meanwhile. */
+export function awayWords(away: VoiceInfo, voice: Partial<VoiceConfig>, saved: Partial<VoiceConfig>, downloading: boolean): string {
+  const until = `Until it is here, another voice speaks ${LANG_NAMES[away.lang]}, if there is one.`;
+  if (downloading) return `${away.name} is being downloaded. ${until}`;
+  const kept = saved.enabled === true && saved.tts !== "off" && engineWhenOn(saved, away.lang) === away.engine && chosenVoice(saved, away.lang, away.engine) === away.id;
+  const when = !voice.enabled ? "Once she is on, she" : kept ? "She" : "When you save, she";
+  return `${away.name} is not on this computer yet. ${when} downloads it by herself${away.sizeMb ? ` (${away.sizeMb} MB, from Hugging Face)` : ""}. ${until}`;
+}
+
 /** "Kalina in Bulgarian, Ava in English", or that she answers on the screen only. */
 export function speakersLine(voice: Partial<VoiceConfig>, voices: VoiceInfo[]): string {
   if (voice.tts === "off") return "Answers on the screen only";
@@ -263,16 +292,17 @@ export function styles(callMe = ""): StyleCard[] {
     { id: "warm", title: "Warm", text: "Friendly, a little personal", example: `Two tasks are running${you ? `, ${you}` : ""}, and the tests just passed. That went well.` },
     { id: "brief", title: "Brief", text: "The answer and nothing else", example: "Two tasks. The tests passed." },
     { id: "playful", title: "Playful", text: "Light, with a little humour", example: "Two tasks on the go, and the tests came back green. I am as surprised as you are." },
-    { id: "formal", title: "Formal", text: "Polite and exact", example: `Two tasks are in progress${you ? `, ${you}` : ""}. The tests have completed successfully.` },
+    { id: "formal", title: "Formal", text: "Polite and exact; “Вие” in Bulgarian", example: `Two tasks are in progress${you ? `, ${you}` : ""}. The tests have completed successfully.` },
   ];
 }
 
-/** Her name as a Bulgarian sentence writes it. Only the name she comes with has a spelling of its own. */
-export const nameInBulgarian = (name: string): string => (nameOf(name).toLowerCase() === "catalina" ? "Каталина" : nameOf(name));
+/** Her name as a Bulgarian sentence writes it, and as an English one does: the daemon's own rule, so what is shown is what she says. */
+export const nameInBulgarian = (name: string): string => nameIn(nameOf(name), "bg");
+export const nameInEnglish = (name: string): string => nameIn(nameOf(name), "en");
 
 /** The sentence a voice is tried with when none was typed. */
 export function sampleSentence(lang: Lang, name: string): string {
-  return lang === "bg" ? `Здравей, аз съм ${nameInBulgarian(name)}. Работят две задачи, а една те чака.` : `Hello, I am ${nameOf(name)}. Two tasks are running, and one is waiting for you.`;
+  return lang === "bg" ? `Здравей, аз съм ${nameInBulgarian(name)}. Работят две задачи, а една те чака.` : `Hello, I am ${nameInEnglish(name)}. Two tasks are running, and one is waiting for you.`;
 }
 
 /** Which language a typed sentence is in: Bulgarian when it has Cyrillic letters. */
@@ -293,7 +323,7 @@ export interface Ability {
 
 /** What a command can do (docs/jarvis.md, "What a command can do"), grouped, each with a sentence to say. */
 export function abilities(name: string): Ability[] {
-  const en = nameOf(name), bg = nameInBulgarian(name);
+  const en = nameInEnglish(name), bg = nameInBulgarian(name);
   return [
     { id: "start", title: "Start work", text: "A task in one of your projects, or one that belongs to no project. She asks first, unless you turned that off.",
       en: `${en}, start a task in storefront: tidy the checkout copy.`, bg: `${bg}, пусни задача в storefront: подреди текстовете на касата.` },

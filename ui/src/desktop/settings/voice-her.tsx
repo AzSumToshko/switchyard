@@ -3,7 +3,7 @@
 import { useId } from "react";
 import type { VoiceStyle } from "../../../../src/config";
 import { Icon } from "../../components/icons";
-import { DEFAULT_NAME, nameInBulgarian, nameTyped, STYLE_QUESTION, styles, wakeOffer, wakeSetting, wakeWords } from "../../lib/voice-panel";
+import { DEFAULT_NAME, nameInBulgarian, nameTyped, renamed, STYLE_QUESTION, styles, wakeChange, wakeOffer, wakeSetting, wakeWords } from "../../lib/voice-panel";
 import { Row, TagInput } from "./fields";
 import { Ability, Group, useHer } from "./voice-parts";
 
@@ -26,15 +26,16 @@ function Styles() {
 }
 
 export function HerPart() {
-  const { v, name, change } = useHer();
+  const { v, saved, name, change } = useHer();
   const words = wakeWords(v.wake_word);
   const offer = wakeOffer(words, name);
   const bulgarian = nameInBulgarian(name);
+  const waking = wakeChange(saved.wake_word, v.wake_word);
   return (
     <>
       <Group title="Names" text="What she is called, and what she calls you.">
-        <Row title="Her name" text="Used wherever she is shown and when she speaks of herself. Letters, digits and spaces, 40 at most.">
-          <input className="her-field" aria-label="Her name" spellCheck={false} autoComplete="off" maxLength={40} placeholder={DEFAULT_NAME} value={v.name ?? ""} onChange={(event) => change({ name: nameTyped(event.target.value) })} />
+        <Row title="Her name" text="Used wherever she is shown and when she speaks of herself. Where she answers to her name, that word changes with it.">
+          <input className="her-field" aria-label="Her name" spellCheck={false} autoComplete="off" maxLength={40} placeholder={DEFAULT_NAME} value={v.name ?? ""} onChange={(event) => change(renamed(v, event.target.value))} />
         </Row>
         <Row title="What she calls you" text="She uses it now and then, not in every sentence. Leave it empty and she uses no name.">
           <input className="her-field" aria-label="What she calls you" spellCheck={false} autoComplete="off" maxLength={40} placeholder="No name" value={v.call_me ?? ""} onChange={(event) => change({ call_me: nameTyped(event.target.value) })} />
@@ -43,6 +44,7 @@ export function HerPart() {
           <div className="text">
             <h2>Words she answers to</h2>
             <p>{`Say one of them, then what you want.${bulgarian !== name && words.includes(name.toLowerCase()) ? ` She hears “${bulgarian}” as well.` : ""} Short, common words set her off by accident.`}</p>
+            {waking ? <p className="her-waking" role="status">{waking}</p> : null}
             {offer ? <p className="her-offer"><button className="small" onClick={() => change({ wake_word: wakeSetting([...words, offer], name) })}><Icon name="plus" size={12} />{`Answer to “${offer}” too`}</button></p> : null}
           </div>
           <TagInput label="Add a word she answers to" placeholder={name.toLowerCase()} values={words} onChange={(next) => change({ wake_word: wakeSetting(next, name) })} />

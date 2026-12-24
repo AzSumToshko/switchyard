@@ -4,12 +4,13 @@ import "./home";
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { loadConfig, type VoiceConfig } from "../src/config";
+import { MAX_SAMPLE_CHARS, CATALOGUE } from "../src/jarvis-voices";
 import { FACES } from "../ui/src/components/jarvis-avatar/words";
 import { AVATAR_STATES } from "../ui/src/components/jarvis-avatar/state";
 import {
-  abilities, activityOf, chosenVoice, engineOf, engineWhenOn, followupWords, galleryOf, genderCounts, HEADER_FIELDS, isPart, languagesOf, MAX_SAMPLE, nameInBulgarian, nameOf, nameTyped, notHereYet,
-  outcomeOf, PART_FIELDS, PARTS, pitchFigure, pitchReach, pitchWords, quietSpans, quietWords, rateFigure, rateWords, sampleRequest, sampleSentence, sentenceLang, speakersLine, speakingOff, speakingOn,
-  startFilter, styles, unsavedIn, voiceKind, voiceLabel, voiceToTry, volumeWords, wakeOffer, wakeSetting, wakeWords, withEngine, withVoice, type VoiceInfo,
+  abilities, activityOf, awayWords, chosenVoice, engineOf, engineWhenOn, followupWords, galleryOf, genderCounts, HEADER_FIELDS, isPart, languagesOf, MAX_SAMPLE, nameInBulgarian, nameOf, nameTyped, notHereYet,
+  outcomeOf, PART_FIELDS, PARTS, pitchFigure, pitchReach, pitchWords, quietSpans, quietWords, rateFigure, rateWords, renamed, sampleRequest, sampleSentence, sentenceLang, speakersLine, speakingOff, speakingOn,
+  startFilter, styles, unsavedIn, voiceKind, voiceLabel, voiceToTry, volumeWords, wakeChange, wakeOffer, wakeSetting, wakeWords, withEngine, withVoice, type VoiceInfo,
 } from "../ui/src/lib/voice-panel";
 
 const defaults = loadConfig().voice!;
@@ -30,9 +31,10 @@ describe("her name", () => {
     expect(nameTyped("x".repeat(60))).toHaveLength(40);
   });
 
-  test("is spelled in Bulgarian only when it is the one she comes with", () => {
+  test("is written in the alphabet of the sentence, as she says it", () => {
     expect(nameInBulgarian("Catalina")).toBe("Каталина");
-    expect(nameInBulgarian("Vera")).toBe("Vera");
+    expect(nameInBulgarian("Vera")).toBe("Вера");
+    expect(sampleSentence("en", "Мила")).toContain("I am Mila.");
     expect(sampleSentence("bg", "")).toContain("Каталина");
     expect(sampleSentence("en", "Vera")).toContain("I am Vera.");
   });
@@ -54,6 +56,21 @@ describe("the words she answers to", () => {
     expect(wakeOffer(["catalina"], "Vera")).toBe("vera");
     expect(wakeOffer(["catalina", "vera"], "Vera")).toBeNull();
     expect(wakeOffer(["catalina"], "Каталина")).toBeNull();
+  });
+
+  test("the old name among them becomes the new one, letter by letter as it is typed", () => {
+    let v: Partial<VoiceConfig> = { name: "Catalina", wake_word: "catalina, computer" };
+    for (const typed of ["", "V", "Ve", "Vera"]) v = { ...v, ...renamed(v, typed) };
+    expect(v).toEqual({ name: "Vera", wake_word: "vera, computer" });
+    // In the other alphabet it is her name all the same; words that were never her name stay.
+    expect(renamed({ name: "Catalina", wake_word: "каталина" }, "Vera")).toEqual({ name: "Vera", wake_word: "vera" });
+    expect(renamed({ name: "Catalina", wake_word: "computer" }, "Vera")).toEqual({ name: "Vera" });
+  });
+
+  test("what a save changes about them is said", () => {
+    expect(wakeChange("catalina", "vera")).toBe("Once you save, she wakes to “vera” and no longer to “catalina”. Her listening starts anew for that.");
+    expect(wakeChange("catalina", "catalina, vera")).toStartWith("Once you save, she wakes to “catalina” and “vera”.");
+    expect(wakeChange("catalina", " Catalina ")).toBeNull();
   });
 });
 
@@ -102,6 +119,7 @@ describe("what speaks each language", () => {
     expect(sampleRequest(v, "en", "edge", "a", " Hi. ")).toEqual({ lang: "en", engine: "edge", voice: "a", text: "Hi.", rate: 10, pitch: -8, volume: 70 });
     expect(sampleRequest(v, "en", "piper", "a", "Hi.").pitch).toBe(0);
     expect(sampleRequest(v, "en", "edge", "a", "x".repeat(900)).text).toHaveLength(MAX_SAMPLE);
+    expect(MAX_SAMPLE).toBe(MAX_SAMPLE_CHARS);
   });
 });
 
@@ -129,6 +147,16 @@ describe("the gallery", () => {
     expect(names(list, "en", "windows", "all", "x")).toEqual(["Zira"]);
   });
 
+  test("a voice of two languages is there for each, and no two rows of the daemon's catalogue share a place", () => {
+    const all = CATALOGUE.map((one) => ({ ...one, online: one.engine === "edge", installed: true }));
+    for (const lang of ["bg", "en"] as const) for (const engine of ["edge", "piper"] as const) {
+      const ids = galleryOf(all, lang, engine, "all", "").map((one) => one.id);
+      expect(new Set(ids).size).toBe(ids.length);
+    }
+    expect(names(all, "bg", "edge", "female", "")[0]).toBe("Kalina");
+    expect(names(all, "bg", "edge", "female", "")).toContain("Ava");
+  });
+
   test("a voice's id gives a name to show", () => {
     expect(voiceLabel("en-US-AvaMultilingualNeural")).toBe("Ava");
     expect(voiceLabel("en_US-amy-medium")).toBe("Amy");
@@ -146,6 +174,13 @@ describe("the gallery", () => {
     const away = set({ tts: "edge", tts_en: "", voice_en: "w4" });
     expect(notHereYet(away, "en", list)?.name).toBe("Bea");
     expect(notHereYet({ ...away, voice_en: "w3" }, "en", list)).toBeNull();
+    const cori = CATALOGUE.find((one) => one.name === "Cori")!;
+    const info = { ...cori, online: false, installed: false };
+    const v = set({ enabled: true, tts: "piper", tts_en: "", piper_en: cori.id });
+    expect(awayWords(info, v, set({ enabled: true, piper_en: "other" }), false)).toBe("Cori is not on this computer yet. When you save, she downloads it by herself (63 MB, from Hugging Face). Until it is here, another voice speaks English, if there is one.");
+    expect(awayWords(info, v, v, false)).toContain("yet. She downloads it");
+    expect(awayWords(info, { ...v, enabled: false }, v, false)).toContain("Once she is on, she downloads");
+    expect(awayWords(info, v, v, true)).toStartWith("Cori is being downloaded.");
   });
 
   test("the header names who speaks", () => {

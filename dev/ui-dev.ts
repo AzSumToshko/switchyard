@@ -1,7 +1,7 @@
 // Serves the desktop interface in a normal browser, with /api forwarded to the daemon.
 // Lets the interface be worked on without rebuilding the desktop app.
 // Usage: bun dev/ui-dev.ts   then open http://127.0.0.1:47616/index.html or /popup.html (PORT=<n> for another port)
-// Jarvis in every state: DEMO=1, then /jarvis-states.html (?flat for the drawing without 3D), or /index.html?jarvis=cycle
+// Catalina in every state: DEMO=1, then /jarvis-states.html (?flat for the drawing without 3D), or /index.html?jarvis=cycle
 // With DEMO=1 the work shown is made up (dev/demo.ts) and nothing can be changed, which is how
 // the screenshots in the README are taken.
 //
@@ -78,13 +78,13 @@ const server = Bun.serve({
   async fetch(req) {
     const url = new URL(req.url);
     if (!own(req)) return new Response("refused", { status: 403 });
-    // Jarvis in the middle of a question, so its block and settings can be looked at (VOICE=off hides it).
+    // Catalina in the middle of a question, so her block and settings can be looked at (VOICE=off hides her).
     // A page opened with ?jarvis=thinking (any state of dev/demo.ts's DEMO_JARVIS, or "cycle") gets that state;
     // /jarvis-states.html shows all of them side by side, as the window on the screen draws them.
     const from = req.headers.get("referer");
     const jarvis = demo && url.pathname === "/api/voice" && from ? new URL(from).searchParams.get("jarvis") : null;
     if (jarvis) return Response.json({ ...demoJarvis(jarvis), name: demoVoiceSettings()?.name });
-    // A typed command, Stop and the answers to a question: the made-up Jarvis follows them for a few seconds, and makes no sound.
+    // A typed command, Stop and the answers to a question: the made-up Catalina follows them for a few seconds, and makes no sound.
     const told = demo && req.method === "POST" && url.pathname.startsWith("/api/voice/") ? demoVoicePost(url.pathname.slice(4), await req.clone().json().catch(() => ({}))) : undefined;
     if (told) return Response.json(told.body, { status: told.status });
     if (demo && url.pathname === "/jarvis-states.html") return new Response(

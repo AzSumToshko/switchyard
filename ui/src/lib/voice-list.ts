@@ -4,7 +4,7 @@
 import { useEffect } from "react";
 import { bridge } from "./bridge";
 import { createStore, useStore } from "./store";
-import type { VoicesAnswer } from "./voice-panel";
+import type { VoiceInfo, VoicesAnswer } from "./voice-panel";
 
 /** `failed` says why the list could not be read; the last list that was stays. */
 export const voiceList = createStore({ answer: null as VoicesAnswer | null, failed: null as string | null });
@@ -27,15 +27,15 @@ export async function downloadVoice(id: string): Promise<void> {
   voiceList.set((s) => ({ answer: s.answer ? { ...s.answer, installing: id, error: undefined } : null }));
 }
 
-/** The list, read while `shown` and again every second and a half while a voice is being downloaded. */
-export function useVoiceList(shown: boolean): { answer: VoicesAnswer | null; failed: string | null } {
+/** The list, read while `shown`: again every second and a half while a voice is being downloaded, and every five seconds while one is `awaited`, for then the daemon is about to download it by itself. */
+export function useVoiceList(shown: boolean, awaited?: (voices: VoiceInfo[]) => boolean): { answer: VoicesAnswer | null; failed: string | null } {
   const state = useStore(voiceList, (s) => s);
-  const loading = Boolean(state.answer?.installing);
+  const every = state.answer?.installing ? 1500 : state.answer && awaited?.(state.answer.voices) ? 5000 : 0;
   useEffect(() => { if (shown) void readVoices(); }, [shown]);
   useEffect(() => {
-    if (!shown || !loading) return;
-    const timer = setInterval(() => void readVoices(), 1500);
+    if (!shown || !every) return;
+    const timer = setInterval(() => void readVoices(), every);
     return () => clearInterval(timer);
-  }, [shown, loading]);
+  }, [shown, every]);
   return state;
 }

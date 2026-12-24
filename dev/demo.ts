@@ -143,7 +143,7 @@ export function demoCoordSetup(): any {
   };
 }
 
-/** Every state of Jarvis's picture (ui/src/components/jarvis-avatar/state.ts), as the daemon would report it. */
+/** Every state of the assistant's picture (ui/src/components/jarvis-avatar/state.ts), as the daemon would report it. */
 export const DEMO_JARVIS = ["sleeping", "woken", "listening", "thinking", "speaking", "confirm", "acting", "done", "error", "muted", "starting", "offline"];
 /** The same states in a harder case, for looking at: a long question whose spoken yes was not taken, a long answer. `?jarvis=confirm:long`. */
 export const DEMO_JARVIS_MORE = ["confirm:long", "speaking:long"];
@@ -204,7 +204,7 @@ function withTyped(status: any, now: number): any {
   return recent.at(-1)?.heard === last.text ? { ...status, reply: { text: typedReply(last.text), lang: "en", at: last.at + THINKS_MS, action: "none" }, recent } : { ...status, recent };
 }
 
-/** Jarvis held in one state, or going through all of them, a few seconds each ("cycle"). */
+/** The assistant held in one state, or going through all of them, a few seconds each ("cycle"). */
 export function demoJarvis(wanted: string): any {
   const now = Date.now();
   const [named, variant] = wanted.split(":") as [string, string | undefined];
@@ -250,7 +250,7 @@ export function demoJarvis(wanted: string): any {
   return withTyped(made(), now);
 }
 
-/** Jarvis as the page without ?jarvis= sees it, following what was typed to it. */
+/** The assistant as the page without ?jarvis= sees it, following what was typed to her. */
 export const demoVoiceNow = (mode?: string): any => withTyped(demoVoice(mode), Date.now());
 
 /** The assistant as the sidebar and Settings show her: "listening" (the default), "ask" (waiting for a yes), "off", "missing" (not installed), "installing" or "failed". */

@@ -1320,6 +1320,7 @@ button.link:hover:not(:disabled), button.link:active:not(:disabled) { background
 .her-card.on .her-quote { background: var(--surface); }
 .her-wake > .tags { width: 320px; flex: none; }
 .set-row .text p.her-offer { margin-top: 8px; }
+.set-row .text p.her-waking { margin-top: 4px; color: var(--text); overflow-wrap: anywhere; }
 
 /* Sliders. The track is filled between the usual value and the one it stands at; both are given by the slider as shares of its length. */
 .her-slider { min-width: 0; display: flex; flex-direction: column; gap: 4px; }

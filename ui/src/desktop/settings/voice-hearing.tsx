@@ -63,7 +63,7 @@ export function HearingPart() {
   const { v, name, change } = useHer();
   return (
     <>
-      <Group title="Microphone and languages" text="Listening happens on this computer, and nothing is recorded.">
+      <Group title="Microphone and languages" text="Listening happens on this computer, and nothing is recorded. Saving a change to this page starts her listening anew: for a few seconds she does not hear you.">
         <Microphone />
         <Row title="Languages" text="What you will speak. With both, she finds out which one each time, and answers in the same.">
           <select className="her-field" aria-label="Languages" value={languagesOf(v).slice().sort().join(",")} onChange={(event) => change({ languages: event.target.value.split(",") })}>
