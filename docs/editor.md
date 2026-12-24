@@ -38,7 +38,9 @@ src/ide/                 the daemon's side: everything that touches the disk or 
   watch.ts               what changed on disk and in git, handed out to a call that waits for it
   finder.ts, fuzzy.ts    the list of files and Zed's matcher
   search.ts              search and replace across files (ripgrep when installed, else built in)
-  git.ts                 status, both versions of a file, stage, commit, branches, fetch, pull, push
+  git.ts                 status, both versions of a file, stage, commit, branches, fetch, pull, push,
+                         a file's history, a commit's contents, stash
+  commitmessage.ts       what an agent is asked when it writes a commit message
   lsp.ts                 language servers: started here, their messages passed to and from the editor
   languages.ts           the languages of Zed extensions installed on this computer
   service.ts             the routes under /ide/
@@ -49,12 +51,21 @@ ui/src/desktop/code/     the Code page
   treesitter.ts, highlight.ts, languages.ts, theme.ts   syntax trees, Zed's queries and themes
   lsp.ts, lspmore.ts     CodeMirror's language-server client over the daemon; code actions and inlay hints
   hunks.ts, blame.ts     the changed parts of a file against git, and who last changed each line
+  conflicts.ts, history.tsx, SideBySide.tsx   merge conflicts in the text, a file's history, a commit
+  sticky.ts, guides.ts, minimap.ts   the lines pinned at the top, the indent guides, the overview at the right edge
   commands.ts            every command by Zed's action name, and Zed's keymap
+  run.ts                 what the open folders offer to run, typed into a docked terminal
+  recent.ts              the commands and files used last, for the pickers
   agent.ts, AgentPanel   the agent panel: a conversation that is an ordinary task
+  asks.ts, inlineask.ts  asking an agent from the text: fix, explain, test, document, review, change this
   terminal.ts, TerminalPanel   the shells docked under the editor
   MarkdownPreview        a Markdown file as it reads
   CodePage, Explorer, EditorArea, Picker, SearchPanel, GitPanel, panels   what is drawn
 ui/src/lib/places.ts     where the cursor has been, for going back and forward
+ui/src/lib/              what needs no page and has tests of its own: runnables.ts (what a folder offers
+                         to run), symbols.ts and symbolkind.ts (kinds of symbols), agentasks.ts (the words
+                         of a request to an agent), conflicts.ts, editor-surface.ts (sticky scroll, guides,
+                         minimap), contrast.ts (colours that can be read), recent.ts
 ui/zed/                  what comes from Zed
 ```
 
@@ -83,12 +94,31 @@ file changed since it was read, for the same reason.
   JSDoc, JSON, JSONC, Markdown, Python, Regex, Rust, TSX, TypeScript, YAML, and the languages of
   the Zed extensions installed on this computer (TOML, SQL, Dockerfile, …).
 - **Go to file** (Ctrl+P, `name:12` for a line), **commands** (Ctrl+Shift+P), **go to line**
-  (Ctrl+G), **symbols of the file** (Ctrl+Shift+O), themes, branches, projects.
+  (Ctrl+G), **symbols of the file** (Ctrl+Shift+O), **symbols of the project** (Ctrl+T, or `#`
+  in the file box; from the language servers that are running), themes, branches, projects.
+  With nothing typed, the file box lists the open files and then the ones opened lately, and
+  the command box the commands run lately. Go to line starts on the cursor's line.
+- **Run a script** (Alt+Shift+T; Alt+T runs the last one again). The scripts of `package.json`
+  (with the project's own package manager), cargo's usual commands, a Makefile's targets, go's
+  commands and pytest, for every open folder. The line is typed into a new terminal docked
+  under the editor, where it can be read, stopped and run again. A script whose name is more
+  than letters, digits and `: . _ -` is left out.
 - **Search in all files** (Ctrl+Shift+F) with match case, whole word, patterns, include and
   exclude, and replace all.
 - **Git.** Changed files, stage and unstage, discard, commit (Ctrl+Enter), switch and create
   branches, fetch, pull, push, recent commits. A side-by-side view of what changed in a file,
-  and marks in the editor beside changed lines.
+  with each side's name over it, and marks in the editor beside changed lines. The spark beside
+  the message box has an agent read what will be committed and write the message; nothing is
+  committed by it.
+- **History.** "Git: history of this file" (also on a tab and in the tree): the commits that
+  touched the file, and for the chosen one what it changed in it. A commit in Recent commits
+  opens as a tab with its message, its files and what changed in each. Any of them opens the
+  file as it was then, read-only.
+- **Merge conflicts.** Files in a conflict have a group of their own in the Git panel. In the
+  text each conflict is coloured and has buttons above it: keep the current lines, the incoming
+  ones, or both. Commands go to the next conflict and the one before.
+- **Stash.** "Stash the changes" in the Git panel's menu puts everything away, new files
+  included, with a note to find it by; Stashes lists them with Apply, Pop and Drop.
 - **Changed parts ("hunks").** A click on a mark, or Ctrl+', opens that part in place: what
   git has above the lines as they are now, with Stage and Restore (Ctrl+" opens them all).
   Alt+Y stages the part under the cursor and goes to the next, Ctrl+K Ctrl+R puts it back as
@@ -98,7 +128,8 @@ file changed since it was read, for the same reason.
   is not touched.
 - **Blame.** After the line the cursor is on: who last changed it, when, and that commit's
   first line. Alt+G B shows the same for every line in a column. It is worked out for the text
-  in the editor, so lines not committed yet say so.
+  in the editor, so lines not committed yet say so. A click on either opens the file's history
+  at that commit.
 - **Language servers.** Problems in the editor and in a list, completions, hover, signature
   help, go to definition, declaration, type and implementation, find references, rename,
   format (also on save). Servers: vtsls, rust-analyzer, basedpyright, JSON, CSS, HTML, YAML,
@@ -107,11 +138,22 @@ file changed since it was read, for the same reason.
 - **Quick fixes and refactorings** (Ctrl+.). What the language server offers for the selection
   or the cursor's line, fixes first. The change is made in the editor, in every file it
   reaches (a file that is not open is opened), and can be undone there; nothing is saved by
-  itself. An action that would make, rename or delete a file is refused with a message. After
-  "extract to a constant" and the like, the rename box opens on the new name.
+  itself. An action may make a new file inside the open folders ("Move to a new file"); one
+  that would rename or delete a file, or write over one, is refused with a message. After
+  "extract to a constant" and the like, the rename box opens on the new name. Where the line
+  has a problem, the same menu offers "Ask an agent to fix this".
 - **Inlay hints.** The names of parameters and the types the server worked out, written small
   between the code (TypeScript, JavaScript, Rust, Go and any other server that has them).
   Ctrl+Shift+; hides and shows them.
+- **Sticky scroll.** The lines that open the class, function or heading the top of the screen
+  is inside stay pinned at the top, up to five, in their own colours. A click on one goes to
+  it. They come from the outline, so they are there for every language with one. On by default.
+- **Indent guides.** A thin line at each level of indentation, with tabs or spaces, by the
+  file's own indent; the one of the block the cursor is in is stronger. On by default.
+- **Minimap.** An overview of the whole file at the right edge: a bar for each run of text in
+  the code's colours, a box over the part on screen, changed lines marked on its left edge and
+  problems on its right. Click or drag in it to scroll. Off by default; hidden when the editor
+  is narrower than 600 pixels.
 - **Markdown preview** (Ctrl+Shift+V; Ctrl+K V puts it beside the text). Headings, lists, task
   lists, tables, quotes, code in the editor's colours, and pictures from the open folders. It
   follows the text as it is typed. A link to a file opens the file (`#L12` goes to the line), a
@@ -128,8 +170,17 @@ file changed since it was read, for the same reason.
   shell uses (Ctrl+R, Ctrl+W, Ctrl+E and the like) go to the shell, as in Zed; Ctrl+Shift+W
   closes the terminal, Ctrl+Tab goes to the next. An agent's own conversation still opens in
   the separate terminal window. The app does not restart for an update while a shell is open.
-- **Outline** of the open file, **problems** panel, a status bar with the branch, problems,
-  servers, the cursor, line endings, encoding and language.
+- **Outline** of the open file, with the kind of each symbol and folding; **problems** panel,
+  where a problem, a file's problems or all of them can be handed to an agent; a status bar
+  with the branch, problems, servers, the cursor, line endings, encoding and language.
+- **Asking an agent from the text.** Ctrl+Enter opens a one-line box under the selection or
+  the cursor's line: say how the code should change, and an agent changes it. Commands explain
+  the selection, write tests for it, document it or review it. Each is a conversation in the
+  agent panel and an ordinary task. After a turn that changed files, the panel says how many
+  problems the language servers now find in them.
+- **Settings, Editor.** Theme, font size, line wrapping, saving automatically, formatting on
+  save, inlay hints, sticky scroll, indent guides, the minimap and ignored files, each taking
+  effect in the open files at once.
 - **Agent panel** (Ctrl+Shift+/, or the Agent button). A conversation with an agent beside the
   code. Each conversation is an ordinary Switchyard task: it is on the Tasks page and the Map
   the moment it starts, and can be steered, paused, stopped or answered from any of the three.
@@ -159,19 +210,18 @@ the command palette and the tree).
 | --- | --- |
 | Panes: any number, split any way, the same file in two | two panes side by side; a file is open in one |
 | Multibuffers (search results and diagnostics as one editable text) | lists that open the file |
-| Stash, conflict tools, commit history view; staged parts marked apart from unstaged ones | the log shows subjects only; the marks are against what is staged |
-| Semantic tokens, workspace symbols, call hierarchy, code lenses | not yet |
-| Code actions that make, rename or delete files ("Move to a new file") | refused; do it in the tree |
+| A commit graph, cherry-pick, rebase; staged parts marked apart from unstaged ones | a list of commits; the marks are against what is staged |
+| Semantic tokens, call hierarchy, code lenses | not yet |
+| Code actions that rename or delete files | refused; do it in the tree |
 | Installing language servers by itself | uses the ones Zed installed or on the `PATH` |
 | The TypeScript server takes the project's own TypeScript; a question about trusting a folder | its own TypeScript; no question yet, servers start when a file is opened (security-audit.md, E3) |
 | Indentation and folding from the syntax tree | by the line above, and by indentation |
-| Tasks and runnables, debugger, REPL and notebooks | not yet |
+| Tasks with arguments and a run mark beside each test, debugger, REPL and notebooks | scripts and the usual commands of a folder, typed into a terminal; the rest not yet |
 | Collaboration, channels, calls | not planned |
 | Remote development (SSH, WSL, dev containers) | not yet |
 | Extensions and their store, theme and icon extensions, snippets | reads the languages of installed Zed extensions only |
-| Vim and Helix modes, a keymap file of your own, a settings file | Zed's default keys; a few settings as commands |
-| Edit predictions, inline assistant | not yet; the agent panel is Switchyard's own, with its tasks and agents |
-| Minimap, sticky scroll | not yet |
+| Vim and Helix modes, a keymap file of your own, a settings file | Zed's default keys; a few settings, in Settings and as commands |
+| Edit predictions | not yet; the inline box and the agent panel are Switchyard's own, with its tasks and agents |
 | Markdown preview: Mermaid diagrams, maths, HTML layout, scrolling together with the text | not yet |
 | The Code page on the phone | not yet |
 

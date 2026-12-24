@@ -36,6 +36,23 @@ toolchain that is all Bun, and a security pass over everything.
   browser; pictures on the internet are not fetched.
 - **Back and forward** through the places the cursor has been (Alt+Left, Alt+Right, or the
   mouse's side buttons).
+- **Ask an agent from the text.** Ctrl+Enter opens a one-line box under the selection: say how
+  the code should change. Ctrl+. on a line with a problem offers "Ask an agent to fix this",
+  and the Problems panel hands over one problem, a file's or all of them. Commands explain,
+  test, document and review the selection. The spark in the Git panel writes the commit
+  message from what will be committed.
+- **Run a script** (Alt+Shift+T, Alt+T for the last one again): the scripts of `package.json`,
+  cargo, make, go and pytest, typed into a terminal under the editor.
+- **Go to a symbol in the project** (Ctrl+T, or `#` in the file box).
+- **More of git**: a file's history, a commit as a tab with what it changed, the file as it
+  was at a commit, merge conflicts with "keep current, incoming or both" in the text, and
+  stash. A click on a blame note opens that commit.
+- **Sticky scroll** (the lines of the class and function you are in stay at the top),
+  **indent guides**, and a **minimap** (off until switched on).
+- Settings has an **Editor** section: theme, font size, wrapping, autosave, format on save,
+  inlay hints, sticky scroll, indent guides, minimap, ignored files.
+- The command box lists the commands run lately first, the file box the files opened lately,
+  and a quick fix can make a new file ("Move to a new file").
 - A **terminal docked under the editor** (Ctrl+`): your own shell and prompt, several tabs,
   coloured by the theme. This changes an earlier rule: the main window may now write to the
   shells it docked (and only those; see E11 in the security audit).
@@ -48,6 +65,19 @@ toolchain that is all Bun, and a security pass over everything.
   opened. The phone has no editor yet.
 
 ### Interface
+- A design pass over every page, after an outside audit. Comments, line numbers and small grey
+  text are lifted to a contrast that can be read in every theme, the keyboard's focus ring is
+  the theme's accent, and panels, heads and the status bar share their heights.
+- **Settings** shows one section at a time, chosen in a list under five headings; a dot marks
+  a section with unsaved changes, the save bar appears only where something waits to be saved,
+  and a narrow window gets a section select instead of losing the list. Projects are a list
+  that unfolds. Disabled fields and buttons have a look of their own instead of fading.
+- The **sidebar** keeps "Stop all agents", Jarvis and the service line in sight in a short
+  window, marks the open page with a stripe, and lists Schedules with the other pages.
+- **Computer**: rows show their state in one column, the picture of your screens can be folded
+  away, and an agent's desktop picture opens at full size on a click.
+- In a narrow window the agent panel on the Code page opens over the editor instead of
+  squeezing it, and the file panel steps aside while it is open.
 - The desktop app's windows and the phone's page are one React and TypeScript codebase (`ui/`),
   typechecked against the daemon's own types and bundled by Bun. It looks and behaves as before.
   The plain-JavaScript files under `app/ui` and `app/mobile` are gone.
