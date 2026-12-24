@@ -12,7 +12,8 @@ void main() {
 export const ORB_FRAGMENT = `#version 300 es
 precision highp float;
 uniform vec2 uRes;
-uniform vec3 uCore, uAccent;
+uniform vec3 uCore, uAccent; // the orb itself: the same in every state
+uniform vec4 uState;   // the state's colour (rings, glow, waves), and how far the orb's own light is turned down
 uniform vec4 uBody;    // swell, flow (phase), glow, loudness
 uniform vec4 uRings;   // turn (phase), tilt, spread, brightness
 uniform vec4 uTrace;   // comet, dashes, time left (0..1), how much the ring is that clock
@@ -88,7 +89,7 @@ float ring(int index, vec3 ro, vec3 rd, float pixel, out float at) {
   float still = (0.93 + i * 0.1) * uRings.z;
   float size = mix(still, 0.76 + along * 0.44, uWave.x);
   float strength = mix(1.0, sin(along * 3.1416), uWave.x);
-  float width = mix(0.016, 0.022, uWave.x) + uBody.w * 0.012 * uWave.x;
+  float width = mix(0.021, 0.026, uWave.x) + uBody.w * 0.012 * uWave.x;
   float soft = pixel * 0.9 / max(abs(facing), 0.18);
   float lit = smoothstep(width + soft, width - soft, abs(r - size));
   float angle = atan(dot(q, v), dot(q, u)) / TAU + 0.5;
@@ -163,6 +164,10 @@ vec4 scene(vec2 p) {
       orbLight += mix(uCore, uAccent, 0.35 + 0.4 * n.y) * edge * 1.25;
       vec3 bounce = reflect(rd, n);
       orbLight += vec3(1.0) * pow(max(dot(bounce, normalize(vec3(-0.45, 0.8, 0.75))), 0.0), 38.0) * 0.55;
+      // The glow around it falls on the glass at its edge, as light would; the orb keeps its own colour.
+      orbLight += uState.rgb * edge * 0.3 * uBody.z;
+      // Its light turned down: the same glass, greyer and darker.
+      orbLight = mix(orbLight, vec3(dot(orbLight, vec3(0.299, 0.587, 0.114))) * 0.8, uState.w);
       vec2 f = face(normalize(at), max(pixel * 1.1, 0.012));
       vec3 light = mix(uAccent, vec3(1.0), 0.7);
       orbLight = mix(orbLight, light, f.x);
@@ -173,9 +178,9 @@ vec4 scene(vec2 p) {
   // Colour is carried multiplied by its own cover, as the page expects of a see-through picture.
   float away = length(p);
   float fade = smoothstep(VIEW, VIEW * 0.8, away);
-  float halo = uBody.z * (0.5 + 0.35 * uBody.w) * exp(-max(away - radius(), 0.0) * 5.5) * fade * 0.62;
-  vec4 back = vec4(uCore * halo, halo), front = vec4(0.0);
-  vec3 line = mix(uCore, uAccent, 0.45);
+  float halo = uBody.z * (0.5 + 0.35 * uBody.w) * exp(-max(away - radius(), 0.0) * 5.0) * fade * 0.8;
+  vec4 back = vec4(uState.rgb * halo, halo), front = vec4(0.0);
+  vec3 line = mix(uState.rgb, vec3(1.0), 0.2);
   for (int i = 0; i < 3; i++) {
     float at;
     float lit = clamp(ring(i, ro, rd, pixel, at), 0.0, 1.0) * fade;
@@ -184,7 +189,7 @@ vec4 scene(vec2 p) {
   }
   // Something just happened: one wave runs outward.
   float wave = uWave.w * smoothstep(0.05, 0.0, abs(away - (0.74 + uWave.z * 0.52))) * (1.0 - uWave.z) * fade;
-  back = vec4(uAccent * wave, wave) + back * (1.0 - wave);
+  back = vec4(mix(uState.rgb, vec3(1.0), 0.35) * wave, wave) + back * (1.0 - wave);
 
   vec4 all = vec4(min(orbLight, vec3(1.0)) * cover, cover) + back * (1.0 - cover);
   return front + all * (1.0 - front.a);
@@ -222,10 +227,10 @@ void main() {
 
 export const SPARK_FRAGMENT = `#version 300 es
 precision mediump float;
-uniform vec3 uAccent;
+uniform vec3 uState;
 in float vLight;
 out vec4 colour;
 void main() {
   float lit = smoothstep(0.5, 0.1, length(gl_PointCoord - 0.5)) * vLight;
-  colour = vec4(uAccent * lit, lit);
+  colour = vec4(mix(uState, vec3(1.0), 0.35) * lit, lit);
 }`;

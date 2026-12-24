@@ -1,7 +1,7 @@
 // Draws Jarvis into a canvas with WebGL 2, and draws no more than it has to: a settled state runs
 // at its own low rate or not at all (FRAMES), and nothing is drawn while the picture is out of sight.
 import { inApp } from "../../lib/bridge";
-import { FRAMES, LOOKS, type Look } from "./look";
+import { ACCENT, CORE, FRAMES, LOOKS, type Look } from "./look";
 import { ORB_FRAGMENT, SCREEN_VERTEX, SPARK_FRAGMENT, SPARK_VERTEX } from "./shaders";
 import { ANSWER_MS, speechLevel, type Avatar, type AvatarState } from "./state";
 
@@ -130,8 +130,9 @@ export function createRenderer(canvas: HTMLCanvasElement, first: Avatar, onLost:
     gl!.clear(gl!.COLOR_BUFFER_BIT);
     gl!.useProgram(orb.use);
     gl!.uniform2f(orb.at("uRes"), canvas.width, canvas.height);
-    gl!.uniform3fv(orb.at("uCore"), look.core);
-    gl!.uniform3fv(orb.at("uAccent"), look.accent);
+    gl!.uniform3fv(orb.at("uCore"), CORE);
+    gl!.uniform3fv(orb.at("uAccent"), ACCENT);
+    gl!.uniform4f(orb.at("uState"), look.state[0], look.state[1], look.state[2], look.dim);
     gl!.uniform4f(orb.at("uBody"), look.energy, phase.flow, look.glow, level);
     gl!.uniform4f(orb.at("uRings"), phase.spin, look.tilt, look.spread, look.ring);
     gl!.uniform4f(orb.at("uTrace"), look.arc, look.dash, left, look.countdown);
@@ -147,7 +148,7 @@ export function createRenderer(canvas: HTMLCanvasElement, first: Avatar, onLost:
     if (look.sparks > 0.02 || burst) {
       gl!.useProgram(sparks.use);
       gl!.uniform2f(sparks.at("uRes"), canvas.width, canvas.height);
-      gl!.uniform3fv(sparks.at("uAccent"), look.accent);
+      gl!.uniform3fv(sparks.at("uState"), look.state);
       gl!.uniform4f(sparks.at("uSparks"), Math.min(1, look.sparks + heat * 0.5), phase.swirl, age, burst);
       gl!.uniform1f(sparks.at("uRadius"), 0.72 * scale);
       gl!.drawArrays(gl!.POINTS, 0, SPARKS);

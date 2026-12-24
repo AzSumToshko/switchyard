@@ -2,6 +2,7 @@
 // the voice assistant is doing. In 3D where the graphics card can draw it, flat where it cannot
 // or where the system asks for less motion.
 import { useEffect, useRef, useState } from "react";
+import { inApp } from "../../lib/bridge";
 import { useStore } from "../../lib/store";
 import { voice } from "../../lib/voice";
 import { FlatJarvis } from "./FlatJarvis";
@@ -73,7 +74,8 @@ function Orb({ avatar, onFail }: { avatar: Avatar; onFail: () => void }) {
 /** The picture alone: what it shows is said in words beside it, by whoever puts it on a page. */
 export function JarvisAvatar({ avatar, size }: { avatar: Avatar; size: number }) {
   const calm = useCalm();
-  const [flat, setFlat] = useState(false);
+  // In a browser (the dev server) ?flat shows the drawing a computer without a graphics card gets.
+  const [flat, setFlat] = useState(() => !inApp && new URLSearchParams(location.search).has("flat"));
   const skew = useStore(voice, (s) => s.skew);
   return (
     <span className={`jarvis-avatar is-${avatar.state}`} style={{ width: size, height: size }}>

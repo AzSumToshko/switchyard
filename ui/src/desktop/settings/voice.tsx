@@ -1,14 +1,16 @@
-// Jarvis, the voice assistant: its block in the sidebar (what it is doing, what it heard and
-// said, mute, hold to talk, yes/no for a question) and its section in Settings.
+// Jarvis, the voice assistant: its block in the sidebar (what it is doing, the conversation, a
+// question that waits, Stop while it speaks, mute, hold to talk, a field to type to it) and its
+// section in Settings. The block's wordier parts are in ./jarvis-card.tsx.
 // The daemon does the work (src/jarvis.ts); this only shows its state and sends the buttons.
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { IconButton, Meter, Toggle } from "../../components/basics";
-import { Icon } from "../../components/icons";
 import { attempt } from "../../components/overlay";
 import { bridge } from "../../lib/bridge";
 import { useStore } from "../../lib/store";
-import { fresh, useVoiceReading, voice, type VoiceStatus } from "../../lib/voice";
+import { useVoiceReading, voice, type VoiceStatus } from "../../lib/voice";
 import { JarvisButton } from "../../components/jarvis-avatar/JarvisButton";
+import { HoldToTalk, StopSpeaking, Waits } from "../../components/jarvis-avatar/controls";
+import { JarvisAsk, JarvisTalk, JarvisType, unanswered, type Sent } from "./jarvis-card";
 import { useAvatar } from "../../components/jarvis-avatar/JarvisAvatar";
 import { JarvisScreenButton, JarvisScreenRows } from "./jarvis-screen";
 import { useSettings } from "./draft";
@@ -27,8 +29,10 @@ export function VoiceBlock() {
   useVoiceReading();
   const avatar = useAvatar();
   const status = useStore(voice, (s) => s.status);
+  const skew = useStore(voice, (s) => s.skew);
   const [held, setHeld] = useState(false);
-  const holding = useRef(false);
+  // What was typed and is not answered yet: shown in the conversation until its answer is.
+  const [sent, setSent] = useState<Sent | null>(null);
   const drawn = useRef<VoiceStatus | null>(null);
   const show = status && (status.enabled || status.install?.state === "running");
   if (!status || !show) {
@@ -40,49 +44,38 @@ export function VoiceBlock() {
   const s = drawn.current;
   const state = s.state;
   const live = ["listening", "heard", "thinking", "speaking", "muted"].includes(state);
-  const release = () => {
-    if (!holding.current) return;
-    holding.current = false;
-    setHeld(false);
-    void bridge.post("/voice/ptt", { on: false }).catch(() => {});
-  };
+  const waiting = unanswered(sent, s, Date.now() - skew);
+  // The picture shows a question only while it is still open; one that lapsed is not asked any more.
+  const asking = s.pending && avatar.state === "confirm" ? s.pending : null;
+  const stop = () => void voicePost("/voice/stop");
   // The wrap keeps at least 16 between the block and what is above it, and pushes it to the bottom.
   return (
-    <div className="side-voice-wrap"><div className={`side-voice is-${state}`} role="status" aria-live="polite">
+    <div className="side-voice-wrap"><div className={`side-voice is-${state}`}>
       <div className="side-jarvis">
         <JarvisButton avatar={avatar} size={64} live={live} muted={status.muted === true} onMute={() => void voicePost(status.muted ? "/voice/unmute" : "/voice/mute")} />
-        <div className="side-jarvis-words"><span className="voice-name">Jarvis</span><span className="voice-state" title={s.error ?? ""}>{avatar.words}</span></div>
+        <div className="side-jarvis-words" role="status" aria-live="polite">
+          <span className="voice-name">Jarvis</span>
+          <span className="voice-state" title={s.error ?? ""}>{avatar.words}{asking?.expiresAt ? <Waits until={asking.expiresAt} short /> : null}</span>
+        </div>
         <div className="side-jarvis-tools">
           <IconButton icon={s.muted ? "micOff" : "mic"} label={s.muted ? "Listen again" : "Stop listening"} disabled={!live} onClick={() => void voicePost(s.muted ? "/voice/unmute" : "/voice/mute")} />
+          {/* In a short window the block is one row, and this is its Stop. */}
+          {s.speaking ? <IconButton icon="stop" className="quiet voice-stop-icon" label="Stop speaking" onClick={stop} /> : null}
           <JarvisScreenButton />
         </div>
       </div>
-      {s.partial && state === "heard" ? <p className="voice-heard">{`“${s.partial}…”`}</p> : fresh(s.heard) ? <p className="voice-heard" title={s.heard.text}>{`“${s.heard.text}”`}</p> : null}
-      {s.pending ? (
-        <div className="voice-ask">
-          <p>{s.pending.question}</p>
-          <div className="row">
-            <button className="small primary" onClick={() => void voicePost("/voice/confirm", { yes: true })}>Yes</button>
-            <button className="small" onClick={() => void voicePost("/voice/confirm", { yes: false })}>No</button>
-          </div>
-        </div>
-      ) : null}
-      {fresh(s.reply) && !s.pending ? <p className="voice-reply" title={s.reply.text}>{s.reply.text}</p> : null}
+      {asking ? <JarvisAsk status={s} onAnswer={(yes) => void voicePost("/voice/confirm", { yes })} /> : <JarvisTalk status={s} sent={waiting ? sent : null} />}
       {state === "failed" || state === "not_installed" ? (
         <p className="voice-error">{s.error ?? s.problem ?? ""}{" "}<a href="#" onClick={(event) => { event.preventDefault(); openSettings("voice"); }}>Settings</a></p>
       ) : null}
       {state === "installing" ? <p className="voice-heard">{s.install?.message ?? ""}</p> : null}
       {live ? (
-        // Push-to-talk lasts as long as the button is held, wherever the pointer goes meanwhile.
-        <button className={`small${held ? " on" : ""}`} disabled={!live} title="Hold while you speak. No need to say the name."
-          onPointerDown={(event) => {
-            event.currentTarget.setPointerCapture(event.pointerId);
-            holding.current = true;
-            setHeld(true);
-            void bridge.post("/voice/ptt", { on: true }).catch(() => {});
-          }}
-          onPointerUp={release} onPointerCancel={release}><Icon name="mic" size={14} />Hold to talk</button>
+        <div className="voice-actions">
+          {s.speaking ? <StopSpeaking onStop={stop} /> : null}
+          <HoldToTalk disabled={!live} onHeld={setHeld} />
+        </div>
       ) : null}
+      {live ? <JarvisType waiting={waiting} onSent={(text) => setSent({ text, at: Date.now() - skew })} /> : null}
     </div></div>
   );
 }
