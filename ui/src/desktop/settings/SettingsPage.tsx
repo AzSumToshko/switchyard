@@ -10,6 +10,7 @@ import { AgentsSection } from "./agents";
 import { CoordSection } from "./coord";
 import { CustomModelsSection } from "./custom-models";
 import { countChanges, SettingsContext, type Doctor, type Project, type Settings, type SettingsPageContext } from "./draft";
+import { EditorSection } from "./editor";
 import { AppSection, MaintenanceSection } from "./general";
 import { HealthSection } from "./health";
 import { McpSection } from "./mcp";
@@ -49,7 +50,7 @@ function workingCopy(settings: Settings): Settings {
   return copy;
 }
 
-const SECTIONS: [string, string][] = [["agents", "Agents"], ["custom-models", "Custom models"], ["projects", "Projects"], ["routing", "Routing"], ["behaviour", "Behaviour"], ["coord", "Agent coordination"], ["phone", "Phone"], ["voice", "Voice"], ["tools", "Tools for agents"], ["permissions", "Tool permissions"], ["mcp", "MCP servers"], ["secrets", "Secrets"], ["stop", "Stop all agents"], ["app", "App"], ["updates", "Updates"], ["maintenance", "Maintenance"], ["health", "Health"]];
+const SECTIONS: [string, string][] = [["agents", "Agents"], ["custom-models", "Custom models"], ["projects", "Projects"], ["routing", "Routing"], ["behaviour", "Behaviour"], ["coord", "Agent coordination"], ["phone", "Phone"], ["voice", "Voice"], ["tools", "Tools for agents"], ["permissions", "Tool permissions"], ["mcp", "MCP servers"], ["secrets", "Secrets"], ["stop", "Stop all agents"], ["editor", "Editor"], ["app", "App"], ["updates", "Updates"], ["maintenance", "Maintenance"], ["health", "Health"]];
 
 export function SettingsPage() {
   const [reading, setReading] = useState<Reading | null>(last);
@@ -148,6 +149,7 @@ export function SettingsPage() {
             <McpSection />
             <SecretsSection />
             <StopSection />
+            <EditorSection />
             <AppSection autostart={reading.autostart} gaugeOn={reading.gaugeOn} />
             <UpdateSection />
             <MaintenanceSection />
