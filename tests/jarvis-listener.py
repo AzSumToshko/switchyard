@@ -115,7 +115,7 @@ assert jv.find_wake("Джарвиз, спри", variants)[0] and not jv.find_wak
 both = jv.wake_variants("catalina, jarvis")
 assert jv.find_wake("Джарвис, спри", both)[0] and jv.find_wake("Каталина, спри", both)[0]
 # A name nobody planned for works in both alphabets, and one of two words is one name.
-for wake, latin, cyrillic in [("Luna", "luna", "луна"), ("Мила", "mila", "мила"), ("Friday", "friday", "фридай"), ("Maya", "maya", "мая"), ("Жожо", "zhozho", "жожо"), ("Mary", "mary", "мари"), ("Alice", "alice", "алисе"), ("Jenny", "jenny", "джени")]:
+for wake, latin, cyrillic in [("Luna", "luna", "луна"), ("Мила", "mila", "мила"), ("Friday", "friday", "фридай"), ("Maya", "maya", "мая"), ("Жожо", "zhozho", "жожо"), ("Mary", "mary", "мари"), ("Alice", "alice", "алисе"), ("Jenny", "jenny", "джени"), ("Sofia", "sofia", "софия")]:
     made = jv.wake_variants(wake)
     assert latin in made and cyrillic in made, (wake, made)
 assert jv.find_wake("Mary Ann, stop the export", jv.wake_variants("Mary Ann")) == (True, "stop the export")

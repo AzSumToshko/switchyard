@@ -360,6 +360,7 @@ def other_alphabet(name: str) -> str:
         return re.sub("дж|.", lambda m: _LATIN_NAMES.get(m.group(0), m.group(0)), name)
     name = re.sub(r"([a-z])\1", lambda m: m.group(0) if m.group(1) in "eo" else m.group(1), name)
     name = re.sub(r"c(?=[eiy])", "s", name)
+    name = re.sub(r"ia(?![a-z])", "iya", name)  # "Maria" is "Мария"
     name = re.sub(r"(?<![aeiou])y(?![aeiou])", "i", name)  # "Mary", but not "Maya" or "Friday"
     return re.sub("|".join(sorted(_CYRILLIC, key=len, reverse=True)) + "|y", lambda m: _CYRILLIC.get(m.group(0), "й"), name)
 

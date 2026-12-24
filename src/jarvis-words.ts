@@ -64,7 +64,7 @@ const CYRILLIC_LETTERS = anyOf(TO_LATIN);
 /** A name, in small letters, written in the other alphabet: "luna" is "луна", "мила" is "mila". The speech service does the same (other_alphabet). */
 export function otherAlphabet(name: string): string {
   if (/[Ѐ-ӿ]/.test(name)) return name.replace(CYRILLIC_LETTERS, (letters) => TO_LATIN[letters]!);
-  return name.replace(/([a-df-np-z])\1/g, "$1").replace(/c(?=[eiy])/g, "s").replace(/(?<![aeiou])y(?![aeiou])/g, "i").replace(LATIN_LETTERS, (letters) => TO_CYRILLIC[letters]!);
+  return name.replace(/([a-df-np-z])\1/g, "$1").replace(/c(?=[eiy])/g, "s").replace(/ia(?![a-z])/g, "iya").replace(/(?<![aeiou])y(?![aeiou])/g, "i").replace(LATIN_LETTERS, (letters) => TO_CYRILLIC[letters]!);
 }
 
 /** A name as a voice of the language can read it: "Catalina" is "Каталина" in a Bulgarian sentence. */

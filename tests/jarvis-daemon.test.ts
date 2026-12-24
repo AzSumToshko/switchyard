@@ -84,6 +84,28 @@ test("learning a voice needs Jarvis on, and says so", async () => {
   expect((await call("POST", "/voice/owner/forget", {})).data.enrolled).toBe(false);
 });
 
+test("her voices are listed; what cannot be fetched or tried out is refused with the reason", async () => {
+  const { status, data } = await call("GET", "/voice/voices");
+  expect([status, data.installing, data.error]).toEqual([200, null, undefined]);
+  expect(data.voices.find((voice: any) => voice.id === "bg-BG-KalinaNeural")).toEqual({ id: "bg-BG-KalinaNeural", engine: "edge", lang: "bg", name: "Kalina", gender: "female", accent: "Bulgarian", online: true, installed: true });
+  expect(data.voices.find((voice: any) => voice.id === "en_US-amy-medium")).toMatchObject({ online: false, installed: false, sizeMb: 63 });
+  // The program is not installed in this home, so what is asked for properly ends there.
+  const refusals: [string, unknown, number, RegExp][] = [
+    ["/voice/voices/install", { id: "../../evil" }, 400, /no such voice/],
+    ["/voice/voices/install", { id: "en-US-AvaNeural" }, 400, /no such voice/],
+    ["/voice/voices/install", { id: "en_US-amy-medium" }, 409, /not installed/],
+    ["/voice/preview", { lang: "en", engine: "edge", voice: "en-US-NobodyNeural" }, 400, /no such voice/],
+    ["/voice/preview", { lang: "bg", engine: "edge", voice: "en-US-AvaNeural" }, 400, /for that language/],
+    ["/voice/preview", { lang: "en", engine: "edge", voice: "en-US-AvaNeural", text: "a".repeat(301) }, 400, /too long/],
+    ["/voice/preview", { lang: "en", engine: "edge", voice: "en-US-AvaNeural" }, 409, /not installed/],
+  ];
+  for (const [path, body, code, words] of refusals) {
+    const refused = await call("POST", path, body);
+    expect([JSON.stringify(body).slice(0, 90), refused.status, refused.data.error]).toEqual([JSON.stringify(body).slice(0, 90), code, expect.stringMatching(words)]);
+  }
+  expect((await call("GET", "/voice/voices", undefined, {})).status).toBe(401);
+});
+
 test("an agent's token reaches none of it", async () => {
   // The stand-in agent asks with the token a worker is really given; "../" leaves its own /coord routes.
   const { id } = (await call("POST", "/tasks", { prompt: ["FAKE coord peers {}", ...POSTS.map((path) => `FAKE coord ..${path} {}`)].join("\n"), cwd: work, agent: "alpha" })).data;
@@ -97,4 +119,4 @@ test("an agent's token reaches none of it", async () => {
   expect(task.output).not.toContain("[coord peers] A worker"); // the token itself is good
   for (const path of POSTS) expect([path, (await call("POST", path, {}, {})).status]).toEqual([path, 401]);
 });
-const POSTS = ["/voice/stop", "/voice/confirm", "/voice/command", "/voice/memory", "/voice/memory/forget", "/voice/reminders", "/voice/reminders/cancel", "/voice/owner/enrol", "/voice/owner/cancel", "/voice/owner/forget"];
+const POSTS = ["/voice/stop", "/voice/confirm", "/voice/command", "/voice/memory", "/voice/memory/forget", "/voice/reminders", "/voice/reminders/cancel", "/voice/owner/enrol", "/voice/owner/cancel", "/voice/owner/forget", "/voice/voices/install", "/voice/preview"];
