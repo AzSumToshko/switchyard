@@ -81,7 +81,7 @@ toolchain that is all Bun, and a security pass over everything.
   a section with unsaved changes, the save bar appears only where something waits to be saved,
   and a narrow window gets a section select instead of losing the list. Projects are a list
   that unfolds. Disabled fields and buttons have a look of their own instead of fading.
-- The **sidebar** keeps "Stop all agents", Jarvis and the service line in sight in a short
+- The **sidebar** keeps "Stop all agents", Catalina and the service line in sight in a short
   window, marks the open page with a stripe, and lists Schedules with the other pages.
 - **Tasks, the Map, the tray popup** and the activity pages are easier to read and to use
   from the keyboard: the popup offers the agent's own answers to a request, the Map fits the
@@ -97,36 +97,34 @@ toolchain that is all Bun, and a security pass over everything.
 - The two Python scripts that drew the icons and illustrations are Bun scripts now
   (`tools/build-assets.ts`, `tools/apply-icon.ts`); building needs no Python.
 
-### Jarvis
-- Jarvis does more of the work from a sentence. It can pause a task and let it go on, answer a
+### Catalina (until now Jarvis)
+- The voice assistant is called **Catalina**. She answers to "Catalina" and "Каталина", and
+  settings from before move to her name and her voice by themselves. Any other name works too.
+- She does more of the work from a sentence. She can pause a task and let it go on, answer a
   question an agent put to you with one of its choices, open a page or a task in the app
   ("show me the map"), and tell you what a finished task said and how many files it changed.
-- Work that belongs to no project goes to **the desk**, a folder of Jarvis's own: "find out
+- Work that belongs to no project goes to **the desk**, a folder of her own: "find out
   when the shop opens tomorrow" starts an agent there.
-- **Permission requests by voice** (Settings, Voice; off by default): "allow it" reads out what
-  the agent asked and waits for your yes, and with the setting on Jarvis asks by itself when a
-  task needs approval. It allows or refuses once, never "always". A request to use one of
-  Switchyard's own tools is answered the same way.
-- When an agent asks you a question, Jarvis **reads it out with its choices** and listens for
+- **Permission requests by voice** (off by default): "allow it" reads out what the agent asked
+  and waits for your yes, and with the setting on she asks by herself when a task needs
+  approval. She allows or refuses once, never "always". A request to use one of Switchyard's
+  own tools is answered the same way.
+- When an agent asks you a question, she **reads it out with its choices** and listens for
   what you say (with news of tasks on, or for work you started by voice).
 - A task you started by voice is told aloud when it ends, even with news turned off, and
   comes back with its answer: "find out … and tell me" is answered in a few sentences. In the
-  quiet hours only if you spoke to Jarvis in the last quarter of an hour.
-- You can **type to Jarvis** instead of speaking, from its block in the sidebar. The answer is
+  quiet hours only if you spoke to her in the last quarter of an hour.
+- You can **type to her** instead of speaking, from her block in the sidebar. The answer is
   shown and not said, and it works while the microphone and the speech service are off.
-- The sidebar shows the **conversation** with Jarvis (folded to one line when it has been
+- The sidebar shows the **conversation** with her (folded to one line when it has been
   quiet), a waiting **question with buttons that say what they do** and the seconds left, and
-  "Stop speaking" while it talks.
-- Jarvis is **one blue orb** in every state; what it is doing shows in the colour and shape of
-  its rings and glow. Its window has a visible microphone button, "Hold to talk" and a handle
-  to drag it by, and its speech bubble has a tail, more room and scrolls when it is long.
-- **Settings, Voice** is in five groups (Listening, Understanding, Speaking, What it may do,
-  What it keeps), and every ability has a switch: short sounds, stopping Jarvis by saying
-  stop, news of tasks with quiet hours, memory, reminders, taking a yes only in your voice.
-  None of them needs `config.toml` any more.
-- Settings shows **what Jarvis remembers** (change or forget a fact, forget everything, add
-  one), lists its **reminders** soonest first (cancel one, or add one with a date and time),
-  and **teaches it your voice**: the phrase to read, how many are in, why one was not taken.
+  "Stop speaking" while she talks.
+- She is **one blue orb** in every state; what she is doing shows in the colour and shape of
+  its rings and glow. Her window has a visible microphone button, "Hold to talk" and a handle
+  to drag it by, and the speech bubble has a tail, more room and scrolls when it is long.
+- Settings shows **what she remembers** (change or forget a fact, forget everything, add
+  one), lists her **reminders** soonest first (cancel one, or add one with a date and time),
+  and **teaches her your voice**: the phrase to read, how many are in, why one was not taken.
 
 ### Security
 A full audit is in `docs/security-audit.md`, with what was fixed and what is open. In short:
@@ -137,7 +135,7 @@ A full audit is in `docs/security-audit.md`, with what was fixed and what is ope
   requests; use the app or the phone.
 - An adapter is never fetched with `npx` as a task starts (it ran in the task's project
   folder). Install adapters on the Versions page or in Zed.
-- Jarvis asks "shall I?" before a spoken command starts a task or messages one (Settings,
+- Catalina asks "shall I?" before a spoken command starts a task or messages one (Settings,
   Voice, to turn that off), and treats titles as data.
 - "Ask before it acts" now also asks before the project's check runs. Only the word `allow`
   approves automatically; anything else asks.
