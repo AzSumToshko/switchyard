@@ -27,7 +27,9 @@ function dismiss(id: number): void {
   setTimeout(() => {
     layers.set((state) => ({ dialogs: state.dialogs.filter((other) => other.id !== id) }));
     // After the dialog has left the page, so the focus does not land on something that is going away.
-    setTimeout(() => { if (layer.opener?.isConnected) layer.opener.focus(); });
+    // Not when something took the focus meanwhile: a command chosen in one dialog may have opened
+    // another (the palette opening a picker), and the keyboard belongs to that one now.
+    setTimeout(() => { if (layer.opener?.isConnected && !dialogOpen() && (!document.activeElement || document.activeElement === document.body)) layer.opener.focus(); });
   }, DIALOG_LEAVE_MS);
 }
 
@@ -40,7 +42,10 @@ function dismiss(id: number): void {
  */
 export function openDialog(build: (close: () => void) => ReactNode, extraClass = ""): { close: () => void } {
   const id = nextId++;
-  const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  // Opened from a dialog that is on its way out, the new one goes back to where that one came from.
+  const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  const leaving = active?.closest(".overlay.leaving") ? [...layers.get().dialogs].reverse().find((layer) => layer.leaving) : undefined;
+  const opener = leaving ? leaving.opener : active;
   const close = () => dismiss(id);
   layers.set((state) => ({ dialogs: [...state.dialogs, { id, build, className: extraClass, opener }] }));
   return { close };
