@@ -118,7 +118,7 @@ export function giving(demo: Demo, path: string, post: boolean, body: Any): Resp
     if (verb === "unpause") { said(body.text); Object.assign(task, { status: "running", paused: false }); }
     if (verb === "start") Object.assign(task, { status: "running", runAt: undefined, startedAt: Date.now() });
     if (verb === "kill") Object.assign(task, { status: "cancelled", active: false, paused: false, endedAt: Date.now() });
-    if (verb === "stop-loop" && task.pipeline) task.pipeline = { ...task.pipeline, state: "stopped", note: "Stopped by you." };
+    if (verb === "stop-loop") task.pipeline = { reviewer: "codex", round: 0, maxRounds: 2, ...task.pipeline, state: "stopped", note: "Stopped by you." };
     if (verb === "permissions") task.permissions = body.mode;
     if (verb === "rerun" || verb === "review") {
       const next = { ...task, id: `n${Date.now().toString(36)}`, title: verb === "review" ? `Review: ${task.title}` : task.title, prompt: body.prompt ?? task.prompt, agent: body.agent ?? task.agent, status: "running", active: true, createdAt: Date.now(), startedAt: Date.now(), endedAt: undefined, error: undefined, log: [] };

@@ -209,7 +209,7 @@ describe("pausing, going on, showing, and the desk", () => {
   });
 });
 
-describe("Jarvis, with a fake service and a fake brain", () => {
+describe("Catalina, with a fake service and a fake brain", () => {
   function harness(brain: (prompt: string) => BrainReply, answers: Record<string, { status: number; data: any }> = {}, settings: Partial<config.VoiceConfig> = {}) {
     const sent: any[] = [];
     const calls: { method: string; path: string; body: any }[] = [];

@@ -57,6 +57,12 @@ export function VoiceSheet({ s }: { s: Ui }) {
   const pending = view?.pending && until > now ? view.pending : null;
   // The newest line stays in sight as answers come in.
   useEffect(() => { end.current?.scrollIntoView({ block: "end" }); }, [last?.id, last?.state, Boolean(pending), error]);
+  // The phone's keyboard makes the page shorter; what was said last stays in sight above it.
+  useEffect(() => {
+    const stay = () => end.current?.scrollIntoView({ block: "end" });
+    addEventListener("resize", stay);
+    return () => removeEventListener("resize", stay);
+  }, []);
   // Her question lapses after half a minute; it is asked again with the same words.
   const lapsed = last?.state === "asked" && !pending ? last : null;
   const send = () => void askVoice(text);

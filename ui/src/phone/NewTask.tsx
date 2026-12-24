@@ -92,7 +92,7 @@ export function NewView({ s }: { s: Ui }) {
         </div>
         <label>When</label><div className="chips"><Chip label="Now" on={!draft.later} click={() => setDraft({ later: false, runAt: "" })} /><Chip label="Later" on={draft.later} click={() => setDraft({ later: true })} /></div>
         {draft.later ? <input type="datetime-local" value={draft.runAt} aria-label="Start at" style={{ marginTop: "8px" }} onChange={(event) => setDraft({ runAt: event.target.value })} /> : null}
-      </> : <button className="more" style={{ marginTop: "8px" }} onClick={() => setDraft({ more: true })}>More options: copy, review, race, other projects, later</button>}
+      </> : <button className="more" style={{ marginTop: "8px", textAlign: "left" }} onClick={() => setDraft({ more: true })}>More options: copy, review, race, other projects, later</button>}
       {summary ? <div className="m" style={{ margin: "24px 4px -12px" }}>{summary[0]!.toUpperCase() + summary.slice(1)}</div> : null}
       <div className="btns" style={{ marginTop: "24px" }}><button className="b go" disabled={!state.projects.length && !draft.folder} onClick={() => void start()}>{draft.later ? "Schedule task" : "Start task"}</button></div>
     </>

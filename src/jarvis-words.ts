@@ -2,6 +2,8 @@
 //
 // Whatever is decided here is decided on the whole of what was said, never on its first words:
 // "yes" and "yes, but not that one" begin the same way and mean opposite things.
+import type { VoiceConfig } from "./config";
+
 export type Lang = "bg" | "en";
 
 /** The words of a text, lower-cased and without punctuation. */
@@ -38,16 +40,81 @@ export function speakable(text: unknown, max = 400): string {
   return end > max / 3 ? cut.slice(0, end + 1) : `${cut.slice(0, cut.lastIndexOf(" ")).trimEnd()}…`;
 }
 
-const NAMES = ["jarvis", "джарвис"];
+// ---------------------------------------------------------------- her name
+
+// How the names she has had are misheard in either alphabet; voice/jarvis_voice.py has the same lists.
+const KNOWN_NAMES = [
+  ["catalina", "katalina", "catalena", "katalena", "cathalina", "kathalina", "cattalina", "kattalina", "catelina", "katelina", "catlina", "katlina", "catalino", "catalyna", "cataleena",
+    "каталина", "катлина", "каталена", "каталино", "кателина", "катълина", "катталина", "гаталина"],
+  ["jarvis", "jarvi", "jarviz", "jervis", "jarves", "jarvus", "charvis", "garvis", "джарвис", "джарвиз", "джарвес", "джервис", "жарвис", "джървис", "чарвис", "дарвис", "джарви"],
+];
+const GREETINGS = ["hey", "hi", "ok", "okay", "хей", "ей", "абе", "ало"];
+
+const TO_CYRILLIC: Record<string, string> = {
+  sht: "щ", dzh: "дж", sh: "ш", ch: "ч", zh: "ж", ts: "ц", th: "т", ph: "ф", ck: "к", qu: "ку", ee: "и", oo: "у", ya: "я", yu: "ю",
+  a: "а", b: "б", c: "к", d: "д", e: "е", f: "ф", g: "г", h: "х", i: "и", j: "дж", k: "к", l: "л", m: "м", n: "н", o: "о", p: "п", q: "к", r: "р", s: "с", t: "т", u: "у", v: "в", w: "у", x: "кс", y: "й", z: "з",
+};
+const TO_LATIN: Record<string, string> = {
+  дж: "j", а: "a", б: "b", в: "v", г: "g", д: "d", е: "e", ж: "zh", з: "z", и: "i", й: "y", к: "k", л: "l", м: "m", н: "n", о: "o", п: "p", р: "r", с: "s", т: "t", у: "u", ф: "f", х: "h", ц: "ts", ч: "ch", ш: "sh", щ: "sht", ъ: "a", ь: "y", ю: "yu", я: "ya", ы: "y", э: "e",
+};
+const anyOf = (table: Record<string, string>) => new RegExp(Object.keys(table).sort((a, b) => b.length - a.length).join("|"), "g");
+const LATIN_LETTERS = anyOf(TO_CYRILLIC);
+const CYRILLIC_LETTERS = anyOf(TO_LATIN);
+
+/** A name, in small letters, written in the other alphabet: "luna" is "луна", "мила" is "mila". The speech service does the same (other_alphabet). */
+export function otherAlphabet(name: string): string {
+  if (/[Ѐ-ӿ]/.test(name)) return name.replace(CYRILLIC_LETTERS, (letters) => TO_LATIN[letters]!);
+  return name.replace(/([a-df-np-z])\1/g, "$1").replace(/c(?=[eiy])/g, "s").replace(/ia(?![a-z])/g, "iya").replace(/(?<![aeiou])y(?![aeiou])/g, "i").replace(LATIN_LETTERS, (letters) => TO_CYRILLIC[letters]!);
+}
+
+/** A name as a voice of the language can read it: "Catalina" is "Каталина" in a Bulgarian sentence. */
+export function nameIn(name: string, lang: Lang): string {
+  if (/[Ѐ-ӿ]/.test(name) === (lang === "bg") || !/\p{L}/u.test(name)) return name;
+  return otherAlphabet(name.toLowerCase()).replace(/(?<![\p{L}'])\p{L}/gu, (letter) => letter.toUpperCase());
+}
+
+/**
+ * What she answers to, from the settings: her name and every wake word, each as written, in the
+ * other alphabet and, for the names she is known to be misheard by, those spellings too.
+ */
+export function namesOf(voice: Pick<VoiceConfig, "name" | "wake_word">): string[] {
+  const out: string[] = [];
+  for (const entry of [voice.name, ...voice.wake_word.split(/[,;]/)]) {
+    let words = wordsOf(entry);
+    while (words.length > 1 && GREETINGS.includes(words[0]!)) words = words.slice(1);
+    if (!words.length) continue;
+    const forms = [words.join(" "), words.join("")];
+    const all = [...forms, ...forms.map(otherAlphabet)];
+    out.push(...all, ...KNOWN_NAMES.filter((known) => all.some((form) => known.includes(form))).flat());
+  }
+  return [...new Set(out)];
+}
+
+/** The name without settings to ask: the default one. */
+const NAMES = namesOf({ name: "Catalina", wake_word: "catalina" });
+
+/** The text without her name at its start, and without a greeting before that: "Hey Catalina, remind me …". */
+export function afterName(text: string, names = NAMES): string {
+  const forms = [...names].sort((a, b) => b.length - a.length).map((name) => name.split(" ").map((word) => word.replace(/[^\p{L}\p{N}]/gu, "\\$&")).join("[\\s-]+"));
+  return text.trim().replace(new RegExp(`^(?:(?:${GREETINGS.join("|")})[\\s,]+)?(?:${forms.join("|")})(?![\\p{L}\\p{N}])[\\s,.!:]*`, "iu"), "");
+}
+
+/** What Jarvis.busy() says when there is no service to speak through; her name comes before it. */
+const NOT_RUNNING = " is not running";
+export const notRunning = (name: string): string => name + NOT_RUNNING;
+export const isNotRunning = (busy: string | undefined): boolean => busy?.endsWith(NOT_RUNNING) === true;
+
+// ---------------------------------------------------------------- stopping
+
 /** Said out of politeness; they change nothing about an answer. */
 const POLITE = ["please", "thanks", "thank you", "моля", "моля те", "благодаря", "мерси"];
 
 /** Said while Jarvis speaks, these end it (voice/jarvis_voice.py has the same list). */
 const STOP = ["stop", "stop it", "quiet", "be quiet", "enough", "спри", "спри се", "спирай", "стоп", "тихо", "стига", "млъкни"];
 
-/** Nothing but "stop", "спри", "Jarvis, quiet please". */
-export const isStop = (text: string): boolean => {
-  const said = without(wordsOf(text), [...NAMES, ...POLITE]).join(" ");
+/** Nothing but "stop", "спри", "Catalina, quiet please". */
+export const isStop = (text: string, names = NAMES): boolean => {
+  const said = without(wordsOf(text), [...names, ...POLITE]).join(" ");
   return STOP.includes(said);
 };
 
@@ -117,10 +184,10 @@ function sameStem(a: string, b: string): boolean {
  * but not that one", "да, ама не сега"), and it is no yes: asking once more costs a second,
  * stopping the wrong work costs more.
  */
-export function confirmation(text: string, question = "", action = ""): "yes" | "no" | null {
+export function confirmation(text: string, question = "", action = "", names = NAMES): "yes" | "no" | null {
   // Whisper writes "по-късно" as one word; the pieces are looked at as well as the whole.
-  const said = without(wordsOf(text), [...NAMES, ...POLITE]);
-  const all = without(wordsOf(text), NAMES);
+  const said = without(wordsOf(text), [...names, ...POLITE]);
+  const all = without(wordsOf(text), names);
   if (!all.length) return null;
   const starts = (phrase: string) => phrase.split(" ").every((word, i) => said[i] === word);
   if (NO.some(starts)) return "no";
@@ -158,8 +225,8 @@ const INSTANT: [InstantKind, RegExp][] = ([
 ] as [InstantKind, string[]][]).map(([kind, forms]) => [kind, new RegExp(`^(?:${forms.join("|")})$`, "u")]);
 
 /** The command that is the whole of what was said, or undefined: then it is the brain's. */
-export function instant(text: string): InstantKind | undefined {
-  const said = without(wordsOf(text.replace(/’/g, "'")), [...NAMES, ...POLITE]).join(" ").replace(/^(can you|could you|hey|ok|okay|хей|ей|а|и|би ли) /u, "");
+export function instant(text: string, names = NAMES): InstantKind | undefined {
+  const said = without(wordsOf(text.replace(/’/g, "'")), [...names, ...POLITE]).join(" ").replace(/^(can you|could you|hey|ok|okay|хей|ей|а|и|би ли) /u, "");
   return INSTANT.find(([, form]) => form.test(said))?.[0];
 }
 
@@ -176,8 +243,32 @@ function spokenList(titles: string[], lang: Lang): string {
 export const activeTasks = (state: any): any[] => (Array.isArray(state?.tasks) ? state.tasks : []).filter((task: any) => ACTIVE.includes(task.status));
 const outside = (state: any, which: string): any[] => (Array.isArray(state?.live) ? state.live : []).filter((agent: any) => !agent.taskId && agent.kind !== "subagent" && agent.state === which);
 
+/** What waits for the user, in one sentence, from the same state the brain is told of. Empty when the state could not be read. */
+export function waitingSentence(state: any, lang: Lang, formal = false): string {
+  if (!Array.isArray(state?.tasks)) return "";
+  const waiting = [
+    ...activeTasks(state).filter((task) => task.status === "needs_approval").map((task) => String(task.title)),
+    ...(Array.isArray(state.asks) ? state.asks : []).map((ask: any) => String(ask?.question ?? "")),
+    ...outside(state, "waiting").map((agent) => String(agent.title)),
+  ].filter(Boolean);
+  // The sentence ends once, whatever a question ends with.
+  const list = spokenList(waiting.map((title) => plain(title).replace(/[.!?…]+$/, "")), lang);
+  if (lang === "bg") {
+    const you = formal ? "Ви" : "те";
+    return !waiting.length ? `Нищо не ${you} чака.` : waiting.length === 1 ? `Едно нещо ${you} чака: ${list}.` : `${waiting.length} неща ${you} чакат: ${list}.`;
+  }
+  return !waiting.length ? "Nothing is waiting for you." : waiting.length === 1 ? `One thing is waiting for you: ${list}.` : `${waiting.length} things are waiting for you: ${list}.`;
+}
+
+/** "Good morning, Ivan." for the hour it is. */
+export function greeting(lang: Lang, hour: number, callMe = ""): string {
+  const part = hour >= 5 && hour < 12 ? 0 : hour >= 12 && hour < 18 ? 1 : 2;
+  const words = lang === "bg" ? ["Добро утро", "Добър ден", "Добър вечер"][part] : ["Good morning", "Good afternoon", "Good evening"][part];
+  return `${words}${callMe ? `, ${nameIn(callMe, lang)}` : ""}.`;
+}
+
 /** What Jarvis says to an instant question, from Switchyard's state. */
-export function instantAnswer(kind: "time" | "running" | "needs_me", lang: Lang, state: any, now = new Date()): string {
+export function instantAnswer(kind: "time" | "running" | "needs_me", lang: Lang, state: any, now = new Date(), formal = false): string {
   const bg = lang === "bg";
   if (kind === "time") {
     const time = now.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" }).replace(/^0/, "");
@@ -186,7 +277,7 @@ export function instantAnswer(kind: "time" | "running" | "needs_me", lang: Lang,
   const approvals = activeTasks(state).filter((task) => task.status === "needs_approval").map((task) => String(task.title));
   if (kind === "needs_me") {
     const waiting = outside(state, "waiting").map((agent) => String(agent.title));
-    if (!approvals.length && !waiting.length) return bg ? "Нищо не те чака." : "Nothing needs you.";
+    if (!approvals.length && !waiting.length) return bg ? `Нищо не ${formal ? "Ви" : "те"} чака.` : "Nothing needs you.";
     const parts: string[] = [];
     if (approvals.length) parts.push(bg ? `${approvals.length === 1 ? "Одобрение чака" : "Одобрение чакат"} ${spokenList(approvals, lang)}.` : `Waiting for your approval: ${spokenList(approvals, lang)}.`);
     if (waiting.length) parts.push(bg ? `${waiting.length === 1 ? "Отговор чака" : "Отговор чакат"} ${spokenList(waiting, lang)}.` : `Waiting for your answer: ${spokenList(waiting, lang)}.`);
@@ -226,5 +317,5 @@ export function corrected(text: string, projects: string[] = []): string {
   return out;
 }
 
-/** What the speech service is told to expect: the agents, then the projects, each once. */
-export const expectedNames = (projects: string[]): string[] => [...new Set(["Switchyard", "Claude", "Codex", "Cursor", ...projects.map((name) => name.trim()).filter((name) => name.length > 2 && name.length <= 60)])].slice(0, 30);
+/** What the speech service is told to expect: her own name, the agents, then the projects, each once. */
+export const expectedNames = (projects: string[], name = "Catalina"): string[] => [...new Set(["Switchyard", name, "Claude", "Codex", "Cursor", ...projects.map((name) => name.trim()).filter((name) => name.length > 2 && name.length <= 60)])].slice(0, 30);

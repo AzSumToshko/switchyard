@@ -5,6 +5,8 @@ import { saved } from "../lib/storage";
 import { api, type DigestSession, type LiveAgent, type Made, type PhoneState, type PhoneTask, type Plan, type PlanStep, type Schedule } from "./api";
 import { Glyph, ICONS, join, useHold, Who } from "./parts";
 import { act, ask, go, load, loadMapDigest, menu, openTask, setDraft, setOpen, toast, ui, type MenuItem, type Ui } from "./state";
+import { useStore } from "../lib/store";
+import { see } from "./see";
 import { ago, clock, count, firstWait, lasted, limitSoon, liveLine, PLAN, span, taskLine, taskTone, tokens } from "./words";
 
 const RANGES: [string, string][] = [["now", "Now"], ["hour", "Last hour"], ["today", "Today"]];
@@ -110,6 +112,7 @@ function nodeMenu(n: MapNode): MenuItem[] {
       : { label: "Tell me when it stops", tone: "go", run: () => act("POST", "/watch", { id: a.id, on: true }, "You will be told when it stops") });
     if (a.canContinue) items.push({ label: "Tell it what to do next", run: () => setOpen({ kind: "live", id: a.id }) });
     items.push({ label: "Open", run: () => setOpen({ kind: "live", id: a.id }) });
+    items.push({ label: "What it was asked, and more", run: () => setOpen({ kind: "agent", id: a.id }) });
     // Stopping and dismissing an agent Switchyard did not start.
     if (a.canStop && a.state !== "done") items.push(stopSession(a));
     if (a.canDismiss) items.push({ label: "Dismiss", run: () => ask("Dismiss this session? It leaves the map until it is busy again. It keeps running where it is.", "Dismiss", () => act("POST", "/live/dismiss", { id: a.id }, "Dismissed"), "go") });
@@ -171,6 +174,8 @@ function ProjectHead({ name, list, s, shut, toggle }: { name: string; list: MapN
   const actions = () => menu(name, [
     known ? { label: "New task here", tone: "go", run: () => { setDraft({ cwd: known.path }); go("new"); } } : null,
     { label: running.length ? "Stop all " + running.length + " here" : "Nothing to stop here", tone: "no", off: !running.length, run: () => ask("Stop the " + count(running.length, "task") + " Switchyard started in " + name + "?", "Stop them", async () => { for (const n of running) await api("POST", `/tasks/${n.task!.id}/cancel`, {}).catch(() => {}); toast("Stopping"); void load(); }) },
+    { label: see.get().mapProject === name ? "Show every project" : "Show only this project", run: () => see.set({ mapProject: see.get().mapProject === name ? "" : name }) },
+    known ? { label: "Its tasks", run: () => { see.set({ history: "tasks", filter: { q: "", state: "", project: name, agent: "" } }); ui.set({ moreTab: "history" }); go("more"); } } : null,
     { label: shut ? "Show its agents" : "Hide its agents", run: toggle }]);
   const held = useHold(actions);
   return (
@@ -212,22 +217,26 @@ export function MapView({ s }: { s: Ui }) {
   // Drawing the map is what asks for the day's summary, as often as it is worth asking.
   useEffect(() => loadMapDigest());
   const all = [...mapNodes(s).values()];
-  const needing = all.filter((n) => n.needs);
+  const busy = all.filter((n) => n.busy && !n.plan).length;
+  // One project alone. A project that left the map gives the whole map back.
+  const picked = useStore(see, (v) => v.mapProject);
+  const alone = picked && all.some((n) => n.project === picked) ? picked : "";
+  const needing = all.filter((n) => n.needs && (!alone || n.project === alone));
   const providers = [...new Set(all.map((n) => n.provider).filter((id): id is string => Boolean(id)))].sort();
   // An agent that left the map takes its filter with it.
-  const gone = Boolean(s.mapOnly && s.mapOnly !== "needs" && !providers.includes(s.mapOnly));
+  const gone = Boolean(s.mapOnly && s.mapOnly !== "needs" && s.mapOnly !== "busy" && !providers.includes(s.mapOnly));
   useEffect(() => { if (gone) ui.set({ mapOnly: "" }); }, [gone]);
   const only = gone ? "" : s.mapOnly;
   const chip = (label: string, on: boolean, click: () => void) => <button key={label} className={"chip" + (on ? " on" : "")} aria-pressed={on} onClick={click}>{label}</button>;
   // How much of each agent's limit is left, where it matters: next to the agents using it.
   const limits = state.usage.filter((u) => u.windows.length && (u.status === "ok" || u.status === "estimated" || u.status === "stale"));
 
-  const wanted = (n: MapNode) => (only === "needs" ? n.needs : only ? n.provider === only : true);
+  const wanted = (n: MapNode) => (only === "needs" ? n.needs : only === "busy" ? n.busy : only ? n.provider === only : true);
   // Whoever started a match stays, so it is not left hanging.
   const shown = new Set<string>();
   for (const n of all) if (wanted(n)) for (let at: MapNode | null | undefined = n; at && !shown.has(at.id); at = at.parent ? all.find((other) => other.id === at!.parent) : null) shown.add(at.id);
   const projects = new Map<string, MapNode[]>();
-  for (const n of all) if (shown.has(n.id)) projects.set(n.project, [...(projects.get(n.project) || []), n]);
+  for (const n of all) if (shown.has(n.id) && (!alone || n.project === alone)) projects.set(n.project, [...(projects.get(n.project) || []), n]);
   const toggle = (name: string) => {
     const mapShut = { ...ui.get().mapShut };
     if (mapShut[name]) delete mapShut[name]; else mapShut[name] = 1;
@@ -245,11 +254,13 @@ export function MapView({ s }: { s: Ui }) {
       <div className="chips seg" role="group" aria-label="What the map shows">
         {chip("All", !only, () => ui.set({ mapOnly: "" }))}
         {chip(needing.length ? "Needs you (" + needing.length + ")" : "Needs you", only === "needs", () => ui.set({ mapOnly: "needs" }))}
+        {chip(busy ? "Working (" + busy + ")" : "Working", only === "busy", () => ui.set({ mapOnly: "busy" }))}
         {providers.length > 1 ? providers.map((id) => chip(cap(id), only === id, () => ui.set({ mapOnly: id }))) : null}
       </div>
       <div className="chips seg back-to" role="group" aria-label="How far back the map looks">
         {RANGES.map(([id, label]) => chip(label, s.mapRange === id, () => { ui.set({ mapRange: id }); saved.set("mapRange", id); loadMapDigest(true); }))}
       </div>
+      {alone ? <div className="btns" style={{ margin: "0 0 12px" }}><button className="b" onClick={() => see.set({ mapProject: "" })}>{"Only " + alone + ". Show every project"}</button></div> : null}
       {/* What waits for you comes first, whatever project it is in. */}
       {needing.length && only !== "needs" ? <><h2>{needing.length === 1 ? "1 needs you" : needing.length + " need you"}</h2>{needing.map((n) => <MapCard key={n.id} n={n} state={state} pinned />)}</> : null}
       {!projects.size
@@ -258,6 +269,7 @@ export function MapView({ s }: { s: Ui }) {
           const shut = Boolean(s.mapShut[name]);
           return [<ProjectHead key={"p:" + name} name={name} list={list} s={s} shut={shut} toggle={() => toggle(name)} />, shut ? null : <Branch key={"b:" + name} list={list} parent={null} state={state} />, shut ? null : <CoordBlock key={"c:" + name} name={name} state={state} />];
         })}
+      {(state.coord ?? []).some((p) => p.peers.length) ? <div className="btns" style={{ marginTop: "24px" }}><button className="b" onClick={() => setOpen({ kind: "coord", id: "all" })}>Who works on what</button></div> : null}
     </>
   );
 }
