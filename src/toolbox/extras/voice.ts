@@ -8,6 +8,7 @@
 // voices Windows has.
 import type { Jarvis, Lang } from "../../jarvis";
 import { installProblem, sayOnce } from "../../jarvis";
+import { isNotRunning, namesOf, wordsOf } from "../../jarvis-words";
 import type { VoiceConfig } from "../../config";
 import { guard, release } from "../../procguard";
 import type { Toolbox } from "../service";
@@ -58,6 +59,11 @@ export class AgentVoice {
 
   constructor(private readonly config: () => VoiceConfig | undefined) {}
 
+  /** What the assistant is called: every answer an agent gets names her so, as the user knows her. */
+  private get name(): string {
+    return this.config()?.name ?? "Catalina";
+  }
+
   /** Stops what is being said or asked: all of it, or only what one caller started. */
   stop(key?: string): void {
     if (this.now && (!key || this.now.key === key)) this.now.ending.abort();
@@ -90,7 +96,7 @@ export class AgentVoice {
   private async jarvisFree(jarvis: Jarvis, signal: AbortSignal): Promise<string | undefined> {
     const until = Date.now() + this.waitMs;
     let busy = jarvis.busy();
-    while (busy && busy !== "Jarvis is not running" && Date.now() < until && !signal.aborted) {
+    while (busy && !isNotRunning(busy) && Date.now() < until && !signal.aborted) {
       await Bun.sleep(200);
       busy = jarvis.busy();
     }
@@ -103,29 +109,30 @@ export class AgentVoice {
     if (text.length > MAX_CHARS) throw new ToolError(`That is ${text.length} characters; at most ${MAX_CHARS} can be spoken at once. Say the short version and leave the rest in writing.`);
     const lang = args.language ?? languageOf(text);
     const voice = args.voice?.trim();
-    const own = !voice || /^(default|jarvis)$/i.test(voice);
+    const config = this.config();
+    // An agent may ask for her voice by her name.
+    const own = !voice || /^(default|jarvis|catalina)$/i.test(voice) || (config !== undefined && namesOf(config).includes(wordsOf(voice).join(" ")));
     return this.inTurn(caller, async (signal) => {
-      const config = this.config();
       const missing = config ? this.engines.installProblem(config) : "Voice is not installed yet.";
       const jarvis = this.jarvis;
-      const running = jarvis && jarvis.busy() !== "Jarvis is not running" ? jarvis : undefined;
-      if (config?.tts === "off" && (running || !missing)) throw new ToolError("The user set spoken replies to \"Do not speak, only show\" (Settings > Voice), so nothing was said. Use notify_user instead.");
+      const running = jarvis && !isNotRunning(jarvis.busy()) ? jarvis : undefined;
+      if (config?.tts === "off" && (running || !missing)) throw new ToolError("The user set spoken replies to \"Do not speak, only show\" (Settings > " + this.name + "), so nothing was said. Use notify_user instead.");
       if (running) {
         const busy = await this.jarvisFree(running, signal);
-        if (busy && busy !== "Jarvis is not running") throw new ToolError(`Nothing was said: ${busy}. Try again in a moment, or use notify_user.`);
+        if (busy && !isNotRunning(busy)) throw new ToolError(`Nothing was said: ${busy}. Try again in a moment, or use notify_user.`);
       }
       try {
         if (own && running) {
           const engine = await running.agentSpeak(text, lang, signal);
-          if (!engine) throw new ToolError("Jarvis's voice could not speak the text. Use notify_user instead.");
-          return { text: `Said out loud in ${lang === "bg" ? "Bulgarian" : "English"} with Jarvis's voice.` };
+          if (!engine) throw new ToolError(`${this.name}'s voice could not speak the text. Use notify_user instead.`);
+          return { text: `Said out loud in ${lang === "bg" ? "Bulgarian" : "English"} with ${this.name}'s voice.` };
         }
         if (own && !missing) {
           await this.engines.once(config!, text, lang, signal);
-          return { text: `Said out loud in ${lang === "bg" ? "Bulgarian" : "English"} with Jarvis's voice (Jarvis itself is off).` };
+          return { text: `Said out loud in ${lang === "bg" ? "Bulgarian" : "English"} with ${this.name}'s voice (${this.name} herself is off).` };
         }
         const used = await this.engines.windows(text, lang, own || /^windows$/i.test(voice!) ? undefined : voice, signal);
-        const why = own ? ` Jarvis's own voice is not used: ${missing} The user can install it in Settings > Voice.` : "";
+        const why = own ? ` ${this.name}'s own voice is not used: ${missing} The user can install it in Settings > ${this.name}.` : "";
         const wrong = used.matches ? "" : ` Windows has no ${lang === "bg" ? "Bulgarian" : "English"} voice, so it may not have been understandable; notify_user is the safer way.`;
         return { text: `Said out loud with the Windows voice ${used.voice}.${why}${wrong}` };
       } catch (err) {
@@ -143,11 +150,11 @@ export class AgentVoice {
     const refuse = () => {
       const config = this.config();
       const missing = config ? this.engines.installProblem(config) : "Voice is not installed yet.";
-      if (this.jarvis?.muted) return `Jarvis is muted: the user does not want the microphone used now. ${other}`;
-      if (!this.jarvis || this.jarvis.busy() === "Jarvis is not running") {
-        return missing ? `Listening needs Jarvis's speech service. ${missing} The user can install it in Settings > Voice. ${other}`
-          : !config?.enabled ? `Jarvis is turned off, so the microphone is not used. The user can turn it on in Settings > Voice. ${other}`
-          : `Jarvis's speech service is not ready (${this.jarvis?.error ?? "it is still starting"}). Try again in a moment, or: ${other}`;
+      if (this.jarvis?.muted) return `${this.name} is muted: the user does not want the microphone used now. ${other}`;
+      if (!this.jarvis || isNotRunning(this.jarvis.busy())) {
+        return missing ? `Listening needs ${this.name}'s speech service. ${missing} The user can install it in Settings > ${this.name}. ${other}`
+          : !config?.enabled ? `${this.name} is turned off, so the microphone is not used. The user can turn her on in Settings > ${this.name}. ${other}`
+          : `${this.name}'s speech service is not ready (${this.jarvis?.error ?? "it is still starting"}). Try again in a moment, or: ${other}`;
       }
       return undefined;
     };
@@ -165,9 +172,9 @@ export class AgentVoice {
         throw new ToolError(`The answer could not be heard: ${(err as Error).message} ${other}`);
       }
       if (answer.text) return { text: `The user said (${answer.lang === "bg" ? "Bulgarian" : "English"}, written down by speech recognition, so names may be off): ${answer.text}` };
-      if (answer.reason === "muted") return { text: `The user muted Jarvis instead of answering. Do not ask out loud again; ${other.toLowerCase()}`, isError: true };
+      if (answer.reason === "muted") return { text: `The user muted ${this.name} instead of answering. Do not ask out loud again; ${other.toLowerCase()}`, isError: true };
       if (answer.reason === "stopped") return { text: `The user stopped the question before it was all said. Do not ask out loud again now; ${other.toLowerCase()}`, isError: true };
-      if (answer.reason === "interrupted") return { text: `The user spoke to Jarvis instead of answering. ${other}`, isError: true };
+      if (answer.reason === "interrupted") return { text: `The user spoke to ${this.name} instead of answering. ${other}`, isError: true };
       if (answer.reason === "error") return { text: `What the user said could not be understood. ${other}`, isError: true };
       return { text: `The user said nothing within ${seconds} seconds. They may be away from the computer. ${other}` };
     });

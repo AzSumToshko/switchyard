@@ -32,6 +32,7 @@ import { taskWaits } from "./waits";
 import { BRAIN_SCHEMA, CUSTOM_BRAIN_NOTE, Jarvis, parseBrainText, type Lang } from "./jarvis";
 import { speakable } from "./jarvis-words";
 import { MAX_FACTS, SENT_FACTS } from "./jarvis-memory";
+import { VoiceError } from "./jarvis-voices";
 import { TOOLS, ToolchainError, ToolchainService, type ToolId } from "./toolchain";
 // The browser and tools agents work with (src/toolbox), and registering them with the agents' own programs.
 import { Toolbox } from "./toolbox/service";
@@ -743,7 +744,7 @@ function serve(): void {
     else if (path === "/voice/say") {
       const text = String(body.text ?? "").trim().slice(0, 2000);
       if (!text) throw new RoutingError("Nothing to say.");
-      if (!jarvis.say(text, body.lang === "bg" || body.lang === "en" ? (body.lang as Lang) : undefined)) throw new RoutingError("Jarvis is not running.");
+      if (!jarvis.say(text, body.lang === "bg" || body.lang === "en" ? (body.lang as Lang) : undefined)) throw new RoutingError(`${hub.getConfig().voice!.name} is not running.`);
       return { ok: true };
     } else if (path === "/voice/command") {
       const text = String(body.text ?? "").trim().slice(0, 2000);
@@ -766,7 +767,7 @@ function serve(): void {
       return memoryView();
     } else if (path === "/voice/memory/forget") {
       if (body.all === true) jarvis.memory.clear();
-      else if (!jarvis.memory.forget(String(body.id ?? ""))) throw new RoutingError("Jarvis no longer remembers that.");
+      else if (!jarvis.memory.forget(String(body.id ?? ""))) throw new RoutingError("That is no longer remembered.");
       return memoryView();
     } else if (path === "/voice/reminders") {
       // A time as the brain gives it ("2026-12-24T19:00", local) or in milliseconds.
@@ -793,6 +794,11 @@ function serve(): void {
     } else if (path === "/voice/owner/forget") {
       jarvis.forgetOwner();
       return jarvis.owner();
+    } else if (path === "/voice/voices/install") {
+      jarvis.voices.install(String(body.id ?? "")); // answers at once; GET /voice/voices says how it goes
+      return { ok: true };
+    } else if (path === "/voice/preview") {
+      return jarvis.voices.sample(body); // a sound file for whoever asked to play; nothing is played here
     } else if (path === "/voice/install") {
       void jarvis.runInstall();
       return jarvis.status();
@@ -996,7 +1002,7 @@ function serve(): void {
             configProblem = undefined;
             hub.setConfig(config);
             remote.apply(config);
-            // Restarting the speech service reloads its model, so only a change to its own settings does.
+            // Starts the speech service again only for what it cannot be told while it runs (Jarvis.apply).
             if (JSON.stringify(config.voice) !== voiceBefore) void jarvis.apply().catch(() => {});
             return json(config);
           }
@@ -1159,6 +1165,7 @@ function serve(): void {
           if (path === "/voice/reminders" && !post) return json(remindersView());
           if (path === "/voice/owner" && !post) return json(jarvis.owner());
           if (path === "/voice/mics" && !post) return json(await jarvis.mics());
+          if (path === "/voice/voices" && !post) return json(await jarvis.voices.list());
           if (path.startsWith("/voice/") && post) return json(await voiceRoute(path, body));
           // ---- end Jarvis (voice) ----
           // ---- toolchain (src/toolchain.ts) ----
@@ -1365,7 +1372,7 @@ function serve(): void {
           }
           return json({ error: "not found" }, 404);
         } catch (err) {
-          if (err instanceof IdeError) return json({ error: err.message }, err.status);
+          if (err instanceof IdeError || err instanceof VoiceError) return json({ error: err.message }, err.status);
           // Requests the caller got wrong are answered with the reason; anything else is a fault and is logged.
           if (err instanceof RoutingError || err instanceof PlanError || /^\/tasks\/[^/]+\/report/.test(path) || err instanceof ZedError || err instanceof LeftoverError || err instanceof PowerError || err instanceof OutsideError || err instanceof ToolchainError || err instanceof CoordError || err instanceof PolicyError || err instanceof McpHubError || err instanceof HookSetupError || err instanceof CustomModelError || path === "/config" || path.startsWith("/schedules") || path.startsWith("/remote") || path.startsWith("/stats")) return json({ error: (err as Error).message }, 400);
           console.error(`[${stamp()}] ${req.method} ${path} failed:`, err);

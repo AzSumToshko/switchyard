@@ -16,17 +16,17 @@ const tools: ToolDef[] = [
   {
     name: "speak", group: "extras", risk: "act", title: "Say something out loud",
     description: "Say something to the user out loud on this computer, in English or Bulgarian, and wait until it is said. For something short they should hear now, when they asked to be told by voice or are away from the screen. One or two plain sentences: no lists, code or paths. " +
-      "Uses Jarvis's voice; without it, the voices of Windows, and the answer says so. For anything that can be read, use notify_user.",
+      "Uses the voice of Catalina, the voice assistant (the user may have renamed her); without it, the voices of Windows, and the answer says so. For anything that can be read, use notify_user.",
     schema: {
       text: z.string().describe("What to say, at most 1500 characters."),
-      voice: z.string().optional().describe('Leave out for Jarvis\'s voice. "windows", or a part of a Windows voice\'s name ("Zira"), uses that instead.'),
+      voice: z.string().optional().describe('Leave out for Catalina\'s voice. "windows", or a part of a Windows voice\'s name ("Zira"), uses that instead.'),
       language: language("The language of the text."),
     },
     maxSeconds: 420, run: (box, caller, args) => agentVoice(box).speak(caller, args),
   },
   {
     name: "listen", group: "extras", risk: "act", title: "Ask out loud and hear the answer",
-    description: "Ask the user a question out loud, record one answer from the microphone and get it as text. Only while Jarvis is on and not muted; otherwise you are told, and ask_user asks in writing instead. The recording is not kept. Speech recognition mishears names: check anything that matters before acting on it.",
+    description: "Ask the user a question out loud, record one answer from the microphone and get it as text. Only while Catalina, the voice assistant, is on and not muted; otherwise you are told, and ask_user asks in writing instead. The recording is not kept. Speech recognition mishears names: check anything that matters before acting on it.",
     schema: {
       prompt: z.string().optional().describe("The question, spoken first. Without it the microphone just opens, so say something with speak before."),
       seconds: z.number().optional().describe("How long to wait for the user to start answering, 2 to 60 (default 10). The answer itself may be up to 28 seconds long and ends at a pause."),

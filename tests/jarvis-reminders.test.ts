@@ -19,7 +19,7 @@ describe("when", () => {
       ["Remind me at 7 to call Ivan.", afternoon, at(23, 19), "call Ivan"],
       ["Remind me at 7 to call Ivan.", evening, at(24, 7), "call Ivan"],
       ["remind me to call Ivan at 7:30 am", afternoon, at(24, 7, 30), "call Ivan"],
-      ["Jarvis, remind me tomorrow at 9 to send the invoice", afternoon, at(24, 9), "send the invoice"],
+      ["Catalina, remind me tomorrow at 9 to send the invoice", afternoon, at(24, 9), "send the invoice"],
       ["remind me at 9 tomorrow evening about the backup", afternoon, at(24, 21), "the backup"],
       ["Remind me in 10 minutes to check the build", afternoon, afternoon + 600_000, "check the build"],
       ["remind me in half an hour that dinner is ready", afternoon, afternoon + 1_800_000, "dinner is ready"],
@@ -70,7 +70,7 @@ describe("saying it", () => {
     await spokesman.tick();
     expect(world.said).toEqual([]);
     world.now += 61_000;
-    world.busy = "Jarvis is listening to the user";
+    world.busy = "Catalina is listening to the user";
     await spokesman.tick();
     expect([world.said, world.shown]).toEqual([[], []]);
     world.busy = undefined;
@@ -88,7 +88,7 @@ describe("saying it", () => {
     expect([world.said, world.shown]).toEqual([[], ["Missed reminder: call Ivan (at 15:01)"]]);
     reminders.add("купи хляб", world.now + 1000, "bg");
     world.now += 2000;
-    world.busy = "Jarvis is not running";
+    world.busy = "Catalina is not running";
     await spokesman.tick();
     expect([world.said, world.shown.at(-1)]).toEqual([[], "Напомняне: купи хляб"]);
   });
@@ -105,7 +105,7 @@ describe("saying it", () => {
   test("news waits its turn, is counted when there is much of it, and goes stale", async () => {
     const { world, spokesman } = speaker();
     let waiting = true;
-    world.busy = "Jarvis is speaking";
+    world.busy = "Catalina is speaking";
     spokesman.tell({ kind: "done", title: "Export" });
     spokesman.tell({ kind: "done", title: "Import" });
     spokesman.tell({ kind: "approval", title: "Deploy", still: () => waiting });
@@ -114,7 +114,7 @@ describe("saying it", () => {
     world.busy = undefined;
     await spokesman.tick();
     expect(world.said).toEqual(["2 tasks finished."]);
-    world.busy = "Jarvis is speaking";
+    world.busy = "Catalina is speaking";
     spokesman.tell({ kind: "failed", title: "Old" });
     await Bun.sleep(1);
     world.now += 3 * 60_000;

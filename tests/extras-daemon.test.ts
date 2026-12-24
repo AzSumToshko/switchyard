@@ -118,7 +118,7 @@ describe("the machine profile", () => {
       expect((read.contents[0] as { text: string }).text).toContain("HomeNet_5GHz");
       const refused = (await client.callTool({ name: "listen", arguments: { prompt: "Hello?" } })) as { isError?: boolean; content: { text: string }[] };
       expect(refused.isError).toBe(true);
-      expect(refused.content[0]!.text).toContain("Settings > Voice");
+      expect(refused.content[0]!.text).toContain("Settings > Catalina");
     } finally {
       await client.close();
     }
