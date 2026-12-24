@@ -23,9 +23,11 @@ import { countChanges, SettingsContext, type Doctor, type Project, type Settings
 import { EditorSection } from "./editor";
 import { AppSection, MaintenanceSection } from "./general";
 import { HealthSection } from "./health";
+import { InstructionsSection } from "./instructions";
 import { McpSection } from "./mcp";
 import { NOTIFICATION_KEYS, NotificationsSection } from "./notifications";
 import { OverviewSection } from "./overview";
+import { MemorySection } from "./memory";
 import { PermissionsSection } from "./permissions";
 import { PhoneSection } from "./phone";
 import { settingsPlace } from "./place";
@@ -120,6 +122,8 @@ const GROUPS: { title: string; sections: Entry[] }[] = [
   { title: "Agents and models", sections: [
     { id: "agents", title: "Agents", draw: () => <AgentsSection />, part: agentParts(["enabled", "kinds", "never", "permissions", "options"]) },
     { id: "custom-models", title: "Custom models", draw: () => <CustomModelsSection /> },
+    { id: "instructions", title: "Agent instructions", draw: () => <InstructionsSection />, note: "Each instruction is saved with its own button." },
+    { id: "memory", title: "Memory", draw: () => <MemorySection />, part: fields("memory") },
   ] },
   { title: "Tools and safety", sections: [
     { id: "tools", title: "Tools for agents", draw: () => <ToolsSection /> },

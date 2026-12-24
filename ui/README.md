@@ -57,6 +57,10 @@ reloaded. `bun dev/shot.ts <url> <out.png> [WxH]` takes a picture of a page.
   language-server client) and `web-tree-sitter` (the parser Zed's highlighting queries are
   written for). The tree-sitter grammar packages are development dependencies: the build copies
   their `.wasm` files and none of their code. The phone's page gets none of the editor's.
+  For the Memory page: three.js (WebGL, its camera controls and its glow) for the universe, and
+  `d3-force-3d` (where linked notes settle) for the universe and the graph. Both are MIT, load nothing and add about
+  600 KB to the main window's script; writing a 3D engine and an n-body simulation of our own
+  would have been more code to keep right than using the ones everybody uses.
 - **State**: one small store per surface (`createStore` / `useStore` in `lib/store.ts`), plain
   component state for what one component owns, `useNow()` for anything that shows a duration or
   "5m ago". Dialogs, menus and toasts are opened with functions (`openDialog`, `openMenu`,

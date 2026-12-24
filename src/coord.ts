@@ -15,6 +15,7 @@
 import { existsSync, realpathSync, statSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { HOME } from "./config";
+import { prompt } from "./prompts";
 import { projectRoot, workingTop } from "./roots";
 import { readJson, writeJson } from "./store";
 import type { LiveAgent } from "./live";
@@ -153,6 +154,8 @@ export interface CoordSources {
   /** The name the user knows a project by. */
   label: (root: string, folder?: string) => string;
   mode: () => Mode;
+  /** What the memory bank has to say at this moment of a session (src/memoryagent.ts); "" when nothing. */
+  memory?: (moment: "start" | "prompt" | "edit", who: { id: string; cwd: string; prompt?: string; files?: string[] }) => string;
 }
 
 const ACTIVE_TASK = new Set(["queued", "running", "needs_approval", "paused"]);
@@ -662,20 +665,14 @@ export class Coordination {
     return `Other agents working on this project right now:\n${lines.join("\n")}`;
   }
 
-  /** How to work alongside them, said once with the list. */
-  static readonly HOW =
-    "Coordinate with them so your changes do not collide: before changing a file another agent claimed or just edited, ask it first with Switchyard's send tool; " +
-    "claim the files you are about to change with the claim tool (and release them when you are done); answer messages that ask about your files. " +
-    'Switchyard\'s tools for this: peers, claim, release, send (to an id above, or "all"), inbox.';
-
   /** The section of a worker's brief about the other agents in its project. */
   brief(taskId: string, cwd: string): string {
     const id = `task:${taskId}`;
     const { others } = this.place(id, cwd);
     const messages = this.messagesText(this.inbox(id, projectRoot(cwd)));
     const peers = this.peersText(others);
-    if (!peers && !messages) return "If other agents start working on this project while you work, Switchyard's peers, claim and send tools let you see them and agree who changes what.";
-    return [peers, messages, Coordination.HOW].filter(Boolean).join("\n\n");
+    if (!peers && !messages) return prompt("alone");
+    return [peers, messages, prompt("coordinate")].filter(Boolean).join("\n\n");
   }
 
   /** What a task is told at the start of a later turn: messages that came while it was not working. */
@@ -725,8 +722,8 @@ export class Coordination {
       this.ended(id);
       return undefined;
     }
-    const prompt = typeof input?.prompt === "string" ? input.prompt : undefined;
-    this.seen(id, tool, cwd, { title: name === "prompt" && !this.presence.get(id)?.title ? prompt : undefined, hooks: true });
+    const said = typeof input?.prompt === "string" ? input.prompt : undefined;
+    this.seen(id, tool, cwd, { title: name === "prompt" && !this.presence.get(id)?.title ? said : undefined, hooks: true });
     const project = projectRoot(cwd);
 
     if (name === "start" || name === "prompt") {
@@ -737,7 +734,7 @@ export class Coordination {
       const signature = others.map((peer) => `${peer.id}:${peer.claims.map((claim) => claim.pattern).join(",")}`).sort().join("|");
       const changed = Boolean(peers) && this.lastBrief.get(id) !== signature;
       this.lastBrief.set(id, signature);
-      const text = [changed ? `${peers}\n\n${Coordination.HOW}` : "", this.messagesText(messages)].filter(Boolean).join("\n\n");
+      const text = [changed ? `${peers}\n\n${prompt("coordinate")}` : "", this.messagesText(messages), this.fromMemory(name, { id, cwd, prompt: said })].filter(Boolean).join("\n\n");
       return text ? context(tool, event, text) : undefined;
     }
 
@@ -763,7 +760,8 @@ export class Coordination {
         return warning ? { permission: "deny", user_message: warning.split("\n")[0], agent_message: warning } : undefined;
       }
       const warning = this.conflictText(fresh(found));
-      const text = [warning, this.messagesText(this.inbox(id, project))].filter(Boolean).join("\n\n");
+      const notes = files.length ? this.fromMemory("edit", { id, cwd, files }) : "";
+      const text = [warning, notes, this.messagesText(this.inbox(id, project))].filter(Boolean).join("\n\n");
       if (!text) return undefined;
       // Codex has no way to ask the user from a hook: there it stays a warning.
       const strict = warning && mode === "block" ? "block" : warning && mode === "ask" && tool === "claude" ? "ask" : undefined;
@@ -775,10 +773,21 @@ export class Coordination {
       for (const file of files) this.edited(id, isAbsolute(file) ? file : join(cwd, file), cwd);
       // Cursor's afterFileEdit cannot answer at all; its postToolUse can.
       if (tool === "cursor" && event === "afterFileEdit") return undefined;
-      const text = [warning, this.messagesText(this.inbox(id, project))].filter(Boolean).join("\n\n");
+      const notes = tool === "cursor" && files.length ? this.fromMemory("edit", { id, cwd, files }) : "";
+      const text = [warning, notes, this.messagesText(this.inbox(id, project))].filter(Boolean).join("\n\n");
       return text ? context(tool, event, text) : undefined;
     }
     return undefined;
+  }
+
+  /** What the memory adds to a hook's answer. An agent works without it as well, so nothing that goes wrong there reaches it. */
+  private fromMemory(moment: "start" | "prompt" | "edit", who: { id: string; cwd: string; prompt?: string; files?: string[] }): string {
+    try {
+      return this.sources.memory?.(moment, who) ?? "";
+    } catch (err) {
+      console.error(`the memory could not answer a hook: ${(err as Error).message}`);
+      return "";
+    }
   }
 
   // ---- what the windows show ----

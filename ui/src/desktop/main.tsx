@@ -10,6 +10,7 @@ import "../styles/access.css";
 import "../styles/computer.css";
 import "../styles/settings.css";
 import { startPrefs } from "../lib/prefs";
+import "../styles/memory.css";
 import { restoreColours } from "../lib/themed";
 import { App } from "./App";
 import { openStartPage } from "./navigate";

@@ -59,6 +59,17 @@ const request = (method: string, params: object) =>
     send({ id, method, params });
   });
 
+/** What a worker's tools server does with one call. */
+async function callTool(env: Record<string, string>, tool: string, args: string): Promise<string> {
+  const res = await fetch(`http://127.0.0.1:${env.SWITCHYARD_PORT}/tools/call/${tool}`, {
+    method: "POST",
+    headers: { "x-switchyard-token": env.SWITCHYARD_TOKEN ?? "", "x-switchyard-scope": env.SWITCHYARD_SCOPE ?? "", "content-type": "application/json" },
+    body: JSON.stringify({ args: JSON.parse(args || "{}") }),
+  }).catch((err) => new Response(JSON.stringify({ error: String(err) }), { status: 599 }));
+  const answer = (await res.json().catch(() => ({}))) as { text?: string; error?: string };
+  return answer.text ?? answer.error ?? String(res.status);
+}
+
 async function prompt(sessionId: string, text: string): Promise<string> {
   const session = sessions.get(sessionId)!;
   session.cancelled = false;
@@ -77,6 +88,16 @@ async function prompt(sessionId: string, text: string): Promise<string> {
   if (text.includes("check command failed")) {
     writeFileSync(join(cwd, "fixed.txt"), "fixed\n");
     say(sessionId, "Fixed the check.");
+    return "end_turn";
+  }
+
+  // The step after the work, in which a task saves what it learned: it writes one note when <state>/remember exists.
+  if (text.includes("One last step: the long-term memory")) {
+    if (existsSync(join(STATE(), "remember"))) {
+      const answer = await callTool(session.env ?? {}, "memory_save", readFileSync(join(STATE(), "remember"), "utf8"));
+      update(sessionId, { sessionUpdate: "tool_call", toolCallId: `m${nextId++}`, title: "memory_save", kind: "other", status: "completed" });
+      say(sessionId, `Wrap-up: ${answer}`);
+    } else say(sessionId, "Nothing to save");
     return "end_turn";
   }
 

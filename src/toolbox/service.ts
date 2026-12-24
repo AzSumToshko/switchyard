@@ -2,6 +2,8 @@
 // ask the user, and the small tools. Everything an agent's call needs lives here, in the daemon,
 // so it survives the MCP process that carried the call.
 import type { Hub } from "../hub";
+import { MemoryError } from "../memory";
+import type { MemoryAgent } from "../memoryagent";
 import type { Wait } from "../waits";
 import { BrowserService, type BrowserView } from "./browser";
 import { CdpError } from "./cdp";
@@ -57,6 +59,8 @@ export class Toolbox {
   readonly browser: BrowserService;
   readonly serve = new ServeService();
   readonly asks = new Asks();
+  /** The memory bank as agents use it (src/memoryagent.ts). Set by the daemon. */
+  memory: MemoryAgent | undefined;
   /** Decides whether a call may run. Replaced by the tool permissions when the daemon starts. */
   gate: ToolGate = async () => ({ allow: true });
   /** Every finished call goes here too (the action log); empty until someone listens. */
@@ -209,7 +213,7 @@ export class Toolbox {
     try {
       result = await tool.run(this, caller, args);
     } catch (err) {
-      if (err instanceof ToolError || err instanceof PathError || err instanceof CdpError) result = { text: err.message, isError: true };
+      if (err instanceof ToolError || err instanceof PathError || err instanceof CdpError || err instanceof MemoryError) result = { text: err.message, isError: true };
       else {
         this.hooks.log(this.redact(`tool ${name} failed for ${caller.key}: ${(err as Error).stack ?? err}`));
         result = { text: `${name} failed: ${(err as Error).message}`, isError: true };

@@ -1,10 +1,13 @@
 // Renders the common subset of markdown agents write. Everything goes in as React text nodes,
 // never as HTML: agent output is untrusted.
-import { memo, type ReactNode } from "react";
+import { Fragment, memo, type ReactNode } from "react";
 
-function inline(text: string): ReactNode[] {
+/** Draws a [[link]] to another note, by the name between the brackets. */
+export type NoteLink = (name: string) => ReactNode;
+
+function inline(text: string, link?: NoteLink): ReactNode[] {
   const out: ReactNode[] = [];
-  const pattern = /(`[^`\n]+`|\*\*[^*\n]+\*\*|\[[^\]\n]+\]\([^)\n]+\))/g;
+  const pattern = /(`[^`\n]+`|\[\[[^[\]\n]+\]\]|\*\*[^*\n]+\*\*|\[[^\]\n]+\]\([^)\n]+\))/g;
   let last = 0;
   for (const match of text.matchAll(pattern)) {
     const at = match.index;
@@ -12,6 +15,7 @@ function inline(text: string): ReactNode[] {
     const token = match[0];
     if (token.startsWith("`")) out.push(<code key={at}>{token.slice(1, -1)}</code>);
     else if (token.startsWith("**")) out.push(<b key={at}>{token.slice(2, -2)}</b>);
+    else if (token.startsWith("[[")) out.push(link ? <Fragment key={at}>{link(token.slice(2, -2))}</Fragment> : token);
     else {
       // A link is shown as its label with the target as a tooltip. It is not made clickable:
       // where it points was chosen by an agent.
@@ -24,7 +28,7 @@ function inline(text: string): ReactNode[] {
   return out;
 }
 
-export const Markdown = memo(function Markdown({ source }: { source: string }) {
+export const Markdown = memo(function Markdown({ source, link }: { source: string; /** For text whose [[links]] lead somewhere: the notes of the memory bank. */ link?: NoteLink }) {
   const blocks: ReactNode[] = [];
   let key = 0;
   source.split(/```[^\n]*\n?/).forEach((part, index) => {
@@ -38,7 +42,7 @@ export const Markdown = memo(function Markdown({ source }: { source: string }) {
       list = null;
     };
     const flush = () => {
-      if (paragraph.length) blocks.push(<p key={key++}>{inline(paragraph.join(" "))}</p>);
+      if (paragraph.length) blocks.push(<p key={key++}>{inline(paragraph.join(" "), link)}</p>);
       paragraph = [];
     };
     for (const raw of part.split("\n")) {
@@ -50,13 +54,13 @@ export const Markdown = memo(function Markdown({ source }: { source: string }) {
         const tag = bullet[1] ? "ol" : "ul";
         if (list && (list as { tag: string }).tag !== tag) flushList();
         list ??= { tag, items: [] };
-        list.items.push(<li key={list.items.length}>{inline(bullet[2]!)}</li>);
+        list.items.push(<li key={list.items.length}>{inline(bullet[2]!, link)}</li>);
         continue;
       }
       flushList();
       if (heading) {
         flush();
-        blocks.push(<div key={key++} className="h">{inline(heading[1]!)}</div>);
+        blocks.push(<div key={key++} className="h">{inline(heading[1]!, link)}</div>);
       } else if (!line.trim()) flush();
       else paragraph.push(line.trim());
     }

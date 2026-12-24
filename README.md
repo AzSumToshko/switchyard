@@ -34,6 +34,9 @@ is no telemetry. The details are in [PRIVACY.md](PRIVACY.md).
   steps run in parallel where they can, each merged into the plan before the next builds on it.
 - **Reviews and checks.** Hand a finished task to another agent, or run build, review, fix
   as a loop. A project's check command runs before a task counts as done.
+- **A memory they share.** Claude, Codex and Cursor write down what the next agent should know
+  and are given it when it fits. You see the notes as a graph, a universe of linked stars or a list, and can change
+  them, as you can every instruction Switchyard gives agents.
 - **Usage at a glance.** Session and weekly limits for Claude, Codex and Cursor, a forecast
   of when a limit runs out, and tasks that wait for a reset instead of failing.
 - **Your phone, as the remote control.** Start tasks with any agent, model and option; read
@@ -129,6 +132,7 @@ switchyardd stop <id...|all>            stop tasks with everything they started 
 switchyardd open <id>                   bring up the app for a task, and print where it stands
 switchyardd agents                      agents and whether they are available
 switchyardd tasks                       recent tasks
+switchyardd memory search <words>       notes agents keep for each other (also list, show, add)
 switchyardd ui                          dashboard in the terminal
 switchyardd shutdown                    stop the daemon and its agents
 ```

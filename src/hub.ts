@@ -8,8 +8,7 @@ import { agentLaunch, unavailableReason as customUnavailable, type Health } from
 import { GitError, branchName, commit, diffOf, inspect, type CommitRequest, type RepoInfo } from "./gitops";
 import { catalog } from "./models";
 import { loadProjects, profileFor, saveProjects, type ProjectProfile } from "./projects";
-import { PICTURES_BRIEF } from "./report";
-import { TOOLBOX_BRIEF } from "./toolbox/brief";
+import { prompt } from "./prompts";
 import type { PolicyService } from "./policygate"; // policy
 import { captureScreen, capture, capturePage, imageDir, inside, keepImage, previewTarget, IMAGE_TYPES } from "./shots";
 import { writeJson } from "./store";
@@ -38,12 +37,14 @@ const LIMIT_ERROR = /you'?ve hit your [\w -]*limit|usage limit|rate[_ ]limit|lim
  * limits for any number of reasons ("Added rate limit middleware"), so only the notices themselves count.
  */
 const LIMIT_NOTICE = /you'?ve hit your [\w -]*limit|\b(?:usage|session|weekly|5-hour|five-hour) limit (?:reached|exceeded|hit)\b|\blimit reached\W{0,4}(?:resets?|try again)|\bquota (?:exceeded|exhausted)\b|\brate limit(?:ed)?\W{0,4}(?:try again|resets?) (?:in|at)\b/i;
-const RESUME_TEXT = "Continue where you left off. You were stopped by a usage limit, which has now reset; pick the work up from its current state and finish it.";
-const UNPAUSE_TEXT = "The user paused you and has now resumed you. Continue where you left off: pick the work up from its current state and finish it.";
 /** While an agent works, its task is written to disk at most this often, so a crash loses little. */
 const SAVE_EVERY_MS = 2000;
 const MAX_IMAGES = 24;
 const ONE_SHOT_TIMEOUT_MS = 120_000;
+/** The step in which a finished task saves what it learned gets this long; the task then ends without it. */
+const REMEMBER_MS = 3 * 60_000;
+/** Switchyard's own memory tools, as the agents' adapters name them in a permission request. */
+const MEMORY_TOOL = /^(?:(?:mcp|tool)[:\s]+)?(?:mcp__switchyard-tools__|switchyard-tools[./:\s]+)memory_\w+$/i;
 /** Kinds of work that get before/after screenshots when the project has a preview. */
 const VISUAL_KINDS = new Set(["ui", "frontend", "design"]);
 const FINISHED = new Set(["done", "failed", "cancelled", "interrupted"]);
@@ -85,10 +86,9 @@ interface Runtime {
   toldStuck?: boolean;
   /** Stops the agent that is being started for this task, so a stop does not wait for it to come up. */
   starting?: AbortController;
+  /** The work is done and reported; the agent is being asked what the memory should keep. */
+  remembering?: boolean;
 }
-
-/** The brief's part about other agents, as its own paragraph. */
-const coordSection = (text: string) => (text.trim() ? `${text.trim()}\n\n` : "");
 
 /** A request the caller got wrong; reported back as a 400 with the message. */
 export class RoutingError extends Error {}
@@ -112,6 +112,12 @@ export class Hub {
   onActivity: (task: Task, update: acp.SessionUpdate) => void = () => {};
   /** What a worker is told about the other agents in its project when it starts (src/coord.ts). Set by the daemon. */
   coordBrief: (task: Task) => string = () => "";
+  /** What a worker is told of the memory bank when it starts (src/memoryagent.ts). Set by the daemon. */
+  memoryBrief: (task: Task) => string = () => "";
+  /** What a task is asked before it ends, when it has something to save; "" when it has not. Set by the daemon. */
+  memoryWrapUp: (task: Task, since: { at: number; files: number; toolCalls: number }) => string = () => "";
+  /** Folders in which a helper job (a plan, a commit message) runs now. */
+  private helpers: string[] = [];
   /** Messages from other agents that came while a task was not working, told at the start of its next turn. Set by the daemon. */
   turnNote: (task: Task) => string = () => "";
   /** The address and the token a worker's MCP server uses: valid only for that task and what it delegates. Set by the daemon. */
@@ -386,24 +392,37 @@ export class Hub {
     return task;
   }
 
+  /** The first message an agent gets: the task, and everything it is told with it (src/prompts.ts). */
+  private brief(task: Task, profile: ProjectProfile | undefined, agents: string): string {
+    const reviewing = Boolean(task.reviewOf);
+    return prompt("brief", {
+      manager: task.manager,
+      cwd: task.cwd,
+      isolated: task.worktree ? prompt("isolated") : "",
+      project: profile?.notes.trim() ? `About this project (${profile.name}), from its owner:\n${profile.notes.trim()}` : "",
+      check: profile?.check && !reviewing ? `Your work will be checked with: ${profile.check}` : "",
+      extra: prompt("extra"),
+      pictures: reviewing ? "" : prompt("pictures"),
+      tools: prompt("tools"),
+      memory: this.memoryBrief(task),
+      agents,
+      task: task.prompt,
+    });
+  }
+
+  /** What an agent would be told if it were given `text` in this folder now. */
+  previewBrief(cwd: string, text: string): string {
+    const task = { id: "preview", manager: "you", cwd, prompt: text || "(your task)" } as Task;
+    return this.brief(task, this.profile(cwd), prompt("alone"));
+  }
+
   /** Starts a task's first turn. */
   private start(task: Task): void {
     task.runAt = undefined;
     task.scheduledReason = undefined;
     if (task.status === "scheduled") task.status = "queued";
     const profile = profileFor(task.projectRoot ?? task.worktree?.repo ?? task.cwd, this.projects);
-    const brief =
-      `You are a worker agent. The task below was delegated to you by ${task.manager} through Switchyard.\n` +
-      `Do the work in ${task.cwd}.${task.worktree ? " This folder is an isolated copy of the repository on its own branch; leave your changes in it, do not push, and do not switch branches." : ""} ` +
-      `When finished, end with a short report: what you did, files changed, anything left open.\n\n` +
-      (profile?.notes.trim() ? `About this project (${profile.name}), from its owner:\n${profile.notes.trim()}\n\n` : "") +
-      (profile?.check && !task.reviewOf ? `Your work will be checked with: ${profile.check}\n\n` : "") +
-      (task.reviewOf ? "" : `${PICTURES_BRIEF}\n\n`) +
-      // ---- toolbox (src/toolbox): the browser and tools every worker has ----
-      `${TOOLBOX_BRIEF}\n\n` +
-      // ---- end toolbox ----
-      (task.reviewOf ? "" : coordSection(this.coordBrief(task))) +
-      `Task:\n${task.prompt}`;
+    const brief = this.brief(task, profile, task.reviewOf ? "" : this.coordBrief(task));
     // A task that continues an existing session, or one resuming after a limit, gets the message as it is:
     // the agent already has its instructions from before.
     const resume = task.resumePrompt;
@@ -456,14 +475,14 @@ export class Hub {
       task.runAt = at;
       task.endedAt = undefined;
       task.error = undefined;
-      task.resumePrompt = RESUME_TEXT;
+      task.resumePrompt = prompt("limit-reset");
       task.scheduledReason = `Continues when ${label}'s limit has reset`;
       this.persist(task);
       this.changed(task);
       this.arm(task);
       return task;
     }
-    return this.send(id, RESUME_TEXT, "resume");
+    return this.send(id, prompt("limit-reset"), "resume");
   }
 
   /** Starts a scheduled task now instead of at its time. */
@@ -482,16 +501,14 @@ export class Hub {
     const check = task.check && task.check.status !== "running"
       ? `The project's check command (${task.check.command}) ${task.check.status} after its work.${task.check.status === "failed" ? `\nEnd of its output:\n${task.check.output?.slice(-1500) ?? ""}` : ""}`
       : "";
-    return [
-      `Review the work another agent (${this.config.agents[task.agent]?.label ?? task.agent}) has just done in this folder. Do not rewrite it and do not change any files: report what you find.`,
-      `The task it was given:\n${task.prompt}`,
-      `Its own report:\n${task.output || "(it wrote no report)"}`,
-      `Files it changed:\n${files}`,
+    return prompt("review", {
+      agent: this.config.agents[task.agent]?.label ?? task.agent,
+      task: task.prompt,
+      report: task.output || "(it wrote no report)",
+      files,
       check,
-      "Check that the work does what the task asked. Look for bugs, regressions, missed requirements and anything left unfinished, and run the project's tests or build if it has them.",
-      "Start your reply with exactly one of these lines: `VERDICT: READY` or `VERDICT: NEEDS CHANGES`. Then list your findings ordered by severity with file and line, then anything you could not verify. Only ask for changes that matter; do not hold the work back for taste.",
-      note?.trim() ? `Pay particular attention to: ${note.trim()}` : "",
-    ].filter(Boolean).join("\n\n");
+      note: note?.trim() ? `Pay particular attention to: ${note.trim()}` : "",
+    });
   }
 
   /** Sends a follow-up message into a finished task's session. */
@@ -629,7 +646,7 @@ export class Hub {
     // Paused while waiting for a slot: what it was about to be told is still to be said.
     const pending = task.resumePrompt;
     task.resumePrompt = undefined;
-    const text = pending ? (said ? `${pending}\n\n${said}` : pending) : said ?? UNPAUSE_TEXT;
+    const text = pending ? (said ? `${pending}\n\n${said}` : pending) : said ?? prompt("resumed");
     task.status = "queued";
     task.endedAt = undefined;
     this.persist(task);
@@ -971,13 +988,13 @@ export class Hub {
         if (task.check?.status === "failed") {
           if (loop.round >= loop.maxRounds) return end("exhausted", `The check still fails after ${loop.round} ${loop.round === 1 ? "round" : "rounds"} of fixes.`);
           builder.pipeline = { ...loop, round: loop.round + 1, state: "fixing", note: "Fixing a failed check." };
-          this.send(builder.id, `The project's check command failed after your work.\n\nCommand: ${task.check.command}\nEnd of its output:\n${task.check.output?.slice(-3000) ?? "(no output)"}\n\nFix the cause, then report what you changed.`, "check");
+          this.send(builder.id, prompt("fix-check", { command: task.check.command, output: task.check.output?.slice(-3000) || "(no output)" }), "check");
           return;
         }
         builder.pipeline = { ...loop, state: "reviewing", note: `${label(loop.reviewer)} is reviewing.` };
         const existing = loop.reviewId ? this.tasks.get(loop.reviewId) : undefined;
         if (existing?.sessionId && FINISHED.has(existing.status)) {
-          this.send(existing.id, `${label(builder.agent)} has addressed your findings. Its report:\n\n${builder.output || "(no report)"}\n\nReview the work again. Start with \`VERDICT: READY\` or \`VERDICT: NEEDS CHANGES\`, then your findings.`, "loop");
+          this.send(existing.id, prompt("review-again", { agent: label(builder.agent), report: builder.output || "(no report)" }), "loop");
         } else {
           const review = this.create({ reviewOf: builder.id, agent: loop.reviewer, kind: "review", manager: builder.manager, cwd: builder.cwd });
           builder.pipeline = { ...builder.pipeline, reviewId: review.id };
@@ -996,7 +1013,7 @@ export class Hub {
       if (loop.round >= loop.maxRounds) return end("exhausted", `${label(task.agent)} still asks for changes after ${loop.round} ${loop.round === 1 ? "round" : "rounds"}.`);
       if (builder.worktree && builder.worktree.state !== "active") return end("stopped", "The builder's isolated copy was closed, so it cannot continue.");
       builder.pipeline = { ...loop, round: loop.round + 1, state: "fixing", note: `${label(builder.agent)} is addressing the review.` };
-      this.send(builder.id, `${label(task.agent)} reviewed your work on this task. Address its findings, then report what you changed and anything you disagree with.\n\nReview:\n${task.output}`, "review");
+      this.send(builder.id, prompt("fix-review", { agent: label(task.agent), review: task.output }), "review");
     } catch (err) {
       const builder = task.pipeline ? task : task.reviewOf ? this.tasks.get(task.reviewOf) : undefined;
       if (builder?.pipeline) {
@@ -1048,12 +1065,14 @@ export class Hub {
    * writing a commit message; it is not listed as a task and the agent is closed afterwards.
    * `signal` stops it early (the user no longer wants the answer): the agent is closed and the call fails.
    */
-  async oneShot(agentId: string, cwd: string, prompt: string, options: { timeoutMs?: number; thorough?: boolean; signal?: AbortSignal } = {}): Promise<string> {
+  async oneShot(agentId: string, cwd: string, question: string, options: { timeoutMs?: number; thorough?: boolean; signal?: AbortSignal } = {}): Promise<string> {
     const agent = this.config.agents[agentId];
     if (!agent) throw new RoutingError(`Unknown agent "${agentId}".`);
     const launch = agentLaunch(this.config, agentId, agent);
     if ("error" in launch) throw new RoutingError(launch.error);
     let text = "";
+    this.helpers.push(cwd);
+    const over = () => this.helpers.splice(this.helpers.indexOf(cwd), 1);
     const worker = await Worker.start({
       launch, cwd, mcpServers: [], signal: options.signal,
       // A quick helper job needs no deep reasoning; a thorough one (planning) keeps the agent's usual effort.
@@ -1067,12 +1086,15 @@ export class Hub {
         onInfo: () => {},
         onExit: () => {},
       },
+    }).catch((err) => {
+      over();
+      throw err;
     });
     let stopped: (() => void) | undefined;
     try {
       let timer: ReturnType<typeof setTimeout>;
       await Promise.race([
-        worker.prompt(prompt),
+        worker.prompt(question),
         new Promise((_, reject) => (timer = setTimeout(() => reject(new Error("The agent took too long to answer.")), options.timeoutMs ?? ONE_SHOT_TIMEOUT_MS))),
         new Promise((_, reject) => {
           stopped = () => reject(new Error("Stopped."));
@@ -1083,8 +1105,15 @@ export class Hub {
       return text.trim();
     } finally {
       if (stopped) options.signal?.removeEventListener("abort", stopped);
+      over();
       worker.close();
     }
+  }
+
+  /** True while Switchyard starts an agent of its own in this folder: a session that appears there is not the user's. */
+  startingIn(cwd: string): boolean {
+    const same = (folder: string) => relative(folder, cwd) === "";
+    return this.helpers.some(same) || [...this.runtime].some(([id, rt]) => rt.starting && same(this.tasks.get(id)?.cwd ?? ""));
   }
 
   /** Where a task's work lives now: its project once an isolated copy was applied, else its folder. */
@@ -1114,12 +1143,8 @@ export class Hub {
     if (!info.files.length) throw new RoutingError("None of this task's files differ from the last commit.");
     void paths;
     const diff = await diffOf(info.root, info.files);
-    const prompt =
-      "Write a git commit message for the change below. Do not use any tools and do not read any files: everything you need is here.\n" +
-      "Rules: imperative mood, capitalised subject of at most 50 characters with no full stop; add a body only if it says something the subject cannot, wrapped at 72 characters. Reply with the commit message only, no quotes and no commentary.\n\n" +
-      `What the change was for:\n${task.prompt.slice(0, 1500)}\n\n` +
-      `Files: ${info.files.join(", ")}\n\nDiff:\n${diff.slice(0, 24_000) || "(new files only; see the file list)"}`;
-    const message = (await this.oneShot(this.config.utility_agent, cwd, prompt)).replace(/^```\w*\n?|\n?```$/g, "").trim();
+    const text = prompt("commit-message", { task: task.prompt.slice(0, 1500), files: info.files.join(", "), diff: diff.slice(0, 24_000) || "(new files only; see the file list)" });
+    const message = (await this.oneShot(this.config.utility_agent, cwd, text)).replace(/^```\w*\n?|\n?```$/g, "").trim();
     return message || task.title;
   }
 
@@ -1213,6 +1238,7 @@ export class Hub {
       task.turns++;
       task.output = "";
       task.check = undefined;
+      const began = { at: Date.now(), files: task.filesChanged.length, toolCalls: task.toolCalls };
       this.persist(task);
       this.changed(task);
 
@@ -1314,6 +1340,11 @@ export class Hub {
           if (task.turns === 1 && task.check.status !== "running") task.firstCheck = task.check.status;
           this.log(task, { type: task.check.status === "passed" ? "info" : "error", text: `Check ${task.check.status}: ${profile.check}` });
         }
+        // Work that goes back to the agent for a fix is not over yet; what it learned is asked when it is.
+        const again = Boolean(task.pipeline) && task.check?.status === "failed";
+        const limited = task.output.length < 600 && LIMIT_NOTICE.test(task.output);
+        const ask = again || limited || rt.cancelRequested || rt.pauseRequested || rt.redirect || rt.turn !== turn ? "" : this.memoryWrapUp(task, began);
+        if (ask) await this.remember(task, rt, ask);
         task.phase = undefined;
         if (rt.pauseRequested) return this.parkPaused(task, rt);
         if (rt.redirect) return this.redirectTurn(task, rt);
@@ -1340,6 +1371,34 @@ export class Hub {
         clearTimeout(rt.idleTimer);
         rt.idleTimer = setTimeout(() => rt.worker?.close(), this.config.idle_minutes * 60_000);
       }
+    }
+  }
+
+  /**
+   * Asks the agent, its work done and reported, what the memory should keep. The report stays what
+   * it was, and nothing that goes wrong here makes the task fail: it ends as it would have.
+   */
+  private async remember(task: Task, rt: Runtime, ask: string): Promise<void> {
+    // An agent that ends on a tool call has written its answer earlier; what it says now is not it.
+    task.output = task.output.trim() || task.log.findLast((e) => e.type === "text")?.text.trim() || "";
+    task.phase = "remembering";
+    rt.remembering = true;
+    this.log(task, { type: "info", text: "Asked what the memory should keep of this task" });
+    this.persist(task);
+    this.changed(task);
+    let hard: ReturnType<typeof setTimeout> | undefined;
+    const soft = setTimeout(() => {
+      void rt.worker?.cancel();
+      hard = setTimeout(() => rt.worker?.close(), HARD_CANCEL_MS);
+    }, REMEMBER_MS);
+    try {
+      await rt.worker!.prompt(ask);
+    } catch (err) {
+      this.log(task, { type: "info", text: `The memory step ended early: ${(err as Error).message}` });
+    } finally {
+      clearTimeout(soft);
+      clearTimeout(hard);
+      rt.remembering = false;
     }
   }
 
@@ -1371,7 +1430,7 @@ export class Hub {
     this.changed(task);
     // After this turn has given its slot back.
     setTimeout(() => {
-      if (task.status === "queued") void this.runTurn(task, `The user interrupted you with this message. Follow it; it takes precedence over what you were doing.\n\n${message}`, message);
+      if (task.status === "queued") void this.runTurn(task, prompt("interrupted", { message }), message);
     }, 0);
   }
 
@@ -1440,7 +1499,7 @@ export class Hub {
           // Only the task's current worker may fail it; an old one closing is routine, and so is
           // one closed on purpose whose process ends a moment later, when a new turn may already be starting.
           // (During startup rt.worker is not set yet; Worker.start rejects and runTurn reports that.)
-          if (rt.worker !== worker || worker?.closedOnPurpose || FINISHED.has(task.status) || rt.finishing || rt.pauseRequested || rt.redirect) return;
+          if (rt.worker !== worker || worker?.closedOnPurpose || FINISHED.has(task.status) || rt.finishing || rt.pauseRequested || rt.redirect || rt.remembering) return;
           const detail = worker?.stderrTail();
           task.error = `The agent process exited unexpectedly (code ${code})${detail ? `: ${detail}` : ""}`;
           this.log(task, { type: "error", text: task.error });
@@ -1472,9 +1531,11 @@ export class Hub {
 
   private onUpdate(task: Task, update: acp.SessionUpdate): void {
     const u = update as any;
+    const remembering = this.runtime.get(task.id)?.remembering === true;
     switch (u.sessionUpdate) {
       case "agent_message_chunk":
-        if (u.content?.type === "text") {
+        if (u.content?.type === "text" && remembering) this.appendText(task, "thought", u.content.text);
+        else if (u.content?.type === "text") {
           if (task.output.length < MAX_OUTPUT_CHARS) task.output += u.content.text;
           this.appendText(task, "text", u.content.text);
         }
@@ -1484,7 +1545,7 @@ export class Hub {
         break;
       case "tool_call":
         task.toolCalls++;
-        task.output = ""; // text before a tool call is commentary, not the answer
+        if (!remembering) task.output = ""; // text before a tool call is commentary, not the answer
         this.collectChanges(task, u);
         this.log(task, { type: "tool", text: u.title ?? u.kind ?? "tool", toolId: u.toolCallId, status: u.status ?? "pending", detail: commandOf(u.rawInput), ...stepFacts(u) });
         break;
@@ -1559,7 +1620,11 @@ export class Hub {
       return { outcome: refuse ? { outcome: "selected", optionId: refuse.optionId } : { outcome: "cancelled" } };
     }
     // ---- end policy ----
-    if (rule?.value !== "ask" && this.allowsUnasked(task)) {
+    // Notes in the memory are what every agent may keep without asking, unless the tool permissions
+    // say otherwise; while it saves what it learned, a finished task does nothing else.
+    const memory = rule?.capability ? rule.capability.startsWith("mcp:switchyard-tools:memory_") : MEMORY_TOOL.test(title.trim()) && !commandOf(request.toolCall.rawInput);
+    if (rtNow?.remembering && !memory) return { outcome: { outcome: "cancelled" } };
+    if (rule?.value !== "ask" && (memory || this.allowsUnasked(task))) {
       const allow = pick(["allow_once"]) ?? pick(["allow_always"]) ?? request.options[0]!;
       this.log(task, { type: "info", text: `auto-approved: ${title}` });
       this.policy?.decided(task, title, rule?.capability, "Approved automatically", "allow_once");

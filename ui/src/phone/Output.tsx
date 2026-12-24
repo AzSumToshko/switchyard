@@ -111,7 +111,7 @@ export function OutputSheet({ open }: { open: Open & { kind: "output" } }) {
           if (entry.type === "thought") return <div key={key} className="msg thought">{entry.text}</div>;
           return <div key={key} className={"msg " + entry.type + (entry.type === "info" ? " whole" : "")}>{entry.text}{entry.long ? <div className="m">Cut short here. The whole message is on the computer.</div> : null}</div>;
         })}</div>
-        {active ? <div className="m livenote" role="status"><span className="dot working" />{talk.status === "needs_approval" ? "Waiting for your answer" : talk.status === "paused" ? "Paused" : talk.status === "queued" ? "Waiting for a free slot" : talk.phase === "checking" ? "Running the project's check" : "Working. New lines appear here."}</div> : null}
+        {active ? <div className="m livenote" role="status"><span className="dot working" />{talk.status === "needs_approval" ? "Waiting for your answer" : talk.status === "paused" ? "Paused" : talk.status === "queued" ? "Waiting for a free slot" : talk.phase === "checking" ? "Running the project's check" : talk.phase === "remembering" ? "Saving what it learned" : "Working. New lines appear here."}</div> : null}
         <div ref={end} className="end" />
       </> : null}
     </Sheet>

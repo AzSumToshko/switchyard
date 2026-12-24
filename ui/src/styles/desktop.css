@@ -14,7 +14,8 @@
  *   Controls  32 high (24 compact), 6 radius; rows 40; icons 16 with an 8 gap.
  *   Shape     Radius 4 for chips, 6 for controls, 8 for containers, 12 for dialogs.
  *   Colour    Neutral surfaces and ink-coloured actions. Colour means state
- *             (ok, warning, error) or tells the agents apart; nothing else.
+ *             (ok, warning, error) or tells the agents apart; nothing else. The one
+ *             exception is the types of notes in the memory (memory.css), which have shapes too.
  *   Depth     Borders separate regions. Shadows are only for things that float.
  */
 :root {

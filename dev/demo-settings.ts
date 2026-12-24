@@ -76,6 +76,7 @@ export function demoConfig(): Config {
     notifications: readNotifications({ quiet_from: "23:00", quiet_to: "07:30", topics: { finished: "phone", outside: "desktop", updates: "desktop" } }), tasks: readTasks({ review: true }), reports: readReports({}),
     agents: { claude: agent("Claude", ["frontend", "review"]), codex: agent("Codex", ["backend", "tests"]), ...Object.fromEntries(models.filter((m) => m.enabled).map((m) => [m.id, agent(m.label, m.kinds, { custom: m.id })])) },
     voice: demoVoiceSettings(),
+    memory: { enabled: true, brief_chars: 6000, wrap_up: true, outside: true, journal: true },
     updates: { auto: true, check_hours: 6, tools: {} },
     custom_models: Object.fromEntries(models.map(({ id, harnessUsed: _used, key: _key, health: _health, unavailableReason: _reason, ...model }) => [id, model])),
   };

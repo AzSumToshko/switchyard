@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { connect } from "../client";
+import { prompt } from "../prompts";
 import { TOOLS } from "./tools";
 
 /**
@@ -24,11 +25,7 @@ export function sessionName(env: Record<string, string | undefined> = process.en
 export async function runToolsMcp(only?: string): Promise<void> {
   const client = await connect();
   const server = new McpServer({ name: "switchyard-tools", version: "0.1.0" }, {
-    instructions:
-      "Switchyard's tools for agents. browser_*: a browser that is yours alone (own tabs, cookies and storage), with compact page snapshots, clicking and typing by visible text, and screenshots returned inline and saved in your own folder. " +
-      "Start with browser_check (open a page and get its screenshot, console errors and failed requests in one call) or browser_open. After an action you are told what changed, so you do not need a new snapshot each time. " +
-      "When a page needs the user (a login, a captcha, a payment) use browser_handoff; browser_attach works in the user's own signed-in browser. " +
-      "serve_start runs a dev server on a free port and waits until it answers. http_request, screen_capture, clipboard, open_for_user, notify_user and ask_user cover the rest.",
+    instructions: prompt("server-tools"),
   });
   const session = sessionName();
   let roots: string[] | undefined;

@@ -44,6 +44,7 @@ function parse(args: string[]): { words: string[]; flags: Map<string, string | t
 // ---- policy: "tools call" takes the tool's arguments in --json, and the session to act as ----
 if (command === "tools" && argv[0] === "call") for (const name of ["json", "as"]) VALUED.add(name);
 if (command === "tools" && argv[0] === "list") VALUED.add("as");
+if (command === "memory") for (const name of ["type", "tag", "text", "summary", "as"]) VALUED.add(name);
 const { words, flags } = parse(argv);
 const flag = (name: string): string | undefined => {
   const value = flags.get(name);
@@ -102,6 +103,13 @@ Tools for agents (a browser of their own, dev servers, requests, questions to yo
   switchyard go-on                  Let them go on (the app's alone, so an agent cannot release itself; works only when run from source)
   switchyard tools mcp              Run the tools server (started by agents, not by hand)  [--only browser|toolbox]
 
+Memory (notes agents and you keep for the agents after them; the Memory page shows them all)
+  switchyard memory list            The notes for the project in this folder  [--type <type>] [--tag <tag>]
+  switchyard memory search <words>  Find notes
+  switchyard memory show <id...>    Print notes in full
+  switchyard memory add "<title>"   Write one  --text "<note>" (or standard input)  [--type <type>] [--tag <tag,tag>] [--global]
+  switchyard memory path            The folder they are kept in
+
 Agents working on the same project
   switchyard coord status           Whether Switchyard's hooks are in Claude Code's, Codex's and Cursor's settings
   switchyard coord install          Add them (only Switchyard's entries; a dated copy of each file is kept)
@@ -142,6 +150,14 @@ async function run(body: () => Promise<number | void>): Promise<void> {
   } catch (err) {
     fail((err as Error).message);
   }
+}
+
+/** Who uses a tool from this command line. An agent that runs the command counts as itself: what is off for it is off here too. */
+function caller(): { agent?: string; as: { id: string; client: string; cwd: string; roots: string[] } } {
+  const env = process.env;
+  const agent = flag("agent") ?? env.SWITCHYARD_AGENT ?? (env.CLAUDECODE || env.CLAUDE_CODE_SESSION_ID ? "claude" : env.CODEX_SESSION_ID || env.CODEX_THREAD_ID ? "codex" : env.CURSOR_AGENT || env.CURSOR_SESSION_ID ? "cursor" : undefined);
+  const id = flag("as") ?? env.SWITCHYARD_SESSION ?? env.CLAUDE_CODE_SESSION_ID ?? env.CODEX_SESSION_ID ?? "command-line";
+  return { agent, as: { id, client: agent ?? "command line", cwd: process.cwd(), roots: [process.cwd()] } };
 }
 
 const out = (value: unknown, text: () => string) => console.log(json ? JSON.stringify(value, null, 2) : text());
@@ -219,9 +235,7 @@ switch (command) {
     if (sub === "call" || sub === "list") {
       await run(async () => {
         const client = await daemon();
-        const env = process.env;
-        // An agent that runs this command counts as itself: what is off for it is off here too.
-        const agent = flag("agent") ?? env.SWITCHYARD_AGENT ?? (env.CLAUDECODE || env.CLAUDE_CODE_SESSION_ID ? "claude" : env.CODEX_SESSION_ID || env.CODEX_THREAD_ID ? "codex" : env.CURSOR_AGENT || env.CURSOR_SESSION_ID ? "cursor" : undefined);
+        const { agent, as } = caller();
         if (sub === "list") {
           const [{ groups }, { values }] = await Promise.all([client.policyCatalog(), client.policyEffective(agent ?? "", process.cwd())]);
           out({ agent: agent ?? null, folder: process.cwd(), groups: groups.map((group) => ({ ...group, entries: group.entries.map((entry) => ({ ...entry, value: values[entry.id]?.value ?? null })) })) }, () =>
@@ -239,9 +253,8 @@ switch (command) {
           usage(`switchyard tools call ${tool} --json '{"name":"value"}'. What was given is not JSON: ${(err as Error).message}`);
         }
         if (!args || typeof args !== "object" || Array.isArray(args)) usage("the tool's arguments are a JSON object, e.g. --json '{\"url\":\"http://localhost:3000\"}'");
-        const id = flag("as") ?? env.SWITCHYARD_SESSION ?? env.CLAUDE_CODE_SESSION_ID ?? env.CODEX_SESSION_ID ?? "command-line";
         // The tool waits for its own time; this only ends a call nothing answers any more.
-        const result = await client.tool(tool, args, { id, client: agent ?? "command line", cwd: process.cwd(), roots: [process.cwd()] }, 20 * 60_000);
+        const result = await client.tool(tool, args, as, 20 * 60_000);
         (result.isError ? console.error : console.log)(result.text);
         for (const image of result.images ?? []) if (!result.text.includes(image.path)) console.log(`Picture: ${image.path}`);
         return result.isError ? EXIT.failed : EXIT.ok;
@@ -569,6 +582,38 @@ switch (command) {
     ].filter(Boolean).join("\n\n");
     await (await connect()).draft(`\n\n${context}`.trimEnd(), cwd);
     console.log("Sent to Switchyard. Finish the task in the app.");
+    break;
+  }
+  case "memory": {
+    // The memory tools from the command line, for sessions without the tool server. They see what an
+    // agent working in this folder sees: the project's notes and those that hold everywhere.
+    const [sub = "list", ...rest] = words;
+    const line = "switchyard memory list | search <words> | show <id...> | add \"<title>\" --text \"<note>\" | path";
+    await run(async () => {
+      if (sub === "path") {
+        const { VAULT } = await import("./memory");
+        return out({ path: VAULT }, () => VAULT);
+      }
+      const filter = { type: flag("type"), tag: flag("tag") };
+      let tool: string;
+      let args: Record<string, unknown>;
+      if (sub === "list") [tool, args] = ["memory_search", { ...filter, limit: 60 }];
+      else if (sub === "search") {
+        if (!rest.length) usage("switchyard memory search <words> [--type <type>] [--tag <tag>]");
+        [tool, args] = ["memory_search", { query: rest.join(" "), ...filter }];
+      } else if (sub === "show") {
+        if (!rest.length) usage("switchyard memory show <id...>");
+        [tool, args] = ["memory_read", { ids: rest.map((id) => id.replace(/^\[\[|\]\]$/g, "")) }];
+      } else if (sub === "add") {
+        const title = rest.join(" ");
+        const body = flag("text") ?? (process.stdin.isTTY ? "" : await new Response(Bun.stdin.stream()).text());
+        if (!title || !body.trim()) usage('switchyard memory add "<title>" --text "<note>" [--type <type>] [--tag <tag,tag>] [--summary "<text>"] [--global]  (without --text the note is read from standard input)');
+        [tool, args] = ["memory_save", { title, body, type: filter.type, summary: flag("summary"), tags: filter.tag?.split(",").map((tag) => tag.trim()).filter(Boolean), scope: flags.has("global") ? "global" : undefined, force: flags.has("force") || undefined }];
+      } else usage(line);
+      const result = await (await daemon()).tool(tool, args, caller().as);
+      if (result.isError) fail(result.text);
+      out({ text: result.text }, () => result.text);
+    });
     break;
   }
   case "coord": {

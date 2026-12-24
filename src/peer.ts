@@ -131,6 +131,9 @@ export function ownerOnly(method: string, path: string): boolean {
   // Putting the tools server into the agent programs' own settings or taking it out, and answering
   // an agent's question as the user. Calling the tools (/tools/call/*) is what agents do.
   if (["/tools/setup/install", "/tools/setup/remove", "/tools/asks/answer"].includes(path)) return true;
+  // The memory's notes as the user changes them (agents have the memory tools, which keep to their
+  // project and leave alone what the user pinned), and the instructions every agent is given.
+  if (/^\/(memory|prompts)\//.test(path)) return true;
   // Applying or committing an agent's work is the review the person does; an agent must not do it for itself.
   return /^\/tasks\/[^/]+\/(permission|permissions|apply|commit)$/.test(path);
 }

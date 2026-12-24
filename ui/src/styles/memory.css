@@ -1,0 +1,296 @@
+/*
+ * The Memory page and Settings, Agent instructions.
+ *
+ * The types of notes have colours of their own, the one place besides states and agents where
+ * colour means something. Each type has a shape as well (memory/types.tsx), so nothing is told
+ * by colour alone. The two sets are checked for colour-blind readers against their background.
+ */
+:root {
+  --note-preference: #257de0;
+  --note-decision: #f47230;
+  --note-gotcha: #00b894;
+  --note-howto: #f2a600;
+  --note-knowledge: #ee7fac;
+  --note-reference: #6a4ce2;
+  --note-journal: #8b8b96;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --note-preference: #338ced;
+    --note-decision: #e76624;
+    --note-gotcha: #00a888;
+    --note-howto: #d28e05;
+    --note-knowledge: #e24d8b;
+    --note-reference: #9887ef;
+    --note-journal: #7d7d88;
+  }
+}
+:root[data-appearance="light"] {
+  --note-preference: #257de0;
+  --note-decision: #f47230;
+  --note-gotcha: #00b894;
+  --note-howto: #f2a600;
+  --note-knowledge: #ee7fac;
+  --note-reference: #6a4ce2;
+  --note-journal: #8b8b96;
+}
+:root[data-appearance="dark"] {
+  --note-preference: #338ced;
+  --note-decision: #e76624;
+  --note-gotcha: #00a888;
+  --note-howto: #d28e05;
+  --note-knowledge: #e24d8b;
+  --note-reference: #9887ef;
+  --note-journal: #7d7d88;
+}
+.mem-mark { flex: none; display: block; }
+.mem-mark.is-preference { fill: var(--note-preference); }
+.mem-mark.is-decision { fill: var(--note-decision); }
+.mem-mark.is-gotcha { fill: var(--note-gotcha); }
+.mem-mark.is-howto { fill: var(--note-howto); }
+.mem-mark.is-knowledge { fill: var(--note-knowledge); }
+.mem-mark.is-reference { fill: var(--note-reference); }
+.mem-mark.is-journal { fill: var(--note-journal); }
+
+/* ---------- the page ---------- */
+.mem-page { flex: 1; min-height: 0; position: relative; display: flex; flex-direction: column; background: var(--surface); overflow: hidden; }
+.mem-layout { flex: 1; min-height: 0; display: flex; position: relative; }
+.mem-main { flex: 1; min-width: 0; display: flex; flex-direction: column; min-height: 0; }
+.mem-main > .empty { margin: auto; }
+.mem-note { padding: 12px var(--gutter-page) 0; }
+.mem-around { display: flex; align-items: center; gap: 4px; min-width: 0; height: 28px; padding: 0 2px 0 12px; border: 1px solid var(--line-strong); border-radius: var(--r-control); font-size: 12px; color: var(--text-2); }
+.mem-around .icon-button { height: 24px; width: 24px; }
+
+/* Space is dark in every theme, and so is all that floats in it. The tokens are set anew here, so
+   buttons, fields and the note itself need no second set of rules. */
+.mem-page.is-space {
+  --canvas: #05060b;
+  --surface: #0f121b;
+  --surface-2: #171b27;
+  --surface-3: rgba(150, 170, 220, 0.14);
+  --line: rgba(150, 170, 220, 0.13);
+  --line-strong: rgba(150, 170, 220, 0.24);
+  --control: rgba(160, 178, 224, 0.4);
+  --track: rgba(150, 170, 220, 0.2);
+  --text: #eef1fa;
+  --text-2: #b6bed3;
+  --text-3: #8c95ae;
+  --ink: #eef1fa;
+  --ink-hover: #ffffff;
+  --on-ink: #0b0d14;
+  --ok: #4cb873;
+  --warn: #dcab4c;
+  --warn-bg: #241e10;
+  --warn-line: #4f4120;
+  --bad: #ea6b74;
+  --bad-bg: #2a171b;
+  --focus: #82a9ff;
+  --a-claude: #e08a66;
+  --a-codex: #6b9bff;
+  --a-cursor: #b193f5;
+  --shadow: 0 16px 48px rgba(0, 0, 0, 0.5), 0 2px 8px rgba(0, 0, 0, 0.4);
+  --glass: rgba(11, 14, 23, 0.78);
+  --note-preference: #338ced;
+  --note-decision: #e76624;
+  --note-gotcha: #00a888;
+  --note-howto: #d28e05;
+  --note-knowledge: #e24d8b;
+  --note-reference: #9887ef;
+  --note-journal: #8f98b0;
+  color-scheme: dark;
+  color: var(--text);
+  background: #05060b;
+}
+.mem-page.is-space select { background-image: var(--arrow-on-dark); }
+.is-space .mem-head { border-bottom-color: transparent; background: linear-gradient(rgba(5, 6, 11, 0.72), transparent); position: relative; z-index: 3; }
+.is-space .mem-head > button:not(.primary, .icon-button) { background: var(--glass); }
+.is-space .banner { position: relative; z-index: 3; }
+/* Between what floats, the stars take the pointer. */
+.is-space .mem-layout { gap: 12px; padding: 0 12px 12px; pointer-events: none; z-index: 2; }
+.is-space .mem-layout > .mem-rail, .is-space .mem-layout > .mem-panel, .is-space .mem-main > .empty, .is-space .mem-note { pointer-events: auto; }
+.is-space .mem-rail, .is-space .mem-panel, .is-space .mem-main > .empty, .is-space .mem-tools, .is-space .mem-card { background: var(--glass); border: 1px solid var(--line-strong); border-radius: var(--r-dialog); backdrop-filter: blur(16px) saturate(1.2); box-shadow: var(--shadow); }
+.is-space .mem-main > .empty { flex: none; height: auto; padding: 24px; }
+.is-space .mem-main > .empty.state-loading { background: none; border: none; box-shadow: none; backdrop-filter: none; }
+
+/* ---------- the column beside the notes ---------- */
+.mem-rail { width: 248px; flex: none; min-height: 0; display: flex; flex-direction: column; border-right: 1px solid var(--line); }
+.is-space .mem-rail { align-self: flex-start; max-height: 100%; }
+.mem-search { position: relative; display: flex; align-items: center; margin: 12px 12px 4px; flex: none; }
+.mem-search > .icon { position: absolute; left: 8px; color: var(--text-3); pointer-events: none; }
+.mem-search input { padding-left: 28px; }
+.mem-search input::-webkit-search-cancel-button { cursor: pointer; }
+.mem-search .num { position: absolute; right: 28px; font-size: 12px; pointer-events: none; }
+.mem-search kbd { position: absolute; right: 8px; pointer-events: none; border-color: transparent; }
+.mem-search input:focus ~ kbd { display: none; }
+.mem-rail-body { flex: 1; min-height: 0; overflow-y: auto; padding: 8px 12px 12px; display: flex; flex-direction: column; gap: 16px; }
+.mem-rail-body > * { flex: none; }
+.mem-rail h2 { display: flex; align-items: center; justify-content: space-between; height: 24px; padding: 0 8px; font: 600 12px/16px var(--sans); color: var(--text-3); }
+.mem-rail h2 .small { height: 20px; margin-right: -8px; font-weight: 400; }
+.mem-pickrow { width: 100%; height: 28px; padding: 0 8px; border: none; background: transparent; color: var(--text-2); justify-content: flex-start; }
+.mem-pickrow .count { margin-left: auto; }
+.mem-pickrow:hover:not(:disabled) { background: var(--surface-3); color: var(--text); }
+.mem-pickrow.on, .mem-pickrow.on:hover:not(:disabled) { background: color-mix(in srgb, var(--focus) 18%, transparent); color: var(--text); font-weight: 600; }
+.mem-galaxy { width: 14px; height: 14px; flex: none; position: relative; }
+.mem-galaxy::before { content: ""; position: absolute; inset: 0; border-radius: 50%; transform: rotate(-24deg) scaleY(0.46); background: radial-gradient(circle, var(--text) 12%, color-mix(in srgb, var(--focus) 80%, transparent) 34%, transparent 72%); }
+.mem-galaxy.is-round::before { transform: none; inset: 2px; background: radial-gradient(circle, var(--text) 18%, color-mix(in srgb, var(--warn) 70%, transparent) 40%, transparent 72%); }
+.mem-type { position: relative; }
+.mem-type.is-off .mem-pickrow { color: var(--text-3); }
+.mem-type.is-off .mem-mark { opacity: 0.3; }
+.mem-type.is-off .truncate { text-decoration: line-through; text-decoration-color: var(--line-strong); }
+.mem-only { position: absolute; right: 2px; top: 2px; opacity: 0; }
+.mem-type:hover .mem-only, .mem-only:focus-visible { opacity: 1; }
+.mem-type:hover .count, .mem-type:has(.mem-only:focus-visible) .count { visibility: hidden; }
+.mem-tagset { display: flex; flex-wrap: wrap; gap: 4px; padding: 4px 8px 0; }
+.mem-tagset button { background: transparent; border-color: var(--line-strong); color: var(--text-2); padding: 0 6px; height: 22px; }
+.mem-tagset button.on { background: var(--ink); border-color: var(--ink); color: var(--on-ink); }
+.mem-show { display: flex; align-items: center; gap: 8px; }
+.mem-show select { flex: 1; height: 28px; background-color: transparent; }
+.mem-show option { background: var(--surface); }
+.mem-none { padding: 8px; color: var(--text-3); font-size: 12px; line-height: 16px; }
+.mem-results { display: flex; flex-direction: column; gap: 2px; margin: 0 -4px; }
+.mem-result { width: 100%; height: auto; padding: 8px; border: none; background: transparent; align-items: flex-start; justify-content: flex-start; text-align: left; white-space: normal; }
+.mem-result .mem-mark { margin-top: 4px; }
+.mem-result.is-at, .mem-result:hover:not(:disabled) { background: var(--surface-3); }
+.mem-result.on { background: color-mix(in srgb, var(--focus) 18%, transparent); }
+.mem-result-text { min-width: 0; font-size: 12px; line-height: 16px; color: var(--text-2); }
+.mem-result-text > * { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
+.mem-result-text b { font: 600 13px/20px var(--sans); color: var(--text); }
+
+/* ---------- the universe ---------- */
+.mem-space { position: absolute; inset: 0; overflow: hidden; animation: mem-dawn 0.9s ease-out; }
+@keyframes mem-dawn { from { opacity: 0; } }
+.mem-space canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; cursor: grab; }
+.mem-space canvas:active { cursor: grabbing; }
+.mem-space canvas.on-star { cursor: pointer; }
+.mem-space canvas:focus-visible { outline: none; }
+/* The canvas fills the page, so its outline would lie under everything: the ring on the star says where the focus is, and this line that it is here. */
+.mem-space canvas:focus-visible ~ .mem-over { box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--focus) 60%, transparent); }
+.mem-over { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
+.mem-over > * { position: absolute; left: 0; top: 0; }
+.mem-name { position: absolute; left: 0; top: 0; display: flex; align-items: center; gap: 6px; height: 20px; padding: 0 4px; font-size: 12px; line-height: 16px; white-space: nowrap; color: #d5dcee; text-shadow: 0 0 4px #05060b, 0 0 8px #05060b, 0 1px 2px #05060b; opacity: 0; transition: opacity 0.22s; will-change: transform; }
+.mem-name svg { width: 8px; height: 8px; flex: none; }
+.mem-name.on { opacity: 0.92; }
+.mem-name.on.is-far { opacity: 0.3; }
+.mem-name.is-lead { font-weight: 600; color: #ffffff; opacity: 1; z-index: 1; border-radius: var(--r-chip); background: rgba(5, 6, 11, 0.6); }
+.mem-name.is-lead:not(.on) { opacity: 0; }
+.mem-name.is-ghost { font-style: italic; color: #8c95ae; }
+.mem-sign { height: auto; padding: 4px 12px; border: 1px solid transparent; border-radius: var(--r-box); background: transparent; flex-direction: column; gap: 0; color: #e8edfb; text-shadow: 0 0 6px #05060b, 0 0 14px #05060b; opacity: 0; visibility: hidden; transition: opacity 0.25s, visibility 0.25s, background 0.1s; }
+.mem-sign.on { opacity: 1; visibility: visible; pointer-events: auto; }
+.mem-sign:hover:not(:disabled) { background: var(--glass); border-color: var(--line-strong); }
+.mem-sign b { font: 600 14px/20px var(--display); letter-spacing: 0.01em; }
+.mem-sign span { font-size: 11px; line-height: 16px; color: #a3adc6; }
+.mem-ring { border: 1.5px solid rgba(238, 241, 250, 0.9); border-radius: 50%; opacity: 0; box-shadow: 0 0 16px rgba(130, 169, 255, 0.45), inset 0 0 10px rgba(130, 169, 255, 0.25); }
+.mem-ring.on { opacity: 1; }
+.mem-ring.is-soft { border-color: rgba(238, 241, 250, 0.55); box-shadow: none; }
+.mem-ring.is-soft.on { opacity: 1; }
+/* Unseen until the first picture has put it beside its star. */
+.mem-card { opacity: 0; width: max-content; max-width: 296px; padding: 12px; font-size: 12px; line-height: 16px; display: flex; flex-direction: column; gap: 4px; }
+.mem-card b { font: 600 13px/20px var(--sans); }
+.mem-card p { color: var(--text-2); }
+.mem-card-kind { display: flex; align-items: center; gap: 6px; color: var(--text-2); }
+.mem-card-kind .faint { margin-left: auto; padding-left: 12px; }
+.mem-tools { position: absolute; bottom: 12px; left: var(--middle, 50%); transform: translateX(-50%); display: flex; gap: 2px; padding: 4px; z-index: 2; }
+.mem-hint { position: absolute; bottom: 68px; left: var(--middle, 50%); transform: translateX(-50%); font-size: 12px; line-height: 16px; color: #a3adc6; text-shadow: 0 0 6px #05060b; pointer-events: none; white-space: nowrap; }
+
+/* ---------- the graph ---------- */
+.mem-board { flex: 1; min-height: 0; position: relative; overflow: hidden; container-type: inline-size; }
+.mem-board-main { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; }
+.mem-board-main:focus-visible { outline-offset: -2px; }
+.mem-tip { position: absolute; left: 0; top: 0; width: max-content; max-width: 304px; padding: 12px; display: flex; flex-direction: column; gap: 4px; font-size: 12px; line-height: 16px; background: var(--surface); border: 1px solid var(--line-strong); border-radius: var(--r-dialog); box-shadow: var(--shadow); pointer-events: none; visibility: hidden; opacity: 0; transition: opacity 0.12s; z-index: 2; }
+.mem-tip.on { visibility: visible; opacity: 1; }
+.mem-tip b { font: 600 13px/20px var(--sans); }
+.mem-tip p { color: var(--text-2); display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; overflow: hidden; }
+.mem-board-tools { position: absolute; left: 16px; bottom: 16px; display: flex; align-items: center; gap: 2px; padding: 4px; background: var(--surface); border: 1px solid var(--line-strong); border-radius: var(--r-dialog); box-shadow: 0 2px 8px rgba(0, 0, 0, 0.12); }
+.mem-board-tools .num { width: 40px; text-align: center; font-size: 12px; color: var(--text-2); }
+.mem-board-tools i { width: 1px; height: 16px; margin: 0 4px; background: var(--line-strong); }
+.mem-board-tools .small { height: 32px; }
+.mem-board-map { position: absolute; right: 16px; bottom: 16px; width: 176px; height: 120px; background: var(--surface); border: 1px solid var(--line-strong); border-radius: var(--r-dialog); box-shadow: 0 2px 8px rgba(0, 0, 0, 0.12); cursor: pointer; touch-action: none; opacity: 0; visibility: hidden; transition: opacity 0.2s, visibility 0.2s; }
+.mem-board-map.on { opacity: 1; visibility: visible; }
+@container (max-width: 480px) { .mem-board-map.on { visibility: hidden; } }
+
+/* ---------- the list ---------- */
+.mem-list { flex: 1; min-height: 0; overflow-y: auto; container-type: inline-size; }
+.mem-list-head, .mem-row { display: grid; grid-template-columns: 16px minmax(0, 1fr) 88px 128px 56px 56px 80px; align-items: center; gap: 12px; padding: 0 var(--gutter-page); }
+.mem-list-head { position: sticky; top: 0; z-index: 1; height: 36px; background: var(--surface); border-bottom: 1px solid var(--line); font-size: 12px; color: var(--text-3); }
+.mem-list-head button { height: 24px; padding: 0 6px; margin: 0 -6px; border: none; background: transparent; color: inherit; font-size: 12px; gap: 2px; justify-self: start; }
+.mem-list-head button:hover:not(:disabled) { background: var(--surface-3); color: var(--text); }
+.mem-list-head button.on { color: var(--text); font-weight: 600; }
+.mem-list-head > :nth-child(n+5) { justify-self: end; }
+.mem-row { width: 100%; height: 56px; border: none; border-bottom: 1px solid var(--line); border-radius: 0; background: transparent; text-align: left; justify-content: initial; }
+.mem-row.on, .mem-row.on:hover:not(:disabled) { background: color-mix(in srgb, var(--focus) 12%, transparent); }
+.mem-row:focus-visible { outline-offset: -2px; }
+.mem-row b { font-weight: 600; }
+.mem-row.is-old b { color: var(--text-3); }
+.mem-row-text { min-width: 0; display: flex; flex-direction: column; }
+.mem-row-text > .faint { font-size: 12px; line-height: 16px; }
+.mem-row .kind { font-size: 11px; line-height: 16px; color: var(--text-3); border: 1px solid var(--line-strong); border-radius: var(--r-chip); padding: 0 6px; flex: none; }
+.mem-cell { color: var(--text-2); font-size: 12px; min-width: 0; }
+.mem-cell.num { text-align: right; }
+@container (max-width: 720px) {
+  .mem-list-head, .mem-row { grid-template-columns: 16px minmax(0, 1fr) 80px 80px; }
+  .mem-list-head > :nth-child(4), .mem-list-head > :nth-child(5), .mem-list-head > :nth-child(6), .mem-row > :nth-child(4), .mem-row > :nth-child(5), .mem-row > :nth-child(6) { display: none; }
+}
+
+/* ---------- the open note ---------- */
+.mem-panel { width: 408px; flex: none; min-height: 0; display: flex; flex-direction: column; border-left: 1px solid var(--line); background: var(--surface); }
+.mem-form { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+.mem-panel-head { display: flex; align-items: center; gap: 8px; height: 48px; padding: 0 12px 0 var(--gutter-insp); flex: none; }
+.mem-panel-head .icon-button { margin-left: -4px; }
+.mem-panel-head .icon-button.on { color: var(--text); background: var(--surface-3); }
+.mem-panel-body { flex: 1; min-height: 0; overflow-y: auto; padding: 4px var(--gutter-insp) 24px; display: flex; flex-direction: column; gap: 12px; }
+.mem-panel-body > * { flex: none; }
+.mem-panel-foot { display: flex; align-items: center; gap: 8px; padding: 12px var(--gutter-insp); border-top: 1px solid var(--line); flex: none; }
+.mem-title { font: 600 16px/24px var(--display); overflow-wrap: anywhere; }
+.mem-facts { display: flex; flex-wrap: wrap; gap: 2px 12px; color: var(--text-3); font-size: 12px; line-height: 16px; }
+.mem-facts .row { gap: 4px; }
+.mem-summary { color: var(--text-2); }
+.mem-text { padding-top: 12px; border-top: 1px solid var(--line); }
+.mem-panel h3 { font: 600 12px/16px var(--sans); color: var(--text-2); margin-bottom: 4px; }
+.mem-panel section { margin-top: 8px; }
+.mem-link { display: inline; height: auto; padding: 0; border: none; border-radius: 2px; background: transparent; color: var(--focus); white-space: normal; text-align: left; text-decoration: underline; text-decoration-color: color-mix(in srgb, var(--focus) 40%, transparent); text-underline-offset: 2px; user-select: text; }
+.mem-link:hover:not(:disabled) { background: transparent; text-decoration-color: currentColor; }
+.mem-link.is-missing { color: var(--text-3); text-decoration-style: dashed; text-decoration-color: var(--text-3); }
+.mem-to { width: calc(100% + 16px); height: 28px; margin: 0 -8px; padding: 0 8px; border: none; background: transparent; justify-content: flex-start; }
+.mem-tags { display: flex; flex-wrap: wrap; gap: 4px; }
+.mem-tags button { color: var(--text-2); }
+.mem-file { display: flex; align-items: center; gap: 8px; }
+.mem-file .status { font-size: 12px; }
+.mem-version { margin-bottom: 8px; }
+.mem-version .row { font-size: 12px; min-height: 24px; }
+.mem-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.mem-body { min-height: 208px; resize: vertical; font: 13px/20px var(--sans); }
+.mem-preview { padding: 8px 12px; border: 1px solid var(--line); border-radius: var(--r-control); min-height: 208px; }
+.mem-preview .mem-text { border: none; padding: 0; }
+.mem-offers { border: 1px solid var(--line-strong); border-radius: var(--r-control); padding: 4px; }
+.mem-offers button { width: 100%; height: 28px; padding: 0 8px; border: none; background: transparent; justify-content: flex-start; }
+.mem-offers button.on { background: var(--surface-3); }
+/* In a narrow window the open note lies over the rest, and the filters step back for it. */
+@media (max-width: 1160px) {
+  .mem-panel { position: absolute; right: 0; top: 0; bottom: 0; width: min(408px, 92%); box-shadow: var(--shadow); border-left-color: var(--line-strong); z-index: 5; }
+  .is-graph .mem-panel { position: static; box-shadow: none; border-left-color: var(--line); }
+  .is-graph .mem-layout:has(.mem-panel) .mem-rail { display: none; }
+  .is-space .mem-panel { right: 12px; bottom: 12px; width: min(408px, calc(100% - 24px)); }
+}
+@media (max-width: 960px) { .mem-rail { width: 208px; } }
+@media (max-width: 1040px) { .is-space .mem-layout:has(.mem-panel) .mem-rail { display: none; } }
+
+.mem-pick { cursor: pointer; }
+.mem-pick input { width: 16px; height: 16px; margin: 0; padding: 0; flex: none; accent-color: var(--focus); }
+.mem-pick > .num { flex: none; font-size: 12px; }
+
+/* ---------- Settings, Agent instructions ---------- */
+.ins-group { display: flex; flex-direction: column; }
+.ins-group + .ins-group { margin-top: 24px; }
+.ins-group > h3 { font: 600 12px/16px var(--sans); color: var(--text-2); margin-bottom: 8px; }
+.ins-item + .ins-item { border-top: 1px solid var(--line); }
+.ins-head { display: flex; align-items: center; gap: 12px; width: 100%; height: auto; min-height: 56px; padding: 8px 16px; border: none; border-radius: 0; background: transparent; text-align: left; justify-content: flex-start; white-space: normal; }
+.ins-head:focus-visible { outline-offset: -2px; }
+.ins-head .text { flex: 1; min-width: 0; }
+.ins-head b { font-weight: 600; display: block; }
+.ins-head .text > span { color: var(--text-2); font-size: 12px; line-height: 16px; display: block; margin-top: 2px; }
+.ins-head .kind { font-size: 11px; line-height: 16px; color: var(--text-2); border: 1px solid var(--line-strong); border-radius: var(--r-chip); padding: 0 6px; flex: none; }
+.ins-body { padding: 4px 16px 16px 44px; display: flex; flex-direction: column; gap: 12px; }
+.ins-body textarea { font: 12px/20px var(--mono); resize: vertical; field-sizing: content; min-height: 88px; max-height: 480px; }
+.ins-vars { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; font-size: 12px; color: var(--text-3); }
+.ins-vars button { font-family: var(--mono); }
+.ins-preview { margin: 0; padding: 12px; font: 12px/20px var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; border: 1px solid var(--line); border-radius: var(--r-box); background: var(--surface-2); max-height: 56vh; overflow: auto; }

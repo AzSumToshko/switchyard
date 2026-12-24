@@ -9,9 +9,9 @@ import { StopRow } from "./settings/stop";
 import { VoiceBlock } from "./settings/voice";
 import { outsideAgents, useApp, VIEWS, type ViewId } from "./state";
 
-// Twelve destinations in one flat list read as twelve equal things; grouped, the work comes first. Schedules is with the work:
+// Thirteen destinations in one flat list read as twelve equal things; grouped, the work comes first. Schedules is with the work:
 // a schedule is a task that starts by itself, and a heading over one item said nothing.
-const NAV_GROUPS: [string, ViewId[]][] = [["", ["tasks", "code", "map", "coord", "computer", "schedules"]], ["Activity", ["today", "history"]], ["System", ["usage", "versions", "cleanup", "settings"]]];
+const NAV_GROUPS: [string, ViewId[]][] = [["", ["tasks", "code", "map", "coord", "memory", "computer", "schedules"]], ["Activity", ["today", "history"]], ["System", ["usage", "versions", "cleanup", "settings"]]];
 
 export function Sidebar() {
   const view = useApp((s) => s.view);

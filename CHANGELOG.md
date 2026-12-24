@@ -20,6 +20,25 @@
   the computer's settings with search. What gives agents more freedom can be taken back from a
   phone, but only granted at the computer. "Change settings from the phone" (Settings, Phone)
   turns it off.
+### Memory
+- Claude, Codex and Cursor share a **long-term memory**. A task starts with the notes of its
+  project that fit what you asked for, looks up more while it works, and writes down what the
+  next agent should know: what you prefer, what was decided and why, traps, steps that work. An
+  agent that did real work and wrote nothing is asked once, before the task ends. Notes of one
+  project are never given to agents working on another.
+- A **Memory page** shows the notes in three ways. The **graph** has a region for each project and
+  a badge for each note, which opens into a card you can read as you zoom in; links are curved
+  lines, notes can be dragged and draw their neighbours along, and a small picture of the whole
+  shows where you are. The **universe** is the same as a sky to fly through: projects are
+  galaxies, notes are stars. The **list** can be sorted. In both pictures, pointing at a note
+  lights up what it is linked with, and a search lights up what it found. Filter by project, type, tag, or what is pinned, outdated, not linked or never read;
+  search as the agents do; write, link, pin, correct and delete notes; see what a note said
+  before and put it back. The notes are Markdown files in `~/.switchyard/memory`.
+- **Import from Claude Code** brings in the notes it keeps for each project by itself.
+- `switchyardd memory list|search|show|add|path` does the same from a shell.
+- **Settings > Agent instructions**: every text Switchyard sends to agents by itself, 21 in all,
+  can be read, edited, compared with the original and put back, and the whole message a task
+  starts with can be previewed.
 
 ## 0.17.0
 
