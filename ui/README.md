@@ -13,7 +13,7 @@ ui/
     components/       what every surface shares: icons, agent marks, dialogs, menus, toasts, markdown
     desktop/          the main window: state.ts, App.tsx, Sidebar.tsx, and a folder per page
                       (code/ is the editor: see docs/editor.md)
-    windows/          the tray popup, the usage gauge, the terminal window, Jarvis on the screen
+    windows/          the tray popup, the usage gauge, the terminal window, Catalina on the screen
     phone/            the phone's page
     styles/           desktop.css (main window, popup, gauge), code.css (the editor, every rule
                       under .code), terminal.css, phone.css, jarvis-avatar.css

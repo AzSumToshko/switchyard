@@ -23,7 +23,7 @@ bun run test
 | `ui/` | The interface: `ui/src/desktop` (main window), `ui/src/windows` (tray popup, gauge, terminal), `ui/src/phone` (the phone's page), and what they share in `ui/src/lib` and `ui/src/components`. [ui/README.md](../ui/README.md) has its conventions. |
 | `app/` | The Tauri app (Rust): tray, windows, terminal, updater. It shows `ui/dist/desktop`. |
 | `mobile/` | The Android app: a WebView around the phone's page, plus waking and notifications. |
-| `voice/` | Jarvis's speech service (Python, managed by uv). |
+| `voice/` | Catalina's speech service (Python, managed by uv). |
 | `tools/` | Build and release scripts. `tools/wake-relay` is the small server that wakes the computer from away. |
 | `dev/` | Development servers with made-up data, and scripts that try whole flows. |
 | `tests/` | `bun test`. |
@@ -41,7 +41,7 @@ Work on the interface in a browser, without rebuilding the desktop app:
 ```
 bun dev/ui-dev.ts             the desktop interface on http://127.0.0.1:47616/index.html, against the running daemon
 DEMO=1 bun dev/ui-dev.ts      the same with made-up work (dev/demo.ts); nothing real is shown or changed
-                              (VOICE=ask shows Jarvis waiting for a yes; PORT=... when 47616 is taken)
+                              (VOICE=ask shows Catalina waiting for a yes; PORT=... when 47616 is taken)
 bun dev/tools-test.ts [exe]   drives the tools server (browser, serve_start, …) like an agent does, against the demo
                               interface, in a throwaway home; with a path, against a built switchyardd executable
 bun dev/phone-dev.ts          the phone interface on http://127.0.0.1:47618/, with made-up work
@@ -65,7 +65,7 @@ bun tools/import-zed.ts <a checkout of zed>                  brings Zed's langua
 The dev server sends its pages with the content policy the app has (`app/tauri.conf.json`), so
 something the app would refuse fails in the browser too.
 
-Jarvis's speech service (`voice/`) is Python, managed by uv with a lock file. After changing
+Catalina's speech service (`voice/`) is Python, managed by uv with a lock file. After changing
 its dependencies run `uv lock` in `voice/`; installed copies set themselves up again from
 Settings > Voice. To try it without a microphone:
 
