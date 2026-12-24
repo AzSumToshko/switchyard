@@ -1218,6 +1218,7 @@ button.link:hover:not(:disabled), button.link:active:not(:disabled) { background
 /* A narrow window has no room for the time beside the text: it goes above it. */
 @media (max-width: 1180px) {
   .voice-due { width: 100%; flex-direction: row; gap: 8px; align-items: baseline; }
+}
 
 /* ---- Jarvis's block in the sidebar: the conversation, the question that waits, Stop, and the field to type in (settings/jarvis-card.tsx) ---- */
 .side-jarvis-words .voice-state { flex-wrap: wrap; gap: 0 6px; }
