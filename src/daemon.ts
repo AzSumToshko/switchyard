@@ -30,6 +30,7 @@ import { Power, PowerError } from "./power";
 import { Dismissals, OutsideError, stopOutside, stopWait } from "./outside";
 import { taskWaits } from "./waits";
 import { BRAIN_SCHEMA, CUSTOM_BRAIN_NOTE, Jarvis, parseBrainText, type Lang } from "./jarvis";
+import { speakable } from "./jarvis-words";
 import { MAX_FACTS, SENT_FACTS } from "./jarvis-memory";
 import { TOOLS, ToolchainError, ToolchainService, type ToolId } from "./toolchain";
 // The browser and tools agents work with (src/toolbox), and registering them with the agents' own programs.
@@ -662,7 +663,11 @@ function serve(): void {
     // A task another task started is part of that one's work: its end is told with the parent's report, not on its own.
     const parent = task.parentId ? hub.get(task.parentId) : undefined;
     if (type === "finished" && parent && !["done", "failed", "cancelled", "interrupted"].includes(parent.status)) return;
-    if (task.status === "done" || task.status === "failed") jarvis.spokesman.tell({ kind: task.status, title: task.title, taskId: task.id, own: jarvis.started(task.id) });
+    if (task.status === "done" || task.status === "failed") {
+      const own = jarvis.started(task.id);
+      // What the agent answered is data, said as such: cut to a few sentences, with nothing in it that is not words.
+      jarvis.spokesman.tell({ kind: task.status, title: task.title, taskId: task.id, own, detail: own ? speakable(task.status === "done" ? task.output : task.error) : undefined });
+    }
     const title = type === "pipeline" ? `Loop ended: ${task.title}` : `${label(task.agent)} ${task.status === "done" ? "finished" : task.status === "cancelled" ? "stopped" : "failed"}: ${task.title}`;
     const pictures = type === "finished" && task.images?.length ? `\n${task.images.length} ${task.images.length === 1 ? "picture" : "pictures"} attached.` : "";
     // The one line of the task's report: what it did, the files, the check. Made from the task at once, so the notice is not held up.

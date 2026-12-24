@@ -172,6 +172,8 @@ export interface News {
   taskId?: string;
   /** The user started it by a spoken command: its news answers what they said. */
   own?: boolean;
+  /** For such a task: what the agent answered at the end, ready to be said (speakable). */
+  detail?: string;
   /** Whether it is still so when its turn comes: an approval may have been given meanwhile. */
   still?: () => boolean;
 }
@@ -283,7 +285,9 @@ export function newsText(news: News[], lang: Lang): string {
   const bg = lang === "bg";
   const say = (kind: News["kind"], one: (title: string) => string, many: (count: number) => string) => {
     const of = news.filter((item) => item.kind === kind);
-    return !of.length ? "" : of.length === 1 ? one(plain(of[0]!.title, 100)) : many(of.length);
+    if (of.length !== 1) return of.length ? many(of.length) : "";
+    // The one task the user asked for by voice comes back with its answer, not only with its name.
+    return [one(plain(of[0]!.title, 100)), of[0]!.own && of[0]!.detail ? of[0]!.detail : ""].filter(Boolean).join(" ");
   };
   return [
     say("approval", (title) => (bg ? `Чака одобрение: ${title}.` : `Needs your approval: ${title}.`), (n) => (bg ? `${n} задачи чакат одобрение.` : `${n} tasks need your approval.`)),

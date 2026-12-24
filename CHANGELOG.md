@@ -106,7 +106,8 @@ toolchain that is all Bun, and a security pass over everything.
 - **Permission requests by voice** (Settings, Voice; off by default): "allow it" reads out what
   the agent asked and waits for your yes, and with the setting on Jarvis asks by itself when a
   task needs approval. It allows or refuses once, never "always".
-- A task you started by voice is told aloud when it ends, even with news turned off; in the
+- A task you started by voice is told aloud when it ends, even with news turned off, and
+  comes back with its answer: "find out … and tell me" is answered in a few sentences. In the
   quiet hours only if you spoke to Jarvis in the last quarter of an hour.
 - You can **type to Jarvis** instead of speaking. The answer is shown and not said, and it
   works while the microphone and the speech service are off.

@@ -13,6 +13,31 @@ export function plain(text: unknown, max = 80): string {
   return line.length > max ? `${line.slice(0, max - 1).trimEnd()}…` : line;
 }
 
+/**
+ * An agent's written answer as something to say: no code, addresses, tables or Markdown marks,
+ * and no more than a few whole sentences. Empty when nothing sayable is left.
+ */
+export function speakable(text: unknown, max = 400): string {
+  const said = String(text ?? "")
+    .replace(/```[\s\S]*?(```|$)/g, " ") // a block of code is looked at, not listened to
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, " ")
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+    .replace(/\bhttps?:\/\/\S+/g, " ")
+    .split(/\r?\n/)
+    .filter((line) => !/^\s*\|.*\|\s*$/.test(line) && !/^\s*([-*_=]\s*){3,}$/.test(line))
+    .map((line) => line.replace(/^\s*(#{1,6}|>|[-*+]|\d+[.)])\s+/, "").trim())
+    .filter(Boolean)
+    // A heading or a list item is a sentence of its own when read out.
+    .map((line) => (/[.!?:;,…]$/.test(line) ? line : `${line}.`))
+    .join(" ")
+    .replace(/[*_~`]+/g, "");
+  const line = plain(said, 100_000);
+  if (line.length <= max) return line;
+  const cut = line.slice(0, max);
+  const end = Math.max(cut.lastIndexOf(". "), cut.lastIndexOf("! "), cut.lastIndexOf("? "));
+  return end > max / 3 ? cut.slice(0, end + 1) : `${cut.slice(0, cut.lastIndexOf(" ")).trimEnd()}…`;
+}
+
 const NAMES = ["jarvis", "джарвис"];
 /** Said out of politeness; they change nothing about an answer. */
 const POLITE = ["please", "thanks", "thank you", "моля", "моля те", "благодаря", "мерси"];

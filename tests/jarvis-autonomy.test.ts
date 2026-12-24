@@ -8,7 +8,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as config from "../src/config";
 import { DESK_DIR, Jarvis, chosenOption, knownProjects, normaliseReply, routeAction, summarize, type ApiCall, type BrainReply, type ServiceHandle } from "../src/jarvis";
-import { Reminders, Spokesman } from "../src/jarvis-reminders";
+import { Reminders, Spokesman, newsText } from "../src/jarvis-reminders";
+import { speakable } from "../src/jarvis-words";
 
 const until = async (check: () => boolean, ms = 5000) => {
   const end = Date.now() + ms;
@@ -315,6 +316,23 @@ describe("how work ended", () => {
     await Bun.sleep(5);
     await spokesman.tick();
     expect(world.said).toEqual(["Finished: Run the tests."]);
+  });
+
+  test("an agent's written answer becomes something to say", () => {
+    const answer = "## Result\n\nTomorrow in **Sofia**: `-2` to 4 degrees, light snow.\n\n- Source: [the forecast](https://example.com/sofia)\n- See https://example.com/more\n\n| day | low |\n| --- | --- |\n| Fri | -2 |\n\n```ts\nconsole.log(1)\n```\nDress warmly";
+    expect(speakable(answer)).toBe("Result. Tomorrow in Sofia: -2 to 4 degrees, light snow. Source: the forecast. See. Dress warmly.");
+    const long = speakable(`${"A sentence that says something. ".repeat(30)}`, 100);
+    expect(long.length).toBeLessThanOrEqual(100);
+    expect(long.endsWith("something.")).toBe(true);
+    expect(speakable("```\nonly code\n```")).toBe("");
+    expect(speakable(undefined)).toBe("");
+  });
+
+  test("the one task asked for by voice comes back with its answer", () => {
+    expect(newsText([{ kind: "done", title: "Weather in Sofia", own: true, detail: "Light snow, minus two to four degrees." }], "en")).toBe("Finished: Weather in Sofia. Light snow, minus two to four degrees.");
+    // Other work, and several at once, are named or counted as before.
+    expect(newsText([{ kind: "done", title: "Export", detail: "x" }], "en")).toBe("Finished: Export.");
+    expect(newsText([{ kind: "done", title: "A", own: true, detail: "x" }, { kind: "done", title: "B", own: true, detail: "y" }], "en")).toBe("2 tasks finished.");
   });
 
   test("one request is asked about when Jarvis may answer such, and only told otherwise", async () => {

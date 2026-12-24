@@ -34,7 +34,10 @@ its code (`voice/NOTICE.md`).
   speech service, and its answers are shown and not said, the question and its outcome alike; a
   question is answered with Yes and No on the screen (`POST /voice/confirm`) or by typing.
 - **How its own work ended.** A task started by a spoken command is told aloud when it finishes,
-  fails or needs approval, whatever `announce` says. In the quiet hours only when the user spoke to
+  fails or needs approval, whatever `announce` says. One such task comes back with its answer:
+  what the agent wrote at the end, without code, links, tables or Markdown marks and cut to a few
+  whole sentences (`speakable` in `src/jarvis-words.ts`), so "find out … and tell me" is answered
+  aloud. In the quiet hours only when the user spoke to
   Jarvis in the last 15 minutes. Tasks started by typing follow `announce` like any other.
 - **Claude is kept open** between commands (`src/jarvis-brain.ts`). Measured with
   `bun dev/brain-latency.ts`, six commands each way, in turns: the middle answer took 1.6 s instead of
