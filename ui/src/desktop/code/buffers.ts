@@ -7,15 +7,18 @@ import { EditorView, type ViewUpdate } from "@codemirror/view";
 import { ide, pathKey, pathToUri, type FileContent } from "./api";
 import { darkSlot, editorExtensions, indentFor, indentSlot, languageData, languageSlot, readOnlySlot, serverSlot, wrapSlot } from "./editing";
 import { blameAgain, blameHost, inlineBlame, inlineBlameSlot } from "./blame";
+import { guideSlot, indentGuides } from "./guides";
 import { hunkHost, setOriginal } from "./hunks";
 import { highlighting } from "./highlight";
 import { languageForPath, loadExtensionLanguages, lspLanguageId, type LanguageDef } from "./languages";
 import { clientOf, serverExtension } from "./lsp";
 import { inlayHintSlot, inlayHints } from "./lspmore";
+import { minimap, minimapSlot } from "./minimap";
+import { stickyScroll, stickySlot } from "./sticky";
 import { attempt } from "../../components/overlay";
 import { visited } from "../../lib/places";
 import { isDark } from "../../lib/themed";
-import { code, rootFor, setMark } from "./state";
+import { code, rootFor, setMark, type CodeSettings } from "./state";
 import { loadLanguage } from "./treesitter";
 
 export interface Buffer {
@@ -84,6 +87,9 @@ function onUpdate(buffer: Buffer, update: ViewUpdate): void {
   if ((update.selectionSet || update.docChanged || update.focusChanged) && update.view.hasFocus) reportCursor(update.view, buffer.path);
 }
 
+/** The parts of an editor that a setting puts in or takes out: sticky scroll, indent guides, the minimap. */
+const surfaceEffects = (settings: CodeSettings) => [stickySlot.reconfigure(stickyScroll(settings.stickyScroll)), guideSlot.reconfigure(indentGuides(settings.indentGuides)), minimapSlot.reconfigure(minimap(settings.minimap))];
+
 function makeView(buffer: Buffer, text: string): EditorView {
   const settings = code.get().settings;
   const state = EditorState.create({
@@ -105,6 +111,7 @@ function makeView(buffer: Buffer, text: string): EditorView {
       darkSlot.reconfigure(EditorView.darkTheme.of(isDark())),
       inlineBlameSlot.reconfigure(inlineBlame(settings.inlineBlame)),
       inlayHintSlot.reconfigure(inlayHints(settings.inlayHints)),
+      ...surfaceEffects(settings),
     ],
   });
   return view;
@@ -306,12 +313,12 @@ export async function reloadBuffer(path: string, options: { discard?: boolean } 
   setMark(buffer.path, { dirty: false, conflict: false, missing: false });
 }
 
-/** Changes how every open editor is set: line wrapping, and light or dark. */
+/** Changes how every open editor is set: line wrapping, light or dark, and what the settings switch on and off. */
 export function applyEditorSettings(): void {
   const settings = code.get().settings;
   const dark = isDark();
   for (const buffer of buffers.values()) {
-    buffer.view?.dispatch({ effects: [wrapSlot.reconfigure(settings.wrap ? EditorView.lineWrapping : []), darkSlot.reconfigure(EditorView.darkTheme.of(dark)), inlineBlameSlot.reconfigure(inlineBlame(settings.inlineBlame)), inlayHintSlot.reconfigure(inlayHints(settings.inlayHints))] });
+    buffer.view?.dispatch({ effects: [wrapSlot.reconfigure(settings.wrap ? EditorView.lineWrapping : []), darkSlot.reconfigure(EditorView.darkTheme.of(dark)), inlineBlameSlot.reconfigure(inlineBlame(settings.inlineBlame)), inlayHintSlot.reconfigure(inlayHints(settings.inlayHints)), ...surfaceEffects(settings)] });
   }
 }
 

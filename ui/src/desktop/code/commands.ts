@@ -233,6 +233,10 @@ export const COMMANDS: CodeCommand[] = [
   { id: "editor::Redo", title: "Redo", editor: true, run: inEditor(redo) },
 
   { id: "editor::ToggleSoftWrap", title: "Toggle line wrapping", run: () => { updateSettings({ wrap: !code.get().settings.wrap }); applyEditorSettings(); } },
+  // Zed has no action for sticky scroll (it is a setting there), so this one carries Switchyard's name.
+  { id: "switchyard::ToggleStickyScroll", title: "Show or hide sticky scroll (the class and function you are in stay at the top)", run: () => { updateSettings({ stickyScroll: !code.get().settings.stickyScroll }); applyEditorSettings(); toast(code.get().settings.stickyScroll ? "Sticky scroll is on" : "Sticky scroll is off"); } },
+  { id: "editor::ToggleIndentGuides", title: "Show or hide indent guides (a line at each level of indentation)", run: () => { updateSettings({ indentGuides: !code.get().settings.indentGuides }); applyEditorSettings(); toast(code.get().settings.indentGuides ? "Indent guides are shown" : "Indent guides are hidden"); } },
+  { id: "editor::ToggleMinimap", title: "Show or hide the minimap (an overview of the file at the right edge)", run: () => { updateSettings({ minimap: !code.get().settings.minimap }); applyEditorSettings(); toast(code.get().settings.minimap ? "The minimap is shown where the editor is wide enough" : "The minimap is hidden"); } },
   { id: "zed::IncreaseBufferFontSize", title: "Larger text", run: fontSize(1) },
   { id: "zed::DecreaseBufferFontSize", title: "Smaller text", run: fontSize(-1) },
   { id: "zed::ResetBufferFontSize", title: "Reset text size", run: fontSize(null) },

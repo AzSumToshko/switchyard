@@ -47,7 +47,23 @@ export function pickTheme(name: string | null): Theme {
 // A colour in a theme file is "#rrggbbaa". Anything else is not passed on to the page.
 const colour = (value: unknown): string | null => (typeof value === "string" && /^#[0-9a-fA-F]{3,8}$/.test(value) ? value : null);
 
+/**
+ * The colour a theme gives a piece of code by the name a query calls it, matched from the left as
+ * `classesFor` does. For what is drawn and not styled (the minimap); null when the theme has none.
+ */
+export function syntaxColour(theme: Theme, capture: string): string | null {
+  const parts = capture.split(".");
+  for (let length = parts.length; length >= 1; length--) {
+    const hex = colour(theme.style.syntax[parts.slice(0, length).join(".")]?.color);
+    if (hex) return hex;
+  }
+  return null;
+}
+
 let sheet: HTMLStyleElement | null = null;
+let shown: Theme | null = null;
+/** The theme that is on the window now, one that is only being tried included. */
+export const shownTheme = (): Theme | null => shown;
 
 /** A theme's colours by the names the stylesheets know them by: "editor.background" is "--z-editor-background". */
 export function coloursOf(theme: Theme): ThemeColours {
@@ -69,6 +85,7 @@ export function coloursOf(theme: Theme): ThemeColours {
  */
 export function applyTheme(theme: Theme, remember = false): void {
   const colours = coloursOf(theme);
+  shown = theme;
   putColours(colours);
   if (remember) rememberColours(colours);
 
