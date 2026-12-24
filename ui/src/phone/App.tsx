@@ -13,6 +13,8 @@ import { Glyph, ICONS } from "./parts";
 import { CommitSheet, CoordSheet, DiffSheet, FoldersSheet, LiveSheet, PlanFormSheet, PlanSheet, SchedFormSheet, ScreenSheet, SessionSheet } from "./sheets";
 import { go, load, loadMapDigest, redraw, seenKind, TITLES, ui, type Tab, type Ui } from "./state";
 import { ReportSheet, TaskSheet } from "./TaskSheet";
+import { PlanStepSheet } from "./PlanEdit";
+import { ScheduleEditSheet, ScheduleSheet } from "./Schedule";
 import { ReviewSheet } from "./Steering";
 import { UsageView } from "./Usage";
 import { PromptsSheet } from "./Writing";
@@ -35,6 +37,9 @@ function OpenSheet({ s }: { s: Ui }) {
     case "diff": return <DiffSheet key={key} open={open} />;
     case "commit": return <CommitSheet key={key} open={open} />;
     case "screen": return <ScreenSheet key={key} open={open} />;
+    case "planstep": return <PlanStepSheet key={key} s={s} index={Number(open.id)} />;
+    case "schedule": return <ScheduleSheet key={key} s={s} id={open.id} />;
+    case "schededit": return <ScheduleEditSheet key={key} s={s} id={open.id} />;
     case "review": return <ReviewSheet key={key} s={s} id={open.id} title={open.title} />;
     case "prompts": return <PromptsSheet key={key} s={s} />;
     case "voice": return <VoiceSheet key={key} s={s} />;

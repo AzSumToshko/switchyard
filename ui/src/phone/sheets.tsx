@@ -8,7 +8,9 @@ import { WORK_KIND } from "../lib/report";
 import { api, type LiveAgent, type Made, type SessionReport } from "./api";
 import { Clip, Composer, Fact, Glyph, ICONS, LiveCard, Sheet, ToggleRow, WaitList, Who } from "./parts";
 import { act, ask, commit, go, grabScreen, openFolders, openTask, setCommit, setCompose, setDraft, setOpen, showPicture, toast, ui, writeCommitMessage, written, type Open, type OpenCommit, type OpenScreen, type OpenSession, type PlanDraft, type SchedDraft, type Ui } from "./state";
-import { ago, clock, count, lineDiff, liveLine, PLAN, STEP, stepTone, tokens } from "./words";
+import { addStep, draftSteps, MOST_STEPS, openStep, PlanSteps, stepFacts } from "./PlanEdit";
+import { SchedFields, schedProblem } from "./Schedule";
+import { ago, clock, count, lineDiff, liveLine, PLAN, tokens } from "./words";
 
 const loading = <div className="empty">Loading…</div>;
 
@@ -194,10 +196,7 @@ export function PlanSheet({ s, id }: { s: Ui; id: string }) {
     <Sheet title="Plan" actions={actions}>
       <div className={"card" + (p.state === "ready" || p.state === "blocked" ? " attn" : "")}><div className="t">{PLAN[p.state] || p.state}</div><div className="m">{p.project + " · " + p.merged + " of " + p.steps.length + " steps merged"}</div>{p.note ? <div className="m" style={{ marginTop: "8px" }}>{p.note}</div> : null}</div>
       <h2>Goal</h2><div className="card"><Clip s={s} name={"goal" + p.id} text={p.goal} /></div>
-      <h2>Steps</h2><div className="card">{p.steps.map((step, index) => { const taskId = step.taskId; return (
-        <div key={index} className="step" role={taskId ? "button" : undefined} tabIndex={taskId ? 0 : undefined} onClick={taskId ? () => void openTask(taskId) : undefined}>
-          <span className={"dot " + stepTone[step.state]} /><div className="grow"><div className="t">{(index + 1) + ". " + step.title}</div><div className="m">{step.note || STEP[step.state] || step.state}</div></div></div>
-      ); })}</div>
+      <h2>Steps</h2><PlanSteps s={s} p={p} />
     </Sheet>
   );
 }
@@ -215,11 +214,11 @@ export function SessionSheet({ open: session }: { open: OpenSession }) {
 // ---- the forms ----
 
 /** The project a plan or a schedule is for. The first one known is chosen until another is. */
-export function ProjectSelect({ s, cwd, choose }: { s: Ui; cwd: string; choose: (path: string) => void }) {
+export function ProjectSelect({ s, cwd, choose, other }: { s: Ui; cwd: string; choose: (path: string) => void; other?: { name: string; path: string } }) {
   const projects = s.state!.projects;
   const first = projects[0]?.path;
   useEffect(() => { if (!cwd && first) choose(first); });
-  return projects.length ? <select aria-label="Project" value={cwd || first} onChange={(event) => choose(event.target.value)}>{projects.map((p) => <option key={p.path} value={p.path}>{p.name}</option>)}</select>
+  return projects.length ? <select aria-label="Project" value={cwd || first} onChange={(event) => choose(event.target.value)}>{other && !projects.some((p) => p.path === other.path) ? <option value={other.path}>{other.name}</option> : null}{projects.map((p) => <option key={p.path} value={p.path}>{p.name}</option>)}</select>
     : <div className="m">No project is known yet. Start one task from the computer first.</div>;
 }
 
@@ -230,19 +229,20 @@ export function PlanFormSheet({ s }: { s: Ui }) {
   const state = s.state!;
   const draft = s.planDraft;
   const result = draft.result;
-  const again = () => setPlanDraft({ id: "", result: null });
+  const again = () => setPlanDraft({ id: "", result: null, edited: undefined });
   const goal = <><h2>Goal</h2><div className="card"><Clip s={s} name="goalnew" text={draft.goal} /></div></>;
   if (!draft.id) {
     const write = async () => {
       if (!draft.goal.trim()) return toast("Describe what you want built.");
-      const made = await act<Made>("POST", "/plans/draft", { goal: draft.goal, cwd: draft.cwd });
-      if (made?.id) setPlanDraft({ id: made.id, result: { state: "working" } });
+      const made = await act<Made>("POST", "/plans/draft", { goal: draft.goal, cwd: draft.cwd, agent: draft.agent });
+      if (made?.id) setPlanDraft({ id: made.id, result: { state: "working" }, edited: undefined });
     };
     return (
       <Sheet title="New plan" actions={<button className="b go" disabled={!state.projects.length} onClick={() => void write()}>Write the plan</button>}>
         <label style={{ marginTop: "4px" }}>What do you want built?</label>
         <textarea placeholder="The goal, in as much detail as you would give a colleague. An agent reads the project and breaks this into steps; nothing starts until you approve them." value={draft.goal} aria-label="Goal" onChange={(event) => setPlanDraft({ goal: event.target.value })} />
         <label>Project</label><ProjectSelect s={s} cwd={draft.cwd} choose={(cwd) => setPlanDraft({ cwd })} />
+        <label>Planned by</label><div className="chips">{[["auto", "Automatic"], ...state.agents.filter((a) => a.available).map((a) => [a.id, a.label])].map(([id, label]) => <Chip key={id} label={label!} on={(draft.agent || "auto") === id} click={() => setPlanDraft({ agent: id })} mark={id} />)}</div>
       </Sheet>
     );
   }
@@ -261,28 +261,29 @@ export function PlanFormSheet({ s }: { s: Ui }) {
       </Sheet>
     );
   }
-  const steps = result.steps || [];
+  const steps = draftSteps();
   const startPlan = async () => {
-    const made = await act<Made>("POST", "/plans", { draft: draft.id }, "Plan started");
+    const empty = steps.findIndex((step) => !step.prompt.trim());
+    if (empty >= 0) { toast("Step " + (empty + 1) + " has no instructions yet."); return openStep(empty); }
+    const made = await act<Made>("POST", "/plans", { draft: draft.id, edited: draft.edited }, "Plan started");
     if (made?.id) { ui.set({ planDraft: { goal: "", cwd: draft.cwd, id: "", result: null } }); setOpen({ kind: "plan", id: made.id }); }
   };
   return (
-    <Sheet title="New plan" actions={<><button className="b" onClick={again}>Change the goal</button><button className="b go" onClick={() => void startPlan()}>Start the plan</button></>}>
+    <Sheet title="New plan" actions={<><button className="b" onClick={() => (draft.edited ? ask("Go back to the goal? The plan is written again and your changes to its steps are lost.", "Back to the goal", again) : again())}>Change the goal</button><button className="b go" onClick={() => void startPlan()}>Start the plan</button></>}>
       <div className="card"><div className="t">{count(steps.length, "step") + " in " + result.project}</div><div className="m" style={{ marginTop: "8px" }}>Each step runs in its own copy of the project. Nothing reaches the project until you apply the finished plan.</div></div>
       <h2>Steps</h2><div className="card">{steps.map((step, index) => (
         <div key={index} className="step top">
-          <span className="num">{index + 1}</span><div className="grow"><div className="t">{step.title}</div>
-            <div className="m">{[step.agent && step.agent !== "auto" ? (state.agents.find((a) => a.id === step.agent)?.label || cap(step.agent)) : "Automatic", step.kind ? cap(step.kind) : "", step.after?.length ? "after step " + step.after.map((n) => n + 1).join(" and ") : ""].filter(Boolean).join(" · ")}</div>
-            <Clip s={s} name={"step" + index} text={step.prompt} /></div>
+          <span className="num">{index + 1}</span><div className="grow"><div className="t">{step.title || "Step " + (index + 1)}</div>
+            <div className="m">{stepFacts(s, step)}</div>
+            <Clip s={s} name={"step" + index} text={step.prompt || "No instructions yet."} />
+            <div className="links-row"><button className="more" onClick={() => openStep(index)}>{"Change step " + (index + 1)}</button></div></div>
         </div>
       ))}</div>
+      <div className="btns"><button className="b" disabled={steps.length >= MOST_STEPS} onClick={addStep}>Add a step</button></div>
       {goal}
     </Sheet>
   );
 }
-
-const WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
-const RHYTHMS: [string, string][] = [["day", "Every day"], ["weekdays", "Monday to Friday"], ["week", "Once a week"], ["hours", "Every few hours"]];
 
 /** One choice among a few. Shows the agent's mark when it stands for an agent. */
 export function Chip({ label, on, click, mark }: { label: string; on: boolean; click: () => void; mark?: string }) {
@@ -293,24 +294,15 @@ export function Chip({ label, on, click, mark }: { label: string; on: boolean; c
 export function SchedFormSheet({ s }: { s: Ui }) {
   const state = s.state!;
   const d = s.schedDraft;
-  const agents: [string, string][] = [["auto", "Automatic"], ...state.agents.filter((a) => a.available).map((a): [string, string] => [a.id, a.label])];
   const save = async () => {
-    if (!d.prompt.trim()) return toast("Write what should be done.");
-    if (d.every === "hours" && !(d.hours >= 1 && d.hours <= 168)) return toast("Between 1 and 168 hours.");
+    const problem = schedProblem(d);
+    if (problem) return toast(problem);
     const made = await act<Made>("POST", "/schedules", d, "Schedule saved");
     if (made?.id) { ui.set({ schedDraft: { ...d, name: "", prompt: "" } }); setOpen(null); }
   };
   return (
     <Sheet title="New schedule" actions={<button className="b go" disabled={!state.projects.length} onClick={() => void save()}>Save schedule</button>}>
-      <label style={{ marginTop: "4px" }}>Task</label>
-      <textarea placeholder="What should be done each time? The agent starts with no other context." value={d.prompt} aria-label="Task" onChange={(event) => setSchedDraft({ prompt: event.target.value })} />
-      <label>Name (optional)</label><input type="text" value={d.name} maxLength={80} placeholder="The first line of the task is used" aria-label="Name" onChange={(event) => setSchedDraft({ name: event.target.value })} />
-      <label>Project</label><ProjectSelect s={s} cwd={d.cwd} choose={(cwd) => setSchedDraft({ cwd })} />
-      <label>Agent</label><div className="chips">{agents.map(([id, label]) => <Chip key={id} label={label} on={d.agent === id} click={() => setSchedDraft({ agent: id })} mark={id} />)}</div>
-      <label>How often</label><div className="chips">{RHYTHMS.map(([id, label]) => <Chip key={id} label={label} on={d.every === id} click={() => setSchedDraft({ every: id })} />)}</div>
-      {d.every === "week" ? <><label>Day</label><select aria-label="Day" value={d.weekday} onChange={(event) => setSchedDraft({ weekday: Number(event.target.value) })}>{WEEKDAYS.map((day, index) => <option key={index} value={index}>{day}</option>)}</select></> : null}
-      {d.every === "hours" ? <><label>Every how many hours</label><input type="number" inputMode="numeric" min={1} max={168} value={Number.isNaN(d.hours) || d.hours === 0 ? "" : d.hours} aria-label="Hours" onChange={(event) => setSchedDraft({ hours: Number(event.target.value) })} /></>
-        : <><label>Time</label><input type="time" value={d.time} aria-label="Time" onChange={(event) => setSchedDraft({ time: event.target.value })} /></>}
+      <SchedFields s={s} d={d} set={setSchedDraft} />
     </Sheet>
   );
 }

@@ -105,7 +105,7 @@ tasks.push(
   { id: "t10", title: "Review: Translate the strings", reviewOf: "t6", status: "done", agent: "claude", kind: "review", active: false, project: "billing-api", manager: "you", createdAt: now - 2 * 3_600_000, endedAt: now - 100 * 60_000, files: [] },
   { id: "t9", title: "Paginate the member list", status: "running", agent: "claude", kind: "backend", active: true, project: "storefront", manager: "you", createdAt: now - 22 * 60_000, startedAt: now - 22 * 60_000, lastAt: now - 9000, files: ["web/members.ts"], isolated: true, activity: "Codex is reviewing it", pipeline: { state: "reviewing", reviewer: "Codex", round: 1, maxRounds: 3 } },
 );
-schedules.push({ id: "s2", name: "Look into a failing build", enabled: true, when: "When the check in billing-api fails", project: "billing-api", trigger: "When the check in billing-api fails" });
+schedules.push({ id: "s2", name: "Look into a failing build", enabled: true, when: "When the check in billing-api fails", project: "billing-api", trigger: "When the check in billing-api fails", event: true });
 plans.push({ id: "pb", goal: "Move the shop to the new address format, in the forms, the API and the invoices", state: "blocked", project: "storefront", merged: 1, note: "A step failed. Retry it, or apply what is merged.", steps: [
   { title: "Add the new address fields", state: "done", after: [], taskId: "t6" }, { title: "Use them in the forms", state: "failed", note: "The check failed: 3 tests do not pass.", after: [0], taskId: "t7" }, { title: "Print them on invoices", state: "waiting", after: [0, 1] }] });
 

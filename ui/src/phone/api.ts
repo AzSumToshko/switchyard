@@ -60,7 +60,7 @@ export interface Agent {
 }
 export interface PlanStep { title: string; state: string; note?: string; taskId?: string; after?: number[] }
 export interface Plan { id: string; goal: string; state: string; note?: string; project: string; merged: number; steps: PlanStep[] }
-export interface Schedule { id: string; name: string; enabled: boolean; when: string; project: string; nextRunAt?: number; lastRunAt?: number; lastNote?: string }
+export interface Schedule { id: string; name: string; enabled: boolean; when: string; project: string; nextRunAt?: number; lastRunAt?: number; lastNote?: string; lastTaskId?: string; /** An event starts it, not the clock. */ event?: boolean }
 export interface Tool { id: string; label: string; current?: string; latest?: string; state: string; detail?: string }
 
 /** Coordination in one project, compact: the claims of each agent, who reaches for the same file, the last messages. */

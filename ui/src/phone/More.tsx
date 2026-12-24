@@ -49,8 +49,9 @@ function SchedulesView({ s }: { s: Ui }) {
   if (!state.schedules.length) return <>{make}<div className="empty"><div className="t">No schedules</div><div className="m" style={{ marginTop: "8px" }}>A schedule starts a task on a rhythm: every morning, on weekdays, once a week, or every few hours.</div></div></>;
   return (
     <>{make}{state.schedules.map((sched) => <div key={sched.id} className="card">
+      <div className="open-it" role="button" tabIndex={0} aria-label={"Open " + sched.name} onClick={() => setOpen({ kind: "schedule", id: sched.id })}>
       <div className="t">{sched.name}</div><div className="m">{sched.when + " · " + sched.project}</div>
-      <div className="m">{[sched.enabled ? "Next run in " + span((sched.nextRunAt as number) - Date.now()) : "Paused", sched.lastNote || (sched.lastRunAt ? "last ran " + ago(sched.lastRunAt) : "")].filter(Boolean).join(" · ")}</div>
+      <div className="m">{[sched.enabled ? sched.event || !sched.nextRunAt ? "" : "Next run in " + span((sched.nextRunAt as number) - Date.now()) : "Paused", sched.lastNote || (sched.lastRunAt ? "last ran " + ago(sched.lastRunAt) : "")].filter(Boolean).join(" · ")}</div></div>
       <div className="btns">
         <button className="b no" onClick={() => ask("Delete the schedule \"" + sched.name + "\"? Tasks it already started are kept.", "Delete schedule", () => act("POST", `/schedules/${sched.id}/delete`, {}, "Schedule deleted"))}>Delete</button>
         <button className="b" onClick={() => void act("POST", `/schedules/${sched.id}/${sched.enabled ? "pause" : "resume"}`, {}, sched.enabled ? "Paused" : "Resumed")}>{sched.enabled ? "Pause" : "Resume"}</button>

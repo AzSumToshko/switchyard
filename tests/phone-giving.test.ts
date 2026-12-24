@@ -3,10 +3,10 @@
 // tried with what it must refuse: another folder, a wrong type, no pairing.
 import { TEST_HOME } from "./home";
 import { afterAll, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ensureHome } from "../src/config";
+import { ensureHome, loadConfig } from "../src/config";
 import type { Hub } from "../src/hub";
 import { Remote, type RemoteSources } from "../src/remote";
 import { PhonePictures } from "../src/phone-pictures";
@@ -166,5 +166,118 @@ describe("starting and steering tasks", () => {
     const hub = fakeHub();
     await phoneFor(hub, {})("POST", "/api/tasks/t1/stop-loop");
     expect(hub.said).toEqual([["stopPipeline", "t1"]]);
+  });
+});
+
+describe("plans, changed before and after they start", () => {
+  const plan = { id: "p1", goal: "Ship", projectRoot: known, cwd: known, createdAt: Date.now(), state: "blocked", worktree: {}, steps: [{ id: "s1", title: "Build", prompt: "The whole brief", kind: "backend", agent: "alpha", dependsOn: [], state: "failed" }] } as any;
+  const setup = async () => {
+    const started: any[] = [], asked: any[] = [], retried: any[] = [];
+    const phone = phoneFor(fakeHub(), {
+      plans: () => [plan], retryStep: async (...args) => void retried.push(args),
+      draftPlan: async (goal, cwd, agent) => { asked.push([goal, cwd, agent]); return [{ title: "Build", prompt: "Build it", kind: "backend", agent: "auto", dependsOn: [] }, { title: "Check", prompt: "Check it", kind: "", agent: "auto", dependsOn: ["s1"] }]; },
+      startPlan: async (input) => { started.push(input); return { id: "p2" } as any; },
+    });
+    const { id } = await phone("POST", "/api/plans/draft", { goal: "Ship it", cwd: known, agent: "beta" });
+    await Bun.sleep(2);
+    return { phone, id, started, asked, retried };
+  };
+
+  test("a draft is read in full, and starts with the steps as they were changed", async () => {
+    const { phone, id, started, asked } = await setup();
+    expect(asked).toEqual([["Ship it", known, "beta"]]);
+    // The planner's "s1" is the first step: 0 for the phone.
+    expect((await phone("GET", `/api/plans/draft/${id}`)).steps[1]).toMatchObject({ prompt: "Check it", after: [0] });
+    await phone("POST", "/api/plans", { draft: id, goal: "Another goal", cwd: elsewhere, edited: [{ title: " Build ", prompt: "Build it well", kind: "backend", agent: "alpha", after: [], cwd: elsewhere, id: "x" }, { title: "", prompt: "Look at it", agent: "auto", after: [0, 0] }] });
+    expect(started).toEqual([{ goal: "Ship it", cwd: known, steps: [{ title: "Build", prompt: "Build it well", kind: "backend", agent: "alpha", dependsOn: [] }, { title: "Step 2", prompt: "Look at it", kind: "", agent: "auto", dependsOn: ["s1"] }] }]);
+  });
+
+  test("steps that make no sense, and agents and kinds nobody set up, are refused", async () => {
+    const { phone, id, started } = await setup();
+    const step = { title: "A", prompt: "Do it", after: [] };
+    for (const [edited, why] of [[[], /between 1 and 12/], ["all", /between 1 and 12/], [Array(13).fill(step), /between 1 and 12/], [[{ ...step, prompt: "  " }], /no instructions/], [[{ ...step, prompt: 5 }], /no instructions/], [[{ ...step, after: [0] }], /earlier step/], [[step, { ...step, after: ["s1"] }], /earlier step/],
+      [[{ ...step, agent: "rm -rf" }], /one of the agents/], [[{ ...step, kind: { a: 1 } }], /kinds of work/]] as [unknown, RegExp][]) await expect(phone("POST", "/api/plans", { draft: id, edited })).rejects.toThrow(why);
+    await expect(phone("POST", "/api/plans/draft", { goal: "x", cwd: known, agent: "nobody" })).rejects.toThrow(/one of the agents/);
+    expect(started).toEqual([]);
+    // The draft is still there after a refusal.
+    await phone("POST", "/api/plans", { draft: id });
+    expect(started[0].steps).toHaveLength(2);
+  });
+
+  test("a running plan's steps can be read, and a failed one tried again", async () => {
+    const { phone, retried } = await setup();
+    expect(await phone("GET", "/api/plans/p1")).toEqual({ steps: [{ title: "Build", prompt: "The whole brief", kind: "backend", agent: "alpha" }] });
+    await expect(phone("GET", "/api/plans/p9")).rejects.toThrow(/no longer in the list/);
+    for (const step of [1, -1, "0", undefined, 0.5]) await expect(phone("POST", "/api/plans/p1/retry", { step })).rejects.toThrow(/no longer exists/);
+    await phone("POST", "/api/plans/p1/retry", { step: 0 });
+    expect(retried).toEqual([["p1", "s1"]]);
+  });
+});
+
+describe("schedules, changed from the phone", () => {
+  const base = { id: "s1", name: "Nightly", enabled: true, prompt: "Review the day", cwd: known, agent: "alpha", kind: "backend", isolate: false, every: "weekdays", time: "18:30", weekday: 1, hours: 6, nextRunAt: 5, lastTaskId: "t1" } as any;
+  const setup = (schedule = base) => {
+    const changed: any[] = [];
+    return { changed, phone: phoneFor(fakeHub(), { schedules: () => [schedule], changeSchedule: (id, fields) => void changed.push([id, fields]) }) };
+  };
+  const good = { name: "Weekly", prompt: "Review the week", cwd: second, agent: "beta", kind: "review", isolate: true, every: "week", time: "09:00", weekday: 5, hours: 6 };
+
+  test("it is read in full and changed by named fields only", async () => {
+    const { phone, changed } = setup();
+    expect((await phone("GET", "/api/state")).schedules[0]).toMatchObject({ id: "s1", lastTaskId: "t1" });
+    expect(await phone("GET", "/api/schedules/s1")).toMatchObject({ prompt: "Review the day", cwd: known, every: "weekdays", mine: true });
+    await phone("POST", "/api/schedules/s1", { ...good, id: "other", enabled: false, nextRunAt: 1, lastTaskId: "x", trigger: { type: "webhook" } });
+    expect(changed).toEqual([["s1", { name: "Weekly", prompt: "Review the week", cwd: second, isolate: true, agent: "beta", kind: "review", every: "week", time: "09:00", weekday: 5 }]]);
+  });
+
+  test("a wrong time, agent or folder is refused, and so is a schedule that works where the phone may not", async () => {
+    const { phone, changed } = setup();
+    for (const [wrong, why] of [[{ cwd: elsewhere }, /projects in the list/], [{ cwd: { path: known } }, /projects in the list/], [{ prompt: "" }, /Write what/], [{ prompt: ["x"] }, /Write what/], [{ every: "minute" }, /how often/], [{ time: "25:00" }, /time of day/], [{ time: 9 }, /time of day/], [{ weekday: 9 }, /day of the week/], [{ every: "hours", hours: 0 }, /1 and 168/], [{ agent: "nobody" }, /one of the agents/], [{ kind: "magic" }, /kinds of work/]] as [object, RegExp][]) await expect(phone("POST", "/api/schedules/s1", { ...good, ...wrong })).rejects.toThrow(why);
+    await expect(phone("POST", "/api/schedules/s9", good)).rejects.toThrow(/no longer exists/);
+    expect(changed).toEqual([]);
+    const outside = setup({ ...base, cwd: elsewhere });
+    expect((await outside.phone("GET", "/api/schedules/s1")).mine).toBe(false);
+    await expect(outside.phone("POST", "/api/schedules/s1", { ...good, cwd: undefined })).rejects.toThrow(/projects in the list/);
+    expect(outside.changed).toEqual([]);
+  });
+
+  test("one an event starts keeps its event, and its secret stays on the computer", async () => {
+    const { phone, changed } = setup({ ...base, trigger: { type: "webhook", secret: "tell-nobody" } });
+    const read = await phone("GET", "/api/schedules/s1");
+    expect(typeof read.trigger).toBe("string");
+    expect(JSON.stringify([read, await phone("GET", "/api/state")])).not.toContain("tell-nobody");
+    await phone("POST", "/api/schedules/s1", good);
+    expect(Object.keys(changed[0][1])).not.toContain("every");
+    expect(Object.keys(changed[0][1])).not.toContain("trigger");
+  });
+});
+
+describe("the served page", () => {
+  test("a device that is not paired reaches none of it; a paired one does", async () => {
+    process.env.SWITCHYARD_TAILNET_ADDRESS = "127.0.0.1";
+    const hub = fakeHub();
+    const port = 41000 + Math.floor(Math.random() * 8000);
+    const asks = new Asks();
+    const ask = asks.create(caller, { question: "Go on?", options: ["Yes"], free_text: false });
+    const remote = new Remote(hub as unknown as Hub, { ...quiet, asks: () => asks.open(), answerAsk: (id, answer) => asks.answer(id, answer) } as RemoteSources);
+    remote.apply({ ...loadConfig(), remote: { enabled: true, port, screen: false, roots: [], device_days: 30 } });
+    try {
+      const base = `http://127.0.0.1:${port}`;
+      const call = (method: string, path: string, body?: object, cookie = "") => fetch(base + path, { method, headers: { "content-type": "application/json", ...(cookie ? { cookie } : {}) }, body: body ? JSON.stringify(body) : undefined });
+      const routes: [string, string][] = [["POST", "/api/asks/answer"], ["GET", "/api/voice"], ["POST", "/api/voice/command"], ["POST", "/api/voice/confirm"], ["POST", "/api/pictures"], ["POST", "/api/tasks/t1/stop-loop"], ["GET", "/api/plans/p1"], ["POST", "/api/plans/p1/retry"], ["GET", "/api/schedules/s1"], ["POST", "/api/schedules/s1"]];
+      for (const [method, path] of routes) expect([path, (await call(method, path, method === "POST" ? { id: ask.id, answer: "Yes" } : undefined)).status]).toEqual([path, 401]);
+      expect([hub.said, asks.open().length]).toEqual([[], 1]);
+      const paired = await call("POST", "/api/pair", { code: remote.pair().code });
+      const cookie = paired.headers.get("set-cookie")!.split(";")[0]!;
+      expect((await call("POST", "/api/asks/answer", { id: ask.id, answer: "Yes" }, cookie)).status).toBe(200);
+      // An answer that came too late is told apart from one that was wrong.
+      expect((await call("POST", "/api/asks/answer", { id: ask.id, answer: "Yes" }, cookie)).status).toBe(409);
+      expect((await call("POST", "/api/pictures", { data: "nope!" }, cookie)).status).toBe(400);
+      // A request is still no larger than before: pictures come in pieces.
+      expect((await call("POST", "/api/pictures", { data: "A".repeat(300_000) }, cookie).then((res) => res.status, () => 413))).toBe(413);
+    } finally {
+      remote.stop();
+      delete process.env.SWITCHYARD_TAILNET_ADDRESS;
+    }
   });
 });

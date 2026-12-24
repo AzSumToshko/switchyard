@@ -4,7 +4,7 @@
 // state, opening pages, asking before something drastic, and the routes the Android app uses.
 import { saved } from "../lib/storage";
 import { createStore } from "../lib/store";
-import { api, message, screenPicture, type CommitInfo, type Committed, type DiffData, type Digest, type FolderList, type FoundSession, type PhoneState, type PlanDraftResult, type ReportView, type TaskDetail } from "./api";
+import { api, message, screenPicture, type CommitInfo, type Committed, type DiffData, type Digest, type DraftStep, type FolderList, type FoundSession, type PhoneState, type PlanDraftResult, type ReportView, type TaskDetail } from "./api";
 
 // ---------------- the Android app ----------------
 // What the app shows is this page, which comes from the computer and is current by itself. The
@@ -49,8 +49,10 @@ export interface Draft {
   rounds: number; also: string[];
 }
 /** A plan being asked for: the goal, then the id of the draft an agent is writing, then what came back. */
-export interface PlanDraft { goal: string; cwd: string; id: string; result: PlanDraftResult | null }
-export interface SchedDraft { name: string; prompt: string; cwd: string; agent: string; every: string; time: string; weekday: number; hours: number }
+export interface PlanDraft { goal: string; cwd: string; id: string; result: PlanDraftResult | null;
+  /** Who plans it, and the steps as the user changed them (PlanEdit.tsx). */
+  agent?: string; edited?: DraftStep[] }
+export interface SchedDraft { name: string; prompt: string; cwd: string; agent: string; every: string; time: string; weekday: number; hours: number; kind?: string; isolate?: boolean }
 
 export type OpenTask = { kind: "task"; id: string; loading: true } | { kind: "task"; id: string; loading?: false; task: TaskDetail };
 export interface OpenCommit { kind: "commit"; id: string; title: string; info: CommitInfo | null; message: string; branch: boolean; name: string; push: boolean; pr: boolean; writing: boolean }
@@ -66,6 +68,7 @@ export type Open =
   | { kind: "voice"; id: "voice" }
   | { kind: "prompts"; id: "prompts" }
   | { kind: "review"; id: string; title: string }
+  | { kind: "planstep" | "schedule" | "schededit"; id: string }
   | { kind: "diff"; id: string; title: string; data: DiffData | null }
   | OpenCommit
   | OpenScreen
@@ -135,7 +138,7 @@ export const ui = createStore<Ui>({
 });
 
 /** Pages that are being typed in: the app's update offer must not cover them. */
-const FORMS = new Set(["task", "planform", "schedform", "commit", "diff", "screen", "folders", "voice", "prompts", "review"]);
+const FORMS = new Set(["task", "planform", "schedform", "commit", "diff", "screen", "folders", "voice", "prompts", "review", "planstep", "schededit"]);
 
 /**
  * Which kind of page is open. (The old page let a task's own kind of work, "backend" or "review",
@@ -439,6 +442,8 @@ export function start(): void {
     const { layers, open, tab } = ui.get();
     if (layers.length) { dropLayer(); return true; }
     if (open && (open.kind === "diff" || open.kind === "commit" || open.kind === "review")) { void openTask(open.id); return true; }
+    if (open?.kind === "planstep") { openForm("planform"); return true; }
+    if (open?.kind === "schededit") { setOpen({ kind: "schedule", id: open.id }); return true; }
     if (open) { setOpen(null); return true; }
     if (tab !== "now") { go("now"); return true; }
     return false;

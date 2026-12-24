@@ -156,7 +156,7 @@ export function giving(demo: Demo, path: string, post: boolean, body: Any): Resp
   if (schedule) {
     const found = schedules.find((one) => one.id === schedule[1]);
     if (!found) return json({ error: "That schedule no longer exists." }, 400);
-    if (!post) return json({ id: found.id, name: found.name, prompt: found.prompt ?? "Review what changed in this project today. Report bugs first.", cwd: found.cwd ?? demo.projects[1]!.path, project: found.project, agent: found.agent ?? "claude", kind: found.kind ?? "review", isolate: found.isolate === true, every: found.every ?? "weekdays", time: found.time ?? "18:30", weekday: found.weekday ?? 1, hours: found.hours ?? 6, trigger: found.trigger, canMove: true });
+    if (!post) return json({ id: found.id, name: found.name, prompt: found.prompt ?? "Review what changed in this project today. Report bugs first.", cwd: found.cwd ?? demo.projects[1]!.path, project: found.project, agent: found.agent ?? "claude", kind: found.kind ?? "review", isolate: found.isolate === true, every: found.every ?? "weekdays", time: found.time ?? "18:30", weekday: found.weekday ?? 1, hours: found.hours ?? 6, trigger: found.trigger, mine: true });
     const { name, prompt, cwd, agent, kind, isolate, every, time, weekday, hours } = body;
     Object.assign(found, { name: name || String(prompt).split("\n")[0], prompt, cwd, agent, kind, isolate, every, time, weekday, hours, project: demo.projects.find((p) => p.path === cwd)?.name ?? found.project, when: found.trigger ? found.when : every === "hours" ? `Every ${hours} hours` : `${every === "day" ? "Every day" : every === "weekdays" ? "Monday to Friday" : "Every week"} at ${time}` });
     return json({ id: found.id });
