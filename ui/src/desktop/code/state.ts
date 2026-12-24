@@ -2,6 +2,7 @@
 // language servers last said. Components read it with useCode; changes go through workbench.ts.
 import { createStore, useStore } from "../../lib/store";
 import { saved } from "../../lib/storage";
+import type { TrustMap } from "../../lib/foldertrust";
 import { pathKey, type GitStatus, type Root } from "./api";
 
 /**
@@ -91,6 +92,10 @@ export interface CodeState {
   problems: Record<string, Problem[]>;
   cursor: CursorInfo | null;
   servers: Record<string, ServerState>;
+  /** Whether each open folder is trusted, as the daemon last said, by the folder's pathKey. A folder not in it has not been answered for yet. */
+  trust: TrustMap;
+  /** The folders the bar about trust was put away for ("Not now"), by pathKey: until the page is loaded anew. */
+  trustHidden: string[];
   /** Goes up when files on disk changed, so the file tree reads its open folders again. */
   treeVersion: number;
   /** The folders of the tree that changed since the version before (pathKey), or null for "all of them". */
@@ -127,7 +132,7 @@ export const code = createStore<CodeState>({
   bottom: session.bottom === "problems" || session.bottom === "terminal" ? session.bottom : null,
   bottomHeight: Math.min(900, Math.max(120, Number(session.bottomHeight) || 240)),
   settings: { ...DEFAULT_SETTINGS, ...saved.get<Partial<CodeSettings>>("code.settings", {}) },
-  git: {}, marks: {}, problems: {}, cursor: null, servers: {}, treeVersion: 0, treeChanged: null, outlineVersion: 0,
+  git: {}, marks: {}, problems: {}, cursor: null, servers: {}, trust: {}, trustHidden: [], treeVersion: 0, treeChanged: null, outlineVersion: 0,
 });
 
 export const useCode = <R,>(select: (state: CodeState) => R): R => useStore(code, select);

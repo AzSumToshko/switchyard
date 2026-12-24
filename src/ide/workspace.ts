@@ -30,9 +30,11 @@ export interface Root {
 
 /** How many files outside the open folders stay readable after a language server named them. */
 const MAX_POINTED = 4000;
+/** How many folders the user's trust is remembered for; past that the oldest is forgotten, which only ever asks again. */
+const MAX_TRUSTED = 400;
 
 /** A path on another computer. Looking at one makes Windows sign in to that server, so none is ever followed. */
-const networkPath = (path: string) => path.startsWith("\\\\") || path.startsWith("//");
+export const networkPath = (path: string) => path.startsWith("\\\\") || path.startsWith("//");
 const lower = (path: string) => (process.platform === "win32" ? path.toLowerCase() : path);
 
 /** True when `inner` is `outer` or lies inside it. Both are canonical paths. */
@@ -57,18 +59,21 @@ export function inGit(folder: string): boolean {
 export class Workspace {
   private roots: string[] = [];
   private recent: string[] = [];
+  /** The folders the user said they trust (src/ide/trust.ts decides with them), oldest first. Kept here, in Switchyard's own folder, never in the folder that is trusted. */
+  private trusted: string[] = [];
   /** Files outside the open folders that a language server named, oldest first. Not kept across a restart. */
   private pointed = new Set<string>();
 
   constructor(private readonly statePath = IDE_STATE_PATH) {
-    const saved = readJson<{ roots?: unknown; recent?: unknown }>(statePath, {});
+    const saved = readJson<{ roots?: unknown; recent?: unknown; trusted?: unknown }>(statePath, {});
     const folders = (list: unknown) => (Array.isArray(list) ? list.filter((path): path is string => typeof path === "string" && isAbsolute(path) && !networkPath(path)) : []);
     this.roots = folders(saved.roots).filter((path) => existsSync(path));
     this.recent = folders(saved.recent).slice(0, 30);
+    this.trusted = folders(saved.trusted).slice(-MAX_TRUSTED);
   }
 
   private save(): void {
-    writeJson(this.statePath, { roots: this.roots, recent: this.recent }, { pretty: true });
+    writeJson(this.statePath, { roots: this.roots, recent: this.recent, trusted: this.trusted }, { pretty: true });
   }
 
   list(): Root[] {
@@ -161,5 +166,16 @@ export class Workspace {
 
   paths(): string[] {
     return [...this.roots];
+  }
+
+  /** The folders the user chose to trust. */
+  trustedFolders(): string[] {
+    return [...this.trusted];
+  }
+
+  /** Remembers which folders the user trusts. Each is a folder that was open when it was chosen (Workspace.root), so none is text from a request. */
+  setTrusted(folders: string[]): void {
+    this.trusted = folders.slice(-MAX_TRUSTED);
+    this.save();
   }
 }

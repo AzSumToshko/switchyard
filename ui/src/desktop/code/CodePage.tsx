@@ -18,6 +18,7 @@ import { openPicker } from "./Picker";
 import { SearchPanel } from "./SearchPanel";
 import { code, useCode, type SidePanel } from "./state";
 import { TerminalPanel } from "./TerminalPanel";
+import { TrustBar } from "./TrustBar";
 import { addFolders, closeFolder, loadWorkspace, pickFolder, restoreTabs, startEvents } from "./workbench";
 
 const PANELS: [SidePanel, string, IconName, string][] = [["files", "Files", "folder", "project_panel::ToggleFocus"], ["search", "Search", "search", "pane::DeploySearch"], ["git", "Git", "branch", "git_panel::ToggleFocus"], ["outline", "Outline", "list", "outline_panel::ToggleFocus"]];
@@ -162,6 +163,7 @@ export function CodePage() {
             </nav>
             {side ? <div className="code-side-wrap" style={{ width: sideWidth }}><Side panel={side} focusKey={focusKey} /><div className="code-resize" role="separator" aria-orientation="vertical" aria-label="Resize the panel" tabIndex={0} aria-valuenow={sideWidth} aria-valuemin={180} aria-valuemax={640} onPointerDown={resize} onKeyDown={resizeKey("sideWidth", 180, 640, "ArrowRight", "ArrowLeft")} /></div> : null}
             <div className="code-center" style={{ "--bottom-h": `${bottomHeight}px` } as CSSProperties}>
+              <TrustBar />
               <EditorArea />
               {bottom ? <div className="code-resize row" role="separator" aria-orientation="horizontal" aria-label="Resize the bottom panel" tabIndex={0} aria-valuenow={bottomHeight} aria-valuemin={120} aria-valuemax={720} onPointerDown={resizeBottom} onKeyDown={resizeKey("bottomHeight", 120, 720, "ArrowUp", "ArrowDown")} /> : null}
               {bottom === "problems" ? <ProblemsPanel /> : null}

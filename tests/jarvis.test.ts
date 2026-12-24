@@ -221,14 +221,14 @@ describe("what the brain is told", () => {
 
   test("a short summary with the ids it may act on", () => {
     const projects = knownProjects(state, [{ name: "docs", path: "C:\\work\\docs" }]);
-    expect(projects.map((p) => p.name)).toEqual(["docs", "storefront", "billing-api"]);
+    expect(projects.map((p) => p.name)).toEqual(["docs", "storefront", "billing-api", "desk"]);
     const text = summarize(state, projects, now);
     expect(text).toContain('id d1: "Add CSV export" by claude, waiting for the user\'s approval, project billing-api, for 10 min');
     expect(text).toContain('id d6: "Fix the flaky cart test" by codex, done 2 min ago');
     expect(text).toContain('live_id claude:s1: claude, "Checkout rewrite", working');
     expect(text).toContain("claude limits: Session (5h) 91% used, resets in 60 min.");
     expect(text).toContain("Agents: claude, cursor (not installed).");
-    expect(text).toContain("Known projects: docs, storefront, billing-api.");
+    expect(text).toContain("Known projects: docs, storefront, billing-api, desk.");
   });
 
   test("an empty state is said as such", () => {

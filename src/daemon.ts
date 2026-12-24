@@ -655,14 +655,14 @@ function serve(): void {
     // A possibly stuck task is an alert like any other: the app and the phone show it, and it is pushed once from there.
     if (type === "stuck") return void alerts.add("stuck", `${label(task.agent)} may be stuck: ${task.title}`, text);
     if (type === "needs_approval") {
-      jarvis.spokesman.tell({ kind: "approval", title: task.title, still: () => hub.get(task.id)?.status === "needs_approval" });
+      jarvis.spokesman.tell({ kind: "approval", title: task.title, taskId: task.id, own: jarvis.started(task.id), still: () => hub.get(task.id)?.status === "needs_approval" });
       void notify({ kind: "approval", title: `${label(task.agent)} needs your approval`, body: text, task: task.title, taskId: task.id, askId: task.pendingPermission?.id });
       return;
     }
     // A task another task started is part of that one's work: its end is told with the parent's report, not on its own.
     const parent = task.parentId ? hub.get(task.parentId) : undefined;
     if (type === "finished" && parent && !["done", "failed", "cancelled", "interrupted"].includes(parent.status)) return;
-    if (task.status === "done" || task.status === "failed") jarvis.spokesman.tell({ kind: task.status, title: task.title });
+    if (task.status === "done" || task.status === "failed") jarvis.spokesman.tell({ kind: task.status, title: task.title, taskId: task.id, own: jarvis.started(task.id) });
     const title = type === "pipeline" ? `Loop ended: ${task.title}` : `${label(task.agent)} ${task.status === "done" ? "finished" : task.status === "cancelled" ? "stopped" : "failed"}: ${task.title}`;
     const pictures = type === "finished" && task.images?.length ? `\n${task.images.length} ${task.images.length === 1 ? "picture" : "pictures"} attached.` : "";
     // The one line of the task's report: what it did, the files, the check. Made from the task at once, so the notice is not held up.
@@ -743,7 +743,8 @@ function serve(): void {
     } else if (path === "/voice/command") {
       const text = String(body.text ?? "").trim().slice(0, 2000);
       if (!text) throw new RoutingError("Write a command.");
-      void jarvis.command(text, body.lang === "bg" || body.lang === "en" ? (body.lang as Lang) : undefined);
+      // Typed, so answered on the screen; said as well only when that is asked for.
+      void jarvis.command(text, body.lang === "bg" || body.lang === "en" ? (body.lang as Lang) : undefined, body.aloud !== true);
       return { ok: true };
     } else if (path === "/voice/confirm") {
       await jarvis.confirm(body.yes === true);

@@ -5,6 +5,7 @@
 import { LSPClient, LSPPlugin, Workspace, languageServerExtensions, type Transport, type WorkspaceFile } from "@codemirror/lsp-client";
 import type { Extension } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
+import { trustMap, type TrustMap } from "../../lib/foldertrust";
 import { symbolsOf, type FoundSymbol } from "../../lib/symbols";
 import { ide, pathKey, uriToPath } from "./api";
 import { answerApplyEdit, hintExtensions, keepDiagnostics, moreCapabilities } from "./lspmore";
@@ -160,8 +161,35 @@ function recordProblems(params: { uri?: string; diagnostics?: { range: { start: 
   code.set({ problems });
 }
 
+let readingTrust: Promise<TrustMap | null> | null = null;
+/**
+ * Asks the daemon which open folders are trusted and keeps the answer for the page (the bar,
+ * the status bar, trust.ts). Callers at the same moment share one request. Null when the daemon
+ * could not be asked; what was known before is then left as it is.
+ */
+export function readTrust(): Promise<TrustMap | null> {
+  readingTrust ??= ide.trust().then((answer): TrustMap | null => {
+    const trust = trustMap(answer?.folders, pathKey);
+    code.set({ trust });
+    return trust;
+  }).catch(() => null).finally(() => { readingTrust = null; });
+  return readingTrust;
+}
+
 async function start(key: string, root: string, languageId: string): Promise<Running | null> {
-  const session = await ide.lspOpen(root, languageId);
+  // The daemon starts no server in a folder that is not trusted (src/ide/trust.ts). Knowing it
+  // here only saves a request that would be refused: the decision is the daemon's.
+  const known = code.get().trust[pathKey(root)] ?? (await readTrust())?.[pathKey(root)];
+  if (known && !known.trusted) return null;
+  let session;
+  try {
+    session = await ide.lspOpen(root, languageId);
+  } catch (err) {
+    // A refusal reaches the page as its words alone. Asking again tells a folder that is no
+    // longer trusted (its project was taken out of the settings) from any other failure.
+    if ((await readTrust())?.[pathKey(root)]?.trusted === false) return null;
+    throw err;
+  }
   if ("missing" in session) {
     setServer(key, { name: session.name, root, state: "missing", hint: session.hint });
     return null;
@@ -193,7 +221,8 @@ async function start(key: string, root: string, languageId: string): Promise<Run
 
 /**
  * What connects an editor to the language server for its file, or null when there is none for
- * the language or it is not installed. The server for a folder is started on the first call.
+ * the language, it is not installed, or the folder is not trusted. The server for a folder is
+ * started on the first call.
  */
 export async function serverExtension(root: string, languageId: string, uri: string): Promise<Extension | null> {
   let lookup = serverFor.get(languageId);

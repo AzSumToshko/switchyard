@@ -1,0 +1,342 @@
+// What a spoken or typed command may do beyond starting and stopping work: answer a permission
+// request and an agent's question, pause and resume, open something in the app, work on the desk,
+// and hear how the work it started ended.
+import "./home";
+import { describe, expect, test } from "bun:test";
+import { existsSync, mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import * as config from "../src/config";
+import { DESK_DIR, Jarvis, chosenOption, knownProjects, normaliseReply, routeAction, summarize, type ApiCall, type BrainReply, type ServiceHandle } from "../src/jarvis";
+import { Reminders, Spokesman } from "../src/jarvis-reminders";
+
+const until = async (check: () => boolean, ms = 5000) => {
+  const end = Date.now() + ms;
+  while (!check()) {
+    if (Date.now() > end) throw new Error("timed out");
+    await Bun.sleep(5);
+  }
+};
+
+const request = { id: "p1", title: "Run a command", detail: "bun test", options: [{ optionId: "always", name: "Always allow", kind: "allow_always" }, { optionId: "once", name: "Allow", kind: "allow_once" }, { optionId: "no", name: "Reject", kind: "reject_once" }] };
+const waiting = { id: "t1", title: "Add CSV export", agent: "claude", status: "needs_approval", pendingPermission: request };
+const ask = { id: "q1", from: "claude", question: "Which database?", options: ["Postgres", "SQLite"], freeText: false, at: 1 };
+
+const recorder = (answers: Record<string, { status: number; data: any }> = {}) => {
+  const calls: { method: string; path: string; body: any }[] = [];
+  const call: ApiCall = async (method, path, body) => {
+    calls.push({ method, path, body });
+    return answers[`${method} ${path}`] ?? answers[path] ?? { status: 200, data: { ok: true } };
+  };
+  return { calls, call, posts: () => calls.filter((one) => one.method === "POST") };
+};
+const reply = (over: Partial<BrainReply>): BrainReply => ({ say: "", action: "none", ...over });
+
+describe("what the brain is told", () => {
+  const now = Date.now();
+
+  test("what a waiting task asks, what a finished one said, and the questions agents wait on", () => {
+    const state = {
+      tasks: [
+        { ...waiting, projectName: "billing-api", createdAt: now - 60_000 },
+        { id: "t2", title: "Fix the cart test", agent: "codex", status: "done", endedAt: now - 120_000, output: "The test waited on a timer.\nIt now uses a fake clock.", filesChanged: ["a.ts", "b.ts"] },
+      ],
+      asks: [ask],
+      voice: { approve: false },
+    };
+    const text = summarize(state, [], now);
+    expect(text).toContain("waiting for the user's approval: it asks to Run a command (bun test), project billing-api");
+    expect(text).toContain('done 2 min ago; 2 files changed; it said: "The test waited on a timer. It now uses a fake clock."');
+    expect(text).toContain('- ask_id q1: claude asks "Which database?"; choices: "Postgres", "SQLite"');
+    expect(text).toContain("Answering permission requests by voice is off");
+  });
+
+  test("the desk is always among the projects, last, and the new fields are kept", () => {
+    expect(knownProjects({}, []).map((project) => project.name)).toEqual(["desk"]);
+    expect(knownProjects({}, [])[0]!.path).toBe(DESK_DIR);
+    expect(normaliseReply({ say: "ok", action: "answer", ask_id: "q1", message: "Postgres", permission_id: "p1", option_id: "always" })).toEqual({ say: "ok", action: "answer", ask_id: "q1", message: "Postgres" });
+    expect(normaliseReply({ say: "", action: "show", target: "task:T1" })).toMatchObject({ action: "show", target: "task:T1" });
+  });
+});
+
+describe("answering a permission request", () => {
+  test("refused in words while the setting is off, before anything is read", async () => {
+    const { calls, call } = recorder();
+    expect(await routeAction(reply({ action: "approve", task_id: "t1" }), "en", call, [])).toMatchObject({ replace: true, say: expect.stringContaining("is off") });
+    expect(await routeAction(reply({ action: "approve", task_id: "t1" }), "en", call, [], true)).toMatchObject({ replace: true, say: expect.stringContaining("is off") });
+    expect(calls).toEqual([]);
+  });
+
+  test("it reads out what is asked, and a yes allows it once, never always", async () => {
+    const { call, posts } = recorder({ "/tasks/t1": { status: 200, data: waiting } });
+    const asked = await routeAction(reply({ action: "approve", task_id: "t1" }), "en", call, [], false, true, { approve: true });
+    expect(asked).toMatchObject({ confirm: true, bind: { permission_id: "p1", option_id: "once" } });
+    expect(asked.question).toContain("Run a command");
+    expect(asked.question).toContain("bun test");
+    expect(posts()).toEqual([]);
+    const done = await routeAction(reply({ action: "approve", task_id: "t1", ...asked.bind }), "en", call, [], true, true, { approve: true });
+    expect(done).toEqual({ say: "Allowed.", replace: true });
+    expect(posts()).toEqual([{ method: "POST", path: "/tasks/t1/permission", body: { optionId: "once", askId: "p1" } }]);
+  });
+
+  test("refusing takes the answer that refuses this once", async () => {
+    const { call, posts } = recorder({ "/tasks/t1": { status: 200, data: waiting } });
+    const asked = await routeAction(reply({ action: "deny", task_id: "t1" }), "bg", call, [], false, true, { approve: true });
+    expect(asked.bind).toEqual({ permission_id: "p1", option_id: "no" });
+    expect(await routeAction(reply({ action: "deny", task_id: "t1", ...asked.bind }), "bg", call, [], true, true, { approve: true })).toEqual({ say: "Отказано.", replace: true });
+    expect(posts()[0]!.body).toEqual({ optionId: "no", askId: "p1" });
+  });
+
+  test("nothing waiting, only a standing answer, or a request that changed meanwhile: nothing is answered", async () => {
+    const none = recorder({ "/tasks/t1": { status: 200, data: { ...waiting, status: "running", pendingPermission: undefined } } });
+    expect(await routeAction(reply({ action: "approve", task_id: "t1" }), "en", none.call, [], false, true, { approve: true })).toMatchObject({ replace: true, say: "That task is not waiting for approval." });
+    const standing = recorder({ "/tasks/t1": { status: 200, data: { ...waiting, pendingPermission: { ...request, options: [request.options[0]] } } } });
+    expect(await routeAction(reply({ action: "approve", task_id: "t1" }), "en", standing.call, [], false, true, { approve: true })).toMatchObject({ replace: true, say: expect.stringContaining("only be answered on the screen") });
+    // The daemon refuses an answer to a request that is no longer the one asked about.
+    const changed = recorder({ "POST /tasks/t1/permission": { status: 409, data: { error: "That request is no longer waiting." } } });
+    expect(await routeAction(reply({ action: "approve", task_id: "t1", permission_id: "p1", option_id: "once" }), "en", changed.call, [], true, true, { approve: true })).toMatchObject({ replace: true, say: expect.stringContaining("changed") });
+    // A yes that was bound to nothing answers nothing.
+    expect(await routeAction(reply({ action: "approve", task_id: "t1" }), "en", changed.call, [], true, true, { approve: true })).toMatchObject({ replace: true, say: expect.stringContaining("changed") });
+    expect(changed.posts().length).toBe(1);
+    expect(none.posts().length + standing.posts().length).toBe(0);
+  });
+});
+
+describe("answering an agent's question", () => {
+  test("the words are matched to a choice", () => {
+    expect(chosenOption(["Postgres", "SQLite"], "postgres.")).toBe("Postgres");
+    expect(chosenOption(["Use Postgres", "Use SQLite"], "sqlite")).toBe("Use SQLite");
+    expect(chosenOption(["Use Postgres", "Use SQLite"], "use")).toBeUndefined();
+    expect(chosenOption(["Postgres", "SQLite"], "MySQL")).toBeUndefined();
+  });
+
+  test("asked first, then sent as the choice it meant", async () => {
+    const { call, posts } = recorder({ "/tools/view": { status: 200, data: { asks: [ask] } } });
+    const asked = await routeAction(reply({ action: "answer", ask_id: "q1", message: "postgres" }), "en", call, []);
+    expect(asked).toMatchObject({ confirm: true, bind: { message: "Postgres" } });
+    expect(asked.question).toContain("Postgres");
+    expect(await routeAction(reply({ action: "answer", ask_id: "q1", message: "Postgres" }), "en", call, [], true)).toEqual({ say: "Answered.", replace: true });
+    expect(posts()).toEqual([{ method: "POST", path: "/tools/asks/answer", body: { id: "q1", answer: "Postgres" } }]);
+  });
+
+  test("an answer that is none of the choices is not sent, and a question that is gone is said to be", async () => {
+    const { call, posts } = recorder({ "/tools/view": { status: 200, data: { asks: [ask] } } });
+    expect(await routeAction(reply({ action: "answer", ask_id: "q1", message: "MySQL" }), "en", call, [], true)).toEqual({ say: "The choices are: Postgres; SQLite.", replace: true });
+    expect(await routeAction(reply({ action: "answer", ask_id: "q9", message: "Postgres" }), "en", call, [], true)).toEqual({ say: "No such question is waiting.", replace: true });
+    expect(posts()).toEqual([]);
+  });
+
+  test("with questions before work turned off it is sent at once", async () => {
+    const { call, posts } = recorder({ "/tools/view": { status: 200, data: { asks: [{ ...ask, options: [], freeText: true }] } } });
+    expect(await routeAction(reply({ action: "answer", ask_id: "q1", message: "Use the staging one" }), "en", call, [], false, false)).toEqual({ say: "Answered.", replace: true });
+    expect(posts()[0]!.body).toEqual({ id: "q1", answer: "Use the staging one" });
+  });
+});
+
+describe("pausing, going on, showing, and the desk", () => {
+  test("a pause is done at once; going on is asked about, and takes the task up the way it stopped", async () => {
+    const paused = recorder({ "GET /tasks/t1": { status: 200, data: { id: "t1", status: "paused" } } });
+    expect(await routeAction(reply({ action: "pause", task_id: "t1" }), "en", paused.call, [])).toEqual({ say: "Paused." });
+    expect(await routeAction(reply({ action: "resume", task_id: "t1" }), "en", paused.call, [])).toEqual({ confirm: true });
+    expect(await routeAction(reply({ action: "resume", task_id: "t1" }), "en", paused.call, [], true)).toEqual({ say: "It goes on." });
+    expect(paused.posts().map((one) => one.path)).toEqual(["/tasks/t1/pause", "/tasks/t1/unpause"]);
+    const cut = recorder({ "GET /tasks/t1": { status: 200, data: { id: "t1", status: "interrupted" } } });
+    await routeAction(reply({ action: "resume", task_id: "t1" }), "en", cut.call, [], true);
+    expect(cut.posts().map((one) => one.path)).toEqual(["/tasks/t1/resume"]);
+  });
+
+  test("only a page of the app or a task that is there is shown", async () => {
+    const { call } = recorder({ "/tasks/nope": { status: 404, data: { error: "No such task." } } });
+    expect(await routeAction(reply({ action: "show", target: "Map" }), "en", call, [])).toEqual({ show: "map", say: "Here it is." });
+    expect(await routeAction(reply({ action: "show", target: "map", say: "Opening the map." }), "en", call, [])).toEqual({ show: "map", say: undefined });
+    expect(await routeAction(reply({ action: "show", target: "task:t1" }), "en", call, [])).toMatchObject({ show: "task:t1" });
+    expect(await routeAction(reply({ action: "show", target: "task:nope" }), "en", call, [])).toEqual({ say: "I can't show that.", replace: true });
+    expect(await routeAction(reply({ action: "show", target: "https://example.com" }), "en", call, [])).toEqual({ say: "I can't show that.", replace: true });
+  });
+
+  test("work for no project goes to the desk, which is made then", async () => {
+    const { call, posts } = recorder({ "POST /tasks": { status: 200, data: { id: "new1" } } });
+    const done = await routeAction(reply({ action: "delegate", project: "desk", prompt: "Find the cheapest flight to Sofia" }), "en", call, knownProjects({}, []), true);
+    expect(done).toEqual({ started: "new1" });
+    expect(posts()[0]!.body).toMatchObject({ cwd: DESK_DIR, prompt: "Find the cheapest flight to Sofia" });
+    expect(existsSync(DESK_DIR)).toBe(true);
+  });
+});
+
+describe("Jarvis, with a fake service and a fake brain", () => {
+  function harness(brain: (prompt: string) => BrainReply, answers: Record<string, { status: number; data: any }> = {}, settings: Partial<config.VoiceConfig> = {}) {
+    const sent: any[] = [];
+    const calls: { method: string; path: string; body: any }[] = [];
+    let emit: (event: object) => void = () => {};
+    const jarvis = new Jarvis({
+      config: () => ({ ...config.loadConfig().voice!, enabled: true, ...settings }),
+      call: async (method, path, body) => {
+        calls.push({ method, path, body });
+        if (path === "/state") return { status: 200, data: { tasks: [waiting] } };
+        if (path === "/projects") return { status: 200, data: [{ name: "storefront", path: "C:\\work\\storefront" }] };
+        return answers[`${method} ${path}`] ?? answers[path] ?? { status: 200, data: { ok: true } };
+      },
+      ask: async (prompt) => brain(prompt),
+      spawn: () => (onLine) => {
+        emit = (event) => onLine(JSON.stringify(event));
+        let done!: (code: number) => void;
+        const handle: ServiceHandle = {
+          write: (line) => {
+            const msg = JSON.parse(line);
+            sent.push(msg);
+            if (msg.cmd === "shutdown") done(0);
+          },
+          kill: () => done(1),
+          exited: new Promise((resolve) => (done = resolve)),
+        };
+        queueMicrotask(() => emit({ event: "ready", device: "cuda", compute: "int8_float16", model: "large-v3-turbo", mic: "Mic", tts: "piper", load_ms: 1 }));
+        return handle;
+      },
+    });
+    const spoken = () => sent.filter((m) => m.cmd === "speak").map((m) => m.text as string);
+    return { jarvis, sent, calls, spoken, posts: () => calls.filter((one) => one.method === "POST"), say: (text: string, lang = "en") => emit({ event: "final", text, lang, ms: 300, audio_ms: 2000 }) };
+  }
+
+  test("a typed command is answered on the screen and not aloud, question and outcome alike", async () => {
+    const h = harness(() => ({ say: "", action: "delegate", project: "storefront", prompt: "Run the tests", agent: "codex" }), { "POST /tasks": { status: 200, data: { id: "new1" } } });
+    await h.jarvis.apply();
+    await until(() => h.jarvis.state === "listening");
+    await h.jarvis.command("run the tests in storefront", "en", true);
+    expect(h.jarvis.status().pending).toMatchObject({ action: "delegate" });
+    await h.jarvis.confirm(true);
+    expect(h.posts().map((one) => one.path)).toEqual(["/tasks"]);
+    expect(h.jarvis.status().recent.map((one) => one.reply)).toEqual([expect.stringContaining("Run the tests"), "Started."]);
+    expect(h.spoken()).toEqual([]);
+    // Typed, so nobody is spoken to about how it ended either.
+    expect(h.jarvis.started("new1")).toBe(false);
+    await h.jarvis.stop();
+  });
+
+  test("typed while the speech service is not running, it still works and the state stays off", async () => {
+    const h = harness(() => ({ say: "One task is waiting for you.", action: "none" }));
+    await h.jarvis.command("how is the export going?", "en", true);
+    expect(h.jarvis.status()).toMatchObject({ state: "off", reply: { text: "One task is waiting for you." } });
+  });
+
+  test("allowing by voice: what is asked is read out, and the yes answers that request", async () => {
+    const h = harness(() => ({ say: "", action: "approve", task_id: "t1" }), { "GET /tasks/t1": { status: 200, data: waiting } }, { approve: true });
+    await h.jarvis.apply();
+    await until(() => h.jarvis.state === "listening");
+    h.say("let it run the tests");
+    await until(() => h.spoken().length === 1);
+    expect(h.spoken()[0]).toContain("bun test");
+    expect(h.jarvis.status().pending).toMatchObject({ action: "approve" });
+    expect(h.posts()).toEqual([]);
+    h.say("yes");
+    await until(() => h.spoken().at(-1) === "Allowed.");
+    expect(h.posts()).toEqual([{ method: "POST", path: "/tasks/t1/permission", body: { optionId: "once", askId: "p1" } }]);
+    await h.jarvis.stop();
+  });
+
+  test("with the setting off, the same words allow nothing", async () => {
+    const h = harness(() => ({ say: "", action: "approve", task_id: "t1" }), { "GET /tasks/t1": { status: 200, data: waiting } });
+    await h.jarvis.apply();
+    await until(() => h.jarvis.state === "listening");
+    h.say("let it run the tests");
+    await until(() => h.spoken().length === 1);
+    expect(h.spoken()[0]).toContain("is off");
+    expect(h.jarvis.status().pending).toBeNull();
+    expect(h.posts()).toEqual([]);
+    await h.jarvis.stop();
+  });
+
+  test("it asks by itself when a task needs approval, and a no refuses nothing", async () => {
+    const h = harness(() => ({ say: "", action: "none" }), { "GET /tasks/t1": { status: 200, data: waiting } }, { approve: true, languages: ["en"] });
+    expect(await h.jarvis.offerApproval("t1")).toBe(false); // not running: nobody would hear
+    await h.jarvis.apply();
+    await until(() => h.jarvis.state === "listening");
+    expect(await h.jarvis.offerApproval("t1")).toBe(true);
+    expect(h.spoken()[0]).toContain("Shall I allow it?");
+    expect(await h.jarvis.offerApproval("t1")).toBe(false); // one question at a time
+    h.say("no");
+    await until(() => h.spoken().length === 2);
+    expect(h.posts()).toEqual([]);
+    expect(h.jarvis.status().recent[0]).toMatchObject({ heard: "", action: "approve" });
+    await h.jarvis.stop();
+  });
+
+  test("what it is asked to show is in the status, and a task started by voice is its own", async () => {
+    let action: BrainReply = { say: "Opening the map.", action: "show", target: "map" };
+    const h = harness(() => action, { "POST /tasks": { status: 200, data: { id: "new1" } } }, { confirm_tasks: false });
+    await h.jarvis.apply();
+    await until(() => h.jarvis.state === "listening");
+    expect(h.jarvis.status().show).toBeNull();
+    h.say("show me the map");
+    await until(() => h.spoken().length === 1);
+    expect(h.spoken()).toEqual(["Opening the map."]);
+    expect(h.jarvis.status().show).toMatchObject({ target: "map" });
+    action = { say: "On it.", action: "delegate", project: "storefront", prompt: "Run the tests" };
+    h.say("run the tests in storefront");
+    await until(() => h.spoken().length === 2);
+    expect(h.jarvis.started("new1")).toBe(true);
+    expect(h.jarvis.started("other")).toBe(false);
+    await h.jarvis.stop();
+  });
+});
+
+describe("how work ended", () => {
+  const day = new Date(2026, 0, 5, 15, 0).getTime();
+  const night = new Date(2026, 0, 5, 23, 30).getTime();
+  function speaker(settings: Partial<config.VoiceConfig> = {}) {
+    const world = { now: day, recent: false, said: [] as string[], offered: [] as string[], asks: true };
+    const reminders = new Reminders(join(mkdtempSync(join(tmpdir(), "jarvis-autonomy-")), "r.json"), () => world.now);
+    const spokesman = new Spokesman({
+      config: () => ({ ...config.loadConfig().voice!, enabled: true, announce: false, quiet_from: "23:00", quiet_to: "07:00", ...settings }), reminders: () => reminders, busy: () => undefined,
+      speak: async (text) => void world.said.push(text), show: () => {}, lang: () => "en", now: () => world.now, recent: () => world.recent,
+      offer: async (taskId) => (world.offered.push(taskId), world.asks),
+    });
+    return { world, spokesman };
+  }
+
+  test("work started by voice is told with news off; other work is not", async () => {
+    const { world, spokesman } = speaker();
+    spokesman.tell({ kind: "done", title: "Export" });
+    spokesman.tell({ kind: "done", title: "Run the tests", own: true });
+    await Bun.sleep(5);
+    await spokesman.tick();
+    expect(world.said).toEqual(["Finished: Run the tests."]);
+  });
+
+  test("in the quiet hours only to someone who spoke a short while ago", async () => {
+    const { world, spokesman } = speaker({ announce: true });
+    world.now = night;
+    spokesman.tell({ kind: "done", title: "Run the tests", own: true });
+    await Bun.sleep(5);
+    await spokesman.tick();
+    expect(world.said).toEqual([]);
+    world.recent = true;
+    spokesman.tell({ kind: "done", title: "Export" });
+    spokesman.tell({ kind: "done", title: "Run the tests", own: true });
+    await Bun.sleep(5);
+    await spokesman.tick();
+    expect(world.said).toEqual(["Finished: Run the tests."]);
+  });
+
+  test("one request is asked about when Jarvis may answer such, and only told otherwise", async () => {
+    const asking = speaker({ announce: true, approve: true });
+    asking.spokesman.tell({ kind: "done", title: "Export" });
+    asking.spokesman.tell({ kind: "approval", title: "Deploy", taskId: "t1" });
+    await Bun.sleep(5);
+    await asking.spokesman.tick();
+    expect(asking.world.offered).toEqual(["t1"]);
+    expect(asking.world.said).toEqual(["Finished: Export."]);
+    // It could not ask (the request allows no single yes): the news is told as before.
+    asking.world.asks = false;
+    asking.spokesman.tell({ kind: "approval", title: "Deploy", taskId: "t1" });
+    await Bun.sleep(5);
+    await asking.spokesman.tick();
+    expect(asking.world.said.length).toBe(2);
+    expect(asking.world.said[1]).toContain("Deploy");
+    const telling = speaker({ announce: true });
+    telling.spokesman.tell({ kind: "approval", title: "Deploy", taskId: "t1" });
+    await Bun.sleep(5);
+    await telling.spokesman.tick();
+    expect(telling.world.offered).toEqual([]);
+    expect(telling.world.said.length).toBe(1);
+  });
+});

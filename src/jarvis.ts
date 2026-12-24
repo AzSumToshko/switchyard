@@ -512,12 +512,28 @@ export function serviceSpawner(config: VoiceConfig, muted: boolean): Spawner {
 // ---------------------------------------------------------------- the brain
 
 export { confirmation, plain, type Lang };
-export type ActionKind = "none" | "delegate" | "message_task" | "stop_task" | "stop_live" | "stop_all" | "sleep" | "mute" | "remind";
-const ACTIONS: ActionKind[] = ["none", "delegate", "message_task", "stop_task", "stop_live", "stop_all", "sleep", "mute", "remind"];
-/** Actions that stop work or the computer: carried out only after a yes. */
-export const NEEDS_CONFIRMATION: ActionKind[] = ["stop_task", "stop_live", "stop_all", "sleep"];
-/** Setting an agent to work is confirmed too, unless voice.confirm_tasks is turned off. */
-export const SETS_TO_WORK: ActionKind[] = ["delegate", "message_task"];
+export type ActionKind = "none" | "delegate" | "message_task" | "stop_task" | "stop_live" | "stop_all" | "sleep" | "mute" | "remind" | "approve" | "deny" | "answer" | "pause" | "resume" | "show";
+const ACTIONS: ActionKind[] = ["none", "delegate", "message_task", "stop_task", "stop_live", "stop_all", "sleep", "mute", "remind", "approve", "deny", "answer", "pause", "resume", "show"];
+/**
+ * Actions that stop work or the computer, or answer an agent's permission request: carried out
+ * only after a yes, whatever the settings say.
+ */
+export const NEEDS_CONFIRMATION: ActionKind[] = ["stop_task", "stop_live", "stop_all", "sleep", "approve", "deny"];
+/** Setting an agent to work is confirmed too, unless voice.confirm_tasks is turned off. Answering its question and letting it go on set it to work. */
+export const SETS_TO_WORK: ActionKind[] = ["delegate", "message_task", "answer", "resume"];
+
+/**
+ * Where work goes that belongs to no project: looking something up, doing something on this
+ * computer. A folder of Jarvis's own, so an agent started there is not standing in anybody's code.
+ */
+export const DESK_DIR = join(VOICE_DIR, "desk");
+/** The name the brain uses for it. */
+export const DESK = "desk";
+
+/** What Jarvis can open in the app's window when asked to show something: the pages, and "task:<id>". */
+export const SHOWN_PAGES = ["tasks", "code", "map", "coordination", "computer", "schedules", "today", "history", "usage", "versions", "cleanup", "settings"];
+/** The page's id in the app (ui/src/desktop/state.ts) where it differs from its name. */
+const PAGE_IDS: Record<string, string> = { coordination: "coord" };
 
 /**
  * The question asked before a spoken command sets an agent to work. Jarvis words it itself from
@@ -526,11 +542,29 @@ export const SETS_TO_WORK: ActionKind[] = ["delegate", "message_task"];
 export function workQuestion(reply: BrainReply, lang: Lang, project?: string): string {
   if (reply.action === "delegate") {
     const who = reply.agent && ["claude", "codex", "cursor"].includes(reply.agent) ? reply.agent[0]!.toUpperCase() + reply.agent.slice(1) : undefined;
+    // The desk is no project: nothing is gained by naming it.
+    const where = (project ?? reply.project ?? "").toLowerCase() === DESK ? "" : plain(project ?? reply.project, 40);
     return lang === "bg"
-      ? `Да пусна ли ${who ?? "агент"} в ${plain(project ?? reply.project, 40)}: ${plain(reply.prompt, 160)}?`
-      : `Shall I start ${who ?? "an agent"} in ${plain(project ?? reply.project, 40)}: ${plain(reply.prompt, 160)}?`;
+      ? `Да пусна ли ${who ?? "агент"}${where ? ` в ${where}` : ""}: ${plain(reply.prompt, 160)}?`
+      : `Shall I start ${who ?? "an agent"}${where ? ` in ${where}` : ""}: ${plain(reply.prompt, 160)}?`;
   }
+  if (reply.action === "resume") return lang === "bg" ? "Да я оставя ли да продължи?" : "Shall I let it go on?";
+  if (reply.action === "answer") return lang === "bg" ? `Да отговоря ли: ${plain(reply.message, 160)}?` : `Shall I answer: ${plain(reply.message, 160)}?`;
   return lang === "bg" ? `Да изпратя ли на задачата: ${plain(reply.message, 160)}?` : `Shall I tell the task: ${plain(reply.message, 160)}?`;
+}
+
+/**
+ * The question asked before a permission request is answered by voice. It is worded here from the
+ * request itself, title and detail (the command, the file, the address), so what is said yes to is
+ * what the agent asked, whatever a model made of it.
+ */
+export function permissionQuestion(allow: boolean, task: { agent?: unknown; title?: unknown }, request: { title?: unknown; detail?: unknown }, lang: Lang): string {
+  const who = typeof task.agent === "string" && task.agent ? task.agent[0]!.toUpperCase() + task.agent.slice(1) : lang === "bg" ? "Агентът" : "The agent";
+  const title = plain(request.title, 100);
+  const detail = plain(request.detail, 160);
+  const what = detail && detail !== title ? `${title}: ${detail}` : title;
+  if (lang === "bg") return `${who} иска: ${what}. ${allow ? "Да разреша ли?" : "Да откажа ли?"}`;
+  return `${who} asks to: ${what}. ${allow ? "Shall I allow it?" : "Shall I refuse it?"}`;
 }
 
 /** What the brain decided. */
@@ -545,6 +579,17 @@ export interface BrainReply {
   message?: string;
   /** When to remind: local time, "2026-12-24T19:00". */
   at?: string;
+  /** For answer: the question an agent put to the user. */
+  ask_id?: string;
+  /** For show: a page of the app, or "task:<id>". */
+  target?: string;
+  /**
+   * Set by Jarvis itself when it asks before answering a permission request, never by the brain:
+   * which request the question named and which of its answers a yes gives. A yes to one request
+   * is then no yes to another that took its place meanwhile.
+   */
+  permission_id?: string;
+  option_id?: string;
 }
 
 export const BRAIN_SCHEMA = {
@@ -559,6 +604,8 @@ export const BRAIN_SCHEMA = {
     project: { type: "string" },
     message: { type: "string" },
     at: { type: "string", description: "Only for remind: local time as YYYY-MM-DDTHH:MM." },
+    ask_id: { type: "string", description: "Only for answer: the id of the question." },
+    target: { type: "string", description: "Only for show: a page name, or task:<id>." },
   },
   required: ["say", "action"],
   additionalProperties: false,
@@ -570,8 +617,12 @@ export const SYSTEM_PROMPTS: Record<Lang, string> = {
 
 Below the user's words you get the current state of Switchyard. Pick exactly one action:
 - none: just answer. Questions, small talk, and status (what is running, what finished, what waits for approval, how much of a limit is left) are answered from the state.
-- delegate: start a new task. Set prompt to a clear, complete instruction for the coding agent, project to one of the known project names, and agent (claude, codex or cursor) only if the user named one. If you cannot tell which project, use none and ask.
+- delegate: start a new task. Set prompt to a clear, complete instruction for the agent, project to one of the known project names, and agent (claude, codex or cursor) only if the user named one. Work that belongs to no project (looking something up, doing something on this computer) goes to the project "desk". If it is about code and you cannot tell which project, use none and ask.
 - message_task: send a follow-up to a Switchyard task. Set task_id and message.
+- approve or deny: answer the permission request of a task that waits for the user's approval, only when the user says to allow or to refuse it. Set task_id.
+- answer: answer a question an agent has put to the user (listed under "Questions from agents"). Set ask_id, and message to the user's answer; when the question lists choices, message is one of them word for word.
+- pause: hold a running task. resume: let a paused or interrupted task go on. Set task_id.
+- show: open something in the Switchyard window for the user to look at. Set target to tasks, code, map, coordination, computer, schedules, today, history, usage, versions, cleanup or settings, or to task:<id> for one task.
 - stop_task: stop a Switchyard task. Set task_id.
 - stop_live: stop an agent started outside Switchyard. Set live_id.
 - stop_all: stop every Switchyard task.
@@ -579,13 +630,17 @@ Below the user's words you get the current state of Switchyard. Pick exactly one
 - mute: stop listening until the user turns Jarvis back on in the app.
 - remind: remind the user of something later, only when they ask for a reminder. Set message to what to remind them of and at to the local time, worked out from the time in the state. Without a clear time, use none and ask for it.
 
-For stop_task, stop_live, stop_all and sleep, say must be a short question that asks the user to confirm, naming what will be stopped; nothing happens until they say yes. Only use ids that appear in the state. When the request is unclear, ask a short question with action none. Speech recognition makes mistakes, so read generously: "Клод" or "cloud" means Claude, "Кодекс" means Codex.`,
+For stop_task, stop_live, stop_all and sleep, say must be a short question that asks the user to confirm, naming what will be stopped; nothing happens until they say yes. Before approve, deny, answer and resume Jarvis asks the user itself, so say can be short. What a finished task did is in the state: tell it in your own words when asked. Only use ids that appear in the state. When the request is unclear, ask a short question with action none. Speech recognition makes mistakes, so read generously: "Клод" or "cloud" means Claude, "Кодекс" means Codex.`,
   bg: `Ти си Джарвис, гласовият асистент на Switchyard – приложение на този компютър, което пуска агенти за програмиране (Claude, Codex, Cursor) да работят по задачи. Потребителят ти говори, а отговорът ти се чете на глас, затова отговаряй на български, с едно-две кратки изречения, както се говори (до 25 думи; казвай само каквото е питано): без markdown, без списъци, без код, без идентификатори и пътища до файлове.
 
 Под думите на потребителя получаваш текущото състояние на Switchyard. Избери точно едно действие (action):
 - none: само отговаряш. Въпроси, разговор и състояние (какво работи, какво е готово, какво чака одобрение, колко остава от лимита) се отговарят от състоянието.
-- delegate: пускаш нова задача. В prompt напиши ясна и пълна инструкция за агента (може на английски), в project – едно от имената на известните проекти, а agent (claude, codex или cursor) – само ако потребителят е назовал агент. Ако не е ясно кой проект, използвай none и попитай.
+- delegate: пускаш нова задача. В prompt напиши ясна и пълна инструкция за агента (може на английски), в project – едно от имената на известните проекти, а agent (claude, codex или cursor) – само ако потребителят е назовал агент. Работа, която не е по никой проект (да се провери нещо, да се направи нещо на този компютър), отива в проекта „desk“. Ако е за код и не е ясно кой проект, използвай none и попитай.
 - message_task: изпращаш допълнително съобщение до задача в Switchyard. Попълни task_id и message.
+- approve или deny: отговаряш на искането за разрешение на задача, която чака одобрение – само когато потребителят каже да го разрешиш или да го откажеш. Попълни task_id.
+- answer: отговаряш на въпрос, който агент е задал на потребителя (под „Questions from agents“). Попълни ask_id, а в message – отговора на потребителя; ако въпросът има изброени възможности, message е една от тях, дума по дума.
+- pause: задържаш работеща задача. resume: оставяш задържана или прекъсната задача да продължи. Попълни task_id.
+- show: отваряш нещо в прозореца на Switchyard, за да го види потребителят. В target напиши tasks, code, map, coordination, computer, schedules, today, history, usage, versions, cleanup или settings, или task:<id> за една задача.
 - stop_task: спираш задача в Switchyard. Попълни task_id.
 - stop_live: спираш агент, пуснат извън Switchyard. Попълни live_id.
 - stop_all: спираш всички задачи в Switchyard.
@@ -593,7 +648,7 @@ For stop_task, stop_live, stop_all and sleep, say must be a short question that 
 - mute: спираш да слушаш, докато потребителят не те включи отново от приложението.
 - remind: напомняш нещо по-късно, само когато потребителят поиска напомняне. В message напиши какво да му напомниш, а в at – местното време, пресметнато от часа в състоянието. Ако времето не е ясно, използвай none и попитай.
 
-При stop_task, stop_live, stop_all и sleep в say задай кратък въпрос за потвърждение и кажи какво ще спреш; нищо не се случва, докато потребителят не каже „да“. Използвай само идентификатори от състоянието. Ако не е ясно какво се иска, задай кратък въпрос с действие none. Разпознаването на реч греши, затова тълкувай разумно: „Клод“ или „cloud“ значи Claude, „Кодекс“ значи Codex.`,
+При stop_task, stop_live, stop_all и sleep в say задай кратък въпрос за потвърждение и кажи какво ще спреш; нищо не се случва, докато потребителят не каже „да“. Преди approve, deny, answer и resume Джарвис сам пита потребителя, затова say може да е кратко. Какво е направила завършена задача пише в състоянието: разкажи го със свои думи, когато те питат. Използвай само идентификатори от състоянието. Ако не е ясно какво се иска, задай кратък въпрос с действие none. Разпознаването на реч греши, затова тълкувай разумно: „Клод“ или „cloud“ значи Claude, „Кодекс“ значи Codex.`,
 };
 
 /**
@@ -670,7 +725,7 @@ export const startKeptClaude: BrainStarter = (model, onLine) => {
 };
 
 /** Told to a custom model as the brain, which cannot be held to the schema the way Claude Code holds Claude. */
-export const CUSTOM_BRAIN_NOTE = `Answer with one JSON object and nothing else, no code fence. Its fields: "say" (what you say out loud), "action" (one of ${ACTIONS.join(", ")}), and when the action needs them "task_id", "live_id", "prompt", "agent", "project", "message", "at".`;
+export const CUSTOM_BRAIN_NOTE = `Answer with one JSON object and nothing else, no code fence. Its fields: "say" (what you say out loud), "action" (one of ${ACTIONS.join(", ")}), and when the action needs them "task_id", "live_id", "prompt", "agent", "project", "message", "at", "ask_id", "target".`;
 
 /** A custom model's answer as a reply: the JSON object in it, or, failing that, its words with no action. */
 export function parseBrainText(text: string): BrainReply {
@@ -701,6 +756,9 @@ export function normaliseReply(raw: any): BrainReply {
     project: str(raw?.project, 200),
     message: str(raw?.message, 8000),
     at: str(raw?.at, 40),
+    ask_id: str(raw?.ask_id, 80),
+    target: str(raw?.target, 120),
+    // permission_id and option_id are never taken from a model: Jarvis sets them itself (permissionQuestion).
   };
 }
 
@@ -720,7 +778,8 @@ export function knownProjects(state: any, profiles: { name: string; path: string
   for (const profile of profiles) add(profile.name, profile.path);
   for (const task of [...(state?.tasks ?? [])].reverse()) add(task.projectName, task.projectRoot ?? task.cwd);
   for (const agent of state?.live ?? []) add(agent.projectName, agent.project ?? agent.cwd);
-  return [...out.values()].slice(0, 25);
+  // The desk is not a project of anybody's and is always there, last.
+  return [...[...out.values()].filter((project) => project.path.toLowerCase() !== DESK_DIR.toLowerCase()).slice(0, 25), { name: DESK, path: DESK_DIR }];
 }
 
 /** Switchyard's state in a few lines a voice model can work from. */
@@ -730,12 +789,23 @@ export function summarize(state: any, projects: { name: string; path: string }[]
   const active = tasks.filter((t) => ["queued", "scheduled", "running", "needs_approval", "paused"].includes(t.status));
   lines.push(active.length ? "Switchyard tasks now:" : "No Switchyard task is running.");
   for (const t of active.slice(0, 15)) {
-    lines.push(`- id ${t.id}: "${plain(t.title)}" by ${t.agent}, ${t.status === "needs_approval" ? "waiting for the user's approval" : t.status}, project ${plain(t.projectName ?? basename(t.cwd ?? ""), 40)}, for ${ago(now - (t.startedAt ?? t.createdAt ?? now))}`);
+    // What it waits for is the agent's own wording: named, so the user can be told what "allow it" would allow.
+    const asks = t.status === "needs_approval" && t.pendingPermission ? `: it asks to ${plain(t.pendingPermission.title, 80)}${t.pendingPermission.detail ? ` (${plain(t.pendingPermission.detail, 120)})` : ""}` : "";
+    lines.push(`- id ${t.id}: "${plain(t.title)}" by ${t.agent}, ${t.status === "needs_approval" ? `waiting for the user's approval${asks}` : t.status}, project ${plain(t.projectName ?? basename(t.cwd ?? ""), 40)}, for ${ago(now - (t.startedAt ?? t.createdAt ?? now))}`);
   }
   const finished = tasks.filter((t) => ["done", "failed", "cancelled", "interrupted"].includes(t.status)).sort((a, b) => (b.endedAt ?? 0) - (a.endedAt ?? 0)).slice(0, 5);
   if (finished.length) {
     lines.push("Recently finished:");
-    for (const t of finished) lines.push(`- id ${t.id}: "${plain(t.title)}" by ${t.agent}, ${t.status}${t.endedAt ? ` ${ago(now - t.endedAt)} ago` : ""}`);
+    finished.forEach((t, index) => {
+      // The newest three with what the agent said at the end and how much it changed, so "what did it do?" has an answer.
+      const did = index < 3 ? [Array.isArray(t.filesChanged) && t.filesChanged.length ? `${t.filesChanged.length} files changed` : "", t.error ? `error: ${plain(t.error, 120)}` : "", typeof t.output === "string" && t.output.trim() ? `it said: "${plain(t.output, 280)}"` : ""].filter(Boolean).join("; ") : "";
+      lines.push(`- id ${t.id}: "${plain(t.title)}" by ${t.agent}, ${t.status}${t.endedAt ? ` ${ago(now - t.endedAt)} ago` : ""}${did ? `; ${did}` : ""}`);
+    });
+  }
+  const questions: any[] = Array.isArray(state?.asks) ? state.asks : [];
+  if (questions.length) {
+    lines.push("Questions from agents, waiting for the user's answer:");
+    for (const q of questions.slice(0, 5)) lines.push(`- ask_id ${q.id}: ${plain(q.from, 40)} asks "${plain(q.question, 200)}"${Array.isArray(q.options) && q.options.length ? `; choices: ${q.options.map((option: unknown) => `"${plain(option, 60)}"`).join(", ")}${q.freeText ? ", or an answer in the user's own words" : ""}` : ""}`);
   }
   const live = (Array.isArray(state?.live) ? state.live : []).filter((a: any) => !a.taskId && a.kind !== "subagent" && a.state !== "done");
   if (live.length) {
@@ -749,6 +819,7 @@ export function summarize(state: any, projects: { name: string; path: string }[]
   const agents = (Array.isArray(state?.agents) ? state.agents : []).filter((a: any) => a.enabled !== false).map((a: any) => `${a.id}${a.available === false ? " (not installed)" : ""}`);
   if (agents.length) lines.push(`Agents: ${agents.join(", ")}.`);
   if (projects.length) lines.push(`Known projects: ${projects.map((p) => plain(p.name, 40)).join(", ")}.`);
+  if (state?.voice) lines.push(`Answering permission requests by voice is ${state.voice.approve ? "on" : "off (the user turns it on in Settings, Voice)"}.`);
   return lines.join("\n");
 }
 
@@ -792,6 +863,19 @@ export const PHRASES: Record<Lang, Record<string, string>> = {
     whichOne: "Which one do you mean: ",
     memoryEmpty: "You haven't asked me to remember anything.",
     iRemember: "I remember ",
+    approveOff: "Answering permission requests by voice is off. Turn it on in Settings, under Voice, or answer on the screen.",
+    nothingToApprove: "That task is not waiting for approval.",
+    onlyOnScreen: "That request can only be answered on the screen.",
+    requestChanged: "The request changed while I asked. Look at the screen.",
+    allowed: "Allowed.",
+    refused: "Refused.",
+    noQuestion: "No such question is waiting.",
+    choices: "The choices are: ",
+    answered: "Answered.",
+    paused: "Paused.",
+    resumed: "It goes on.",
+    shown: "Here it is.",
+    cannotShow: "I can't show that.",
   },
   bg: {
     cancelled: "Добре, няма.",
@@ -821,6 +905,19 @@ export const PHRASES: Record<Lang, Record<string, string>> = {
     whichOne: "Кое имаш предвид: ",
     memoryEmpty: "Не си ме карал да помня нищо.",
     iRemember: "Помня ",
+    approveOff: "Отговарянето на искания за разрешение с глас е изключено. Включи го в настройките, при гласа, или отговори на екрана.",
+    nothingToApprove: "Тази задача не чака одобрение.",
+    onlyOnScreen: "На това искане може да се отговори само от екрана.",
+    requestChanged: "Искането се промени, докато питах. Виж екрана.",
+    allowed: "Разрешено.",
+    refused: "Отказано.",
+    noQuestion: "Няма такъв въпрос.",
+    choices: "Възможностите са: ",
+    answered: "Отговорих.",
+    paused: "Задържах я.",
+    resumed: "Продължава.",
+    shown: "Ето.",
+    cannotShow: "Това не мога да покажа.",
   },
 };
 
@@ -836,19 +933,79 @@ export interface ActionResult {
   confirm?: boolean;
   /** Turn the microphone off. */
   mute?: boolean;
+  /** The question to ask before it is done, when Jarvis words it from what it found and not from the brain's say. */
+  question?: string;
+  /** Fields the reply takes on while it waits for the yes (which request was named). */
+  bind?: Partial<BrainReply>;
+  /** The task that was started. */
+  started?: string;
+  /** Something to open in the app's window. */
+  show?: string;
+}
+
+/** What routeAction may do beyond the usual, from the settings. */
+export interface ActionRules {
+  /** A spoken command may answer a permission request (voice.approve). */
+  approve?: boolean;
+}
+
+/** The answer among a request's that allows or refuses this once. Never a standing one ("always"): that is for the screen. */
+function onceOption(request: any, allow: boolean): string | undefined {
+  const options: any[] = Array.isArray(request?.options) ? request.options : [];
+  return options.find((option) => option?.kind === (allow ? "allow_once" : "reject_once"))?.optionId;
+}
+
+/** The choice among a question's that the words mean: the same words, whatever the case, or the only one they are part of. */
+export function chosenOption(options: string[], said: string): string | undefined {
+  const want = said.trim().toLowerCase().replace(/[.!?]+$/, "");
+  const exact = options.find((option) => option.toLowerCase() === want);
+  if (exact || !want) return exact;
+  const near = options.filter((option) => option.toLowerCase().includes(want) || want.includes(option.toLowerCase()));
+  return near.length === 1 ? near[0] : undefined;
 }
 
 /**
  * Carries out what the brain decided. Stopping and sleeping come back as "confirm" unless
  * `confirmed` is set: they happen only after a yes.
  */
-export async function routeAction(reply: BrainReply, lang: Lang, call: ApiCall, projects: { name: string; path: string }[], confirmed = false, confirmTasks = true): Promise<ActionResult> {
+export async function routeAction(reply: BrainReply, lang: Lang, call: ApiCall, projects: { name: string; path: string }[], confirmed = false, confirmTasks = true, rules: ActionRules = {}): Promise<ActionResult> {
   const t = PHRASES[lang];
+  const taskPath = () => `/tasks/${encodeURIComponent(reply.task_id ?? "")}`;
+  if (reply.action === "approve" || reply.action === "deny") {
+    // Said before anything is asked: a yes to a question about something that cannot be done is a wasted yes.
+    if (!rules.approve) return { say: t.approveOff!, replace: true };
+    if (!reply.task_id) return { say: t.nothingToApprove!, replace: true };
+    if (!confirmed) {
+      const task = (await call("GET", taskPath())).data;
+      const request = task?.status === "needs_approval" ? task.pendingPermission : undefined;
+      if (!request) return { say: t.nothingToApprove!, replace: true };
+      const option = onceOption(request, reply.action === "approve");
+      if (!option) return { say: t.onlyOnScreen!, replace: true };
+      return { confirm: true, question: permissionQuestion(reply.action === "approve", task, request, lang), bind: { permission_id: String(request.id), option_id: option } };
+    }
+    if (!reply.permission_id || !reply.option_id) return { say: t.requestChanged!, replace: true };
+    const res = await call("POST", `${taskPath()}/permission`, { optionId: reply.option_id, askId: reply.permission_id });
+    // The request the yes was for is gone (answered on the screen, or another took its place): nothing was answered.
+    if (res.status >= 400) return { say: t.requestChanged!, replace: true };
+    return { say: reply.action === "approve" ? t.allowed! : t.refused!, replace: true };
+  }
+  if (reply.action === "answer") {
+    const view = (await call("GET", "/tools/view")).data;
+    const ask = (Array.isArray(view?.asks) ? view.asks : []).find((one: any) => one?.id === reply.ask_id);
+    if (!ask || !reply.message) return { say: t.noQuestion!, replace: true };
+    const options: string[] = Array.isArray(ask.options) ? ask.options.map(String) : [];
+    const answer = options.length ? chosenOption(options, reply.message) ?? (ask.freeText ? reply.message : undefined) : reply.message;
+    if (!answer) return { say: `${t.choices}${options.map((option) => plain(option, 60)).join("; ")}.`, replace: true };
+    if (confirmTasks && !confirmed) return { confirm: true, question: workQuestion({ ...reply, message: answer }, lang), bind: { message: answer } };
+    const res = await call("POST", "/tools/asks/answer", { id: ask.id, answer });
+    if (res.status >= 400) return { say: `${t.failed}${String(res.data?.error ?? res.status)}`, replace: true };
+    return { say: t.answered!, replace: true };
+  }
   if (NEEDS_CONFIRMATION.includes(reply.action) && !confirmed) return { confirm: true };
   if (confirmTasks && SETS_TO_WORK.includes(reply.action) && !confirmed) {
     // Nothing to confirm when it could not be done anyway: that is said straight away.
     if (reply.action === "delegate" && (!findProject(reply.project, projects) || !reply.prompt)) return { say: t.noProject!, replace: true };
-    if (reply.action === "message_task" && (!reply.task_id || !reply.message)) return { say: t.failed! + "no task", replace: true };
+    if ((reply.action === "message_task" && (!reply.task_id || !reply.message)) || (reply.action === "resume" && !reply.task_id)) return { say: t.failed! + "no task", replace: true };
     return { confirm: true };
   }
   const outcome = async (method: "POST", path: string, body: unknown, ok: string): Promise<ActionResult> => {
@@ -865,9 +1022,29 @@ export async function routeAction(reply: BrainReply, lang: Lang, call: ApiCall, 
     case "delegate": {
       const project = findProject(reply.project, projects);
       if (!project || !reply.prompt) return { say: t.noProject!, replace: true };
+      // The desk is made when the first piece of work goes to it.
+      if (project.path === DESK_DIR) mkdirSync(DESK_DIR, { recursive: true });
       const res = await call("POST", "/tasks", { prompt: reply.prompt, cwd: project.path, manager: "you", ...(reply.agent && ["claude", "codex", "cursor"].includes(reply.agent) ? { agent: reply.agent } : {}) });
       if (res.status >= 400) return { say: `${t.failed}${String(res.data?.error ?? res.status)}`, replace: true };
-      return {};
+      return { started: typeof res.data?.id === "string" ? res.data.id : undefined };
+    }
+    case "pause":
+      if (!reply.task_id) return { say: t.failed! + "no task", replace: true };
+      return outcome("POST", `${taskPath()}/pause`, {}, t.paused!);
+    case "resume": {
+      if (!reply.task_id) return { say: t.failed! + "no task", replace: true };
+      // A paused task is let go; one that was cut off (a restart, a limit) is taken up again.
+      const task = (await call("GET", taskPath())).data;
+      return outcome("POST", `${taskPath()}/${task?.status === "paused" ? "unpause" : "resume"}`, {}, t.resumed!);
+    }
+    case "show": {
+      const target = (reply.target ?? "").trim();
+      const page = target.toLowerCase();
+      if (SHOWN_PAGES.includes(page)) return { show: PAGE_IDS[page] ?? page, say: reply.say ? undefined : t.shown! };
+      const id = /^task:(.+)$/i.exec(target)?.[1];
+      // Only a task that is there: the id comes from a model.
+      if (id && (await call("GET", `/tasks/${encodeURIComponent(id)}`)).status < 400) return { show: `task:${id}`, say: reply.say ? undefined : t.shown! };
+      return { say: t.cannotShow!, replace: true };
     }
     case "message_task":
       if (!reply.task_id || !reply.message) return { say: t.failed! + "no task", replace: true };
@@ -904,6 +1081,8 @@ export interface Exchange {
 }
 
 export interface Pending {
+  /** The question was put on the screen only (the command was typed), so its outcome is too. */
+  quiet?: boolean;
   reply: BrainReply;
   lang: Lang;
   question: string;
@@ -947,6 +1126,8 @@ export interface JarvisDeps {
 
 const CONTEXT_MS = 5 * 60_000;
 const CONFIRM_MS = 30_000;
+/** Having spoken to Jarvis this lately, the user is there to hear how the work they asked for ended, quiet hours or not. */
+const STILL_THERE_MS = 15 * 60_000;
 /** A "stop" said this soon after Jarvis fell silent was meant for what it was saying. */
 const LATE_STOP_MS = 4000;
 
@@ -962,6 +1143,16 @@ export class Jarvis {
   history: Exchange[] = [];
   /** The last things said both ways, for the interface to show. Unlike `history` it is not forgotten after a few minutes, and the brain never sees it. */
   private said: Exchange[] = [];
+  /** What a command asked to see, for the app to open: a page, or "task:<id>". */
+  private shown: { at: number; target: string } | undefined;
+  /** The tasks started by a spoken command: how they end is told aloud, as the answer to what was said. */
+  private readonly mine = new Set<string>();
+  /** When a command was last spoken (typed ones do not count). */
+  private spokeAt = 0;
+  /** The command in hand was typed, or its question was: it is answered on the screen and not aloud. */
+  private quiet = false;
+  /** The state to go back to after thinking when the speech service is not running. */
+  private rest: JarvisState = "off";
   error: string | undefined;
   /** Set when the custom model meant to be the brain did not answer and Claude answered instead. */
   brainNote: string | undefined;
@@ -995,7 +1186,34 @@ export class Jarvis {
     this.spokesman = new Spokesman({
       config: () => this.config, reminders: () => this.reminders, busy: () => this.busy(), speak: (text, lang) => this.agentSpeak(text, lang),
       show: (title, body) => this.deps.notify?.(title, body), lang: () => this.lastLang ?? (this.config.languages[0] === "bg" ? "bg" : "en"),
+      recent: () => Date.now() - this.spokeAt < STILL_THERE_MS, offer: (taskId) => this.offerApproval(taskId),
     });
+  }
+
+  /** Whether a spoken command started this task. */
+  started(taskId: string): boolean {
+    return this.mine.has(taskId);
+  }
+
+  /**
+   * Asks by itself whether what a task waits for may go ahead, when the user lets Jarvis answer
+   * such requests (voice.approve). False when it did not ask: the setting is off, Jarvis is busy,
+   * or the request has no answer that holds for this once.
+   */
+  async offerApproval(taskId: string): Promise<boolean> {
+    if (!this.config.approve || this.pending || this.busy()) return false;
+    const lang = this.lastLang ?? (this.config.languages[0] === "bg" ? "bg" : "en");
+    const reply: BrainReply = { say: "", action: "approve", task_id: taskId };
+    let result: ActionResult;
+    try {
+      result = await routeAction(reply, lang, this.deps.call, [], false, true, { approve: true });
+    } catch {
+      return false;
+    }
+    if (!result.confirm || !result.question || this.pending || this.busy()) return false;
+    this.quiet = false;
+    await this.askFirst("", reply, lang, undefined, [], result);
+    return true;
   }
 
   private get config(): VoiceConfig {
@@ -1194,6 +1412,8 @@ export class Jarvis {
       interrupted: this.interrupted ?? null,
       /** The last exchanges, oldest first: what was heard (or typed) and what was answered. */
       recent: this.said.map((item) => ({ at: item.at, heard: item.heard, reply: item.reply, action: item.action ?? null })),
+      /** What a command last asked to see; the app opens it when `at` changes. */
+      show: this.shown ?? null,
       pending: this.pending ? { question: this.pending.question, action: this.pending.reply.action, expiresAt: this.pending.expiresAt, refused: this.pending.refused ?? null } : null,
       restarts: this.supervisor?.restarts ?? 0,
       brain: config.brain_custom || config.brain_model,
@@ -1276,14 +1496,18 @@ export class Jarvis {
     const pending = this.pending;
     if (!pending) return;
     this.pending = undefined;
+    this.quiet = pending.quiet === true;
     this.signals.touch();
     await this.finishPending(pending, yes);
   }
 
-  /** Text typed or sent instead of spoken: handled exactly like a final transcript. */
-  command(text: string, lang?: Lang): Promise<void> {
+  /**
+   * Text typed or sent instead of spoken: handled like a final transcript, and they are the user's
+   * own words. With `quiet` the answer is shown and not said: who types may not want to be spoken to.
+   */
+  command(text: string, lang?: Lang, quiet = false): Promise<void> {
     const language = lang ?? (/[Ѐ-ӿ]/.test(text) ? "bg" : "en");
-    return this.enqueue(text, language);
+    return this.enqueue(text, language, undefined, quiet);
   }
 
   /** The microphones the service can open, for the settings. Empty until voice is installed. */
@@ -1388,26 +1612,32 @@ export class Jarvis {
 
   /** Switchyard's state and projects now. The speech service is told when there are new names to expect. */
   private async look(): Promise<{ state: any; projects: { name: string; path: string }[] }> {
-    const [state, profiles] = await Promise.all([
+    const [seen, profiles, view] = await Promise.all([
       this.deps.call("GET", "/state").then((r) => r.data).catch(() => ({})),
       this.deps.call("GET", "/projects").then((r) => (Array.isArray(r.data) ? r.data : [])).catch(() => []),
+      this.deps.call("GET", "/tools/view").then((r) => r.data).catch(() => undefined),
     ]);
+    // With the questions agents wait on, and whether a command may answer a permission request.
+    const state = { ...seen, asks: Array.isArray(view?.asks) ? view.asks : [], voice: { approve: this.config.approve === true } };
     const projects = knownProjects(state, profiles);
-    this.projects = projects.map((project) => project.name);
+    // The desk is an everyday word: the speech service is not told to expect it as a name.
+    this.projects = projects.filter((project) => project.name !== DESK).map((project) => project.name);
     const names = expectedNames(this.projects);
     if (names.join("|") !== this.toldNames && this.supervisor?.send({ cmd: "names", names })) this.toldNames = names.join("|");
     return { state, projects };
   }
 
   /** `voice` is whose voice it was said in; left out for what was typed in the app, which is the user's. */
-  private enqueue(text: string, lang: Lang, voice?: OwnerVerdict): Promise<void> {
-    this.queue = this.queue.then(() => this.handle(text, lang, voice)).catch((err) => this.deps.log?.(`jarvis: ${(err as Error).message}`));
+  private enqueue(text: string, lang: Lang, voice?: OwnerVerdict, quiet = false): Promise<void> {
+    this.queue = this.queue.then(() => this.handle(text, lang, voice, quiet)).catch((err) => this.deps.log?.(`jarvis: ${(err as Error).message}`));
     return this.queue;
   }
 
   /** One command, start to finish: confirmation, brain, action, reply. */
-  private async handle(text: string, lang: Lang, voice: OwnerVerdict = "yes"): Promise<void> {
+  private async handle(text: string, lang: Lang, voice: OwnerVerdict = "yes", quiet = false): Promise<void> {
     this.lastLang = lang;
+    this.quiet = quiet;
+    if (!quiet) this.spokeAt = Date.now();
     const t = PHRASES[lang];
     const pending = this.pending;
     if (pending) {
@@ -1438,6 +1668,7 @@ export class Jarvis {
     const asked = memoryRequest(text);
     // With memory off, only "remember …" is answered here, to say so; the rest means something else.
     if (asked && (this.config.memory || asked.kind === "remember")) return this.recall(asked, text, lang);
+    if (this.state !== "thinking") this.rest = this.state;
     this.state = "thinking";
     this.signals.touch();
     const started = Date.now();
@@ -1465,11 +1696,12 @@ export class Jarvis {
     const brainMs = Date.now() - started;
     let result: ActionResult;
     try {
-      result = await routeAction(reply, lang, this.signals.watch(reply.action, this.deps.call), projects, false, this.config.confirm_tasks);
+      result = await routeAction(reply, lang, this.signals.watch(reply.action, this.deps.call), projects, false, this.config.confirm_tasks, { approve: this.config.approve });
     } catch (err) {
       result = { say: `${t.failed}${(err as Error).message}`, replace: true };
     }
-    if (result.confirm) return this.askFirst(text, reply, lang, brainMs, projects);
+    if (result.confirm) return this.askFirst(text, reply, lang, brainMs, projects, result);
+    this.after(result);
     if (result.mute) {
       await this.respond(text, reply.say || t.muted!, lang, reply.action, brainMs);
       this.setMuted(true);
@@ -1479,10 +1711,17 @@ export class Jarvis {
     return this.respond(text, spoken || t.done!, lang, reply.action, brainMs);
   }
 
-  /** Asks for a yes before anything is done. */
-  private askFirst(heard: string, reply: BrainReply, lang: Lang, brainMs?: number, projects: { name: string; path: string }[] = []): Promise<void> {
-    const question = SETS_TO_WORK.includes(reply.action) ? workQuestion(reply, lang, findProject(reply.project, projects)?.name) : reply.say || (lang === "bg" ? "Сигурен ли си?" : "Are you sure?");
-    this.pending = { reply, lang, question, projects, expiresAt: Date.now() + CONFIRM_MS };
+  /** What follows from something done: the task is Jarvis's to report on, or the app has something to open. */
+  private after(result: ActionResult): void {
+    if (result.started && !this.quiet) this.mine.add(result.started);
+    if (result.show) this.shown = { at: Date.now(), target: result.show };
+  }
+
+  /** Asks for a yes before anything is done. `asked` is the question as routeAction worded it, and what the yes is bound to. */
+  private askFirst(heard: string, reply: BrainReply, lang: Lang, brainMs?: number, projects: { name: string; path: string }[] = [], asked: Pick<ActionResult, "question" | "bind"> = {}): Promise<void> {
+    const bound = { ...reply, ...asked.bind };
+    const question = asked.question ?? (SETS_TO_WORK.includes(reply.action) ? workQuestion(bound, lang, findProject(reply.project, projects)?.name) : reply.say || (lang === "bg" ? "Сигурен ли си?" : "Are you sure?"));
+    this.pending = { reply: bound, lang, question, projects, expiresAt: Date.now() + CONFIRM_MS, quiet: this.quiet };
     return this.respond(heard, question, lang, reply.action, brainMs, 12);
   }
 
@@ -1546,10 +1785,11 @@ export class Jarvis {
     if (!yes) return this.respond(heard, t.cancelled!, pending.lang);
     let result: ActionResult;
     try {
-      result = await routeAction(pending.reply, pending.lang, this.signals.watch(pending.reply.action, this.deps.call), pending.projects ?? [], true);
+      result = await routeAction(pending.reply, pending.lang, this.signals.watch(pending.reply.action, this.deps.call), pending.projects ?? [], true, true, { approve: this.config.approve });
     } catch (err) {
       result = { say: `${t.failed}${(err as Error).message}`, replace: true };
     }
+    this.after(result);
     return this.respond(heard, result.say || (pending.reply.action === "delegate" ? t.started! : t.done!), pending.lang, pending.reply.action);
   }
 
@@ -1566,11 +1806,13 @@ export class Jarvis {
 
   private async respond(heard: string, text: string, lang: Lang, action?: ActionKind, brainMs?: number, listenSeconds?: number): Promise<void> {
     this.reply = { text, lang, at: Date.now(), action, brainMs };
-    this.history = [...this.history, { at: Date.now(), heard, lang, reply: text, action }].slice(-6);
+    // What Jarvis asked by itself (nothing was heard) repeats an agent's words: the brain is not shown it as conversation.
+    if (heard) this.history = [...this.history, { at: Date.now(), heard, lang, reply: text, action }].slice(-6);
     this.said = [...this.said, { at: Date.now(), heard, lang, reply: text, action }].slice(-12);
-    if (this.state === "thinking") this.state = this.muted ? "muted" : "listening";
+    if (this.state === "thinking") this.state = !this.supervisor?.running ? this.rest : this.muted ? "muted" : "listening";
     this.signals.touch();
     this.deps.notify?.("Jarvis", text);
+    if (this.quiet) return;
     // A question waits longer for its answer than an ordinary follow-up does.
     this.supervisor?.send({ cmd: "speak", text, lang, ...(listenSeconds ? { listen: listenSeconds } : {}), ...(listenSeconds && this.config.owner_check ? { confirm: CONFIRM_MS / 1000 } : {}) });
   }

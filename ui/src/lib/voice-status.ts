@@ -24,6 +24,8 @@ export interface VoiceStatus {
   speaking?: boolean;
   /** The last exchanges, oldest first. `heard` is what was said or typed, `reply` what Jarvis answered. */
   recent?: { at: number; heard: string; reply: string; action?: string | null }[];
+  /** What a command last asked to see: a page's id or "task:<id>". A window opens it when `at` is new to it (voice-show.ts). */
+  show?: { at: number; target: string } | null;
   /** Why Claude answered last time instead of the custom model that was chosen. */
   brainNote?: string | null;
   install?: { state?: string; progress?: number | null; message?: string };
@@ -31,4 +33,15 @@ export interface VoiceStatus {
   /** Goes up with every change; a daemon older than this page sends neither this nor signals. */
   rev?: number;
   signals?: JarvisSignals;
+}
+
+/**
+ * What to open on a new reading of the status. `seen` is the time of the last request already
+ * dealt with, undefined before the first reading: what was asked before this window was there
+ * is not opened again.
+ */
+export function shownNext(seen: number | undefined, show: VoiceStatus["show"]): { seen: number; target?: string } {
+  const at = show?.at ?? 0;
+  if (seen === undefined || at <= seen || !show) return { seen: seen === undefined ? at : Math.max(seen, at) };
+  return { seen: at, target: show.target };
 }
