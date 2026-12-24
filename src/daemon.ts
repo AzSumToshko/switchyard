@@ -30,6 +30,7 @@ import { Power, PowerError } from "./power";
 import { Dismissals, OutsideError, stopOutside, stopWait } from "./outside";
 import { taskWaits } from "./waits";
 import { BRAIN_SCHEMA, CUSTOM_BRAIN_NOTE, Jarvis, parseBrainText, type Lang } from "./jarvis";
+import { PhoneVoice } from "./phone-voice";
 import { speakable } from "./jarvis-words";
 import { MAX_FACTS, SENT_FACTS } from "./jarvis-memory";
 import { VoiceError } from "./jarvis-voices";
@@ -374,7 +375,7 @@ function serve(): void {
   }));
   void power.info().catch(() => {});
   // ---- end of sleep and wake ----
-  const remote = new Remote(hub, {
+  const remote: Remote = new Remote(hub, {
     power: { wake: () => power.phone(), sleep: (options) => power.sleep(options) },
     resumeOutside,
     notifyTest: () => notify({ kind: "test", title: "Switchyard test", body: "Notifications from Switchyard reach this phone." }),
@@ -396,7 +397,7 @@ function serve(): void {
       else if (live.peek().some((agent) => agent.id === id)) watch.watched.add(id);
       else throw new Error("That agent is no longer running.");
     },
-    draftPlan: (goal, cwd) => plans.draft(goal, cwd, hub.getConfig().default_agent),
+    draftPlan: (goal, cwd, agent) => plans.draft(goal, cwd, agent ?? hub.getConfig().default_agent),
     startPlan: (input) => plans.start(input),
     addSchedule: (schedule) => {
       const before = new Set(scheduler.list().map((known) => known.id));
@@ -424,8 +425,14 @@ function serve(): void {
     // toolchain: the phone's compact Versions card
     toolchain: () => toolchain.snapshot(),
     updateAll: () => toolchain.update("all"),
-    // ---- seeing and deciding: the phone's lists and looks (made further down; only called once the daemon runs) ----
+    // ---- giving and steering work from the phone ----
     asks: () => toolbox.asks.open(),
+    answerAsk: (id, answer) => toolbox.asks.answer(id, answer),
+    voice: () => phoneVoice,
+    retryStep: (planId, stepId) => plans.retry(planId, stepId),
+    changeSchedule: (id, fields) => void scheduler.save(scheduler.list().map((schedule) => (schedule.id === id ? { ...schedule, ...fields, id } : schedule))),
+    // ---- end of giving and steering work ----
+    // ---- seeing and deciding: the phone's lists and looks (made further down; only called once the daemon runs) ----
     frozen: () => toolbox.frozen,
     freeze: (on, reason) => void (on ? policy.freeze(reason) : policy.unfreeze()),
     refreshUsage: () => usage.refresh(),
@@ -725,13 +732,19 @@ function serve(): void {
   // ---- Jarvis (voice) ----
   // The voice assistant acts through this same API, with the daemon's own token, so it can do
   // nothing a window could not. Its service is started once the server listens (see below).
-  const jarvis = new Jarvis({
-    config: () => hub.getConfig().voice!,
+  // The same assistant for a paired phone (src/phone-voice.ts): typed only, silent here, and held to what a phone may do.
+  const phoneVoice: PhoneVoice = new PhoneVoice({ jarvis: () => jarvis, mayWorkIn: (cwd) => remote.mayWorkIn(cwd) });
+  const jarvis: Jarvis = new Jarvis({
+    // What she remembers and her reminders belong to the computer: a phone's command neither reads nor sets them.
+    config: () => (phoneVoice.active ? { ...hub.getConfig().voice!, memory: false, reminders: false } : hub.getConfig().voice!),
     call: async (method, path, body) => {
+      const refused = phoneVoice.refuses(method, path, body);
+      if (refused) return { status: 403, data: { error: refused } };
       const res = await fetch(`http://127.0.0.1:${server.port}${path}`, { method, headers: { "x-switchyard-token": token, "content-type": "application/json" }, body: method === "POST" ? JSON.stringify(body ?? {}) : undefined });
       return { status: res.status, data: await res.json().catch(() => ({})) };
     },
-    notify: (title, body) => void alerts.add("voice", title, body),
+    // The phone shows the answer to its own command; nothing pops up on the computer for it.
+    notify: (title, body) => void (phoneVoice.active || alerts.add("voice", title, body)),
     log: (message) => console.error(`[${stamp()}] ${message}`),
     // custom models: one may be the brain; a server known to be down is not waited for
     askCustom: async (target, prompt, system) => {
@@ -1199,7 +1212,7 @@ function serve(): void {
           // ---- end of sleep and wake ----
           // ---- Jarvis (voice) ----
           // With ?since=<rev> the answer waits for the next change (avatar), so a reader need not ask again and again.
-          if (path === "/voice" && !post) return json(url.searchParams.has("since") ? await jarvis.statusAfter(Number(url.searchParams.get("since"))) : jarvis.status());
+          if (path === "/voice" && !post) return json(phoneVoice.forDesktop(url.searchParams.has("since") ? await jarvis.statusAfter(Number(url.searchParams.get("since"))) : jarvis.status()));
           if (path === "/voice/memory" && !post) return json(memoryView());
           if (path === "/voice/reminders" && !post) return json(remindersView());
           if (path === "/voice/owner" && !post) return json(jarvis.owner());

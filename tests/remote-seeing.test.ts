@@ -295,16 +295,6 @@ describe("deciding from the phone", () => {
     expect(committed).toBe(1);
     expect((await call("GET", "/api/tasks/a")).rivals).toMatchObject([{ id: "a", decide: false }, { id: "b", files: 2, decide: true, output: "The other way" }]);
   });
-
-  test("questions agents asked are in the state; one that is on its task already is not said twice", async () => {
-    const asks = [
-      { id: "q1", owner: "t", from: "Alpha", taskId: "t1", question: "Blue or green?", options: [], freeText: true, at: 5 },
-      { id: "q2", owner: "t", from: "Alpha", taskId: "t1", question: "Use the clipboard?", options: [], freeText: false, at: 6, kind: "permission" as const },
-      { id: "q3", owner: "s", from: "A session", question: "Use the clipboard?", options: [], freeText: false, at: 7, kind: "permission" as const },
-    ];
-    const state = await asker(new Remote(hub, { ...none, asks: () => asks }))("GET", "/api/state");
-    expect(state.questions.map((q: any) => q.id)).toEqual(["q1", "q3"]);
-  });
 });
 
 test("a phone that is not paired gets none of it", async () => {

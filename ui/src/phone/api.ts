@@ -57,13 +57,13 @@ export interface UsageWindow { label: string; used: number; resetsAt?: number; e
 export interface Usage { provider: string; status: string; windows: UsageWindow[]; plan?: string; note?: string; fetchedAt?: number }
 export interface Choice { id: string; name: string; values?: { value: string; name: string }[] }
 export interface Agent {
-  id: string; label: string; available: boolean; permissions?: string;
+  id: string; label: string; available: boolean; permissions?: string; kinds?: string[];
   limit?: { label: string; used: number; resetsAt?: number } | null;
   defaults?: Record<string, string>; choices?: Choice[];
 }
 export interface PlanStep { title: string; state: string; note?: string; taskId?: string; after?: number[] }
 export interface Plan { id: string; goal: string; state: string; note?: string; project: string; merged: number; steps: PlanStep[] }
-export interface Schedule { id: string; name: string; enabled: boolean; when: string; project: string; nextRunAt?: number; lastRunAt?: number; lastNote?: string }
+export interface Schedule { id: string; name: string; enabled: boolean; when: string; project: string; nextRunAt?: number; lastRunAt?: number; lastNote?: string; lastTaskId?: string; /** An event starts it, not the clock. */ event?: boolean }
 export interface Tool { id: string; label: string; current?: string; latest?: string; state: string; detail?: string }
 
 /** Coordination in one project, compact: the claims of each agent, who reaches for the same file, the last messages. */
@@ -92,12 +92,21 @@ export interface PhoneState {
   projects: { name: string; path: string }[];
   plans: Plan[];
   schedules: Schedule[];
+  /** The assistant's name, whether she is on, and her question to something typed on a phone. */
+  voice?: { name: string; enabled: boolean; pending?: string } | null;
+  /** What agents have asked and still wait for (openAsks in src/remote.ts). */
+  asks?: PhoneAsk[];
   versions?: { auto: boolean; checkedAt?: number; tools: Tool[] } | null;
   // ---- seeing and deciding ----
   /** Questions agents asked that wait for an answer. */
-  questions?: { id: string; from: string; taskId?: string; question: string; kind?: string; at: number }[];
   /** Set while every agent is stopped: since when, why, and whether a phone did it (only then may a phone lift it). */
   frozen?: { since: number; reason: string; byPhone: boolean };
+}
+
+/** A question of an agent's. `permission` and `handoff` are Switchyard's own: a tool to be allowed, the user's turn in a browser. */
+export interface PhoneAsk {
+  id: string; from: string; taskId?: string; question: string; detail?: string; options: string[]; freeText: boolean; at: number;
+  kind?: "permission" | "handoff";
 }
 
 // ---------------- GET /api/tasks/:id ----------------
@@ -132,6 +141,7 @@ export interface TaskDetail {
   worktree?: { state: string; summary?: string };
   check?: { status: string; command: string; output?: string };
   pipeline?: { state: string; reviewer: string; round: number; maxRounds: number; note?: string };
+  reviewOf?: string;
   committed?: { sha: string; branch: string; pushed?: boolean; pullRequest?: string };
   children?: { id: string; title: string; status: string; agent: string; review?: boolean }[];
   compare?: { id: string; agent: string; status: string }[];
@@ -147,10 +157,6 @@ export interface TaskDetail {
 
 // ---------------- the rest ----------------
 
-export interface DiffData {
-  diff?: string;
-  changes?: { path: string; oldText?: string | null; newText?: string | null; truncated?: boolean; created?: boolean }[];
-}
 export interface CommitInfo { files: string[]; branch: string; remote?: string; gh?: boolean; suggestedBranch?: string }
 export interface Committed { committed?: { sha: string; pushed?: boolean } }
 export interface FolderList { path: string; name: string; parent: string; folders: { name: string; path: string; repo?: boolean }[] }

@@ -4,7 +4,7 @@
 // state, opening pages, asking before something drastic, and the routes the Android app uses.
 import { saved } from "../lib/storage";
 import { createStore } from "../lib/store";
-import { api, message, screenPicture, type CommitInfo, type Committed, type DiffData, type Digest, type FolderList, type FoundSession, type PhoneState, type PlanDraftResult, type ReportView, type TaskDetail } from "./api";
+import { api, message, screenPicture, type CommitInfo, type Committed, type Digest, type DraftStep, type FolderList, type FoundSession, type PhoneState, type PlanDraftResult, type ReportView, type TaskDetail } from "./api";
 import { seeBack, type SeeOpen } from "./see"; // seeing and deciding
 
 // ---------------- the Android app ----------------
@@ -22,6 +22,8 @@ interface Shell {
   setLive(on: boolean): void;
   batterySettings(): void;
   pinWidget(kind: string): void;
+  /** Whether a file field in the page opens the gallery and the camera. Missing in apps that cannot. */
+  picksFiles?(): boolean;
 }
 declare global {
   interface Window {
@@ -44,10 +46,14 @@ export const TITLES: Record<Tab, string> = { now: "Now", map: "Map", new: "New t
 export interface Draft {
   prompt: string; cwd: string; agent: string; kind: string; isolate: boolean; more: boolean; options: Record<string, string>;
   permissions: string; after: string; later: boolean; runAt: string; capture: boolean; screen: boolean; folder: { path: string; name: string } | null;
+  /** How often a reviewer may send it back, and the other projects the same task is started in. */
+  rounds: number; also: string[];
 }
 /** A plan being asked for: the goal, then the id of the draft an agent is writing, then what came back. */
-export interface PlanDraft { goal: string; cwd: string; id: string; result: PlanDraftResult | null }
-export interface SchedDraft { name: string; prompt: string; cwd: string; agent: string; every: string; time: string; weekday: number; hours: number }
+export interface PlanDraft { goal: string; cwd: string; id: string; result: PlanDraftResult | null;
+  /** Who plans it, and the steps as the user changed them (PlanEdit.tsx). */
+  agent?: string; edited?: DraftStep[] }
+export interface SchedDraft { name: string; prompt: string; cwd: string; agent: string; every: string; time: string; weekday: number; hours: number; kind?: string; isolate?: boolean }
 
 export type OpenTask = { kind: "task"; id: string; loading: true } | { kind: "task"; id: string; loading?: false; task: TaskDetail };
 export interface OpenCommit { kind: "commit"; id: string; title: string; info: CommitInfo | null; message: string; branch: boolean; name: string; push: boolean; pr: boolean; writing: boolean }
@@ -60,7 +66,9 @@ export type Open =
   | { kind: "live" | "plan" | "coord"; id: string }
   | OpenSession
   | { kind: "planform" | "schedform"; id: "new" }
-  | { kind: "diff"; id: string; title: string; data: DiffData | null }
+  | { kind: "voice"; id: "voice" }
+  | { kind: "prompts"; id: "prompts" }
+  | { kind: "planstep" | "schedule" | "schededit"; id: string }
   | OpenCommit
   | OpenScreen
   | { kind: "folders"; id: "folders"; path: string; data: FolderList | null }
@@ -108,7 +116,7 @@ export const ui = createStore<Ui>({
   state: null,
   tab: "now",
   open: null,
-  draft: { prompt: "", cwd: "", agent: "auto", kind: "", isolate: false, more: false, options: {}, permissions: "", after: "", later: false, runAt: "", capture: false, screen: false, folder: null },
+  draft: { prompt: "", cwd: "", agent: "auto", kind: "", isolate: false, more: false, options: {}, permissions: "", after: "", later: false, runAt: "", capture: false, screen: false, folder: null, rounds: 2, also: [] },
   compose: {},
   digest: null,
   digestDate: "",
@@ -130,7 +138,7 @@ export const ui = createStore<Ui>({
 });
 
 /** Pages that are being typed in: the app's update offer must not cover them. */
-const FORMS = new Set(["task", "planform", "schedform", "commit", "diff", "screen", "folders"]);
+const FORMS = new Set(["task", "planform", "schedform", "commit", "screen", "folders", "voice", "prompts", "review", "planstep", "schededit"]);
 
 /**
  * Which kind of page is open. (The old page let a task's own kind of work, "backend" or "review",
@@ -208,12 +216,17 @@ function appCheck(): void {
   api("POST", "/client", { app: appCode }).catch(() => { reported = false; });
 }
 
+/** Whether something is being written or chosen right now. Taking the focus from a field closes the phone's keyboard. */
+export const typing = (at: EventTarget | null = document.activeElement): boolean =>
+  at instanceof HTMLElement && Boolean(at.closest("textarea, select, input:not([type=file]), [contenteditable=true]"));
+
 /** Asks once on opening the app, and again a day after "Later"; the card on Now stays either way. */
 function updatePrompt(): void {
   const { state, open, layers } = ui.get();
   const offered = state?.app;
   if (!shell || !offered || offered.code <= appCode || document.hidden || layers.some((layer) => layer.type !== "viewer")) return;
-  if (open && FORMS.has(seenKind(open))) return;
+  // Never over a field: its button would take the focus. It is tried again with the next reading.
+  if (typing() || (open && FORMS.has(seenKind(open)))) return;
   const later = saved.get<{ code: number; at: number } | null>("appLater", null);
   if (later && later.code === offered.code && Date.now() - later.at < 86400000) return;
   ui.set((s) => ({ layers: [...s.layers, { key: nextKey++, type: "update", offered }] }));
@@ -298,19 +311,7 @@ async function followTask(): Promise<void> {
 /** After something was done to the open task: read it again when it is still the page showing. */
 export const reopenTask = (id: string): void => { if (taskOpen(ui.get().open, id)) void openTask(id, true); };
 
-// ---------------- what a task changed, and committing it ----------------
-
-export async function openDiff(t: { id: string; title: string }): Promise<void> {
-  setOpen({ kind: "diff", id: t.id, title: t.title, data: null });
-  try {
-    const data = await api<DiffData>("GET", "/tasks/" + t.id + "/diff");
-    const open = ui.get().open;
-    if (open && open.kind === "diff" && open.id === t.id) setOpen({ ...open, data });
-  } catch (err) {
-    toast(message(err));
-    if (ui.get().open?.kind === "diff") void openTask(t.id);
-  }
-}
+// ---------------- committing a task's work ----------------
 
 export async function openCommit(t: { id: string; title: string }): Promise<void> {
   setOpen({ kind: "commit", id: t.id, title: t.title, info: null, message: "", branch: false, name: "", push: false, pr: false, writing: false });
@@ -423,6 +424,8 @@ export function start(): void {
     if (where === "task" && id) { if (tab === "new") ui.set({ tab: "now" }); void openTask(id); return true; }
     if ((where === "live" || where === "plan") && id) { setOpen({ kind: where, id }); return true; }
     if (where === "plan" || where === "schedule") { if (state) openForm(where === "plan" ? "planform" : "schedform"); else pendingRoute = route; return true; }
+    // The assistant, whatever name she goes by.
+    if (where === "catalina") { setOpen({ kind: "voice", id: "voice" }); return true; }
     if (where === "more") { ui.set({ moreTab: (["day", "plans", "schedules", "history"] as string[]).includes(id) ? (id as MoreTab) : "day" }); go("more"); return true; }
     if (where in TITLES) { go(where as Tab); return true; }
     return false;
@@ -431,7 +434,9 @@ export function start(): void {
   window.switchyardBack = () => {
     const { layers, open, tab } = ui.get();
     if (layers.length) { dropLayer(); return true; }
-    if (open && (open.kind === "diff" || open.kind === "commit")) { void openTask(open.id); return true; }
+    if (open && open.kind === "commit") { void openTask(open.id); return true; }
+    if (open?.kind === "planstep") { openForm("planform"); return true; }
+    if (open?.kind === "schededit") { setOpen({ kind: "schedule", id: open.id }); return true; }
     if (open && seeBack(open)) return true; // seeing and deciding
     if (open) { setOpen(null); return true; }
     if (tab !== "now") { go("now"); return true; }
