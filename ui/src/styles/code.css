@@ -481,3 +481,9 @@
 .code .cm-minimap canvas { display: block; }
 .code .cm-minimap-box { position: absolute; top: 0; left: 0; right: 0; background: var(--z-scrollbar-thumb-background, color-mix(in srgb, var(--z-editor-foreground) 14%, transparent)); box-shadow: inset 1px 0 0 var(--line-strong); pointer-events: none; }
 .code .cm-scroller.cm-has-minimap .cm-content { padding-right: 80px; }
+
+/* Folder trust (TrustBar.tsx): the bar over the editors that says a folder is not trusted yet. Its sentence is long and may wrap in a narrow window; the icon and the two buttons stay level with its first line. */
+.code .trust-bar { align-items: flex-start; line-height: 18px; }
+.code .trust-bar > svg { margin-top: 4px; }
+.code .trust-bar > .grow { padding: 3px 0; }
+.code .trust-bar strong { font-weight: 600; }

@@ -15,6 +15,8 @@ import { findRunnables, lastRun, run } from "./run";
 import { code, rootFor, updateSettings } from "./state";
 import { applyTheme, pickTheme, THEMES } from "./theme";
 import { applyEditorSettings } from "./buffers";
+import { untrustedOf } from "../../lib/foldertrust";
+import { inTrusted } from "./trust";
 import { activeView, addFolders, currentRoot, goTo, openFile, pickFolder, refreshGit } from "./workbench";
 
 export type PickerMode = "files" | "commands" | "line" | "symbols" | "projectSymbols" | "themes" | "branches" | "projects" | "run";
@@ -177,7 +179,7 @@ function projectSymbolSource(): Source {
       const mine = ++asked;
       const { servers, able, symbols } = await projectSymbols(text);
       // An answer to what was typed before is not shown (the list drops it), and does not say why the list is empty either.
-      if (mine === asked) empty = !servers ? "No language server is running yet: open a file of the project first." : !able ? "The language servers that are running cannot list a project's symbols." : text ? "No symbol matches." : "Type a part of a symbol's name.";
+      if (mine === asked) empty = !servers ? (untrustedOf(code.get().roots, code.get().trust, pathKey).length ? "No language server is running. A folder that is not trusted yet has none: trust it first." : "No language server is running yet: open a file of the project first.") : !able ? "The language servers that are running cannot list a project's symbols." : text ? "No symbol matches." : "Type a part of a symbol's name.";
       const several = code.get().roots.length > 1;
       // Each server has its own idea of the best match; the answers of several are put in one order here.
       const matched = symbols.map((symbol) => ({ symbol, match: text ? subsequence(symbol.name, text) : null }));
@@ -200,10 +202,18 @@ function projectSymbolSource(): Source {
 function runSource(folder?: string): Source {
   const { roots } = code.get();
   let known: ReturnType<typeof findRunnables> | null = null;
+  const nothing = "Nothing to run was found: no scripts in package.json, and no Cargo.toml, Makefile, go.mod or pytest settings.";
+  // Why the list is empty is known once the folders' trust is, which findRunnables waits for.
+  const why = (): string => {
+    if (!folder && !roots.length) return "No folder is open.";
+    const held = folder ? !inTrusted(folder) : untrustedOf(roots, code.get().trust, pathKey).length;
+    if (!held) return nothing;
+    return folder || roots.length === 1 ? "This folder is not trusted yet, so nothing of it is offered to run. Trust it first, from the bar over the editor or the status bar." : `${nothing} A folder that is not trusted yet offers nothing to run.`;
+  };
   return {
     placeholder: "Run a script in a terminal",
     icon: "play",
-    empty: folder || roots.length ? "Nothing to run was found: no scripts in package.json, and no Cargo.toml, Makefile, go.mod or pytest settings." : "No folder is open.",
+    get empty() { return why(); },
     async items(query) {
       known ??= findRunnables(folder);
       const last = lastRun();

@@ -13,6 +13,7 @@ import { fileName, ide, joinPath, parentOf, pathKey, relativeTo, type IdeEvent, 
 import { allBuffers, bufferFor, dropBuffer, ensureBuffer, hooks, refreshOriginal, reloadBuffer, saveBuffer, attachServer } from "./buffers";
 import { setFileOpener, stopServers, stopServersIn } from "./lsp";
 import { noteFile } from "./recent";
+import { refreshTrust } from "./trust";
 import { activePane, activeTab, code, commitTabId, diffTabId, fileTabId, findFileTab, historyTabId, markOf, paneById, previewTabId, rootFor, setPanes, versionTabId, type Pane, type Tab } from "./state";
 
 // ---- folders ----
@@ -23,6 +24,8 @@ function applyWorkspace(view: WorkspaceView): void {
   for (const key of Object.keys(git)) if (!view.roots.some((root) => root.path === key)) delete git[key];
   code.set({ git });
   for (const root of view.roots) void refreshGit(root.path);
+  // Which of them are trusted is asked with every change of the folders, and when the page comes back (a project may have been added in Settings).
+  void refreshTrust();
 }
 
 export async function loadWorkspace(): Promise<void> {
