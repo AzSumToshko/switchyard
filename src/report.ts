@@ -1056,6 +1056,8 @@ export class Reports {
   private settled(task: Task): void {
     try {
       this.journal.flush(task.id);
+      // Turned off in Settings: what the task did is on record, so a report can still be asked for.
+      if (this.hub.getConfig().reports?.auto === false) return;
       this.pending(task);
       // The loop's builder is reported when its loop ends, which is decided when its reviewer settles.
       const builder = task.reviewOf ? this.hub.get(task.reviewOf) : undefined;
@@ -1165,7 +1167,7 @@ export class Reports {
           return { name, at: 0 };
         }
       }).sort((a, b) => b.at - a.at);
-      for (const old of dirs.slice(KEEP_REPORTS)) rmSync(join(REPORTS_DIR, old.name), { recursive: true, force: true });
+      for (const old of dirs.slice(this.hub.getConfig().reports?.keep ?? KEEP_REPORTS)) rmSync(join(REPORTS_DIR, old.name), { recursive: true, force: true });
     } catch {
       // nothing to prune
     }
@@ -1399,7 +1401,8 @@ export class Reports {
       const live = (report.links ?? []).some((link) => link.kind === "live");
       const own = report.images.some((image) => image.source !== "before");
       const visible = Boolean(report.work?.visible) || live;
-      if (this.shots !== false && visible && !own && !helper && !task.reviewOf && task.status === "done" && fresh) {
+      const wanted = this.hub.getConfig().reports?.screenshots !== false;
+      if (this.shots !== false && wanted && visible && !own && !helper && !task.reviewOf && task.status === "done" && fresh) {
         const where = [task.cwd, task.worktree?.path, task.worktree?.repo, task.projectRoot].find((folder) => folder && existsSync(folder)) ?? tmpdir();
         const taken = await autoShots({
           id: task.id, taskId: turn ? undefined : task.id, links: report.links ?? [], cwd: where,
@@ -1500,6 +1503,7 @@ export class Reports {
   }
 
   private async askAgent(prompt: string, task: Task): Promise<string> {
+    if (this.hub.getConfig().reports?.written === false) return "";
     const agent = this.summaryAgent();
     if (!agent) return "";
     const where = [task.projectRoot, task.worktree?.repo, task.cwd].find((folder) => folder && existsSync(folder)) ?? tmpdir();

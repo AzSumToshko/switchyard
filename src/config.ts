@@ -78,7 +78,113 @@ export interface Config {
   custom_models?: Record<string, CustomModelConfig>;
   /** Which desktop agents work on, and what their own one gets (src/toolbox/desktop/). Always filled in by loadConfig. */
   desktop?: DesktopConfig;
+  /** What is worth a notification, where it is shown, and when it is not. Always filled in by loadConfig. */
+  notifications?: NotificationsConfig;
+  /** What a new task starts with, and how much is kept. Always filled in by loadConfig. */
+  tasks?: TasksConfig;
+  /** The reports of finished work (src/report.ts). Always filled in by loadConfig. */
+  reports?: ReportsConfig;
 }
+
+// ---- notifications, tasks and reports ----
+/** The things there are notifications about, as the settings group them (src/notify-rules.ts says which event is which). */
+export const NOTIFY_TOPICS = ["approval", "finished", "failed", "plans", "limits", "stuck", "conflicts", "outside", "updates"] as const;
+export type NotifyTopic = (typeof NOTIFY_TOPICS)[number];
+export const NOTIFY_PLACES = ["both", "desktop", "phone", "off"] as const;
+export type NotifyPlace = (typeof NOTIFY_PLACES)[number];
+
+export interface NotificationsConfig {
+  /** The two main switches: Windows notifications, and the phone (its app or ntfy). */
+  desktop: boolean;
+  phone: boolean;
+  /** Where each kind is shown. */
+  topics: Record<NotifyTopic, NotifyPlace>;
+  /** Between these two times ("22:00", "08:00") nothing is shown; either one empty = always shown. */
+  quiet_from: string;
+  quiet_to: string;
+  /** A request for permission is shown in the quiet hours too: an agent stands still until it is answered. */
+  quiet_urgent: boolean;
+  /** Leaves out titles and what was done, for a screen others can see: nowhere, on the phone, or everywhere. */
+  hide_details: "off" | "phone" | "all";
+  /** How full a limit is, in percent, when it is told about, and told about again. The bars change colour at the same marks. */
+  warn_percent: number;
+  alarm_percent: number;
+}
+
+export interface TasksConfig {
+  /** Whether a new task works in an isolated copy: as the last one did, always, or never unless switched on. */
+  isolate: "last" | "on" | "off";
+  /** A new task starts with the review loop on. */
+  review: boolean;
+  /** How many rounds of fixes a review loop may take. */
+  rounds: number;
+  /** A new task photographs the project's page before and after. */
+  capture: boolean;
+  /** How often a task is continued by itself after its limit has reset. */
+  auto_resumes: number;
+  /** This much of an agent's limit is left alone, in percent: work goes elsewhere, or waits, once only that is left. */
+  reserve_percent: number;
+  /** Finished tasks kept on disk. The oldest beyond it are removed when the service starts. */
+  history: number;
+}
+
+export interface ReportsConfig {
+  /** A report is made by itself when a task ends. */
+  auto: boolean;
+  /** And when a session started outside Switchyard ends a turn that changed something. */
+  sessions: boolean;
+  /** Switchyard takes screenshots of a visible result when the agent took none. */
+  screenshots: boolean;
+  /** An agent writes the summary; off, it is put together from the facts, which costs nothing. */
+  written: boolean;
+  /** Reports kept on disk. */
+  keep: number;
+}
+
+const oneOf = <T extends string>(value: unknown, allowed: readonly T[], fallback: T): T => (allowed.includes(value as T) ? (value as T) : fallback);
+const within = (value: unknown, low: number, high: number, fallback: number): number => (typeof value === "number" && Number.isFinite(value) ? Math.max(low, Math.min(high, Math.round(value))) : fallback);
+const clockTime = (value: unknown): string => (/^([01]\d|2[0-3]):[0-5]\d$/.test(String(value ?? "")) ? String(value) : "");
+
+export function readNotifications(raw: any): NotificationsConfig {
+  const warn = within(raw?.warn_percent, 10, 99, 80);
+  return {
+    desktop: raw?.desktop !== false,
+    phone: raw?.phone !== false,
+    topics: Object.fromEntries(NOTIFY_TOPICS.map((topic) => [topic, oneOf(raw?.topics?.[topic], NOTIFY_PLACES, "both")])) as NotificationsConfig["topics"],
+    quiet_from: clockTime(raw?.quiet_from),
+    quiet_to: clockTime(raw?.quiet_to),
+    quiet_urgent: raw?.quiet_urgent !== false,
+    hide_details: oneOf(raw?.hide_details, ["off", "phone", "all"] as const, "off"),
+    warn_percent: warn,
+    // The second mark is never below the first.
+    alarm_percent: Math.max(warn, within(raw?.alarm_percent, 10, 100, 95)),
+  };
+}
+
+export function readTasks(raw: any): TasksConfig {
+  return {
+    isolate: oneOf(raw?.isolate, ["last", "on", "off"] as const, "last"),
+    review: raw?.review === true,
+    rounds: within(raw?.rounds, 1, 5, 2),
+    capture: raw?.capture === true,
+    auto_resumes: within(raw?.auto_resumes, 0, 20, 3),
+    reserve_percent: within(raw?.reserve_percent, 0, 50, 0),
+    history: within(raw?.history, 60, 5000, 300),
+  };
+}
+
+export function readReports(raw: any): ReportsConfig {
+  return { auto: raw?.auto !== false, sessions: raw?.sessions !== false, screenshots: raw?.screenshots !== false, written: raw?.written !== false, keep: within(raw?.keep, 20, 5000, 400) };
+}
+
+/** A table of plain values as TOML. Only for what the functions above returned. */
+const table = (name: string, values: object): string => `[${name}]\n${Object.entries(values).map(([key, value]) => `${key} = ${JSON.stringify(value)}`).join("\n")}\n`;
+
+function writeWorkSettings(input: Pick<Config, "notifications" | "tasks" | "reports">): string {
+  const { topics, ...notifications } = readNotifications(input.notifications);
+  return `\n${table("notifications", notifications)}${table("notifications.topics", topics)}${table("tasks", readTasks(input.tasks))}${table("reports", readReports(input.reports))}`;
+}
+// ---- end notifications, tasks and reports ----
 
 // ---- agents' desktops (src/toolbox/desktop/) ----
 export interface DesktopConfig {
@@ -384,6 +490,12 @@ export interface RemoteConfig {
   roots: string[];
   /** A phone that has not been used for this many days has to be paired again. */
   device_days: number;
+  /**
+   * A paired phone may change the settings listed in src/settings.ts. It can never change what
+   * guards this computer (pairing, folders, addresses, keys, programs), and what gives agents more
+   * freedom it can only take back. Left out = yes.
+   */
+  settings?: boolean;
 }
 
 const DEFAULT_TOML = `# Switchyard configuration. Restart the daemon after editing: switchyard stop
@@ -418,6 +530,7 @@ port = 47617
 screen = false
 roots = []
 device_days = 30
+settings = true
 
 # Catalina, the voice assistant. Install her in Settings > Catalina before turning her on.
 [voice]
@@ -520,7 +633,6 @@ export let configError: string | undefined;
  */
 export function loadConfig(): Config {
   ensureHome();
-  const defaults = Bun.TOML.parse(DEFAULT_TOML) as unknown as Config;
   let user: Partial<Config> = {};
   configError = undefined;
   try {
@@ -528,6 +640,15 @@ export function loadConfig(): Config {
   } catch (err) {
     configError = `config.toml could not be read (${(err as Error).message}). Built-in defaults are in use until it is fixed.`;
   }
+  return readConfig(user);
+}
+
+/** The settings a new installation starts with. */
+export const defaultConfig = (): Config => readConfig(Bun.TOML.parse(DEFAULT_TOML) as unknown as Partial<Config>);
+
+/** What a config file says, with anything missing or wrong replaced by its default. */
+function readConfig(user: Partial<Config>): Config {
+  const defaults = Bun.TOML.parse(DEFAULT_TOML) as unknown as Config;
   const agents: Record<string, AgentConfig> = {};
   const rawAgents = user.agents && typeof user.agents === "object" ? user.agents : defaults.agents;
   for (const [id, raw] of Object.entries(rawAgents)) {
@@ -578,11 +699,15 @@ export function loadConfig(): Config {
       screen: user.remote?.screen === true,
       roots: Array.isArray(user.remote?.roots) ? user.remote.roots.map(String).map((r) => r.trim()).filter(Boolean) : [],
       device_days: number(user.remote?.device_days, 30, 1),
+      settings: user.remote?.settings !== false,
     },
     agents,
     voice: voiceConfig(user.voice, defaults.voice!),
     updates: readUpdates((user as { updates?: unknown }).updates),
     desktop: readDesktop((user as { desktop?: unknown }).desktop),
+    notifications: readNotifications((user as { notifications?: unknown }).notifications),
+    tasks: readTasks((user as { tasks?: unknown }).tasks),
+    reports: readReports((user as { reports?: unknown }).reports),
     custom_models: customModels,
   };
 }
@@ -741,8 +866,9 @@ port = ${int(input.remote?.port ?? 47617, 1024, "remote.port")}
 screen = ${input.remote?.screen === true}
 roots = [${(Array.isArray(input.remote?.roots) ? input.remote.roots : []).map((root) => String(root).trim()).filter(Boolean).map((root) => str(root)).join(", ")}]
 device_days = ${int(input.remote?.device_days ?? 30, 1, "remote.device_days")}
+settings = ${input.remote?.settings !== false}
 ${voiceToml(input.voice)}
-${writeUpdates(input.updates)}${writeDesktop(input.desktop)}${customModelsToml(input.custom_models, input.agents)}`;
+${writeWorkSettings(input)}${writeUpdates(input.updates)}${writeDesktop(input.desktop)}${customModelsToml(input.custom_models, input.agents)}`;
   for (const id of ids) {
     if (!/^[a-z0-9_-]+$/.test(id)) throw new Error(`Agent id "${id}" may only contain lowercase letters, digits, - and _.`);
     const agent = input.agents[id]!;

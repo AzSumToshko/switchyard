@@ -27,7 +27,6 @@ const MAX_CHANGE_CHARS = 120_000;
 const MAX_OUTPUT_CHARS = 60_000;
 const SUMMARY_PROMPT_CHARS = 600;
 const HISTORY_LOADED = 60;
-const HISTORY_KEPT = 300;
 const HARD_CANCEL_MS = 5000;
 const LIMIT_EXHAUSTED = 0.995;
 /** How long after a limit's reset time a waiting task starts, to let the provider catch up. */
@@ -44,8 +43,6 @@ const UNPAUSE_TEXT = "The user paused you and has now resumed you. Continue wher
 /** While an agent works, its task is written to disk at most this often, so a crash loses little. */
 const SAVE_EVERY_MS = 2000;
 const MAX_IMAGES = 24;
-/** An automatic resume that runs into the limit again is tried this many times in all. */
-const MAX_AUTO_RESUMES = 3;
 const ONE_SHOT_TIMEOUT_MS = 120_000;
 /** Kinds of work that get before/after screenshots when the project has a preview. */
 const VISUAL_KINDS = new Set(["ui", "frontend", "design"]);
@@ -154,6 +151,11 @@ export class Hub {
     this.loadHistory();
   }
 
+  /** How full a limit may get before the agent counts as having none left: all of it, less what Settings keeps unused. */
+  private get spent(): number {
+    return LIMIT_EXHAUSTED - (this.config.tasks?.reserve_percent ?? 0) / 100;
+  }
+
   // ---- roster and routing ----
 
   private tightestLimit(agentId: string): AgentInfo["limit"] {
@@ -244,7 +246,7 @@ export class Hub {
     // An agent whose subscription limit is used up would only fail; prefer one that can still work.
     // Without a reading of its limit (reading is off, or failed), a task of it that has just run
     // into the limit says the same.
-    const withQuota = allowed.filter((a) => (a.limit ? a.limit.used < LIMIT_EXHAUSTED : !this.recentlyLimited(a.id)));
+    const withQuota = allowed.filter((a) => (a.limit ? a.limit.used < this.spent : !this.recentlyLimited(a.id)));
     const pool = withQuota.length ? withQuota : allowed;
     // A custom model whose server does not answer would have been picked: say it was passed over, and why.
     const down = roster.filter((a) => a.enabled && a.custom?.state === "down" && !a.available && (kind ? a.kinds.includes(kind) && !a.never.includes(kind) : a.id === this.config.default_agent));
@@ -369,7 +371,7 @@ export class Hub {
 
     // An agent with no quota left would only fail. Hold the task until its limit resets instead.
     const limit = this.tightestLimit(agent);
-    const resetAt = this.config.wait_for_reset && limit && limit.used >= LIMIT_EXHAUSTED && limit.resetsAt && limit.resetsAt > Date.now() ? limit.resetsAt + RESET_GRACE_MS : 0;
+    const resetAt = this.config.wait_for_reset && limit && limit.used >= this.spent && limit.resetsAt && limit.resetsAt > Date.now() ? limit.resetsAt + RESET_GRACE_MS : 0;
     const runAt = Math.max(resetAt, typeof req.runAt === "number" ? req.runAt : 0);
     if (runAt > Date.now() + 5000) {
       task.status = "scheduled";
@@ -422,7 +424,7 @@ export class Hub {
       if (Date.now() < (task.runAt ?? 0) - 1000) return this.arm(task);
       // The limit may still be exhausted (for example the weekly one behind the session one): wait again.
       const limit = this.tightestLimit(task.agent);
-      if (this.config.wait_for_reset && limit && limit.used >= LIMIT_EXHAUSTED && limit.resetsAt && limit.resetsAt > Date.now()) {
+      if (this.config.wait_for_reset && limit && limit.used >= this.spent && limit.resetsAt && limit.resetsAt > Date.now()) {
         task.runAt = limit.resetsAt + RESET_GRACE_MS;
         if (!task.resumePrompt) task.scheduledReason = `Waiting for ${this.config.agents[task.agent]?.label ?? task.agent}'s ${limit.label.toLowerCase()} limit to reset`;
         this.persist(task);
@@ -445,7 +447,7 @@ export class Hub {
     const limit = this.tightestLimit(task.agent);
     const label = this.config.agents[task.agent]?.label ?? task.agent;
     let at = 0;
-    if (limit && limit.used >= LIMIT_EXHAUSTED && limit.resetsAt && limit.resetsAt > Date.now()) at = limit.resetsAt + RESET_GRACE_MS;
+    if (limit && limit.used >= this.spent && limit.resetsAt && limit.resetsAt > Date.now()) at = limit.resetsAt + RESET_GRACE_MS;
     // It ran into the limit a moment ago although the last reading did not show it as used up: readings lag. Give it time.
     // Asked for by the user, it is simply tried now.
     else if (automatic && task.limitHit && Date.now() - (task.endedAt ?? 0) < 120_000) at = Math.min(limit?.resetsAt && limit.resetsAt > Date.now() ? limit.resetsAt + RESET_GRACE_MS : Infinity, Date.now() + 20 * 60_000);
@@ -1672,7 +1674,7 @@ export class Hub {
       this.keepChangedImages(task);
       if (task.screenOnFinish) void this.captureFor(task.id, "screen", undefined, "The screen when it finished").catch((err) => this.log(task, { type: "info", text: (err as Error).message }));
     }
-    if (task.limitHit && this.config.auto_resume && (task.autoResumes ?? 0) < MAX_AUTO_RESUMES && task.sessionId) {
+    if (task.limitHit && this.config.auto_resume && (task.autoResumes ?? 0) < (this.config.tasks?.auto_resumes ?? 3) && task.sessionId) {
       task.autoResumes = (task.autoResumes ?? 0) + 1;
       queueMicrotask(() => {
         try {
@@ -1748,7 +1750,7 @@ export class Hub {
     // without bound. A task whose isolated copy still exists is the exception to both: forgetting
     // it would leave its folder and branch in the user's repository with nothing to remove them.
     const recent = new Set(files.slice(-HISTORY_LOADED));
-    const prunable = new Set(files.slice(0, Math.max(0, files.length - HISTORY_KEPT)));
+    const prunable = new Set(files.slice(0, Math.max(0, files.length - (this.config.tasks?.history ?? 300))));
     for (const file of files) {
       try {
         if (!recent.has(file)) {

@@ -2,6 +2,10 @@ import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { closeSync, existsSync, openSync, readFileSync, renameSync, rmSync, statSync, writeSync } from "node:fs";
 import { join } from "node:path";
 import { CONFIG_PATH, DAEMON_INFO_PATH, DAEMON_LOG_PATH, HOME, RESERVED_IDS, configError, harnessOf, loadConfig, resolveLaunch, saveConfig, withCustomModels, type Config } from "./config";
+import { desktopRules, mayNotify, phoneWords, topicOfEvent } from "./notify-rules";
+import { SettingError, changeSettings, describeChanges, settingsView } from "./settings";
+import { configBefore, configText, keepBefore, putConfigText, settingsHistory } from "./settings-history";
+import { storage } from "./storage";
 // Model servers of the user's own, run through Claude Code or Codex (src/custom.ts).
 import { CustomHealth, CustomModelError, askModel, describe as describeCustom, findTarget, formEndpoint, newId, readForm, setKey, testEndpoint } from "./custom";
 import { Hub, RoutingError } from "./hub";
@@ -204,6 +208,23 @@ function serve(): void {
    * It is never written to disk and never reaches web content.
    */
   const ownerSecret = Buffer.from(randomBytes(24).toString("hex"));
+  /**
+   * Puts changed settings in force: the ones before are kept so the change can be taken back, and
+   * what runs by them is told. `by` is who changed them, as the history shows it.
+   */
+  const configure = (next: Config, by: string): Config => {
+    const before = hub.getConfig();
+    const text = configText();
+    config = saveConfig(next);
+    configProblem = undefined;
+    keepBefore(text, by, describeChanges(before, config));
+    hub.setConfig(config);
+    remote.configure(config);
+    // Restarting the speech service reloads its model, so only a change to its own settings does.
+    if (JSON.stringify(config.voice) !== JSON.stringify(before.voice)) void jarvis.apply().catch(() => {});
+    return config;
+  };
+  const HERE = "This computer";
   const usage: UsageService = new UsageService(() => hub.getConfig().usage_refresh_seconds * 1000, undefined, () => hub.getConfig().read_usage);
   const [mcpExe, ...mcpArgs] = selfCommand("mcp") as [string, ...string[]];
   const hub: Hub = new Hub(config, { command: mcpExe, args: mcpArgs }, () => usage.all());
@@ -383,6 +404,10 @@ function serve(): void {
     schedules: () => scheduler.list(),
     runSchedule: (id) => scheduler.runNow(id),
     collisions: () => watch.collisions,
+    settings: (changes, by) => {
+      if (changes) configure(changeSettings(hub.getConfig(), hub.agents(), changes, true), by ?? "A phone");
+      return settingsView(hub.getConfig(), hub.agents(), true);
+    },
     // ---- coordination (made further down; only called once the daemon runs) ----
     coord: () => coord.view(),
     coordPost: (to, message, project) => coord.send("you", to, message, { project }),
@@ -479,7 +504,7 @@ function serve(): void {
   };
   // ---- end policy ----
   // Sessions started outside Switchyard get a report when a turn that changed files or shipped something ends (src/turnlog.ts).
-  const turns = new TurnWatch({ onTurn: (agent, turn) => void reports.fromTurn(turnTask(agent, turn), turnOrigin(agent), turn.activity, { pictures: turn.pictures, helpers: turn.helpers }) });
+  const turns = new TurnWatch({ onTurn: (agent, turn) => void (hub.getConfig().reports?.auto === false || hub.getConfig().reports?.sessions === false ? undefined : reports.fromTurn(turnTask(agent, turn), turnOrigin(agent), turn.activity, { pictures: turn.pictures, helpers: turn.helpers })) });
   const watch = new LiveWatch(alerts, () => hub.getConfig().notify_outside);
   // ---- coordination between agents (src/coord.ts) ----
   const coordTasks = (): TaskInfo[] => hub.list().map((task) => {
@@ -636,6 +661,9 @@ function serve(): void {
    * Either way a notification about a task opens that task.
    */
   const notify = async (event: Omit<PhoneEvent, "seq" | "at">): Promise<boolean> => {
+    // Settings > Notifications: which kinds reach the phone, when, and how much they say. A test is always sent.
+    if (!mayNotify(hub.getConfig(), topicOfEvent(event), "phone")) return false;
+    event = phoneWords(hub.getConfig(), event);
     const made = remote.announce(event);
     if (await remote.delivered(made.seq, 8_000)) return true;
     const config = hub.getConfig();
@@ -974,12 +1002,11 @@ function serve(): void {
           }
           // ---- end of the editor ----
           if (path === "/agents") return json(hub.agents());
-          if (path === "/state") return json({ agents: hub.agents(), tasks: tasksView(), usage: usage.all(), notice: configProblem ?? (corruptFiles.length ? `A data file was damaged and has been set aside (${corruptFiles.at(-1)}). Switchyard started with that part empty.` : null), draft: hub.draft, budget: hub.getConfig().budget.enabled, setup: !setupDone(), live: liveView(live.peek()), alerts: alerts.recent(), collisions: watch.collisions, watches: [...watch.watched], plans: plans.list().filter((p) => p.state !== "discarded").slice(-12), coord: coord.overview() });
+          if (path === "/state") return json({ agents: hub.agents(), tasks: tasksView(), usage: usage.all(), notice: configProblem ?? (corruptFiles.length ? `A data file was damaged and has been set aside (${corruptFiles.at(-1)}). Switchyard started with that part empty.` : null), draft: hub.draft, budget: hub.getConfig().budget.enabled, setup: !setupDone(), live: liveView(live.peek()), alerts: alerts.recent(), collisions: watch.collisions, watches: [...watch.watched], plans: plans.list().filter((p) => p.state !== "discarded").slice(-12), coord: coord.overview(), notify: desktopRules(hub.getConfig()), defaults: hub.getConfig().tasks });
           if (path === "/usage") return json(usage.all());
           if (path === "/usage/refresh" && post) return json(await usage.refresh());
           if (path === "/config" && !post) return json(hub.getConfig());
           if (path === "/config" && post) {
-            const voiceBefore = JSON.stringify(hub.getConfig().voice);
             // Custom models are changed on their own (/custom-models/...), at once. A settings form
             // loaded before such a change would otherwise put back what it saw then.
             // What the form did change on one (its routing, in the Agents list) is kept.
@@ -992,14 +1019,31 @@ function serve(): void {
               }
               next = withCustomModels({ ...body, custom_models: models });
             }
-            config = saveConfig(next);
-            configProblem = undefined;
-            hub.setConfig(config);
-            remote.apply(config);
-            // Restarting the speech service reloads its model, so only a change to its own settings does.
-            if (JSON.stringify(config.voice) !== voiceBefore) void jarvis.apply().catch(() => {});
-            return json(config);
+            return json(configure(next, HERE));
           }
+          // ---- settings by name, and what they were (src/settings.ts, src/settings-history.ts) ----
+          if (path === "/settings" && !post) return json(settingsView(hub.getConfig(), hub.agents()));
+          if (path === "/settings" && post) {
+            configure(changeSettings(hub.getConfig(), hub.agents(), body.changes), HERE);
+            return json(settingsView(hub.getConfig(), hub.agents()));
+          }
+          if (path === "/settings/history" && !post) return json(settingsHistory());
+          if (path === "/settings/restore" && post) {
+            const back = configBefore(String(body.id ?? ""));
+            const before = hub.getConfig(), text = configText();
+            putConfigText(back);
+            const read = loadConfig();
+            if (configError) {
+              putConfigText(text);
+              loadConfig();
+              throw new SettingError("Those settings can no longer be read. Nothing was changed.");
+            }
+            putConfigText(text);
+            // Pairing is not part of it: whether a phone may come in is decided now, not back then.
+            return json(configure({ ...read, remote: { ...read.remote, enabled: before.remote.enabled } }, "Taken back on this computer"));
+          }
+          if (path === "/settings/storage" && !post) return json(await storage());
+          // ---- end settings by name ----
           if (path === "/budget" && post) {
             // The one switch people flip often gets its own call, so it does not need the whole settings form.
             config = saveConfig({ ...hub.getConfig(), budget: { ...hub.getConfig().budget, enabled: body.enabled === true } });
@@ -1367,7 +1411,7 @@ function serve(): void {
         } catch (err) {
           if (err instanceof IdeError) return json({ error: err.message }, err.status);
           // Requests the caller got wrong are answered with the reason; anything else is a fault and is logged.
-          if (err instanceof RoutingError || err instanceof PlanError || /^\/tasks\/[^/]+\/report/.test(path) || err instanceof ZedError || err instanceof LeftoverError || err instanceof PowerError || err instanceof OutsideError || err instanceof ToolchainError || err instanceof CoordError || err instanceof PolicyError || err instanceof McpHubError || err instanceof HookSetupError || err instanceof CustomModelError || path === "/config" || path.startsWith("/schedules") || path.startsWith("/remote") || path.startsWith("/stats")) return json({ error: (err as Error).message }, 400);
+          if (err instanceof RoutingError || err instanceof SettingError || err instanceof PlanError || /^\/tasks\/[^/]+\/report/.test(path) || err instanceof ZedError || err instanceof LeftoverError || err instanceof PowerError || err instanceof OutsideError || err instanceof ToolchainError || err instanceof CoordError || err instanceof PolicyError || err instanceof McpHubError || err instanceof HookSetupError || err instanceof CustomModelError || path === "/config" || path.startsWith("/schedules") || path.startsWith("/remote") || path.startsWith("/stats")) return json({ error: (err as Error).message }, 400);
           console.error(`[${stamp()}] ${req.method} ${path} failed:`, err);
           return json({ error: (err as Error).message }, 500);
         }

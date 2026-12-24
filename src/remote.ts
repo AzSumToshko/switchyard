@@ -3,7 +3,9 @@
 // computer knows, or below folders the user opened to it in Settings), steers them (pause, resume,
 // interrupt with a message, stop, stop at once, approve or deny what they ask), reviews what they
 // did (answers, diffs, pictures, the screen when allowed), and applies, discards or commits it.
-// It cannot change Switchyard's settings or reach folders outside those it was given.
+// It cannot reach folders outside those it was given. Of the settings it changes only the ones
+// src/settings.ts lists for it, never what guards this computer, and what gives agents more freedom
+// it can only take back; the switch for it is in Settings, Phone.
 //
 // A phone is paired once with a short code shown in the desktop app (valid for ten minutes, usable
 // once). After that it is recognised by a cookie the page's scripts cannot read. Each phone is a
@@ -14,7 +16,7 @@ import { existsSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { createHash, randomBytes, randomInt, timingSafeEqual } from "node:crypto";
 import { networkInterfaces } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { HOME, type Config } from "./config";
+import { HOME, readNotifications, readTasks, type Config } from "./config";
 import type { Hub } from "./hub";
 import type { Alert, Collision } from "./alerts";
 import type { Digest } from "./digest";
@@ -32,6 +34,7 @@ import { readJson, writeJson } from "./store";
 import type { Plan, StepDraft } from "./plans";
 import type { Reports } from "./report";
 import type { Schedule } from "./schedules";
+import type { SettingChange, SettingsView } from "./settings";
 import { describeTrigger } from "./toolbox/extras/triggers";
 import type { Task } from "./types";
 import type { UsageSnapshot } from "./usage";
@@ -230,6 +233,8 @@ export interface RemoteSources {
   toolAsk?: (taskId: string) => Task["pendingPermission"];
   answerToolAsk?: (askId: string, option: string) => void;
   // ---- end policy ----
+  /** The settings a phone sees, after the changes it asks for, when it asks for any. */
+  settings?: (changes?: SettingChange[], by?: string) => SettingsView;
   /** Finished tasks' reports (src/report.ts): the phone reads them and may ask for one to be made again. */
   reports?: Pick<Reports, "read" | "file" | "regenerate" | "sessions">;
 }
@@ -780,7 +785,7 @@ export class Remote {
     };
   }
 
-  async api(url: URL, post: boolean, body: any): Promise<unknown> {
+  async api(url: URL, post: boolean, body: any, device = "A phone"): Promise<unknown> {
     const path = url.pathname;
     if (path === "/api/state" && !post) {
       const everyone = this.sources.live();
@@ -841,6 +846,9 @@ export class Remote {
           choices: agent.choices.filter((choice) => ["model", "effort", "reasoning_effort", "mode"].includes(choice.id)),
         })),
         folders: this.roots().length > 0,
+        // What a new task starts with, and when a limit's bar changes colour (Settings).
+        defaults: readTasks(this.config?.tasks),
+        marks: { warn: readNotifications(this.config?.notifications).warn_percent / 100, alarm: readNotifications(this.config?.notifications).alarm_percent / 100 },
         screen: this.config?.remote.screen === true,
         kinds: [...new Set(agents.flatMap((agent) => agent.kinds))].sort(),
         projects: this.projects(),
@@ -873,6 +881,8 @@ export class Remote {
       if (!this.sources.updateAll) throw new Error("Not available.");
       return this.sources.updateAll();
     }
+    // Settings a phone may read and change (src/settings.ts decides which, and to what).
+    if (path === "/api/settings" && this.sources.settings) return post ? this.sources.settings(body.changes ?? [], device) : this.sources.settings();
     if (path === "/api/digest" && !post) return this.sources.digest(url.searchParams.get("date") ?? undefined);
     // Reports of sessions started outside Switchyard (src/turnlog.ts), newest first.
     if (path === "/api/reports/sessions" && !post) return { reports: this.sources.reports?.sessions({ liveId: url.searchParams.get("live") ?? undefined, since: Number(url.searchParams.get("since")) || undefined, limit: 30 }) ?? [] };
@@ -1186,6 +1196,12 @@ export class Remote {
     return req.headers.get("cookie")?.split(";").map((part) => part.trim()).find((part) => part.startsWith(`${COOKIE}=`))?.slice(COOKIE.length + 1);
   }
 
+  /** What the phone with this cookie is called, for the record of who changed a setting. */
+  private nameOfDevice(token: string | undefined): string {
+    const digest = token ? hash(token) : "";
+    return this.sessions.find((session) => session.hash === digest)?.name ?? "A phone";
+  }
+
   /** The paired phone making this request, if it is one. Its use is noted, now and then. */
   private known(req: Request): Session | undefined {
     const token = this.tokenOf(req);
@@ -1208,6 +1224,16 @@ export class Remote {
   needsRestart(): boolean {
     const address = tailscaleAddress();
     return Boolean(address) ? !this.server || this.served !== address : Boolean(this.server);
+  }
+
+  /**
+   * Takes on changed settings. The page is started again only when something it is served with
+   * changed: starting it cuts off every phone that is connected, the one that asked included.
+   */
+  configure(config: Config): void {
+    const served = ({ remote }: Config) => JSON.stringify([remote.enabled, remote.port, remote.device_days]);
+    if (this.config && served(this.config) === served(config) && Boolean(this.server) === config.remote.enabled) this.config = config;
+    else this.apply(config);
   }
 
   /** Starts, restarts or stops the page to match the config. */
@@ -1279,7 +1305,7 @@ export class Remote {
               this.usesApp(this.tokenOf(req) ?? "", body.app);
               return json({ ok: true });
             }
-            const answer = await this.api(url, post, body);
+            const answer = await this.api(url, post, body, this.nameOfDevice(this.tokenOf(req)));
             if (answer instanceof Response) return answer;
             if (answer !== undefined) return json(answer);
           } catch (err) {

@@ -818,12 +818,31 @@ fn notify(app: &AppHandle, title: &str, body: &str) {
     let _ = app.notification().builder().title(title).body(body).show();
 }
 
+/// Whether the settings let this kind of notification through now (src/notify-rules.ts decides; a
+/// daemon that does not say, one older than this app, lets everything through).
+fn wanted(state: &Value, topic: &str) -> bool {
+    state.pointer(&format!("/notify/topics/{topic}")).and_then(|v| v.as_bool()).unwrap_or(true)
+}
+
+/// Which setting an alert of the daemon's falls under. None for what is always shown.
+fn alert_topic(kind: &str) -> Option<&'static str> {
+    match kind {
+        "outside" | "report" => Some("outside"),
+        "collision" => Some("conflicts"),
+        "forecast" => Some("limits"),
+        "stuck" => Some("stuck"),
+        "update" => Some("updates"),
+        "agent" => Some("approval"),
+        _ => None,
+    }
+}
+
 fn watch(app: AppHandle) {
     std::thread::spawn(move || {
         let mut seen: HashMap<String, String> = HashMap::new();
         let mut first = true;
         let mut last_tooltip = String::new();
-        // Highest alert already raised per limit window: 0 none, 1 at 80%, 2 at 95%.
+        // Highest alert already raised per limit window: 0 none, 1 at the first mark (80% unless changed in Settings), 2 at the second (95%).
         let mut alerted: HashMap<String, u8> = HashMap::new();
         // The newest alert from the daemon that has been shown (or that was already there at start).
         let mut last_alert: u64 = 0;
@@ -831,6 +850,13 @@ fn watch(app: AppHandle) {
         loop {
             match call_daemon(&app.state::<AppState>(), "GET", "/state", None) {
                 Ok(state) => {
+                    // "Hide what it is about" (Settings, Notifications): the kind of news stays, the words go.
+                    let hide = state.pointer("/notify/hide").and_then(|v| v.as_bool()).unwrap_or(false);
+                    let tell = |topic: &str, title: &str, body: &str| {
+                        if wanted(&state, topic) {
+                            notify(&app, title, if hide { "Open Switchyard to see it." } else { body });
+                        }
+                    };
                     let tasks = state.get("tasks").and_then(|t| t.as_array()).cloned().unwrap_or_default();
                     // A task another task started is part of that one's work: its end is told with the parent's, not on its own.
                     let working: std::collections::HashSet<String> = tasks
@@ -846,7 +872,7 @@ fn watch(app: AppHandle) {
                             let before = seen.insert(format!("loop:{id}"), loop_state.to_string());
                             if !first && before.as_deref() != Some(loop_state) && matches!(loop_state, "ready" | "exhausted" | "stopped") {
                                 let note = task.pointer("/pipeline/note").and_then(|n| n.as_str()).unwrap_or("");
-                                notify(&app, &format!("Review loop {}", if loop_state == "ready" { "finished: ready" } else if loop_state == "exhausted" { "ran out of rounds" } else { "stopped" }), &format!("{title}\n{note}"));
+                                tell("plans", &format!("Review loop {}", if loop_state == "ready" { "finished: ready" } else if loop_state == "exhausted" { "ran out of rounds" } else { "stopped" }), &format!("{title}\n{note}"));
                             }
                         }
                         let in_loop = task.get("pipeline").map(|p| !p.is_null()).unwrap_or(false);
@@ -863,9 +889,9 @@ fn watch(app: AppHandle) {
                             // Inside a loop the builder finishes several times; the loop's own notice is the one that matters.
                             "done" if in_loop => {}
                             "done" | "failed" if helper => {}
-                            "done" => notify(&app, &format!("{agent} finished"), &body),
-                            "failed" => notify(&app, &format!("{agent} failed"), &body),
-                            "needs_approval" => notify(&app, &format!("{agent} needs your approval"), &title),
+                            "done" => tell("finished", &format!("{agent} finished"), &body),
+                            "failed" => tell("failed", &format!("{agent} failed"), &body),
+                            "needs_approval" => tell("approval", &format!("{agent} needs your approval"), &title),
                             _ => {}
                         }
                     }
@@ -878,7 +904,12 @@ fn watch(app: AppHandle) {
                         last_alert = id;
                         if !first {
                             let text = |name: &str| alert.get(name).and_then(|v| v.as_str()).unwrap_or("").to_string();
-                            notify(&app, &text("title"), &text("body"));
+                            match alert_topic(&text("kind")) {
+                                // An alert's title names the task or the session, so it goes as well.
+                                Some(topic) if hide => tell(topic, "Switchyard has news for you", ""),
+                                Some(topic) => tell(topic, &text("title"), &text("body")),
+                                None => notify(&app, &text("title"), &text("body")),
+                            }
                         }
                     }
                     first = false;
@@ -897,7 +928,8 @@ fn watch(app: AppHandle) {
                         for window in snapshot.get("windows").and_then(|w| w.as_array()).cloned().unwrap_or_default() {
                             let used = window.get("used").and_then(|u| u.as_f64()).unwrap_or(0.0);
                             let label = window.get("label").and_then(|l| l.as_str()).unwrap_or("limit");
-                            let level = if used >= 0.95 { 2 } else if used >= 0.80 { 1 } else { 0 };
+                            let mark = |name: &str, usual: f64| state.pointer(name).and_then(|v| v.as_f64()).unwrap_or(usual);
+                            let level = if used >= mark("/notify/alarm", 0.95) { 2 } else if used >= mark("/notify/warn", 0.80) { 1 } else { 0 };
                             let key = format!("{provider}:{}", window.get("id").and_then(|i| i.as_str()).unwrap_or(""));
                             let before = alerted.insert(key, level);
                             // The first reading after launch only sets the baseline; a window that reset drops back to 0 on its own.
@@ -905,7 +937,7 @@ fn watch(app: AppHandle) {
                                 if level > before {
                                     let mut name = provider[..1].to_uppercase();
                                     name.push_str(&provider[1..]);
-                                    notify(&app, &format!("{name}: {:.0}% of {label} used", used * 100.0), if level == 2 { "The limit is nearly reached." } else { "Open Usage to see when it resets." });
+                                    tell("limits", &format!("{name}: {:.0}% of {label} used", used * 100.0), if level == 2 { "The limit is nearly reached." } else { "Open Usage to see when it resets." });
                                 }
                             }
                         }

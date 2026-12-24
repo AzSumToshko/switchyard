@@ -123,7 +123,7 @@ export function ownerOnly(method: string, path: string): boolean {
   if (/^\/policy\/mcp\//.test(path)) return true;
   if (/^\/custom-models\/(save|remove|enable|test|list)$/.test(path)) return true;
   // ---- end computer control ----
-  if (["/config", "/budget", "/projects", "/stats/apply", "/schedules", "/setup/zed", "/notify-test"].includes(path)) return true;
+  if (["/config", "/settings", "/settings/restore", "/budget", "/projects", "/stats/apply", "/schedules", "/setup/zed", "/notify-test"].includes(path)) return true;
   if (/^\/(remote|power|toolchain|voice)\//.test(path)) return true;
   // Writing to the agents as the user, clearing their claims, and putting hooks into the tools' own settings.
   if (["/coord/post", "/coord/clear", "/coord/setup"].includes(path)) return true;
