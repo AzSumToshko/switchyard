@@ -109,8 +109,14 @@ toolchain that is all Bun, and a security pass over everything.
 - A task you started by voice is told aloud when it ends, even with news turned off, and
   comes back with its answer: "find out … and tell me" is answered in a few sentences. In the
   quiet hours only if you spoke to Jarvis in the last quarter of an hour.
-- You can **type to Jarvis** instead of speaking. The answer is shown and not said, and it
-  works while the microphone and the speech service are off.
+- You can **type to Jarvis** instead of speaking, from its block in the sidebar. The answer is
+  shown and not said, and it works while the microphone and the speech service are off.
+- The sidebar shows the **conversation** with Jarvis (folded to one line when it has been
+  quiet), a waiting **question with buttons that say what they do** and the seconds left, and
+  "Stop speaking" while it talks.
+- Jarvis is **one blue orb** in every state; what it is doing shows in the colour and shape of
+  its rings and glow. Its window has a visible microphone button, "Hold to talk" and a handle
+  to drag it by, and its speech bubble has a tail, more room and scrolls when it is long.
 - **Settings, Voice** is in five groups (Listening, Understanding, Speaking, What it may do,
   What it keeps), and every ability has a switch: short sounds, stopping Jarvis by saying
   stop, news of tasks with quiet hours, memory, reminders, taking a yes only in your voice.

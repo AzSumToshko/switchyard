@@ -136,8 +136,9 @@ says why the last one was not taken (`short`, `different`) or why it ended (`sil
 `GET /voice` also has `speaking` (show a Stop button), `interrupted: { at, by }` and, in `pending`,
 `refused` (`short`, `no` or `unknown`): a yes was said but not taken, so point at the Yes button.
 `pending.action` says what the yes would do (`delegate`, `approve`, `deny`, `answer`, …). `recent` is
-the last twelve exchanges, oldest first, `{ at, heard, reply, action }`; `heard` is empty where Jarvis
-spoke first. `show` is `{ at, target }`, the page (`map`, `code`, …) or `task:<id>` a command last
+the last twelve exchanges, oldest first, `{ at, heard, reply, action, outcome }`; `heard` is empty where
+Jarvis spoke first, and `outcome` says what became of the action: `asked` (a question before doing
+it), `done` or `failed` (the reply says why). `show` is `{ at, target }`, the page (`map`, `code`, …) or `task:<id>` a command last
 asked to see: the main window opens it and comes to the front when `at` is new to it
 (`ui/src/lib/voice-show.ts`).
 
