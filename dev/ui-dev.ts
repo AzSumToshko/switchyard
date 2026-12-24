@@ -20,9 +20,10 @@ import { scanLive } from "../src/live";
 import { build } from "../ui/build";
 import { demoCoord, demoCoordSetup, demoJarvis, DEMO_JARVIS, demoState, demoTaskApi, demoToolchain, demoVoice } from "./demo";
 import { demoSettings } from "./demo-settings";
-import { demoComputer, demoToolsView } from "./demo-computer";
+import { demoComputer, demoToolsView, demoVoiceSettings } from "./demo-computer";
 import { demoDigest, demoEditor, demoInsights, demoSessions, demoStats } from "./demo-pages";
 import { demoAccess } from "./demo-access";
+import { demoVoiceLists } from "./demo-voice";
 
 const demo = process.env.DEMO === "1";
 const port = Number(process.env.PORT || process.env.UI_PORT) || 47616;
@@ -86,7 +87,12 @@ const server = Bun.serve({
     if (demo && url.pathname === "/jarvis-states.html") return new Response(
       `<!doctype html><meta charset="utf-8"><title>Jarvis, every state</title><style>body{margin:0;background:#1b2130;color:#dfe4f0;font:14px "Segoe UI",sans-serif;display:grid;grid-template-columns:repeat(3,400px);gap:8px 20px;padding:8px}figure{margin:0;text-align:center}iframe{border:0;width:400px;height:440px}</style>${DEMO_JARVIS.map((state) => `<figure><iframe src="/jarvis.html?jarvis=${state}&rest=stay"></iframe><figcaption>${state}</figcaption></figure>`).join("")}<figure><iframe src="/jarvis.html?jarvis=sleeping"></iframe><figcaption>quiet for a while: a dot</figcaption></figure>`,
       { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } });
-    if (demo && url.pathname === "/api/voice") return Response.json(demoVoice(process.env.VOICE));
+    // Settings, Voice (dev/demo-voice.ts): what Jarvis remembers, its reminders and learning a voice. The page's own
+    // address chooses a state (?memory=empty, ?reminders=error, ?owner=listening, ...), and ?voice=off shows Jarvis turned off.
+    const look = new URLSearchParams(demo && from ? new URL(from).search : "");
+    const lists = demo && url.pathname.startsWith("/api/voice/") ? demoVoiceLists(url.pathname, req.method === "POST", req.method === "POST" ? ((await req.clone().json().catch(() => ({}))) as Record<string, unknown>) : {}, look, demoVoiceSettings()) : undefined;
+    if (lists) return lists;
+    if (demo && url.pathname === "/api/voice") return Response.json(demoVoice(look.get("voice") ?? process.env.VOICE));
     if (demo && url.pathname === "/api/toolchain") return Response.json(demoToolchain());
     // Tool permissions, MCP servers, secrets and the kill switch (dev/demo-access.ts).
     const access = demo ? await demoAccess(req, url, port) : undefined;
