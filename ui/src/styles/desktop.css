@@ -1220,4 +1220,41 @@ button.link:hover:not(:disabled), button.link:active:not(:disabled) { background
 /* A narrow window has no room for the time beside the text: it goes above it. */
 @media (max-width: 1180px) {
   .voice-due { width: 100%; flex-direction: row; gap: 8px; align-items: baseline; }
+
+/* ---- Jarvis's block in the sidebar: the conversation, the question that waits, Stop, and the field to type in (settings/jarvis-card.tsx) ---- */
+.side-jarvis-words .voice-state { flex-wrap: wrap; gap: 0 6px; }
+/* Stop is a worded button under the conversation; in the one-row form of a short window it is this one, in the row. */
+.side-jarvis-tools > button.voice-stop-icon { display: none; color: var(--text); }
+.voice-talk { display: flex; flex-direction: column; gap: 4px; min-height: 0; }
+.voice-earlier { align-self: flex-start; margin-left: -8px; color: var(--text-3); }
+/* The newest exchange is at the bottom and in sight; older ones are above it, a scroll away. The scrollbar stands in the block's own padding. */
+.voice-log { display: flex; flex-direction: column; gap: 8px; max-height: 120px; overflow-y: auto; overscroll-behavior: contain; margin-right: -8px; padding-right: 8px; border-radius: var(--r-chip); }
+.voice-log:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.voice-log::-webkit-scrollbar { width: 8px; }
+.voice-log::-webkit-scrollbar-thumb { border-width: 2px; }
+.voice-turn { display: flex; flex-direction: column; gap: 2px; flex: none; }
+.voice-turn p { margin: 0; overflow-wrap: anywhere; }
+.voice-turn .voice-reply { -webkit-line-clamp: 3; }
+.voice-turn.is-earlier .voice-reply { color: var(--text-2); }
+/* Only the newest is shown whole. */
+.voice-turn.is-last p { display: block; overflow: visible; }
+/* What Jarvis did in an exchange: a small word under its answer. */
+.voice-deed { align-self: flex-start; padding: 0 6px; border: 1px solid var(--line-strong); border-radius: var(--r-chip); font-size: 11px; line-height: 16px; color: var(--text-2); }
+.voice-ask p { margin: 0; overflow-wrap: anywhere; }
+.voice-ask-text { display: flex; flex-direction: column; gap: 4px; max-height: 112px; overflow-y: auto; overscroll-behavior: contain; }
+.voice-ask-text > * { flex: none; }
+.voice-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.voice-type { display: flex; flex-direction: column; gap: 4px; }
+.voice-type-row { position: relative; display: flex; }
+.voice-type input { flex: 1; min-width: 0; height: 28px; padding: 0 30px 0 8px; font-size: 12px; }
+.voice-type-row > button, .voice-type-busy { position: absolute; right: 2px; top: 2px; width: 24px; height: 24px; }
+.voice-type-busy { display: grid; place-items: center; }
+.voice-type-busy .spinner { width: 12px; height: 12px; margin: 0; }
+.voice-type .voice-error { margin: 0; overflow-wrap: anywhere; }
+@media (max-height: 900px) {
+  /* The one-row form: the conversation, hold to talk and the field are left out. Stop stands in the row, and a question that waits shows under it with its answers. */
+  .sidebar .voice-talk, .sidebar .voice-actions, .sidebar .voice-type { display: none; }
+  .sidebar .side-jarvis-tools { flex-direction: row; }
+  .sidebar .side-jarvis-tools > button.voice-stop-icon { display: inline-flex; }
+  .sidebar .voice-ask-text { max-height: 96px; }
 }

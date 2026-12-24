@@ -1,19 +1,23 @@
 /*
- * The picture of Jarvis: its colours for each state (the same ones look.ts gives the 3D picture),
- * the flat drawing, its place in the sidebar, and its own window on the screen.
+ * The picture of Jarvis: its colours (the same ones look.ts gives the 3D picture), the flat
+ * drawing, its place in the sidebar, and its own window on the screen with the bubble and the
+ * controls beside it.
  */
-.jarvis-avatar { --jarvis-core: #4457d6; --jarvis-accent: #7fb2ff; display: block; flex: none; position: relative; }
-.jarvis-avatar.is-offline { --jarvis-core: #5d6470; --jarvis-accent: #8b93a1; }
-.jarvis-avatar.is-starting { --jarvis-core: #6d84b4; --jarvis-accent: #b9cdf5; }
-.jarvis-avatar.is-woken { --jarvis-core: #28c8f0; --jarvis-accent: #e6fbff; }
-.jarvis-avatar.is-listening { --jarvis-core: #0fb59c; --jarvis-accent: #7dffe0; }
-.jarvis-avatar.is-thinking { --jarvis-core: #7a45e6; --jarvis-accent: #d9b8ff; }
-.jarvis-avatar.is-speaking { --jarvis-core: #2b7dfa; --jarvis-accent: #a8dcff; }
-.jarvis-avatar.is-confirm { --jarvis-core: #e08a00; --jarvis-accent: #ffe09a; }
-.jarvis-avatar.is-acting { --jarvis-core: #d62fa8; --jarvis-accent: #ffb3ec; }
-.jarvis-avatar.is-done { --jarvis-core: #3faa2c; --jarvis-accent: #ccff9e; }
-.jarvis-avatar.is-error { --jarvis-core: #d42a38; --jarvis-accent: #ffb0a8; }
-.jarvis-avatar.is-muted { --jarvis-core: #7a5f6c; --jarvis-accent: #c9a9b6; }
+/* The orb is one blue in every state, so it stays one character. What it is doing is carried by the ring and the glow around it:
+   --jarvis-state, the same values as STATE_COLOURS in look.ts (tests/jarvis-avatar.test.ts holds the two together). */
+.jarvis-avatar { --jarvis-core: #4457d6; --jarvis-accent: #7fb2ff; --jarvis-state: #7fb2ff; display: block; flex: none; position: relative; }
+.jarvis-avatar.is-offline { --jarvis-state: #8b93a1; }
+.jarvis-avatar.is-starting { --jarvis-state: #b9cdf5; }
+.jarvis-avatar.is-sleeping { --jarvis-state: #7fb2ff; }
+.jarvis-avatar.is-woken { --jarvis-state: #5fe0ff; }
+.jarvis-avatar.is-listening { --jarvis-state: #2fd9bd; }
+.jarvis-avatar.is-thinking { --jarvis-state: #b07cff; }
+.jarvis-avatar.is-speaking { --jarvis-state: #4aa3ff; }
+.jarvis-avatar.is-confirm { --jarvis-state: #ffb020; }
+.jarvis-avatar.is-acting { --jarvis-state: #f05fc8; }
+.jarvis-avatar.is-done { --jarvis-state: #6fd94f; }
+.jarvis-avatar.is-error { --jarvis-state: #ff5a5f; }
+.jarvis-avatar.is-muted { --jarvis-state: #c9a9b6; }
 .jarvis-canvas, .jarvis-flat { display: block; width: 100%; height: 100%; }
 
 .jarvis-button, .jarvis-button:hover { height: auto; min-height: 0; padding: 0; border: none; border-radius: 50%; background: transparent; box-shadow: none; flex: none; cursor: pointer; touch-action: none; user-select: none; }
@@ -23,9 +27,19 @@
 /* ---------- the flat drawing ---------- */
 .jarvis-flat { overflow: visible; }
 .jarvis-flat circle, .jarvis-flat stop, .jarvis-flat path { transition: stroke 0.3s, fill 0.3s, stop-color 0.3s; }
-.jarvis-flat-halo { fill: var(--jarvis-core); opacity: 0.16; }
+.jarvis-flat-halo { fill: var(--jarvis-state); opacity: 0.2; }
 .is-offline .jarvis-flat-halo, .is-muted .jarvis-flat-halo { opacity: 0; }
-.jarvis-flat-ring { fill: none; stroke: var(--jarvis-core); stroke-width: 2.5; transform-origin: 50px 50px; }
+.jarvis-flat-ring { fill: none; stroke: var(--jarvis-state); stroke-width: 2.5; transform-origin: 50px 50px; }
+/* The ring says it by its shape as well as its colour: thin and faint at rest, heavy when something just happened, a second ring for
+   sound going in or out, and the patterns FlatJarvis gives it (a running arc, dashes, broken, the time left). */
+.is-sleeping .jarvis-flat-ring { stroke-width: 1.5; opacity: 0.6; }
+.is-offline .jarvis-flat-ring, .is-muted .jarvis-flat-ring { stroke-width: 1.5; opacity: 0.4; }
+.is-woken .jarvis-flat-ring, .is-done .jarvis-flat-ring { stroke-width: 4; }
+.jarvis-flat-wave { fill: none; stroke: var(--jarvis-state); stroke-width: 1.5; opacity: 0.6; transform-origin: 50px 50px; }
+/* Its light turned down: the same orb, greyer. */
+.is-offline .jarvis-flat-orb { filter: saturate(0.1) brightness(0.75); }
+.is-muted .jarvis-flat-orb { filter: saturate(0.35) brightness(0.85); }
+.is-starting .jarvis-flat-orb { filter: saturate(0.55); }
 .jarvis-flat-face path { fill: none; stroke: #fff; stroke-width: 6; stroke-linecap: round; stroke-linejoin: round; }
 .jarvis-flat-face .jarvis-flat-mouth { stroke-width: 4; }
 .jarvis-flat-orb { transform-origin: 50px 50px; }
@@ -38,7 +52,11 @@
 .is-speaking .jarvis-flat:not(.is-still) .jarvis-flat-mouth { animation: jarvis-talk 0.34s ease-in-out infinite alternate; }
 @keyframes jarvis-breathe { 50% { transform: scale(1.1); } }
 @keyframes jarvis-turn { from { transform: rotate(-90deg); } to { transform: rotate(270deg); } }
+.is-listening .jarvis-flat:not(.is-still) .jarvis-flat-wave { animation: jarvis-wave-in 1.2s ease-in infinite; }
+.is-speaking .jarvis-flat:not(.is-still) .jarvis-flat-wave { animation: jarvis-wave-out 1.2s ease-out infinite; }
 @keyframes jarvis-talk { to { stroke-width: 11; } }
+@keyframes jarvis-wave-in { from { transform: scale(1.24); opacity: 0; } 40% { opacity: 0.7; } to { transform: scale(0.94); opacity: 0; } }
+@keyframes jarvis-wave-out { from { transform: scale(0.8); opacity: 0.7; } to { transform: scale(1.04); opacity: 0; } }
 
 /* ---------- in the sidebar ---------- */
 /* The picture's rings and glow reach past the orb, so the row is pulled out to the box's edge and the orb lines up with the text. */
@@ -59,19 +77,58 @@ body.jarvis-body { display: block; margin: 0; cursor: default; user-select: none
 /* At rest: a still dot. Nothing in it moves, since it is on the screen all day. */
 .jarvis-dot { position: absolute; left: 50%; top: 50%; width: 20px; height: 20px; min-height: 0; margin: -10px 0 0 -10px; padding: 0; border-radius: 50%; border: 2px solid rgba(255, 255, 255, 0.75); background: radial-gradient(circle at 35% 30%, #7fb2ff, #4457d6 60%, #26307d); box-shadow: 0 1px 4px rgba(0, 0, 0, 0.4); cursor: pointer; animation: jarvis-dot-in 0.4s ease-out; }
 .jarvis-dot:hover { background: radial-gradient(circle at 35% 30%, #a9ccff, #5a6df0 60%, #3441a0); }
-.jarvis-dot.is-muted { background: #7a5f6c; }
-.jarvis-dot.is-offline, .jarvis-dot.is-starting { background: #5d6470; }
-.jarvis-dot.is-error { background: #d42a38; }
+/* The dot is the orb's blue as well: its light down when Jarvis is muted or has stopped, and a bar across it when muted. */
+.jarvis-dot.is-muted, .jarvis-dot.is-offline { filter: saturate(0.15) brightness(0.85); }
+.jarvis-dot.is-muted::after { content: ""; position: absolute; left: 50%; top: 50%; width: 14px; height: 2px; margin: -1px 0 0 -7px; border-radius: 1px; background: #fff; transform: rotate(-45deg); }
 @keyframes jarvis-dot-in { from { opacity: 0; transform: scale(3); } }
-/* What it heard and says, on the side of the picture that has room on the screen. */
-.jarvis-bubble { position: absolute; width: 240px; box-sizing: border-box; padding: 8px 12px; display: flex; flex-direction: column; gap: 4px; background: var(--surface); color: var(--text); border: 1px solid var(--line-strong); border-radius: var(--r-dialog); box-shadow: 0 4px 16px rgba(0, 0, 0, 0.25); font-size: 12px; line-height: 16px; animation: jarvis-bubble-in 0.2s ease-out; }
-.jarvis-bubble.above { bottom: calc(50% + 72px); }
-.jarvis-bubble.below { top: calc(50% + 72px); }
+/* What it heard and says, on the side of the picture that has room on the screen. The window is 400 by 440 with the picture in its
+   middle: the bubble begins 66 from there and ends at least 12 from the window's edge, whatever it holds. */
+.jarvis-bubble { position: absolute; width: 240px; max-height: calc(50% - 78px); box-sizing: border-box; padding: 12px 16px; display: flex; flex-direction: column; gap: 6px; background: var(--surface); color: var(--text); border: 1px solid var(--line-strong); border-radius: var(--r-dialog); box-shadow: 0 4px 16px rgba(0, 0, 0, 0.25); font-size: 12px; line-height: 18px; animation: jarvis-bubble-in 0.2s ease-out; }
+.jarvis-bubble.above { bottom: calc(50% + 66px); }
+.jarvis-bubble.below { top: calc(50% + 66px); }
 .jarvis-bubble.left { right: calc(50% - 60px); }
 .jarvis-bubble.right { left: calc(50% - 60px); }
-.jarvis-bubble b { font-weight: 600; }
-.jarvis-bubble p { margin: 0; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; }
-.jarvis-bubble .voice-heard { -webkit-line-clamp: 2; }
-.jarvis-bubble .row { display: flex; gap: 8px; margin-top: 4px; }
+/* Its tail: a square on its corner, half under the edge that faces the picture and in line with the picture's middle. */
+.jarvis-bubble::after { content: ""; position: absolute; width: 10px; height: 10px; background: var(--surface); border: 0 solid var(--line-strong); transform: rotate(45deg); }
+.jarvis-bubble.above::after { bottom: -6px; border-width: 0 1px 1px 0; }
+.jarvis-bubble.below::after { top: -6px; border-width: 1px 0 0 1px; }
+.jarvis-bubble.left::after { right: 54px; }
+.jarvis-bubble.right::after { left: 54px; }
+.jarvis-bubble-head { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; flex: none; }
+.jarvis-bubble-head b { font-weight: 600; }
+/* The button is taller than the line it stands in: the line keeps its height, so the bubble does not jump when Jarvis begins to speak. */
+.jarvis-bubble-head .jarvis-stop { margin: -3px 0 -3px auto; }
+.jarvis-waits { color: var(--text-3); font-variant-numeric: tabular-nums; white-space: nowrap; }
+/* A long question or error scrolls here; the scrollbar stands in the bubble's own padding. */
+.jarvis-bubble-text { display: flex; flex-direction: column; gap: 0; min-height: 0; overflow-y: auto; overscroll-behavior: contain; margin-right: -14px; padding-right: 14px; }
+.jarvis-bubble-text:empty { display: none; }
+.jarvis-bubble-text > * { flex: none; }
+.jarvis-bubble p { margin: 0; overflow-wrap: anywhere; }
+/* A yes that was said and not taken: marked, not coloured, so it reads on any theme. */
+.jarvis-refused { padding-left: 8px; border-left: 2px solid var(--warn); }
+/* The two answers decide something: full-height buttons that share the row, and take a row each where they do not fit. */
+.jarvis-answers { display: flex; flex-wrap: wrap; gap: 8px; flex: none; }
+.jarvis-answers button { flex: 1 1 auto; min-width: 0; padding: 0 10px; }
+.jarvis-hold { touch-action: none; user-select: none; }
+.jarvis-hold.on, .jarvis-hold.on:hover:not(:disabled) { background: var(--ink); color: var(--on-ink); border-color: var(--ink); }
+/* The controls: the microphone, hold to talk, and a handle to move the window by. A small row on the side of the picture the
+   bubble is not, faint until the mouse comes near. */
+.jarvis-tools { position: absolute; left: 50%; transform: translateX(-50%); display: flex; align-items: center; gap: 2px; padding: 3px; background: var(--surface); border: 1px solid var(--line-strong); border-radius: 16px; box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25); opacity: 0.7; transition: opacity 0.15s; animation: jarvis-tools-in 0.3s ease-out; }
+.jarvis-tools.is-pointed, .jarvis-tools:hover, .jarvis-tools:focus-within { opacity: 1; }
+.jarvis-tools.below { top: calc(50% + 64px); }
+.jarvis-tools.above { bottom: calc(50% + 64px); }
+/* Beside a screen's edge it ends where the picture ends, so all of it stays on the screen. */
+.jarvis-tools.at-left { left: calc(50% - 66px); transform: none; }
+.jarvis-tools.at-right { left: auto; right: calc(50% - 66px); transform: none; }
+.jarvis-tools button { border-radius: 12px; }
+/* Words only here: a second microphone beside the first would be a riddle. */
+.jarvis-tools .jarvis-hold .icon { display: none; }
+.jarvis-tools .jarvis-hold { border-color: transparent; background: transparent; color: var(--text-2); }
+.jarvis-tools .jarvis-hold:hover:not(:disabled) { background: var(--surface-3); color: var(--text); }
+.jarvis-tools button.on:not(.jarvis-hold) { color: var(--bad); }
+.jarvis-grip { cursor: grab; touch-action: none; }
+.jarvis-grip svg { flex: none; }
+.jarvis-grip:active { cursor: grabbing; }
 @keyframes jarvis-bubble-in { from { opacity: 0; transform: translateY(4px); } }
+@keyframes jarvis-tools-in { from { opacity: 0; } }
 @media (prefers-reduced-motion: reduce) { .jarvis-stage, .jarvis-stage * { animation: none !important; transition: none !important; } }

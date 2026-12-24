@@ -146,49 +146,132 @@ export function demoCoordSetup(): any {
 
 /** Every state of Jarvis's picture (ui/src/components/jarvis-avatar/state.ts), as the daemon would report it. */
 export const DEMO_JARVIS = ["sleeping", "woken", "listening", "thinking", "speaking", "confirm", "acting", "done", "error", "muted", "starting", "offline"];
+/** The same states in a harder case, for looking at: a long question whose spoken yes was not taken, a long answer. `?jarvis=confirm:long`. */
+export const DEMO_JARVIS_MORE = ["confirm:long", "speaking:long"];
+
+const SAID = "Three tasks are running. The invoice export is waiting for your approval.";
+/** What was said before today's demo began: old enough to be folded away as "earlier". */
+function demoRecent(now: number): { at: number; heard: string; reply: string; action: string | null }[] {
+  const ago = (minutes: number) => now - minutes * 60_000;
+  return [
+    { at: ago(31), heard: "what needs me?", reply: "One thing: the invoice export asks to run its tests.", action: "none" },
+    { at: ago(14), heard: "start a task in storefront to tidy the checkout copy", reply: "Shall I start a task in storefront: tidy the checkout copy?", action: "delegate" },
+    { at: ago(14) + 6000, heard: "yes", reply: "Started.", action: "delegate" },
+    { at: ago(9), heard: "напомни ми в 7 да пусна прегледа", reply: "Ще ти напомня в 19:00: да пуснеш прегледа.", action: "remind" },
+    // Jarvis spoke first: a task needed approval, and nothing was heard before it.
+    { at: ago(5), heard: "", reply: "Claude asks to run the invoice tests. Shall I allow it?", action: "approve" },
+    { at: ago(5) + 7000, heard: "yes", reply: "Allowed.", action: "approve" },
+  ];
+}
+
+// ---- what the demo's Jarvis was told through its buttons and its field ----
+/** A typed command is thought about, then answered on the screen: like the daemon, not aloud. */
+const THINKS_MS = 1800;
+let typed: { text: string; at: number }[] = [];
+/** A held state lets go for a moment when its Stop or one of its answers is pressed, so the buttons can be seen to work. */
+let stoppedAt = 0;
+let answered: { yes: boolean; at: number } | null = null;
+const typedReply = (text: string) => `This is the demo, so nothing was started. You wrote: “${text}”.`;
+
+/** POST /voice/command, /voice/stop and /voice/confirm in the demo; undefined for any other route. "fail" as a command is refused, to show how the field says so. */
+export function demoVoicePost(path: string, body: any): { status: number; body: unknown } | undefined {
+  const now = Date.now();
+  if (path === "/voice/command") {
+    const text = String(body?.text ?? "").trim().slice(0, 2000);
+    if (!text) return { status: 400, body: { error: "Write a command." } };
+    if (text.toLowerCase() === "fail") return { status: 400, body: { error: "The demo was asked to fail, and did." } };
+    typed = [...typed, { text, at: now }].slice(-6);
+    return { status: 200, body: { ok: true } };
+  }
+  if (path === "/voice/stop") {
+    stoppedAt = now;
+    return { status: 200, body: { stopped: true } };
+  }
+  if (path === "/voice/confirm") {
+    answered = { yes: body?.yes === true, at: now };
+    return { status: 200, body: { ok: true } };
+  }
+  return undefined;
+}
+
+/** A status with what was typed laid over it: thinking for a moment, then the exchange in `recent` and its answer as the reply. */
+function withTyped(status: any, now: number): any {
+  const done = typed.filter((item) => now >= item.at + THINKS_MS);
+  const recent = [...(status.recent ?? []), ...done.map((item) => ({ at: item.at + THINKS_MS, heard: item.text, reply: typedReply(item.text), action: "none" }))].sort((a, b) => a.at - b.at);
+  const last = typed.at(-1);
+  if (!last) return { ...status, recent };
+  if (now < last.at + THINKS_MS) return { ...status, state: status.state === "off" ? "off" : "thinking", partial: null, pending: null, speaking: false, recent, signals: { now, changedAt: last.at, wokeAt: null, speech: null, deed: null, failedAt: null } };
+  // The answer stays the last thing said until something newer is.
+  return recent.at(-1)?.heard === last.text ? { ...status, reply: { text: typedReply(last.text), lang: "en", at: last.at + THINKS_MS, action: "none" }, recent } : { ...status, recent };
+}
 
 /** Jarvis held in one state, or going through all of them, a few seconds each ("cycle"). */
 export function demoJarvis(wanted: string): any {
   const now = Date.now();
-  const state = wanted === "cycle" ? DEMO_JARVIS[Math.floor(now / 4000) % DEMO_JARVIS.length]! : wanted;
-  const base = { ...demoVoice(), heard: null as unknown, reply: null as unknown };
+  const [named, variant] = wanted.split(":") as [string, string | undefined];
+  let state = named === "cycle" ? DEMO_JARVIS[Math.floor(now / 4000) % DEMO_JARVIS.length]! : named;
+  const base = { ...demoVoice(), heard: null as unknown, reply: null as unknown, recent: demoRecent(now), speaking: false };
   const heard = { text: "stop the invoice export", lang: "en", at: now - 4000 };
   const quiet = { now, changedAt: now, wokeAt: null, speech: null, deed: null, failedAt: null };
-  const said = "Three tasks are running. The invoice export is waiting for your approval.";
+  const long = variant === "long";
+  const said = long ? `${SAID} The export button on the invoices page is being reviewed, the schema migration has run for six minutes, and the audit of the checkout on phones has found two things so far: the pay button is under the keyboard on small screens, and the address form loses what was typed when the phone is turned.` : SAID;
+  const question = long ? "Shall I stop “Add CSV export to invoices” in billing-api? It has run for 14 minutes, changed two files (src/routes/invoices.ts and src/export/csv.ts) and waits for your approval to run the invoice tests, so nothing of it is committed yet." : "Shall I stop “Add CSV export to invoices”?";
   // The same sentence over and over, with a loudness made up from its letters.
   const speech = { text: said, at: now - (now % 6000), playAt: now - (now % 6000), stepMs: 80, levels: [...said].map((c) => (/[aeiou]/i.test(c) ? 9 : /[a-z]/i.test(c) ? 4 : 0)).join("") };
-  switch (state) {
-    case "woken": return { ...base, state: "heard", mode: "command", signals: { ...quiet, wokeAt: now } };
-    case "listening": return { ...base, state: "heard", mode: "command", partial: "stop the invoice", signals: quiet };
-    case "thinking": return { ...base, state: "thinking", heard, signals: quiet };
-    case "speaking": return { ...base, state: "speaking", heard: { ...heard, text: "what is running?" }, reply: { text: said, lang: "en", at: now }, signals: { ...quiet, speech } };
-    case "confirm": return { ...base, state: "listening", mode: "followup", heard, reply: { text: "Shall I stop Add CSV export to invoices?", lang: "en", at: now },
-      pending: { question: "Shall I stop “Add CSV export to invoices”?", action: "stop_task", expiresAt: now + (wanted === "cycle" ? 24_000 - (now % 4000) * 2 : 20_000) }, signals: quiet };
-    case "acting": return { ...base, state: "listening", heard, signals: { ...quiet, deed: { kind: "stop_task", at: now, endedAt: null, ok: false } } };
-    case "done": return { ...base, state: "listening", heard, reply: { text: "Stopped.", lang: "en", at: now }, signals: { ...quiet, deed: { kind: "stop_task", at: now - 1500, endedAt: now - 1400, ok: true } } };
-    case "error": return { ...base, state: "listening", heard, reply: { text: "That did not work: the task has finished.", lang: "en", at: now }, signals: { ...quiet, deed: { kind: "stop_task", at: now - 1500, endedAt: now - 1400, ok: false } } };
-    case "muted": return { ...base, state: "muted", muted: true, signals: quiet };
-    case "starting": return { ...base, state: "starting", signals: quiet };
-    case "offline": return { ...base, state: "failed", error: "The microphone could not be opened.", signals: quiet };
-    default: return { ...base, signals: quiet };
+  const asked = { at: now - 2000, heard: heard.text, reply: question, action: "stop_task" };
+  // Its buttons were pressed: for a few seconds a held state shows what follows.
+  if (state === "speaking" && now - stoppedAt < 6000) state = "sleeping";
+  if (state === "confirm" && answered && now - answered.at < 6000) {
+    const deed = { kind: "stop_task", at: answered.at, endedAt: answered.at + 100, ok: true };
+    const before = { ...asked, at: answered.at - 3000 };
+    return withTyped(answered.yes
+      ? { ...base, state: "listening", heard, reply: { text: "Stopped.", lang: "en", at: answered.at }, recent: [...base.recent, before, { at: answered.at, heard: "yes", reply: "Stopped.", action: "stop_task" }], signals: { ...quiet, deed } }
+      : { ...base, state: "listening", heard, reply: { text: "All right, it goes on.", lang: "en", at: answered.at }, recent: [...base.recent, before, { at: answered.at, heard: "no", reply: "All right, it goes on.", action: null }], signals: quiet }, now);
   }
+  const made = (): any => {
+    switch (state) {
+      case "woken": return { ...base, state: "heard", mode: "command", signals: { ...quiet, wokeAt: now } };
+      case "listening": return { ...base, state: "heard", mode: "command", partial: "stop the invoice", signals: quiet };
+      case "thinking": return { ...base, state: "thinking", heard, signals: quiet };
+      case "speaking": return { ...base, state: "speaking", speaking: true, heard: { ...heard, text: "what is running?" }, reply: { text: said, lang: "en", at: now },
+        recent: [...base.recent, { at: now - 1000, heard: "what is running?", reply: said, action: "none" }], signals: { ...quiet, speech } };
+      case "confirm": return { ...base, state: "listening", mode: "followup", heard, reply: { text: question, lang: "en", at: now }, speaking: long, recent: [...base.recent, asked],
+        pending: { question, action: "stop_task", refused: long ? "short" : null, expiresAt: now + (named === "cycle" ? 24_000 - (now % 4000) * 2 : 20_000 - (now % 20_000) / 2) }, signals: quiet };
+      case "acting": return { ...base, state: "listening", heard, recent: [...base.recent, asked], signals: { ...quiet, deed: { kind: "stop_task", at: now, endedAt: null, ok: false } } };
+      case "done": return { ...base, state: "listening", heard, reply: { text: "Stopped.", lang: "en", at: now }, recent: [...base.recent, asked, { at: now - 1400, heard: "yes", reply: "Stopped.", action: "stop_task" }],
+        signals: { ...quiet, deed: { kind: "stop_task", at: now - 1500, endedAt: now - 1400, ok: true } } };
+      case "error": return { ...base, state: "listening", heard, reply: { text: "That did not work: the task has finished.", lang: "en", at: now },
+        recent: [...base.recent, asked, { at: now - 1400, heard: "yes", reply: "That did not work: the task has finished.", action: "stop_task" }], signals: { ...quiet, deed: { kind: "stop_task", at: now - 1500, endedAt: now - 1400, ok: false } } };
+      case "muted": return { ...base, state: "muted", muted: true, signals: quiet };
+      case "starting": return { ...base, state: "starting", signals: quiet };
+      case "offline": return { ...base, state: "failed", error: "The microphone could not be opened.", signals: quiet };
+      default: return { ...base, signals: quiet };
+    }
+  };
+  return withTyped(made(), now);
 }
+
+/** Jarvis as the page without ?jarvis= sees it, following what was typed to it. */
+export const demoVoiceNow = (mode?: string): any => withTyped(demoVoice(mode), Date.now());
 
 export function demoVoice(mode = "listening"): any {
   const now = Date.now();
   const base = {
     enabled: mode !== "off", muted: false, mode: "wake", installed: true, problem: null, error: null, device: "cuda", compute: "int8_float16",
-    model: "large-v3-turbo", mic: "Microphone (USB Audio)", gpuNote: null, tts: "piper", partial: null, restarts: 0,
+    model: "large-v3-turbo", mic: "Microphone (USB Audio)", gpuNote: null, tts: "piper", partial: null, restarts: 0, speaking: false,
     install: { state: "idle", step: "", progress: null, message: "" }, dir: "C:\\Users\\you\\.switchyard\\voice",
   };
   if (mode === "off") return { ...base, state: "off" };
   if (mode === "ask") {
+    const question = "Да спра ли задачата „Add CSV export to invoices“?";
     return { ...base, state: "listening", mode: "followup", heard: { text: "спри експорта на фактурите", lang: "bg", at: now - 4000 },
-      reply: { text: "Да спра ли задачата „Add CSV export to invoices“?", lang: "bg", at: now - 2500, action: "stop_task" },
-      pending: { question: "Да спра ли задачата „Add CSV export to invoices“?", action: "stop_task", expiresAt: now + 25_000 } };
+      reply: { text: question, lang: "bg", at: now - 2500, action: "stop_task" },
+      recent: [...demoRecent(now), { at: now - 2500, heard: "спри експорта на фактурите", reply: question, action: "stop_task" }],
+      pending: { question, action: "stop_task", expiresAt: now + 25_000 } };
   }
+  const reply = "Работят три задачи: експортът на фактури чака одобрение, бутонът за експорт и прегледът му вървят.";
   return { ...base, state: "listening", heard: { text: "какво работи в момента?", lang: "bg", at: now - 9000 },
-    reply: { text: "Работят три задачи: експортът на фактури чака одобрение, бутонът за експорт и прегледът му вървят.", lang: "bg", at: now - 6000, action: "none" }, pending: null };
+    reply: { text: reply, lang: "bg", at: now - 6000, action: "none" }, recent: [...demoRecent(now), { at: now - 6000, heard: "какво работи в момента?", reply, action: "none" }], pending: null };
 }
 
 // ---- a finished task's report (src/report.ts makes the real ones) ----
