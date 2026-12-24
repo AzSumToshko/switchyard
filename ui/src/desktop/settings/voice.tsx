@@ -10,7 +10,8 @@ import { useStore } from "../../lib/store";
 import { useVoiceReading, voice, type VoiceStatus } from "../../lib/voice";
 import { JarvisButton } from "../../components/jarvis-avatar/JarvisButton";
 import { HoldToTalk, StopSpeaking, Waits } from "../../components/jarvis-avatar/controls";
-import { JarvisAsk, JarvisTalk, JarvisType, unanswered, type Sent } from "./jarvis-card";
+import { unanswered, type Sent } from "../../components/jarvis-avatar/words";
+import { JarvisAsk, JarvisTalk, JarvisType } from "./jarvis-card";
 import { useAvatar } from "../../components/jarvis-avatar/JarvisAvatar";
 import { JarvisScreenButton, JarvisScreenRows } from "./jarvis-screen";
 import { useSettings } from "./draft";
@@ -75,7 +76,8 @@ export function VoiceBlock() {
           <HoldToTalk disabled={!live} onHeld={setHeld} />
         </div>
       ) : null}
-      {live ? <JarvisType waiting={waiting} onSent={(text) => setSent({ text, at: Date.now() - skew })} /> : null}
+      {/* Typing needs no microphone and no voice: there whenever Jarvis is turned on, running or not. */}
+      {s.enabled ? <JarvisType waiting={waiting} onSent={(text) => setSent({ text, at: Date.now() - skew })} /> : null}
     </div></div>
   );
 }

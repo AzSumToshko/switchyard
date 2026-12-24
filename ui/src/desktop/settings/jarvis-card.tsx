@@ -3,28 +3,18 @@
 // The block itself is VoiceBlock in ./voice.tsx; the daemon does the work (src/jarvis.ts).
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import { AnswerButtons } from "../../components/jarvis-avatar/controls";
-import { answersOf, refusedNote, talkOf, type Exchange } from "../../components/jarvis-avatar/words";
+import { answersOf, refusedNote, talkOf, type Exchange, type Sent } from "../../components/jarvis-avatar/words";
 import { Icon } from "../../components/icons";
 import { bridge } from "../../lib/bridge";
 import { useStore } from "../../lib/store";
 import { voice, type VoiceStatus } from "../../lib/voice";
 
-/** A typed command that has no answer yet: `at` is on the daemon's clock. */
-export interface Sent { text: string; at: number }
-
-/** A typed command is taken as answered when an exchange came after it, or when this long has passed with none. */
-export const SENT_MS = 90_000;
-
-/** Whether the typed command still waits for its answer. */
-export function unanswered(sent: Sent | null, status: VoiceStatus | null, now: number): sent is Sent {
-  return Boolean(sent) && now - sent!.at < SENT_MS && (status?.recent?.at(-1)?.at ?? 0) < sent!.at;
-}
-
 function Turn({ item, old, last }: { item: Exchange; old: boolean; last: boolean }) {
   // Only the newest is shown in full; an older one that is cut short has the rest in its tooltip.
   return (
     <div className={`voice-turn${old ? " is-earlier" : ""}${last ? " is-last" : ""}`}>
-      <p className="voice-heard" title={last ? undefined : item.heard}>{`“${item.heard}”`}</p>
+      {/* Jarvis spoke first: its line alone. */}
+      {item.heard ? <p className="voice-heard" title={last ? undefined : item.heard}>{`“${item.heard}”`}</p> : null}
       <p className="voice-reply" title={last ? undefined : item.reply}>{item.reply}</p>
       {item.deed ? <span className="voice-deed">{item.deed}</span> : null}
     </div>
@@ -74,7 +64,8 @@ export function JarvisTalk({ status, sent }: { status: VoiceStatus; sent: Sent |
 export function JarvisAsk({ status, onAnswer }: { status: VoiceStatus; onAnswer: (yes: boolean) => void }) {
   const pending = status.pending;
   if (!pending) return null;
-  const heard = status.recent?.at(-1)?.reply === pending.question ? status.recent.at(-1)!.heard : null;
+  // Empty where Jarvis asks by itself (a task needs approval): then there is nothing that was heard.
+  const heard = status.recent?.at(-1)?.reply === pending.question ? status.recent.at(-1)!.heard || null : null;
   const refused = refusedNote(pending.refused, answersOf(pending.action).yes);
   return (
     <div className="voice-ask" role="group" aria-label="Jarvis asks">
@@ -89,7 +80,11 @@ export function JarvisAsk({ status, onAnswer }: { status: VoiceStatus; onAnswer:
   );
 }
 
-/** One line to write to Jarvis in: the owner's own words, with no wake word and no microphone. Enter sends. */
+/**
+ * One line to write to Jarvis in: the owner's own words, with no wake word and no microphone.
+ * Enter sends. The answer comes on the screen, in the conversation, and is not said aloud; it
+ * comes while the speech service is off as well.
+ */
 export function JarvisType({ waiting, onSent }: { waiting: boolean; onSent: (text: string) => void }) {
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);

@@ -8,10 +8,11 @@ import { IconButton } from "../../components/basics";
 import { AnswerButtons, HoldToTalk, StopSpeaking, Waits } from "../../components/jarvis-avatar/controls";
 import { useAvatar } from "../../components/jarvis-avatar/JarvisAvatar";
 import { JarvisButton } from "../../components/jarvis-avatar/JarvisButton";
-import { answersOf, refusedNote } from "../../components/jarvis-avatar/words";
+import { answersOf, heardNow, refusedNote, talkOf } from "../../components/jarvis-avatar/words";
 import { bridge, inApp } from "../../lib/bridge";
 import { useStore } from "../../lib/store";
 import { fresh, takeStatus, useVoiceReading, voice, type VoiceStatus } from "../../lib/voice";
+import { useShown } from "../../lib/voice-show";
 import { isQuiet, presenceOf, REST_MS, type Rest } from "./presence";
 
 const SIZE = 132;
@@ -41,7 +42,10 @@ function roomAt(): { above: boolean; left: boolean; beside: "left" | "right" | n
 
 export function JarvisWindow() {
   useVoiceReading();
+  // "Show me the map" also works while the main window is closed to the tray: this window asks the app to open it.
+  useShown((target) => void bridge.invoke("open_main", { view: target }));
   const status = useStore(voice, (s) => s.status);
+  const skew = useStore(voice, (s) => s.skew);
   const avatar = useAvatar();
   // In a browser (the dev server) there is no app to keep the setting: ?rest=stay holds the picture.
   const [rest, setRest] = useState<Rest>(() => (!inApp && new URLSearchParams(location.search).get("rest") === "stay" ? "stay" : "dot"));
@@ -73,7 +77,7 @@ export function JarvisWindow() {
   const live = Boolean(status) && !["off", "not_installed", "installing", "starting", "failed"].includes(status!.state);
   const muted = status?.muted === true;
   // A bubble for what is going on now; the last words go with the picture when it steps back.
-  const heard = status?.partial && status.state === "heard" ? `${status.partial}…` : fresh(status?.heard) ? status.heard.text : null;
+  const heard = heardNow(talkOf(status, Date.now() - skew));
   // The question only while it is the thing being waited for: one that lapsed is not asked any more.
   const pending = avatar.state === "confirm" ? status?.pending ?? null : null;
   const saying = pending?.question ?? (fresh(status?.reply) ? status.reply.text : null);

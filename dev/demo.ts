@@ -158,14 +158,16 @@ function demoRecent(now: number): { at: number; heard: string; reply: string; ac
     { at: ago(14), heard: "start a task in storefront to tidy the checkout copy", reply: "Shall I start a task in storefront: tidy the checkout copy?", action: "delegate" },
     { at: ago(14) + 6000, heard: "yes", reply: "Started.", action: "delegate" },
     { at: ago(9), heard: "напомни ми в 7 да пусна прегледа", reply: "Ще ти напомня в 19:00: да пуснеш прегледа.", action: "remind" },
+    // Jarvis spoke first: a task needed approval, and nothing was heard before it.
+    { at: ago(5), heard: "", reply: "Claude asks to run the invoice tests. Shall I allow it?", action: "approve" },
+    { at: ago(5) + 7000, heard: "yes", reply: "Allowed.", action: "approve" },
   ];
 }
 
 // ---- what the demo's Jarvis was told through its buttons and its field ----
-/** A typed command is thought about, then answered aloud (not really: nothing here makes a sound). */
+/** A typed command is thought about, then answered on the screen: like the daemon, not aloud. */
 const THINKS_MS = 1800;
-const SPEAKS_MS = 7000;
-let typed: { text: string; at: number; stoppedAt: number | null }[] = [];
+let typed: { text: string; at: number }[] = [];
 /** A held state lets go for a moment when its Stop or one of its answers is pressed, so the buttons can be seen to work. */
 let stoppedAt = 0;
 let answered: { yes: boolean; at: number } | null = null;
@@ -178,13 +180,10 @@ export function demoVoicePost(path: string, body: any): { status: number; body: 
     const text = String(body?.text ?? "").trim().slice(0, 2000);
     if (!text) return { status: 400, body: { error: "Write a command." } };
     if (text.toLowerCase() === "fail") return { status: 400, body: { error: "The demo was asked to fail, and did." } };
-    typed = [...typed, { text, at: now, stoppedAt: null }].slice(-6);
+    typed = [...typed, { text, at: now }].slice(-6);
     return { status: 200, body: { ok: true } };
   }
   if (path === "/voice/stop") {
-    const last = typed.at(-1);
-    const speaking = last && last.stoppedAt === null && now >= last.at + THINKS_MS && now < last.at + THINKS_MS + SPEAKS_MS;
-    if (speaking) last.stoppedAt = now;
     stoppedAt = now;
     return { status: 200, body: { stopped: true } };
   }
@@ -195,17 +194,15 @@ export function demoVoicePost(path: string, body: any): { status: number; body: 
   return undefined;
 }
 
-/** A status with what was typed laid over it: thinking, then speaking the answer, and the exchange kept in `recent` afterwards. */
+/** A status with what was typed laid over it: thinking for a moment, then the exchange in `recent` and its answer as the reply. */
 function withTyped(status: any, now: number): any {
   const done = typed.filter((item) => now >= item.at + THINKS_MS);
   const recent = [...(status.recent ?? []), ...done.map((item) => ({ at: item.at + THINKS_MS, heard: item.text, reply: typedReply(item.text), action: "none" }))].sort((a, b) => a.at - b.at);
   const last = typed.at(-1);
-  if (!last || now >= last.at + THINKS_MS + SPEAKS_MS || (last.stoppedAt !== null && now >= last.stoppedAt)) return { ...status, recent };
-  const quiet = { now, changedAt: last.at, wokeAt: null, speech: null, deed: null, failedAt: null };
-  const live = { ...status, muted: false, mode: "wake", partial: null, pending: null, error: null, recent };
-  if (now < last.at + THINKS_MS) return { ...live, state: "thinking", speaking: false, signals: quiet };
-  const reply = typedReply(last.text);
-  return { ...live, state: "speaking", speaking: true, reply: { text: reply, lang: "en", at: last.at + THINKS_MS, action: "none" }, signals: { ...quiet, speech: { text: reply, at: last.at + THINKS_MS, playAt: null, levels: null, stepMs: 50 } } };
+  if (!last) return { ...status, recent };
+  if (now < last.at + THINKS_MS) return { ...status, state: status.state === "off" ? "off" : "thinking", partial: null, pending: null, speaking: false, recent, signals: { now, changedAt: last.at, wokeAt: null, speech: null, deed: null, failedAt: null } };
+  // The answer stays the last thing said until something newer is.
+  return recent.at(-1)?.heard === last.text ? { ...status, reply: { text: typedReply(last.text), lang: "en", at: last.at + THINKS_MS, action: "none" }, recent } : { ...status, recent };
 }
 
 /** Jarvis held in one state, or going through all of them, a few seconds each ("cycle"). */
@@ -226,9 +223,10 @@ export function demoJarvis(wanted: string): any {
   if (state === "speaking" && now - stoppedAt < 6000) state = "sleeping";
   if (state === "confirm" && answered && now - answered.at < 6000) {
     const deed = { kind: "stop_task", at: answered.at, endedAt: answered.at + 100, ok: true };
+    const before = { ...asked, at: answered.at - 3000 };
     return withTyped(answered.yes
-      ? { ...base, state: "listening", heard, reply: { text: "Stopped.", lang: "en", at: answered.at }, recent: [...base.recent, asked, { at: answered.at, heard: "yes", reply: "Stopped.", action: "stop_task" }], signals: { ...quiet, deed } }
-      : { ...base, state: "listening", heard, reply: { text: "All right, it goes on.", lang: "en", at: answered.at }, recent: [...base.recent, asked, { at: answered.at, heard: "no", reply: "All right, it goes on.", action: null }], signals: quiet }, now);
+      ? { ...base, state: "listening", heard, reply: { text: "Stopped.", lang: "en", at: answered.at }, recent: [...base.recent, before, { at: answered.at, heard: "yes", reply: "Stopped.", action: "stop_task" }], signals: { ...quiet, deed } }
+      : { ...base, state: "listening", heard, reply: { text: "All right, it goes on.", lang: "en", at: answered.at }, recent: [...base.recent, before, { at: answered.at, heard: "no", reply: "All right, it goes on.", action: null }], signals: quiet }, now);
   }
   const made = (): any => {
     switch (state) {

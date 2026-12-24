@@ -6,10 +6,13 @@ import { loadConfig } from "../src/config";
 import { Jarvis, parseEvent, type BrainReply, type ServiceHandle } from "../src/jarvis";
 import { Signals, type JarvisSignals } from "../src/jarvis-signals";
 import { ACTING_MS, AVATAR_STATES, avatarOf, DONE_MS, ERROR_MS, LISTENING_MS, speechLevel, WOKEN_MS } from "../ui/src/components/jarvis-avatar/state";
-import { FRAMES, LOOKS } from "../ui/src/components/jarvis-avatar/look";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { ACCENT, CORE, FRAMES, LOOKS, STATE_COLOURS, type Look } from "../ui/src/components/jarvis-avatar/look";
+import { answersOf, deedOf, heardNow, refusedNote, secondsLeft, SENT_MS, TALK_MS, talkOf, unanswered } from "../ui/src/components/jarvis-avatar/words";
 import { presenceOf, REST_MS } from "../ui/src/windows/jarvis/presence";
 import type { VoiceStatus } from "../ui/src/lib/voice-status";
-import { DEMO_JARVIS, demoJarvis } from "../dev/demo";
+import { DEMO_JARVIS, DEMO_JARVIS_MORE, demoJarvis, demoVoicePost } from "../dev/demo";
 
 const T = 1_000_000;
 const signals = (over: Partial<JarvisSignals> = {}): JarvisSignals => ({ now: T, changedAt: T, wokeAt: null, speech: null, deed: null, failedAt: null, ...over });
@@ -85,6 +88,141 @@ describe("what the picture shows", () => {
     // On the screen all day, so these are cheap or free.
     expect(FRAMES.offline + FRAMES.muted).toBe(0);
     expect(FRAMES.sleeping).toBeLessThanOrEqual(20);
+    // The harder cases shown beside them are the same states.
+    for (const state of DEMO_JARVIS_MORE) expect(shown(demoJarvis(state), Date.now()) as string).toBe(state.split(":")[0]!);
+  });
+});
+
+describe("one orb, and the state around it", () => {
+  const hex = (colour: number[]) => `#${colour.map((part) => Math.round(part * 255).toString(16).padStart(2, "0")).join("")}`;
+  const css = readFileSync(join(import.meta.dir, "..", "ui", "src", "styles", "jarvis-avatar.css"), "utf8");
+
+  test("the orb has no colour of its own per state: a look only has the colour of its ring and glow", () => {
+    for (const state of AVATAR_STATES) {
+      expect(Object.keys(LOOKS[state])).not.toContain("core");
+      expect(Object.keys(LOOKS[state])).not.toContain("accent");
+      expect(hex(LOOKS[state].state)).toBe(STATE_COLOURS[state]);
+    }
+    // Its light is turned down only where nobody is listening, and never all the way.
+    for (const state of AVATAR_STATES) expect(LOOKS[state].dim > 0).toBe(["offline", "starting", "muted"].includes(state));
+    expect(Math.max(...AVATAR_STATES.map((state) => LOOKS[state].dim))).toBeLessThan(1);
+  });
+
+  test("the flat picture's colours are the 3D picture's", () => {
+    expect(css).toContain(`--jarvis-core: ${hex(CORE)}; --jarvis-accent: ${hex(ACCENT)};`);
+    const written = Object.fromEntries([...css.matchAll(/\.jarvis-avatar\.is-(\w+) \{ --jarvis-state: (#[0-9a-f]{6}); \}/g)].map((found) => [found[1]!, found[2]!]));
+    expect(written).toEqual(STATE_COLOURS);
+    // Nothing but the state's colour is set per state: the orb's own are set once.
+    expect(/\.is-\w+ \{[^}]*--jarvis-(core|accent)/.test(css)).toBe(false);
+  });
+
+  test("no two states are told apart by colour alone", () => {
+    const shape = (look: Look) => JSON.stringify({ ...look, state: null });
+    const shapes = AVATAR_STATES.map((state) => shape(LOOKS[state]));
+    expect(new Set(shapes).size).toBe(AVATAR_STATES.length);
+  });
+});
+
+describe("the words beside the picture", () => {
+  test("the two answers say what they do, and an unknown question gets a plain yes and no", () => {
+    expect(answersOf("stop_task")).toEqual({ yes: "Stop the task", no: "Keep it running" });
+    expect(answersOf("approve")).toEqual({ yes: "Allow", no: "Not now" });
+    expect(answersOf("deny")).toEqual({ yes: "Refuse", no: "Not now" });
+    expect(answersOf("answer")).toEqual({ yes: "Send the answer", no: "Cancel" });
+    expect(answersOf("resume")).toEqual({ yes: "Let it go on", no: "Cancel" });
+    for (const action of ["delegate", "message_task", "stop_task", "stop_live", "stop_all", "sleep", "approve", "deny", "answer", "resume"]) expect(answersOf(action).yes).not.toBe("Yes");
+    for (const action of ["something_new", "", null, undefined]) expect(answersOf(action)).toEqual({ yes: "Yes", no: "No" });
+  });
+
+  test("a yes that was not taken points at the button", () => {
+    expect(refusedNote(null, "Stop the task")).toBeNull();
+    expect(refusedNote(undefined, "Yes")).toBeNull();
+    for (const why of ["short", "no", "unknown", "something_new"]) expect(refusedNote(why, "Stop the task")).toEndWith("Press “Stop the task” here.");
+    expect(new Set(["short", "no", "unknown"].map((why) => refusedNote(why, "Yes"))).size).toBe(3);
+  });
+
+  test("what Jarvis did is a small word, and asking is not doing", () => {
+    expect(deedOf("none", "Three tasks are running.")).toBeNull();
+    expect(deedOf(null, "Hello.")).toBeNull();
+    expect(deedOf("stop_task", "Shall I stop it?")).toBe("asked first");
+    expect(deedOf("stop_task", "Да спра ли задачата?")).toBe("asked first");
+    expect(deedOf("stop_task", "Stopped.")).toBe("stopped a task");
+    expect(deedOf("delegate", "Started.")).toBe("started a task");
+    expect(deedOf("something_new", "Done.")).toBeNull();
+  });
+
+  const exchange = (ago: number, heard: string, reply: string, action: string | null = "none") => ({ at: T - ago, heard, reply, action });
+  test("the conversation going on is the last two minutes; the rest is earlier", () => {
+    const talk = talkOf(status("listening", { recent: [exchange(TALK_MS + 5000, "old", "Old."), exchange(40_000, "stop the export", "Shall I stop it?", "stop_task"), exchange(30_000, "yes", "Stopped.", "stop_task")] }), T);
+    expect(talk.earlier.map((item) => item.heard)).toEqual(["old"]);
+    expect(talk.going.map((item) => item.deed)).toEqual(["asked first", "stopped a task"]);
+    expect(talk.until).toBe(T - 40_000 + TALK_MS);
+    expect(talk.open).toBeNull();
+    // Nothing said for a while: all of it is folded away, and nothing waits for the clock.
+    const quiet = talkOf(status("listening", { recent: [exchange(TALK_MS, "old", "Old.")] }), T);
+    expect(quiet).toMatchObject({ going: [], until: null });
+    expect(quiet.earlier).toHaveLength(1);
+    expect(talkOf(null, T)).toEqual({ earlier: [], going: [], open: null, until: null });
+  });
+
+  test("what is being heard, or is not answered yet, is the open line", () => {
+    const recent = [exchange(60_000, "what is running?", "Three tasks.")];
+    expect(talkOf(status("heard", { recent, partial: "stop the" }), T).open).toBe("stop the…");
+    expect(talkOf(status("thinking", { recent, heard: { text: "stop the export", at: T - 1000 } }), T).open).toBe("stop the export");
+    // Answered: it is in the list, and not open any more.
+    expect(talkOf(status("listening", { recent, heard: { text: "what is running?", at: T - 62_000 } }), T).open).toBeNull();
+  });
+
+  test("where Jarvis spoke first, nothing was heard", () => {
+    const asks = status("listening", { heard: { text: "what is running?", at: T - 50_000 }, recent: [exchange(48_000, "what is running?", "Three tasks."), exchange(2000, "", "Claude asks to run the tests. Shall I allow it?", "approve")] });
+    const talk = talkOf(asks, T);
+    expect(talk.going.at(-1)).toMatchObject({ heard: "", deed: "asked first" });
+    expect(heardNow(talk)).toBeNull();
+    expect(heardNow(talkOf(status("listening", { recent: [exchange(2000, "what is running?", "Three tasks.")] }), T))).toBe("what is running?");
+  });
+
+  test("a daemon older than the page has its last exchange as the conversation", () => {
+    const old = { state: "listening", enabled: true, heard: { text: "hello", at: T - 5000 }, reply: { text: "Hello.", at: T - 4000 } };
+    expect(talkOf(old, T).going).toEqual([{ at: T - 4000, heard: "hello", reply: "Hello.", deed: null }]);
+    expect(heardNow(talkOf({ ...old, reply: null }, T))).toBe("hello");
+  });
+
+  test("a typed command waits until an exchange comes after it, and not for ever", () => {
+    const sent = { text: "what needs me?", at: T };
+    expect(unanswered(sent, status("thinking", { recent: [exchange(5000, "before", "Before.")] }), T + 500)).toBe(true);
+    expect(unanswered(sent, status("listening", { recent: [{ at: T + 900, heard: "what needs me?", reply: "Nothing.", action: "none" }] }), T + 1000)).toBe(false);
+    expect(unanswered(sent, status("off"), T + SENT_MS)).toBe(false);
+    expect(unanswered(null, status("listening"), T)).toBe(false);
+  });
+
+  test("the time a question still waits is whole seconds, and never below nothing", () => {
+    expect(secondsLeft(T + 18_400, T)).toBe(19);
+    expect(secondsLeft(T - 1, T)).toBe(0);
+  });
+});
+
+describe("the demo's Jarvis", () => {
+  test("has a conversation to show, with a line of its own", () => {
+    const recent = demoJarvis("sleeping").recent as { heard: string; reply: string }[];
+    expect(recent.length).toBeGreaterThan(3);
+    expect(recent.some((item) => item.heard === "")).toBe(true);
+    expect(talkOf(demoJarvis("sleeping"), Date.now()).going).toEqual([]);
+    expect(demoJarvis("speaking").speaking).toBe(true);
+    expect(demoJarvis("confirm:long").pending.refused).toBe("short");
+  });
+
+  test("takes a typed command and answers it on the screen", async () => {
+    expect(demoVoicePost("/voice/command", { text: " " })).toMatchObject({ status: 400 });
+    expect(demoVoicePost("/voice/command", { text: "fail" })).toMatchObject({ status: 400 });
+    expect(demoVoicePost("/voice/mute", {})).toBeUndefined();
+    expect(demoVoicePost("/voice/command", { text: "what needs me?" })).toEqual({ status: 200, body: { ok: true } });
+    expect(shown(demoJarvis("sleeping"), Date.now())).toBe("thinking");
+    await Bun.sleep(1900);
+    const after = demoJarvis("sleeping");
+    expect(shown(after, Date.now())).toBe("sleeping");
+    expect(after.speaking).toBe(false);
+    expect(after.recent.at(-1)).toMatchObject({ heard: "what needs me?" });
+    expect(after.reply.text).toBe(after.recent.at(-1).reply);
   });
 });
 

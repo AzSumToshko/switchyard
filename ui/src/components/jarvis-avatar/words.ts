@@ -45,6 +45,7 @@ export function deedOf(action: string | null | undefined, reply: string): string
   return DEEDS[action] ?? null;
 }
 
+/** `heard` is empty where Jarvis spoke first (a task needs approval, and it asks by itself). */
 export interface Exchange { at: number; heard: string; reply: string; deed: string | null }
 
 /** An exchange belongs to the conversation going on for this long after it; later it is "earlier". */
@@ -73,6 +74,26 @@ export function talkOf(status: VoiceStatus | null, now: number): Talk {
   const last = all.at(-1)?.at ?? 0;
   const open = status.partial && status.state === "heard" ? `${status.partial}…` : status.heard && status.heard.at > last && still(status.heard.at) ? status.heard.text : null;
   return { earlier: first < 0 ? all : all.slice(0, first), going, open, until: going.length ? going[0]!.at + TALK_MS : null };
+}
+
+/**
+ * What was heard, to show beside what is being said now: the words being heard, a command not
+ * answered yet, or what the answer on show was the answer to. Null where Jarvis spoke first, so
+ * that an older command is not shown as if the new question were its answer.
+ */
+export function heardNow(talk: Talk): string | null {
+  return talk.open ?? (talk.going.at(-1)?.heard || null);
+}
+
+/** A typed command that has no answer yet: `at` is on the daemon's clock. */
+export interface Sent { text: string; at: number }
+
+/** A typed command is taken as answered when an exchange came after it, or when this long has passed with none. */
+export const SENT_MS = 90_000;
+
+/** Whether the typed command still waits for its answer. */
+export function unanswered(sent: Sent | null, status: VoiceStatus | null, now: number): sent is Sent {
+  return Boolean(sent) && now - sent!.at < SENT_MS && (status?.recent?.at(-1)?.at ?? 0) < sent!.at;
 }
 
 /** Whole seconds until a time on the daemon's clock, never below 0. */
