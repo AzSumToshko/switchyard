@@ -208,6 +208,12 @@ export interface Ask {
   at: number;
   answer?: string;
   answeredAt?: number;
+  /**
+   * Set where the question is Switchyard's own and not an agent's: a request to use a tool
+   * (src/policygate.ts), or the user's turn in a browser. Never taken from an agent. Jarvis reads
+   * it: a request to use a tool is answered by voice under the rules for approvals, not as a question.
+   */
+  kind?: "permission" | "handoff";
 }
 
 /** Questions agents have put to the user, and the answers. The app shows the open ones; the agent waits. */
@@ -221,12 +227,12 @@ export class Asks {
     return this.list.filter((ask) => ask.answer === undefined && Date.now() - ask.at < 86_400_000);
   }
 
-  create(caller: Caller, args: { question: string; options?: string[]; detail?: string; free_text?: boolean }): Ask {
+  create(caller: Caller, args: { question: string; options?: string[]; detail?: string; free_text?: boolean; kind?: Ask["kind"] }): Ask {
     const question = String(args.question ?? "").trim().slice(0, 600);
     if (!question) throw new ToolError("Write the question.");
     const options = (args.options ?? []).map((option) => String(option).trim().slice(0, 80)).filter(Boolean).slice(0, 6);
     if (this.open().filter((ask) => ask.owner === caller.key).length >= 3) throw new ToolError("You already have three questions waiting for the user. Wait for those answers first (ask_user with their id).");
-    const ask: Ask = { id: `q${Date.now().toString(36)}${(this.seq++).toString(36)}`, owner: caller.key, from: caller.label, taskId: caller.taskId, question, detail: args.detail?.trim().slice(0, 2000) || undefined, options, freeText: args.free_text ?? options.length === 0, at: Date.now() };
+    const ask: Ask = { id: `q${Date.now().toString(36)}${(this.seq++).toString(36)}`, owner: caller.key, from: caller.label, taskId: caller.taskId, question, detail: args.detail?.trim().slice(0, 2000) || undefined, options, freeText: args.free_text ?? options.length === 0, at: Date.now(), ...(args.kind ? { kind: args.kind } : {}) };
     this.list = [...this.list, ask].slice(-50);
     try {
       this.onAsk(ask);

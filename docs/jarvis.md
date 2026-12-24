@@ -28,8 +28,14 @@ its code (`voice/NOTICE.md`).
   when the request changed while Jarvis asked, nothing is answered. With the setting on, Jarvis also
   asks by itself when a task comes to need approval. With it off the same words are answered with
   where to turn it on.
+  A request to use one of Switchyard's own tools (the browser, the desktop) waits as a question
+  with fixed answers; Jarvis treats it as the permission it is: the same setting, the request's
+  own words read out, and only "Allow once" or "Deny", whatever the brain called the action.
 - **An agent's question** is answered with one of its choices, matched from what was said, or in
   free words where the question allows that. Asked about first unless `confirm_tasks` is off.
+  When an agent puts a question and news is on (or the task was started by voice), Jarvis reads
+  the question and its choices out and listens; what is said next is a command like any other
+  ("tell it Postgres").
 - **Typed commands.** `POST /voice/command` takes text as the user's own words. It works without the
   speech service, and its answers are shown and not said, the question and its outcome alike; a
   question is answered with Yes and No on the screen (`POST /voice/confirm`) or by typing.

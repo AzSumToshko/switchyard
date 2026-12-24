@@ -105,7 +105,10 @@ toolchain that is all Bun, and a security pass over everything.
   when the shop opens tomorrow" starts an agent there.
 - **Permission requests by voice** (Settings, Voice; off by default): "allow it" reads out what
   the agent asked and waits for your yes, and with the setting on Jarvis asks by itself when a
-  task needs approval. It allows or refuses once, never "always".
+  task needs approval. It allows or refuses once, never "always". A request to use one of
+  Switchyard's own tools is answered the same way.
+- When an agent asks you a question, Jarvis **reads it out with its choices** and listens for
+  what you say (with news of tasks on, or for work you started by voice).
 - A task you started by voice is told aloud when it ends, even with news turned off, and
   comes back with its answer: "find out … and tell me" is answered in a few sentences. In the
   quiet hours only if you spoke to Jarvis in the last quarter of an hour.

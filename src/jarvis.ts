@@ -604,7 +604,7 @@ export const BRAIN_SCHEMA = {
     project: { type: "string" },
     message: { type: "string" },
     at: { type: "string", description: "Only for remind: local time as YYYY-MM-DDTHH:MM." },
-    ask_id: { type: "string", description: "Only for answer: the id of the question." },
+    ask_id: { type: "string", description: "For answer: the id of the question. For approve and deny: the id of a request to use a tool." },
     target: { type: "string", description: "Only for show: a page name, or task:<id>." },
   },
   required: ["say", "action"],
@@ -619,7 +619,7 @@ Below the user's words you get the current state of Switchyard. Pick exactly one
 - none: just answer. Questions, small talk, and status (what is running, what finished, what waits for approval, how much of a limit is left) are answered from the state.
 - delegate: start a new task. Set prompt to a clear, complete instruction for the agent, project to one of the known project names, and agent (claude, codex or cursor) only if the user named one. Work that belongs to no project (looking something up, doing something on this computer) goes to the project "desk". When the user wants an answer back ("find out", "tell me", "check whether"), end the prompt by asking the agent to finish with the answer in two or three plain sentences, with no lists, code or links: its last words are read aloud to the user. If it is about code and you cannot tell which project, use none and ask.
 - message_task: send a follow-up to a Switchyard task. Set task_id and message.
-- approve or deny: answer the permission request of a task that waits for the user's approval, only when the user says to allow or to refuse it. Set task_id.
+- approve or deny: answer the permission request of a task that waits for the user's approval, only when the user says to allow or to refuse it. Set task_id for a task that waits, or ask_id for a request to use a tool (listed under "Requests to use a tool").
 - answer: answer a question an agent has put to the user (listed under "Questions from agents"). Set ask_id, and message to the user's answer; when the question lists choices, message is one of them word for word.
 - pause: hold a running task. resume: let a paused or interrupted task go on. Set task_id.
 - show: open something in the Switchyard window for the user to look at. Set target to tasks, code, map, coordination, computer, schedules, today, history, usage, versions, cleanup or settings, or to task:<id> for one task.
@@ -637,7 +637,7 @@ For stop_task, stop_live, stop_all and sleep, say must be a short question that 
 - none: само отговаряш. Въпроси, разговор и състояние (какво работи, какво е готово, какво чака одобрение, колко остава от лимита) се отговарят от състоянието.
 - delegate: пускаш нова задача. В prompt напиши ясна и пълна инструкция за агента (може на английски), в project – едно от имената на известните проекти, а agent (claude, codex или cursor) – само ако потребителят е назовал агент. Работа, която не е по никой проект (да се провери нещо, да се направи нещо на този компютър), отива в проекта „desk“. Когато потребителят иска отговор („разбери“, „кажи ми“, „провери дали“), завърши prompt с молба агентът да приключи с отговора в две-три прости изречения, без списъци, код и връзки: последните му думи се четат на глас на потребителя. Ако е за код и не е ясно кой проект, използвай none и попитай.
 - message_task: изпращаш допълнително съобщение до задача в Switchyard. Попълни task_id и message.
-- approve или deny: отговаряш на искането за разрешение на задача, която чака одобрение – само когато потребителят каже да го разрешиш или да го откажеш. Попълни task_id.
+- approve или deny: отговаряш на искането за разрешение на задача, която чака одобрение – само когато потребителят каже да го разрешиш или да го откажеш. Попълни task_id за задача, която чака, или ask_id за искане за ползване на инструмент (под „Requests to use a tool“).
 - answer: отговаряш на въпрос, който агент е задал на потребителя (под „Questions from agents“). Попълни ask_id, а в message – отговора на потребителя; ако въпросът има изброени възможности, message е една от тях, дума по дума.
 - pause: задържаш работеща задача. resume: оставяш задържана или прекъсната задача да продължи. Попълни task_id.
 - show: отваряш нещо в прозореца на Switchyard, за да го види потребителят. В target напиши tasks, code, map, coordination, computer, schedules, today, history, usage, versions, cleanup или settings, или task:<id> за една задача.
@@ -802,7 +802,14 @@ export function summarize(state: any, projects: { name: string; path: string }[]
       lines.push(`- id ${t.id}: "${plain(t.title)}" by ${t.agent}, ${t.status}${t.endedAt ? ` ${ago(now - t.endedAt)} ago` : ""}${did ? `; ${did}` : ""}`);
     });
   }
-  const questions: any[] = Array.isArray(state?.asks) ? state.asks : [];
+  const waiting: any[] = Array.isArray(state?.asks) ? state.asks : [];
+  // A request to use a tool waits like a question, but it is a permission: answered with approve or deny, under their rules.
+  const requests = waiting.filter((q) => q?.kind === "permission");
+  const questions = waiting.filter((q) => q?.kind !== "permission");
+  if (requests.length) {
+    lines.push("Requests to use a tool, waiting for the user's approval (approve or deny with the ask_id; never answer):");
+    for (const q of requests.slice(0, 5)) lines.push(`- ask_id ${q.id}: ${plain(q.question, 160)}${q.detail ? ` (${plain(q.detail, 160)})` : ""}`);
+  }
   if (questions.length) {
     lines.push("Questions from agents, waiting for the user's answer:");
     for (const q of questions.slice(0, 5)) lines.push(`- ask_id ${q.id}: ${plain(q.from, 40)} asks "${plain(q.question, 200)}"${Array.isArray(q.options) && q.options.length ? `; choices: ${q.options.map((option: unknown) => `"${plain(option, 60)}"`).join(", ")}${q.freeText ? ", or an answer in the user's own words" : ""}` : ""}`);
@@ -957,6 +964,19 @@ function onceOption(request: any, allow: boolean): string | undefined {
   return options.find((option) => option?.kind === (allow ? "allow_once" : "reject_once"))?.optionId;
 }
 
+/**
+ * The two answers to a request to use a tool that hold for one use, as src/policygate.ts words
+ * them. The third, which allows for good, is never given by voice.
+ */
+export const TOOL_ANSWERS = { allow: "Allow once", deny: "Deny" } as const;
+
+/** The question asked before a request to use a tool is answered: the request's own words and what it would be used on. */
+export function toolQuestion(allow: boolean, ask: { question?: unknown; detail?: unknown }, lang: Lang): string {
+  const what = [plain(ask.question, 160), plain(ask.detail, 160)].filter(Boolean).join(" ");
+  if (lang === "bg") return `${what} ${allow ? "Да разреша ли този път?" : "Да откажа ли?"}`;
+  return `${what} ${allow ? "Shall I allow it this once?" : "Shall I refuse it?"}`;
+}
+
 /** The choice among a question's that the words mean: the same words, whatever the case, or the only one they are part of. */
 export function chosenOption(options: string[], said: string): string | undefined {
   const want = said.trim().toLowerCase().replace(/[.!?]+$/, "");
@@ -976,6 +996,22 @@ export async function routeAction(reply: BrainReply, lang: Lang, call: ApiCall, 
   if (reply.action === "approve" || reply.action === "deny") {
     // Said before anything is asked: a yes to a question about something that cannot be done is a wasted yes.
     if (!rules.approve) return { say: t.approveOff!, replace: true, failed: true };
+    if (reply.ask_id) {
+      // A request to use one of Switchyard's tools: it waits as a question with fixed answers.
+      const allow = reply.action === "approve";
+      if (!confirmed) {
+        const view = (await call("GET", "/tools/view")).data;
+        const ask = (Array.isArray(view?.asks) ? view.asks : []).find((one: any) => one?.id === reply.ask_id && one?.kind === "permission");
+        if (!ask) return { say: t.nothingToApprove!, replace: true, failed: true };
+        const option = (Array.isArray(ask.options) ? ask.options : []).find((one: unknown) => one === (allow ? TOOL_ANSWERS.allow : TOOL_ANSWERS.deny));
+        if (!option) return { say: t.onlyOnScreen!, replace: true, failed: true };
+        return { confirm: true, question: toolQuestion(allow, ask, lang), bind: { permission_id: String(ask.id), option_id: option } };
+      }
+      if (reply.permission_id !== reply.ask_id || (reply.option_id !== TOOL_ANSWERS.allow && reply.option_id !== TOOL_ANSWERS.deny)) return { say: t.requestChanged!, replace: true, failed: true };
+      const res = await call("POST", "/tools/asks/answer", { id: reply.ask_id, answer: reply.option_id });
+      if (res.status >= 400) return { say: t.requestChanged!, replace: true, failed: true };
+      return { say: allow ? t.allowed! : t.refused!, replace: true };
+    }
     if (!reply.task_id) return { say: t.nothingToApprove!, replace: true, failed: true };
     if (!confirmed) {
       const task = (await call("GET", taskPath())).data;
@@ -996,6 +1032,15 @@ export async function routeAction(reply: BrainReply, lang: Lang, call: ApiCall, 
     const ask = (Array.isArray(view?.asks) ? view.asks : []).find((one: any) => one?.id === reply.ask_id);
     if (!ask || !reply.message) return { say: t.noQuestion!, replace: true, failed: true };
     const options: string[] = Array.isArray(ask.options) ? ask.options.map(String) : [];
+    if (ask.kind === "permission") {
+      // Not a question but a permission: it goes the way of approvals, with their setting, their wording and their two answers.
+      const chosen = chosenOption(options, reply.message);
+      if (chosen !== TOOL_ANSWERS.allow && chosen !== TOOL_ANSWERS.deny) return { say: t.onlyOnScreen!, replace: true, failed: true };
+      const action = chosen === TOOL_ANSWERS.allow ? "approve" : "deny";
+      const routed = await routeAction({ ...reply, action }, lang, call, projects, confirmed, confirmTasks, rules);
+      // The question that waits is then one about a permission, and is shown and answered as such.
+      return routed.bind ? { ...routed, bind: { ...routed.bind, action } } : routed;
+    }
     const answer = options.length ? chosenOption(options, reply.message) ?? (ask.freeText ? reply.message : undefined) : reply.message;
     if (!answer) return { say: `${t.choices}${options.map((option) => plain(option, 60)).join("; ")}.`, replace: true, failed: true };
     if (confirmTasks && !confirmed) return { confirm: true, question: workQuestion({ ...reply, message: answer }, lang), bind: { message: answer } };
@@ -1192,8 +1237,30 @@ export class Jarvis {
     this.spokesman = new Spokesman({
       config: () => this.config, reminders: () => this.reminders, busy: () => this.busy(), speak: (text, lang) => this.agentSpeak(text, lang),
       show: (title, body) => this.deps.notify?.(title, body), lang: () => this.lastLang ?? (this.config.languages[0] === "bg" ? "bg" : "en"),
-      recent: () => Date.now() - this.spokeAt < STILL_THERE_MS, offer: (taskId) => this.offerApproval(taskId),
+      recent: () => Date.now() - this.spokeAt < STILL_THERE_MS, offer: (what) => this.offerApproval(what), question: (askId) => this.putQuestion(askId),
     });
+  }
+
+  /**
+   * Reads out a question an agent put to the user and listens for what they say next, which is
+   * a command like any other ("tell it Postgres"): the brain sees the question among those that
+   * wait, and the answer is asked about before it is sent. False when Jarvis is busy or the
+   * question is gone.
+   */
+  async putQuestion(askId: string): Promise<boolean> {
+    if (this.pending || this.busy()) return false;
+    const view = await this.deps.call("GET", "/tools/view").then((r) => r.data).catch(() => undefined);
+    const ask = (Array.isArray(view?.asks) ? view.asks : []).find((one: any) => one?.id === askId && !one?.kind);
+    if (!ask || this.pending || this.busy()) return false;
+    const lang = this.lastLang ?? (this.config.languages[0] === "bg" ? "bg" : "en");
+    const choices: string[] = Array.isArray(ask.options) ? ask.options.map((option: unknown) => plain(option, 60)).filter(Boolean) : [];
+    const from = plain(ask.from, 60);
+    const text = lang === "bg"
+      ? `Въпрос от ${from}: ${plain(ask.question, 300)}${choices.length ? ` Възможностите са: ${choices.join("; ")}.` : ""}`
+      : `A question from ${from}: ${plain(ask.question, 300)}${choices.length ? ` The choices are: ${choices.join("; ")}.` : ""}`;
+    this.quiet = false;
+    await this.respond("", text, lang, undefined, undefined, 12);
+    return true;
   }
 
   /** Whether a spoken command started this task. */
@@ -1202,14 +1269,14 @@ export class Jarvis {
   }
 
   /**
-   * Asks by itself whether what a task waits for may go ahead, when the user lets Jarvis answer
-   * such requests (voice.approve). False when it did not ask: the setting is off, Jarvis is busy,
-   * or the request has no answer that holds for this once.
+   * Asks by itself whether a request may go ahead, a task's own or one to use a tool, when the
+   * user lets Jarvis answer such requests (voice.approve). False when it did not ask: the setting
+   * is off, Jarvis is busy, or the request has no answer that holds for this once.
    */
-  async offerApproval(taskId: string): Promise<boolean> {
+  async offerApproval(what: { taskId?: string; askId?: string }): Promise<boolean> {
     if (!this.config.approve || this.pending || this.busy()) return false;
     const lang = this.lastLang ?? (this.config.languages[0] === "bg" ? "bg" : "en");
-    const reply: BrainReply = { say: "", action: "approve", task_id: taskId };
+    const reply: BrainReply = { say: "", action: "approve", task_id: what.taskId, ask_id: what.askId };
     let result: ActionResult;
     try {
       result = await routeAction(reply, lang, this.deps.call, [], false, true, { approve: true });
@@ -1731,7 +1798,7 @@ export class Jarvis {
     const bound = { ...reply, ...asked.bind };
     const question = asked.question ?? (SETS_TO_WORK.includes(reply.action) ? workQuestion(bound, lang, findProject(reply.project, projects)?.name) : reply.say || (lang === "bg" ? "Сигурен ли си?" : "Are you sure?"));
     this.pending = { reply: bound, lang, question, projects, expiresAt: Date.now() + CONFIRM_MS, quiet: this.quiet };
-    return this.respond(heard, question, lang, reply.action, brainMs, 12, "asked");
+    return this.respond(heard, question, lang, bound.action, brainMs, 12, "asked");
   }
 
   /**

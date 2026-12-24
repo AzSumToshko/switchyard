@@ -167,9 +167,12 @@ export function quietNow(from: string | undefined, to: string | undefined, now: 
 // ---------------------------------------------------------------- saying it
 
 export interface News {
-  kind: "done" | "failed" | "approval";
+  /** `question`: an agent put a question to the user; `title` is the question. */
+  kind: "done" | "failed" | "approval" | "question";
   title: string;
   taskId?: string;
+  /** For an approval that waits as a request to use a tool, and for a question: its id (src/toolbox/misc.ts, Ask). */
+  askId?: string;
   /** The user started it by a spoken command: its news answers what they said. */
   own?: boolean;
   /** For such a task: what the agent answered at the end, ready to be said (speakable). */
@@ -190,8 +193,10 @@ export interface SpokesmanDeps {
   lang(): Lang;
   /** The user spoke to Jarvis a short while ago, so they are there to hear. */
   recent?: () => boolean;
-  /** Asks whether a task's request may go ahead (voice.approve). False when it did not ask. */
-  offer?: (taskId: string) => Promise<boolean>;
+  /** Asks whether a request may go ahead (voice.approve): a task's, or one to use a tool. False when it did not ask. */
+  offer?: (what: { taskId?: string; askId?: string }) => Promise<boolean>;
+  /** Reads an agent's question out and listens for the answer. False when it did not. */
+  question?: (askId: string) => Promise<boolean>;
   now?: () => number;
 }
 
@@ -273,10 +278,15 @@ export class Spokesman {
     const lang = this.deps.lang();
     // One request, and Jarvis may answer such: it asks about it, last, so that the yes can follow.
     const requests = all.filter((one) => one.kind === "approval");
-    const asked = config.approve && this.deps.offer && requests.length === 1 && requests[0]!.taskId ? requests[0]! : undefined;
-    const told = all.filter((one) => one !== asked);
+    const asked = config.approve && this.deps.offer && requests.length === 1 && (requests[0]!.taskId || requests[0]!.askId) ? requests[0]! : undefined;
+    // One question, and nothing else to ask about: it is read out whole, and the answer listened for.
+    const questions = all.filter((one) => one.kind === "question");
+    const put = !asked && this.deps.question && questions.length === 1 && questions[0]!.askId ? questions[0]! : undefined;
+    const told = all.filter((one) => one !== asked && one !== put);
     if (told.length) await this.deps.speak(newsText(told, lang), lang);
-    if (asked && !(await this.deps.offer!(asked.taskId!))) await this.deps.speak(newsText([asked], lang), lang);
+    // A request to use a tool is named by its own id; the task's id is for what the task itself waits on.
+    if (asked && !(await this.deps.offer!(asked.askId ? { askId: asked.askId } : { taskId: asked.taskId }))) await this.deps.speak(newsText([asked], lang), lang);
+    if (put && !(await this.deps.question!(put.askId!))) await this.deps.speak(newsText([put], lang), lang);
   }
 }
 
@@ -291,6 +301,7 @@ export function newsText(news: News[], lang: Lang): string {
   };
   return [
     say("approval", (title) => (bg ? `Чака одобрение: ${title}.` : `Needs your approval: ${title}.`), (n) => (bg ? `${n} задачи чакат одобрение.` : `${n} tasks need your approval.`)),
+    say("question", (title) => (bg ? `Агент пита: ${title}` : `An agent asks: ${title}`), (n) => (bg ? `${n} въпроса от агенти чакат отговор.` : `${n} questions from agents wait for your answer.`)),
     say("failed", (title) => (bg ? `Не успя: ${title}.` : `Failed: ${title}.`), (n) => (bg ? `${n} задачи не успяха.` : `${n} tasks failed.`)),
     say("done", (title) => (bg ? `Готово: ${title}.` : `Finished: ${title}.`), (n) => (bg ? `${n} задачи са готови.` : `${n} tasks finished.`)),
   ].filter(Boolean).join(" ");

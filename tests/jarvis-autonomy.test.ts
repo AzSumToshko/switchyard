@@ -7,7 +7,8 @@ import { existsSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as config from "../src/config";
-import { DESK_DIR, Jarvis, chosenOption, knownProjects, normaliseReply, routeAction, summarize, type ApiCall, type BrainReply, type ServiceHandle } from "../src/jarvis";
+import { DESK_DIR, Jarvis, TOOL_ANSWERS, chosenOption, knownProjects, normaliseReply, routeAction, summarize, type ApiCall, type BrainReply, type ServiceHandle } from "../src/jarvis";
+import { ALLOW_ONCE, DENY } from "../src/policygate";
 import { Reminders, Spokesman, newsText } from "../src/jarvis-reminders";
 import { speakable } from "../src/jarvis-words";
 
@@ -100,6 +101,50 @@ describe("answering a permission request", () => {
     expect(await routeAction(reply({ action: "approve", task_id: "t1" }), "en", changed.call, [], true, true, { approve: true })).toMatchObject({ replace: true, say: expect.stringContaining("changed") });
     expect(changed.posts().length).toBe(1);
     expect(none.posts().length + standing.posts().length).toBe(0);
+  });
+});
+
+describe("a request to use a tool", () => {
+  // It waits as a question with fixed answers (src/policygate.ts), but it is a permission.
+  const tool = { id: "q7", from: "Fix the cart test", taskId: "t1", question: "May Fix the cart test use Browser: open a page?", detail: "url: https://example.com", options: [ALLOW_ONCE, "Always for this task", DENY], freeText: false, at: 1, kind: "permission" };
+  const view = { "/tools/view": { status: 200, data: { asks: [tool, ask] } } };
+
+  test("Jarvis gives the two answers the gate words, and no other", () => {
+    expect(TOOL_ANSWERS).toEqual({ allow: ALLOW_ONCE, deny: DENY });
+  });
+
+  test("the brain is shown it apart from the questions", () => {
+    const text = summarize({ asks: [tool, ask] }, [], Date.now());
+    expect(text).toContain("Requests to use a tool");
+    expect(text).toContain("- ask_id q7: May Fix the cart test use Browser: open a page? (url: https://example.com)");
+    expect(text.slice(text.indexOf("Questions from agents"))).not.toContain("q7");
+  });
+
+  test("allowed once after a yes, by its own id", async () => {
+    const { call, posts } = recorder(view);
+    const asked = await routeAction(reply({ action: "approve", ask_id: "q7" }), "en", call, [], false, true, { approve: true });
+    expect(asked).toMatchObject({ confirm: true, bind: { permission_id: "q7", option_id: ALLOW_ONCE } });
+    expect(asked.question).toBe("May Fix the cart test use Browser: open a page? url: https://example.com Shall I allow it this once?");
+    expect(posts()).toEqual([]);
+    expect(await routeAction(reply({ action: "approve", ask_id: "q7", ...asked.bind }), "en", call, [], true, true, { approve: true })).toEqual({ say: "Allowed.", replace: true });
+    expect(posts()).toEqual([{ method: "POST", path: "/tools/asks/answer", body: { id: "q7", answer: ALLOW_ONCE } }]);
+  });
+
+  test("it cannot be answered as a question: not with the setting off, and never for good", async () => {
+    const { call, posts } = recorder(view);
+    // The brain calls it an answer; it still goes the way of approvals.
+    expect(await routeAction(reply({ action: "answer", ask_id: "q7", message: "Allow once" }), "en", call, [], false, false)).toMatchObject({ failed: true, say: expect.stringContaining("is off") });
+    expect(await routeAction(reply({ action: "answer", ask_id: "q7", message: "Allow once" }), "en", call, [], true, false)).toMatchObject({ failed: true, say: expect.stringContaining("is off") });
+    expect(await routeAction(reply({ action: "answer", ask_id: "q7", message: "Always for this task" }), "en", call, [], true, false, { approve: true })).toMatchObject({ failed: true, say: expect.stringContaining("only be answered on the screen") });
+    // With the setting on it is asked about first, as a permission, even with questions before work turned off.
+    const asked = await routeAction(reply({ action: "answer", ask_id: "q7", message: "allow once" }), "en", call, [], false, false, { approve: true });
+    expect(asked).toMatchObject({ confirm: true, bind: { action: "approve", permission_id: "q7", option_id: ALLOW_ONCE } });
+    // A yes bound to another request, or to another answer, answers nothing.
+    expect(await routeAction(reply({ action: "approve", ask_id: "q7", permission_id: "q1", option_id: ALLOW_ONCE }), "en", call, [], true, true, { approve: true })).toMatchObject({ failed: true });
+    expect(await routeAction(reply({ action: "approve", ask_id: "q7", permission_id: "q7", option_id: "Always for this task" }), "en", call, [], true, true, { approve: true })).toMatchObject({ failed: true });
+    // A question that is not a permission cannot be "approved" into an answer either.
+    expect(await routeAction(reply({ action: "approve", ask_id: "q1" }), "en", call, [], false, true, { approve: true })).toMatchObject({ failed: true });
+    expect(posts()).toEqual([]);
   });
 });
 
@@ -250,16 +295,29 @@ describe("Jarvis, with a fake service and a fake brain", () => {
 
   test("it asks by itself when a task needs approval, and a no refuses nothing", async () => {
     const h = harness(() => ({ say: "", action: "none" }), { "GET /tasks/t1": { status: 200, data: waiting } }, { approve: true, languages: ["en"] });
-    expect(await h.jarvis.offerApproval("t1")).toBe(false); // not running: nobody would hear
+    expect(await h.jarvis.offerApproval({ taskId: "t1" })).toBe(false); // not running: nobody would hear
     await h.jarvis.apply();
     await until(() => h.jarvis.state === "listening");
-    expect(await h.jarvis.offerApproval("t1")).toBe(true);
+    expect(await h.jarvis.offerApproval({ taskId: "t1" })).toBe(true);
     expect(h.spoken()[0]).toContain("Shall I allow it?");
-    expect(await h.jarvis.offerApproval("t1")).toBe(false); // one question at a time
+    expect(await h.jarvis.offerApproval({ taskId: "t1" })).toBe(false); // one question at a time
     h.say("no");
     await until(() => h.spoken().length === 2);
     expect(h.posts()).toEqual([]);
     expect(h.jarvis.status().recent[0]).toMatchObject({ heard: "", action: "approve" });
+    await h.jarvis.stop();
+  });
+
+  test("it reads an agent's question out and listens, and says nothing about one that is a permission", async () => {
+    const tool = { id: "q7", from: "Fix the cart test", question: "May it use the browser?", options: ["Allow once", "Deny"], freeText: false, at: 1, kind: "permission" };
+    const h = harness(() => ({ say: "", action: "none" }), { "/tools/view": { status: 200, data: { asks: [ask, tool] } } }, { languages: ["en"] });
+    await h.jarvis.apply();
+    await until(() => h.jarvis.state === "listening");
+    expect(await h.jarvis.putQuestion("q7")).toBe(false);
+    expect(await h.jarvis.putQuestion("gone")).toBe(false);
+    expect(await h.jarvis.putQuestion("q1")).toBe(true);
+    expect(h.sent.filter((m) => m.cmd === "speak").at(-1)).toMatchObject({ text: "A question from claude: Which database? The choices are: Postgres; SQLite.", listen: 12 });
+    expect(h.jarvis.status().pending).toBeNull();
     await h.jarvis.stop();
   });
 
@@ -286,12 +344,13 @@ describe("how work ended", () => {
   const day = new Date(2026, 0, 5, 15, 0).getTime();
   const night = new Date(2026, 0, 5, 23, 30).getTime();
   function speaker(settings: Partial<config.VoiceConfig> = {}) {
-    const world = { now: day, recent: false, said: [] as string[], offered: [] as string[], asks: true };
+    const world = { now: day, recent: false, said: [] as string[], offered: [] as string[], put: [] as string[], asks: true };
     const reminders = new Reminders(join(mkdtempSync(join(tmpdir(), "jarvis-autonomy-")), "r.json"), () => world.now);
     const spokesman = new Spokesman({
       config: () => ({ ...config.loadConfig().voice!, enabled: true, announce: false, quiet_from: "23:00", quiet_to: "07:00", ...settings }), reminders: () => reminders, busy: () => undefined,
       speak: async (text) => void world.said.push(text), show: () => {}, lang: () => "en", now: () => world.now, recent: () => world.recent,
-      offer: async (taskId) => (world.offered.push(taskId), world.asks),
+      offer: async (what) => (world.offered.push(what.askId ? `ask:${what.askId}` : what.taskId!), world.asks),
+      question: async (askId) => (world.put.push(askId), world.asks),
     });
     return { world, spokesman };
   }
@@ -318,6 +377,29 @@ describe("how work ended", () => {
     await Bun.sleep(5);
     await spokesman.tick();
     expect(world.said).toEqual(["Finished: Run the tests."]);
+  });
+
+  test("one question is read out whole and listened to; several are counted", async () => {
+    const { world, spokesman } = speaker({ announce: true });
+    spokesman.tell({ kind: "question", title: "Which database?", askId: "q1" });
+    await Bun.sleep(5);
+    await spokesman.tick();
+    expect(world.put).toEqual(["q1"]);
+    expect(world.said).toEqual([]);
+    world.asks = false; // Jarvis could not put it: it is told as news
+    spokesman.tell({ kind: "question", title: "Which database?", askId: "q1" });
+    await Bun.sleep(5);
+    await spokesman.tick();
+    expect(world.said).toEqual(["An agent asks: Which database?"]);
+    expect(newsText([{ kind: "question", title: "A?" }, { kind: "question", title: "B?" }], "en")).toBe("2 questions from agents wait for your answer.");
+  });
+
+  test("a request to use a tool is offered by its own id", async () => {
+    const { world, spokesman } = speaker({ announce: true, approve: true });
+    spokesman.tell({ kind: "approval", title: "Fix the cart test", taskId: "t1", askId: "q7" });
+    await Bun.sleep(5);
+    await spokesman.tick();
+    expect(world.offered).toEqual(["ask:q7"]);
   });
 
   test("an agent's written answer becomes something to say", () => {

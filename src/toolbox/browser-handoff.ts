@@ -15,7 +15,7 @@ import { formatSnapshot } from "./snapshot";
 
 /** The toolbox's questions to the user (Asks in misc.ts), as far as they are needed here. */
 export interface AskFlow {
-  create(caller: Caller, args: { question: string; options?: string[]; detail?: string; free_text?: boolean }): { id: string };
+  create(caller: Caller, args: { question: string; options?: string[]; detail?: string; free_text?: boolean; kind?: "handoff" }): { id: string };
   get(id: string): { answer?: string } | undefined;
   answer(id: string, answer: string): unknown;
   wait(id: string, ms: number): Promise<{ answer?: string } | undefined>;
@@ -201,7 +201,7 @@ export class Handoffs {
       if (session.mode === "own" && !/^https?:/.test(tab.url)) throw new ToolError("There is no web page in this tab to hand over. Open it first.");
       const url = tab.url;
       const ask = asks.create(caller, {
-        question: `Your turn in the browser: ${reason}`, options: [DONE, CANCEL], free_text: false,
+        question: `Your turn in the browser: ${reason}`, options: [DONE, CANCEL], free_text: false, kind: "handoff",
         detail: session.mode === "user"
           ? `The page is in front in your own browser: ${url}\nPress Done when you have finished, and the agent goes on from there.`
           : `A browser window opened at ${url}\nPress Done when you have finished (or close the window), and the agent goes on signed in as you left it.`,

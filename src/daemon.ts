@@ -1401,6 +1401,15 @@ function serve(): void {
   if (process.env.SWITCHYARD_NO_TOOLCHAIN !== "1") toolchain.start();
   remote.apply(config);
   // Jarvis starts only when it is turned on and installed; a failure is shown in the app, never fatal.
+  // What agents ask is news for Jarvis as well: a request to use a tool like any approval, a question as a question.
+  const askTold = toolbox.asks.onAsk;
+  toolbox.asks.onAsk = (ask) => {
+    askTold(ask);
+    const own = ask.taskId ? jarvis.started(ask.taskId) : false;
+    const still = () => toolbox.asks.get(ask.id)?.answer === undefined;
+    if (ask.kind === "permission") jarvis.spokesman.tell({ kind: "approval", title: ask.from, askId: ask.id, own, still });
+    else if (!ask.kind) jarvis.spokesman.tell({ kind: "question", title: ask.question, askId: ask.id, own, still });
+  };
   jarvis.spokesman.start(); // reminders and news, for whoever turned them on
   void jarvis.apply().catch((err) => console.error(`[${stamp()}] voice could not start:`, err));
   console.log(`[${stamp()}] switchyard ${VERSION} listening on 127.0.0.1:${server.port} (pid ${process.pid})${configProblem ? ` - ${configProblem}` : ""}`);

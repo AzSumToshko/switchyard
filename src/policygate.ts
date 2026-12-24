@@ -36,8 +36,9 @@ const ASK_WAIT_MS = 25_000;
 const DENIED_MS = 2 * 60_000;
 const FROZEN_PATH = join(HOME, "frozen.json");
 const SEEN_PATH = join(HOME, "tools-seen.json");
-const ALLOW_ONCE = "Allow once";
-const DENY = "Deny";
+/** The answers that hold for one use. Jarvis gives only these two by voice (src/jarvis.ts, TOOL_ANSWERS). */
+export const ALLOW_ONCE = "Allow once";
+export const DENY = "Deny";
 const OWN = new Set(["switchyard", "switchyard-tools"]);
 /** A server's name as Claude Code writes it into the names of its tools. */
 const claudeServer = (name: string) => name.replace(/[^A-Za-z0-9_-]/g, "_");
@@ -202,7 +203,7 @@ export class PolicyService {
     if (ask) return { state: "waiting", askId: ask.id };
     try {
       this.asking = true;
-      const made = this.deps.toolbox.asks.create(caller, { question: `May ${caller.label} use "${this.title(capability)}"?`, options: [ALLOW_ONCE, this.forCaller(caller), DENY], detail: describe(safeArgs(capability.split(":").at(-1)!, args, this.hide)), free_text: false });
+      const made = this.deps.toolbox.asks.create(caller, { question: `May ${caller.label} use "${this.title(capability)}"?`, options: [ALLOW_ONCE, this.forCaller(caller), DENY], detail: describe(safeArgs(capability.split(":").at(-1)!, args, this.hide)), free_text: false, kind: "permission" });
       this.pending.set(key, { askId: made.id, caller, capability });
       return { state: "waiting", askId: made.id };
     } catch (err) {
