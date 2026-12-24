@@ -1,5 +1,5 @@
 // The computer from afar: stopping every agent and letting them go on, what agents keep open, the
-// projects, and how Switchyard is set up. The settings are only shown; they are changed on the computer.
+// projects, and how Switchyard is set up. The settings are only shown here; Settings.tsx changes them.
 import { cap } from "../lib/format";
 import { Fact, join, Sheet, Who } from "./parts";
 import { act, ask, setOpen, type Ui } from "./state";
@@ -53,7 +53,7 @@ export function ComputerSheet({ s }: { s: Ui }) {
           <Fact label="At a limit" value={(c.waitForReset ? "Waits for the reset" : "Stops") + (c.continueAfterLimit ? " and carries on by itself" : "")} />
           <Fact label="Tells you" value={c.tellOutside ? "Also about sessions it did not start" : "Only about its own tasks"} />
           <Fact label="Screen" value={c.screen ? "This phone may see it" : "Hidden from phones"} /><Fact label="This phone" value={"Forgotten after " + count(c.days, "day") + " without use"} /></div>
-        <div className="m cap">These are shown so you can check them. They are changed on the computer, in Settings.</div>
+        <div className="m cap">Most of these can be changed in Settings; what gives agents more freedom only at the computer.</div>
       </> : null}
     </Sheet>
   );

@@ -8,6 +8,8 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { build } from "../ui/build";
+import { readNotifications } from "../src/config";
+import { demoConfig, demoPhoneSettings } from "./demo-settings";
 import { parseDiff } from "../src/phonediff"; // seeing and deciding
 
 const port = Number(process.env.PORT) || 47618;
@@ -358,8 +360,14 @@ Bun.serve({
     // seeing and deciding
     const seen = seeing(path, post, body, url.searchParams);
     if (seen) return seen;
+    if (path === "/api/settings") {
+      try { return json(demoPhoneSettings(post ? body.changes ?? [] : undefined)); } catch (err) { return json({ error: err instanceof Error ? err.message : String(err) }, 400); }
+    }
     if (path === "/api/state") {
+      const { tasks: defaults, notifications } = demoConfig();
+      const { warn_percent, alarm_percent } = readNotifications(notifications);
       return json({
+        defaults, marks: { warn: warn_percent / 100, alarm: alarm_percent / 100 },
         app: offered(),
         agents: [{ id: "claude", label: "Claude", available: true }, { id: "codex", label: "Codex", available: true }], kinds: ["backend", "frontend", "review"], projects,
         questions, frozen: demoStop, // seeing and deciding

@@ -2,9 +2,11 @@
 // with; nothing is kept on the phone, so the two cannot disagree.
 // This file holds what the page knows and everything that changes it: reading the computer's
 // state, opening pages, asking before something drastic, and the routes the Android app uses.
+import { setMarks } from "../lib/format";
 import { saved } from "../lib/storage";
 import { createStore } from "../lib/store";
 import { api, message, screenPicture, type CommitInfo, type Committed, type DiffData, type Digest, type FolderList, type FoundSession, type PhoneState, type PlanDraftResult, type ReportView, type TaskDetail } from "./api";
+import { phonePrefs, taskDefaults } from "./prefs";
 import { seeBack, type SeeOpen } from "./see"; // seeing and deciding
 
 // ---------------- the Android app ----------------
@@ -64,7 +66,9 @@ export type Open =
   | OpenCommit
   | OpenScreen
   | { kind: "folders"; id: "folders"; path: string; data: FolderList | null }
-  | SeeOpen; // seeing and deciding
+  | SeeOpen // seeing and deciding
+  /** Settings: the list of its pages ("all"), or one of them. */
+  | { kind: "settings"; id: string };
 
 export interface MenuItem { label: string; tone?: string; off?: boolean; run: () => unknown }
 /** What lies over the page: a question, a list of things to do, the app's update offer, a picture. In the order they were put there. */
@@ -106,7 +110,7 @@ export interface Ui {
 
 export const ui = createStore<Ui>({
   state: null,
-  tab: "now",
+  tab: phonePrefs.get().start,
   open: null,
   draft: { prompt: "", cwd: "", agent: "auto", kind: "", isolate: false, more: false, options: {}, permissions: "", after: "", later: false, runAt: "", capture: false, screen: false, folder: null },
   compose: {},
@@ -226,6 +230,9 @@ export function closeUpdatePrompt(layer: Layer & { type: "update" }): void {
 export async function load(): Promise<void> {
   try {
     const state = await api<PhoneState>("GET", "/state");
+    setMarks(state.marks);
+    // A new task starts as chosen in Settings; once the form was drawn, what is on it is the user's.
+    if (!ui.get().state) setDraft(taskDefaults(state));
     const working = state.tasks.filter((t) => t.active).length + state.live.filter((a) => a.state === "working").length;
     ui.set({ state, pill: { text: working ? working + " working" : "Idle", off: false }, offline: false });
     appCheck();
@@ -405,6 +412,7 @@ export function setQuery(query: string): void {
   searchTimer = setTimeout(search, 300);
 }
 
+export const openSettings = (id = "all"): void => setOpen({ kind: "settings", id });
 export const openForm = (kind: "planform" | "schedform"): void => setOpen({ kind, id: "new" });
 
 // ---------------- the routes the Android app uses ----------------
@@ -414,7 +422,7 @@ let pendingRoute = location.hash.length > 1 ? location.hash.slice(1) : "";
 
 /** Starts the page: the first reading, the reading every four seconds, and what the Android app calls. */
 export function start(): void {
-  // Widgets and notifications open a page of their own: "task/<id>" (or an outside session's report, "task/out-…"), "plan/<id>", "live/<id>", "new", "plan", "schedule", a tab, or "more/<part>".
+  // Widgets and notifications open a page of their own: "task/<id>" (or an outside session's report, "task/out-…"), "plan/<id>", "live/<id>", "new", "plan", "schedule", "settings", "settings/<page>", a tab, or "more/<part>".
   window.switchyardGo = (route) => {
     const [where = "", ...rest] = String(route || "").replace(/^#/, "").split("/");
     const id = decodeURIComponent(rest.join("/"));
@@ -424,6 +432,7 @@ export function start(): void {
     if ((where === "live" || where === "plan") && id) { setOpen({ kind: where, id }); return true; }
     if (where === "plan" || where === "schedule") { if (state) openForm(where === "plan" ? "planform" : "schedform"); else pendingRoute = route; return true; }
     if (where === "more") { ui.set({ moreTab: (["day", "plans", "schedules", "history"] as string[]).includes(id) ? (id as MoreTab) : "day" }); go("more"); return true; }
+    if (where === "settings") { openSettings(id || "all"); return true; }
     if (where in TITLES) { go(where as Tab); return true; }
     return false;
   };
@@ -433,6 +442,7 @@ export function start(): void {
     if (layers.length) { dropLayer(); return true; }
     if (open && (open.kind === "diff" || open.kind === "commit")) { void openTask(open.id); return true; }
     if (open && seeBack(open)) return true; // seeing and deciding
+    if (open && open.kind === "settings" && open.id !== "all") { openSettings(); return true; }
     if (open) { setOpen(null); return true; }
     if (tab !== "now") { go("now"); return true; }
     return false;
@@ -443,6 +453,8 @@ export function start(): void {
   addEventListener("hashchange", () => { if (location.hash.length > 1) { const route = location.hash.slice(1); history.replaceState(null, "", location.pathname); window.switchyardGo(route); } });
 
   void load();
-  setInterval(() => { if (!document.hidden) void load(); }, 4000);
+  // Again as often as chosen in Settings, read anew each time so a change counts at once.
+  const again = () => setTimeout(() => { if (!document.hidden) void load(); again(); }, phonePrefs.get().refresh * 1000);
+  again();
   document.addEventListener("visibilitychange", () => { if (!document.hidden) void load(); });
 }

@@ -3,7 +3,7 @@
 // what is changed lasts until the server is stopped.
 import { demoVoiceSettings, setDemoConfig } from "./demo-computer";
 import { defaultConfig, readNotifications, readReports, readTasks, type Config, type CustomModelConfig } from "../src/config";
-import { changeSettings, describeChanges, settingsView } from "../src/settings";
+import { changeSettings, describeChanges, settingsView, type SettingChange } from "../src/settings";
 import type { SettingsEntry } from "../src/settings-history";
 import type { StorageView } from "../src/storage";
 import type { describe, TestResult } from "../src/custom";
@@ -96,6 +96,12 @@ function demoTest(base: string, model: string, api: string, listOnly: boolean): 
   if (base.includes("gpu-box")) return { ok: false, reachable: false, models: [], error: "Nothing answers at gpu-box:8000. Is the server running?", step: "models", checkedAt: Date.now() };
   const answered = { ok: true, reachable: true, latencyMs: 41, models: OLLAMA, contextWindow: 65_536, checkedAt: Date.now() };
   return listOnly ? answered : { ...answered, model: model || OLLAMA[0]!, reply: "Ready.", completionMs: 820, harness: api === "openai" ? { name: "codex", path: "/v1/responses", ok: true } : { name: "claude", path: "/v1/messages", ok: true } };
+}
+
+/** The same for the phone's preview (dev/phone-dev.ts): what a phone is shown, and the changes it may make. */
+export function demoPhoneSettings(changes?: SettingChange[]) {
+  if (changes) put(changeSettings(demoConfig(), OFFERED, changes, true), "Pixel 9");
+  return settingsView(demoConfig(), OFFERED, true);
 }
 
 /** The settings' own routes, for DEMO=1. Undefined when the path is not one of these. */

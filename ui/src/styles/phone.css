@@ -254,3 +254,63 @@ pre.detail.tall{max-height:50vh}
 /* A switch is 32 high; a finger is not that exact. */
 .switch::before{content:"";position:absolute;inset:-8px -4px}
 section+section h2:first-child{margin-top:24px}
+
+/* settings */
+.gear{flex:none;width:48px;height:48px;margin:-10px -12px -10px -4px;border:0;background:none;color:var(--muted);display:flex;align-items:center;justify-content:center}
+.gear svg,.chev svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+.gear:active{color:var(--text)}
+.find{margin:8px 0 0}
+.setnav .who{color:var(--muted)}
+.chev{flex:none;color:var(--faint);font-size:22px;line-height:1}
+.setlist{padding-top:4px;padding-bottom:4px}
+/* One setting: its words, its control beside them (or under them, when it is wide), and what it was. */
+.set{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;padding:12px 0;min-height:64px;border-top:1px solid var(--line)}
+.set:first-child{border-top:0}
+.set>.t{flex:1 1 0;min-width:96px}
+.set>.m{flex:1 1 100%;margin-top:-4px}
+.set.wide>.t{flex:1 1 100%}
+.set.wide>.m{margin-top:-8px}
+.set.idle>:not(.t):not(.m){opacity:.55}
+.set .why{color:var(--text)}
+.set .switch{margin:6px 0}
+.cap+section h2:first-child{margin-top:16px}
+.sheet main>.setlist:first-child{margin-top:8px}
+.set select{width:auto;max-width:60%;flex:none;min-height:44px;padding:8px 12px;font-size:14px;text-overflow:ellipsis}
+.set select:disabled,.set input:disabled{opacity:.6;color:var(--text)}
+.switch:disabled{opacity:.5}
+.was,.only{flex:1 1 100%;display:flex;align-items:center;gap:8px;font-size:12px;line-height:16px;color:var(--muted)}
+.was .more{margin:-12px 0 -12px auto;flex:none}
+.only svg{width:14px;height:14px;flex:none;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.segs{flex:1 1 100%;display:flex;gap:4px;padding:4px;border-radius:12px;background:var(--track)}
+.segs button{flex:1 1 auto;min-width:0;min-height:40px;border:0;border-radius:8px;background:none;color:var(--muted);font:inherit;font-size:14px;line-height:18px;padding:4px 8px}
+.segs button.on{background:var(--card);color:var(--text);font-weight:600}
+.segs button:disabled:not(.on){opacity:.5}
+.stepper{flex:none;display:flex;align-items:center;border:1px solid var(--line);border-radius:12px;overflow:hidden}
+.stepper button{min-width:44px;min-height:44px;border:0;background:none;color:var(--text);font:inherit;font-size:20px;line-height:1}
+.stepper button:active{background:var(--press)}
+.stepper button:disabled{color:var(--faint)}
+.stepper .value,.stepper input{min-width:72px;padding:0 4px;font-size:14px;font-weight:600;text-align:center;font-variant-numeric:tabular-nums;border:0;border-radius:0}
+.stepper input{width:72px;min-height:44px;background:var(--press)}
+.when{flex:none;display:flex;align-items:center;gap:8px}
+.when input{width:auto;min-height:44px;padding:8px 12px}
+.words{flex:1 1 100%}
+.words .chip{min-height:40px;padding:0 12px}
+.words .chip span{font-size:18px;line-height:1;opacity:.7}
+.words .chip.add{border-style:dashed;color:var(--muted)}
+.addword{display:flex;gap:8px;margin-top:8px}
+.addword input{min-width:0}
+.addword .b{flex:none;min-width:72px}
+.agentname{display:flex;align-items:center;gap:12px}
+.savenote{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(env(safe-area-inset-bottom) + 20px);z-index:6;font-size:14px;line-height:20px;color:var(--on);background:var(--ink);border-radius:14px;padding:6px 14px;white-space:nowrap;pointer-events:none}
+/* What was chosen for this phone (ui/src/phone/prefs.ts) */
+:root[data-theme=light]{color-scheme:light;--bg:#f4f4f5;--card:#fff;--line:#e2e2e7;--text:#18181b;--muted:#5d5d67;--faint:#8b8b96;--ok:#177a41;--bad:#c9323e;--warn:#9a6400;--warnbg:#fff6dd;--ink:#18181b;--on:#fff;--track:#e2e2e7;--press:#ececee;--claude:#c96442}
+:root[data-theme=dark]{color-scheme:dark;--bg:#0e0e10;--card:#18181b;--line:#2a2a31;--text:#ececef;--muted:#a3a3ad;--faint:#74747f;--ok:#4cb873;--bad:#ea6b74;--warn:#dcab4c;--warnbg:#2b2414;--ink:#ececef;--on:#141416;--track:#2c2c33;--press:#222226;--claude:#d97757}
+:root[data-size=small] body{zoom:.92}
+:root[data-size=large] body{zoom:1.12}
+:root[data-size=largest] body{zoom:1.25}
+[data-rows=compact] .card{padding:8px 12px;min-height:48px;margin-bottom:4px}
+[data-rows=compact] .card.list{padding:0 4px}
+[data-rows=compact] h2{margin-top:16px}
+[data-rows=compact] .who{width:28px;height:28px;border-radius:8px}
+[data-rows=compact] .who svg{width:16px;height:16px}
+[data-motion=off] *,[data-motion=off] ::before,[data-motion=off] ::after{animation:none!important;transition:none!important}

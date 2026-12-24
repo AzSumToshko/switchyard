@@ -1,5 +1,6 @@
 // The phone page's way to the computer: same-origin requests to /api with the pairing cookie, and
 // the shapes of what comes back (src/remote.ts, `api`).
+import type { TasksConfig } from "../../../src/config";
 import type { Report, SessionReportBrief } from "../lib/types";
 import type { Rival } from "./see"; // seeing and deciding
 
@@ -98,6 +99,11 @@ export interface PhoneState {
   questions?: { id: string; from: string; taskId?: string; question: string; kind?: string; at: number }[];
   /** Set while every agent is stopped: since when, why, and whether a phone did it (only then may a phone lift it). */
   frozen?: { since: number; reason: string; byPhone: boolean };
+  // ---- settings ----
+  /** Where the switches of a new task stand. */
+  defaults?: Pick<TasksConfig, "isolate" | "review" | "rounds" | "capture">;
+  /** How full a limit is when its bar turns amber, and red. */
+  marks?: { warn: number; alarm: number };
 }
 
 // ---------------- GET /api/tasks/:id ----------------

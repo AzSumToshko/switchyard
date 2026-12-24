@@ -4,6 +4,7 @@ import { cap } from "../lib/format";
 import type { Made } from "./api";
 import { ToggleRow } from "./parts";
 import { Chip } from "./sheets";
+import { saved } from "../lib/storage";
 import { act, openFolders, openTask, setDraft, toast, ui, type Ui } from "./state";
 import { clock, span } from "./words";
 
@@ -31,8 +32,9 @@ export function NewView({ s }: { s: Ui }) {
     if (d.later && !(runAt !== undefined && runAt > Date.now())) return toast("Choose a time in the future.");
     const body = { prompt: d.prompt, cwd: d.cwd, agent: d.agent, kind: d.kind, isolate: d.isolate, options: d.options,
       permissions: d.permissions || undefined, capture: d.capture, screen: d.screen, runAt,
-      reviewer: d.after.startsWith("review:") ? d.after.slice(7) : undefined, rival: d.after.startsWith("rival:") ? d.after.slice(6) : undefined };
+      reviewer: d.after.startsWith("review:") ? d.after.slice(7) : undefined, rounds: state.defaults?.rounds, rival: d.after.startsWith("rival:") ? d.after.slice(6) : undefined };
     const task = await act<Made>("POST", "/tasks", body, runAt ? "Starts " + clock(runAt) : "Task started");
+    if (task) saved.set("isolate", d.isolate);
     if (task && task.id) { setDraft({ prompt: "" }); void openTask(task.id); }
   };
   return (
@@ -41,7 +43,7 @@ export function NewView({ s }: { s: Ui }) {
       <label>Project</label>
       {state.projects.length || custom ? <select aria-label="Project" value={cwd} onChange={(event) => { const next = event.target.value; setDraft({ cwd: next, folder: !folder || folder.path !== next ? null : folder }); }}>
         {custom && folder ? <option value={folder.path}>{folder.name + " (chosen folder)"}</option> : null}
-        {state.projects.map((p) => <option key={p.path} value={p.path}>{p.name}</option>)}</select> : <div className="m">No project is known yet. Start one task from the computer first, or open folders to the phone in Settings, Phone.</div>}
+        {state.projects.map((p) => <option key={p.path} value={p.path}>{p.name}</option>)}</select> : <div className="m">No project is known yet. Start one task from the computer first, or open folders to the phone there, in Settings, Phone.</div>}
       {state.folders ? <button className="more" onClick={() => void openFolders("")}>Choose another folder</button> : null}
       <label>Agent</label><div className="chips">{agents.map(([id, label]) => <Chip key={id} label={label} on={draft.agent === id} click={() => setDraft({ agent: id, options: {}, after: draft.after === "rival:" + id ? "" : draft.after })} mark={id} />)}</div>
       {chosen && chosen.limit ? <div className="m" style={{ margin: "8px 4px 0" }}>{chosen.limit.label + ": " + Math.round(chosen.limit.used * 100) + "% used" + (chosen.limit.resetsAt ? ", resets in " + span(chosen.limit.resetsAt - Date.now()) : "")}</div> : null}

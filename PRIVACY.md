@@ -9,7 +9,7 @@ This page lists everything that can leave your computer because of it, and what 
 | --- | --- | --- | --- |
 | The agents' own work | Anthropic, OpenAI, Cursor, through the agents' own tools | Whenever an agent works | Whatever that agent sends. Switchyard starts the tool; it does not see or change that traffic. |
 | Update check | `github.com/AzSumToshko/switchyard-releases` | At start and every few hours, unless updates are turned off | An ordinary download request. Nothing about you or your tasks. |
-| Usage limits | `api.anthropic.com/api/oauth/usage`, `chatgpt.com/backend-api/wham/usage`, `cursor.com/api/usage-summary` | Only after you turn on **Read usage limits** (Settings, Behaviour). Off by default. | A request for your plan's usage, signed with the sign-in the agent's own tool saved on this computer. The sign-in goes only to the provider that issued it. |
+| Usage limits | `api.anthropic.com/api/oauth/usage`, `chatgpt.com/backend-api/wham/usage`, `cursor.com/api/usage-summary` | Only after you turn on **Read usage limits** (Settings, Limits and safety). Off by default. | A request for your plan's usage, signed with the sign-in the agent's own tool saved on this computer. The sign-in goes only to the provider that issued it. |
 | Commands to Catalina | Anthropic, through Claude Code (or your own model, when you chose one as Catalina's brain) | Only while Catalina, the voice assistant, is on, for each command it cannot answer by itself | The words of the command as text, a short summary of your tasks and projects, the last few minutes of the conversation, and, **if you turned memory on, the facts you asked Catalina to remember** (the 40 that fit the command best). Never sound: speech is turned into text on this computer. |
 | Installing voice | `pypi.org`, `huggingface.co` and `github.com` | When you install or repair voice, and once when you first teach Catalina your voice, if that model is missing | Ordinary downloads of Python packages, the speech models and the voice check's model. Nothing about you. |
 | Catalina's replies | Microsoft's speech service | When the voice for that language is an online one (Edge). **Bulgarian is, by default**, because there is no offline woman's voice for it; English is offline by default. You can choose an offline voice for each language in Settings | The text of the reply. |
@@ -36,6 +36,11 @@ Everything is under `%USERPROFILE%\.switchyard` on your computer:
 - **Settings** (`config.toml`), and the paired phones: for each, a name such as "Pixel 9", when
   it was paired and last used, and a hash of its key. A phone that has not been used for 30
   days (configurable) has to be paired again.
+- **Settings as they were** (`settings-history/`): a copy of `config.toml` from before each of
+  the last 30 changes, with who made it (this computer, or the phone's name), so a change can be
+  taken back. The copies hold what the file holds, the notification token included.
+- **How a window or the phone looks** (theme, text size, the tab it opens on): kept in that
+  window or on that phone, not in the settings file.
 - **The service's address file** (`daemon.json`): the local port and a key that changes on
   every start. Any program running as you can read it; see the note below.
 

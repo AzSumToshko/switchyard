@@ -262,6 +262,20 @@ What Switchyard does, with the file to start reading in for each.
   ten-minute, single-use code from Settings and then recognised by a cookie; the address
   itself holds nothing secret. Optional ntfy push notifications, with an access token for
   servers that require one, for a phone without the app.
+- **Settings** (`ui/src/desktop/settings/`, `src/settings.ts`): one list describes every plain
+  setting (name, text, range, default, whether a phone may change it), and both the desktop's
+  newer sections and the phone's screen are drawn from it. An overview, search over all sections
+  (Ctrl+F), what differs from a new installation, Review before saving, a history of the last 30
+  changes with a way back (`src/settings-history.ts`), and a file to take along. Unsaved changes
+  outlive a look at another page, and are put over what was changed elsewhere meanwhile.
+- **Notification rules** (`[notifications]`, `src/notify-rules.ts`): for each kind of news the
+  computer, the phone, both or neither; quiet hours that permission requests may pass; how full a
+  limit is when it is told and its bar changes colour; hiding what a notification is about.
+- **Settings on the phone** (`ui/src/phone/Settings.tsx`, `GET`/`POST /api/settings`): the gear
+  beside the title. The phone's own display (theme, text size, rows, clock, first tab, how often
+  it refreshes; `ui/src/phone/prefs.ts`) and the computer's settings in nine groups, with search and what was
+  changed. What gives agents more freedom can only be taken back there, never granted
+  ([security-audit.md](security-audit.md), S1). `remote.settings` turns changes from phones off.
 - **Versions** (`src/toolchain.ts`, `ui/src/desktop/pages/VersionsPage.tsx`): every agent's command-line tool
   and ACP adapter, where each is installed and how (npm, native installer, Zed, Switchyard),
   the version in use, the newest release (npm registry, cached for an hour) and its release

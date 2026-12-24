@@ -8,6 +8,7 @@ import { NewView } from "./NewTask";
 import { NowView } from "./Now";
 import { Overlays, pullNote } from "./overlays";
 import { Glyph, ICONS } from "./parts";
+import { SettingsSheet, SettingsButton } from "./Settings";
 import { CommitSheet, FoldersSheet, LiveSheet, PlanFormSheet, PlanSheet, SchedFormSheet, ScreenSheet, SessionSheet } from "./sheets";
 import { go, load, loadMapDigest, redraw, seenKind, TITLES, ui, type Tab, type Ui } from "./state";
 import { ReportSheet, TaskSheet } from "./TaskSheet";
@@ -48,6 +49,7 @@ function OpenSheet({ s }: { s: Ui }) {
     case "agent": return <AgentSheet key={key} s={s} id={open.id} />;
     case "diff": return <ChangesSheet key={key} open={{ kind: "changes", id: open.id, title: open.title, file: null }} />;
     // end of seeing and deciding
+    case "settings": return <SettingsSheet key={key} s={s} id={open.id} />;
     case "screen": return <ScreenSheet key={key} open={open} />;
     case "folders": return <FoldersSheet key={key} open={open} />;
     default: return <TaskSheet key={key} s={s} open={open} />;
@@ -105,7 +107,7 @@ export function App() {
     + (state.questions ?? []).length + state.tasks.filter((t) => t.pending && !t.planId).length : 0;
   return (
     <>
-      <header><h1 id="title">{TITLES[tab]}</h1><span className={s.pill.off ? "pill off" : "pill"} id="status">{s.pill.text}</span></header>
+      <header><h1 id="title">{TITLES[tab]}</h1><span className={s.pill.off ? "pill off" : "pill"} id="status">{s.pill.text}</span>{state ? <SettingsButton /> : null}</header>
       <main id="main" ref={main}>
         {state ? <Kept still={Boolean(s.open)}>
           {s.offline ? <div className="card attn" role="alert"><div className="t">Can't reach your computer</div><div className="m">What is shown may be out of date. Check that Tailscale is on and the computer is awake.</div><div className="btns"><button className="b" onClick={() => void load()}>Try again</button></div></div> : null}

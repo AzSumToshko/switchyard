@@ -1,11 +1,12 @@
 // Words and numbers as the phone page writes them: how long ago, how long left, what a task or
 // an agent is doing. The phone has its own wording ("5 min ago"), apart from the desktop's.
+import { formatTime } from "../lib/format";
 import type { LiveAgent, PhoneState, PhoneTask, Wait } from "./api";
 
 export const ago = (time: number): string => { const s = Math.max(0, Math.round((Date.now() - time) / 1000)); return s < 60 ? "just now" : s < 3600 ? Math.round(s / 60) + " min ago" : s < 86400 ? Math.round(s / 3600) + " h ago" : Math.round(s / 86400) + " d ago"; };
 export const span = (ms: number): string => { const m = Math.max(0, Math.round(ms / 60000)); return m < 60 ? m + " min" : m < 1440 ? Math.floor(m / 60) + " h " + (m % 60) + " min" : Math.round(m / 1440) + " days"; };
 export const tokens = (n: number | undefined | null): string => (!n ? "" : n >= 1e6 ? (n / 1e6).toFixed(1) + "M tokens" : n >= 1000 ? Math.round(n / 1000) + "k tokens" : n + " tokens");
-export const clock = (time: number): string => new Date(time).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+export const clock = (time: number): string => formatTime(time);
 export const lasted = (ms: number): string => (ms < 60000 ? Math.max(1, Math.round(ms / 1000)) + " s" : span(ms));
 /** "3 files", "1 file". */
 export const count = (n: number, one: string, many = one + "s"): string => n + (n === 1 ? " " + one : " " + many);

@@ -73,6 +73,25 @@ toolchain that is all Bun, and a security pass over everything.
 - The routes behind it (`/ide/*`) are for the desktop app only and reach only the folders you
   opened. The phone has no editor yet.
 
+### Settings
+- **A much larger Settings page**: an overview, search over everything (Ctrl+F), and new sections
+  for notifications, new tasks, reports, limits and safety, appearance, shortcuts, data and
+  storage, privacy, backup and history, and advanced settings.
+- **Notifications by topic**: for each kind of news the computer, the phone, both or neither;
+  quiet hours; when a limit warns; and hiding what a notification is about.
+- **What a new task starts with**, how often a task is continued after a limit, how much of a
+  limit is left for your own sessions, and what reports hold and how many are kept.
+- **Appearance**: size, row height, accent colour, motion, clock, the first page and what the
+  sidebar lists. More settings for the editor and the terminal.
+- **History**: the last 30 changes with who made them, each with a way back. Settings can be saved to a
+  file and read in again, without keys.
+- Changes you have not saved are still there after you look at another page, and saving keeps
+  what was changed elsewhere meanwhile.
+- **Settings on the phone** (the gear): theme, text size, first tab and refresh for the phone, and
+  the computer's settings with search. What gives agents more freedom can be taken back from a
+  phone, but only granted at the computer. "Change settings from the phone" (Settings, Phone)
+  turns it off.
+
 ### Interface
 - A design pass over every page, after an outside audit. Comments, line numbers and small grey
   text are lifted to a contrast that can be read in every theme, the keyboard's focus ring is

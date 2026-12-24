@@ -114,6 +114,9 @@ cookie; only a hash of it is stored. The page (`ui/src/phone`, built into the si
 into the daemon, so it always matches the daemon's version. It is sent with a content policy
 that names its own script and style by their hashes, so nothing else can run in it.
 
+Its Settings screen is drawn from the list the daemon sends (`GET /api/settings`), so a setting
+added to `src/settings.ts` appears on the phone and in the desktop's search without further work.
+
 The Android app in `mobile/` is a plain Activity with a WebView, no libraries. It asks for
 the computer's address on first start (or takes it from a `switchyard://connect` link on the
 pairing page) and shows the page. It holds one permission, internet access. In particular it
@@ -354,7 +357,8 @@ Restart the daemon after editing the config: `switchyard shutdown`.
   page content is sent anywhere but back to the agent that asked.
 - The phone page is served on the Tailscale address only, so it is reachable from your own
   devices and no others. A paired phone can do what the desktop app can, in any project the
-  computer knows; the folder list is a convenience, not a boundary. A picture of the screen is
+  computer knows; the folder list is a convenience, not a boundary. Of the settings it changes only
+  those `src/settings.ts` lists for it, and what gives agents more freedom it can take back, not grant. A picture of the screen is
   given only while that is switched on, and a forgotten phone is disconnected at once. Pairing codes are single-use, expire after ten minutes and are
   withdrawn after five wrong guesses.
 - The wake relay (`tools/wake-relay`) listens only on its machine's Tailscale address, and the

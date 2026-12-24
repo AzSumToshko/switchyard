@@ -9,7 +9,7 @@ import { openComputer, StopEverything } from "./Computer";
 import { HistoryView } from "./History";
 import { PlanCard } from "./Now";
 import { join } from "./parts";
-import { act, appCode, ask, flipExpanded, isoDay, loadDigest, openForm, openTask, redraw, setMoreTab, setOpen, shell, toast, type MoreTab, type Ui } from "./state";
+import { act, appCode, ask, flipExpanded, isoDay, loadDigest, openForm, openSettings, openTask, redraw, setMoreTab, setOpen, shell, toast, type MoreTab, type Ui } from "./state";
 import { ago, count, span, tokens } from "./words";
 
 /** The day in one line, against the day before it. */
@@ -104,10 +104,10 @@ async function sleepComputer(force: boolean, after: string): Promise<void> {
 // Notifications and widgets are the app's own: it keeps a connection to the computer open, shows
 // what it hears as notifications with buttons, and keeps the home screen widgets current.
 interface PhoneInfo { notifications?: boolean; live?: boolean; connected?: boolean; battery?: boolean; widgets?: number; canPin?: boolean }
-function phoneInfo(): PhoneInfo | null {
+export function phoneInfo(): PhoneInfo | null {
   try { return shell && shell.phone ? (JSON.parse(shell.phone()) as PhoneInfo) : null; } catch { return null; }
 }
-function PhoneView() {
+export function PhoneView() {
   const info = phoneInfo();
   if (!info || !shell) return null;
   const app = shell;
@@ -119,7 +119,7 @@ function PhoneView() {
   // The app's own settings change outside the page, so it is drawn again a moment after one was touched.
   const again = (run: () => void) => () => { run(); setTimeout(redraw, 600); };
   return (
-    <><h2>This phone</h2>
+    <>
       {row("Notifications", info.notifications ? "On. Approvals, finished work and alerts arrive here, with buttons to answer them." : "Off, so nothing from Switchyard can reach this phone.", info.notifications,
         info.notifications ? null : <button className="b go" onClick={again(() => app.allowNotifications())}>Turn on</button>)}
       {row("Live connection", !info.live ? "Off. Widgets refresh every 15 minutes and notifications go through ntfy, if it is set up." : info.connected ? "Connected. Notifications arrive at once and widgets follow along." : "Looking for your computer. Check that Tailscale is on.", info.live && info.connected,
@@ -133,21 +133,22 @@ function PhoneView() {
   );
 }
 
+/** Ends this phone's pairing, once asked. */
+export const removePhone = (): void => ask("Remove this phone? It has to be paired again from the computer before it can open Switchyard.", "Remove this phone", async () => {
+  try { await api("POST", "/unpair"); } catch (err) { return toast(message(err)); }
+  location.replace("/pair");
+});
+
 export function MoreView({ s }: { s: Ui }) {
   const state = s.state!;
   const moreTab = s.moreTab;
   const needs = state.plans.filter((p) => p.state === "ready" || p.state === "blocked").length;
   const tabs: [MoreTab, string][] = [["day", "Day"], ["plans", needs ? "Plans (" + needs + ")" : "Plans"], ["schedules", "Schedules"], ["history", "History"]];
   const working = state.tasks.filter((t) => t.active).length;
-  const unpair = async () => {
-    try { await api("POST", "/unpair"); } catch (err) { return toast(message(err)); }
-    location.replace("/pair");
-  };
   return (
     <>
       <div className="chips seg" role="tablist" aria-label="More">{tabs.map(([id, label]) => <button key={id} className={"chip" + (moreTab === id ? " on" : "")} role="tab" aria-selected={moreTab === id} onClick={() => setMoreTab(id)}>{label}</button>)}</div>
       {moreTab === "day" ? <DayView s={s} /> : moreTab === "plans" ? <PlansView s={s} /> : moreTab === "schedules" ? <SchedulesView s={s} /> : <HistoryView s={s} />}
-      {moreTab === "day" ? <PhoneView /> : null}
       {moreTab === "day" || moreTab === "plans" ? <>
         <h2>Look around</h2>
         <div className="btns" style={{ marginTop: 0 }}><button className="b" onClick={openComputer}>The computer</button><button className="b" onClick={() => setOpen({ kind: "coord", id: "all" })}>Who works on what</button></div>
@@ -155,8 +156,8 @@ export function MoreView({ s }: { s: Ui }) {
         <StopEverything s={s} />
         <div className="btns"><button className="b no" disabled={!working} onClick={() => ask("End every running and queued task? They cannot go on by themselves afterwards.", "End all tasks", () => act("POST", "/stop-all", {}, "Ending all tasks"))}>{working ? "End all " + count(working, "task") : "No tasks to end"}</button></div>
         <SleepControl />
-        <div className="btns"><button className="b" onClick={() => ask("Remove this phone? It has to be paired again from the computer before it can open Switchyard.", "Remove this phone", unpair)}>Remove this phone</button></div>
-        <div className="m" style={{ margin: "16px 4px" }}>Settings and cleanup are on the computer.</div>
+        <div className="btns"><button className="b" onClick={() => openSettings()}>Settings</button></div>
+        <div className="m" style={{ margin: "16px 4px" }}>Cleaning up is done on the computer.</div>
       </> : null}
     </>
   );
