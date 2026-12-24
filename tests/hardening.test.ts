@@ -338,4 +338,16 @@ describe("only one daemon at a time", () => {
     writeFileSync(lock, "not json");
     expect(await acquireLock(lock)).toBe(true);
   });
+
+  test("of many daemons started at once over a stale lock, exactly one takes it", async () => {
+    // What happened on a busy machine: the app started dozens at once, and each slower one removed
+    // the lock the first had just taken, so that 25 daemons ran side by side.
+    const lock = join(mkdtempSync(join(tmpdir(), "switchyard-lock-")), "daemon.lock");
+    writeFileSync(lock, JSON.stringify({ pid: 999_999, at: Date.now() - 120_000 }));
+    const script = `const { acquireLock } = await import(${JSON.stringify(join(import.meta.dir, "../src/daemon.ts"))}); const mine = await acquireLock(${JSON.stringify(lock)}, 0); console.log(mine ? "won" : "lost"); await Bun.sleep(3000);`;
+    const runs = Array.from({ length: 8 }, () => Bun.spawn([process.execPath, "-e", script], { stdout: "pipe", stderr: "ignore", env: { ...process.env } }));
+    const said = await Promise.all(runs.map(async (run) => (await new Response(run.stdout).text()).trim()));
+    expect(said.filter((word) => word === "won")).toHaveLength(1);
+    expect(said.filter((word) => word === "lost")).toHaveLength(7);
+  });
 });

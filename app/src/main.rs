@@ -62,7 +62,8 @@ fn read_info() -> Option<DaemonInfo> {
 /// The daemon's answer to a health check, if the one described by `info` is the one answering.
 fn health(info: &DaemonInfo) -> Option<Value> {
     ureq::get(&format!("http://127.0.0.1:{}/health", info.port))
-        .timeout(Duration::from_millis(1500))
+        // A daemon running many agents can take a moment; it is not dead for that.
+        .timeout(Duration::from_millis(3000))
         .call()
         .ok()
         .and_then(|r| r.into_json::<Value>().ok())
@@ -155,28 +156,49 @@ fn prove(mut info: DaemonInfo) -> DaemonInfo {
 }
 
 /// Returns a reachable daemon, starting one when none is running.
+/// Held while the daemon is looked for or started, so that windows asking at the same moment start
+/// at most one: each used to start its own, and on a busy machine that made dozens.
+static STARTING: Mutex<()> = Mutex::new(());
+
+/// Whether something accepts connections on the daemon's port: a daemon that is busy and slow to
+/// answer its health check still does, and must not be taken for dead.
+fn listening(info: &DaemonInfo) -> bool {
+    let address = std::net::SocketAddr::from(([127, 0, 0, 1], info.port));
+    std::net::TcpStream::connect_timeout(&address, Duration::from_millis(500)).is_ok()
+}
+
 fn ensure_daemon(state: &AppState) -> Result<DaemonInfo, String> {
     if let Some(info) = state.daemon.lock().unwrap().clone() {
         if healthy(&info) {
             return Ok(info);
         }
     }
+    let _one_at_a_time = STARTING.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    // Another window may have found or started it while this one waited.
+    if let Some(info) = state.daemon.lock().unwrap().clone() {
+        if healthy(&info) {
+            return Ok(info);
+        }
+    }
     let mut spawned = false;
-    for _ in 0..60 {
-        if let Some(info) = read_info() {
-            if healthy(&info) && !retire_other_version(&info) {
-                let info = prove(info);
+    let deadline = std::time::Instant::now() + Duration::from_secs(45);
+    while std::time::Instant::now() < deadline {
+        let info = read_info();
+        if let Some(info) = &info {
+            if healthy(info) && !retire_other_version(info) {
+                let info = prove(info.clone());
                 *state.daemon.lock().unwrap() = Some(info.clone());
                 return Ok(info);
             }
         }
-        if !spawned {
+        // Started only when nothing is there at all: a daemon that is merely slow keeps its place.
+        if !spawned && !info.as_ref().is_some_and(listening) {
             spawn_daemon()?;
             spawned = true;
         }
         std::thread::sleep(Duration::from_millis(250));
     }
-    Err("The Switchyard daemon did not start. See ~/.switchyard/daemon.log".into())
+    Err("The Switchyard daemon did not answer. See ~/.switchyard/daemon.log".into())
 }
 
 fn request(info: &DaemonInfo, method: &str, path: &str, body: &Option<Value>) -> Result<Value, ureq::Error> {

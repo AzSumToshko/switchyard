@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.17.2
+
+- **Only one Switchyard service runs.** On a busy computer the app could take a slow service for
+  a stopped one and start another, many times over; several of them then each believed they were
+  the only one. Twenty of them, about 800 MB each, could fill the computer's memory until other
+  programs failed to start ("0xc000012d"). The app now starts the service only when nothing is
+  listening at all, one start at a time, and waits longer for a busy one; a service that is not
+  the one in charge always stops itself.
+
 ## 0.17.1
 
 Fixes from a review of 0.17.0, most of them about what an agent or a phone may decide.

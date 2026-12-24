@@ -67,7 +67,7 @@ const MAX_WAIT_MS = 15 * 60_000;
 const MAX_LOG_BYTES = 2 * 1024 * 1024;
 const MAX_BODY_BYTES = 2 * 1024 * 1024;
 const FINISHED_STATES = new Set(["done", "failed", "cancelled", "interrupted"]);
-export const VERSION = "0.17.1";
+export const VERSION = "0.17.2";
 
 /** Keeps one previous log and starts a fresh one, so the log cannot grow without bound. */
 function rotateLog(): void {
@@ -133,10 +133,17 @@ export async function acquireLock(path = LOCK_PATH, patienceMs = 24_000): Promis
       return true;
     } catch {
       let holder: { pid?: number; at?: number } = {};
+      let seen: string | undefined;
       try {
-        holder = JSON.parse(readFileSync(path, "utf8"));
+        seen = readFileSync(path, "utf8");
+        holder = JSON.parse(seen);
       } catch {
-        // unreadable or just removed: treat as stale
+        // A lock another daemon has just created is empty until it writes its number: not stale.
+        try {
+          if (seen === "" && Date.now() - statSync(path).mtimeMs < 5000) return false;
+        } catch {
+          // just removed: try again
+        }
       }
       const pid = Number(holder.pid);
       if (pid && pid !== process.pid && processAlive(pid)) {
@@ -156,7 +163,15 @@ export async function acquireLock(path = LOCK_PATH, patienceMs = 24_000): Promis
           await Bun.sleep(500);
         }
       }
-      rmSync(path, { force: true });
+      // Removed only if it still says what was judged stale: several daemons started together all
+      // judge the same dead lock, and the slower ones used to remove the one the first had just
+      // taken, so that each believed it was the only one (25 ran side by side).
+      try {
+        if (seen !== undefined && readFileSync(path, "utf8") !== seen) return false;
+        rmSync(path, { force: true });
+      } catch {
+        // already gone: try again
+      }
     }
   }
   return false;
@@ -177,7 +192,15 @@ export function runDaemon(): void {
       console.error(`[${new Date().toISOString()}] another Switchyard daemon is already running; this one steps aside`);
       process.exit(1);
     }
-    serve();
+    try {
+      serve();
+    } catch (err) {
+      // Half started is worse than not started: a daemon without its lock watch would run beside
+      // the next one for good.
+      console.error(`[${new Date().toISOString()}] the daemon could not start:`, err);
+      releaseLock();
+      process.exit(1);
+    }
   });
 }
 
@@ -1528,7 +1551,18 @@ function serve(): void {
     }
   }
 
-  const announce = () => writeJson(DAEMON_INFO_PATH, { port: server.port, token, pid: process.pid, version: VERSION }, { mode: 0o600 });
+  // Windows refuses to replace a file another process is replacing at that moment (EPERM): try
+  // again briefly rather than fail, since a daemon that cannot say where it is serves nobody.
+  const announce = () => {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return writeJson(DAEMON_INFO_PATH, { port: server.port, token, pid: process.pid, version: VERSION }, { mode: 0o600 });
+      } catch (err) {
+        if (attempt >= 20) throw err;
+        Bun.sleepSync(50);
+      }
+    }
+  };
   hub.scopeToken = (taskId) => ({ port: Number(server.port), token: scopeToken(taskId) });
   announce();
   // Only now is this the one daemon: a second instance must not query the vendors before stepping aside.
