@@ -16,7 +16,7 @@ import { GitPanel } from "./GitPanel";
 import { OutlinePanel, ProblemsPanel, StatusBar } from "./panels";
 import { openPicker } from "./Picker";
 import { SearchPanel } from "./SearchPanel";
-import { code, useCode, type SidePanel } from "./state";
+import { code, codeFont, useCode, type SidePanel } from "./state";
 import { TerminalPanel } from "./TerminalPanel";
 import { TrustBar } from "./TrustBar";
 import { loadUserFiles } from "./userfiles";
@@ -101,7 +101,16 @@ export function CodePage() {
   }, []);
 
 
-  useEffect(() => { root.current?.style.setProperty("--code-font-size", `${fontSize}px`); }, [fontSize]);
+  const [font, lineHeight, ligatures] = useCode((s) => [codeFont(s.settings), s.settings.lineHeight, s.settings.ligatures]) as [string, number, boolean];
+  useEffect(() => {
+    const style = root.current?.style;
+    style?.setProperty("--code-font-size", `${fontSize}px`);
+    style?.setProperty("--code-font", font);
+    style?.setProperty("--code-line-height", String(lineHeight));
+    style?.setProperty("--code-ligatures", ligatures ? "normal" : "none");
+    // The editors measure their lines again.
+    applyEditorSettings();
+  }, [fontSize, font, lineHeight, ligatures]);
 
   // Zed's keys, wherever on the page the focus is; not while a dialog or a menu is open over it.
   useEffect(() => {

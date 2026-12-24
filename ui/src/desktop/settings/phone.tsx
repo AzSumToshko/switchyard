@@ -7,6 +7,7 @@ import { attempt, confirmAction, copyText, openDialog } from "../../components/o
 import { bridge } from "../../lib/bridge";
 import { formatAgo, formatSpan } from "../../lib/format";
 import { useNow } from "../../lib/store";
+import { SettingRow } from "./controls";
 import { useSettings } from "./draft";
 import { Section } from "./fields";
 import { WakeRows } from "./power";
@@ -95,7 +96,7 @@ export function PhoneSection() {
   const pairedText = remote.paired ? `${remote.paired} ${remote.paired === 1 ? "phone is" : "phones are"} paired.` : "No phone is paired yet.";
   return (
     <Section id="phone" title="Phone" grow={false} text="Run your agents from the phone."
-      more={["The page is served on this computer's Tailscale address only, to phones you pair.", "A paired phone can start, steer, pause, resume, stop and kill tasks, answer permission requests, read the whole conversation, see the changes and pictures, commit, and carry on conversations started elsewhere.", "It works in projects this computer knows and in the folders you open to it below. It cannot change settings."]}>
+      more={["The page is served on this computer's Tailscale address only, to phones you pair.", "A paired phone can start, steer, pause, resume, stop and kill tasks, answer permission requests, read the whole conversation, see the changes and pictures, commit, and carry on conversations started elsewhere.", "It works in projects this computer knows and in the folders you open to it below.", "It can also change settings, unless you turn that off below. What gives agents more freedom, or lets more leave this computer, can only be turned down there and never up."]}>
       <div className="table-box">
         <div className="set-row"><div className="text"><h2>Phone page</h2>
           <p>{!remote.tailscale ? "Tailscale is not connected on this computer." : saved.remote.enabled ? (remote.url ? `On at ${remote.url}. ${pairedText}` : remote.reason ?? "Save to turn it on.") : "Off."}</p>
@@ -110,19 +111,19 @@ export function PhoneSection() {
           <p>The address of an ntfy topic, on your own server or on ntfy.sh. Switchyard posts there when a task finishes, fails or needs approval. Task titles are part of the message, so use a server that asks for a token, or a topic only you know.</p>
           <div className="row set-inline margin-top-8px">
             <label className="field"><span className="label">Topic address</span>
-              <input defaultValue={saved.notify_url ?? ""} placeholder="https://ntfy.example.com/my-topic" spellCheck={false} onChange={(event) => { const value = event.target.value.trim(); edit((d) => { d.config.notify_url = value; }); }} /></label>
+              <input value={config.notify_url ?? ""} placeholder="https://ntfy.example.com/my-topic" spellCheck={false} onChange={(event) => { const value = event.target.value.trim(); edit((d) => { d.config.notify_url = value; }); }} /></label>
             <label className="field short"><span className="label">Access token (optional)</span>
-              <input type="password" defaultValue={saved.notify_token ?? ""} autoComplete="off" spellCheck={false} onChange={(event) => { const value = event.target.value.trim(); edit((d) => { d.config.notify_token = value; }); }} /></label>
+              <input type="password" value={config.notify_token ?? ""} autoComplete="off" spellCheck={false} onChange={(event) => { const value = event.target.value.trim(); edit((d) => { d.config.notify_token = value; }); }} /></label>
             <button className="small" disabled={!saved.notify_url} title="Save first, then send a test" onClick={() => void attempt(() => bridge.post("/notify-test"), "Test sent")}>Send test</button>
           </div></div></div>
         <div className="set-row"><div className="text"><h2>See the screen from the phone</h2>
           <p>Lets a paired phone take a picture of this computer's screens when you ask, and lets tasks photograph the screen when they finish. Nothing is recorded; a picture is taken only on request. Anyone holding a paired phone can see what is on the screen, so leave this off if others use this computer.</p></div>
           <Toggle checked={config.remote.screen === true} onChange={(value) => edit((d) => { d.config.remote.screen = value; })} label="See the screen from the phone" /></div>
+        <SettingRow k="remote.settings" />
         <div className="set-row"><div className="text"><h2>Folders open to the phone</h2>
           <p>Besides the projects Switchyard already knows, a phone may start tasks in these folders and the folders inside them. Nothing outside them can be chosen.</p>
           <RootList /></div></div>
-        <label className="set-row"><div className="text"><h2>Keep a phone paired for (days)</h2><p>A phone that has not opened the page for this long has to be paired again.</p></div>
-          <input type="number" min={1} max={365} defaultValue={saved.remote.device_days ?? 30} onChange={(event) => { const value = Math.min(365, Math.max(1, Number(event.target.value) || 30)); edit((d) => { d.config.remote.device_days = value; }); }} /></label>
+        <SettingRow k="remote.device_days" text="A phone that has not opened the page for this long has to be paired again." />
         {/* Sleep and wake, and the wake relay (power.tsx). Saved on their own, not with Save changes. */}
         <WakeRows />
         {remote.paired ? <DeviceList /> : null}

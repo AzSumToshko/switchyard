@@ -1211,7 +1211,7 @@ export class Remote {
       const reviewer = typeof body.reviewer === "string" && body.reviewer ? body.reviewer : undefined;
       const task = this.hub.create({
         ...base, agent, options: Object.keys(options).length ? options : undefined, isolate: body.isolate === true || undefined,
-        pipeline: reviewer ? { reviewer, maxRounds: Math.min(Math.max(Number(body.rounds) || 2, 1), 3) } : undefined,
+        pipeline: reviewer ? { reviewer, maxRounds: Math.min(Math.max(Number(body.rounds) || 2, 1), 5) } : undefined,
       });
       return { id: task.id, status: task.status };
     }

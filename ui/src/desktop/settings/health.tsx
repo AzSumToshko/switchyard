@@ -28,7 +28,7 @@ function HealthRows({ doctor }: { doctor: Doctor }) {
       {doctor.processGuard ? <HealthRow ok={true} title="Agent processes" text={doctor.processGuard} /> : null}
       {/* Sleep and wake (power.tsx): fills itself in, since Windows takes a few seconds to say. */}
       <WakeHealthRow />
-      {doctor.readUsage === false ? <HealthRow ok={null} title="Usage limits" text={"Not read. Turn on \"Read usage limits\" under Behaviour to see them."} />
+      {doctor.readUsage === false ? <HealthRow ok={null} title="Usage limits" text={"Not read. Turn on \"Read usage limits\" under Limits and safety to see them."} />
         : doctor.usage.map((u) => { const [ok, text] = SIGN_IN[u.status] ?? [null, u.status]; return <HealthRow key={u.provider} ok={ok} title={`${agentName(u.provider)} sign-in`} text={text ?? u.note ?? "Could not read the limits."} />; })}
     </>
   );

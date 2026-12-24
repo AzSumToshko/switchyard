@@ -5,7 +5,7 @@ import { EditorState, type Text } from "@codemirror/state";
 import { indentUnit } from "@codemirror/language";
 import { EditorView, type ViewUpdate } from "@codemirror/view";
 import { ide, pathKey, pathToUri, type FileContent } from "./api";
-import { darkSlot, editorExtensions, indentFor, indentSlot, languageData, languageSlot, readOnlySlot, serverSlot, wrapSlot } from "./editing";
+import { darkSlot, editorExtensions, indentFor, indentSlot, languageData, languageSlot, readOnlySlot, serverSlot, tasteEffects, wrapSlot } from "./editing";
 import { blameAgain, blameHost, blameOpener, inlineBlame, inlineBlameSlot } from "./blame";
 import { guideSlot, indentGuides } from "./guides";
 import { hunkHost, setOriginal } from "./hunks";
@@ -91,7 +91,7 @@ function onUpdate(buffer: Buffer, update: ViewUpdate): void {
 }
 
 /** The parts of an editor that a setting puts in or takes out: sticky scroll, indent guides, the minimap. */
-const surfaceEffects = (settings: CodeSettings) => [stickySlot.reconfigure(stickyScroll(settings.stickyScroll)), guideSlot.reconfigure(indentGuides(settings.indentGuides)), minimapSlot.reconfigure(minimap(settings.minimap))];
+const surfaceEffects = (settings: CodeSettings) => [stickySlot.reconfigure(stickyScroll(settings.stickyScroll)), guideSlot.reconfigure(indentGuides(settings.indentGuides)), minimapSlot.reconfigure(minimap(settings.minimap)), ...tasteEffects(settings)];
 
 function makeView(buffer: Buffer, text: string): EditorView {
   const settings = code.get().settings;
@@ -111,7 +111,7 @@ function makeView(buffer: Buffer, text: string): EditorView {
   const view = new EditorView({ state });
   view.dispatch({
     effects: [
-      indentSlot.reconfigure(indentFor(state.doc, buffer.language?.config)),
+      indentSlot.reconfigure(indentFor(state.doc, buffer.language?.config, settings.tabSize)),
       languageSlot.reconfigure(languageData(buffer.language?.config)),
       wrapSlot.reconfigure(settings.wrap ? EditorView.lineWrapping : []),
       darkSlot.reconfigure(EditorView.darkTheme.of(isDark())),
@@ -326,9 +326,9 @@ export const otherEditors = new Set<EditorView>();
 export function applyEditorSettings(): void {
   const settings = code.get().settings;
   const dark = isDark();
-  for (const view of otherEditors) view.dispatch({ effects: [wrapSlot.reconfigure(settings.wrap ? EditorView.lineWrapping : []), darkSlot.reconfigure(EditorView.darkTheme.of(dark))] });
+  for (const view of otherEditors) view.dispatch({ effects: [wrapSlot.reconfigure(settings.wrap ? EditorView.lineWrapping : []), darkSlot.reconfigure(EditorView.darkTheme.of(dark)), ...tasteEffects(settings)] });
   for (const buffer of buffers.values()) {
-    buffer.view?.dispatch({ effects: [wrapSlot.reconfigure(settings.wrap ? EditorView.lineWrapping : []), darkSlot.reconfigure(EditorView.darkTheme.of(dark)), inlineBlameSlot.reconfigure(inlineBlame(settings.inlineBlame)), inlayHintSlot.reconfigure(inlayHints(settings.inlayHints)), ...surfaceEffects(settings)] });
+    buffer.view?.dispatch({ effects: [indentSlot.reconfigure(indentFor(buffer.view.state.doc, buffer.language?.config, settings.tabSize)), wrapSlot.reconfigure(settings.wrap ? EditorView.lineWrapping : []), darkSlot.reconfigure(EditorView.darkTheme.of(dark)), inlineBlameSlot.reconfigure(inlineBlame(settings.inlineBlame)), inlayHintSlot.reconfigure(inlayHints(settings.inlayHints)), ...surfaceEffects(settings)] });
   }
 }
 

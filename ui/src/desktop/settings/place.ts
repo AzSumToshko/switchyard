@@ -11,7 +11,7 @@ export interface SettingsPlace {
   target: string | null;
 }
 
-export const settingsPlace = createStore<SettingsPlace>({ section: "agents", target: null });
+export const settingsPlace = createStore<SettingsPlace>({ section: "overview", target: null });
 
 /** Opens Settings at a section, scrolled to the element with the id `target` when one is named and is there. Without a section, where it was left. */
 export function openSettings(section?: string, target?: string): void {

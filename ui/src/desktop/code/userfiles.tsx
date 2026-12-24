@@ -19,7 +19,7 @@ import { createStore, useStore } from "../../lib/store";
 import { ide } from "./api";
 import { otherEditors } from "./buffers";
 import { applyKeymap, checkKeymap, COMMANDS, keysFor, useKeymapVersion } from "./commands";
-import { darkSlot, editorExtensions, indentFor, indentSlot, languageData, languageSlot, wrapSlot } from "./editing";
+import { darkSlot, editorExtensions, indentFor, indentSlot, languageData, languageSlot, tasteEffects, wrapSlot } from "./editing";
 import { highlighting } from "./highlight";
 import { languageByName } from "./languages";
 import { setSnippets } from "./snippets";
@@ -120,7 +120,7 @@ function makeView(name: UserFileName, text: string): EditorView {
       ],
     }),
   });
-  view.dispatch({ effects: [indentSlot.reconfigure(indentFor(view.state.doc, language?.config)), languageSlot.reconfigure(languageData(language?.config)), wrapSlot.reconfigure(code.get().settings.wrap ? EditorView.lineWrapping : []), darkSlot.reconfigure(EditorView.darkTheme.of(isDark()))] });
+  view.dispatch({ effects: [...tasteEffects(code.get().settings), indentSlot.reconfigure(indentFor(view.state.doc, language?.config, code.get().settings.tabSize)), languageSlot.reconfigure(languageData(language?.config)), wrapSlot.reconfigure(code.get().settings.wrap ? EditorView.lineWrapping : []), darkSlot.reconfigure(EditorView.darkTheme.of(isDark()))] });
   // The colours arrive a moment after the text, as in a file's editor.
   if (language) void loadLanguage(language).then((loaded) => { if (loaded && open.get(name)?.view === view) view.dispatch({ effects: languageSlot.reconfigure([languageData(language.config), highlighting(loaded)]) }); }).catch(() => {});
   return view;

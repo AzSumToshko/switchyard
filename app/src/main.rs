@@ -588,6 +588,12 @@ fn gauge_get() -> bool {
     gauge_enabled()
 }
 
+/// Draws the window that asked larger or smaller, as a browser's zoom does (Settings, Appearance).
+#[tauri::command]
+async fn window_zoom(window: tauri::WebviewWindow, percent: u32) -> Result<(), String> {
+    window.set_zoom(f64::from(percent.clamp(50, 200)) / 100.0).map_err(|err| err.to_string())
+}
+
 /// Async so that it runs off the main thread and only queues the window work (see open_main).
 #[tauri::command]
 async fn gauge_set(app: AppHandle, visible: bool) -> bool {
@@ -1010,7 +1016,7 @@ fn main() {
         .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, Some(vec!["--silent"])))
         .manage(AppState::default())
         .manage(terminal::Terminals::default())
-        .invoke_handler(tauri::generate_handler![api, open_main, hide_popup, autostart_get, autostart_set, open_folder, open_link, update_check, update_install, gauge_get, gauge_set, gauge_resize, open_in_editor,
+        .invoke_handler(tauri::generate_handler![api, open_main, window_zoom, hide_popup, autostart_get, autostart_set, open_folder, open_link, update_check, update_install, gauge_get, gauge_set, gauge_resize, open_in_editor,
             jarvis_window::jarvis_window_get, jarvis_window::jarvis_window_set, jarvis_window::jarvis_window_areas,
             terminal::terminal_resume, terminal::terminal_shell, terminal::terminal_dock, terminal::terminal_write, terminal::terminal_resize, terminal::terminal_close,
             terminal::terminal_list, terminal::terminal_snapshot, terminal::terminal_tools, terminal::terminal_window_close, terminal::terminal_external])

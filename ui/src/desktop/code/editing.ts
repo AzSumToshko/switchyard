@@ -6,8 +6,9 @@ import { defaultKeymap, history, historyKeymap, indentLess, indentMore } from "@
 import { bracketMatching, codeFolding, foldGutter, foldKeymap, foldService, getIndentUnit, indentService, indentString, indentUnit } from "@codemirror/language";
 import { lintGutter, lintKeymap } from "@codemirror/lint";
 import { highlightSelectionMatches, search, searchKeymap } from "@codemirror/search";
+import type { CodeSettings } from "./state";
 import { Compartment, EditorState, type Extension, type Text } from "@codemirror/state";
-import { EditorView, crosshairCursor, drawSelection, dropCursor, highlightActiveLine, highlightActiveLineGutter, highlightSpecialChars, keymap, lineNumbers, rectangularSelection, type Command, type ViewUpdate } from "@codemirror/view";
+import { EditorView, crosshairCursor, drawSelection, dropCursor, highlightActiveLine, highlightActiveLineGutter, highlightSpecialChars, highlightWhitespace, keymap, lineNumbers, rectangularSelection, type Command, type ViewUpdate } from "@codemirror/view";
 import type { LanguageConfig } from "../../../zed/types";
 import { blameExtensions } from "./blame";
 import { conflictExtensions } from "./conflicts";
@@ -26,6 +27,8 @@ export const indentSlot = new Compartment();
 export const wrapSlot = new Compartment();
 export const darkSlot = new Compartment();
 export const readOnlySlot = new Compartment();
+const numberSlot = new Compartment();
+const tasteSlot = new Compartment();
 
 const OPENERS: Record<string, string> = { "(": ")", "[": "]", "{": "}" };
 const CLOSERS = new Set(Object.values(OPENERS));
@@ -124,10 +127,10 @@ export function detectIndent(doc: Text): { tabs: boolean; size: number } | null 
 // Zed's settings give these languages two spaces unless a file says otherwise.
 const TWO_SPACES = new Set(["JavaScript", "TypeScript", "TSX", "JSON", "JSONC", "CSS", "HTML", "YAML", "Markdown", "Shell Script"]);
 
-export function indentFor(doc: Text, config: LanguageConfig | undefined): Extension {
+export function indentFor(doc: Text, config: LanguageConfig | undefined, chosen = 0): Extension {
   const found = detectIndent(doc);
   const tabs = found ? found.tabs : config?.hard_tabs === true || config?.name === "Go";
-  const size = found?.size ?? config?.tab_size ?? (config && TWO_SPACES.has(config.name) ? 2 : 4);
+  const size = found?.size ?? (chosen || undefined) ?? config?.tab_size ?? (config && TWO_SPACES.has(config.name) ? 2 : 4);
   return [EditorState.tabSize.of(size), indentUnit.of(tabs ? "\t" : " ".repeat(size))];
 }
 
@@ -154,6 +157,17 @@ export interface EditorHooks {
   keys: Extension;
 }
 
+/** The small things a setting switches on and off in every editor (Settings, Editor). */
+export const tasteEffects = (settings: Pick<CodeSettings, "lineNumbers" | "activeLine" | "whitespace" | "closeBrackets" | "cursorBlink">) => [
+  numberSlot.reconfigure(settings.lineNumbers ? lineNumbers() : []),
+  tasteSlot.reconfigure([
+    drawSelection({ cursorBlinkRate: settings.cursorBlink ? 1200 : 0 }),
+    settings.activeLine ? [highlightActiveLine(), highlightActiveLineGutter()] : [],
+    settings.closeBrackets ? closeBrackets() : [],
+    settings.whitespace ? highlightWhitespace() : [],
+  ]),
+];
+
 export function editorExtensions(hooks: EditorHooks): Extension[] {
   return [
     // The workbench's keys come first, so that a key Zed gives a meaning to is not taken by a default.
@@ -161,24 +175,21 @@ export function editorExtensions(hooks: EditorHooks): Extension[] {
     keymap.of([{ key: "Enter", run: enterBetweenBrackets }]),
     blameExtensions,
     inlayHintSlot.of(inlayHints(false)),
-    lineNumbers(),
+    numberSlot.of(lineNumbers()),
     hunkExtensions,
     inlineAskExtensions,
     conflictExtensions,
     foldGutter({ openText: "⌄", closedText: "›" }),
     lintGutter(),
-    highlightActiveLineGutter(),
     highlightSpecialChars(),
     history(),
-    drawSelection(),
+    tasteSlot.of([]),
     dropCursor(),
     EditorState.allowMultipleSelections.of(true),
     rectangularSelection(),
     crosshairCursor(),
-    highlightActiveLine(),
     highlightSelectionMatches({ minSelectionLength: 2 }),
     bracketMatching(),
-    closeBrackets(),
     codeFolding({ placeholderText: "⋯" }),
     indentFolding,
     simpleIndent,

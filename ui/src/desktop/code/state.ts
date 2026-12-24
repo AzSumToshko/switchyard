@@ -54,6 +54,26 @@ export interface CodeSettings {
   indentGuides: boolean;
   /** Show an overview of the whole file at the right edge. */
   minimap: boolean;
+  /** The font code is written in; empty for the app's own. */
+  font: string;
+  /** Join signs such as => into one, in a font that can. */
+  ligatures: boolean;
+  /** The height of a line, against the size of its text. */
+  lineHeight: number;
+  lineNumbers: boolean;
+  activeLine: boolean;
+  /** Draw a dot for a space and an arrow for a tab. */
+  whitespace: boolean;
+  /** Type the closing bracket or quote along with the opening one. */
+  closeBrackets: boolean;
+  cursorBlink: boolean;
+  /** Spaces of a level of indentation in a file that does not show its own; 0 for the language's habit. */
+  tabSize: number;
+  /** The size of the terminals' text; 0 for the editor's. */
+  terminalFontSize: number;
+  /** Lines a terminal keeps to scroll back to. */
+  terminalScrollback: number;
+  terminalCursor: "block" | "bar" | "underline";
 }
 
 /** What is to be known about an open file besides its text. */
@@ -109,7 +129,8 @@ export interface CodeState {
   outlineVersion: number;
 }
 
-const DEFAULT_SETTINGS: CodeSettings = { theme: null, fontSize: 13, wrap: false, formatOnSave: false, autosave: false, showIgnored: true, inlineBlame: true, inlayHints: true, stickyScroll: true, indentGuides: true, minimap: false };
+export const DEFAULT_SETTINGS: CodeSettings = { theme: null, fontSize: 13, wrap: false, formatOnSave: false, autosave: false, showIgnored: true, inlineBlame: true, inlayHints: true, stickyScroll: true, indentGuides: true, minimap: false,
+  font: "", ligatures: true, lineHeight: 1.55, lineNumbers: true, activeLine: true, whitespace: false, closeBrackets: true, cursorBlink: true, tabSize: 0, terminalFontSize: 0, terminalScrollback: 10000, terminalCursor: "block" };
 
 interface Session { panes: Pane[]; activePane: number; side: SidePanel | null; sideWidth: number; bottom: BottomPanel | null; bottomHeight: number }
 const session = saved.get<Partial<Session>>("code.session", {});
@@ -208,6 +229,9 @@ export function setPanes(update: (panes: Pane[]) => Pane[], activePaneId?: numbe
   const panes = update(code.get().panes);
   code.set({ panes, activePane: panes.some((pane) => pane.id === (activePaneId ?? code.get().activePane)) ? (activePaneId ?? code.get().activePane) : panes[0]!.id });
 }
+
+/** A list of fonts for a style: the chosen one first, as a quoted name, then the app's own. Only signs a font's name has are passed on. */
+export const codeFont = (settings: Pick<CodeSettings, "font">): string => { const name = String(settings.font ?? "").replace(/[^\p{L}\p{N} ._-]/gu, "").trim().slice(0, 60); return name ? `"${name}", var(--mono)` : "var(--mono)"; };
 
 export function updateSettings(change: Partial<CodeSettings>): void {
   code.set({ settings: { ...code.get().settings, ...change } });

@@ -8,10 +8,15 @@ import "../styles/jarvis-avatar.css";
 import "../styles/kit.css";
 import "../styles/access.css";
 import "../styles/computer.css";
+import "../styles/settings.css";
+import { startPrefs } from "../lib/prefs";
 import { restoreColours } from "../lib/themed";
 import { App } from "./App";
+import { openStartPage } from "./navigate";
 
 // The theme of the last run is on the page before anything is drawn, so the window does not
 // start in one look and change to another.
 restoreColours();
+startPrefs({ main: true });
+openStartPage();
 createRoot(document.getElementById("root")!).render(<App />);

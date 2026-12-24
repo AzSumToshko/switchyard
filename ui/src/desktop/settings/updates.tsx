@@ -5,6 +5,7 @@ import { Toggle } from "../../components/basics";
 import { Icon } from "../../components/icons";
 import { attempt } from "../../components/overlay";
 import { bridge, inApp } from "../../lib/bridge";
+import { SettingRow } from "./controls";
 import { useSettings } from "./draft";
 import { Section } from "./fields";
 
@@ -49,11 +50,13 @@ export function UpdateSection() {
     }
   };
   return (
-    <Section id="updates" title="Updates" grow={false} text="Switchyard looks for a newer version when it starts and every few hours."
+    <Section id="updates" title="Updates" keys={["auto_update", "updates.auto", "updates.check_hours"]} text="Switchyard looks for a newer version when it starts and every few hours."
       more={["Downloads are verified against the project's key before they run.", "The Android app updates itself from this computer, so it follows along."]}>
       <div className="table-box">
         <div className="set-row"><div className="text"><h2>Install updates automatically</h2><p>A newer version is installed by itself when no task is running and this window is closed. Turned off, you are told about it and install it here.</p></div>
           <Toggle checked={draft.config.auto_update !== false} onChange={(value) => edit((d) => { d.config.auto_update = value; })} label="Install updates automatically" /></div>
+        <SettingRow k="updates.auto" title="Keep the agents' tools current" />
+        <SettingRow k="updates.check_hours" />
         <div className="set-row"><div className="text"><h2>Version</h2><p>{status}</p></div>
           <div className="row">
             {update

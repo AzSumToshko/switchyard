@@ -120,7 +120,7 @@ export function applyTheme(theme: Theme, remember = false): void {
     if (colour(style.background_color)) parts.push(`background-color:${colour(style.background_color)}`);
     if (style.font_style === "italic" || style.font_style === "oblique") parts.push(`font-style:${style.font_style}`);
     if (typeof style.font_weight === "number" && style.font_weight >= 100 && style.font_weight <= 900) parts.push(`font-weight:${Math.round(style.font_weight)}`);
-    if (parts.length) rules.push(`.code .${className(key)}{${parts.join(";")}}`);
+    if (parts.length) rules.push(`:is(.code,.code-sample) .${className(key)}{${parts.join(";")}}`);
   }
   if (!sheet) {
     sheet = document.createElement("style");

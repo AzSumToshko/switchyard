@@ -144,7 +144,7 @@
 /* ---------- the editor (CodeMirror) ---------- */
 .code .cm-editor { height: 100%; font-size: var(--code-font-size, 13px); background: var(--z-editor-background); color: var(--z-editor-foreground); }
 .code .cm-editor.cm-focused { outline: none; }
-.code .cm-scroller { font-family: var(--mono); line-height: 1.55; overflow: auto; }
+.code .cm-scroller { font-family: var(--code-font, var(--mono)); line-height: var(--code-line-height, 1.55); font-variant-ligatures: var(--code-ligatures, normal); overflow: auto; }
 .code .cm-content { caret-color: var(--z-cursor); }
 .code .cm-gutters { background: var(--z-editor-gutter-background); color: var(--z-editor-line-number); border-right: none; }
 .code .cm-lineNumbers .cm-gutterElement { padding: 0 6px 0 12px; min-width: 36px; }

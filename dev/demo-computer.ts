@@ -123,6 +123,8 @@ let config: Config = {
 
 /** Jarvis's settings as they are now, for the made-up answers that depend on its switches (dev/demo-voice.ts). */
 export const demoVoiceSettings = () => config.voice;
+/** Takes on settings changed on the Settings page (dev/demo-settings.ts), so the voice's own demo follows them. */
+export const setDemoConfig = (next: Config): void => { config = next; };
 
 /** Whether the user has "taken over" the demo's browser. */
 let taken = false;

@@ -40,6 +40,11 @@ export interface DockTab { info: Info; alive: boolean }
 
 export const dock = createStore({ tabs: [] as DockTab[], active: null as number | null });
 const docked = new Map<number, Docked>();
+/** What Settings, Editor says about terminals: the size of their text (the editor's unless it has its own), how far back they keep, the cursor. */
+const termSettings = () => {
+  const { fontSize, terminalFontSize, terminalScrollback, terminalCursor, cursorBlink } = code.get().settings;
+  return { fontSize: terminalFontSize || fontSize, scrollback: terminalScrollback, cursorStyle: terminalCursor, cursorBlink };
+};
 /** The font list, once the app has said which font Windows Terminal is set to. */
 let fonts = "";
 /** When each shell last printed something, by its id, counted from its first words: how a line typed for the user knows the prompt is up (runInTerminal). */
@@ -59,9 +64,7 @@ function addTab(info: Info): void {
 export function attachDocked(info: Info, pane: HTMLDivElement): () => void {
   const term = new Terminal({
     fontFamily: fonts || fontList(null),
-    fontSize: code.get().settings.fontSize,
-    cursorBlink: true,
-    scrollback: 10000,
+    ...termSettings(),
     theme: termTheme(),
     // The app runs the shells on Windows' ConPTY, which redraws the screen itself on resize.
     windowsPty: navigator.userAgent.includes("Windows") ? { backend: "conpty" } : undefined,
@@ -254,14 +257,14 @@ export function start(): Promise<void> {
     if (list?.length && dock.get().active === null) dock.set({ active: list.at(-1)!.id });
 
     // The terminals follow the editor's theme and text size.
-    let { theme, fontSize } = code.get().settings;
+    let last = code.get().settings;
     code.subscribe(() => {
       const now = code.get().settings;
-      if (now.theme === theme && now.fontSize === fontSize) return;
-      ({ theme, fontSize } = now);
+      if (now === last) return;
+      last = now;
       // After the theme's colours are on the page.
       setTimeout(() => {
-        for (const tab of docked.values()) { tab.term.options.theme = termTheme(); tab.term.options.fontSize = fontSize; }
+        for (const tab of docked.values()) { tab.term.options.theme = termTheme(); Object.assign(tab.term.options, termSettings()); }
         fitDocked();
       });
     });

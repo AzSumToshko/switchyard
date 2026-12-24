@@ -1,13 +1,14 @@
 // The pieces the settings sections are made of: a section with its heading, a row with its
 // control, and the field that holds a list of words.
-import { useRef, useState, type ReactNode } from "react";
+import { useContext, useRef, useState, type ReactNode } from "react";
 import { Icon } from "../../components/icons";
+import { SettingsContext, settingIn } from "./draft";
 
 /**
  * One section of the page. Its id and title are what the list on the left finds it by. `text` is one sentence;
  * what else is worth knowing about the section goes in `more`, a paragraph each, behind "How it works".
  */
-export function Section({ id, title, text, more, actions, grow = true, children }: { id: string; title: string; text?: ReactNode; more?: string[]; actions?: ReactNode; grow?: boolean; children: ReactNode }) {
+export function Section({ id, title, text, more, actions, grow = true, keys, children }: { id: string; title: string; text?: ReactNode; more?: string[]; actions?: ReactNode; grow?: boolean; /** The settings by name that are in it: when one differs from its default, the heading offers to put them back. */ keys?: string[]; children: ReactNode }) {
   const [open, setOpen] = useState(false);
   const moreId = `set-${id}-more`;
   return (
@@ -18,12 +19,21 @@ export function Section({ id, title, text, more, actions, grow = true, children 
           {more?.length ? <button className="quiet small disclosure" aria-expanded={open} aria-controls={moreId} onClick={() => setOpen(!open)}><Icon name={open ? "chevronDown" : "chevronRight"} size={14} />How it works</button> : null}
         </div>
         {actions ?? null}
+        {keys ? <ResetSection keys={keys} title={title} /> : null}
       </div>
       {/* Below the heading and not inside it, so the buttons beside the heading stay where they are when this opens. */}
       {more?.length && open ? <div className="section-more" id={moreId}>{more.map((line) => <p key={line}>{line}</p>)}</div> : null}
       {children}
     </section>
   );
+}
+
+/** Puts every setting of a section back at once. There only while one of them differs from its default. */
+function ResetSection({ keys, title }: { keys: string[]; title: string }) {
+  const context = useContext(SettingsContext);
+  const changed = context ? keys.filter((key) => settingIn(context, key)?.changed) : [];
+  if (!context || !changed.length) return null;
+  return <button className="small set-reset-all" title={`Put ${changed.length === 1 ? "the changed setting" : `the ${changed.length} changed settings`} under ${title} back to the default. Nothing is saved until you save.`} onClick={() => context.reset(changed)}><Icon name="undo" size={14} />Reset section</button>;
 }
 
 export function Row({ title, text, children }: { title: string; text: ReactNode; children?: ReactNode }) {

@@ -53,7 +53,11 @@ function NewTaskDialog({ close, prefill }: { close: () => void; prefill?: { prom
   const agents = useApp((s) => s.agents);
   const budget = useApp((s) => s.budget);
   const screenShare = useApp((s) => s.screenShare);
-  const [form, setForm] = useState<Form>(() => ({ agent: "auto", kind: "", isolate: saved.get("isolate", false), loop: false, reviewer: "", rounds: 2, compare: false, rival: "", more: false, permissions: "", capture: false, screen: false }));
+  const [form, setForm] = useState<Form>(() => {
+    // Where the switches stand is chosen under Settings, New tasks.
+    const { isolate = "last", review = false, rounds = 2, capture = false } = app.get().defaults ?? {};
+    return { agent: "auto", kind: "", isolate: isolate === "last" ? saved.get("isolate", false) : isolate === "on", loop: review && app.get().agents.filter((a) => a.enabled && a.available).length > 1, reviewer: "", rounds, compare: false, rival: "", more: false, permissions: "", capture, screen: false };
+  });
   // What the dialog offers is read once, when it opens.
   const [kinds] = useState(() => [...new Set(app.get().agents.filter((a) => a.enabled).flatMap((a) => [...a.kinds, ...a.never]))].sort());
   const [recentDirs] = useState(() => [...new Set(app.get().tasks.map((t) => t.worktree?.repo ?? t.cwd).reverse())].slice(0, 8));
@@ -265,7 +269,7 @@ function NewTaskDialog({ close, prefill }: { close: () => void; prefill?: { prom
                     <span className="muted">Reviewed by</span>{agentSelect(reviewer, (id) => setForm((now) => ({ ...now, reviewer: id })), "Reviewer")}
                     <span className="muted">for up to</span>
                     <select aria-label="Rounds" className="width-110px" value={form.rounds} onChange={(event) => { const rounds = Number(event.target.value); setForm((now) => ({ ...now, rounds })); }}>
-                      {[1, 2, 3].map((n) => <option key={n} value={n}>{`${n} ${n === 1 ? "round" : "rounds"}`}</option>)}
+                      {[1, 2, 3, 4, 5].map((n) => <option key={n} value={n}>{`${n} ${n === 1 ? "round" : "rounds"}`}</option>)}
                     </select>
                   </div>
                 ) : null}

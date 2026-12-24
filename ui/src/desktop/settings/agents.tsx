@@ -27,7 +27,7 @@ function OptionField({ agentId, optionId, choice }: { agentId: string; optionId:
           {choice.values.map((v) => <option key={v.value} value={v.value}>{v.name}</option>)}
           {first != null && !choice.values.some((v) => v.value === String(first)) ? <option value={String(first)}>{`${first} (no longer offered)`}</option> : null}
         </select>
-      ) : <input defaultValue={first == null ? "" : String(first)} spellCheck={false} onChange={(event) => set(event.target.value.trim())} />}
+      ) : <input defaultValue={current == null ? "" : String(current)} spellCheck={false} onChange={(event) => set(event.target.value.trim())} />}
     </label>
   );
 }

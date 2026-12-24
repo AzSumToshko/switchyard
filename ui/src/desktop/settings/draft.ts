@@ -1,7 +1,8 @@
 // What the Settings page edits: a working copy of the config and the projects, what was loaded
 // (to count how many settings differ from it), and what the sections need from the page.
 import { createContext, useContext } from "react";
-import type { Config } from "../../lib/types";
+import { valueAt } from "../../lib/settings";
+import type { Config, SettingsEntry, SettingsView, SettingValue, SettingView, StorageView } from "../../lib/types";
 
 /** A project's profile, as GET /projects lists it (src/projects.ts). */
 export interface Project { path: string; name: string; notes: string; check: string; agent: string; isolate: boolean; preview: string }
@@ -31,10 +32,25 @@ export interface SettingsPageContext {
   /** What the daemon sent. A section drawn from it shows what is in force, whatever has been switched since. */
   loaded: Settings;
   doctor: Doctor | null;
+  /** Every plain setting by name (GET /settings): what it is called, what it may be, its default. Null from a service older than this window. */
+  catalogue: SettingsView | null;
+  /** The last changes, newest first, and how much room Switchyard's files take. Null while neither has answered. */
+  history: SettingsEntry[] | null;
+  storage: StorageView | null;
   /** Changes the working copy: the function gets a copy of its own to change as the old code changed the config. */
   edit(change: (draft: Settings) => void): void;
   /** Reads everything again and draws the page from it, keeping the scroll position. Unsaved changes are dropped. */
   reload(): void;
+  /** Puts settings back to their defaults in the working copy, and draws the page anew so that every field shows it. */
+  reset(keys: string[]): void;
+}
+
+/** One setting as the working copy has it: its description, the value now, and whether it differs from a new installation's. */
+export function settingIn(context: Pick<SettingsPageContext, "catalogue" | "draft">, key: string): (SettingView & { changed: boolean }) | null {
+  const setting = context.catalogue?.settings.find((one) => one.key === key);
+  if (!setting) return null;
+  const value = (valueAt(context.draft.config, key) as SettingValue | undefined) ?? setting.default;
+  return { ...setting, value, changed: countChanges(value, setting.default) > 0 };
 }
 
 export const SettingsContext = createContext<SettingsPageContext | null>(null);

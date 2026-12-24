@@ -32,6 +32,8 @@ export interface AppState {
   budget: boolean;
   /** Whether the screen may be photographed (Settings, Phone): offered in the task menu and the new-task dialog. */
   screenShare: boolean;
+  /** What a new task starts with (Settings, New tasks). Null from a service that does not say. */
+  defaults: DaemonState["defaults"] | null;
 
   view: ViewId;
   filter: TaskFilter;
@@ -47,7 +49,7 @@ export interface AppState {
 export const app = createStore<AppState>({
   loaded: false, online: true, offlineMessage: null, readAt: null, notice: null,
   agents: [], tasks: [], usage: [], plans: [], live: [], alerts: [], collisions: [], coord: null, watches: [],
-  budget: false, screenShare: false,
+  budget: false, screenShare: false, defaults: null,
   view: "tasks", filter: "recent", project: "", query: "",
   selectedId: null, detail: null, tab: "activity",
 });
@@ -66,7 +68,7 @@ export function applyState(next: DaemonState): void {
   const gone = selectedId != null && !next.tasks.some((task) => task.id === selectedId);
   app.set({
     loaded: true, online: true, offlineMessage: null, readAt: Date.now(),
-    agents: next.agents, tasks: next.tasks, usage: next.usage, notice: next.notice ?? null, budget: Boolean(next.budget),
+    agents: next.agents, tasks: next.tasks, usage: next.usage, notice: next.notice ?? null, budget: Boolean(next.budget), defaults: next.defaults ?? null,
     plans: next.plans ?? [], live: next.live ?? [], alerts: next.alerts ?? [], collisions: next.collisions ?? [], coord: next.coord ?? null, watches: next.watches ?? [],
     ...(gone ? { selectedId: null, detail: null } : {}),
   });

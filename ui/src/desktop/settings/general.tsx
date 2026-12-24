@@ -2,7 +2,7 @@
 // gauge) and the actions that ask before they do anything.
 import { useState } from "react";
 import { Toggle } from "../../components/basics";
-import { attempt, confirmAction, toast } from "../../components/overlay";
+import { attempt, confirmAction } from "../../components/overlay";
 import { bridge } from "../../lib/bridge";
 import { Row, Section } from "./fields";
 
@@ -26,8 +26,6 @@ export function MaintenanceSection() {
   return (
     <Section id="maintenance" title="Maintenance" text="Each of these asks before it does anything.">
       <div className="table-box">
-        <Row title="Clear finished tasks" text="Removes finished tasks from the list and from history. Tasks with unapplied isolated work are kept.">
-          <button onClick={() => confirmAction("Clear finished tasks?", "Their history is deleted. Files the agents wrote are not touched.", "Clear", async () => { const result = await attempt(() => bridge.post<{ removed: number; kept?: number }>("/clear")); if (result) toast(`${result.removed} removed${result.kept ? `, ${result.kept} kept with unapplied work` : ""}`); })}>Clear</button></Row>
         <Row title="Stop all tasks" text="Stops every task that is running or queued.">
           <button className="danger" onClick={() => confirmAction("Stop all tasks?", "Every running and queued task is stopped. Work already written to disk stays.", "Stop all", () => attempt(() => bridge.post("/stop-all"), "Stopping all tasks"))}>Stop all</button></Row>
         <Row title="Restart the service" text="Stops all workers and starts the background service again.">

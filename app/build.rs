@@ -3,6 +3,7 @@
 const COMMANDS: &[&str] = &[
     "api",
     "open_main",
+    "window_zoom",
     "hide_popup",
     "autostart_get",
     "autostart_set",

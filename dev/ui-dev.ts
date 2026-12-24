@@ -106,6 +106,12 @@ const server = Bun.serve({
       { id: "codex", label: "Codex", path: "C:\\Users\\you\\.codex\\config.toml", present: true, installed: false, current: false, entry: "" },
       { id: "cursor", label: "Cursor", path: "C:\\Users\\you\\.cursor\\mcp.json", present: false, installed: false, current: false, entry: "" },
     ]);
+    // Settings, and the user's own model servers in it (dev/demo-settings.ts).
+    if (demo && /^\/api\/(config|doctor|settings(\/\w+)?|custom-models(\/\w+)?)$/.test(url.pathname)) {
+      const post = req.method === "POST";
+      const answer = demoSettings(url.pathname, post, post ? ((await req.json().catch(() => ({}))) as Record<string, unknown>) : {});
+      if (answer !== undefined) return Response.json(answer);
+    }
     // What agents do on this computer (dev/demo-computer.ts), for the Computer page.
     const computer = demo ? demoComputer(url.pathname, url.searchParams, req.method, req.method === "POST" ? await req.clone().json().catch(() => ({})) : {}) : undefined;
     if (computer !== undefined) return Response.json(computer);
@@ -116,12 +122,6 @@ const server = Bun.serve({
     if (demo && url.pathname === "/api/tools/playwright") return Response.json((await import("../src/toolbox/install")).PLAYWRIGHT_MAP);
     if (demo && url.pathname === "/api/coord") return Response.json(demoCoord());
     if (demo && url.pathname === "/api/coord/setup" && req.method === "GET") return Response.json(demoCoordSetup());
-    // Settings, and the user's own model servers in it (dev/demo-settings.ts).
-    if (demo && /^\/api\/(config|doctor|custom-models(\/\w+)?)$/.test(url.pathname)) {
-      const post = req.method === "POST";
-      const answer = demoSettings(url.pathname, post, post ? ((await req.json().catch(() => ({}))) as Record<string, unknown>) : {});
-      if (answer !== undefined) return Response.json(answer);
-    }
     // The pages that read their own figures (dev/demo-pages.ts).
     if (demo && url.pathname === "/api/insights") return Response.json(demoInsights());
     if (demo && url.pathname === "/api/stats") return Response.json(demoStats());

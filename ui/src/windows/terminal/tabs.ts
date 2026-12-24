@@ -14,6 +14,7 @@ import { Terminal } from "@xterm/xterm";
 import { flushSync } from "react-dom";
 import { attempt, toast } from "../../components/overlay";
 import { bridge } from "../../lib/bridge";
+import { saved } from "../../lib/storage";
 import { createStore } from "../../lib/store";
 import { clipboardKey, copyOrPaste, fontList, listenReady, termTheme, type Info, type Piece, type Snapshot } from "../../lib/term";
 
@@ -51,13 +52,18 @@ function addTab(info: Info): void {
   view.set((state) => ({ tabs: [...state.tabs, { info, alive: info.alive }] }));
 }
 
+/** What Settings, Editor says about terminals, as the main window wrote it down (desktop/code/state.ts). Read from storage, so checked. */
+function termSettings(): { fontSize: number; scrollback: number; cursorStyle: "block" | "bar" | "underline"; cursorBlink: boolean } {
+  const set = saved.get<Record<string, unknown>>("code.settings", {});
+  const size = Number(set.terminalFontSize), kept = Number(set.terminalScrollback);
+  return { fontSize: size >= 8 && size <= 40 ? size : 13, scrollback: kept >= 1000 && kept <= 100_000 ? kept : 10_000, cursorStyle: set.terminalCursor === "bar" || set.terminalCursor === "underline" ? set.terminalCursor : "block", cursorBlink: set.cursorBlink !== false };
+}
+
 /** Makes the terminal of a tab inside its pane. Called once, when the pane is first drawn; returns what disposes of it when the tab is closed. */
 export function attach(info: Info, pane: HTMLDivElement): () => void {
   const term = new Terminal({
     fontFamily: fonts || fontList(null),
-    fontSize: 13,
-    cursorBlink: true,
-    scrollback: 10000,
+    ...termSettings(),
     theme: termTheme(),
     // The app runs the programs on Windows' ConPTY, which redraws the screen itself on resize.
     windowsPty: navigator.userAgent.includes("Windows") ? { backend: "conpty" } : undefined,
@@ -191,7 +197,7 @@ export async function start(): Promise<void> {
   if (started) return;
   started = true;
   // The colours follow the theme chosen in the main window (followColours puts it on the page first) and the system's.
-  const recolour = () => setTimeout(() => { for (const tab of tabs.values()) tab.term.options.theme = termTheme(); });
+  const recolour = () => setTimeout(() => { for (const tab of tabs.values()) { tab.term.options.theme = termTheme(); Object.assign(tab.term.options, termSettings()); } });
   matchMedia("(prefers-color-scheme: dark)").addEventListener("change", recolour);
   window.addEventListener("storage", recolour);
   window.addEventListener("focus", focusActive);
