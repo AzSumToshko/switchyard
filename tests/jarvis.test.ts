@@ -155,7 +155,7 @@ describe("understanding answers and routing actions", () => {
 
   test("an endpoint this version does not have is said plainly", async () => {
     const { call } = recorder({ "/power/sleep": { status: 404, data: { error: "not found" } }, "/live/stop": { status: 404, data: { error: "not found" } } });
-    expect(await routeAction(reply({ action: "sleep" }), "en", call, projects, true)).toEqual({ say: "That is not available in this version of Switchyard.", replace: true });
+    expect(await routeAction(reply({ action: "sleep" }), "en", call, projects, true)).toEqual({ say: "That is not available in this version of Switchyard.", replace: true, failed: true });
     expect(await routeAction(reply({ action: "stop_live", live_id: "claude:s1" }), "bg", call, projects, true)).toMatchObject({ replace: true, say: expect.stringContaining("не е достъпно") });
   });
 
@@ -163,7 +163,7 @@ describe("understanding answers and routing actions", () => {
     const { calls, call } = recorder();
     expect(await routeAction(reply({ action: "delegate", prompt: "Fix the flaky cart test", project: "Storefront", agent: "claude" }), "en", call, projects, true)).toEqual({});
     expect(calls[0]).toEqual({ method: "POST", path: "/tasks", body: { prompt: "Fix the flaky cart test", cwd: "C:\\work\\storefront", manager: "you", agent: "claude" } });
-    expect(await routeAction(reply({ action: "delegate", prompt: "x", project: "nowhere" }), "bg", call, projects)).toEqual({ say: "В кой проект да я пусна?", replace: true });
+    expect(await routeAction(reply({ action: "delegate", prompt: "x", project: "nowhere" }), "bg", call, projects)).toEqual({ say: "В кой проект да я пусна?", replace: true, failed: true });
     // An agent name that is not one of ours is left to routing.
     await routeAction(reply({ action: "delegate", prompt: "x", project: "billing", agent: "gemini" }), "en", call, projects, true);
     expect(calls.at(-1)!.body.agent).toBeUndefined();
@@ -191,7 +191,7 @@ describe("understanding answers and routing actions", () => {
 
   test("a refused request says why", async () => {
     const { call } = recorder({ "/tasks/t9/message": { status: 400, data: { error: "That task has finished." } } });
-    expect(await routeAction(reply({ action: "message_task", task_id: "t9", message: "also add tests" }), "en", call, projects, true)).toEqual({ say: "That did not work: That task has finished.", replace: true });
+    expect(await routeAction(reply({ action: "message_task", task_id: "t9", message: "also add tests" }), "en", call, projects, true)).toEqual({ say: "That did not work: That task has finished.", replace: true, failed: true });
   });
 
   test("the brain's answer is cleaned before use", () => {

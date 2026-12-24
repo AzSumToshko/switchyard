@@ -23,7 +23,7 @@ export interface VoiceStatus {
   /** Something is being said that POST /voice/stop ends. */
   speaking?: boolean;
   /** The last exchanges, oldest first. `heard` is what was said or typed, `reply` what Jarvis answered. */
-  recent?: { at: number; heard: string; reply: string; action?: string | null }[];
+  recent?: { at: number; heard: string; reply: string; action?: string | null; outcome?: "asked" | "done" | "failed" | null }[];
   /** What a command last asked to see: a page's id or "task:<id>". A window opens it when `at` is new to it (voice-show.ts). */
   show?: { at: number; target: string } | null;
   /** Why Claude answered last time instead of the custom model that was chosen. */

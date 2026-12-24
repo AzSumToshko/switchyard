@@ -35,13 +35,13 @@ const DEEDS: Record<string, string> = {
 };
 
 /**
- * What Jarvis did in an exchange, as a small word beside it; null when it only answered. An
- * exchange carries its action both when Jarvis asked before doing it and when it was done, so a
- * reply that is itself a question is taken as the asking.
+ * What Jarvis did in an exchange, as a small word beside it; null when it only answered or could
+ * not do it (the reply says why). The daemon says what became of the action (`outcome`); one
+ * older than this page does not, and there a reply that is itself a question is taken as the asking.
  */
-export function deedOf(action: string | null | undefined, reply: string): string | null {
-  if (!action || action === "none") return null;
-  if (/[?？]\s*$/.test(reply)) return "asked first";
+export function deedOf(action: string | null | undefined, reply: string, outcome?: "asked" | "done" | "failed" | null): string | null {
+  if (!action || action === "none" || outcome === "failed") return null;
+  if (outcome === "asked" || (!outcome && /[?？]\s*$/.test(reply))) return "asked first";
   return DEEDS[action] ?? null;
 }
 
@@ -68,7 +68,7 @@ export function talkOf(status: VoiceStatus | null, now: number): Talk {
   const still = (at: number) => now - at < TALK_MS;
   // A daemon older than this page keeps no list: its last exchange is the whole conversation.
   const kept = status.recent ?? (status.heard && status.reply && status.reply.at >= status.heard.at ? [{ at: status.reply.at, heard: status.heard.text, reply: status.reply.text, action: null }] : []);
-  const all = kept.map((item): Exchange => ({ at: item.at, heard: item.heard, reply: item.reply, deed: deedOf(item.action, item.reply) }));
+  const all = kept.map((item): Exchange => ({ at: item.at, heard: item.heard, reply: item.reply, deed: deedOf(item.action, item.reply, "outcome" in item ? item.outcome : undefined) }));
   const first = all.findIndex((item) => still(item.at));
   const going = first < 0 ? [] : all.slice(first);
   const last = all.at(-1)?.at ?? 0;

@@ -149,6 +149,10 @@ describe("the words beside the picture", () => {
     expect(deedOf("stop_task", "Stopped.")).toBe("stopped a task");
     expect(deedOf("delegate", "Started.")).toBe("started a task");
     expect(deedOf("something_new", "Done.")).toBeNull();
+    // The daemon says what became of the action; then the reply's wording decides nothing.
+    expect(deedOf("approve", "That task is not waiting for approval.", "failed")).toBeNull();
+    expect(deedOf("approve", "Claude asks to: run the tests. Shall I allow it?", "asked")).toBe("asked first");
+    expect(deedOf("delegate", "Shall I look at it later?", "done")).toBe("started a task");
   });
 
   const exchange = (ago: number, heard: string, reply: string, action: string | null = "none") => ({ at: T - ago, heard, reply, action });

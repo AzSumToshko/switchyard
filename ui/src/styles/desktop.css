@@ -1052,8 +1052,6 @@ button.flip .icon { transform: rotate(180deg); }
 .voice-reply { color: var(--text); overflow: hidden; display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; }
 .voice-error { color: var(--bad); }
 .voice-ask { display: flex; flex-direction: column; gap: 8px; padding: 8px; border-radius: var(--r-control); background: var(--warn-bg); border: 1px solid var(--warn-line); color: var(--text); }
-.side-voice > button.small { align-self: flex-start; touch-action: none; user-select: none; }
-.side-voice > button.small.on { background: var(--ink); color: var(--on-ink); border-color: var(--ink); }
 @media (prefers-reduced-motion: reduce) { .voice-dot.is-heard, .voice-dot.is-speaking { animation: none; } }
 @media (max-width: 760px) { .side-voice-wrap { display: none; } }
 /* In a short window Jarvis is one row: its picture small, its name and state, and the microphone. What it heard and said is left out;
@@ -1063,7 +1061,7 @@ button.flip .icon { transform: rotate(180deg); }
   /* Narrow gaps: the picture has clear room of its own around the face, and "Waiting for its name" has to fit on one line in the narrower sidebar too. */
   .sidebar .side-jarvis { margin: 0; gap: 4px; min-height: 32px; }
   .sidebar .side-jarvis .jarvis-avatar { width: 24px !important; height: 24px !important; }
-  .sidebar .side-jarvis-tools > button:not(:first-child), .sidebar .side-voice > .voice-heard, .sidebar .side-voice > .voice-reply, .sidebar .side-voice > button.small { display: none; }
+  .sidebar .side-jarvis-tools > button:not(:first-child), .sidebar .side-voice > .voice-heard, .sidebar .side-voice > .voice-reply { display: none; }
   .sidebar .voice-ask, .sidebar .voice-error { margin: 0 4px 4px; }
 }
 /* ---- end Jarvis (voice) ---- */
@@ -1252,8 +1250,10 @@ button.link:hover:not(:disabled), button.link:active:not(:disabled) { background
 .voice-type-busy .spinner { width: 12px; height: 12px; margin: 0; }
 .voice-type .voice-error { margin: 0; overflow-wrap: anywhere; }
 @media (max-height: 900px) {
-  /* The one-row form: the conversation, hold to talk and the field are left out. Stop stands in the row, and a question that waits shows under it with its answers. */
-  .sidebar .voice-talk, .sidebar .voice-actions, .sidebar .voice-type { display: none; }
+  /* The short form: one row, the newest exchange while it is fresh, and the field to type in (a laptop's window is this short, and typing is how Jarvis is used in silence). Hold to talk and what was said earlier are left out. Stop stands in the row, and a question that waits shows under it with its answers. */
+  .sidebar .voice-actions, .sidebar .voice-earlier, .sidebar .voice-turn:not(.is-last) { display: none; }
+  .sidebar .voice-talk, .sidebar .voice-type { margin: 0 4px 4px; }
+  .sidebar .voice-log { max-height: 72px; }
   .sidebar .side-jarvis-tools { flex-direction: row; }
   .sidebar .side-jarvis-tools > button.voice-stop-icon { display: inline-flex; }
   .sidebar .voice-ask-text { max-height: 96px; }

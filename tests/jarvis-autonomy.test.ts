@@ -122,8 +122,8 @@ describe("answering an agent's question", () => {
 
   test("an answer that is none of the choices is not sent, and a question that is gone is said to be", async () => {
     const { call, posts } = recorder({ "/tools/view": { status: 200, data: { asks: [ask] } } });
-    expect(await routeAction(reply({ action: "answer", ask_id: "q1", message: "MySQL" }), "en", call, [], true)).toEqual({ say: "The choices are: Postgres; SQLite.", replace: true });
-    expect(await routeAction(reply({ action: "answer", ask_id: "q9", message: "Postgres" }), "en", call, [], true)).toEqual({ say: "No such question is waiting.", replace: true });
+    expect(await routeAction(reply({ action: "answer", ask_id: "q1", message: "MySQL" }), "en", call, [], true)).toEqual({ say: "The choices are: Postgres; SQLite.", replace: true, failed: true });
+    expect(await routeAction(reply({ action: "answer", ask_id: "q9", message: "Postgres" }), "en", call, [], true)).toEqual({ say: "No such question is waiting.", replace: true, failed: true });
     expect(posts()).toEqual([]);
   });
 
@@ -151,8 +151,8 @@ describe("pausing, going on, showing, and the desk", () => {
     expect(await routeAction(reply({ action: "show", target: "Map" }), "en", call, [])).toEqual({ show: "map", say: "Here it is." });
     expect(await routeAction(reply({ action: "show", target: "map", say: "Opening the map." }), "en", call, [])).toEqual({ show: "map", say: undefined });
     expect(await routeAction(reply({ action: "show", target: "task:t1" }), "en", call, [])).toMatchObject({ show: "task:t1" });
-    expect(await routeAction(reply({ action: "show", target: "task:nope" }), "en", call, [])).toEqual({ say: "I can't show that.", replace: true });
-    expect(await routeAction(reply({ action: "show", target: "https://example.com" }), "en", call, [])).toEqual({ say: "I can't show that.", replace: true });
+    expect(await routeAction(reply({ action: "show", target: "task:nope" }), "en", call, [])).toEqual({ say: "I can't show that.", replace: true, failed: true });
+    expect(await routeAction(reply({ action: "show", target: "https://example.com" }), "en", call, [])).toEqual({ say: "I can't show that.", replace: true, failed: true });
   });
 
   test("work for no project goes to the desk, which is made then", async () => {
@@ -207,6 +207,7 @@ describe("Jarvis, with a fake service and a fake brain", () => {
     await h.jarvis.confirm(true);
     expect(h.posts().map((one) => one.path)).toEqual(["/tasks"]);
     expect(h.jarvis.status().recent.map((one) => one.reply)).toEqual([expect.stringContaining("Run the tests"), "Started."]);
+    expect(h.jarvis.status().recent.map((one) => one.outcome)).toEqual(["asked", "done"]);
     expect(h.spoken()).toEqual([]);
     // Typed, so nobody is spoken to about how it ended either.
     expect(h.jarvis.started("new1")).toBe(false);
@@ -241,6 +242,7 @@ describe("Jarvis, with a fake service and a fake brain", () => {
     h.say("let it run the tests");
     await until(() => h.spoken().length === 1);
     expect(h.spoken()[0]).toContain("is off");
+    expect(h.jarvis.status().recent[0]).toMatchObject({ action: "approve", outcome: "failed" });
     expect(h.jarvis.status().pending).toBeNull();
     expect(h.posts()).toEqual([]);
     await h.jarvis.stop();
