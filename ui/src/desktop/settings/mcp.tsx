@@ -10,6 +10,7 @@ import { useStore } from "../../lib/store";
 import { access, changed, isWhole, readCatalog, readMcp, said, whoGets, type Capability, type McpServer, type McpView } from "./access";
 import { LimitField, RiskBadge, useNames, type NameLists, type Names } from "./access-parts";
 import { Section } from "./fields";
+import { openSettings } from "./place";
 
 const PROGRAMS: Record<string, string> = { claude: "Claude Code", codex: "Codex", cursor: "Cursor", zed: "Zed", switchyard: "Switchyard" };
 const programs = (server: McpServer) => [...new Set(server.sources.map((source) => PROGRAMS[source.client] ?? source.client))].join(", ");
@@ -124,8 +125,8 @@ const toolsText = ({ tools }: McpServer): string => (tools.state === "unknown" ?
 /** Goes to the server's tools in Tool permissions, unfolded. */
 function openPermissions(group: string): void {
   access.set((state) => ({ query: "", show: "all", open: [...new Set([...state.open, group])] }));
-  // After the group has been drawn. It is not there when the picked agent cannot have it: then the section is shown.
-  requestAnimationFrame(() => (document.getElementById(`access-${group}`)?.parentElement ?? document.getElementById("set-permissions"))?.scrollIntoView({ block: "start" }));
+  // The page scrolls to the group once it has been drawn. It is not there when the picked agent cannot have it: then the section is shown from its top.
+  openSettings("permissions", `access-${group}`);
 }
 
 function ServerRow({ server, tools, names, looking, lookUp }: { server: McpServer; tools: Capability[]; names: NameLists; looking: boolean; lookUp: () => void }) {
@@ -225,7 +226,8 @@ export function McpSection() {
 
   return (
     <Section id="mcp" title="MCP servers"
-      text="Servers from Claude Code, Codex, Cursor and Zed, and the ones you add here. Agents started by Switchyard get every one that is on, whichever program it was set up in."
+      text="Servers from Claude Code, Codex, Cursor and Zed, and the ones you add here."
+      more={["Agents started by Switchyard get every one that is on, whichever program it was set up in."]}
       actions={view ? <div className="row">{waiting.length ? <button disabled={looking !== null} title="Starts each server for a moment and asks it" onClick={() => void lookUp(waiting)}>Look up tools</button> : null}<button onClick={add}><Icon name="plus" />Add a server</button></div> : null}>
       <div className="stack">
         <div className="table-box">

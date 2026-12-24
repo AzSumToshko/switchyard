@@ -31,7 +31,7 @@ export function JarvisScreenRows({ row }: { row: (title: string, text: string, c
   const { visible, rest } = useJarvisWindow();
   return (
     <>
-      {row("Show Jarvis on the screen", "A small figure on top of your other windows that shows what Jarvis is doing. Drag it where you want it; clicks beside it go to the window behind.",
+      {row("Show Jarvis on the screen", "A small figure on top of your other windows that shows what Jarvis is doing. Drag it where you want it; clicks beside it go to the window behind. Takes effect at once.",
         <Toggle checked={visible} onChange={(value) => change({ visible: value })} label="Show Jarvis on the screen" />)}
       {visible ? row("When Jarvis is quiet", "What stays on the screen after a few seconds with nothing to do. It comes back when it hears its name.",
         <select aria-label="When Jarvis is quiet" value={rest} onChange={(event) => change({ rest: event.target.value as JarvisWindowSettings["rest"] })}>

@@ -11,9 +11,9 @@ import { fresh, useVoiceReading, voice, type VoiceStatus } from "../../lib/voice
 import { JarvisButton } from "../../components/jarvis-avatar/JarvisButton";
 import { useAvatar } from "../../components/jarvis-avatar/JarvisAvatar";
 import { JarvisScreenButton, JarvisScreenRows } from "./jarvis-screen";
-import { setView } from "../navigate";
 import { useSettings } from "./draft";
 import { Section } from "./fields";
+import { openSettings } from "./place";
 
 function voicePost(path: string, body?: unknown) {
   return attempt(async () => {
@@ -69,7 +69,7 @@ export function VoiceBlock() {
       ) : null}
       {fresh(s.reply) && !s.pending ? <p className="voice-reply" title={s.reply.text}>{s.reply.text}</p> : null}
       {state === "failed" || state === "not_installed" ? (
-        <p className="voice-error">{s.error ?? s.problem ?? ""}{" "}<a href="#" onClick={(event) => { event.preventDefault(); setView("settings"); setTimeout(() => document.getElementById("set-voice")?.scrollIntoView({ block: "start" }), 50); }}>Settings</a></p>
+        <p className="voice-error">{s.error ?? s.problem ?? ""}{" "}<a href="#" onClick={(event) => { event.preventDefault(); openSettings("voice"); }}>Settings</a></p>
       ) : null}
       {state === "installing" ? <p className="voice-heard">{s.install?.message ?? ""}</p> : null}
       {live ? (
@@ -142,7 +142,8 @@ export function VoiceSection() {
     : "The speech service runs on this computer. Installing sets up Python and downloads the speech model and two offline voices, about 2 GB in all. It needs uv.";
   const listed = Array.isArray(mics) ? mics : [];
   return (
-    <Section id="voice" title="Voice" text="Say “Jarvis” (or “Джарвис”) and then what you want, in Bulgarian or English: what is running, start a task, stop one, put the computer to sleep. Listening and speech recognition happen on this computer and nothing is recorded. What you say after the name is sent to Claude to understand it. Stopping work or sleeping always asks first.">
+    <Section id="voice" title="Voice" text="Say “Jarvis” (or “Джарвис”) and then what you want, in Bulgarian or English: what is running, start a task, stop one, put the computer to sleep."
+      more={["Listening and speech recognition happen on this computer and nothing is recorded.", "What you say after the name is sent to Claude to understand it.", "Stopping work or sleeping always asks first."]}>
       <div className="table-box">
         <div className="set-row"><div className="text"><h2>Speech service</h2>
           <p>{installText}</p>

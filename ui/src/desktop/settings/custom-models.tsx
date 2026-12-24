@@ -57,7 +57,7 @@ function ModelRow({ model, took, reload }: { model: CustomModel; took: (listing:
   const remove = () => confirmAction(`Remove ${model.label}?`, "Its settings and saved key are deleted. Tasks it already ran stay in the list.", "Remove",
     async () => took(await attempt(() => bridge.post<Listing>("/custom-models/remove", { id: model.id }), `${model.label} removed`)));
   return (
-    <div className="health-row">
+    <div className="set-row model-row">
       <span className={`status ${ok === true ? "ok" : ok === false ? "bad" : "idle"}`}><Icon name={ok === true ? "checkCircle" : ok === false ? "xCircle" : "slashCircle"} /></span>
       <div className="text">
         <h2>{model.label}<span className="muted mono custom-model-name">{model.model}</span></h2>
@@ -89,7 +89,7 @@ export function CustomModelsSection() {
   }, []);
   return (
     <Section id="custom-models" title="Custom models"
-      text="Your own model servers as agents. Choose one for a task like any agent, or let routing send it work. Changes here take effect at once."
+      text="Your own model servers as agents: choose one for a task like any agent, or let routing send it work."
       actions={<button onClick={() => editModel(null, reload)}><Icon name="plus" />Add a model</button>}>
       <div className="table-box">
         {models === "reading" ? <Note text="Checking…" />

@@ -102,7 +102,7 @@ export function WakeRows() {
     : !known ? UNKNOWN
     : !known.adapter ? known.problems.join(" ")
     : known.ready ? `The phone wakes it through ${known.adapter.name} (${known.adapter.mac}) on the home Wi-Fi${known.relay.configured ? ", and through the relay when away" : ""}. Open the Switchyard app once while the computer is on, so it learns how.`
-    : `The phone cannot wake it yet: ${known.problems.join(" ")} See Health below.`;
+    : `The phone cannot wake it yet: ${known.problems.join(" ")} See Health.`;
   return (
     <>
       <div className="set-row"><div className="text"><h2>Sleep and wake</h2>
@@ -111,9 +111,11 @@ export function WakeRows() {
       </div>
       <div className="set-row"><div className="text"><h2>Wake relay</h2>
         <p>A small program on a machine that is always on, on the same network as this computer, sends the wake-up for the phone when it is away from home. Install it with tools/wake-relay/install.sh, which fills these in. At home the phone wakes the computer itself.</p>
-        <div className="row margin-top-8px">
-          <input ref={url} placeholder="http://100.101.102.103:47619" spellCheck={false} aria-label="Wake relay address" />
-          <input ref={secret} type="password" placeholder={configured ? "Secret (saved; type to replace)" : "Secret"} autoComplete="off" spellCheck={false} className="max-width-220px" aria-label="Wake relay secret" />
+        <div className="row set-inline margin-top-8px">
+          <label className="field"><span className="label">Relay address</span>
+            <input ref={url} placeholder="http://100.101.102.103:47619" spellCheck={false} /></label>
+          <label className="field short"><span className="label">Relay secret</span>
+            <input ref={secret} type="password" placeholder={configured ? "Saved; type to replace" : ""} autoComplete="off" spellCheck={false} /></label>
           <button className="small" onClick={async () => {
             const address = url.current?.value ?? "";
             const saved = await attempt(() => bridge.post<{ configured: boolean }>("/power/relay", { url: address, secret: secret.current?.value ?? "" }), address.trim() ? "Wake relay saved" : "Wake relay removed");

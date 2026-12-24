@@ -217,7 +217,8 @@ export function ToolsSection() {
   const running = view ? view.asks.length + view.browsers.length + view.servers.length : 0;
   return (
     <Section id="tools" title="Tools for agents"
-      text="A browser of their own for every agent, servers they start and stop, and questions they can put to you. Workers started here have these already; register them to use them in sessions you start yourself."
+      text="A browser of their own for every agent, servers they start and stop, and questions they can put to you."
+      more={["Workers started here have these already; register them to use them in sessions you start yourself."]}
       actions={<button onClick={() => void showToolMapping()}>Playwright's tools, and ours</button>}>
       <div className="stack">
         <div className="table-box">

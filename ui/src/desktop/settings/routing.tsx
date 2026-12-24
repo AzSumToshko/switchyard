@@ -1,5 +1,6 @@
 // Settings, Routing and Behaviour: where a task goes when no agent was named, how much runs at
 // once, budget mode, and what Switchyard does by itself.
+import { useState } from "react";
 import { Toggle } from "../../components/basics";
 import type { Config } from "../../lib/types";
 import { useSettings } from "./draft";
@@ -7,12 +8,14 @@ import { Row, Section, TagInput } from "./fields";
 
 type NumberKey = "max_concurrent" | "max_depth" | "idle_minutes" | "usage_refresh_seconds" | "stuck_minutes" | "turn_timeout_minutes";
 
-function NumberRow({ name, title, text }: { name: NumberKey; title: string; text: string }) {
+function NumberRow({ name, title, text, min = 1 }: { name: NumberKey; title: string; text: string; min?: number }) {
   const { loaded, edit } = useSettings();
+  // What is typed goes to the working copy as it is. A number the service would refuse is said here, before Save changes says it.
+  const [low, setLow] = useState(false);
   return (
     <label className="set-row">
-      <div className="text"><h2>{title}</h2><p>{text}</p></div>
-      <input type="number" min={1} defaultValue={loaded.config[name]} onChange={(event) => { const value = Number(event.target.value); edit((d) => { d.config[name] = value; }); }} />
+      <div className="text"><h2>{title}</h2><p>{text}</p>{low ? <p className="error-text" role="alert">{`Type ${min} or more.`}</p> : null}</div>
+      <input type="number" min={min} aria-invalid={low} defaultValue={loaded.config[name]} onChange={(event) => { const value = Number(event.target.value); setLow(!(value >= min)); edit((d) => { d.config[name] = value; }); }} />
     </label>
   );
 }
@@ -40,13 +43,14 @@ function RoutingExtras() {
       <Row title="Budget mode" text="Saves one agent's limit: work is routed to the others unless it is one of the kinds kept for that agent. Naming an agent yourself always wins.">
         <Toggle checked={budget.enabled === true} onChange={(value) => edit((d) => { d.config.budget.enabled = value; })} label="Budget mode" /></Row>
       <div className="set-row align-items-flex-start">
-        <div className="set-agent-body padding-0 border-none flex-1">
+        {/* What budget mode uses. The values are kept while it is off, and cannot be changed then. */}
+        <fieldset className="set-agent-body padding-0 border-none flex-1" disabled={budget.enabled !== true}>
           <label className="field"><span className="label">Agent to save</span>
             <select value={budget.protect} onChange={(event) => { const value = event.target.value; edit((d) => { d.config.budget.protect = value; }); }}>{agents.map(([id, a]) => <option key={id} value={id}>{a.label}</option>)}</select></label>
           <label className="field"><span className="label">Effort while saving</span>
             <select value={budget.effort ?? ""} onChange={(event) => { const value = event.target.value; edit((d) => { d.config.budget.effort = value; }); }}>{[["", "Unchanged"], ["low", "Low"], ["medium", "Medium"], ["high", "High"]].map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
           <div className="field span-all"><span className="label">Kinds it still receives</span><TagInput values={budget.keep_kinds} onChange={(values) => edit((d) => { d.config.budget.keep_kinds = values; })} placeholder="Add a kind of work" label="Kinds kept for the saved agent" /></div>
-        </div>
+        </fieldset>
       </div>
       <label className="set-row"><div className="text"><h2>Helper agent</h2><p>Does small jobs such as writing a commit message.</p></div>
         <select value={config.utility_agent} onChange={(event) => { const value = event.target.value; edit((d) => { d.config.utility_agent = value; }); }}>{agents.map(([id, a]) => <option key={id} value={id}>{a.label}</option>)}</select></label>
@@ -65,7 +69,7 @@ export function RoutingSection() {
         <NumberRow name="max_concurrent" title="Tasks at the same time" text="Further tasks wait in a queue." />
         <NumberRow name="max_depth" title="Delegation depth" text="With 1, a worker cannot hand work on to another agent." />
         <NumberRow name="idle_minutes" title="Keep idle workers for (minutes)" text="A worker that stays loaded answers follow-ups sooner." />
-        <NumberRow name="usage_refresh_seconds" title="Refresh usage every (seconds)" text="How often the limits are read again. At least 15. If a provider asks for a pause, Switchyard waits as long as it says." />
+        <NumberRow name="usage_refresh_seconds" min={15} title="Refresh usage every (seconds)" text="How often the limits are read again. At least 15. If a provider asks for a pause, Switchyard waits as long as it says." />
         <RoutingExtras />
       </div>
     </Section>
@@ -79,7 +83,7 @@ export function BehaviourSection() {
   const config: Config = draft.config;
   const set = (key: Switch) => (value: boolean) => edit((d) => { d.config[key] = value; });
   return (
-    <Section id="behaviour" title="Behaviour" text="What Switchyard does by itself. These are saved with Save changes.">
+    <Section id="behaviour" title="Behaviour" text="What Switchyard does by itself.">
       <div className="table-box">
         <Row title="Continue after a usage limit" text="When a task stops because its agent ran out of quota, continue it in the same session once the limit has reset, without being asked.">
           <Toggle checked={config.auto_resume !== false} onChange={set("auto_resume")} label="Continue after a usage limit" /></Row>

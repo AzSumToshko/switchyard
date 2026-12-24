@@ -220,7 +220,8 @@ export function SecretsSection() {
   const done = () => void load();
   return (
     <Section id="secrets" title="Secrets"
-      text="Passwords, keys and tokens agents can use without seeing them. Windows keeps the values. Which tools may use them is under Tool permissions, in the group Secrets."
+      text="Passwords, keys and tokens agents can use without seeing them."
+      more={["Windows keeps the values.", "Which tools may use them is under Tool permissions, in the group Secrets."]}
       actions={view ? <button onClick={() => openDialog((close) => <AddDialog names={names} close={close} done={done} />)}><Icon name="plus" />Add a secret</button> : null}>
       <div className="stack">
         {view?.requests.length ? <div className="table-box">{view.requests.map((request) => <RequestRow key={request.id} request={request} names={names} done={done} />)}</div> : null}

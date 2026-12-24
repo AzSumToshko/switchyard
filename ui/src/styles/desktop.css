@@ -178,9 +178,15 @@ button {
 }
 button:hover:not(:disabled) { background: var(--surface-2); }
 button:active:not(:disabled) { background: var(--surface-3); }
-button:disabled { opacity: 0.45; cursor: default; }
+/* A control that cannot be used says so with its own colours, not by fading. The surface has a class's weight, so a button that
+   draws its own (.quiet, a tab) keeps it; the doubled :disabled lets the text colour win over a variant's own, which would
+   otherwise leave a disabled button looking as if it worked. */
+button:disabled { cursor: default; }
+:where(button):disabled { background: var(--surface-2); border-color: var(--line); }
+button:disabled:disabled { color: var(--text-3); }
 button.primary { background: var(--ink); border-color: var(--ink); color: var(--on-ink); font-weight: 600; }
 button.primary:hover:not(:disabled) { background: var(--ink-hover); border-color: var(--ink-hover); }
+button.primary:disabled { background: var(--surface-3); border-color: var(--surface-3); }
 button.quiet { background: transparent; border-color: transparent; color: var(--text-2); }
 button.quiet:hover:not(:disabled) { background: var(--surface-3); color: var(--text); }
 button.danger { color: var(--bad); }
@@ -198,11 +204,19 @@ input, textarea, select {
 textarea { height: auto; padding: 6px 8px; resize: none; display: block; }
 input::placeholder, textarea::placeholder { color: var(--text-3); }
 input:focus, textarea:focus, select:focus { outline: none; border-color: var(--focus); box-shadow: 0 0 0 3px color-mix(in srgb, var(--focus) 22%, transparent); }
+input:disabled, textarea:disabled, select:disabled { color: var(--text-3); background-color: var(--surface-2); border-color: var(--line-strong); cursor: default; }
+input[aria-invalid="true"] { border-color: var(--bad); }
+/* The arrow is a picture and cannot take a token, so there are two: a dark one for a light theme and a light one for a dark theme. */
 select {
+  --arrow-on-light: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' fill='none' stroke='%2355555f' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4.5 6.5 8 10l3.5-3.5'/%3E%3C/svg%3E");
+  --arrow-on-dark: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' fill='none' stroke='%23b4b4be' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4.5 6.5 8 10l3.5-3.5'/%3E%3C/svg%3E");
   appearance: none; padding-right: 28px; cursor: pointer; text-overflow: ellipsis;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' fill='none' stroke='%238d8d98' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4.5 6.5 8 10l3.5-3.5'/%3E%3C/svg%3E");
+  background-image: var(--arrow-on-light);
   background-repeat: no-repeat; background-position: right 8px center;
 }
+:root[data-appearance="dark"] select { background-image: var(--arrow-on-dark); }
+/* Before a theme is put on the page, the system says which it is. */
+@media (prefers-color-scheme: dark) { :root:not([data-appearance]) select { background-image: var(--arrow-on-dark); } }
 textarea.mono { font: 12px/20px var(--mono); }
 
 .field { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
@@ -210,12 +224,17 @@ textarea.mono { font: 12px/20px var(--mono); }
 .help { font-size: 12px; line-height: 16px; color: var(--text-3); }
 
 .switch { position: relative; width: 32px; height: 20px; flex: none; display: inline-block; }
-.switch input { position: absolute; inset: 0; opacity: 0; margin: 0; cursor: pointer; z-index: 1; height: auto; }
+/* What takes the click is 40 by 32, larger than the track it lies over. It takes no room of its own, so rows keep their height. */
+.switch input { position: absolute; top: -6px; left: -4px; width: 40px; height: 32px; opacity: 0; margin: 0; cursor: pointer; z-index: 1; }
 .switch i { position: absolute; inset: 1px 0; border-radius: 9px; background: var(--control); transition: background 0.15s; }
 .switch i::after { content: ""; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25); transition: transform 0.15s; }
 .switch input:checked + i { background: var(--ok); }
 .switch input:checked + i::after { transform: translateX(14px); }
 .switch input:focus-visible + i { outline: 2px solid var(--focus); outline-offset: 2px; }
+.switch input:disabled { cursor: default; }
+.switch input:disabled + i { background: var(--track); }
+.switch input:disabled + i::after { background: var(--text-3); box-shadow: none; }
+.switch input:checked:disabled + i { background: color-mix(in srgb, var(--ok) 40%, var(--track)); }
 
 .tabs { display: flex; gap: 4px; }
 .tabs button { border: none; background: transparent; color: var(--text-2); height: 28px; padding: 0 12px; gap: 6px; }
@@ -229,6 +248,8 @@ textarea.mono { font: 12px/20px var(--mono); }
 .tags .tag button { width: 20px; height: 20px; padding: 0; border: none; background: transparent; color: var(--text-3); border-radius: var(--r-chip); }
 .tags .tag button:hover { color: var(--text); background: var(--line-strong); }
 .tags input { border: none; box-shadow: none !important; height: 24px; padding: 0 4px; flex: 1; min-width: 80px; background: transparent; }
+.tags:has(input:disabled) { background: var(--surface-2); border-color: var(--line-strong); cursor: default; }
+.tags:has(input:disabled) .tag { color: var(--text-3); }
 
 .choice { display: flex; gap: 8px; flex-wrap: wrap; }
 .choice button { color: var(--text-2); }
@@ -317,6 +338,8 @@ textarea.mono { font: 12px/20px var(--mono); }
 .section-head { display: flex; align-items: flex-end; gap: 12px; margin-bottom: 12px; }
 .section-head h2 { font: 600 14px/20px var(--display); }
 .section-head p { color: var(--text-2); margin-top: 2px; max-width: 68ch; }
+.section-head .disclosure { margin-top: 4px; }
+.section-more { display: flex; flex-direction: column; gap: 4px; max-width: 68ch; margin: -4px 0 12px; color: var(--text-2); }
 .section-title { font-weight: 600; margin: 24px 0 8px; }
 .section-title:first-child { margin-top: 0; }
 .table-box { border: 1px solid var(--line); border-radius: var(--r-box); overflow: hidden; }
@@ -529,11 +552,31 @@ pre.output { margin: 0; padding: 12px 16px; border-radius: var(--r-box); backgro
 .set-agent-head > input { width: 220px; flex: none; font-weight: 600; }
 .set-agent-head .icon-button { margin-right: -8px; }
 .set-agent-body { display: grid; grid-template-columns: 1fr 1fr; gap: 16px 24px; padding: 16px; border-top: 1px solid var(--line); }
-.set-agent.off .set-agent-body { opacity: 0.5; }
+/* The fields of an agent that is off, and of budget mode while it is off, are a disabled fieldset: each field says so itself. */
+fieldset.set-agent-body { margin: 0; min-width: 0; border: none; border-top: 1px solid var(--line); }
+fieldset:disabled .label { color: var(--text-3); }
+/* A project is one line that unfolds. The whole line does, except the button at its end. */
+.set-project-fold { flex: 1; min-width: 0; height: 48px; padding: 0 8px; margin-left: -8px; border: none; background: none; justify-content: flex-start; text-align: left; }
+.set-project-fold:hover:not(:disabled), .set-project-fold:active:not(:disabled) { background: none; }
+.set-project-fold:hover .set-project-name { text-decoration: underline; text-decoration-color: var(--line-strong); text-underline-offset: 2px; }
+.set-project-fold:focus-visible { outline-offset: -4px; }
+.set-project-fold > svg:first-child { color: var(--text-3); }
+.set-project-name { flex: none; max-width: 40%; font-size: 14px; font-weight: 600; }
+.set-project-fact { flex: none; gap: 6px; font-size: 12px; line-height: 16px; color: var(--text-2); }
+.set-project-fact.warn, .set-problem { color: var(--warn); }
 .set-row { display: flex; align-items: center; gap: 24px; min-height: 56px; padding: 8px 16px; }
 .set-row + .set-row { border-top: 1px solid var(--line); }
 .set-row .text { flex: 1; min-width: 0; }
 .set-row .text p { color: var(--text-2); font-size: 12px; line-height: 16px; margin-top: 2px; max-width: 68ch; }
+.set-row .text p.error-text { color: var(--bad); }
+/* Fields side by side inside a row, each under its label, with the buttons that act on them level with the fields. */
+.set-inline { align-items: flex-end; }
+.set-inline > .field { flex: 1; }
+.set-inline > .field.short { flex: none; width: 220px; }
+.set-inline > button.small { margin-bottom: 4px; }
+/* A model server of the user's own: a settings row with a mark at its start. */
+.model-row { gap: 12px; }
+.model-row .text p { word-break: break-word; }
 .set-row > input[type="number"], .set-row > select { width: 152px; flex: none; }
 .set-row .set-agent-body { padding: 4px 0; border: none; flex: 1; }
 .health-row { display: flex; align-items: flex-start; gap: 12px; padding: 12px 16px; }
@@ -729,10 +772,23 @@ button.flip .icon { transform: rotate(180deg); }
 .hist-head:hover { background: none; }
 .hist-head .hist-meta { color: var(--text-3); }
 .set-layout { flex: 1; min-height: 0; display: flex; }
-.set-layout > .page-body { flex: 1; min-width: 0; }
+.set-main { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
 .set-layout section { scroll-margin-top: 24px; }
-.set-nav { width: 176px; flex: none; display: flex; flex-direction: column; gap: 2px; padding: 24px 8px 24px 16px; border-right: 1px solid var(--line); overflow-y: auto; }
-@media (max-width: 1000px) { .set-nav { display: none; } }
+/* The list of sections, under small headings. One section is shown at a time. */
+.set-nav { width: 192px; flex: none; display: flex; flex-direction: column; padding: 24px 8px 24px 16px; border-right: 1px solid var(--line); overflow-y: auto; }
+.set-nav-group { display: flex; flex-direction: column; gap: 2px; }
+.set-nav .nav-item { text-align: left; }
+.set-nav-label { font-size: 12px; line-height: 16px; color: var(--text-3); padding: 0 8px; margin: 16px 0 4px; }
+.set-nav-group:first-child .set-nav-label { margin-top: 0; }
+/* A section with changes that wait for Save changes. */
+.set-dot { width: 6px; height: 6px; flex: none; border-radius: 50%; background: var(--warn); }
+/* In a window too narrow for the list, a select above the section takes its place. */
+.set-pick { display: none; }
+@media (max-width: 1000px) {
+  .set-nav { display: none; }
+  .set-pick { display: flex; align-items: center; gap: 12px; height: 48px; padding: 0 var(--gutter-page); border-bottom: 1px solid var(--line); flex: none; }
+  .set-pick select { width: 240px; flex: none; }
+}
 .set-row.compact { min-height: 48px; padding: 6px 16px; gap: 12px; }
 .cleanup-repo { margin-bottom: 16px; }
 
@@ -909,7 +965,7 @@ button.flip .icon { transform: rotate(180deg); }
 .side-voice-wrap { margin-top: auto; padding-top: 16px; }
 .side-voice { padding: 8px; border: 1px solid var(--line); border-radius: var(--r-box); background: var(--surface); display: flex; flex-direction: column; gap: 8px; font-size: 12px; line-height: 16px; }
 .side-voice-wrap + .side-foot { margin-top: 0; }
-#set-voice .set-row > select { width: 220px; }
+#set-voice .set-row > :is(select, input[type="number"]) { width: 220px; }
 .side-voice-head { display: flex; align-items: center; gap: 8px; height: 24px; }
 .side-voice-head button.icon-button { width: 24px; height: 24px; padding: 0; }
 .voice-name { font-weight: 600; color: var(--text); }
