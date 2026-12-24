@@ -54,7 +54,7 @@ export interface UsageWindow { label: string; used: number; resetsAt?: number; e
 export interface Usage { provider: string; status: string; windows: UsageWindow[] }
 export interface Choice { id: string; name: string; values?: { value: string; name: string }[] }
 export interface Agent {
-  id: string; label: string; available: boolean; permissions?: string;
+  id: string; label: string; available: boolean; permissions?: string; kinds?: string[];
   limit?: { label: string; used: number; resetsAt?: number } | null;
   defaults?: Record<string, string>; choices?: Choice[];
 }

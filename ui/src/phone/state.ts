@@ -21,6 +21,8 @@ interface Shell {
   setLive(on: boolean): void;
   batterySettings(): void;
   pinWidget(kind: string): void;
+  /** Whether a file field in the page opens the gallery and the camera. Missing in apps that cannot. */
+  picksFiles?(): boolean;
 }
 declare global {
   interface Window {
@@ -43,6 +45,8 @@ export const TITLES: Record<Tab, string> = { now: "Now", map: "Map", new: "New t
 export interface Draft {
   prompt: string; cwd: string; agent: string; kind: string; isolate: boolean; more: boolean; options: Record<string, string>;
   permissions: string; after: string; later: boolean; runAt: string; capture: boolean; screen: boolean; folder: { path: string; name: string } | null;
+  /** How often a reviewer may send it back, and the other projects the same task is started in. */
+  rounds: number; also: string[];
 }
 /** A plan being asked for: the goal, then the id of the draft an agent is writing, then what came back. */
 export interface PlanDraft { goal: string; cwd: string; id: string; result: PlanDraftResult | null }
@@ -60,6 +64,7 @@ export type Open =
   | OpenSession
   | { kind: "planform" | "schedform"; id: "new" }
   | { kind: "voice"; id: "voice" }
+  | { kind: "prompts"; id: "prompts" }
   | { kind: "diff"; id: string; title: string; data: DiffData | null }
   | OpenCommit
   | OpenScreen
@@ -107,7 +112,7 @@ export const ui = createStore<Ui>({
   state: null,
   tab: "now",
   open: null,
-  draft: { prompt: "", cwd: "", agent: "auto", kind: "", isolate: false, more: false, options: {}, permissions: "", after: "", later: false, runAt: "", capture: false, screen: false, folder: null },
+  draft: { prompt: "", cwd: "", agent: "auto", kind: "", isolate: false, more: false, options: {}, permissions: "", after: "", later: false, runAt: "", capture: false, screen: false, folder: null, rounds: 2, also: [] },
   compose: {},
   digest: null,
   digestDate: "",

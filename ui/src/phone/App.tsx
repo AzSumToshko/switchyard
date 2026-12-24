@@ -14,6 +14,7 @@ import { CommitSheet, CoordSheet, DiffSheet, FoldersSheet, LiveSheet, PlanFormSh
 import { go, load, loadMapDigest, redraw, seenKind, TITLES, ui, type Tab, type Ui } from "./state";
 import { ReportSheet, TaskSheet } from "./TaskSheet";
 import { UsageView } from "./Usage";
+import { PromptsSheet } from "./Writing";
 
 const TABS: [Tab, string, keyof typeof ICONS][] = [["now", "Now", "now"], ["map", "Map", "map"], ["new", "New task", "plus"], ["usage", "Usage", "gauge"], ["more", "More", "more"]];
 
@@ -33,6 +34,7 @@ function OpenSheet({ s }: { s: Ui }) {
     case "diff": return <DiffSheet key={key} open={open} />;
     case "commit": return <CommitSheet key={key} open={open} />;
     case "screen": return <ScreenSheet key={key} open={open} />;
+    case "prompts": return <PromptsSheet key={key} s={s} />;
     case "voice": return <VoiceSheet key={key} s={s} />;
     case "folders": return <FoldersSheet key={key} open={open} />;
     default: return <TaskSheet key={key} s={s} open={open} />;

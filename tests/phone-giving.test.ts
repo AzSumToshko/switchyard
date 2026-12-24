@@ -1,7 +1,7 @@
 // What a paired phone can do to give and steer work (src/remote.ts): answering agents' questions,
 // speaking to the assistant, sending pictures, changing plans and schedules. Every new route is
 // tried with what it must refuse: another folder, a wrong type, no pairing.
-import "./home";
+import { TEST_HOME } from "./home";
 import { afterAll, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { ensureHome } from "../src/config";
 import type { Hub } from "../src/hub";
 import { Remote, type RemoteSources } from "../src/remote";
+import { PhonePictures } from "../src/phone-pictures";
 import { PhoneVoiceGone } from "../src/phone-voice";
 import { Asks } from "../src/toolbox/misc";
 
@@ -93,5 +94,77 @@ describe("the assistant, typed to", () => {
   test("a phone may have her work only in the folders it may use itself", () => {
     const remote = new Remote(fakeHub() as unknown as Hub, quiet as unknown as RemoteSources);
     expect([known, second, elsewhere, "", `${known}\\..`].map((cwd) => remote.mayWorkIn(cwd))).toEqual([true, true, false, false, false]);
+  });
+});
+
+describe("pictures sent from the phone", () => {
+  const jpeg = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(300_000, 7)]);
+  const send = async (phone: ReturnType<typeof phoneFor>, bytes: Buffer, size = 150_000) => {
+    const text = bytes.toString("base64");
+    let id: string | undefined;
+    for (let at = 0; at < text.length; at += size) ({ id } = await phone("POST", "/api/pictures", { id, data: text.slice(at, at + size), last: at + size >= text.length }));
+    return id!;
+  };
+
+  test("arrive in pieces, and the agent is given the files with the task", async () => {
+    const hub = fakeHub();
+    const phone = phoneFor(hub, {});
+    const id = await send(phone, jpeg);
+    expect(await phone("POST", "/api/tasks", { prompt: "Make it look like this", cwd: known, pictures: [id] })).toMatchObject({ id: "new1" });
+    const request = hub.said.find(([what]) => what === "create")![1];
+    expect(request.prompt).toStartWith("Make it look like this\n\nA picture from the user");
+    const path = request.prompt.split("\n- ")[1];
+    expect(readFileSync(path).equals(jpeg)).toBe(true);
+    // Kept in Switchyard's own folder under a name made there, and shown with the task.
+    expect(path).toStartWith(join(TEST_HOME, "phone-pictures"));
+    expect(hub.said.find(([what]) => what === "attachImage")!.slice(1, 5)).toEqual(["new1", path, "Sent from the phone", "file"]);
+    await phone("POST", "/api/tasks/t1/interrupt", { text: "Like so", pictures: [id] });
+    expect(hub.said.find(([what]) => what === "interrupt")![2]).toContain(path);
+  });
+
+  test("refuse what is not a picture, too large, or an id that was never given out", async () => {
+    const hub = fakeHub();
+    const phone = phoneFor(hub, {});
+    await expect(send(phone, Buffer.from("<html>not a picture at all</html>"))).rejects.toThrow(/Only JPEG/);
+    for (const data of [undefined, 5, "", "../../x", "a b=", "x".repeat(200_004)]) await expect(phone("POST", "/api/pictures", { data })).rejects.toThrow(/not a piece/);
+    await expect(phone("POST", "/api/pictures", { id: "..\\evil", data: "AAAA" })).rejects.toThrow(/stopped arriving/);
+    await expect(send(phone, Buffer.concat([jpeg, Buffer.alloc(6 * 1024 * 1024)]))).rejects.toThrow(/too large/);
+    for (const pictures of [["C:\\Windows\\win.ini"], ["0123456789abcdef"], [5], ["__proto__"]]) await expect(phone("POST", "/api/tasks", { prompt: "x", cwd: known, pictures })).rejects.toThrow(/no longer here/);
+    await expect(phone("POST", "/api/tasks", { prompt: "x", cwd: known, pictures: "all" })).rejects.toThrow(/At most/);
+    await expect(phone("POST", "/api/tasks/t1/message", { text: " ", pictures: [] })).rejects.toThrow(/what the pictures are for/);
+    expect(hub.said).toEqual([]);
+  });
+
+  test("one nobody used is removed after an hour, and a half-sent one is forgotten", () => {
+    let now = Date.now();
+    const pictures = new PhonePictures(mkdtempSync(join(tmpdir(), "switchyard-pics-")), () => now);
+    const { id } = pictures.add({ data: Buffer.concat([jpeg.subarray(0, 300)]).toString("base64"), last: true });
+    const used = pictures.add({ data: jpeg.subarray(0, 300).toString("base64"), last: true }).id;
+    const [path] = pictures.take([used]);
+    const half = pictures.add({ data: "AAAA" }).id;
+    now += 61 * 60_000;
+    expect(() => pictures.add({ id: half, data: "AAAA" })).toThrow(/stopped arriving/);
+    expect(() => pictures.take([id])).toThrow(/no longer here/);
+    expect([existsSync(path!), pictures.take([used])]).toEqual([true, [path!]]);
+  });
+});
+
+describe("starting and steering tasks", () => {
+  test("the same task in several projects, each one the phone may use", async () => {
+    const hub = fakeHub();
+    const phone = phoneFor(hub, {});
+    await expect(phone("POST", "/api/tasks", { prompt: "Update the licence", cwd: known, also: [second, elsewhere] })).rejects.toThrow(/projects in the list/);
+    expect(hub.said).toEqual([]);
+    expect(await phone("POST", "/api/tasks", { prompt: "Update the licence", cwd: known, also: [second, known, second], reviewer: "beta", rounds: 3 })).toMatchObject({ ids: ["new1", "new2"] });
+    const made = hub.said.map(([, request]) => request);
+    expect(made.map((request) => request.cwd)).toEqual([known, second]);
+    expect(made[0].batchId).toBe(made[1].batchId);
+    expect(made[1].pipeline).toEqual({ reviewer: "beta", maxRounds: 3 });
+  });
+
+  test("a review loop can be ended", async () => {
+    const hub = fakeHub();
+    await phoneFor(hub, {})("POST", "/api/tasks/t1/stop-loop");
+    expect(hub.said).toEqual([["stopPipeline", "t1"]]);
   });
 });

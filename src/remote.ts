@@ -38,6 +38,7 @@ import type { UsageSnapshot } from "./usage";
 import { PowerError, type PhoneWake } from "./power";
 import type { Wait } from "./waits";
 import type { Ask } from "./toolbox/misc";
+import { PhonePictures, withPictures } from "./phone-pictures";
 import { PhoneVoiceGone, type PhoneVoice } from "./phone-voice";
 
 const SESSIONS_PATH = join(HOME, "remote.json");
@@ -746,6 +747,20 @@ export class Remote {
     throw new Error("Choose one of the projects in the list.");
   }
 
+  /** Pictures phones have sent, until a task or a message takes them. */
+  private readonly pictures = new PhonePictures();
+
+  /** Shows the pictures sent with a task or a message among the task's own. The agent has their paths already. */
+  private attach(taskId: string, paths: string[]): void {
+    for (const path of paths) {
+      try {
+        this.hub.attachImage(taskId, path, "Sent from the phone", "file", [this.pictures.dir]);
+      } catch {
+        // the task has as many pictures as it holds; the agent can still open this one
+      }
+    }
+  }
+
   /** Whether a phone may start work in this folder: the same check its own new task goes through. */
   mayWorkIn(cwd: string): boolean {
     try {
@@ -908,8 +923,12 @@ export class Remote {
     }
     if (path === "/api/tasks" && post) {
       const project = this.knownProject(body.cwd);
-      const prompt = short(body.prompt, 20_000).trim();
-      if (!prompt) throw new Error("Write what should be done.");
+      const asked = short(body.prompt, 20_000).trim();
+      if (!asked) throw new Error("Write what should be done.");
+      // The same task in other projects as well, each checked like the first.
+      const also = (Array.isArray(body.also) ? body.also.slice(0, 8) : []).map((cwd: unknown) => this.knownProject(cwd).path).filter((path: string, index: number, all: string[]) => pathKey(path) !== pathKey(project.path) && all.findIndex((other) => pathKey(other) === pathKey(path)) === index);
+      const pictures = this.pictures.take(body.pictures);
+      const prompt = withPictures(asked, pictures);
       const agent = typeof body.agent === "string" ? body.agent : "auto";
       // Only model, effort and mode can be set from the phone, and only to values the agent offers.
       const offered = this.hub.agents().find((candidate) => candidate.id === agent)?.choices ?? [];
@@ -930,14 +949,25 @@ export class Remote {
         const group = `g${Date.now().toString(36)}`;
         const first = this.hub.create({ ...base, agent, options: Object.keys(options).length ? options : undefined, isolate: true, compareId: group });
         const second = this.hub.create({ ...base, agent: body.rival, isolate: true, compareId: group });
+        for (const task of [first, second]) this.attach(task.id, pictures);
         return { id: first.id, ids: [first.id, second.id] };
       }
       const reviewer = typeof body.reviewer === "string" && body.reviewer ? body.reviewer : undefined;
-      const task = this.hub.create({
+      const request = {
         ...base, agent, options: Object.keys(options).length ? options : undefined, isolate: body.isolate === true || undefined,
         pipeline: reviewer ? { reviewer, maxRounds: Math.min(Math.max(Number(body.rounds) || 2, 1), 3) } : undefined,
-      });
-      return { id: task.id, status: task.status };
+        batchId: also.length ? `b${Date.now().toString(36)}` : undefined,
+      };
+      const task = this.hub.create(request);
+      this.attach(task.id, pictures);
+      if (!also.length) return { id: task.id, status: task.status };
+      const ids = [task.id];
+      for (const cwd of also) {
+        const next = this.hub.create({ ...request, cwd });
+        this.attach(next.id, pictures);
+        ids.push(next.id);
+      }
+      return { id: task.id, status: task.status, ids };
     }
     if (path === "/api/folders" && !post) return this.browse(short(url.searchParams.get("path"), 1000));
     const picture = path.match(/^\/api\/tasks\/([\w-]+)\/(?:images\/([\w.-]+)|shot\/(before|after))$/);
@@ -1143,6 +1173,25 @@ export class Remote {
       if (!open) throw new Conflict("That question was already answered.");
       if (!open.freeText && !open.options.includes(answer)) throw new Conflict("That answer is not offered any more.");
       this.sources.answerAsk(open.id, answer);
+      return { ok: true };
+    }
+    // One piece of a picture to send with a task or a message. Answers with an id, never with where it is kept.
+    if (path === "/api/pictures" && post) return this.pictures.add({ id: body.id, data: body.data, last: body.last });
+    // A message with pictures: their paths go into its text, and they are shown with the task.
+    const withPics = path.match(/^\/api\/tasks\/([\w-]+)\/(?:message|interrupt|unpause)$/);
+    if (withPics && post && body.pictures !== undefined) {
+      const paths = this.pictures.take(body.pictures);
+      if (typeof body.text !== "string" || !body.text.trim()) throw new Error("Write what the pictures are for.");
+      if (!this.hub.get(withPics[1]!)) throw new Error("That task is no longer in the list.");
+      body = { ...body, text: withPictures(short(body.text, 19_000).trim(), paths), pictures: undefined };
+      const answer = await this.api(url, post, body);
+      this.attach(withPics[1]!, paths);
+      return answer;
+    }
+    // Ends a review loop after the step it is on; the work done so far stays.
+    const loop = path.match(/^\/api\/tasks\/([\w-]+)\/stop-loop$/);
+    if (loop && post) {
+      this.hub.stopPipeline(loop[1]!);
       return { ok: true };
     }
     // The assistant, typed to and read: nothing is said aloud on the computer. The answer to a command comes with a later GET.
