@@ -1,7 +1,7 @@
-// How long Jarvis's brain takes: Claude Code started for each command, against one kept open.
+// How long the voice assistant's brain takes: Claude Code started for each command, against one kept open.
 // Asks the real Claude (Haiku, a few small prompts on your plan) and carries nothing out.
 // Usage: bun dev/brain-latency.ts        about a minute
-import { SYSTEM_PROMPTS, askClaude, startKeptClaude, summarize, type Lang } from "../src/jarvis";
+import { askClaude, keptClaude, keptPrompt, summarize, systemPrompt, type Lang } from "../src/jarvis";
 import { KeptBrain } from "../src/jarvis-brain";
 
 const now = Date.now();
@@ -16,14 +16,15 @@ const commands: [Lang, string][] = [["en", "which task has been running the long
 const prompt = (lang: Lang, text: string) => `State of Switchyard at 14:00:\n${summarize(state, projects, now)}\n\nThe user just said (${lang === "bg" ? "in Bulgarian" : "in English"}): "${text}"`;
 const middle = (times: number[]) => [...times].sort((a, b) => a - b)[times.length >> 1]!;
 
-const brain = new KeptBrain(startKeptClaude);
+const who = { name: "Catalina", style: "warm" } as const;
+const brain = new KeptBrain(keptClaude(() => keptPrompt(who)));
 brain.warm("haiku");
 const each: number[] = [];
 const kept: number[] = [];
 // Taking turns, so a slow minute at the other end is shared by both.
 for (const [lang, text] of commands) {
   let at = Date.now();
-  const fresh = await askClaude(prompt(lang, text), SYSTEM_PROMPTS[lang], "haiku");
+  const fresh = await askClaude(prompt(lang, text), systemPrompt(lang, who), "haiku");
   each.push(Date.now() - at);
   at = Date.now();
   const result = await brain.ask(prompt(lang, text), "haiku");

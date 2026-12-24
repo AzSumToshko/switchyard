@@ -55,10 +55,10 @@ describe("the speech service's protocol", () => {
   test("splits a stream into lines, even inside a multi-byte character", () => {
     const lines: string[] = [];
     const reader = lineReader((line) => lines.push(line));
-    const bytes = Buffer.from('{"event":"wake","text":"Джарвис"}\r\n\n{"event":"muted"}\n{"event":"unmuted","mic":"Mic"}');
+    const bytes = Buffer.from('{"event":"wake","text":"Каталина"}\r\n\n{"event":"muted"}\n{"event":"unmuted","mic":"Mic"}');
     for (let i = 0; i < bytes.length; i += 3) reader.push(bytes.subarray(i, i + 3));
     reader.end();
-    expect(lines).toEqual(['{"event":"wake","text":"Джарвис"}', '{"event":"muted"}', '{"event":"unmuted","mic":"Mic"}']);
+    expect(lines).toEqual(['{"event":"wake","text":"Каталина"}', '{"event":"muted"}', '{"event":"unmuted","mic":"Mic"}']);
   });
 });
 
@@ -70,7 +70,7 @@ describe("supervising the speech service", () => {
     await until(() => events.some((e) => e.event === "listening"));
     // Lines that were not events were skipped; the Cyrillic one split mid-character arrived whole.
     expect(events.map((e) => e.event)).toEqual(["final", "ready", "listening"]);
-    expect(events[0]).toMatchObject({ text: "Джарвис, какво работи?" });
+    expect(events[0]).toMatchObject({ text: "Каталина, какво работи?" });
     expect(supervisor.send({ cmd: "speak", text: "Здравей", lang: "bg" })).toBe(true);
     await until(() => events.some((e) => e.event === "spoken"));
     await supervisor.stop();
@@ -114,9 +114,9 @@ describe("supervising the speech service", () => {
 
 describe("understanding answers and routing actions", () => {
   test("tells yes from no in both languages", () => {
-    for (const yes of ["Да", "Da.", "Давай!", "да, моля", "Yes please", "please do", "Okay, go ahead.", "go ahead", "yes please do", "yes, please do it now", "да, моля те, направи го сега", "Yes, now.", "Jarvis, yes", "Джарвис, да.", "Да, да."]) expect([yes, confirmation(yes)]).toEqual([yes, "yes"]);
+    for (const yes of ["Да", "Da.", "Давай!", "да, моля", "Yes please", "please do", "Okay, go ahead.", "go ahead", "yes please do", "yes, please do it now", "да, моля те, направи го сега", "Yes, now.", "Catalina, yes", "Каталина, да.", "Да, да."]) expect([yes, confirmation(yes)]).toEqual([yes, "yes"]);
     for (const no of ["Не", "Ne.", "не, остави", "Недей.", "No", "never mind", "Cancel that", "yes, cancel", "ok, cancel that", "да, откажи"]) expect([no, confirmation(no)]).toEqual([no, "no"]);
-    for (const other of ["Какво работи?", "дай ми статуса", "yesterday's task", "nobody knows", "Jarvis", ""]) expect([other, confirmation(other)]).toEqual([other, null]);
+    for (const other of ["Какво работи?", "дай ми статуса", "yesterday's task", "nobody knows", "Catalina", ""]) expect([other, confirmation(other)]).toEqual([other, null]);
   });
 
   test("a yes may repeat the question, and nothing else", () => {
@@ -283,11 +283,11 @@ describe("Jarvis end to end, with a fake service and a fake brain", () => {
     await until(() => h.jarvis.state === "listening");
     h.say("как върви експортът?");
     await until(() => h.sent.some((m) => m.cmd === "speak"));
-    expect(h.prompts[0]!.system).toContain("Ти си Джарвис");
+    expect(h.prompts[0]!.system).toContain("Името ти е „Каталина“");
     expect(h.prompts[0]!.prompt).toContain('The user just said (in Bulgarian): "как върви експортът?"');
     expect(h.sent.find((m) => m.cmd === "speak")).toEqual({ cmd: "speak", text: "Работи една задача: експортът на фактури.", lang: "bg" });
     expect(h.notes).toEqual(["Работи една задача: експортът на фактури."]);
-    expect(h.sent.filter((m) => m.cmd === "names")).toEqual([{ cmd: "names", names: ["Switchyard", "Claude", "Codex", "Cursor", "billing-api"] }]);
+    expect(h.sent.filter((m) => m.cmd === "names")).toEqual([{ cmd: "names", names: ["Switchyard", "Catalina", "Claude", "Codex", "Cursor", "billing-api"] }]);
     expect(h.jarvis.status().reply?.text).toBe("Работи една задача: експортът на фактури.");
     await h.jarvis.stop();
   });
@@ -406,7 +406,7 @@ describe("Jarvis end to end, with a fake service and a fake brain", () => {
     await until(() => n === 1);
     h.say("and the other one?", "en");
     await until(() => n === 2);
-    expect(h.prompts[1]!.prompt).toContain("User: how is the export going?\nJarvis: answer 1");
+    expect(h.prompts[1]!.prompt).toContain("User: how is the export going?\nYou: answer 1");
     await h.jarvis.stop();
   });
 
@@ -436,10 +436,10 @@ describe("Jarvis end to end, with a fake service and a fake brain", () => {
 describe("commands that need no brain", () => {
   test("only whole sentences are, in both languages", () => {
     const known: Record<string, string[]> = {
-      time: ["What time is it?", "Jarvis, what’s the time?", "Колко е часът?", "Колко е часа сега"],
+      time: ["What time is it?", "Catalina, what’s the time?", "Колко е часът?", "Колко е часа сега"],
       mute: ["Mute.", "stop listening please", "Заглуши се!", "Спри да слушаш"],
       unmute: ["Unmute", "Започни да слушаш"],
-      running: ["What is running?", "what's running right now", "Какво работи?", "Джарвис, какво работи в момента?", "Кои задачи работят?"],
+      running: ["What is running?", "what's running right now", "Какво работи?", "Каталина, какво работи в момента?", "Кои задачи работят?"],
       needs_me: ["What needs me?", "what's waiting for me", "Какво ме чака?", "Какво чака одобрение?"],
       stop_all: ["Stop everything!", "stop all tasks", "Спри всичко.", "Спри всички задачи, моля"],
       sleep: ["Go to sleep", "Put the computer to sleep", "Приспи компютъра"],
@@ -476,14 +476,14 @@ describe("names", () => {
   });
 
   test("the speech service is told which names to expect, and again only when they change", async () => {
-    expect(expectedNames(["storefront", "Claude", "x", "storefront"])).toEqual(["Switchyard", "Claude", "Codex", "Cursor", "storefront"]);
+    expect(expectedNames(["storefront", "Claude", "x", "storefront"])).toEqual(["Switchyard", "Catalina", "Claude", "Codex", "Cursor", "storefront"]);
   });
 });
 
 describe("stopping Jarvis mid-sentence", () => {
   test("only a stop word on its own is one", () => {
-    for (const stop of ["Stop.", "спри", "Jarvis, stop!", "Тихо, моля.", "Стоп"]) expect([stop, isStop(stop)]).toEqual([stop, true]);
-    for (const other of ["stop everything", "спри експорта", "stop the invoice export", "Jarvis", ""]) expect([other, isStop(other)]).toEqual([other, false]);
+    for (const stop of ["Stop.", "спри", "Catalina, stop!", "Тихо, моля.", "Стоп"]) expect([stop, isStop(stop)]).toEqual([stop, true]);
+    for (const other of ["stop everything", "спри експорта", "stop the invoice export", "Catalina", ""]) expect([other, isStop(other)]).toEqual([other, false]);
   });
 
   async function speaker() {

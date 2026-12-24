@@ -12,7 +12,7 @@ const fresh = () => join(mkdtempSync(join(tmpdir(), "jarvis-memory-")), "memory.
 
 describe("asking for it", () => {
   test("only a whole sentence that asks is taken", () => {
-    expect(memoryRequest("Jarvis, remember that the demo is on Friday.")).toEqual({ kind: "remember", text: "the demo is on Friday" });
+    expect(memoryRequest("Catalina, remember that the demo is on Friday.")).toEqual({ kind: "remember", text: "the demo is on Friday" });
     expect(memoryRequest("Запомни, че билдът е само за Windows.")).toEqual({ kind: "remember", text: "билдът е само за Windows" });
     expect(memoryRequest("Не забравяй, че Иван е в отпуск")).toEqual({ kind: "remember", text: "Иван е в отпуск" });
     expect(memoryRequest("Forget about the demo")).toEqual({ kind: "forget", text: "the demo" });
