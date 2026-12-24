@@ -53,6 +53,15 @@ toolchain that is all Bun, and a security pass over everything.
   inlay hints, sticky scroll, indent guides, minimap, ignored files.
 - The command box lists the commands run lately first, the file box the files opened lately,
   and a quick fix can make a new file ("Move to a new file").
+- The editor **asks before it trusts a folder**: language servers start only in a registered
+  project or a folder you trusted, and a bar says so otherwise. In a folder that is not
+  trusted the run list offers nothing and no agent writes the commit message. The TypeScript
+  server uses a trusted project's own TypeScript when it has one.
+- **A keymap file of your own**, in Zed's format, opened and saved from a tab that lists what
+  is wrong with it and every command with its key (Ctrl+K Ctrl+S). Your keys win over the
+  defaults and work the moment you save.
+- **Snippets of your own**, from a snippets file in the format VS Code and Zed share, offered
+  among the completions with tab stops, file name and date variables, and a scope by language.
 - A **terminal docked under the editor** (Ctrl+`): your own shell and prompt, several tabs,
   coloured by the theme. This changes an earlier rule: the main window may now write to the
   shells it docked (and only those; see E11 in the security audit).
@@ -74,6 +83,10 @@ toolchain that is all Bun, and a security pass over everything.
   that unfolds. Disabled fields and buttons have a look of their own instead of fading.
 - The **sidebar** keeps "Stop all agents", Jarvis and the service line in sight in a short
   window, marks the open page with a stripe, and lists Schedules with the other pages.
+- **Tasks, the Map, the tray popup** and the activity pages are easier to read and to use
+  from the keyboard: the popup offers the agent's own answers to a request, the Map fits the
+  window with larger cards and can be walked with the keys, tabs look the same on every page,
+  and a limit turns amber at 80% used and red at 95%.
 - **Computer**: rows show their state in one column, the picture of your screens can be folded
   away, and an agent's desktop picture opens at full size on a click.
 - In a narrow window the agent panel on the Code page opens over the editor instead of
@@ -97,6 +110,13 @@ toolchain that is all Bun, and a security pass over everything.
   quiet hours only if you spoke to Jarvis in the last quarter of an hour.
 - You can **type to Jarvis** instead of speaking. The answer is shown and not said, and it
   works while the microphone and the speech service are off.
+- **Settings, Voice** is in five groups (Listening, Understanding, Speaking, What it may do,
+  What it keeps), and every ability has a switch: short sounds, stopping Jarvis by saying
+  stop, news of tasks with quiet hours, memory, reminders, taking a yes only in your voice.
+  None of them needs `config.toml` any more.
+- Settings shows **what Jarvis remembers** (change or forget a fact, forget everything, add
+  one), lists its **reminders** soonest first (cancel one, or add one with a date and time),
+  and **teaches it your voice**: the phrase to read, how many are in, why one was not taken.
 
 ### Security
 A full audit is in `docs/security-audit.md`, with what was fixed and what is open. In short:

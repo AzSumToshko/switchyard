@@ -42,6 +42,8 @@ src/ide/                 the daemon's side: everything that touches the disk or 
                          a file's history, a commit's contents, stash
   commitmessage.ts       what an agent is asked when it writes a commit message
   lsp.ts                 language servers: started here, their messages passed to and from the editor
+  trust.ts               whether a folder is trusted, and why (language servers start only in one that is)
+  userfiles.ts           the user's own keymap and snippets files, under the Switchyard home
   languages.ts           the languages of Zed extensions installed on this computer
   service.ts             the routes under /ide/
 ui/src/desktop/code/     the Code page
@@ -53,7 +55,9 @@ ui/src/desktop/code/     the Code page
   hunks.ts, blame.ts     the changed parts of a file against git, and who last changed each line
   conflicts.ts, history.tsx, SideBySide.tsx   merge conflicts in the text, a file's history, a commit
   sticky.ts, guides.ts, minimap.ts   the lines pinned at the top, the indent guides, the overview at the right edge
-  commands.ts            every command by Zed's action name, and Zed's keymap
+  commands.ts            every command by Zed's action name, and the keys in force
+  trust.ts, TrustBar     the bar and the status bar's note for a folder that is not trusted
+  userfiles.tsx, snippets.ts   the keymap and snippets tabs, and snippets among the completions
   run.ts                 what the open folders offer to run, typed into a docked terminal
   recent.ts              the commands and files used last, for the pickers
   agent.ts, AgentPanel   the agent panel: a conversation that is an ordinary task
@@ -65,7 +69,8 @@ ui/src/lib/places.ts     where the cursor has been, for going back and forward
 ui/src/lib/              what needs no page and has tests of its own: runnables.ts (what a folder offers
                          to run), symbols.ts and symbolkind.ts (kinds of symbols), agentasks.ts (the words
                          of a request to an agent), conflicts.ts, editor-surface.ts (sticky scroll, guides,
-                         minimap), contrast.ts (colours that can be read), recent.ts
+                         minimap), contrast.ts (colours that can be read), recent.ts, foldertrust.ts,
+                         keymap.ts (Zed's keys and the user's over them), snippets.ts, jsonc.ts
 ui/zed/                  what comes from Zed
 ```
 
@@ -201,8 +206,34 @@ file changed since it was read, for the same reason.
   can ask for the same with its `open_for_user` tool: the file, or its changes side by side,
   opens in a preview tab without taking the keyboard, and a notice says who asked.
 
-Shortcuts are Zed's defaults for Windows. One differs: Ctrl+N stays "new task" (New file is in
-the command palette and the tree).
+- **Trusting a folder.** Language servers start only in a trusted folder: a project registered
+  in Switchyard, a folder you trusted, or one inside either. For any other open folder a bar over
+  the editor says so, with "Trust this folder" and "Not now"; the status bar shows "Not trusted"
+  and offers the same on a click. Ctrl+Shift+Alt+S (Zed's `workspace::ToggleWorktreeSecurity`)
+  trusts the current folder or stops trusting it, asking first. Stopping ends the folder's
+  servers. What waits for trust: language servers, the list of scripts to run, and the agent that
+  writes a commit message. Git, search, the outline and highlighting do not.
+- **The project's TypeScript.** In a trusted folder with `node_modules/typescript/lib`, the
+  TypeScript server uses that copy, as Zed does; elsewhere it uses its own.
+- **Your own keys.** `keymap.json` in the `editor` folder of the Switchyard home holds your keys
+  in Zed's format: a list of blocks, each with `bindings` from keys to command names, and an
+  optional `context` (`Editor` for while typing in a file; none for anywhere on the Code page).
+  Comments and trailing commas are fine. Two keys in a row are written with a space
+  (`"ctrl-k ctrl-l"`), and `null` takes a default key away. Your keys win over the defaults. Open
+  it with "Keys: your keymap, and every command with its key" (Ctrl+K Ctrl+S): the tab has the
+  text, a Save button, a list of what is wrong with the text, and every command with its name and
+  key. Saving puts the keys in use at once. A text that cannot be read is saved only if you say
+  so, and the keys from before stay in use.
+- **Your own snippets.** `snippets.json` beside the keymap holds snippets in the format VS Code
+  and Zed share: a name, a `prefix` to type, a `body` (one text or a list of lines), and
+  optionally a `description` and a `scope` of languages. `$1`, `$2` are the places Tab goes to,
+  `${1:name}` has a text to start from, `$0` is where the cursor ends. `TM_FILENAME`,
+  `TM_FILENAME_BASE`, `CURRENT_YEAR`, `CURRENT_MONTH` and `CURRENT_DATE` are filled in. Snippets
+  appear among the completions beside the language server's. Open the file with "Snippets: open
+  your snippets file".
+
+Shortcuts are Zed's defaults for Windows, with your keymap over them. One differs: Ctrl+N stays
+"new task" (New file is in the command palette and the tree).
 
 ## What Zed has that is not here yet
 
@@ -214,13 +245,13 @@ the command palette and the tree).
 | Semantic tokens, call hierarchy, code lenses | not yet |
 | Code actions that rename or delete files | refused; do it in the tree |
 | Installing language servers by itself | uses the ones Zed installed or on the `PATH` |
-| The TypeScript server takes the project's own TypeScript; a question about trusting a folder | its own TypeScript; no question yet, servers start when a file is opened (security-audit.md, E3) |
+| Restricted mode also holds back a folder's git hooks and settings | trust holds back language servers, scripts and the commit-message agent; git reads the repository's own settings (security-audit.md, E3) |
 | Indentation and folding from the syntax tree | by the line above, and by indentation |
 | Tasks with arguments and a run mark beside each test, debugger, REPL and notebooks | scripts and the usual commands of a folder, typed into a terminal; the rest not yet |
 | Collaboration, channels, calls | not planned |
 | Remote development (SSH, WSL, dev containers) | not yet |
-| Extensions and their store, theme and icon extensions, snippets | reads the languages of installed Zed extensions only |
-| Vim and Helix modes, a keymap file of your own, a settings file | Zed's default keys; a few settings, in Settings and as commands |
+| Extensions and their store, theme and icon extensions, snippets from extensions | reads the languages of installed Zed extensions; snippets from your own file |
+| Vim and Helix modes, key contexts as deep as Zed's, a settings file | your keymap over Zed's default keys, in the contexts the page has; settings in Settings and as commands |
 | Edit predictions | not yet; the inline box and the agent panel are Switchyard's own, with its tasks and agents |
 | Markdown preview: Mermaid diagrams, maths, HTML layout, scrolling together with the text | not yet |
 | The Code page on the phone | not yet |

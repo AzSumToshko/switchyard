@@ -76,12 +76,35 @@ its code (`voice/NOTICE.md`).
 | `confirm_tasks` | `true` | Ask before a spoken command starts a task or messages one |
 | `memory` | `false` | Remember what the user asks to |
 | `reminders` | `false` | Say reminders at their time |
-| `announce` | `false` | Say when tasks finish, fail or need approval |
+| `announce` | `false` | Say when tasks finish, fail or need approval. Work started by voice is told when it ends even with this off |
 | `quiet_from`, `quiet_to` | `"22:00"`, `"08:00"` | No news between these; both `""` = always. Reminders keep their time |
 | `owner_check` | `false` | A spoken yes counts only in the owner's voice |
 | `approve` | `false` | A command may allow or refuse a permission request, once, after a yes; Jarvis asks by itself when a task needs approval |
 
 They are saved through `POST /config` like the others, which restarts the speech service.
+
+## In Settings, Voice
+
+The section is in five groups: Listening, Understanding, Speaking, What it may do, What it keeps.
+Every setting in the table above has a switch there and is saved with Save changes. Three lists sit
+under their switches and change the daemon at once, without Save changes:
+
+- **What Jarvis remembers** (`/voice/memory`): the facts, each with Change and Forget, "Forget
+  everything" behind a confirmation, and a field to add one. A refusal (a secret, more than 300
+  characters, the 200 limit) is shown under the field in the daemon's words.
+- **Reminders** (`/voice/reminders`): soonest first with the time written out, Cancel for each, and
+  a text with a date-time field to add one. The page sends `lang: "bg"` when the text is in
+  Cyrillic. While the saved settings have reminders off, none can be added.
+- **Your voice** (`/voice/owner`): whether a voice is known, "Learn my voice" (asked once a second
+  while it lasts: the phrase to read, how many are in, why one was not taken or why it ended),
+  Cancel, and "Forget my voice" behind a confirmation. Jarvis has to be on and not muted; otherwise
+  the page says which and offers no button.
+
+With a switch off, its list is still shown while something is kept, so it can be removed. With
+"Answer permission requests by voice" on and the voice check off, the page warns and points at the
+check. `DEMO=1 bun dev/ui-dev.ts` has made-up answers for all three (`dev/demo-voice.ts`):
+`?memory=empty|error`, `?reminders=empty|error`,
+`?owner=none|listening|short|different|downloading|fails|refuses`, `?voice=off`.
 
 ## Routes
 
