@@ -960,6 +960,8 @@ export class Jarvis {
   reply: { text: string; lang: Lang; at: number; action?: ActionKind; brainMs?: number } | undefined;
   pending: Pending | undefined;
   history: Exchange[] = [];
+  /** The last things said both ways, for the interface to show. Unlike `history` it is not forgotten after a few minutes, and the brain never sees it. */
+  private said: Exchange[] = [];
   error: string | undefined;
   /** Set when the custom model meant to be the brain did not answer and Claude answered instead. */
   brainNote: string | undefined;
@@ -1190,6 +1192,8 @@ export class Jarvis {
       /** Something is being said that Stop (POST /voice/stop) ends. */
       speaking: this.speakingNow,
       interrupted: this.interrupted ?? null,
+      /** The last exchanges, oldest first: what was heard (or typed) and what was answered. */
+      recent: this.said.map((item) => ({ at: item.at, heard: item.heard, reply: item.reply, action: item.action ?? null })),
       pending: this.pending ? { question: this.pending.question, action: this.pending.reply.action, expiresAt: this.pending.expiresAt, refused: this.pending.refused ?? null } : null,
       restarts: this.supervisor?.restarts ?? 0,
       brain: config.brain_custom || config.brain_model,
@@ -1563,6 +1567,7 @@ export class Jarvis {
   private async respond(heard: string, text: string, lang: Lang, action?: ActionKind, brainMs?: number, listenSeconds?: number): Promise<void> {
     this.reply = { text, lang, at: Date.now(), action, brainMs };
     this.history = [...this.history, { at: Date.now(), heard, lang, reply: text, action }].slice(-6);
+    this.said = [...this.said, { at: Date.now(), heard, lang, reply: text, action }].slice(-12);
     if (this.state === "thinking") this.state = this.muted ? "muted" : "listening";
     this.signals.touch();
     this.deps.notify?.("Jarvis", text);

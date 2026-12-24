@@ -149,6 +149,12 @@ export interface VoiceConfig {
   announce?: boolean;
   /** A spoken yes counts only in the owner's voice (voice/speaker_id.py); otherwise the Yes on the screen is needed. */
   owner_check?: boolean;
+  /**
+   * "Allow it" and "deny it" answer an agent's permission request by voice, after a yes to the
+   * question that names what is asked. Off unless turned on: an allowed request lets an agent run
+   * what it asked to run, and a microphone hears more than its owner.
+   */
+  approve?: boolean;
   /** Between these two times ("22:00", "08:00") nothing is announced; both empty = always. Reminders keep to the time they were given. */
   quiet_from?: string;
   quiet_to?: string;
@@ -400,6 +406,8 @@ memory = false
 reminders = false
 announce = false
 owner_check = false
+# "Allow it" and "deny it" answer an agent's permission request by voice, after a yes.
+approve = false
 quiet_from = "22:00"
 quiet_to = "08:00"
 # Ask "shall I?" before a spoken command starts a task or messages one.
@@ -563,6 +571,7 @@ export function voiceConfig(raw: Partial<VoiceConfig> | undefined, defaults: Voi
     reminders: raw?.reminders === true,
     announce: raw?.announce === true,
     owner_check: raw?.owner_check === true,
+    approve: raw?.approve === true,
     quiet_from: clock(raw?.quiet_from, defaults.quiet_from ?? ""),
     quiet_to: clock(raw?.quiet_to, defaults.quiet_to ?? ""),
     confirm_tasks: raw?.confirm_tasks !== false,
@@ -593,6 +602,7 @@ memory = ${v.memory === true}
 reminders = ${v.reminders === true}
 announce = ${v.announce === true}
 owner_check = ${v.owner_check === true}
+approve = ${v.approve === true}
 quiet_from = ${str(v.quiet_from ?? "")}
 quiet_to = ${str(v.quiet_to ?? "")}
 confirm_tasks = ${v.confirm_tasks}

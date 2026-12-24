@@ -18,7 +18,12 @@ export interface VoiceStatus {
   heard?: Said | null;
   partial?: string | null;
   reply?: Said | null;
-  pending?: { question: string; expiresAt?: number } | null;
+  /** A question that waits for a yes: what it is about, and why a spoken yes was not taken (`short`, `no`, `unknown`). */
+  pending?: { question: string; expiresAt?: number; action?: string; refused?: string | null } | null;
+  /** Something is being said that POST /voice/stop ends. */
+  speaking?: boolean;
+  /** The last exchanges, oldest first. `heard` is what was said or typed, `reply` what Jarvis answered. */
+  recent?: { at: number; heard: string; reply: string; action?: string | null }[];
   /** Why Claude answered last time instead of the custom model that was chosen. */
   brainNote?: string | null;
   install?: { state?: string; progress?: number | null; message?: string };
