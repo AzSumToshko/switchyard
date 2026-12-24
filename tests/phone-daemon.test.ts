@@ -102,3 +102,24 @@ test("a picture sent from the phone is shown with the task it came with", async 
   expect(detail.images).toMatchObject([{ caption: "Sent from the phone", source: "file" }]);
   expect(detail.prompt).toContain("phone-pictures");
 });
+
+test("a setting changed on the phone is in force and in the history, and freedom is not granted there", async () => {
+  const of = (view: any, key: string) => view.settings.find((one: any) => one.key === key);
+  const { data: view } = await phone("GET", "/settings");
+  expect(view.editable).toBe(true);
+  expect(of(view, "remote.settings")).toBeUndefined();
+  const { status, data: after } = await phone("POST", "/settings", { changes: [{ key: "tasks.review", value: true }, { key: "notifications.warn_percent", value: 60 }, { key: "voice.volume", value: 35 }] });
+  expect(status).toBe(200);
+  expect(of(after, "tasks.review").value).toBe(true);
+  const state = (await phone("GET", "/state")).data;
+  expect([state.defaults.review, state.marks.warn]).toEqual([true, 0.6]);
+  expect(readFileSync(join(home, "config.toml"), "utf8")).toMatch(/volume = 35/);
+  const [latest] = await owner("GET", "/settings/history");
+  expect(latest.by).not.toBe("This computer");
+  expect(latest.changes).toContain("Loudness: 100 % → 35 %");
+  // One that may not be granted takes the ones beside it with it.
+  const refused = await phone("POST", "/settings", { changes: [{ key: "tasks.capture", value: true }, { key: "remote.screen", value: true }] });
+  expect(refused.status).toBeGreaterThanOrEqual(400);
+  expect(refused.data.error).toContain("at the computer");
+  expect(of((await phone("GET", "/settings")).data, "tasks.capture").value).toBe(false);
+});
