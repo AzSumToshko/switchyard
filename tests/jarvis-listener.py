@@ -99,6 +99,30 @@ assert jv.said_stop("Спри.", "Three are running.", variants)
 assert jv.said_stop("Jarvis, stop", "Stop the invoice export?", variants)
 assert jv.said_stop("export Джарвис спри", "Да спра ли експорта?", variants)
 
+# ---- the names she answers to: as written, in the other alphabet, and as they are misheard
+hers = jv.wake_variants("catalina")
+for heard, rest in [("Catalina, what is running?", "what is running"), ("Каталина, какво работи?", "какво работи"), ("Катлина спри", "спри"), ("Хей, Каталена, колко е часът", "колко е часът"),
+                    ("Cattalina, stop", "stop"), ("Kathalina what needs me", "what needs me"), ("Cata Lina, what is running", "what is running"), ("What is running, Catalina?", "What is running"), ("Кателина", "")]:
+    found, left = jv.find_wake(heard, hers)
+    assert found and jv.normalise(left) == jv.normalise(rest), (heard, left)
+# Other people's names, and words that only begin like hers.
+for heard in ["Jarvis, what is running?", "Катерина, ела тук", "Katerina is here", "Каролина", "the catalog is ready", "отвори каталога", "Catalonia is nice", "a Catalan song", "Екатерина", "", "cat"]:
+    assert not jv.find_wake(heard, hers)[0], heard
+# Whoever is called one of those names answers to it.
+assert jv.find_wake("Катерина, какво работи", jv.wake_variants("Katerina"))[0]
+# One who kept the old wake word, alone or beside the new one.
+assert jv.find_wake("Джарвиз, спри", variants)[0] and not jv.find_wake("Каталина, спри", variants)[0]
+both = jv.wake_variants("catalina, jarvis")
+assert jv.find_wake("Джарвис, спри", both)[0] and jv.find_wake("Каталина, спри", both)[0]
+# A name nobody planned for works in both alphabets, and one of two words is one name.
+for wake, latin, cyrillic in [("Luna", "luna", "луна"), ("Мила", "mila", "мила"), ("Friday", "friday", "фридай"), ("Maya", "maya", "мая"), ("Жожо", "zhozho", "жожо"), ("Mary", "mary", "мари"), ("Alice", "alice", "алисе"), ("Jenny", "jenny", "джени"), ("Sofia", "sofia", "софия")]:
+    made = jv.wake_variants(wake)
+    assert latin in made and cyrillic in made, (wake, made)
+assert jv.find_wake("Mary Ann, stop the export", jv.wake_variants("Mary Ann")) == (True, "stop the export")
+assert jv.said_stop("Mary Ann, stop", "Two tasks are running.", jv.wake_variants("Mary Ann"))
+assert jv.find_wake("Hey Catalina, stop", jv.wake_variants("hey catalina"))[0]
+assert jv.wake_variants(" , ") == hers
+
 # ---- "stop" while it speaks: heard, and it listens on for what the user wants instead
 lst = listener()
 say(lst, reply)
@@ -113,8 +137,8 @@ assert "final" not in names() and "wake" not in names()
 
 # ---- its own voice, going on without a pause, does not stop it, and is never a command
 lst = listener()
-lst.recognizer.text = "Jarvis is running the invoice export"
-say(lst, "Jarvis is running the invoice export and more")
+lst.recognizer.text = "Catalina is running the invoice export"
+say(lst, "Catalina is running the invoice export and more")
 feed(lst, True, 6)
 wait(lambda: lst.work.empty() and not lst.piece_waiting, "heard")
 assert lst.speaking and "interrupted" not in names()
@@ -189,19 +213,19 @@ def hear(lst, text):
 
 
 lst = listener()
-hear(lst, "Jarvis")
+hear(lst, "Catalina")
 assert played == ["wake"] and lst.mode == "command", (played, lst.mode)
 hear(lst, "what is running")
 assert played == ["wake", "end"] and "final" in names()
 hear(lst, "someone else is talking")  # not to Jarvis: nothing is heard of it
 assert played == ["wake", "end"]
-hear(lst, "Jarvis")
+hear(lst, "Catalina")
 lst.mode_until = time.monotonic() - 1
 feed(lst, False, 0.1)
 assert played == ["wake", "end", "wake", "end"] and lst.mode == "wake"
 played.clear()
 lst = listener("--no-chimes")
-hear(lst, "Jarvis, what is running?")
+hear(lst, "Catalina, what is running?")
 assert "final" in names() and not played
 
 # ---- names: the hint may choose a spelling, never add a word
@@ -222,7 +246,7 @@ for plain, hinted, result in [
     assert jv.with_names(plain, hinted, expected) == result, (plain, jv.with_names(plain, hinted, expected))
 lst = listener("--no-chimes")
 lst.names = expected
-hear(lst, "Jarvis")
+hear(lst, "Catalina")
 hear(lst, "what is running")
 assert lst.recognizer.names == expected
 
@@ -302,4 +326,79 @@ def breaks(part):
 voice = voice_with(breaks)
 assert voice.speak("1 one. 2 two. 3 three.", "en") == "piper"
 assert [round(x, 1) for x in heard_sound] == [0.1, 0.9, 0.9], heard_sound
+
+# ---- how she speaks: an engine and a voice for each language, her speed, pitch and loudness
+args = jv.parse_args(["--tts", "piper", "--tts-bg", "edge", "--voice-bg", "bg-BG-KalinaNeural", "--piper-en", "en_US-amy-medium", "--rate=-20", "--pitch=15", "--volume", "80"])
+settings = jv.speech_settings(vars(args))
+assert settings == {"engine": "piper", "engines": {"bg": "edge", "en": ""}, "voices": {"bg": "bg-BG-KalinaNeural", "en": "en-US-AvaNeural"},
+                    "piper_voices": {"bg": "bg_BG-dimitar-medium", "en": "en_US-amy-medium"}, "rate": -20, "pitch": 15, "volume": 80}, settings
+# What a command should not hold is as if it were not there.
+odd = jv.speech_settings({"tts": "loud", "tts_bg": 3, "voice_en": "../x", "piper_en": None, "rate": 900, "pitch": float("nan"), "volume": "5"})
+assert odd == {**jv.speech_settings({}), "rate": 100}, odd
+voice = voice_with(slow)
+voice.use(**settings)
+assert voice.speak("1 едно.", "bg") == "edge" and voice.speak("1 one.", "en") == "piper"
+voice.use(**{**settings, "engine": "off"})
+assert voice.speak("1 едно.", "bg") == "" and voice.speak("1 one.", "en") == ""
+
+
+class Edge:
+    """Notes what the online voice is asked for, and sends nothing anywhere."""
+
+    asked = []
+
+    def __init__(self, text, voice, **how):
+        self.asked.append((text, voice, how))
+
+    async def stream(self):
+        raise RuntimeError("no network in a test")
+        yield
+
+
+sys.modules["edge_tts"] = type(sys)("edge_tts")
+sys.modules["edge_tts"].Communicate = Edge
+real = jv.Voice("edge", {}, {}, "")
+real.use(**settings)
+try:
+    real._edge("Здравей.", "bg")
+except RuntimeError:
+    pass
+assert Edge.asked == [("Здравей.", "bg-BG-KalinaNeural", {"rate": "-20%", "pitch": "+15Hz", "volume": "-20%"})], Edge.asked
+
+
+class Offline:
+    """One of Piper's voices, without its model."""
+
+    config = type("Config", (), {"length_scale": 1.1, "sample_rate": 22_050})
+
+    def synthesize(self, text, how):
+        asked.append((round(how.length_scale, 3), how.volume))
+        return [type("Chunk", (), {"audio_float_array": np.zeros(10, np.float32)})]
+
+
+asked = []
+real.loaded["en_US-amy-medium"] = Offline()
+real._piper("Hello.", "en")
+assert asked == [(1.375, 0.8)], asked
+# Another voice is chosen: the one that is not used any more is let go of.
+real.use(**{**settings, "piper_voices": {"bg": "bg_BG-dimitar-medium", "en": "en_US-kristin-medium"}})
+assert real.loaded == {}
+
+# ---- a sample is made by the engine asked for or not at all: nothing else may stand in, or play
+voice = voice_with(breaks)
+voice.out_file = "nowhere.wav"
+assert voice.speak("2 two.", "en") == "" and not heard_sound and not [event for event in events if event[0] == "sapi"]
+
+# ---- a change of voice waits for its turn, and needs nothing loaded again
+lst = listener()
+told = []
+lst.voice.use = lambda **how: told.append((lst.speaking, how["rate"]))
+lst.voice.preload = lambda: told.append("ready")
+say(lst, reply)
+lst.out.put(("voice", {"cmd": "voice", "rate": 25}))
+time.sleep(0.05)
+assert told == []
+lst.interrupt("app")
+wait(lambda: len(told) == 2, "the new voice")
+assert told == [(False, 25), "ready"], told
 print("ok")

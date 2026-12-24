@@ -1,4 +1,4 @@
-// What the user asked Jarvis to remember. Off until they turn it on (Settings, Voice).
+// What the user asked Jarvis to remember. Off until they turn it on (Settings, her section).
 //
 // A fact gets in only when the user's own words ask for it ("remember that …") or when they type
 // it in the settings; the brain cannot add one. Each command then takes the facts that fit it best
@@ -6,7 +6,7 @@
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { HOME } from "./config";
-import { wordsOf } from "./jarvis-words";
+import { afterName, wordsOf } from "./jarvis-words";
 import { redact } from "./reportkit";
 import { readJson, writeJson } from "./store";
 
@@ -54,7 +54,7 @@ export class Memory {
     const clean = this.check(text);
     const same = this.facts.find((fact) => fact.text.toLowerCase() === clean.toLowerCase());
     if (same) return same;
-    if (this.facts.length >= MAX_FACTS) throw new Error(`Jarvis already remembers ${MAX_FACTS} things. Remove some first.`);
+    if (this.facts.length >= MAX_FACTS) throw new Error(`There are already ${MAX_FACTS} things to remember. Remove some first.`);
     const fact = { id: randomBytes(5).toString("hex"), text: clean, at: this.now() };
     this.save([...this.facts, fact]);
     return fact;
@@ -62,7 +62,7 @@ export class Memory {
 
   edit(id: string, text: string): Fact {
     const fact = this.facts.find((one) => one.id === id);
-    if (!fact) throw new Error("Jarvis no longer remembers that.");
+    if (!fact) throw new Error("That is no longer remembered.");
     const next = { ...fact, text: this.check(text), at: this.now() };
     this.save(this.facts.map((one) => (one.id === id ? next : one)));
     return next;
@@ -103,7 +103,7 @@ export class Memory {
     const clean = String(text ?? "").replace(/\s+/g, " ").trim();
     if (!clean) throw new Error("There is nothing to remember.");
     if (clean.length > MAX_LENGTH) throw new Error(`That is too long to remember: at most ${MAX_LENGTH} characters.`);
-    if (looksSecret(clean)) throw new Error("That looks like a password or a key, and Jarvis does not keep those.");
+    if (looksSecret(clean)) throw new Error("That looks like a password or a key, and those are not kept.");
     return clean;
   }
 
@@ -117,11 +117,11 @@ export type MemoryRequest = { kind: "remember" | "forget"; text: string } | { ki
 
 const REMEMBER = [/^(?:please )?(?:remember|keep in mind|don't forget|do not forget)(?: that |:\s*|, )(.+)$/iu, /^(?:моля те,? )?(?:запомни|помни|не забравяй)(?:,? че |:\s*|, )(.+)$/iu];
 const FORGET = [/^(?:please )?forget (?:about |that |the fact that )?(.+)$/iu, /^забрави(?:,? че | за |,? )(.+)$/iu];
-const LIST = /^(?:what do you remember(?: about me)?|what have i told you to remember|какво помниш(?: за мен)?|какво си запомнил)$/iu;
+const LIST = /^(?:what do you remember(?: about me)?|what have i told you to remember|какво помниш(?: за мен)?|какво си запомнила?)$/iu;
 
 /** Whether the user asked for something to be remembered or forgotten; the whole sentence has to. */
-export function memoryRequest(text: string): MemoryRequest | undefined {
-  const said = text.trim().replace(/^(?:jarvis|джарвис)[\s,.!:]*/iu, "").replace(/[\s.!?]+$/u, "").replace(/’/g, "'");
+export function memoryRequest(text: string, names?: string[]): MemoryRequest | undefined {
+  const said = afterName(text, names).replace(/[\s.!?]+$/u, "").replace(/’/g, "'");
   if (LIST.test(said)) return { kind: "list" };
   const remember = REMEMBER.map((form) => said.match(form)?.[1]).find(Boolean);
   if (remember) return { kind: "remember", text: remember.trim() };

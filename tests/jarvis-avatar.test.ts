@@ -337,7 +337,7 @@ describe("the daemon's side", () => {
     emit({ event: "ready", device: "cpu", compute: "int8", model: "m", mic: "Mic", tts: "piper", load_ms: 1 });
     emit({ event: "listening", mode: "wake" });
     expect(now()).toBe("sleeping");
-    emit({ event: "wake", text: "Jarvis" });
+    emit({ event: "wake", text: "Catalina" });
     emit({ event: "listening", mode: "command" });
     expect(now()).toBe("woken");
     emit({ event: "final", text: "tell the task hello", lang: "en", ms: 1, audio_ms: 1 });
