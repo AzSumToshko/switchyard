@@ -84,10 +84,17 @@ export function formatAgo(time: number | undefined | null, now = Date.now()): st
   return `${Math.floor(minutes / 1440)}d ago`;
 }
 
+/** Whether the time of day is written with AM and PM; undefined as the system writes it. Chosen under Settings, Appearance (lib/prefs.ts) and on the phone. */
+let hour12: boolean | undefined;
+export const setClock = (clock: "system" | "24" | "12"): void => { hour12 = clock === "system" ? undefined : clock === "12"; };
+/** A time of day: "14:05", or "2:05 PM". */
+export const formatTime = (time: number | Date, seconds = false): string =>
+  new Date(time).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", ...(seconds ? { second: "2-digit" as const } : {}), ...(hour12 === undefined ? {} : hour12 ? { hour12: true } : { hourCycle: "h23" as const }) });
+
 export function formatClock(time: number): string {
   const date = new Date(time);
   const sameDay = date.toDateString() === new Date().toDateString();
-  const clock = date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  const clock = formatTime(date);
   return sameDay ? clock : `${date.toLocaleDateString([], { weekday: "short" })} ${clock}`;
 }
 
@@ -105,11 +112,14 @@ export const percent = (used: number): number => Math.round(used * 100);
 export const usageLive = (snapshot: Pick<UsageSnapshot, "status">): boolean => snapshot.status === "ok" || snapshot.status === "estimated";
 /** Says, in a tooltip, that a limit's value is an estimate. */
 export const ESTIMATE_NOTE = "Estimated: the last reading plus what this computer used since. Use on other devices shows at the next reading.";
+let marks = { warn: 0.8, alarm: 0.95 };
+/** The two steps chosen under Settings, Notifications, as the daemon sends them with the state. */
+export const setMarks = (next: { warn: number; alarm: number } | undefined): void => { if (next && next.warn > 0 && next.alarm > 0) marks = { warn: next.warn, alarm: next.alarm }; };
 /**
  * How full a limit is, for the colour of its bar. The steps are the ones a notification is sent at
- * (app/src/main.rs, and Render.java on the phone): a bar turns when the user is told, not before.
+ * (app/src/main.rs): a bar turns when the user is told, not before.
  */
-export const level = (used: number): "" | "warn" | "bad" => (used >= 0.95 ? "bad" : used >= 0.8 ? "warn" : "");
+export const level = (used: number): "" | "warn" | "bad" => (used >= marks.alarm ? "bad" : used >= marks.warn ? "warn" : "");
 
 export interface Pace { elapsed: number; tone: "" | "warn" | "bad"; text: string }
 

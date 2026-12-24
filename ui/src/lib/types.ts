@@ -5,8 +5,12 @@ import type { AgentInfo, FileChange, LogEntry, OptionChoice, PendingPermission, 
 import type { Alert, Collision } from "../../../src/alerts";
 import type { Config } from "../../../src/config";
 import type { Coordination } from "../../../src/coord";
+import type { desktopRules } from "../../../src/notify-rules";
 import type { LiveAgent } from "../../../src/live";
 import type { Plan, PlanStep } from "../../../src/plans";
+import type { Setting, SettingsView, SettingValue, SettingView } from "../../../src/settings";
+import type { SettingsEntry } from "../../../src/settings-history";
+import type { StorageView } from "../../../src/storage";
 import type { Report, ReportBrief, SessionReportBrief } from "../../../src/report";
 import type { LimitWindow, UsageSnapshot } from "../../../src/usage";
 import type { Wait } from "../../../src/waits";
@@ -17,7 +21,7 @@ export type CoordOverview = ReturnType<Coordination["overview"]>;
 /** GET /coord: everything about each project with someone in it, for the Coordination page. */
 export type CoordView = ReturnType<Coordination["view"]>;
 
-export type { AgentInfo, Alert, Collision, Config, CreateTaskRequest, FileChange, LimitWindow, LiveAgent, LogEntry, OptionChoice, PendingPermission, Pipeline, Plan, PlanStep, Report, ReportBrief, SessionReportBrief, Task, TaskImage, TaskStatus, TaskSummary, UsageSnapshot, Wait, Worktree };
+export type { AgentInfo, Alert, Collision, Config, CreateTaskRequest, FileChange, LimitWindow, LiveAgent, LogEntry, OptionChoice, PendingPermission, Pipeline, Plan, PlanStep, Report, ReportBrief, SessionReportBrief, Setting, SettingsEntry, SettingsView, SettingValue, SettingView, StorageView, Task, TaskImage, TaskStatus, TaskSummary, UsageSnapshot, Wait, Worktree };
 
 /** A task as lists carry it (GET /state): the summary, plus what the daemon works out for showing it. */
 export type TaskRow = TaskSummary & {
@@ -49,4 +53,8 @@ export interface DaemonState {
   watches: string[];
   plans: Plan[];
   coord?: CoordOverview | null;
+  /** What may be shown as a notification right now, and where the usage bars turn (src/notify-rules.ts). */
+  notify?: ReturnType<typeof desktopRules>;
+  /** What a new task starts with (Settings, New tasks). */
+  defaults?: Config["tasks"];
 }

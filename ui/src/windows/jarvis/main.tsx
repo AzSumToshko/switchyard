@@ -4,9 +4,11 @@ import "../../styles/desktop.css";
 import "../../styles/windows.css";
 import "../../styles/jarvis-avatar.css";
 import { ErrorBoundary, quietFallback } from "../../components/ErrorBoundary";
+import { startPrefs } from "../../lib/prefs";
 import { followColours, restoreColours } from "../../lib/themed";
 import { JarvisWindow } from "./JarvisWindow";
 
 restoreColours();
 followColours();
+startPrefs();
 createRoot(document.getElementById("root")!).render(<ErrorBoundary fallback={quietFallback}><JarvisWindow /></ErrorBoundary>);

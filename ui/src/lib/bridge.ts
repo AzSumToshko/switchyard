@@ -2,6 +2,7 @@
 // Inside the app, calls go through Tauri commands: the app holds the daemon's token and the web
 // content never sees it. In a plain browser (the dev server) they go through /api, so the
 // interface can be worked on without rebuilding the app.
+import { setMarks } from "./format";
 import type { DaemonState } from "./types";
 
 interface Tauri {
@@ -37,7 +38,7 @@ export const bridge = {
   subscribe(onState: (state: DaemonState) => void, onOffline?: (message: string) => void): () => void {
     let stopped = false;
     const offline = (err: unknown) => { if (!stopped) onOffline?.(String((err as Error)?.message ?? err)); };
-    const deliver = (state: DaemonState) => { if (!stopped) onState(state); };
+    const deliver = (state: DaemonState) => { if (!stopped) { setMarks(state.notify); onState(state); } };
     if (TAURI) {
       const unlisten = [TAURI.event.listen<DaemonState>("state", (event) => deliver(event.payload)), TAURI.event.listen<string>("offline", (event) => offline(event.payload))];
       bridge.get<DaemonState>("/state").then(deliver).catch(offline);

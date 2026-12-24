@@ -7,7 +7,7 @@ import { useState } from "react";
 import { ListState, StaleNote } from "../../components/basics";
 import { Icon } from "../../components/icons";
 import { bridge } from "../../lib/bridge";
-import { formatDuration } from "../../lib/format";
+import { formatDuration, formatTime } from "../../lib/format";
 import { createStore, useStore } from "../../lib/store";
 import type { Action } from "../../../../src/actionlog";
 import { usePoll, useWho, type Who } from "./data";
@@ -104,7 +104,7 @@ function usedOn(action: Action): string {
   const said = TOLD.map((name) => args[name]).find((value) => typeof value === "string" && value) as string | undefined;
   return (said ?? Object.entries(args).filter(([, value]) => value !== null && typeof value !== "object").slice(0, 3).map(([name, value]) => `${name}: ${String(value)}`).join(", ")).replace(/\s+/g, " ").slice(0, 200);
 }
-const timeOf = (at: number) => new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+const timeOf = (at: number) => formatTime(at, true);
 
 function ActionRow({ action, who }: { action: Action; who: Who }) {
   const [open, setOpen] = useState(false);
