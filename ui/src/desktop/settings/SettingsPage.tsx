@@ -11,6 +11,7 @@ import { AgentsSection } from "./agents";
 import { CoordSection } from "./coord";
 import { CustomModelsSection } from "./custom-models";
 import { countChanges, SettingsContext, type Doctor, type Project, type Settings, type SettingsPageContext } from "./draft";
+// The Editor section (editor.tsx) is this import and its line in the list below, under "App".
 // import { EditorSection } from "./editor";
 import { AppSection, MaintenanceSection } from "./general";
 import { HealthSection } from "./health";
@@ -148,6 +149,8 @@ export function SettingsPage() {
     else box.scrollTop = lastShown === at ? lastScroll : 0;
     lastShown = at;
     lastScroll = box.scrollTop;
+    // A section that was asked for from elsewhere may be out of sight in a list too long for the window.
+    document.getElementById(`set-nav-${at}`)?.scrollIntoView({ block: "nearest" });
     if (target) settingsPlace.set({ target: null });
   }, [drawn, at, target]);
 
