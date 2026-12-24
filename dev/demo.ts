@@ -67,7 +67,6 @@ export function demoState(real: any): any {
   };
 }
 
-/** Jarvis as the sidebar and Settings show it: "listening" (the default), "ask" (waiting for a yes) or "off". */
 // ---- coordination (src/coord.ts) ----
 const STORE = "C:\\work\\storefront";
 const BILLING = "C:\\work\\billing-api";
@@ -158,13 +157,13 @@ function demoRecent(now: number): { at: number; heard: string; reply: string; ac
     { at: ago(14), heard: "start a task in storefront to tidy the checkout copy", reply: "Shall I start a task in storefront: tidy the checkout copy?", action: "delegate" },
     { at: ago(14) + 6000, heard: "yes", reply: "Started.", action: "delegate" },
     { at: ago(9), heard: "напомни ми в 7 да пусна прегледа", reply: "Ще ти напомня в 19:00: да пуснеш прегледа.", action: "remind" },
-    // Jarvis spoke first: a task needed approval, and nothing was heard before it.
+    // She spoke first: a task needed approval, and nothing was heard before it.
     { at: ago(5), heard: "", reply: "Claude asks to run the invoice tests. Shall I allow it?", action: "approve" },
     { at: ago(5) + 7000, heard: "yes", reply: "Allowed.", action: "approve" },
   ];
 }
 
-// ---- what the demo's Jarvis was told through its buttons and its field ----
+// ---- what the demo's assistant was told through its buttons and its field ----
 /** A typed command is thought about, then answered on the screen: like the daemon, not aloud. */
 const THINKS_MS = 1800;
 let typed: { text: string; at: number }[] = [];
@@ -254,14 +253,18 @@ export function demoJarvis(wanted: string): any {
 /** Jarvis as the page without ?jarvis= sees it, following what was typed to it. */
 export const demoVoiceNow = (mode?: string): any => withTyped(demoVoice(mode), Date.now());
 
+/** The assistant as the sidebar and Settings show her: "listening" (the default), "ask" (waiting for a yes), "off", "missing" (not installed), "installing" or "failed". */
 export function demoVoice(mode = "listening"): any {
   const now = Date.now();
   const base = {
-    enabled: mode !== "off", muted: false, mode: "wake", installed: true, problem: null, error: null, device: "cuda", compute: "int8_float16",
+    name: "Catalina", enabled: mode !== "off", muted: false, mode: "wake", installed: true, problem: null, error: null, device: "cuda", compute: "int8_float16",
     model: "large-v3-turbo", mic: "Microphone (USB Audio)", gpuNote: null, tts: "piper", partial: null, restarts: 0, speaking: false,
     install: { state: "idle", step: "", progress: null, message: "" }, dir: "C:\\Users\\you\\.switchyard\\voice",
   };
   if (mode === "off") return { ...base, state: "off" };
+  if (mode === "missing") return { ...base, state: "not_installed", installed: false, problem: "Voice is not installed yet.", error: "Voice is not installed yet.", device: null, compute: null };
+  if (mode === "installing") return { ...base, state: "installing", installed: false, problem: "Voice is not installed yet.", device: null, compute: null, install: { state: "running", step: "model", progress: 0.42, message: "Downloading the speech model large-v3-turbo (680 of 1620 MB)" } };
+  if (mode === "failed") return { ...base, state: "failed", error: "The microphone could not be opened. Another program may be using it.", recent: demoRecent(now) };
   if (mode === "ask") {
     const question = "Да спра ли задачата „Add CSV export to invoices“?";
     return { ...base, state: "listening", mode: "followup", heard: { text: "спри експорта на фактурите", lang: "bg", at: now - 4000 },
