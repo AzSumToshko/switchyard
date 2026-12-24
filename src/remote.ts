@@ -226,7 +226,7 @@ export interface RemoteSources {
   removeSchedule?: (id: string) => void;
   collisions?: () => Collision[];
   // ---- coordination (src/coord.ts): who works on each project, their claims and messages ----
-  coord?: () => { projects: { root: string; name: string; peers: { id: string; tool: string; title: string; claims: { id: string; shown: string; reason?: string; until: number }[] }[]; conflicts: { file: string; agents: string[]; titles: string[]; kind: string }[]; messages: { at: number; fromName: string; toName: string; text: string; system?: boolean }[] }[] };
+  coord?: () => { mode?: string; projects: { root: string; name: string; peers: { id: string; tool: string; title: string; state?: string; activity?: string; files?: string[]; isolated?: boolean; lastAt?: number; claims: { id: string; shown: string; reason?: string; until: number }[] }[]; conflicts: { file: string; agents: string[]; titles: string[]; kind: string }[]; messages: { at: number; fromName: string; toName: string; text: string; system?: boolean }[] }[] };
   coordPost?: (to: string, message: string, project: string) => unknown;
   coordClear?: (id: string) => boolean;
   // ---- end coordination ----
@@ -1005,8 +1005,10 @@ export class Remote {
           waits: agent.waits?.map((wait) => ({ ...wait, detail: wait.detail ? short(wait.detail, 600) : undefined })),
           canStop: agent.provider === "claude" ? Boolean(agent.pid) : agent.source === "terminal",
           canDismiss: agent.kind === "session" && (agent.state === "waiting" || agent.state === "limited"),
+          // seeing and deciding: what it was last asked, on which model and branch
+          asked: agent.prompt ? short(agent.prompt, 600) : undefined, model: agent.model, branch: agent.branch,
         })),
-        usage: this.sources.usage().map((u) => ({ provider: u.provider, status: u.status, windows: u.windows.map((w) => ({ label: w.label, used: w.used, resetsAt: w.resetsAt, exhaustsAt: w.exhaustsAt })) })),
+        usage: this.sources.usage().map((u) => ({ provider: u.provider, status: u.status, plan: u.plan, note: short(u.note, 200) || undefined, fetchedAt: u.fetchedAt, windows: u.windows.map((w) => ({ label: w.label, used: w.used, resetsAt: w.resetsAt, exhaustsAt: w.exhaustsAt, windowMs: w.windowMs })) })),
         alerts: this.sources.alerts(),
         // Two agents in one file: which file, and who (a task as "task:<id>", anyone else by its own id).
         collisions: (this.sources.collisions?.() ?? []).map((c) => ({ file: fileName(c.file), agents: c.agents })),
@@ -1074,7 +1076,7 @@ export class Remote {
       const one = set.files[file];
       if (!one) throw new Error("That file is not among the changes.");
       const { lines, ...facts } = one;
-      return { ...facts, stamp: set.stamp, from, total: lines.length, cap: DIFF_PAGE, lines: lines.slice(from, from + DIFF_PAGE) };
+      return { ...facts, stamp: set.stamp, start: from, total: lines.length, cap: DIFF_PAGE, lines: lines.slice(from, from + DIFF_PAGE) };
     }
     const loop = path.match(/^\/api\/tasks\/([\w-]+)\/stop-loop$/);
     if (loop && post) {
@@ -1082,6 +1084,19 @@ export class Remote {
       return { state: this.hub.stopPipeline(loop[1]!).pipeline?.state };
     }
     if (path === "/api/computer" && !post) return this.computer();
+    // Everyone working on each project, what they hold and what they told each other; the state has only the last few messages.
+    if (path === "/api/coord" && !post) {
+      const view = this.sources.coord?.();
+      return {
+        mode: view?.mode, projects: (view?.projects ?? []).map((p) => ({
+          root: p.root, name: p.name,
+          claims: p.peers.flatMap((peer) => peer.claims.map((c) => ({ id: c.id, agent: peer.id, title: short(peer.title, 120), shown: short(c.shown, 200), reason: c.reason ? short(c.reason, 200) : undefined, until: c.until }))),
+          conflicts: p.conflicts.map((c) => ({ file: fileName(c.file), agents: c.agents, titles: c.titles.map((t) => short(t, 120)), kind: c.kind })),
+          peers: p.peers.map((peer) => ({ id: peer.id, title: short(peer.title, 120), tool: peer.tool, state: peer.state, activity: peer.activity ? short(peer.activity, 200) : undefined, files: (peer.files ?? []).slice(-6).map((file) => short(file, 200)), isolated: peer.isolated || undefined, lastAt: peer.lastAt })),
+          messages: p.messages.slice(-60).map((m) => ({ at: m.at, from: short(m.fromName, 120), to: short(m.toName, 120), text: short(m.text, 2000), system: m.system || undefined })),
+        })),
+      };
+    }
     if (path === "/api/freeze" && post) {
       if (!this.sources.freeze || !this.sources.frozen) throw new Error("Not available.");
       if (typeof body.on !== "boolean") throw new Error("Say whether the agents should stop.");
@@ -1278,6 +1293,7 @@ export class Remote {
         // ---- seeing and deciding ----
         routeReason: short(t.routeReason, 400) || undefined, planSteps: t.plan?.slice(0, 40).map((step) => ({ text: short(step.content, 300), status: step.status })),
         reviewId: t.pipeline?.reviewId, isolated: Boolean(t.worktree), rivals: t.compareId ? this.rivals(t.compareId) : undefined,
+        reviewed: ((other) => other && { id: other.id, title: short(other.title, 200), agent: other.agent, canMessage: FINISHED.has(other.status) && Boolean(other.sessionId) && (!other.worktree || other.worktree.state === "active") })(t.reviewOf ? this.hub.get(t.reviewOf) : undefined),
         plan: t.planId ? { id: t.planId } : undefined, canDecide: t.worktree?.state === "active" && !t.worktree.pending && FINISHED.has(t.status),
         // ---- end of seeing and deciding ----
       };

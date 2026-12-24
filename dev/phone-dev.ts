@@ -8,6 +8,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { build } from "../ui/build";
+import { parseDiff } from "../src/phonediff"; // seeing and deciding
 
 const port = Number(process.env.PORT) || 47618;
 const source = join(import.meta.dir, "..", "ui");
@@ -96,6 +97,173 @@ const coord = [{
     { at: now - 5 * 60_000, from: "Rate limits for the public API", to: "Schema migration", text: "I am done with limits.ts in two minutes; I will release it then." },
   ],
 }];
+// ---- seeing and deciding ----
+// A finished task with a report and five changed files, one that is working with output arriving, a
+// failed one, two agents that did the same work, a review, questions, and the computer's own facts.
+const long = Array.from({ length: 2600 }, (_, i) => `+  { id: ${i}, name: "Member ${i}", plan: "${["monthly", "yearly", "day pass"][i % 3]}" },`).join("\n");
+const DEMO_DIFF = `diff --git a/web/src/components/checkout/OrderSummary.tsx b/web/src/components/checkout/OrderSummary.tsx
+--- a/web/src/components/checkout/OrderSummary.tsx
++++ b/web/src/components/checkout/OrderSummary.tsx
+@@ -14,9 +14,13 @@ export function OrderSummary({ cart }: { cart: Cart }) {
+   const { currency } = useStore();
+-  const total = cart.items.reduce((sum, item) => sum + item.price * item.quantity, 0);
++  // Whole cents all the way: 0.1 + 0.2 is not 0.3, and the invoice showed it.
++  const total = cart.items.reduce((sum, item) => sum + toCents(item.price) * item.quantity, 0);
++  const discount = cart.voucher ? Math.round(total * cart.voucher.share) : 0;
+   return (
+     <section className="summary" aria-labelledby="summary-title">
+-      <h2 id="summary-title">Total: {total}</h2>
++      <h2 id="summary-title">{t("checkout.total", { amount: formatCents(total - discount, currency) })}</h2>
++      {discount > 0 ? <p className="saved">{t("checkout.saved", { amount: formatCents(discount, currency) })}</p> : null}
+     </section>
+   );
+ }
+diff --git a/web/src/lib/money.ts b/web/src/lib/money.ts
+new file mode 100644
+--- /dev/null
++++ b/web/src/lib/money.ts
+@@ -0,0 +1,9 @@
++/** An amount in whole cents, so that adding never loses a cent. */
++export const toCents = (amount: number): number => Math.round(amount * 100);
++
++export function formatCents(cents: number, currency: string): string {
++  return new Intl.NumberFormat(undefined, { style: "currency", currency }).format(cents / 100);
++}
+diff --git a/web/src/lib/legacy/round.ts b/web/src/lib/legacy/round.ts
+deleted file mode 100644
+--- a/web/src/lib/legacy/round.ts
++++ /dev/null
+@@ -1,3 +0,0 @@
+-export function round(value: number) {
+-  return Math.floor(value * 100) / 100;
+-}
+diff --git a/web/public/icons/voucher.png b/web/public/icons/voucher.png
+new file mode 100644
+Binary files /dev/null and b/web/public/icons/voucher.png differ
+diff --git a/web/test/fixtures/a-very-long-folder-name/members-with-every-kind-of-plan.ts b/web/test/fixtures/a-very-long-folder-name/members-with-every-kind-of-plan.ts
+new file mode 100644
+--- /dev/null
++++ b/web/test/fixtures/a-very-long-folder-name/members-with-every-kind-of-plan.ts
+@@ -0,0 +1,2602 @@
++export const members = [
+${long}
++];
+`;
+const demoFiles = parseDiff(DEMO_DIFF);
+/** Work discarded in the preview has no files any more. */
+const gone = new Set<string>();
+tasks.push(
+  { id: "s1", title: "Fix the checkout total when a voucher is used", status: "done", agent: "claude", kind: "frontend", active: false, project: "storefront", manager: "you", createdAt: now - 26 * 60_000, startedAt: now - 26 * 60_000, endedAt: now - 8 * 60_000, pending: true, isolated: true, files: ["OrderSummary.tsx", "money.ts"], tokens: 212_000 },
+  { id: "s2", title: "Add search to the member list", status: "running", agent: "claude", kind: "frontend", active: true, project: "storefront", manager: "you", createdAt: now - 6 * 60_000, startedAt: now - 6 * 60_000, lastAt: now - 1000, files: ["web/src/members/List.tsx"], isolated: true, activity: "Edit List.tsx", tokens: 88_000 },
+  { id: "s3", title: "Upgrade the payment library", status: "failed", agent: "codex", kind: "backend", active: false, project: "billing-api", manager: "you", createdAt: now - 95 * 60_000, startedAt: now - 95 * 60_000, endedAt: now - 81 * 60_000, files: ["package.json"], tokens: 61_000 },
+  { id: "s4", title: "Fix the checkout total when a voucher is used", status: "done", agent: "codex", kind: "frontend", active: false, project: "storefront", manager: "you", createdAt: now - 26 * 60_000, startedAt: now - 26 * 60_000, endedAt: now - 15 * 60_000, pending: true, isolated: true, files: ["OrderSummary.tsx"], tokens: 97_000 },
+  { id: "s5", title: "Review: Fix the checkout total when a voucher is used", status: "done", agent: "codex", kind: "review", active: false, project: "storefront", manager: "you", createdAt: now - 7 * 60_000, startedAt: now - 7 * 60_000, endedAt: now - 4 * 60_000, files: [], tokens: 18_000 },
+);
+const older = Array.from({ length: 34 }, (_, i) => ({ id: `o${i}`, title: ["Shorten the labels on the settings page", "Find out why the nightly export is slow", "Write tests for the refund rules", "Rename the invoice module"][i % 4]!, status: i % 7 === 3 ? "failed" : i % 9 === 5 ? "cancelled" : "done", agent: i % 3 ? "claude" : "codex", kind: "backend", active: false, project: i % 2 ? "storefront" : "billing-api", manager: "you", createdAt: now - (6 + i * 5) * 3_600_000, endedAt: now - (5 + i * 5) * 3_600_000, files: ["a"], tokens: 20_000 + i * 3000 }));
+live[0].asked = "The checkout still loses the cart when the user goes back from the payment page. Find out why, fix it, and add a test that fails without the fix."; live[0].model = "opus"; live[0].branch = "fix/checkout-back"; live[0].startedAt = now - 47 * 60_000;
+let demoStop: { since: number; reason: string; byPhone: boolean } | undefined;
+const questions = [
+  { id: "q1", from: "Claude", taskId: "s2", question: "Should the search also look through members who cancelled, or only the active ones? The list shows both today.", at: now - 2 * 60_000 },
+  { id: "q2", from: "Codex in a terminal", question: "May I use the clipboard to copy the generated key?", kind: "permission", at: now - 40_000 },
+];
+// Extra facts for the shared usage readings: how long each window is, so its pace can be said.
+Object.assign(usage[0]!, { plan: "max" }); Object.assign(usage[0]!.windows[0]!, { windowMs: 5 * 3_600_000, resetsAt: now + 2 * 3_600_000 });
+(usage[0]!.windows as any[]).push({ label: "Weekly", used: 0.44, windowMs: 7 * 86_400_000, resetsAt: now + 3 * 86_400_000 });
+Object.assign(usage[1]!, { plan: "plus", status: "estimated", fetchedAt: now - 12 * 60_000 }); Object.assign(usage[1]!.windows[0]!, { windowMs: 5 * 3_600_000, resetsAt: now + 3 * 3_600_000 });
+const SEARCH_STEPS: [string, string, object][] = [
+  ["read", "Read web/src/members/List.tsx", { args: '{"file_path":"web/src/members/List.tsx"}', result: "export function List({ members }) {\n  return <ul>…</ul>;\n}" }],
+  ["execute", "Run: rg -n \"members\" web/src --glob '*.tsx'", { command: "rg -n \"members\" web/src --glob '*.tsx' | head -40", result: "web/src/members/List.tsx:4:export function List({ members }: Props) {\nweb/src/members/Page.tsx:11:  const members = useMembers();" }],
+  ["edit", "Edit web/src/members/List.tsx", { args: '{"file_path":"web/src/members/List.tsx","old_string":"<ul>","new_string":"<input type=\\"search\\" …"}' }],
+  ["execute", "Run: bun test members", { command: "API_TOKEN=[redacted] bun test members", result: "✕ filters by name\n  expected 1, got 3\n\n 4 pass\n 1 fail" }],
+  ["edit", "Edit web/src/members/List.tsx", { args: '{"file_path":"web/src/members/List.tsx"}' }],
+];
+/** The conversation of a demo task. The working one gets a new step every few seconds. */
+function demoLog(id: string): any[] {
+  const task = tasks.find((t) => t.id === id);
+  const start = task?.startedAt ?? now - 3_600_000;
+  if (id !== "s2") return [
+    { t: start, type: "user", text: task?.title ?? "" }, { t: start + 4000, type: "thought", text: "The total is added up in floating point. I should look at how the voucher is taken off." },
+    ...SEARCH_STEPS.slice(0, 3).map(([kind, text], i) => ({ t: start + 10_000 + i * 9000, type: "tool", kind, text, status: "completed", step: `${id}-${i}`, opens: true, endedAt: start + 10_000 + i * 9000 + 2600 })),
+    { t: start + 60_000, type: "user", from: "check", text: "The project's check failed:\n\nbun test\n1 fail" },
+    { t: start + 70_000, type: id === "s3" ? "error" : "text", text: id === "s3" ? "The registry refused the new version: 403 Forbidden." : "The total is now kept in whole cents and the voucher is taken off once, after adding up. The old rounding helper is gone, since nothing used it any more." }];
+  const steps = 6 + Math.floor((Date.now() - now) / 5000);
+  const at = (i: number) => Date.now() - (steps - i) * 5000;
+  return [{ t: start, type: "user", text: "Add a search box above the member list. It filters by name and by plan while the user types." }, { t: start + 2000, type: "thought", text: "Let me look at the list first." },
+    { t: start + 5000, type: "text", text: "I will look at how the list gets its members, then add the box and a test." },
+    ...Array.from({ length: steps }, (_, i) => { const [kind, text] = SEARCH_STEPS[i % 5]!; const last = i === steps - 1; return { t: at(i), type: "tool", kind, text, status: last ? "in_progress" : i % 5 === 3 ? "failed" : "completed", step: `s2-${i}`, opens: true, endedAt: last ? undefined : at(i) + 3100 }; })];
+}
+const rivals = () => ["s1", "s4"].map((id) => tasks.find((t) => t.id === id)!).map((t) => ({ id: t.id, agent: t.agent, model: t.agent === "claude" ? "opus" : "gpt-5-codex", status: t.status, active: false, startedAt: t.startedAt, endedAt: t.endedAt, check: t.id === "s1" ? "passed" : "failed", tokens: t.tokens, cost: t.id === "s1" ? 1.84 : 0.61, toolCalls: 21, files: t.id === "s1" ? 5 : 1, summary: t.id === "s1" ? "5 files changed, 2617 insertions(+), 5 deletions(-)" : "1 file changed, 2 insertions(+), 1 deletion(-)", copy: t.pending ? "active" : gone.has(t.id) ? "discarded" : "applied",
+  output: t.id === "s1" ? "The total is now kept in whole cents and the voucher is taken off once. I removed the old rounding helper and added a fixture with every kind of plan." : "Rounded the total to two decimals before it is shown. One test still fails: a voucher of 33% is off by a cent.", decide: Boolean(t.pending) }));
+/** What the task page is given on top for the demo tasks above. */
+function demoDetail(id: string): object {
+  const task = tasks.find((t) => t.id === id);
+  if (!task) return {};
+  const both = { log: demoLog(id).map(({ type, t, status, text }) => ({ type, t, status, text })), usage: { totalTokens: task.tokens ?? 44_000, cost: 1.84, used: 88_000, size: 200_000 }, toolCalls: 21, routeReason: "Claude does frontend work here, and has room left in its limit.", canDecide: Boolean(task.pending) };
+  if (id === "s1") return { ...both, prompt: "When a voucher is used, the total on the checkout page is sometimes a cent off. Find out why and fix it.", model: "opus", effort: "high", changes: 5, worktree: task.pending ? { state: "active", summary: "5 files changed, 2617 insertions(+), 5 deletions(-)" } : { state: gone.has(id) ? "discarded" : "applied" }, check: { status: "passed", command: "bun run typecheck && bun test", output: " 214 pass\n 0 fail\nRan 214 tests across 31 files. [8.12s]" },
+    canCommit: !task.pending && !gone.has(id), pipeline: { state: "ready", reviewer: "codex", round: 1, maxRounds: 2 }, reviewId: "s5", children: [{ id: "s5", title: "Review: Fix the checkout total", status: "done", agent: "codex", review: true }], compare: [{ id: "s4", agent: "codex", status: "done" }], rivals: rivals(),
+    report: { state: "ready", work: "bugfix", headline: "The checkout total no longer loses a cent when a voucher is used", agent: "Claude", summary: "Amounts are kept in whole cents and turned into text only when shown. The voucher is taken off once, after adding up.", cause: "Prices were added up as fractions, and the voucher was rounded for each item instead of once.",
+      tryIt: ["Add three items at 0.10 and a voucher of 33%.", "The total and the saved amount add up to the price without the voucher."], totals: { files: 5, added: 2617, removed: 5 }, check: { status: "passed" }, tests: [{ command: "bun test checkout", outcome: "passed" }, { command: "bun test members", outcome: "failed" }], failed: [], images: [], links: [], durationMs: 18 * 60_000, tokens: 212_000, cost: 1.84,
+      locations: [{ path: "web/src/components/checkout/OrderSummary.tsx", start: 16, end: 23 }, { path: "web/src/lib/money.ts", start: 1, end: 6 }], open: ["The invoice PDF still rounds in its own way."], helpers: [{ id: "s5", title: "Review", status: "done", headline: "Ready, one remark about the PDF", files: 0 }] } };
+  if (id === "s2") return { ...both, model: "opus", planSteps: [{ text: "Read how the list gets its members", status: "completed" }, { text: "Add the search box", status: "in_progress" }, { text: "Test it", status: "pending" }], changes: 1, pipeline: { state: "building", reviewer: "codex", round: 0, maxRounds: 2 }, worktree: undefined };
+  if (id === "s3") return { ...both, error: "Codex stopped: the registry refused the new version (403 Forbidden).", check: { status: "failed", command: "bun test", output: "✕ charges a card\n  TypeError: client.charge is not a function\n    at test/pay.test.ts:18:22\n\n 41 pass\n 1 fail" }, report: { state: "none" } };
+  if (id === "s4") return { ...both, changes: 1, worktree: { state: task.pending ? "active" : "discarded", summary: "1 file changed" }, compare: [{ id: "s1", agent: "claude", status: "done" }], rivals: rivals() };
+  if (id === "s5") return { ...both, output: "Ready. One remark:\n\n1. web/src/lib/money.ts:5: the invoice PDF has a rounding of its own and still shows 0.01 less.\n\nI could not check the emails.", reviewOf: "s1", reviewed: { id: "s1", title: "Fix the checkout total when a voucher is used", agent: "claude", canMessage: true } };
+  return both;
+}
+let usageRead = 0, versionsRead = 0;
+/** The answers of this part; undefined when the address is not one of them. */
+function seeing(path: string, post: boolean, body: any, query: URLSearchParams): Response | undefined {
+  if (path === "/api/tasks" && !post) {
+    const all = [...tasks, ...older].sort((a, b) => b.createdAt - a.createdAt);
+    const state = query.get("state") ?? "", q = (query.get("q") ?? "").toLowerCase().split(/\s+/).filter(Boolean), from = Number(query.get("from")) || 0;
+    const found = all.filter((t: any) => (!state || (state === "active" ? t.active : state === "waiting" ? t.pending : state === "stopped" ? t.status === "cancelled" : t.status === state)) && (!query.get("project") || t.project === query.get("project")) && (!query.get("agent") || t.agent === query.get("agent")) && q.every((word) => `${t.title} ${t.project}`.toLowerCase().includes(word)));
+    return json({ total: found.length, from, cap: 30, more: found.length > from + 30, projects: ["billing-api", "storefront"], agents: ["claude", "codex"], tasks: found.slice(from, from + 30).map((t: any) => ({ ...t, files: t.files.length, cost: t.tokens / 110_000, check: t.status === "failed" ? "failed" : undefined })) });
+  }
+  const one = path.match(/^\/api\/tasks\/(\w+)\/(changes|log|step|stop-loop|apply|discard|message|review|commit|commit-message)$/);
+  if (one) {
+    const [, id, what] = one as unknown as [string, string, string];
+    const task = tasks.find((t) => t.id === id);
+    if (!task) return json({ error: "That task is no longer in the list." }, 400);
+    const files = id === "s1" ? demoFiles : ["s2", "s4", "t4"].includes(id) && !gone.has(id) ? demoFiles.slice(0, 1) : [];
+    if (what === "changes" && !post) {
+      const at = query.get("file"), from = Number(query.get("from")) || 0;
+      if (at === null) return json({ source: task.pending || task.active ? "copy" : "report", stamp: "demo", total: files.length, files: files.map(({ lines, ...facts }) => ({ ...facts, lines: lines.length })) });
+      const { lines, ...facts } = files[Number(at)]!;
+      return json({ ...facts, stamp: "demo", start: from, total: lines.length, cap: 2000, lines: lines.slice(from, from + 2000) });
+    }
+    if (what === "log") { const log = demoLog(id); const last = Number(query.get("last")) || 60; return json({ total: log.length, status: task.status, startedAt: task.startedAt, endedAt: task.endedAt, toolCalls: log.filter((e) => e.type === "tool").length, usage: { totalTokens: task.tokens, cost: 0.74 }, entries: log.slice(-last) }); }
+    if (what === "step") { const [kind, text, more] = SEARCH_STEPS[Number(query.get("id")!.split("-")[1]) % 5]!; return json({ kind, text, t: now, ...more }); }
+    if (what === "commit" && !post) return json({ files: demoFiles.map((f) => f.path), branch: "main", remote: "origin", gh: true, suggestedBranch: "switchyard/fix-the-checkout-total" });
+    if (what === "commit") return body.pullRequest && !body.newBranch ? json({ error: "A pull request needs a new branch. Name one first." }, 400) : json({ committed: { sha: "4f1c2ab9", branch: body.newBranch || "main", pushed: body.push } });
+    if (what === "commit-message") return json({ message: "Keep the checkout total in whole cents\n\nA voucher is taken off once, after adding up." });
+    if (what === "apply" || what === "discard") { task.pending = false; if (what === "discard") gone.add(id); changed(); return json({ ok: true }); }
+    if (what === "review") return json({ id: "s5" });
+    if (what === "stop-loop") return json({ state: "stopped" });
+    return json({ ok: true });
+  }
+  if (path === "/api/computer") return json({
+    frozen: demoStop ?? null, canFreeze: true, defaultAgent: "claude", helper: "codex", atOnce: 4, waitForReset: true, continueAfterLimit: true, tellOutside: true, push: false, screen: false, days: 30,
+    agents: [{ id: "claude", label: "Claude", enabled: true, available: true, permissions: "ask", kinds: ["frontend"], defaults: { model: "opus", effort: "high" }, desktop: "own" }, { id: "codex", label: "Codex", enabled: true, available: true, permissions: "allow", kinds: ["backend", "review"], defaults: {}, desktop: "shared" }, { id: "cursor", label: "Cursor", enabled: false, available: false, permissions: "allow", kinds: [], defaults: {} }],
+    projects: [{ name: "storefront", check: "bun run typecheck && bun test", isolate: true }, { name: "billing-api", check: "bun test", agent: "codex" }], folders: [],
+    open: { browsers: [{ label: "Add search to the member list", lastAction: "clicked \"Search\"" }], servers: [{ name: "storefront web", url: "http://localhost:5173" }] } });
+  if (path === "/api/freeze" && post) { demoStop = body.on ? { since: Date.now(), reason: "From the phone", byPhone: true } : undefined; return json({ frozen: Boolean(demoStop) }); }
+  if (path === "/api/usage/refresh" && post) { if (Date.now() - usageRead < 60_000) return json({ error: "The limits were read less than a minute ago." }, 409); usageRead = Date.now(); return json({ ok: true }); }
+  if (path === "/api/toolchain/check" && post) { if (Date.now() - versionsRead < 60_000) return json({ error: "Newer versions were looked for less than a minute ago." }, 409); versionsRead = Date.now(); return json({ ok: true }); }
+  if (path === "/api/insights") {
+    const n = (fresh: number) => ({ fresh, cached: fresh * 6, turns: 9 });
+    const day = (back: number) => { const d = new Date(now - back * 86_400_000); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
+    return json({ scannedAt: now - 9 * 60_000, days: [6, 5, 4, 3, 2, 1, 0].map((back, i) => ({ date: day(back), claude: n([410, 1200, 0, 830, 2100, 1650, 920][i]! * 1000), codex: n([90, 300, 40, 0, 610, 240, 120][i]! * 1000) })),
+      projects: [{ name: "storefront", claude: n(9_400_000), codex: n(1_100_000), lastActive: day(0) }, { name: "billing-api", claude: n(2_200_000), codex: n(3_900_000), lastActive: day(0) }, { name: "a-project-with-a-rather-long-name-indeed", claude: n(300_000), codex: n(0), lastActive: day(4) }],
+      delegated: [{ agent: "claude", tasks: 31, tokens: 5_400_000, cost: 42.1 }, { agent: "codex", tasks: 12, tokens: 1_900_000 }],
+      stats: { sample: 60, cells: [{ agent: "claude", kind: "frontend", tasks: 24, clean: 19, failed: 1, medianMs: 11 * 60_000, medianTokens: 1 }, { agent: "codex", kind: "backend", tasks: 14, clean: 9, failed: 2, medianMs: 7 * 60_000, medianTokens: 1 }] } });
+  }
+  if (path === "/api/coord" && !post) return json({ mode: "warn", projects: [...coord.map((p) => ({ ...p, peers: p.peers.map((peer, i) => ({ ...peer, tool: i % 2 ? "codex" : "claude", state: "working", activity: ["Run: bun test api", "Edit Toolbar.tsx", "Write 0042_exports.sql", ""][i], files: i ? [] : ["api/export.ts", "api/some/very/deep/folder/with/a/long/path/routes.ts"], isolated: i === 1, lastAt: now - i * 40_000 })) })),
+    { root: "C:\\work\\storefront", name: "storefront", claims: [], conflicts: [], peers: [{ id: "task:s2", title: "Add search to the member list", tool: "claude", state: "working", activity: "Edit List.tsx", files: ["web/src/members/List.tsx"], isolated: true, lastAt: now }], messages: [] }] });
+  if (path === "/api/sessions") return json({ sessions: [{ id: "claude:p1", provider: "claude", title: "Port the nutrition screens", project: "billing-api", turns: 7, lastAt: now - 50 * 60_000 }, { id: "codex:p2", provider: "codex", title: "Why does the nightly export take forty minutes, and can it be made to run in five without changing the format?", project: "storefront", turns: 3, lastAt: now - 26 * 3_600_000 }] });
+  if (path === "/api/session") return json({ id: query.get("id"), provider: "claude", project: "billing-api", startedAt: now - 4 * 3_600_000, lastAt: now - 50 * 60_000, tokens: 610_000, delegated: false, turns: 3, prompts: [{ t: now - 4 * 3_600_000, text: "Port the nutrition screens to the new design. Start with the day view." }, { t: now - 3 * 3_600_000, text: "The meal cards jump when a photo loads. Reserve their space." }, { t: now - 50 * 60_000, text: "Good. Commit it." }] });
+  return undefined;
+}
+// ---- end of seeing and deciding ----
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 
 // ---- what the Android app's widgets and notifications are fed ----
@@ -187,11 +355,15 @@ Bun.serve({
     // Offering a newer Android app can be tried against this server: APK=<file> APK_VERSION=0.14.0 bun dev/phone-dev.ts (or the version in <file>.version)
     if (path === "/app.apk" && process.env.APK) return new Response(Bun.file(process.env.APK), { headers: { "content-type": "application/vnd.android.package-archive" } });
     if (path === "/api/client" && post) return json({ ok: true });
+    // seeing and deciding
+    const seen = seeing(path, post, body, url.searchParams);
+    if (seen) return seen;
     if (path === "/api/state") {
       return json({
         app: offered(),
         agents: [{ id: "claude", label: "Claude", available: true }, { id: "codex", label: "Codex", available: true }], kinds: ["backend", "frontend", "review"], projects,
-        tasks, live, alerts: [], usage, plans: [...plans, demoPlan], schedules, watches: [...watches],
+        questions, frozen: demoStop, // seeing and deciding
+        tasks, live, alerts: [{ kind: "forecast", title: "Claude's limit runs out soon", body: "At this pace in 18 minutes.", at: now - 3 * 60_000 }], usage, plans: [...plans, demoPlan], schedules, watches: [...watches],
         collisions: [{ file: "api/routes.ts", agents: ["task:t1", "task:t2"] }],
         coord,
         // toolchain: the compact Versions card on the Usage tab
@@ -204,7 +376,7 @@ Bun.serve({
       });
     }
     if (path === "/api/digest") return json({ date: url.searchParams.get("date") ?? "", totals: { sessions: 1, tasks: 3, commits: 5, tokens: 1_900_000 }, projects: [
-      { name: "billing-api", path: "C:\\work\\opengym", sessions: [{ provider: "claude", title: "Port the nutrition screens", prompts: 7, tokens: 610_000, lastAt: Date.now() - 50 * 60_000 }], tasks: [{}, {}, {}], commits: [{}, {}, {}, {}, {}], open: [], tokens: 1_900_000 }] });
+      { name: "billing-api", path: "C:\\work\\opengym", sessions: [{ provider: "claude", title: "Port the nutrition screens", prompts: 7, tokens: 610_000, lastAt: Date.now() - 50 * 60_000 }], tasks: [{ id: "t6", title: "Translate the strings", agent: "codex", status: "done" }, { id: "s3", title: "Upgrade the payment library", agent: "codex", status: "failed" }], commits: [{ subject: "Add the export endpoint" }, { subject: "Export button on the invoices page" }, { subject: "Translate the strings" }, { subject: "Raise the export limit" }, { subject: "Tidy the README" }], open: ["Tidy the README: its work waits to be applied"], tokens: 1_900_000 }] });
     // Stopping and dismissing agents started elsewhere: the preview just forgets them.
     if (path === "/api/live/stop" && post) { const gone = live.find((a) => a.id === body.id); const session = gone?.parentId ?? gone?.id; for (let i = live.length - 1; i >= 0; i--) if (live[i].id === session || live[i].parentId === session) live.splice(i, 1); changed(); return json({ stopped: true, id: body.id, session }); }
     if (path === "/api/live/stop-wait" && post) { for (const a of live) a.waits = (a.waits ?? []).filter((w: any) => w.id !== body.waitId); changed(); return json({ stopped: 1 }); }
@@ -240,6 +412,7 @@ Bun.serve({
           tests: [{ command: "npx vitest run", outcome: "passed" }], failed: [],
           images: [{ name: "pictures/auto-desktop.png", caption: "The deployed site: Desktop, 1280 px wide", source: "auto" }, { name: "pictures/auto-phone.png", caption: "The deployed site: Phone, 390 px wide", source: "auto" }],
         } : { state: "none" },
+        ...demoDetail(task.id), // seeing and deciding
       });
     }
     if (path === "/api/coord/post" && post) { coord[0]!.messages.push({ at: Date.now(), from: "you", to: body.to === "all" ? "everyone" : coord[0]!.peers.find((p) => p.id === body.to)?.title ?? body.to, text: body.message }); return json({ ok: true }); }

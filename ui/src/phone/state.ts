@@ -5,6 +5,7 @@
 import { saved } from "../lib/storage";
 import { createStore } from "../lib/store";
 import { api, message, screenPicture, type CommitInfo, type Committed, type DiffData, type Digest, type FolderList, type FoundSession, type PhoneState, type PlanDraftResult, type ReportView, type TaskDetail } from "./api";
+import { seeBack, type SeeOpen } from "./see"; // seeing and deciding
 
 // ---------------- the Android app ----------------
 // What the app shows is this page, which comes from the computer and is current by itself. The
@@ -62,7 +63,8 @@ export type Open =
   | { kind: "diff"; id: string; title: string; data: DiffData | null }
   | OpenCommit
   | OpenScreen
-  | { kind: "folders"; id: "folders"; path: string; data: FolderList | null };
+  | { kind: "folders"; id: "folders"; path: string; data: FolderList | null }
+  | SeeOpen; // seeing and deciding
 
 export interface MenuItem { label: string; tone?: string; off?: boolean; run: () => unknown }
 /** What lies over the page: a question, a list of things to do, the app's update offer, a picture. In the order they were put there. */
@@ -430,6 +432,7 @@ export function start(): void {
     const { layers, open, tab } = ui.get();
     if (layers.length) { dropLayer(); return true; }
     if (open && (open.kind === "diff" || open.kind === "commit")) { void openTask(open.id); return true; }
+    if (open && seeBack(open)) return true; // seeing and deciding
     if (open) { setOpen(null); return true; }
     if (tab !== "now") { go("now"); return true; }
     return false;

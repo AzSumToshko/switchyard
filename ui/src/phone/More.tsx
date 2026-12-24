@@ -2,23 +2,47 @@
 // everything, putting the computer to sleep, this phone's own settings).
 import { useEffect, type ReactNode } from "react";
 import { cap } from "../lib/format";
-import { api, message, sleepRequest, type Made } from "./api";
+import { WORK_KIND } from "../lib/report";
+import { api, message, sleepRequest, type Digest, type Made, type SessionReport } from "./api";
+import { useRead } from "./see";
+import { openComputer, StopEverything } from "./Computer";
+import { HistoryView } from "./History";
 import { PlanCard } from "./Now";
-import { Who } from "./parts";
-import { act, appCode, ask, flipExpanded, isoDay, loadDigest, openForm, openTask, redraw, search, setMoreTab, setOpen, setQuery, shell, toast, type MoreTab, type Ui } from "./state";
-import { ago, count, span } from "./words";
+import { join } from "./parts";
+import { act, appCode, ask, flipExpanded, isoDay, loadDigest, openForm, openTask, redraw, setMoreTab, setOpen, shell, toast, type MoreTab, type Ui } from "./state";
+import { ago, count, span, tokens } from "./words";
+
+/** The day in one line, against the day before it. */
+function DayTotals({ digest, before }: { digest: Digest; before?: Digest }) {
+  const now = digest.totals, was = before?.totals;
+  if (!now) return null;
+  const against = (n: number, m: number | undefined) => (m === undefined ? "" : n === m ? "as the day before" : n > m ? "from " + m : "down from " + m);
+  const cell = (label: string, n: number, m?: number) => <div><b>{n}</b><small>{label}</small><small>{against(n, m)}</small></div>;
+  return <div className="card"><div className="stats">{cell("Conversations", now.sessions, was?.sessions)}{cell("Tasks", now.tasks, was?.tasks)}{cell("Commits", now.commits, was?.commits)}</div>{now.tokens ? <div className="m">{join([tokens(now.tokens), was?.tokens ? (tokens(was.tokens) + " the day before") : ""])}</div> : null}</div>;
+}
+
+/** What sessions outside Switchyard reported that day, each opening its report. */
+function DayReports({ date }: { date: string }) {
+  const { data } = useRead<{ reports: SessionReport[] }>("/reports/sessions?since=" + dayStart(date));
+  const list = (data?.reports ?? []).filter((r) => isoDay(r.at) === date);
+  if (!list.length) return null;
+  return <><h2>Reports from your sessions</h2>{list.slice(0, 8).map((r) => <div key={r.id} className="card tap" role="button" tabIndex={0} onClick={() => void openTask(r.id)}><div className="t two">{r.headline || r.title}</div><div className="m one">{join([r.kind ? WORK_KIND[r.kind] : "", r.pictures ? count(r.pictures, "screenshot") : "", ago(r.at)])}</div></div>)}</>;
+}
+const dayStart = (date: string): number => { const [y = 0, m = 1, d = 1] = date.split("-").map(Number); return new Date(y, m - 1, d).getTime(); };
 
 function DayView({ s }: { s: Ui }) {
   const { digest, digestDate } = s;
   useEffect(() => { if (!digestDate) void loadDigest(isoDay(Date.now())); }, [digestDate]);
+  // The day before, to compare with. It does not change any more, so it is read once.
+  const { data: before } = useRead<Digest>(digestDate ? "/digest?date=" + isoDay(dayStart(digestDate) - 12 * 3_600_000) : null);
   if (!digestDate) return <div className="empty">Putting the day together…</div>;
   const shift = (by: number) => { const [y = 0, m = 1, d = 1] = digestDate.split("-").map(Number); void loadDigest(isoDay(new Date(y, m - 1, d + by).getTime())); };
   const today = digestDate === isoDay(Date.now());
   const head = <div className="row" style={{ margin: "8px 0" }}><button className="chip" aria-label="The day before" onClick={() => shift(-1)}>‹</button><div className="grow t" style={{ textAlign: "center" }}>{today ? "Today" : digestDate}</div><button className="chip" aria-label="The day after" disabled={today} onClick={() => shift(1)}>›</button></div>;
   if (!digest) return <>{head}<div className="empty">Putting the day together…</div></>;
-  if (!digest.projects.length) return <>{head}<div className="empty">Nothing that day.</div></>;
+  if (!digest.projects.length) return <>{head}<div className="empty">Nothing that day.</div><DayReports date={digestDate} /></>;
   return (
-    <>{head}{digest.projects.map((p) => {
+    <>{head}<DayTotals digest={digest} before={before} />{digest.projects.map((p) => {
       const key = "commits" + p.name + digestDate;
       const commits = s.expanded[key] ? p.commits : p.commits.slice(0, 4);
       return [
@@ -26,11 +50,11 @@ function DayView({ s }: { s: Ui }) {
         p.open.length ? <div key={"o" + p.name} className="card attn"><div className="t">Still open</div>{p.open.map((text, index) => <div key={index} className="m">{text}</div>)}</div> : null,
         p.sessions.length || p.tasks.length ? <div key={"w" + p.name} className="card">
           {p.sessions.map((session, index) => <div key={"s" + index} className="line"><b>{"Asked " + cap(session.provider) + ": "}</b>{session.title}</div>)}
-          {p.tasks.map((t, index) => <div key={"t" + index} className="line"><b>{cap(t.agent) + " " + t.status + ": "}</b>{t.title}</div>)}</div> : null,
+          {p.tasks.map((t, index) => { const id = t.id; const words = <><b>{cap(t.agent) + " " + (t.status === "cancelled" ? "stopped" : t.status) + ": "}</b>{t.title}</>; return id ? <button key={"t" + index} className="line link" onClick={() => void openTask(id)}>{words}</button> : <div key={"t" + index} className="line">{words}</div>; })}</div> : null,
         p.commits.length ? <div key={"c" + p.name} className="card"><div className="m" style={{ marginBottom: "8px" }}>{count(p.commits.length, "commit")}</div>
           {commits.map((c, index) => <div key={index} className="line one">{c.subject}</div>)}
           {p.commits.length > 4 ? <button className="more" onClick={() => flipExpanded(key)}>{s.expanded[key] ? "Show fewer" : "Show all " + p.commits.length}</button> : null}</div> : null];
-    })}</>
+    })}<DayReports date={digestDate} /></>
   );
 }
 
@@ -55,22 +79,6 @@ function SchedulesView({ s }: { s: Ui }) {
         <button className="b no" onClick={() => ask("Delete the schedule \"" + sched.name + "\"? Tasks it already started are kept.", "Delete schedule", () => act("POST", `/schedules/${sched.id}/delete`, {}, "Schedule deleted"))}>Delete</button>
         <button className="b" onClick={() => void act("POST", `/schedules/${sched.id}/${sched.enabled ? "pause" : "resume"}`, {}, sched.enabled ? "Paused" : "Resumed")}>{sched.enabled ? "Pause" : "Resume"}</button>
         <button className="b go" onClick={async () => { const made = await act<Made>("POST", `/schedules/${sched.id}/run`, {}, "Started"); if (made?.id) void openTask(made.id); }}>Run now</button></div></div>)}</>
-  );
-}
-
-function HistoryView({ s }: { s: Ui }) {
-  const { found, query } = s;
-  useEffect(() => { if (found === null) void search(); }, [found]);
-  return (
-    <>
-      <input type="search" placeholder="Search what you asked" value={query} aria-label="Search past conversations" autoComplete="off" onChange={(event) => setQuery(event.target.value)} />
-      <div id="found" style={{ marginTop: "12px" }}>
-        {found === null ? <div className="empty">Searching…</div>
-          : !found.length ? <div className="empty">{query.trim() ? "No conversation matches. Every word has to appear in what you asked or in the project's name." : "No conversations in the last 30 days."}</div>
-          : found.map((session, index) => <div key={index} className="card tap" role="button" tabIndex={0} onClick={() => setOpen({ kind: "session", ...session })}>
-            <div className="row"><Who id={session.provider} /><div className="grow"><div className="t one">{session.title}</div><div className="m one">{[session.project, session.turns + (session.turns === 1 ? " prompt" : " prompts"), ago(session.lastAt)].join(" · ")}</div></div></div></div>)}
-      </div>
-    </>
   );
 }
 
@@ -141,8 +149,11 @@ export function MoreView({ s }: { s: Ui }) {
       {moreTab === "day" ? <DayView s={s} /> : moreTab === "plans" ? <PlansView s={s} /> : moreTab === "schedules" ? <SchedulesView s={s} /> : <HistoryView s={s} />}
       {moreTab === "day" ? <PhoneView /> : null}
       {moreTab === "day" || moreTab === "plans" ? <>
+        <h2>Look around</h2>
+        <div className="btns" style={{ marginTop: 0 }}><button className="b" onClick={openComputer}>The computer</button><button className="b" onClick={() => setOpen({ kind: "coord", id: "all" })}>Who works on what</button></div>
         <h2>Controls</h2>
-        <div className="btns" style={{ marginTop: 0 }}><button className="b no" disabled={!working} onClick={() => ask("Stop every running and queued task?", "Stop all tasks", () => act("POST", "/stop-all", {}, "Stopping all tasks"))}>{working ? "Stop all " + working + " tasks" : "No tasks to stop"}</button></div>
+        <StopEverything s={s} />
+        <div className="btns"><button className="b no" disabled={!working} onClick={() => ask("End every running and queued task? They cannot go on by themselves afterwards.", "End all tasks", () => act("POST", "/stop-all", {}, "Ending all tasks"))}>{working ? "End all " + count(working, "task") : "No tasks to end"}</button></div>
         <SleepControl />
         <div className="btns"><button className="b" onClick={() => ask("Remove this phone? It has to be paired again from the computer before it can open Switchyard.", "Remove this phone", unpair)}>Remove this phone</button></div>
         <div className="m" style={{ margin: "16px 4px" }}>Settings and cleanup are on the computer.</div>

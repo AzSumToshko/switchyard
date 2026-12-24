@@ -105,7 +105,7 @@ describe("a task's changes on the phone", () => {
     // The list carries counts; the lines come one file at a time.
     expect(typeof list.files[0].lines).toBe("number");
     const one = await call("GET", `/api/tasks/${task.id}/changes?file=0&stamp=${list.stamp}`);
-    expect(one).toMatchObject({ path: "src/one.txt", from: 0, cap: 2000 });
+    expect(one).toMatchObject({ path: "src/one.txt", start: 0, cap: 2000 });
     expect(one.lines.at(-1)).toEqual(["add", "hello"]);
     expect(await call("GET", `/api/tasks/${task.id}`)).toMatchObject({ canDecide: true, isolated: true, routeReason: expect.any(String) });
 
@@ -251,6 +251,16 @@ describe("the computer from the phone", () => {
     expect(await asker(new Remote(hub, none))("GET", "/api/insights")).toMatchObject({ days: [], projects: [] });
   });
 
+  test("everyone working on a project, with more of what they said than the state carries", async () => {
+    const claims = [{ id: "c1", shown: "a.ts", until: 5 }];
+    const messages = Array.from({ length: 100 }, (_, i) => ({ at: i, fromName: "A", toName: "B", text: `m${i}` }));
+    const call = asker(new Remote(hub, { ...none, coord: () => ({ mode: "warn", projects: [{ root: "C:\\code\\shop", name: "shop", peers: [{ id: "p", tool: "claude", title: "Cart", state: "working", activity: "Edit a.ts", files: ["a.ts"], lastAt: 3, claims }], conflicts: [], messages }] }) }));
+    const answer = await call("GET", "/api/coord");
+    expect(answer).toMatchObject({ mode: "warn", projects: [{ claims: [{ agent: "p", shown: "a.ts" }], peers: [{ state: "working", activity: "Edit a.ts" }] }] });
+    expect([answer.projects[0].messages.length, answer.projects[0].messages.at(-1).text]).toEqual([60, "m99"]);
+    expect(await asker(new Remote(hub, none))("GET", "/api/coord")).toEqual({ projects: [] });
+  });
+
   test("one earlier conversation, by its id", async () => {
     const session = { id: "claude:s1", provider: "claude", cwd: "C:\\private\\shop", project: "shop", startedAt: 1, lastAt: 2, tokens: 5, delegated: false, prompts: [{ t: 1, text: "hello" }] } as any;
     const call = asker(new Remote(hub, { ...none, session: (id) => (id === session.id ? session : undefined) }));
@@ -305,7 +315,7 @@ test("a phone that is not paired gets none of it", async () => {
     phone.apply({ ...config, remote: { ...config.remote, enabled: true, port } });
     expect(phone.status.url).toBe(`http://127.0.0.1:${port}`);
     const base = phone.status.url!;
-    for (const path of ["/api/tasks", "/api/tasks/t1/changes", "/api/tasks/t1/changes?file=0", "/api/tasks/t1/log", "/api/tasks/t1/step?id=x", "/api/computer", "/api/insights", "/api/session?id=x"]) {
+    for (const path of ["/api/tasks", "/api/tasks/t1/changes", "/api/tasks/t1/changes?file=0", "/api/tasks/t1/log", "/api/tasks/t1/step?id=x", "/api/computer", "/api/coord", "/api/insights", "/api/session?id=x"]) {
       for (const cookie of ["", "sy=made-up"]) expect((await fetch(base + path, { headers: { cookie } })).status).toBe(401);
     }
     for (const path of ["/api/freeze", "/api/usage/refresh", "/api/toolchain/check", "/api/tasks/t1/stop-loop"]) expect((await fetch(base + path, { method: "POST", body: JSON.stringify({ on: true }) })).status).toBe(401);
