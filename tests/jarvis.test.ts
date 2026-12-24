@@ -663,9 +663,27 @@ describe("the owner's voice", () => {
 });
 
 describe("voice settings", () => {
+  test("settings from before she had her own name are moved to it once, and a later choice is kept", () => {
+    const defaults = config.loadConfig().voice!;
+    const before = config.voiceConfig({ enabled: true, wake_word: "jarvis", voice_bg: "bg-BG-BorislavNeural", voice_en: "en-GB-RyanNeural", tts: "piper" }, defaults);
+    expect(before).toMatchObject({ enabled: true, name: "Catalina", wake_word: "catalina", voice_bg: "bg-BG-KalinaNeural", voice_en: "en-US-AvaNeural", tts: "piper", tts_bg: "edge" });
+    const own = config.voiceConfig({ wake_word: "friday", voice_en: "en-GB-SoniaNeural" }, defaults);
+    expect(own).toMatchObject({ wake_word: "friday", voice_en: "en-GB-SoniaNeural" });
+    const chosen = config.voiceConfig({ ...before, wake_word: "jarvis", voice_en: "en-GB-RyanNeural", tts_bg: "" }, defaults);
+    expect(chosen).toMatchObject({ wake_word: "jarvis", voice_en: "en-GB-RyanNeural", tts_bg: "" });
+  });
+
+  test("a name keeps letters, digits, spaces, hyphens and apostrophes only, and the speed, pitch and loudness stay in range", () => {
+    const defaults = config.loadConfig().voice!;
+    const read = config.voiceConfig({ name: '  Cata"lina\n<b> ', call_me: "sir; rm -rf", style: "rude" as never, rate: 900, pitch: -900, volume: 250, tts_en: "say" as never, piper_en: "../x" }, defaults);
+    expect(read).toMatchObject({ name: "Catalinab", call_me: "sir rm -rf", style: "warm", rate: 100, pitch: -50, volume: 100, tts_en: "", piper_en: "en_US-amy-medium" });
+    expect(config.voiceConfig({ name: "Каталина" }, defaults).name).toBe("Каталина");
+    expect(config.voiceConfig({ name: "!!!" }, defaults).name).toBe("Catalina");
+  });
+
   test("default off, and saved and loaded with the rest", () => {
     const loaded = config.loadConfig();
-    expect(loaded.voice).toMatchObject({ enabled: false, wake_word: "jarvis", model: "large-v3-turbo", tts: "piper", languages: ["bg", "en"], brain_model: "haiku" });
+    expect(loaded.voice).toMatchObject({ enabled: false, name: "Catalina", wake_word: "catalina", style: "warm", model: "large-v3-turbo", tts: "piper", tts_bg: "edge", voice_bg: "bg-BG-KalinaNeural", piper_en: "en_US-amy-medium", rate: 0, volume: 100, languages: ["bg", "en"], brain_model: "haiku" });
     loaded.voice = { ...loaded.voice!, enabled: true, tts: "edge", languages: ["en"], followup_seconds: 0 };
     const saved = config.saveConfig(loaded);
     expect(saved.voice).toMatchObject({ enabled: true, tts: "edge", languages: ["en"], followup_seconds: 0 });

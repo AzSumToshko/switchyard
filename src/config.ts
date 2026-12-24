@@ -113,10 +113,30 @@ ${Object.entries(value.agents).map(([id, mode]) => `${id} = "${mode}"`).join("\n
 // ---- end agents' desktops ----
 
 // ---- Jarvis (voice) settings ----
-/** Jarvis: a speech service on this computer that listens for its name, and a brain that acts on what it hears. */
+/** How she talks: warm (friendly, a little personal), brief (the answer and nothing else), playful or formal. */
+export const VOICE_STYLES = ["warm", "brief", "playful", "formal"] as const;
+export type VoiceStyle = (typeof VOICE_STYLES)[number];
+/** The programs that can speak. "off" belongs to `tts` alone: it silences every language. */
+export const VOICE_ENGINES = ["piper", "edge", "windows"] as const;
+export type VoiceEngine = (typeof VOICE_ENGINES)[number];
+/** The name the assistant had before 0.17; settings that still hold it are moved to the new one. */
+export const OLD_VOICE_NAME = "jarvis";
+
+/**
+ * The voice assistant (Catalina unless renamed): a speech service on this computer that listens
+ * for her name, and a brain that acts on what it hears. The code calls her Jarvis, her first name.
+ */
 export interface VoiceConfig {
   enabled: boolean;
-  /** The name it answers to; several may be given, separated by commas. "jarvis" also matches "Джарвис". */
+  /** What she is called in everything the user reads and hears. Letters, digits, spaces, "-" and "'" only. */
+  name: string;
+  /** What she calls the user ("" = nothing). Same characters as the name. */
+  call_me?: string;
+  /** How she talks. */
+  style: VoiceStyle;
+  /** Opens the first exchange of a day with a greeting and what is waiting. */
+  greet?: boolean;
+  /** The words she answers to; several may be given, separated by commas. "catalina" also matches "Каталина". */
   wake_word: string;
   /** Whisper model: large-v3-turbo, large-v3, medium or small. */
   model: string;
@@ -128,9 +148,21 @@ export interface VoiceConfig {
   languages: string[];
   /** Spoken replies: piper (offline), edge (online, better), windows, or off (shown only). */
   tts: "piper" | "edge" | "windows" | "off";
-  /** Edge voices, used when tts = "edge". */
+  /** The engine for one language, when it differs from `tts`; "" = the same. Ignored when tts = "off". */
+  tts_bg?: "" | VoiceEngine;
+  tts_en?: "" | VoiceEngine;
+  /** Edge voices, used where the engine is "edge". What she says in that language goes to Microsoft to be spoken. */
   voice_bg: string;
   voice_en: string;
+  /** Piper voices, used where the engine is "piper". They run on this computer. */
+  piper_bg: string;
+  piper_en: string;
+  /** How fast she speaks, in percent of the voice's own speed: -50 to 100, 0 = as the voice is. */
+  rate: number;
+  /** How high she speaks, in Hz above or below the voice's own: -50 to 50. Edge voices only. */
+  pitch: number;
+  /** How loud she speaks, in percent: 0 to 100. */
+  volume: number;
   /** Claude model that answers and decides what to do. */
   brain_model: string;
   /** A custom model ("<endpoint id>" or "<endpoint id>/<model>") to use as the brain instead; Claude is the fallback. "" = Claude. */
@@ -387,17 +419,32 @@ screen = false
 roots = []
 device_days = 30
 
-# Jarvis, the voice assistant. Install it in Settings > Voice before turning it on.
+# Catalina, the voice assistant. Install her in Settings > Catalina before turning her on.
 [voice]
 enabled = false
-wake_word = "jarvis"
+name = "Catalina"
+call_me = ""
+# How she talks: "warm", "brief", "playful" or "formal".
+style = "warm"
+greet = false
+wake_word = "catalina"
 model = "large-v3-turbo"
 device = "auto"
 mic = "default"
 languages = ["bg", "en"]
+# The engine that speaks: "piper" (on this computer), "edge" (online, more natural), "windows" or "off".
+# tts_bg and tts_en choose another engine for one language. Piper has no woman's voice in Bulgarian, so
+# Bulgarian uses Edge: what she says in Bulgarian is sent to Microsoft to be spoken. tts_bg = "" keeps it here.
 tts = "piper"
-voice_bg = "bg-BG-BorislavNeural"
-voice_en = "en-GB-RyanNeural"
+tts_bg = "edge"
+tts_en = ""
+voice_bg = "bg-BG-KalinaNeural"
+voice_en = "en-US-AvaNeural"
+piper_bg = "bg_BG-dimitar-medium"
+piper_en = "en_US-amy-medium"
+rate = 0
+pitch = 0
+volume = 100
 brain_model = "haiku"
 followup_seconds = 6
 interrupt = true
@@ -551,16 +598,39 @@ export function voiceConfig(raw: Partial<VoiceConfig> | undefined, defaults: Voi
   const languages = Array.isArray(raw?.languages) ? raw.languages.map((l) => String(l).trim().toLowerCase()).filter((l) => VOICE_LANGUAGES.includes(l)) : [];
   const followup = Number(raw?.followup_seconds);
   const clock = (value: unknown, fallback: string) => (value === "" || /^([01]\d|2[0-3]):[0-5]\d$/.test(String(value ?? "x")) ? String(value) : fallback);
+  const between = (value: unknown, low: number, high: number, fallback: number) => (typeof value === "number" && Number.isFinite(value) ? Math.max(low, Math.min(high, Math.round(value))) : fallback);
+  // A name is spoken, shown, and put into the brain's instructions: letters, digits, spaces, "-" and "'" and nothing else.
+  const named = (value: unknown, fallback: string) => {
+    const clean = typeof value === "string" ? value.replace(/[^\p{L}\p{N} '-]/gu, "").replace(/\s+/g, " ").trim().slice(0, 40) : "";
+    return clean || fallback;
+  };
+  const engine = (value: unknown, fallback: "" | VoiceEngine): "" | VoiceEngine => (value === "" || VOICE_ENGINES.includes(value as VoiceEngine) ? (value as "" | VoiceEngine) : fallback);
+  const voice = (value: unknown, fallback: string) => (/^[\w-]{1,80}$/.test(String(value ?? "")) ? String(value) : fallback);
+  // Settings written before she had a name of her own still say "jarvis" and hold the two men's
+  // voices that were the defaults then. Those are moved to hers once; a choice made since is kept.
+  const old = raw !== undefined && typeof raw.name !== "string";
+  const moved = (value: unknown, was: string) => (old && value === was ? undefined : value);
   return {
     enabled: raw?.enabled === true,
-    wake_word: text(raw?.wake_word, defaults.wake_word).slice(0, 80),
+    name: named(raw?.name, defaults.name),
+    call_me: named(raw?.call_me, ""),
+    style: one(raw?.style, VOICE_STYLES, defaults.style),
+    greet: raw?.greet === true,
+    wake_word: text(moved(raw?.wake_word, OLD_VOICE_NAME), defaults.wake_word).slice(0, 80),
     model: one(raw?.model, VOICE_MODELS, defaults.model),
     device: one(raw?.device, ["auto", "cuda", "cpu"] as const, defaults.device),
     mic: text(raw?.mic, defaults.mic).slice(0, 200),
     languages: languages.length ? [...new Set(languages)] : defaults.languages,
     tts: one(raw?.tts, ["piper", "edge", "windows", "off"] as const, defaults.tts),
-    voice_bg: /^[\w-]+$/.test(String(raw?.voice_bg ?? "")) ? String(raw!.voice_bg) : defaults.voice_bg,
-    voice_en: /^[\w-]+$/.test(String(raw?.voice_en ?? "")) ? String(raw!.voice_en) : defaults.voice_en,
+    tts_bg: engine(raw?.tts_bg, defaults.tts_bg ?? ""),
+    tts_en: engine(raw?.tts_en, defaults.tts_en ?? ""),
+    voice_bg: voice(moved(raw?.voice_bg, "bg-BG-BorislavNeural"), defaults.voice_bg),
+    voice_en: voice(moved(raw?.voice_en, "en-GB-RyanNeural"), defaults.voice_en),
+    piper_bg: voice(raw?.piper_bg, defaults.piper_bg),
+    piper_en: voice(raw?.piper_en, defaults.piper_en),
+    rate: between(raw?.rate, -50, 100, defaults.rate),
+    pitch: between(raw?.pitch, -50, 50, defaults.pitch),
+    volume: between(raw?.volume, 0, 100, defaults.volume),
     brain_model: /^[\w.\[\]-]+$/.test(String(raw?.brain_model ?? "")) ? String(raw!.brain_model) : defaults.brain_model,
     // A model's name may hold ":" and "/" (qwen3-coder:30b, org/model), but nothing that needs quoting.
     brain_custom: /^[a-z0-9_-]+(\/[\w.:\/@+-]+)?$/.test(String(raw?.brain_custom ?? "")) ? String(raw!.brain_custom) : "",
@@ -585,14 +655,25 @@ function voiceToml(input: Partial<VoiceConfig> | undefined): string {
   return `
 [voice]
 enabled = ${v.enabled}
+name = ${str(v.name)}
+call_me = ${str(v.call_me ?? "")}
+style = ${str(v.style)}
+greet = ${v.greet === true}
 wake_word = ${str(v.wake_word)}
 model = ${str(v.model)}
 device = ${str(v.device)}
 mic = ${str(v.mic)}
 languages = [${v.languages.map((l) => str(l)).join(", ")}]
 tts = ${str(v.tts)}
+tts_bg = ${str(v.tts_bg ?? "")}
+tts_en = ${str(v.tts_en ?? "")}
 voice_bg = ${str(v.voice_bg)}
 voice_en = ${str(v.voice_en)}
+piper_bg = ${str(v.piper_bg)}
+piper_en = ${str(v.piper_en)}
+rate = ${v.rate}
+pitch = ${v.pitch}
+volume = ${v.volume}
 brain_model = ${str(v.brain_model)}
 brain_custom = ${str(v.brain_custom ?? "")}
 followup_seconds = ${v.followup_seconds}

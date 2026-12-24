@@ -1465,6 +1465,8 @@ export class Jarvis {
     if (this.pending && this.pending.expiresAt < Date.now()) this.pending = undefined;
     return {
       state: this.state,
+      /** What she is called (Settings > Catalina); every window shows this name. */
+      name: config.name,
       enabled: config.enabled,
       muted: this.muted,
       mode: this.mode ?? null,
