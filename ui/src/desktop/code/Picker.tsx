@@ -1,14 +1,16 @@
 // The box that opens over the editor to pick one thing from many by typing a few letters of it:
 // a file, a command, a line, a symbol, a theme, a branch, a project, a script to run. One
 // component for all of them, as Zed has one picker for all of its lists.
-import { useEffect, useRef, useState, type ReactNode } from "react";
-import { Icon } from "../../components/icons";
+import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
+import { Icon, type IconName } from "../../components/icons";
 import { attempt, openDialog, toast } from "../../components/overlay";
 import { fileName, ide, joinPath, pathKey, relativeTo } from "./api";
 import { COMMANDS, keysFor, runCommand } from "./commands";
 import { FileIcon } from "./FileIcon";
 import { outlineOf } from "./highlight";
+import { recentFirst } from "../../lib/recent";
 import { projectSymbols } from "./lsp";
+import { forgetFile, noteCommand, recentCommands, recentFiles } from "./recent";
 import { findRunnables, lastRun, run } from "./run";
 import { code, rootFor, updateSettings } from "./state";
 import { applyTheme, pickTheme, THEMES } from "./theme";
@@ -25,12 +27,23 @@ interface Item {
   /** Places in the label where the typed letters matched. */
   positions?: number[];
   icon?: ReactNode;
+  /** The heading the item stands under; drawn above the first item of each run that shares one. */
+  section?: string;
   run(): unknown;
   /** Called while the item is only highlighted (a theme is tried on, a line is scrolled to). */
   preview?(): void;
 }
 
-interface Source { placeholder: string; items(query: string): Item[] | Promise<Item[]>; cancel?(): void; empty: string }
+interface Source {
+  placeholder: string;
+  items(query: string): Item[] | Promise<Item[]>;
+  cancel?(): void;
+  empty: string;
+  /** The sign at the start of the box; a magnifying glass when left out. */
+  icon?: IconName;
+  /** What the box starts with, selected, so that typing takes its place. */
+  initial?: string;
+}
 
 /** Whether the letters of `query` appear in `text` in order, and where; null when they do not. */
 function subsequence(text: string, query: string): { positions: number[]; score: number } | null {
@@ -62,12 +75,19 @@ const fileSource = (): Source => ({
   async items(query) {
     const roots = code.get().roots;
     if (!query.trim()) {
-      // Nothing typed yet: the files that are open, the active pane's first.
+      // Nothing typed yet: the files that are open, the active pane's first, then the ones opened lately that no longer are.
       const seen = new Set<string>();
-      return code.get().panes.flatMap((pane) => pane.tabs).filter((tab) => tab.kind === "file" && !seen.has(tab.id) && seen.add(tab.id)).map((tab) => {
-        const root = roots.find((candidate) => relativeTo(candidate.path, tab.path) !== undefined);
-        return { key: tab.id, label: fileName(tab.path), detail: root ? `${roots.length > 1 ? `${root.name}/` : ""}${relativeTo(root.path, tab.path)}` : tab.path, icon: <FileIcon path={tab.path} />, run: () => openFile(tab.path) };
-      });
+      const where = (path: string) => {
+        const root = roots.find((candidate) => relativeTo(candidate.path, path) !== undefined);
+        return root ? `${roots.length > 1 ? `${root.name}/` : ""}${relativeTo(root.path, path)}` : path;
+      };
+      const open: Item[] = code.get().panes.flatMap((pane) => pane.tabs).filter((tab) => tab.kind === "file" && !seen.has(tab.id) && seen.add(tab.id))
+        .map((tab) => ({ key: tab.id, label: fileName(tab.path), detail: where(tab.path), icon: <FileIcon path={tab.path} />, section: "Open", run: () => openFile(tab.path) }));
+      const shown = new Set(code.get().panes.flatMap((pane) => pane.tabs).filter((tab) => tab.kind === "file").map((tab) => pathKey(tab.path)));
+      // Only files of the folders that are open now: a file of a folder that was closed is not this picker's to offer.
+      const lately: Item[] = recentFiles().filter((path) => !shown.has(pathKey(path)) && rootFor(path)).slice(0, 12)
+        .map((path) => ({ key: `r:${pathKey(path)}`, label: fileName(path), detail: where(path), icon: <FileIcon path={path} />, section: "Recently opened", run: async () => { if (!(await openFile(path))) forgetFile(path); } }));
+      return [...open, ...lately];
     }
     // "name:12" opens the file at that line.
     const lineMatch = /^(.*?):(\d+)(?::(\d+))?$/.exec(query.trim());
@@ -90,10 +110,17 @@ const fileSource = (): Source => ({
 
 const commandSource = (): Source => ({
   placeholder: "Run a command",
+  icon: "terminal",
   empty: "No command matches.",
   items(query) {
     const usable = COMMANDS.filter((command) => !command.editor || activeView());
-    return rank(usable, query, (command) => command.title).map(({ item, positions }) => ({ key: item.id, label: item.title, positions, hint: keysFor(item.id), run: () => { setTimeout(() => runCommand(item.id), 30); } }));
+    const item = (command: (typeof COMMANDS)[number], positions: number[], section?: string): Item => ({ key: command.id, label: command.title, positions, hint: keysFor(command.id), section, run: () => { noteCommand(command.id); setTimeout(() => runCommand(command.id), 30); } });
+    // Nothing typed yet: what was run from here lately comes first, since it is the likeliest to be wanted again.
+    if (!query.trim()) {
+      const { recent, rest } = recentFirst(usable, recentCommands(), (command) => command.id);
+      return [...recent.map((command) => item(command, [], "Recently used")), ...rest.map((command) => item(command, [], recent.length ? "All commands" : undefined))];
+    }
+    return rank(usable, query, (command) => command.title).map((found) => item(found.item, found.positions));
   },
 });
 
@@ -103,7 +130,9 @@ function lineSource(): Source {
   const back = view ? { top: view.scrollDOM.scrollTop } : null;
   return {
     placeholder: view ? `Line (1 to ${view.state.doc.lines}), and a column after a colon` : "Line",
-    empty: "Type a line number.",
+    empty: view && start ? `The cursor is on line ${view.state.doc.lineAt(start.head).number} of ${view.state.doc.lines}. Type a line number.` : "Open a file first.",
+    icon: "arrowRight",
+    initial: view && start ? String(view.state.doc.lineAt(start.head).number) : "",
     cancel() { if (view && start) { view.dispatch({ selection: start }); if (back) view.scrollDOM.scrollTop = back.top; } },
     items(query) {
       const match = /^\s*(\d+)(?:\s*[:,]\s*(\d+))?\s*$/.exec(query);
@@ -122,6 +151,7 @@ function symbolSource(): Source {
   const all = view ? outlineOf(view) : [];
   return {
     placeholder: "Go to a symbol in this file",
+    icon: "braces",
     empty: view && !all.length ? "This file has no outline." : "No symbol matches.",
     cancel() { if (view && start) view.dispatch({ selection: start, scrollIntoView: true }); },
     items(query) {
@@ -140,6 +170,7 @@ function projectSymbolSource(): Source {
   let asked = 0;
   return {
     placeholder: "Go to a symbol in the project",
+    icon: "braces",
     get empty() { return empty; },
     async items(query) {
       const text = query.trim();
@@ -171,6 +202,7 @@ function runSource(folder?: string): Source {
   let known: ReturnType<typeof findRunnables> | null = null;
   return {
     placeholder: "Run a script in a terminal",
+    icon: "play",
     empty: folder || roots.length ? "Nothing to run was found: no scripts in package.json, and no Cargo.toml, Makefile, go.mod or pytest settings." : "No folder is open.",
     async items(query) {
       known ??= findRunnables(folder);
@@ -211,6 +243,7 @@ function branchSource(): Source {
   let known: Promise<{ current: string; branches: { name: string; current: boolean }[] }> | null = null;
   return {
     placeholder: root ? "Switch to a branch, or type a new name to create one" : "No folder is open",
+    icon: "branch",
     empty: "This folder is not in a git repository.",
     async items(query) {
       if (!root) return [];
@@ -230,6 +263,7 @@ function branchSource(): Source {
 
 const projectSource = (): Source => ({
   placeholder: "Open a project",
+  icon: "folder",
   empty: "No project matches.",
   items(query) {
     const { projects, recent, roots } = code.get();
@@ -264,17 +298,18 @@ function Label({ text, positions }: { text: string; positions?: number[] }) {
 }
 
 function Picker({ mode, about, close }: { mode: PickerMode; about?: string; close: () => void }) {
-  const [query, setQuery] = useState("");
+  const sources = useRef(new Map<PickerMode, Source>());
+  const sourceOf = (wanted: PickerMode): Source => sources.current.get(wanted) ?? sources.current.set(wanted, SOURCES[wanted](about)).get(wanted)!;
+  const [query, setQuery] = useState(() => sourceOf(mode).initial ?? "");
   const [items, setItems] = useState<Item[]>([]);
   const [busy, setBusy] = useState(true);
   const [index, setIndex] = useState(0);
-  const sources = useRef(new Map<PickerMode, Source>());
   const picked = useRef(false);
   const list = useRef<HTMLDivElement>(null);
 
   const prefixed = mode === "files" ? PREFIX[query[0] ?? ""] : undefined;
   const nowMode = prefixed ?? mode;
-  const source = sources.current.get(nowMode) ?? sources.current.set(nowMode, SOURCES[nowMode](about)).get(nowMode)!;
+  const source = sourceOf(nowMode);
   const text = prefixed ? query.slice(1) : query;
 
   useEffect(() => {
@@ -323,8 +358,8 @@ function Picker({ mode, about, close }: { mode: PickerMode; about?: string; clos
     <div className="picker-box">
       <h1 id="dialog-title" className="sr-only">{source.placeholder}</h1>
       <div className="picker-input">
-        <Icon name="search" />
-        <input autoFocus value={query} placeholder={source.placeholder} spellCheck={false} role="combobox" aria-expanded="true" aria-controls="picker-list" aria-activedescendant={items[index] ? `pick-${index}` : undefined}
+        <Icon name={source.icon ?? "search"} />
+        <input autoFocus value={query} onFocus={(event) => { if (source.initial && event.currentTarget.value === source.initial) event.currentTarget.select(); }} placeholder={source.placeholder} spellCheck={false} role="combobox" aria-expanded="true" aria-controls="picker-list" aria-activedescendant={items[index] ? `pick-${index}` : undefined}
           onChange={(event) => setQuery(event.target.value)}
           onKeyDown={(event) => {
             if (event.key === "ArrowDown") { event.preventDefault(); move(index + 1); }
@@ -337,12 +372,15 @@ function Picker({ mode, about, close }: { mode: PickerMode; about?: string; clos
       </div>
       <div className="picker-list" id="picker-list" role="listbox" ref={list}>
         {items.map((item, at) => (
-          <div key={item.key} id={`pick-${at}`} role="option" aria-selected={at === index} className={`picker-item ${at === index ? "on" : ""}`} onMouseMove={() => { if (at !== index) setIndex(at); }} onClick={() => choose(item)}>
-            {item.icon ?? null}
-            <span className="label"><Label text={item.label} positions={item.positions} /></span>
-            {item.detail ? <span className="detail truncate">{item.detail}</span> : <span className="grow" />}
-            {item.hint ? <kbd>{item.hint}</kbd> : null}
-          </div>
+          <Fragment key={item.key}>
+            {item.section && item.section !== items[at - 1]?.section ? <div className="picker-section" role="presentation">{item.section}</div> : null}
+            <div id={`pick-${at}`} role="option" aria-selected={at === index} className={`picker-item ${at === index ? "on" : ""}`} onMouseMove={() => { if (at !== index) setIndex(at); }} onClick={() => choose(item)}>
+              {item.icon ?? null}
+              <span className="label"><Label text={item.label} positions={item.positions} /></span>
+              {item.detail ? <span className="detail truncate">{item.detail}</span> : <span className="grow" />}
+              {item.hint ? <kbd>{item.hint}</kbd> : null}
+            </div>
+          </Fragment>
         ))}
         {!items.length && !busy ? <div className="picker-empty muted">{source.empty}</div> : null}
       </div>

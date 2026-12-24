@@ -5,7 +5,7 @@ import { LSPPlugin, renameSymbol, type LSPClient, type LSPClientExtension } from
 import { Compartment, Facet, StateEffect, StateField, type Extension, type Text } from "@codemirror/state";
 import { Decoration, EditorView, ViewPlugin, WidgetType, type DecorationSet, type ViewUpdate } from "@codemirror/view";
 import { SYMBOL_KINDS } from "../../lib/symbols";
-import { pathKey, uriToPath } from "./api";
+import { fileName, ide, parentOf, pathKey, uriToPath } from "./api";
 
 // The parts of the protocol's messages that are read here, as the specification has them. (The
 // protocol's own type package comes with CodeMirror's client but is not a dependency of this
@@ -38,7 +38,8 @@ export const moreCapabilities: LSPClientExtension = {
     // `configuration`: a server asks for its settings, and the daemon answers (src/ide/lsp.ts).
     // vtsls takes none at all unless this is said. `symbol`: the symbols of the whole project are
     // asked for (projectSymbols in lsp.ts), and every kind of symbol is understood.
-    workspace: { applyEdit: true, configuration: true, symbol: { dynamicRegistration: false, symbolKind: { valueSet: SYMBOL_KINDS } } },
+    // `workspaceEdit`: a change may make a new file ("Move to a new file"); renaming and deleting are not taken.
+    workspace: { applyEdit: true, configuration: true, workspaceEdit: { documentChanges: true, resourceOperations: ["create"] }, symbol: { dynamicRegistration: false, symbolKind: { valueSet: SYMBOL_KINDS } } },
   },
 };
 
@@ -62,10 +63,17 @@ const offset = (doc: Text, position: lsp.Position): number => {
   return Math.min(line.to, line.from + position.character);
 };
 
+/** Whether a file is there, by its folder's list. A folder that is not there, or is outside the open folders, has none. */
+const fileThere = async (path: string): Promise<boolean> => {
+  try { return (await ide.list(parentOf(path))).entries.some((entry) => entry.name.toLowerCase() === fileName(path).toLowerCase()); } catch { return false; }
+};
+
 /**
  * Makes the changes a server asks for, in the editors of the files they are for. A file that is
  * not open is opened first (`open`), so the change is seen and can be undone or left unsaved.
- * Creating, renaming and deleting files is not done: false is returned and nothing is changed.
+ * A new file the change asks for is made, empty, inside the open folders (the daemon refuses any
+ * other place), and its text is then typed into it like any other change. Renaming and deleting
+ * files, and writing over one that is there, is not done: false is returned and nothing is changed.
  */
 export async function applyWorkspaceEdit(client: LSPClient, edit: lsp.WorkspaceEdit, open: (path: string) => Promise<EditorView | null>): Promise<boolean> {
   const viewOf = async (uri: string): Promise<EditorView | null> => {
@@ -73,23 +81,41 @@ export async function applyWorkspaceEdit(client: LSPClient, edit: lsp.WorkspaceE
     return client.workspace.getFile(uri)?.getView() ?? (path ? await open(path) : null);
   };
   const perFile: [string, lsp.TextEdit[]][] = [];
+  const toMake = new Map<string, string>();
   if (edit.documentChanges) {
     for (const change of edit.documentChanges) {
       if ("textDocument" in change && Array.isArray(change.edits)) { perFile.push([change.textDocument.uri, change.edits]); continue; }
-      // vtsls puts "make this file unless it is there" before the changes to a file that is
-      // there. That asks for nothing, so it is let through; a file that is not there is not made.
       const file = change as lsp.FileChange;
-      if (file.kind === "create" && file.uri && file.options?.ignoreIfExists && !file.options.overwrite && (await viewOf(file.uri))) continue;
-      return false;
+      const path = file.kind === "create" && file.uri ? uriToPath(file.uri) : null;
+      if (!path) return false;
+      if (client.workspace.getFile(file.uri!) || (await fileThere(path))) {
+        // vtsls puts "make this file unless it is there" before the changes to a file that is
+        // there. That asks for nothing, so it is let through. Writing over a file is not done.
+        if (file.options?.ignoreIfExists && !file.options.overwrite) continue;
+        return false;
+      }
+      toMake.set(pathKey(path), path);
     }
   } else for (const [uri, edits] of Object.entries(edit.changes ?? {})) perFile.push([uri, edits]);
   // Every file first, then every change: a file that cannot be opened stops it before anything is touched.
   const targets: { uri: string; view: EditorView; edits: lsp.TextEdit[] }[] = [];
+  const fresh: [string, lsp.TextEdit[]][] = [];
   for (const [uri, edits] of perFile) {
+    const path = uriToPath(uri);
+    if (path && toMake.has(pathKey(path))) { fresh.push([uri, edits]); continue; }
     if (!edits.length) continue;
     const view = await viewOf(uri);
     if (!view || view.state.readOnly) return false;
     targets.push({ uri, view, edits });
+  }
+  // The new files last, once nothing else stands in the way. One the daemon will not make stops it; files made before it stay, empty.
+  for (const path of toMake.values()) {
+    try { await ide.create(parentOf(path), fileName(path), "file"); } catch { return false; }
+  }
+  for (const [uri, edits] of fresh) {
+    const view = await viewOf(uri);
+    if (!view || view.state.readOnly) return false;
+    if (edits.length) targets.push({ uri, view, edits });
   }
   for (const { view, edits } of targets) {
     const doc = view.state.doc;
@@ -156,7 +182,7 @@ export async function runCodeAction(view: EditorView, action: Action, open: (pat
   const provider = client.serverCapabilities?.codeActionProvider;
   // A server may leave the changes out until the action is chosen.
   if (!full.edit && typeof provider === "object" && provider.resolveProvider) full = await client.request<lsp.CodeAction, lsp.CodeAction>("codeAction/resolve", action);
-  if (full.edit && !(await applyWorkspaceEdit(client, full.edit, open))) throw new Error("This change makes, renames or deletes a file, or reaches one that cannot be changed. It was not made.");
+  if (full.edit && !(await applyWorkspaceEdit(client, full.edit, open))) throw new Error("This change renames or deletes a file, writes over one, or reaches one that cannot be changed. It was not made.");
   if (full.command) await runCommand(client, full.command, open);
 }
 

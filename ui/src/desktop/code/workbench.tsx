@@ -12,6 +12,7 @@ import { openShellHere } from "../terminal-open";
 import { fileName, ide, joinPath, parentOf, pathKey, relativeTo, type IdeEvent, type WorkspaceView } from "./api";
 import { allBuffers, bufferFor, dropBuffer, ensureBuffer, hooks, refreshOriginal, reloadBuffer, saveBuffer, attachServer } from "./buffers";
 import { setFileOpener, stopServers, stopServersIn } from "./lsp";
+import { noteFile } from "./recent";
 import { activePane, activeTab, code, commitTabId, diffTabId, fileTabId, findFileTab, historyTabId, markOf, paneById, previewTabId, rootFor, setPanes, versionTabId, type Pane, type Tab } from "./state";
 
 // ---- folders ----
@@ -128,6 +129,7 @@ export async function openFile(path: string, options: OpenOptions = {}): Promise
     toast(String((err as Error)?.message ?? err), "error");
     return null;
   }
+  noteFile(buffer.path);
   const id = fileTabId(buffer.path);
   const open = findFileTab(buffer.path);
   if (open) {

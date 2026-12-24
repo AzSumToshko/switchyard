@@ -107,10 +107,14 @@ export async function goPlace(direction: -1 | 1): Promise<void> {
 }
 
 export const isMarkdown = (path: string): boolean => /\.(md|markdown|mdx|mdown)$/i.test(path);
-/** Shows the Markdown file of the active tab as it reads. False (the key is left alone) for any other file. */
+/**
+ * Shows the Markdown file of the active tab as it reads: the file being edited, or the one whose
+ * changes or history are shown. False (the key is left alone) for any other file.
+ */
 function preview(beside: boolean): boolean {
   const tab = activeTab();
-  if (!tab || tab.kind !== "file" || !isMarkdown(tab.path)) return false;
+  if (!tab || tab.kind === "commit" || tab.kind === "version" || !isMarkdown(tab.path)) return false;
+  if (tab.kind === "preview") return true;
   openPreview(tab.path, beside);
   return true;
 }

@@ -89,8 +89,13 @@
 .code-panes { display: flex; flex: 1; min-height: 0; min-width: 0; }
 .code-pane { display: flex; flex-direction: column; flex: 1 1 0; min-width: 0; min-height: 0; background: var(--z-editor-background); }
 .code-pane + .code-pane { border-left: 1px solid var(--line-strong); }
-.code-tabs { display: flex; align-items: stretch; height: 34px; flex: none; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; background: var(--z-tab-bar-background); border-bottom: 1px solid var(--line); }
-.code-tabs > .icon-button { align-self: center; margin: 0 4px; }
+.code-tabs { display: flex; align-items: stretch; height: 34px; flex: none; min-width: 0; background: var(--z-tab-bar-background); border-bottom: 1px solid var(--line); }
+/* The tabs scroll sideways without a scrollbar; an edge with more tabs behind it fades, and a button beside it pages that way. */
+.code-tab-strip { display: flex; align-items: stretch; flex: 1; min-width: 0; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
+.code-tab-strip.more-left { mask-image: linear-gradient(to right, transparent, #000 28px); }
+.code-tab-strip.more-right { mask-image: linear-gradient(to left, transparent, #000 28px); }
+.code-tab-strip.more-left.more-right { mask-image: linear-gradient(to right, transparent, #000 28px, #000 calc(100% - 28px), transparent); }
+.code-tabs > .icon-button { align-self: center; flex: none; margin: 0 4px; }
 .code-tab { display: flex; align-items: center; gap: 6px; max-width: 240px; padding: 0 4px 0 10px; flex: none; cursor: pointer; white-space: nowrap; color: var(--text-2); background: var(--z-tab-inactive-background); border-right: 1px solid var(--line); user-select: none; }
 .code-tab:hover { color: var(--text); }
 .code-tab.on { color: var(--text); background: var(--z-tab-active-background); box-shadow: inset 0 -1px 0 var(--z-tab-active-background); }
@@ -119,6 +124,14 @@
 .code-notice.warn { background: var(--z-warning-background); border-color: var(--z-warning-border); }
 .code-notice svg { flex: none; }
 .code .diff-head { display: flex; align-items: center; gap: 8px; height: 34px; flex: none; padding: 0 8px 0 12px; font-size: 12px; color: var(--text-2); border-bottom: 1px solid var(--line); white-space: pre; }
+.code .diff-head .side, .code .diff-head .mid { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.code .diff-head .mid:empty { display: none; }
+/* Two sides are shown: three columns, as wide as the two texts and the strip of buttons between them (.cm-merge-revert, whose width is in the editor's own letters). */
+.code .diff-head.sides { display: grid; grid-template-columns: minmax(0, 1fr) calc(var(--code-font-size, 13px) * 5.4) minmax(0, 1fr); gap: 0; padding: 0; }
+.code .diff-head.sides .side { padding: 0 8px 0 12px; }
+.code .diff-head.sides .mid { justify-content: center; }
+.code .diff-head.sides .mid:empty { display: flex; }
+.code .diff-head.sides .side:last-child { justify-content: flex-end; }
 .code-welcome { margin: auto; display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 32px; max-width: 460px; text-align: center; }
 .code-welcome h2 { font: 600 16px/24px var(--display); }
 .code-welcome dl { display: grid; gap: 6px; margin: 4px 0 0; width: 280px; }
@@ -247,15 +260,22 @@
 .code .git-branch { display: flex; align-items: center; gap: 4px; min-width: 0; font-size: 12px; }
 .code .git-branch .branch { min-width: 0; font-weight: 600; color: var(--text); }
 .code .git-message { resize: vertical; min-height: 60px; max-height: 240px; padding: 6px 8px; font-size: 13px; line-height: 18px; }
-.code .git-group { display: flex; align-items: center; gap: 4px; width: 100%; height: 28px; padding: 0 8px 0 12px; font-size: 12px; font-weight: 600; color: var(--text-2); justify-content: flex-start; border-radius: 0; position: sticky; top: 0; background: var(--z-panel-background); z-index: 1; }
+.code .git-group { display: flex; align-items: center; gap: 4px; width: 100%; height: 28px; padding: 0 8px 0 12px; font-size: 12px; font-weight: 600; color: var(--text-2); justify-content: flex-start; text-align: left; border-radius: 0; position: sticky; top: 0; background: var(--z-panel-background); z-index: 1; }
 .code .git-group svg { width: 14px; height: 14px; }
 .code .git-row { display: flex; align-items: center; gap: 6px; height: 26px; padding: 0 8px 0 12px; cursor: pointer; white-space: nowrap; }
 .code .git-row:hover, .code .git-row:focus-visible { background: var(--z-ghost-element-hover); outline: none; }
 .code .git-row .name { flex: none; max-width: 60%; overflow: hidden; text-overflow: ellipsis; }
 .code .git-row .name.struck { text-decoration: line-through; }
 .code .git-row .muted { font-size: 12px; }
-.code .git-row .row-actions { display: none; gap: 2px; flex: none; }
-.code .git-row:hover .row-actions, .code .git-row:focus-within .row-actions { display: inline-flex; }
+/* The buttons keep their room while they are hidden, so a name does not move under the pointer when they show. */
+.code .git-row .row-actions { display: inline-flex; gap: 2px; flex: none; visibility: hidden; opacity: 0; transition: opacity 120ms ease; }
+.code .git-row:hover .row-actions, .code .git-row:focus-within .row-actions, .code .git-row:focus-visible .row-actions { visibility: visible; opacity: 1; }
+.code .git-row .row-actions button { height: 22px; min-height: 0; }
+/* The commit button is a plain control until there is a message to commit with; then it wears the theme's accent. */
+.code .git-commit-action { width: 100%; }
+.code .git-commit-action.ready:not(:disabled) { background: var(--z-text-accent, var(--focus)); border-color: transparent; color: var(--z-editor-background); font-weight: 600; }
+.code .git-commit-action.ready:not(:disabled):hover { filter: brightness(1.08); }
+.code .git-commit-action.ready:not(:disabled) svg { color: inherit; }
 .code .git-commit { display: flex; align-items: center; gap: 8px; height: 24px; padding: 0 8px 0 28px; font-size: 12px; white-space: nowrap; }
 
 /* ---------- outline, problems ---------- */
@@ -325,6 +345,9 @@
 .picker-item .detail { flex: 1; min-width: 0; font-size: 12px; color: var(--text-3); }
 .picker-item svg { width: 14px; height: 14px; flex: none; color: var(--text-3); }
 .picker-empty { padding: 16px; text-align: center; }
+/* The heading over a run of items: what is open, what was used lately. */
+.picker-section { padding: 8px 10px 4px; font-size: 11px; font-weight: 600; letter-spacing: 0.02em; color: var(--text-3); user-select: none; }
+.picker-section:first-child { padding-top: 4px; }
 
 /* A Markdown file as it reads (MarkdownPreview.tsx). */
 .md-preview { flex: 1; min-height: 0; overflow: auto; background: var(--z-editor-background); color: var(--z-editor-foreground, var(--text)); outline: none; }

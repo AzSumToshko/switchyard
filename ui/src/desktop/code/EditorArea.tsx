@@ -30,7 +30,24 @@ function TabBar({ pane, lone }: { pane: Pane; lone: boolean }) {
   const presence = usePresence();
   const [over, setOver] = useState<string | null>(null);
   const strip = useRef<HTMLDivElement>(null);
-  useEffect(() => { strip.current?.querySelector(".code-tab.on")?.scrollIntoView({ block: "nearest", inline: "nearest" }); }, [pane.active]);
+  // Which way tabs are hidden: the strip scrolls sideways without a scrollbar, so it has to say so itself.
+  const [more, setMore] = useState({ left: false, right: false });
+  const measure = () => {
+    const el = strip.current;
+    if (!el) return;
+    const left = el.scrollLeft > 1;
+    const right = el.scrollLeft + el.clientWidth < el.scrollWidth - 1;
+    setMore((was) => (was.left === left && was.right === right ? was : { left, right }));
+  };
+  useEffect(() => { strip.current?.querySelector(".code-tab.on")?.scrollIntoView({ block: "nearest", inline: "nearest" }); measure(); }, [pane.active, pane.tabs]);
+  useEffect(() => {
+    const el = strip.current;
+    if (!el) return;
+    const watch = new ResizeObserver(measure);
+    watch.observe(el);
+    return () => watch.disconnect();
+  }, []);
+  const page = (direction: -1 | 1) => strip.current?.scrollBy({ left: direction * Math.max(120, strip.current.clientWidth * 0.7), behavior: "smooth" });
 
   const drop = (event: DragEvent, before?: string) => {
     const data = event.dataTransfer.getData(DRAG);
@@ -54,8 +71,11 @@ function TabBar({ pane, lone }: { pane: Pane; lone: boolean }) {
   ]);
 
   return (
-    <div className="code-tabs" ref={strip} role="tablist" aria-label={lone ? "Open files" : `Open files, pane ${pane.id}`}
-      onDragOver={(event) => { if (event.dataTransfer.types.includes(DRAG)) event.preventDefault(); }} onDrop={(event) => drop(event)}>
+    <div className="code-tabs">
+      {more.left ? <IconButton icon="chevronLeft" label="Show the tabs before these" className="quiet small" tabIndex={-1} onClick={() => page(-1)} /> : null}
+      <div className={`code-tab-strip ${more.left ? "more-left" : ""} ${more.right ? "more-right" : ""}`} ref={strip} role="tablist" aria-label={lone ? "Open files" : `Open files, pane ${pane.id}`}
+        onScroll={measure} onWheel={(event) => { if (!event.deltaX && event.deltaY) event.currentTarget.scrollLeft += event.deltaY; }}
+        onDragOver={(event) => { if (event.dataTransfer.types.includes(DRAG)) event.preventDefault(); }} onDrop={(event) => drop(event)}>
       {pane.tabs.map((tab) => {
         const mark = tab.kind === "file" ? marks[pathKey(tab.path)] : undefined;
         const name = fileName(tab.path);
@@ -81,6 +101,8 @@ function TabBar({ pane, lone }: { pane: Pane; lone: boolean }) {
         );
       })}
       <span className="grow" />
+      </div>
+      {more.right ? <IconButton icon="chevronRight" label="Show the tabs after these" className="quiet small" tabIndex={-1} onClick={() => page(1)} /> : null}
       {pane.tabs.length > 1 || !lone ? <IconButton icon="columns" label="Move this tab to the other side" className="quiet small" onClick={() => { code.set({ activePane: pane.id }); splitRight(); }} /> : null}
     </div>
   );
@@ -248,12 +270,18 @@ function DiffView({ tab }: { tab: Tab }) {
   const act = (run: () => Promise<unknown>) => async () => { await attempt(run); if (root) void refreshGit(root.path); };
   return (
     <>
-      <div className="diff-head">
-        <span className="truncate grow">{state.labels ? `${state.labels[0]}  →  ${state.labels[1]}` : rel}</span>
-        {root && !againstDisk ? (tab.staged
-          ? <button className="small" onClick={act(() => ide.gitUnstage(root.path, [repoPath]))}>Unstage</button>
-          : <button className="small" onClick={act(() => ide.gitStage(root.path, [repoPath]))}>Stage</button>) : null}
-        <button className="small" onClick={() => void openFile(tab.path)}><Icon name="open" />Open file</button>
+      {/* Each side's name stands over its side, and what is done to the whole file between them, over the buttons that do it to a part. */}
+      <div className={`diff-head ${state.labels ? "sides" : ""}`}>
+        {state.labels ? <span className="side"><span className="truncate">{state.labels[0]}</span></span> : <span className="truncate grow">{rel}</span>}
+        <span className="mid">
+          {root && !againstDisk ? (tab.staged
+            ? <button className="small" title="Take the whole file out of what is staged" onClick={act(() => ide.gitUnstage(root.path, [repoPath]))}>Unstage</button>
+            : <button className="small" title="Stage the whole file" onClick={act(() => ide.gitStage(root.path, [repoPath]))}>Stage</button>) : null}
+        </span>
+        <span className="side">
+          {state.labels ? <span className="truncate grow">{state.labels[1]}</span> : null}
+          <button className="small" onClick={() => void openFile(tab.path)}><Icon name="open" />Open file</button>
+        </span>
       </div>
       {state.error ? <ListState kind="error" title="The changes could not be read" text={state.error} /> : null}
       {state.empty ? <div className="code-notice" role="status"><Icon name="check" /><span>The two sides are the same.</span></div> : null}

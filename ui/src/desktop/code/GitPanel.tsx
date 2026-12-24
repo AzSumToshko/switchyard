@@ -78,7 +78,7 @@ function FileRow({ root, status, file, staged }: { root: string; status: GitStat
         deleted ? null : { label: "Open file", icon: "open", run: () => void openFile(full) },
         "-",
         staged ? { label: "Unstage", run: () => void act(root, "unstage", () => ide.gitUnstage(root, [file.path])) } : { label: "Stage", run: () => void act(root, "stage", () => ide.gitStage(root, [file.path])) },
-        staged ? null : { label: code_ === "?" ? "Delete this new file" : "Discard changes", danger: true, icon: "trash", run: () => discard(root, [file]) },
+        staged ? null : { label: code_ === "?" ? "Delete this new file" : "Discard changes", danger: true, icon: code_ === "?" ? "trash" : "undo", run: () => discard(root, [file]) },
       ]); }}>
       <FileIcon path={file.path} />
       <span className={`name ${deleted ? "struck" : ""}`}>{fileName(file.path)}</span>
@@ -86,7 +86,7 @@ function FileRow({ root, status, file, staged }: { root: string; status: GitStat
       <span className="row-actions">
         {staged ? <IconButton icon="minus" label="Unstage" className="quiet small" onClick={(event) => { event.stopPropagation(); void act(root, "unstage", () => ide.gitUnstage(root, [file.path])); }} />
           : <>
-            <IconButton icon="refresh" label={code_ === "?" ? "Delete this new file" : "Discard changes"} className="quiet small" onClick={(event) => { event.stopPropagation(); discard(root, [file]); }} />
+            <IconButton icon={code_ === "?" ? "trash" : "undo"} label={code_ === "?" ? "Delete this new file" : "Discard changes"} className="quiet small danger" onClick={(event) => { event.stopPropagation(); discard(root, [file]); }} />
             <IconButton icon="plus" label="Stage" className="quiet small" onClick={(event) => { event.stopPropagation(); void act(root, "stage", () => ide.gitStage(root, [file.path])); }} />
           </>}
       </span>
@@ -266,7 +266,8 @@ export function GitPanel() {
             {writing ? <span className="spinner" /> : <Icon name="spark" />}
           </button>
         </div>
-        <button className="primary" disabled={busy || (!staged.length && !changes.length)} title="Ctrl+Enter" onClick={() => void commit()}>
+        {/* The button stands out only once there is a message to commit with: until then it is one control among the others. */}
+        <button className={`git-commit-action ${message.trim() && !conflicts.length ? "ready" : ""}`} disabled={busy || (!staged.length && !changes.length)} title="Ctrl+Enter" onClick={() => void commit()}>
           {state.busy === "commit" ? <span className="spinner" /> : <Icon name="commit" />}{staged.length ? `Commit ${staged.length} staged` : changes.length ? "Commit all" : "Nothing to commit"}
         </button>
       </div>
@@ -286,7 +287,7 @@ export function GitPanel() {
         ) : null}
         <div className="git-group">
           <span className="grow">{`Changes (${changes.length})`}</span>
-          {changes.length ? <><button className="small quiet" disabled={busy} onClick={() => discard(root, changes)}>Discard all</button><button className="small quiet" disabled={busy} onClick={() => void act(root, "stage", () => ide.gitStage(root, changes.map((file) => file.path)))}>Stage all</button></> : null}
+          {changes.length ? <><button className="small quiet danger" disabled={busy} onClick={() => discard(root, changes)}>Discard all</button><button className="small quiet" disabled={busy} onClick={() => void act(root, "stage", () => ide.gitStage(root, changes.map((file) => file.path)))}>Stage all</button></> : null}
         </div>
         {changes.length ? changes.map((file) => <FileRow key={`w:${file.path}`} root={root} status={status} file={file} staged={false} />) : <div className="side-hint muted">The working files are the same as the last commit.</div>}
         <button className="git-group quiet" aria-expanded={state.log} onClick={() => panel.set({ log: !state.log })}><Icon name={state.log ? "chevronDown" : "chevronRight"} /><span className="grow">Recent commits</span></button>
