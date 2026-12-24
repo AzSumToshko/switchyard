@@ -228,7 +228,14 @@ export async function procKill(box: Toolbox, shell: Shell, caller: Caller, args:
   if (failed.length) lines.push(`Still running, Windows did not allow ending ${failed.length === 1 ? "it" : "them"} (it may belong to another user or to an administrator; the user can end it in Task Manager run as administrator):`, ...failed.map((proc) => `  ${describe(proc)}`));
   if (plan.refused.length) lines.push(`Left alone: ${plan.refused.join(". ")}.`);
   if (args.port !== undefined) {
-    const still = (await listeners()).filter((entry) => entry.port === args.port && entry.proto === "tcp");
+    // Windows lists a port under a process that just ended for a moment after it is gone: look
+    // again for up to two seconds before calling the port held by one of those.
+    const gone = new Set(ended.map((proc) => proc.pid));
+    let still = (await listeners()).filter((entry) => entry.port === args.port && entry.proto === "tcp");
+    for (let round = 0; round < 10 && still.length && still.every((entry) => gone.has(entry.pid)); round++) {
+      await Bun.sleep(200);
+      still = (await listeners()).filter((entry) => entry.port === args.port && entry.proto === "tcp");
+    }
     lines.push(still.length ? `Port ${args.port} is still held, by pid ${[...new Set(still.map((entry) => entry.pid))].join(", ")}: something may have started it again.` : `Port ${args.port} is free now.`);
   }
   return { text: lines.join("\n"), isError: !ended.length };

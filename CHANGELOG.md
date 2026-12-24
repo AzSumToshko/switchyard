@@ -30,6 +30,8 @@ Fixes from a review of 0.17.0, most of them about what an agent or a phone may d
 - **The tray app no longer stops updating** (usage, notifications) when a usage reading comes with
   an empty provider name.
 - The task list loads on a first start with no task folder yet.
+- Ending what holds a port no longer reports the port as still held a moment after its process
+  ended.
 
 ## 0.17.0
 
