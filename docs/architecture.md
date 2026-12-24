@@ -41,9 +41,9 @@ its own; every action goes through the daemon's local API.
 - **Usage gauge** (`ui/src/windows/gauge`): an always-on-top strip with each agent's session
   and weekly usage and the number of working agents. Its position and whether it is shown
   are kept in `~/.switchyard/gauge.json`.
-- **Jarvis on the screen** (`ui/src/windows/jarvis`, `app/src/jarvis_window.rs`): off until
-  turned on (Settings > Voice, or the button in the sidebar's Jarvis box). A transparent,
-  always-on-top, unfocusable window with the picture of Jarvis and a bubble of what it heard
+- **Catalina on the screen** (`ui/src/windows/jarvis`, `app/src/jarvis_window.rs`): off until
+  turned on (Settings > Catalina, or the button in the sidebar's Catalina box). A transparent,
+  always-on-top, unfocusable window with the picture of Catalina and a bubble of what she heard
   and says. Clicks go through it except on the places the page names as solid; the app checks
   the mouse against them a few times a second. Its position and settings are kept in
   `~/.switchyard/jarvis-window.json`.
@@ -127,7 +127,7 @@ wired adapter's MAC and broadcast address, and the wake relay's address and secr
 the app broadcasts a magic packet on the Wi-Fi it is on, and posts to the relay, a small Python
 server on an always-on Linux machine on the home network (`tools/wake-relay`), which broadcasts it
 there. A broadcast cannot cross Tailscale, so the relay is what makes waking work from away.
-## Voice (Jarvis)
+## Voice (Catalina)
 
 ```
 microphone -> speech service (Python) --JSON lines--> daemon (src/jarvis.ts) --claude -p--> Claude
@@ -156,7 +156,7 @@ microphone -> speech service (Python) --JSON lines--> daemon (src/jarvis.ts) --c
   written to `~/.switchyard/voice/app`; uv makes the environment from the bundled lock file
   (adding the CUDA libraries when the card's own cannot be found), then the model and voices
   are downloaded. The running service works offline (`HF_HUB_OFFLINE=1`).
-- **The picture of Jarvis** (`ui/src/components/jarvis-avatar`): `state.ts` turns `GET /voice`
+- **The picture of Catalina** (`ui/src/components/jarvis-avatar`): `state.ts` turns `GET /voice`
   into one of twelve states (offline, starting, sleeping, woken, listening, thinking, speaking,
   confirm, acting, done, error, muted); `renderer.ts` draws it with WebGL 2 and two small
   shaders, at most 20 pictures a second while it sleeps, none while muted, off or hidden, and
@@ -164,7 +164,7 @@ microphone -> speech service (Python) --JSON lines--> daemon (src/jarvis.ts) --c
   (`FlatJarvis.tsx`) is shown. The daemon adds `rev` and `signals` to the status
   (`src/jarvis-signals.ts`), and `GET /voice?since=<rev>` waits for the next change. The
   speech service reports how loud each sentence is (`loudness`, a digit every 50 ms) just before
-  it plays, and the mouth follows it; when the user stops Jarvis, it closes at once.
+  it plays, and the mouth follows it; when the user stops Catalina, it closes at once.
 - **API**: `GET /voice`, `GET /voice/mics`, `POST /voice/{enable,disable,mute,unmute,stop,say,install,ptt,confirm,command}`;
   memory, reminders and the owner's voice have their own, listed in [jarvis.md](jarvis.md) with
   the settings and events.
@@ -323,10 +323,10 @@ Restart the daemon after editing the config: `switchyard shutdown`.
 - The usage numbers are read with each tool's stored sign-in, from endpoints those tools
   use themselves. These are not public interfaces and can stop working after an update;
   when that happens the app says so instead of showing old numbers as current.
-- Jarvis sends the words said after its name to Claude, with a short summary of what is
+- Catalina sends the words said after her name to Claude, with a short summary of what is
   running (titles, project names, limits), and, with the online voice chosen, the reply's text
   to Microsoft. A spoken command that starts or messages a task, stops one or puts the computer
-  to sleep is carried out only after a spoken yes to a question Jarvis words itself. The microphone's audio is never written to disk, and
+  to sleep is carried out only after a spoken yes to a question Catalina words herself. The microphone's audio is never written to disk, and
   muting closes the microphone.
 - To report a problem privately, open a security advisory on the repository.
 - Coordination hooks run in the agents' own processes with your permissions. The hook command

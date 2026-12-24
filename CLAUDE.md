@@ -12,7 +12,7 @@ programs and change files anywhere the user can, so security rules below are not
 | `ui/` | The whole interface: desktop windows (`ui/src/desktop`, `ui/src/windows`) and the phone's page (`ui/src/phone`). Conventions: `ui/README.md`. | React + strict TypeScript, bundled by `ui/build.ts` |
 | `app/` | Tauri tray app: windows, terminal (ConPTY), updater. No orchestration logic. | Rust |
 | `mobile/` | Android shell around the phone's page, plus wake and notifications. | Java |
-| `voice/` | Jarvis's speech service (wake word, speech to text, text to speech). | Python (uv) |
+| `voice/` | Catalina's speech service (wake word, speech to text, text to speech). | Python (uv) |
 | `tools/` | Build, release and asset scripts; `tools/wake-relay` (Python, runs on another machine). | TypeScript on Bun |
 | `dev/` | Dev servers with made-up data (`ui-dev.ts`, `phone-dev.ts`), `shot.ts` for screenshots. | |
 | `docs/` | `architecture.md`, `features.md`, `editor.md`, `development.md`, `security-audit.md`. | |
