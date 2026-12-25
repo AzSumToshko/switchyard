@@ -3,6 +3,7 @@
 import { z } from "zod";
 import { ToolError, type Caller } from "../outputs";
 import type { Toolbox } from "../service";
+import { placed, programScope } from "../scopes";
 import type { ToolArea } from "../tooldef";
 import { checkHost } from "./hosts";
 import { TerminalService } from "./service";
@@ -34,7 +35,7 @@ export const area: ToolArea = {
   // both ask first, and follow what the user set for that shell. Checking a host reaches the network.
   tools: [
     {
-      name: "term_open", risk: "act", shellLike: true, asksFirst: true, group: "terminal", title: "Open a terminal",
+      name: "term_open", risk: "act", shellLike: true, asksFirst: true, group: "terminal", title: "Open a terminal", facts: (_box, _caller, args) => placed(programScope(args.command)),
       description: "Open a real terminal that stays open between your calls, for anything that asks, prompts or keeps state: a REPL, an ssh session, an installer, a database shell, npm init, an editor. " +
         "Without a command you get a shell (PowerShell unless you name another); with one, the terminal ends when it does. host opens ssh to a host from the user's ~/.ssh/config. You get its id and first screen. " +
         "Other agents cannot see it, and it is closed when your task ends. For a command that just runs, use your own shell tool; for one that runs on with nothing to type, proc_start.",
@@ -107,7 +108,7 @@ export const area: ToolArea = {
       run: (box, caller, args) => service(box).termClose(caller, args),
     },
     {
-      name: "proc_start", risk: "act", shellLike: true, asksFirst: true, group: "terminal", title: "Run something in the background",
+      name: "proc_start", risk: "act", shellLike: true, asksFirst: true, group: "terminal", title: "Run something in the background", facts: (_box, _caller, args) => placed(programScope(args.command)),
       description: "Start a long-running command that needs no typing and is not a web server: a watcher, a long build, a tunnel, docker compose up. It keeps running after this call, with its output kept to read; you are told at once if it fails right away. " +
         "It runs in cmd, as npm scripts do, and is stopped when your task ends. For a web server use serve_start; for something you type into, term_open.",
       schema: {

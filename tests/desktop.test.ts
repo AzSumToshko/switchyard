@@ -9,7 +9,8 @@ import { chord, isClose } from "../src/toolbox/desktop/keys";
 import { BackendError, type BorrowStep, type DesktopBackend, type Node, type UserState, type WindowInfo } from "../src/toolbox/desktop/protocol";
 import { DesktopService, pickApp, pickWindow, placed, windowId } from "../src/toolbox/desktop/service";
 import { compact, diff, find, marks, parseTarget, resolve, under, write, type Item } from "../src/toolbox/desktop/tree";
-import type { Caller } from "../src/toolbox/outputs";
+import { isConsole, isSwitchyard, ownFolders, privateWindow } from "../src/toolbox/desktop/sensitive";
+import { clientAgent, type Caller } from "../src/toolbox/outputs";
 import { Toolbox } from "../src/toolbox/service";
 import { TOOLS } from "../src/toolbox/tools";
 
@@ -364,15 +365,19 @@ describe("in the toolbox", () => {
     expect(own.filter((tool) => (tool.risk ?? "act") === "act").map((tool) => tool.name).sort()).toEqual(["app_launch", "desktop_action", "desktop_click", "desktop_mode", "desktop_own", "desktop_press", "desktop_type", "window_manage"]);
   });
 
-  test("the kill switch ends a wait, refuses acting and still lets an agent look", async () => {
+  test("the kill switch ends a wait, refuses acting and reading the screen, and still lets an agent list the windows", async () => {
     fake.state = { ...idle, buttons: true };
     const call = box.call("desktop_click", caller, { target: "Save", window: "Form" });
     await Bun.sleep(30);
     box.freeze("the stop hotkey");
     expect((await call).text).toContain("the user stopped all agents (the stop hotkey)");
     expect((await box.call("desktop_click", caller, { target: "Save", window: "Form" })).isError).toBe(true);
-    expect((await box.call("desktop_snapshot", caller, { window: "Form" })).text).toContain("Save");
+    // Reading a window or a picture of the screen watches the user: stopped as well.
+    expect((await box.call("desktop_snapshot", caller, { window: "Form" })).text).toContain("stopped all agents");
+    expect((await box.call("desktop_screenshot", caller, {})).text).toContain("stopped all agents");
+    expect((await box.call("desktop_windows", caller, {})).text).toContain("Form");
     box.unfreeze();
+    expect((await box.call("desktop_snapshot", caller, { window: "Form" })).text).toContain("Save");
     fake.state = { ...idle };
     expect((await box.call("desktop_click", caller, { target: "Save", window: "Form" })).text).toContain("Pressed");
   });
@@ -387,5 +392,71 @@ describe("in the toolbox", () => {
     hub.onSettled({ id: "t1", status: "done" });
     expect(desktopService(box).mode("task-t1")).toBe("shared");
     expect(windowId(26)).toBe("w1a");
+  });
+});
+
+describe("windows no agent may read or work, and consoles", () => {
+  test("password managers, Windows' password prompts and consent are known by program or title; consoles and the Run box by program or class", () => {
+    expect(privateWindow(win(1, "GitHub - Bitwarden", "Bitwarden"))).toContain("passwords");
+    expect(privateWindow(win(1, "Vault", "KeePassXC"))).toBeDefined();
+    expect(privateWindow(win(1, "Windows Security", "CredentialUIBroker"))).toBeDefined();
+    expect(privateWindow(win(1, "Credential Manager", "explorer"))).toBeDefined();
+    expect(privateWindow(win(1, "notes.txt - Notepad", "notepad"))).toBeUndefined();
+    expect(isConsole(win(1, "Windows PowerShell", "powershell"))).toBe(true);
+    expect(isConsole(win(1, "anything", "WindowsTerminal"))).toBe(true);
+    expect(isConsole(win(1, "x", "someapp", { cls: "ConsoleWindowClass" }))).toBe(true);
+    expect(isConsole(win(1, "Run", "explorer", { cls: "#32770" }))).toBe(true);
+    expect(isConsole(win(1, "Run", "notepad", { cls: "#32770" }))).toBe(false);
+    expect(isConsole(win(1, "notes.txt - Notepad", "notepad"))).toBe(false);
+  });
+
+  test("Switchyard's own windows are known by where their program is, so another name does not hide them", () => {
+    const folders = ["C:\\Program Files\\Switchyard"];
+    expect(isSwitchyard({ process: "renamed", path: "C:\\Program Files\\Switchyard\\renamed.exe" }, folders)).toBe(true);
+    expect(isSwitchyard({ process: "notepad", path: "C:\\Windows\\notepad.exe" }, folders)).toBe(false);
+    expect(isSwitchyard({ process: "Switchyard" }, folders)).toBe(true);
+    // A development run is Bun itself, whose folder holds other programs: only the name counts there.
+    expect(ownFolders("C:\\tools\\bun.exe")).toEqual([]);
+    expect(ownFolders("C:\\Program Files\\Switchyard\\switchyard-daemon.exe")).toEqual(["C:\\Program Files\\Switchyard"]);
+  });
+
+  test("such a window is listed without its title and cannot be read, clicked or pictured, nor a screen it shows on", async () => {
+    const { fake, service } = rig();
+    fake.windowList = [win(1, "Form", "form"), win(2, "GitHub - Bitwarden", "Bitwarden", { bounds: [600, 100, 300, 300] })];
+    const list = (await service.windows(claude)).text;
+    expect(list).toContain("(private)");
+    expect(list).not.toContain("GitHub - Bitwarden");
+    await expect(service.snapshot(claude, { window: "Bitwarden" })).rejects.toThrow("No agent may read or work it");
+    await expect(service.click(claude, { target: "Save", window: "w2" })).rejects.toThrow("No agent may read or work it");
+    await expect(service.ocr(claude, { window: "w2" })).rejects.toThrow("No agent may read or work it");
+    await expect(service.screenshot(claude, { region: "500,100,200,200" })).rejects.toThrow("no agent may see it");
+    await expect(service.screenshot(claude, { region: "0,0,50,50" })).resolves.toBeDefined(); // a part where it is not
+    fake.windowList[1]!.minimized = true;
+    await expect(service.screenshot(claude, { region: "500,100,200,200" })).resolves.toBeDefined();
+  });
+
+  test("the tool permissions are told the program a call acts in, and that typing into a console is a shell", async () => {
+    const hub = { onSettled: () => {}, get: () => undefined, getConfig: () => ({ desktop: { mode: "shared", agents: {} } }) } as any;
+    const box = new Toolbox(hub, { notify: () => {}, log: () => {} });
+    const fake = new Fake();
+    fake.windowList = [win(1, "Form", "form"), win(3, "Windows PowerShell", "powershell")];
+    desktopService(box).provide("shared", () => fake);
+    const me = box.caller("full", { id: "facts", proof: "f".repeat(48), client: "claude-code" });
+    const facts = (name: string, args: object) => TOOLS.find((tool) => tool.name === name)!.facts!(box, me, args as any);
+    expect(await facts("desktop_click", { target: "Save", window: "Form" })).toMatchObject({ scope: { kind: "app", value: "form", family: "desktop" }, shellLike: false });
+    expect(await facts("desktop_type", { text: "dir", window: "PowerShell" })).toMatchObject({ scope: { value: "powershell" }, shellLike: true });
+    expect(await facts("desktop_click", { target: "x", window: "PowerShell" })).toMatchObject({ shellLike: false });
+    box.shutdown();
+  });
+
+  test("an outside session's desktop follows the setting for its agent, named by its program", () => {
+    const config = { desktop: { mode: "shared", agents: { claude: "own", codex: "shared" } } };
+    const hub = { onSettled: () => {}, get: () => undefined, getConfig: () => config } as any;
+    const box = new Toolbox(hub, { notify: () => {}, log: () => {} });
+    expect(desktopService(box).userMode("session-a", "claude-code")).toBe("own");
+    expect(desktopService(box).userMode("session-b", "codex-mcp-client")).toBe("shared");
+    expect(desktopService(box).userMode("session-c", "zed")).toBe("shared");
+    expect(clientAgent("claude-code")).toBe("claude");
+    box.shutdown();
   });
 });

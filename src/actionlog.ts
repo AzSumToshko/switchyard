@@ -64,6 +64,28 @@ export function safeArgs(tool: string, args: unknown, extra: (text: string) => s
   return walk(args ?? {}, "", 0);
 }
 
+/** Keys that hold the name of a stored secret, never its value: a question shows them, so the user knows which. */
+const SECRET_NAME_KEY = /^(?:secret|secret_env)$/;
+
+/**
+ * Arguments as the user sees them when asked to allow a call: all of them and in full, typed text
+ * included, since what is allowed is what was shown. Only values under keys that hold a password, a
+ * token or a key are hidden. How long the whole may be is the question's to decide (policygate.ts).
+ */
+export function askArgs(args: unknown, extra: (text: string) => string = (text) => text): unknown {
+  const walk = (value: unknown, key: string, depth: number): unknown => {
+    if (value === null || value === undefined || typeof value === "number" || typeof value === "boolean") return value;
+    if (SECRET_NAME_KEY.test(key)) return typeof value === "string" ? value : JSON.parse(JSON.stringify(value) ?? "null");
+    if (SECRET_KEY.test(key)) return "[hidden]";
+    if (typeof value === "string") return redact(extra(value));
+    if (depth > 8) return redact(extra(JSON.stringify(value) ?? ""));
+    if (Array.isArray(value)) return value.map((one) => walk(one, key, depth + 1));
+    if (typeof value === "object") return Object.fromEntries(Object.entries(value).map(([name, one]) => [name, walk(one, name, depth + 1)]));
+    return String(value);
+  };
+  return walk(args ?? {}, "", 0);
+}
+
 /** The start of a tool's answer, or nothing for a tool whose answer is private. */
 export function safeOutcome(tool: string, text: string, extra: (text: string) => string = (one) => one): string {
   if (PRIVATE_ANSWER.test(tool)) return "(not kept)";

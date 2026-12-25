@@ -131,7 +131,7 @@
 .chat-card.ask .card-head { font-weight: 400; color: var(--text-2); font-size: 12px; min-height: 30px; }
 .chat-card.ask .card-head .status:not(.warn) { color: var(--z-border-focused); }
 .chat-card .question { padding: 0 12px 8px; font-weight: 600; font-size: 14px; line-height: 20px; overflow-wrap: anywhere; }
-.chat-card .ask-detail { padding: 0 12px 10px; color: var(--text-2); white-space: pre-wrap; overflow-wrap: anywhere; }
+.chat-card .ask-detail { padding: 0 12px 10px; color: var(--text-2); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 40vh; overflow: auto; }
 .chat-card .answers { display: flex; flex-wrap: wrap; gap: 6px; padding: 10px 12px; }
 .chat-card .choices { display: flex; flex-direction: column; gap: 4px; padding: 0 8px 8px; }
 .chat-card .answer { height: auto; min-height: 32px; padding: 6px 10px; gap: 10px; justify-content: flex-start; text-align: left; font-weight: 400; background: transparent; border-color: var(--line); white-space: normal; animation: chat-rise 0.22s ease-out backwards; }

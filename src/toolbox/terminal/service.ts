@@ -4,7 +4,8 @@ import { join } from "node:path";
 import { classifyCommand, type Wait } from "../../waits";
 import { redact } from "../../reportkit";
 import { ToolError, callerDir, slug, type Caller, type ToolResult } from "../outputs";
-import { childEnv, folderFor, launch, looseRegex, pickLines, splitEnvPrefix, type Launched } from "../serve";
+import { cancelled, childEnv, folderFor, launch, looseRegex, pickLines, pickMatching, splitEnvPrefix, type Launched } from "../serve";
+import { MAX_SUBJECT } from "../saferegex";
 import type { Toolbox } from "../service";
 import { Pty } from "./conpty";
 import { keyCode, keyNames } from "./keys";
@@ -15,6 +16,8 @@ import { commandLineFor, withWslEnv, type Shell } from "./shells";
 const MAX_LIVE = 8;
 /** Ended ones are kept to be read, up to this many a caller. */
 const MAX_ENDED = 8;
+/** Ended ones are taken off the lists after this long, whoever they belong to. */
+const KEEP_ENDED_MS = 3_600_000;
 const MAX_CHARS = 8000;
 const MAX_TEXT = 100_000;
 
@@ -140,6 +143,13 @@ export class TerminalService {
     const mine = [...all.values()].filter((entry) => entry.owner === caller.key);
     if (mine.filter((entry) => entry.state === "running").length >= MAX_LIVE) throw new ToolError(`You already have ${MAX_LIVE} ${what} running. End one with ${closer} first.`);
     for (const old of mine.filter((entry) => entry.state !== "running").slice(0, -(MAX_ENDED - 1))) this.forget(old.id);
+    this.prune();
+  }
+
+  /** What ended an hour ago or more goes, also for callers that never came back to read it. */
+  private prune(): void {
+    const old = Date.now() - KEEP_ENDED_MS;
+    for (const entry of [...this.terms.values(), ...this.procs.values()]) if (entry.state !== "running" && (entry.endedAt ?? entry.startedAt) < old) this.forget(entry.id);
   }
 
   private forget(id: string): void {
@@ -348,14 +358,17 @@ export class TerminalService {
     for (;;) {
       if (term.state === "running") term.pty.tick();
       await term.screen.settled();
+      cancelled(caller);
       const ended = term.state !== "running";
       if (pattern && (ended || term.pty.lastData !== looked || Date.now() - term.sentAt < 1200)) {
         looked = term.pty.lastData;
-        const text = this.answer(term) ?? "";
-        const match = pattern.exec(text);
+        // The end of a long screen is searched, in a worker that is stopped when it takes too long.
+        const whole = this.answer(term) ?? "";
+        const text = whole.length > MAX_SUBJECT ? whole.slice(-MAX_SUBJECT) : whole;
+        const match = await pattern.find([text]);
         if (match) {
           // The whole line, as it may have been shown already and then is not among what is new.
-          const line = text.slice(text.lastIndexOf("\n", match.index - 1) + 1, text.indexOf("\n", match.index + match[0].length) >>> 0).trim();
+          const line = text.slice(text.lastIndexOf("\n", match.at - 1) + 1, text.indexOf("\n", match.at + match.text.length) >>> 0).trim();
           outcome = `Found /${args.for}/ after ${took()}${line ? `: ${line.slice(0, 300)}` : ""}\n`;
           // The next wait is for something that comes after this.
           term.waitMark = term.screen.mark(term.waitMark);
@@ -385,6 +398,7 @@ export class TerminalService {
   }
 
   termList(caller: Caller): ToolResult {
+    this.prune();
     const mine = [...this.terms.values()].filter((term) => term.owner === caller.key);
     if (!mine.length) return { text: "You have no terminals. term_open opens one." };
     return { text: mine.map((term) => this.clean(term.owner, `${term.id}  ${term.name}  ${this.status(term)}  ${term.command.slice(0, 80)}  in ${term.cwd}${term.byUser ? "  (opened by the user for you)" : ""}${this.lastLine(term) ? `\n    ${this.lastLine(term)}` : ""}`)).join("\n") };
@@ -444,8 +458,17 @@ export class TerminalService {
     const timeout = ready ? clamp(args.timeout_seconds, 60, 1, 840) * 1000 : 1500;
     const until = Date.now() + timeout;
     let seen = false;
-    while (Date.now() < until && proc.state === "running" && !this.box.frozen && !(seen = Boolean(ready && out.lines.some((line) => ready.test(line))))) await Bun.sleep(50);
-    seen ||= Boolean(ready && out.lines.some((line) => ready.test(line)));
+    // Only the lines that are new since the last look are searched again.
+    let looked = out.dropped;
+    const fresh = async () => {
+      if (!ready) return false;
+      const lines = out.lines.slice(Math.max(0, looked - out.dropped));
+      looked = out.dropped + out.lines.length;
+      return Boolean(await ready.find(lines));
+    };
+    while (Date.now() < until && proc.state === "running" && !this.box.frozen && !caller.signal?.aborted && !(seen = await fresh())) await Bun.sleep(50);
+    seen ||= await fresh();
+    cancelled(caller);
     const tail = out.lines.slice(-12).map((line) => line.slice(0, 500)).join("\n");
     proc.read = out.dropped + out.lines.length;
     const output = tail ? `\nOutput so far:\n${tail}` : "\nIt has printed nothing yet.";
@@ -456,10 +479,11 @@ export class TerminalService {
     return { text: `${ready ? `${label} is ready after ${((Date.now() - proc.startedAt) / 1000).toFixed(1)}s` : `Started ${label}`} (pid ${out.pid}). ${until_}${output}` };
   }
 
-  procLogs(caller: Caller, args: { id?: string; filter?: string; new?: boolean; lines?: number }): ToolResult {
+  async procLogs(caller: Caller, args: { id?: string; filter?: string; new?: boolean; lines?: number }): Promise<ToolResult> {
     const proc = this.proc(caller, args.id);
     const total = proc.out.dropped + proc.out.lines.length;
-    const shown = pickLines(proc.out, { since: args.new ? proc.read : undefined, contains: args.filter, count: args.lines });
+    const since = args.new ? proc.read : undefined;
+    const shown = args.filter ? await pickMatching(proc.out, { since, contains: args.filter, count: args.lines }) : pickLines(proc.out, { since, count: args.lines });
     const missed = args.new && proc.read < proc.out.dropped ? ` ${proc.out.dropped - proc.read} lines in between are only in the log file.` : "";
     proc.read = total;
     const which = `${args.new ? ", new since you last read" : ""}${args.filter ? `, matching /${args.filter}/` : ""}`;
@@ -488,6 +512,7 @@ export class TerminalService {
   }
 
   procList(caller: Caller): ToolResult {
+    this.prune();
     const mine = [...this.procs.values()].filter((proc) => proc.owner === caller.key);
     if (!mine.length) return { text: "You have no background processes. proc_start starts one." };
     return { text: mine.map((proc) => this.clean(proc.owner, `${proc.id}  ${proc.name}  ${this.status(proc)}  ${proc.command.slice(0, 80)}  in ${proc.cwd}${this.lastLine(proc) ? `\n    ${this.lastLine(proc)}` : ""}`)).join("\n") };
@@ -543,6 +568,7 @@ export class TerminalService {
 
   /** Every terminal and process, whoever it belongs to. */
   view() {
+    this.prune();
     // This list can be kept and sent to the phone, so what merely looks like a secret goes too.
     const hide = (owner: string, text: string) => redact(this.clean(owner, text));
     const row = (kind: "terminal" | "process", entry: Term | Proc) => ({

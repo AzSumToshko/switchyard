@@ -25,6 +25,7 @@ import { CdpError, launchBrowser, type BrowserProcess } from "./cdp";
 import HELPER from "./helper.js.txt";
 import PAGE_SCRIPT from "./page.js.txt";
 import { ToolError, callerDir, outputPath, saveCopy, safeKey, slug, type Caller, type ToolImage, type ToolResult } from "./outputs";
+import { agentPattern, type AgentPattern } from "./saferegex";
 import { diffPages, findItems, formatSnapshot, isInteractive, line, parseTarget, resolveTarget, type Item, type PageData, type Target } from "./snapshot";
 
 export const BROWSER_DIR = join(HOME, "browser");
@@ -245,6 +246,8 @@ export class BrowserService {
   // What is not marked private is for the browser-*.ts files beside this one, not for callers.
   private procs = new Map<string, Proc>();
   private starting = new Map<string, Promise<Proc>>();
+  /** A caller's private browser while it is being made: a second call made at the same time waits for the same one. */
+  private opening = new Map<string, Promise<Session>>();
   readonly sessions = new Map<string, Session>();
   private sweep: ReturnType<typeof setInterval>;
   /** The kill switch: nothing is clicked or typed while it is on. */
@@ -343,6 +346,23 @@ export class BrowserService {
       if (profile && have.profile !== profile) throw new ToolError(`This browser was opened ${have.profile ? `with the profile "${have.profile}"` : "without a profile"}. Close it first (browser_tabs with action "close_all"), then open with profile "${profile}".`);
       return have;
     }
+    const pending = this.opening.get(caller.key);
+    if (pending) {
+      const session = await pending;
+      if (profile && session.profile !== profile) throw new ToolError(`This browser was opened ${session.profile ? `with the profile "${session.profile}"` : "without a profile"}. Close it first (browser_tabs with action "close_all"), then open with profile "${profile}".`);
+      return session;
+    }
+    // Kept before the first wait, so that a call made at the same moment finds it.
+    const opening = this.openSession(caller, profile);
+    this.opening.set(caller.key, opening);
+    try {
+      return await opening;
+    } finally {
+      if (this.opening.get(caller.key) === opening) this.opening.delete(caller.key);
+    }
+  }
+
+  private async openSession(caller: Caller, profile?: string): Promise<Session> {
     const saved = readJson<Saved | null>(this.statePath(caller), null, () => {});
     const recent = saved && Date.now() - saved.at < 12 * 3_600_000 ? saved : null;
     const named = profile ?? recent?.profile;
@@ -1470,14 +1490,23 @@ export class BrowserService {
       const tab = this.tab(session, args.tab);
       const before = tab.last;
       if (args.seconds && !args.text && !args.text_gone && !args.target && !args.target_gone && !args.url && !args.idle) {
-        await Bun.sleep(Math.min(args.seconds, 60) * 1000);
+        await pause(Math.min(args.seconds, 60) * 1000, caller.signal);
         return this.outcome(session, tab, `Waited ${args.seconds} seconds.`, before, { settleMs: 500 });
       }
       const timeoutMs = Math.min(Math.max(args.timeout_seconds ?? 10, 0.2), 120) * 1000;
       const started = Date.now();
       const has = (page: PageData, text: string) => page.items.some((item) => `${item.name} ${item.value ?? ""}`.toLowerCase().includes(text.toLowerCase()));
       let missing = "";
+      // The address as a pattern, when it is a safe one; it is searched with in a worker, with a time limit.
+      let urlRule: AgentPattern | undefined;
+      try {
+        urlRule = args.url ? agentPattern(args.url, "") : undefined;
+      } catch {
+        urlRule = undefined; // then the address only has to contain it
+      }
+      const urlMatches = async (url: string) => url.includes(args.url!) || (urlRule ? await urlRule.test(url).catch(() => false) : false);
       for (;;) {
+        if (caller.signal?.aborted) throw new ToolError("Stopped: the call was cancelled.");
         missing = "";
         if (args.idle && !(await this.waitIdle(tab, Math.max(300, timeoutMs - (Date.now() - started))))) missing = "the network to go quiet";
         const page = await this.collect(session, tab).catch(() => undefined);
@@ -1485,7 +1514,7 @@ export class BrowserService {
         else {
           if (args.text && !has(page, args.text)) missing ||= `the text "${args.text}" to appear`;
           if (args.text_gone && has(page, args.text_gone)) missing ||= `the text "${args.text_gone}" to go away`;
-          if (args.url && !(page.url.includes(args.url) || safeTest(args.url, page.url))) missing ||= `the address to contain "${args.url}" (it is ${page.url})`;
+          if (args.url && !(await urlMatches(page.url))) missing ||= `the address to contain "${args.url}" (it is ${page.url})`;
           if (args.target) {
             const found = await this.resolve(session, tab, page, parseTarget(args.target), args.target, {});
             if (!found.item && !/elements match/.test(found.error ?? "")) missing ||= `${args.target} to appear`;
@@ -2234,12 +2263,21 @@ export class BrowserService {
   }
 }
 
-function safeTest(pattern: string, text: string): boolean {
-  try {
-    return new RegExp(pattern).test(text);
-  } catch {
-    return false;
-  }
+/** Waits, and stops waiting when the call is given up. */
+function pause(ms: number, signal?: AbortSignal): Promise<void> {
+  if (!signal) return Bun.sleep(ms);
+  if (signal.aborted) return Promise.reject(new ToolError("Stopped: the call was cancelled."));
+  return new Promise((done, fail) => {
+    const quit = () => {
+      clearTimeout(timer);
+      fail(new ToolError("Stopped: the call was cancelled."));
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", quit);
+      done();
+    }, ms);
+    signal.addEventListener("abort", quit, { once: true });
+  });
 }
 
 /** A response body made readable: JSON indented, anything else as it is, cut to `max`. */

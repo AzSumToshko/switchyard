@@ -196,12 +196,12 @@ describe("who is calling", () => {
     expect(worker.key).toBe("task-t1");
     expect(worker.cwd).toBe("C:/work/app");
     expect(worker.roots).toEqual(["C:/work/app"]);
-    const a = box.caller("full", { id: "abc", cwd: "C:/work/site", client: "claude" });
-    const b = box.caller("full", { id: "def", cwd: "C:/work/site", client: "claude" });
-    expect(a.key).toBe("session-abc");
+    const a = box.caller("full", { id: "who-abc", proof: "a".repeat(48), cwd: "C:/work/site", client: "claude" });
+    const b = box.caller("full", { id: "who-def", proof: "a".repeat(48), cwd: "C:/work/site", client: "claude" });
+    expect(a.key).toBe("session-who-abc");
     expect(a.key).not.toBe(b.key);
     expect(a.label).toBe("claude in site");
-    expect(box.caller("full", { id: "../x" }).key).toBe("session-___x");
+    expect(box.caller("full", { id: "../x", proof: "a".repeat(48) }).key).toBe("session-___x");
   });
 
   test("a session's name belongs to the tools server that proved it first; another that names itself the same gets a key of its own", () => {
@@ -280,7 +280,8 @@ describe("where an agent's request may go", () => {
     expect(await failure(refuseNear(new URL("http://[::ffff:7f00:1]:3000/"), { loopback: false }))).toContain("this computer itself");
     expect(await failure(refuseNear(new URL("http://0.0.0.0:3000/"), { loopback: false }))).toContain("this computer itself");
     expect(await failure(refuseNear(new URL("http://app.localhost:3000/"), { loopback: false }))).toContain("this computer itself");
-    expect(await refuseNear(new URL("http://localhost:3000/"))).toBeUndefined();
+    // Allowed, and the address that was checked is where the request goes.
+    expect(await refuseNear(new URL("http://localhost:3000/"))).toBe("127.0.0.1");
     const own = await freePort();
     guardOwnPort(own);
     expect(await failure(refuseNear(new URL(`http://localhost:${own}/health`)))).toContain("Switchyard's own address");

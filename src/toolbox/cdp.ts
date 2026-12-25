@@ -139,6 +139,13 @@ export interface BrowserProcess {
 /**
  * Starts a browser on `dir` as its profile, without a window unless `headed`, and connects to it.
  * It listens for the protocol on a port of its own choosing on 127.0.0.1, which it writes into its profile folder.
+ *
+ * A pipe (--remote-debugging-pipe) would let nobody else in at all, but the browser reads it from
+ * file descriptors 3 and 4, and Bun on Windows cannot hand a child those (node:child_process's extra
+ * pipes never arrive, Bun.spawn's give EBADF). So it is a port, kept as narrow as a port can be: on
+ * 127.0.0.1 only; without --remote-allow-origins, so the browser turns away a WebSocket that a web
+ * page opens (it carries the page's Origin); and the file that names the port is deleted as soon as
+ * this side is connected, so a program looking in the profile folder does not find it.
  */
 export async function launchBrowser(dir: string, options: { headed?: boolean; timeoutMs?: number } = {}): Promise<BrowserProcess> {
   // A browser that was just closed on the same profile can take a few seconds to let go of it (a
@@ -209,6 +216,12 @@ async function startBrowser(dir: string, options: { headed?: boolean; timeoutMs?
         try {
           cdp = await Cdp.connect(`ws://127.0.0.1:${port}${path}`);
           const version = await cdp.send<{ product: string }>("Browser.getVersion");
+          // Connected: nobody else needs to be told where it listens.
+          try {
+            rmSync(portFile, { force: true });
+          } catch {
+            // held by the browser for a moment; the next start deletes it
+          }
           if (handedOver) {
             // The browser that runs is not the one started: find its number so it ends with the daemon too.
             const info = await cdp.send<{ processInfo?: { type: string; id: number }[] }>("SystemInfo.getProcessInfo").catch(() => undefined);

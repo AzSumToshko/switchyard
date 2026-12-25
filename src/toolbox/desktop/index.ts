@@ -3,10 +3,12 @@
 import { z } from "zod";
 import type { Toolbox } from "../service";
 import type { ToolArea, ToolDef } from "../tooldef";
-import { ToolError, type Caller } from "../outputs";
+import { ToolError, clientAgent, type Caller } from "../outputs";
+import { placed, programScope } from "../scopes";
 import { secretsOf } from "../secrets/index";
 import { HelperBackend } from "./helper";
 import { ownDesktops, ownTools, provideOwn } from "./own/index";
+import { isConsole, privateWindow } from "./sensitive";
 import { DesktopService } from "./service";
 
 const TARGET =
@@ -38,8 +40,11 @@ export function desktopService(box: Toolbox): DesktopService {
       // own desktop: the user's setting, [desktop] in config.toml
       defaultMode: (key, client) => {
         const setting = box.hub.getConfig?.().desktop;
+        // A session outside names its program ("claude-code"), the setting its agent ("claude"): the
+        // tool permissions read it the same way (clientAgent).
         const agent = key.startsWith("task-") ? box.hub.get(key.slice(5))?.agent : client;
-        return (agent && setting?.agents[agent.toLowerCase()]) || setting?.mode || "shared";
+        const named = agent ? setting?.agents[agent.toLowerCase()] ?? (key.startsWith("task-") ? undefined : setting?.agents[clientAgent(agent)]) : undefined;
+        return named || setting?.mode || "shared";
       },
     });
     const helper = new HelperBackend({
@@ -56,6 +61,14 @@ export function desktopService(box: Toolbox): DesktopService {
     });
     box.onTaskEnd((key) => service.end(key));
     box.onShutdown(() => helper.close());
+    // A picture of the whole screen (screen_capture) shows a password manager as well as anything.
+    box.screenGuard = async (title) => {
+      const all = await helper.windows().catch(() => undefined);
+      if (!all) return;
+      const q = title?.toLowerCase();
+      const hit = all.find((window) => !window.minimized && privateWindow(window) && (!q || window.title.toLowerCase().includes(q)));
+      if (hit) throw new ToolError(q ? `${privateWindow(hit)}.` : `${hit.process} is open on the screen, and no agent may see it. Ask the user to minimize it, or take a picture of one window.`);
+    };
     provideOwn(box, service);
     return service;
   });
@@ -67,6 +80,23 @@ export function desktopService(box: Toolbox): DesktopService {
  */
 const onUsersScreen = (box: Toolbox, caller: Caller) => desktopService(box).mode(caller.key, caller.client) === "shared";
 
+/**
+ * What the tool permissions are told about an action on the user's screen: the program it acts in,
+ * so one answer can cover that program ("Allow in notepad"), and, for keys typed into a console or
+ * the Run box, that they run as commands.
+ */
+const screenFacts = (keys: boolean) => async (box: Toolbox, caller: Caller, args: Record<string, unknown>) => {
+  if (!onUsersScreen(box, caller)) return undefined;
+  const window = await desktopService(box).peek(caller, { window: typeof args.window === "string" ? args.window : undefined, target: typeof args.target === "string" ? args.target : undefined }).catch(() => undefined);
+  if (!window || privateWindow(window)) return undefined;
+  const program = window.process.toLowerCase().replace(/\.exe$/, "");
+  return {
+    scope: { kind: "app" as const, value: program, label: `in ${program.length > 30 ? `${program.slice(0, 29)}…` : program}`, family: "desktop" },
+    shellLike: keys && isConsole(window),
+    about: `In the window "${window.title.slice(0, 120)}" of ${window.process}${keys && isConsole(window) ? ", a console: what is typed there runs as a command" : ""}.`,
+  };
+};
+
 // app_launch starts any program with any arguments, as a shell would.
 const tools: ToolDef[] = [
   {
@@ -76,7 +106,7 @@ const tools: ToolDef[] = [
     run: (box, caller) => desktopService(box).windows(caller),
   },
   {
-    name: "desktop_snapshot", risk: "observe", group: "desktop", title: "Read a window",
+    name: "desktop_snapshot", risk: "observe", seesScreen: true, group: "desktop", title: "Read a window",
     description: "A window's controls as compact text: each with a ref (d12), its role, name, value and state, open menus and dialogs included. Works on windows behind others and does not disturb the user. " +
       "Long lists are summed up and the whole stays inside a budget; find looks for a text instead. Actions already answer with what they changed, so you rarely need this after one. For web pages use the browser_* tools.",
     schema: {
@@ -91,7 +121,7 @@ const tools: ToolDef[] = [
     run: (box, caller, args) => desktopService(box).snapshot(caller, args),
   },
   {
-    name: "desktop_click", asksFirst: onUsersScreen, group: "desktop", title: "Click in a window",
+    name: "desktop_click", asksFirst: onUsersScreen, facts: screenFacts(false), group: "desktop", title: "Click in a window",
     description: "Click a control in a window on the user's desktop. It is pressed directly, without moving the user's pointer or taking their keyboard; your own drawn cursor shows where. " +
       "Where a program takes only real clicks, the pointer is borrowed for a split second while the user is still, and put back. If the user is in that window it waits until they leave. Answers with what changed.",
     schema: {
@@ -104,7 +134,7 @@ const tools: ToolDef[] = [
     maxSeconds: 660, run: (box, caller, args) => desktopService(box).click(caller, args),
   },
   {
-    name: "desktop_type", asksFirst: onUsersScreen, group: "desktop", title: "Type in a window",
+    name: "desktop_type", asksFirst: onUsersScreen, facts: screenFacts(true), group: "desktop", title: "Type in a window",
     description: "Type text into a field of a window, named by its label, text or ref; without a target, where that window's caret is. Works on windows in the background. A field's content is replaced, a document is added to at the caret; clear says otherwise. Answers with what changed.",
     schema: {
       target: target().optional(), text: z.string().optional().describe("The text. An empty text with a target clears the field."), window: windowArg(), nth: nth(),
@@ -125,7 +155,7 @@ const tools: ToolDef[] = [
     },
   },
   {
-    name: "desktop_press", asksFirst: onUsersScreen, group: "desktop", title: "Press keys in a window",
+    name: "desktop_press", asksFirst: onUsersScreen, facts: screenFacts(true), group: "desktop", title: "Press keys in a window",
     description: "Press a key or shortcut in a window: enter, esc, tab, down, f5, ctrl+s, alt+f4, or a list pressed in order. Plain keys go to the control directly; most shortcuts borrow the keyboard for a moment. To type text use desktop_type; for a menu entry desktop_action menu needs no keyboard.",
     schema: {
       keys: z.union([z.string(), z.array(z.string())]).describe('One key or shortcut, or a list, e.g. ["down","down","enter"].'),
@@ -135,7 +165,7 @@ const tools: ToolDef[] = [
     maxSeconds: 660, run: (box, caller, args) => desktopService(box).press(caller, args),
   },
   {
-    name: "desktop_action", asksFirst: onUsersScreen, group: "desktop", title: "Menus, lists, sliders, scrolling, dragging",
+    name: "desktop_action", asksFirst: onUsersScreen, facts: screenFacts(false), group: "desktop", title: "Menus, lists, sliders, scrolling, dragging",
     description: "What a click is not enough for: menu (\"File > Save As\"; with a target, that control's context menu), select a list entry or tab, expand or collapse, toggle, set_value (a field, a slider, a dropdown's entry, a checkbox on/off), scroll, focus, invoke, and drag to another control or point. All but drag work without the pointer. Answers with what changed.",
     schema: {
       action: z.enum(["invoke", "toggle", "select", "expand", "collapse", "scroll", "set_value", "focus", "menu", "drag"]),
@@ -151,7 +181,7 @@ const tools: ToolDef[] = [
     maxSeconds: 660, run: (box, caller, args) => desktopService(box).action(caller, args),
   },
   {
-    name: "desktop_wait", risk: "observe", group: "desktop", title: "Wait for something in a window",
+    name: "desktop_wait", risk: "observe", seesScreen: true, group: "desktop", title: "Wait for something in a window",
     description: "Wait until a window appears, a text or control shows in a window, or one of them is gone. Better than taking snapshots in a loop.",
     schema: {
       for: z.enum(["window", "text", "element", "gone"]).describe("gone: until the text, target or window given is no longer there."),
@@ -162,7 +192,7 @@ const tools: ToolDef[] = [
     maxSeconds: 620, run: (box, caller, args) => desktopService(box).waitUntil(caller, args),
   },
   {
-    name: "desktop_screenshot", risk: "observe", group: "desktop", title: "Picture of a window or screen",
+    name: "desktop_screenshot", risk: "observe", seesScreen: true, group: "desktop", title: "Picture of a window or screen",
     description: "A picture of one window (also when it is behind others, without bringing it forward), of a screen, or of a region, shown to you and kept with your task's report. marks paints each control's ref on it, to use as a target. A snapshot is cheaper when you only need the text.",
     schema: {
       window: windowArg(), screen: z.number().int().optional().describe("A whole screen by its number from desktop_windows."),
@@ -175,7 +205,7 @@ const tools: ToolDef[] = [
     run: (box, caller, args) => desktopService(box).screenshot(caller, args),
   },
   {
-    name: "desktop_ocr", risk: "observe", group: "desktop", title: "Read text off a picture of a window",
+    name: "desktop_ocr", risk: "observe", seesScreen: true, group: "desktop", title: "Read text off a picture of a window",
     description: "Reads the text drawn in a window with Windows' own text recognition, each line with where it is. For programs whose snapshot is empty (canvas, games, remote desktops, pictures).",
     schema: {
       window: windowArg(), region: z.string().optional().describe('Only this part: "x,y,width,height" in screen coordinates.'),
@@ -185,7 +215,7 @@ const tools: ToolDef[] = [
     run: (box, caller, args) => desktopService(box).ocr(caller, args),
   },
   {
-    name: "window_manage", asksFirst: onUsersScreen, group: "desktop", title: "Move, size, minimize or close a window",
+    name: "window_manage", asksFirst: onUsersScreen, facts: screenFacts(false), group: "desktop", title: "Move, size, minimize or close a window",
     description: "Bring a window to the front for the user, minimize, maximize, restore, move (to a point or another screen), resize or close it. All but focus leave the user's own window in front. close asks politely: a program with unsaved work asks back, and you are told.",
     schema: {
       window: windowArg(), action: z.enum(["focus", "minimize", "maximize", "restore", "move", "resize", "close"]),
@@ -198,6 +228,8 @@ const tools: ToolDef[] = [
   },
   {
     name: "app_launch", shellLike: true, asksFirst: true, group: "desktop", title: "Start a program",
+    // Without arguments of its own, one program can be allowed by name; with them it is asked about each time.
+    facts: (_box, _caller, args) => placed(args.args ? undefined : programScope(typeof args.path === "string" ? `"${args.path}"` : args.name, (name) => `for starting ${name}`)),
     description: "Start a program by its Start-menu name (Notepad, Excel, Calculator, also Store apps) or its path, and get the window it opens. The user's own window stays in front. The program stays open after your task unless you close it with window_manage.",
     schema: {
       name: z.string().optional().describe("As in the Start menu."), path: z.string().optional().describe("Or the path of a program or document."),

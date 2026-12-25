@@ -25,6 +25,25 @@ export interface Caller {
   roots: string[];
   /** The kind of agent, as far as it is known ("claude", "codex"...). */
   client?: string;
+  /**
+   * Set for the length of one call: aborted when the call is given up (its tools server went away)
+   * or its task ended. A tool that waits stops waiting when it fires.
+   */
+  signal?: AbortSignal;
+  /**
+   * Set for one call when the user was just asked about exactly this call and allowed it. A tool
+   * that would ask again about the same thing (a secret's own rules) takes that answer instead.
+   */
+  approved?: boolean;
+}
+
+/**
+ * The agent a program's name stands for: "claude-code" is Claude, "codex-mcp-client" is Codex. A
+ * session outside Switchyard says only its program's name; settings are kept by the agent's id.
+ */
+export function clientAgent(client: string | undefined): string {
+  const name = String(client ?? "").toLowerCase();
+  return ["claude", "codex", "cursor", "zed"].find((agent) => name.includes(agent)) ?? (name.replace(/[^\w.-]+/g, "-").slice(0, 40) || "unknown");
 }
 
 /** A caller's key as a folder name: letters, digits, dash and underscore only, so it cannot climb anywhere. */

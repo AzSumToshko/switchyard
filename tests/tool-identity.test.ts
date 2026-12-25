@@ -1,0 +1,150 @@
+// Who calls the toolbox and for how long: a session's proof that survives its tools server being
+// started again, callers without one, the questions each caller may keep, calls that are given up,
+// sessions that are gone, and where a request may go (this computer's own addresses, DNS rebinding).
+import "./home";
+import { afterAll, describe, expect, test } from "bun:test";
+import { existsSync, mkdtempSync, readFileSync, readdirSync } from "node:fs";
+import { networkInterfaces, tmpdir } from "node:os";
+import { join } from "node:path";
+import { Asks, guardOwnPort, httpRequest, ownAddresses, pinned, refuseNear } from "../src/toolbox/misc";
+import type { Caller } from "../src/toolbox/outputs";
+import { cleanSession, proofFor } from "../src/toolbox/proofs";
+import { freePort } from "../src/toolbox/serve";
+import { Toolbox } from "../src/toolbox/service";
+
+const tasks = new Map<string, any>();
+const hub: any = { onSettled: () => {}, get: (id: string) => tasks.get(id), getConfig: () => ({ agents: {}, desktop: { mode: "shared", agents: {} } }) };
+const box = new Toolbox(hub, { notify: () => {}, log: () => {} });
+afterAll(() => box.shutdown());
+const failure = (call: Promise<unknown>): Promise<string> => call.then(() => "it did not fail", (err) => String(err?.message ?? err));
+
+describe("a session's proof", () => {
+  test("is kept per session, so a server started again for it is still it; a session named by its process keeps it in memory", () => {
+    const home = mkdtempSync(join(tmpdir(), "proofs-"));
+    const one = proofFor("claude-session-1", { home });
+    expect(one).toMatch(/^[0-9a-f]{48}$/);
+    expect(proofFor("claude-session-1", { home })).toBe(one);
+    const file = join(home, "tool-proofs");
+    expect(existsSync(file)).toBe(true);
+    // What a new process of the same session reads: the same proof, from the file.
+    const kept = readFileSync(join(file, readdirSync(file)[0]!), "utf8");
+    expect(kept).toBe(one);
+    expect(proofFor("claude-session-2", { home })).not.toBe(one);
+    proofFor("mcp-123-abcd", { home });
+    expect(readdirSync(file)).toHaveLength(2);
+    expect(cleanSession("coord:1/x")).toBe("coord_1_x");
+  });
+
+  test("a caller without a proof never gets a session's name, proven by anyone yet or not", () => {
+    const id = `fresh-${Date.now().toString(36)}`;
+    expect(box.caller("full", { id }).key).toBe(`session-${id}-unproven`);
+    const proof = proofFor(id, { home: mkdtempSync(join(tmpdir(), "proofs-")) });
+    expect(box.caller("full", { id, proof }).key).toBe(`session-${id}`);
+    expect(box.caller("full", { id }).key).toBe(`session-${id}-unproven`);
+  });
+});
+
+describe("questions", () => {
+  const caller = (n: number): Caller => ({ key: `session-q${n}`, label: `Q${n}`, roots: [] });
+
+  test("many callers cannot push out another's open question; each keeps a few of its own, answered ones going first", () => {
+    const asks = new Asks();
+    const first = asks.create(caller(0), { question: "Mine?" });
+    for (let n = 1; n <= 49; n++) for (let i = 0; i < 3; i++) asks.create(caller(n), { question: `Q${n}.${i}` });
+    expect(asks.get(first.id)).toBeDefined();
+    expect(asks.open()).toHaveLength(148);
+    asks.create(caller(50), { question: "One more" });
+    asks.create(caller(50), { question: "And another" });
+    expect(() => asks.create(caller(51), { question: "Too many" })).toThrow("Too many questions are waiting");
+    expect(asks.get(first.id)).toBeDefined();
+    // One caller asking again and again keeps its last twenty.
+    const busy = new Asks();
+    const ids: string[] = [];
+    for (let i = 0; i < 30; i++) {
+      const ask = busy.create(caller(1), { question: `Q${i}` });
+      busy.answer(ask.id, "yes");
+      ids.push(ask.id);
+    }
+    expect(busy.get(ids[0]!)).toBeUndefined();
+    expect(busy.get(ids[29]!)?.answer).toBe("yes");
+  });
+
+  test("a request to use a tool may show a long call; an ordinary question is kept short", () => {
+    const asks = new Asks();
+    expect(asks.create(caller(1), { question: "May it?", detail: "x".repeat(10_000), kind: "permission" }).detail).toHaveLength(10_000);
+    expect(asks.create(caller(2), { question: "Which?", detail: "x".repeat(10_000) }).detail).toHaveLength(2000);
+  });
+});
+
+describe("calls that end", () => {
+  test("a call given up by its tools server stops waiting for the user", async () => {
+    box.gate = async (_tool, caller) => {
+      const ask = box.asks.create(caller, { question: "May it?", options: ["Allow once", "Deny"], kind: "permission" });
+      await box.asks.wait(ask.id, 20_000, caller.signal);
+      return { allow: false, reason: "not answered" };
+    };
+    const stop = new AbortController();
+    const started = Date.now();
+    const going = box.call("free_port", box.caller("full", { id: "giving-up" }), {}, stop.signal);
+    await Bun.sleep(30);
+    stop.abort();
+    expect((await going).isError).toBe(true);
+    expect(Date.now() - started).toBeLessThan(5000);
+    box.gate = async () => ({ allow: true });
+  });
+
+  test("a call of a task that ends is stopped", async () => {
+    tasks.set("ends", { id: "ends", title: "Ends", agent: "claude", status: "running", cwd: tmpdir(), log: [] });
+    const caller = box.caller({ scope: "ends" });
+    const going = box.call("ask_user", caller, { question: "Still there?", wait_seconds: 30 });
+    await Bun.sleep(30);
+    hub.onSettled({ ...tasks.get("ends"), status: "cancelled" });
+    const started = Date.now();
+    await going;
+    expect(Date.now() - started).toBeLessThan(5000);
+  });
+
+  test("a session whose tools server has ended, and that has been quiet a while, is gone: what it left running ends", () => {
+    const ended: string[] = [];
+    box.onTaskEnd((key) => void ended.push(key));
+    const dead = box.caller("full", { id: "gone-away", proof: "g".repeat(48), pid: 2_147_000_000 });
+    const living = box.caller("full", { id: "still-here", proof: "h".repeat(48), pid: process.pid });
+    expect(box.sweep(Date.now() + 60_000)).toEqual([]); // not quiet long enough
+    const gone = box.sweep(Date.now() + 11 * 60_000);
+    expect(gone).toContain(dead.key);
+    expect(gone).not.toContain(living.key);
+    expect(ended).toContain(dead.key);
+    expect(box.sweep(Date.now() + 13 * 3_600_000)).toContain(living.key); // half a day without a word
+  });
+});
+
+describe("where a request goes", () => {
+  test("it is sent to the address that was checked, under its name", async () => {
+    expect(pinned(new URL("https://api.example.com:8443/x?y=1"), "93.184.215.14")).toEqual({ href: "https://93.184.215.14:8443/x?y=1", host: "api.example.com:8443", tls: { serverName: "api.example.com" } });
+    expect(pinned(new URL("http://v6.example.com/"), "2606:2800::1")?.href).toBe("http://[2606:2800::1]/");
+    expect(pinned(new URL("http://x/"), undefined)).toBeUndefined();
+    const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: (req) => new Response(`host ${req.headers.get("host")}`) });
+    try {
+      const me: Caller = { key: "session-pin", label: "pin", roots: [], cwd: tmpdir() };
+      const { text } = await httpRequest(me, { url: `localhost:${server.port}/` });
+      expect(text).toContain(`host localhost:${server.port}`);
+    } finally {
+      server.stop(true);
+    }
+  });
+
+  test("a secret never goes to one of this computer's own addresses; the phone's port is Switchyard's own", async () => {
+    const lan = Object.values(networkInterfaces()).flat().find((one) => one && !one.internal && one.family === "IPv4")?.address;
+    if (lan) {
+      expect(ownAddresses().has(lan)).toBe(true);
+      expect(await failure(refuseNear(new URL(`http://${lan}:3000/`), { loopback: false }))).toContain("one of its own addresses");
+      expect(await refuseNear(new URL(`http://${lan}:3000/`))).toBeUndefined(); // a request without a secret may test a server here
+    }
+    let phone = await freePort();
+    guardOwnPort(() => phone);
+    expect(await failure(refuseNear(new URL(`http://localhost:${phone}/api`)))).toContain("Switchyard's own address");
+    if (lan) expect(await failure(refuseNear(new URL(`http://${lan}:${phone}/api`)))).toContain("Switchyard's own address");
+    phone = 1; // the setting changed: the old port is free for anyone's server
+    expect(await refuseNear(new URL("http://localhost:3999/"))).toBe("127.0.0.1");
+  });
+});

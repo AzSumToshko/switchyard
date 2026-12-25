@@ -254,6 +254,9 @@ export class SecretsBroker implements SecretsService {
   private async approval(caller: Caller, meta: SecretMeta, use: { way: SecretWay; purpose: string; where: string; part?: "username" | "password" }, refuse: (reason: string) => never): Promise<void> {
     const key = `${caller.key}|${meta.name.toLowerCase()}|${use.way}|${use.where}`;
     if (this.grants.has(key)) return;
+    // The user was just asked about this very call, which named the secret (src/policygate.ts), and
+    // allowed it: that answer is this one too. Asking again would put the same question twice.
+    if (caller.approved) return;
     const half = this.halves.get(key);
     if (half) this.halves.delete(key);
     if (half && half.part === use.part && Date.now() < half.until) return;
