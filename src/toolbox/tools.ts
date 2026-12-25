@@ -3,7 +3,10 @@
 // the first three and passes calls on; the daemon runs them. One list, so the two cannot disagree.
 import { z } from "zod";
 import { AREAS } from "./areas";
-import type { ToolDef } from "./tooldef";
+import type { Toolbox } from "./service";
+import { folderScope, placed, programScope, siteScope } from "./scopes";
+import { riskOf, type CallFacts, type ToolDef } from "./tooldef";
+import type { Caller } from "./outputs";
 
 export type { ToolDef } from "./tooldef";
 
@@ -358,7 +361,7 @@ const BASE_TOOLS: ToolDef[] = [
   },
 
   {
-    name: "serve_start", shellLike: true, asksFirst: true, group: "toolbox", title: "Start a dev server",
+    name: "serve_start", shellLike: true, asksFirst: true, group: "toolbox", title: "Start a dev server", facts: (_box, _caller, args) => placed(programScope(args.command)),
     description: "Start a dev server or any long-running command on a port that is free, and wait until it answers. The port is given to the command as the PORT variable and wherever you write {port}. " +
       "You get its address and first output; it keeps running after this call. It is stopped when your Switchyard task ends, or with serve_stop. Use this instead of picking a port and running the server in the background yourself.",
     schema: {
@@ -398,7 +401,7 @@ const BASE_TOOLS: ToolDef[] = [
     run: async (box, _caller, args) => ({ text: String(await box.port(args.preferred)) }),
   },
   {
-    name: "http_request", risk: "outward", group: "toolbox", title: "Make an HTTP request",
+    name: "http_request", risk: "outward", group: "toolbox", title: "Make an HTTP request", facts: (_box, _caller, args) => placed(siteScope(args.url)),
     description: "Call an HTTP API: method, headers, body. You get the status, the main headers and the body, JSON indented and cut to a budget; the whole response is saved to a file in your folder. Use it to test an endpoint without writing a curl command.",
     schema: {
       url: z.string(),
@@ -414,7 +417,7 @@ const BASE_TOOLS: ToolDef[] = [
     maxSeconds: 320, run: (box, caller, args) => box.http(caller, args),
   },
   {
-    name: "screen_capture", risk: "act", riskFor: (args) => (args.window ? "act" : "observe"), group: "toolbox", title: "Screenshot the desktop or a window",
+    name: "screen_capture", risk: "act", riskFor: (args) => (args.window ? "act" : "observe"), seesScreen: true, group: "toolbox", title: "Screenshot the desktop or a window",
     description: "A picture of the user's screen, or of one application window by (part of) its title. For desktop apps, installers, terminals: anything that is not a web page. Works only while the user is signed in and the screen is unlocked.",
     schema: {
       window: z.string().optional().describe("Part of the window's title. Omit for the whole screen."),
@@ -452,6 +455,7 @@ const BASE_TOOLS: ToolDef[] = [
   },
   {
     name: "open_for_user", shellLike: true, asksFirst: true, group: "toolbox", title: "Open something for the user",
+    facts: (_box, caller, args) => placed(typeof args.target === "string" && /^https?:\/\//i.test(args.target.trim()) ? siteScope(args.target) : folderScope(caller, args.target)),
     description: "Open a web address in the user's own browser, or a file in their editor (at a line), or a folder in the file manager, so they can look at it themselves. This is their screen, not your browser: to look at a page yourself use browser_open.",
     schema: {
       target: z.string().describe("An http(s) address, or a file or folder path."),
@@ -463,7 +467,26 @@ const BASE_TOOLS: ToolDef[] = [
   },
 ];
 
+/** The browser tools that do not act in a page: they choose the browser, or hand a page to the user. */
+const NOT_IN_PAGE = new Set(["browser_attach", "browser_detach", "browser_handoff"]);
+
+/**
+ * Acting in the user's own browser (after browser_attach) is acting as the user, signed in to their
+ * accounts: each site is asked about, and an answer can hold for the site. In the agent's own
+ * browser nothing changes. Reading a page the user shared is what attaching was for, and does not ask.
+ */
+function inUsersBrowser(tool: ToolDef) {
+  return (box: Toolbox, caller: Caller, args: Record<string, unknown>): CallFacts | undefined => {
+    const session = box.browser.current(caller.key);
+    if (session?.mode !== "user" || riskOf(tool, args) === "observe") return undefined;
+    const tab = typeof args.tab === "string" ? session.tabs.find((one) => one.id === args.tab) : session.active;
+    const opening = (tool.name === "browser_open" || tool.name === "browser_check") && typeof args.url === "string" && !args.action ? args.url : undefined;
+    const scope = siteScope(opening ?? tab?.url, "user-browser");
+    return { asks: true, scope, about: `In the user's own browser, signed in as them${scope ? `, on ${scope.value}` : ""}.` };
+  };
+}
+
 /** Every tool: the browser and small tools above, then each area's (src/toolbox/areas.ts). */
-export const TOOLS: ToolDef[] = [...BASE_TOOLS, ...AREAS.flatMap((area) => area.tools)];
+export const TOOLS: ToolDef[] = [...BASE_TOOLS, ...AREAS.flatMap((area) => area.tools)].map((tool) => (tool.group === "browser" && !NOT_IN_PAGE.has(tool.name) && !tool.facts ? { ...tool, facts: inUsersBrowser(tool) } : tool));
 
 export const toolByName = (name: string) => TOOLS.find((tool) => tool.name === name);

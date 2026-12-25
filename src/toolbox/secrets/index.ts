@@ -6,6 +6,7 @@ import { z } from "zod";
 import { hideAlso } from "../../reportkit";
 import { httpRequest, refuseNear } from "../misc";
 import { ToolError, type Caller, type ToolResult } from "../outputs";
+import { placed, siteScope } from "../scopes";
 import type { Toolbox } from "../service";
 import type { AreaRequest, ToolArea } from "../tooldef";
 import { KINDS, SecretsBroker, type SecretMeta } from "./broker";
@@ -165,6 +166,10 @@ export const area: ToolArea = {
     },
     {
       name: "secret_fill", risk: "outward", group: "secrets", title: "Fill a secret into a field",
+      facts: (box, caller) => {
+        const url = box.browser.current(caller.key)?.active?.url;
+        return url ? { about: `On the page ${url.slice(0, 200)}.`, scope: siteScope(url) } : undefined;
+      },
       description: "Put a stored user name, password or key into a field of the page open in your own browser, to sign in without ever seeing the value. Only on the sites the user set for that secret. It fills one field and submits nothing: call it for the user name and for the password, then click the button.",
       schema: {
         name: secretName(),
@@ -178,6 +183,7 @@ export const area: ToolArea = {
     },
     {
       name: "secret_http", risk: "outward", group: "secrets", title: "Make an HTTP request with a secret",
+      facts: (_box, _caller, args) => placed(siteScope((args.request as { url?: unknown } | undefined)?.url)),
       description: "Call an HTTP API with a stored key, token or login placed in the request for you: as a bearer token, basic authentication, a header, a query parameter or a field of the body. The answer is like http_request's, with the value hidden wherever the server repeats it. Only to the hosts the user set; without any, the user is asked each time. Never to this computer itself. Redirects are not followed.",
       schema: {
         name: secretName(),

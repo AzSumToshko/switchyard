@@ -1228,7 +1228,7 @@ button.link:hover:not(:disabled), button.link:active:not(:disabled) { background
 .tools-sub { font: 600 13px/20px var(--sans); margin-top: 4px; }
 .tools-watch { display: block; max-width: 100%; max-height: 60vh; object-fit: contain; align-self: flex-start; border: 1px solid var(--line); border-radius: var(--r-box); background: var(--surface-2); }
 .tools-map-from { color: var(--text-2); }
-.tools-ask-detail { white-space: pre-wrap; }
+.tools-ask-detail { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 40vh; overflow: auto; }
 
 /* Coordination page (coord.js) */
 .coord-peer { align-items: flex-start; padding: 12px 16px; gap: 12px; }

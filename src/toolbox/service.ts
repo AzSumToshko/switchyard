@@ -16,7 +16,7 @@ import { PathError, ToolError, pruneOutputs, safeKey, type Caller, type ToolResu
 import { ServeService, freePort, type Served } from "./serve";
 import type { DockerService } from "../docker/service";
 import { AREAS } from "./areas";
-import { allowedWhileFrozen, riskOf, type AreaRequest, type ToolDef } from "./tooldef";
+import { allowedWhileFrozen, riskOf, type AreaRequest, type CallFacts, type ToolDef } from "./tooldef";
 import { toolByName } from "./tools";
 
 export interface ToolboxHooks {
@@ -34,7 +34,7 @@ export interface ToolboxHooks {
  * Whether a caller may use a tool right now. Set by the tool permissions (src/policy.ts); until
  * then everything is allowed. "ask" is answered by the gate itself (it asks the user and waits).
  */
-export type ToolGate = (tool: ToolDef, caller: Caller, args: Record<string, unknown>) => Promise<{ allow: true } | { allow: false; reason: string }>;
+export type ToolGate = (tool: ToolDef, caller: Caller, args: Record<string, unknown>, facts?: CallFacts) => Promise<{ allow: true; asked?: boolean } | { allow: false; reason: string }>;
 
 /** One finished tool call, as the action log (and a task's report) keeps it. */
 export interface ToolCallRecord {
@@ -54,11 +54,14 @@ export interface ToolCallRecord {
 export interface CallerClaim {
   id?: string;
   /**
-   * A secret the tools server made up when it started and sends with every call. The first server
-   * to use a name keeps it: another one naming itself the same gets a key of its own, so it can
-   * never reach the first one's browser, terminals or servers.
+   * A secret the session's tools server sends with every call, kept per session (proofs.ts) so a
+   * server started again for the same session sends the same one. The first proof shown for a name
+   * keeps it: a caller naming itself the same with another proof, or with none, gets a key of its
+   * own, so it can never reach that session's browser, terminals or servers.
    */
   proof?: string;
+  /** The tools server's process: once it has ended and the session is quiet, what it left running is ended. */
+  pid?: number;
   cwd?: string;
   client?: string;
   roots?: string[];
@@ -69,6 +72,22 @@ const FINISHED = new Set(["done", "failed", "cancelled", "interrupted"]);
 const PROOFS_PATH = join(HOME, "tool-callers.json");
 const PROOF_DAYS = 30;
 const MAX_PROOFS = 5000;
+/** A session whose tools server has ended is taken for gone after this long without a call. */
+const GONE_MS = 10 * 60_000;
+/** A session that has said nothing for this long is gone, whether its server still runs or not. */
+const SILENT_MS = 12 * 3_600_000;
+const SWEEP_MS = 5 * 60_000;
+
+/** Whether a process still runs. */
+const alive = (pid: number): boolean => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    // Not allowed to signal it means it is there.
+    return (err as NodeJS.ErrnoException).code === "EPERM";
+  }
+};
 
 export class Toolbox {
   readonly browser: BrowserService;
@@ -90,6 +109,15 @@ export class Toolbox {
   private waiters: Array<(taskId: string) => Wait[]> = [];
   private freezers: Array<(frozen: boolean, reason: string) => void> = [];
   private proofs: Map<string, { hash: string; at: number }> | undefined;
+  /** Sessions outside Switchyard: when each last called, and its servers (tools and coordination). */
+  private sessions = new Map<string, { at: number; pids: number[] }>();
+  private running = new Map<string, Set<AbortController>>();
+  private sweeper: ReturnType<typeof setInterval> | undefined;
+  /**
+   * Refuses a picture of the screen, or of a window by its title, where a window no agent may see is
+   * showing (a password manager). Set by the desktop area; until then nothing is refused.
+   */
+  screenGuard: (title?: string) => Promise<void> = async () => {};
   /** Set by the kill switch: nothing but looking is allowed until the user lets agents go on. */
   frozen: { since: number; reason: string } | undefined;
 
@@ -104,6 +132,7 @@ export class Toolbox {
       earlier(task);
       if (!FINISHED.has(task.status)) return;
       const key = `task-${task.id}`;
+      this.cancel(key, "the task ended");
       void this.serve.stopFor(key).then((stopped) => stopped && hooks.log(`stopped ${stopped} server${stopped === 1 ? "" : "s"} of task ${task.id}`)).catch(() => {});
       this.browser.closeSoon(key);
       for (const ender of this.taskEnders) {
@@ -119,6 +148,8 @@ export class Toolbox {
     } catch {
       // nothing to remove
     }
+    this.sweeper = setInterval(() => this.sweep(), SWEEP_MS);
+    (this.sweeper as { unref?: () => void }).unref?.();
     for (const area of AREAS) {
       try {
         area.init?.(this);
@@ -210,6 +241,9 @@ export class Toolbox {
       return { key: `task-${who.scope}`, label: task?.title ?? `Task ${who.scope}`, taskId: who.scope, cwd: task?.cwd, roots: [...new Set(roots)], client: task?.agent };
     }
     const id = this.bind(safeKey(String(claim.id ?? "").trim() || "shared"), claim.proof);
+    const pid = Number(claim.pid);
+    const known = this.sessions.get(`session-${id}`)?.pids ?? [];
+    this.sessions.set(`session-${id}`, { at: Date.now(), pids: Number.isInteger(pid) && pid > 0 && !known.includes(pid) ? [...known, pid].slice(-8) : known });
     const cwd = typeof claim.cwd === "string" && claim.cwd ? claim.cwd : undefined;
     const roots = [...new Set([...(Array.isArray(claim.roots) ? claim.roots.filter((root) => typeof root === "string") : []), ...(cwd ? [cwd] : [])])];
     const where = cwd ? cwd.split(/[\\/]/).filter(Boolean).at(-1) : undefined;
@@ -218,8 +252,9 @@ export class Toolbox {
 
   /**
    * The name a caller's key is made from. The first tools server to prove a name keeps it; another
-   * that names itself the same, with another proof or none, gets a name beside it. So a caller that
-   * read another session's name from a log or a file still cannot act on that session's things.
+   * that names itself the same with another proof gets a name beside it, and a caller with no proof
+   * never gets the name itself, proven by anyone yet or not. So a caller that read another session's
+   * name from a log or a file still cannot act on that session's things, nor take a name before it.
    */
   private bind(id: string, proof: unknown): string {
     if (!this.proofs) {
@@ -227,7 +262,7 @@ export class Toolbox {
       const fresh = Date.now() - PROOF_DAYS * 86_400_000;
       this.proofs = new Map(Object.entries(saved).filter(([, one]) => typeof one?.hash === "string" && Number(one.at) > fresh).map(([name, one]) => [name, { hash: one.hash!, at: Number(one.at) }]));
     }
-    if (typeof proof !== "string" || proof.length < 16) return this.proofs.has(id) ? `${id}-unproven` : id;
+    if (typeof proof !== "string" || proof.length < 16) return `${id}-unproven`;
     const hash = createHash("sha256").update(proof).digest("hex");
     const bound = this.proofs.get(id);
     if (bound && bound.hash !== hash) return `${id}-${hash.slice(0, 8)}`;
@@ -244,17 +279,80 @@ export class Toolbox {
     return id;
   }
 
-  /** Runs one tool for a caller. Mistakes the caller can fix come back as an answer marked as an error. */
-  async call(name: string, caller: Caller, args: Record<string, unknown>): Promise<ToolResult> {
+  /**
+   * Runs one tool for a caller. Mistakes the caller can fix come back as an answer marked as an error.
+   * `signal` is the request's: it fires when the tools server gives the call up. The call is also
+   * stopped when its task ends; a tool that waits stops waiting then (Caller.signal).
+   */
+  async call(name: string, caller: Caller, args: Record<string, unknown>, signal?: AbortSignal): Promise<ToolResult> {
     const tool = toolByName(name);
     if (!tool) return { text: `There is no tool "${name}".`, isError: true };
     args = args ?? {};
-    // Looking at a page or a window elsewhere still sends a request out or takes the focus: only what looks at this computer goes on.
+    // Looking at a page or a window elsewhere still sends a request out or takes the focus, and reading
+    // the screen goes on watching the user: only what looks at this computer's state goes on.
     if (this.frozen && !allowedWhileFrozen(tool, args)) {
       return { text: `The user stopped all agents (${this.frozen.reason}). Only tools that look at this computer are allowed until they let you go on; ask_user can ask them.`, isError: true };
     }
-    const gate = await this.gate(tool, caller, args).catch((err) => ({ allow: false as const, reason: `The tool permissions could not be read: ${(err as Error).message}` }));
-    if (!gate.allow) return { text: gate.reason, isError: true };
+    const stop = new AbortController();
+    const quit = () => stop.abort(new ToolError("Stopped: the call was given up."));
+    if (signal?.aborted) quit();
+    else signal?.addEventListener("abort", quit, { once: true });
+    const mine = this.running.get(caller.key) ?? new Set();
+    mine.add(stop);
+    this.running.set(caller.key, mine);
+    caller = { ...caller, signal: stop.signal };
+    try {
+      // What the call is about (the site, the program, the folder), for the question and a standing answer.
+      const facts = tool.facts ? await Promise.resolve(tool.facts(this, caller, args)).catch(() => undefined) : undefined;
+      const gate = await this.gate(tool, caller, args, facts).catch((err) => ({ allow: false as const, reason: `The tool permissions could not be read: ${(err as Error).message}` }));
+      if (!gate.allow) return { text: gate.reason, isError: true };
+      if (stop.signal.aborted) return { text: (stop.signal.reason as Error)?.message ?? "Stopped.", isError: true };
+      // The user was asked about exactly this call and allowed it: a tool that would ask about it again takes that answer.
+      if (gate.asked) caller = { ...caller, approved: true };
+      return await this.runTool(tool, name, caller, args);
+    } finally {
+      signal?.removeEventListener("abort", quit);
+      mine.delete(stop);
+      if (!mine.size && this.running.get(caller.key) === mine) this.running.delete(caller.key);
+      const seen = this.sessions.get(caller.key);
+      if (seen) seen.at = Date.now();
+    }
+  }
+
+  /** Stops every call a caller has under way. */
+  cancel(key: string, why: string): void {
+    for (const one of this.running.get(key) ?? []) one.abort(new ToolError(`Stopped: ${why}.`));
+  }
+
+  /**
+   * Sessions outside Switchyard have no end of their own: one whose tools server has ended and that
+   * has been quiet a while, or that has said nothing for half a day, is gone. What it left running
+   * (servers, terminals, its browser, its cursor) ends as a task's does, and so do its answers.
+   */
+  sweep(now = Date.now()): string[] {
+    const gone: string[] = [];
+    for (const [key, seen] of this.sessions) {
+      if (this.running.has(key)) continue;
+      const quiet = now - seen.at;
+      // Gone once every server it called from has ended (an agent restarts them), or after half a day of silence.
+      if (quiet < SILENT_MS && !(seen.pids.length && quiet >= GONE_MS && !seen.pids.some(alive))) continue;
+      this.sessions.delete(key);
+      gone.push(key);
+      void this.serve.stopFor(key).catch(() => {});
+      this.browser.closeSoon(key);
+      for (const ender of this.taskEnders) {
+        try {
+          ender(key, "");
+        } catch (err) {
+          this.hooks.log(`ending the tools of ${key}: ${(err as Error).message}`);
+        }
+      }
+    }
+    if (gone.length) this.hooks.log(`ended what ${gone.length === 1 ? "a session" : `${gone.length} sessions`} outside Switchyard left running: ${gone.join(", ")}`);
+    return gone;
+  }
+
+  private async runTool(tool: ToolDef, name: string, caller: Caller, args: Record<string, unknown>): Promise<ToolResult> {
     const startedAt = Date.now();
     let result: ToolResult;
     try {
@@ -288,7 +386,10 @@ export class Toolbox {
 
   port = (preferred?: number) => freePort(preferred);
   http = (caller: Caller, args: any) => httpRequest(caller, args, this.redact);
-  screen = (caller: Caller, args: any) => screenCapture(caller, args, (taskId, path, caption) => this.attach(taskId, path, caption, undefined));
+  screen = async (caller: Caller, args: any) => {
+    await this.screenGuard(typeof args?.window === "string" && args.window ? args.window : undefined);
+    return screenCapture(caller, args, (taskId, path, caption) => this.attach(taskId, path, caption, undefined));
+  };
   clip = (args: any) => clipboard(args);
   openFor = (caller: Caller, args: any) => openForUser(caller, args, this.hooks.showInEditor);
 
@@ -303,7 +404,7 @@ export class Toolbox {
     let ask = args.id ? this.asks.get(args.id) : undefined;
     if (args.id && (!ask || ask.owner !== caller.key)) throw new ToolError(`You have no question with the id ${args.id}.`);
     if (!ask) ask = this.asks.create(caller, { question: args.question ?? "", options: args.options, detail: args.detail, free_text: args.free_text });
-    const waited = await this.asks.wait(ask.id, Math.min(Math.max(args.wait_seconds ?? 50, 0), 840) * 1000);
+    const waited = await this.asks.wait(ask.id, Math.min(Math.max(args.wait_seconds ?? 50, 0), 840) * 1000, caller.signal);
     if (waited?.answer !== undefined) return { text: `The user answered: ${waited.answer}` };
     return { text: `No answer yet. The question is waiting for the user in the Switchyard app (id ${ask.id}). Carry on with what does not depend on it, or call ask_user with id "${ask.id}" to keep waiting.` };
   }
@@ -327,6 +428,7 @@ export class Toolbox {
   }
 
   shutdown(): void {
+    clearInterval(this.sweeper);
     this.serve.shutdown();
     this.browser.shutdown();
     for (const fn of this.stoppers) {

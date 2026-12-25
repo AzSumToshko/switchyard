@@ -8,9 +8,17 @@ import { isAbsolute, join, resolve } from "node:path";
 import { guardTree, type ProcessTree } from "../procguard";
 import type { Wait } from "../waits";
 import { ToolError, callerDir, slug, type Caller, type ToolResult } from "./outputs";
+import { agentPattern, type AgentPattern } from "./saferegex";
 
 const MAX_LINES = 2000;
 const MAX_PER_CALLER = 8;
+/** How long one that ended stays on its caller's list, to read its output back. */
+const KEEP_ENDED_MS = 3_600_000;
+
+/** Thrown into a wait whose call was given up: its tools server went away, or its task ended. */
+export function cancelled(caller: Pick<Caller, "signal">): void {
+  if (caller.signal?.aborted) throw new ToolError("Stopped: the call was cancelled.");
+}
 
 /** A port nothing is listening on right now, on this computer's own address. */
 export function freePort(preferred?: number): Promise<number> {
@@ -44,6 +52,8 @@ export interface Served {
   /** Stays up after the task that started it ends. */
   keep?: boolean;
   logPath: string;
+  /** When it exited or was stopped. */
+  endedAt?: number;
 }
 
 interface Entry extends Served {
@@ -83,13 +93,12 @@ export function folderFor(caller: Caller, given?: string): string {
   return cwd;
 }
 
-/** A regular expression as an agent wrote it, or its text as it is when it is not a valid one. */
-export function looseRegex(text: string, flags = "i"): RegExp {
-  try {
-    return new RegExp(text, flags);
-  } catch {
-    return new RegExp(text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), flags);
-  }
+/**
+ * A regular expression as an agent wrote it, or its text as it is when it is not a valid one. One
+ * that could search for ever is refused, and searches run with a time limit (saferegex.ts).
+ */
+export function looseRegex(text: string, flags = "i"): AgentPattern {
+  return agentPattern(text, flags, { loose: true });
 }
 
 /** The daemon's environment with a caller's own settings on top. */
@@ -163,14 +172,27 @@ export async function launch(options: { command: string; cwd: string; env: Recor
 }
 
 /** The kept lines after `since` that match, numbered from the first line ever printed, and no more than `count`. */
-export function pickLines(out: Launched, options: { since?: number; contains?: string; count?: number }): { n: number; text: string }[] {
+export function pickLines(out: Launched, options: { since?: number; count?: number }): { n: number; text: string }[] {
   let numbered = out.lines.map((text, index) => ({ n: out.dropped + index + 1, text }));
   if (options.since) numbered = numbered.filter((row) => row.n > options.since!);
-  if (options.contains) {
-    const rule = looseRegex(options.contains);
-    numbered = numbered.filter((row) => rule.test(row.text));
-  }
   return numbered.slice(-Math.min(Math.max(options.count ?? 40, 1), 400));
+}
+
+/** The same, only the lines that match `contains`: searched in a worker, newest first, as many as are wanted. */
+export async function pickMatching(out: Launched, options: { since?: number; contains: string; count?: number }): Promise<{ n: number; text: string }[]> {
+  const rule = looseRegex(options.contains);
+  const want = Math.min(Math.max(options.count ?? 40, 1), 400);
+  let rows = pickLines(out, { since: options.since, count: MAX_LINES });
+  const found: { n: number; text: string }[] = [];
+  // One search finds the newest line that matches; the next goes on before it.
+  while (rows.length && found.length < want) {
+    const hit = await rule.find(rows.map((row) => row.text).reverse());
+    if (!hit) break;
+    const at = rows.length - 1 - hit.index;
+    found.unshift(rows[at]!);
+    rows = rows.slice(0, at);
+  }
+  return found;
 }
 
 export class ServeService {
@@ -196,13 +218,14 @@ export class ServeService {
 
   async start(caller: Caller, args: { command: string; name?: string; cwd?: string; port?: number; env?: Record<string, string>; ready_path?: string; ready_log?: string; timeout_seconds?: number; keep?: boolean }): Promise<ToolResult> {
     if (!args.command?.trim()) throw new ToolError("Give the command that starts the server, for example \"bun run dev\".");
+    this.prune();
     const cwd = folderFor(caller, args.cwd);
     // A mistake in the pattern is told before anything starts, not after the server already runs.
-    let readyLog: RegExp | undefined;
+    let readyLog: AgentPattern | undefined;
     try {
-      readyLog = args.ready_log ? new RegExp(args.ready_log, "i") : undefined;
+      readyLog = args.ready_log ? agentPattern(args.ready_log, "i", { what: "ready_log" }) : undefined;
     } catch (err) {
-      throw new ToolError(`ready_log is not a regular expression: ${(err as Error).message}. Nothing was started.`);
+      throw new ToolError(`${(err as Error).message} Nothing was started.`);
     }
     const split = splitEnvPrefix(args.command);
     const name = slug(args.name ?? split.command.split(/\s+/).slice(0, 3).join(" "), 24);
@@ -229,6 +252,7 @@ export class ServeService {
       if (entry.state === "stopped") return;
       entry.state = "exited";
       entry.exitCode = code;
+      entry.endedAt = Date.now();
     });
 
     // Ready when it answers on its port (any answer, an error page included), or prints what the caller said to wait for.
@@ -236,10 +260,25 @@ export class ServeService {
     const path = args.ready_path ? (args.ready_path.startsWith("/") ? args.ready_path : `/${args.ready_path}`) : "/";
     const deadline = Date.now() + timeoutMs;
     let answered = false;
+    // Only lines that are new since the last look are searched again.
+    let looked = out.dropped;
     while (Date.now() < deadline && entry.state === "starting") {
-      if (readyLog ? out.lines.some((lineText) => readyLog.test(lineText)) : false) {
-        answered = true;
-        break;
+      if (caller.signal?.aborted) {
+        // Given up on: what was started for it goes too, unless it is meant to stay.
+        if (!args.keep) await this.end(entry);
+        cancelled(caller);
+      }
+      if (readyLog) {
+        const fresh = out.lines.slice(Math.max(0, looked - out.dropped));
+        looked = out.dropped + out.lines.length;
+        const hit = await readyLog.find(fresh).catch(async (err) => {
+          await this.end(entry);
+          throw err;
+        });
+        if (hit) {
+          answered = true;
+          break;
+        }
       }
       if (!readyLog) {
         // A server that chose its own port says so; that is where it is asked.
@@ -270,15 +309,23 @@ export class ServeService {
     return { text: `"${name}" was started (pid ${entry.pid}) but ${readyLog ? `has not printed /${args.ready_log}/` : `does not answer at ${entry.url}${path}`} after ${Math.round(timeoutMs / 1000)}s. It is still running; serve_logs shows what it says, serve_stop ends it.${moved}${printed && !printed.includes(`:${port}`) ? ` Its output names ${printed}: the command may ignore PORT; put {port} in the command where the port goes.` : ""}\n${tail ? `Output so far:\n${tail}` : "It has printed nothing yet."}` };
   }
 
-  logs(caller: Caller, args: { name?: string; lines?: number; contains?: string; since_line?: number }): ToolResult {
+  /** Without `contains` it answers at once; a search with it runs in a worker, so it is a promise then. */
+  logs(caller: Caller, args: { name?: string; lines?: number; contains?: undefined; since_line?: number }): ToolResult;
+  logs(caller: Caller, args: { name?: string; lines?: number; contains?: string; since_line?: number }): ToolResult | Promise<ToolResult>;
+  logs(caller: Caller, args: { name?: string; lines?: number; contains?: string; since_line?: number }): ToolResult | Promise<ToolResult> {
+    this.prune();
     const mine = this.mine(caller);
     if (!args.name && mine.length !== 1) {
       if (!mine.length) return { text: "You have started nothing with serve_start." };
       return { text: [`You have ${mine.length}:`, ...mine.map((entry) => `${entry.name}  ${this.status(entry)}  ${entry.url}  ${entry.command.slice(0, 80)}`), "serve_logs with a name shows one's output."].join("\n") };
     }
     const entry = this.find(caller, args.name);
+    if (args.contains) return pickMatching(entry.out, { since: args.since_line, contains: args.contains, count: args.lines }).then((shown) => this.logText(entry, args, shown));
+    return this.logText(entry, args, pickLines(entry.out, { since: args.since_line, count: args.lines }));
+  }
+
+  private logText(entry: Entry, args: { contains?: string; since_line?: number }, shown: { n: number; text: string }[]): ToolResult {
     const total = entry.out.lines.length + entry.out.dropped;
-    const shown = pickLines(entry.out, { since: args.since_line, contains: args.contains, count: args.lines });
     return { text: [`${entry.name}: ${this.status(entry)}, ${entry.url}, ${total} lines so far${shown.length ? ` (showing ${shown[0]!.n} to ${shown.at(-1)!.n}${args.contains ? `, matching /${args.contains}/` : ""})` : ""}. Whole log: ${entry.logPath}`, ...shown.map((row) => row.text.slice(0, 500)), shown.length ? `For only what comes next, pass since_line=${total}.` : args.contains || args.since_line ? "Nothing new matches." : "It has printed nothing."].join("\n") };
   }
 
@@ -305,6 +352,7 @@ export class ServeService {
   private async end(entry: Entry): Promise<void> {
     if (entry.state !== "running" && entry.state !== "starting") return;
     entry.state = "stopped";
+    entry.endedAt = Date.now();
     entry.tree.kill();
     await Promise.race([entry.ended, Bun.sleep(3000)]);
   }
@@ -329,7 +377,14 @@ export class ServeService {
     return true;
   }
 
+  /** Those that ended an hour ago or more are taken off the lists; their log files stay. */
+  private prune(): void {
+    const old = Date.now() - KEEP_ENDED_MS;
+    for (const [id, entry] of this.entries) if ((entry.state === "exited" || entry.state === "stopped") && (entry.endedAt ?? entry.startedAt) < old) this.entries.delete(id);
+  }
+
   list(): Served[] {
+    this.prune();
     return [...this.entries.values()].map(({ out: _out, tree: _tree, ended: _ended, readyAt: _readyAt, ...rest }) => rest);
   }
 

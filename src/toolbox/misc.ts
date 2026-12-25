@@ -4,6 +4,7 @@
 import { lookup } from "node:dns/promises";
 import { existsSync, statSync, writeFileSync } from "node:fs";
 import { isIP } from "node:net";
+import { networkInterfaces } from "node:os";
 import { dirname, extname, isAbsolute, join, resolve } from "node:path";
 import { guard, release } from "../procguard";
 import { captureScreen } from "../shots";
@@ -32,10 +33,25 @@ async function powershell(script: string, env: Record<string, string>, options: 
 
 // ---- where an agent's request may go ----
 
-/** The ports Switchyard itself listens on here (the daemon): an agent's request is never sent to them. */
-const ownPorts = new Set<number>();
-export function guardOwnPort(port: number): void {
-  if (port > 0) ownPorts.add(port);
+/**
+ * The ports Switchyard itself listens on here (the daemon, the phone's page): an agent's request is
+ * never sent to them. A port that can change with the settings is given as a function.
+ */
+const ownPorts: (number | (() => number))[] = [];
+export function guardOwnPort(port: number | (() => number)): void {
+  if (typeof port === "function" || port > 0) ownPorts.push(port);
+}
+const isOwnPort = (port: number) => ownPorts.some((one) => (typeof one === "function" ? one() : one) === port);
+
+/** This computer's own addresses on its networks (the LAN, Tailscale), which reach it as surely as 127.0.0.1. */
+export function ownAddresses(): Set<string> {
+  const found = new Set<string>();
+  try {
+    for (const list of Object.values(networkInterfaces())) for (const one of list ?? []) found.add(one.address.toLowerCase().replace(/%.*$/, ""));
+  } catch {
+    // none could be read: only the loopback names count
+  }
+  return found;
 }
 
 /** The most of a response's body that is read; the rest is left unread and said to be cut. */
@@ -63,10 +79,12 @@ export function addressKind(address: string): "loopback" | "link-local" | "unspe
 
 /**
  * Refuses an address an agent's request must not reach: link-local addresses (where a cloud
- * computer keeps its own credentials), Switchyard's own listener, and with `loopback: false` this
- * computer at all. A name is looked up first, so one that points at such an address is refused too.
+ * computer keeps its own credentials), Switchyard's own listeners, and with `loopback: false` this
+ * computer at all, by any of its addresses. A name is looked up first, so one that points at such an
+ * address is refused too. Answers the address that was checked: the request is sent there and
+ * nowhere else, so a name that points somewhere else a moment later (DNS rebinding) changes nothing.
  */
-export async function refuseNear(url: URL, options: { loopback?: boolean } = {}): Promise<void> {
+export async function refuseNear(url: URL, options: { loopback?: boolean } = {}): Promise<string | undefined> {
   const host = url.hostname.replace(/^\[|\]$/g, "").toLowerCase();
   const port = Number(url.port || (url.protocol === "https:" ? 443 : 80));
   let addresses: string[] = [];
@@ -79,13 +97,29 @@ export async function refuseNear(url: URL, options: { loopback?: boolean } = {})
       // A name that does not resolve reaches nothing; the request itself says so.
     }
   }
+  const own = ownAddresses();
   for (const address of addresses) {
     const kind = addressKind(address);
     if (kind === "link-local") throw new ToolError(`${url.host} is a link-local address (${address}). Requests there are refused: it is where a cloud computer keeps its own keys.`);
-    if (kind === "other") continue;
-    if (options.loopback === false) throw new ToolError(`${url.host} is this computer itself. A secret is not sent there: any program here could be the one listening.`);
-    if (ownPorts.has(port)) throw new ToolError(`${url.host} is Switchyard's own address. Agents use Switchyard through its tools, not with requests.`);
+    const here = kind !== "other" || own.has(address.toLowerCase().replace(/^::ffff:(?=\d+\.)/, ""));
+    if (!here) continue;
+    if (options.loopback === false) throw new ToolError(`${url.host} is this computer itself${kind === "other" ? ` (${address}, one of its own addresses)` : ""}. A secret is not sent there: any program here could be the one listening.`);
+    if (isOwnPort(port)) throw new ToolError(`${url.host} is Switchyard's own address. Agents use Switchyard through its tools, not with requests.`);
   }
+  // Every address of a name was checked; the request goes to the first, as the name's own lookup would.
+  return isIP(host) ? undefined : addresses[0];
+}
+
+/**
+ * The request as it is sent: to the address that was checked, with the name in the Host header and,
+ * for https, as the name the certificate must be for. Undefined when there is no address to pin to
+ * (the name did not resolve; the request then fails by itself).
+ */
+export function pinned(url: URL, address: string | undefined): { href: string; host: string; tls?: { serverName: string } } | undefined {
+  if (!address) return undefined;
+  const at = new URL(url.href);
+  at.hostname = address.includes(":") ? `[${address}]` : address;
+  return { href: at.href, host: url.host, ...(url.protocol === "https:" ? { tls: { serverName: url.hostname } } : {}) };
 }
 
 /** The body, read up to `MAX_RESPONSE_BYTES`. */
@@ -125,14 +159,17 @@ export async function httpRequest(caller: Caller, args: { url: string; method?: 
   let headers: Record<string, string> = { ...(args.json !== undefined ? { "content-type": "application/json" } : {}), ...args.headers };
   let body = args.json !== undefined ? JSON.stringify(args.json) : args.body;
   const started = Date.now();
-  const signal = AbortSignal.timeout(Math.min(Math.max(args.timeout_seconds ?? 30, 1), 300) * 1000);
+  const timeout = AbortSignal.timeout(Math.min(Math.max(args.timeout_seconds ?? 30, 1), 300) * 1000);
+  const signal = caller.signal ? AbortSignal.any([timeout, caller.signal]) : timeout;
   let response: Response;
   let redirected = false;
   // Redirects are followed here, one at a time, so every address on the way is checked like the first.
   for (let hop = 0; ; hop++) {
-    await refuseNear(url, options);
+    const to = pinned(url, await refuseNear(url, options));
     try {
-      response = await fetch(url, { method, headers, body: method === "GET" || method === "HEAD" ? undefined : body, redirect: "manual", signal });
+      // Sent to the checked address under its name; a Host header of the agent's own (a virtual host) stays.
+      const sent = to && !Object.keys(headers).some((name) => /^host$/i.test(name)) ? { ...headers, host: to.host } : headers;
+      response = await fetch(to?.href ?? url, { method, headers: sent, body: method === "GET" || method === "HEAD" ? undefined : body, redirect: "manual", signal, ...(to?.tls ? { tls: to.tls } : {}) } as RequestInit);
     } catch (err) {
       const message = String((err as Error).message ?? err);
       throw new ToolError(`${method} ${url.href} got no answer: ${/refused|ECONNREFUSED|Unable to connect/i.test(message) ? "nothing is listening there (is the server running? serve_start starts one)" : /timed? ?out|abort/i.test(message) ? "it timed out" : message}.`);
@@ -320,6 +357,9 @@ export async function openForUser(
 
 // ---- questions for the user ----
 
+/** The most a request to use a tool may show; a call that needs more is refused rather than shown in part. */
+export const MAX_PERMISSION_DETAIL = 16_000;
+
 export interface Ask {
   id: string;
   owner: string;
@@ -341,6 +381,12 @@ export interface Ask {
   kind?: "permission" | "handoff";
 }
 
+/** Questions kept per caller, answered ones included (an answer is read after it was given). */
+const KEEP_PER_CALLER = 20;
+/** Questions kept in all. Open ones are never dropped to make room: a new one is refused instead. */
+const KEEP_ALL = 300;
+const MAX_OPEN = 150;
+
 /** Questions agents have put to the user, and the answers. The app shows the open ones; the agent waits. */
 export class Asks {
   private list: Ask[] = [];
@@ -356,15 +402,33 @@ export class Asks {
     const question = String(args.question ?? "").trim().slice(0, 600);
     if (!question) throw new ToolError("Write the question.");
     const options = (args.options ?? []).map((option) => String(option).trim().slice(0, 80)).filter(Boolean).slice(0, 6);
-    if (this.open().filter((ask) => ask.owner === caller.key).length >= 3) throw new ToolError("You already have three questions waiting for the user. Wait for those answers first (ask_user with their id).");
-    const ask: Ask = { id: `q${Date.now().toString(36)}${(this.seq++).toString(36)}`, owner: caller.key, from: caller.label, taskId: caller.taskId, question, detail: args.detail?.trim().slice(0, 2000) || undefined, options, freeText: args.free_text ?? options.length === 0, at: Date.now(), ...(args.kind ? { kind: args.kind } : {}) };
-    this.list = [...this.list, ask].slice(-50);
+    const open = this.open();
+    if (open.filter((ask) => ask.owner === caller.key).length >= 3) throw new ToolError("You already have three questions waiting for the user. Wait for those answers first (ask_user with their id).");
+    if (open.length >= MAX_OPEN) throw new ToolError("Too many questions are waiting for the user. Wait for them to answer some first.");
+    // A request to use a tool shows the call in full: what is approved is what the user saw.
+    const detail = args.detail?.trim().slice(0, args.kind === "permission" ? MAX_PERMISSION_DETAIL : 2000) || undefined;
+    const ask: Ask = { id: `q${Date.now().toString(36)}${(this.seq++).toString(36)}`, owner: caller.key, from: caller.label, taskId: caller.taskId, question, detail, options, freeText: args.free_text ?? options.length === 0, at: Date.now(), ...(args.kind ? { kind: args.kind } : {}) };
+    this.list = this.trimmed([...this.list, ask], caller.key);
     try {
       this.onAsk(ask);
     } catch {
       // telling the user failed; the question is still shown in the app
     }
     return ask;
+  }
+
+  /**
+   * The list without the oldest answered (or day-old) questions beyond what is kept: per caller first,
+   * so callers with many keys cannot push out another's question, then in all.
+   */
+  private trimmed(list: Ask[], owner: string): Ask[] {
+    const done = (ask: Ask) => ask.answer !== undefined || Date.now() - ask.at >= 86_400_000;
+    const drop = new Set<Ask>();
+    const mine = list.filter((ask) => ask.owner === owner);
+    for (const ask of mine.filter(done).slice(0, Math.max(0, mine.length - KEEP_PER_CALLER))) drop.add(ask);
+    const left = list.filter((ask) => !drop.has(ask));
+    for (const ask of left.filter(done).slice(0, Math.max(0, left.length - KEEP_ALL))) drop.add(ask);
+    return drop.size ? list.filter((ask) => !drop.has(ask)) : list;
   }
 
   get(id: string): Ask | undefined {
@@ -385,17 +449,19 @@ export class Asks {
     return ask;
   }
 
-  /** Waits for the answer, up to `ms`. Returns the question either way; `answer` is set when there is one. */
-  wait(id: string, ms: number): Promise<Ask | undefined> {
+  /** Waits for the answer, up to `ms` or until `signal` fires. Returns the question either way; `answer` is set when there is one. */
+  wait(id: string, ms: number, signal?: AbortSignal): Promise<Ask | undefined> {
     const ask = this.get(id);
-    if (!ask || ask.answer !== undefined || ms <= 0) return Promise.resolve(ask);
+    if (!ask || ask.answer !== undefined || ms <= 0 || signal?.aborted) return Promise.resolve(ask);
     return new Promise((done) => {
       const wake = () => {
         clearTimeout(timer);
+        signal?.removeEventListener("abort", wake);
         this.waiters.get(id)?.delete(wake);
         done(ask);
       };
       const timer = setTimeout(wake, ms);
+      signal?.addEventListener("abort", wake, { once: true });
       const set = this.waiters.get(id) ?? new Set();
       set.add(wake);
       this.waiters.set(id, set);

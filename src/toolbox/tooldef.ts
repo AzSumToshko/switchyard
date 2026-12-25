@@ -43,9 +43,44 @@ export interface ToolDef {
    * while the kill switch is on, which lets through only what looks at this computer.
    */
   reachesOut?: boolean | ((args: Record<string, unknown>) => boolean);
+  /**
+   * It reads what is on the user's screen (a picture, a window's text). It only looks, but the kill
+   * switch stops it too: a stopped agent does not go on reading what the user does.
+   */
+  seesScreen?: boolean | ((args: Record<string, unknown>) => boolean);
+  /**
+   * What one call is about, worked out before the tool permissions decide on it: the place a standing
+   * answer can be given for, and whether this call works like a shell or reaches the user's own browser.
+   */
+  facts?(box: Toolbox, caller: Caller, args: Record<string, unknown>): CallFacts | undefined | Promise<CallFacts | undefined>;
   /** The longest a call may take, in seconds; calls that wait say so here. */
   maxSeconds?: number;
   run(box: Toolbox, caller: Caller, args: any): Promise<ToolResult> | ToolResult;
+}
+
+/**
+ * A place a standing answer can be given for, so the user is not asked about every click: a site, a
+ * program on the screen, a folder, or the program a command starts.
+ */
+export interface Scope {
+  kind: "site" | "app" | "folder" | "program";
+  /** The place itself: an origin, a program's name, a folder's full path, a program's name. */
+  value: string;
+  /** In the words of an answer: "on github.com", "in Notepad", "in C:\\work", "for npm commands". */
+  label: string;
+  /** Tools that share answers for the place: all that act on the user's screen, or in their own browser. */
+  family?: string;
+}
+
+/** What the tool permissions learn about one call before deciding on it (ToolDef.facts). */
+export interface CallFacts {
+  scope?: Scope;
+  /** This call works like a shell (keys typed into a console window): it follows the agent's command tool. */
+  shellLike?: boolean;
+  /** This call is asked about although the tool is not otherwise (it acts in the user's own browser). */
+  asks?: boolean;
+  /** A line for the question: what the call acts on, in words. */
+  about?: string;
 }
 
 /** A request from the desktop app to one part of the toolbox: `/tools/area/<name>/<rest>`. */
@@ -76,5 +111,19 @@ export interface ToolArea {
 export const riskOf = (tool: Pick<ToolDef, "risk" | "riskFor">, args?: Record<string, unknown>): Risk => (args && tool.riskFor ? tool.riskFor(args) : tool.risk ?? "act");
 
 /** Whether a call may run while the kill switch is on: it only looks, and only at this computer. */
-export const allowedWhileFrozen = (tool: Pick<ToolDef, "risk" | "riskFor" | "reachesOut">, args: Record<string, unknown> = {}): boolean =>
-  riskOf(tool, args) === "observe" && !(typeof tool.reachesOut === "function" ? tool.reachesOut(args) : tool.reachesOut);
+export const allowedWhileFrozen = (tool: Pick<ToolDef, "risk" | "riskFor" | "reachesOut" | "seesScreen">, args: Record<string, unknown> = {}): boolean =>
+  riskOf(tool, args) === "observe" && !(typeof tool.reachesOut === "function" ? tool.reachesOut(args) : tool.reachesOut) && !(typeof tool.seesScreen === "function" ? tool.seesScreen(args) : tool.seesScreen);
+
+/** How far each risk reaches: an answer for one covers calls of the same risk or a milder one, never a harsher. */
+const REACH: Record<Risk, number> = { observe: 0, act: 1, system: 2, outward: 2 };
+export const riskCovers = (granted: Risk, wanted: Risk): boolean => granted === wanted || REACH[wanted] < REACH[granted];
+
+/** Whether an answer given for one place holds for another: the same site, program or command, or a folder inside the folder. */
+export function scopeCovers(granted: Scope, wanted: Scope): boolean {
+  if (granted.kind !== wanted.kind || (granted.family ?? "") !== (wanted.family ?? "")) return false;
+  const a = granted.value.toLowerCase();
+  const b = wanted.value.toLowerCase();
+  if (granted.kind !== "folder") return a === b;
+  const base = a.replace(/[\\/]+$/, "");
+  return b === base || (b.startsWith(base) && /[\\/]/.test(b[base.length] ?? ""));
+}

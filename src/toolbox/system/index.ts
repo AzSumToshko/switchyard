@@ -7,6 +7,7 @@
 // switch leaves the looking ones working.
 import { z } from "zod";
 import type { Caller } from "../outputs";
+import { folderScope, placed, programScope } from "../scopes";
 import type { Toolbox } from "../service";
 import type { ToolArea, ToolDef } from "../tooldef";
 import { dockerUp, wslRead, wslRun } from "./containers";
@@ -220,7 +221,7 @@ const tools: ToolDef[] = [
     schema: {}, maxSeconds: 60, run: () => wslRead(),
   },
   {
-    name: "wsl_run", risk: "act", shellLike: true, asksFirst: true, group: "system", title: "Run a command in Linux (WSL)",
+    name: "wsl_run", risk: "act", shellLike: true, asksFirst: true, group: "system", title: "Run a command in Linux (WSL)", facts: (_box, _caller, args) => placed(programScope(args.command)),
     description: "Run a shell command in a Linux distribution (sh -lc) and get its code and output, without quoting for two shells. Windows drives are under /mnt/c. Also stops one distribution, or shuts all of WSL down (refused while Docker lives in it, unless force).",
     schema: {
       action: z.enum(["run", "stop", "shutdown"]).optional().describe("Default run."),
@@ -281,7 +282,7 @@ const tools: ToolDef[] = [
     maxSeconds: 60, run: (box, _caller, args) => recentFiles(of(box).shell, args),
   },
   {
-    name: "trash", risk: "system", group: "system", title: "Move files to the Recycle Bin",
+    name: "trash", risk: "system", group: "system", title: "Move files to the Recycle Bin", facts: (_box, caller, args) => placed(folderScope(caller, args.paths)),
     description: "Delete files or folders by moving them to the Recycle Bin. Use this instead of rm, del or Remove-Item for anything of the user's: it can be undone with trash_restore. Refuses drives, Windows' and programs' folders, the user's main folders, and anything too large for the bin.",
     schema: { paths: z.union([z.string(), z.array(z.string())]).describe("One path or several, relative to your working folder or absolute. No wildcards.") },
     maxSeconds: 300, run: (box, caller, args) => trash(of(box).shell, caller, args),
@@ -293,7 +294,7 @@ const tools: ToolDef[] = [
     maxSeconds: 60, run: (box, _caller, args) => trashList(of(box).shell, args),
   },
   {
-    name: "trash_restore", risk: "system", group: "system", title: "Put something back from the Recycle Bin",
+    name: "trash_restore", risk: "system", group: "system", title: "Put something back from the Recycle Bin", facts: (_box, caller, args) => placed(folderScope(caller, args.path)),
     description: "Put a file or folder from the Recycle Bin back where it was, by its id from trash_list or by its old path (the newest one deleted from there). Never overwrites: refused when something is at that place again.",
     schema: { id: z.string().optional(), path: z.string().optional().describe("Where it was.") },
     maxSeconds: 60, run: (box, caller, args) => trashRestore(of(box).shell, caller, args),

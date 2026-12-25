@@ -10,6 +10,8 @@ import { HOME } from "../src/config";
 import { McpHub, type McpPaths } from "../src/mcphub";
 import { COORDINATION, PolicyRules, builtinId } from "../src/policy";
 import { PolicyService, editsOnly } from "../src/policygate";
+import type { Caller } from "../src/toolbox/outputs";
+import { SecretsBroker } from "../src/toolbox/secrets/broker";
 import { Toolbox } from "../src/toolbox/service";
 import { desktopService } from "../src/toolbox/desktop/index";
 import { allowedWhileFrozen } from "../src/toolbox/tooldef";
@@ -269,7 +271,8 @@ describe("Switchyard's own tools", () => {
     await policy.gate("mcp:switchyard:delegate", me(toolbox), { task: "x" }, 10);
     expect(toolbox.asks.open()).toHaveLength(1);
     toolbox.asks.answer(toolbox.asks.open()[0]!.id, "Allow once");
-    expect(await policy.gate("mcp:switchyard:delegate", me(toolbox), { task: "x" }, 10)).toEqual({ allow: true });
+    // Allowed by the answer to this very question, which a tool that would ask again (a secret's) takes as its own.
+    expect(await policy.gate("mcp:switchyard:delegate", me(toolbox), { task: "x" }, 10)).toEqual({ allow: true, asked: true });
   });
 
   test("turning the tool on or off answers the question that waits", async () => {
@@ -322,7 +325,9 @@ describe("safe defaults", () => {
     expect(tool("http_request").risk).toBe("outward");
     for (const name of ["browser_open", "browser_check"]) expect(tool(name).risk).not.toBe("observe");
     expect(allowedWhileFrozen(tool("screen_capture"), { window: "Notepad" })).toBe(false);
-    expect(allowedWhileFrozen(tool("screen_capture"), {})).toBe(true);
+    // A picture of the whole screen only looks, but it watches the user: the kill switch stops it too.
+    expect(allowedWhileFrozen(tool("screen_capture"), {})).toBe(false);
+    for (const name of ["desktop_screenshot", "desktop_snapshot", "desktop_ocr", "desktop_wait"]) expect([name, allowedWhileFrozen(tool(name), {})]).toEqual([name, false]);
     expect(allowedWhileFrozen(tool("env"), { action: "get", name: "TOKEN", reveal: true })).toBe(false);
   });
 
@@ -343,7 +348,7 @@ describe("safe defaults", () => {
     expect((first as any).reason).toContain("has not answered yet");
     expect(toolbox.asks.open()[0]).toMatchObject({ kind: "permission" });
     toolbox.asks.answer(toolbox.asks.open()[0]!.id, "Allow once");
-    expect(await policy.gate("mcp:switchyard-tools:http_request", me(toolbox), { url: "https://example.com" }, 10)).toEqual({ allow: true });
+    expect(await policy.gate("mcp:switchyard-tools:http_request", me(toolbox), { url: "https://example.com" }, 10)).toEqual({ allow: true, asked: true });
   });
 
   test("the desktop asks on the user's screen, not on a desktop of the agent's own", async () => {
@@ -472,7 +477,7 @@ describe("the action log", () => {
     await toolbox.call("free_port", toolbox.caller({ scope: "t1" }), {});
     await set(policy, "mcp:switchyard-tools:serve_stop", "off");
     await toolbox.call("serve_stop", toolbox.caller({ scope: "t1" }), { id: "x" });
-    await toolbox.call("free_port", toolbox.caller("full", { id: "abc" }), {});
+    await toolbox.call("free_port", toolbox.caller("full", { id: "abc", proof: "p".repeat(48) }), {});
     const read = async (query: string) => ((await policy.route("GET", "/policy/actions", {}, new URLSearchParams(query))) as any).actions;
     expect((await read("task=t1")).map((action: any) => [action.kind, action.ok])).toEqual([["refused", false], ["call", true]]);
     expect(await read("caller=session-abc")).toHaveLength(1);
@@ -512,5 +517,159 @@ describe("the action log", () => {
   test("the names a tool goes by are one capability", () => {
     expect(builtinId("claude", "BashOutput")).toBe("builtin:claude:TaskOutput");
     expect(builtinId("codex", "exec_command")).toBe("builtin:codex:shell");
+  });
+});
+
+describe("standing answers and what a question shows", () => {
+  const me = (toolbox: Toolbox, id: string) => toolbox.caller("full", { id, proof: "s".repeat(48), cwd: "C:\\work\\shop", client: "claude-code" });
+  const ask = async (policy: PolicyService, toolbox: Toolbox, caller: Caller, name: string, args: Record<string, unknown>) => {
+    const facts = await toolByName(name)!.facts?.(toolbox, caller, args);
+    return policy.gate(`mcp:switchyard-tools:${name}`, caller, args, 10, facts);
+  };
+  const lastAsk = (toolbox: Toolbox) => toolbox.asks.open().at(-1)!;
+
+  test("a site can be allowed for the session: other addresses there go through, other sites are asked about", async () => {
+    const { policy, toolbox } = service();
+    const caller = me(toolbox, "sites");
+    expect(await ask(policy, toolbox, caller, "http_request", { url: "https://api.example.com/a" })).toMatchObject({ allow: false });
+    const question = lastAsk(toolbox);
+    expect(question.options).toEqual(["Allow once", "Allow on api.example.com for this session", "Allow for this session", "Deny"]);
+    toolbox.asks.answer(question.id, "Allow on api.example.com for this session");
+    expect(await ask(policy, toolbox, caller, "http_request", { url: "https://api.example.com/a" })).toEqual({ allow: true, asked: true });
+    expect(await ask(policy, toolbox, caller, "http_request", { url: "https://api.example.com/b?x=1", method: "POST" })).toEqual({ allow: true });
+    expect(await ask(policy, toolbox, caller, "http_request", { url: "http://api.example.com/" })).toMatchObject({ allow: false }); // another origin
+    expect(await ask(policy, toolbox, caller, "http_request", { url: "https://other.example.com/" })).toMatchObject({ allow: false });
+  });
+
+  test("an answer for the whole session holds up to the risk it was given for, never a harsher one", async () => {
+    const { policy, toolbox } = service();
+    await set(policy, "mcp:switchyard-tools:clipboard", "ask");
+    const caller = me(toolbox, "risks");
+    await ask(policy, toolbox, caller, "clipboard", { action: "write", text: "x" });
+    toolbox.asks.answer(lastAsk(toolbox).id, "Allow for this session");
+    expect(await ask(policy, toolbox, caller, "clipboard", { action: "write", text: "other" })).toMatchObject({ allow: true });
+    // Reading what the user copied reaches further than writing: asked about anew.
+    expect(await ask(policy, toolbox, caller, "clipboard", { action: "read" })).toMatchObject({ allow: false });
+    toolbox.asks.answer(lastAsk(toolbox).id, "Allow for this session");
+    expect(await ask(policy, toolbox, caller, "clipboard", { action: "read" })).toMatchObject({ allow: true });
+    expect(await ask(policy, toolbox, caller, "clipboard", { action: "write", text: "more" })).toMatchObject({ allow: true });
+  });
+
+  test("a folder holds for what is inside it; a command's program for its other commands, unless the line does more", async () => {
+    const { policy, toolbox } = service();
+    const caller = me(toolbox, "folders");
+    await ask(policy, toolbox, caller, "trash", { paths: ["src\\old\\a.ts"] });
+    expect(lastAsk(toolbox).options).toContain("Allow in old for this session");
+    toolbox.asks.answer(lastAsk(toolbox).id, "Allow in old for this session");
+    expect(await ask(policy, toolbox, caller, "trash", { paths: ["src\\old\\deeper\\b.ts", "C:\\work\\shop\\src\\old\\c.ts"] })).toEqual({ allow: true });
+    expect(await ask(policy, toolbox, caller, "trash", { paths: ["src\\older\\d.ts"] })).toMatchObject({ allow: false });
+    // The home folder or a drive is too much for one answer.
+    expect(toolByName("trash")!.facts!(toolbox, caller, { paths: ["C:\\a.txt"] })).toBeUndefined();
+
+    await ask(policy, toolbox, caller, "proc_start", { command: "npm test" });
+    expect(lastAsk(toolbox).options).toContain("Allow for npm commands for this session");
+    toolbox.asks.answer(lastAsk(toolbox).id, "Allow for npm commands for this session");
+    expect(await ask(policy, toolbox, caller, "proc_start", { command: "npm run build" })).toEqual({ allow: true });
+    expect(await ask(policy, toolbox, caller, "proc_start", { command: "npm test & del /q *" })).toMatchObject({ allow: false });
+    expect(lastAsk(toolbox).options).toEqual(["Allow once", "Allow for this session", "Deny"]);
+    for (const command of ["python x.py", "powershell -c x", "npm test | tee x", "FOO=$(id) npm test"]) expect([command, toolByName("proc_start")!.facts!(toolbox, caller, { command })]).toEqual([command, undefined]);
+  });
+
+  test("an answer for a program on the screen holds for every desktop tool there, and not elsewhere", async () => {
+    const { policy, toolbox } = service();
+    const caller = me(toolbox, "screen");
+    const form = { scope: { kind: "app" as const, value: "form", label: "in form", family: "desktop" } };
+    expect(await policy.gate("mcp:switchyard-tools:desktop_click", caller, { target: "Save" }, 10, form)).toMatchObject({ allow: false });
+    expect(lastAsk(toolbox).options).toContain("Allow in form for this session");
+    toolbox.asks.answer(lastAsk(toolbox).id, "Allow in form for this session");
+    expect(await policy.gate("mcp:switchyard-tools:desktop_type", caller, { text: "hi" }, 10, form)).toEqual({ allow: true });
+    expect(await policy.gate("mcp:switchyard-tools:desktop_type", caller, { text: "hi" }, 10, { scope: { ...form.scope, value: "excel", label: "in excel" } })).toMatchObject({ allow: false });
+    toolbox.shutdown();
+  });
+
+  test("keys typed into a console follow the agent's command tool", async () => {
+    const { policy, toolbox } = service();
+    await set(policy, "builtin:claude:Bash", "off");
+    const caller = me(toolbox, "console");
+    const verdict = await policy.gate("mcp:switchyard-tools:desktop_type", caller, { text: "del x" }, 10, { shellLike: true });
+    expect((verdict as any).reason).toContain('"Run commands" off');
+    expect(await policy.gate("mcp:switchyard-tools:desktop_type", caller, { text: "hi" }, 10, { shellLike: false })).toMatchObject({ allow: false });
+    expect((await policy.gate("mcp:switchyard-tools:desktop_type", caller, { text: "hi" }, 10, { shellLike: false }) as any).reason).not.toContain("Run commands");
+    toolbox.shutdown();
+  });
+
+  test("a task the user lets act unasked is not asked about what only asks by default; their own rules and the stop still hold", async () => {
+    const { policy, toolbox, tasks } = service();
+    tasks.set("free", { id: "free", title: "Free", agent: "claude", status: "running", cwd: repo(), log: [] });
+    tasks.set("careful", { id: "careful", title: "Careful", agent: "claude", permissions: "ask", status: "running", cwd: repo(), log: [] });
+    const free = toolbox.caller({ scope: "free" });
+    expect(await ask(policy, toolbox, free, "http_request", { url: "https://example.com" })).toEqual({ allow: true });
+    expect(await ask(policy, toolbox, toolbox.caller({ scope: "careful" }), "http_request", { url: "https://example.com" })).toMatchObject({ allow: false });
+    await set(policy, "mcp:switchyard-tools:http_request", "ask");
+    expect(await ask(policy, toolbox, free, "http_request", { url: "https://example.com/x" })).toMatchObject({ allow: false });
+    await set(policy, "mcp:switchyard-tools:http_request", "on");
+    await set(policy, "builtin:claude:Bash", "ask");
+    expect(await ask(policy, toolbox, free, "proc_start", { command: "npm test" })).toMatchObject({ allow: false });
+    await set(policy, "builtin:claude:Bash", "on");
+    policy.freeze("testing");
+    try {
+      expect(await ask(policy, toolbox, free, "http_request", { url: "https://example.com" })).toMatchObject({ allow: false });
+    } finally {
+      policy.unfreeze();
+    }
+  });
+
+  test("the question shows the whole call, typed text included; a call too long to show is refused, not cut", async () => {
+    const { policy, toolbox } = service();
+    const caller = me(toolbox, "shown");
+    const text = `${"echo harmless ".repeat(200)}; Remove-Item -Recurse C:\\work`;
+    await policy.gate("mcp:switchyard-tools:desktop_type", caller, { text, window: "PowerShell" }, 10, { about: "In the window \"PowerShell\"." });
+    const detail = lastAsk(toolbox).detail!;
+    expect(detail).toContain("Remove-Item -Recurse C:\\work");
+    expect(detail).toContain('In the window "PowerShell"');
+    expect(detail).not.toContain("characters)");
+    const huge = await policy.gate("mcp:switchyard-tools:desktop_type", caller, { text: "x".repeat(20_000) }, 10);
+    expect((huge as any).reason).toContain("too long to show the user in full");
+    // A password given as an argument stays hidden; the name of a stored secret is shown.
+    await policy.gate("mcp:switchyard-tools:secret_http", caller, { name: "github-token", request: { url: "https://api.github.com", headers: { Authorization: "Bearer abcdefghijklmnopqrstuvwxyz" } }, placement: "bearer" }, 10);
+    const secret = lastAsk(toolbox).detail!;
+    expect(secret).toContain('stored secret "github-token"');
+    expect(secret).not.toContain("abcdefghijklmnop");
+  });
+
+  test("acting in the user's own browser asks per site; reading what they shared and the agent's own browser do not", async () => {
+    const { policy, toolbox } = service();
+    const caller = me(toolbox, "attached");
+    const tab = (url: string) => ({ id: "t1", url });
+    let session: any = { mode: "user", tabs: [tab("https://mail.example.com/inbox")], active: tab("https://mail.example.com/inbox") };
+    (toolbox.browser as any).current = () => session;
+    expect(await ask(policy, toolbox, caller, "browser_snapshot", {})).toEqual({ allow: true });
+    expect(await ask(policy, toolbox, caller, "browser_click", { target: "Send" })).toMatchObject({ allow: false });
+    expect(lastAsk(toolbox).detail).toContain("In the user's own browser, signed in as them, on https://mail.example.com");
+    toolbox.asks.answer(lastAsk(toolbox).id, "Allow on mail.example.com for this session");
+    expect(await ask(policy, toolbox, caller, "browser_type", { target: "To", text: "a@b.c" })).toEqual({ allow: true });
+    // Opening another site there is asked about by that site.
+    expect(await ask(policy, toolbox, caller, "browser_open", { url: "https://bank.example.com/" })).toMatchObject({ allow: false });
+    session = { ...session, active: tab("https://bank.example.com/") };
+    expect(await ask(policy, toolbox, caller, "browser_click", { target: "Pay" })).toMatchObject({ allow: false });
+    // In its own browser an agent clicks without asking.
+    session = { mode: "own", tabs: [], active: tab("https://bank.example.com/") };
+    expect(await ask(policy, toolbox, caller, "browser_click", { target: "Pay" })).toEqual({ allow: true });
+  });
+
+  test("one question covers a secret: allowed by the tool's question, the secret's own rules do not ask again", async () => {
+    const { policy, toolbox } = service();
+    const kept = new Map<string, any>();
+    const broker = new SecretsBroker(toolbox, { read: (t) => kept.get(t), write: (t, c) => void kept.set(t, c), remove: (t) => kept.delete(t), targets: (p) => [...kept.keys()].filter((k) => k.startsWith(p)) }, { home: temp("secrets"), prefix: "t:", askMs: 20 });
+    broker.set({ name: "deploy-key", value: "deploy-value-123456", ask: true, hosts: ["api.example.com"] });
+    const caller = me(toolbox, "secret");
+    const use = { way: "http" as const, purpose: "deploy", url: new URL("https://api.example.com/x") };
+    // Asked by the tool's question and allowed: the broker takes that answer.
+    expect((await broker.authorize({ ...caller, approved: true }, "deploy-key", use)).name).toBe("deploy-key");
+    expect(toolbox.asks.open()).toHaveLength(0);
+    // Not asked about this call (a standing answer, or the tool on): the secret's own rule asks.
+    expect(await broker.authorize(caller, "deploy-key", use).then(() => "used", (err) => err.message)).toContain("has not yet said");
+    expect(toolbox.asks.open()).toHaveLength(1);
+    void policy;
   });
 });

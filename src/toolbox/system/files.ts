@@ -8,6 +8,7 @@ import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, extname, isAbsolute, join, resolve } from "node:path";
 import { ToolError, type Caller, type ToolResult } from "../outputs";
+import { wildcard } from "../saferegex";
 import { ago, bytes, clamp, count, limited, stamp, table } from "./format";
 import { cli, list, program, type Shell } from "./ps";
 
@@ -59,7 +60,8 @@ export function parseSince(text: string | undefined, now = Date.now()): number |
   return at;
 }
 
-export const globRule = (glob: string) => new RegExp(`^${glob.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*+/g, ".*").replace(/\?/g, ".")}$`, "i");
+/** A name with * and ?, matched without a regular expression: "*a*a*a*b" on a long name would take minutes as one. */
+export const globRule = (glob: string) => wildcard(glob);
 const isGlob = (text: string) => /[*?]/.test(text);
 
 /** Whether a file is what was asked for, content aside. Every engine's answers go through this, so they agree. */

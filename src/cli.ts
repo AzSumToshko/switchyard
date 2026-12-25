@@ -153,11 +153,14 @@ async function run(body: () => Promise<number | void>): Promise<void> {
 }
 
 /** Who uses a tool from this command line. An agent that runs the command counts as itself: what is off for it is off here too. */
-function caller(): { agent?: string; as: { id: string; client: string; cwd: string; roots: string[] } } {
+async function caller(): Promise<{ agent?: string; as: { id: string; proof: string; client: string; cwd: string; roots: string[] } }> {
   const env = process.env;
   const agent = flag("agent") ?? env.SWITCHYARD_AGENT ?? (env.CLAUDECODE || env.CLAUDE_CODE_SESSION_ID ? "claude" : env.CODEX_SESSION_ID || env.CODEX_THREAD_ID ? "codex" : env.CURSOR_AGENT || env.CURSOR_SESSION_ID ? "cursor" : undefined);
   const id = flag("as") ?? env.SWITCHYARD_SESSION ?? env.CLAUDE_CODE_SESSION_ID ?? env.CODEX_SESSION_ID ?? "command-line";
-  return { agent, as: { id, client: agent ?? "command line", cwd: process.cwd(), roots: [process.cwd()] } };
+  // With the session's proof (src/toolbox/proofs.ts), so the command line acting for a session is that session.
+  const { cleanSession, proofFor } = await import("./toolbox/proofs");
+  const name = cleanSession(id);
+  return { agent, as: { id: name, proof: proofFor(name), client: agent ?? "command line", cwd: process.cwd(), roots: [process.cwd()] } };
 }
 
 const out = (value: unknown, text: () => string) => console.log(json ? JSON.stringify(value, null, 2) : text());
@@ -235,7 +238,7 @@ switch (command) {
     if (sub === "call" || sub === "list") {
       await run(async () => {
         const client = await daemon();
-        const { agent, as } = caller();
+        const { agent, as } = await caller();
         if (sub === "list") {
           const [{ groups }, { values }] = await Promise.all([client.policyCatalog(), client.policyEffective(agent ?? "", process.cwd())]);
           out({ agent: agent ?? null, folder: process.cwd(), groups: groups.map((group) => ({ ...group, entries: group.entries.map((entry) => ({ ...entry, value: values[entry.id]?.value ?? null })) })) }, () =>
@@ -610,7 +613,7 @@ switch (command) {
         if (!title || !body.trim()) usage('switchyard memory add "<title>" --text "<note>" [--type <type>] [--tag <tag,tag>] [--summary "<text>"] [--global]  (without --text the note is read from standard input)');
         [tool, args] = ["memory_save", { title, body, type: filter.type, summary: flag("summary"), tags: filter.tag?.split(",").map((tag) => tag.trim()).filter(Boolean), scope: flags.has("global") ? "global" : undefined, force: flags.has("force") || undefined }];
       } else usage(line);
-      const result = await (await daemon()).tool(tool, args, caller().as);
+      const result = await (await daemon()).tool(tool, args, (await caller()).as);
       if (result.isError) fail(result.text);
       out({ text: result.text }, () => result.text);
     });

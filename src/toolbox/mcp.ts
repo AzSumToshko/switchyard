@@ -9,6 +9,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { connect } from "../client";
 import { prompt } from "../prompts";
+import { cleanSession, proofFor } from "./proofs";
 import { TOOLS } from "./tools";
 
 /**
@@ -19,7 +20,7 @@ import { TOOLS } from "./tools";
  */
 export function sessionName(env: Record<string, string | undefined> = process.env, fallback = `${process.pid}-${randomBytes(4).toString("hex")}`): string {
   const named = env.SWITCHYARD_SESSION || env.CLAUDE_CODE_SESSION_ID || env.CODEX_SESSION_ID || env.CURSOR_SESSION_ID;
-  return (named ? named : `mcp-${fallback}`).replace(/[^\w-]/g, "_").slice(0, 64);
+  return cleanSession(named ? named : `mcp-${fallback}`);
 }
 
 export async function runToolsMcp(only?: string): Promise<void> {
@@ -28,9 +29,6 @@ export async function runToolsMcp(only?: string): Promise<void> {
     instructions: prompt("server-tools"),
   });
   const session = sessionName();
-  // Proves to the daemon that calls under this session's name come from this server, which is the
-  // first to use the name; another program that learns the name does not learn this.
-  const proof = randomBytes(24).toString("hex");
   let roots: string[] | undefined;
   // The same session the coordination tools know it by (src/mcp.ts): Claude Code names it in the
   // environment, Codex with every call. Without either, this process is the session.
@@ -46,8 +44,12 @@ export async function runToolsMcp(only?: string): Promise<void> {
       }
     }
     const client = process.env.SWITCHYARD_AGENT || server.server.getClientVersion()?.name || "agent";
+    // Proves to the daemon that calls under this session's name come from its own servers: the proof
+    // is kept per session (proofs.ts), so a server started again for the same session is still it,
+    // and another program that learns the name does not learn this. The process number lets the
+    // daemon see when the session is gone and end what it left running.
     // The folder the agent works in: its first open folder, or where it started this server.
-    return { id, proof, client, cwd: roots[0] ?? process.cwd(), roots };
+    return { id, proof: proofFor(id), pid: process.pid, client, cwd: roots[0] ?? process.cwd(), roots };
   };
 
   for (const tool of TOOLS) {

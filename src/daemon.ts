@@ -1414,7 +1414,8 @@ function serve(): void {
           if (path.startsWith("/tools/")) {
             server.timeout(req, 0); // a tool may wait: for a page, a server coming up, or the user's answer
             const call = path.match(/^\/tools\/call\/([\w-]+)$/);
-            if (call && post) return json(await toolbox.call(call[1]!, toolbox.caller(who, body.caller), body.args ?? {}));
+            // The request's signal: a tools server that gives the call up (or ends) stops it here too.
+            if (call && post) return json(await toolbox.call(call[1]!, toolbox.caller(who, body.caller), body.args ?? {}, req.signal));
             if (path === "/tools/view" && !post) return json(toolbox.view());
             if (path === "/tools/playwright" && !post) return json(PLAYWRIGHT_MAP);
             if (path === "/tools/frame" && !post) {
@@ -1602,8 +1603,10 @@ function serve(): void {
     }
   }
 
-  // toolbox: an agent's http_request never reaches the daemon itself, whatever name it uses for it
+  // toolbox: an agent's http_request never reaches the daemon itself, whatever name it uses for it,
+  // nor the phone's page, which answers on this computer's Tailscale address
   guardOwnPort(Number(server.port));
+  guardOwnPort(() => (hub.getConfig().remote.enabled ? hub.getConfig().remote.port : 0));
   // Windows refuses to replace a file another process is replacing at that moment (EPERM): try
   // again briefly rather than fail, since a daemon that cannot say where it is serves nobody.
   const announce = () => {

@@ -12,20 +12,41 @@
 import type * as acp from "@agentclientprotocol/sdk";
 import { existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { ActionLog, safeArgs, safeOutcome, type Action } from "./actionlog";
+import { ActionLog, askArgs, safeArgs, safeOutcome, type Action } from "./actionlog";
 import { HOME, harnessOf, type Launch } from "./config";
 import type { Hub } from "./hub";
 import { McpHub, type WorkerPlace } from "./mcphub";
 import { BUILTINS, COORDINATION, HARNESSES, PolicyError, PolicyRules, builtin, builtinId, catalog, programName, type CapabilityGroup, type Harness, type PolicyValue } from "./policy";
 import { projectRoot } from "./roots";
 import { readJson, writeJson } from "./store";
-import { ToolError, safeKey, type Caller } from "./toolbox/outputs";
+import { ToolError, clientAgent, safeKey, type Caller } from "./toolbox/outputs";
 import type { CallerClaim, Toolbox } from "./toolbox/service";
-import { allowedWhileFrozen, riskOf, type Risk, type ToolDef } from "./toolbox/tooldef";
+import { MAX_PERMISSION_DETAIL } from "./toolbox/misc";
+import { allowedWhileFrozen, riskCovers, riskOf, scopeCovers, type CallFacts, type Risk, type Scope, type ToolDef } from "./toolbox/tooldef";
 import { TOOLS, toolByName } from "./toolbox/tools";
 import type { Task } from "./types";
 
-export type Verdict = { allow: true } | { allow: false; reason: string };
+/** `asked`: the user was asked about this very call, and allowed it. */
+export type Verdict = { allow: true; asked?: boolean } | { allow: false; reason: string };
+
+/**
+ * A standing answer: a capability allowed for a caller up to a risk, and with a place, only there.
+ * An answer for a family of tools (all that act on the user's screen) holds for each of them there.
+ */
+interface Grant {
+  capability: string;
+  risk: Risk;
+  scope?: Scope;
+}
+/** Standing answers kept per caller; the oldest go first. */
+const MAX_GRANTS = 200;
+
+/** One call of a tool, as the rules judge it: its arguments, who makes it, and what it is about. */
+interface Call {
+  args?: Record<string, unknown>;
+  caller?: Caller;
+  facts?: CallFacts;
+}
 
 /**
  * A capability's value and where it comes from: a rule of the user's, the server being off, the
@@ -83,11 +104,13 @@ export class PolicyService {
   readonly rules: PolicyRules;
   readonly mcp: McpHub;
   readonly actions: ActionLog;
-  /** Questions put to the user, by who asked about what with which arguments. */
-  private pending = new Map<string, { askId: string; caller: Caller; capability: string }>();
-  /** "Allow for this task": caller and capability. */
-  private grants = new Set<string>();
+  /** Questions put to the user, by who asked about what with which arguments, and the answers they offer. */
+  private pending = new Map<string, { askId: string; caller: Caller; capability: string; risk: Risk; scope?: Scope; scoped?: string }>();
+  /** Standing answers ("Allow for this task", "Allow on github.com for this session"), by caller. */
+  private grants = new Map<string, Grant[]>();
   private denied = new Map<string, number>();
+  /** Questions Switchyard answered itself (a rule changed, an answer covered them): not the user's word on that call. */
+  private auto = new Set<string>();
   private asking = false;
   private seen: Record<string, string[]> = {};
   private seenTimer?: ReturnType<typeof setTimeout>;
@@ -102,7 +125,7 @@ export class PolicyService {
     for (const server of saved.servers ?? []) for (const tool of server.tools ?? []) this.mcp.sawTool(server.client, server.name, tool);
 
     const { toolbox } = deps;
-    toolbox.gate = (tool, caller, args) => (tool.name === "ask_user" && this.decide(`mcp:switchyard-tools:${tool.name}`, caller).value === "ask" ? Promise.resolve({ allow: true }) : this.gate(`mcp:switchyard-tools:${tool.name}`, caller, args));
+    toolbox.gate = (tool, caller, args, facts) => (tool.name === "ask_user" && this.decide(`mcp:switchyard-tools:${tool.name}`, caller).value === "ask" ? Promise.resolve({ allow: true }) : this.gate(`mcp:switchyard-tools:${tool.name}`, caller, args, ASK_WAIT_MS, facts));
     const heard = toolbox.onCall;
     toolbox.onCall = (record) => {
       heard(record);
@@ -128,8 +151,7 @@ export class PolicyService {
   agentOf(caller: Pick<Caller, "client" | "taskId">): string {
     const task = caller.taskId ? this.deps.hub.get(caller.taskId) : undefined;
     if (task) return task.agent;
-    const client = String(caller.client ?? "").toLowerCase();
-    return ["claude", "codex", "cursor", "zed"].find((name) => client.includes(name)) ?? (client.replace(/[^\w.-]+/g, "-").slice(0, 40) || "unknown");
+    return clientAgent(caller.client);
   }
 
   /** The program that runs an agent: a custom model's is Claude Code or Codex. */
@@ -150,15 +172,17 @@ export class PolicyService {
    * caller), the default of a tool that has none set is judged for that call: reading mail only looks,
    * sending it reaches people, and the desktop tools ask on the user's screen but not on an agent's own.
    */
-  resolve(capability: string, agent: string, project?: string, call?: { args?: Record<string, unknown>; caller?: Caller }): Resolved {
-    const shell = this.shellRule(capability, agent, project);
+  resolve(capability: string, agent: string, project?: string, call?: Call): Resolved {
+    const shell = this.shellRule(capability, agent, project, call?.facts);
     // Off for running commands is off for every tool that runs them as freely; ask is at least ask.
     if (shell === "off") return { value: "off", by: "shell", reason: `The user turned "Run commands" off for you in Switchyard's tool permissions, and "${this.title(capability)}" runs commands too. Do the work without it, or tell them what you need it for.` };
     const own = this.ownRule(capability, agent, project, call);
-    return shell === "ask" && own.value === "on" ? { value: "ask", by: "shell", reason: "" } : own;
+    // Asked because the user asks about the agent's own commands: that is their setting, whatever the tool's own default.
+    if (shell === "ask" && (own.value === "on" || (own.value === "ask" && own.by !== "rule"))) return { value: "ask", by: "shell", reason: "" };
+    return own;
   }
 
-  private ownRule(capability: string, agent: string, project?: string, call?: { args?: Record<string, unknown>; caller?: Caller }): Resolved {
+  private ownRule(capability: string, agent: string, project?: string, call?: Call): Resolved {
     const server = serverOf(capability);
     if (server && !OWN.has(server) && this.mcp.chosenOff(server, agent, project)) {
       return { value: "off", by: "server", reason: `The user turned the MCP server "${server}" off for you in Switchyard. Do the work without it, or ask them to turn it on.` };
@@ -179,10 +203,12 @@ export class PolicyService {
    * and so do those that run programs like a shell or work on the user's own browser or screen.
    * Everything else (an agent's built-in tools, other MCP servers) is on, as their programs ask by themselves.
    */
-  private byDefault(capability: string, call?: { args?: Record<string, unknown>; caller?: Caller }): PolicyValue {
+  private byDefault(capability: string, call?: Call): PolicyValue {
     const [kind, owner, ...rest] = capability.split(":");
     const tool = kind === "mcp" && owner === "switchyard-tools" ? toolByName(rest.join(":")) : undefined;
     if (!tool) return "on";
+    // What the call turned out to be about: the user's own browser, say.
+    if (call?.facts?.asks) return "ask";
     const risk = riskOf(tool, call?.args);
     if (risk === "system" || risk === "outward") return "ask";
     const first = tool.asksFirst;
@@ -191,18 +217,35 @@ export class PolicyService {
     return first ? "ask" : "on";
   }
 
-  /** For a tool that runs programs like a shell: "off" or "ask" when that is what the user set for the agent's own command tool. */
-  private shellRule(capability: string, agent: string, project?: string): "off" | "ask" | undefined {
+  /**
+   * For a tool that runs programs like a shell, or a call that does (keys typed into a console
+   * window): "off" or "ask" when that is what the user set for the agent's own command tool.
+   */
+  private shellRule(capability: string, agent: string, project?: string, facts?: CallFacts): "off" | "ask" | undefined {
     const [kind, owner, ...rest] = capability.split(":");
-    if (kind !== "mcp" || owner !== "switchyard-tools" || !toolByName(rest.join(":"))?.shellLike) return undefined;
+    if (kind !== "mcp" || owner !== "switchyard-tools" || !(toolByName(rest.join(":"))?.shellLike || facts?.shellLike)) return undefined;
     const name = SHELLS[this.harnessOf(agent) as Harness];
     if (!name) return undefined;
     const value = this.rules.value(builtinId(this.harnessOf(agent), name), agent, project);
     return value === "on" ? undefined : value;
   }
 
-  private decide(capability: string, caller: Caller, args?: Record<string, unknown>) {
-    return this.resolve(capability, this.agentOf(caller), this.projectOf(caller), { args, caller });
+  /**
+   * The value for one call. A task the user lets act unasked (its permissions are "allow") is not
+   * asked about the tools that ask only by default: the user said it may go ahead. What the user set
+   * themselves (a rule, the agent's command tool) still holds, and so does the kill switch.
+   */
+  private decide(capability: string, caller: Caller, args?: Record<string, unknown>, facts?: CallFacts): Resolved {
+    const resolved = this.resolve(capability, this.agentOf(caller), this.projectOf(caller), { args, caller, facts });
+    if (resolved.value === "ask" && resolved.by === "default" && this.unasked(caller)) return { value: "on", reason: "" };
+    return resolved;
+  }
+
+  /** Whether the caller is a task whose requests are approved without asking (Hub.allowsUnasked). */
+  private unasked(caller: Pick<Caller, "taskId">): boolean {
+    const task = caller.taskId ? this.deps.hub.get(caller.taskId) : undefined;
+    if (!task) return false;
+    return (task.permissions ?? this.deps.hub.getConfig().agents[task.agent]?.permissions) === "allow";
   }
 
   private label(agent: string): string {
@@ -236,30 +279,75 @@ export class PolicyService {
 
   private forCaller = (caller: Caller) => (caller.taskId ? "Allow for this task" : "Allow for this session");
 
-  /** Where a question stands: made now if it was not yet, and used up once its answer has been read. */
-  private settle(caller: Caller, capability: string, args: unknown): { state: "allowed" | "denied" | "waiting"; askId?: string; error?: string } {
-    const grant = `${caller.key}|${capability}`;
-    if (this.grants.has(grant)) return { state: "allowed" };
-    const key = `${grant}|${Bun.hash(JSON.stringify(args ?? {}))}`;
-    if (Date.now() - (this.denied.get(key) ?? 0) < DENIED_MS) return { state: "denied" };
+  /** Whether a standing answer covers a call: the same capability (or family) and place, and no harsher risk. */
+  private granted(key: string, capability: string, risk: Risk, scope?: Scope): boolean {
+    return (this.grants.get(key) ?? []).some((grant) => {
+      if (!riskCovers(grant.risk, risk)) return false;
+      if (!grant.scope) return grant.capability === capability;
+      if (!scope || !scopeCovers(grant.scope, scope)) return false;
+      return grant.capability === capability || Boolean(grant.scope.family);
+    });
+  }
+
+  private grant(key: string, grant: Grant): void {
+    const list = (this.grants.get(key) ?? []).filter((one) => !(one.capability === grant.capability && one.risk === grant.risk && JSON.stringify(one.scope) === JSON.stringify(grant.scope)));
+    this.grants.set(key, [...list, grant].slice(-MAX_GRANTS));
+  }
+
+  /**
+   * Takes on the standing answers a caller was given while it was doing something else: an answer
+   * that came after its call gave up waiting holds for its next call, whatever that one is. The
+   * question itself stays until the call it was about comes again, which is then allowed once.
+   */
+  private absorb(key: string): void {
+    const mine = [...this.pending.values()].filter((open) => open.caller.key === key);
+    for (const open of mine) {
+      const answer = this.deps.toolbox.asks.get(open.askId)?.answer;
+      if (answer === undefined || answer === DENY || answer === ALLOW_ONCE) continue;
+      if (answer === open.scoped && open.scope) this.grant(key, { capability: open.capability, risk: open.risk, scope: open.scope });
+      else this.grant(key, { capability: open.capability, risk: open.risk });
+    }
+    // A question the answers now cover needs no answer of its own: the call it waits for goes ahead.
+    for (const open of mine) if (this.deps.toolbox.asks.get(open.askId)?.answer === undefined && this.granted(key, open.capability, open.risk, open.scope)) this.closeAsk(open.askId, ALLOW_ONCE);
+  }
+
+  /**
+   * Where a question stands: made now if it was not yet, and used up once its answer has been read.
+   * Besides once and for the whole task (up to the call's risk), it offers the call's place when it
+   * has one: a site, a program on the screen, a folder, the program a command starts.
+   */
+  private settle(caller: Caller, capability: string, args: unknown, facts?: CallFacts): { state: "allowed" | "denied" | "waiting"; askId?: string; error?: string; asked?: boolean } {
+    const risk = this.risk(capability, args && typeof args === "object" ? (args as Record<string, unknown>) : undefined);
+    const key = `${caller.key}|${capability}|${Bun.hash(JSON.stringify(args ?? {}))}`;
     const open = this.pending.get(key);
     const ask = open ? this.deps.toolbox.asks.get(open.askId) : undefined;
-    if (ask?.answer !== undefined) {
+    if (!open || ask?.answer === undefined) {
+      this.absorb(caller.key);
+      if (this.granted(caller.key, capability, risk, facts?.scope)) return { state: "allowed" };
+      if (Date.now() - (this.denied.get(key) ?? 0) < DENIED_MS) return { state: "denied" };
+    }
+    if (open && ask?.answer !== undefined) {
       this.pending.delete(key);
       const allowed = ask.answer !== DENY;
-      if (allowed && ask.answer !== ALLOW_ONCE) this.grants.add(grant);
+      if (allowed && ask.answer === open.scoped && open.scope) this.grant(caller.key, { capability, risk: open.risk, scope: open.scope });
+      else if (allowed && ask.answer !== ALLOW_ONCE) this.grant(caller.key, { capability, risk: open.risk });
       if (!allowed) {
         if (this.denied.size > 500) this.denied.clear();
         this.denied.set(key, Date.now());
       }
-      this.actions.add({ kind: "permission", tool: capability, risk: this.risk(capability), caller: caller.key, who: caller.label, taskId: caller.taskId, args: safeArgs(capability.split(":").at(-1)!, args, this.hide), ok: allowed, outcome: `You answered: ${ask.answer}` });
-      return { state: allowed ? "allowed" : "denied" };
+      this.actions.add({ kind: "permission", tool: capability, risk, caller: caller.key, who: caller.label, taskId: caller.taskId, args: safeArgs(capability.split(":").at(-1)!, args, this.hide), ok: allowed, outcome: `You answered: ${ask.answer}` });
+      return { state: allowed ? "allowed" : "denied", asked: allowed && !this.auto.has(ask.id) };
     }
     if (ask) return { state: "waiting", askId: ask.id };
+    // The user is shown the whole call. One too long to show is not asked about: it would be allowed unseen.
+    const detail = this.detail(capability, args, facts);
+    if (detail.length > MAX_PERMISSION_DETAIL) return { state: "denied", error: `This call is too long to show the user in full (${detail.length} characters), and they are not asked to allow what they cannot read. Split it into smaller calls.` };
+    const whole = this.forCaller(caller);
+    const scoped = facts?.scope ? `Allow ${facts.scope.label} for this ${caller.taskId ? "task" : "session"}`.slice(0, 80) : undefined;
     try {
       this.asking = true;
-      const made = this.deps.toolbox.asks.create(caller, { question: `May ${caller.label} use "${this.title(capability)}"?`, options: [ALLOW_ONCE, this.forCaller(caller), DENY], detail: describe(safeArgs(capability.split(":").at(-1)!, args, this.hide)), free_text: false, kind: "permission" });
-      this.pending.set(key, { askId: made.id, caller, capability });
+      const made = this.deps.toolbox.asks.create(caller, { question: `May ${caller.label} use "${this.title(capability)}"?`, options: [ALLOW_ONCE, ...(scoped ? [scoped] : []), whole, DENY], detail: detail || undefined, free_text: false, kind: "permission" });
+      this.pending.set(key, { askId: made.id, caller, capability, risk, scope: facts?.scope, scoped });
       return { state: "waiting", askId: made.id };
     } catch (err) {
       if (err instanceof ToolError) return { state: "denied", error: `The user has to allow "${this.title(capability)}" first, and three questions of yours already wait for them. Wait for those answers.` };
@@ -271,6 +359,20 @@ export class PolicyService {
 
   private isPending(askId: string): boolean {
     return [...this.pending.values()].some((one) => one.askId === askId);
+  }
+
+  /** The question's text under the title: what the call acts on, what a standing answer would cover, and every argument in full. */
+  private detail(capability: string, args: unknown, facts?: CallFacts): string {
+    const name = capability.split(":").at(-1)!;
+    const shown = (askArgs(args, this.hide) ?? {}) as Record<string, unknown>;
+    // The secrets the call uses, by name: one answer here is the answer for them as well (Caller.approved).
+    const secrets = [shown.secret, /^secret_/.test(name) ? shown.name : undefined, ...(shown.secret_env && typeof shown.secret_env === "object" ? Object.values(shown.secret_env) : [])].filter((one): one is string => typeof one === "string" && one !== "");
+    const lines = [
+      facts?.about ?? "",
+      secrets.length ? `It uses the stored secret${secrets.length === 1 ? "" : "s"} ${secrets.map((one) => `"${one}"`).join(", ")}. This answer covers that use too; the agent does not see the value.` : "",
+      describe(shown) ?? "",
+    ];
+    return lines.filter(Boolean).join("\n");
   }
 
   /** Whether the question just being made is one of these, so the daemon can tell the phone in the right way. */
@@ -294,30 +396,30 @@ export class PolicyService {
   }
 
   /** Decides about one call of one of Switchyard's own tools; for "ask" it waits for the user a while. */
-  async gate(capability: string, caller: Caller, args: Record<string, unknown>, waitMs = ASK_WAIT_MS): Promise<Verdict> {
+  async gate(capability: string, caller: Caller, args: Record<string, unknown>, waitMs = ASK_WAIT_MS, facts?: CallFacts): Promise<Verdict> {
     const refuse = (reason: string): Verdict => {
       this.actions.add({ kind: "refused", tool: capability, risk: this.risk(capability), caller: caller.key, who: caller.label, taskId: caller.taskId, args: safeArgs(capability.split(":").at(-1)!, args, this.hide), ok: false, outcome: reason });
       return { allow: false, reason };
     };
     const stopped = this.stopped(capability, args);
     if (stopped) return refuse(stopped);
-    const now = this.decide(capability, caller, args);
+    const now = this.decide(capability, caller, args, facts);
     if (now.value === "off") return refuse(now.reason);
     if (now.value === "on") return { allow: true };
-    let state = this.settle(caller, capability, args);
+    let state = this.settle(caller, capability, args, facts);
     if (state.state === "waiting") {
-      await this.deps.toolbox.asks.wait(state.askId!, waitMs);
+      await this.deps.toolbox.asks.wait(state.askId!, waitMs, caller.signal);
       const answer = this.deps.toolbox.asks.get(state.askId!)?.answer;
       // The same call made twice at once waits for one question, and a caller that ended has none left:
       // what counts is the answer to the question this call waited for, never a new question.
-      if (answer !== undefined) state = this.isPending(state.askId!) ? this.settle(caller, capability, args) : { state: answer === DENY ? "denied" : "allowed" };
+      if (answer !== undefined) state = this.isPending(state.askId!) ? this.settle(caller, capability, args, facts) : { state: answer === DENY ? "denied" : "allowed", asked: answer !== DENY && !this.auto.has(state.askId!) };
     }
     if (state.state === "waiting") return { allow: false, reason: `The user is asked before "${this.title(capability)}" is used, and has not answered yet. Nothing was done. Call it again with the same arguments to keep waiting, or carry on with something else first.` };
     if (state.state === "denied") return state.error ? refuse(state.error) : { allow: false, reason: `The user did not allow "${this.title(capability)}" this time. Do the work without it, or tell them why you need it.` };
     // Much can happen while a question waits: everything stopped, or the tool turned off after all.
-    const after = this.decide(capability, caller, args);
+    const after = this.decide(capability, caller, args, facts);
     const late = this.stopped(capability, args) ?? (after.value === "off" ? after.reason : undefined);
-    return late ? refuse(late) : { allow: true };
+    return late ? refuse(late) : { allow: true, ...(state.asked ? { asked: true } : {}) };
   }
 
   /** The same for a tool of the "switchyard" MCP server, which asks before each call. */
@@ -354,7 +456,7 @@ export class PolicyService {
 
   /** A caller is gone: what it was allowed ends with it, and its open questions need no answer any more. */
   private forget(key: string): void {
-    for (const grant of this.grants) if (grant.startsWith(`${key}|`)) this.grants.delete(grant);
+    this.grants.delete(key);
     for (const [id, one] of this.pending) {
       if (one.caller.key !== key) continue;
       this.pending.delete(id);
@@ -363,8 +465,11 @@ export class PolicyService {
   }
 
   private closeAsk(askId: string, answer: string): void {
+    if (this.deps.toolbox.asks.get(askId)?.answer !== undefined) return;
+    if (this.auto.size > 500) this.auto.clear();
+    this.auto.add(askId);
     try {
-      if (this.deps.toolbox.asks.get(askId)?.answer === undefined) this.deps.toolbox.asks.answer(askId, answer);
+      this.deps.toolbox.asks.answer(askId, answer);
     } catch {
       // answered in the meantime
     }
@@ -449,14 +554,14 @@ export class PolicyService {
     const { value } = this.resolve(capability, task.agent, taskProject(task));
     const server = serverOf(capability);
     // Switchyard's own tools put the question themselves, when they are called.
-    if (value === "ask" && ((server && OWN.has(server)) || this.grants.has(`task-${task.id}|${capability}`))) return { value: "on", capability, reason: "" };
+    if (value === "ask" && ((server && OWN.has(server)) || this.granted(`task-${task.id}`, capability, this.risk(capability)))) return { value: "on", capability, reason: "" };
     return { value, capability, reason: value === "off" ? "turned off in the tool permissions" : "" };
   }
 
   /** The answer to a worker's permission request, for the log; "allow always" holds for the task's rules as well. */
   decided(task: Task, title: string, capability: string | undefined, outcome: string, kind?: string): void {
     const allowed = kind ? kind.startsWith("allow") : false;
-    if (kind === "allow_always" && capability) this.grants.add(`task-${task.id}|${capability}`);
+    if (kind === "allow_always" && capability) this.grant(`task-${task.id}`, { capability, risk: this.risk(capability) });
     this.actions.add({ kind: "permission", tool: capability ?? "unknown", risk: capability ? this.risk(capability) : undefined, caller: `task-${task.id}`, who: task.title, taskId: task.id, args: { title: safeOutcome("permission", title, this.hide) }, ok: allowed, outcome });
   }
 
@@ -527,7 +632,7 @@ export class PolicyService {
     if (now.value === "on") return undefined;
     const server = serverOf(capability);
     // Switchyard's own tools put the question themselves; what was allowed for the whole task is not asked again.
-    if ((server && OWN.has(server)) || this.grants.has(`${caller.key}|${capability}`)) return undefined;
+    if ((server && OWN.has(server)) || this.granted(caller.key, capability, this.risk(capability, args && typeof args === "object" ? args : undefined))) return undefined;
     const question = `You asked Switchyard to check with you before "${this.title(capability)}" is used.`;
     if (program === "claude") return { hookSpecificOutput: { hookEventName: event, permissionDecision: "ask", permissionDecisionReason: question } };
     if (shell || mcpCall) return { permission: "ask", user_message: question, agent_message: question };
@@ -756,10 +861,10 @@ export function editsOnly(program: Harness, event: string, input: any): any {
   return /^(?:Edit|Write|MultiEdit|NotebookEdit|StrReplace|EditNotebook|Delete)$/.test(String(input?.tool_name ?? "")) ? input : { ...input, tool_input: {}, file_path: undefined };
 }
 
-/** Arguments in a few lines, for the question the user is asked. */
+/** Arguments one to a line, in full, for the question the user is asked: nothing is cut, as what is allowed is what was shown. */
 function describe(args: unknown): string | undefined {
   const entries = args && typeof args === "object" ? Object.entries(args) : [];
-  return entries.slice(0, 8).map(([key, value]) => `${key}: ${typeof value === "string" ? value : JSON.stringify(value)}`).join("\n").slice(0, 1200) || undefined;
+  return entries.filter(([, value]) => value !== undefined).map(([key, value]) => `${key}: ${typeof value === "string" ? value : JSON.stringify(value)}`).join("\n") || undefined;
 }
 
 /** Claude Code's session settings with tools taken away and tools to ask about added to what is there. */

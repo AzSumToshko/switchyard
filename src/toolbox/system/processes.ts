@@ -5,6 +5,7 @@
 // exactly what ended.
 import { listProcesses, processStartTime, filetimeToMs } from "../../procs";
 import { ToolError, type Caller, type ToolResult } from "../outputs";
+import { wildcard } from "../saferegex";
 import type { Toolbox } from "../service";
 import { ago, bytes, clamp, count, cut, duration, limited, table } from "./format";
 import { cli, list, type Shell } from "./ps";
@@ -259,7 +260,7 @@ const has = (text: string | null | undefined, part: string) => (text ?? "").toLo
 export function matchProcs(all: Proc[], args: FindArgs, portPids?: Set<number>): Proc[] {
   return all.filter((proc) => proc.pid !== 0
     && (args.pid === undefined || proc.pid === args.pid)
-    && (args.name === undefined || (/[*?]/.test(args.name) ? new RegExp(`^${args.name.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*").replace(/\?/g, ".")}$`, "i").test(proc.name) : has(proc.name, args.name)))
+    && (args.name === undefined || (/[*?]/.test(args.name) ? wildcard(args.name).test(proc.name) : has(proc.name, args.name)))
     && (args.title === undefined || has(proc.title, args.title))
     && (args.command === undefined || has(proc.command, args.command))
     && (portPids === undefined || portPids.has(proc.pid)));

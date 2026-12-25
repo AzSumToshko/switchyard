@@ -7,6 +7,7 @@ import { basename, dirname, extname, isAbsolute, join, resolve as resolvePath } 
 import { ToolError, outputPath, saveCopy, type Caller, type ToolResult } from "../outputs";
 import { Lock, userIn, type Occupied } from "./inuse";
 import { chords as readChords, isClose } from "./keys";
+import { isSwitchyard, privateWindow } from "./sensitive";
 import { BackendError, type AppEntry, type BorrowStep, type Box, type DesktopBackend, type Doing, type Manage, type Point, type Screen, type WindowInfo } from "./protocol";
 import { can, centre, compact, diff, find, has, isControl, line, marks, norm, parseTarget, pressable, quote, resolve, scroller, under, write, type Item } from "./tree";
 
@@ -99,8 +100,10 @@ const sleep = (ms: number, signal: AbortSignal) =>
 /** One window as a line of desktop_windows. */
 export function windowLine(window: WindowInfo): string {
   const [x, y, w, h] = window.bounds;
-  const notes = [window.foreground ? "in front" : "", window.maximized ? "maximized" : "", window.disabled ? "waits for its own dialog" : "", window.hung ? "not responding" : "", window.elevated ? "runs as administrator, cannot be driven" : ""].filter(Boolean);
-  return `${windowId(window.hwnd)} ${quote(window.title || "(no title)", 90)} ${window.process} pid ${window.pid}, ${window.minimized ? "minimized" : `screen ${window.screen} at ${x},${y} ${w}x${h}`}${notes.length ? `, ${notes.join(", ")}` : ""}`;
+  // A password manager's title can name what is open in it: only that it is there is said.
+  const hidden = Boolean(privateWindow(window));
+  const notes = [hidden ? "private: no agent may read or work it" : "", window.foreground ? "in front" : "", window.maximized ? "maximized" : "", window.disabled ? "waits for its own dialog" : "", window.hung ? "not responding" : "", window.elevated ? "runs as administrator, cannot be driven" : ""].filter(Boolean);
+  return `${windowId(window.hwnd)} ${hidden ? "(private)" : quote(window.title || "(no title)", 90)} ${window.process} pid ${window.pid}, ${window.minimized ? "minimized" : `screen ${window.screen} at ${x},${y} ${w}x${h}`}${notes.length ? `, ${notes.join(", ")}` : ""}`;
 }
 
 /** Finds the window an agent means: its id, a part of its title, its program, or pid=…. */
@@ -146,8 +149,18 @@ const unlessStopped = <T>(work: Promise<T>, signal: AbortSignal) =>
     work.then(done, fail).finally(() => signal.removeEventListener("abort", quit));
   });
 
-/** The desktop app that shows the tool permissions: an agent that could press its buttons could allow itself anything. */
-const isSwitchyard = (window: WindowInfo) => /^switchyard/i.test(window.process);
+/** Refuses a window no agent may read or work (sensitive.ts). */
+function refusePrivate(window: WindowInfo): void {
+  const why = privateWindow(window);
+  if (why) throw new ToolError(`${why}. If the task needs something from it, ask the user (ask_user).`);
+}
+
+/** Refuses a picture of a part of the screen where a window no agent may read is showing. */
+function refusePrivateIn(all: WindowInfo[], region?: Box): void {
+  const meets = (b: Box) => !region || (b[0] < region[0] + region[2] && region[0] < b[0] + b[2] && b[1] < region[1] + region[3] && region[1] < b[1] + b[3]);
+  const shown = all.find((window) => !window.minimized && privateWindow(window) && meets(window.bounds));
+  if (shown) throw new ToolError(`${shown.process} is open ${region ? "in that part of the screen" : "on the screen"}, and no agent may see it. Ask the user to minimize it, or take a picture of one window.`);
+}
 
 export class DesktopService {
   private seats = new Map<string, Seat>();
@@ -278,6 +291,10 @@ export class DesktopService {
   /** Runs one call: keeps what it is doing for the app, and turns the helper's words into sentences. */
   private async work<T>(caller: Caller, doing: string, run: (seat: Seat, desktop: DesktopBackend, signal: AbortSignal) => Promise<T>): Promise<T> {
     const seat = this.seat(caller);
+    // A call given up (its tools server went away, its task ended) stops what it does on the desktop.
+    if (caller.signal?.aborted) throw caller.signal.reason;
+    const given = () => this.stopCaller(caller.key, "the call was given up");
+    caller.signal?.addEventListener("abort", given, { once: true });
     const signal = seat.abort.signal;
     // From its first call on a caller stays on the desktop it started on, also when the user's setting changes.
     if (!this.modes.has(caller.key)) this.modes.set(caller.key, this.mode(caller.key, caller.client));
@@ -291,6 +308,7 @@ export class DesktopService {
       if (err instanceof BackendError) throw new ToolError(this.explain(err));
       throw err;
     } finally {
+      caller.signal?.removeEventListener("abort", given);
       seat.doing = undefined;
       if (seat.waiting) {
         seat.waiting = undefined;
@@ -321,6 +339,26 @@ export class DesktopService {
 
   // ---- windows and controls ----
 
+  /**
+   * The window a call would act in, found without acting or remembering anything: for the tool
+   * permissions, which ask about a program and treat a console as a shell. Undefined when it cannot be told.
+   */
+  async peek(caller: Caller, args: { window?: string; target?: string }): Promise<WindowInfo | undefined> {
+    const seat = this.seats.get(caller.key);
+    const desktop = await this.backend(caller.key, caller);
+    const all = await desktop.windows();
+    if (args.window) return pickWindow(all, args.window).window;
+    const target = args.target ? parseTarget(args.target) : undefined;
+    const known = target && "ref" in target ? seat?.back.get(target.ref)?.window : undefined;
+    const hwnd = known ?? seat?.window;
+    if (hwnd !== undefined) return all.find((entry) => entry.hwnd === hwnd);
+    if (target && "point" in target) {
+      const [x, y] = target.point;
+      return all.find((window) => !window.minimized && x >= window.bounds[0] && x < window.bounds[0] + window.bounds[2] && y >= window.bounds[1] && y < window.bounds[1] + window.bounds[3]);
+    }
+    return undefined;
+  }
+
   /** The window a call is about: the one it names, or the one the caller is in. */
   private async place(seat: Seat, desktop: DesktopBackend, wanted?: string): Promise<Place> {
     const all = await desktop.windows();
@@ -330,6 +368,7 @@ export class DesktopService {
       // A dialog or popup without a title is not in the list, but its id was given out all the same.
       if (!window && id) window = await desktop.snapshot(Number.parseInt(id[1]!, 16), { max: 1 }).then((tree) => tree.window).catch(() => undefined);
       if (!window) throw new ToolError(error!);
+      refusePrivate(window);
       this.enter(seat, window);
       return { window, all };
     }
@@ -340,6 +379,7 @@ export class DesktopService {
       seat.window = undefined;
       throw new ToolError(`Your window ${quote(title ?? "")} is closed. Open windows:\n${all.slice(0, 20).map(windowLine).join("\n") || "none"}`);
     }
+    refusePrivate(window);
     this.enter(seat, window);
     return { window, all };
   }
@@ -351,6 +391,7 @@ export class DesktopService {
 
   /** Reads a window's controls, with refs that stay the same from one look to the next. */
   private async read(seat: Seat, desktop: DesktopBackend, window: WindowInfo, options: { max?: number; root?: string } = {}): Promise<{ items: Item[]; truncated: boolean; window: WindowInfo }> {
+    refusePrivate(window);
     let tree = await desktop.snapshot(window.hwnd, options);
     // Browsers and Electron programs describe their content only once someone asks; it takes them a moment.
     if (!options.root && /^Chrome_WidgetWin/.test(window.cls) && !tree.items.some((node) => node.role === "document" && node.name)) {
@@ -414,6 +455,7 @@ export class DesktopService {
       const dialog = all.find((entry) => entry.owner === window.hwnd);
       throw new ToolError(`${named(window)} takes no input now${dialog ? `: it waits for its dialog. Answer that first: ${windowLine(dialog)}` : ", usually because a dialog of it is open."}`);
     }
+    refusePrivate(window);
     if (!desktop.shared) return;
     if (isSwitchyard(window)) throw new ToolError("That is Switchyard itself, where the user decides what agents may do. Agents can look at it, not work it.");
     if (window.elevated) throw new ToolError(`${quote(window.title)} runs as administrator, and Windows lets no ordinary program drive it. The user has to do this step (ask_user).`);
@@ -581,6 +623,7 @@ export class DesktopService {
         what = `the window ${named(window)}`;
       } else if (region) what = "a part of the screen";
       if (args.marks && !window) throw new ToolError("marks number the controls of one window: name it with window.");
+      if (!window) refusePrivateIn(await desktop.windows(), region);
       let marked: Item[] = [];
       let popups = 0;
       if (args.marks || window) {
@@ -611,6 +654,7 @@ export class DesktopService {
     return this.work(caller, "reading text off a window", async (seat, desktop) => {
       const region = args.region ? readRegion(args.region) : undefined;
       const window = args.window || !region ? (await this.place(seat, desktop, args.window)).window : undefined;
+      if (!window) refusePrivateIn(await desktop.windows(), region);
       const { lines, blank } = await desktop.ocr({ window: window?.hwnd, region, language: args.language });
       const q = norm(args.find);
       const shown = q ? lines.filter((entry) => norm(entry.text).includes(q)) : lines;

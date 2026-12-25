@@ -20,6 +20,8 @@ export interface WindowInfo {
   hwnd: number;
   title: string;
   process: string;
+  /** The full path of its program, when it could be read. */
+  path?: string;
   pid: number;
   cls: string;
   bounds: Box;

@@ -45,8 +45,11 @@ namespace SwitchyardDesktop {
     [DllImport("advapi32.dll", SetLastError = true)] static extern bool GetTokenInformation(IntPtr t, int c, out int v, int n, out int got);
 
     /// The program's name, and whether it runs as administrator (which keeps this process from driving it).
-    public static string ProcessName(uint pid, out bool elevated) {
-      elevated = false;
+    public static string ProcessName(uint pid, out bool elevated) { string path; return ProcessName(pid, out elevated, out path); }
+
+    /// The same, with the full path of its program ("" when it cannot be read), which tells Switchyard's own windows apart.
+    public static string ProcessName(uint pid, out bool elevated, out string path) {
+      elevated = false; path = "";
       IntPtr p = OpenProcess(0x1000, false, pid);
       if (p == IntPtr.Zero) { elevated = Marshal.GetLastWin32Error() == 5; try { return Process.GetProcessById((int)pid).ProcessName; } catch { return ""; } }
       try {
@@ -54,7 +57,9 @@ namespace SwitchyardDesktop {
         if (OpenProcessToken(p, 8, out t)) { int v, got; if (GetTokenInformation(t, 20, out v, 4, out got)) elevated = v != 0; CloseHandle(t); }
         else elevated = Marshal.GetLastWin32Error() == 5;
         System.Text.StringBuilder s = new System.Text.StringBuilder(1024); int n = 1024;
-        return QueryFullProcessImageNameW(p, 0, s, ref n) ? Path.GetFileNameWithoutExtension(s.ToString()) : "";
+        if (!QueryFullProcessImageNameW(p, 0, s, ref n)) return "";
+        path = s.ToString();
+        return Path.GetFileNameWithoutExtension(path);
       } finally { CloseHandle(p); }
     }
 
@@ -83,10 +88,11 @@ namespace SwitchyardDesktop {
     }
 
     public static Out Describe(IntPtr h, List<MONITORINFOEX> monitors, IntPtr foreground) {
-      bool elevated; uint pid = Native.Pid(h); string process = ProcessName(pid, out elevated);
+      bool elevated; string path; uint pid = Native.Pid(h); string process = ProcessName(pid, out elevated, out path);
       IntPtr owner = Native.GetWindow(h, 4);
       Out o = new Out().Set("hwnd", h.ToInt64()).Set("title", Native.Title(h)).Set("process", process).Set("pid", pid).Set("cls", Native.Class(h))
         .Set("bounds", Native.Box(Native.Frame(h))).Set("screen", ScreenOf(h, monitors)).Set("minimized", Native.IsIconic(h)).Set("maximized", Native.IsZoomed(h)).Set("foreground", h == foreground);
+      if (path.Length > 0) o.Set("path", path);
       if (owner != IntPtr.Zero) o.Set("owner", owner.ToInt64());
       if (elevated && !Elevated) o.Set("elevated", true);
       if (!Native.IsWindowEnabled(h)) o.Set("disabled", true);
