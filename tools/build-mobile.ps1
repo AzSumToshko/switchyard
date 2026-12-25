@@ -34,11 +34,12 @@ $version = (Get-Content (Join-Path $root "mobile\version.json") -Raw | ConvertFr
 
 Push-Location (Join-Path $root "mobile")
 try {
-  gradle --console=plain -q assembleRelease "-PswitchyardServer=$Server" "-PswitchyardDebugKey=$(if ($DebugKey -and -not $signed) { 'true' } else { 'false' })"
+  # The "direct" flavor: the app the computer hands out. The "play" flavor is for Google Play (mobile/app/build.gradle).
+  gradle --console=plain -q assembleDirectRelease "-PswitchyardServer=$Server" "-PswitchyardDebugKey=$(if ($DebugKey -and -not $signed) { 'true' } else { 'false' })"
   if ($LASTEXITCODE -ne 0) { throw "Building the Android app failed." }
 } finally { Pop-Location }
 
-$built = Join-Path $root "mobile\app\build\outputs\apk\release\app-release.apk"
+$built = Join-Path $root "mobile\app\build\outputs\apk\direct\release\app-direct-release.apk"
 if (-not (Test-Path $built)) { throw "The build finished without $built." }
 foreach ($target in @((Join-Path $root "app\binaries"), (Join-Path $env:USERPROFILE ".switchyard\mobile"))) {
   New-Item -ItemType Directory -Force $target | Out-Null

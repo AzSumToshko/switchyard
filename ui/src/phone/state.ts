@@ -28,6 +28,8 @@ interface Shell {
   picksFiles?(): boolean;
   /** This installation's own name, sent when pairing (the pairing page asks for it). Missing in apps before 0.19.1. */
   device?(): string;
+  /** True for the app from Google Play, which the store updates: no newer app is offered from the computer. Missing before 0.20.1. */
+  store?(): boolean;
 }
 declare global {
   interface Window {
@@ -40,6 +42,8 @@ declare global {
 }
 export const shell = window.SwitchyardApp;
 export const appCode = shell && shell.version ? shell.version() : 0;
+/** The app came from Google Play: the store keeps it current, so the computer's copy is never offered. */
+export const storeApp = Boolean(shell && shell.store && shell.store());
 
 // ---------------- what the page knows ----------------
 
@@ -219,7 +223,7 @@ function appCheck(): void {
   // Tell the computer once that this phone uses the app, so its notifications open the app.
   if (!shell || !appCode || reported) return;
   reported = true;
-  api("POST", "/client", { app: appCode }).catch(() => { reported = false; });
+  api("POST", "/client", { app: appCode, store: storeApp }).catch(() => { reported = false; });
 }
 
 /** Whether something is being written or chosen right now. Taking the focus from a field closes the phone's keyboard. */
@@ -230,7 +234,7 @@ export const typing = (at: EventTarget | null = document.activeElement): boolean
 function updatePrompt(): void {
   const { state, open, layers } = ui.get();
   const offered = state?.app;
-  if (!shell || !offered || offered.code <= appCode || document.hidden || layers.some((layer) => layer.type !== "viewer")) return;
+  if (!shell || storeApp || !offered || offered.code <= appCode || document.hidden || layers.some((layer) => layer.type !== "viewer")) return;
   // Never over a field: its button would take the focus. It is tried again with the next reading.
   if (typing() || (open && FORMS.has(seenKind(open)))) return;
   const later = saved.get<{ code: number; at: number } | null>("appLater", null);

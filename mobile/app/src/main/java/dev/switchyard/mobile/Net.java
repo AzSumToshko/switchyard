@@ -27,7 +27,20 @@ final class Net {
     /** Said wherever an address is turned away. */
     static final String REFUSED = "This address is not on your Tailscale network, so Switchyard does not connect to it over plain http. Use the address Switchyard shows on the computer under Settings, Phone.";
     /** Said when the address is on Tailscale but Tailscale is not on now. */
-    static final String TAILSCALE_OFF = "Tailscale is off on this phone. Switch it on to reach your computer.";
+    static final String TAILSCALE_OFF = "Tailscale is off on this phone. Switch it on to reach your computer. If it is on, check that Switchyard is not among the apps it leaves out.";
+    /** Said when Tailscale is on, but leaves this app out (its split tunneling, "Excluded apps"). */
+    static final String TAILSCALE_SKIPS_APP = "Tailscale is on, but it leaves Switchyard out. In the Tailscale app, take Switchyard off the excluded apps (Settings, App-based split tunneling).";
+    /** Said when Android holds this app's network back: Data Saver, or a background restriction. */
+    static final String NETWORK_HELD_BACK = "Android is keeping Switchyard off the network right now (Data Saver or battery restrictions). Allow it unrestricted data and battery use in Android's settings for Switchyard.";
+    /** Said when the phone rests (Doze) and lets no app use the network for now. */
+    static final String PHONE_RESTING = "The phone is resting and holds back the network for now. Switchyard connects again when it wakes.";
+    /** Said when the phone has no network at all. */
+    static final String NO_NETWORK = "This phone has no network connection right now.";
+
+    /** The reasons that mean Tailscale or the phone's network is in the way, not the address. */
+    static boolean networkProblem(String problem) {
+        return TAILSCALE_OFF.equals(problem) || TAILSCALE_SKIPS_APP.equals(problem) || NETWORK_HELD_BACK.equals(problem) || PHONE_RESTING.equals(problem) || NO_NETWORK.equals(problem);
+    }
     /** Said when a .ts.net name leads somewhere outside Tailscale. */
     static final String NOT_TAILNET_NAME = "This name does not lead to an address on your Tailscale network right now, so Switchyard does not connect to it. Is Tailscale on?";
 
@@ -71,7 +84,8 @@ final class Net {
         String host = uri.getHost();
         // The phone itself, or the emulator's computer in a debug build: nothing leaves the device.
         if (!tailnet(host)) return null;
-        if (!vpnOn(c)) return TAILSCALE_OFF;
+        String off = withoutTailscale(c);
+        if (off != null) return off;
         if (Hosts.tailnetName(host)) {
             try {
                 InetAddress[] found = InetAddress.getAllByName(host);
@@ -84,17 +98,43 @@ final class Net {
         return null;
     }
 
-    /** True when the phone's traffic goes through a VPN now, as it does while Tailscale is on. */
+    /** True when this app's traffic goes through a VPN now, as it does while Tailscale is on. */
     static boolean vpnOn(Context c) {
+        return withoutTailscale(c) == null;
+    }
+
+    /**
+     * Why this app's traffic does not go through Tailscale now, or null when it does. Android gives
+     * an app no default network at all while it holds the app back (Data Saver, a background
+     * restriction, the phone resting), so "no network" is not taken to mean Tailscale is off; and
+     * Tailscale may be on and still leave this app out, when the app's own network is not the VPN
+     * but a VPN is there.
+     */
+    static String withoutTailscale(Context c) {
         try {
             ConnectivityManager cm = c.getSystemService(ConnectivityManager.class);
-            if (cm == null) return false;
+            if (cm == null) return TAILSCALE_OFF;
             Network active = cm.getActiveNetwork();
-            if (active == null) return false;
-            NetworkCapabilities caps = cm.getNetworkCapabilities(active);
-            return caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN);
+            NetworkCapabilities caps = active == null ? null : cm.getNetworkCapabilities(active);
+            if (caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return null;
+            boolean vpnAround = false, anyNetwork = false;
+            for (Network n : cm.getAllNetworks()) {
+                NetworkCapabilities other = cm.getNetworkCapabilities(n);
+                if (other == null) continue;
+                if (other.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) vpnAround = true;
+                else if (other.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) anyNetwork = true;
+            }
+            if (active == null) {
+                android.os.PowerManager power = c.getSystemService(android.os.PowerManager.class);
+                if (power != null && power.isDeviceIdleMode()) return PHONE_RESTING;
+                if (cm.getRestrictBackgroundStatus() == ConnectivityManager.RESTRICT_BACKGROUND_STATUS_ENABLED) return NETWORK_HELD_BACK;
+                // Networks are there, but none is this app's: Android holds it back for some other reason.
+                if (anyNetwork || vpnAround) return NETWORK_HELD_BACK;
+                return NO_NETWORK;
+            }
+            return vpnAround ? TAILSCALE_SKIPS_APP : TAILSCALE_OFF;
         } catch (Exception e) {
-            return false;
+            return TAILSCALE_OFF;
         }
     }
 }

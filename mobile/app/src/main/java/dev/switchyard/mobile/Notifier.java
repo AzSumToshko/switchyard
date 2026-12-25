@@ -188,20 +188,27 @@ final class Notifier {
         }
     }
 
-    /** Takes away requests that were answered somewhere else, or whose task is over. */
+    /**
+     * Takes away requests that were answered somewhere else, or whose task is over. A glance that
+     * hides what things are about carries no request ids; then a task still asking keeps its own.
+     */
     static void reconcile(Context c, JSONObject glance) {
         Set<String> waiting = new HashSet<>();
+        Set<String> asking = new HashSet<>();
         JSONArray needs = glance.optJSONArray("needs");
         for (int i = 0; needs != null && i < needs.length(); i++) {
             JSONObject need = needs.optJSONObject(i);
-            if (need != null && "ask".equals(need.optString("type"))) waiting.add(need.optString("askId"));
+            if (need == null || !"ask".equals(need.optString("type"))) continue;
+            if (need.optBoolean("hidden")) asking.add(need.optString("id"));
+            else waiting.add(need.optString("askId"));
         }
         NotificationManager nm = manager(c);
         try {
             for (StatusBarNotification shown : nm.getActiveNotifications()) {
                 if (!TAG_ASK.equals(shown.getTag())) continue;
                 String askId = shown.getNotification().extras.getString("askId", "");
-                if (!waiting.contains(askId)) nm.cancel(TAG_ASK, shown.getId());
+                String taskId = shown.getNotification().extras.getString("taskId", "");
+                if (!waiting.contains(askId) && !asking.contains(taskId)) nm.cancel(TAG_ASK, shown.getId());
             }
         } catch (Exception ignored) {
             // the list is only a courtesy

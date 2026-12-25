@@ -223,6 +223,11 @@ describe("telling a phone about a newer app", () => {
     expect(phone.appNews({ ...offered, version: "0.16.0", code: 1600 })).toEqual({ version: "0.16.0", code: 1600 });
     phone.usesApp(first.token, 1600);
     expect(phone.appNews({ ...offered, version: "0.16.0", code: 1600 })).toBeUndefined();
+    // The app from Google Play is kept current by the store: the computer's copy is not offered to it.
+    phone.usesApp(first.token, 1600, true);
+    expect(phone.appNews({ ...offered, version: "0.17.0", code: 1700 })).toBeUndefined();
+    phone.usesApp(first.token, 1600, false);
+    expect(phone.appNews({ ...offered, version: "0.17.0", code: 1700 })).toEqual({ version: "0.17.0", code: 1700 });
   });
 });
 

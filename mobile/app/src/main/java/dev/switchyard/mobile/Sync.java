@@ -2,10 +2,15 @@ package dev.switchyard.mobile;
 
 import android.content.Context;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 
 /** Brings what the widgets and notifications show up to date. */
 public final class Sync {
@@ -13,21 +18,59 @@ public final class Sync {
 
     private static final ExecutorService WORK = Executors.newSingleThreadExecutor();
     /**
-     * Answers to the computer: Allow and Deny, and "this notification arrived". Kept apart from WORK,
-     * where a refresh or a wake lookup can wait twenty seconds on a computer that does not answer:
-     * an agent stands still until its question is answered, and the computer sends through ntfy when
-     * no word comes within a few seconds. Two threads, so one slow answer does not hold up the next.
+     * Allow and Deny, and nothing else. Kept apart from WORK, where a refresh or a wake lookup can
+     * wait twenty seconds on a computer that does not answer, and from ACKS, which a reconnect fills
+     * with words about every event it caught up on: an agent stands still until its question is
+     * answered. Two threads, so one slow answer does not hold up the next.
      */
     private static final ExecutorService ANSWERS = Executors.newFixedThreadPool(2);
+    /**
+     * "These notifications arrived", for the computer, which sends through ntfy when no word comes
+     * within a few seconds. Words that come close together (a reconnect brings every event missed)
+     * go in one request, a moment after the first.
+     */
+    private static final ScheduledExecutorService ACKS = Executors.newSingleThreadScheduledExecutor();
+    private static final long ACK_GATHER_MS = 150;
+    private static final List<Long> acks = new ArrayList<>();
+    private static boolean ackSending;
 
     /** Runs a piece of network work off the main thread, one at a time. */
     public static void background(Runnable work) {
         WORK.execute(() -> guarded(work));
     }
 
-    /** Runs an answer to the computer off the main thread, never behind refreshes. */
+    /** Runs an answer to the computer (Allow, Deny) off the main thread, never behind refreshes or acks. */
     public static void urgent(Runnable work) {
         ANSWERS.execute(() -> guarded(work));
+    }
+
+    /** Tells the computer this event was shown, together with any others that arrive in the next moment. */
+    static void ack(Context c, long seq) {
+        Context app = c.getApplicationContext();
+        synchronized (acks) {
+            acks.add(seq);
+            if (ackSending) return;
+            ackSending = true;
+        }
+        ACKS.schedule(() -> guarded(() -> sendAcks(app)), ACK_GATHER_MS, TimeUnit.MILLISECONDS);
+    }
+
+    private static void sendAcks(Context c) {
+        List<Long> batch;
+        synchronized (acks) {
+            batch = new ArrayList<>(acks);
+            acks.clear();
+            ackSending = false;
+        }
+        if (batch.isEmpty()) return;
+        try {
+            JSONArray seqs = new JSONArray();
+            for (long seq : batch) seqs.put(seq);
+            // "seq" too, for a computer from before 0.20.1, which reads one at a time: it hears of the newest.
+            Api.post(c, "/events/ack", new JSONObject().put("seqs", seqs).put("seq", batch.get(batch.size() - 1)));
+        } catch (Exception ignored) {
+            // The computer falls back to ntfy on its own.
+        }
     }
 
     private static void guarded(Runnable work) {

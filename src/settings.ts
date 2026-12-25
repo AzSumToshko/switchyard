@@ -6,6 +6,7 @@
 // What is not here is changed elsewhere, on this computer only: keys, custom models, tool
 // permissions, MCP servers, secrets, programs an agent is started with.
 import { defaultConfig, type Config } from "./config";
+import { mayChoose } from "./freedom";
 import type { AgentInfo } from "./types";
 
 export type SettingValue = string | number | boolean | string[];
@@ -17,9 +18,17 @@ export type SettingValue = string | number | boolean | string[];
  * such a thing back at once, and granting it is done at the computer. `lower`: a limit the phone
  * may only make stricter, a smaller number and never 0, which means no limit at all. `higher`: a
  * number the phone may only raise (what is held back for the user). `stricter`: the choices from
- * the freest to the most careful; the phone may only move toward the careful end.
+ * the freest to the most careful; the phone may only move toward the careful end. `route`: which
+ * agent gets work; the phone may not send work toward an agent the computer lets act more freely
+ * (see `routeRefused`), and may only add to an agent's "never" list.
  */
-export type PhoneRule = "yes" | "no" | { only: SettingValue } | { lower: true } | { higher: true } | { stricter: string[] };
+export type PhoneRule = "yes" | "no" | { only: SettingValue } | { lower: true } | { higher: true } | { stricter: string[] } | { route: Route };
+/**
+ * How a routing setting moves work: `to` names the agent that gets it (default and helper agent),
+ * `protect` the agent spared (budget), `budget` turns sparing on or off, `keep` the kinds the spared
+ * agent still gets, `kinds` and `never` what one agent is preferred for or refuses.
+ */
+export type Route = "to" | "protect" | "budget" | "keep" | "kinds" | "never";
 
 export interface Setting {
   /** Its path in the config: "budget.enabled", "agents.claude.permissions". */
@@ -97,8 +106,8 @@ const FIXED: Setting[] = [
   { key: "idle_minutes", group: "tasks", title: "Keep idle workers for", text: "A worker that stays loaded answers a follow-up sooner, and uses memory meanwhile.", type: "number", min: 1, max: 720, unit: "min", phone: "yes" },
   { key: "tasks.history", group: "tasks", title: "Finished tasks to keep", text: "The oldest beyond this are removed when the service starts. One with work not applied yet is always kept.", type: "number", min: 60, max: 5000, step: 50, phone: "yes" },
 
-  { key: "default_agent", group: "routing", title: "Default agent", text: "Takes work that no agent is preferred for.", type: "choice", choices: [], phone: "yes" },
-  { key: "utility_agent", group: "routing", title: "Helper agent", text: "Does small jobs such as writing a commit message.", type: "choice", choices: [], phone: "yes" },
+  { key: "default_agent", group: "routing", title: "Default agent", text: "Takes work that no agent is preferred for.", type: "choice", choices: [], phone: { route: "to" } },
+  { key: "utility_agent", group: "routing", title: "Helper agent", text: "Does small jobs such as writing a commit message.", type: "choice", choices: [], phone: { route: "to" } },
   { key: "max_depth", group: "routing", title: "Delegation depth", text: "With 1, a worker cannot hand work on to another agent.", type: "number", min: 1, max: 5, phone: { only: 1 } },
   { key: "wait_for_reset", group: "routing", title: "Wait for a limit to reset", text: "A task for an agent with nothing left is held and starts after the reset, instead of failing.", type: "switch", phone: "yes" },
   { key: "auto_resume", group: "routing", title: "Continue after a usage limit", text: "A task that stopped at its limit goes on in the same session once the limit has reset.", type: "switch", phone: "yes" },
@@ -108,10 +117,10 @@ const FIXED: Setting[] = [
   { key: "usage_refresh_seconds", group: "routing", title: "Read limits again every", text: "A provider that asks for a pause gets it.", type: "number", min: 15, max: 3600, step: 15, unit: "s", phone: "yes" },
   { key: "coordination_mode", group: "routing", title: "When an agent reaches for another's file", text: "It is told who has the file either way. Asking works in Claude Code only.", type: "choice", choices: pairs([["warn", "Warn the agent"], ["ask", "Ask me"], ["block", "Stop the edit"]]), phone: { only: "block" } },
 
-  { key: "budget.enabled", group: "budget", title: "Budget mode", text: "Work goes to the other agents unless it is one of the kinds kept for the saved one. Naming an agent yourself always wins.", type: "switch", phone: "yes" },
-  { key: "budget.protect", group: "budget", title: "Agent to save", text: "The one whose limit is spared.", type: "choice", choices: [], phone: "yes" },
+  { key: "budget.enabled", group: "budget", title: "Budget mode", text: "Work goes to the other agents unless it is one of the kinds kept for the saved one. Naming an agent yourself always wins.", type: "switch", phone: { route: "budget" } },
+  { key: "budget.protect", group: "budget", title: "Agent to save", text: "The one whose limit is spared.", type: "choice", choices: [], phone: { route: "protect" } },
   { key: "budget.effort", group: "budget", title: "Effort while saving", text: "How hard the saved agent thinks on what it still receives.", type: "choice", choices: pairs([["", "Unchanged"], ["low", "Low"], ["medium", "Medium"], ["high", "High"]]), phone: "yes" },
-  { key: "budget.keep_kinds", group: "budget", title: "Kinds it still receives", text: "Everything else goes elsewhere.", type: "words", phone: "yes" },
+  { key: "budget.keep_kinds", group: "budget", title: "Kinds it still receives", text: "Everything else goes elsewhere.", type: "words", phone: { route: "keep" } },
 
   { key: "stuck_minutes", group: "safety", title: "Call a task stuck after", text: "No activity for this long is reported once.", type: "number", min: 0, max: 600, step: 5, unit: "min", zero: "Never", phone: { lower: true } },
   { key: "turn_timeout_minutes", group: "safety", title: "Stop a turn after", text: "A turn that runs longer is stopped and marked failed, so a hung agent cannot hold a place for ever.", type: "number", min: 0, max: 1440, step: 15, unit: "min", zero: "No limit", phone: { lower: true } },
@@ -175,8 +184,8 @@ export function settingsOf(config: Config, agents: Pick<AgentInfo, "id" | "choic
         ...own, key: `agents.${id}.options.${choice.id}`, title: `Default ${choice.name.toLowerCase()}`, text: "For every task that names no other.", type: "choice",
         choices: [{ value: "", label: "Agent's own default" }, ...choice.values.map((v) => ({ value: v.value, label: v.name }))], phone: "yes",
       })),
-      { ...own, key: `agents.${id}.kinds`, title: "Preferred for", text: "Work of these kinds goes here.", type: "words", phone: "yes" },
-      { ...own, key: `agents.${id}.never`, title: "Never receives", text: "Refused even when the agent is named.", type: "words", phone: "yes" },
+      { ...own, key: `agents.${id}.kinds`, title: "Preferred for", text: "Work of these kinds goes here.", type: "words", phone: { route: "kinds" } },
+      { ...own, key: `agents.${id}.never`, title: "Never receives", text: "Refused even when the agent is named.", type: "words", phone: { route: "never" } },
     ];
   });
   return [...fixed, ...each];
@@ -229,6 +238,56 @@ function checked(setting: Setting, value: unknown): SettingValue {
 
 export const sameValue = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
 
+/**
+ * How freely the computer lets an agent act unasked: 2 when it approves by itself ("Approve
+ * automatically"), 1 when its standing options include one a phone could not choose (a mode that
+ * skips some questions, such as accepting edits), else 0.
+ */
+export function freedomOf(config: Config, id: string): number {
+  const agent = config.agents[id];
+  if (!agent) return 0;
+  if (agent.permissions === "allow") return 2;
+  return Object.entries(agent.options ?? {}).some(([key, value]) => !mayChoose(key, value)) ? 1 : 0;
+}
+
+/**
+ * Why a phone may not make this routing change, or "" when it may. Work may move only toward an
+ * agent the computer lets act no more freely than the one it moves away from: a lost phone must not
+ * hand the work to the agent that does the most unasked. "never" lists only grow from the phone.
+ * Everything is judged against the config before the request.
+ */
+export function routeRefused(config: Config, route: Route, key: string, before: unknown, value: SettingValue): string {
+  const free = (id: unknown) => freedomOf(config, String(id ?? ""));
+  const enabled = Object.keys(config.agents).filter((id) => config.agents[id]!.enabled);
+  /** How freely each other agent that could take this one's work acts. With none, work does not move. */
+  const others = (id: string) => enabled.filter((other) => other !== id).map(free);
+  const freestOther = (id: string) => Math.max(-1, ...others(id));
+  const leastFreeOther = (id: string) => Math.min(99, ...others(id));
+  const list = (words: unknown) => (Array.isArray(words) ? words.map(String) : []);
+  const added = list(value).filter((word) => !list(before).includes(word));
+  const removed = list(before).filter((word) => !list(value).includes(word));
+  const protect = String(config.budget?.protect ?? "");
+  const agent = key.split(".")[1] ?? "";
+  const moves = (() => {
+    switch (route) {
+      // The new agent gets what the old one did.
+      case "to": return free(value) > free(before);
+      // The agent spared until now gets work back, from the one spared from now on.
+      case "protect": return free(before) > free(value);
+      // On: the spared agent's work goes to the others. Off: it comes back to it.
+      case "budget": return value === true ? freestOther(protect) > free(protect) : value === false && before === true ? free(protect) > leastFreeOther(protect) : false;
+      // A kind kept goes to the spared agent; one no longer kept goes to the others.
+      case "keep": return (added.length > 0 && free(protect) > leastFreeOther(protect)) || (removed.length > 0 && freestOther(protect) > free(protect));
+      // A preferred kind comes to this agent; one it is no longer preferred for, or refuses, goes to the others.
+      case "kinds": return (added.length > 0 && free(agent) > leastFreeOther(agent)) || (removed.length > 0 && freestOther(agent) > free(agent));
+      case "never": return added.length > 0 && freestOther(agent) > free(agent);
+    }
+  })();
+  if (route === "never" && removed.length) return "from the phone a kind can only be added to what this agent refuses. Taking one off is done at the computer.";
+  if (moves) return "from the phone, work can only go to an agent that asks at least as often as the one it goes to now. This change is made at the computer.";
+  return "";
+}
+
 /** The config with these settings changed. Throws, and changes nothing, when one of them is not allowed. */
 export function changeSettings(config: Config, agents: Pick<AgentInfo, "id" | "choices">[], changes: SettingChange[], forPhone = false): Config {
   if (!Array.isArray(changes) || !changes.length || changes.length > 200) throw new SettingError("Nothing to change was named.");
@@ -251,6 +310,10 @@ export function changeSettings(config: Config, agents: Pick<AgentInfo, "id" | "c
     if (forPhone && typeof setting.phone === "object" && "higher" in setting.phone) {
       const now = Number(before(setting.key) ?? 0);
       if ((value as number) < now) throw new SettingError(`${setting.title}: from the phone this can only be raised. Lower is set at the computer.`);
+    }
+    if (forPhone && typeof setting.phone === "object" && "route" in setting.phone) {
+      const why = routeRefused(config, setting.phone.route, setting.key, before(setting.key), value);
+      if (why) throw new SettingError(`${setting.title}: ${why}`);
     }
     if (forPhone && typeof setting.phone === "object" && "stricter" in setting.phone) {
       const order = setting.phone.stricter;

@@ -127,6 +127,58 @@ export function tailscaleState(): { address?: string; reason?: string } {
   return tailnet.found;
 }
 
+/** How long this machine's MagicDNS name is believed before Tailscale is asked again. */
+const NAME_MS = 10 * 60_000;
+let magic: { at: number; name?: string; asking?: boolean } = { at: 0 };
+
+/** This machine's own MagicDNS name ("mypc.tail1234.ts.net") from `tailscale status --json`, or undefined. */
+export function readTailscaleName(output: string): string | undefined {
+  try {
+    const name = String((JSON.parse(output) as { Self?: { DNSName?: unknown } })?.Self?.DNSName ?? "").toLowerCase().replace(/\.$/, "");
+    return /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*\.ts\.net$/.test(name) ? name : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * This machine's MagicDNS name, so a phone may use it instead of the address. Kept for ten minutes;
+ * `wait` asks Tailscale there and then (when the page is started), otherwise an old answer is used
+ * while a new one is asked for in the background: a request must never wait on Tailscale.
+ */
+export function tailscaleName(wait = false): string | undefined {
+  const given = process.env.SWITCHYARD_TAILNET_NAME;
+  if (given !== undefined) return given ? readTailscaleName(JSON.stringify({ Self: { DNSName: given } })) : undefined;
+  if (Date.now() - magic.at < NAME_MS || magic.asking) return magic.name;
+  const cli = tailscaleCli();
+  if (!cli) {
+    magic = { at: Date.now() };
+    return undefined;
+  }
+  const argv = [cli, "status", "--json", "--peers=false"];
+  if (wait) {
+    try {
+      const out = Bun.spawnSync(argv, { stdout: "pipe", stderr: "ignore", windowsHide: true, timeout: 5000 });
+      magic = { at: Date.now(), name: readTailscaleName(out.stdout.toString()) };
+    } catch {
+      magic = { at: Date.now(), name: magic.name };
+    }
+    return magic.name;
+  }
+  magic.asking = true;
+  void (async () => {
+    try {
+      const child = Bun.spawn(argv, { stdout: "pipe", stderr: "ignore", stdin: "ignore", windowsHide: true, timeout: 5000 });
+      const out = await new Response(child.stdout).text();
+      await child.exited;
+      magic = { at: Date.now(), name: readTailscaleName(out) ?? magic.name };
+    } catch {
+      magic = { at: Date.now(), name: magic.name };
+    }
+  })();
+  return magic.name;
+}
+
 const hash = (value: string) => createHash("sha256").update(value).digest("hex");
 const sameText = (a: string, b: string) => {
   const [x, y] = [Buffer.from(a), Buffer.from(b)];
@@ -403,8 +455,10 @@ export interface PhoneEvent {
   task?: string;
   planId?: string;
   alert?: Alert["kind"];
-  /** Delivered through ntfy as well, so a phone catching up does not show it twice. */
+  /** Delivered through ntfy as well (from before 0.20.1, when it was not noted for which phones). */
   pushed?: boolean;
+  /** The phones ntfy carried it for: they had not said they showed it. Those skip it when they catch up. */
+  pushedTo?: string[];
 }
 
 /** What the phone's widgets and its status notification show: everything at a glance, small and ready to draw. */
@@ -476,6 +530,13 @@ interface Session {
   cookieAt?: number;
   /** A hash of the name the Android app gave itself when pairing: pairing the same phone again replaces this pairing. */
   device?: string;
+  /** The app came from Google Play, which updates it: it is never told of the computer's copy. */
+  store?: boolean;
+  /**
+   * The tailnet address it last came from. Tailscale gives each device one address, so a browser
+   * pairing and an app pairing coming from the same address are the same phone.
+   */
+  address?: string;
 }
 
 export class Remote {
@@ -498,6 +559,8 @@ export class Remote {
   private waiting = new Map<number, () => void>();
   /** Writes the feed to disk a moment after it changed. */
   private feedTimer?: ReturnType<typeof setTimeout>;
+  /** When the write waiting in feedTimer happens. */
+  private feedDue = 0;
   /** What the listening phones were last sent, to send again only when it changed. */
   private sent = { full: "", urgent: "", at: 0 };
   /** The day's totals, which take a while to read (git logs), so they are kept for a minute. */
@@ -541,9 +604,16 @@ export class Remote {
     this.seq = Math.max(this.seq, ...this.feed.map((event) => event.seq));
   }
 
-  /** Writes the feed to disk after `ms`, once, however often it changed meanwhile. */
+  /**
+   * Writes the feed to disk within `ms`, once, however often it changed meanwhile. A write already
+   * due sooner is kept: starting the wait again with every event would put the write off for as
+   * long as events kept coming, and a steady stream of them would never reach the disk.
+   */
   private saveFeedSoon(ms = 2000): void {
+    const due = Date.now() + ms;
+    if (this.feedTimer && this.feedDue <= due) return;
     if (this.feedTimer) clearTimeout(this.feedTimer);
+    this.feedDue = due;
     this.feedTimer = setTimeout(() => this.saveFeed(), ms);
     (this.feedTimer as { unref?: () => void }).unref?.();
   }
@@ -551,6 +621,7 @@ export class Remote {
   private saveFeed(): void {
     if (this.feedTimer) clearTimeout(this.feedTimer);
     this.feedTimer = undefined;
+    this.feedDue = 0;
     // It holds titles of tasks: for this user only, like the pairings.
     writeJson(FEED_PATH, { feed: this.feed.slice(-FEED_KEPT) }, { mode: 0o600 });
   }
@@ -605,11 +676,13 @@ export class Remote {
     return this.sessions.length > 0 && this.sessions.every((session) => (session.app ?? 0) >= APP_LINKS_SINCE);
   }
 
-  /** A paired phone says it uses the Android app, and which version. Remembered with its pairing. */
-  usesApp(token: string, code: unknown): void {
+  /** A paired phone says it uses the Android app, which version, and whether it came from Google Play. Remembered with its pairing. */
+  usesApp(token: string, code: unknown, store?: unknown): void {
     const session = this.sessions.find((candidate) => candidate.hash === hash(token));
-    if (!session || typeof code !== "number" || !Number.isInteger(code) || code <= 0 || code >= 10_000_000 || session.app === code) return;
+    const fromStore = store === true || undefined;
+    if (!session || typeof code !== "number" || !Number.isInteger(code) || code <= 0 || code >= 10_000_000 || (session.app === code && session.store === fromStore)) return;
     session.app = code;
+    session.store = fromStore;
     if (session.name && !session.name.includes("Switchyard app")) session.name = `${session.name.split(" · ")[0]} · Switchyard app`;
     this.save();
   }
@@ -620,7 +693,7 @@ export class Remote {
    */
   appNews(offered: { version: string; code: number } | undefined = androidApp()): { version: string; code: number } | undefined {
     if (!offered) return undefined;
-    const behind = this.sessions.filter((session) => session.app && session.app < offered.code && (session.told ?? 0) < offered.code);
+    const behind = this.sessions.filter((session) => session.app && !session.store && session.app < offered.code && (session.told ?? 0) < offered.code);
     if (!behind.length) return undefined;
     for (const session of behind) session.told = offered.code;
     this.save();
@@ -638,17 +711,42 @@ export class Remote {
     return this.streams.size > 0;
   }
 
-  /** True when every paired phone said it showed this event. */
+  /**
+   * The phones that have to say themselves that they showed an event before ntfy is spared. A
+   * pairing made in a browser, on a phone that also has the app paired (the same tailnet address),
+   * is left out: the app on that phone shows it, and ntfy would only show it a second time there.
+   */
+  private answering(): Session[] {
+    const notifies = (session: Session) => (session.app ?? 0) >= NATIVE_NOTIFICATIONS_SINCE;
+    const apps = new Set(this.sessions.filter((session) => notifies(session) && session.address).map((session) => session.address));
+    return this.sessions.filter((session) => notifies(session) || !session.address || !apps.has(session.address));
+  }
+
+  /** True when every phone that has to answer said it showed this event. */
   private seenByAll(seq: number): boolean {
     const seen = this.seen.get(seq);
-    return this.sessions.length > 0 && this.sessions.every((session) => seen?.has(session.id!));
+    const asked = this.answering();
+    return asked.length > 0 && asked.every((session) => seen?.has(session.id!));
+  }
+
+  /**
+   * Notes that ntfy carried an event, and for which phones: those that had not said they showed it.
+   * Only they skip it when they catch up; a phone it was not sent for still gets it from the feed.
+   */
+  pushed(seq: number): void {
+    const event = this.feed.find((one) => one.seq === seq);
+    if (!event) return;
+    const seen = this.seen.get(seq);
+    event.pushedTo = this.answering().filter((session) => !seen?.has(session.id!)).map((session) => session.id!);
+    this.saveFeedSoon();
   }
 
   /**
    * Resolves true once the app of every paired phone says it showed the event, or false after `ms`
    * without that word from each: a connection can die without either side noticing for minutes, and
    * then ntfy has to step in. One phone's word does not count for another: a phone that is not
-   * listening at all, or uses only the browser, gets it through ntfy.
+   * listening at all, or uses only the browser, gets it through ntfy, unless that browser is on a
+   * phone whose app is paired too (answering).
    */
   delivered(seq: number, ms: number): Promise<boolean> {
     this.expire();
@@ -659,7 +757,8 @@ export class Remote {
       return false;
     };
     const listening = new Set([...this.streams].map((stream) => stream.phone));
-    if (!this.sessions.length || this.sessions.some((session) => !listening.has(session.id))) return Promise.resolve(fallBack());
+    const asked = this.answering();
+    if (!asked.length || asked.some((session) => !listening.has(session.id))) return Promise.resolve(fallBack());
     return new Promise((resolve) => {
       const timer = setTimeout(() => {
         this.waiting.delete(seq);
@@ -819,6 +918,17 @@ export class Remote {
     return task.status === "running" ? "Working" : "";
   }
 
+  /** The permission requests and questions still waiting for an answer, by their ids. */
+  private openRequests(): Set<string> {
+    const open = new Set<string>();
+    for (const task of this.hub.list()) {
+      const asking = this.withAsk(task).pendingPermission?.id;
+      if (asking) open.add(asking);
+    }
+    for (const ask of this.sources.asks?.() ?? []) open.add(ask.id);
+    return open;
+  }
+
   /** Opens an event stream for a paired phone: the glance now, missed events since `after`, then everything as it happens. */
   private listen(token: string, after: number, phone?: string): Response {
     const encoder = new TextEncoder();
@@ -840,8 +950,20 @@ export class Remote {
         stream = { hash: hash(token), phone, send, close: () => { end(); try { controller.close(); } catch { /* already closed */ } } };
         this.streams.add(stream);
         send(`retry: 5000\nevent: hello\ndata: ${JSON.stringify({ seq: this.seq, glance: this.glance() })}\n\n`);
-        // Events missed while away, except those ntfy already delivered, and none that are stale by now.
-        if (after > 0) for (const event of this.feed) if (event.seq > after && !event.pushed && Date.now() - event.at < CATCH_UP_MS) send(`event: notify\ndata: ${JSON.stringify(event)}\n\n`);
+        // Events missed while away, except those ntfy delivered to this phone, none that are stale by
+        // now, and no request that was answered meanwhile: the glance just sent no longer has it, and
+        // a notification for it would stay with nothing to answer.
+        if (after > 0) {
+          const open = this.openRequests();
+          for (const event of this.feed) {
+            if (event.seq <= after || Date.now() - event.at >= CATCH_UP_MS) continue;
+            if (event.pushedTo ? Boolean(phone && event.pushedTo.includes(phone)) : event.pushed) continue;
+            if (event.kind === "approval" && event.askId && !open.has(event.askId)) continue;
+            send(`event: notify\ndata: ${JSON.stringify(event)}\n\n`);
+          }
+        }
+        // Says the missed events are all here: the app then answers them in one go and tidies what it shows.
+        send(`event: caught-up\ndata: ${JSON.stringify({ seq: this.seq })}\n\n`);
         beat = setInterval(() => send(`: ${Date.now()}\n\n`), BEAT_MS);
       },
       cancel: end,
@@ -1359,7 +1481,9 @@ export class Remote {
     if (path === "/api/reports/sessions" && !post) return { reports: this.sources.reports?.sessions({ liveId: url.searchParams.get("live") ?? undefined, since: Number(url.searchParams.get("since")) || undefined, limit: 30 }) ?? [] };
     if (path === "/api/glance" && !post) return this.glance();
     if (path === "/api/events/ack" && post) {
-      this.ack(Number(body.seq), phone);
+      // The app answers the events it caught up on in one go; an older one sends them one by one.
+      const seqs: unknown[] = Array.isArray(body.seqs) ? body.seqs.slice(0, FEED_KEPT) : [body.seq];
+      for (const seq of seqs) this.ack(Number(seq), phone);
       return { ok: true };
     }
     if (path === "/api/notify-test" && post) {
@@ -1714,7 +1838,8 @@ export class Remote {
     }
     // ---- end of giving and steering work ----
     const commitInfo = path.match(/^\/api\/tasks\/([\w-]+)\/commit$/);
-    if (commitInfo && !post) return this.hub.commitInfo(commitInfo[1]!);
+    // The phone is told whether the branch is one it may not commit onto, so the remote is asked too.
+    if (commitInfo && !post) return this.hub.commitInfo(commitInfo[1]!, { askRemote: true });
     const action = path.match(/^\/api\/tasks\/([\w-]+)\/(permission|cancel|message|apply|discard|resume|start|pause|unpause|kill|interrupt|permissions|rerun|review|capture|commit|commit-message)$/);
     if (action && post) {
       const [, id, verb] = action as unknown as [string, string, string];
@@ -1769,11 +1894,14 @@ export class Remote {
         // A standing answer ("allow always", "use auto mode", "for this session") gives freedom: from the
         // phone only for an agent the computer already lets act by itself, and never for Switchyard's tools.
         if (chosen?.kind === "allow_always" && (!own || !this.mayAllow(this.hub.get(id)?.agent ?? ""))) throw new Conflict("From the phone an agent can be allowed once. A standing answer is given on the computer.");
-        // The narrowest answer first: a plan's approval lists "allow, and stop asking" before "allow once",
-        // and a tap from the phone, the widget or a notification must not switch an agent to auto mode.
-        const wanted = body.allow === true ? ["allow_once", "allow_always"] : ["reject_once", "reject_always"];
-        const answer = chosen?.optionId ?? (pending.options.find((o) => o.kind === wanted[0]) ?? pending.options.find((o) => o.kind === wanted[1]))?.optionId ?? null;
-        if (own) this.hub.resolvePermission(id, answer, pending.id);
+        // A plain Allow is "allow once", and nothing wider: a plan's approval lists "allow, and stop asking"
+        // before "allow once", and a tap from the phone, the widget or a notification must not switch an
+        // agent to auto mode. A request that offers no way to allow just once is answered at the computer.
+        // Deny may fall back to "deny always": that takes freedom away.
+        let answer = chosen?.optionId ?? pending.options.find((o) => o.kind === (body.allow === true ? "allow_once" : "reject_once"))?.optionId;
+        if (!answer && body.allow === true) throw new Error("This can only be allowed at the computer: it offers no way to allow it just once.");
+        answer ??= pending.options.find((o) => o.kind === "reject_always")?.optionId;
+        if (own) this.hub.resolvePermission(id, answer ?? null, pending.id);
         else if (answer) this.sources.answerToolAsk?.(pending.id, answer); // policy
       }
       return { ok: true };
@@ -1852,7 +1980,7 @@ export class Remote {
   }
 
   /** The paired phone making this request, if it is one. Its use is noted, now and then. */
-  private known(req: Request): Session | undefined {
+  private known(req: Request, from?: string): Session | undefined {
     const token = this.tokenOf(req);
     if (!token) return undefined;
     const digest = hash(token);
@@ -1862,7 +1990,10 @@ export class Remote {
       this.expire();
       return undefined;
     }
-    if (Date.now() - (session.lastSeen ?? 0) > SEEN_EVERY_MS) {
+    from = from?.replace(/^::ffff:/i, "");
+    const moved = Boolean(from && privateAddress(from) && session.address !== from);
+    if (moved) session.address = from;
+    if (moved || Date.now() - (session.lastSeen ?? 0) > SEEN_EVERY_MS) {
       session.lastSeen = Date.now();
       this.save();
     }
@@ -1909,6 +2040,8 @@ export class Remote {
     const { address, reason } = tailscaleState();
     if (!address) return void (this.status = { reason: reason ?? "Tailscale is not connected on this computer." });
     const host = `${address}:${config.remote.port}`;
+    // Looked up now, while nothing waits on it: requests then compare with what was found.
+    tailscaleName(true);
     const maxAge = Math.round((config.remote.device_days * DAY) / 1000);
     const json = (body: unknown, status = 200, headers: Record<string, string> = {}) => Response.json(body, { status, headers: { "cache-control": "no-store", ...headers } });
     try {
@@ -1922,15 +2055,23 @@ export class Remote {
         fetch: async (req, server) => {
           const url = new URL(req.url);
           const post = req.method === "POST";
-          // Only requests addressed to this address: a page on another site that rebinds its own name to
-          // this address (DNS rebinding) sends its own name here, and is turned away.
-          if (req.headers.get("host") !== host) return json({ error: "misdirected" }, 421);
+          // Only requests addressed to this address, or to this machine's own MagicDNS name: a page on
+          // another site that rebinds its own name to this address (DNS rebinding) sends its own name
+          // here, and is turned away.
+          const asked = (req.headers.get("host") ?? "").toLowerCase();
+          if (asked !== host) {
+            const name = tailscaleName();
+            if (!name || asked !== `${name}:${config.remote.port}`) return json({ error: "misdirected" }, 421);
+          }
           // A request another site makes the browser send carries that site as its origin. For reading
           // too: a page elsewhere must not be able to read the phone's answers, nor load them as a script.
           const origin = req.headers.get("origin");
           const api = url.pathname.startsWith("/api/");
           if ((post || api) && origin && origin !== url.origin) return json({ error: "forbidden" }, 403);
           // Browsers also say where a request comes from: only the page itself, or nothing (typed, the app's own calls).
+          // They send these headers only to a secure origin (https or the computer itself), so over the
+          // tailnet's plain http this check usually has nothing to read: the origin check above and the
+          // cookie's SameSite=Strict are what hold there. It stays for the day the page is served over https.
           const site = req.headers.get("sec-fetch-site");
           if (api && site && site !== "same-origin" && site !== "none") return json({ error: "forbidden" }, 403);
 
@@ -1950,7 +2091,7 @@ export class Remote {
               ? new Response(Bun.file(app.path), { headers: { "content-type": "application/vnd.android.package-archive", "content-disposition": 'attachment; filename="Switchyard.apk"', "cache-control": "no-store" } })
               : json({ error: "This computer has no Android app to offer. Install Switchyard from a release, which carries it, or build it with tools/build-mobile.ps1." }, 404);
           }
-          const phone = this.known(req);
+          const phone = this.known(req, server.requestIP(req)?.address);
           if (!phone) {
             if (url.pathname === "/" && !post) return new Response(null, { status: 302, headers: { location: "/pair", "cache-control": "no-store" } });
             return json({ error: "unauthorized" }, 401);
@@ -1977,7 +2118,7 @@ export class Remote {
           try {
             const body = post ? ((await req.json().catch(() => ({}))) as any) ?? {} : {};
             if (url.pathname === "/api/client" && post) {
-              this.usesApp(this.tokenOf(req) ?? "", body.app);
+              this.usesApp(this.tokenOf(req) ?? "", body.app, body.store);
               return json({ ok: true });
             }
             const answer = await this.api(url, post, body, this.nameOfDevice(this.tokenOf(req)), phone.id);

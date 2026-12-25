@@ -38,14 +38,21 @@ public class MainActivity extends Activity {
     private static final String KEY_SERVER = "server";
     private WebView web;
     private SharedPreferences prefs;
-    /** True while the "cannot reach the computer" page is showing. */
-    private boolean offline;
+    /** True while the "cannot reach the computer" page is showing. Read by the bridge's thread too. */
+    private volatile boolean offline;
     /** True once the computer's page has loaded, so a route can be handed to it without loading it again. */
     private boolean pageReady;
     private static final int ASK_NOTIFICATIONS = 1;
     private static final int PICK_PICTURES = 2;
     /** Where the page waits for the pictures being chosen; it has to be answered even when none are. */
     private ValueCallback<Uri[]> picking;
+    /**
+     * The address of the page showing now, as the main frame started loading it. The bridge's methods
+     * are called on a thread of their own, where the WebView cannot be asked, so it is kept here.
+     */
+    private volatile String shownUrl = "";
+    /** What the app's own pages (offline, refused, a problem) are loaded as. */
+    private static final String OWN_PAGE = "about:blank";
 
     @Override
     protected void onCreate(Bundle saved) {
@@ -143,6 +150,8 @@ public class MainActivity extends Activity {
             @Override
             public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
                 pageReady = false;
+                // The app's own pages start as about:blank (or a data: address on some WebViews).
+                shownUrl = url == null ? "" : url.startsWith("about:") || url.startsWith("data:") ? OWN_PAGE : url;
             }
 
             @Override
@@ -271,8 +280,11 @@ public class MainActivity extends Activity {
             String problem = Net.problem(app, url);
             runOnUiThread(() -> {
                 if (isDestroyed()) return;
-                if (problem == null) web.loadUrl(url);
-                else showProblem(problem);
+                if (problem == null) {
+                    // Known before the page's first script runs, which may come before onPageStarted.
+                    shownUrl = url;
+                    web.loadUrl(url);
+                } else showProblem(problem);
             });
         }, "switchyard-check").start();
     }
@@ -348,9 +360,14 @@ public class MainActivity extends Activity {
         return power != null && power.isIgnoringBatteryOptimizations(getPackageName());
     }
 
+    /**
+     * Asks Android to leave the app out of battery optimisation. The Play build may not ask directly
+     * (Google Play allows that only to a few kinds of app); it opens the list where the user decides.
+     */
     private void openBatterySettings() {
         try {
-            startActivity(new Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:" + getPackageName())));
+            if (BuildConfig.STORE) startActivity(new Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS));
+            else startActivity(new Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:" + getPackageName())));
         } catch (Exception e) {
             try {
                 startActivity(new Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS));
@@ -427,25 +444,57 @@ public class MainActivity extends Activity {
             + body + "</body></html>";
     }
 
+    /** Shows one of the app's own pages. Until it starts, the bridge already treats what shows as the app's own. */
+    private void showOwn(String page) {
+        shownUrl = OWN_PAGE;
+        web.loadDataWithBaseURL(null, page, "text/html", "utf-8", null);
+    }
+
+    /** True when the page showing is the computer's own: its scheme, host and port. */
+    private boolean computerShowing() {
+        String home = server();
+        if (home.isEmpty() || offline) return false;
+        Uri shown = Uri.parse(shownUrl), ours = Uri.parse(home);
+        return shown.getScheme() != null && shown.getScheme().equalsIgnoreCase(ours.getScheme())
+            && shown.getHost() != null && shown.getHost().equalsIgnoreCase(ours.getHost())
+            && port(shown) == port(ours);
+    }
+
+    private static int port(Uri uri) {
+        if (uri.getPort() != -1) return uri.getPort();
+        return "https".equalsIgnoreCase(uri.getScheme()) ? 443 : 80;
+    }
+
+    /** True when one of the app's own pages shows (offline, refused, a problem): they offer Try again, Wake and Change the address. */
+    private boolean ownPageShowing() {
+        return offline && OWN_PAGE.equals(shownUrl);
+    }
+
     /** Said instead of loading an address the app does not use: plain http outside Tailscale. */
     private void showRefused() {
         offline = true;
         String page = ownPage("<h1>This address is not allowed</h1><p>" + android.text.TextUtils.htmlEncode(Net.REFUSED) + "</p>"
             + "<p><code>" + android.text.TextUtils.htmlEncode(server()) + "</code></p>"
             + "<button class='go' onclick='SwitchyardApp.changeServer()'>Change the address</button>");
-        web.loadDataWithBaseURL(null, page, "text/html", "utf-8", null);
+        showOwn(page);
     }
 
-    /** Said instead of loading the computer's page when nothing may be sent there now, usually because Tailscale is off. */
+    /**
+     * Said instead of loading the computer's page when nothing may be sent there now: Tailscale is off
+     * or leaves this app out, Android holds the app's network back, or the address is not Tailscale's.
+     */
     private void showProblem(String problem) {
         offline = true;
-        boolean off = Net.TAILSCALE_OFF.equals(problem);
-        String page = ownPage("<h1>" + (off ? "Tailscale is off on this phone" : "Not connecting to this address") + "</h1><p>" + android.text.TextUtils.htmlEncode(problem) + "</p>"
+        String title = Net.TAILSCALE_OFF.equals(problem) ? "Tailscale is off on this phone"
+            : Net.TAILSCALE_SKIPS_APP.equals(problem) ? "Tailscale leaves Switchyard out"
+            : Net.networkProblem(problem) ? "No network for Switchyard right now"
+            : "Not connecting to this address";
+        String page = ownPage("<h1>" + title + "</h1><p>" + android.text.TextUtils.htmlEncode(problem) + "</p>"
             + "<p>Switchyard sends this phone's pairing only through Tailscale, which keeps it private on the way.</p>"
             + "<p><code>" + android.text.TextUtils.htmlEncode(server()) + "</code></p>"
             + "<button class='go' onclick='SwitchyardApp.retry()'>Try again</button>"
             + "<button onclick='SwitchyardApp.changeServer()'>Change the address</button>");
-        web.loadDataWithBaseURL(null, page, "text/html", "utf-8", null);
+        showOwn(page);
     }
 
     private void showOffline() {
@@ -460,7 +509,7 @@ public class MainActivity extends Activity {
                 : "<button class='go' onclick='SwitchyardApp.retry()'>Try again</button>")
             + "<button onclick='SwitchyardApp.changeServer()'>Change the address</button>"
             + "<script>function say(t,busy){document.getElementById('wake').textContent=t;document.getElementById('wakeup').disabled=busy}</script>");
-        web.loadDataWithBaseURL(null, page, "text/html", "utf-8", null);
+        showOwn(page);
     }
 
     /** Another computer: what was known about the last one no longer applies. */
@@ -515,29 +564,59 @@ public class MainActivity extends Activity {
      * What a page can ask the app to do. None of it reaches beyond the app: retrying and changing the
      * address change what the app shows, and fetching a newer app only opens the browser at the
      * chosen computer's own download address.
+     *
+     * Android puts the bridge into every page the WebView shows, whatever its origin, so each method
+     * first checks who is showing: the computer's own page (scheme, host and port of the address the
+     * user chose) for what concerns the phone, the app's own pages for Try again, Wake and Change the
+     * address. Any other page gets nothing. (WebViewCompat.addWebMessageListener would say the origin
+     * of each call, but needs androidx.webkit; the app has no dependencies, and the WebView never
+     * shows another site's page anyway: links elsewhere go to the browser.)
      */
     private class Bridge {
         /** This app's version as one number (1.2.3 is 10203), so the page can tell whether the computer has a newer one. */
         @JavascriptInterface
         public int version() {
+            if (!computerShowing()) return 0;
             return BuildConfig.VERSION_CODE;
         }
 
         /** This installation's own name, sent when pairing, so pairing again replaces this phone's old pairing on the computer. */
         @JavascriptInterface
         public String device() {
+            if (!computerShowing()) return "";
             return Store.device(MainActivity.this);
         }
 
         /** Tells the page that a picture field opens the chooser here; apps before 0.17 ignored it. */
         @JavascriptInterface
         public boolean picksFiles() {
+            if (!computerShowing()) return false;
             return true;
         }
 
-        /** Hands the download of the newer app to the browser, which is allowed to install what it downloads. */
+        /** True for the Play build, which Google Play updates: the page then offers no newer app from the computer. */
+        @JavascriptInterface
+        public boolean store() {
+            return computerShowing() && BuildConfig.STORE;
+        }
+
+        /**
+         * Hands the download of the newer app to the browser, which is allowed to install what it
+         * downloads. The Play build never fetches an app from the computer: it opens its store page.
+         */
         @JavascriptInterface
         public void getUpdate() {
+            if (!computerShowing()) return;
+            if (BuildConfig.STORE) {
+                runOnUiThread(() -> {
+                    try {
+                        startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=" + getPackageName())));
+                    } catch (Exception e) {
+                        // no store on this phone
+                    }
+                });
+                return;
+            }
             runOnUiThread(() -> {
                 try {
                     // Through a chooser that leaves this app out, since the app may itself open links to the computer.
@@ -551,23 +630,27 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void retry() {
+            if (!(ownPageShowing() || computerShowing())) return;
             runOnUiThread(() -> open(null));
         }
 
         /** Wakes the computer, from the page shown while it cannot be reached. */
         @JavascriptInterface
         public void wake() {
+            if (!ownPageShowing()) return;
             runOnUiThread(MainActivity.this::startWaking);
         }
 
         @JavascriptInterface
         public void changeServer() {
+            if (!ownPageShowing()) return;
             runOnUiThread(MainActivity.this::askServer);
         }
 
         /** How notifications and the live connection stand on this phone, for the page's "This phone" section. */
         @JavascriptInterface
         public String phone() {
+            if (!computerShowing()) return "{}";
             try {
                 android.appwidget.AppWidgetManager widgets = android.appwidget.AppWidgetManager.getInstance(MainActivity.this);
                 return new org.json.JSONObject()
@@ -585,6 +668,7 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void allowNotifications() {
+            if (!computerShowing()) return;
             runOnUiThread(() -> {
                 boolean granted = android.os.Build.VERSION.SDK_INT < 33 || checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) == android.content.pm.PackageManager.PERMISSION_GRANTED;
                 // Android asks only twice; after that, and when they are off in settings, the settings are the way.
@@ -596,6 +680,7 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void setLive(boolean on) {
+            if (!computerShowing()) return;
             runOnUiThread(() -> {
                 Store.setLive(MainActivity.this, on);
                 if (on) {
@@ -610,11 +695,13 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void batterySettings() {
+            if (!computerShowing()) return;
             runOnUiThread(MainActivity.this::openBatterySettings);
         }
 
         @JavascriptInterface
         public void pinWidget(String kind) {
+            if (!computerShowing()) return;
             runOnUiThread(() -> {
                 if (!Widgets.pin(MainActivity.this))
                     android.widget.Toast.makeText(MainActivity.this, "Touch and hold the home screen, then Widgets, Switchyard.", android.widget.Toast.LENGTH_LONG).show();

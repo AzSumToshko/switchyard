@@ -150,9 +150,12 @@ const mayChoose = (one: SettingView, value: string): boolean => {
   const now = order.indexOf(String(one.value));
   return order.indexOf(value) >= (now < 0 ? order.length - 1 : now);
 };
+/** Which agent gets work: the computer refuses a change that sends it to an agent that asks less often. */
+const routing = (one: Setting): string | null => (typeof one.phone === "object" && "route" in one.phone ? one.phone.route : null);
 /** What the phone may not do with a setting it may change only one way, said under it. */
 const oneWay = (one: Setting): string => lowerOnly(one) ? (one.unit === "min" ? "Only shorter from the phone" : "Only lower from the phone")
-  : higherOnly(one) ? "Only higher from the phone" : stricterOrder(one) ? "Only more careful from the phone" : "";
+  : higherOnly(one) ? "Only higher from the phone" : stricterOrder(one) ? "Only more careful from the phone"
+  : routing(one) === "never" ? "Only more from the phone" : routing(one) ? "From the phone, never toward an agent that asks less" : "";
 const lockedNow = (one: SettingView): boolean => { const rule = guarded(one); return Boolean(rule && sameValue(one.value, rule.only)); };
 /** Whether the phone may put it back to what it is on a new installation. */
 const canReset = (one: SettingView): boolean => {
