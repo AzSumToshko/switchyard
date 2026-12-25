@@ -21,10 +21,13 @@
 // another key, so every phone has to uninstall the old app and install the new one, and pair again
 // (the pairing lives in the app's data). Steps: make a new key with
 //   keytool -genkeypair -v -keystore switchyard-android.jks -alias switchyard -keyalg RSA -keysize 4096 -validity 10000
-// put it in ~\.tauri\switchyard-android.jks with its password in ~\.tauri\switchyard-android.pass,
+// put it in ~\.tauri\switchyard-android.jks with its password in the Windows Credential Manager
+// (printf '%s' "<password>" | pwsh app/tools/update-key-password.ps1 -Save -Target switchyard-android-keystore),
 // replace the ANDROID_KEYSTORE (base64 of the file) and ANDROID_KEYSTORE_PASSWORD secrets of the
 // repository, raise the version in mobile/version.json, and say in the changelog that the app has to
 // be installed afresh. Keep the old key until every phone has moved; then destroy it.
+// Only the password changed (the key and its certificate stay): `keytool -storepasswd` on the file,
+// then the Credential Manager entry and the two secrets; phones notice nothing.
 plugins {
     id "com.android.application"
 }
