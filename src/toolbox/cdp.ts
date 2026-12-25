@@ -155,8 +155,10 @@ export async function launchBrowser(dir: string, options: { headed?: boolean; ti
     try {
       return await startBrowser(dir, options);
     } catch (err) {
-      if (!(err instanceof ProfileBusy) || attempt >= 5) throw err;
-      await Bun.sleep(500 * attempt);
+      // Up to about 20 s in all: on a busy machine (the build machine) a closing browser has been
+      // seen to hold its profile for more than the 5 s this allowed before.
+      if (!(err instanceof ProfileBusy) || attempt >= 10) throw err;
+      await Bun.sleep(Math.min(500 * attempt, 2500));
     }
   }
 }
