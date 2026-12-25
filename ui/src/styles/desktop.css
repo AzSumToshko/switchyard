@@ -732,6 +732,11 @@ body.popup { background: var(--surface); border: 1px solid var(--line-strong); }
 }
 /* A window of middling width gives the sidebar less of itself. The gutter stays; the picture of Jarvis is smaller, so the words beside it
    have the room they have in the wide sidebar. */
+/* A short window keeps the whole list of pages in sight above Catalina before anything has to scroll. */
+@media (max-height: 760px) {
+  .nav-item, .side-agent { height: 28px; }
+  .sidebar nav, .side-scroll { gap: 12px; }
+}
 @media (min-width: 761px) and (max-width: 1200px) {
   .app { grid-template-columns: 200px minmax(0, 1fr); }
   .sidebar .side-jarvis .jarvis-avatar { width: 40px !important; height: 40px !important; }
@@ -907,7 +912,7 @@ button.flip .icon { transform: rotate(180deg); }
 .set-nav { width: 192px; flex: none; display: flex; flex-direction: column; padding: 24px 8px 24px 16px; border-right: 1px solid var(--line); overflow-y: auto; }
 .set-nav-group { display: flex; flex-direction: column; gap: 2px; }
 .set-nav .nav-item { text-align: left; }
-.set-nav-label { font-size: 12px; line-height: 16px; color: var(--text-3); padding: 0 8px; margin: 16px 0 4px; }
+.set-nav-label { font-size: 11px; line-height: 16px; font-weight: 600; letter-spacing: 0.02em; color: var(--text-3); padding: 0 8px; margin: 16px 0 4px; }
 .set-nav-group:first-child .set-nav-label { margin-top: 0; }
 /* A section with changes that wait for Save changes. */
 .set-dot { width: 6px; height: 6px; flex: none; border-radius: 50%; background: var(--warn); }
