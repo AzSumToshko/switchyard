@@ -2,7 +2,7 @@
 // switched, what the hook answers to each program, the questions, and the action log.
 import "./home";
 import { beforeEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ActionLog, actionLine, safeArgs, safeOutcome } from "../src/actionlog";
@@ -625,7 +625,8 @@ describe("standing answers and what a question shows", () => {
 
     // A real project, with npm found on a PATH of the test's own.
     const project = repo("cmds");
-    const bin = temp("bin");
+    // Its real name: a temp folder may be written short (RUNNER~1), and programs are named by their real path.
+    const bin = realpathSync.native(temp("bin"));
     writeFileSync(join(bin, "npm.cmd"), "@echo npm");
     const path = process.env.PATH;
     process.env.PATH = bin;

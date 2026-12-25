@@ -3,7 +3,7 @@
 // in view. Each case here is one an answer must not stretch to.
 import "./home";
 import { describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, rmdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, rmdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { appScope, findProgram, folderScope, openScope, programFacts, programScope, sensitiveFolder, siteScope } from "../src/toolbox/scopes";
@@ -17,7 +17,8 @@ const temp = (name: string) => mkdtempSync(join(tmpdir(), `switchyard-${name}-`)
 function rig(programs = ["npm.cmd", "git.exe", "cargo.exe", "python.exe", "pnpm.cmd"]) {
   const project = temp("project");
   mkdirSync(join(project, "src"), { recursive: true });
-  const bin = temp("bin");
+  // Its real name: a temp folder may be written short (RUNNER~1), and programs are named by their real path.
+  const bin = realpathSync.native(temp("bin"));
   for (const name of programs) writeFileSync(join(bin, name), "");
   const caller = { cwd: project, roots: [project] };
   const finder = { path: bin, pathext: ".COM;.EXE;.BAT;.CMD" };
