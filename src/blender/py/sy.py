@@ -591,6 +591,14 @@ def join(parts, name=None, collection=None, parent=None, at=None, rotation=None,
             if not one.users_collection:
                 bpy.context.scene.collection.objects.link(one)
         bpy.context.view_layer.update()
+        for one in parts:
+            # Blender joins UV maps by their names: a part whose map is called something else, or that
+            # has none, would lie with all its corners on one point.
+            if one.type == "MESH" and one.data.users == 1:
+                if one.data.uv_layers.active is None:
+                    uv_box(one)
+                elif "UVMap" not in one.data.uv_layers:
+                    one.data.uv_layers.active.name = "UVMap"
         with acting(parts):
             bpy.ops.object.join()
     made = parts[0]
@@ -611,6 +619,11 @@ def join(parts, name=None, collection=None, parent=None, at=None, rotation=None,
     return put(made, collection or made.users_collection[0], parent, at, rotation, scale, material)
 
 
+def uv_of(bm):
+    """The UV map of a bmesh, made when there is none. Always of the one name: Blender's own `verify` calls a new one "Float2", and maps of different names do not come together when objects are joined."""
+    return bm.loops.layers.uv.active or bm.loops.layers.uv.new("UVMap")
+
+
 def outward(target):
     """Turns all normals to the outside."""
     with editing(target) as bm:
@@ -622,7 +635,7 @@ def uv_box(target, size=1.0, faces=None):
     """UVs from six sides in real size: `size` metres are one texture square, the same on every object."""
     target = obj(target, "MESH")
     with editing(target) as bm:
-        layer = bm.loops.layers.uv.verify()
+        layer = uv_of(bm)
         for face in (faces and [bm.faces[i] for i in faces]) or bm.faces:
             axis = max(range(3), key=lambda i: abs(face.normal[i]))
             for loop in face.loops:

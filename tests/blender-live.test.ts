@@ -59,6 +59,16 @@ describe.skipIf(!here)("Blender, for real", () => {
     expect(await no("blender_object", { action: "set", name: "Blok", location: [0, 0, 0] })).toContain("Did you mean Block?");
   }, 60_000);
 
+  test("everything has UVs from the start, and keeps them when it is joined", async () => {
+    const flat = "sum(1 for f in D.objects[n].data.polygons if abs(sum(l[i].uv.cross(l[f.loop_indices[(k + 1) % len(f.loop_indices)]].uv) for k, i in enumerate(f.loop_indices))) < 1e-9)";
+    const measure = (name: string) => ok("blender_run", { code: `n = "${name}"\nl = D.objects[n].data.uv_layers.active.data\n(len(D.objects[n].data.uv_layers), ${flat})` });
+    for (const kind of ["cube", "sphere", "icosphere", "cylinder", "cone", "plane", "grid", "torus"]) await ok("blender_object", { action: "add", kind, name: `U ${kind}`, size: 1 });
+    for (const kind of ["cube", "icosphere", "cylinder", "plane", "grid"]) expect(`${kind} ${await measure(`U ${kind}`)}`).toContain("(1, 0)");
+    await ok("blender_run", { code: "a = sy.box('A', (1, 1, 1))\nb = sy.tube('B', [(0, 0, 0), (0, 0, 2)], 0.1)\nc = sy.lathe('C', [(0.5, 0), (0.4, 1)])\nsy.join([a, b, c], 'Joined')" });
+    expect(await measure("Joined")).toContain("(1, 0)");
+    await ok("blender_object", { action: "delete", name: ["U *", "Joined"] });
+  }, 60_000);
+
   test("a call that fails takes back what it had done", async () => {
     const text = await no("blender_object", { steps: [{ action: "add", kind: "cube", name: "Half" }, { action: "set", name: "Nobody" }] });
     expect(text).toContain("Step 2 (set)");

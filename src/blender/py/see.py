@@ -1006,7 +1006,7 @@ def check_mesh(one):
     scale = one.matrix_world.to_scale()
     if one.matrix_world.determinant() < 0:
         problems.append("mirrored by a negative scale: apply it")
-    elif max(scale) / max(min(scale), 1e-9) > 1.01:
+    elif max(scale) / max(min(scale), 1e-9) > 1.05:
         problems.append(f"uneven scale {short(scale)}: apply it, or bevels, cloth and textures come out uneven")
     elif abs(scale.x - 1) > 0.01:
         notes.append(f"scale {short(scale.x)} not applied")

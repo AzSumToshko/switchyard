@@ -352,6 +352,7 @@ def add(args):
     try:
         if kind in {"cube", "sphere", "icosphere", "cylinder", "cone", "plane", "circle", "grid", "monkey"}:
             grow = Matrix.Diagonal((size[0], size[1], size[2], 1))
+            sy.uv_of(bm)  # there before the shape is: Blender lays out UVs only into a map it finds
             if kind == "cube":
                 bmesh.ops.create_cube(bm, size=1, matrix=grow, calc_uvs=True)
             elif kind == "sphere":
@@ -367,7 +368,6 @@ def add(args):
             else:
                 cuts = (count or (1 if kind == "plane" else 10))
                 bmesh.ops.create_grid(bm, x_segments=cuts, y_segments=cuts, size=0.5, matrix=grow, calc_uvs=True)
-            bm.loops.layers.uv.verify()
             data = bpy.data.meshes.new(name)
             bm.to_mesh(data)
             made = sy.fresh(name, data, bool(args.get("replace")))
@@ -1019,7 +1019,7 @@ def uv(args):
             move, turn, size = args.get("move") or (0, 0), math.radians(args.get("rotate") or 0), args.get("scale") or 1
             size = [size, size] if isinstance(size, (int, float)) else size
             with sy.editing(one) as bm:
-                layer = bm.loops.layers.uv.verify()
+                layer = sy.uv_of(bm)
                 for face in sy.pick(one, bm, "faces", where):
                     for loop in face.loops:
                         u, v = loop[layer].uv
