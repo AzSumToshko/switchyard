@@ -49,6 +49,18 @@ describe("patterns agents write", () => {
     expect(await fine.find(["starting", "READY on 3000"])).toMatchObject({ index: 1, at: 0, text: "READY" });
   });
 
+  test("one agent's slow search does not hold up another's: each has a queue of its own", async () => {
+    const slow = agentPattern(".*.*.*y", "", { lane: "session-slow" });
+    const going = failure(slow.test("a".repeat(MAX_LINE)));
+    await Bun.sleep(50);
+    const started = Date.now();
+    expect(await agentPattern("ready", "i", { lane: "session-quick" }).test("READY")).toBe(true);
+    expect(Date.now() - started).toBeLessThan(1000);
+    expect(await going).toMatch(/took too long/);
+    // What one lane found slow is refused in every lane.
+    expect(await failure(agentPattern(".*.*.*y", "", { lane: "session-other" }).test("y"))).toMatch(/took too long/);
+  });
+
   test("only the end of a long output is searched, and lines are cut", async () => {
     const lines = Array.from({ length: 50_000 }, (_, n) => `line ${n}`);
     const found = await agentPattern("line 49999$", "").find(lines);

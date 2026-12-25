@@ -7,7 +7,7 @@
 // switch leaves the looking ones working.
 import { z } from "zod";
 import type { Caller } from "../outputs";
-import { folderScope, placed, programScope } from "../scopes";
+import { folderScope, placed, programFacts } from "../scopes";
 import type { Toolbox } from "../service";
 import type { ToolArea, ToolDef } from "../tooldef";
 import { dockerUp, wslRead, wslRun } from "./containers";
@@ -221,7 +221,9 @@ const tools: ToolDef[] = [
     schema: {}, maxSeconds: 60, run: () => wslRead(),
   },
   {
-    name: "wsl_run", risk: "act", shellLike: true, asksFirst: true, group: "system", title: "Run a command in Linux (WSL)", facts: (_box, _caller, args) => placed(programScope(args.command)),
+    name: "wsl_run", risk: "act", shellLike: true, asksFirst: true, group: "system", title: "Run a command in Linux (WSL)",
+    // Stopping a distribution or all of WSL is never covered by an answer for a program.
+    facts: (_box, caller, args) => ((args.action ?? "run") === "run" ? programFacts(caller, { command: args.command, cwd: args.folder, wsl: { distro: args.distro, user: args.user } }) : undefined),
     description: "Run a shell command in a Linux distribution (sh -lc) and get its code and output, without quoting for two shells. Windows drives are under /mnt/c. Also stops one distribution, or shuts all of WSL down (refused while Docker lives in it, unless force).",
     schema: {
       action: z.enum(["run", "stop", "shutdown"]).optional().describe("Default run."),

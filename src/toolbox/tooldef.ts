@@ -81,6 +81,12 @@ export interface CallFacts {
   asks?: boolean;
   /** A line for the question: what the call acts on, in words. */
   about?: string;
+  /**
+   * What the call turned out to act on, beyond its arguments: the window (its handle and process),
+   * the tab. A question is about one such target; the same arguments aimed at another later are a
+   * new question, so an answer the user gave for one window does not land in the next.
+   */
+  target?: string;
 }
 
 /** A request from the desktop app to one part of the toolbox: `/tools/area/<name>/<rest>`. */

@@ -91,6 +91,9 @@ export interface SecretsService {
 
 const ALLOW_ONCE = "Allow once";
 const ALLOW_TASK = "Allow for this task";
+const ALLOW_SESSION = "Allow for this session";
+/** A secret's name as a call gives it ("shop-db:username" is shop-db), to compare. */
+const bare = (name: string) => name.trim().replace(/:(?:username|password|value)$/i, "").toLowerCase();
 const DENY = "Deny";
 /** After a "Deny" the same use is refused without asking again for this long. */
 const DENIED_MS = 10 * 60_000;
@@ -257,6 +260,9 @@ export class SecretsBroker implements SecretsService {
     // The user was just asked about this very call, which named the secret (src/policygate.ts), and
     // allowed it: that answer is this one too. Asking again would put the same question twice.
     if (caller.approved) return;
+    // A standing answer the tool's question got, which named this secret, holds for it in the calls it
+    // covers; not for a secret with no sites, whose every use is its own question.
+    if (meta.hosts.length && caller.approvedSecrets?.some((one) => bare(one) === meta.name.toLowerCase())) return;
     const half = this.halves.get(key);
     if (half) this.halves.delete(key);
     if (half && half.part === use.part && Date.now() < half.until) return;
@@ -270,7 +276,7 @@ export class SecretsBroker implements SecretsService {
         question: `May ${caller.label} use the secret "${meta.name}" to ${verb}?`,
         detail: [this.redact.clean(use.purpose) && `For: ${this.redact.clean(use.purpose)}`, !meta.hosts.length ? "It has no sites set, so nothing keeps it to one place." : use.way === "env" ? `It is limited to ${meta.hosts.join(", ")}, which Switchyard cannot check once a program has it.` : "", "The agent does not see the value."].filter(Boolean).join("\n"),
         // A secret with no sites could go anywhere next time, so each use is its own question.
-        options: meta.hosts.length ? [ALLOW_ONCE, ALLOW_TASK, DENY] : [ALLOW_ONCE, DENY], free_text: false,
+        options: meta.hosts.length ? [ALLOW_ONCE, caller.taskId ? ALLOW_TASK : ALLOW_SESSION, DENY] : [ALLOW_ONCE, DENY], free_text: false,
       });
       this.asking.set(key, ask.id);
     }
@@ -282,7 +288,7 @@ export class SecretsBroker implements SecretsService {
       return this.approval(caller, meta, use, refuse);
     }
     this.asking.delete(key);
-    if (answered.answer === ALLOW_TASK) this.grants.add(key);
+    if (answered.answer === ALLOW_TASK || answered.answer === ALLOW_SESSION) this.grants.add(key);
     else if (answered.answer === ALLOW_ONCE) {
       if (use.part && meta.hasUsername) this.halves.set(key, { part: use.part === "username" ? "password" : "username", until: Date.now() + 5 * 60_000 });
     } else {

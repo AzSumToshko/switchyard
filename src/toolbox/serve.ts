@@ -97,8 +97,8 @@ export function folderFor(caller: Caller, given?: string): string {
  * A regular expression as an agent wrote it, or its text as it is when it is not a valid one. One
  * that could search for ever is refused, and searches run with a time limit (saferegex.ts).
  */
-export function looseRegex(text: string, flags = "i"): AgentPattern {
-  return agentPattern(text, flags, { loose: true });
+export function looseRegex(text: string, flags = "i", lane?: string): AgentPattern {
+  return agentPattern(text, flags, { loose: true, lane });
 }
 
 /** The daemon's environment with a caller's own settings on top. */
@@ -179,8 +179,8 @@ export function pickLines(out: Launched, options: { since?: number; count?: numb
 }
 
 /** The same, only the lines that match `contains`: searched in a worker, newest first, as many as are wanted. */
-export async function pickMatching(out: Launched, options: { since?: number; contains: string; count?: number }): Promise<{ n: number; text: string }[]> {
-  const rule = looseRegex(options.contains);
+export async function pickMatching(out: Launched, options: { since?: number; contains: string; count?: number; lane?: string }): Promise<{ n: number; text: string }[]> {
+  const rule = looseRegex(options.contains, "i", options.lane);
   const want = Math.min(Math.max(options.count ?? 40, 1), 400);
   let rows = pickLines(out, { since: options.since, count: MAX_LINES });
   const found: { n: number; text: string }[] = [];
@@ -223,7 +223,7 @@ export class ServeService {
     // A mistake in the pattern is told before anything starts, not after the server already runs.
     let readyLog: AgentPattern | undefined;
     try {
-      readyLog = args.ready_log ? agentPattern(args.ready_log, "i", { what: "ready_log" }) : undefined;
+      readyLog = args.ready_log ? agentPattern(args.ready_log, "i", { what: "ready_log", lane: caller.key }) : undefined;
     } catch (err) {
       throw new ToolError(`${(err as Error).message} Nothing was started.`);
     }
@@ -320,7 +320,7 @@ export class ServeService {
       return { text: [`You have ${mine.length}:`, ...mine.map((entry) => `${entry.name}  ${this.status(entry)}  ${entry.url}  ${entry.command.slice(0, 80)}`), "serve_logs with a name shows one's output."].join("\n") };
     }
     const entry = this.find(caller, args.name);
-    if (args.contains) return pickMatching(entry.out, { since: args.since_line, contains: args.contains, count: args.lines }).then((shown) => this.logText(entry, args, shown));
+    if (args.contains) return pickMatching(entry.out, { since: args.since_line, contains: args.contains, count: args.lines, lane: caller.key }).then((shown) => this.logText(entry, args, shown));
     return this.logText(entry, args, pickLines(entry.out, { since: args.since_line, count: args.lines }));
   }
 

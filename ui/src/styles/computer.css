@@ -68,6 +68,10 @@ button.computer-picture:focus-visible { outline-offset: -2px; }
 .computer-action dt { color: var(--text-3); }
 .computer-action .text { white-space: pre-wrap; overflow-wrap: anywhere; }
 .computer-action pre { margin: 0; max-height: 240px; overflow: auto; font: 12px/16px var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+/* A standing permission: the line opens its details, the button beside it takes it back. */
+.computer-grant .grant-line { display: flex; align-items: center; gap: 8px; padding-right: 16px; }
+.computer-grant .grant-line .line { flex: 1; min-width: 0; grid-template-columns: 14px minmax(0, 1fr) auto; }
+.computer-grant.open .grant-line { background: var(--surface-2); }
 .computer-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 12px; min-height: 24px; }
 
 /* ---------- browsers ---------- */

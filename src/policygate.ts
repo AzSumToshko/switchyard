@@ -28,8 +28,11 @@ import { allowedWhileFrozen, riskCovers, riskOf, scopeCovers, type CallFacts, ty
 import { TOOLS, toolByName } from "./toolbox/tools";
 import type { Task } from "./types";
 
-/** `asked`: the user was asked about this very call, and allowed it. */
-export type Verdict = { allow: true; asked?: boolean } | { allow: false; reason: string };
+/**
+ * `asked`: the user was asked about this very call, and allowed it. `secrets`: a standing answer let it
+ * through, and that answer was given to a question that named these stored secrets.
+ */
+export type Verdict = { allow: true; asked?: boolean; secrets?: string[] } | { allow: false; reason: string };
 
 /**
  * A standing answer: a capability allowed for a caller up to a risk, and with a place, only there.
@@ -39,6 +42,32 @@ interface Grant {
   capability: string;
   risk: Risk;
   scope?: Scope;
+  /**
+   * Given to a question that was asked because the user wants to be asked about the agent's own
+   * commands. Only such an answer covers a command: "Allow in explorer" given for a click is not an
+   * answer for what is typed into the Run box.
+   */
+  shell?: boolean;
+  /** The stored secrets the call that was answered named, by name: a call this answer covers may use them unasked. */
+  secrets?: string[];
+  /** When it was given, and an id to take it back by (the Computer page lists them). */
+  at: number;
+  id: string;
+}
+
+/** A standing answer as the app lists it. */
+export interface GrantView {
+  id: string;
+  caller: string;
+  who: string;
+  taskId?: string;
+  capability: string;
+  title: string;
+  risk: Risk;
+  scope?: { kind: Scope["kind"]; value: string; label: string };
+  shell?: boolean;
+  secrets?: string[];
+  at: number;
 }
 /** Standing answers kept per caller; the oldest go first. */
 const MAX_GRANTS = 200;
@@ -59,6 +88,11 @@ export interface Resolved {
   reason: string;
   by?: "server" | "rule" | "default" | "shell";
   rule?: { capability: string; scope: object };
+  /**
+   * For a default "ask", why: the call runs programs as the agent's own shell does (`shell`), or it
+   * acts as the user, on their screen or in their browser, or changes the computer or reaches outside.
+   */
+  because?: "shell" | "user" | "risk";
 }
 
 /** The tool each program runs commands with: what the shell-like toolbox tools follow. */
@@ -106,10 +140,16 @@ export class PolicyService {
   readonly rules: PolicyRules;
   readonly mcp: McpHub;
   readonly actions: ActionLog;
-  /** Questions put to the user, by who asked about what with which arguments, and the answers they offer. */
-  private pending = new Map<string, { askId: string; caller: Caller; capability: string; risk: Risk; scope?: Scope; scoped?: string }>();
+  /**
+   * Questions put to the user, by who asked about what with which arguments and what the call turned
+   * out to act on (CallFacts.target), and the answers they offer.
+   */
+  private pending = new Map<string, { askId: string; caller: Caller; capability: string; risk: Risk; scope?: Scope; scoped?: string; shell: boolean; secrets: string[]; base: string }>();
   /** Standing answers ("Allow for this task", "Allow on github.com for this session"), by caller. */
   private grants = new Map<string, Grant[]>();
+  /** Who each caller with standing answers is, for the list of them. */
+  private holders = new Map<string, { who: string; taskId?: string }>();
+  private grantSeq = 0;
   private denied = new Map<string, number>();
   /** Questions Switchyard answered itself (a rule changed, an answer covered them): not the user's word on that call. */
   private auto = new Set<string>();
@@ -227,7 +267,10 @@ export class PolicyService {
     }
     const rule = this.rules.decide(capability, agent, project);
     // A rule the user saved wins over every default.
-    if (!rule) return this.byDefault(capability, call) === "ask" ? { value: "ask", by: "default", reason: "" } : { value: "on", reason: "" };
+    if (!rule) {
+      const because = this.byDefault(capability, call);
+      return because ? { value: "ask", by: "default", because, reason: "" } : { value: "on", reason: "" };
+    }
     const where = [rule.scope.agent ? ` for ${this.label(agent)}` : "", rule.scope.project ? " in this project" : ""].join("");
     return {
       value: rule.value, by: "rule", rule: { capability: rule.capability, scope: rule.scope },
@@ -240,19 +283,22 @@ export class PolicyService {
    * the agent's own space are on; those that change the computer, reach outside or use a secret ask,
    * and so do those that run programs like a shell or work on the user's own browser or screen.
    * Everything else (an agent's built-in tools, other MCP servers) is on, as their programs ask by themselves.
+   * Answers why a call asks (Resolved.because), or undefined when it is on.
    */
-  private byDefault(capability: string, call?: Call): PolicyValue {
+  private byDefault(capability: string, call?: Call): Resolved["because"] | undefined {
     const [kind, owner, ...rest] = capability.split(":");
     const tool = kind === "mcp" && owner === "switchyard-tools" ? toolByName(rest.join(":")) : undefined;
-    if (!tool) return "on";
+    if (!tool) return undefined;
     // What the call turned out to be about: the user's own browser, say.
-    if (call?.facts?.asks) return "ask";
+    if (call?.facts?.asks) return "user";
     const risk = riskOf(tool, call?.args);
-    if (risk === "system" || risk === "outward") return "ask";
+    if (risk === "system" || risk === "outward") return "risk";
     const first = tool.asksFirst;
     // Without a caller (the panel, a worker's start) a tool that decides per call is shown as asking.
-    if (typeof first === "function") return !call?.caller || first(this.deps.toolbox, call.caller, call.args ?? {}) ? "ask" : "on";
-    return first ? "ask" : "on";
+    // Those decide by whether the call acts on the user's own screen.
+    if (typeof first === "function") return !call?.caller || first(this.deps.toolbox, call.caller, call.args ?? {}) ? "user" : undefined;
+    if (!first) return undefined;
+    return tool.shellLike ? "shell" : "user";
   }
 
   /**
@@ -270,12 +316,15 @@ export class PolicyService {
 
   /**
    * The value for one call. A task the user lets act unasked (its permissions are "allow") is not
-   * asked about the tools that ask only by default: the user said it may go ahead. What the user set
+   * asked about the tools that ask by default only because they run programs as its own shell does:
+   * the user said it may go ahead with that. Acting as the user (on their screen, in their signed-in
+   * browser), changing the computer and reaching outside (sending mail, a secret) are still asked
+   * about: "allow" is about the agent's own work, not the user's accounts. What the user set
    * themselves (a rule, the agent's command tool) still holds, and so does the kill switch.
    */
   private decide(capability: string, caller: Caller, args?: Record<string, unknown>, facts?: CallFacts): Resolved {
     const resolved = this.resolve(capability, this.agentOf(caller), this.projectOf(caller), { args, caller, facts });
-    if (resolved.value === "ask" && resolved.by === "default" && this.unasked(caller)) return { value: "on", reason: "" };
+    if (resolved.value === "ask" && resolved.by === "default" && resolved.because === "shell" && this.unasked(caller)) return { value: "on", reason: "" };
     return resolved;
   }
 
@@ -317,19 +366,68 @@ export class PolicyService {
 
   private forCaller = (caller: Caller) => (caller.taskId ? "Allow for this task" : "Allow for this session");
 
-  /** Whether a standing answer covers a call: the same capability (or family) and place, and no harsher risk. */
-  private granted(key: string, capability: string, risk: Risk, scope?: Scope): boolean {
-    return (this.grants.get(key) ?? []).some((grant) => {
+  /**
+   * The standing answer that covers a call, if one does: the same capability (or family) and place,
+   * no harsher risk, and for a call asked about as a command, an answer given as one.
+   */
+  private granted(key: string, capability: string, risk: Risk, scope?: Scope, shell = false): Grant | undefined {
+    return (this.grants.get(key) ?? []).find((grant) => {
       if (!riskCovers(grant.risk, risk)) return false;
+      if (shell && !grant.shell) return false;
       if (!grant.scope) return grant.capability === capability;
       if (!scope || !scopeCovers(grant.scope, scope)) return false;
       return grant.capability === capability || Boolean(grant.scope.family);
     });
   }
 
-  private grant(key: string, grant: Grant): void {
-    const list = (this.grants.get(key) ?? []).filter((one) => !(one.capability === grant.capability && one.risk === grant.risk && JSON.stringify(one.scope) === JSON.stringify(grant.scope)));
-    this.grants.set(key, [...list, grant].slice(-MAX_GRANTS));
+  private grant(caller: Pick<Caller, "key" | "label" | "taskId">, grant: Omit<Grant, "at" | "id">): void {
+    const key = caller.key;
+    const same = (one: Grant) => one.capability === grant.capability && one.risk === grant.risk && Boolean(one.shell) === Boolean(grant.shell) && JSON.stringify(one.scope) === JSON.stringify(grant.scope);
+    const list = (this.grants.get(key) ?? []).filter((one) => !same(one));
+    const made: Grant = {
+      capability: grant.capability, risk: grant.risk, ...(grant.scope ? { scope: grant.scope } : {}), ...(grant.shell ? { shell: true } : {}), ...(grant.secrets?.length ? { secrets: grant.secrets } : {}),
+      at: Date.now(), id: `g${Date.now().toString(36)}${(this.grantSeq++).toString(36)}`,
+    };
+    this.grants.set(key, [...list, made].slice(-MAX_GRANTS));
+    this.holders.set(key, { who: caller.label, ...(caller.taskId ? { taskId: caller.taskId } : {}) });
+  }
+
+  /** The standing answers every caller holds now, newest first: for the Computer page. */
+  listGrants(): GrantView[] {
+    const out: GrantView[] = [];
+    for (const [caller, list] of this.grants) {
+      const holder = this.holders.get(caller) ?? { who: caller };
+      for (const grant of list) {
+        out.push({
+          id: grant.id, caller, who: holder.who, ...(holder.taskId ? { taskId: holder.taskId } : {}), capability: grant.capability, title: this.title(grant.capability), risk: grant.risk,
+          ...(grant.scope ? { scope: { kind: grant.scope.kind, value: grant.scope.value, label: grant.scope.label } } : {}),
+          ...(grant.shell ? { shell: true } : {}), ...(grant.secrets?.length ? { secrets: grant.secrets } : {}), at: grant.at,
+        });
+      }
+    }
+    return out.sort((a, b) => b.at - a.at);
+  }
+
+  /** Takes standing answers back: one by its id, or all a caller holds. Answers how many went. */
+  revokeGrants(caller: string, id?: string): number {
+    const list = this.grants.get(caller) ?? [];
+    const who = this.holders.get(caller)?.who;
+    const kept = id ? list.filter((grant) => grant.id !== id) : [];
+    const removed = list.length - kept.length;
+    if (kept.length) this.grants.set(caller, kept);
+    else {
+      this.grants.delete(caller);
+      this.holders.delete(caller);
+    }
+    if (removed) this.actions.add({ kind: "permission", tool: id ? list.find((grant) => grant.id === id)!.capability : "standing-answers", caller, who, ok: false, outcome: id ? "You took back a standing answer." : "You took back every standing answer it had." });
+    return removed;
+  }
+
+  /** What a pending question's answer leaves standing, once it is known. */
+  private keep(open: { caller: Caller; capability: string; risk: Risk; scope?: Scope; scoped?: string; shell: boolean; secrets: string[] }, answer: string | undefined): void {
+    if (answer === undefined || answer === DENY || answer === ALLOW_ONCE) return;
+    const scoped = answer === open.scoped && open.scope;
+    this.grant(open.caller, { capability: open.capability, risk: open.risk, ...(scoped ? { scope: open.scope } : {}), shell: open.shell, secrets: open.secrets });
   }
 
   /**
@@ -339,36 +437,38 @@ export class PolicyService {
    */
   private absorb(key: string): void {
     const mine = [...this.pending.values()].filter((open) => open.caller.key === key);
-    for (const open of mine) {
-      const answer = this.deps.toolbox.asks.get(open.askId)?.answer;
-      if (answer === undefined || answer === DENY || answer === ALLOW_ONCE) continue;
-      if (answer === open.scoped && open.scope) this.grant(key, { capability: open.capability, risk: open.risk, scope: open.scope });
-      else this.grant(key, { capability: open.capability, risk: open.risk });
-    }
+    for (const open of mine) this.keep(open, this.deps.toolbox.asks.get(open.askId)?.answer);
     // A question the answers now cover needs no answer of its own: the call it waits for goes ahead.
-    for (const open of mine) if (this.deps.toolbox.asks.get(open.askId)?.answer === undefined && this.granted(key, open.capability, open.risk, open.scope)) this.closeAsk(open.askId, ALLOW_ONCE);
+    for (const open of mine) if (this.deps.toolbox.asks.get(open.askId)?.answer === undefined && this.granted(key, open.capability, open.risk, open.scope, open.shell)) this.closeAsk(open.askId, ALLOW_ONCE);
   }
 
   /**
    * Where a question stands: made now if it was not yet, and used up once its answer has been read.
    * Besides once and for the whole task (up to the call's risk), it offers the call's place when it
    * has one: a site, a program on the screen, a folder, the program a command starts.
+   *
+   * A question is about the call's arguments and what they turned out to act on (the window, the
+   * tab, the program file): the same arguments aimed at another window later are another question,
+   * and an "Allow once" given late for the first does not let the second through. The earlier
+   * question, about a target that is no longer the one, is closed.
    */
-  private settle(caller: Caller, capability: string, args: unknown, facts?: CallFacts): { state: "allowed" | "denied" | "waiting"; askId?: string; error?: string; asked?: boolean } {
+  private settle(caller: Caller, capability: string, args: unknown, facts?: CallFacts, shell = false): { state: "allowed" | "denied" | "waiting"; askId?: string; error?: string; asked?: boolean; secrets?: string[] } {
     const risk = this.risk(capability, args && typeof args === "object" ? (args as Record<string, unknown>) : undefined);
-    const key = `${caller.key}|${capability}|${Bun.hash(JSON.stringify(args ?? {}))}`;
+    const base = `${caller.key}|${capability}|${Bun.hash(JSON.stringify(args ?? {}))}`;
+    const aim = facts ? { scope: facts.scope ? [facts.scope.kind, facts.scope.value, facts.scope.family ?? ""] : undefined, shellLike: Boolean(facts.shellLike), asks: Boolean(facts.asks), target: facts.target } : {};
+    const key = `${base}|${Bun.hash(JSON.stringify(aim))}|${shell ? "shell" : ""}`;
     const open = this.pending.get(key);
     const ask = open ? this.deps.toolbox.asks.get(open.askId) : undefined;
     if (!open || ask?.answer === undefined) {
       this.absorb(caller.key);
-      if (this.granted(caller.key, capability, risk, facts?.scope)) return { state: "allowed" };
+      const hit = this.granted(caller.key, capability, risk, facts?.scope, shell);
+      if (hit) return { state: "allowed", ...(hit.secrets?.length ? { secrets: hit.secrets } : {}) };
       if (Date.now() - (this.denied.get(key) ?? 0) < DENIED_MS) return { state: "denied" };
     }
     if (open && ask?.answer !== undefined) {
       this.pending.delete(key);
       const allowed = ask.answer !== DENY;
-      if (allowed && ask.answer === open.scoped && open.scope) this.grant(caller.key, { capability, risk: open.risk, scope: open.scope });
-      else if (allowed && ask.answer !== ALLOW_ONCE) this.grant(caller.key, { capability, risk: open.risk });
+      this.keep(open, ask.answer);
       if (!allowed) {
         if (this.denied.size > 500) this.denied.clear();
         this.denied.set(key, Date.now());
@@ -377,6 +477,12 @@ export class PolicyService {
       return { state: allowed ? "allowed" : "denied", asked: allowed && !this.auto.has(ask.id) };
     }
     if (ask) return { state: "waiting", askId: ask.id };
+    // The same call, asked about while it was aimed elsewhere: that question is about what is no longer the case.
+    for (const [other, one] of this.pending) {
+      if (one.base !== base || other === key || this.deps.toolbox.asks.get(one.askId)?.answer !== undefined) continue;
+      this.pending.delete(other);
+      this.closeAsk(one.askId, DENY);
+    }
     // The user is shown the whole call. One too long to show is not asked about: it would be allowed unseen.
     const detail = this.detail(capability, args, facts);
     if (detail.length > MAX_PERMISSION_DETAIL) return { state: "denied", error: `This call is too long to show the user in full (${detail.length} characters), and they are not asked to allow what they cannot read. Split it into smaller calls.` };
@@ -385,7 +491,7 @@ export class PolicyService {
     try {
       this.asking = true;
       const made = this.deps.toolbox.asks.create(caller, { question: `May ${caller.label} use "${this.title(capability)}"?`, options: [ALLOW_ONCE, ...(scoped ? [scoped] : []), whole, DENY], detail: detail || undefined, free_text: false, kind: "permission" });
-      this.pending.set(key, { askId: made.id, caller, capability, risk, scope: facts?.scope, scoped });
+      this.pending.set(key, { askId: made.id, caller, capability, risk, scope: facts?.scope, scoped, shell, secrets: secretsNamed(capability.split(":").at(-1)!, args), base });
       return { state: "waiting", askId: made.id };
     } catch (err) {
       if (err instanceof ToolError) return { state: "denied", error: `The user has to allow "${this.title(capability)}" first, and three questions of yours already wait for them. Wait for those answers.` };
@@ -404,10 +510,10 @@ export class PolicyService {
     const name = capability.split(":").at(-1)!;
     const shown = (askArgs(args, this.hide) ?? {}) as Record<string, unknown>;
     // The secrets the call uses, by name: one answer here is the answer for them as well (Caller.approved).
-    const secrets = [shown.secret, /^secret_/.test(name) ? shown.name : undefined, ...(shown.secret_env && typeof shown.secret_env === "object" ? Object.values(shown.secret_env) : [])].filter((one): one is string => typeof one === "string" && one !== "");
+    const secrets = secretsNamed(name, shown);
     const lines = [
       facts?.about ?? "",
-      secrets.length ? `It uses the stored secret${secrets.length === 1 ? "" : "s"} ${secrets.map((one) => `"${one}"`).join(", ")}. This answer covers that use too; the agent does not see the value.` : "",
+      secrets.length ? `It uses the stored secret${secrets.length === 1 ? "" : "s"} ${secrets.map((one) => `"${one}"`).join(", ")}. This answer covers that use too, and an answer for more than once covers it in the calls that answer allows; the agent does not see the value.` : "",
       describe(shown) ?? "",
     ];
     return lines.filter(Boolean).join("\n");
@@ -454,20 +560,21 @@ export class PolicyService {
     const now = this.decide(capability, caller, args, facts);
     if (now.value === "off") return refuse(now.reason);
     if (now.value === "on") return { allow: true };
-    let state = this.settle(caller, capability, args, facts);
+    const shell = now.by === "shell";
+    let state = this.settle(caller, capability, args, facts, shell);
     if (state.state === "waiting") {
       await this.deps.toolbox.asks.wait(state.askId!, waitMs, caller.signal);
       const answer = this.deps.toolbox.asks.get(state.askId!)?.answer;
       // The same call made twice at once waits for one question, and a caller that ended has none left:
       // what counts is the answer to the question this call waited for, never a new question.
-      if (answer !== undefined) state = this.isPending(state.askId!) ? this.settle(caller, capability, args, facts) : { state: answer === DENY ? "denied" : "allowed", asked: answer !== DENY && !this.auto.has(state.askId!) };
+      if (answer !== undefined) state = this.isPending(state.askId!) ? this.settle(caller, capability, args, facts, shell) : { state: answer === DENY ? "denied" : "allowed", asked: answer !== DENY && !this.auto.has(state.askId!) };
     }
     if (state.state === "waiting") return { allow: false, reason: `The user is asked before "${this.title(capability)}" is used, and has not answered yet. Nothing was done. Call it again with the same arguments to keep waiting, or carry on with something else first.` };
     if (state.state === "denied") return state.error ? refuse(state.error) : { allow: false, reason: `The user did not allow "${this.title(capability)}" this time. Do the work without it, or tell them why you need it.` };
     // Much can happen while a question waits: everything stopped, or the tool turned off after all.
     const after = this.decide(capability, caller, args, facts);
     const late = this.stopped(capability, args) ?? (after.value === "off" ? after.reason : undefined);
-    return late ? refuse(late) : { allow: true, ...(state.asked ? { asked: true } : {}) };
+    return late ? refuse(late) : { allow: true, ...(state.asked ? { asked: true } : {}), ...(state.secrets?.length ? { secrets: state.secrets } : {}) };
   }
 
   /** The same for a tool of the "switchyard" MCP server, which asks before each call. */
@@ -505,6 +612,7 @@ export class PolicyService {
   /** A caller is gone: what it was allowed ends with it, and its open questions need no answer any more. */
   private forget(key: string): void {
     this.grants.delete(key);
+    this.holders.delete(key);
     for (const [id, one] of this.pending) {
       if (one.caller.key !== key) continue;
       this.pending.delete(id);
@@ -602,14 +710,14 @@ export class PolicyService {
     const { value } = this.resolve(capability, task.agent, taskProject(task));
     const server = serverOf(capability);
     // Switchyard's own tools put the question themselves, when they are called.
-    if (value === "ask" && ((server && OWN.has(server)) || this.granted(`task-${task.id}`, capability, this.risk(capability)))) return { value: "on", capability, reason: "" };
+    if (value === "ask" && ((server && OWN.has(server)) || this.granted(`task-${task.id}`, capability, this.risk(capability)) !== undefined)) return { value: "on", capability, reason: "" };
     return { value, capability, reason: value === "off" ? "turned off in the tool permissions" : "" };
   }
 
   /** The answer to a worker's permission request, for the log; "allow always" holds for the task's rules as well. */
   decided(task: Task, title: string, capability: string | undefined, outcome: string, kind?: string): void {
     const allowed = kind ? kind.startsWith("allow") : false;
-    if (kind === "allow_always" && capability) this.grant(`task-${task.id}`, { capability, risk: this.risk(capability) });
+    if (kind === "allow_always" && capability) this.grant({ key: `task-${task.id}`, label: task.title, taskId: task.id }, { capability, risk: this.risk(capability) });
     this.actions.add({ kind: "permission", tool: capability ?? "unknown", risk: capability ? this.risk(capability) : undefined, caller: `task-${task.id}`, who: task.title, taskId: task.id, args: { title: safeOutcome("permission", title, this.hide) }, ok: allowed, outcome });
   }
 
@@ -680,7 +788,7 @@ export class PolicyService {
     if (now.value === "on") return undefined;
     const server = serverOf(capability);
     // Switchyard's own tools put the question themselves; what was allowed for the whole task is not asked again.
-    if ((server && OWN.has(server)) || this.granted(caller.key, capability, this.risk(capability, args && typeof args === "object" ? args : undefined))) return undefined;
+    if ((server && OWN.has(server)) || this.granted(caller.key, capability, this.risk(capability, args && typeof args === "object" ? args : undefined)) !== undefined) return undefined;
     const question = `You asked Switchyard to check with you before "${this.title(capability)}" is used.`;
     if (program === "claude") return { hookSpecificOutput: { hookEventName: event, permissionDecision: "ask", permissionDecisionReason: question } };
     if (shell || mcpCall) return { permission: "ask", user_message: question, agent_message: question };
@@ -845,6 +953,14 @@ export class PolicyService {
       return { removed, rules: this.rules.list() };
     }
     if (path === "/policy/frozen" && !post) return { frozen: this.frozen ?? null };
+    // The standing answers agents hold, and taking them back: the app's alone (src/peer.ts).
+    if (path === "/policy/grants" && !post) return { grants: this.listGrants() };
+    if (path === "/policy/grants/revoke" && post) {
+      const caller = typeof body?.caller === "string" ? body.caller : "";
+      if (!caller) throw new PolicyError('Say whose standing answers to take back ("caller").');
+      const removed = this.revokeGrants(caller, typeof body.id === "string" && body.id ? body.id : undefined);
+      return { removed, grants: this.listGrants() };
+    }
     if (path === "/policy/actions" && !post) {
       const moment = (name: string) => {
         const given = query.get(name);
@@ -913,6 +1029,14 @@ function routeTool(method: string, path: string): string | undefined {
 export function editsOnly(program: Harness, event: string, input: any): any {
   if (program === "codex" || event.toLowerCase() !== "pretooluse") return input;
   return /^(?:Edit|Write|MultiEdit|NotebookEdit|StrReplace|EditNotebook|Delete)$/.test(String(input?.tool_name ?? "")) ? input : { ...input, tool_input: {}, file_path: undefined };
+}
+
+/** The stored secrets a call names, by name, lowercased: what one answer to its question covers too. */
+export function secretsNamed(tool: string, args: unknown): string[] {
+  const given = (args && typeof args === "object" ? args : {}) as Record<string, unknown>;
+  const env = given.secret_env && typeof given.secret_env === "object" ? Object.values(given.secret_env as Record<string, unknown>) : [];
+  const names = [given.secret, /^secret_/.test(tool) ? given.name : undefined, ...env].filter((one): one is string => typeof one === "string" && one.trim() !== "");
+  return [...new Set(names)];
 }
 
 /** Arguments one to a line, in full, for the question the user is asked: nothing is cut, as what is allowed is what was shown. */

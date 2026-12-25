@@ -91,11 +91,14 @@ export async function refuseNear(url: URL, options: { loopback?: boolean } = {})
   if (isIP(host)) addresses = [host];
   else if (host === "localhost" || host.endsWith(".localhost")) addresses = ["127.0.0.1"];
   else {
+    // A name that cannot be looked up is not sent anywhere: sent by name, it would be looked up again
+    // by the request itself, unchecked, and could then point at this computer or a cloud's keys.
     try {
       addresses = (await lookup(host, { all: true, verbatim: true })).map((found) => found.address);
-    } catch {
-      // A name that does not resolve reaches nothing; the request itself says so.
+    } catch (err) {
+      throw new ToolError(`${url.host} could not be looked up (${(err as { code?: string }).code ?? (err as Error).message}). Nothing was sent. Check the address, or try again when the network is back.`);
     }
+    if (!addresses.length) throw new ToolError(`${url.host} has no address. Nothing was sent.`);
   }
   const own = ownAddresses();
   for (const address of addresses) {
@@ -112,8 +115,8 @@ export async function refuseNear(url: URL, options: { loopback?: boolean } = {})
 
 /**
  * The request as it is sent: to the address that was checked, with the name in the Host header and,
- * for https, as the name the certificate must be for. Undefined when there is no address to pin to
- * (the name did not resolve; the request then fails by itself).
+ * for https, as the name the certificate must be for. Undefined when there is no address to pin to:
+ * the address was given as one (refuseNear never answers undefined for a name).
  */
 export function pinned(url: URL, address: string | undefined): { href: string; host: string; tls?: { serverName: string } } | undefined {
   if (!address) return undefined;

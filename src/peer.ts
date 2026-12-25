@@ -94,12 +94,19 @@ function connections(notBefore = 0): Promise<Map<string, number>> {
   return reading.rows;
 }
 
-/** The process that holds the local end `clientPort` of a loopback connection to `serverPort`. */
-export async function connectionOwner(clientPort: number, serverPort: number): Promise<number | undefined> {
+/**
+ * The process that holds the local end `clientPort` of a loopback connection to `serverPort`. With
+ * `fresh`, only a reading begun after this was asked counts: a port read a moment ago may have
+ * changed hands since (a program closes its connection and another gets the same port), and for
+ * what only the app may do, a reading from before the request is no proof of who made it.
+ */
+export async function connectionOwner(clientPort: number, serverPort: number, fresh = false): Promise<number | undefined> {
   const asked = Date.now();
   const key = `${clientPort}>${serverPort}`;
-  const known = (await connections()).get(key);
-  if (known !== undefined) return known;
+  if (!fresh) {
+    const known = (await connections()).get(key);
+    if (known !== undefined) return known;
+  }
   return (await connections(asked)).get(key);
 }
 
@@ -122,7 +129,7 @@ export function appProgram(): string {
 export async function fromOwnProgram(clientPort: number | undefined, serverPort: number): Promise<boolean> {
   if (!compiled || process.platform !== "win32") return true;
   if (!clientPort) return false;
-  const pid = await connectionOwner(clientPort, serverPort);
+  const pid = await connectionOwner(clientPort, serverPort, true);
   if (!pid) return false;
   // Not the daemon itself: an agent's http_request is fetched from this process, so a request from
   // it proves nothing. The voice assistant, which does call its own API, shows the owner's proof.
@@ -159,6 +166,8 @@ export function ownerOnly(method: string, path: string): boolean {
   // What Catalina heard and said, word for word; and the record of what every agent did, which names
   // the keys that tell one agent's browser and servers from another's (the Computer page reads it).
   if (path === "/voice" || path === "/policy/actions") return true;
+  // The standing answers every agent holds, with the keys that tell them apart, and taking them back.
+  if (path === "/policy/grants" || path === "/policy/grants/revoke") return true;
   if (method !== "POST") return false;
   // The user's tool permissions and MCP servers; typing into an agent's browser as the user; opening
   // the extension page or making a new pairing code (it disconnects the user's browsers); their own model servers (custom models), which run agents and hold keys.

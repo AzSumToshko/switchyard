@@ -130,17 +130,23 @@ export interface Found {
   text: string;
 }
 
+/** Patterns that already ran out of time, in any lane: refused at once from then on, by everyone. */
+const slow = new Set<string>();
+let workerUrl: string | undefined;
+
 class Matcher {
   private worker: Worker | undefined;
-  private url: string | undefined;
   private queue: Promise<unknown> = Promise.resolve();
   private seq = 0;
-  /** Patterns that already ran out of time: refused at once from then on. */
-  readonly slow = new Set<string>();
+  /** When it was last given work, to close the least used when there are too many. */
+  used = Date.now();
+  /** Searches given and not yet done. */
+  busy = 0;
+  readonly slow = slow;
 
   private start(): Worker {
-    this.url ??= URL.createObjectURL(new Blob([WORKER_CODE], { type: "application/javascript" }));
-    const worker = new Worker(this.url);
+    workerUrl ??= URL.createObjectURL(new Blob([WORKER_CODE], { type: "application/javascript" }));
+    const worker = new Worker(workerUrl);
     // A worker waiting for work does not keep the daemon (or a test) alive.
     (worker as unknown as { unref?: () => void }).unref?.();
     return worker;
@@ -148,9 +154,16 @@ class Matcher {
 
   /** The first of `texts` the pattern matches, one search at a time. */
   find(source: string, flags: string, texts: string[], ms = MATCH_MS): Promise<Found | undefined> {
-    const run = this.queue.then(() => this.once(source, flags, texts, ms));
+    this.used = Date.now();
+    this.busy++;
+    const run = this.queue.then(() => this.once(source, flags, texts, ms)).finally(() => this.busy--);
     this.queue = run.catch(() => {});
     return run;
+  }
+
+  close(): void {
+    this.worker?.terminate();
+    this.worker = undefined;
   }
 
   private once(source: string, flags: string, texts: string[], ms: number): Promise<Found | undefined> {
@@ -187,7 +200,29 @@ class Matcher {
 
 const slowSaid = (source: string) => `The pattern /${source.slice(0, 80)}${source.length > 80 ? "…" : ""}/ took too long to search with and was stopped. Write a simpler one: a plain word, or fewer repeats such as .* next to each other.`;
 
-const matcher = new Matcher();
+/**
+ * One queue of searches per lane: per agent (its caller key), so the patterns one agent writes,
+ * each allowed to run for MATCH_MS, never make another agent's wait. What has no lane shares one.
+ */
+const MAX_LANES = 16;
+const lanes = new Map<string, Matcher>();
+function matcherFor(lane = ""): Matcher {
+  let found = lanes.get(lane);
+  if (!found) {
+    if (lanes.size >= MAX_LANES) {
+      const idle = [...lanes.entries()].filter(([, one]) => !one.busy).sort((a, b) => a[1].used - b[1].used)[0];
+      if (idle) {
+        idle[1].close();
+        lanes.delete(idle[0]);
+      }
+    }
+    // Too many busy at once: the newest shares the queue of what has no lane, rather than a worker of its own.
+    if (lanes.size >= MAX_LANES) return lanes.get("") ?? [...lanes.values()][0]!;
+    found = new Matcher();
+    lanes.set(lane, found);
+  }
+  return found;
+}
 
 /** A pattern an agent wrote, checked, and searched with in a worker that is stopped when it takes too long. */
 export interface AgentPattern {
@@ -199,9 +234,10 @@ export interface AgentPattern {
   test(text: string): Promise<boolean>;
 }
 
-export function agentPattern(source: string, flags = "i", options: { loose?: boolean; what?: string } = {}): AgentPattern {
+export function agentPattern(source: string, flags = "i", options: { loose?: boolean; what?: string; lane?: string } = {}): AgentPattern {
   const regex = agentRegex(source, flags, options);
   const cleanFlags = regex.flags.replace(/[gy]/g, "");
+  const matcher = matcherFor(options.lane);
   return {
     source: regex.source,
     flags: cleanFlags,

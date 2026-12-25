@@ -444,8 +444,11 @@ describe("windows no agent may read or work, and consoles", () => {
     const me = box.caller("full", { id: "facts", proof: "f".repeat(48), client: "claude-code" });
     const facts = (name: string, args: object) => TOOLS.find((tool) => tool.name === name)!.facts!(box, me, args as any);
     expect(await facts("desktop_click", { target: "Save", window: "Form" })).toMatchObject({ scope: { kind: "app", value: "form", family: "desktop" }, shellLike: false });
-    expect(await facts("desktop_type", { text: "dir", window: "PowerShell" })).toMatchObject({ scope: { value: "powershell" }, shellLike: true });
-    expect(await facts("desktop_click", { target: "x", window: "PowerShell" })).toMatchObject({ shellLike: false });
+    // Where typing runs commands is a place of its own: an answer for clicking there is not one for commands.
+    expect(await facts("desktop_type", { text: "dir", window: "PowerShell" })).toMatchObject({ scope: { value: "powershell|commands", label: "for commands in powershell" }, shellLike: true });
+    expect(await facts("desktop_click", { target: "x", window: "PowerShell" })).toMatchObject({ scope: { value: "powershell" }, shellLike: false });
+    // Each names the window it is about, so a question is about that window and no other.
+    expect((await facts("desktop_type", { text: "dir", window: "PowerShell" }))?.target).toBe("3|30|commands");
     box.shutdown();
   });
 

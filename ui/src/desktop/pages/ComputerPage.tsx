@@ -10,22 +10,24 @@ import { BrowserTab } from "../computer/BrowserTab";
 import { computer, readComputer, useComputer, usePoll, type ComputerTab } from "../computer/data";
 import { DesktopsTab } from "../computer/DesktopsTab";
 import { ExtrasTab } from "../computer/ExtrasTab";
+import { PermissionsTab } from "../computer/PermissionsTab";
 import { TerminalsTab } from "../computer/TerminalsTab";
 import { useKeptScroll } from "./kept-scroll";
 
-const TABS: [ComputerTab, string][] = [["desktops", "Desktops"], ["actions", "Action log"], ["terminals", "Terminals"], ["browser", "Browser"], ["blender", "Blender"], ["extras", "Extras"]];
-const PARTS = { desktops: DesktopsTab, actions: ActionsTab, terminals: TerminalsTab, browser: BrowserTab, blender: BlenderTab, extras: ExtrasTab };
+const TABS: [ComputerTab, string][] = [["desktops", "Desktops"], ["actions", "Action log"], ["permissions", "Permissions"], ["terminals", "Terminals"], ["browser", "Browser"], ["blender", "Blender"], ["extras", "Extras"]];
+const PARTS = { desktops: DesktopsTab, actions: ActionsTab, permissions: PermissionsTab, terminals: TerminalsTab, browser: BrowserTab, blender: BlenderTab, extras: ExtrasTab };
 
 function Body({ tab }: { tab: ComputerTab }) {
   const body = useKeptScroll(`computer-${tab}`);
   const [loaded, error, readAt] = useComputer((s) => [s.loaded, s.error, s.readAt] as const) as [boolean, string, number];
   const Part = PARTS[tab];
+  const own = tab === "actions" || tab === "permissions";
   return (
     <div className="page-body padded" ref={body} role="tabpanel" id="computer-panel" aria-labelledby={`computer-tab-${tab}`}>
       <div className="narrow wide computer">
-        {/* The log reads its own answers, so it does not wait for the others. */}
-        {tab !== "actions" && !loaded ? <ListState full kind="loading" text="Looking at what agents are doing." />
-          : tab !== "actions" && error && !readAt ? <ListState full kind="error" title="This could not be loaded" text={error} action={{ label: "Try again", icon: "refresh", run: () => void readComputer() }} />
+        {/* The log and the permissions read their own answers, so they do not wait for the others. */}
+        {!own && !loaded ? <ListState full kind="loading" text="Looking at what agents are doing." />
+          : !own && error && !readAt ? <ListState full kind="error" title="This could not be loaded" text={error} action={{ label: "Try again", icon: "refresh", run: () => void readComputer() }} />
           : <>{error && readAt ? <StaleNote readAt={readAt} retry={() => void readComputer()} /> : null}<Part /></>}
       </div>
     </div>

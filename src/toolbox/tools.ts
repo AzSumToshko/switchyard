@@ -4,7 +4,7 @@
 import { z } from "zod";
 import { AREAS } from "./areas";
 import type { Toolbox } from "./service";
-import { folderScope, placed, programScope, siteScope } from "./scopes";
+import { openScope, placed, programFacts, siteScope } from "./scopes";
 import { riskOf, type CallFacts, type ToolDef } from "./tooldef";
 import type { Caller } from "./outputs";
 
@@ -361,7 +361,9 @@ const BASE_TOOLS: ToolDef[] = [
   },
 
   {
-    name: "serve_start", shellLike: true, asksFirst: true, group: "toolbox", title: "Start a dev server", facts: (_box, _caller, args) => placed(programScope(args.command)),
+    name: "serve_start", shellLike: true, asksFirst: true, group: "toolbox", title: "Start a dev server",
+    // {port} is filled in by Switchyard, not by a shell: it is a number when the command runs.
+    facts: (_box, caller, args) => programFacts(caller, { command: typeof args.command === "string" ? args.command.replace(/\{port\}|\$PORT\b|%PORT%/g, "3000") : args.command, cwd: args.cwd, env: args.env, shell: "cmd" }),
     description: "Start a dev server or any long-running command on a port that is free, and wait until it answers. The port is given to the command as the PORT variable and wherever you write {port}. " +
       "You get its address and first output; it keeps running after this call. It is stopped when your Switchyard task ends, or with serve_stop. Use this instead of picking a port and running the server in the background yourself.",
     schema: {
@@ -455,7 +457,7 @@ const BASE_TOOLS: ToolDef[] = [
   },
   {
     name: "open_for_user", shellLike: true, asksFirst: true, group: "toolbox", title: "Open something for the user",
-    facts: (_box, caller, args) => placed(typeof args.target === "string" && /^https?:\/\//i.test(args.target.trim()) ? siteScope(args.target) : folderScope(caller, args.target)),
+    facts: (_box, caller, args) => placed(openScope(caller, args)),
     description: "Open a web address in the user's own browser, or a file in their editor (at a line), or a folder in the file manager, so they can look at it themselves. This is their screen, not your browser: to look at a page yourself use browser_open.",
     schema: {
       target: z.string().describe("An http(s) address, or a file or folder path."),
@@ -471,6 +473,38 @@ const BASE_TOOLS: ToolDef[] = [
 const NOT_IN_PAGE = new Set(["browser_attach", "browser_detach", "browser_handoff"]);
 
 /**
+ * Tools that do more in a page than a person does there: run code in it, or read and set its cookies
+ * and storage, which hold the user's sign-ins; and replaying a saved flow, which is any number of
+ * actions. In the user's own browser an answer for one of them holds for that tool on that site
+ * alone: "Allow on github.com" given for a click is not an answer for reading github.com's cookies.
+ */
+const DEEP_IN_PAGE = new Set(["browser_eval", "browser_storage", "browser_script"]);
+
+/**
+ * The address a call in the user's browser goes to, when it goes somewhere: the one it opens, not the
+ * one the tab shows now. Undefined when it is not known before (going back or forward in history).
+ */
+export function browserTarget(tool: string, args: Record<string, unknown>, session: { tabs: { id: string; url: string }[]; active?: { id: string; url: string } }): { url?: string; known: boolean } {
+  const str = (value: unknown) => (typeof value === "string" && value.trim() ? value.trim() : undefined);
+  const tabOf = (id: unknown) => (typeof id === "string" ? session.tabs.find((one) => one.id === id) : session.active);
+  if (tool === "browser_open" || tool === "browser_check") {
+    if (args.action === "back" || args.action === "forward") return { known: false };
+    if (str(args.url) && !args.action) return { url: str(args.url), known: true };
+  }
+  if (tool === "browser_tabs") {
+    if (args.action === "new") return str(args.url) ? { url: str(args.url), known: true } : { known: false };
+    if (args.action === "select" || args.action === "close") return { url: tabOf(args.id)?.url, known: Boolean(tabOf(args.id)) };
+  }
+  if (tool === "browser_storage" && args.kind === "cookies") {
+    // A cookie for a domain reaches every site under it: not one site.
+    if (str(args.domain)) return { known: false };
+    if (str(args.url)) return { url: str(args.url), known: true };
+  }
+  const tab = tabOf(args.tab);
+  return { url: tab?.url, known: Boolean(tab) };
+}
+
+/**
  * Acting in the user's own browser (after browser_attach) is acting as the user, signed in to their
  * accounts: each site is asked about, and an answer can hold for the site. In the agent's own
  * browser nothing changes. Reading a page the user shared is what attaching was for, and does not ask.
@@ -479,10 +513,14 @@ function inUsersBrowser(tool: ToolDef) {
   return (box: Toolbox, caller: Caller, args: Record<string, unknown>): CallFacts | undefined => {
     const session = box.browser.current(caller.key);
     if (session?.mode !== "user" || riskOf(tool, args) === "observe") return undefined;
-    const tab = typeof args.tab === "string" ? session.tabs.find((one) => one.id === args.tab) : session.active;
-    const opening = (tool.name === "browser_open" || tool.name === "browser_check") && typeof args.url === "string" && !args.action ? args.url : undefined;
-    const scope = siteScope(opening ?? tab?.url, "user-browser");
-    return { asks: true, scope, about: `In the user's own browser, signed in as them${scope ? `, on ${scope.value}` : ""}.` };
+    const deep = DEEP_IN_PAGE.has(tool.name);
+    const target = browserTarget(tool.name, args, session);
+    const scope = target.known ? siteScope(target.url, deep ? undefined : "user-browser") : undefined;
+    const what = tool.name === "browser_eval" ? " It runs code in the page as the user." : tool.name === "browser_storage" ? " It reaches the cookies and storage that keep the user signed in." : tool.name === "browser_script" ? " It replays a saved flow of actions." : "";
+    return {
+      asks: true, scope, target: `user-browser|${target.url ?? "unknown"}`,
+      about: `In the user's own browser, signed in as them${scope ? `, on ${scope.value}` : target.known ? "" : ", at an address not known before it is reached"}.${what}`,
+    };
   };
 }
 

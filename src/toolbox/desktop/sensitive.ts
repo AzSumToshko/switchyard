@@ -41,6 +41,26 @@ export function isConsole(window: Pick<WindowInfo, "process" | "title" | "cls">)
 }
 
 /**
+ * Editors with a terminal inside them (VS Code, Cursor, JetBrains' IDEs, Visual Studio): their window
+ * is not a console, but keys typed into it may well land in one. Typing there counts as commands.
+ */
+const EMBEDS_TERMINAL = new Set([
+  "code", "code - insiders", "codium", "vscodium", "cursor", "windsurf", "trae", "kiro", "void", "positron", "zed", "fleet", "devenv", "atom", "lapce",
+  "idea", "idea64", "pycharm", "pycharm64", "webstorm", "webstorm64", "rider", "rider64", "goland", "goland64", "clion", "clion64", "phpstorm", "phpstorm64",
+  "rubymine", "rubymine64", "datagrip", "datagrip64", "rustrover", "rustrover64", "studio", "studio64", "aqua64", "dataspell64",
+]);
+
+/**
+ * Whether keys typed into a window may run as commands: a console, the Run box, an editor that holds
+ * a terminal, or any of Explorer's dialogs (the Run box in a language not listed above among them).
+ * What cannot be told counts as a console: the question then follows the agent's command tool.
+ */
+export function typingRuns(window: Pick<WindowInfo, "process" | "title" | "cls">): boolean {
+  const program = window.process.toLowerCase().replace(/\.exe$/, "");
+  return isConsole(window) || EMBEDS_TERMINAL.has(program) || (program === "explorer" && window.cls === "#32770");
+}
+
+/**
  * The folders Switchyard's own programs are in: the folder of the daemon's executable (the app's
  * install folder, where its window's program lives too). Not in a development run, where the
  * daemon is Bun itself and its folder holds other programs.
