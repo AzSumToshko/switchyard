@@ -36,7 +36,7 @@ import { UsageService } from "./usage";
 import { Power, PowerError } from "./power";
 // Stopping and dismissing agents Switchyard did not start, and what every agent is waiting on.
 import { Dismissals, OutsideError, stopOutside, stopWait } from "./outside";
-import { taskWaits } from "./waits";
+import { shownWait, taskWaits } from "./waits";
 import { BRAIN_SCHEMA, CUSTOM_BRAIN_NOTE, Jarvis, parseBrainText, type Lang } from "./jarvis";
 import { PhoneVoice } from "./phone-voice";
 import { speakable } from "./jarvis-words";
@@ -547,13 +547,33 @@ export function logSafe(text: string, max = MAX_FAULT_CHARS): string {
   return hidden.length > max ? `${hidden.slice(0, max)}... (${hidden.length - max} more characters left out)` : hidden;
 }
 
-/** A copy of `value` with secrets hidden: values under names that hold one, and passwords in addresses. */
+/** Words of a setting's name that say its value unlocks something. */
+const SECRET_WORDS = new Set(["token", "secret", "secrets", "password", "passwd", "passphrase", "pwd", "pass", "apikey", "credential", "credentials", "auth", "authorization", "cookie", "dsn", "pat"]);
+/** Words before "key" that make it a secret's key, not a hotkey or a map's key: api_key, privateKey. */
+const KEY_KINDS = new Set(["api", "private", "access", "secret", "signing", "master", "encryption", "account", "license", "subscription", "storage", "shared", "client"]);
+/** A last word that says the setting is about a secret, not the secret: token_url, password_min_length, auth_mode. */
+const ABOUT_WORDS = new Set(["url", "uri", "endpoint", "host", "port", "file", "path", "dir", "mode", "type", "provider", "name", "header", "ttl", "length", "len", "min", "max", "count", "limit", "enabled", "disabled", "required", "timeout", "expiry", "expires", "scope", "scopes", "id"]);
+
+/**
+ * Whether a setting's name says it holds a secret. Each word of the name is looked at on its own,
+ * so max_tokens (a number of tokens), author and tokenizer are not taken for one.
+ */
+export function secretName(name: string): boolean {
+  const words = name.replace(/([a-z0-9])([A-Z])/g, "$1_$2").toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+  if (!words.length || ABOUT_WORDS.has(words.at(-1)!)) return false;
+  return words.some((word, i) => SECRET_WORDS.has(word) || (word === "key" && i > 0 && KEY_KINDS.has(words[i - 1]!)));
+}
+
+/**
+ * A copy of `value` with secrets hidden: values under names that hold one, passwords in addresses,
+ * and whatever redact() (src/reportkit.ts) finds in any other text, since a label or a command
+ * line can carry a token as well as a field named for one.
+ */
 export function withoutSecrets<T>(value: T): T {
-  const SECRET_NAME = /(token|secret|password|passwd|api[_-]?key|apikey|private[_-]?key|credential|auth)/i;
   const walk = (item: unknown, name = ""): unknown => {
     if (typeof item === "string") {
-      if (item && SECRET_NAME.test(name)) return "[hidden]";
-      return item.replace(/^([a-z][a-z0-9+.-]*:\/\/)[^\s/@]+@/i, "$1[hidden]@");
+      if (item && secretName(name)) return "[hidden]";
+      return redact(item.replace(/^([a-z][a-z0-9+.-]*:\/\/)[^\s/@]+@/i, "$1[hidden]@"));
     }
     if (Array.isArray(item)) return item.map((one) => walk(one, name));
     if (item && typeof item === "object") return Object.fromEntries(Object.entries(item).map(([key, one]) => [key, walk(one, key)]));
@@ -562,8 +582,26 @@ export function withoutSecrets<T>(value: T): T {
   return walk(value) as T;
 }
 
+const REDACTING = Symbol("redacting");
+
+/**
+ * Every line the daemon writes to its log (console.log, .error, .warn, .info, .debug, from any
+ * module) with its secrets taken out: the log is read by whoever is asked to help. Text is
+ * redacted as it is; anything else is first turned into the text the console would print.
+ * Installed once, when the daemon starts.
+ */
+export function redactConsole(target: Pick<Console, "log" | "error" | "warn" | "info" | "debug"> = console): void {
+  const marked = target as typeof target & { [REDACTING]?: true };
+  if (marked[REDACTING]) return;
+  marked[REDACTING] = true;
+  for (const level of ["log", "error", "warn", "info", "debug"] as const) {
+    const write = target[level].bind(target);
+    target[level] = (...args: unknown[]) => write(...args.map((arg) => (typeof arg === "string" ? redact(arg) : arg instanceof Error ? faultText(arg) : arg !== null && typeof arg === "object" ? redact(Bun.inspect(arg)) : arg)));
+  }
+}
 /** Runs the hub and serves it on localhost. Runs until shut down. */
 export function runDaemon(): void {
+  redactConsole();
   void acquireLock().then((mine) => {
     if (!mine) {
       console.error(`[${new Date().toISOString()}] another Switchyard daemon is already running; this one steps aside`);
@@ -747,7 +785,7 @@ function serve(): void {
     const root = projectRoot(folder);
     const full = hub.get(task.id);
     // When it last did anything, so a task that has gone quiet can be told from one that is busy; and what it is waiting on.
-    const waits = full ? [...taskWaits(full, (id) => hub.get(id)?.startedAt), ...toolbox.waitsFor(task.id) /* toolbox: its dev servers */] : [];
+    const waits = full ? [...taskWaits(full, (id) => hub.get(id)?.startedAt), ...toolbox.waitsFor(task.id).map(shownWait) /* toolbox: its dev servers */] : [];
     return { ...task, projectRoot: root, projectName: projectLabel(root, hub.getProjects(), folder), lastAt: full?.log.at(-1)?.t ?? task.startedAt ?? task.createdAt, ...(waits.length ? { waits } : {}), report: reports.brief(task.id) };
   });
   // ---- stopping and dismissing agents Switchyard did not start ----

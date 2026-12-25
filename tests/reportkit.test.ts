@@ -2,7 +2,7 @@
 // printed and which of them are live, where each change is, and that no secret reaches a report.
 import "./home";
 import { describe, expect, test } from "bun:test";
-import { commandKind, commandsFrom, deployFacts, detectKind, extractLinks, hunkLocations, locationText, notableCommands, redact, type CommandRun } from "../src/reportkit";
+import { commandKind, commandsFrom, deployFacts, detectKind, extractLinks, hunkLocations, locationText, notableCommands, redactCut, redact, type CommandRun } from "../src/reportkit";
 
 describe("kind of work", () => {
   test("a deploy command makes it a deploy, whatever was asked", () => {
@@ -171,6 +171,59 @@ describe("secrets", () => {
       const started = performance.now();
       redact(text);
       expect(performance.now() - started, unit).toBeLessThan(500);
+    }
+  });
+
+  test("a long run of x- is read once, not once per x- (0.20 audit: 100k characters took 12 s)", () => {
+    for (const unit of ["x-", "X-", "x-a", "a-", "pass_", "A_TOKEN_", "?key=", "PASS: "]) {
+      const text = unit.repeat(Math.ceil(100_000 / unit.length));
+      const started = performance.now();
+      redact(text);
+      expect(performance.now() - started, unit).toBeLessThan(1000);
+    }
+    // The header rule still finds a real one.
+    expect(redact("x-api-key: abcd1234efgh")).toBe("x-api-key: [redacted]");
+    expect(redact("curl -H 'X-Auth-Token: abcd1234efgh' https://api.example.com")).not.toContain("abcd1234efgh");
+  });
+
+  test("a long text is redacted in pieces, and nothing is lost or let through where they meet", () => {
+    const line = "an ordinary line of output that says nothing secret at all\n";
+    const filler = line.repeat(Math.ceil(70_000 / line.length));
+    const secrets = ["ghp_abcdefghijklmnopqrstuvwxyz0123456789", "API_TOKEN=\nabc123def456", "password: correct-horse-battery"];
+    const text = `${filler}${secrets.join("\n")}\n${filler}${secrets[0]}\n${filler}`;
+    const clean = redact(text);
+    expect(clean).not.toContain("ghp_abcdefghijklmnopqrstuvwxyz0123456789");
+    expect(clean).not.toContain("abc123def456");
+    expect(clean).not.toContain("correct-horse-battery");
+    expect(clean.split("\n").length).toBe(text.split("\n").length);
+  });
+
+  test("a text cut short is redacted before the cut, so no half secret is left", () => {
+    const token = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
+    const text = `${"a ".repeat(45)}${token} and more`;
+    // Cut after 100 characters, the token's first ten characters would be too short to be known for one.
+    expect(redact(text.slice(0, 100))).toContain("ghp_abcdef");
+    expect(redactCut(text, 100)).not.toContain("ghp_abcdef");
+    expect(redactCut(text, 100).length).toBeLessThanOrEqual(100);
+    expect(redactCut("x".repeat(50_000), 10, (value, max) => `${value.slice(0, max)} (${value.length - max} more)`)).toBe(`${"x".repeat(10)} (49990 more)`);
+  });
+
+  test("what only names a secret, or says what it is like, stays readable (0.20 audit)", () => {
+    for (const plain of [
+      "password: string;", "  token?: string;", "token: string", "secret: Secret;", "apiKey: Option<String>,", "password: str = None",
+      "--- PASS: TestLogin (0.00s)", "PASS: 12 tests", "GIT_AUTHOR_NAME=Me", "GIT_AUTHOR_EMAIL=me@example.com", "PWD=/home/me", "export PWD=C:\\work", "OLDPWD=/tmp",
+      "PASSWORD_MIN_LENGTH=8", "TOKEN_TTL=3600", "JWT_SECRET_FILE=/run/secrets/jwt", "AUTH_URL=https://auth.example.com", "NEXTAUTH_URL=https://app.example.com",
+      "OAUTH_PROVIDER=github", "API_TOKEN=${API_TOKEN}", "DB_PASSWORD=%DB_PASSWORD%", "REQUIRE_PASSWORD=true", "max_tokens: 4096", "author: Ada",
+    ]) {
+      expect(redact(plain), plain).toBe(plain);
+    }
+    // And the same names with a secret in them are still hidden.
+    for (const [text, secret] of [
+      ["password: Hunter2Hunter2", "Hunter2Hunter2"], ["DB_PASS: hunter22", "hunter22"], ["DB_PWD=hunter22", "hunter22"], ["BASIC_AUTH=user:pw123", "user:pw123"],
+      ["DRIVER={x};UID=sa;PWD=secret99;", "secret99"], ["pass: hunter22", "hunter22"], ["API_TOKEN=abc123def456", "abc123def456"],
+      ["https://maps.example.com/api?key=AbCdEf123456&q=x", "AbCdEf123456"], ["https://app.example.com/cb?code=4/0AbCdEf&state=1", "4/0AbCdEf"],
+    ] as [string, string][]) {
+      expect(redact(text), text).not.toContain(secret);
     }
   });
 

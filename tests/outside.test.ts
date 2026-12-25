@@ -8,7 +8,7 @@ import { join } from "node:path";
 import type { LiveAgent } from "../src/live";
 import { Dismissals, OutsideError, type ProcessAccess, runsCommand, stopOutside, stopWait } from "../src/outside";
 import type { ProcessEntry } from "../src/procs";
-import { claudeWait, classifyCommand, codexWait, taskWaits } from "../src/waits";
+import { claudeWait, classifyCommand, codexWait, shownWait, taskWaits } from "../src/waits";
 
 const NOW = Date.UTC(2026, 11, 20, 10, 0, 0);
 /** A time in ms as a Windows FILETIME, the way Claude Code and Windows give process start times. */
@@ -82,6 +82,23 @@ describe("what an agent waits on", () => {
       ["t1:review", "wait", "Waiting for the review"],
     ]);
     expect(taskWaits({ ...task, status: "done" }, undefined, NOW)).toEqual([]);
+  });
+
+  test("what a wait says of a command or an address has its secrets taken out, for the map, GET /live and the phone (0.20 audit)", () => {
+    const token = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
+    const background = claudeWait("1", "Bash", { command: `curl -H "Authorization: Bearer abcdefghijklmnop1234" https://api.example.com && GITHUB_TOKEN=${token} gh pr list` }, NOW, true)!;
+    const fetch = claudeWait("2", "WebFetch", { url: "https://maps.example.com/api?key=AbCdEf123456&q=x" }, NOW)!;
+    const described = claudeWait("3", "Bash", { command: "deploy", description: `Deploy with ${token}` }, NOW)!;
+    const codex = codexWait("c1", "shell", { command: ["bash", "-c", `API_KEY=sk-proj-abcdefghijklmnopqrstuvwxyz123456 ./run`] }, NOW)!;
+    const task = taskWaits({
+      id: "t1", status: "running", phase: "checking", check: { command: `TOKEN=${token} bun test`, status: "running", startedAt: NOW }, pipeline: undefined,
+      log: [{ t: NOW, type: "tool", text: "Run command", toolId: "b", status: "in_progress", detail: `curl -u admin:s3cretPassw0rd https://x` }],
+    } as any, undefined, NOW);
+    const served = shownWait({ id: "serve:1", kind: "command", label: "Serving web on :3000", detail: "SECRET_KEY=abc123def456 bun dev", since: NOW });
+    const all = JSON.stringify([background, fetch, described, codex, task, served]);
+    for (const secret of [token, "abcdefghijklmnop1234", "AbCdEf123456", "sk-proj-abcdefghijklmnopqrstuvwxyz123456", "s3cretPassw0rd", "abc123def456"]) expect(all).not.toContain(secret);
+    expect(background).toMatchObject({ background: true, detail: expect.stringContaining("https://api.example.com") });
+    expect(fetch.label).toBe("Fetch maps.example.com");
   });
 });
 

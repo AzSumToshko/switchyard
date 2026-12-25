@@ -91,19 +91,73 @@ const CODE_SECRET = new RegExp(
   "gi",
 );
 
+/** Redaction works on pieces about this long, so no input, however shaped, costs more than its length. */
+const REDACT_CHUNK = 64_000;
+const HIDDEN = "[redacted]";
+
+// A value after a secret's name that says what the setting is rather than holding it: a type in
+// code (password: string;), a reference to elsewhere (${DB_PASSWORD}, %TOKEN%), a yes or a no.
+const TYPE_VALUE = /^(?:(?:string|number|boolean|bigint|symbol|any|unknown|undefined|null|void|never|object|str|int|float|bool|bytes|none|nil)(?:\[\])?[;,)]?|[A-Z][A-Za-z0-9_.]*[;,)]|[A-Za-z_][\w.]*(?:<[^>\n]*>|\[\])+[;,)]?)$/;
+const REFERENCE_VALUE = /^["']?(?:\$\{?[A-Za-z_]\w*(?::?-[^}]*)?\}?|%[A-Za-z_]\w*%|\$env:[A-Za-z_]\w*)["']?[;,]?$/i;
+const FLAG_VALUE = /^["']?(?:true|false|yes|no|on|off|none|null|required|optional|enabled|disabled|\d{1,6})["']?[;,]?$/i;
+// The last part of a name that says the setting is about a secret, not the secret: PASSWORD_MIN_LENGTH, TOKEN_URL, SECRET_FILE.
+const ABOUT_SECRET = /_(?:MIN|MAX|MIN_LENGTH|MAX_LENGTH|LENGTH|LEN|SIZE|COUNT|TTL|EXPIRY|EXPIRES(?:_IN)?|LIFETIME|TIMEOUT|ROUNDS|ATTEMPTS|RETRIES|LIMIT|ENABLED|DISABLED|REQUIRED|POLICY|FILE|PATH|DIR|URL|URI|ENDPOINT|HOST|PORT|TYPE|MODE|PROVIDER|NAME|HEADER|FIELD|PARAM|PREFIX|ALGORITHM|ALGO|STRATEGY|SCOPE|SCOPES|AUDIENCE|ISSUER)$/;
+
+/** Whether a value set under a secret-looking environment-style name is no secret at all. */
+function plainEnvValue(name: string, value: string): boolean {
+  return ABOUT_SECRET.test(name) || FLAG_VALUE.test(value) || REFERENCE_VALUE.test(value);
+}
+
+/** Whether a value set under a secret-looking name in code, JSON or ini style is no secret at all. */
+function plainCodeValue(head: string, value: string, before: string): boolean {
+  const separator = /[:=]\s*$/.exec(head)?.[0] ?? "";
+  const name = head.replace(/["']?\s*[:=]\s*$/, "");
+  // A type, in TypeScript, Python or Rust: password: string; token: Option<String>.
+  if (separator.startsWith(":") && TYPE_VALUE.test(value)) return true;
+  if (REFERENCE_VALUE.test(value) || /^["']?(?:true|false|null|none|nil|undefined)["']?[;,]?$/i.test(value)) return true;
+  // A test runner's verdict (--- PASS: TestX, PASS: 12 tests), not a password: an upper-case PASS with a colon.
+  if (/^PASS$/.test(name) && separator.startsWith(":") && /^\s?$/.test(before)) return true;
+  // The shell's working folder: PWD=/home/me, PWD=C:\work. A password set under PWD is not a path.
+  if (/^pwd$/i.test(name) && /^["']?(?:[A-Za-z]:[\\/]|[\\/~])/.test(value)) return true;
+  return false;
+}
+
 /**
- * Tokens, keys and passwords in commands and outputs, replaced by "[redacted]". Reports are kept,
- * exported and sent to phones, so nothing that grants access may be written into one. Errs on the
- * side of hiding: a setting that merely looks like a secret is hidden too.
+ * Cuts text into pieces of about `size` for redaction, each ending after a line break that does
+ * not leave a setting's value on the next line (API_TOKEN=\nvalue stays together). A line longer
+ * than a piece is cut at a space; only a run with no space at all is cut where it must be.
  */
-export function redact(text: string): string;
-export function redact(text: string | undefined): string | undefined;
-export function redact(text: string | undefined): string | undefined {
-  if (!text) return text;
-  if (text.length > MAX_SECRET_SCAN) text = text.slice(0, MAX_SECRET_SCAN);
-  const hidden = "[redacted]";
-  return hideKnown(text)
-    .replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g, "[redacted private key]")
+function pieces(text: string, size: number): string[] {
+  if (text.length <= size) return [text];
+  const out: string[] = [];
+  let start = 0;
+  while (start < text.length) {
+    if (text.length - start <= size) {
+      out.push(text.slice(start));
+      break;
+    }
+    const limit = start + size;
+    let at = -1;
+    for (let i = text.lastIndexOf("\n", limit - 1); i > start + size / 2; i = text.lastIndexOf("\n", i - 1)) {
+      if (!/[=:,\\]\s*$/.test(text.slice(Math.max(start, i - 40), i))) {
+        at = i + 1;
+        break;
+      }
+    }
+    if (at < 0) {
+      const space = text.lastIndexOf(" ", limit - 1);
+      at = space > start + size / 2 ? space + 1 : limit;
+    }
+    out.push(text.slice(start, at));
+    start = at;
+  }
+  return out;
+}
+
+/** The rules that look at a line or so at a time, over one piece of text. */
+function redactPiece(text: string): string {
+  const hidden = HIDDEN;
+  return text
     // Well-known token shapes, wherever they appear.
     .replace(TOKEN_SHAPES, hidden)
     // A JSON web token, signed or not: an unsigned one ends in a bare dot and still carries its claims.
@@ -114,17 +168,23 @@ export function redact(text: string | undefined): string | undefined {
     .replace(/\b([a-z][a-z0-9+.-]{0,30}:\/\/[^\s/:@'"]+:)[^\s/@'"]+@/gi, `$1${hidden}@`)
     // A shared access signature in an address: ...?sv=2022&sig=abc%2B.
     .replace(/([?&;]sig=)[^\s&"'<>;]+/gi, `$1${hidden}`)
-    // Headers: "Authorization: Bearer x", "x-switchyard-token: x", "X-Api-Key: x".
-    .replace(/\b(authorization|proxy-authorization|x-[\w-]*(?:token|key|secret)|api-key|cookie)(["']?\s*[:=]\s*["']?)(?:(?:bearer|basic|token)\s+)?[^\s"',;]+/gi, `$1$2${hidden}`)
+    // A key or token given as a query parameter of an address: ?key=..., &access_token=..., &code=...
+    .replace(/([?&](?:key|api[_-]?key|access[_-]?token|id[_-]?token|token|auth|signature|code|client[_-]?secret|secret|password|pwd)=)(?!\[redacted\])[^\s&#"'<>]+/gi, `$1${hidden}`)
+    // Headers: "Authorization: Bearer x", "x-switchyard-token: x", "X-Api-Key: x". An x- name is
+    // only looked at from its start, so a long run of "x-x-x-" is read once, not once per "x-".
+    .replace(/\b(authorization|proxy-authorization|(?<![\w-])x-[\w-]*(?:token|key|secret)|api-key|cookie)(["']?\s*[:=]\s*["']?)(?:(?:bearer|basic|token)\s+)?[^\s"',;]+/gi, `$1$2${hidden}`)
     .replace(/\b(bearer\s+)[A-Za-z0-9._~+/=-]{12,}/gi, `$1${hidden}`)
     // Settings in the environment's style: API_TOKEN=..., DB_PASSWORD: ..., and names whose last
-    // parts say what they hold: DB_PASS, OPENAI_KEY, STRIPE_SK.
+    // parts say what they hold: DB_PASS, OPENAI_KEY, STRIPE_SK, BASIC_AUTH. AUTH and PWD count only
+    // as a whole last part (GIT_AUTHOR_NAME and the shell's PWD hold none), and a name that says
+    // what the secret is like (PASSWORD_MIN_LENGTH, TOKEN_URL) holds none either.
     // The name is looked over first and then taken whole, so a long name costs no more than its length.
-    .replace(/\b(?=[A-Z0-9_]*?(?:TOKEN|SECRET|PASSWORD|PASSWD|PWD|API_KEY|APIKEY|ACCESS_KEY|PRIVATE_KEY|CREDENTIAL|AUTH)|(?:[A-Z0-9]*_)+?(?:KEY|PASS|PASSPHRASE|SK|PAT|PW|DSN)(?![A-Z0-9]))([A-Z][A-Z0-9_]*)(\s*[=:]\s*)("[^"\n]*"|'[^'\n]*'|[^\s"'\n]+)/g, `$1$2${hidden}`)
+    .replace(/\b(?=[A-Z0-9_]*?(?:TOKEN|SECRET|PASSWORD|PASSWD|API_KEY|APIKEY|ACCESS_KEY|PRIVATE_KEY|CREDENTIAL)|(?:[A-Z0-9]*_)+?(?:KEY|PASS|PASSPHRASE|SK|PAT|PW|PWD|DSN|AUTH)(?![A-Z0-9]))([A-Z][A-Z0-9_]*)(\s*[=:]\s*)("[^"\n]*"|'[^'\n]*'|[^\s"'\n]+)/g,
+      (all, name: string, separator: string, value: string) => (plainEnvValue(name, value) ? all : `${name}${separator}${hidden}`))
     // And in code, JSON, ini files, connection strings and addresses: token=..., "password": "...",
     // ?api_key=..., aws_secret_access_key = ..., AccountKey=...;, Pwd=... (not the mark «secret:name»).
     // The name may carry a prefix (db_password, clientSecret) and a suffix (secretKey, password_hash).
-    .replace(CODE_SECRET, `$1${hidden}`)
+    .replace(CODE_SECRET, (all, head: string, value: string, at: number, whole: string) => (plainCodeValue(head, value, whole.charAt(at - 1)) ? all : `${head}${hidden}`))
     // Command-line flags: --token x, --password=x.
     .replace(/(--?(?:token|password|passwd|secret|api-key|apikey|auth-token|access-token|client-secret)(?:=|\s+))(?!\[redacted\])("[^"]*"|'[^']*'|\S+)/gi, `$1${hidden}`)
     // A user and password given together: curl -u me:pass, --user me:pass (not docker's -u 1000:1000).
@@ -132,6 +192,40 @@ export function redact(text: string | undefined): string | undefined {
     // A password glued to its flag: mysql -pPASS, and sshpass -p PASS.
     .replace(/(\b(?:mysql|mysqldump|mysqladmin|mysqlimport|mysqlsh|mariadb|mariadb-dump|mariadb-admin|mycli)\b[^\n|;&]{0,200}?\s-p)(?!\[redacted\])("[^"]*"|'[^']*'|[^\s"']+)/g, `$1${hidden}`)
     .replace(/(\bsshpass\s+-p\s*)(?!\[redacted\])("[^"]*"|'[^']*'|\S+)/g, `$1${hidden}`);
+}
+
+/**
+ * Tokens, keys and passwords in commands and outputs, replaced by "[redacted]". Reports are kept,
+ * exported and sent to phones, so nothing that grants access may be written into one. Errs on the
+ * side of hiding: a setting that merely looks like a secret is hidden too, unless what it is set to
+ * plainly is not one (a type, a number of characters, a reference to another setting).
+ *
+ * Known values and private keys are looked for in the whole text; everything else in pieces of
+ * REDACT_CHUNK, so the time it takes grows with the length of the text and no faster.
+ */
+export function redact(text: string): string;
+export function redact(text: string | undefined): string | undefined;
+export function redact(text: string | undefined): string | undefined {
+  if (!text) return text;
+  if (text.length > MAX_SECRET_SCAN) text = text.slice(0, MAX_SECRET_SCAN);
+  const whole = hideKnown(text)
+    .replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g, "[redacted private key]");
+  return pieces(whole, REDACT_CHUNK).map(redactPiece).join("");
+}
+
+/**
+ * Text redacted and then cut to `max` characters. Cutting first could split a secret and leave a
+ * piece too short to be known for one; only a little past the cut is read, so a huge text costs
+ * no more than a short one.
+ */
+export function redactCut(text: string | undefined | null, max: number, cutter: (text: string, max: number) => string = (value, most) => value.slice(0, most)): string {
+  const value = text ?? "";
+  if (!value) return "";
+  const margin = max + 4096;
+  const clean = redact(value.length > margin ? value.slice(0, margin) : value);
+  // What lay past the margin was not read; it is counted (as filler past the cut), never shown.
+  const longer = value.length > margin && clean.length > max ? clean + " ".repeat(value.length - margin) : clean;
+  return cutter(longer, max);
 }
 
 /** Files whose whole point is to hold secrets: their text is never kept in a report, redacted or not. */

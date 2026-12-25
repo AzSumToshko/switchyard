@@ -40,7 +40,7 @@ import { describeTrigger } from "./toolbox/extras/triggers";
 import type { Task } from "./types";
 import type { UsageSnapshot } from "./usage";
 import { PowerError, type PhoneWake } from "./power";
-import type { Wait } from "./waits";
+import { shownWait, type Wait } from "./waits";
 import type { Ask } from "./toolbox/misc";
 import { PhonePictures, withPictures } from "./phone-pictures";
 import { hidesDetails } from "./notify-rules";
@@ -1189,7 +1189,7 @@ export class Remote {
           // A conversation that is not working right now can be carried on from here, in the same session.
           canContinue: agent.kind === "session" && agent.state !== "working" && (agent.provider === "claude" || agent.provider === "codex"),
           // What it is waiting on, and whether it (or, for a sub-agent, its session) can be stopped from here.
-          waits: agent.waits?.map((wait) => ({ ...wait, detail: wait.detail ? short(wait.detail, 600) : undefined })),
+          waits: agent.waits?.map((wait) => shownWait({ ...wait, detail: wait.detail ? short(wait.detail, 600) : undefined })),
           canStop: agent.provider === "claude" ? Boolean(agent.pid) : agent.source === "terminal",
           canDismiss: agent.kind === "session" && (agent.state === "waiting" || agent.state === "limited"),
           // seeing and deciding: what it was last asked, on which model and branch

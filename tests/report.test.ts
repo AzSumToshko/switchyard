@@ -118,6 +118,17 @@ describe("reports of finished tasks", () => {
     expect(readFileSync(join(reportDir(task.id), "log.jsonl"), "utf8")).toContain('"status":"failed"');
   });
 
+  test("report.json keeps no secret from an error, a note or a commit, though it keeps them as they came (0.20 audit)", async () => {
+    answer = async () => {
+      throw new Error("the helper said API_TOKEN=abc123def456ghi789 was refused");
+    };
+    const task = await finished(hub.create({ prompt: "FAKE write a.txt hello\nFAKE say Done, with GITHUB_TOKEN=ghp_abcdefghijklmnopqrstuvwxyz0123456789 set.", cwd: folder(), manager: "you" }));
+    const report = await made(task.id);
+    const kept = readFileSync(join(reportDir(task.id), "report.json"), "utf8");
+    expect(report.parts.find((part) => part.name === "summary")?.note).toContain("[redacted]");
+    for (const secret of ["abc123def456ghi789", "ghp_abcdefghijklmnopqrstuvwxyz0123456789"]) expect(kept).not.toContain(secret);
+  });
+
   test("a task that changed nothing is summarised without asking the helper", async () => {
     const task = await finished(hub.create({ prompt: "FAKE say Nothing needed changing here at all.", cwd: folder(), manager: "you" }));
     const report = await made(task.id);
