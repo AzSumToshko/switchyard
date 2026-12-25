@@ -421,7 +421,8 @@ final class Render {
         switch (type) {
             case "ask":
                 row = row(c, WARN, n.optString("title"), join(who, n.optString("detail")), needRoute(n));
-                if (buttons) button(c, row, "Allow", Notifier.allow(c, askExtras(n)));
+                // Nobody should allow what they cannot read: a request whose words are hidden only opens the app.
+                if (buttons) button(c, row, hidden(n) ? "Open" : "Allow", hidden(n) ? Notifier.open(c, needRoute(n)) : Notifier.allow(c, askExtras(n)));
                 break;
             case "limit":
                 row = row(c, WARN, n.optString("title"), join(who, "stopped by a limit"), needRoute(n));
@@ -443,6 +444,14 @@ final class Render {
                 row = row(c, BAD, n.optString("title"), n.optString("detail"), needRoute(n));
         }
         return row;
+    }
+
+    /**
+     * True for a permission request the computer sent without its words (Settings, Notifications,
+     * Hide what it is about), or without the request's id: it gets no Allow on a widget.
+     */
+    private static boolean hidden(JSONObject n) {
+        return n.optBoolean("hidden") || n.optString("askId").isEmpty();
     }
 
     private static Bundle askExtras(JSONObject n) {
@@ -485,7 +494,7 @@ final class Render {
         Rows rows = new Rows(k, rv, room(k));
         for (int i = 0; i < n; i++) {
             JSONObject need = list.optJSONObject(i);
-            if ("ask".equals(need.optString("type")) && !k.strip() && k.w >= 170 && rows.fits(rows.added == 0 ? 124 : 138)) {
+            if ("ask".equals(need.optString("type")) && !hidden(need) && !k.strip() && k.w >= 170 && rows.fits(rows.added == 0 ? 124 : 138)) {
                 boolean withTask = room(k) >= 160;
                 rows.add(askCard(k, need, withTask), withTask ? 138 : 122);
             } else {

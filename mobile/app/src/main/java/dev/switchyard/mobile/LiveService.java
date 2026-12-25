@@ -144,6 +144,7 @@ public class LiveService extends Service {
                 return false;
             }
             if (status != 200) return false;
+            Api.renewed(this, c);
             BufferedReader reader = new BufferedReader(new InputStreamReader(c.getInputStream(), StandardCharsets.UTF_8));
             String event = "message";
             StringBuilder data = new StringBuilder();
@@ -191,7 +192,7 @@ public class LiveService extends Service {
                     // Says it arrived; without that the computer sends it through ntfy as well, in case
                     // this connection died without either side noticing.
                     Context c = getApplicationContext();
-                    Sync.background(() -> {
+                    Sync.urgent(() -> {
                         try {
                             Api.post(c, "/events/ack", new JSONObject().put("seq", seq));
                         } catch (Exception ignored) {

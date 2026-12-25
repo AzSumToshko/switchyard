@@ -6,48 +6,81 @@ import android.content.Context;
 import android.content.Intent;
 import android.os.Bundle;
 
+import java.util.ArrayList;
+import java.util.List;
+
 /**
- * Allow, from a notification or a widget, on Android 11. From Android 12 the notification's button
- * itself asks for the phone to be unlocked (setAuthenticationRequired); before that nothing does,
- * so whoever picked up a locked phone could allow an agent's command. This invisible screen asks
- * Android to unlock first and sends the answer only once it is unlocked. Not exported: only the
- * app's own notifications and widgets start it.
+ * Allow, from a notification or a widget, on every Android version. A widget's button cannot ask
+ * for the phone to be unlocked by itself (a notification's can, from Android 12, and does as well),
+ * so whoever picked up a locked phone could otherwise allow an agent's command. This invisible
+ * screen asks Android to unlock first and sends the answer only once it is unlocked. Not exported:
+ * only the app's own notifications and widgets start it.
+ *
+ * It is a single instance: a second Allow tapped while the first waits for the unlock arrives
+ * through onNewIntent and is queued, and every queued answer is sent once the phone is unlocked.
  */
 public class UnlockActivity extends Activity {
+    private final List<Intent> waiting = new ArrayList<>();
+    /** True while Android shows the unlock and the answer is not back yet. */
+    private boolean asking;
+
     @Override
     protected void onCreate(Bundle saved) {
         super.onCreate(saved);
         // Shown over the lock screen, so that the unlock can be asked for from here.
         setShowWhenLocked(true);
-        Intent intent = getIntent();
+        take(getIntent());
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        take(intent);
+    }
+
+    /** Queues one Allow and asks for the unlock, unless that is being asked already. */
+    private void take(Intent intent) {
+        if (intent != null && ActionReceiver.ALLOW.equals(intent.getAction())) waiting.add(intent);
+        if (asking) return;
         KeyguardManager keyguard = getSystemService(KeyguardManager.class);
         if (keyguard == null || !keyguard.isKeyguardLocked()) {
-            send(intent);
+            sendAll();
             return;
         }
+        asking = true;
         keyguard.requestDismissKeyguard(this, new KeyguardManager.KeyguardDismissCallback() {
             @Override
             public void onDismissSucceeded() {
-                send(intent);
+                asking = false;
+                sendAll();
             }
 
             @Override
             public void onDismissCancelled() {
+                // Not unlocked: nothing is sent. The notification stays, to be answered later.
+                asking = false;
+                waiting.clear();
                 finish();
             }
 
             @Override
             public void onDismissError() {
+                asking = false;
+                waiting.clear();
                 finish();
             }
         });
     }
 
-    /** Sends the Allow the button stood for, in the background, and closes. */
-    private void send(Intent intent) {
+    /** Sends every Allow that waited, in the background, and closes. */
+    private void sendAll() {
         Context app = getApplicationContext();
-        String task = intent.getStringExtra("task"), ask = intent.getStringExtra("ask"), title = intent.getStringExtra("title"), body = intent.getStringExtra("body");
-        Sync.background(() -> ActionReceiver.run(app, ActionReceiver.ALLOW, task, ask, null, title, body));
+        for (Intent intent : waiting) {
+            String task = intent.getStringExtra("task"), ask = intent.getStringExtra("ask"), title = intent.getStringExtra("title"), body = intent.getStringExtra("body");
+            Sync.urgent(() -> ActionReceiver.run(app, ActionReceiver.ALLOW, task, ask, null, title, body));
+        }
+        waiting.clear();
         finish();
     }
 }

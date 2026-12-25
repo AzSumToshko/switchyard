@@ -6,7 +6,19 @@
 //
 // Android only accepts a newer app over an installed one when both are signed with the same key,
 // so releases are signed with one key, given through SWITCHYARD_KEYSTORE (the file) and
-// SWITCHYARD_KEYSTORE_PASSWORD. Without them the build is signed with the machine's debug key.
+// SWITCHYARD_KEYSTORE_PASSWORD. Without them a release build fails: an app signed with some
+// machine's debug key cannot replace the real one on a phone, and anyone with that machine could
+// sign an "update". To try a release build without the key anyway, say so: -PswitchyardDebugKey=true
+// (tools/build-mobile.ps1 -DebugKey). Debug builds are always signed with the debug key.
+//
+// Changing the key (it leaked, or it is about to expire): Android refuses an update signed with
+// another key, so every phone has to uninstall the old app and install the new one, and pair again
+// (the pairing lives in the app's data). Steps: make a new key with
+//   keytool -genkeypair -v -keystore switchyard-android.jks -alias switchyard -keyalg RSA -keysize 4096 -validity 10000
+// put it in ~\.tauri\switchyard-android.jks with its password in ~\.tauri\switchyard-android.pass,
+// replace the ANDROID_KEYSTORE (base64 of the file) and ANDROID_KEYSTORE_PASSWORD secrets of the
+// repository, raise the version in mobile/version.json, and say in the changelog that the app has to
+// be installed afresh. Keep the old key until every phone has moved; then destroy it.
 plugins {
     id "com.android.application"
 }
@@ -15,6 +27,7 @@ plugins {
 def server = (project.findProperty("switchyardServer") ?: "").toString()
 def serverUri = server ? new URI(server) : null
 def keystore = System.getenv("SWITCHYARD_KEYSTORE")
+def debugKey = (project.findProperty("switchyardDebugKey") ?: "false").toString() == "true"
 def shell = new groovy.json.JsonSlurper().parse(rootProject.file("version.json"))
 
 android {
@@ -44,7 +57,8 @@ android {
     buildTypes {
         release {
             minifyEnabled false
-            signingConfig keystore ? signingConfigs.release : signingConfigs.debug
+            // No silent fallback to the debug key: see the top of this file.
+            signingConfig keystore ? signingConfigs.release : (debugKey ? signingConfigs.debug : null)
         }
     }
     buildFeatures {
@@ -59,3 +73,14 @@ android {
         checkReleaseBuilds false
     }
 }
+
+// A release build without the release key stops here, before anything is built, saying why.
+def checkReleaseKey = tasks.register("checkReleaseKey") {
+    doLast {
+        if (debugKey) return
+        if (!keystore) throw new GradleException("A release build needs the release key: set SWITCHYARD_KEYSTORE and SWITCHYARD_KEYSTORE_PASSWORD (tools/build-mobile.ps1 reads them from ~/.tauri). To try a release build signed with this machine's debug key, add -PswitchyardDebugKey=true; such an app cannot update one signed with the real key.")
+        if (!file(keystore).isFile()) throw new GradleException("SWITCHYARD_KEYSTORE names a file that does not exist: " + keystore)
+        if (!System.getenv("SWITCHYARD_KEYSTORE_PASSWORD")) throw new GradleException("SWITCHYARD_KEYSTORE_PASSWORD is not set.")
+    }
+}
+tasks.matching { it.name == "preReleaseBuild" }.configureEach { dependsOn checkReleaseKey }

@@ -77,12 +77,11 @@ final class Notifier {
     }
 
     /**
-     * Allow, which lets an agent do what it asked: only with the phone unlocked. From Android 12 the
-     * notification's button asks for that itself (setAuthenticationRequired); on Android 11 the
-     * answer goes through UnlockActivity, which asks Android to unlock first.
+     * Allow, which lets an agent do what it asked: only with the phone unlocked. The answer always
+     * goes through UnlockActivity, which asks Android to unlock first: a widget's button has no other
+     * way to ask, and a notification's (setAuthenticationRequired, from Android 12) asks as well.
      */
     static PendingIntent allow(Context c, Bundle extras) {
-        if (Build.VERSION.SDK_INT >= 31) return act(c, ActionReceiver.ALLOW, extras);
         Intent intent = new Intent(ActionReceiver.ALLOW, Uri.parse("switchyard://unlock/" + extras.toString().hashCode()), c, UnlockActivity.class);
         intent.putExtras(extras);
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_NO_HISTORY | Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS);

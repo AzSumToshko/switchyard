@@ -131,11 +131,18 @@ describe("pairing a phone", () => {
     expect(readFileSync(join(process.env.SWITCHYARD_HOME!, "remote.json"), "utf8")).not.toContain((result as { token: string }).token);
   });
 
-  test("a code is withdrawn after a few wrong guesses, and unpairing forgets every phone", () => {
+  test("wrong guesses stop the device making them, not the phone the code is for; many in all withdraw it", () => {
     const phone = remote();
     const { code } = phone.pair();
-    for (let i = 0; i < 5; i++) expect(phone.redeem("AAAA-AAAA")).toEqual({ error: "That code is not right." });
-    expect(phone.redeem(code)).toEqual({ error: expect.stringContaining("no valid pairing code") });
+    for (let i = 0; i < 5; i++) expect(phone.redeem("AAAA-AAAA", "Phone", { from: "100.64.0.9" })).toEqual({ error: "That code is not right." });
+    // The device that guessed waits, even with the right code; the phone the code was made for still pairs.
+    expect(phone.redeem(code, "Phone", { from: "100.64.0.9" })).toEqual({ error: expect.stringContaining("Too many wrong codes") });
+    expect("token" in phone.redeem(code, "Phone", { from: "100.64.0.20" })).toBe(true);
+    phone.unpair();
+    // Many devices guessing together use the code up.
+    const again = phone.pair().code;
+    for (let i = 0; i < 50; i++) phone.redeem("AAAA-AAAA", "Phone", { from: `100.64.1.${i}` });
+    expect(phone.redeem(again, "Phone", { from: "100.64.0.20" })).toEqual({ error: expect.stringContaining("no valid pairing code") });
     phone.redeem(phone.pair().code);
     expect(phone.paired).toBe(1);
     phone.unpair();

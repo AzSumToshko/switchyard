@@ -6,7 +6,7 @@ import { setMarks } from "../lib/format";
 import { saved } from "../lib/storage";
 import { createStore } from "../lib/store";
 import { api, message, screenPicture, type CommitInfo, type Committed, type Digest, type DraftStep, type FolderList, type FoundSession, type PhoneState, type PlanDraftResult, type ReportView, type TaskDetail } from "./api";
-import { phonePrefs, taskDefaults } from "./prefs";
+import { autoRefresh, phonePrefs, taskDefaults } from "./prefs";
 import { seeBack, type SeeOpen } from "./see"; // seeing and deciding
 
 // ---------------- the Android app ----------------
@@ -26,6 +26,8 @@ interface Shell {
   pinWidget(kind: string): void;
   /** Whether a file field in the page opens the gallery and the camera. Missing in apps that cannot. */
   picksFiles?(): boolean;
+  /** This installation's own name, sent when pairing (the pairing page asks for it). Missing in apps before 0.19.1. */
+  device?(): string;
 }
 declare global {
   interface Window {
@@ -461,8 +463,16 @@ export function start(): void {
   addEventListener("hashchange", () => { if (location.hash.length > 1) { const route = location.hash.slice(1); history.replaceState(null, "", location.pathname); window.switchyardGo(route); } });
 
   void load();
-  // Again as often as chosen in Settings, read anew each time so a change counts at once.
-  const again = () => setTimeout(() => { if (!document.hidden) void load(); again(); }, phonePrefs.get().refresh * 1000);
+  // Again as often as chosen in Settings, read anew each time so a change counts at once. "auto" looks
+  // at the app's live connection each time: while it is up, news reaches the phone without asking.
+  const seconds = () => {
+    const chosen = phonePrefs.get().refresh;
+    if (chosen !== "auto") return chosen;
+    let connected = false;
+    try { connected = Boolean(shell?.phone && (JSON.parse(shell.phone()) as { connected?: boolean }).connected); } catch { /* an app without it */ }
+    return autoRefresh(connected);
+  };
+  const again = () => setTimeout(() => { if (!document.hidden) void load(); again(); }, seconds() * 1000);
   again();
   document.addEventListener("visibilitychange", () => { if (!document.hidden) void load(); });
 }

@@ -3,7 +3,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Power, PowerError, WAKE_PATH, broadcastOf, checkRelay, normalMac, parseAdapters, parseDeviceList, pickAdapter, sleepDelay, sleepRefusal, wakeProblems, type RawAdapter } from "../src/power";
+import { Power, PowerError, WAKE_PATH, broadcastOf, checkRelay, loopbackRelay, normalMac, parseAdapters, parseDeviceList, pickAdapter, relayNameOk, sleepDelay, sleepRefusal, wakeProblems, type RawAdapter } from "../src/power";
 import { Remote } from "../src/remote";
 
 const ROOT = join(import.meta.dir, "..");
@@ -121,7 +121,11 @@ describe("the relay's settings and what a phone is given", () => {
     expect(checkRelay("http://100.64.1.2:47619/", "s".repeat(20))).toEqual({ url: "http://100.64.1.2:47619", secret: "s".repeat(20) });
     // The secret is a bearer token: over plain http it goes only inside Tailscale (or stays on this machine).
     for (const outside of ["http://192.168.1.20:47619", "http://10.0.0.5:47619", "http://relay.example.com:47619", "http://100.128.0.1:47619", "http://8.8.8.8"]) expect(() => checkRelay(outside, "s".repeat(20))).toThrow(/Tailscale/);
-    for (const fine of ["https://relay.example.com", "http://home.tail1234.ts.net:47619", "http://100.127.255.254:47619", "http://127.0.0.1:47619"]) expect(checkRelay(fine, "s".repeat(20)).url).toBe(fine);
+    for (const fine of ["https://relay.example.com", "http://home.tail1234.ts.net:47619", "http://100.127.255.254:47619"]) expect(checkRelay(fine, "s".repeat(20)).url).toBe(fine);
+    // This computer itself can neither wake itself nor be reached at 127.0.0.1 from a phone, where that address is the phone.
+    for (const own of ["http://127.0.0.1:47619", "http://localhost:47619", "http://127.1.2.3:47619", "https://localhost"]) expect(() => checkRelay(own, "s".repeat(20))).toThrow(/another machine/);
+    // Spellings a browser reads as another address (100.064 is octal: 100.52, a public one) are refused, not guessed at.
+    for (const odd of ["http://100.064.1.2:47619", "http://0x64.64.1.2:47619", "http://100.64.258:47619", "http://1681916162:47619"]) expect(() => checkRelay(odd, "s".repeat(20))).toThrow(PowerError);
 
     const collect = async () => ({ adapters: JSON.stringify([{ name: "Ethernet", description: "Realtek PCIe GbE Family Controller", mac: "00-00-5E-00-53-01", status: "Up", media: "802.3", magic: "1", pattern: "0" }]), programmable: "Realtek PCIe GbE Family Controller\r\n", armed: "Realtek PCIe GbE Family Controller\r\n" });
     const power = new Power(() => ({ tasks: [], outside: 0 }), () => {}, collect);
@@ -143,7 +147,25 @@ describe("the relay's settings and what a phone is given", () => {
     writeFileSync(WAKE_PATH, JSON.stringify({ relay_url: "http://192.168.1.20:47619", relay_secret: "s".repeat(20) }));
     expect((await power.phone()).relay).toBeNull();
     await expect(power.testRelay()).rejects.toThrow(/Tailscale/);
+    // Nor one on this machine's own 127.0.0.1, saved before that was refused: a phone would post the secret to itself.
+    writeFileSync(WAKE_PATH, JSON.stringify({ relay_url: "http://127.0.0.1:47619", relay_secret: "s".repeat(20) }));
+    expect((await power.phone()).relay).toBeNull();
     power.setRelay("", "");
+  });
+
+  test("a .ts.net relay counts only while its name leads into Tailscale", async () => {
+    const answers = (...addresses: string[]) => async () => addresses.map((address) => ({ address }));
+    expect(await relayNameOk("http://home.tail1234.ts.net:47619", answers("100.101.102.103"))).toBe(true);
+    expect(await relayNameOk("http://home.tail1234.ts.net:47619", answers("100.101.102.103", "fd7a:115c:a1e0::1"))).toBe(true);
+    expect(await relayNameOk("http://home.tail1234.ts.net:47619", answers("100.101.102.103", "203.0.113.9"))).toBe(false);
+    expect(await relayNameOk("http://home.tail1234.ts.net:47619", answers())).toBe(false);
+    expect(await relayNameOk("http://home.tail1234.ts.net:47619", async () => { throw new Error("no such name"); })).toBe(false);
+    // https protects itself, and an address is judged by relayAddressOk.
+    expect(await relayNameOk("https://home.tail1234.ts.net", answers("203.0.113.9"))).toBe(true);
+    expect(await relayNameOk("http://100.64.1.2:47619", answers("203.0.113.9"))).toBe(true);
+    expect(loopbackRelay("http://127.0.0.1:1")).toBe(true);
+    expect(loopbackRelay("http://[::1]:1")).toBe(true);
+    expect(loopbackRelay("http://100.64.0.1:1")).toBe(false);
   });
 
   test("the phone page: wake details for a paired phone, and a refusal it can override", async () => {
@@ -228,9 +250,10 @@ describe.skipIf(!PYTHON)("the wake relay (tools/wake-relay)", () => {
 
       // Switchyard's own check of the relay, as Settings runs it.
       const power = new Power(() => ({ tasks: [], outside: 0 }), () => {}, async () => ({ adapters: "[]", programmable: "", armed: "" }));
-      power.setRelay(base, secret);
+      // Written straight to the file: Settings takes no relay on this machine, which could not wake it, but the check itself works on any.
+      writeFileSync(WAKE_PATH, JSON.stringify({ relay_url: base, relay_secret: secret }));
       expect(await power.testRelay()).toContain(MAC);
-      power.setRelay(base, "wrong-secret-0123456789");
+      writeFileSync(WAKE_PATH, JSON.stringify({ relay_url: base, relay_secret: "wrong-secret-0123456789" }));
       await expect(power.testRelay()).rejects.toThrow("does not accept this secret");
       power.setRelay("", "");
     } finally {

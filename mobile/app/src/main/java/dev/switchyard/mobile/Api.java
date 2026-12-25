@@ -42,8 +42,9 @@ final class Api {
     static HttpURLConnection open(Context c, String path) throws IOException {
         String server = Store.server(c);
         if (server.isEmpty()) throw new Failure(0, "No computer is set yet. Open Switchyard to connect.");
-        // The cookie is the pairing: it goes over plain http only inside Tailscale.
-        if (!Net.allowed(server)) throw new Failure(0, Net.REFUSED);
+        // The cookie is the pairing: it goes over plain http only inside Tailscale, and only while Tailscale is on.
+        String problem = Net.problem(c, server);
+        if (problem != null) throw new Failure(0, problem);
         String cookie = Store.cookie(c);
         if (cookie == null) throw new Failure(401, "This phone is not paired. Open Switchyard to pair it.");
         HttpURLConnection conn = (HttpURLConnection) new URL(server + "/api" + path).openConnection();
@@ -52,7 +53,22 @@ final class Api {
         conn.setUseCaches(false);
         conn.setInstanceFollowRedirects(false);
         conn.setRequestProperty("Cookie", cookie);
+        // Says the app keeps a renewed cookie from its own calls, so the computer may send one here and
+        // not only to the page: a phone used through widgets and notifications alone stays paired.
+        conn.setRequestProperty("X-Switchyard-Renew", "1");
         return conn;
+    }
+
+    /**
+     * Keeps the cookie the computer renewed, for the app's own calls and for the page alike. Call
+     * after the answer's status was read.
+     */
+    static void renewed(Context c, HttpURLConnection conn) {
+        String header = conn.getHeaderField("Set-Cookie");
+        if (header == null) return;
+        String pair = header.split(";", 2)[0].trim();
+        if (!pair.startsWith("switchyard_session=") || pair.length() <= "switchyard_session=".length()) return;
+        Store.renewCookie(c, pair, header);
     }
 
     private static JSONObject call(Context c, String method, String path, JSONObject body) throws IOException {
@@ -70,6 +86,7 @@ final class Api {
                 }
             }
             int status = conn.getResponseCode();
+            if (status < 400) renewed(c, conn);
             String text = read(status >= 400 ? conn.getErrorStream() : conn.getInputStream());
             JSONObject json;
             try {

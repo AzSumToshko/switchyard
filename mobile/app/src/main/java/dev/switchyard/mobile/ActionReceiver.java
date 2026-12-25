@@ -36,13 +36,16 @@ public class ActionReceiver extends BroadcastReceiver {
         String id = intent.getStringExtra("id");
         String title = intent.getStringExtra("title");
         String body = intent.getStringExtra("body");
-        Sync.background(() -> {
+        Runnable work = () -> {
             try {
                 run(c, action, task, ask, id, title, body);
             } finally {
                 pending.finish();
             }
-        });
+        };
+        // An answer to an agent goes at once, never behind a refresh that waits on the network.
+        if (ALLOW.equals(action) || DENY.equals(action)) Sync.urgent(work);
+        else Sync.background(work);
     }
 
     /** Does one action and says how it went. Runs off the main thread. */
@@ -112,7 +115,9 @@ public class ActionReceiver extends BroadcastReceiver {
             done = why;
         }
         say(c, done);
-        Sync.refresh(c);
+        // Allow and Deny run on the answers' threads: the refresh that follows them waits its turn with the others.
+        if (ALLOW.equals(action) || DENY.equals(action)) Sync.refreshSoon(c);
+        else Sync.refresh(c);
     }
 
     private static void say(Context c, String text) {

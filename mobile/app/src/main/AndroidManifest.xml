@@ -57,7 +57,7 @@
             android:taskAffinity=""
             android:theme="@style/ConfirmTheme" />
 
-        <!-- Allow from a notification or a widget on Android 11: asks for the phone to be unlocked before the answer is sent. -->
+        <!-- Allow from a notification or a widget: asks for the phone to be unlocked before the answer is sent. -->
         <activity
             android:name=".UnlockActivity"
             android:excludeFromRecents="true"
