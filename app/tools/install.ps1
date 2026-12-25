@@ -26,8 +26,16 @@ if (-not $NoBuild) {
   $key = Join-Path $env:USERPROFILE ".tauri\switchyard.key"
   if (-not $env:TAURI_SIGNING_PRIVATE_KEY) {
     if (-not (Test-Path $key)) { throw "The update signing key was not found at $key. Create one with: cargo tauri signer generate -w `"$key`"" }
-    $env:TAURI_SIGNING_PRIVATE_KEY = Get-Content $key -Raw
-    if (-not $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD) { $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = "" }
+    # tauri-cli reads the file itself when given its path, so the key does not sit in the environment.
+    $env:TAURI_SIGNING_PRIVATE_KEY = $key
+  }
+  # The key's password: from the environment, else from the Windows Credential Manager, where
+  # tools/protect-update-key.ts keeps it. A key without one (the empty password) makes tauri-cli
+  # ask for it; pressing Enter answers.
+  if (-not $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD) {
+    . (Join-Path $PSScriptRoot "update-key-password.ps1")
+    $saved = Get-UpdateKeyPassword
+    if ($saved) { $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = $saved }
   }
   Push-Location $app
   try {

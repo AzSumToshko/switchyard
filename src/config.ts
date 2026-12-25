@@ -57,7 +57,7 @@ export interface Config {
    * Always filled in by loadConfig.
    */
   coordination_mode?: "warn" | "ask" | "block";
-  /** Install a newer version by itself, when no task is running and the window is closed. */
+  /** Install a newer version without asking, when no task is running and the window is closed. Off (the default), the app asks first. */
   auto_update: boolean;
   /** Continue a task by itself once the limit that stopped it has reset. */
   auto_resume: boolean;
@@ -555,7 +555,8 @@ wait_for_reset = true
 notify_outside = true
 # When an agent is about to edit a file another agent claimed or just edited: warn, ask or block.
 coordination_mode = "warn"
-auto_update = true
+# Install a newer Switchyard without asking. Off, the app asks first when one is ready.
+auto_update = false
 auto_resume = true
 utility_agent = "codex"
 notify_url = ""
@@ -732,7 +733,7 @@ function readConfig(user: Partial<Config>): Config {
     wait_for_reset: typeof user.wait_for_reset === "boolean" ? user.wait_for_reset : defaults.wait_for_reset,
     notify_outside: typeof user.notify_outside === "boolean" ? user.notify_outside : true,
     coordination_mode: user.coordination_mode === "ask" || user.coordination_mode === "block" ? user.coordination_mode : "warn",
-    auto_update: typeof user.auto_update === "boolean" ? user.auto_update : true,
+    auto_update: user.auto_update === true,
     auto_resume: typeof user.auto_resume === "boolean" ? user.auto_resume : true,
     utility_agent: typeof user.utility_agent === "string" && user.utility_agent in agents ? user.utility_agent : defaults.utility_agent in agents ? defaults.utility_agent : Object.keys(agents)[0]!,
     notify_url: typeof user.notify_url === "string" && notifyAddressOk(user.notify_url) ? user.notify_url : "",
@@ -899,7 +900,7 @@ stuck_minutes = ${int(input.stuck_minutes ?? 15, 0, "stuck_minutes")}
 wait_for_reset = ${input.wait_for_reset !== false}
 notify_outside = ${input.notify_outside !== false}
 coordination_mode = ${str(input.coordination_mode === "ask" || input.coordination_mode === "block" ? input.coordination_mode : "warn")}
-auto_update = ${input.auto_update !== false}
+auto_update = ${input.auto_update === true}
 auto_resume = ${input.auto_resume !== false}
 utility_agent = ${str(ids.includes(input.utility_agent) ? input.utility_agent : ids[0])}
 notify_url = ${str(notifyUrl)}

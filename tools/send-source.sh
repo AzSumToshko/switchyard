@@ -1,21 +1,18 @@
 #!/usr/bin/env bash
-# Answers a request for the source of a released version (SOURCE.md): takes the source archive
-# of that tag from the private repository and attaches it to the same release in the public
-# releases repository, where whoever asked, and anyone else, can download it.
+# Attaches the complete source of a released version (tools/lib/source-archive.sh) to its release
+# in the public releases repository, where anyone can download it. tools/publish-release.sh does
+# this with every release; this script is for a release published before it did, or to replace
+# the archive of one.
 #
 # Usage: tools/send-source.sh v0.17.0
-# Runs with your own `gh` login, like tools/publish-release.sh. Running it right after a
-# release puts the source next to the installer from the start.
+# Runs with your own `gh` login (or PUBLIC_TOKEN), in a checkout that has the tag.
 set -euo pipefail
 tag="${1:?usage: send-source.sh <tag>}"
-source_repo="${SOURCE_REPO:-AzSumToshko/switchyard}"
 public_repo="${PUBLIC_REPO:-AzSumToshko/switchyard-releases}"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
+. "$(dirname "$0")/lib/source-archive.sh"
 
-# The archive git itself makes of the tag: exactly the files the release was built from, and no history.
-GH_TOKEN="${SOURCE_TOKEN:-${GH_TOKEN:-}}" gh api "repos/$source_repo/zipball/$tag" > "$work/Switchyard-${tag#v}-source.zip"
-[ -s "$work/Switchyard-${tag#v}-source.zip" ] || { echo "no source archive for $tag in $source_repo"; exit 1; }
-
-GH_TOKEN="${PUBLIC_TOKEN:-${GH_TOKEN:-}}" gh release upload "$tag" "$work/Switchyard-${tag#v}-source.zip" --repo "$public_repo" --clobber
+archive="$(source_archive "$tag" "$work")"
+GH_TOKEN="${PUBLIC_TOKEN:-${GH_TOKEN:-}}" gh release upload "$tag" "$archive" --repo "$public_repo" --clobber
 echo "the source of $tag is at https://github.com/$public_repo/releases/tag/$tag"

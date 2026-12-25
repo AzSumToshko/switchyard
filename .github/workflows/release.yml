@@ -1,21 +1,35 @@
 name: Release
 
-# Pushing a tag like v0.5.0 builds the Android app and the installer that carries it, signs both
-# with the keys in the repository's secrets, and publishes them with the file the desktop app's
-# updater reads (latest.json).
+# Pushing a tag like v0.5.0 releases that version, in three jobs, each with only what it needs:
+#   test     the checks of the CI workflow, the Rust tests and the licence list. Nothing goes on
+#            unless they all pass.
+#   build    builds the Android app and the desktop app, then signs them. The signing keys come in
+#            only after every third-party program (packages, build scripts) has run, each in the
+#            one step that uses it, and the code-signing certificate is removed again at the end.
+#   publish  makes the release with the file the desktop app's updater reads (latest.json), then
+#            copies it, with the source of this version, to the public releases repository.
+# Third-party actions are pinned to a commit: a tag can be moved to other code, a commit cannot.
 on:
   push:
     tags: ["v*"]
 
-permissions:
-  contents: write
+permissions: {}
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
-  release:
+  test:
     runs-on: windows-latest
-    timeout-minutes: 60
+    timeout-minutes: 45
+    permissions:
+      contents: read
     steps:
+      # The token is not left in the checkout, where the packages and tests run below could read it.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: 1.3.11
@@ -27,6 +41,35 @@ jobs:
           if [ "v$version" != "$GITHUB_REF_NAME" ]; then echo "Tag $GITHUB_REF_NAME does not match version $version"; exit 1; fi
       - run: bun run typecheck
       - run: bun run test
+      # The desktop app's build step needs the daemon's executable beside it.
+      - name: Build the daemon executable
+        run: bun tools/build-daemon.ts
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: app
+      - name: The desktop app's Rust tests
+        working-directory: app
+        run: cargo test --locked
+      - name: THIRD-PARTY-NOTICES.txt matches the lock files
+        run: bun tools/notices.ts --check
+
+  build:
+    needs: test
+    runs-on: windows-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: 1.3.11
+      - run: bun install --frozen-lockfile
       - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
         with:
           distribution: temurin
@@ -54,9 +97,14 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: app
+      # The tauri-cli version that builds and signs locally (app/tools/install.ps1).
       - uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2
         with:
-          tool: tauri-cli
+          tool: tauri-cli@2.13.0
+      # Compiling runs the crates' build scripts, so it happens before any signing key is here.
+      - name: Compile the desktop app
+        working-directory: app
+        run: cargo tauri build --ci --no-bundle
       - name: Import the code-signing certificate
         shell: pwsh
         env:
@@ -65,35 +113,86 @@ jobs:
         run: |
           $path = Join-Path $env:RUNNER_TEMP "codesign.pfx"
           [IO.File]::WriteAllBytes($path, [Convert]::FromBase64String($env:WINDOWS_CERTIFICATE))
-          Import-PfxCertificate -FilePath $path -CertStoreLocation Cert:\CurrentUser\My -Password (ConvertTo-SecureString $env:WINDOWS_CERTIFICATE_PASSWORD -AsPlainText -Force) | Out-Null
-          Remove-Item $path
-      - uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0
+          try { Import-PfxCertificate -FilePath $path -CertStoreLocation Cert:\CurrentUser\My -Password (ConvertTo-SecureString $env:WINDOWS_CERTIFICATE_PASSWORD -AsPlainText -Force) | Out-Null }
+          finally { Remove-Item $path }
+      # Signs the executables and the installer with the certificate, and the installer again with
+      # the update key, which installed copies check before they run an update.
+      - name: Make and sign the installer
+        working-directory: app
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: cargo tauri bundle --ci
+      - name: Remove the code-signing certificate
+        if: always()
+        shell: pwsh
+        run: |
+          $thumbprint = (Get-Content app/tauri.conf.json -Raw | ConvertFrom-Json).bundle.windows.certificateThumbprint
+          Get-ChildItem Cert:\CurrentUser\My | Where-Object Thumbprint -eq $thumbprint | Remove-Item -DeleteKey
+      - name: Collect what is released
+        shell: bash
+        run: |
+          mkdir release
+          cp app/target/release/bundle/nsis/*-setup.exe app/target/release/bundle/nsis/*-setup.exe.sig app/binaries/Switchyard.apk release/
+          ls -l release
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          projectPath: app
-          tauriScript: cargo tauri
-          tagName: ${{ github.ref_name }}
-          releaseName: Switchyard ${{ github.ref_name }}
-          releaseBody: See CHANGELOG.md for what changed.
-          releaseDraft: false
-          prerelease: false
-          includeUpdaterJson: true
-      - name: Add the Android app to the release
+          name: release
+          path: release/
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    env:
+      # Whether the token for the public releases repository is set; the token itself is only
+      # given to the step that uses it.
+      HAS_RELEASES_TOKEN: ${{ secrets.RELEASES_TOKEN != '' }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: release
+          path: release
+      # What the desktop app's updater reads: the version, where the installer is and its signature.
+      - name: Write latest.json
+        shell: bash
+        run: |
+          setup=$(cd release && ls *-setup.exe)
+          python - "$setup" <<'PY'
+          import datetime, json, os, sys
+          setup = sys.argv[1]
+          tag = os.environ["GITHUB_REF_NAME"]
+          url = f"https://github.com/{os.environ['GITHUB_REPOSITORY']}/releases/download/{tag}/{setup}"
+          signature = open(f"release/{setup}.sig", encoding="utf-8").read().strip()
+          platform = {"signature": signature, "url": url}
+          data = {
+              "version": tag.removeprefix("v"),
+              "notes": "See CHANGELOG.md for what changed.",
+              "pub_date": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+              "platforms": {"windows-x86_64": platform, "windows-x86_64-nsis": platform},
+          }
+          json.dump(data, open("release/latest.json", "w", encoding="utf-8"), indent=2)
+          PY
+      - name: Make the release
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release upload "$GITHUB_REF_NAME" app/binaries/Switchyard.apk --clobber
-      # The public releases repository is where installed copies look for updates. Writing to it
-      # needs a token of its own; without one this step is skipped and tools/publish-release.sh
-      # is run by hand.
-      - name: Publish to the public releases repository
-        if: env.RELEASES_TOKEN != ''
+        run: gh release create "$GITHUB_REF_NAME" release/* --repo "$GITHUB_REPOSITORY" --verify-tag --title "Switchyard $GITHUB_REF_NAME" --notes "See CHANGELOG.md for what changed."
+      # The public releases repository is where installed copies look for updates, and where the
+      # source of each version is attached. Writing to it needs a token of its own; without one
+      # this step is skipped and tools/publish-release.sh is run by hand.
+      - name: Publish to the public releases repository, with the source
+        if: env.HAS_RELEASES_TOKEN == 'true'
         shell: bash
         env:
-          RELEASES_TOKEN: ${{ secrets.RELEASES_TOKEN }}
           SOURCE_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PUBLIC_TOKEN: ${{ secrets.RELEASES_TOKEN }}
+          SOURCE_COMMIT: ${{ github.sha }}
         run: bash tools/publish-release.sh "$GITHUB_REF_NAME"

@@ -28,7 +28,8 @@
       "binaries/Switchyard.apk": "Switchyard.apk",
       "../LICENSE": "LICENSE.txt",
       "../SOURCE.md": "SOURCE.md",
-      "../ui/zed/NOTICE.md": "NOTICE-zed.md"
+      "../ui/zed/NOTICE.md": "NOTICE-zed.md",
+      "../THIRD-PARTY-NOTICES.txt": "THIRD-PARTY-NOTICES.txt"
     },
     "publisher": "Switchyard",
     "shortDescription": "Overview and controls for delegated coding agents",

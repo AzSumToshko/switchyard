@@ -332,15 +332,18 @@ async fn update_install(app: AppHandle) -> Result<(), String> {
     app.restart();
 }
 
-/// Keeps Switchyard current without being asked: a little after start and every few hours it
-/// looks for a newer signed version and installs it, but only at a moment that disturbs nothing,
-/// when no task is running and the main window is closed. Until such a moment comes it tries
-/// again every few minutes. With the setting off it only says that a version is available.
+/// Keeps Switchyard current: a little after start and every few hours it looks for a newer signed
+/// version. By default it then asks, once per version, whether to install it now; a yes installs
+/// it as soon as no task is running and nothing runs in a terminal. With "Install updates
+/// automatically" on it does not ask, and also waits until the main window is closed.
 fn keep_updated(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
         use tauri_plugin_updater::UpdaterExt;
         tokio_sleep(Duration::from_secs(45)).await;
-        let mut told = String::new();
+        // The version the user was asked about, the one they agreed to, and whether they were told it waits.
+        let mut asked = String::new();
+        let mut agreed = String::new();
+        let mut told_waiting = String::new();
         loop {
             let mut wait = Duration::from_secs(4 * 3600);
             let found = match app.updater() {
@@ -351,28 +354,62 @@ fn keep_updated(app: AppHandle) {
                 let info = app.state::<AppState>().daemon.lock().unwrap().clone();
                 let state = info.as_ref().and_then(health);
                 let automatic = state.as_ref().and_then(|h| h.get("autoUpdate").and_then(|v| v.as_bool())).unwrap_or(false);
-                // Without an answer from the daemon it is not known whether agents are working, so nothing is installed.
-                let busy = state.as_ref().and_then(|h| h.get("busy").and_then(|v| v.as_bool())).unwrap_or(true);
-                // Restarting would also end whatever runs in the terminal window, so that counts as in use too.
-                let in_use = app.get_webview_window("main").and_then(|w| w.is_visible().ok()).unwrap_or(false) || terminal::any_running(&app);
-                if !automatic {
-                    if told != update.version {
-                        told = update.version.clone();
-                        notify(&app, "Switchyard update available", &format!("Version {} is ready. Open Switchyard to install it.", update.version));
+                if !automatic && agreed != update.version {
+                    if asked != update.version {
+                        asked = update.version.clone();
+                        if ask_to_install(&app, &update.version).await {
+                            agreed = update.version.clone();
+                            // Looked at again at once: the answer may have taken a while, and tasks may have started meanwhile.
+                            continue;
+                        }
                     }
-                } else if busy || in_use {
-                    wait = Duration::from_secs(300);
                 } else {
-                    notify(&app, "Updating Switchyard", &format!("Installing version {}. It is back in the tray in a moment.", update.version));
-                    if update.download_and_install(|_, _| {}, || {}).await.is_ok() {
-                        app.restart();
+                    // Without an answer from the daemon it is not known whether agents are working, so nothing is installed.
+                    let busy = state.as_ref().and_then(|h| h.get("busy").and_then(|v| v.as_bool())).unwrap_or(true);
+                    // Restarting would also end whatever runs in the terminal window. Installing unasked
+                    // also waits for the main window to be closed; one the user asked for does not.
+                    let window_open = app.get_webview_window("main").and_then(|w| w.is_visible().ok()).unwrap_or(false);
+                    if busy || terminal::any_running(&app) || (agreed != update.version && window_open) {
+                        if agreed == update.version && told_waiting != update.version {
+                            told_waiting = update.version.clone();
+                            notify(&app, "Switchyard update waits", &format!("Version {} is installed once no task is running and nothing runs in a terminal.", update.version));
+                        }
+                        wait = Duration::from_secs(300);
+                    } else {
+                        notify(&app, "Updating Switchyard", &format!("Installing version {}. It is back in the tray in a moment.", update.version));
+                        if update.download_and_install(|_, _| {}, || {}).await.is_ok() {
+                            app.restart();
+                        }
+                        wait = Duration::from_secs(3600);
                     }
-                    wait = Duration::from_secs(3600);
                 }
             }
             tokio_sleep(wait).await;
         }
     });
+}
+
+/// Asks whether to install a newer version now. "Later" leaves it to Settings, Updates.
+async fn ask_to_install(app: &AppHandle, version: &str) -> bool {
+    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
+    let dialog = app
+        .dialog()
+        .message(format!("Switchyard {version} is ready. Install it now?\n\nSwitchyard restarts once no task is running. Choose Later to install it from Settings, Updates."))
+        .title("Switchyard update")
+        .buttons(MessageDialogButtons::OkCancelCustom("Install now".into(), "Later".into()));
+    // The dialog waits for an answer, so it waits on a thread of its own.
+    tauri::async_runtime::spawn_blocking(move || dialog.blocking_show()).await.unwrap_or(false)
+}
+
+/// Opens the list of the other software Switchyard carries, with their licences, installed beside
+/// the app (app/tauri.conf.json, resources). It takes nothing from the page: the file is fixed.
+#[tauri::command]
+fn open_notices(app: AppHandle) -> Result<(), String> {
+    let path = app.path().resource_dir().map_err(|e| e.to_string())?.join("THIRD-PARTY-NOTICES.txt");
+    if !path.is_file() {
+        return Err("The list of licences is not installed with this copy.".into());
+    }
+    std::process::Command::new("notepad").arg(path).spawn().map(|_| ()).map_err(|e| e.to_string())
 }
 
 /// A path on another computer (a UNC path). Looking at one makes Windows sign in to that server
@@ -1038,7 +1075,7 @@ fn main() {
         .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, Some(vec!["--silent"])))
         .manage(AppState::default())
         .manage(terminal::Terminals::default())
-        .invoke_handler(tauri::generate_handler![api, open_main, window_zoom, hide_popup, autostart_get, autostart_set, open_folder, open_link, update_check, update_install, gauge_get, gauge_set, gauge_resize, open_in_editor,
+        .invoke_handler(tauri::generate_handler![api, open_main, window_zoom, hide_popup, autostart_get, autostart_set, open_folder, open_link, open_notices, update_check, update_install, gauge_get, gauge_set, gauge_resize, open_in_editor,
             jarvis_window::jarvis_window_get, jarvis_window::jarvis_window_set, jarvis_window::jarvis_window_areas,
             terminal::terminal_resume, terminal::terminal_shell, terminal::terminal_dock, terminal::terminal_write, terminal::terminal_resize, terminal::terminal_close,
             terminal::terminal_list, terminal::terminal_snapshot, terminal::terminal_tools, terminal::terminal_window_close, terminal::terminal_external])
