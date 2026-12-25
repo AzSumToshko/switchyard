@@ -1,5 +1,92 @@
 # Changelog
 
+## 0.18.0
+
+Ready for others to use: safe defaults for everything an agent can do on the computer, nothing in
+the editor that loses work, a phone that only takes freedom away, releases that carry their source
+and licences, and a calmer, cleaner look with the window's own title bar.
+
+### Look
+- The main window has its own slim **title bar** with the app name, the open page and the window
+  buttons, in place of the Windows one.
+- A **calmer look in every theme**: one set of surfaces from the sidebar to the cards, thin solid
+  edges instead of dotted ones, consistent corners and quieter scrollbars.
+- The **sidebar** marks the open page quietly and leaves out sections with nothing in them.
+- The **Map** is easier to read: cards on a gently dotted canvas, thin solid lines between them,
+  and the "…" button only when you point at a card. Usage limits at its top are grouped, each
+  with its agent's mark.
+- The main window opens faster: the Code and Memory pages load when you first open them.
+
+### Computer control
+- **Safe by default**: tools that change the computer, reach the internet, use a password or key,
+  or run programs ask you first, and so does clicking on your own screen. Your saved choices
+  still count.
+- Turning off "Run commands" (or setting it to ask) also covers terminals, background processes,
+  dev servers, Linux commands, starting programs and opening things for you.
+- A stored secret is never used without asking when it has no sites, nor given to a program or
+  typed into a window without asking. New secrets ask before each use. A secret is never sent to
+  this computer itself.
+- Agents' web requests never reach link-local addresses or Switchyard itself; redirects are
+  checked at every step and large answers are cut at 20 MB.
+- While all agents are stopped, they can only look at this computer: no pages, window pictures,
+  mail or network checks.
+- An agent can no longer see or stop another agent's browsers and servers, or pose as another
+  agent's session.
+- If you choose a desktop of its own for an agent, it stays there; only you can put it on your
+  screen.
+- Opening a file in VS Code or Cursor no longer goes through the command prompt.
+
+### The editor
+- **Closing the window no longer loses unsaved files**: Switchyard asks first, and unsaved changes
+  come back in their tabs the next time you open the Code page.
+- Saving keeps a file's **encoding** (UTF-16, UTF-8 with or without its byte order mark) and each
+  line's own **ending**. Files in older encodings open read-only, so they are never changed by
+  mistake.
+- Files between 2 and 4 MB can now be saved. Larger files get a plain message.
+- **Replace in all files** leaves alone files that changed since the search, files with unsaved
+  changes and files that are not plain text, and says which.
+- **"Commit all"** commits only the changes in the folder you opened.
+- Fetch, pull and push stop after 5 minutes instead of waiting for ever.
+- **Undoing an agent's edit** puts back only the part it changed, or tells you it can't.
+
+### The phone
+- The Android app (0.18.0) talks over plain http only to your **Tailscale** address; any other
+  http address is refused with a plain message (https still works).
+- On Android 11, **Allow** from a notification or a widget asks you to unlock the phone first.
+- A phone you use **stays paired**: its sign-in is renewed daily while you use it.
+- Notifications through **ntfy** say only what happened, not the command or task title, unless you
+  choose "Show details" (Settings, Notifications).
+- From the phone, work is **never committed onto your main branch**: it goes on a new branch made
+  beside the one your computer has open, without switching it.
+- From the phone, "Stop a turn after" and "Call a task stuck after" can only be made shorter.
+- The wake relay's address must be on Tailscale unless it uses https.
+- Two phones asking for the screen at once both get the picture, and Catalina's conversation
+  typed on one phone is not shown on another.
+
+### The service and the app
+- Agents can no longer throw away a task's or a plan's work, apply a plan, clear the task list,
+  clean up leftovers or stop your own sessions outside Switchyard: do these in the app. A task an
+  agent runs again asks before it acts.
+- **Cleanup** never offers branches you made, branches that are checked out, or branches whose
+  commits exist nowhere else. Removing an agent's copy keeps its branch when it holds work.
+- The usage strip, the tray popup and Catalina's window can do only their own jobs.
+- When something goes wrong in the app it is written to `~/.switchyard/app.log`, and
+  notifications keep coming after an internal fault.
+- Updating by hand waits while Switchyard's service is busy and not answering.
+- **Uninstalling** also removes Switchyard's hooks and tools from Claude Code, Codex, Cursor and
+  Zed. Your data in `~/.switchyard` stays.
+
+### Updates, source and licences
+- Updates are still looked for automatically, but Switchyard **asks before installing** one,
+  unless "Install updates automatically" is on (off for new installs).
+- Each release on the public releases page has its **complete source** attached beside the
+  installer.
+- The installer carries **THIRD-PARTY-NOTICES.txt**, the other free software inside Switchyard
+  and their licences; Settings, Updates opens it with "Licences".
+- Releases: every test, the desktop app's Rust tests and the licence list must pass before
+  anything is built; signing keys reach only the steps that sign; the update key can have a
+  password.
+
 ## 0.17.2
 
 - **Only one Switchyard service runs.** On a busy computer the app could take a slow service for
