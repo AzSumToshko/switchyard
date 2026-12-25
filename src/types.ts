@@ -168,6 +168,12 @@ export interface FileChange {
    * together, and the change cannot be put back from them.
    */
   several?: boolean;
+  /**
+   * True when both texts come from one report of the agent, so they describe the same span of the
+   * file. Older records lack it: they could pair the short piece an edit replaced with a longer
+   * piece reported later, and putting that back would delete the lines around the change.
+   */
+  paired?: boolean;
 }
 
 /** What task lists carry: no log, changes or report, and the prompt cut short. */

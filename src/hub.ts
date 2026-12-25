@@ -1590,44 +1590,70 @@ export class Hub {
     this.changed(task);
   }
 
-  /** Which tool call last edited each recorded change: a call is reported as it starts and again as it ends, and that is one edit. */
-  private changeCalls = new WeakMap<FileChange, string>();
+  /**
+   * For each recorded change, the tool call that last edited it and what the record held before
+   * that call. A call is reported as it starts and again as it ends, and Claude's last report of an
+   * Edit holds a longer piece (the change with lines around it) than its first: each report of a
+   * call replaces the one before it, both texts together, so the two always describe one span.
+   */
+  private changeCalls = new WeakMap<FileChange, { callId: string; before: Omit<FileChange, "path"> | null }>();
+  /** What each tool call's input said about the edit, by call id: a call's later reports often come without their input. */
+  private callInputs = new WeakMap<Task, Map<string, { pieces: boolean; written?: string }>>();
 
   /** Records the before/after text of files the agent edits, as its tool calls report them. */
   private collectChanges(task: Task, toolCall: any): void {
     const diffs = (toolCall.content ?? []).filter((item: any) => item?.type === "diff" && typeof item.path === "string" && typeof item.newText === "string");
     const callId = String(toolCall.toolCallId ?? "");
-    // Claude's Edit and MultiEdit report the replaced piece and its replacement, not the whole file.
+    let calls = this.callInputs.get(task);
+    if (!calls) this.callInputs.set(task, (calls = new Map()));
     const input = toolCall.rawInput;
-    const pieces = typeof input?.old_string === "string" || typeof input?.new_string === "string" || Array.isArray(input?.edits);
-    const perPath = new Map<string, number>();
-    for (const item of diffs) perPath.set(item.path, (perPath.get(item.path) ?? 0) + 1);
-    for (const item of diffs) {
-      if (!task.filesChanged.includes(item.path)) task.filesChanged.push(item.path);
+    let known = callId ? calls.get(callId) : undefined;
+    if (input && typeof input === "object" && !Array.isArray(input)) {
+      // Claude's Edit and MultiEdit report the replaced piece and its replacement, not the whole file.
+      // Its Write reports the whole new file first; its last report may hold only the changed lines.
+      const pieces = typeof input.old_string === "string" || typeof input.new_string === "string" || Array.isArray(input.edits);
+      const written = [input.content, input.file_text, input.file_content].find((text) => typeof text === "string") as string | undefined;
+      known = { pieces: pieces || known?.pieces === true, written: written ?? known?.written };
+      if (callId) {
+        calls.delete(callId);
+        calls.set(callId, known);
+        // Only calls still under way need this, so the oldest are forgotten.
+        if (calls.size > 64) calls.delete(calls.keys().next().value!);
+      }
+    }
+    const byPath = new Map<string, any[]>();
+    for (const item of diffs) byPath.set(item.path, [...(byPath.get(item.path) ?? []), item]);
+    for (const [path, items] of byPath) {
+      if (!task.filesChanged.includes(path)) task.filesChanged.push(path);
       // A conversation's turn is reviewed only when it edited something; the list below holds one entry
       // per file however often it is edited, so the edits of the turn are counted by themselves.
-      if (task.pipeline?.everyTurn) task.pipeline.edits = (task.pipeline.edits ?? 0) + 1;
-      // One call that reports several pieces of a file changed it in several places.
-      const fragment = pieces || perPath.get(item.path)! > 1;
-      const tooLarge = item.newText.length > MAX_CHANGE_CHARS || (item.oldText?.length ?? 0) > MAX_CHANGE_CHARS;
-      const existing = task.changes.find((c) => c.path === item.path);
-      if (existing) {
-        // A second edit where either one was a piece: the first piece's before and the last one's after are no pair.
-        const sameCall = callId !== "" && this.changeCalls.get(existing) === callId;
-        if ((fragment || existing.fragment) && !sameCall) existing.several = true;
-        if (perPath.get(item.path)! > 1) existing.several = true;
-        // Keep the text from before the first edit, so the change reads as one diff per file.
-        existing.newText = tooLarge ? "" : item.newText;
-        existing.truncated = existing.truncated || tooLarge;
-        if (existing.truncated) existing.oldText = existing.newText = "";
-        this.changeCalls.set(existing, callId);
-      } else if (task.changes.length < MAX_CHANGED_FILES) {
-        const change: FileChange = { path: item.path, oldText: tooLarge ? "" : item.oldText ?? null, newText: tooLarge ? "" : item.newText };
-        if (tooLarge) change.truncated = true;
-        if (fragment) change.fragment = true;
-        task.changes.push(change);
-        this.changeCalls.set(change, callId);
+      if (task.pipeline?.everyTurn) task.pipeline.edits = (task.pipeline.edits ?? 0) + items.length;
+      const first = items[0]!;
+      const last = items[items.length - 1]!;
+      // One report with several pieces of a file changed it in several places: no one pair says what.
+      const several = items.length > 1;
+      // A Write's report that does not hold the text the Write put there is the changed lines alone.
+      const fragment = several || known?.pieces === true || (known?.written !== undefined && first.newText !== known.written);
+      const tooLarge = items.some((item) => item.newText.length > MAX_CHANGE_CHARS || (item.oldText?.length ?? 0) > MAX_CHANGE_CHARS);
+      const report: Omit<FileChange, "path"> = { oldText: first.oldText ?? null, newText: last.newText, fragment, several, truncated: tooLarge, paired: !several };
+      const existing = task.changes.find((c) => c.path === path);
+      const tracked = existing ? this.changeCalls.get(existing) : undefined;
+      let before: Omit<FileChange, "path"> | null;
+      // The same call reported again: its earlier report is replaced, not added to.
+      if (existing && tracked && callId !== "" && tracked.callId === callId) before = tracked.before;
+      else if (existing) before = { oldText: existing.oldText, newText: existing.newText, fragment: existing.fragment, several: existing.several, truncated: existing.truncated, paired: existing.paired };
+      else if (task.changes.length < MAX_CHANGED_FILES) before = null;
+      else continue;
+      const next = before ? joinedChange(before, report) : report;
+      const change: FileChange = existing ?? { path, oldText: null, newText: "" };
+      change.oldText = next.truncated ? "" : next.oldText;
+      change.newText = next.truncated ? "" : next.newText;
+      for (const flag of ["truncated", "fragment", "several", "paired"] as const) {
+        if (next[flag]) change[flag] = true;
+        else delete change[flag];
       }
+      if (!existing) task.changes.push(change);
+      this.changeCalls.set(change, { callId, before });
     }
   }
 
@@ -1897,6 +1923,23 @@ export class Hub {
         .finally(() => this.persist(task));
     }
   }
+}
+
+/**
+ * A file's record after one more edit of it: the text from before the first edit and the text
+ * after the last. Whole files join into one change; with a piece on either side, the first
+ * piece's before and the last one's after are no pair, and the change cannot be put back.
+ */
+function joinedChange(before: Omit<FileChange, "path">, report: Omit<FileChange, "path">): Omit<FileChange, "path"> {
+  const several = Boolean(before.several || report.several || before.fragment || report.fragment);
+  return {
+    oldText: before.oldText,
+    newText: report.newText,
+    fragment: Boolean(before.fragment || report.fragment),
+    several,
+    truncated: Boolean(before.truncated || report.truncated),
+    paired: !several && Boolean(before.paired && report.paired),
+  };
 }
 
 /**

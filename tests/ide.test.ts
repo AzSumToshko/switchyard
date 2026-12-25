@@ -3,7 +3,7 @@
 // the way a request from the app does.
 import "./home";
 import { afterAll, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -42,6 +42,16 @@ function serviceWith(options: { gitNetworkTimeoutMs?: number }, ...roots: string
   if (roots.length) ide.handle({ method: "POST", path: "/workspace", query: new URLSearchParams(), body: { roots } });
   return made;
 }
+
+/** Whether there is an entry at the path: a link counts, also one whose folder is gone. */
+const present = (path: string): boolean => {
+  try {
+    lstatSync(path);
+    return true;
+  } catch {
+    return false;
+  }
+};
 
 const status = async (run: Promise<unknown>): Promise<number> => run.then(() => 200, (err) => (err instanceof IdeError ? err.status : -1));
 
@@ -135,6 +145,62 @@ describe("files", () => {
     // An open folder itself is closed, not deleted.
     expect(await status(post("/fs/delete", { path: root }))).not.toBe(200);
     expect(existsSync(join(root, "keep.txt"))).toBe(true);
+  });
+
+  // A package manager's workspace: node_modules/x is a junction to a package of the same project.
+  test("deleting a junction deletes the link, never the folder it points at", async () => {
+    const root = project({ "packages/lib/index.ts": "export const x = 1;\n", "packages/lib/src/deep.ts": "deep\n" });
+    mkdirSync(join(root, "node_modules"));
+    const link = join(root, "node_modules", "lib");
+    symlinkSync(join(root, "packages", "lib"), link, "junction");
+    const { post } = service(root);
+    const done = await post("/fs/delete", { path: link });
+    expect(done.removed.toLowerCase()).toBe(join(realpathSync.native(root), "node_modules", "lib").toLowerCase());
+    expect(existsSync(link)).toBe(false);
+    expect(readFileSync(join(root, "packages", "lib", "index.ts"), "utf8")).toBe("export const x = 1;\n");
+    expect(readFileSync(join(root, "packages", "lib", "src", "deep.ts"), "utf8")).toBe("deep\n");
+    // A file inside the junction is the target's own file, and deleting it deletes that file only.
+    symlinkSync(join(root, "packages", "lib"), link, "junction");
+    await post("/fs/delete", { path: join(link, "src", "deep.ts") });
+    expect(existsSync(join(root, "packages", "lib", "src", "deep.ts"))).toBe(false);
+    expect(existsSync(join(root, "packages", "lib", "index.ts"))).toBe(true);
+    // A link whose folder is gone can still be deleted.
+    const dangling = join(root, "node_modules", "gone");
+    mkdirSync(join(root, "packages", "gone"));
+    symlinkSync(join(root, "packages", "gone"), dangling, "junction");
+    rmSync(join(root, "packages", "gone"), { recursive: true });
+    await post("/fs/delete", { path: dangling });
+    expect(present(dangling)).toBe(false);
+  });
+
+  test("renaming or moving a junction moves the link, and the folder it points at stays", async () => {
+    const root = project({ "packages/lib/index.ts": "x\n" });
+    mkdirSync(join(root, "node_modules"));
+    const link = join(root, "node_modules", "lib");
+    symlinkSync(join(root, "packages", "lib"), link, "junction");
+    const { post } = service(root);
+    const renamed = await post("/fs/rename", { path: link, name: "lib2" });
+    expect(renamed.path.toLowerCase()).toBe(join(realpathSync.native(root), "node_modules", "lib2").toLowerCase());
+    expect(present(link)).toBe(false);
+    expect(lstatSync(join(root, "node_modules", "lib2")).isSymbolicLink()).toBe(true);
+    expect(readFileSync(join(root, "packages", "lib", "index.ts"), "utf8")).toBe("x\n");
+    expect(readFileSync(join(root, "node_modules", "lib2", "index.ts"), "utf8")).toBe("x\n");
+    const moved = await post("/fs/rename", { path: join(root, "node_modules", "lib2"), to: join(root, "lib-link") });
+    expect(lstatSync(moved.path).isSymbolicLink()).toBe(true);
+    expect(existsSync(join(root, "packages", "lib", "index.ts"))).toBe(true);
+    expect(present(join(root, "node_modules", "lib2"))).toBe(false);
+  });
+
+  test("a junction that leads out of the open folders is not deleted or renamed from here", async () => {
+    const root = project({ "in.txt": "in" });
+    const other = project({ "theirs.txt": "theirs" });
+    const link = join(root, "out");
+    symlinkSync(other, link, "junction");
+    const { post } = service(root);
+    expect(await status(post("/fs/delete", { path: link }))).toBe(403);
+    expect(await status(post("/fs/rename", { path: link, name: "out2" }))).toBe(403);
+    expect(readFileSync(join(other, "theirs.txt"), "utf8")).toBe("theirs");
+    expect(present(link)).toBe(true);
   });
 
   test("UTF-16 files and a UTF-8 mark are kept by a save that does not say how to write", async () => {
@@ -266,6 +332,57 @@ describe("search and replace", () => {
 });
 
 describe("replacing safely", () => {
+  // A pattern runs over each line without its ending, as the search finds matches line by line.
+  test("a pattern replace keeps every line's own ending", async () => {
+    const root = project({});
+    writeFileSync(join(root, "win.ts"), "foo  \r\nbar\t\r\nbaz\r\n");
+    writeFileSync(join(root, "mixed.ts"), "one  \ntwo \r\nthree");
+    const { post } = service(root);
+    const trimmed = await post("/replace", { query: "\\s+$", regex: true, replacement: "" });
+    expect(trimmed.replacements).toBe(4);
+    expect(readFileSync(join(root, "win.ts"), "utf8")).toBe("foo\r\nbar\r\nbaz\r\n");
+    expect(readFileSync(join(root, "mixed.ts"), "utf8")).toBe("one\ntwo\r\nthree");
+  });
+
+  test("a pattern for the start or end of a line puts text inside the line, not between its \\r and \\n", async () => {
+    const root = project({});
+    writeFileSync(join(root, "win.ts"), "a\r\nb\r\n");
+    writeFileSync(join(root, "unix.ts"), "a\nb");
+    const { post } = service(root);
+    await post("/replace", { query: "^", regex: true, replacement: "> ", files: [join(root, "win.ts"), join(root, "unix.ts")] });
+    // No line follows the last ending, so nothing is added after it.
+    expect(readFileSync(join(root, "win.ts"), "utf8")).toBe("> a\r\n> b\r\n");
+    expect(readFileSync(join(root, "unix.ts"), "utf8")).toBe("> a\n> b");
+    await post("/replace", { query: "$", regex: true, replacement: ";", files: [join(root, "win.ts")] });
+    expect(readFileSync(join(root, "win.ts"), "utf8")).toBe("> a;\r\n> b;\r\n");
+  });
+
+  test("a replace changes only text the search showed: no match reaches across lines", async () => {
+    const root = project({});
+    writeFileSync(join(root, "a.ts"), "foo\r\nbar\r\nfoo bar\r\n");
+    writeFileSync(join(root, "b.ts"), "xa\nxb\n");
+    const { post } = service(root);
+    const found = await post("/search", { query: "foo\\s+bar", regex: true });
+    expect(found.matches).toBe(1);
+    const done = await post("/replace", { query: "foo\\s+bar", regex: true, replacement: "joined" });
+    expect(done.replacements).toBe(1);
+    expect(readFileSync(join(root, "a.ts"), "utf8")).toBe("foo\r\nbar\r\njoined\r\n");
+    // "[^x]" is any character but x, which takes a line ending when the whole file is one text.
+    await post("/replace", { query: "[^x]", regex: true, replacement: "-", files: [join(root, "b.ts")] });
+    expect(readFileSync(join(root, "b.ts"), "utf8")).toBe("x-\nx-\n");
+    // The groups of a pattern with names are still numbered.
+    await post("/replace", { query: "x(?<rest>-)", regex: true, replacement: "$1y", files: [join(root, "b.ts")] });
+    expect(readFileSync(join(root, "b.ts"), "utf8")).toBe("-y\n-y\n");
+  });
+
+  test("a pattern for the end of a line is found in a file with CRLF endings", async () => {
+    const root = project({});
+    writeFileSync(join(root, "win.ts"), "end;\r\nmore\r\n");
+    const { post } = service(root);
+    const found = await post("/search", { query: ";$", regex: true });
+    expect(found.matches).toBe(1);
+  });
+
   test("a file that changed since the search, or is not UTF-8, is left alone and named", async () => {
     const root = project({ "a.ts": "old\r\nold\r\n", "b.ts": "old\n", "c.ts": "old\n" });
     writeFileSync(join(root, "latin.ts"), Buffer.from([0x6f, 0x6c, 0x64, 0xe9, 0x0a]));

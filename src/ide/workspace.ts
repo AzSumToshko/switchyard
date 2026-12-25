@@ -5,8 +5,8 @@
 // A path that reaches the daemon is text from the interface, so it is made into the file
 // system's own spelling before it is compared: "..", a junction or a link must not lead out of
 // the folder it claims to be in.
-import { existsSync, statSync } from "node:fs";
-import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { existsSync, lstatSync, statSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { HOME } from "../config";
 import { canonical } from "../gitops";
 import { readJson, writeJson } from "../store";
@@ -127,6 +127,30 @@ export class Workspace {
     const root = this.rootOf(path);
     if (!root) throw new IdeError("That path is not inside an open folder.", 403);
     return { root, path, rel: relative(root, path).split(sep).join("/") };
+  }
+
+  /**
+   * A path from the interface as the entry it names, for deleting, renaming or moving that entry.
+   * A link or junction is the link itself: resolve() gives what it points at, and deleting that
+   * would delete the user's own files behind it (node_modules/x is often a junction to a package
+   * of the same project). What the link leads to must still lie inside an open folder (resolve()
+   * checks it), and so must the link, with its folder followed to where it really is.
+   */
+  entry(given: unknown): { root: string; path: string; link: boolean } {
+    const real = this.resolve(given);
+    const full = resolve(given as string);
+    let link = false;
+    try {
+      link = lstatSync(full).isSymbolicLink();
+    } catch {
+      // Not there: nothing is followed, and the caller says it is gone.
+    }
+    const parent = dirname(full);
+    if (!link || parent === full) return { root: real.root, path: real.path, link: false };
+    const path = join(canonical(parent), basename(full));
+    const root = this.rootOf(path);
+    if (!root) throw new IdeError("That path is not inside an open folder.", 403);
+    return { root, path, link: true };
   }
 
   /**

@@ -1,5 +1,5 @@
 // Reading, writing and arranging the files of the open folders.
-import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmdirSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, extname, join } from "node:path";
 import type { GitRunner } from "./gitrun";
 import { IdeError, within, type Workspace } from "./workspace";
@@ -15,6 +15,16 @@ const MAX_IMAGE_BYTES = 12 * 1024 * 1024;
 export const EXCLUDED = new Set([".git", ".svn", ".hg", ".jj", ".sl", ".repo", "CVS", ".DS_Store", "Thumbs.db", ".classpath", ".settings"]);
 
 const IMAGES: Record<string, string> = { ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp", ".bmp": "image/bmp", ".ico": "image/x-icon", ".avif": "image/avif" };
+
+/** Whether there is an entry at `path`: a link counts, also one whose target is gone. */
+function present(path: string): boolean {
+  try {
+    lstatSync(path);
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 export interface Entry {
   name: string;
@@ -295,12 +305,13 @@ export class Files {
 
   /** Renames or moves. `to` is the new full path, or `name` a new name in the same folder. */
   rename(body: { path?: unknown; to?: unknown; name?: unknown }): { path: string } {
-    const from = this.workspace.resolve(body.path);
+    // A link or junction is renamed itself; what it points at stays where it is.
+    const from = this.workspace.entry(body.path);
     if (from.path === from.root) throw new IdeError("An open folder cannot be renamed from here.");
-    const to = typeof body.to === "string" ? this.workspace.resolve(body.to).path : this.target(dirname(from.path), body.name);
-    if (!existsSync(from.path)) throw new IdeError("That file is no longer there.", 404);
+    const to = typeof body.to === "string" ? this.workspace.entry(body.to).path : this.target(dirname(from.path), body.name);
+    if (!present(from.path)) throw new IdeError("That file is no longer there.", 404);
     // Windows names are not case sensitive: a rename that only changes case is the same path and is allowed.
-    if (existsSync(to) && to.toLowerCase() !== from.path.toLowerCase()) throw new IdeError(`${basename(to)} already exists.`, 409);
+    if (present(to) && to.toLowerCase() !== from.path.toLowerCase()) throw new IdeError(`${basename(to)} already exists.`, 409);
     if (within(from.path, to) && to.toLowerCase() !== from.path.toLowerCase()) throw new IdeError("A folder cannot be moved into itself.");
     mkdirSync(dirname(to), { recursive: true });
     renameSync(from.path, to);
@@ -324,10 +335,17 @@ export class Files {
   }
 
   remove(body: { path?: unknown }): { removed: string } {
-    const { path, root } = this.workspace.resolve(body.path);
+    const { path, root, link } = this.workspace.entry(body.path);
     if (path === root) throw new IdeError("An open folder cannot be deleted from here. Close it instead.");
-    if (!existsSync(path)) throw new IdeError("That file is no longer there.", 404);
-    rmSync(path, { recursive: true, force: true });
+    if (!present(path)) throw new IdeError("That file is no longer there.", 404);
+    if (link) {
+      // Only the link goes: removing it recursively would delete the files it points at, for good.
+      try {
+        unlinkSync(path);
+      } catch {
+        rmdirSync(path);
+      }
+    } else rmSync(path, { recursive: true, force: true });
     return { removed: path };
   }
 }
