@@ -298,14 +298,45 @@ function placesOf(tool: ToolStatus): string[] {
 
 // ---------------- the newest versions ----------------
 
-/** The newest published version of an npm package. */
-export async function npmLatest(pkg: string, timeoutMs = 10_000): Promise<string> {
-  const response = await fetch(`https://registry.npmjs.org/${pkg}/latest`, { signal: AbortSignal.timeout(timeoutMs), headers: { accept: "application/json" } });
-  if (!response.ok) throw new Error(`The npm registry answered ${response.status}.`);
-  const version = ((await response.json()) as { version?: string }).version;
+/** The newest version of a package, and when each of its recent plain releases was published. */
+export interface NpmReleases {
+  latest: string;
+  /** Plain releases up to the newest, newest first: [version, published at (ms)]. Deprecated ones are left out. */
+  recent: [string, number][];
+}
+
+/** How many recent releases are remembered: more than any tool publishes within the wait. */
+const RECENT_RELEASES = 30;
+
+/**
+ * Reads a package's document from the npm registry: its newest version and the publish time of each
+ * release (the `time` field), which the automatic update's wait is counted from.
+ */
+export function readReleases(doc: { "dist-tags"?: { latest?: unknown }; time?: Record<string, unknown>; versions?: Record<string, { deprecated?: unknown } | undefined> }): NpmReleases {
+  const latest = doc?.["dist-tags"]?.latest;
   // The answer ends up in a command line and a folder name: only a plain version is taken.
-  if (!version || !/^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/.test(version)) throw new Error("The npm registry did not name a version.");
-  return version;
+  if (typeof latest !== "string" || !/^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/.test(latest)) throw new Error("The npm registry did not name a version.");
+  const recent = Object.entries(doc.versions ?? {})
+    // Only releases (no "-beta.1"), none newer than the one npm calls the newest, none the publisher withdrew.
+    .filter(([version, manifest]) => /^\d+\.\d+\.\d+$/.test(version) && compareVersions(version, latest) <= 0 && !manifest?.deprecated)
+    .map(([version]): [string, number] => [version, Date.parse(String(doc.time?.[version] ?? ""))])
+    .filter(([, at]) => Number.isFinite(at))
+    .sort((a, b) => compareVersions(b[0], a[0]))
+    .slice(0, RECENT_RELEASES);
+  return { latest, recent };
+}
+
+/** The newest version of an npm package and when its recent releases were published. */
+export async function npmReleases(pkg: string, timeoutMs = 30_000): Promise<NpmReleases> {
+  // The whole document: only it has the publish times (the short one npm installs read has none).
+  const response = await fetch(`https://registry.npmjs.org/${pkg}`, { signal: AbortSignal.timeout(timeoutMs), headers: { accept: "application/json" } });
+  if (!response.ok) throw new Error(`The npm registry answered ${response.status}.`);
+  return readReleases(await response.json() as Parameters<typeof readReleases>[0]);
+}
+
+/** The newest version of an npm package. */
+export async function npmLatest(pkg: string, timeoutMs = 30_000): Promise<string> {
+  return (await npmReleases(pkg, timeoutMs)).latest;
 }
 
 // ---------------- rules ----------------
@@ -330,20 +361,32 @@ export function stateOf(input: { installed: Install[]; current?: string; latest?
   return input.latest && input.current ? "up-to-date" : "unknown";
 }
 
-/**
- * Since when a tool has been behind: the first time any version newer than the one installed was
- * seen. A newer release meanwhile does not start the automatic update's wait again (tools that
- * publish every day would never be updated), and being up to date ends it.
- */
-export function behindSince(previous: number | undefined, state: ToolState, newestSeenSince: number | undefined, now = Date.now()): number | undefined {
-  if (state === "up-to-date") return undefined;
-  if (state !== "update-available" && state !== "failed" && state !== "waiting") return previous;
-  return previous ?? Math.min(now, newestSeenSince ?? now);
+/** Whether a release has been out for the whole wait. A time not known is not long enough. */
+export function settledLongEnough(publishedAt: number | undefined, now = Date.now(), wait = SETTLE_MS): boolean {
+  return publishedAt !== undefined && Number.isFinite(publishedAt) && now - publishedAt >= wait;
 }
 
-/** Whether an automatic update may install now: the tool has been behind for the whole wait. */
-export function settledLongEnough(since: number | undefined, now = Date.now(), wait = SETTLE_MS): boolean {
-  return since === undefined || now - since >= wait;
+/**
+ * The version an automatic update installs: the newest release that has itself been published for
+ * the whole wait. A bad publish is usually withdrawn within a day or two, and that holds for each
+ * release on its own: how long the tool has been behind says nothing about the newest one, so a
+ * version out for an hour is never installed unattended, however long an older one waited.
+ */
+export function settledVersion(recent: [string, number][] | undefined, now = Date.now(), wait = SETTLE_MS): string | undefined {
+  return [...(recent ?? [])].sort((a, b) => compareVersions(b[0], a[0])).find(([, at]) => settledLongEnough(at, now, wait))?.[0];
+}
+
+/**
+ * Each tool's target for an automatic update: the settled version, when it is newer than the one in
+ * use. A tool with none is left out; it is not behind as far as unattended updates go.
+ */
+export function automaticTargets(tools: Pick<ToolStatus, "id" | "current">[], recentOf: (id: ToolId) => [string, number][] | undefined, now = Date.now()): Partial<Record<ToolId, string>> {
+  const targets: Partial<Record<ToolId, string>> = {};
+  for (const tool of tools) {
+    const target = settledVersion(recentOf(tool.id), now);
+    if (target && tool.current && compareVersions(tool.current, target) < 0) targets[tool.id] = target;
+  }
+  return targets;
 }
 
 /**
@@ -381,13 +424,13 @@ interface ToolMemory {
   skip?: string;
   last?: { at: number; ok: boolean; text: string };
   waiting?: string;
-  /** When a version newer than the installed one was first seen; automatic updates wait on it. */
-  behindSince?: number;
+  /** The version a waiting automatic update installs; a waiting update asked for by hand takes the newest. */
+  waitingFor?: string;
 }
 
 interface Stored {
   checkedAt?: number;
-  latest: Record<string, { version?: string; error?: string; at: number; since?: number }>;
+  latest: Record<string, { version?: string; error?: string; at: number; recent?: [string, number][] }>;
   tools: Record<string, ToolMemory>;
   log: LogEntry[];
   modelsAt?: number;
@@ -403,13 +446,13 @@ export interface ToolchainDeps {
   alert: (title: string, body: string) => void;
   catalog?: ModelCatalog;
   processes?: () => Promise<Proc[]>;
-  latest?: (pkg: string) => Promise<string>;
+  releases?: (pkg: string) => Promise<NpmReleases>;
 }
 
 const STATE_PATH = () => join(switchyardHome(), "toolchain.json");
 const LATEST_CACHE_MS = 60 * 60_000;
 const RETRY_MS = 10 * 60_000;
-/** How long a version has to have been the newest before an automatic update installs it. */
+/** How long a release has to have been published before an automatic update installs it. */
 const SETTLE_MS = 48 * 3_600_000;
 const MODELS_EVERY_MS = 24 * 3_600_000;
 const FIRST_CHECK_MS = 45_000;
@@ -544,13 +587,13 @@ export class ToolchainService {
     const cached = this.stored.latest[pkg];
     if (!force && cached?.version && Date.now() - cached.at < LATEST_CACHE_MS) return cached;
     try {
-      const version = await (this.deps.latest ?? npmLatest)(pkg);
-      // "since" is when this version was first seen as the newest: automatic updates wait on it.
-      this.stored.latest[pkg] = { version, at: Date.now(), since: cached?.version === version ? cached.since ?? cached.at : Date.now() };
+      const releases = await (this.deps.releases ?? npmReleases)(pkg);
+      // The publish times are kept: automatic updates install only a release that has been out long enough.
+      this.stored.latest[pkg] = { version: releases.latest, at: Date.now(), recent: releases.recent };
     } catch (err) {
       const offline = /fetch|network|timed? ?out|abort|ENOTFOUND|ECONN/i.test(String((err as Error).message ?? err));
       // The last answer still counts for a while when the network is away.
-      this.stored.latest[pkg] = { version: cached?.version, since: cached?.since, error: offline ? "Could not reach the npm registry (offline?)." : (err as Error).message, at: cached?.at ?? Date.now() };
+      this.stored.latest[pkg] = { version: cached?.version, recent: cached?.recent, error: offline ? "Could not reach the npm registry (offline?)." : (err as Error).message, at: cached?.at ?? Date.now() };
     }
     return this.stored.latest[pkg]!;
   }
@@ -569,17 +612,11 @@ export class ToolchainService {
     return status;
   }
 
-  private compose(def: ToolDef, installed: Install[], latest: { version?: string; error?: string; since?: number }): ToolStatus {
+  private compose(def: ToolDef, installed: Install[], latest: { version?: string; error?: string }): ToolStatus {
     const memory = this.memory(def.id);
     const active = installed.find((install) => install.active);
     const current = active?.version;
     const state = stateOf({ installed, current, latest: latest.version, updating: this.updating.has(def.id), waiting: memory.waiting, failed: memory.last ? !memory.last.ok : false });
-    const since = behindSince(memory.behindSince, state, latest.since);
-    if (since !== memory.behindSince) {
-      if (since === undefined) delete memory.behindSince;
-      else memory.behindSince = since;
-      this.saveSoon();
-    }
     const status: ToolStatus = {
       id: def.id, label: def.label, kind: def.kind, agent: def.agent, installed, current, latest: latest.version, latestError: latest.error,
       state, notes: def.notes, checkedAt: Date.now(), auto: this.deps.updates().tools[def.id] !== false, canUpdate: false,
@@ -609,8 +646,12 @@ export class ToolchainService {
 
   // ---- updating ----
 
-  /** The command Update runs for a tool, or undefined when it has none. */
-  plan(tool: ToolStatus, version = tool.latest): { command: string[]; cwd?: string } | undefined {
+  /**
+   * The command Update runs for a tool, or undefined when it has none. `exact` installs that very
+   * version even when it is the newest: Claude Code's own "update" takes whatever is newest when it
+   * runs, which may be a release out for an hour.
+   */
+  plan(tool: ToolStatus, version = tool.latest, exact = false): { command: string[]; cwd?: string } | undefined {
     const active = tool.installed.find((install) => install.active);
     if (tool.kind === "adapter") {
       const spec = specFor(tool.id);
@@ -627,7 +668,7 @@ export class ToolchainService {
       const pkg = TOOLS.find((t) => t.id === tool.id)?.pkg;
       return npm && pkg ? { command: [npm, "install", "-g", `${pkg}@${version}`, "--prefix", active.prefix, "--no-audit", "--no-fund"] } : undefined;
     }
-    if (tool.id === "claude-code") return version === tool.latest ? { command: [active.path, "update"] } : { command: [active.path, "install", version] };
+    if (tool.id === "claude-code") return version === tool.latest && !exact ? { command: [active.path, "update"] } : { command: [active.path, "install", version] };
     return undefined;
   }
 
@@ -682,10 +723,12 @@ export class ToolchainService {
     return { started, waiting };
   }
 
-  private wait(tool: ToolStatus, reason: string): void {
+  private wait(tool: ToolStatus, reason: string, target?: string): void {
     const memory = this.memory(tool.id);
-    if (memory.waiting !== reason) this.log(tool.id, "info", `${tool.label} ${tool.latest ?? ""}: waiting, ${reason}.`);
+    if (memory.waiting !== reason) this.log(tool.id, "info", `${tool.label} ${target ?? tool.latest ?? ""}: waiting, ${reason}.`);
     memory.waiting = reason;
+    if (target) memory.waitingFor = target;
+    else delete memory.waitingFor;
     this.tools.set(tool.id, { ...tool, state: "waiting", detail: `Waiting: ${reason}. Tried again every few minutes.` });
     this.saveSoon();
     this.onChange();
@@ -701,7 +744,8 @@ export class ToolchainService {
   private async apply(id: ToolId, version?: string, rollback = false): Promise<boolean> {
     const before = this.tools.get(id) ?? (await this.refresh(TOOLS.find((t) => t.id === id)!));
     const target = version ?? before.latest;
-    const plan = this.plan(before, target);
+    // A version named (an automatic update's settled one, a rollback) is installed exactly.
+    const plan = this.plan(before, target, version !== undefined);
     if (!plan) return false;
     this.updating.add(id);
     delete this.memory(id).waiting;
@@ -724,7 +768,7 @@ export class ToolchainService {
     } catch (err) {
       if (err instanceof InUse) {
         this.updating.delete(id);
-        this.wait({ ...before, state: "waiting" }, err.message);
+        this.wait({ ...before, state: "waiting" }, err.message, rollback ? undefined : version);
         return false;
       }
       text = (err as Error).message;
@@ -897,17 +941,18 @@ export class ToolchainService {
     const blockers: Record<string, string | undefined> = {};
     for (const tool of tools) blockers[tool.id] = await this.blocker(tool, false, procs);
     const skipped = Object.fromEntries(Object.entries(this.stored.tools).map(([id, memory]) => [id, memory.skip]));
-    const { apply, wait } = planAutomatic(tools.map((tool) => ({ ...tool, auto: updates.tools[tool.id] !== false })), updates, blockers, skipped);
-    for (const { id, reason } of wait) this.wait(this.tools.get(id)!, reason);
-    for (const id of apply) {
-      // A release nobody has had time to look at is not installed unattended: a bad publish to npm
-      // is usually withdrawn within a day or two. Update on the Versions page installs it at once.
-      // The wait counts from the first newer version seen, not from the newest one.
+    // A release nobody has had time to look at is not installed unattended: a bad publish to npm is
+    // usually withdrawn within a day or two. Each tool's target is the newest release that has itself
+    // been out for 48 hours, never the newest one however new. Update on the Versions page installs
+    // the newest at once.
+    const targets = automaticTargets(tools, (id) => {
       const pkg = TOOLS.find((tool) => tool.id === id)?.pkg;
-      const seen = pkg ? this.stored.latest[pkg] : undefined;
-      if (seen && !settledLongEnough(this.memory(id).behindSince ?? seen.since ?? seen.at)) continue;
-      void this.enqueue(() => this.apply(id));
-    }
+      return pkg ? this.stored.latest[pkg]?.recent : undefined;
+    });
+    const settled = tools.filter((tool) => targets[tool.id]).map((tool) => ({ ...tool, latest: targets[tool.id], auto: updates.tools[tool.id] !== false }));
+    const { apply, wait } = planAutomatic(settled, updates, blockers, skipped);
+    for (const { id, reason } of wait) this.wait(this.tools.get(id)!, reason, targets[id]);
+    for (const id of apply) void this.enqueue(() => this.apply(id, targets[id]));
   }
 
   private async retryWaiting(): Promise<void> {
@@ -916,15 +961,20 @@ export class ToolchainService {
     const procs = await (this.deps.processes ?? listProcesses)();
     for (const waited of waiting) {
       // It may have been updated some other way meanwhile.
-      delete this.memory(waited.id).waiting;
+      const memory = this.memory(waited.id);
+      // An automatic update waits to install its settled version, not whatever is newest by now.
+      const target = memory.waitingFor;
+      delete memory.waiting;
+      delete memory.waitingFor;
       const tool = await this.refresh(TOOLS.find((t) => t.id === waited.id)!);
       if (tool.state !== "update-available" && tool.state !== "failed") continue;
+      if (target && tool.current && compareVersions(tool.current, target) >= 0) continue;
       const reason = await this.blocker(tool, false, procs);
       if (reason) {
-        this.wait(tool, reason);
+        this.wait(tool, reason, target);
         continue;
       }
-      void this.enqueue(() => this.apply(tool.id));
+      void this.enqueue(() => this.apply(tool.id, target));
     }
   }
 
