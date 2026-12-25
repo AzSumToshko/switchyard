@@ -1,5 +1,73 @@
 # Changelog
 
+## 0.22.0
+
+A third review found what 0.20 left open; this release closes it. Permissions you give hold for
+exactly what you meant, nothing Switchyard deletes can reach through a link, and the phone and the
+app keep your work and your freedom safe in the corners that were left.
+
+### Computer control
+- **"Allow for git commands" means that git**: the answer is tied to the program file found on
+  PATH and to this project, and is never offered for ssh hosts, other settings, interpreters, or a
+  line that runs more than the program. A short list of everyday tools can be allowed this way.
+- "Allow in Explorer" no longer covers the Run box, and the terminals inside editors count as
+  consoles. Opening a script or shortcut for you is always asked about; folder answers are never
+  offered for Windows, AppData or `.ssh`.
+- In your own browser, running code and reading storage are asked about apart from clicking, and a
+  new page is judged by where it goes. Tasks set to "allow" still ask before acting on your screen,
+  in your browser, or sending things out.
+- An answer you give lands only on the call it was asked for, even if the agent tries again
+  elsewhere. A lookup that fails is refused, not trusted.
+- **New: Computer, Permissions** lists everything you allowed for more than one use, and takes it
+  back.
+- A quiet session keeps its terminals and browser while its agent still runs; the Docker compose
+  question lists what the file mounts and grants.
+
+### The service, memory and Catalina
+- **Discarding, applying or cleaning up an agent's copy never follows a link** inside it: a folder
+  an `npm link` or junction points to keeps its contents. A task's record can no longer make
+  Switchyard delete a copy or branch that isn't the task's own.
+- Automatic tool updates install only a release that has itself been out for 48 hours.
+- With Switchyard quit, your tool permissions and "Stop all agents" still apply to agents.
+- A memory whose signatures or key were lost trusts no note as yours; pinning an agent's note or
+  marking it outdated keeps the agent as its author; notes of the same name in two projects keep
+  their own history.
+- Custom-model keys are never erased or written in plain text when Windows' protection falters,
+  and server addresses never show a token.
+- Hiding secrets is fast on any text and no longer hides ordinary code (`password: string;`, test
+  results); every log line, report and phone view is covered.
+- A program that resumes or messages a task is named, and only that turn asks first; an agent
+  writing to a task it delegated is labelled as that agent.
+- Catalina keeps a separate conversation per place, checks the voice that answers an agent, names
+  the task before messaging it, and asks again after "yes, but also…".
+
+### The app and the editor
+- Update checks again for running work after you answer about unsaved changes, and each question
+  is matched to its answer.
+- The close question says which unsaved files are kept and which are not; a failed copy is tried
+  again. Moving to the Recycle Bin never deletes for good, and says why when it can't.
+- A commit stopped by its time limit no longer leaves git locked; the editor's temporary save
+  files never show or get committed; replace in files writes each file whole.
+- "Start with Windows" follows the app to a new folder; terminals with profile helpers no longer
+  hold back updates; every drawn button works with Enter and Space.
+- The Code page's panel buttons sit in its top bar.
+
+### The phone (app 0.20.1)
+- **Allow only ever allows once**; a request that can't be allowed once says so.
+- A commit from the phone is a normal git commit in a temporary checkout: every hook and commit
+  signing apply, and nothing of yours is touched. The desktop's commit dialog no longer waits for
+  the remote.
+- From the phone, routing settings only move work toward agents that ask at least as often.
+- The page answers to the computer's Tailscale name; no duplicate ntfy for a phone with the app;
+  answered requests don't come back after a reconnect; clearer messages when Tailscale or Android
+  holds the network back; the app's bridge answers only the computer's pages. A Google Play build
+  is possible.
+
+### Releases and keys
+- A tag is released only from main; Rust is pinned; update notes end at a whole sentence; the
+  licence check fails on an unknown licence.
+- The Android keystore password is kept in the Windows Credential Manager, not beside the key.
+
 ## 0.21.0
 
 Agents get Blender: they model, texture, rig, animate and render 3D scenes step by step, looking at
