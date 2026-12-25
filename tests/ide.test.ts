@@ -302,7 +302,8 @@ describe("unsaved changes kept across a closed window", () => {
     expect(readFileSync(path, "utf8")).toBe("on disk\n");
     const copies = await get("/unsaved");
     expect(copies.length).toBe(1);
-    expect(copies[0]).toMatchObject({ path, text: "typed\n", version, eol: "crlf" });
+    // The folder's real name: a short 8.3 spelling of the temp folder is given back long.
+    expect(copies[0]).toMatchObject({ path: realpathSync.native(path), text: "typed\n", version, eol: "crlf" });
     expect(copies[0].extra).toBeUndefined();
     // Only for files inside an open folder, as every editor route.
     expect(await status(post("/unsaved/put", { path: join(other, "b.txt"), text: "x" }))).toBe(403);
