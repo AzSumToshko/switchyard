@@ -28,6 +28,7 @@ import mobilePage from "../ui/dist/phone/index.html" with { type: "text" };
 const MOBILE = mobilePage as unknown as string;
 import SHELL from "../mobile/version.json";
 import { projectName, projectRoot } from "./roots";
+import { ALLOW_ONCE, DENY } from "./policygate";
 import { SHOTS_DIR, captureScreen, inside, shotPath } from "./shots";
 import { compiled } from "./self";
 import { readJson, writeJson } from "./store";
@@ -1503,6 +1504,8 @@ export class Remote {
       const open = this.sources.asks().find((ask) => ask.id === body.id);
       if (!open) throw new Conflict("That question was already answered.");
       if (!open.freeText && !open.options.includes(answer)) throw new Conflict("That answer is not offered any more.");
+      // A request to use one of Switchyard's tools: from the phone "Allow once" or "Deny", never a standing answer.
+      if (open.kind === "permission" && answer !== ALLOW_ONCE && answer !== DENY) throw new Conflict("From the phone a tool can be allowed once. A standing answer is given on the computer.");
       this.sources.answerAsk(open.id, answer);
       return { ok: true };
     }
@@ -1590,7 +1593,12 @@ export class Remote {
     const action = path.match(/^\/api\/tasks\/([\w-]+)\/(permission|cancel|message|apply|discard|resume|start|pause|unpause|kill|interrupt|permissions|rerun|review|capture|commit|commit-message)$/);
     if (action && post) {
       const [, id, verb] = action as unknown as [string, string, string];
-      if (verb === "rerun") return { id: this.hub.rerun(id, { agent: typeof body.agent === "string" ? body.agent : undefined, prompt: typeof body.prompt === "string" ? short(body.prompt, 20_000) : undefined }).id };
+      if (verb === "rerun") {
+        // Run again from the phone, a task asks first unless the computer lets that agent act by itself:
+        // "allow" set at the desk must not pass to another agent, or to new instructions.
+        const agent = typeof body.agent === "string" && body.agent.trim() ? body.agent.trim() : this.hub.get(id)?.agent ?? "";
+        return { id: this.hub.rerun(id, { agent: typeof body.agent === "string" ? body.agent : undefined, prompt: typeof body.prompt === "string" ? short(body.prompt, 20_000) : undefined, ask: !this.mayAllow(agent) }).id };
+      }
       if (verb === "review") {
         const t = this.hub.get(id);
         if (!t) throw new Error("That task is no longer in the list.");
@@ -1633,6 +1641,9 @@ export class Remote {
         // A particular answer ("allow always", say), or simply allow or deny.
         const chosen = typeof body.option === "string" ? pending.options.find((o) => o.optionId === body.option) : undefined;
         if (typeof body.option === "string" && !chosen) throw new Conflict("That answer is not offered any more.");
+        // A standing answer ("allow always", "use auto mode", "for this session") gives freedom: from the
+        // phone only for an agent the computer already lets act by itself, and never for Switchyard's tools.
+        if (chosen?.kind === "allow_always" && (!own || !this.mayAllow(this.hub.get(id)?.agent ?? ""))) throw new Conflict("From the phone an agent can be allowed once. A standing answer is given on the computer.");
         // The narrowest answer first: a plan's approval lists "allow, and stop asking" before "allow once",
         // and a tap from the phone, the widget or a notification must not switch an agent to auto mode.
         const wanted = body.allow === true ? ["allow_once", "allow_always"] : ["reject_once", "reject_always"];

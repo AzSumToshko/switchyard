@@ -339,6 +339,28 @@ describe("a phone takes freedom back, it never grants it", () => {
     expect(answered).toEqual(["once", "no"]);
   });
 
+  test("run again from the phone, a task asks unless the computer lets that agent act by itself", async () => {
+    const reruns: { agent?: string; ask?: boolean }[] = [];
+    const phone = new Remote(fakeHub([made({ id: "t1", agent: "alpha", permissions: "allow" } as any)], { rerun: (_id: string, over: { agent?: string; ask?: boolean }) => (reruns.push(over), { id: "t9" }) }));
+    phone.configure({ ...config, agents: { ...config.agents, beta: agent({ label: "Beta", permissions: "ask" }) } });
+    const call = asker(phone);
+    await call("POST", "/api/tasks/t1/rerun", {});
+    await call("POST", "/api/tasks/t1/rerun", { agent: "beta" });
+    expect(reruns.map((over) => over.ask)).toEqual([false, true]);
+  });
+
+  test("a standing answer is given at the computer, not from the phone", async () => {
+    const options = [{ optionId: "auto", name: "Yes, and use auto mode", kind: "allow_always" }, { optionId: "once", name: "Yes", kind: "allow_once" }];
+    const answered: (string | null)[] = [];
+    const task = made({ status: "needs_approval", agent: "beta", pendingPermission: { id: "p1", title: "Exit plan", options } as any });
+    const phone = new Remote(fakeHub([task], { resolvePermission: (_id: string, answer: string | null) => void answered.push(answer) }));
+    phone.configure({ ...config, agents: { ...config.agents, beta: agent({ label: "Beta", permissions: "ask" }) } });
+    const call = asker(phone);
+    await expect(call("POST", "/api/tasks/t1/permission", { ask: "p1", option: "auto", allow: true })).rejects.toThrow(/allowed once/);
+    await call("POST", "/api/tasks/t1/permission", { ask: "p1", option: "once", allow: true });
+    expect(answered).toEqual(["once"]);
+  });
+
   test("asking is switched off only for an agent the computer lets act by itself", async () => {
     const switched: string[] = [];
     const tasks = [made({ id: "t1", agent: "alpha" }), made({ id: "t2", agent: "beta" })];

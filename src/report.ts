@@ -1408,6 +1408,9 @@ export class Reports {
           id: task.id, taskId: turn ? undefined : task.id, links: report.links ?? [], cwd: where,
           preview: profile?.preview ? previewTarget(profile.preview, task.worktree?.repo ?? task.cwd) : undefined,
           files: report.files.map((f) => f.path),
+          // A dev script is the repository's own code: run only where the task could run code unasked,
+          // or inside a project the user registered (the editor trusts the same folders).
+          mayStartServer: task.permissions === "allow" || this.hub.getProjects().some((project) => inside(where, project.path)),
         }, folder, this.shots);
         for (const image of taken.images) {
           if (total + image.size > MAX_IMAGES_BYTES) continue;

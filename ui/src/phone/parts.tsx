@@ -62,7 +62,9 @@ const rank = (kind: string): number => ["allow_once", "allow_always", "reject_on
  */
 export function Approval({ taskId, p, head }: { taskId: string; p: Permission; head?: ReactNode }) {
   const answer = (option: { id?: string; kind: string }) => void act("POST", `/tasks/${taskId}/permission`, { ask: p.id, option: option.id, allow: option.kind.startsWith("allow") }, option.kind.startsWith("allow") ? "Allowed" : "Denied").then(() => reopenTask(taskId));
-  const options = (p.options || []).slice().sort((a, b) => rank(a.kind) - rank(b.kind));
+  // A standing answer ("allow always", "use auto mode") is given at the computer: a phone takes
+  // freedom back, it never grants it (the daemon refuses it too).
+  const options = (p.options || []).filter((o) => o.kind !== "allow_always").sort((a, b) => rank(a.kind) - rank(b.kind));
   return (
     <div className="card attn">
       {head || null}

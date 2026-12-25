@@ -25,7 +25,7 @@ export function AskCard({ s, ask, bare }: { s: Ui; ask: PhoneAsk; bare?: boolean
       <div className="t" style={{ marginTop: bare ? 0 : "8px" }}>{ask.question}</div>
       {ask.detail ? <pre className="detail">{ask.detail}</pre> : null}
       {ask.kind === "handoff" ? <div className="m" style={{ marginTop: "8px" }}>This is done in the browser on the computer. From here you can only say that it is done, or cancel it.</div> : null}
-      {ask.options.length ? <div className="opts">{ask.options.map((option) => <button key={option} className={"b " + tone(ask, option)} onClick={() => void answer(option, ask.kind === "permission" ? (option === "Deny" ? "Denied" : "Allowed") : "Answer sent")}>{option}</button>)}</div> : null}
+      {ask.options.length ? <div className="opts">{ask.options.filter((option) => ask.kind !== "permission" || option === "Allow once" || option === "Deny").map((option) => <button key={option} className={"b " + tone(ask, option)} onClick={() => void answer(option, ask.kind === "permission" ? (option === "Deny" ? "Denied" : "Allowed") : "Answer sent")}>{option}</button>)}</div> : null}
       {ask.freeText ? <>
         <textarea className="reply" value={s.compose[key] || ""} placeholder={ask.options.length ? "Or answer in your own words" : "Your answer"} aria-label={"Your answer to: " + ask.question} onChange={(event) => setCompose(key, event.target.value)} />
         <div className="btns" style={{ marginTop: "8px" }}><button className={"b" + (ask.options.length ? "" : " go")} disabled={!(s.compose[key] || "").trim()} onClick={send}>Send answer</button></div></> : null}

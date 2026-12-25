@@ -361,7 +361,7 @@ describe("safe defaults", () => {
     await set(policy, "builtin:claude:Bash", "ask");
     expect(policy.resolve("mcp:switchyard-tools:term_open", "claude")).toMatchObject({ value: "ask", by: "shell" });
     await set(policy, "builtin:claude:Bash", "off");
-    for (const name of ["term_open", "proc_start", "serve_start", "wsl_run", "app_launch", "open_for_user"]) expect([name, value(policy, name)]).toEqual([name, "off"]);
+    for (const name of ["term_open", "term_send", "proc_start", "serve_start", "wsl_run", "app_launch", "open_for_user"]) expect([name, value(policy, name)]).toEqual([name, "off"]);
     expect(policy.resolve("mcp:switchyard-tools:term_open", "claude").reason).toContain('"Run commands" off');
     expect(value(policy, "browser_click")).toBe("on");
     expect(value(policy, "term_open", undefined, "codex")).toBe("on"); // Codex's own rule for it

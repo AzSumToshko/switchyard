@@ -163,6 +163,9 @@ describe("notifications", () => {
     expect(JSON.stringify(said)).not.toContain("secrets");
     expect(said.askId).toBeUndefined();
     expect(said.taskId).toBe("t1");
+    // A plain notice of the same topic, which the Android app shows without Allow and Deny and does not take back.
+    expect(said).toMatchObject({ kind: "alert", alert: "agent" });
+    expect(topicOfEvent(said)).toBe("approval");
     expect(desktopRules(config).hide).toBe(false);
   });
 });

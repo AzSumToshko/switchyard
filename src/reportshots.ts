@@ -48,6 +48,11 @@ export interface ShotInput {
   cwd: string;
   /** The files it changed, relative to `cwd`. */
   files: string[];
+  /**
+   * Whether the project's own dev server may be started: its script is the repository's code, so
+   * only where the task could run code unasked anyway, or in a project registered in Switchyard.
+   */
+  mayStartServer?: boolean;
 }
 
 export interface ShotResult {
@@ -194,7 +199,8 @@ export async function autoShots(input: ShotInput, folder: string, tools: ShotToo
     }
     // 4. The project's own dev server, started for this and stopped again.
     const dev = existsSync(input.cwd) ? devCommand(input.cwd) : { why: "its folder no longer exists" };
-    if (dev.command && tools.serve && !abandoned()) {
+    if (dev.command && !input.mayStartServer) tried.push(`its dev server (${dev.command}) is not started in a folder that is not a registered project`);
+    else if (dev.command && tools.serve && !abandoned()) {
       const caller: Caller = { key, label: "Report screenshots", taskId: undefined, cwd: input.cwd, roots: [input.cwd], client: "switchyard" };
       try {
         const started = await tools.serve.start(caller, { command: dev.command, cwd: input.cwd, timeout_seconds: SERVER_TIMEOUT_S });
