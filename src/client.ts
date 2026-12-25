@@ -174,7 +174,7 @@ export class Client {
   plans = () => this.call<any[]>("GET", "/plans");
   draftPlan = (goal: string, cwd: string, agent?: string) => this.call<{ steps: any[] }>("POST", "/plans/draft", { goal, cwd, agent }, 400_000);
   startPlan = (plan: { goal: string; cwd: string; steps: unknown[] }) => this.call<any>("POST", "/plans", plan);
-  planAction = (id: string, action: "apply" | "discard" | "stop" | "retry", step?: string) => this.call<any>("POST", `/plans/${id}/${action}`, { step }, 60_000).catch(appOnly(action === "apply" ? "Applying a plan's work" : "Throwing a plan's work away"));
+  planAction = (id: string, action: "apply" | "discard" | "stop" | "retry", step?: string) => this.call<any>("POST", `/plans/${id}/${action}`, { step }, 60_000).catch(appOnly(action === "apply" ? "Applying a plan's work" : action === "retry" ? "Retrying a plan's step" : "Throwing a plan's work away"));
   saveConfig = (config: Config) => this.call<Config>("POST", "/config", config);
   setBudget = (enabled: boolean) => this.call<{ enabled: boolean }>("POST", "/budget", { enabled });
   startNow = (id: string) => this.call<Task>("POST", `/tasks/${id}/start`);

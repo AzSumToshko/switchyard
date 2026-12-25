@@ -121,6 +121,42 @@ describe("two tasks and a session in one project", () => {
     }
   });
 
+  test("an agent whose program names its session acts only as that session", async () => {
+    const repo = mkdtempSync(join(tmpdir(), "switchyard-coordrepo-"));
+    mkdirSync(join(repo, ".git"));
+    const claimed = await call("POST", "/coord/claim", { cwd: repo, tool: "claude", session: "sess-a", paths: ["src/x.ts"] });
+    expect(claimed.id).toBe("claude:sess-a");
+    // Another session says it is that one, to let go of its claims or read its messages.
+    for (const action of ["release", "inbox", "peers"]) {
+      await expect(call("POST", `/coord/${action}`, { cwd: repo, tool: "claude", session: "sess-b", as: "claude:sess-a" })).rejects.toThrow(/only as yourself/);
+    }
+    // Where nothing names the session, it may not say it is a Switchyard task, or an agent of another program.
+    await expect(call("POST", "/coord/inbox", { cwd: repo, as: "task:t0123456789" })).rejects.toThrow(/only as yourself/);
+    await expect(call("POST", "/coord/release", { cwd: repo, tool: "codex", as: "claude:sess-a" })).rejects.toThrow(/only as yourself/);
+    // Its own sub-agent is still itself.
+    expect((await call("POST", "/coord/peers", { cwd: repo, tool: "claude", session: "sess-a", as: "claude:sess-a/helper" })).id).toBe("claude:sess-a/helper");
+    // The claim survived every attempt.
+    expect((await call("POST", "/coord/release", { cwd: repo, tool: "claude", session: "sess-a" })).released).toBe(1);
+  });
+
+  test("a session that is working is not continued as a new task", async () => {
+    const repo = mkdtempSync(join(tmpdir(), "switchyard-coordrepo-"));
+    const busy = (await call("POST", "/tasks", { cwd: repo, manager: "you", prompt: "FAKE wait-file go-busy" })) as Task;
+    const session = await until("its session", async () => { const task = (await call("GET", `/tasks/${busy.id}`)) as Task; return task.status === "running" && task.sessionId; });
+    await expect(call("POST", "/tasks", { cwd: repo, manager: "you", prompt: "do this too", resumeSession: session })).rejects.toThrow(/still running/);
+    writeFileSync(join(home, "go-busy"), "");
+    await finished(busy.id);
+  });
+
+  test("questions to the user's own models: each caller gets its share", async () => {
+    const ask = () => fetch(`http://127.0.0.1:${info.port}/custom-models/ask`, { method: "POST", headers: { "x-switchyard-token": info.token, "content-type": "application/json" }, body: JSON.stringify({ prompt: "hi" }) });
+    const statuses: number[] = [];
+    for (let i = 0; i < 41; i++) statuses.push((await ask()).status);
+    // No custom model is set up here, so each is refused with the reason, until the share is used up.
+    expect(statuses.slice(0, 40).every((status) => status === 400)).toBe(true);
+    expect(statuses[40]).toBe(429);
+  });
+
   test("a worker's token speaks only for its own task", async () => {
     // Without a scope the caller is whoever it says; the daemon's routes refuse a made-up scope.
     const res = await fetch(`http://127.0.0.1:${info.port}/coord/peers`, { method: "POST", headers: { "x-switchyard-token": "x", "x-switchyard-scope": "tnothere", "content-type": "application/json" }, body: "{}" });

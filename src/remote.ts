@@ -47,6 +47,7 @@ import { PhoneVoiceGone, type PhoneVoice } from "./phone-voice";
 // ---- seeing and deciding: a task's changes and steps for the phone, and what the phone sees of the computer ----
 import { editedFile, parseDiff, type ChangedFile } from "./phonediff";
 import { redact } from "./reportkit";
+import { mayChoose } from "./freedom";
 import type { Insights, Session as Conversation } from "./insights";
 import type { RoutingStats } from "./stats";
 import type { TaskSummary } from "./types";
@@ -184,8 +185,6 @@ const realName = (path: string) => {
 const pathKey = (path: string) => realName(path).replace(/\//g, "\\").replace(/\\+$/, "").toLowerCase();
 class Conflict extends Error {}
 
-/** The modes in which an agent still asks first, or only plans or reads: what a phone may choose. */
-const NARROW_MODE = /^(default|plan|read-?only|ask)$/i;
 // ---- seeing and deciding ----
 /** How many lines of one file's changes go to the phone at once; the page says so and asks for the next ones. */
 const DIFF_PAGE = 2000;
@@ -1264,7 +1263,8 @@ export class Remote {
       for (const id of [agent, ...(rival ? [rival] : [])]) {
         if (this.mayAllow(id)) continue;
         if (body.permissions === "allow") throw new Error("From the phone a task can only be made to ask more. To let it act without asking, set that on the computer.");
-        if (id === agent && options.mode !== undefined && !NARROW_MODE.test(options.mode)) throw new Error("That mode lets the agent act without asking. It can only be chosen on the computer.");
+        // The same allowlist as for everything else that is not the app (src/freedom.ts).
+        if (id === agent && Object.entries(options).some(([key, value]) => !mayChoose(key, value))) throw new Error("That setting lets the agent do more without asking. It can only be chosen on the computer.");
       }
       const runAt = Number(body.runAt);
       const base = {

@@ -2,10 +2,11 @@
 // never a branch whose commits would be lost or that the user named.
 import "./home";
 import { describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { agentBranch, copiesIn, LeftoverService } from "../src/leftovers";
+import { agentBranch, copiesIn, copyOrigin, LeftoverService } from "../src/leftovers";
+import { WORKTREE_DIR } from "../src/worktree";
 
 const git = (cwd: string, ...args: string[]) => {
   const result = Bun.spawnSync(["git", "-c", "user.name=Test", "-c", "user.email=test@localhost", ...args], { cwd, stdout: "pipe", stderr: "pipe" });
@@ -101,5 +102,31 @@ describe("a sub-agent's copy with a folder", () => {
     expect(found.map((copy) => [copy.branch, copy.keepsBranch])).toEqual([["worktree-agent-y", undefined]]);
     await service.removeCopy(found[0]!.repo, found[0]!.path, found[0]!.branch);
     expect(git(dir, "branch", "--list", "worktree-agent-y")).toBe("");
+  }, 60_000);
+});
+
+describe("where a copy's folder really is", () => {
+  test("decides who made it: a name that merely starts the same, a step back or another repository is the user's", () => {
+    const dir = repo();
+    expect(copyOrigin(join(WORKTREE_DIR, "t1"), dir)).toBe("switchyard");
+    expect(copyOrigin(join(dir, ".claude", "worktrees", "agent-x"), dir)).toBe("claude");
+    for (const path of [`${WORKTREE_DIR}-mine\\t1`, join(WORKTREE_DIR, "t1", "..", "..", "projects"), join(WORKTREE_DIR, "t1", "deeper"), join(dir, ".claude", "worktrees", "agent-x", "..", "..", ".."),
+      join(dir, "src", "not-.claude", "worktrees", "agent-x"), join(tmpdir(), "elsewhere", ".claude", "worktrees", "agent-x")]) {
+      expect([path, copyOrigin(path, dir)]).toEqual([path, undefined]);
+    }
+  });
+
+  test("a copy git lists in a folder of the user's is never offered, so never deleted", async () => {
+    const dir = repo();
+    // A worktree of the user's own whose folder name begins like Switchyard's copies folder.
+    const mine = `${WORKTREE_DIR}-mine`;
+    mkdirSync(mine, { recursive: true });
+    const folder = join(mine, "t1");
+    git(dir, "worktree", "add", "-q", "-b", taskBranch(), folder);
+    writeFileSync(join(folder, "notes.txt"), "mine");
+    const service = new LeftoverService(() => [dir], () => [], () => []);
+    expect((await service.scan()).copies.filter((copy) => copy.path)).toEqual([]);
+    await expect(service.removeCopy(dir, folder, taskBranch())).rejects.toThrow("not on the list");
+    expect(existsSync(join(folder, "notes.txt"))).toBe(true);
   }, 60_000);
 });

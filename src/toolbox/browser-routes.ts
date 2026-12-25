@@ -14,8 +14,11 @@ export interface BrowserRequest {
   query: URLSearchParams;
   /** The port the daemon listens on, which the pairing code names. */
   port: number;
-  /** The request came from the app. Only the app is shown the pairing code (docs/security-audit.md C6). */
-  owner?: boolean;
+  /**
+   * The request came from the app. Only the app is shown the pairing code (docs/security-audit.md C6).
+   * A function is asked only where it matters, since telling the app apart can mean a lookup.
+   */
+  owner?: boolean | (() => Promise<boolean>);
 }
 
 const ADDRESS = { edge: "edge://extensions", chrome: "chrome://extensions" } as const;
@@ -55,7 +58,8 @@ export async function browserRoute(box: Toolbox, req: BrowserRequest, open: (com
         }
         const folder = user.extensionFolder();
         const browsers = (["edge", "chrome"] as const).filter((name) => browserPath(name));
-        return Response.json({ folder, code: req.owner ? user.code(req.port) : null, connected: attached.connected(), browsers: browsers.map((name) => ({ name, address: ADDRESS[name], steps: steps(name, folder) })) });
+        const owner = typeof req.owner === "function" ? await req.owner() : req.owner === true;
+        return Response.json({ folder, code: owner ? user.code(req.port) : null, connected: attached.connected(), browsers: browsers.map((name) => ({ name, address: ADDRESS[name], steps: steps(name, folder) })) });
       }
       // Edge and Chrome open their extensions page only when a person types its address: given on the
       // command line it becomes an empty tab. So the browser and the folder are opened, and the app

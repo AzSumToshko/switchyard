@@ -16,8 +16,21 @@ describe("what only Switchyard's own programs may do", () => {
     }
   });
 
-  test("what agents and their tools need stays open to the token", () => {
-    for (const path of ["/tasks", "/tasks/t1/message", "/tasks/t1/cancel", "/tasks/t1/wait", "/tasks/t1/rerun", "/plans/p1/stop", "/plans/p1/retry", "/live/dismiss", "/coord/hook", "/coord/claim", "/coord/peers", "/schedules/s1/run", "/stop-all", "/usage/refresh",
+  test("speaking into the user's own sessions, hiding them, and retrying a plan's step are the app's", () => {
+    // Once open to any holder of the token (the 0.18 audit); each was decided against the three callers.
+    for (const path of ["/live/continue", "/live/resume", "/live/dismiss", "/live/undismiss", "/plans/p1/retry"]) {
+      expect([path, ownerOnly("POST", path)]).toEqual([path, true]);
+    }
+    // What Catalina heard and said, and the record of what every agent did with the keys that tell them apart.
+    for (const path of ["/voice", "/policy/actions"]) expect([path, ownerOnly("GET", path)]).toEqual([path, true]);
+  });
+
+  test("what agents and their tools need stays open to the token, on purpose", () => {
+    // Each of these is decided: starting and following work, messaging a task (Hub.restrain takes back
+    // what only the app gives, and the agent is told the message is not the user's), stopping work
+    // (as the kill switch is open), coordinating as itself, running a schedule (once its last run ended).
+    for (const path of ["/tasks", "/tasks/t1/message", "/tasks/t1/interrupt", "/tasks/t1/unpause", "/tasks/t1/resume", "/tasks/t1/cancel", "/tasks/t1/wait", "/tasks/t1/rerun", "/plans/p1/stop",
+      "/coord/hook", "/coord/claim", "/coord/peers", "/schedules/s1/run", "/stop-all", "/usage/refresh", "/custom-models/ask",
       "/tools/call/browser_open", "/tools/call/ask_user"]) {
       expect([path, ownerOnly("POST", path)]).toEqual([path, false]);
     }
@@ -41,8 +54,8 @@ describe("what only Switchyard's own programs may do", () => {
     for (const path of ["/tools/browser/stop", "/tools/serve/stop", "/tasks/t1/report/regenerate"]) expect([path, ownerOnly("POST", path)]).toEqual([path, true]);
   });
 
-  test("run from source, every holder of the token counts as Switchyard", () => {
-    expect(fromOwnProgram(undefined, 1)).toBe(true);
+  test("run from source, every holder of the token counts as Switchyard", async () => {
+    expect(await fromOwnProgram(undefined, 1)).toBe(true);
     expect(appProgram().endsWith("Switchyard.exe")).toBe(true);
   });
 });
@@ -59,9 +72,9 @@ describe.if(windows)("who holds the other end of a connection", () => {
     const server = Bun.serve({
       hostname: "127.0.0.1",
       port: 0,
-      fetch(req, self) {
+      async fetch(req, self) {
         const client = self.requestIP(req)?.port;
-        seen = { client, owner: client ? connectionOwner(client, self.port!) : undefined };
+        seen = { client, owner: client ? await connectionOwner(client, self.port!) : undefined };
         return new Response("ok");
       },
     });
@@ -70,7 +83,10 @@ describe.if(windows)("who holds the other end of a connection", () => {
       expect(seen.client).toBeGreaterThan(0);
       expect(seen.owner).toBe(process.pid);
       // A port nobody is connected from belongs to nobody.
-      expect(connectionOwner(1, server.port!)).toBeUndefined();
+      expect(await connectionOwner(1, server.port!)).toBeUndefined();
+      // Requests that come together share one reading of the table, and a new connection is still found.
+      const [a, b] = await Promise.all([fetch(`http://127.0.0.1:${server.port}/`, { keepalive: false }), fetch(`http://127.0.0.1:${server.port}/`, { keepalive: false })]);
+      expect([a.ok, b.ok, seen.owner]).toEqual([true, true, process.pid]);
     } finally {
       server.stop(true);
     }

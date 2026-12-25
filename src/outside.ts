@@ -149,15 +149,12 @@ async function sessionProcess(session: LiveAgent, access: ProcessAccess): Promis
     const programs = (access.list() ?? []).filter((entry) => /^codex(?:[-.]|$)/i.test(entry.name));
     const lines = await access.commandLines(programs.map((entry) => entry.pid));
     const own = programs.filter((entry) => !/\b(app-server|mcp-server|acp)\b/i.test(lines.get(entry.pid) ?? ""));
+    // Only a program whose command line names the conversation is known to run it. One Codex program
+    // that merely started before the conversation may be another conversation of the user's,
+    // started with a plain "codex" and switched since: guessing could end the wrong one.
     const named = own.filter((entry) => (lines.get(entry.pid) ?? "").includes(session.sessionId));
-    const started = session.startedAt ?? 0;
-    const before = own.filter((entry) => {
-      const at = access.startTime(entry.pid);
-      return typeof at === "bigint" && filetimeToMs(at) <= started + 5000;
-    });
-    const found = named.length === 1 ? named : own.length === 1 && before.length === 1 ? before : [];
-    if (found.length !== 1) throw new OutsideError("Could not tell which Codex program runs that conversation, so nothing was stopped. Stop it in its terminal.");
-    return found[0]!.pid;
+    if (named.length !== 1) throw new OutsideError("Could not tell which Codex program runs that conversation, so nothing was stopped. Stop it in its terminal.");
+    return named[0]!.pid;
   }
   throw new OutsideError("That agent cannot be stopped from here.");
 }

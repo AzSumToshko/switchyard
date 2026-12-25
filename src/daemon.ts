@@ -1,5 +1,5 @@
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { closeSync, existsSync, openSync, readFileSync, renameSync, rmSync, statSync, writeSync } from "node:fs";
+import { closeSync, copyFileSync, existsSync, openSync, readFileSync, rmSync, statSync, truncateSync, writeSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { CONFIG_PATH, DAEMON_INFO_PATH, DAEMON_LOG_PATH, HOME, RESERVED_IDS, configError, harnessOf, loadConfig, resolveLaunch, saveConfig, withCustomModels, type Config } from "./config";
@@ -25,6 +25,9 @@ import { applySuggestion, routingStats } from "./stats";
 import { corruptFiles, migrateState, writeJson } from "./store";
 import { Remote, push, tailscaleAddress, type PhoneEvent } from "./remote";
 import { Reports, SESSION_REPORT, reportLine, type Report } from "./report";
+import { redact } from "./reportkit";
+import { narrowOptions } from "./freedom";
+import { RateLimit } from "./ratelimit";
 import { toolboxCamera } from "./reportshots";
 import { TurnWatch, turnOrigin, turnTask } from "./turnlog";
 import { pruneScreens, shotPath } from "./shots";
@@ -75,12 +78,22 @@ const MAX_EDITOR_BODY_BYTES = 2 * MAX_TEXT_BYTES + 1024 * 1024;
 const FINISHED_STATES = new Set(["done", "failed", "cancelled", "interrupted"]);
 export const VERSION = "0.19.0";
 
-/** Keeps one previous log and starts a fresh one, so the log cannot grow without bound. */
-function rotateLog(): void {
+/**
+ * Keeps one previous log and starts the current one afresh, so the log cannot grow without bound.
+ * The daemon writes to it through the handles it was started with (the app or the command line
+ * opened the file), and such a handle follows a renamed file: so the log is copied aside and
+ * emptied where it is, which the handles, appending, go on writing to. Looked at while the daemon
+ * runs, not only when it starts: a fault repeated all day could otherwise fill the disk.
+ */
+export function rotateLog(path = DAEMON_LOG_PATH, max = MAX_LOG_BYTES): boolean {
   try {
-    if (existsSync(DAEMON_LOG_PATH) && statSync(DAEMON_LOG_PATH).size > MAX_LOG_BYTES) renameSync(DAEMON_LOG_PATH, `${DAEMON_LOG_PATH}.1`);
+    if (!existsSync(path) || statSync(path).size <= max) return false;
+    copyFileSync(path, `${path}.1`);
+    truncateSync(path, 0);
+    return true;
   } catch {
-    // another process holds the log; try again on the next start
+    // another process holds the log; try again on the next look
+    return false;
   }
 }
 
@@ -132,55 +145,91 @@ async function isDaemon(pid: number): Promise<boolean> {
  */
 export async function acquireLock(path = LOCK_PATH, patienceMs = 24_000): Promise<boolean> {
   for (let attempt = 0; attempt < 3; attempt++) {
+    if (createLock(path)) return true;
+    let holder: { pid?: number; at?: number } = {};
+    let seen: string | undefined;
     try {
-      const handle = openSync(path, "wx");
-      writeSync(handle, JSON.stringify({ pid: process.pid, at: Date.now() }));
-      closeSync(handle);
-      return true;
-    } catch {
-      let holder: { pid?: number; at?: number } = {};
-      let seen: string | undefined;
-      try {
-        seen = readFileSync(path, "utf8");
-        holder = JSON.parse(seen);
-      } catch {
-        // A lock another daemon has just created is empty until it writes its number: not stale.
-        try {
-          if (seen === "" && Date.now() - statSync(path).mtimeMs < 5000) return false;
-        } catch {
-          // just removed: try again
-        }
+      seen = readFileSync(path, "utf8");
+      holder = JSON.parse(seen);
+    } catch (err) {
+      if (seen === undefined) {
+        // Gone since it could not be created: try again. Unreadable for a moment (another daemon is
+        // writing it): nothing was seen, so nothing may be judged stale or removed; look again shortly.
+        if ((err as NodeJS.ErrnoException).code !== "ENOENT") await Bun.sleep(500);
+        continue;
       }
-      const pid = Number(holder.pid);
-      if (pid && pid !== process.pid && processAlive(pid)) {
+      // A lock another daemon has just created is empty until it writes its number: not stale.
+      try {
+        if (seen === "" && Date.now() - statSync(path).mtimeMs < 5000) return false;
+      } catch {
+        continue; // just removed: try again
+      }
+    }
+    const pid = Number(holder.pid);
+    if (pid && pid !== process.pid && processAlive(pid)) {
+      if (await answering(pid)) return false;
+      if (Date.now() - Number(holder.at ?? 0) < STARTING_MS) return false; // probably still starting
+      for (let waited = 0; waited < patienceMs; waited += 4000) {
+        await Bun.sleep(Math.min(4000, patienceMs - waited));
         if (await answering(pid)) return false;
-        if (Date.now() - Number(holder.at ?? 0) < STARTING_MS) return false; // probably still starting
-        for (let waited = 0; waited < patienceMs; waited += 4000) {
-          await Bun.sleep(Math.min(4000, patienceMs - waited));
-          if (await answering(pid)) return false;
-          if (!processAlive(pid)) break;
-        }
-        // Still there and still silent: it is hung. It is stopped before its place is taken, so
-        // that it cannot go on holding ports and running schedules beside the new one. A process
-        // that merely has the same number as a daemon long gone is left alone.
-        if (processAlive(pid) && (await isDaemon(pid))) {
-          console.error(`[${new Date().toISOString()}] the daemon with pid ${pid} does not answer; stopping it and taking over`);
-          Bun.spawnSync(["taskkill", "/PID", String(pid), "/T", "/F"], { windowsHide: true });
-          await Bun.sleep(500);
-        }
+        if (!processAlive(pid)) break;
       }
-      // Removed only if it still says what was judged stale: several daemons started together all
-      // judge the same dead lock, and the slower ones used to remove the one the first had just
-      // taken, so that each believed it was the only one (25 ran side by side).
-      try {
-        if (seen !== undefined && readFileSync(path, "utf8") !== seen) return false;
-        rmSync(path, { force: true });
-      } catch {
-        // already gone: try again
+      // Still there and still silent: it is hung. It is stopped before its place is taken, so
+      // that it cannot go on holding ports and running schedules beside the new one. A process
+      // that merely has the same number as a daemon long gone is left alone.
+      if (processAlive(pid) && (await isDaemon(pid))) {
+        console.error(`[${new Date().toISOString()}] the daemon with pid ${pid} does not answer; stopping it and taking over`);
+        Bun.spawnSync(["taskkill", "/PID", String(pid), "/T", "/F"], { windowsHide: true });
+        await Bun.sleep(500);
       }
+    }
+    // Removed only if it still says what was judged stale: several daemons started together all
+    // judge the same dead lock, and the slower ones used to remove the one the first had just
+    // taken, so that each believed it was the only one (25 ran side by side).
+    try {
+      if (readFileSync(path, "utf8") !== seen) return false;
+      rmSync(path, { force: true });
+    } catch {
+      // already gone: try again
     }
   }
   return false;
+}
+
+/** Creates the lock with this daemon's number, only if there is none: the one step two daemons cannot both win. */
+function createLock(path: string, pid = process.pid): boolean {
+  try {
+    const handle = openSync(path, "wx");
+    try {
+      writeSync(handle, JSON.stringify({ pid, at: Date.now() }));
+    } finally {
+      closeSync(handle);
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Who holds the lock now, as the running daemon looks every few seconds. A lock that is gone
+ * (deleted by hand) is taken again, but created as at the start, so a daemon that made one
+ * meanwhile keeps it. One that cannot be read just now says nothing, and nothing is written over it.
+ */
+export function lockHolder(path = LOCK_PATH, pid = process.pid): number | undefined {
+  let text: string;
+  try {
+    text = readFileSync(path, "utf8");
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "ENOENT") return undefined;
+    return createLock(path, pid) ? pid : undefined;
+  }
+  try {
+    const holder = Number(JSON.parse(text).pid);
+    return Number.isInteger(holder) && holder > 0 ? holder : undefined;
+  } catch {
+    return undefined; // being written
+  }
 }
 
 function releaseLock(): void {
@@ -194,14 +243,27 @@ function releaseLock(): void {
 /**
  * A fault as daemon.log keeps it: with the stack where it was thrown, so it can be traced later.
  * A rejection with something other than an Error has no stack; its value is written as it is.
+ * What it says goes through logSafe: an error can quote a request, a header or a command line.
  */
 export function faultText(fault: unknown): string {
-  if (fault instanceof Error) return fault.stack && fault.stack.includes(fault.message) ? fault.stack : `${fault.name}: ${fault.message}\n${fault.stack ?? "(no stack)"}`;
+  if (fault instanceof Error) return logSafe(fault.stack && fault.stack.includes(fault.message) ? fault.stack : `${fault.name}: ${fault.message}\n${fault.stack ?? "(no stack)"}`);
   try {
-    return `${typeof fault === "string" ? fault : JSON.stringify(fault)} (not an Error, so no stack)`;
+    return logSafe(`${typeof fault === "string" ? fault : JSON.stringify(fault)} (not an Error, so no stack)`);
   } catch {
-    return `${String(fault)} (not an Error, so no stack)`;
+    return logSafe(`${String(fault)} (not an Error, so no stack)`);
   }
+}
+
+const MAX_FAULT_CHARS = 8000;
+
+/**
+ * Text as daemon.log may keep it: secrets hidden (src/reportkit.ts), since the log is read by
+ * whoever is asked to help, and cut short, so that one huge or endlessly repeated fault cannot
+ * flood it.
+ */
+export function logSafe(text: string, max = MAX_FAULT_CHARS): string {
+  const hidden = redact(text);
+  return hidden.length > max ? `${hidden.slice(0, max)}... (${hidden.length - max} more characters left out)` : hidden;
 }
 
 /** Runs the hub and serves it on localhost. Runs until shut down. */
@@ -406,6 +468,17 @@ function serve(): void {
     watch.watched.delete(id);
     return { dismissed: true, id };
   };
+  /**
+   * Refuses to continue a session that is working right now: a second agent would write into the
+   * same conversation at the same moment. A task's own session is continued with a message instead.
+   */
+  const refuseBusySession = (sessionId: string) => {
+    const task = hub.list().find((one) => one.sessionId === sessionId && !FINISHED_STATES.has(one.status));
+    if (task) throw new RoutingError(`That session belongs to task ${task.id}, which is still ${task.status}. Send it a message instead.`);
+    if (live.peek().some((agent) => agent.sessionId === sessionId && (agent.state === "working" || agent.state === "stalled"))) {
+      throw new RoutingError("That session is working right now. Wait until it stops, or ask it from where it runs.");
+    }
+  };
   /** Continues, as a Switchyard task, a session that was started elsewhere and then stopped by a usage limit. */
   const resumeOutside = (liveId: string) => {
     const all = liveView(live.peek());
@@ -413,6 +486,7 @@ function serve(): void {
     // A sub-agent is continued by continuing the session that owns it.
     const session = found?.kind === "subagent" ? all.find((agent) => agent.id === found.parentId) : found;
     if (!session || session.taskId) throw new RoutingError("That session is no longer live, or it already belongs to a task.");
+    refuseBusySession(session.sessionId);
     return hub.create({
       prompt: "Continue where you left off. You were stopped by a usage limit, which has now reset; pick the work up from its current state and finish it.",
       title: `Continue: ${session.title}`.slice(0, 90), agent: session.provider, cwd: session.cwd, manager: "you", resumeSession: session.sessionId,
@@ -483,7 +557,7 @@ function serve(): void {
     live: () => liveView(live.peek()),
     usage: () => usage.all(),
     alerts: () => alerts.recent(),
-    digest: async (date) => buildDigest({ sessions: insights.sessions(), tasks: hub.history(), live: liveView(await live.agents()) }, date),
+    digest: async (date) => buildDigest({ sessions: insights.sessions(), tasks: await hub.historyFresh(), live: liveView(await live.agents()) }, date),
     // ---- stopping and dismissing agents Switchyard did not start ----
     stopOutside: stopLive,
     stopWait: stopLiveWait,
@@ -638,9 +712,25 @@ function serve(): void {
     const cwd = String(body.cwd ?? "").trim();
     const given = String(body.as ?? "").trim();
     const named = given.match(/^(claude|codex|cursor):([^/\s]+)(?:\/(.+))?$/);
+    const said = /^(claude|codex|cursor)$/.test(String(body.tool)) ? String(body.tool) : undefined;
+    // The session the caller's own program names: Claude Code tells its MCP servers, Codex sends it with each call.
+    const session = typeof body.session === "string" && body.session.trim() ? body.session.trim() : undefined;
+    const own = session ? coord.identify(said ?? "agent", session) : undefined;
+    // "as" is what the model says it is, and a model can be told to say anything. Where the program
+    // names the session, "as" may only name that same session (or a sub-agent of it): otherwise one
+    // agent could release another's claims or read its messages.
+    const asked = named ? coord.identify(named[1]!, named[2], named[3]) : given ? coord.resolveId(given) : undefined;
+    if (asked && own && !(named ? named[2] === session || asked === own : asked === own)) {
+      throw new CoordError('You can act only as yourself. Leave out "as": Switchyard knows which session you are.');
+    }
+    // Where nothing names the session, "as" is taken on its word, except where that word is plainly
+    // someone else's: a Switchyard task (which works through its own tools, as itself) or an agent of another program.
+    if (asked && !own && (asked.startsWith("task:") || (said && named && named[1] !== said))) {
+      throw new CoordError('You can act only as yourself. Leave out "as", or give the id Switchyard told you in a hook message.');
+    }
     // "as" names the tool too ("claude:<session>"); otherwise the MCP server says which tool started it.
-    const tool = named ? named[1]! : /^(claude|codex|cursor)$/.test(String(body.tool)) ? String(body.tool) : "agent";
-    let id = named ? coord.identify(named[1]!, named[2], named[3]) : given ? coord.resolveId(given) : coord.identify(tool, typeof body.session === "string" ? body.session : undefined);
+    const tool = named ? named[1]! : said ?? "agent";
+    let id = asked ?? own;
     if (!id && cwd) {
       const key = projectKey(projectRoot(cwd));
       const guess = liveView(live.peek()).filter((agent) => agent.provider === tool && agent.kind === "session" && projectKey(projectRoot(agent.project || agent.cwd)) === key).sort((a, b) => b.lastAt - a.lastAt)[0];
@@ -941,6 +1031,12 @@ function serve(): void {
 
   const json = (body: unknown, status = 200) => Response.json(body, { status });
   /**
+   * A question to one of the user's own models is open to every holder of the token and to workers
+   * (the ask tool), and each one occupies the user's model server. So each caller gets its share: a
+   * worker on its own, everything else that holds the token together. The app is not counted.
+   */
+  const asking = new RateLimit(40, 10 * 60_000, 3);
+  /**
    * Who is calling: "full" with the daemon's own token (the apps, the command line, Zed's MCP
    * server), the task id for a worker's MCP server with its scoped token, or nobody.
    */
@@ -1075,7 +1171,8 @@ function serve(): void {
         // Workers run with broad permissions; a browser page must not be able to start one.
         // A page cannot read the token, and a cross-site request cannot set the header without a preflight we never grant.
         const who = caller(req);
-        let fromApp: () => boolean = () => false; // set below to the app check, which runs only when asked
+        let fromApp: () => Promise<boolean> = async () => false; // set below to the app check, which runs only when asked
+        let proven = false;
         if (!who) return json({ error: "unauthorized" }, 401);
         // ---- extras: a schedule started by a web request (src/toolbox/extras/triggers.ts) ----
         // Like every route, it needs the daemon's token (CLAUDE.md: no route works without it); the
@@ -1112,27 +1209,36 @@ function serve(): void {
           const taskMatch = path.match(/^\/tasks\/([^/]+)(?:\/([\w-]+))?$/);
           if (who === "full") {
             // The token is in a file an agent can read. What keeps agents in check is done only for
-            // the desktop app (see peer.ts), whoever holds the token.
-            const raises = path === "/tasks" && post && (body.permissions !== undefined || body.options?.mode !== undefined);
+            // the desktop app (see peer.ts), whoever holds the token. A new task's freedom is one of
+            // those things: approving by itself, any option of the agent's that is not plainly
+            // harmless (src/freedom.ts), and continuing a session that was started somewhere else.
+            const starts = path === "/tasks" && post;
+            const narrowed = starts ? narrowOptions(body.options) : undefined;
+            const raises = starts && ((body.permissions !== undefined && body.permissions !== "ask") || Boolean(narrowed?.dropped.length) || body.resumeSession !== undefined);
             // The app proves it is the app once (/owner/session) and shows the proof from then on.
             // A proof that is not this daemon's is an old one: 401 makes the app connect anew.
             const proof = req.headers.get("x-switchyard-owner");
-            const proven = proof !== null && proof.length === ownerSecret.length && timingSafeEqual(Buffer.from(proof), ownerSecret);
+            proven = proof !== null && proof.length === ownerSecret.length && timingSafeEqual(Buffer.from(proof), ownerSecret);
             if (proof !== null && !proven) return json({ error: "unauthorized" }, 401);
-            const own = () => proven || fromOwnProgram(listener.requestIP(req)?.port, listener.port ?? 0);
+            // Asked at most once a request, and only when it matters: without the proof it means
+            // looking up which program holds the other end of the connection.
+            let looked: Promise<boolean> | undefined;
+            const own = (): Promise<boolean> => (proven ? Promise.resolve(true) : (looked ??= fromOwnProgram(listener.requestIP(req)?.port, listener.port ?? 0)));
             fromApp = own;
-            if (path === "/owner/session" && post) return own() ? json({ owner: ownerSecret.toString() }) : json({ error: "Only the Switchyard app may do this." }, 403);
+            if (path === "/owner/session" && post) return (await own()) ? json({ owner: ownerSecret.toString() }) : json({ error: "Only the Switchyard app may do this." }, 403);
             // The kill switch: anyone holding the token may press it (the command line, Jarvis); only
             // the app may let the agents go on again.
             const releases = path === "/tools/freeze" && post && body.frozen === false;
-            if ((ownerOnly(req.method, path) || raises || releases) && !own()) {
+            if ((ownerOnly(req.method, path) || raises || releases) && !(await own())) {
               if (!raises) {
                 console.error(`[${stamp()}] refused ${req.method} ${path}: not from one of Switchyard's own programs`);
                 return json({ error: "Only the Switchyard app may do this. Do it there, or on your phone." }, 403);
               }
+              // Speaking into a conversation the user started elsewhere is the app's to do (as /live/continue is).
+              if (body.resumeSession !== undefined) return json({ error: "Continuing a session that was started elsewhere is done in the Switchyard app." }, 403);
               // Anyone else may start a task, but not choose how much it may do unasked.
               delete body.permissions;
-              if (body.options) delete body.options.mode;
+              if (body.options !== undefined) body.options = narrowed!.kept;
             }
           } else {
             if (!scopedAllows(who.scope, req.method, path, body)) return json({ error: "A worker's token does not allow this." }, 403);
@@ -1157,7 +1263,7 @@ function serve(): void {
           // from, which is their user's own doing, and a worker's token reaches only its own tasks.
           if (post && who === "full") {
             const refused = agentFolders(path, body).map((folder) => ide.agentRefusal(folder)).find(Boolean);
-            if (refused && fromApp()) return json({ error: refused }, NOT_TRUSTED);
+            if (refused && (await fromApp())) return json({ error: refused }, NOT_TRUSTED);
           }
           // ---- end of the editor ----
           if (path === "/agents") return json(hub.agents());
@@ -1245,7 +1351,7 @@ function serve(): void {
             const session = insights.sessions().find((s) => s.id === decodeURIComponent(path.slice(10)));
             return session ? json(session) : json({ error: "That session is no longer in the history." }, 404);
           }
-          if (path === "/stats" && !post) return json(routingStats(hub.history(), hub.getConfig()));
+          if (path === "/stats" && !post) return json(routingStats(await hub.historyFresh(), hub.getConfig()));
           if (path === "/stats/apply" && post) {
             config = saveConfig(applySuggestion(hub.getConfig(), String(body.kind ?? ""), String(body.to ?? "")));
             hub.setConfig(config);
@@ -1302,7 +1408,7 @@ function serve(): void {
             await leftovers.stopServer(Number(body.pid));
             return json(leftovers.peek(Infinity));
           }
-          if (path === "/digest" && !post) return json(await buildDigest({ sessions: insights.sessions(), tasks: hub.history(), live: liveView(await live.agents()) }, url.searchParams.get("date") ?? undefined));
+          if (path === "/digest" && !post) return json(await buildDigest({ sessions: insights.sessions(), tasks: await hub.historyFresh(), live: liveView(await live.agents()) }, url.searchParams.get("date") ?? undefined));
           if (path === "/setup" && !post) return json({ done: setupDone() });
           if (path === "/setup/done" && post) {
             markSetupDone();
@@ -1407,7 +1513,14 @@ function serve(): void {
           if (path === "/custom-models" && !post) return json({ models: describeCustom(hub.getConfig(), customHealth) });
           if (path.startsWith("/custom-models/") && post) {
             server.timeout(req, 0); // a test or a question waits for the model, which may still be loading
-            return json(await customRoute(path, body));
+            if (path !== "/custom-models/ask" || proven) return json(await customRoute(path, body));
+            const done = asking.take(who === "full" ? "token" : `task:${who.scope}`);
+            if (!done) return json({ error: "Too many questions to your own models in a short time. Wait a few minutes, then ask again." }, 429);
+            try {
+              return json(await customRoute(path, body));
+            } finally {
+              done();
+            }
           }
           // ---- end custom models ----
           // ---- toolbox (src/toolbox) ----
@@ -1422,7 +1535,7 @@ function serve(): void {
               return frame ? json({ dataUrl: `data:${frame.mime};base64,${frame.data}`, url: frame.url, title: frame.title, width: frame.width, height: frame.height, page: frame.page, user: frame.user }) : json({ error: "That browser is no longer open." }, 404);
             }
             // The live view, the user's clicks in it, and pairing the user's own browser (browser-routes.ts).
-            const browserAnswer = await browserRoute(toolbox, { path, method: req.method, body, query: url.searchParams, port: Number(server.port), owner: fromApp() });
+            const browserAnswer = await browserRoute(toolbox, { path, method: req.method, body, query: url.searchParams, port: Number(server.port), owner: fromApp });
             if (browserAnswer) return browserAnswer;
             if (path === "/tools/browser/stop" && post) return json({ stopped: await toolbox.browser.close(String(body.key ?? ""), true) });
             if (path === "/tools/serve/stop" && post) return json({ stopped: await toolbox.serve.stopById(String(body.id ?? "")) });
@@ -1497,7 +1610,10 @@ function serve(): void {
           // ---- end coordination ----
           if (path === "/stop-all" && post) return json({ cancelled: await hub.cancelAll() });
           if (path === "/tasks" && !post) return json(hub.list());
-          if (path === "/tasks" && post) return json(hub.create(body));
+          if (path === "/tasks" && post) {
+            if (body.resumeSession !== undefined) refuseBusySession(String(body.resumeSession));
+            return json(hub.create(body));
+          }
           if (path === "/clear" && post) return json(hub.clearFinished());
           if (path === "/shutdown" && post) {
             setTimeout(stop, 50);
@@ -1527,6 +1643,13 @@ function serve(): void {
           // ---- end of task reports ----
           if (taskMatch) {
             const [, id, action] = taskMatch as unknown as [string, string, string | undefined];
+            /**
+             * Who a message into a task is from: the user, in the app, or something else that holds a
+             * token (the command line, an agent's tools, a worker writing to a task it delegated). The
+             * agent is told which, and a task that something else continues does so without what only
+             * the app may give it (Hub.restrain), as a rerun does.
+             */
+            const sender = async (): Promise<"program" | undefined> => (who !== "full" || !(await fromApp()) ? "program" : undefined);
             if (!action) {
               const task = hub.get(id);
               return task ? json(task) : json({ error: `No task with id "${id}".` }, 404);
@@ -1537,17 +1660,20 @@ function serve(): void {
               return json(await hub.wait(id, ms));
             }
             if (action === "diff" && !post) return json({ diff: await hub.diff(id) });
-            if (post && action === "message") return json(hub.send(id, String(body.message ?? "")));
+            if (post && action === "message") return json(hub.send(id, String(body.message ?? ""), await sender()));
             if (post && action === "cancel") return json(await hub.cancel(id));
             // The answer names the question it was given for, so a stale click cannot answer the next one.
             if (post && action === "permission") return json(hub.resolvePermission(id, body.optionId ?? null, typeof body.askId === "string" ? body.askId : undefined));
             if (post && action === "pause") return json(hub.pause(id));
-            if (post && action === "unpause") return json(hub.unpause(id, typeof body.message === "string" ? body.message : undefined));
+            if (post && action === "unpause") {
+              const message = typeof body.message === "string" && body.message.trim() ? body.message : undefined;
+              return json(hub.unpause(id, message, message ? await sender() : undefined));
+            }
             if (post && action === "kill") return json(hub.kill(id));
-            if (post && action === "interrupt") return json(hub.interrupt(id, String(body.message ?? "")));
+            if (post && action === "interrupt") return json(hub.interrupt(id, String(body.message ?? ""), await sender()));
             if (post && action === "permissions") return json(hub.setPermissions(id, body.mode));
             // Only the app's rerun keeps the freedom the first run was given (see the start of a task above).
-            if (post && action === "rerun") return json(hub.rerun(id, { agent: typeof body.agent === "string" ? body.agent : undefined, prompt: typeof body.prompt === "string" ? body.prompt : undefined, ask: !fromApp() }));
+            if (post && action === "rerun") return json(hub.rerun(id, { agent: typeof body.agent === "string" ? body.agent : undefined, prompt: typeof body.prompt === "string" ? body.prompt : undefined, ask: !(await fromApp()) }));
             if (post && action === "attach") return json(hub.attachImage(id, String(body.path ?? ""), String(body.caption ?? "")));
             if (post && action === "capture") {
               server.timeout(req, 0);
@@ -1558,7 +1684,7 @@ function serve(): void {
               if (!found) return json({ error: "No such picture." }, 404);
               return json({ dataUrl: `data:${found.type};base64,${Buffer.from(await Bun.file(found.path).arrayBuffer()).toString("base64")}` });
             }
-            if (post && action === "resume") return json(hub.resume(id));
+            if (post && action === "resume") return json(hub.resume(id, false, await sender()));
             if (post && action === "apply") return json(await hub.apply(id));
             if (post && action === "discard") return json(await hub.discard(id));
             if (post && action === "start") return json(hub.startNow(id));
@@ -1581,7 +1707,7 @@ function serve(): void {
           if (err instanceof IdeError || err instanceof VoiceError || err instanceof DockerError) return json({ error: err.message }, err.status);
           // Requests the caller got wrong are answered with the reason; anything else is a fault and is logged.
           if (err instanceof RoutingError || err instanceof SettingError || err instanceof PlanError || /^\/tasks\/[^/]+\/report/.test(path) || err instanceof ZedError || err instanceof LeftoverError || err instanceof PowerError || err instanceof OutsideError || err instanceof ToolchainError || err instanceof CoordError || err instanceof PolicyError || err instanceof McpHubError || err instanceof HookSetupError || err instanceof CustomModelError || err instanceof MemoryError || err instanceof PromptError || path === "/config" || path.startsWith("/schedules") || path.startsWith("/remote") || path.startsWith("/stats")) return json({ error: (err as Error).message }, 400);
-          console.error(`[${stamp()}] ${req.method} ${path} failed:`, err);
+          console.error(`[${stamp()}] ${req.method} ${path} failed: ${faultText(err)}`);
           return json({ error: (err as Error).message }, 500);
         }
       },
@@ -1643,20 +1769,9 @@ function serve(): void {
   // over from (it did not answer in time, or an update replaced it) and ends itself, so there
   // are never two of them holding ports and running schedules.
   setInterval(() => {
-    let holder: number | undefined;
-    try {
-      holder = Number(JSON.parse(readFileSync(LOCK_PATH, "utf8")).pid);
-    } catch {
-      holder = undefined;
-    }
-    if (holder === undefined) {
-      // The lock is gone (deleted by hand, or a failed write): claim it again.
-      try {
-        writeJson(LOCK_PATH, { pid: process.pid, at: Date.now() });
-      } catch {
-        // try again on the next look
-      }
-    } else if (holder !== process.pid) {
+    // The lock is gone (deleted by hand): lockHolder takes it again, unless another daemon has.
+    const holder = lockHolder();
+    if (holder !== undefined && holder !== process.pid) {
       console.error(`[${stamp()}] daemon ${holder} holds the lock now; this one (pid ${process.pid}) stops`);
       stop();
     }
@@ -1682,6 +1797,7 @@ function serve(): void {
     // went away or changed this computer's address: serve on the address it has now.
     if (hub.getConfig().remote.enabled && remote.needsRestart()) remote.apply(hub.getConfig());
     pruneScreens();
+    if (rotateLog()) console.error(`[${stamp()}] the log grew past ${MAX_LOG_BYTES / 1024 / 1024} MB; the earlier part is in daemon.log.1`);
   }, 10_000);
   process.on("SIGINT", stop);
   process.on("SIGTERM", stop);

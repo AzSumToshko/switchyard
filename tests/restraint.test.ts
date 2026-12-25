@@ -1,0 +1,220 @@
+// What a caller other than the app may do to a task (src/freedom.ts, Hub.restrain), and the ends of
+// tasks that used to go wrong: a pause while the work is being recorded, a turn stopped for its time
+// limit, a task that goes on by itself after its usage limit. Driven on a Hub with the fake agent.
+import "./home";
+import { afterAll, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { TASK_DIR, ensureHome, type AgentConfig, type Config } from "../src/config";
+import { HARMLESS_OPTIONS, mayChoose, narrowOptions } from "../src/freedom";
+import { Hub, type HubEvent } from "../src/hub";
+import { RateLimit } from "../src/ratelimit";
+import type { Task } from "../src/types";
+
+setDefaultTimeout(120_000);
+const FAKE = [process.execPath, join(import.meta.dir, "fake-agent.ts")];
+const STATE = mkdtempSync(join(tmpdir(), "switchyard-restraint-"));
+process.env.FAKE_AGENT_STATE = STATE;
+
+const agent = (over: Partial<AgentConfig>): AgentConfig => ({ enabled: true, label: "", description: "", kinds: [], never: [], options: {}, permissions: "ask", command: FAKE, ...over });
+const config: Config = {
+  port: 47993, default_agent: "alpha", max_depth: 2, max_concurrent: 4, idle_minutes: 1, usage_refresh_seconds: 30, read_usage: false, turn_timeout_minutes: 0, stuck_minutes: 0,
+  wait_for_reset: true, notify_outside: true, auto_update: true, auto_resume: true, utility_agent: "alpha", notify_url: "", notify_token: "",
+  budget: { enabled: false, protect: "alpha", keep_kinds: [], effort: "" },
+  remote: { enabled: false, port: 47992, screen: false, roots: [], device_days: 30 },
+  agents: { alpha: agent({ label: "Alpha" }) },
+};
+
+ensureHome();
+const hub = new Hub(config, { command: "bun", args: [] });
+const events: HubEvent[] = [];
+hub.onEvent = (event) => void events.push(event);
+afterAll(() => hub.shutdown());
+
+async function until<T>(what: string, probe: () => T | undefined | false, ms = 30_000): Promise<T> {
+  const end = Date.now() + ms;
+  for (;;) {
+    const value = probe();
+    if (value) return value;
+    if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
+    await Bun.sleep(2);
+  }
+}
+const ended = (task: Task) => until(`task ${task.title} to end (now ${task.status})`, () => ["done", "failed", "cancelled", "interrupted"].includes(task.status) && task, 60_000);
+const folder = () => mkdtempSync(join(tmpdir(), "switchyard-restraint-work-"));
+const runtime = (id: string) => (hub as any).runtime.get(id) as { finishing?: boolean; pauseRequested?: boolean; redirect?: string; timedOut?: boolean };
+const infos = (task: Task, text: string) => task.log.filter((entry) => entry.type === "info" && entry.text.includes(text)).length;
+
+describe("the options a caller other than the app may choose", () => {
+  test("the model and how hard it thinks, and a mode that still asks; nothing else", () => {
+    for (const key of HARMLESS_OPTIONS) expect(mayChoose(key, "anything")).toBe(true);
+    expect(mayChoose("mode", "plan")).toBe(true);
+    expect(mayChoose("mode", "default")).toBe(true);
+    expect(mayChoose("mode", "bypassPermissions")).toBe(false);
+    expect(mayChoose("mode", "acceptEdits")).toBe(false);
+    // Another agent's options that decide what it may do unasked, under names of their own.
+    expect(mayChoose("sandbox", "danger-full-access")).toBe(false);
+    expect(mayChoose("approval_policy", "never")).toBe(false);
+    expect(mayChoose("model", { nested: true })).toBe(false);
+    expect(narrowOptions({ model: "m", effort: "high", mode: "bypassPermissions", sandbox: "off" })).toEqual({ kept: { model: "m", effort: "high" }, dropped: ["mode", "sandbox"] });
+    expect(narrowOptions(undefined)).toEqual({ kept: {}, dropped: [] });
+    expect(narrowOptions(["mode"])).toEqual({ kept: {}, dropped: [] });
+  });
+
+  test("a rerun not asked for in the app keeps only those", async () => {
+    const task = hub.create({ prompt: "FAKE say first", cwd: folder(), manager: "you", permissions: "allow", options: { model: "m1", mode: "bypassPermissions", sandbox: "off" } });
+    await ended(task);
+    const again = hub.rerun(task.id, { ask: true });
+    expect({ permissions: again.permissions, options: again.options }).toEqual({ permissions: "ask", options: { model: "m1" } });
+    await ended(again);
+  });
+});
+
+describe("a message that did not come from the app", () => {
+  test("is told to the agent as not the user's, and the task asks before it acts from then on", async () => {
+    const task = hub.create({ prompt: "FAKE say first", cwd: folder(), manager: "you", permissions: "allow", options: { model: "m1", mode: "bypassPermissions" } });
+    await ended(task);
+    expect(infos(task, 'option "mode"')).toBe(1);
+    hub.send(task.id, "FAKE echo-prompt", "program");
+    await ended(task);
+    expect(task.status).toBe("done");
+    expect(task.output).toContain("not written by the user in the app");
+    expect(task.output).toContain("FAKE echo-prompt");
+    expect({ permissions: task.permissions, options: task.options }).toEqual({ permissions: "ask", options: { model: "m1" } });
+    expect(task.log.some((entry) => entry.type === "user" && entry.from === "program" && entry.text === "FAKE echo-prompt")).toBe(true);
+    expect(infos(task, "Continued by a program or another agent")).toBe(1);
+    // The agent was started again without the mode: the model is set a second time, the mode never again.
+    expect(infos(task, 'option "model"')).toBe(2);
+    expect(infos(task, 'option "mode"')).toBe(1);
+  });
+
+  test("from the app it is the user's, and the task keeps what it was given", async () => {
+    const task = hub.create({ prompt: "FAKE say first", cwd: folder(), manager: "you", permissions: "allow" });
+    await ended(task);
+    hub.send(task.id, "FAKE echo-prompt");
+    await ended(task);
+    expect(task.output).not.toContain("not written by the user");
+    expect(task.permissions).toBe("allow");
+    expect(task.log.findLast((entry) => entry.type === "user")?.from).toBeUndefined();
+  });
+
+  test("a task with nothing to take back is continued as it is: what an agent delegated keeps working", async () => {
+    const task = hub.create({ prompt: "FAKE say first", cwd: folder(), manager: "claude", options: { effort: "high" } });
+    await ended(task);
+    hub.send(task.id, "FAKE say second", "program");
+    await ended(task);
+    expect({ status: task.status, output: task.output, permissions: task.permissions, options: task.options }).toEqual({ status: "done", output: "second", permissions: undefined, options: { effort: "high" } });
+    expect(infos(task, "Continued by a program")).toBe(0);
+  });
+
+  test("an interruption says who interrupted", async () => {
+    const task = hub.create({ prompt: "FAKE sleep 30000", cwd: folder(), manager: "you", permissions: "allow" });
+    await until("it to work", () => task.status === "running" && task.sessionId);
+    hub.interrupt(task.id, "FAKE echo-prompt", "program");
+    await until("the new turn to end", () => task.status === "done" && task.output.includes("FAKE echo-prompt") && task);
+    expect(task.output).toContain("You were interrupted with the message below");
+    expect(task.permissions).toBe("ask");
+    expect(infos(task, "Interrupted by a program or another agent")).toBe(1);
+  });
+
+  test("so does a paused task resumed with a message, and a task continued after its limit", async () => {
+    const task = hub.create({ prompt: "FAKE sleep 30000", cwd: folder(), manager: "you", permissions: "allow" });
+    await until("it to work", () => task.status === "running" && task.sessionId);
+    hub.pause(task.id);
+    await until("it to be parked", () => task.status === "paused" && !runtime(task.id).pauseRequested);
+    hub.unpause(task.id, "FAKE echo-prompt", "program");
+    await ended(task);
+    expect(task.output).toContain("not written by the user in the app");
+    expect(task.permissions).toBe("ask");
+    expect(infos(task, "Resumed by a program or another agent")).toBe(1);
+
+    const other = hub.create({ prompt: "FAKE say first", cwd: folder(), manager: "you", permissions: "allow" });
+    await ended(other);
+    hub.resume(other.id, false, "program");
+    expect(other.permissions).toBe("ask");
+    await ended(other);
+  });
+});
+
+describe("how tasks end", () => {
+  test("a pause while the work is being recorded is refused, and nothing of it stays behind", async () => {
+    const repo = folder();
+    const git = (...args: string[]) => Bun.spawnSync(["git", "-c", "user.name=T", "-c", "user.email=t@localhost", ...args], { cwd: repo });
+    git("init", "-q", "-b", "main");
+    writeFileSync(join(repo, "a.txt"), "one\n");
+    git("add", "-A");
+    git("commit", "-q", "-m", "init");
+    const task = hub.create({ prompt: "FAKE write a.txt two\nFAKE say done", cwd: repo, manager: "you", isolate: true, permissions: "allow" });
+    await until("the copy to be recorded", () => runtime(task.id)?.finishing);
+    expect(() => hub.pause(task.id)).toThrow("being recorded");
+    expect(() => hub.interrupt(task.id, "and this")).toThrow("being recorded");
+    // A pause that got in anyway (as one did before) is cleared when the task ends.
+    runtime(task.id).pauseRequested = true;
+    runtime(task.id).redirect = "stale";
+    await ended(task);
+    expect({ status: task.status, paused: task.paused, pauseRequested: runtime(task.id).pauseRequested, redirect: runtime(task.id).redirect }).toEqual({ status: "done", paused: undefined, pauseRequested: false, redirect: undefined });
+    // So the next turn is not parked the moment it begins.
+    hub.send(task.id, "FAKE say again");
+    await ended(task);
+    expect({ status: task.status, output: task.output }).toEqual({ status: "done", output: "again" });
+  });
+
+  test("a turn stopped for its time limit is told, like a failure", async () => {
+    const task = hub.create({ prompt: "FAKE sleep 30000", cwd: folder(), manager: "you", title: "Too long" });
+    await until("it to work", () => task.status === "running" && task.sessionId);
+    // What the watchdog does when the limit is up (Hub.runTurn).
+    task.error = "Stopped: the turn ran longer than 1 minutes (the limit set in Settings).";
+    runtime(task.id).timedOut = true;
+    await hub.cancel(task.id);
+    await ended(task);
+    expect(task.status).toBe("cancelled");
+    expect(events.filter((event) => event.task.id === task.id).map((event) => [event.type, event.text])).toEqual([["finished", task.error]]);
+    // A stop someone asked for is not news.
+    const asked = hub.create({ prompt: "FAKE sleep 30000", cwd: folder(), manager: "you" });
+    await until("it to work", () => asked.status === "running" && asked.sessionId);
+    await hub.cancel(asked.id);
+    await ended(asked);
+    expect(events.filter((event) => event.task.id === asked.id)).toEqual([]);
+  });
+
+  test("a task that goes on by itself after its usage limit says nothing until it really ends", async () => {
+    const task = hub.create({ prompt: "FAKE limit-once restraint-1\nFAKE say done", cwd: folder(), manager: "you" });
+    await until("it to wait for its limit", () => task.status === "scheduled" && task);
+    expect(task.limitHit).toBe(true);
+    expect(events.filter((event) => event.task.id === task.id)).toEqual([]);
+    await hub.cancel(task.id);
+  });
+
+  test("the history is read in the background, from the files that changed, without their logs", async () => {
+    const task = hub.create({ prompt: "FAKE say kept", cwd: folder(), manager: "you" });
+    await ended(task);
+    const old = { ...task, id: "tzzzzz0001", log: [{ t: 1, type: "text", text: "a long log" }], output: "long output" };
+    writeFileSync(join(TASK_DIR, `${old.id}.json`), JSON.stringify(old));
+    const all = await hub.historyFresh(0);
+    expect(all.find((one) => one.id === task.id)).toBe(task);
+    expect(all.find((one) => one.id === old.id)).toMatchObject({ id: old.id, log: [], output: "" });
+    // Answered at once from what was read, also for a task made since.
+    const later = hub.create({ prompt: "FAKE say later", cwd: folder(), manager: "you" });
+    expect(hub.history().some((one) => one.id === later.id)).toBe(true);
+    await ended(later);
+  });
+});
+
+describe("a share for each caller", () => {
+  test("at most so many in a while, and so many at once, each caller on its own", () => {
+    const clock = { now: 0 };
+    const limit = new RateLimit(3, 1000, 2, () => clock.now);
+    const a1 = limit.take("a")!;
+    const a2 = limit.take("a")!;
+    expect(limit.take("a")).toBeUndefined(); // two at once already
+    a1();
+    a1(); // a second call of the same "done" changes nothing
+    expect(limit.take("a")).toBeDefined();
+    a2();
+    expect(limit.take("a")).toBeUndefined(); // three in this second
+    expect(limit.take("b")).toBeDefined();
+    clock.now = 1500;
+    expect(limit.take("a")).toBeDefined();
+  });
+});

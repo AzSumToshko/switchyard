@@ -1,10 +1,10 @@
 // What agents leave behind in the user's projects: working copies and branches nobody uses
 // any more, and servers that are still running. Finding them is read-only; removing one is
 // done only for an item this module itself has just listed, never for a path a caller names.
-import { existsSync } from "node:fs";
+import { existsSync, lstatSync } from "node:fs";
 import { rm, stat } from "node:fs/promises";
-import { join } from "node:path";
-import { WORKTREE_DIR } from "./worktree";
+import { basename, dirname, join, sep } from "node:path";
+import { WORKTREE_DIR, fullPath } from "./worktree";
 
 export interface LeftoverCopy {
   /** Repository it belongs to. */
@@ -46,6 +46,27 @@ export interface Leftovers {
 }
 
 const key = (path: string) => path.replace(/\//g, "\\").replace(/\\+$/, "").toLowerCase();
+
+/**
+ * Who made a copy git lists, judged from where its folder really is: Switchyard's own copies sit
+ * directly in WORKTREE_DIR, Claude Code's in <repository>\.claude\worktrees\agent-<id>. Anything
+ * else is the user's. The paths come from git's records, which a program in the repository can
+ * write; so they are written out in full first ("..", short names and links resolved), and a
+ * folder that merely starts with the same letters, or a link, is not taken for one of them.
+ */
+export function copyOrigin(path: string, repo: string): "switchyard" | "claude" | undefined {
+  try {
+    if (existsSync(path) && lstatSync(path).isSymbolicLink()) return undefined;
+  } catch {
+    return undefined;
+  }
+  const full = fullPath(path);
+  if (!basename(full)) return undefined;
+  if (dirname(full) === fullPath(WORKTREE_DIR)) return "switchyard";
+  const home = fullPath(repo);
+  if (/^agent-[\w-]+$/i.test(basename(full)) && /[\\/]\.claude[\\/]worktrees$/i.test(dirname(full)) && full.startsWith(`${home}${sep}`)) return "claude";
+  return undefined;
+}
 
 async function run(argv: string[], cwd?: string): Promise<{ ok: boolean; out: string }> {
   try {
@@ -104,7 +125,7 @@ export async function copiesIn(repo: string, inUse: Set<string>, ownedBySwitchya
     const path = block.match(/^worktree (.+)$/m)?.[1]?.replace(/\//g, "\\");
     const branch = branchOf(block);
     if (!path) return undefined;
-    const origin = key(path).startsWith(key(WORKTREE_DIR)) ? "switchyard" : /[\\/]\.claude[\\/]worktrees[\\/]agent-/i.test(path) ? "claude" : undefined;
+    const origin = copyOrigin(path, repo);
     // Anything else is a working copy the user made themselves.
     if (!origin || inUse.has(key(path))) return undefined;
     // A copy Switchyard still has a task for is that task's unapplied work, handled in the task list.
@@ -236,6 +257,8 @@ export class LeftoverService {
     const listed = (await copiesIn(known.repo, new Set(this.inUse().map(key)), new Set(this.owned().map(key)))).find(same);
     if (!listed) throw new LeftoverError("That copy is in use again, or already removed.");
     if (listed.path) {
+      // Judged again just before anything is deleted, and nothing outside an agent's copy folder is.
+      if (copyOrigin(listed.path, listed.repo) !== listed.origin) throw new LeftoverError("That folder is not an agent's copy, so it was left alone.");
       await run(["git", "worktree", "remove", "--force", listed.path], listed.repo);
       if (existsSync(listed.path)) await rm(listed.path, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 }).catch(() => {});
       await run(["git", "worktree", "prune"], listed.repo);

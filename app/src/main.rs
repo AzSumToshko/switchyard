@@ -287,7 +287,9 @@ fn call_daemon(state: &AppState, method: &str, path: &str, body: Option<Value>, 
 /// - the tray popup reads the state, starts a task (with the agent's usual permissions), stops
 ///   one, and answers a task's permission request, which is its job and the one call that needs
 ///   the proof;
-/// - Catalina's window reads the voice status and mutes, stops, holds to talk and answers yes or no.
+/// - Catalina's window reads the voice status and mutes, stops, holds to talk and answers yes or no;
+///   the status holds what she heard and said, which the daemon gives the app alone, so it too
+///   carries the proof.
 /// The daemon also knows the app by its process (src/peer.ts), so the proof alone does not decide
 /// what reaches it: this list does.
 fn window_reach(window: &str, method: &str, path: &str) -> Option<bool> {
@@ -302,7 +304,7 @@ fn window_reach(window: &str, method: &str, path: &str) -> Option<bool> {
         ("popup" | "gauge", "GET") if path == "/state" => Some(false),
         ("popup", "POST") if path == "/tasks" || task_action("cancel") => Some(false),
         ("popup", "POST") if task_action("permission") => Some(true),
-        (jarvis_window::WINDOW, "GET") if path == "/voice" => Some(false),
+        (jarvis_window::WINDOW, "GET") if path == "/voice" => Some(true),
         (jarvis_window::WINDOW, "POST") if matches!(path, "/voice/mute" | "/voice/unmute" | "/voice/stop" | "/voice/confirm" | "/voice/ptt") => Some(true),
         _ => None,
     }
@@ -1346,7 +1348,7 @@ mod tests {
 
     #[test]
     fn catalinas_window_reaches_its_voice_controls_only() {
-        assert_eq!(window_reach(jarvis_window::WINDOW, "GET", "/voice"), Some(false));
+        assert_eq!(window_reach(jarvis_window::WINDOW, "GET", "/voice"), Some(true));
         for path in ["/voice/mute", "/voice/unmute", "/voice/stop", "/voice/confirm", "/voice/ptt"] {
             assert_eq!(window_reach(jarvis_window::WINDOW, "POST", path), Some(true), "{path}");
         }
