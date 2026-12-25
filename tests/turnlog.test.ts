@@ -3,7 +3,7 @@
 // and plain question-and-answer turns get no report, and the report made from such a turn.
 import "./home";
 import { afterAll, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { appendFileSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ensureHome, type AgentConfig, type Config } from "../src/config";
@@ -200,6 +200,46 @@ describe("the report of a turn", () => {
   ensureHome();
   const hub = new Hub(config, { command: "bun", args: [] });
   afterAll(() => hub.shutdown());
+
+  test("keeps no secret: not in its title, its tool calls, its notification line, its files or turn.json", async () => {
+    const root = mkdtempSync(join(tmpdir(), "turn-secret-"));
+    const env = join(root, ".env");
+    const config = join(root, "config.ts");
+    writeFileSync(env, "DB_PASS=hunter2hunter2\n");
+    writeFileSync(config, "export const settings = { password: \"letmein-now-42\", port: 80 };\n");
+    const log = join(root, "s9.jsonl");
+    const secret = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
+    writeFileSync(log, [
+      line({ type: "user", timestamp: at(0), cwd: root, message: { role: "user", content: `Use ${secret} to deploy and set the database password` } }),
+      line({ type: "assistant", timestamp: at(1), message: { content: [{ type: "tool_use", id: "w1", name: "Write", input: { file_path: env, content: "DB_PASS=hunter2hunter2\n" } }, { type: "tool_use", id: "w2", name: "Write", input: { file_path: config, content: "x" } }] } }),
+      line({ type: "user", timestamp: at(2), message: { content: [{ type: "tool_result", tool_use_id: "w1", content: "ok" }] }, toolUseResult: { type: "create", filePath: env } }),
+      line({ type: "user", timestamp: at(2), message: { content: [{ type: "tool_result", tool_use_id: "w2", content: "ok" }] }, toolUseResult: { type: "create", filePath: config } }),
+      line({ type: "assistant", timestamp: at(3), message: { content: [{ type: "tool_use", id: "b1", name: "Bash", input: { command: `curl -u admin:SuperSecret99 -H "Authorization: Bearer ${secret}" https://x.example.com` } }] } }),
+      line({ type: "user", timestamp: at(4), message: { content: [{ type: "tool_result", tool_use_id: "b1", content: "ok" }] } }),
+      line({ type: "assistant", timestamp: at(5), message: { content: [{ type: "text", text: "Set it up." }] } }),
+    ].join(""));
+    const turn = (await readClaudeTurn(log, { subagents: false }))!;
+    const titles = turn.activity.map((entry) => entry.title ?? "").join("\n");
+    expect(titles).not.toContain("SuperSecret99");
+    expect(titles).not.toContain(secret);
+    // The .env file is named, its text is not kept; the other file keeps its text without the password.
+    expect(turn.changes.find((c) => c.path === env)).toMatchObject({ oldText: "", newText: "", truncated: true, secret: true });
+    expect(turn.changes.find((c) => c.path === config)?.newText).not.toContain("letmein-now-42");
+    const live: LiveAgent = { id: "claude:s9", provider: "claude", kind: "session", sessionId: "s9", cwd: root, project: root, title: "", state: "waiting", lastAt: 1, source: "editor", log };
+    const task = turnTask(live, { ...turn, endedAt: Date.now(), startedAt: Date.now() - 30_000 });
+    expect(task.title).not.toContain(secret);
+    expect(task.prompt).not.toContain(secret);
+    const reports = new Reports(hub, { delayMs: 10, shots: false, summarize: async () => "HEADLINE: Set up the deploy\nKIND: deploy\nSUMMARY:\nDone." });
+    reports.fromTurn({ ...task, title: `Deploy with ${secret}`, error: `failed with ${secret}` }, turnOrigin(live), turn.activity);
+    await reports.drain();
+    const report = reports.get(task.id)!;
+    expect(report.title).not.toContain(secret);
+    for (const name of readdirSync(report.dir)) {
+      if (!/\.(?:json|jsonl|md|html)$/.test(name)) continue;
+      const text = readFileSync(join(report.dir, name), "utf8");
+      for (const leak of [secret, "SuperSecret99", "hunter2hunter2", "letmein-now-42"]) expect(text, `${name} holds ${leak}`).not.toContain(leak);
+    }
+  });
 
   test("is made like a task's, lists under its session, and can be made again", async () => {
     const asked: string[] = [];

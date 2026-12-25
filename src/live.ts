@@ -20,6 +20,7 @@ import { StringDecoder } from "node:string_decoder";
 import { basename, dirname, join } from "node:path";
 import { Database } from "bun:sqlite";
 import { codexRunning, sameProcess } from "./procs";
+import { redact } from "./reportkit";
 import { projectRoot } from "./roots";
 import { claudeWait, codexWait, sortWaits, type Wait } from "./waits";
 
@@ -285,7 +286,9 @@ const parse = (line: string): any => {
   }
 };
 
-const short = (text: unknown, max = 120) => String(text ?? "").replace(/\s+/g, " ").trim().slice(0, max);
+// What a session shows (its title, its prompt, a tool call in a few words) is shown in the app and
+// kept in reports, so secrets are taken out before the text is cut, while they are still whole.
+const short = (text: unknown, max = 120) => redact(String(text ?? "").slice(0, 4000)).replace(/\s+/g, " ").trim().slice(0, max);
 const fileName = (path: unknown) => (typeof path === "string" ? path.split(/[\\/]/).filter(Boolean).slice(-2).join("/") : "");
 
 /** A tool call in a few words: the tool and what it was pointed at. */
