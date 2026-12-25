@@ -1419,7 +1419,8 @@ function serve(): void {
       if (typeof body.key === "string" && body.key) body.key = `${scope}:${body.key}`;
       // What a task that asks before it acts delegates asks too.
       const own = hub.get(scope);
-      if (own && (own.permissions ?? hub.getConfig().agents[own.agent]?.permissions) !== "allow") body.permissions = "ask";
+      // So does one whose turn something other than the app asked for (Hub.restrain).
+      if (own && !hub.allowsUnasked(own)) body.permissions = "ask";
       return true;
     }
     const match = path.match(/^\/tasks\/([^/]+)(?:\/([\w-]+))?$/);
@@ -1996,12 +1997,13 @@ function serve(): void {
           if (taskMatch) {
             const [, id, action] = taskMatch as unknown as [string, string, string | undefined];
             /**
-             * Who a message into a task is from: the user, in the app, or something else that holds a
-             * token (the command line, an agent's tools, a worker writing to a task it delegated). The
-             * agent is told which, and a task that something else continues does so without what only
-             * the app may give it (Hub.restrain), as a rerun does.
+             * Who a message into a task is from: the user, in the app; a worker writing with its scoped
+             * token, which reaches only the tasks it delegated (scopedAllows), so it is their manager;
+             * or something else that holds the token (the command line, a program, an agent's tools).
+             * The agent is told which. A turn that anything but the app or its manager asks for goes
+             * without what only the app may give (Hub.restrain), as a rerun does.
              */
-            const sender = async (): Promise<"program" | undefined> => (who !== "full" || !(await fromApp()) ? "program" : undefined);
+            const sender = async (): Promise<{ from?: "program" | "manager"; by?: string }> => (who !== "full" ? { from: "manager", by: who.scope } : (await fromApp()) ? {} : { from: "program" });
             if (!action) {
               const task = hub.get(id);
               return task ? json(task) : json({ error: `No task with id "${id}".` }, 404);
@@ -2012,17 +2014,25 @@ function serve(): void {
               return json(await hub.wait(id, ms));
             }
             if (action === "diff" && !post) return json({ diff: await hub.diff(id) });
-            if (post && action === "message") return json(hub.send(id, String(body.message ?? ""), await sender()));
+            if (post && action === "message") {
+              const { from, by } = await sender();
+              return json(hub.send(id, String(body.message ?? ""), from, by));
+            }
             if (post && action === "cancel") return json(await hub.cancel(id));
             // The answer names the question it was given for, so a stale click cannot answer the next one.
             if (post && action === "permission") return json(hub.resolvePermission(id, body.optionId ?? null, typeof body.askId === "string" ? body.askId : undefined));
             if (post && action === "pause") return json(hub.pause(id));
             if (post && action === "unpause") {
               const message = typeof body.message === "string" && body.message.trim() ? body.message : undefined;
-              return json(hub.unpause(id, message, message ? await sender() : undefined));
+              // Also without a message: going on is a turn the caller asked for.
+              const { from, by } = await sender();
+              return json(hub.unpause(id, message, from, by));
             }
             if (post && action === "kill") return json(hub.kill(id));
-            if (post && action === "interrupt") return json(hub.interrupt(id, String(body.message ?? ""), await sender()));
+            if (post && action === "interrupt") {
+              const { from, by } = await sender();
+              return json(hub.interrupt(id, String(body.message ?? ""), from, by));
+            }
             if (post && action === "permissions") return json(hub.setPermissions(id, body.mode));
             // Only the app's rerun keeps the freedom the first run was given (see the start of a task above).
             if (post && action === "rerun") return json(hub.rerun(id, { agent: typeof body.agent === "string" ? body.agent : undefined, prompt: typeof body.prompt === "string" ? body.prompt : undefined, ask: !(await fromApp()) }));
@@ -2036,7 +2046,10 @@ function serve(): void {
               if (!found) return json({ error: "No such picture." }, 404);
               return json({ dataUrl: `data:${found.type};base64,${Buffer.from(await Bun.file(found.path).arrayBuffer()).toString("base64")}` });
             }
-            if (post && action === "resume") return json(hub.resume(id, false, await sender()));
+            if (post && action === "resume") {
+              const { from, by } = await sender();
+              return json(hub.resume(id, false, from, by));
+            }
             if (post && action === "apply") return json(await hub.apply(id));
             if (post && action === "discard") return json(await hub.discard(id));
             if (post && action === "start") return json(hub.startNow(id));

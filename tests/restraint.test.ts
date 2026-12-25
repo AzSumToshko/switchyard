@@ -43,7 +43,12 @@ async function until<T>(what: string, probe: () => T | undefined | false, ms = 3
 }
 const ended = (task: Task) => until(`task ${task.title} to end (now ${task.status})`, () => ["done", "failed", "cancelled", "interrupted"].includes(task.status) && task, 60_000);
 const folder = () => mkdtempSync(join(tmpdir(), "switchyard-restraint-work-"));
-const runtime = (id: string) => (hub as any).runtime.get(id) as { finishing?: boolean; pauseRequested?: boolean; redirect?: string; timedOut?: boolean };
+const runtime = (id: string) => (hub as any).runtime.get(id) as { finishing?: boolean; pauseRequested?: boolean; redirect?: string; timedOut?: boolean; narrow?: boolean };
+/** Answers the request a task is waiting on with "allow once". */
+const approve = (task: Task) => {
+  const asked = task.pendingPermission!;
+  hub.resolvePermission(task.id, asked.options.find((one) => one.kind === "allow_once")?.optionId ?? asked.options[0]!.optionId, asked.id);
+};
 const infos = (task: Task, text: string) => task.log.filter((entry) => entry.type === "info" && entry.text.includes(text)).length;
 
 describe("the options a caller other than the app may choose", () => {
@@ -72,21 +77,39 @@ describe("the options a caller other than the app may choose", () => {
 });
 
 describe("a message that did not come from the app", () => {
-  test("is told to the agent as not the user's, and the task asks before it acts from then on", async () => {
+  test("is told to the agent as not written in the app, and that turn asks before it acts; the next from the app has it all again", async () => {
     const task = hub.create({ prompt: "FAKE say first", cwd: folder(), manager: "you", permissions: "allow", options: { model: "m1", mode: "bypassPermissions" } });
     await ended(task);
     expect(infos(task, 'option "mode"')).toBe(1);
     hub.send(task.id, "FAKE echo-prompt", "program");
     await ended(task);
     expect(task.status).toBe("done");
-    expect(task.output).toContain("not written by the user in the app");
+    expect(task.output).toContain("not written in the app");
+    // The command line may be the user's own: the agent is not told it is not.
+    expect(task.output).not.toContain("not written by the user");
     expect(task.output).toContain("FAKE echo-prompt");
-    expect({ permissions: task.permissions, options: task.options }).toEqual({ permissions: "ask", options: { model: "m1" } });
+    // What the user gave the task stays its own; only that turn went without it.
+    expect({ permissions: task.permissions, options: task.options, restrainNext: task.restrainNext }).toEqual({ permissions: "allow", options: { model: "m1", mode: "bypassPermissions" }, restrainNext: undefined });
     expect(task.log.some((entry) => entry.type === "user" && entry.from === "program" && entry.text === "FAKE echo-prompt")).toBe(true);
-    expect(infos(task, "Continued by a program or another agent")).toBe(1);
-    // The agent was started again without the mode: the model is set a second time, the mode never again.
+    expect(infos(task, "Continued from outside the app")).toBe(1);
+    // The agent was started again without the mode: the model is set a second time, the mode not.
     expect(infos(task, 'option "model"')).toBe(2);
     expect(infos(task, 'option "mode"')).toBe(1);
+
+    // Another turn from outside the app asks before it acts.
+    hub.send(task.id, "FAKE ask risky one\nFAKE say asked", "program");
+    await until("it to ask", () => task.status === "needs_approval" && task.pendingPermission);
+    expect(infos(task, "auto-approved: risky one")).toBe(0);
+    approve(task);
+    await ended(task);
+    expect(task.output).toBe("allowed asked");
+
+    // The user's next message, from the app, has the freedom the user gave: the mode again, and no asking.
+    hub.send(task.id, "FAKE ask risky two\nFAKE say free");
+    await ended(task);
+    expect({ status: task.status, output: task.output }).toEqual({ status: "done", output: "allowed free" });
+    expect(infos(task, "auto-approved: risky two")).toBe(1);
+    expect(infos(task, 'option "mode"')).toBe(2);
   });
 
   test("from the app it is the user's, and the task keeps what it was given", async () => {
@@ -114,8 +137,9 @@ describe("a message that did not come from the app", () => {
     hub.interrupt(task.id, "FAKE echo-prompt", "program");
     await until("the new turn to end", () => task.status === "done" && task.output.includes("FAKE echo-prompt") && task);
     expect(task.output).toContain("You were interrupted with the message below");
-    expect(task.permissions).toBe("ask");
-    expect(infos(task, "Interrupted by a program or another agent")).toBe(1);
+    expect(task.permissions).toBe("allow");
+    expect(runtime(task.id).narrow).toBe(true);
+    expect(infos(task, "Interrupted from outside the app")).toBe(1);
   });
 
   test("so does a paused task resumed with a message, and a task continued after its limit", async () => {
@@ -125,15 +149,82 @@ describe("a message that did not come from the app", () => {
     await until("it to be parked", () => task.status === "paused" && !runtime(task.id).pauseRequested);
     hub.unpause(task.id, "FAKE echo-prompt", "program");
     await ended(task);
-    expect(task.output).toContain("not written by the user in the app");
-    expect(task.permissions).toBe("ask");
-    expect(infos(task, "Resumed by a program or another agent")).toBe(1);
+    expect(task.output).toContain("not written in the app");
+    expect(task.permissions).toBe("allow");
+    expect(infos(task, "Resumed from outside the app")).toBe(1);
 
     const other = hub.create({ prompt: "FAKE say first", cwd: folder(), manager: "you", permissions: "allow" });
     await ended(other);
     hub.resume(other.id, false, "program");
-    expect(other.permissions).toBe("ask");
+    expect(other.restrainNext === true || runtime(other.id).narrow === true).toBe(true);
     await ended(other);
+    expect(runtime(other.id).narrow).toBe(true);
+    expect(other.permissions).toBe("allow");
+  });
+
+  test("an empty resume from outside the app is restrained and says who resumed it", async () => {
+    // Waiting for a slot when it is paused, it keeps its brief to go on with.
+    hub.hold(true);
+    const task = hub.create({ prompt: "FAKE ask risky\nFAKE say went on", cwd: folder(), manager: "you", permissions: "allow" });
+    await until("it to wait for a slot", () => task.status === "queued" && task);
+    hub.pause(task.id);
+    hub.hold(false);
+    await until("it to be parked", () => task.status === "paused" && !runtime(task.id).pauseRequested && task.resumePrompt);
+    hub.unpause(task.id, undefined, "program");
+    expect(infos(task, "Resumed from outside the app")).toBe(1);
+    expect(infos(task, "Resumed by you")).toBe(0);
+    // It asks, although the task approves by itself when the user lets it go on.
+    await until("it to ask", () => task.status === "needs_approval" && task.pendingPermission);
+    expect(infos(task, "auto-approved: risky")).toBe(0);
+    approve(task);
+    await ended(task);
+    expect({ status: task.status, output: task.output, permissions: task.permissions }).toEqual({ status: "done", output: "allowed went on", permissions: "allow" });
+
+    // Paused while working and resumed without a word: the agent is told who resumed it.
+    const busy = hub.create({ prompt: "FAKE sleep 30000", cwd: folder(), manager: "you", permissions: "allow" });
+    await until("it to work", () => busy.status === "running" && busy.sessionId);
+    hub.pause(busy.id);
+    await until("it to be parked", () => busy.status === "paused" && !runtime(busy.id).pauseRequested);
+    hub.unpause(busy.id, undefined, "program");
+    expect(busy.log.findLast((entry) => entry.type === "user")).toMatchObject({ from: "program", text: "Continue where you left off." });
+    await ended(busy);
+    expect(runtime(busy.id).narrow).toBe(true);
+    expect(infos(busy, "Resumed from outside the app")).toBe(1);
+  });
+});
+
+describe("a message from the agent that delegated the task", () => {
+  test("is labelled as that agent's, and the task goes on with the freedom it has", async () => {
+    const parent = hub.create({ prompt: "FAKE say managing", cwd: folder(), manager: "you", title: "Lead the work" });
+    await ended(parent);
+    const child = hub.create({ prompt: "FAKE say first", cwd: folder(), manager: "alpha", parentId: parent.id, permissions: "allow" });
+    await ended(child);
+    hub.send(child.id, "FAKE echo-prompt", "manager", parent.id);
+    await ended(child);
+    expect(child.output).toContain('Alpha (working on "Lead the work"), the agent that delegated this task to you');
+    expect(child.output).not.toContain("not written in the app");
+    expect(child.log.findLast((entry) => entry.type === "user")).toMatchObject({ from: "manager", text: "FAKE echo-prompt" });
+    expect(infos(child, "Continued")).toBe(0);
+    hub.send(child.id, "FAKE ask build\nFAKE say built", "manager", parent.id);
+    await ended(child);
+    expect({ output: child.output, permissions: child.permissions }).toEqual({ output: "allowed built", permissions: "allow" });
+    expect(infos(child, "auto-approved: build")).toBe(1);
+  });
+
+  test("whose own turn is restrained passes that on", async () => {
+    const parent = hub.create({ prompt: "FAKE say managing", cwd: folder(), manager: "you", permissions: "allow" });
+    await ended(parent);
+    const child = hub.create({ prompt: "FAKE say first", cwd: folder(), manager: "alpha", parentId: parent.id, permissions: "allow" });
+    await ended(child);
+    // The manager is working on a turn that something other than the app asked for.
+    runtime(parent.id).narrow = true;
+    expect(hub.allowsUnasked(parent)).toBe(false);
+    hub.send(child.id, "FAKE ask build\nFAKE say built", "manager", parent.id);
+    await until("it to ask", () => child.status === "needs_approval" && child.pendingPermission);
+    expect(infos(child, "Continued by Alpha")).toBe(1);
+    approve(child);
+    await ended(child);
+    expect(child.permissions).toBe("allow");
   });
 });
 

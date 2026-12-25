@@ -79,8 +79,12 @@ interface Runtime {
   redirect?: string;
   /** Who interrupted: a program or another agent, when it was not the user. */
   redirectFrom?: LogEntry["from"];
-  /** The agent's options were narrowed: the next turn starts it again, in the same session, without them. */
-  reopen?: boolean;
+  /** The task of the agent that interrupted, when that was the agent that delegated this one. */
+  redirectBy?: string;
+  /** The turn was asked for by something other than the app (Hub.restrain): it asks before it acts. */
+  narrow?: boolean;
+  /** The running agent was started without the options only the app may give, for such a turn. */
+  workerNarrow?: boolean;
   /** The turn was stopped for running past its time limit, which is worth a notice. */
   timedOut?: boolean;
   /** Stops the project's check when the task is stopped. */
@@ -470,12 +474,12 @@ export class Hub {
    * Continues a task that a usage limit stopped. If the agent's limit has not reset yet, the task
    * waits for that moment and continues by itself; otherwise it continues now.
    */
-  resume(id: string, automatic = false, from?: LogEntry["from"]): Task {
+  resume(id: string, automatic = false, from?: LogEntry["from"], by?: string): Task {
     const task = this.mustGet(id);
     if (!FINISHED.has(task.status)) throw new RoutingError(`Task ${id} is still ${task.status}.`);
     if (!task.sessionId) throw new RoutingError(`Task ${id} has no session to continue.`);
     if (task.worktree && task.worktree.state !== "active") throw new RoutingError(`The isolated copy of task ${id} was already ${task.worktree.state}, so it cannot continue.`);
-    if (from === "program") this.restrain(task);
+    this.restrainFor(task, from, by);
     const limit = this.tightestLimit(task.agent);
     const label = this.config.agents[task.agent]?.label ?? task.agent;
     let at = 0;
@@ -526,13 +530,15 @@ export class Hub {
 
   /**
    * Sends a follow-up message into a finished task's session. A message `from` "program" did not
-   * come from the app: the agent is told so, and the task loses what only the app gives (restrain).
+   * come from the app: the agent is told so, and that turn goes without what only the app gives
+   * (restrain). One `from` "manager" is the agent that delegated the task (its task is `by`): the
+   * agent is told it is that agent's, and it goes on with the freedom it already has.
    */
-  send(id: string, message: string, from?: LogEntry["from"]): Task {
+  send(id: string, message: string, from?: LogEntry["from"], by?: string): Task {
     const task = this.mustGet(id);
     if (!message.trim()) throw new RoutingError("The message is empty.");
     // A paused task goes on with this message instead of the usual "continue".
-    if (task.status === "paused") return this.unpause(id, message, from);
+    if (task.status === "paused") return this.unpause(id, message, from, by);
     if (!FINISHED.has(task.status)) throw new RoutingError(`Task ${id} is still ${task.status}; interrupt it to say something now, or wait for it.`);
     if (!task.sessionId) throw new RoutingError(`Task ${id} has no session to continue.`);
     if (task.worktree && task.worktree.state !== "active") throw new RoutingError(`The isolated copy of task ${id} was already ${task.worktree.state}, so it cannot continue.`);
@@ -542,34 +548,62 @@ export class Hub {
     if (loop?.everyTurn && !["building", "reviewing", "fixing"].includes(loop.state)) {
       task.pipeline = { reviewer: loop.reviewer, maxRounds: loop.maxRounds, reviewId: loop.reviewId, everyTurn: true, round: 0, state: "building", edits: 0 };
     }
-    if (from === "program") this.restrain(task);
+    this.restrainFor(task, from, by);
     task.status = "queued";
     task.error = undefined;
     task.endedAt = undefined;
-    void this.runTurn(task, from === "program" ? prompt("relayed", { message }) : message, message, from);
+    void this.runTurn(task, this.told(message, from, by), message, from);
     return task;
   }
 
+  /** What the agent is told when `from` sent it `message`: whose it is, when it is not the user's. */
+  private told(message: string, from?: LogEntry["from"], by?: string): string {
+    if (from === "program") return prompt("relayed", { message });
+    if (from === "manager") return prompt("from-manager", { message, agent: this.managerName(by) });
+    return message;
+  }
+
+  /** The agent that delegated a task, as the task and its agent are told it: its name and what it works on. */
+  private managerName(by?: string): string {
+    const manager = by ? this.tasks.get(by) : undefined;
+    if (!manager) return "The agent that delegated this task to you";
+    const title = manager.title.length > 80 ? `${manager.title.slice(0, 79)}…` : manager.title;
+    return `${this.config.agents[manager.agent]?.label || manager.agent} (working on "${title}")`;
+  }
+
+  /** Who sent something, for the task's log: said after "Resumed", "Interrupted" and the like. */
+  private sentBy(from?: LogEntry["from"], by?: string): string {
+    return from === "manager" ? `by ${this.managerName(by)}, the agent that delegated it` : "from outside the app (the command line, a program or an agent)";
+  }
+
   /**
-   * Takes from a task what only the app may give it, before something other than the app continues
-   * it: approving its requests without asking, and options such as a mode that acts unasked
-   * (src/freedom.ts). The token alone may start a task with neither, so continuing one that has them
-   * must not borrow the user's trust. The agent's usual settings stay: they are the user's for every
-   * task, whoever starts it.
+   * Restrains the next turn of a task that something other than the app continues. The agent that
+   * delegated a task continues it within the freedom it already has: it started the task, and
+   * through its scoped token it can do nothing more. Unless its own turn is restrained, because
+   * something other than the app continued it: what it passes on is restrained too.
    */
-  restrain(task: Task): void {
-    const { kept, dropped } = narrowOptions(task.options);
+  private restrainFor(task: Task, from?: LogEntry["from"], by?: string): void {
+    if (from === "program" || (from === "manager" && (!by || this.runtime.get(by)?.narrow || this.tasks.get(by)?.restrainNext))) this.restrain(task, from, by);
+  }
+
+  /**
+   * Sets aside, for the next turn only, what only the app may give a task, before something other
+   * than the app continues it: approving its requests without asking, and options such as a mode
+   * that acts unasked (src/freedom.ts). The token alone may start a task with neither, so continuing
+   * one that has them must not borrow the user's trust. The task keeps them: the next turn the user
+   * asks for in the app has them again, so a message from the command line does not take for good
+   * what the user gave. The agent's usual settings stay: they are the user's for every task.
+   */
+  restrain(task: Task, from: LogEntry["from"] = "program", by?: string): void {
+    const { dropped } = narrowOptions(task.options);
     const wide = task.permissions === "allow";
     if (!wide && !dropped.length) return;
-    if (wide) task.permissions = "ask";
-    if (dropped.length) {
-      task.options = kept;
-      // The agent was started with them; its next turn starts it again without them, in the same session.
-      const rt = this.runtime.get(task.id);
-      if (rt) rt.reopen = true;
-    }
-    const taken = [wide ? "it asks before it acts from now on" : "", dropped.length ? `its ${dropped.join(", ")} setting was taken back` : ""].filter(Boolean).join(", and ");
-    this.log(task, { type: "info", text: `Continued by a program or another agent, not from the app: ${taken}.` });
+    task.restrainNext = true;
+    // A turn that is being interrupted for it asks from now on, too.
+    const rt = this.runtime.get(task.id);
+    if (rt && wide) rt.narrow = true;
+    const taken = [wide ? "asks before it acts" : "", dropped.length ? `goes without its ${dropped.join(", ")} setting` : ""].filter(Boolean).join(" and ");
+    this.log(task, { type: "info", text: `Continued ${this.sentBy(from, by)}, not from the app: that turn ${taken}. A message from the app gives it back.` });
     this.persist(task);
     this.changed(task);
   }
@@ -660,10 +694,10 @@ export class Hub {
   }
 
   /**
-   * Lets a paused task go on: with `message` when given, else with a plain "continue". A message
-   * `from` "program" is told to the agent as not the user's, as `send` does.
+   * Lets a paused task go on: with `message` when given, else with a plain "continue". Asked `from`
+   * "program" or "manager", with a message or without, it is told and restrained as `send` does.
    */
-  unpause(id: string, message?: string, from?: LogEntry["from"]): Task {
+  unpause(id: string, message?: string, from?: LogEntry["from"], by?: string): Task {
     const task = this.mustGet(id);
     const rt = this.runtime.get(id)!;
     if (task.status !== "paused") throw new RoutingError(`Task ${id} is not paused.`);
@@ -672,8 +706,7 @@ export class Hub {
     task.paused = undefined;
     task.error = undefined;
     const said = message?.trim();
-    const program = from === "program" && Boolean(said);
-    if (program) this.restrain(task);
+    const outside = from === "program" || from === "manager";
     // Paused before its time came: it goes back to waiting for that time, unless told something now.
     if (paused?.from === "scheduled" && paused.runAt && paused.runAt > Date.now() + 5000 && !said) {
       task.status = "scheduled";
@@ -683,10 +716,11 @@ export class Hub {
       this.arm(task);
       return task;
     }
-    this.log(task, { type: "info", text: program ? "Resumed by a program or another agent" : "Resumed by you" });
+    if (outside) this.restrainFor(task, from, by);
+    this.log(task, { type: "info", text: outside ? `Resumed ${this.sentBy(from, by)}` : "Resumed by you" });
     // Never started: it starts now, with anything said meanwhile added to the task.
     if (!task.turns && !task.sessionId && !task.resumePrompt) {
-      if (said) task.prompt = `${task.prompt}\n\nAdded before it started${program ? " (sent by a program or another agent, not by the user)" : ""}: ${said}`;
+      if (said) task.prompt = `${task.prompt}\n\nAdded before it started${outside ? ` (sent ${this.sentBy(from, by)}, not by the user)` : ""}: ${said}`;
       task.status = "queued";
       this.persist(task);
       this.start(task);
@@ -695,12 +729,12 @@ export class Hub {
     // Paused while waiting for a slot: what it was about to be told is still to be said.
     const pending = task.resumePrompt;
     task.resumePrompt = undefined;
-    const told = said && program ? prompt("relayed", { message: said }) : said;
-    const text = pending ? (told ? `${pending}\n\n${told}` : pending) : told ?? prompt("resumed");
+    const told = said ? this.told(said, outside ? from : undefined, by) : undefined;
+    const text = pending ? (told ? `${pending}\n\n${told}` : pending) : told ?? (outside ? prompt("resumed-relayed", { who: this.sentBy(from, by) }) : prompt("resumed"));
     task.status = "queued";
     task.endedAt = undefined;
     this.persist(task);
-    void this.runTurn(task, text, said ?? (pending ? undefined : "Continue where you left off."), program ? "program" : undefined);
+    void this.runTurn(task, text, said ?? (pending ? undefined : "Continue where you left off."), outside ? from : undefined);
     return task;
   }
 
@@ -727,31 +761,32 @@ export class Hub {
    * Stops what the agent is doing and tells it `message` instead, in the same session. A task that
    * is not working takes the message the usual way: as a follow-up, or as what it resumes with.
    */
-  interrupt(id: string, message: string, from?: LogEntry["from"]): Task {
+  interrupt(id: string, message: string, from?: LogEntry["from"], by?: string): Task {
     const task = this.mustGet(id);
     const rt = this.runtime.get(id)!;
     const text = message.trim();
-    const program = from === "program";
+    const outside = from === "program" || from === "manager";
     if (!text) throw new RoutingError("The message is empty.");
-    if (task.status === "paused") return this.unpause(id, text, from);
-    if (FINISHED.has(task.status)) return this.send(id, text, from);
+    if (task.status === "paused") return this.unpause(id, text, from, by);
+    if (FINISHED.has(task.status)) return this.send(id, text, from, by);
     // The turn is over and its work is being recorded; what is said now is a follow-up, said once it has ended.
     if (rt.finishing) throw new RoutingError("It has just finished and its work is being recorded. Send the message in a moment.");
     if (task.status === "scheduled" && !task.turns) {
-      if (program) this.restrain(task);
-      task.prompt = `${task.prompt}\n\nAdded later${program ? " (sent by a program or another agent, not by the user)" : ""}: ${text}`;
+      if (outside) this.restrainFor(task, from, by);
+      task.prompt = `${task.prompt}\n\nAdded later${outside ? ` (sent ${this.sentBy(from, by)}, not by the user)` : ""}: ${text}`;
       this.persist(task);
       this.changed(task);
       return task;
     }
     if (task.status === "scheduled" || task.status === "queued") throw new RoutingError("The task is not working yet. Pause it and resume it with the message, or wait until it works.");
-    if (program) this.restrain(task);
+    if (outside) this.restrainFor(task, from, by);
     rt.redirect = text;
-    rt.redirectFrom = program ? "program" : undefined;
+    rt.redirectFrom = outside ? from : undefined;
+    rt.redirectBy = outside ? by : undefined;
     rt.pauseRequested = false;
     rt.checkAbort?.abort();
     for (const pending of rt.permissions.splice(0)) pending.resolve(null);
-    this.log(task, { type: "info", text: program ? "Interrupted by a program or another agent" : "Interrupted by you" });
+    this.log(task, { type: "info", text: outside ? `Interrupted ${this.sentBy(from, by)}` : "Interrupted by you" });
     const turn = rt.turn;
     setTimeout(() => {
       if (rt.turn === turn && rt.redirect) rt.worker?.close();
@@ -768,6 +803,8 @@ export class Hub {
     task.permissions = mode;
     this.log(task, { type: "info", text: mode === "ask" ? "You will be asked before it acts" : "Its requests are approved automatically from now on" });
     const rt = this.runtime.get(id);
+    // Said in the app, it holds for a turn something else asked for, too.
+    if (mode === "allow" && rt) rt.narrow = false;
     if (mode === "allow" && rt?.permissions.length) {
       // What the tool permissions say to ask about keeps waiting for an answer.
       for (const pending of rt.permissions.splice(0, rt.permissions.length, ...rt.permissions.filter((one) => one.policy))) {
@@ -1347,11 +1384,13 @@ export class Hub {
         this.finish(task, "cancelled");
         return;
       }
-      // Options it was started with were taken back (restrain): the agent starts again without them.
-      if (rt.reopen) {
-        rt.reopen = false;
-        rt.worker?.close();
-      }
+      // A turn something other than the app asked for goes without what only the app gives
+      // (restrain); the next one the app asks for has it again. The agent is started again, in the
+      // same session, when the options it runs with have to change for that.
+      const narrow = Boolean(task.restrainNext);
+      task.restrainNext = undefined;
+      rt.narrow = narrow;
+      if (rt.worker?.alive && Boolean(rt.workerNarrow) !== (narrow && narrowOptions(task.options).dropped.length > 0)) rt.worker.close();
       task.status = "running";
       task.startedAt ??= Date.now();
       task.turns++;
@@ -1397,6 +1436,8 @@ export class Hub {
         // Paused while it was starting: it has not been told anything yet, so that is what it waits with.
         if (rt.pauseRequested) {
           task.resumePrompt = promptText;
+          // What it waits with is still what something other than the app asked for.
+          if (narrow) task.restrainNext = true;
           task.sessionId = started.sessionId;
           return this.parkPaused(task, rt);
         }
@@ -1547,8 +1588,10 @@ export class Hub {
   private redirectTurn(task: Task, rt: Runtime): void {
     const message = rt.redirect!;
     const from = rt.redirectFrom;
+    const by = rt.redirectBy;
     rt.redirect = undefined;
     rt.redirectFrom = undefined;
+    rt.redirectBy = undefined;
     task.phase = undefined;
     task.pendingPermission = undefined;
     if (task.check?.status === "running") task.check = undefined;
@@ -1558,7 +1601,8 @@ export class Hub {
     this.changed(task);
     // After this turn has given its slot back.
     setTimeout(() => {
-      if (task.status === "queued") void this.runTurn(task, prompt(from === "program" ? "interrupted-relayed" : "interrupted", { message }), message, from);
+      const text = from === "manager" ? prompt("interrupted-manager", { message, agent: this.managerName(by) }) : prompt(from === "program" ? "interrupted-relayed" : "interrupted", { message });
+      if (task.status === "queued") void this.runTurn(task, text, message, from);
     }, 0);
   }
 
@@ -1568,7 +1612,11 @@ export class Hub {
     // ---- custom models: the model goes to the agent at its start, and its server must answer ----
     // A task on a custom model names its model in its options; the agent running it learns it from
     // its environment, not as a session option (which would list Claude's or OpenAI's models).
-    const { model: chosenModel, ...taskOptions } = task.options ?? {};
+    // A restrained turn's agent runs without the options only the app may give (restrain).
+    const { kept, dropped } = narrowOptions(task.options);
+    const narrowed = Boolean(rt.narrow) && dropped.length > 0;
+    const ownOptions = narrowed ? kept : task.options;
+    const { model: chosenModel, ...taskOptions } = ownOptions ?? {};
     const { model: defaultModel, ...agentOptions } = agent.options;
     const customModel = agent.custom ? String(chosenModel ?? defaultModel ?? this.config.custom_models?.[agent.custom]?.model ?? "") : undefined;
     if (agent.custom) {
@@ -1613,7 +1661,7 @@ export class Hub {
       launch,
       cwd: task.cwd,
       mcpServers,
-      options: agent.custom ? { ...agentOptions, ...taskOptions } : { ...agent.options, ...this.budgetOptions(task.agent), ...task.options },
+      options: agent.custom ? { ...agentOptions, ...taskOptions } : { ...agent.options, ...this.budgetOptions(task.agent), ...ownOptions },
       resumeSessionId: task.sessionId,
       signal,
       handlers: {
@@ -1635,6 +1683,7 @@ export class Hub {
         },
       },
     });
+    rt.workerNarrow = narrowed;
     return worker;
   }
 
@@ -1821,8 +1870,12 @@ export class Hub {
     return optionId ? { outcome: { outcome: "selected", optionId } } : { outcome: { outcome: "cancelled" } };
   }
 
-  /** Whether the task's requests are approved without asking. Only the word "allow" does that; anything else asks. */
-  private allowsUnasked(task: Task): boolean {
+  /**
+   * Whether the task's requests are approved without asking now. Only the word "allow" does that;
+   * anything else asks, and so does a turn that something other than the app asked for (restrain).
+   */
+  allowsUnasked(task: Task): boolean {
+    if (this.runtime.get(task.id)?.narrow) return false;
     return (task.permissions ?? this.config.agents[task.agent]?.permissions) === "allow";
   }
 
@@ -1906,8 +1959,11 @@ export class Hub {
       rt.pauseRequested = false;
       rt.redirect = undefined;
       rt.redirectFrom = undefined;
+      rt.redirectBy = undefined;
       rt.timedOut = false;
     }
+    // The turn something else asked for will not run now: the next one is asked for anew.
+    task.restrainNext = undefined;
     task.paused = undefined;
     task.status = status;
     task.endedAt = Date.now();

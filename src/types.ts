@@ -15,9 +15,10 @@ export interface LogEntry {
    * For a message the user did not write: what sent it. "check" is a failed check going back to
    * the agent, "review" a reviewer's findings, "loop" the request to review again, "resume" the
    * request to carry on after a limit, "program" a message sent with the daemon's token from
-   * somewhere other than the app (the command line, an agent's tools, a worker to a task it delegated).
+   * somewhere other than the app (the command line, a program, an agent's tools), "manager" a
+   * message from the agent that delegated the task, with the token scoped to its own work.
    */
-  from?: "check" | "review" | "loop" | "resume" | "program";
+  from?: "check" | "review" | "loop" | "resume" | "program" | "manager";
   /** For a command the agent runs: the whole command, so what a task is waiting on can be named. */
   detail?: string;
   /** For a step: its kind as the agent names it ("read", "edit", "execute"), what it was called with (JSON), what came back, both cut short, and when it ended (src/toolstep.ts). */
@@ -99,6 +100,11 @@ export interface Task {
   limitHit?: boolean;
   /** What to send when a waiting task starts again, instead of its original brief. */
   resumePrompt?: string;
+  /**
+   * Its next turn was asked for by something other than the app (Hub.restrain): that turn asks
+   * before it acts and leaves out the options only the app may give. Cleared when the turn starts.
+   */
+  restrainNext?: boolean;
   /** How many times it was resumed automatically after a limit, so that cannot go on for ever. */
   autoResumes?: number;
   /** The session started elsewhere (in an editor or a terminal) that this task continues. */
