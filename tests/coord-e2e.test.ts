@@ -164,4 +164,26 @@ describe("two tasks and a session in one project", () => {
     const hookRoute = await fetch(`http://127.0.0.1:${info.port}/coord/hook`, { method: "POST", body: "{}" });
     expect(hookRoute.status).toBe(401);
   });
+
+  test("a message from the agent that delegated a task is named as that agent's", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "switchyard-coordsend-"));
+    // The manager says its session's settings, which hold its scoped token.
+    const manager = await finished((await call("POST", "/tasks", { cwd: dir, manager: "you", title: "Lead", prompt: "FAKE mcp" })).id);
+    const env = Object.fromEntries((JSON.parse(manager.output.trim())[0].env as { name: string; value: string }[]).map((pair) => [pair.name, pair.value]));
+    const asWorker = async (path: string, body: unknown) => {
+      const res = await fetch(`http://127.0.0.1:${info.port}${path}`, { method: "POST", headers: { "x-switchyard-token": env.SWITCHYARD_TOKEN!, "x-switchyard-scope": env.SWITCHYARD_SCOPE!, "content-type": "application/json" }, body: JSON.stringify(body) });
+      const data = (await res.json()) as any;
+      if (!res.ok) throw new Error(data?.error ?? res.status);
+      return data;
+    };
+    const child = await finished((await asWorker("/tasks", { cwd: dir, prompt: "FAKE say first" })).id);
+    expect(child.parentId).toBe(manager.id);
+    await asWorker(`/tasks/${child.id}/message`, { message: "FAKE echo-prompt" });
+    const told = await finished(child.id);
+    expect(told.output).toContain('Alpha (working on "Lead"), the agent that delegated this task to you');
+    expect(told.log.findLast((entry) => entry.type === "user")).toMatchObject({ from: "manager", text: "FAKE echo-prompt" });
+
+    // Run from source, every caller with the full token counts as the app (peer.ts fromOwnProgram),
+    // so a caller outside the app is tried on the Hub itself (tests/restraint.test.ts).
+  });
 });

@@ -1,9 +1,9 @@
 import "./home";
 import { beforeEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { WORKTREE_DIR, WorktreeError, applyWorktree, createWorktree, discardWorktree, ownCopy, sealWorktree, worktreeDiff } from "../src/worktree";
+import { WORKTREE_DIR, WorktreeError, applyWorktree, createWorktree, deleteCopy, discardWorktree, ownCopy, sealWorktree, worktreeDiff } from "../src/worktree";
 
 const git = (cwd: string, ...args: string[]) => {
   const result = Bun.spawnSync(["git", "-c", "user.name=Test", "-c", "user.email=test@localhost", ...args], { cwd, stdout: "pipe", stderr: "pipe" });
@@ -149,4 +149,123 @@ describe("what the daemon's git does not do", () => {
     expect(read(join(elsewhere, "precious.txt"))).toBe("keep me");
     rmSync(real, { recursive: true, force: true });
   });
+});
+
+/** A folder outside the copy with a file in it, as `npm link` or a file: dependency would point to. */
+function precious(): string {
+  const folder = mkdtempSync(join(tmpdir(), "switchyard-linked-"));
+  mkdirSync(join(folder, "lib"));
+  writeFileSync(join(folder, "lib", "index.js"), "keep me");
+  writeFileSync(join(folder, "top.txt"), "keep me too");
+  return folder;
+}
+const intact = (folder: string) => read(join(folder, "lib", "index.js")) === "keep me" && read(join(folder, "top.txt")) === "keep me too";
+
+describe("a link inside a copy", () => {
+  // git's own `worktree remove --force` follows a junction like these and empties the folder it points to.
+  test("discarding deletes the copy and the link, never what the link points to", async () => {
+    const outside = precious();
+    const { worktree } = await createWorktree(nextId(), repo);
+    mkdirSync(join(worktree.path, "node_modules"));
+    symlinkSync(outside, join(worktree.path, "node_modules", "linked"), "junction");
+    symlinkSync(join(outside, "lib"), join(worktree.path, "lib-link"), "junction");
+    writeFileSync(join(worktree.path, "readonly.txt"), "x", { mode: 0o444 });
+    await sealWorktree(worktree, "with links");
+    await discardWorktree(worktree);
+    expect(intact(outside)).toBe(true);
+    expect(existsSync(worktree.path)).toBe(false);
+    expect(git(repo, "worktree", "list").split("\n")).toHaveLength(1);
+    expect(git(repo, "branch", "--list", worktree.branch)).toBe("");
+  }, 60_000);
+
+  test("applying deletes the copy and the link, never what the link points to", async () => {
+    const outside = precious();
+    const { worktree } = await createWorktree(nextId(), repo);
+    writeFileSync(join(worktree.path, "src", "app.txt"), "one\nTWO\nthree\n");
+    await sealWorktree(worktree, "edit");
+    // Made after the seal, as `npm install` with a file: dependency would: not committed, only in the folder.
+    symlinkSync(outside, join(worktree.path, "src", "dep"), "junction");
+    await applyWorktree(worktree).catch(() => {});
+    expect(intact(outside)).toBe(true);
+  }, 60_000);
+
+  test("deleteCopy takes a junction away as an entry, also one to a folder that is gone", async () => {
+    const outside = precious();
+    const folder = join(mkdtempSync(join(tmpdir(), "switchyard-wipe-")), "copy");
+    mkdirSync(join(folder, "a", "b"), { recursive: true });
+    symlinkSync(outside, join(folder, "a", "b", "j"), "junction");
+    const gone = mkdtempSync(join(tmpdir(), "switchyard-gone-"));
+    symlinkSync(gone, join(folder, "dangling"), "junction");
+    rmSync(gone, { recursive: true });
+    await deleteCopy(folder);
+    expect(existsSync(folder)).toBe(false);
+    expect(intact(outside)).toBe(true);
+  });
+});
+
+describe("what a task's record may name", () => {
+  test("a working copy the user registered is not removed, nor its branch", async () => {
+    const theirs = join(mkdtempSync(join(tmpdir(), "switchyard-theirs-")), "feature");
+    git(repo, "worktree", "add", "-q", "-b", "feature", theirs);
+    writeFileSync(join(theirs, "draft.txt"), "uncommitted work");
+    const { worktree } = await createWorktree(nextId(), repo);
+    const own = worktree.path;
+    // The record on disk was changed to name the user's copy and branch.
+    worktree.path = theirs;
+    worktree.branch = "feature";
+    await discardWorktree(worktree);
+    expect(read(join(theirs, "draft.txt"))).toBe("uncommitted work");
+    expect(git(repo, "branch", "--list", "feature")).toContain("feature");
+    await deleteCopy(own);
+  }, 60_000);
+
+  test("a branch that is not the copy's own is not deleted", async () => {
+    git(repo, "branch", "keep-me");
+    const { worktree } = await createWorktree(nextId(), repo);
+    const own = worktree.branch;
+    worktree.branch = "keep-me";
+    await discardWorktree(worktree);
+    expect(existsSync(worktree.path)).toBe(false);
+    expect(git(repo, "branch", "--list", "keep-me")).toContain("keep-me");
+    // The copy's own branch was not named, so it stays too; nothing is deleted on a guess.
+    expect(git(repo, "branch", "--list", own)).toContain(own);
+  }, 60_000);
+
+  test("the copy's own branch is kept when it holds commits Switchyard did not record", async () => {
+    const { worktree } = await createWorktree(nextId(), repo);
+    writeFileSync(join(worktree.path, "by-hand.txt"), "x");
+    git(worktree.path, "add", "-A");
+    git(worktree.path, "commit", "-q", "-m", "made by someone in the copy");
+    await discardWorktree(worktree);
+    expect(existsSync(worktree.path)).toBe(false);
+    expect(git(repo, "branch", "--list", worktree.branch)).toContain(worktree.branch);
+  }, 60_000);
+
+  test("a recorded start that is not a commit's name never reaches git", async () => {
+    const { worktree } = await createWorktree(nextId(), repo);
+    await sealWorktree(worktree, "nothing");
+    worktree.base = "--output=C:/somewhere";
+    await discardWorktree(worktree);
+    expect(git(repo, "branch", "--list", worktree.branch)).toContain(worktree.branch);
+  }, 60_000);
+});
+
+describe("an isolated copy's diff for a report", () => {
+  test("names files that hold secrets without their text", async () => {
+    const { worktree } = await createWorktree(nextId(), repo);
+    writeFileSync(join(worktree.path, ".env"), "API_KEY=sk-live-abcdef0123456789\n");
+    mkdirSync(join(worktree.path, "config"));
+    writeFileSync(join(worktree.path, "config", "credentials.json"), '{"token":"ghp_secretsecretsecret"}\n');
+    writeFileSync(join(worktree.path, "src", "app.txt"), "one\nTWO\nthree\n");
+    await sealWorktree(worktree, "secrets");
+    const full = await worktreeDiff(worktree);
+    expect(full).toContain("sk-live-abcdef0123456789");
+    const kept = await worktreeDiff(worktree, { withoutSecrets: true });
+    expect(kept).toContain("+TWO");
+    expect(kept).toContain("diff --git a/.env b/.env\n(not kept: the file holds secrets)");
+    expect(kept).toContain("diff --git a/config/credentials.json b/config/credentials.json\n(not kept: the file holds secrets)");
+    expect(kept).not.toContain("sk-live");
+    expect(kept).not.toContain("ghp_secret");
+    await discardWorktree(worktree);
+  }, 60_000);
 });

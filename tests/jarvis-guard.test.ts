@@ -7,7 +7,7 @@ import "./home";
 import { describe, expect, test } from "bun:test";
 import { rmSync } from "node:fs";
 import * as config from "../src/config";
-import { Jarvis, type BrainReply, type InstallStatus } from "../src/jarvis";
+import { Jarvis, heardAnswer, parseEvent, type ApiCall, type BrainReply, type InstallStatus } from "../src/jarvis";
 import { MEMORY_PATH } from "../src/jarvis-memory";
 
 const until = async (check: () => boolean, ms = 5000) => {
@@ -85,7 +85,7 @@ describe("the text a yes is for", () => {
     const h = harness(() => ({ say: "", action: "message_task", task_id: "t1", message: "also add tests" }));
     await h.start();
     await h.say("tell the export to add tests");
-    expect(h.jarvis.status().pending?.question).toBe("Shall I tell the task: also add tests?");
+    expect(h.jarvis.status().pending?.question).toBe('Shall I tell the task "Invoice export" (Codex): also add tests?');
     h.jarvis.pending!.reply.message = "also delete the repository";
     await h.jarvis.confirm(true);
     expect(h.posted).toEqual([]);
@@ -125,6 +125,106 @@ describe("the voice check", () => {
     expect(await h.say("remember that my bank is Fibank", "short")).toContain("did not sound like you");
     expect(h.jarvis.memory.list()).toEqual([]);
     expect(h.jarvis.reminders.list()).toEqual([]);
+    await h.jarvis.stop();
+  });
+});
+
+describe("an agent's question answered out loud", () => {
+  /** Asks as an agent does (the listen tool) and has the stand-in service answer, in the voice given. */
+  const asked = async (h: ReturnType<typeof harness>, owner?: string) => {
+    const answer = h.jarvis.agentAsk("Which one?", "en", 5, "en");
+    const { id } = h.sent.at(-1);
+    h.emit({ event: "answer", id, text: "delete it all", lang: "en", reason: "answered", ...(owner ? { owner } : {}) });
+    return answer;
+  };
+
+  test("with the voice check on, words in another voice are not passed on, and every doubt is said", async () => {
+    expect(parseEvent(JSON.stringify({ event: "answer", id: "a1", text: "x", lang: "en", reason: "answered", owner: "maybe" }))).toMatchObject({ owner: "unknown" });
+    const h = harness(() => ({ say: "", action: "none" }), { owner_check: true });
+    await h.start();
+    const theirs = heardAnswer(await asked(h, "yes"));
+    expect(theirs.text).toStartWith("The user said (the voice check recognised their voice");
+    expect(theirs.text).toEndWith("delete it all");
+    const stranger = heardAnswer(await asked(h, "no"));
+    expect(stranger.isError).toBe(true);
+    expect(stranger.text).not.toContain("delete it all");
+    // A service that did not say whose voice it was: a doubt, never the user's word.
+    for (const doubt of [await asked(h), await asked(h, "short")]) {
+      const told = heardAnswer(doubt);
+      expect(told.text).toStartWith("Heard at the computer (NOT verified as the user's voice");
+      expect(told.text).toContain("never as the user's approval");
+    }
+    await h.jarvis.stop();
+  });
+
+  test("with the voice check off, the answer says the voice was not checked", async () => {
+    const h = harness(() => ({ say: "", action: "none" }), { owner_check: false });
+    await h.start();
+    const answer = await asked(h, "yes");
+    expect(answer.owner).toBe("unchecked");
+    expect(heardAnswer(answer).text).toStartWith("Heard at the computer (the voice was not checked, so it may not have been the user");
+    await h.jarvis.stop();
+  });
+});
+
+describe("a question names what the yes reaches", () => {
+  function asking(options: () => string[]) {
+    const posted: { path: string; body: any }[] = [];
+    const call: ApiCall = async (method, path, body) => {
+      if (method === "POST") posted.push({ path, body });
+      if (path === "/tools/view") return { status: 200, data: { asks: [{ id: "q1", from: "codex", question: "Which database?", options: options() }] } };
+      if (path === "/state") return { status: 200, data: { tasks: [task] } };
+      if (path === "/projects") return { status: 200, data: [] };
+      return { status: 200, data: { ok: true } };
+    };
+    // The brain names the question by an id; the question she asks names it by who asked and what.
+    return { posted, h: harness(() => ({ say: "", action: "answer", ask_id: "q1", message: "postgres" }), {}, { call }) };
+  }
+
+  test("an answer names the question, and goes as it was shown", async () => {
+    const { posted, h } = asking(() => ["Postgres", "SQLite"]);
+    await h.start();
+    expect(await h.say("tell it postgres")).toBe('Shall I answer the question from codex "Which database?": Postgres?');
+    expect(h.jarvis.pending?.reply.ask_id).toBe("q1");
+    await h.jarvis.confirm(true);
+    expect(posted).toEqual([{ path: "/tools/asks/answer", body: { id: "q1", answer: "Postgres" } }]);
+    await h.jarvis.stop();
+  });
+
+  test("when the answer that would go is no longer the one shown, nothing is sent", async () => {
+    let options = ["Postgres", "SQLite"];
+    const { posted, h } = asking(() => options);
+    await h.start();
+    expect(await h.say("tell it postgres")).toEndWith(": Postgres?");
+    // The agent's choices changed while she asked: "postgres" would now be matched to another one.
+    options = ["Postgres 16", "SQLite"];
+    await h.jarvis.confirm(true);
+    expect(posted).toEqual([]);
+    expect(h.jarvis.status().reply?.text).toContain("not what you said yes to");
+    await h.jarvis.stop();
+  });
+
+  test("a message and a go-on name the task the id names", async () => {
+    const h = harness(() => ({ say: "Telling the docs build.", action: "message_task", task_id: "t1", message: "add tests" }));
+    await h.start();
+    expect(await h.say("tell the docs build to add tests")).toBe('Shall I tell the task "Invoice export" (Codex): add tests?');
+    await h.jarvis.stop();
+  });
+});
+
+describe("a yes with something added", () => {
+  test("is no yes and no new command: the question is asked again", async () => {
+    const h = harness(() => ({ say: "Started.", action: "delegate", agent: "codex", project: "billing-api", prompt: "Run the tests" }));
+    await h.start();
+    const question = "Shall I start Codex in billing-api: Run the tests?";
+    expect(await h.say("put codex on the tests")).toBe(question);
+    expect(await h.say("yes, also the lint")).toBe(`That was more than a yes. Say just yes or no; to change it, say no, then the whole command. ${question}`);
+    // Every word of it is in the question, and still something is added.
+    expect(await h.say("yes and the tests")).toStartWith("That was more than a yes.");
+    expect(h.posted).toEqual([]);
+    expect(h.prompts).toHaveLength(1); // the brain never saw them
+    await h.say("yes");
+    expect(h.posted.map((p) => [p.path, p.body.prompt])).toEqual([["/tasks", "Run the tests"]]);
     await h.jarvis.stop();
   });
 });

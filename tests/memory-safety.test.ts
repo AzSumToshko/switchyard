@@ -3,12 +3,12 @@
 // project by itself, and a note is the user's word only when the user saved it in the app.
 import "./home";
 import { describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { readMemory, type MemoryConfig } from "../src/config";
-import { MemoryConflict, MemoryStore, writeNote, type Note } from "../src/memory";
-import { MemoryAgent } from "../src/memoryagent";
+import { MemoryConflict, MemoryStore, pinnedByUser, writeNote, type Note } from "../src/memory";
+import { MemoryAgent, authorOf } from "../src/memoryagent";
 import { importNotes, importable } from "../src/memoryimport";
 import { projectName, projectRoot } from "../src/roots";
 import type { Caller } from "../src/toolbox/outputs";
@@ -173,17 +173,19 @@ describe("whose word a note is", () => {
     expect(store.get(made.id)).toMatchObject({ body: "4000", signed: true, by: "you" });
   });
 
-  test("a memory kept before signatures were: what names its writer is believed once, a bare file is not", () => {
+  test("notes found without signatures are nobody's word: a header that says the user wrote or pinned it is not believed", () => {
     const dir = vault();
     byHand(dir, "global", "from-before", { by: "you", pinned: true });
     writeFileSync(join(dir, "global", "bare.md"), "No header.");
     const store = new MemoryStore(dir, { keyFile: join(dir, "..", `key-${Date.now()}`) });
-    expect(store.get("from-before")!.signed).toBe(true);
+    expect(store.get("from-before")!.signed).toBe(false);
     expect(store.get("bare")).toMatchObject({ signed: false, by: "" });
-    // From now on a file written by hand is not.
     byHand(dir, "global", "later", { by: "you", pinned: true });
     store.refresh(true);
     expect(store.get("later")!.signed).toBe(false);
+    // The user saving it in the app makes it theirs.
+    store.update("from-before", {}, "you");
+    expect(store.get("from-before")).toMatchObject({ signed: true, by: "you", pinned: true });
   });
 
   test("the journal quotes what a task reported, cut short, and a note that only calls itself a journal is not one", () => {
@@ -256,5 +258,165 @@ describe("Claude Code's folders, brought in", () => {
     const found = importable(new MemoryStore(vault()), projectName, base);
     expect(found.unsure).toEqual([]);
     expect(found.groups[0]!.project.toLowerCase()).toBe(join(parent, "my app").toLowerCase());
+  });
+});
+
+describe("a lost or damaged ledger or key vouches for nothing", () => {
+  const keyed = () => {
+    const dir = vault();
+    const keyFile = join(mkdtempSync(join(tmpdir(), "key-")), "memory.key");
+    const store = new MemoryStore(dir, { keyFile });
+    const mine = store.create(note("Port", "3000", "", { pinned: true }), "you");
+    const theirs = store.create(note("Cache", "Clear it first."), "claude");
+    return { dir, keyFile, store, mine, theirs };
+  };
+
+  test("a ledger that is gone or damaged: no note is believed, and the user's save brings one back", () => {
+    for (const harm of ["gone", "damaged"] as const) {
+      const { dir, keyFile, mine, theirs } = keyed();
+      if (harm === "gone") rmSync(join(dir, ".ledger.json"));
+      else writeFileSync(join(dir, ".ledger.json"), "{ not json");
+      const store = new MemoryStore(dir, { keyFile });
+      expect(store.get(mine.id)).toMatchObject({ signed: false, by: "you", pinned: true });
+      expect(store.get(theirs.id)!.signed).toBe(false);
+      store.update(mine.id, {}, "you");
+      expect(store.get(mine.id)!.signed).toBe(true);
+      // Only what the user saved: the agent's note is still nobody's.
+      const again = new MemoryStore(dir, { keyFile });
+      expect(again.get(mine.id)!.signed).toBe(true);
+      expect(again.get(theirs.id)!.signed).toBe(false);
+    }
+  });
+
+  test("a key that is gone or damaged is replaced, and the notes it signed are believed no more", () => {
+    for (const harm of ["gone", "damaged"] as const) {
+      const { dir, keyFile, mine } = keyed();
+      if (harm === "gone") rmSync(keyFile);
+      else writeFileSync(keyFile, "not a key");
+      const store = new MemoryStore(dir, { keyFile });
+      expect(store.get(mine.id)!.signed).toBe(false);
+      expect(readFileSync(keyFile, "utf8")).toMatch(/^[0-9a-f]{64}$/);
+      store.update(mine.id, {}, "you");
+      expect(new MemoryStore(dir, { keyFile }).get(mine.id)!.signed).toBe(true);
+    }
+  });
+
+  test("a key that cannot be kept signs nothing: no signature outlives the run that made it", () => {
+    const dir = vault();
+    // A file stands where the key's folder would be: the key cannot be written.
+    const blocked = join(mkdtempSync(join(tmpdir(), "key-")), "file");
+    writeFileSync(blocked, "");
+    const store = new MemoryStore(dir, { keyFile: join(blocked, "memory.key") });
+    const made = store.create(note("Port", "3000", "", { pinned: true }), "you");
+    expect(made.signed).toBe(false);
+    expect(store.get(made.id)!.signed).toBe(false);
+    expect(JSON.parse(readFileSync(join(dir, ".ledger.json"), "utf8")).signed).toEqual({});
+  });
+
+  test("a ledger that cannot be read is not written over", () => {
+    const { dir, keyFile, mine } = keyed();
+    const kept = readFileSync(join(dir, ".ledger.json"), "utf8");
+    // Held as something that cannot be read as a file; put back afterwards, every signature in it still holds.
+    renameSync(join(dir, ".ledger.json"), join(dir, ".ledger.kept"));
+    mkdirSync(join(dir, ".ledger.json"));
+    const store = new MemoryStore(dir, { keyFile });
+    expect(store.get(mine.id)!.signed).toBe(false);
+    expect(store.create(note("New", "Text."), "you").signed).toBe(false);
+    rmSync(join(dir, ".ledger.json"), { recursive: true });
+    writeFileSync(join(dir, ".ledger.json"), kept);
+    expect(new MemoryStore(dir, { keyFile }).get(mine.id)!.signed).toBe(true);
+  });
+});
+
+describe("marking a note is not writing it", () => {
+  test("the user pinning or outdating an agent's note leaves the agent as its writer, and agents may not undo the mark", () => {
+    const { store, agent, caller, project } = setup();
+    const made = store.create(note("Cache", "Clear it first.", project), "claude", "task:t9");
+    const pinned = store.update(made.id, { pinned: true }, "you");
+    expect(pinned).toMatchObject({ by: "claude", markedBy: "you", source: "task:t9", pinned: true, signed: true });
+    expect(pinnedByUser(pinned)).toBe(true);
+    expect(authorOf(pinned)).toBe("claude, an agent");
+    // Kept as such across a restart: the signature covers who marked it.
+    const again = new MemoryStore(store.dir);
+    expect(again.get(made.id)).toMatchObject({ by: "claude", markedBy: "you", signed: true });
+    expect(() => agent.edit(caller, { id: made.id, body: "Never clear it." })).toThrow(/pinned/);
+    const outdated = store.update(made.id, { pinned: false, outdated: true }, "you");
+    expect(outdated).toMatchObject({ by: "claude", markedBy: "you", outdated: true });
+    expect(pinnedByUser(outdated)).toBe(false);
+    expect(() => agent.edit(caller, { id: made.id, outdated: false })).toThrow(/marked/);
+    // Changing what it says does make it the user's.
+    expect(store.update(made.id, { body: "Clear it twice." }, "you")).toMatchObject({ by: "you", markedBy: "you" });
+  });
+
+  test("an agent marking its own note outdated, and a mark on a note changed outside", () => {
+    const { dir, store, agent, caller, project } = setup();
+    const made = store.create(note("Cache", "Clear it first.", project), "claude");
+    agent.edit(caller, { id: made.id, outdated: true });
+    expect(store.get(made.id)).toMatchObject({ outdated: true, markedBy: "codex" });
+    // A header that claims the user wrote and marked it is not carried into the signed note.
+    const folder = store.pathOf(made.id)!.split(/[\\/]/).at(-2)!;
+    byHand(dir, folder, "forged", { project, by: "you", markedBy: "you", pinned: true });
+    store.refresh(true);
+    const marked = store.update("forged", { outdated: true }, "you");
+    expect(marked).toMatchObject({ by: "", markedBy: "you", signed: true });
+    const fromAgent = store.update("forged", { outdated: false }, "claude");
+    expect(fromAgent).toMatchObject({ by: "", markedBy: "claude" });
+    expect(pinnedByUser(fromAgent)).toBe(false);
+  });
+
+  test("a pin from a page that saw an older version is refused", () => {
+    const { store } = setup();
+    const made = store.create(note("Steps", "One."), "claude");
+    store.update(made.id, { body: "One. Two." }, "claude");
+    expect(() => store.update(made.id, { pinned: true }, "you", undefined, made.updated - 1)).toThrow(MemoryConflict);
+    expect(store.get(made.id)!.pinned).toBe(false);
+  });
+
+  test("notes signed before marks were kept still hold", () => {
+    const { dir, store } = setup();
+    const made = store.create(note("Old", "Text.", "", { pinned: true }), "you");
+    expect(readFileSync(store.pathOf(made.id)!, "utf8")).not.toContain("marked-by");
+    expect(new MemoryStore(dir).get(made.id)).toMatchObject({ signed: true, by: "you", pinned: true });
+    expect(pinnedByUser(new MemoryStore(dir).get(made.id)!)).toBe(true);
+  });
+});
+
+describe("notes of the same name in two folders keep their own versions and trash", () => {
+  test("each twin's versions, removal and restore are its own; versions kept by name alone go to the right twin", () => {
+    const { dir, store, project } = setup();
+    store.create(note("Deploy steps", "Mine one.", project), "claude");
+    const other = repo("client");
+    byHand(dir, "client", "deploy-steps", { project: other, title: "Deploy steps", by: "codex" }, "Theirs one.");
+    store.refresh(true);
+    const [a, b] = [store.all().find((one) => one.body === "Mine one.")!, store.all().find((one) => one.body === "Theirs one.")!];
+    expect(a.id).not.toBe(b.id);
+    // A version kept before versions were kept by folder: its project says whose it is.
+    mkdirSync(join(dir, ".history", "deploy-steps"), { recursive: true });
+    writeFileSync(join(dir, ".history", "deploy-steps", "5.md"), writeNote({ ...a, body: "Mine zero.", updated: 5 }));
+    store.update(a.id, { body: "Mine two." }, "you");
+    store.update(b.id, { body: "Theirs two." }, "you");
+    expect(store.versions(a.id).map((one) => one.body)).toEqual(["Mine one.", "Mine zero."]);
+    expect(store.versions(b.id).map((one) => one.body)).toEqual(["Theirs one."]);
+    store.remove(a.id, "you");
+    // The one left is a twin no more, and is named plainly again.
+    store.remove(store.all().find((one) => one.title === "Deploy steps")!.id, "you");
+    const trash = store.trash();
+    expect(trash).toHaveLength(2);
+    expect(new Set(trash.map((one) => one.id)).size).toBe(2);
+    const theirs = trash.find((one) => one.project === other)!;
+    expect(store.restore(theirs.id).body).toBe("Theirs two.");
+    const left = store.trash();
+    expect(left).toHaveLength(1);
+    expect(store.restore(left[0]!.id).body).toBe("Mine two.");
+    expect(store.all().filter((one) => one.title === "Deploy steps")).toHaveLength(2);
+  });
+
+  test("a note moved to another project takes its versions along", () => {
+    const { store, project } = setup();
+    const made = store.create(note("Steps", "One.", project), "claude");
+    store.update(made.id, { body: "Two." }, "claude");
+    const other = repo("client");
+    store.update(made.id, { project: other }, "you");
+    expect(store.versions(made.id).map((one) => one.body)).toEqual(["Two.", "One."]);
   });
 });

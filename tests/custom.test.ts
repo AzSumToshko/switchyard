@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as config from "../src/config";
 import type { AgentConfig, Config, CustomModelConfig } from "../src/config";
-import { CustomHealth, KEYS_PATH, askModel, claudeEnv, codexEnv, customLaunch, describe as describeModels, findTarget, formEndpoint, keyFor, keysReady, listModels, maskKey, maskUrl, readForm, serverRoot, setKey, testEndpoint } from "../src/custom";
+import { CustomHealth, KEYS_PATH, askModel, dpapiRunner, claudeEnv, codexEnv, customLaunch, describe as describeModels, findTarget, formEndpoint, keyFor, keysReady, listModels, maskKey, maskUrl, readForm, serverRoot, setKey, testEndpoint } from "../src/custom";
 import { Hub, RoutingError } from "../src/hub";
 import { Jarvis, parseBrainText } from "../src/jarvis";
 import type { Task } from "../src/types";
@@ -184,7 +184,83 @@ describe("settings and keys", () => {
     if (process.platform === "win32") expect(readFileSync(KEYS_PATH(), "utf8")).not.toContain(KEY);
     await setKey("old", undefined);
     expect(keyFor("old")).toBeUndefined();
+    // The one that could not be opened is kept as it was stored, not dropped from the file.
+    expect(JSON.parse(readFileSync(KEYS_PATH(), "utf8")).broken).toBe("dpapi:bm90IHNlYWxlZA==");
+    await setKey("broken", undefined);
     await setKey("homelab", KEY);
+  });
+
+  test("when DPAPI fails, saving another key keeps every stored key, and it is tried twice", async () => {
+    await setKey("homelab", KEY);
+    await setKey("second", "sk-second-0123456789");
+    const stored = readFileSync(KEYS_PATH(), "utf8");
+    const real = dpapiRunner.run;
+    const calls: string[] = [];
+    try {
+      // PowerShell fails for every opening: the keys cannot be read, which is not the same as there being none.
+      dpapiRunner.run = async (direction, texts) => {
+        calls.push(direction);
+        return direction === "open" ? undefined : real(direction, texts);
+      };
+      // Another process wrote the file, so the keys must be opened again.
+      writeFileSync(KEYS_PATH(), stored);
+      await setKey("third", "sk-third-0123456789");
+      expect(calls.filter((c) => c === "open").length).toBeGreaterThanOrEqual(2);
+      const after = JSON.parse(readFileSync(KEYS_PATH(), "utf8"));
+      const before = JSON.parse(stored);
+      expect(after.homelab).toBe(before.homelab);
+      expect(after.second).toBe(before.second);
+      expect(after.third).toBeString();
+      if (process.platform === "win32") expect(after.third).toStartWith("dpapi:");
+    } finally {
+      dpapiRunner.run = real;
+    }
+    await keysReady();
+    expect(keyFor("homelab")).toBe(KEY);
+    expect(keyFor("second")).toBe("sk-second-0123456789");
+    expect(keyFor("third")).toBe("sk-third-0123456789");
+    // Failing once only: the second try works.
+    let failures = 1;
+    try {
+      dpapiRunner.run = async (direction, texts) => (failures-- > 0 ? undefined : real(direction, texts));
+      await setKey("third", undefined);
+      await setKey("fourth", "sk-fourth-0123456789");
+      expect(keyFor("fourth")).toBe("sk-fourth-0123456789");
+    } finally {
+      dpapiRunner.run = real;
+    }
+    await setKey("second", undefined);
+    await setKey("fourth", undefined);
+  });
+
+  test.if(process.platform === "win32")("a key that cannot be sealed is not saved, and never in the clear", async () => {
+    await setKey("homelab", KEY);
+    const stored = readFileSync(KEYS_PATH(), "utf8");
+    const real = dpapiRunner.run;
+    try {
+      dpapiRunner.run = async (direction, texts) => (direction === "seal" ? undefined : real(direction, texts));
+      await expect(setKey("plain", "sk-plain-0123456789")).rejects.toThrow(/could not be sealed/);
+      dpapiRunner.run = async (direction, texts) => (direction === "seal" ? texts.map(() => null) : real(direction, texts));
+      await expect(setKey("plain", "sk-plain-0123456789")).rejects.toThrow(/could not be sealed/);
+    } finally {
+      dpapiRunner.run = real;
+    }
+    expect(readFileSync(KEYS_PATH(), "utf8")).toBe(stored);
+    expect(readFileSync(KEYS_PATH(), "utf8")).not.toContain("sk-plain");
+  });
+
+  test("keys saved at the same time are all kept", async () => {
+    const ids = ["one", "two", "three", "four"];
+    await Promise.all(ids.map((id) => setKey(id, `sk-${id}-0123456789abcd`)));
+    const file = JSON.parse(readFileSync(KEYS_PATH(), "utf8"));
+    for (const id of ids) {
+      expect(file[id]).toBeString();
+      expect(keyFor(id)).toBe(`sk-${id}-0123456789abcd`);
+    }
+    await Promise.all(ids.map((id) => setKey(id, undefined)));
+    const after = JSON.parse(readFileSync(KEYS_PATH(), "utf8"));
+    for (const id of ids) expect(after[id]).toBeUndefined();
+    expect(keyFor("homelab")).toBe(KEY);
   });
 
   test("an address with a password is masked for the window, and the masked one sent back means the stored one", () => {
@@ -195,6 +271,15 @@ describe("settings and keys", () => {
     expect(shown).toContain("models.example.com");
     expect(readForm({ label: "Box", api: "openai", base_url: shown, model: "m" }, stored).base_url).toBe(stored.base_url);
     expect(formEndpoint({ base_url: shown }, stored).base_url).toBe(stored.base_url);
+    // A token alone before the host, and any value in the query, are masked too; the masked form still means the stored one.
+    for (const address of ["https://ghp_abcdefghijklmnop0123@models.example.com/v1", "http://home:11434/v1?key=plainvalue42", "http://home:11434/v1?token=t0k3nvalue&x=1", "http://home:11434/v1?api_key=abc"]) {
+      const masked = maskUrl(address);
+      expect(masked).not.toMatch(/ghp_abcdefghijklmnop0123|plainvalue42|t0k3nvalue|=abc\b/);
+      expect(masked).toContain("[redacted]");
+      expect(readForm({ label: "Box", api: "openai", base_url: masked, model: "m" }, model({ base_url: address })).base_url).toBe(address);
+    }
+    expect(maskUrl("http://home:11434/v1")).toBe("http://home:11434/v1");
+    expect(maskUrl("https://me:pw-1234@h.example/v1")).toBe("https://me:[redacted]@h.example/v1");
     // A new address typed in is taken as typed.
     expect(readForm({ label: "Box", api: "openai", base_url: "http://other:8080", model: "m" }, stored).base_url).toBe("http://other:8080");
     const health = new CustomHealth(() => ({}));
@@ -298,6 +383,18 @@ describe("custom models in the roster", () => {
       codex: { enabled: true, label: "Codex", description: "", kinds: ["ui"], never: [], options: {}, permissions: "allow", command: FAKE } as AgentConfig,
     },
     custom_models: overModels,
+  });
+
+  test("the roster (/agents, /state, /settings) shows its address masked", () => {
+    const hub = new Hub(config.withCustomModels(roster({ box: model({ base_url: "https://tok3n-abcdef@h.example/v1?key=zzz999" }) })), { command: "bun", args: [] });
+    try {
+      const shown = hub.agents().find((agent) => agent.id === "box")?.custom?.baseUrl;
+      expect(shown).toContain("h.example");
+      expect(shown).not.toContain("tok3n-abcdef");
+      expect(shown).not.toContain("zzz999");
+    } finally {
+      hub.shutdown();
+    }
   });
 
   test("it is offered like an agent, with its models to choose from and no subscription limit", () => {

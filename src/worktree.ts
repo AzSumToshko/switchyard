@@ -6,9 +6,10 @@
 // and the daemon has other tasks and the app to answer meanwhile. The two exceptions are
 // noted where they occur.
 import { existsSync, lstatSync, mkdirSync, realpathSync, rmSync } from "node:fs";
-import { rm, writeFile } from "node:fs/promises";
+import { chmod, lstat, readdir, rmdir, unlink, writeFile } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { HOME } from "./config";
+import { secretFile } from "./reportkit";
 
 export const WORKTREE_DIR = join(HOME, "worktrees");
 
@@ -183,15 +184,29 @@ export function sealWorktreeSync(worktree: Worktree, title: string): void {
   record(worktree, names(gitSync(worktree.path, ["diff", ...PLAIN, "--name-only", "-z", worktree.base, "HEAD"]).raw), gitSync(worktree.path, ["diff", ...PLAIN, "--shortstat", worktree.base, "HEAD"]).out);
 }
 
-/** The copy's changes as a unified diff against the commit it started from. */
-export async function worktreeDiff(worktree: Worktree): Promise<string> {
+/**
+ * The copy's changes as a unified diff against the commit it started from. `withoutSecrets` leaves
+ * out the text of files that hold secrets (.env, credentials.json, a key), naming them only: a
+ * report travels further (the phone, a saved page) than the app's own review of the copy.
+ */
+export async function worktreeDiff(worktree: Worktree, options: { withoutSecrets?: boolean } = {}): Promise<string> {
   if (worktree.pending || !existsSync(worktree.path)) return "";
-  return (await git(worktree.path, ["diff", ...PLAIN, worktree.base, "HEAD"])).out;
+  if (!options.withoutSecrets) return (await git(worktree.path, ["diff", ...PLAIN, worktree.base, "HEAD"])).out;
+  const secret = names((await git(worktree.path, ["diff", ...PLAIN, "--name-only", "-z", worktree.base, "HEAD"])).raw).filter(secretFile);
+  // The names come from git exactly (-z), and literal pathspecs take them as they are, whatever characters they hold.
+  const rest = await git(worktree.path, ["diff", ...PLAIN, worktree.base, "HEAD", "--", ".", ...secret.map((name) => `:(exclude,literal)${name}`)]);
+  return [rest.out, ...secret.map((name) => `diff --git a/${name} b/${name}\n(not kept: the file holds secrets)`)].filter(Boolean).join("\n");
 }
 
 /**
  * Removes the copy's folder and branch. Best-effort: on Windows a process that still has
  * the folder open blocks its removal, and that must not undo or fail what was already decided.
+ *
+ * Nothing is deleted on the task record's word alone (a program can write it): the folder only when
+ * it is one of Switchyard's own copies (ownCopy), and by Switchyard itself (deleteCopy), never by
+ * `git worktree remove --force`, which follows a junction inside the copy (npm link, a file:
+ * dependency, mklink /J) and empties the folder it points to. The branch only when it is this
+ * copy's own and holds nothing but what Switchyard recorded (ownBranch).
  */
 async function remove(worktree: Worktree): Promise<void> {
   if (worktree.pending) return;
@@ -201,19 +216,104 @@ async function remove(worktree: Worktree): Promise<void> {
   // folder only once every process of it has gone. Until then the folder cannot be removed, the
   // copy stays registered and its branch cannot be deleted; so a failed attempt is tried again a
   // few times before the copy is left for Cleanup.
-  for (let attempt = 0; ; attempt++) {
-    await git(home, ["worktree", "remove", "--force", worktree.path]);
-    try {
-      if (existsSync(worktree.path) && ownCopy(worktree.path)) await rm(worktree.path, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 });
-    } catch {
-      // still held; tried again below
+  if (ownCopy(worktree.path)) {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        if (existsSync(worktree.path)) await deleteCopy(worktree.path);
+      } catch {
+        // still held; tried again below
+      }
+      if (!existsSync(worktree.path) || attempt >= REMOVE_ATTEMPTS - 1) break;
+      await Bun.sleep(400 * (attempt + 1));
     }
-    if (!existsSync(worktree.path) || attempt >= REMOVE_ATTEMPTS - 1) break;
-    await Bun.sleep(400 * (attempt + 1));
   }
   // Forgets a copy whose folder is gone; one that is still there is left for Cleanup.
   await git(home, ["worktree", "prune"]);
-  await git(home, ["branch", "-D", worktree.branch]);
+  if (await ownBranch(home, worktree)) await git(home, ["branch", "-D", "--", worktree.branch]);
+}
+
+/** Who Switchyard's own commits in a copy are made by (COMMIT). */
+const SEAL_EMAIL = "switchyard@localhost";
+
+/**
+ * Whether the task's branch may be deleted: it is named for this copy (switchyard/<id>, the copy
+ * being WORKTREE_DIR\<id>), the copy's folder is gone, and every commit on it that is on no other
+ * branch, tag or remote is one Switchyard recorded (sealed). Commits anyone else made there are
+ * kept with their branch.
+ */
+async function ownBranch(home: string, worktree: Worktree): Promise<boolean> {
+  const id = basename(resolve(worktree.path));
+  if (!ownCopy(worktree.path) || existsSync(worktree.path) || !/^[\w-]+$/.test(id) || worktree.branch !== `switchyard/${id}`) return false;
+  // The commit comes from the record too; only a commit's name is let through to git's command line.
+  if (!/^[0-9a-f]{40,64}$/i.test(worktree.base)) return false;
+  const only = await git(home, ["log", "--format=%ae%x09%ce", `refs/heads/${worktree.branch}`, "--not", worktree.base, `--exclude=${worktree.branch}`, "--branches", "--tags", "--remotes", "--"]);
+  return only.ok && only.out.split("\n").filter(Boolean).every((line) => line.split("\t").includes(SEAL_EMAIL));
+}
+
+/**
+ * Deletes a copy's folder without ever following a link out of it. Links and junctions inside it
+ * are taken away as entries; the folder they point to is not entered, so it keeps everything.
+ * Throws when something could not be deleted (a program still holds it); the rest is gone by then.
+ */
+export async function deleteCopy(path: string): Promise<void> {
+  await wipe(path, true);
+}
+
+const codeOf = (err: unknown) => (err as NodeJS.ErrnoException)?.code;
+
+async function wipe(path: string, top = false): Promise<void> {
+  let info;
+  try {
+    info = await lstat(path);
+  } catch (err) {
+    if (codeOf(err) === "ENOENT") return;
+    throw err;
+  }
+  if (info.isSymbolicLink()) return dropLink(path);
+  if (!info.isDirectory()) return dropFile(path);
+  // A folder that is really somewhere else, by a kind of link lstat does not call one, is taken away
+  // as an entry too, never emptied. The top folder was judged by the caller (ownCopy), and may be
+  // named by a short 8.3 name that its real name would not match.
+  if (!top && !inPlace(path)) return dropLink(path);
+  const failed: unknown[] = [];
+  const entries = await readdir(path);
+  // A few at a time: a copy with installed packages holds many thousands of files.
+  for (let i = 0; i < entries.length; i += 32) {
+    for (const result of await Promise.allSettled(entries.slice(i, i + 32).map((name) => wipe(join(path, name))))) {
+      if (result.status === "rejected") failed.push(result.reason);
+    }
+  }
+  if (failed.length) throw failed[0];
+  await rmdir(path);
+}
+
+/** Whether a folder is where its path says, and not reached through a link. */
+function inPlace(path: string): boolean {
+  try {
+    return realpathSync.native(path).toLowerCase() === join(realpathSync.native(dirname(path)), basename(path)).toLowerCase();
+  } catch {
+    return false;
+  }
+}
+
+/** Removes a link itself. rmdir, never recursive, is for a directory link unlink will not take. */
+async function dropLink(path: string): Promise<void> {
+  try {
+    await unlink(path);
+  } catch {
+    await rmdir(path);
+  }
+}
+
+/** A read-only file (installed packages have them) is made writable first, as Explorer would. */
+async function dropFile(path: string): Promise<void> {
+  try {
+    await unlink(path);
+  } catch (err) {
+    if (codeOf(err) !== "EPERM" && codeOf(err) !== "EACCES") throw err;
+    await chmod(path, 0o666);
+    await unlink(path);
+  }
 }
 
 const REMOVE_ATTEMPTS = 5;

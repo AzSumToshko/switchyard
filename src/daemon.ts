@@ -1,7 +1,7 @@
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { closeSync, copyFileSync, existsSync, linkSync, openSync, readFileSync, renameSync, rmSync, statSync, truncateSync, writeSync } from "node:fs";
+import { closeSync, copyFileSync, existsSync, linkSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, truncateSync, writeSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { CONFIG_PATH, DAEMON_INFO_PATH, DAEMON_LOG_PATH, HOME, RESERVED_IDS, configError, harnessOf, loadConfig, resolveLaunch, saveConfig, withCustomModels, type Config } from "./config";
 import { desktopRules, mayNotify, phoneWords, topicOfEvent } from "./notify-rules";
 import { SettingError, changeSettings, describeChanges, settingsView } from "./settings";
@@ -36,7 +36,7 @@ import { UsageService } from "./usage";
 import { Power, PowerError } from "./power";
 // Stopping and dismissing agents Switchyard did not start, and what every agent is waiting on.
 import { Dismissals, OutsideError, stopOutside, stopWait } from "./outside";
-import { taskWaits } from "./waits";
+import { shownWait, taskWaits } from "./waits";
 import { BRAIN_SCHEMA, CUSTOM_BRAIN_NOTE, Jarvis, parseBrainText, type Lang } from "./jarvis";
 import { PhoneVoice } from "./phone-voice";
 import { speakable } from "./jarvis-words";
@@ -110,17 +110,25 @@ const processAlive = (pid: number): boolean => {
   }
 };
 
-/** True when the daemon that wrote daemon.json is the process `pid` and answers. */
-async function answering(pid: number): Promise<boolean> {
+/** What the daemon that wrote daemon.json says about itself, when it is the process `pid` and answers. */
+async function healthOf(pid: number): Promise<{ pid?: number; busy?: unknown; version?: unknown } | undefined> {
   try {
     const info = JSON.parse(readFileSync(DAEMON_INFO_PATH, "utf8"));
-    if (info.pid !== pid) return false;
+    if (info.pid !== pid) return undefined;
     const response = await fetch(`http://127.0.0.1:${info.port}/health`, { signal: AbortSignal.timeout(4000) });
-    return response.ok && ((await response.json()) as { pid?: number }).pid === pid;
+    const health = response.ok ? ((await response.json()) as { pid?: number; busy?: unknown; version?: unknown }) : undefined;
+    return health?.pid === pid ? health : undefined;
   } catch {
-    return false;
+    return undefined;
   }
 }
+
+/** True when the daemon that wrote daemon.json is the process `pid` and answers. */
+async function answering(pid: number): Promise<boolean> {
+  return (await healthOf(pid)) !== undefined;
+}
+
+const lockLog = (text: string) => console.error(`[${new Date().toISOString()}] ${text}`);
 
 /**
  * Makes this the one daemon, or says that another one already is. The lock is a file that only
@@ -147,14 +155,31 @@ export async function acquireLock(path = LOCK_PATH, patienceMs = 24_000): Promis
   // On Windows the place is a file held open with no sharing: only one process can hold it, and
   // Windows lets go of it when that process ends, however it ends. Any lock made of file steps
   // (read, judge, remove, create) leaves a moment in which two daemons started together both win.
-  if (process.platform === "win32" && holdExclusive(`${path}.held`) !== undefined) {
+  if (process.platform === "win32") {
+    const held = `${path}.held`;
     for (let attempt = 0; attempt < 3; attempt++) {
-      if (holdExclusive(`${path}.held`)) {
+      const hold = await holdPlace(held);
+      if (hold === "held") {
+        // A daemon from before 0.20 keeps only the lock file, never the held one: it is asked
+        // whether it is busy before its place is taken, as the app does after an update.
+        if (!(await earlierDaemonAllows(path, patienceMs))) {
+          letGo(held);
+          return false;
+        }
         writeLockFile(path);
         return true;
       }
-      // A live daemon holds it. Only a hung one is stopped, and then its place is free.
-      if (!(await stopHungHolder(path, patienceMs))) return false;
+      if (hold === "busy") {
+        // A live daemon holds it. Only a hung one is stopped, and then its place is free.
+        if (!(await stopHungHolder(path, patienceMs))) return false;
+        continue;
+      }
+      // Not a daemon holding it: Windows could not be asked, or refused for another reason. The
+      // lock file still keeps a second daemon out, only less surely when two start at one instant.
+      lockLog(hold === undefined
+        ? "the daemon's place cannot be held through Windows here (bun:ffi did not load); using the lock file instead"
+        : `the daemon's place ${held} could not be opened (${windowsError(hold.failed)}); using the lock file instead`);
+      return acquireFileLock(path, patienceMs);
     }
     return false;
   }
@@ -163,15 +188,34 @@ export async function acquireLock(path = LOCK_PATH, patienceMs = 24_000): Promis
 
 /** Handles held open for the whole life of this daemon, by lock path. */
 const heldHandles = new Map<string, bigint>();
-let kernel32: { CreateFileW: (...args: unknown[]) => bigint } | null | undefined;
+let kernel32: { CreateFileW: (...args: unknown[]) => bigint; GetLastError: () => number; CloseHandle: (handle: bigint) => number } | null | undefined;
 
-/** Holds `path` open with no sharing and delete-on-close. True when this process holds it now, false when another does, undefined when the call cannot be made. */
-function holdExclusive(path: string): boolean | undefined {
-  if (heldHandles.has(path)) return true;
+const ERROR_FILE_NOT_FOUND = 2, ERROR_PATH_NOT_FOUND = 3, ERROR_ACCESS_DENIED = 5, ERROR_SHARING_VIOLATION = 32;
+
+/** A Windows error code as daemon.log says it. */
+export function windowsError(code: number): string {
+  const name = { [ERROR_FILE_NOT_FOUND]: "file not found", [ERROR_PATH_NOT_FOUND]: "folder not found", [ERROR_ACCESS_DENIED]: "access denied", [ERROR_SHARING_VIOLATION]: "in use by another process" }[code];
+  return code ? `Windows error ${code}${name ? `, ${name}` : ""}` : "for a reason Windows did not say";
+}
+
+/** What opening the place came to: this process holds it, another one does, or it failed with a Windows error. */
+export type Hold = "held" | "busy" | { failed: number };
+
+/**
+ * Holds `path` open with no sharing and delete-on-close; undefined when the call cannot be made.
+ * Only a sharing violation means another process holds it. Any other failure (the folder missing,
+ * access denied) says nothing about another daemon and is reported as it is.
+ */
+function holdExclusive(path: string): Hold | undefined {
+  if (heldHandles.has(path)) return "held";
   if (kernel32 === undefined) {
     try {
       const { dlopen, FFIType } = require("bun:ffi") as typeof import("bun:ffi");
-      kernel32 = dlopen("kernel32.dll", { CreateFileW: { args: [FFIType.ptr, FFIType.u32, FFIType.u32, FFIType.ptr, FFIType.u32, FFIType.u32, FFIType.ptr], returns: FFIType.i64 } }).symbols as never;
+      kernel32 = dlopen("kernel32.dll", {
+        CreateFileW: { args: [FFIType.ptr, FFIType.u32, FFIType.u32, FFIType.ptr, FFIType.u32, FFIType.u32, FFIType.ptr], returns: FFIType.i64 },
+        GetLastError: { args: [], returns: FFIType.u32 },
+        CloseHandle: { args: [FFIType.u64], returns: FFIType.i32 },
+      }).symbols as never;
     } catch {
       kernel32 = null;
     }
@@ -181,8 +225,117 @@ function holdExclusive(path: string): boolean | undefined {
   const name = Buffer.from(`${path}\0`, "utf16le");
   const GENERIC_READ_WRITE = 0xc0000000, OPEN_ALWAYS = 4, NORMAL = 0x80, DELETE_ON_CLOSE = 0x04000000;
   const handle = BigInt(kernel32.CreateFileW(ptr(name), GENERIC_READ_WRITE, 0, null, OPEN_ALWAYS, NORMAL | DELETE_ON_CLOSE, null));
-  if (handle === -1n || handle === 0n) return false;
+  if (handle === -1n || handle === 0n) {
+    // Asked at once, before anything else can set it again.
+    const code = kernel32.GetLastError();
+    if (code === ERROR_SHARING_VIOLATION) return "busy";
+    return { failed: code || openError(path) };
+  }
   heldHandles.set(path, handle);
+  return "held";
+}
+
+/** When Windows did not keep the reason, the same open through Node says it: EBUSY is another holder. */
+function openError(path: string): number {
+  try {
+    closeSync(openSync(path, "a"));
+    return 0;
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === "EBUSY") return ERROR_SHARING_VIOLATION;
+    if (code === "ENOENT") return existsSync(dirname(path)) ? ERROR_FILE_NOT_FOUND : ERROR_PATH_NOT_FOUND;
+    if (code === "EPERM" || code === "EACCES") return ERROR_ACCESS_DENIED;
+    return 0;
+  }
+}
+
+/**
+ * Holds the place, putting right what can be: a home folder that does not exist yet is made, and
+ * "access denied" is looked at again for a moment, since a daemon that has just ended leaves its
+ * held file waiting to be deleted for that long.
+ */
+export async function holdPlace(path: string): Promise<Hold | undefined> {
+  let hold = holdExclusive(path);
+  for (let tries = 0; typeof hold === "object" && tries < 8; tries++) {
+    if (hold.failed === ERROR_SHARING_VIOLATION) return "busy";
+    if (hold.failed === ERROR_PATH_NOT_FOUND || (hold.failed === ERROR_FILE_NOT_FOUND && !existsSync(dirname(path)))) {
+      try {
+        mkdirSync(dirname(path), { recursive: true });
+        lockLog(`made the folder ${dirname(path)}, which did not exist`);
+      } catch (err) {
+        lockLog(`the folder ${dirname(path)} does not exist and could not be made: ${(err as Error).message}`);
+        return hold;
+      }
+    } else if (hold.failed === ERROR_ACCESS_DENIED) {
+      await Bun.sleep(250);
+    } else {
+      return hold;
+    }
+    hold = holdExclusive(path);
+  }
+  return hold;
+}
+
+/** Lets go of a place this process holds. */
+function letGo(path: string): void {
+  const handle = heldHandles.get(path);
+  if (handle === undefined) return;
+  heldHandles.delete(path);
+  try {
+    kernel32?.CloseHandle(handle);
+  } catch {
+    // ends with the process anyway
+  }
+}
+
+/**
+ * Whether a daemon from before 0.20, which marks its place only in the lock file, lets this one
+ * take it. One that answers is left alone while it is busy (tasks running; the app retires it once
+ * it is idle) and stops by itself when it sees the lock name another daemon. One that does not
+ * answer is given `patienceMs`, like any slow daemon, and stopped only when it is hung.
+ */
+async function earlierDaemonAllows(path: string, patienceMs: number): Promise<boolean> {
+  let text: string;
+  try {
+    text = readFileSync(path, "utf8");
+  } catch {
+    return true; // no lock file: nobody else
+  }
+  let holder: { pid?: number; at?: number };
+  try {
+    holder = JSON.parse(text);
+  } catch {
+    // Just created by such a daemon, its number not written yet.
+    try {
+      return !(text === "" && Date.now() - statSync(path).mtimeMs < 5000);
+    } catch {
+      return true;
+    }
+  }
+  const pid = Number(holder.pid);
+  if (!pid || pid === process.pid || !processAlive(pid)) return true;
+  for (let waited = 0; ; waited += 4000) {
+    const health = await healthOf(pid);
+    if (health) {
+      const version = typeof health.version === "string" ? health.version : "an older version";
+      // A daemon too old to say whether it is busy is taken to be busy, as the app does.
+      if (health.busy !== false) {
+        lockLog(`the daemon with pid ${pid} (${version}) is still working; this one steps aside until it is idle`);
+        return false;
+      }
+      lockLog(`taking over from the idle daemon with pid ${pid} (${version}); it stops when it sees the lock`);
+      return true;
+    }
+    if (!processAlive(pid)) return true;
+    // A number reused by another program: nobody to wait for.
+    if (waited === 0 && Date.now() - Number(holder.at ?? 0) < STARTING_MS) return false; // probably still starting
+    if (waited === 0 && !(await isDaemon(pid))) return true;
+    if (waited >= patienceMs) break;
+    await Bun.sleep(Math.min(4000, patienceMs - waited));
+  }
+  lockLog(`the daemon with pid ${pid} does not answer; stopping it and taking over`);
+  Bun.spawnSync(["taskkill", "/PID", String(pid), "/T", "/F"], { windowsHide: true });
+  await Bun.sleep(500);
   return true;
 }
 
@@ -394,13 +547,33 @@ export function logSafe(text: string, max = MAX_FAULT_CHARS): string {
   return hidden.length > max ? `${hidden.slice(0, max)}... (${hidden.length - max} more characters left out)` : hidden;
 }
 
-/** A copy of `value` with secrets hidden: values under names that hold one, and passwords in addresses. */
+/** Words of a setting's name that say its value unlocks something. */
+const SECRET_WORDS = new Set(["token", "secret", "secrets", "password", "passwd", "passphrase", "pwd", "pass", "apikey", "credential", "credentials", "auth", "authorization", "cookie", "dsn", "pat"]);
+/** Words before "key" that make it a secret's key, not a hotkey or a map's key: api_key, privateKey. */
+const KEY_KINDS = new Set(["api", "private", "access", "secret", "signing", "master", "encryption", "account", "license", "subscription", "storage", "shared", "client"]);
+/** A last word that says the setting is about a secret, not the secret: token_url, password_min_length, auth_mode. */
+const ABOUT_WORDS = new Set(["url", "uri", "endpoint", "host", "port", "file", "path", "dir", "mode", "type", "provider", "name", "header", "ttl", "length", "len", "min", "max", "count", "limit", "enabled", "disabled", "required", "timeout", "expiry", "expires", "scope", "scopes", "id"]);
+
+/**
+ * Whether a setting's name says it holds a secret. Each word of the name is looked at on its own,
+ * so max_tokens (a number of tokens), author and tokenizer are not taken for one.
+ */
+export function secretName(name: string): boolean {
+  const words = name.replace(/([a-z0-9])([A-Z])/g, "$1_$2").toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+  if (!words.length || ABOUT_WORDS.has(words.at(-1)!)) return false;
+  return words.some((word, i) => SECRET_WORDS.has(word) || (word === "key" && i > 0 && KEY_KINDS.has(words[i - 1]!)));
+}
+
+/**
+ * A copy of `value` with secrets hidden: values under names that hold one, passwords in addresses,
+ * and whatever redact() (src/reportkit.ts) finds in any other text, since a label or a command
+ * line can carry a token as well as a field named for one.
+ */
 export function withoutSecrets<T>(value: T): T {
-  const SECRET_NAME = /(token|secret|password|passwd|api[_-]?key|apikey|private[_-]?key|credential|auth)/i;
   const walk = (item: unknown, name = ""): unknown => {
     if (typeof item === "string") {
-      if (item && SECRET_NAME.test(name)) return "[hidden]";
-      return item.replace(/^([a-z][a-z0-9+.-]*:\/\/)[^\s/@]+@/i, "$1[hidden]@");
+      if (item && secretName(name)) return "[hidden]";
+      return redact(item.replace(/^([a-z][a-z0-9+.-]*:\/\/)[^\s/@]+@/i, "$1[hidden]@"));
     }
     if (Array.isArray(item)) return item.map((one) => walk(one, name));
     if (item && typeof item === "object") return Object.fromEntries(Object.entries(item).map(([key, one]) => [key, walk(one, key)]));
@@ -409,8 +582,26 @@ export function withoutSecrets<T>(value: T): T {
   return walk(value) as T;
 }
 
+const REDACTING = Symbol("redacting");
+
+/**
+ * Every line the daemon writes to its log (console.log, .error, .warn, .info, .debug, from any
+ * module) with its secrets taken out: the log is read by whoever is asked to help. Text is
+ * redacted as it is; anything else is first turned into the text the console would print.
+ * Installed once, when the daemon starts.
+ */
+export function redactConsole(target: Pick<Console, "log" | "error" | "warn" | "info" | "debug"> = console): void {
+  const marked = target as typeof target & { [REDACTING]?: true };
+  if (marked[REDACTING]) return;
+  marked[REDACTING] = true;
+  for (const level of ["log", "error", "warn", "info", "debug"] as const) {
+    const write = target[level].bind(target);
+    target[level] = (...args: unknown[]) => write(...args.map((arg) => (typeof arg === "string" ? redact(arg) : arg instanceof Error ? faultText(arg) : arg !== null && typeof arg === "object" ? redact(Bun.inspect(arg)) : arg)));
+  }
+}
 /** Runs the hub and serves it on localhost. Runs until shut down. */
 export function runDaemon(): void {
+  redactConsole();
   void acquireLock().then((mine) => {
     if (!mine) {
       console.error(`[${new Date().toISOString()}] another Switchyard daemon is already running; this one steps aside`);
@@ -594,7 +785,7 @@ function serve(): void {
     const root = projectRoot(folder);
     const full = hub.get(task.id);
     // When it last did anything, so a task that has gone quiet can be told from one that is busy; and what it is waiting on.
-    const waits = full ? [...taskWaits(full, (id) => hub.get(id)?.startedAt), ...toolbox.waitsFor(task.id) /* toolbox: its dev servers */] : [];
+    const waits = full ? [...taskWaits(full, (id) => hub.get(id)?.startedAt), ...toolbox.waitsFor(task.id).map(shownWait) /* toolbox: its dev servers */] : [];
     return { ...task, projectRoot: root, projectName: projectLabel(root, hub.getProjects(), folder), lastAt: full?.log.at(-1)?.t ?? task.startedAt ?? task.createdAt, ...(waits.length ? { waits } : {}), report: reports.brief(task.id) };
   });
   // ---- stopping and dismissing agents Switchyard did not start ----
@@ -1228,7 +1419,8 @@ function serve(): void {
       if (typeof body.key === "string" && body.key) body.key = `${scope}:${body.key}`;
       // What a task that asks before it acts delegates asks too.
       const own = hub.get(scope);
-      if (own && (own.permissions ?? hub.getConfig().agents[own.agent]?.permissions) !== "allow") body.permissions = "ask";
+      // So does one whose turn something other than the app asked for (Hub.restrain).
+      if (own && !hub.allowsUnasked(own)) body.permissions = "ask";
       return true;
     }
     const match = path.match(/^\/tasks\/([^/]+)(?:\/([\w-]+))?$/);
@@ -1805,12 +1997,13 @@ function serve(): void {
           if (taskMatch) {
             const [, id, action] = taskMatch as unknown as [string, string, string | undefined];
             /**
-             * Who a message into a task is from: the user, in the app, or something else that holds a
-             * token (the command line, an agent's tools, a worker writing to a task it delegated). The
-             * agent is told which, and a task that something else continues does so without what only
-             * the app may give it (Hub.restrain), as a rerun does.
+             * Who a message into a task is from: the user, in the app; a worker writing with its scoped
+             * token, which reaches only the tasks it delegated (scopedAllows), so it is their manager;
+             * or something else that holds the token (the command line, a program, an agent's tools).
+             * The agent is told which. A turn that anything but the app or its manager asks for goes
+             * without what only the app may give (Hub.restrain), as a rerun does.
              */
-            const sender = async (): Promise<"program" | undefined> => (who !== "full" || !(await fromApp()) ? "program" : undefined);
+            const sender = async (): Promise<{ from?: "program" | "manager"; by?: string }> => (who !== "full" ? { from: "manager", by: who.scope } : (await fromApp()) ? {} : { from: "program" });
             if (!action) {
               const task = hub.get(id);
               return task ? json(task) : json({ error: `No task with id "${id}".` }, 404);
@@ -1821,17 +2014,25 @@ function serve(): void {
               return json(await hub.wait(id, ms));
             }
             if (action === "diff" && !post) return json({ diff: await hub.diff(id) });
-            if (post && action === "message") return json(hub.send(id, String(body.message ?? ""), await sender()));
+            if (post && action === "message") {
+              const { from, by } = await sender();
+              return json(hub.send(id, String(body.message ?? ""), from, by));
+            }
             if (post && action === "cancel") return json(await hub.cancel(id));
             // The answer names the question it was given for, so a stale click cannot answer the next one.
             if (post && action === "permission") return json(hub.resolvePermission(id, body.optionId ?? null, typeof body.askId === "string" ? body.askId : undefined));
             if (post && action === "pause") return json(hub.pause(id));
             if (post && action === "unpause") {
               const message = typeof body.message === "string" && body.message.trim() ? body.message : undefined;
-              return json(hub.unpause(id, message, message ? await sender() : undefined));
+              // Also without a message: going on is a turn the caller asked for.
+              const { from, by } = await sender();
+              return json(hub.unpause(id, message, from, by));
             }
             if (post && action === "kill") return json(hub.kill(id));
-            if (post && action === "interrupt") return json(hub.interrupt(id, String(body.message ?? ""), await sender()));
+            if (post && action === "interrupt") {
+              const { from, by } = await sender();
+              return json(hub.interrupt(id, String(body.message ?? ""), from, by));
+            }
             if (post && action === "permissions") return json(hub.setPermissions(id, body.mode));
             // Only the app's rerun keeps the freedom the first run was given (see the start of a task above).
             if (post && action === "rerun") return json(hub.rerun(id, { agent: typeof body.agent === "string" ? body.agent : undefined, prompt: typeof body.prompt === "string" ? body.prompt : undefined, ask: !(await fromApp()) }));
@@ -1845,7 +2046,10 @@ function serve(): void {
               if (!found) return json({ error: "No such picture." }, 404);
               return json({ dataUrl: `data:${found.type};base64,${Buffer.from(await Bun.file(found.path).arrayBuffer()).toString("base64")}` });
             }
-            if (post && action === "resume") return json(hub.resume(id, false, await sender()));
+            if (post && action === "resume") {
+              const { from, by } = await sender();
+              return json(hub.resume(id, false, from, by));
+            }
             if (post && action === "apply") return json(await hub.apply(id));
             if (post && action === "discard") return json(await hub.discard(id));
             if (post && action === "start") return json(hub.startNow(id));

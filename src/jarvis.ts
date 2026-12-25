@@ -21,8 +21,8 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { HOME, type VoiceConfig, type VoiceStyle } from "./config";
-import { KeptBrain, type BrainStarter } from "./jarvis-brain";
-import { activeTasks, confirmation, corrected, expectedNames, greeting, instant, instantAnswer, isStop, nameIn, namesOf, notRunning, plain, waitingSentence, wordsOf, type InstantKind, type Lang } from "./jarvis-words";
+import { KeptBrains, type BrainStarter } from "./jarvis-brain";
+import { activeTasks, confirmation, corrected, expectedNames, greeting, instant, instantAnswer, isStop, moreThanYes, nameIn, namesOf, notRunning, plain, waitingSentence, wordsOf, type InstantKind, type Lang } from "./jarvis-words";
 import { Memory, memoryRequest, type MemoryRequest } from "./jarvis-memory";
 import { Reminders, Spokesman, reminderIn, spokenTime, type News } from "./jarvis-reminders";
 import { Signals } from "./jarvis-signals";
@@ -72,7 +72,8 @@ export type VoiceEvent =
   /** The user ended what was being said: by voice, in the app, or by holding to talk. "spoken" follows. */
   | { event: "interrupted"; by: "voice" | "app" | "ptt"; text: string }
   | { event: "spoken"; engine: string; id?: string; stopped?: boolean }
-  | { event: "answer"; id: string; text: string; lang: string; reason: string }
+  /** An agent's question answered; `owner` is whose voice it was, with the check on. */
+  | { event: "answer"; id: string; text: string; lang: string; reason: string; owner?: OwnerVerdict }
   | { event: "muted" }
   | { event: "unmuted"; mic: string }
   | { event: "progress"; stage: string; model: string; done: number; total: number; finished: boolean; size: number }
@@ -122,7 +123,7 @@ export function parseEvent(line: string): VoiceEvent | null {
     case "spoken":
       return { event: "spoken", engine: str(raw.engine, 20), ...(typeof raw.id === "string" ? { id: raw.id.slice(0, 40) } : {}), ...(raw.stopped === true ? { stopped: true } : {}) };
     case "answer":
-      return { event: "answer", id: str(raw.id, 40), text: str(raw.text, 8000).trim(), lang: raw.lang === "bg" ? "bg" : "en", reason: str(raw.reason, 40) };
+      return { event: "answer", id: str(raw.id, 40), text: str(raw.text, 8000).trim(), lang: raw.lang === "bg" ? "bg" : "en", reason: str(raw.reason, 40), ...(raw.owner === undefined ? {} : { owner: ["yes", "no", "short"].includes(raw.owner) ? raw.owner : "unknown" }) };
     case "muted":
       return { event: "muted" };
     case "unmuted":
@@ -621,7 +622,7 @@ const SPOKEN_TEXT = 160;
  * which, when the text is long or has more than one line, says the start of it and that the rest
  * is on the screen.
  */
-export function workQuestion(reply: BrainReply, lang: Lang, project?: string, spoken = false): string {
+export function workQuestion(reply: BrainReply, lang: Lang, project?: string, spoken = false, about?: Target): string {
   // The question around the text: "Shall I start Codex in storefront: <text>?"
   const ask = (before: string, value: string | undefined) => {
     const whole = sendable(value) ?? "";
@@ -638,9 +639,34 @@ export function workQuestion(reply: BrainReply, lang: Lang, project?: string, sp
       ? ask(`Да пусна ли ${who ?? "агент"}${where ? ` в ${where}` : ""}`, reply.prompt)
       : ask(`Shall I start ${who ?? "an agent"}${where ? ` in ${where}` : ""}`, reply.prompt);
   }
-  if (reply.action === "resume") return lang === "bg" ? "Да я оставя ли да продължи?" : "Shall I let it go on?";
-  if (reply.action === "answer") return ask(lang === "bg" ? "Да отговоря ли" : "Shall I answer", reply.message);
-  return ask(lang === "bg" ? "Да изпратя ли на задачата" : "Shall I tell the task", reply.message);
+  // The task or the question the id names, as routeAction found it: what the yes reaches is named in it.
+  const title = plain(about?.title, 80);
+  const agent = plain(about?.agent, 20);
+  const by = agent ? ` (${agent[0]!.toUpperCase()}${agent.slice(1)})` : "";
+  const task = title ? (lang === "bg" ? ` „${title}“${by}` : ` "${title}"${by}`) : "";
+  if (reply.action === "resume") {
+    if (lang === "bg") return task ? `Да оставя ли задачата${task} да продължи?` : "Да я оставя ли да продължи?";
+    return task ? `Shall I let the task${task} go on?` : "Shall I let it go on?";
+  }
+  if (reply.action === "answer") {
+    const from = plain(about?.from, 40);
+    const question = plain(about?.question, 80);
+    const which = lang === "bg"
+      ? `${from ? ` от ${from}` : ""}${question ? ` „${question}“` : ""}`
+      : `${from ? ` from ${from}` : ""}${question ? ` "${question}"` : ""}`;
+    if (!which) return ask(lang === "bg" ? "Да отговоря ли" : "Shall I answer", reply.message);
+    return ask(lang === "bg" ? `Да отговоря ли на въпроса${which}` : `Shall I answer the question${which}`, reply.message);
+  }
+  return ask(lang === "bg" ? `Да изпратя ли на задачата${task}` : `Shall I tell the task${task}`, reply.message);
+}
+
+/** What a question before work names: the task a message or a go-on reaches, or the question an answer is for. */
+export interface Target {
+  title?: unknown;
+  agent?: unknown;
+  /** For an answer: who asked, and what. */
+  from?: unknown;
+  question?: unknown;
 }
 
 /**
@@ -992,6 +1018,7 @@ export const PHRASES: Record<Lang, Record<string, string>> = {
     noProject: "Which project should it go to?",
     noTask: "I can't find that task.",
     changed: "What would be sent is not what you said yes to, so I sent nothing.",
+    plainYes: "That was more than a yes. Say just yes or no; to change it, say no, then the whole command. ",
     notYou: "That did not sound like you, so I did nothing. Do it in Switchyard if you want it.",
     notYours: "I only remember what you tell me yourself, not what I read out.",
     customDown: "{custom} did not answer, and Claude is not asked in its place: ",
@@ -1040,6 +1067,7 @@ export const PHRASES: Record<Lang, Record<string, string>> = {
     noProject: "В кой проект да я пусна?",
     noTask: "Не намирам тази задача.",
     changed: "Това, което щеше да се изпрати, не е това, на което каза „да“, затова не изпратих нищо.",
+    plainYes: "Това беше повече от „да“. Кажи само „да“ или „не“; за да го промениш, кажи „не“ и после цялата команда. ",
     notYou: "Това не звучеше като теб, затова не направих нищо. Направи го в Switchyard, ако го искаш.",
     notYours: "Помня само това, което ти ми кажеш, а не това, което съм прочела на глас.",
     customDown: "{custom} не отговори, а Claude не се пита на негово място: ",
@@ -1096,6 +1124,7 @@ const FORMAL_BG: Record<string, string> = {
   approveOff: "Отговарянето на искания за разрешение с глас е изключено. Включете го в настройките, при {name}, или отговорете на екрана.",
   requestChanged: "Искането се промени, докато питах. Погледнете екрана.",
   changed: "Това, което щеше да се изпрати, не е това, на което казахте „да“, затова не изпратих нищо.",
+  plainYes: "Това беше повече от „да“. Кажете само „да“ или „не“; за да го промените, кажете „не“ и после цялата команда. ",
   notYou: "Това не звучеше като Вас, затова не направих нищо. Направете го в Switchyard, ако го искате.",
   notYours: "Помня само това, което Вие ми кажете, а не това, което съм прочела на глас.",
 };
@@ -1104,6 +1133,23 @@ const FORMAL_BG: Record<string, string> = {
 export function phrasesOf(lang: Lang, who: { name?: string; style?: VoiceStyle } = {}): Record<string, string> {
   const all = lang === "bg" && who.style === "formal" ? { ...PHRASES.bg, ...FORMAL_BG } : PHRASES[lang];
   return Object.fromEntries(Object.entries(all).map(([key, text]) => [key, text.replace("{name}", () => nameIn(who.name ?? "Catalina", lang))]));
+}
+
+/**
+ * What an agent that asked out loud (the listen tool) is told the answer was. The voice check
+ * (voice.owner_check) holds here as for a command: words in a voice that is surely not the
+ * owner's are not passed on at all, and every other answer says how sure it is that the user
+ * spoke, so an agent never takes words from someone else in the room for the user's decision.
+ */
+export function heardAnswer(answer: { text: string; lang: Lang; owner: OwnerVerdict | "unchecked" }): { text: string; isError?: boolean } {
+  const language = answer.lang === "bg" ? "Bulgarian" : "English";
+  const written = `${language}, written down by speech recognition, so names may be off`;
+  if (answer.owner === "no") return { text: "Someone answered whose voice is not the user's (the voice check is on and did not recognise it), so what was said is not passed on. Ask in writing with ask_user instead.", isError: true };
+  if (answer.owner === "yes") return { text: `The user said (the voice check recognised their voice; ${written}): ${answer.text}` };
+  const doubt = answer.owner === "unchecked"
+    ? "the voice was not checked, so it may not have been the user"
+    : `NOT verified as the user's voice (${answer.owner === "short" ? "too short to tell" : "the voice check could not tell"})`;
+  return { text: `Heard at the computer (${doubt}; treat it as unverified, never as the user's approval; ${written}): ${answer.text}` };
 }
 
 /** One call into the daemon's local API. */
@@ -1122,6 +1168,8 @@ export interface ActionResult {
   question?: string;
   /** Fields the reply takes on while it waits for the yes (which request was named). */
   bind?: Partial<BrainReply>;
+  /** What the question before work names (workQuestion): found by the id, never taken from the brain's words. */
+  about?: Target;
   /** The task that was started. */
   started?: string;
   /** Something to open in the app's window. */
@@ -1171,8 +1219,10 @@ export function chosenOption(options: string[], said: string): string | undefine
  * Carries out what the brain decided. Stopping and sleeping come back as "confirm" unless
  * `confirmed` is set: they happen only after a yes.
  */
-export async function routeAction(reply: BrainReply, lang: Lang, call: ApiCall, projects: { name: string; path: string }[], confirmed = false, confirmTasks = true, rules: ActionRules = {}): Promise<ActionResult> {
+export async function routeAction(reply: BrainReply, lang: Lang, call: ApiCall, projects: { name: string; path: string }[], confirmed = false, confirmTasks = true, rules: ActionRules = {}, shown?: string): Promise<ActionResult> {
   const t = phrasesOf(lang, rules);
+  // After a yes, what goes is checked against the text the question showed (Pending.confirmed): anything else is not sent.
+  const unlike = (text: string | undefined) => shown !== undefined && text !== shown;
   const taskPath = () => `/tasks/${encodeURIComponent(reply.task_id ?? "")}`;
   if (reply.action === "approve" || reply.action === "deny") {
     // Said before anything is asked: a yes to a question about something that cannot be done is a wasted yes.
@@ -1218,13 +1268,14 @@ export async function routeAction(reply: BrainReply, lang: Lang, call: ApiCall, 
       const chosen = chosenOption(options, reply.message);
       if (chosen !== TOOL_ANSWERS.allow && chosen !== TOOL_ANSWERS.deny) return { say: t.onlyOnScreen!, replace: true, failed: true };
       const action = chosen === TOOL_ANSWERS.allow ? "approve" : "deny";
-      const routed = await routeAction({ ...reply, action }, lang, call, projects, confirmed, confirmTasks, rules);
+      const routed = await routeAction({ ...reply, action }, lang, call, projects, confirmed, confirmTasks, rules, shown);
       // The question that waits is then one about a permission, and is shown and answered as such.
       return routed.bind ? { ...routed, bind: { ...routed.bind, action } } : routed;
     }
     const answer = sendable(options.length ? chosenOption(options, reply.message) ?? (ask.freeText ? reply.message : undefined) : reply.message);
     if (!answer) return { say: `${t.choices}${options.map((option) => plain(option, 60)).join("; ")}.`, replace: true, failed: true };
-    if (confirmTasks && !confirmed) return { confirm: true, bind: { message: answer } };
+    if (confirmTasks && !confirmed) return { confirm: true, bind: { message: answer, ask_id: String(ask.id) }, about: { from: ask.from, question: ask.question } };
+    if (unlike(answer)) return { say: t.changed!, replace: true, failed: true };
     const res = await call("POST", "/tools/asks/answer", { id: ask.id, answer });
     if (res.status >= 400) return { say: `${t.failed}${String(res.data?.error ?? res.status)}`, replace: true, failed: true };
     return { say: t.answered!, replace: true };
@@ -1251,6 +1302,13 @@ export async function routeAction(reply: BrainReply, lang: Lang, call: ApiCall, 
     // Nothing to confirm when it could not be done anyway: that is said straight away.
     if (reply.action === "delegate" && (!findProject(reply.project, projects) || !reply.prompt)) return { say: t.noProject!, replace: true, failed: true };
     if ((reply.action === "message_task" && (!reply.task_id || !reply.message)) || (reply.action === "resume" && !reply.task_id)) return { say: t.failed! + "no task", replace: true, failed: true };
+    if (reply.action === "message_task" || reply.action === "resume") {
+      // As for stopping: the question names the task the id names, and the yes is bound to that id.
+      const found = await call("GET", taskPath());
+      const task = found.status < 400 && found.data?.id === reply.task_id ? found.data : undefined;
+      if (!task) return { say: t.noTask!, replace: true, failed: true };
+      return { confirm: true, bind: { task_id: String(task.id) }, about: { title: task.title, agent: task.agent } };
+    }
     return { confirm: true };
   }
   const outcome = async (method: "POST", path: string, body: unknown, ok: string): Promise<ActionResult> => {
@@ -1268,6 +1326,7 @@ export async function routeAction(reply: BrainReply, lang: Lang, call: ApiCall, 
       const project = findProject(reply.project, projects);
       if (!project || !reply.prompt) return { say: t.noProject!, replace: true, failed: true };
       // The desk is made when the first piece of work goes to it.
+      if (unlike(sendable(reply.prompt))) return { say: t.changed!, replace: true, failed: true };
       if (project.path === DESK_DIR) mkdirSync(DESK_DIR, { recursive: true });
       const res = await call("POST", "/tasks", { prompt: sendable(reply.prompt), cwd: project.path, manager: "you", ...(reply.agent && ["claude", "codex", "cursor"].includes(reply.agent) ? { agent: reply.agent } : {}) });
       if (res.status >= 400) return { say: `${t.failed}${String(res.data?.error ?? res.status)}`, replace: true, failed: true };
@@ -1293,6 +1352,7 @@ export async function routeAction(reply: BrainReply, lang: Lang, call: ApiCall, 
     }
     case "message_task":
       if (!reply.task_id || !reply.message) return { say: t.failed! + "no task", replace: true, failed: true };
+      if (unlike(sendable(reply.message))) return { say: t.changed!, replace: true, failed: true };
       return outcome("POST", `/tasks/${encodeURIComponent(reply.task_id)}/message`, { message: sendable(reply.message) }, "");
     case "remind": {
       const res = await call("POST", "/voice/reminders", { text: reply.message ?? "", at: reply.at ?? "", lang });
@@ -1346,6 +1406,8 @@ export interface Pending {
   /** A yes was said, but not (or not surely) in the owner's voice: the screen has to answer. */
   refused?: Exclude<OwnerVerdict, "yes">;
   refusals?: number;
+  /** How often it was asked again after a yes with more to it. */
+  again?: number;
 }
 
 /** What the owner reads aloud: long enough for a voice, and like what is said to Jarvis every day. */
@@ -1456,13 +1518,13 @@ export class Jarvis {
   /** avatar: what the picture of Jarvis shows, and who waits to hear of a change (src/jarvis-signals.ts). */
   private readonly signals = new Signals();
 
-  /** Claude, kept open between commands. */
-  private readonly brain: KeptBrain;
+  /** Claude, kept open between commands: one for each place commands come from, as each has its own conversation. */
+  private readonly brain: KeptBrains;
   /** The voices there are (src/jarvis-voices.ts). */
   readonly voices: Voices;
 
   constructor(private readonly deps: JarvisDeps) {
-    this.brain = new KeptBrain(deps.startBrain ?? keptClaude(() => keptPrompt(this.config)));
+    this.brain = new KeptBrains(deps.startBrain ?? keptClaude(() => keptPrompt(this.config)));
     this.voices = new Voices({ config: () => this.config, problem: programProblem, modelsDir: MODELS_DIR, run: runForVoices, log: (message) => this.deps.log?.(message), ...deps.voices });
     this.spokesman = new Spokesman({
       config: () => this.config, reminders: () => this.reminders, busy: () => this.busy(), speak: (text, lang) => this.agentSpeak(text, lang),
@@ -1585,7 +1647,7 @@ export class Jarvis {
   /** Has Claude ready before the first word, unless something else is the brain. */
   private warmBrain(): void {
     if ((this.deps.ask && !this.deps.startBrain) || this.config.brain_custom) return;
-    this.brain.warm(this.config.brain_model);
+    this.brain.warm(this.origin, this.config.brain_model);
   }
 
   /** Claude's answer from the process that is kept open, or, when that fails, from one started for it. */
@@ -1594,7 +1656,7 @@ export class Jarvis {
     const model = this.config.brain_model;
     if (this.deps.ask && !this.deps.startBrain) return slow(prompt, systemPrompt(lang, this.config), model);
     try {
-      return replyIn(await this.brain.ask(prompt, model));
+      return replyIn(await this.brain.ask(this.origin, prompt, model));
     } catch (err) {
       this.deps.log?.(`jarvis: the brain kept open did not answer (${(err as Error).message}); asking a new one`);
       return slow(prompt, systemPrompt(lang, this.config), model);
@@ -1723,10 +1785,15 @@ export class Jarvis {
     return event.event === "spoken" ? event.engine : "";
   }
 
-  /** Asks the user something out loud and returns what they said; an empty text comes with the reason. */
-  async agentAsk(prompt: string, lang: Lang, seconds: number, language: Lang | undefined, signal?: AbortSignal): Promise<{ text: string; lang: Lang; reason: string }> {
+  /**
+   * Asks the user something out loud and returns what they said; an empty text comes with the
+   * reason. `owner` is whose voice the answer was in: "unchecked" with the voice check off, and with
+   * it on, anything the service did not say surely was the owner's is a doubt ("unknown").
+   */
+  async agentAsk(prompt: string, lang: Lang, seconds: number, language: Lang | undefined, signal?: AbortSignal): Promise<{ text: string; lang: Lang; reason: string; owner: OwnerVerdict | "unchecked" }> {
     const event = await this.agentSend((id) => ({ cmd: "ask", id, text: prompt, lang, seconds, ...(language ? { language } : {}) }), 150_000 + seconds * 1000 + prompt.length * 150, signal);
-    return event.event === "answer" ? { text: event.text, lang: event.lang as Lang, reason: event.reason } : { text: "", lang, reason: "error" };
+    const owner = this.config.owner_check !== true ? "unchecked" : event.event === "answer" ? event.owner ?? "unknown" : "unknown";
+    return event.event === "answer" ? { text: event.text, lang: event.lang as Lang, reason: event.reason, owner } : { text: "", lang, reason: "error", owner };
   }
 
   private agentSend(command: (id: string) => Record<string, unknown>, timeoutMs: number, signal?: AbortSignal): Promise<VoiceEvent> {
@@ -2054,6 +2121,8 @@ export class Jarvis {
         return this.refuseVoice(pending, text, voice);
       } else if (answer) {
         return this.finishPending(pending, answer === "yes", text);
+      } else if (moreThanYes(text, pending.question, pending.reply.action, names)) {
+        return this.askAgain(pending, text);
       }
       // Anything else is a new command, and the question lapses.
     } else if (isStop(text, names) && Date.now() - this.silentSince < LATE_STOP_MS) return;
@@ -2153,14 +2222,14 @@ export class Jarvis {
   }
 
   /** Asks for a yes before anything is done. `asked` is the question as routeAction worded it, and what the yes is bound to. */
-  private askFirst(heard: string, reply: BrainReply, lang: Lang, brainMs?: number, projects: { name: string; path: string }[] = [], asked: Pick<ActionResult, "question" | "bind"> = {}): Promise<void> {
+  private askFirst(heard: string, reply: BrainReply, lang: Lang, brainMs?: number, projects: { name: string; path: string }[] = [], asked: Pick<ActionResult, "question" | "bind" | "about"> = {}): Promise<void> {
     const bound: BrainReply = { ...reply, ...asked.bind };
     const work = SETS_TO_WORK.includes(bound.action);
     // What will be sent is cleaned of what cannot be seen now, so the question can show all of it.
     if (work) Object.assign(bound, { prompt: sendable(bound.prompt), message: sendable(bound.message) });
     const where = findProject(reply.project, projects)?.name;
-    const question = work ? workQuestion(bound, lang, where) : asked.question ?? (reply.say || (lang === "bg" ? "Да го направя ли?" : "Are you sure?"));
-    const spoken = work ? workQuestion(bound, lang, where, true) : question;
+    const question = work ? workQuestion(bound, lang, where, false, asked.about) : asked.question ?? (reply.say || (lang === "bg" ? "Да го направя ли?" : "Are you sure?"));
+    const spoken = work ? workQuestion(bound, lang, where, true, asked.about) : question;
     this.pending = { reply: bound, lang, question, ...(spoken !== question ? { spoken } : {}), confirmed: work ? payloadOf(bound) : undefined, projects, expiresAt: Date.now() + CONFIRM_MS, quiet: this.quiet };
     return this.respond(heard, question, lang, bound.action, brainMs, 12, "asked", spoken);
   }
@@ -2176,6 +2245,18 @@ export class Jarvis {
     const expiresAt = refusals <= 2 ? Date.now() + CONFIRM_MS : pending.expiresAt;
     this.pending = { ...pending, refused: voice, refusals, expiresAt };
     return this.respond(heard, voice === "short" ? t.voiceShort! : voice === "no" ? t.voiceNo! : t.voiceUnknown!, pending.lang, undefined, undefined, 12);
+  }
+
+  /**
+   * A yes with more after it ("yes, also the tests"): not a plain yes, and not let lapse into a
+   * new command either. The question stays, a little longer the first two times, and is asked again.
+   */
+  private askAgain(pending: Pending, heard: string): Promise<void> {
+    const t = this.phrases(pending.lang);
+    const again = (pending.again ?? 0) + 1;
+    this.pending = { ...pending, again, expiresAt: again <= 2 ? Date.now() + CONFIRM_MS : pending.expiresAt };
+    const spoken = pending.spoken === undefined ? undefined : `${t.plainYes}${pending.spoken}`;
+    return this.respond(heard, `${t.plainYes}${pending.question}`, pending.lang, pending.reply.action, undefined, 12, "asked", spoken);
   }
 
   /** A command understood without the brain. What stops work or the computer is still asked about first. */
@@ -2229,11 +2310,11 @@ export class Jarvis {
   private async finishPending(pending: Pending, yes: boolean, heard = yes ? "yes" : "no"): Promise<void> {
     const t = this.phrases(pending.lang);
     if (!yes) return this.respond(heard, t.cancelled!, pending.lang);
-    // Only the text that was shown for the yes is sent on it.
-    if (pending.confirmed !== undefined && payloadOf(pending.reply) !== pending.confirmed) return this.respond(heard, t.changed!, pending.lang, pending.reply.action, undefined, undefined, "failed");
     let result: ActionResult;
     try {
-      result = await routeAction(pending.reply, pending.lang, this.signals.watch(pending.reply.action, this.deps.call), pending.projects ?? [], true, true, this.rules);
+      // Only the text that was shown for the yes is sent on it: routeAction compares what would go,
+      // as it is worked out now (an answer is matched to the question's choices again), with it.
+      result = await routeAction(pending.reply, pending.lang, this.signals.watch(pending.reply.action, this.deps.call), pending.projects ?? [], true, true, this.rules, pending.confirmed);
     } catch (err) {
       result = { say: `${t.failed}${(err as Error).message}`, replace: true, failed: true };
     }

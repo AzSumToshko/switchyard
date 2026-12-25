@@ -1,6 +1,6 @@
 // What a program other than the app reads of the settings: everything, without what unlocks something.
 import { expect, test } from "bun:test";
-import { withoutSecrets } from "../src/daemon";
+import { redactConsole, secretName, withoutSecrets } from "../src/daemon";
 
 test("tokens, keys and passwords in addresses are hidden; the rest is kept", () => {
   const config = {
@@ -19,4 +19,35 @@ test("tokens, keys and passwords in addresses are hidden; the rest is kept", () 
   expect(seen.remote).toEqual(config.remote);
   // The original is not touched.
   expect(config.notify_token).toBe("tk_live_123");
+});
+
+test("a secret in any text is hidden too, and names that only look close are not (0.20 audit)", () => {
+  const config = {
+    agents: { qwen: { label: "Qwen", options: { max_tokens: "4096", author: "Ada", tokenizer: "bpe", token_url: "https://auth.example/token", hotkey: "ctrl+k" } } },
+    notes: "set GITHUB_TOKEN=ghp_abcdefghijklmnopqrstuvwxyz0123456789 before",
+    command: ["deploy --password hunter22secret"],
+    accessKey: "AKIAABCDEFGHIJKLMNOP2", clientSecret: "plain-looking", api_key: "x",
+  };
+  const seen = withoutSecrets(config);
+  const text = JSON.stringify(seen);
+  for (const secret of ["ghp_abcdefghijklmnopqrstuvwxyz0123456789", "hunter22secret", "AKIAABCDEFGHIJKLMNOP2", "plain-looking"]) expect(text).not.toContain(secret);
+  expect(seen.api_key).toBe("[hidden]");
+  expect(seen.agents.qwen.options).toEqual(config.agents.qwen.options);
+  for (const name of ["max_tokens", "maxTokens", "author", "tokenizer", "token_url", "password_min_length", "hotkey", "key"]) expect(secretName(name), name).toBe(false);
+  for (const name of ["notify_token", "apiKey", "api_key", "privateKey", "DB_PASSWORD", "clientSecret", "auth", "basic_auth", "cookie"]) expect(secretName(name), name).toBe(true);
+});
+
+test("the daemon's log lines have their secrets taken out, whatever module writes them (0.20 audit)", () => {
+  const written: unknown[][] = [];
+  const sink = { log: (...args: unknown[]) => written.push(args), error: (...args: unknown[]) => written.push(args), warn: (...args: unknown[]) => written.push(args), info: (...args: unknown[]) => written.push(args), debug: (...args: unknown[]) => written.push(args) };
+  redactConsole(sink);
+  redactConsole(sink); // twice is once
+  sink.error("could not push to https://me:hunter2secret@github.com/me/app.git");
+  sink.log("ran", { command: "curl -H 'Authorization: Bearer abcdefghijklmnop1234' x" });
+  sink.warn(new Error("API_TOKEN=s3cr3t-value-123 refused"));
+  sink.info(42, null);
+  const text = JSON.stringify(written);
+  for (const secret of ["hunter2secret", "abcdefghijklmnop1234", "s3cr3t-value-123"]) expect(text).not.toContain(secret);
+  expect(written.at(-1)).toEqual([42, null]);
+  expect(written).toHaveLength(4);
 });

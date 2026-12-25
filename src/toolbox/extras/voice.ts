@@ -7,7 +7,7 @@
 // without it: with Jarvis's voice when that is installed but Jarvis is off, and otherwise with the
 // voices Windows has.
 import type { Jarvis, Lang } from "../../jarvis";
-import { installProblem, sayOnce } from "../../jarvis";
+import { heardAnswer, installProblem, sayOnce } from "../../jarvis";
 import { isNotRunning, namesOf, wordsOf } from "../../jarvis-words";
 import type { VoiceConfig } from "../../config";
 import { guard, release } from "../../procguard";
@@ -201,14 +201,14 @@ export class AgentVoice {
       const now = refuse(); // muted or turned off while waiting
       if (now) throw new ToolError(now);
       if (busy) throw new ToolError(`The user was not asked: ${busy}. Try again in a moment, or: ${other}`);
-      let answer: { text: string; lang: Lang; reason: string };
+      let answer: Awaited<ReturnType<Jarvis["agentAsk"]>>;
       try {
         const lang = args.language ?? languageOf(prompt);
         answer = await this.jarvis!.agentAsk(prompt ? announced(caller, prompt, lang, true) : prompt, lang, seconds, args.language, signal);
       } catch (err) {
         throw new ToolError(`The answer could not be heard: ${(err as Error).message} ${other}`);
       }
-      if (answer.text) return { text: `The user said (${answer.lang === "bg" ? "Bulgarian" : "English"}, written down by speech recognition, so names may be off): ${answer.text}` };
+      if (answer.text) return heardAnswer(answer);
       if (answer.reason === "muted") return { text: `The user muted ${this.name} instead of answering. Do not ask out loud again; ${other.toLowerCase()}`, isError: true };
       if (answer.reason === "stopped") return { text: `The user stopped the question before it was all said. Do not ask out loud again now; ${other.toLowerCase()}`, isError: true };
       if (answer.reason === "interrupted") return { text: `The user spoke to ${this.name} instead of answering. ${other}`, isError: true };

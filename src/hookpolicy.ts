@@ -5,7 +5,8 @@
 // hook says nothing. A tool the user turned off, or wants to be asked about, cannot: a daemon that is
 // busy must not let it through. So the daemon keeps a copy of the rules beside daemon.json
 // (PolicyService writes it whenever they change), and the hook applies it itself when the daemon is
-// late or gone: off stays off, ask still asks. This file is that copy's shape and how it is applied;
+// late or gone (also when Switchyard was quit and daemon.json is deleted): off stays off, ask
+// still asks. This file is that copy's shape and how it is applied;
 // it reads one file and starts nothing, so the hook stays quick.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -73,7 +74,7 @@ export function readSnapshot(home: string): HookSnapshot | undefined {
  * format, or undefined to say nothing. Only what the user set is applied; Switchyard's own tools
  * are left to the daemon, which decides about each call when it is made.
  */
-export function fallbackVerdict(program: string, event: string, input: any, snapshot: HookSnapshot): object | undefined {
+export function fallbackVerdict(program: string, event: string, input: any, snapshot: HookSnapshot, gone = false): object | undefined {
   const point = event.toLowerCase();
   const shell = program === "cursor" && point === "beforeshellexecution";
   const mcpCall = program === "cursor" && point === "beforemcpexecution";
@@ -129,5 +130,7 @@ export function fallbackVerdict(program: string, event: string, input: any, snap
   // Cursor asks about its commands at a point of their own, a moment later.
   if (program === "cursor" && name === "Shell") return undefined;
   // Codex, and Cursor for its other tools, cannot ask from a hook; the question cannot reach the app now either.
+  // When Switchyard is not running at all, trying again is no use: say so, instead of a retry loop.
+  if (gone) return deny(`The user is asked before "${title}" is used, and Switchyard is not running to ask them. Do the work without it, or tell them you need it and that Switchyard has to be started.`);
   return deny(`The user is asked before "${title}" is used, and Switchyard did not answer in time to ask them. Wait a little, then make exactly the same call again.`);
 }

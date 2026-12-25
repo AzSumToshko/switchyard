@@ -17,7 +17,7 @@ import { actionLine, type Action } from "./actionlog"; // policy
 import { readJson, writeJson, writeText } from "./store";
 import type { Task } from "./types";
 import { worktreeDiff } from "./worktree";
-import { causeFrom, commandKind, commandsFrom, deployFacts, detectKind, extractLinks, hunkLocations, keptChange, locationText, notableCommands, openFrom, redact, secretFile, WORK_KINDS, type CommandRun, type DeployFacts, type NotableCommand, type ReportLink, type ReportLocation, type WorkKind } from "./reportkit";
+import { causeFrom, commandKind, commandsFrom, deployFacts, detectKind, extractLinks, hunkLocations, keptChange, locationText, notableCommands, openFrom, redact, redactCut, secretFile, WORK_KINDS, type CommandRun, type DeployFacts, type NotableCommand, type ReportLink, type ReportLocation, type WorkKind } from "./reportkit";
 import { autoShots, type ShotTools } from "./reportshots";
 
 export const REPORTS_DIR = join(HOME, "reports");
@@ -221,6 +221,28 @@ const oneLine = (text: string, max = 140) => {
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 const minutes = (ms: number) => (ms < 60_000 ? `${Math.max(1, Math.round(ms / 1000))} s` : ms < 3_600_000 ? `${Math.round(ms / 60_000)} min` : `${(ms / 3_600_000).toFixed(1)} h`);
 
+/**
+ * The fields of report.json that carry text from elsewhere as it came: an error's message, a
+ * part's note, commit subjects, the check's command, the helpers' lines, what is left open. The
+ * report's own files are redacted as they are written (Reports.write); these are kept in
+ * report.json and shown and sent to phones as they are, so they are redacted where they are kept.
+ * Redacting twice changes nothing, so a report saved again and again is not worn down.
+ */
+function cleanFields(report: Report): void {
+  const clean = (text: string | undefined) => (text ? redact(text) : text);
+  report.error = clean(report.error);
+  report.title = redact(report.title);
+  report.headline = redact(report.headline);
+  for (const part of report.parts ?? []) part.note = clean(part.note);
+  for (const commit of report.commits ?? []) commit.subject = redact(commit.subject);
+  if (report.check) report.check.command = redact(report.check.command);
+  for (const helper of report.helpers ?? []) Object.assign(helper, { title: redact(helper.title), headline: redact(helper.headline) });
+  if (report.open) report.open = report.open.map((item) => redact(item));
+  report.cause = clean(report.cause);
+  if (report.summary) report.summary = { ...report.summary, text: redact(report.summary.text), tryIt: (report.summary.tryIt ?? []).map((step) => redact(step)) };
+  for (const test of report.tests ?? []) test.command = redact(test.command);
+}
+
 /** Runs `work`, giving up after `ms`. The work itself is not stopped; its result is simply not waited for. */
 function within<T>(ms: number, what: string, work: Promise<T>): Promise<T> {
   let timer: ReturnType<typeof setTimeout>;
@@ -230,11 +252,12 @@ function within<T>(ms: number, what: string, work: Promise<T>): Promise<T> {
 async function git(cwd: string, args: string[]): Promise<{ ok: boolean; out: string }> {
   if (!existsSync(cwd)) return { ok: false, out: "" };
   try {
-    const child = Bun.spawn(["git", ...args], { cwd, stdout: "pipe", stderr: "ignore", stdin: "ignore", windowsHide: true });
-    const timer = setTimeout(() => child.kill(), GIT_TIMEOUT_MS);
-    const [out, code] = await Promise.all([new Response(child.stdout).text(), child.exited]);
-    clearTimeout(timer);
-    return { ok: code === 0, out };
+    // Never a prompt nobody would answer. Git is stopped after GIT_TIMEOUT_MS, and the answer is not
+    // waited for much longer either: a program git started may keep its output open after it is gone.
+    const env = { ...process.env, GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never" };
+    const child = Bun.spawn(["git", ...args], { cwd, env, stdout: "pipe", stderr: "ignore", stdin: "ignore", windowsHide: true, timeout: GIT_TIMEOUT_MS });
+    const [out, code] = await within(GIT_TIMEOUT_MS + 5000, `git ${args[0]}`, Promise.all([new Response(child.stdout).text(), child.exited]));
+    return { ok: code === 0 && !child.signalCode, out };
   } catch {
     return { ok: false, out: "" };
   }
@@ -464,13 +487,13 @@ class Journal {
     this.tools.set(task.id, calls);
     if (kind === "tool_call") {
       calls.set(update.toolCallId, { t: at, title: update.title });
-      buffer.lines.push(JSON.stringify({ t: at, ev: "tool", id: update.toolCallId, title: redact(update.title), kind: update.kind, status: update.status, input: redact(cut(asText(commandOf(update.rawInput, "") || update.rawInput), MAX_TOOL_IO)) || undefined } satisfies Activity));
+      buffer.lines.push(JSON.stringify({ t: at, ev: "tool", id: update.toolCallId, title: redact(update.title), kind: update.kind, status: update.status, input: redactCut(asText(commandOf(update.rawInput, "") || update.rawInput), MAX_TOOL_IO, cut) || undefined } satisfies Activity));
       if (update.status === "completed" || update.status === "failed") this.end(buffer, update, at);
     } else if (kind === "tool_call_update") {
       if (update.status === "completed" || update.status === "failed") this.end(buffer, update, at);
       else if (update.rawInput !== undefined && !calls.get(update.toolCallId)?.title) {
         // Some agents send what a tool is given only after the call was announced.
-        buffer.lines.push(JSON.stringify({ t: at, ev: "tool", id: update.toolCallId, title: redact(update.title), kind: update.kind, status: update.status ?? "in_progress", input: redact(cut(asText(commandOf(update.rawInput, "") || update.rawInput), MAX_TOOL_IO)) || undefined } satisfies Activity));
+        buffer.lines.push(JSON.stringify({ t: at, ev: "tool", id: update.toolCallId, title: redact(update.title), kind: update.kind, status: update.status ?? "in_progress", input: redactCut(asText(commandOf(update.rawInput, "") || update.rawInput), MAX_TOOL_IO, cut) || undefined } satisfies Activity));
         calls.set(update.toolCallId, { t: calls.get(update.toolCallId)?.t ?? at, title: update.title ?? "tool" });
       }
     } else if (kind === "plan") {
@@ -481,7 +504,7 @@ class Journal {
 
   private end(buffer: { lines: string[] }, update: any, at: number): void {
     const { text, exitCode } = outputOf(update);
-    buffer.lines.push(JSON.stringify({ t: at, ev: "tool_end", id: update.toolCallId, status: update.status, title: redact(update.title), output: redact(cut(text, MAX_TOOL_IO)) || undefined, exitCode } satisfies Activity));
+    buffer.lines.push(JSON.stringify({ t: at, ev: "tool_end", id: update.toolCallId, status: update.status, title: redact(update.title), output: redactCut(text, MAX_TOOL_IO, cut) || undefined, exitCode } satisfies Activity));
   }
 
   private closeText(buffer: { lines: string[]; text?: Activity }): void {
@@ -1091,7 +1114,7 @@ export class Reports {
     return {
       format: FORMAT, taskId: task.id, title: redact(task.title), state: "pending", taskStatus: task.status, taskEndedAt: task.endedAt, createdAt: now, updatedAt: now, attempts: 0,
       headline: reportLine(task), agent: this.hub.getConfig().agents[task.agent]?.label ?? (task.agent === "claude" ? "Claude" : task.agent === "codex" ? "Codex" : task.agent),
-      model: task.settings?.model, effort: task.settings?.effort ?? task.settings?.reasoning_effort, prompt: redact(cut(task.prompt, 20_000)),
+      model: task.settings?.model, effort: task.settings?.effort ?? task.settings?.reasoning_effort, prompt: redactCut(task.prompt, 20_000, cut),
       startedAt: task.startedAt, durationMs: task.startedAt && task.endedAt ? task.endedAt - task.startedAt : undefined,
       tokens: task.usage?.totalTokens, cost: task.usage?.cost, turns: task.turns, toolCalls: task.toolCalls,
       files: [], totals: { files: 0, added: 0, removed: 0 }, commits: [], tests: [], images: [],
@@ -1104,6 +1127,7 @@ export class Reports {
   private save(report: Report): void {
     report.updatedAt = Date.now();
     try {
+      cleanFields(report);
       const dir = reportDir(report.taskId);
       if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
       writeJson(manifestPath(report.taskId), report, { pretty: true });
@@ -1290,7 +1314,7 @@ export class Reports {
     await this.part(report, "changes", async (part) => {
       const copy = task.worktree;
       if (copy && copy.state === "active" && !copy.pending && existsSync(copy.path)) {
-        diff = await within(GIT_TIMEOUT_MS * 2, "Reading the isolated copy's diff", worktreeDiff(copy));
+        diff = await within(GIT_TIMEOUT_MS * 2, "Reading the isolated copy's diff", worktreeDiff(copy, { withoutSecrets: true }));
         const log = await git(copy.path, ["log", "--no-show-signature", "--format=%h%x09%s", "--max-count=40", `${copy.base}..HEAD`]);
         report.commits = log.out.split("\n").filter(Boolean).map((line) => {
           const [sha = "", ...subject] = line.split("\t");
@@ -1347,7 +1371,7 @@ export class Reports {
 
     await this.part(report, "facts", (part) => {
       runs = commandsFrom(activity.length ? activity : lines);
-      const final = redact(cut(task.output.trim(), 20_000));
+      const final = redactCut(task.output.trim(), 20_000, cut);
       if (final) report.finalMessage = final;
       report.locations = hunkLocations(diff);
       report.commands = notableCommands(runs);

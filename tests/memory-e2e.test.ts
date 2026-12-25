@@ -124,8 +124,8 @@ describe("a task and the memory", () => {
     const { versions } = await call("GET", `/memory/note?id=${made.id}`);
     expect((await call("POST", "/memory/revert", { id: made.id, version: versions[0].version })).body).toBe("One.");
     await call("POST", "/memory/delete", { id: made.id });
-    expect((await call("GET", "/memory/trash")).map((one: any) => one.id)).toContain(made.id);
-    expect((await call("POST", "/memory/restore", { id: made.id })).body).toBe("One.");
+    expect((await call("GET", "/memory/trash")).map((one: any) => one.id)).toContain(`global/${made.id}`);
+    expect((await call("POST", "/memory/restore", { id: `global/${made.id}` })).body).toBe("One.");
     expect(call("POST", "/memory/save", { id: "nope", body: "x" })).rejects.toThrow(/no note/);
     // Saved from a page that opened an older version: refused with 409 and the note as it is now.
     const now = await call("GET", `/memory/note?id=${made.id}`);

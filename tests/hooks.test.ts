@@ -3,7 +3,7 @@
 // in temporary folders shaped like the real files; nobody's own settings are read or written.
 import "./home";
 import { afterAll, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { entriesFor, hookStatus, installHooks, isOurs, removeHooks } from "../src/hooksetup";
@@ -134,6 +134,22 @@ describe("the hook when the daemon is late: the user's rules still hold", () => 
     const home = busy([], "stopped from the phone");
     expect(JSON.parse((await runHook(home, ["claude", "PreToolUse"], sample, 300)).out).hookSpecificOutput.permissionDecisionReason).toContain("stopped all agents (stopped from the phone)");
     expect((await runHook(home, ["claude", "PreToolUse"], { ...sample, tool_name: "Read" }, 300)).out).toBe("");
+  });
+
+  test("Switchyard quit cleanly (no daemon.json): the kept rules and the kill switch still hold", async () => {
+    const home = busy([{ capability: "builtin:claude:Bash", value: "off", at: 1 }, { capability: "builtin:codex:shell", value: "ask", at: 1 }]);
+    rmSync(join(home, "daemon.json"));
+    const refused = await runHook(home, ["claude", "PreToolUse"], { ...sample, tool_name: "Bash", tool_input: { command: "ls" } }, 300);
+    expect(JSON.parse(refused.out).hookSpecificOutput.permissionDecision).toBe("deny");
+    // Codex cannot ask, and trying again is no use while Switchyard is not running: it is told so.
+    const codex = JSON.parse((await runHook(home, ["codex", "PreToolUse"], { ...sample, tool_name: "Bash", tool_input: { command: "ls" } }, 300)).out).hookSpecificOutput;
+    expect(codex.permissionDecision).toBe("deny");
+    expect(codex.permissionDecisionReason).toContain("not running");
+    expect((await runHook(home, ["claude", "PreToolUse"], sample, 300)).out).toBe("");
+    const frozen = busy([], "");
+    rmSync(join(frozen, "daemon.json"));
+    expect(JSON.parse((await runHook(frozen, ["claude", "PreToolUse"], sample, 300)).out).hookSpecificOutput.permissionDecisionReason).toContain("stopped all agents");
+    expect((await runHook(frozen, ["claude", "PreToolUse"], { ...sample, tool_name: "Read" }, 300)).out).toBe("");
   });
 });
 

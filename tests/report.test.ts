@@ -81,6 +81,24 @@ describe("reports of finished tasks", () => {
     expect(readFileSync(join(dirOf, "journal.jsonl"), "utf8")).toContain('"ev":"tool_end"');
   });
 
+  test("in an isolated copy, a file that holds secrets is named in the diff without its text", async () => {
+    const dir = folder();
+    const git = (...args: string[]) => Bun.spawnSync(["git", "-c", "user.name=Test", "-c", "user.email=test@localhost", ...args], { cwd: dir, stdout: "ignore", stderr: "ignore" });
+    git("init", "-q", "-b", "main");
+    writeFileSync(join(dir, "readme.txt"), "hi\n");
+    git("add", "-A");
+    git("commit", "-q", "-m", "initial");
+    const task = await finished(hub.create({ prompt: "Configure it.\nFAKE write .env API_KEY=sk-live-abcdef0123456789\nFAKE write credentials.json ghp_secretsecretsecretsecret\nFAKE write notes/b.txt plain", cwd: dir, manager: "you", isolate: true }));
+    expect(task.worktree?.state).toBe("active");
+    await made(task.id);
+    const diff = readFileSync(join(reportDir(task.id), "changes.diff"), "utf8");
+    expect(diff).toContain("+plain");
+    expect(diff).toContain("diff --git a/.env b/.env\n(not kept: the file holds secrets)");
+    expect(diff).toContain("diff --git a/credentials.json b/credentials.json\n(not kept: the file holds secrets)");
+    expect(diff).not.toContain("sk-live");
+    expect(diff).not.toContain("ghp_secret");
+  });
+
   test("a failed task gets a report too, saying why, with a summary from the facts when the helper fails", async () => {
     answer = async () => {
       throw new Error("no helper today");
@@ -98,6 +116,17 @@ describe("reports of finished tasks", () => {
     expect(report.summary?.text).toContain("It changed 1 file (+1 −0): half.txt.");
     expect(report.parts.find((part) => part.name === "summary")?.note).toContain("no helper today");
     expect(readFileSync(join(reportDir(task.id), "log.jsonl"), "utf8")).toContain('"status":"failed"');
+  });
+
+  test("report.json keeps no secret from an error, a note or a commit, though it keeps them as they came (0.20 audit)", async () => {
+    answer = async () => {
+      throw new Error("the helper said API_TOKEN=abc123def456ghi789 was refused");
+    };
+    const task = await finished(hub.create({ prompt: "FAKE write a.txt hello\nFAKE say Done, with GITHUB_TOKEN=ghp_abcdefghijklmnopqrstuvwxyz0123456789 set.", cwd: folder(), manager: "you" }));
+    const report = await made(task.id);
+    const kept = readFileSync(join(reportDir(task.id), "report.json"), "utf8");
+    expect(report.parts.find((part) => part.name === "summary")?.note).toContain("[redacted]");
+    for (const secret of ["abc123def456ghi789", "ghp_abcdefghijklmnopqrstuvwxyz0123456789"]) expect(kept).not.toContain(secret);
   });
 
   test("a task that changed nothing is summarised without asking the helper", async () => {

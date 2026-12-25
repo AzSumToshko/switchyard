@@ -132,7 +132,12 @@ const DOUBT = new Set([
   ..."ne не недей недейте ама но обаче чакай изчакай почакай откажи отказ без освен само по-късно после първо преди докато ако може остави защо кой коя кое кои как кога какво ли".split(" "),
 ]);
 /** Words that point at what was asked about, without naming it. */
-const POINTING = new Set("it that this them him the a my to and now я го ги това тази този тях на и се си ми сега".split(" "));
+const POINTING = new Set("it that this them him the a my to now я го ги това тази този тях на се си ми сега".split(" "));
+/**
+ * Words that add to what was asked: "yes, also the tests", "да, и тестовете". Whatever follows
+ * them, even words of the question, is more than was asked about, so it is no plain yes.
+ */
+const ADDING = new Set("also too plus and additionally besides another more extra again и също още плюс освен допълнително отново".split(" "));
 /** What the user may call each action that is confirmed, besides the question's own words. */
 const ACTION_WORDS: Record<string, string[]> = {
   delegate: ["start", "run", "launch", "пусни", "пускай", "започни", "започвай", "стартирай"], message_task: ["send", "tell", "изпрати", "изпращай", "кажи"],
@@ -197,12 +202,27 @@ export function confirmation(text: string, question = "", action = "", names = N
   const rest = without(dropLeading(all, [...YES, ...POLITE]).rest, POLITE);
   if (!rest.length) return "yes";
   if (!without(rest, NO).length) return "no"; // "yes, cancel": the last word counts
-  if (rest.some((word) => DOUBT.has(word)) || /по[\s-]?късно/i.test(text)) return null;
+  if (rest.some((word) => DOUBT.has(word) || ADDING.has(word)) || /по[\s-]?късно/i.test(text) || / as well$/.test(` ${rest.join(" ")}`)) return null;
   const asked = wordsOf(question);
   // Bulgarian asks with "Да спра ли …?", so Jarvis hearing itself would sound like a yes.
   if (` ${asked.join(" ")} `.includes(` ${said.join(" ")} `)) return null;
   const known = [...asked, ...(ACTION_WORDS[action] ?? [])];
   return rest.every((word) => POINTING.has(word) || known.some((other) => sameStem(word, other))) ? "yes" : null;
+}
+
+/**
+ * A yes with something added to it ("yes, also the tests", "да, и тестовете"), which
+ * `confirmation` takes for no yes. It is not let lapse into a new command either, where the brain
+ * could make of it something else to do than was asked: the question is asked again, for a plain
+ * yes or a no. A yes that takes something back ("yes, but not now") is a new command, as before.
+ */
+export function moreThanYes(text: string, question = "", action = "", names = NAMES): boolean {
+  if (confirmation(text, question, action, names) !== null) return false;
+  const said = without(wordsOf(text), [...names, ...POLITE]);
+  if (!dropLeading(said, YES).dropped) return false;
+  const rest = without(dropLeading(without(wordsOf(text), names), [...YES, ...POLITE]).rest, POLITE);
+  if (rest.some((word) => DOUBT.has(word)) || /по[\s-]?късно/i.test(text)) return false;
+  return rest.some((word) => ADDING.has(word)) || / as well$/.test(` ${rest.join(" ")}`);
 }
 
 // ---------------------------------------------------------------- commands that need no brain

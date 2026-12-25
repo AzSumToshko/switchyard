@@ -1,6 +1,7 @@
 // What an agent is waiting on right now: the commands, checks and tool calls it started that have
 // not come back yet. A long test run looks the same as a stuck agent from the outside; naming the
 // command, and how long it has been running, tells the two apart.
+import { redact, redactCut } from "./reportkit";
 import type { Task } from "./types";
 
 export type WaitKind = "test" | "build" | "lint" | "typecheck" | "install" | "command" | "web" | "tool" | "wait" | "check";
@@ -39,13 +40,26 @@ export function classifyCommand(command: string): WaitKind {
   return "command";
 }
 
-const oneLine = (text: unknown, max: number) => String(text ?? "").replace(/\s+/g, " ").trim().slice(0, max);
-const cut = (text: string) => (text.length > DETAIL_CHARS ? `${text.slice(0, DETAIL_CHARS)}…` : text);
+// A wait is shown on the map, in GET /live and on the phone, so what it says of a command, an
+// address or a description has its secrets taken out (src/reportkit.ts), before it is cut short
+// while they are still whole: a background `curl -H "Authorization: ..."` or a fetched ?key=.
+const oneLine = (text: unknown, max: number) => redact(String(text ?? "").slice(0, 4000)).replace(/\s+/g, " ").trim().slice(0, max);
+const ellipsis = (text: string, max: number) => (text.length > max ? `${text.slice(0, max)}…` : text);
+/** A command as the hub's log keeps it, for the owner's own app: whole, but not endless. */
+const cut = (text: string) => ellipsis(text, DETAIL_CHARS);
+/** A command or address as a wait shows it. */
+const shown = (text: string) => redactCut(text, DETAIL_CHARS, ellipsis);
 
 /** A command as one short line: its first line, without a leading `cd somewhere &&`. */
 function commandLabel(command: string): string {
-  const first = command.split("\n").find((line) => line.trim()) ?? command;
+  const clean = redact(command.slice(0, 4000));
+  const first = clean.split("\n").find((line) => line.trim()) ?? clean;
   return oneLine(first.replace(/^\s*cd\s+("[^"]*"|\S+)\s*(?:&&|;)\s*/i, ""), LABEL_CHARS);
+}
+
+/** A wait from elsewhere (the toolbox's servers and terminals) as it may be shown: with its secrets taken out. */
+export function shownWait(wait: Wait): Wait {
+  return { ...wait, label: redact(wait.label), ...(wait.detail ? { detail: shown(wait.detail) } : {}) };
 }
 
 /** Tools that finish in a moment: never worth a place on the map. */
@@ -63,14 +77,14 @@ export function claudeWait(id: string, name: string, input: any, since: number, 
   const command = typeof input?.command === "string" ? input.command : undefined;
   if (command && /^(Bash|PowerShell|Shell|BashOutput)$/i.test(name)) {
     const kind = classifyCommand(command);
-    return { ...base, kind, label: oneLine(input?.description, LABEL_CHARS) || commandLabel(command), detail: cut(command) };
+    return { ...base, kind, label: oneLine(input?.description, LABEL_CHARS) || commandLabel(command), detail: shown(command) };
   }
   if (name === "WebFetch" || name === "WebSearch") {
     const target = name === "WebFetch" ? hostOf(input?.url) : oneLine(input?.query, LABEL_CHARS - 7);
-    return { ...base, kind: "web", label: `${name === "WebFetch" ? "Fetch" : "Search"} ${target}`.trim(), detail: cut(String(input?.url ?? input?.query ?? "")) || undefined };
+    return { ...base, kind: "web", label: `${name === "WebFetch" ? "Fetch" : "Search"} ${target}`.trim(), detail: shown(String(input?.url ?? input?.query ?? "")) || undefined };
   }
   if (name === "AskUserQuestion" || name === "ExitPlanMode") return { ...base, kind: "wait", label: "Waiting for your answer" };
-  if (name === "Monitor" || name === "Sleep") return { ...base, kind: "wait", label: oneLine(input?.description ?? input?.command, LABEL_CHARS) || name, detail: typeof input?.command === "string" ? cut(input.command) : undefined };
+  if (name === "Monitor" || name === "Sleep") return { ...base, kind: "wait", label: oneLine(input?.description ?? input?.command, LABEL_CHARS) || name, detail: typeof input?.command === "string" ? shown(input.command) : undefined };
   const mcp = /^mcp__(.+?)__(.+)$/.exec(name);
   if (mcp) {
     const [, server, tool] = mcp as unknown as [string, string, string];
@@ -132,7 +146,7 @@ export function commandOf(input: unknown): string | undefined {
 /** A Codex tool call as a wait. */
 export function codexWait(id: string, name: string, input: unknown, since: number): Wait | undefined {
   const command = codexCommand(name, input);
-  if (command) return { id, since, kind: classifyCommand(command), label: commandLabel(command), detail: cut(command) };
+  if (command) return { id, since, kind: classifyCommand(command), label: commandLabel(command), detail: shown(command) };
   if (/apply_patch|update_plan|view_image/i.test(name)) return undefined; // done in a moment
   if (/web|search|fetch/i.test(name)) return { id, since, kind: "web", label: oneLine(name.replace(/_/g, " "), LABEL_CHARS) };
   if (/task_wait$/.test(name)) return { id, since, kind: "wait", label: "Waiting for a Switchyard task" };
@@ -152,7 +166,7 @@ export function taskWaits(task: Pick<Task, "id" | "status" | "phase" | "check" |
   if (!["running", "needs_approval"].includes(task.status)) return [];
   const out: Wait[] = [];
   if (task.phase === "checking" && task.check?.status === "running") {
-    out.push({ id: `${task.id}:check`, kind: "check", label: `Check: ${commandLabel(task.check.command)}`, detail: cut(task.check.command), since: task.check.startedAt ?? now });
+    out.push({ id: `${task.id}:check`, kind: "check", label: `Check: ${commandLabel(task.check.command)}`, detail: shown(task.check.command), since: task.check.startedAt ?? now });
   } else if (task.phase === "capturing") {
     out.push({ id: `${task.id}:capture`, kind: "tool", label: "Taking a picture of the preview", since: task.log.at(-1)?.t ?? now });
   }
@@ -163,7 +177,7 @@ export function taskWaits(task: Pick<Task, "id" | "status" | "phase" | "check" |
     const named = entry.detail || looksLikeCommand(entry.text);
     if (!named && /^(read|edit|write|grep|glob|find|search|list|view|todo)/i.test(entry.text)) continue;
     out.push(named
-      ? { id: entry.toolId, kind: classifyCommand(command), label: commandLabel(command), detail: cut(command), since: entry.t }
+      ? { id: entry.toolId, kind: classifyCommand(command), label: commandLabel(command), detail: shown(command), since: entry.t }
       : { id: entry.toolId, kind: /fetch|web|http/i.test(entry.text) ? "web" : /task_wait|waiting/i.test(entry.text) ? "wait" : "tool", label: oneLine(entry.text, LABEL_CHARS), since: entry.t });
   }
   if (task.pipeline?.state === "reviewing" && task.pipeline.reviewId) {

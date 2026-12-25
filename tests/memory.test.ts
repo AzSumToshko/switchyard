@@ -93,9 +93,11 @@ describe("notes on disk", () => {
     expect(store.revert(made.id, version!.version, "you").body).toBe("First text.");
     store.remove(made.id, "you");
     expect(store.get(made.id)).toBeUndefined();
-    expect(store.trash().map((one) => one.id)).toEqual([made.id]);
+    // In the trash by its folder and name.
+    expect(store.trash().map((one) => one.id)).toEqual([`global/${made.id}`]);
     expect(() => store.restore("../../config")).toThrow(MemoryError);
-    expect(store.restore(made.id).body).toBe("First text.");
+    expect(() => store.restore(made.id)).toThrow(MemoryError);
+    expect(store.restore(`global/${made.id}`).body).toBe("First text.");
     expect(store.trash()).toEqual([]);
   });
 

@@ -2,9 +2,9 @@
 // any more, and servers that are still running. Finding them is read-only; removing one is
 // done only for an item this module itself has just listed, never for a path a caller names.
 import { existsSync, lstatSync } from "node:fs";
-import { rm, stat } from "node:fs/promises";
+import { stat } from "node:fs/promises";
 import { basename, dirname, join, sep } from "node:path";
-import { WORKTREE_DIR, fullPath } from "./worktree";
+import { WORKTREE_DIR, deleteCopy, fullPath } from "./worktree";
 
 export interface LeftoverCopy {
   /** Repository it belongs to. */
@@ -68,13 +68,26 @@ export function copyOrigin(path: string, repo: string): "switchyard" | "claude" 
   return undefined;
 }
 
+/**
+ * A look runs git a few times for every repository, and one that hangs (a repository on a network
+ * drive that went away, a prompt nobody answers) must not keep Cleanup "looking" for ever: each
+ * program is stopped after RUN_TIMEOUT_MS and counts as having failed.
+ */
+const RUN_TIMEOUT_MS = 2 * 60_000;
+const RUN_ENV = { ...process.env, GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never" };
+
 async function run(argv: string[], cwd?: string): Promise<{ ok: boolean; out: string }> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    const child = Bun.spawn(argv, { cwd, stdout: "pipe", stderr: "pipe", stdin: "ignore", windowsHide: true });
-    const [out, code] = await Promise.all([new Response(child.stdout).text(), child.exited]);
-    return { ok: code === 0, out: out.trim() };
+    const child = Bun.spawn(argv, { cwd, env: RUN_ENV, stdout: "pipe", stderr: "ignore", stdin: "ignore", windowsHide: true, timeout: RUN_TIMEOUT_MS });
+    // A program it started may hold the output open after it was stopped; the answer is not waited for then.
+    const late = new Promise<never>((_, reject) => (timer = setTimeout(() => reject(new Error("timed out")), RUN_TIMEOUT_MS + 5000)));
+    const [out, code] = await Promise.race([Promise.all([new Response(child.stdout).text(), child.exited]), late]);
+    return { ok: code === 0 && !child.signalCode, out: out.trim() };
   } catch {
     return { ok: false, out: "" };
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -259,8 +272,10 @@ export class LeftoverService {
     if (listed.path) {
       // Judged again just before anything is deleted, and nothing outside an agent's copy folder is.
       if (copyOrigin(listed.path, listed.repo) !== listed.origin) throw new LeftoverError("That folder is not an agent's copy, so it was left alone.");
-      await run(["git", "worktree", "remove", "--force", listed.path], listed.repo);
-      if (existsSync(listed.path)) await rm(listed.path, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 }).catch(() => {});
+      // Deleted by Switchyard, never by `git worktree remove --force`: git follows a junction inside
+      // the copy (npm link, a file: dependency, mklink /J) and empties the folder it points to.
+      // deleteCopy takes links away as entries and enters only the copy's own folders.
+      if (existsSync(listed.path)) await deleteCopy(listed.path).catch(() => {});
       await run(["git", "worktree", "prune"], listed.repo);
       if (existsSync(listed.path)) throw new LeftoverError(`The folder could not be removed; a program still has it open: ${listed.path}`);
     }

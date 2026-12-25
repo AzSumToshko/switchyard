@@ -3,7 +3,7 @@ import "./home";
 import { describe, expect, test } from "bun:test";
 import * as config from "../src/config";
 import { Jarvis, type ServiceHandle } from "../src/jarvis";
-import { KeptBrain, type BrainStarter } from "../src/jarvis-brain";
+import { KeptBrain, KeptBrains, type BrainStarter } from "../src/jarvis-brain";
 
 const until = async (check: () => boolean, ms = 5000) => {
   const end = Date.now() + ms;
@@ -92,12 +92,32 @@ describe("the kept brain", () => {
   });
 });
 
+describe("a kept brain per place", () => {
+  test("each place has a process of its own; only the places used last keep one", async () => {
+    const claude = fakeClaude((prompt) => ({ say: `re: ${prompt}`, action: "none" }));
+    const brains = new KeptBrains(claude.start, {}, 2);
+    await brains.ask("computer", "at the computer", "haiku");
+    await brains.ask("phone:a", "on the phone", "haiku");
+    await brains.ask("computer", "again at the computer", "haiku");
+    // What was said at the computer never went to the phone's process, nor the other way round.
+    expect(claude.processes.map((p) => p.prompts)).toEqual([["at the computer", "again at the computer"], ["on the phone"]]);
+    // A third place: the one used longest ago (the phone) gives up its process.
+    await brains.ask("phone:b", "on another phone", "haiku");
+    expect(brains.places).toEqual(["computer", "phone:b"]);
+    expect(claude.processes.map((p) => p.killed)).toEqual([false, true, false]);
+    brains.close();
+    expect(claude.processes.every((p) => p.killed)).toBe(true);
+    expect(brains.places).toEqual([]);
+  });
+});
+
 describe("Jarvis with a kept brain", () => {
-  function harness(claude: ReturnType<typeof fakeClaude>, slow: () => { say: string; action: "none" }) {
+  function harness(claude: ReturnType<typeof fakeClaude>, slow: () => { say: string; action: "none" }, origin: () => string = () => "computer") {
     const said: string[] = [];
     let slowly = 0;
     let emit: (event: object) => void = () => {};
     const jarvis = new Jarvis({
+      origin,
       config: () => ({ ...config.loadConfig().voice!, enabled: true }),
       call: async () => ({ status: 200, data: {} }),
       startBrain: claude.start,
@@ -128,6 +148,26 @@ describe("Jarvis with a kept brain", () => {
     expect(claude.processes.length).toBe(2);
     await h.jarvis.stop();
     expect(claude.processes[1]!.killed).toBe(true);
+  });
+
+  test("a phone's command goes to a process of its own, which never saw what was said at the computer", async () => {
+    const claude = fakeClaude((prompt) => ({ say: `heard ${prompt.length}`, action: "none" }));
+    let place = "computer";
+    const h = harness(claude, () => ({ say: "slow", action: "none" }), () => place);
+    await h.jarvis.apply();
+    await until(() => claude.processes.length === 1);
+    h.say("the secret plan for the computer");
+    await until(() => h.said.length === 1);
+    place = "phone:p1";
+    await h.jarvis.command("what did I just say?", "en", true);
+    expect(claude.processes.length).toBe(2);
+    expect(claude.processes[0]!.prompts.join("\n")).toContain("the secret plan for the computer");
+    expect(claude.processes[1]!.prompts).toHaveLength(1);
+    expect(claude.processes[1]!.prompts[0]).toContain("what did I just say?");
+    expect(claude.processes[1]!.prompts[0]).not.toContain("the secret plan");
+    expect(h.slowly()).toBe(0);
+    await h.jarvis.stop();
+    expect(claude.processes.every((p) => p.killed)).toBe(true);
   });
 
   test("when it fails, the command is answered the slow way", async () => {

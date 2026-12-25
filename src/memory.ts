@@ -8,7 +8,7 @@
 // This file keeps the notes: reading and writing them, finding them, how they link, their earlier
 // versions. What agents are told, and the tools they use, is in src/memoryagent.ts.
 import { createHmac, randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, watch, writeFileSync, type Dirent, type FSWatcher, type Stats } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, watch, writeFileSync, type Dirent, type FSWatcher, type Stats } from "node:fs";
 import { readFile, readdir, stat } from "node:fs/promises";
 import { basename, isAbsolute, join, relative, resolve } from "node:path";
 import { canonical } from "./gitops";
@@ -64,8 +64,13 @@ export interface Note {
   outdated: boolean;
   created: number;
   updated: number;
-  /** Who changed it last: "you", an agent ("claude"), "switchyard", or "" when nobody is known (a file made by hand). */
+  /** Who wrote what it says last: "you", an agent ("claude"), "switchyard", or "" when nobody is known (a file made by hand). */
   by: string;
+  /**
+   * Who last pinned, unpinned, or marked it outdated or true again, when that was not its writer:
+   * the user pinning an agent's note leaves the agent as the one who wrote it. "" when nobody did.
+   */
+  markedBy?: string;
   /** Where it came from: "task:<id>", "claude:<session>", or an imported file's path. */
   source: string;
   body: string;
@@ -211,7 +216,7 @@ export function parseHeader(text: string): { header: Header; body: string } {
   return { header, body: match[2]!.replace(/\r\n/g, "\n").trim() };
 }
 
-const KNOWN = new Set(["title", "type", "project", "summary", "tags", "files", "pinned", "outdated", "created", "updated", "by", "source"]);
+const KNOWN = new Set(["title", "type", "project", "summary", "tags", "files", "pinned", "outdated", "created", "updated", "by", "marked-by", "source"]);
 export const isType = (value: unknown): value is NoteType => NOTE_TYPES.includes(value as NoteType);
 const time = (value: unknown, fallback: number) => {
   const at = typeof value === "string" ? Date.parse(value) : NaN;
@@ -247,6 +252,7 @@ function readNote(id: string, text: string, mtime: number): { note: Note; extra:
       updated: time(one("updated"), mtime),
       // Nobody is assumed: a file without its writer's name was not written here.
       by: one("by"),
+      markedBy: one("marked-by"),
       source: one("source"),
       body,
       signed: false,
@@ -270,6 +276,7 @@ export function writeNote(note: Note, extra: string[] = []): string {
     `created: ${new Date(note.created).toISOString()}`,
     `updated: ${new Date(note.updated).toISOString()}`,
     `by: ${str(note.by)}`,
+    note.markedBy ? `marked-by: ${str(note.markedBy)}` : "",
     note.source ? `source: ${str(note.source)}` : "",
     ...extra,
   ].filter(Boolean);
@@ -277,6 +284,14 @@ export function writeNote(note: Note, extra: string[] = []): string {
 }
 
 // ---------------- the store ----------------
+
+/**
+ * Whether the user pinned a note in the app and it was not changed since. A note pinned before who
+ * pinned it was kept apart from who wrote it counts when the user wrote it.
+ */
+export const pinnedByUser = (note: Note): boolean => note.pinned && note.signed && (note.markedBy ? note.markedBy === "you" : note.by === "you");
+/** Whether the user pinned it, or marked it outdated or true again, in the app: then only they change it. */
+export const markedByUser = (note: Note): boolean => note.signed && note.markedBy === "you";
 
 export const samePath = (a: string, b: string) => fold(a) === fold(b);
 /** One spelling per folder: Windows can name a folder two ways (RUNNER~1 and runneradmin). */
@@ -375,9 +390,13 @@ export class MemoryStore {
   private relatedCache = { at: -1, pairs: [] as { from: string; to: string; score: number }[] };
   private relatedJob?: Promise<void>;
   private ledger: Ledger;
-  private key: Buffer;
-  /** No signatures were kept before: the notes found the first time are taken as they are. */
-  private trustFirst: boolean;
+  /**
+   * What notes are signed with. Undefined when it could not be read or kept: then nothing is signed
+   * this run, rather than signed with a key that is gone at the next start.
+   */
+  private key?: Buffer;
+  /** The ledger could not be read: it is not written over this run. */
+  private ledgerHeld = false;
   private batching = 0;
   private ledgerDirty = false;
   private watcher?: FSWatcher;
@@ -392,12 +411,19 @@ export class MemoryStore {
 
   constructor(readonly dir = VAULT, private options: { keyFile?: string; watch?: boolean } = {}) {
     this.usage = readJson<Record<string, Usage>>(join(dir, ".usage.json"), {});
-    const ledgerPath = join(dir, ".ledger.json");
-    const kept = readJson<Partial<Ledger>>(ledgerPath, {}, () => {});
+    // A ledger or key that is lost or cannot be read vouches for nothing: every note is then from
+    // somebody unknown until the user saves it in the app. Taking what is found as it stands would
+    // believe whatever an agent wrote into a header meanwhile.
+    let kept: Partial<Ledger> = {};
+    try {
+      kept = readJson<Partial<Ledger>>(join(dir, ".ledger.json"), {}, () => console.error("the memory's signatures were damaged; no note is taken as the user's until it is saved in the app"));
+      this.key = memoryKey(options.keyFile ?? join(HOME, "memory.key"));
+    } catch (err) {
+      // Held by another program: saving over it now would lose every signature in it for good.
+      this.ledgerHeld = true;
+      console.error(`the memory's signatures could not be read, so no note is signed until Switchyard starts again: ${(err as Error).message}`);
+    }
     this.ledger = { signed: { ...kept.signed }, folders: { ...kept.folders } };
-    const { key, made } = memoryKey(options.keyFile ?? join(HOME, "memory.key"));
-    this.key = key;
-    this.trustFirst = made || !existsSync(ledgerPath);
   }
 
   // ---- reading the folder ----
@@ -538,10 +564,7 @@ export class MemoryStore {
   private settle(): void {
     // Read before the notes that name the project of their folder: placed now that those are known.
     for (const one of this.byPath.values()) if (!one.ownProject && one.folder !== GLOBAL) one.note.project = this.ownerOf(one.folder);
-    if (!this.loaded) {
-      this.loaded = true;
-      if (this.trustFirst) this.trustAsFound();
-    }
+    this.loaded = true;
   }
 
   /**
@@ -611,7 +634,7 @@ export class MemoryStore {
     if (known && known.note.body !== note.body && note.updated === known.note.updated) note.updated = Math.round(now.mtimeMs);
     // A note without a project in its header belongs with the others in its folder, never everywhere.
     if (!ownProject && folder !== GLOBAL) note.project = this.ownerOf(folder);
-    note.signed = this.ledger.signed[keyOf(folder, name)] === this.mac(name, note);
+    note.signed = this.vouched(folder, name, note);
     this.put({ note, extra, path, folder: known?.folder ?? folder, name: known?.name ?? name, mtime: now.mtimeMs, size: now.size, ownProject, entry: { terms: new Map(), length: 0, norm: 1 } }, known);
     return true;
   }
@@ -621,15 +644,10 @@ export class MemoryStore {
     return this.ledger.folders[folder.toLowerCase()] ?? this.owners.get(folder.toLowerCase()) ?? join(this.dir, folder);
   }
 
-  /** Signs the notes found the first time signatures are kept: what was there before is believed as it is. */
-  private trustAsFound(): void {
-    for (const one of this.byPath.values()) {
-      if (!one.note.by) continue; // written by hand: nobody is known to have written it
-      this.ledger.signed[keyOf(one.folder, one.name)] = this.mac(one.name, one.note);
-      one.note.signed = true;
-    }
-    this.ledgerDirty = true;
-    this.saveLedger();
+  /** Whether the ledger's signature for a note holds. */
+  private vouched(folder: string, name: string, note: Note): boolean {
+    const signature = this.mac(name, note);
+    return signature !== undefined && this.ledger.signed[keyOf(folder, name)] === signature;
   }
 
   private touched(): void {
@@ -741,9 +759,9 @@ export class MemoryStore {
     return lower;
   }
 
-  /** A name no note has yet, in any folder, nor in the trash. */
+  /** A name no note has yet, in any folder, nor in the trash of its folder. */
   private freeName(wish: string, folder: string): boolean {
-    return !this.byName.has(wish.toLowerCase()) && !existsSync(join(this.dir, ".trash", `${wish}.md`)) && !existsSync(join(this.dir, folder, `${wish}.md`));
+    return !this.byName.has(wish.toLowerCase()) && !existsSync(join(this.dir, ".trash", `${wish}.md`)) && !existsSync(join(this.dir, ".trash", folder, `${wish}.md`)) && !existsSync(join(this.dir, folder, `${wish}.md`));
   }
 
   private freeId(title: string, folder: string): string {
@@ -797,7 +815,7 @@ export class MemoryStore {
       id: name, title: fields.title, type: fields.type ?? "knowledge", project,
       summary: fields.summary || firstSentence(fields.body), tags: fields.tags ?? [], files: fields.files ?? [],
       pinned: fields.pinned ?? false, outdated: fields.outdated ?? false,
-      created: stamps.created ?? now, updated: stamps.updated ?? now, by, source, body: fields.body, signed: true,
+      created: stamps.created ?? now, updated: stamps.updated ?? now, by, markedBy: "", source, body: fields.body, signed: true,
     };
     this.write(note, [], undefined, name);
     return note;
@@ -824,8 +842,17 @@ export class MemoryStore {
     if (fields.body === "") throw new MemoryError("The note is empty. Delete it instead.");
     // A summary nobody wrote follows the text it was taken from.
     if (fields.body && !fields.summary && stored.note.summary === firstSentence(stored.note.body)) fields.summary = firstSentence(fields.body);
-    const next: Note = { ...stored.note, ...fields, updated: Date.now(), by, source: source ?? stored.note.source, signed: true };
-    const plain = (note: Note) => JSON.stringify({ ...note, updated: 0, by: "", source: "", signed: true });
+    const was = stored.note;
+    const differs = (key: keyof Note) => key in fields && JSON.stringify(fields[key]) !== JSON.stringify(was[key]);
+    const content = (["title", "type", "project", "summary", "tags", "files", "body"] as const).some(differs);
+    const marked = differs("pinned") || differs("outdated");
+    // Pinning a note, or marking it outdated, does not make its text the marker's: whoever wrote it
+    // stays its writer, and the mark is kept apart. A header changed outside names nobody that can
+    // be believed, its writer or its marker. Saving a note unchanged is the user taking it as theirs.
+    const writer = content || (!marked && by === "you") ? by : was.signed ? was.by : "";
+    const marker = marked ? by : was.signed ? was.markedBy ?? "" : "";
+    const next: Note = { ...was, ...fields, updated: Date.now(), by: writer, markedBy: marker, source: writer === by ? source ?? was.source : was.source, signed: true };
+    const plain = (note: Note) => JSON.stringify({ ...note, updated: 0, by: "", markedBy: "", source: "", signed: true });
     // Nothing new: unless it was changed outside, and the user now says it is theirs as it stands.
     if (plain(next) === plain(stored.note) && (stored.note.signed || by !== "you")) return stored.note;
     // The journal grows with every task; its earlier versions would only repeat it.
@@ -843,12 +870,25 @@ export class MemoryStore {
     mkdirSync(join(path, ".."), { recursive: true });
     writeText(path, writeNote(note, extra));
     const now = statSync(path);
-    note.signed = true;
-    this.ledger.signed[keyOf(folder, name)] = this.mac(name, note);
+    const signature = this.mac(name, note);
+    note.signed = signature !== undefined;
+    if (signature) this.ledger.signed[keyOf(folder, name)] = signature;
+    else delete this.ledger.signed[keyOf(folder, name)];
     if (note.project && folder !== GLOBAL) this.ledger.folders[folder.toLowerCase()] ??= note.project;
     if (known && known.path !== path) {
       rmSync(known.path, { force: true });
       delete this.ledger.signed[keyOf(known.folder, known.name)];
+      // Its earlier versions go with it to its new folder.
+      const before = this.historyDir(known.folder, name);
+      const after = this.historyDir(folder, name);
+      if (existsSync(before) && !existsSync(after)) {
+        try {
+          mkdirSync(join(after, ".."), { recursive: true });
+          renameSync(before, after);
+        } catch {
+          // still found where they were, under the folder it left
+        }
+      }
       this.drop(known);
     }
     this.put({ note, extra, path, folder, name, mtime: now.mtimeMs, size: now.size, ownProject: note.project !== "", entry: { terms: new Map(), length: 0, norm: 1 } }, this.byPath.get(keyOf(folder, name)));
@@ -868,7 +908,7 @@ export class MemoryStore {
   }
 
   private saveLedger(): void {
-    if (this.batching || !this.ledgerDirty || !existsSync(this.dir)) return;
+    if (this.batching || !this.ledgerDirty || this.ledgerHeld || !existsSync(this.dir)) return;
     this.ledgerDirty = false;
     try {
       writeJson(join(this.dir, ".ledger.json"), this.ledger);
@@ -878,16 +918,66 @@ export class MemoryStore {
     }
   }
 
-  /** What makes a note the one Switchyard wrote: everything in it but its dates. */
-  private mac(name: string, note: Note): string {
-    const { title, type, project, summary, tags, files, pinned, outdated, by, source, body } = note;
-    return createHmac("sha256", this.key).update(JSON.stringify([name.toLowerCase(), title, type, project, summary, tags, files, pinned, outdated, by, source, body])).digest("hex").slice(0, 40);
+  /** What makes a note the one Switchyard wrote: everything in it but its dates. Undefined when there is no key to sign with. */
+  private mac(name: string, note: Note): string | undefined {
+    if (!this.key) return undefined;
+    const { title, type, project, summary, tags, files, pinned, outdated, by, markedBy, source, body } = note;
+    // Who marked it is added only when somebody did, so notes signed before it was kept still hold.
+    const fields = [name.toLowerCase(), title, type, project, summary, tags, files, pinned, outdated, by, source, body, ...(markedBy ? [markedBy] : [])];
+    return createHmac("sha256", this.key).update(JSON.stringify(fields)).digest("hex").slice(0, 40);
   }
 
   // ---- earlier versions, and notes thrown away ----
 
+  /**
+   * Where a note's earlier versions are kept: by its folder and its name, as the note is one by
+   * both. Two projects' notes of the same name never share their versions.
+   */
+  private historyDir(folder: string, name: string): string {
+    return join(this.dir, ".history", folder, name);
+  }
+
+  /**
+   * Versions kept before they were kept by folder lay in ".history/<name>". Moved to the note they
+   * belong to: the one note of that name, or among notes of the same name the one whose project
+   * the version names. A version no note can be told from stays where it is, shown to none.
+   */
+  private adoptOldVersions(stored: Stored): void {
+    const old = join(this.dir, ".history", stored.name);
+    let files: Dirent[];
+    try {
+      files = readdirSync(old, { withFileTypes: true }).filter((one) => one.isFile() && /^\d+\.md$/.test(one.name));
+    } catch {
+      return;
+    }
+    if (!files.length) return;
+    const twins = this.byName.get(stored.name.toLowerCase()) ?? [stored];
+    for (const file of files) {
+      let owner: Stored | undefined = twins.length === 1 ? twins[0] : undefined;
+      if (!owner) {
+        try {
+          const { note } = readNote(stored.name, readFileSync(join(old, file.name), "utf8"), 0);
+          const matching = twins.filter((one) => note.project ? samePath(one.note.project, note.project) : !one.note.project);
+          if (matching.length === 1) owner = matching[0];
+        } catch {
+          // unreadable: left where it is
+        }
+      }
+      if (!owner) continue;
+      const dir = this.historyDir(owner.folder, owner.name);
+      try {
+        mkdirSync(dir, { recursive: true });
+        if (existsSync(join(dir, file.name))) rmSync(join(old, file.name), { force: true });
+        else renameSync(join(old, file.name), join(dir, file.name));
+      } catch {
+        // tried again the next time
+      }
+    }
+  }
+
   private keepVersion(stored: Stored): void {
-    const dir = join(this.dir, ".history", stored.name);
+    this.adoptOldVersions(stored);
+    const dir = this.historyDir(stored.folder, stored.name);
     mkdirSync(dir, { recursive: true });
     writeText(join(dir, `${stored.note.updated}.md`), writeNote(stored.note, stored.extra));
     const files = readdirSync(dir).filter((name) => /^\d+\.md$/.test(name)).sort((a, b) => parseInt(a) - parseInt(b));
@@ -898,7 +988,8 @@ export class MemoryStore {
   versions(id: string): { version: string; at: number; by: string; title: string; summary: string; body: string }[] {
     const stored = this.notes.get(id);
     if (!stored) return [];
-    const dir = join(this.dir, ".history", stored.name);
+    this.adoptOldVersions(stored);
+    const dir = this.historyDir(stored.folder, stored.name);
     if (!existsSync(dir)) return [];
     return readdirSync(dir).filter((name) => /^\d+\.md$/.test(name)).sort((a, b) => parseInt(b) - parseInt(a)).flatMap((name) => {
       try {
@@ -922,7 +1013,8 @@ export class MemoryStore {
     this.refresh();
     const stored = this.notes.get(id);
     if (!stored) throw new MemoryError(`There is no note "${id}".`);
-    const trash = join(this.dir, ".trash");
+    // In the trash by folder too: a note of the same name in another project never takes its place there.
+    const trash = join(this.dir, ".trash", stored.folder);
     mkdirSync(trash, { recursive: true });
     writeText(join(trash, `${stored.name}.md`), writeNote({ ...stored.note, by, updated: Date.now() }, stored.extra));
     rmSync(stored.path, { force: true });
@@ -934,13 +1026,26 @@ export class MemoryStore {
     return stored.note;
   }
 
+  /**
+   * What is in the trash. Its id is "<folder>/<name>"; a bare name is one thrown away before the
+   * trash was kept by folder.
+   */
   trash(): { id: string; title: string; type: NoteType; project: string; summary: string; by: string; at: number }[] {
     const dir = join(this.dir, ".trash");
     if (!existsSync(dir)) return [];
-    return readdirSync(dir).filter((name) => name.endsWith(".md")).flatMap((name) => {
+    const files: { id: string; name: string; path: string }[] = [];
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (entry.isFile() && entry.name.endsWith(".md")) files.push({ id: entry.name.slice(0, -3), name: entry.name.slice(0, -3), path: join(dir, entry.name) });
+      else if (entry.isDirectory()) {
+        for (const inner of readdirSync(join(dir, entry.name), { withFileTypes: true })) {
+          if (inner.isFile() && inner.name.endsWith(".md")) files.push({ id: `${entry.name}/${inner.name.slice(0, -3)}`, name: inner.name.slice(0, -3), path: join(dir, entry.name, inner.name) });
+        }
+      }
+    }
+    return files.flatMap(({ id, name, path }) => {
       try {
-        const { note } = readNote(name.slice(0, -3), readFileSync(join(dir, name), "utf8"), statSync(join(dir, name)).mtimeMs);
-        return [{ id: note.id, title: note.title, type: note.type, project: note.project, summary: note.summary, by: note.by, at: note.updated }];
+        const { note } = readNote(name, readFileSync(path, "utf8"), statSync(path).mtimeMs);
+        return [{ id, title: note.title, type: note.type, project: note.project, summary: note.summary, by: note.by, at: note.updated }];
       } catch {
         return [];
       }
@@ -950,13 +1055,17 @@ export class MemoryStore {
   /** Brings a note back from the trash; the user does, so it is theirs as it stands. */
   restore(id: string): Note {
     this.refresh();
-    // The name comes from outside; only one that is in the trash's own list is opened.
+    // The id comes from outside; only one that is in the trash's own list is opened.
     if (!this.trash().some((one) => one.id === id)) throw new MemoryError("That note is not in the trash.");
-    if (this.byName.has(id.toLowerCase())) throw new MemoryError("There is a note with that name again.");
-    const from = join(this.dir, ".trash", `${id}.md`);
-    const { note, extra } = readNote(id, readFileSync(from, "utf8"), Date.now());
+    const parts = id.split("/");
+    const name = parts.at(-1)!;
+    const from = join(this.dir, ".trash", ...parts.slice(0, -1), `${name}.md`);
+    const { note, extra } = readNote(name, readFileSync(from, "utf8"), Date.now());
+    const folder = this.folderFor(note.project);
+    if (this.byPath.has(keyOf(folder, name)) || existsSync(join(this.dir, folder, `${name}.md`))) throw new MemoryError("There is a note with that name again.");
     note.by = "you";
-    this.write(note, extra, undefined, id);
+    note.markedBy = "";
+    this.write(note, extra, undefined, name);
     rmSync(from, { force: true });
     return note;
   }
@@ -1084,7 +1193,7 @@ export class MemoryStore {
       if (note.outdated) score *= 0.35;
       if (note.type === "journal") score *= 0.4;
       // Pinned counts only where the user pinned it (see Note.signed).
-      if (note.pinned && note.signed && note.by === "you") score *= 1.1;
+      if (pinnedByUser(note)) score *= 1.1;
       score *= 1 + Math.min(0.15, Math.log1p(this.usageOf(note.id).reads) * 0.03);
       hits.push({ note, score, matched, snippet: "" });
     }
@@ -1297,28 +1406,43 @@ function insideProject(path: string): boolean {
   return path !== "" && !isAbsolute(path) && !/^[a-zA-Z]:/.test(path) && !path.split(/[\\/]/).includes("..");
 }
 
-/** The key notes are signed with: made once, kept in Switchyard's folder, never in the notes' own. */
-function memoryKey(path: string): { key: Buffer; made: boolean } {
+/** The key file as it is: the key, or why there is none. */
+function readKey(path: string): Buffer | "missing" | "damaged" | "unreadable" {
   try {
     const kept = readFileSync(path, "utf8").trim();
-    if (/^[0-9a-f]{64}$/.test(kept)) return { key: Buffer.from(kept, "hex"), made: false };
-  } catch {
-    // made below
+    return /^[0-9a-f]{64}$/.test(kept) ? Buffer.from(kept, "hex") : "damaged";
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === "ENOENT" ? "missing" : "unreadable";
+  }
+}
+
+/**
+ * The key notes are signed with: made once, kept in Switchyard's folder, never in the notes' own.
+ * A new key vouches for no note signed before, so a lost or damaged key leaves every note unknown
+ * until the user saves it. Undefined when no key can be kept: a key that lives only for this run
+ * would sign notes no later run can check.
+ */
+export function memoryKey(path: string): Buffer | undefined {
+  const kept = readKey(path);
+  if (Buffer.isBuffer(kept)) return kept;
+  // A key that is there but cannot be read now (locked, say) is not replaced: it may be readable again.
+  if (kept === "unreadable") {
+    console.error("the memory's key could not be read; no note is signed until Switchyard starts again");
+    return undefined;
   }
   const fresh = randomBytes(32).toString("hex");
   try {
     mkdirSync(join(path, ".."), { recursive: true });
-    writeFileSync(path, fresh, { flag: "wx", mode: 0o600 });
-    return { key: Buffer.from(fresh, "hex"), made: true };
+    // A damaged key is replaced; a missing one is made only if no other process made it meanwhile.
+    writeFileSync(path, fresh, { flag: kept === "damaged" ? "w" : "wx", mode: 0o600 });
+    if (kept === "damaged") console.error("the memory's key was damaged and was replaced; no note is taken as the user's until it is saved in the app");
+    return Buffer.from(fresh, "hex");
   } catch {
-    // Another process made it just now, or it cannot be written: the one there counts, or one for this run.
-    try {
-      const kept = readFileSync(path, "utf8").trim();
-      if (/^[0-9a-f]{64}$/.test(kept)) return { key: Buffer.from(kept, "hex"), made: false };
-    } catch {
-      // for this run only
-    }
-    return { key: Buffer.from(fresh, "hex"), made: true };
+    // Another process made it just now: that one counts.
+    const again = readKey(path);
+    if (Buffer.isBuffer(again)) return again;
+    console.error("the memory's key could not be kept; no note is signed until Switchyard starts again");
+    return undefined;
   }
 }
 

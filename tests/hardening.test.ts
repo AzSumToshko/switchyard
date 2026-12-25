@@ -489,3 +489,16 @@ describe("uninstalling", () => {
     expect(hooks).not.toMatch(/RMDir[^\n]*switchyard/i);
   });
 });
+
+describe("git that hangs", () => {
+  // A repository on a drive that went away, or a prompt nobody answers, must not keep a report,
+  // Cleanup or a commit waiting for ever: every program these modules start has a time limit.
+  test("every git these modules start is stopped after a while", () => {
+    for (const name of ["leftovers.ts", "report.ts", "gitops.ts", "worktree.ts"]) {
+      const code = readFileSync(join(import.meta.dir, "..", "src", name), "utf8");
+      const spawns = [...code.matchAll(/Bun\.spawn(?:Sync)?\(([^\n]*)/g)].map((match) => match[1]!);
+      expect([name, spawns.length > 0]).toEqual([name, true]);
+      for (const call of spawns) expect([name, call]).toEqual([name, expect.stringMatching(/\btimeout: \w+/)]);
+    }
+  });
+});

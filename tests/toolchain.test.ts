@@ -8,7 +8,7 @@ import { delimiter, join } from "node:path";
 import { ADAPTERS, LEAN_LAUNCHER, adapterCopies, compareVersions, forgetAdapterChoice, nodeSatisfies, parseVersion, pickAdapter, type AdapterCopy } from "../src/adapters";
 import { newestSubdir, resolveLaunch, type AgentConfig } from "../src/config";
 import { ModelCatalog, probeModels, readSessionChoices } from "../src/models";
-import { behindSince, classifyInstall, planAutomatic, settledLongEnough, processesUnder, stateOf, updateBlocker, whichAll, zedCursorAgent, type ToolStatus } from "../src/toolchain";
+import { ToolchainService, automaticTargets, classifyInstall, planAutomatic, readReleases, settledLongEnough, settledVersion, processesUnder, stateOf, updateBlocker, whichAll, zedCursorAgent, type ToolStatus } from "../src/toolchain";
 
 const temp = (name: string) => mkdtempSync(join(tmpdir(), `switchyard-${name}-`));
 const write = (path: string, text = "") => {
@@ -154,21 +154,48 @@ describe("automatic updates", () => {
     expect(stateOf({ installed, current: "1.0.0" })).toBe("unknown");
   });
 
-  test("the 48-hour wait counts from the first newer version, and a new release meanwhile does not start it again", () => {
+  test("the 48-hour wait counts from each release's own publish time, never from when the tool fell behind", () => {
     const hour = 3_600_000;
     const t0 = 1_000_000_000_000;
-    // 1.1.0 is seen at t0: the tool is behind from then on.
-    let since = behindSince(undefined, "update-available", t0, t0);
-    expect(since).toBe(t0);
-    // 1.2.0 comes out 40 hours later: the wait is not started again.
-    since = behindSince(since, "update-available", t0 + 40 * hour, t0 + 40 * hour);
-    expect(since).toBe(t0);
-    expect(settledLongEnough(since, t0 + 47 * hour)).toBe(false);
-    expect(settledLongEnough(since, t0 + 48 * hour)).toBe(true);
-    // While it updates the mark stays; once up to date it is gone, and the next release waits its own 48 hours.
-    expect(behindSince(since, "updating", t0, t0 + 49 * hour)).toBe(t0);
-    expect(behindSince(since, "up-to-date", t0, t0 + 50 * hour)).toBeUndefined();
-    expect(behindSince(undefined, "update-available", t0 + 60 * hour, t0 + 60 * hour)).toBe(t0 + 60 * hour);
+    const iso = (at: number) => new Date(at).toISOString();
+    // 1.1.0 came out 60 hours ago, 1.2.0 an hour ago: the tool has been behind long enough, but 1.2.0 has not been out long enough.
+    const doc = {
+      "dist-tags": { latest: "1.2.0" },
+      time: { created: iso(t0 - 900 * hour), modified: iso(t0), "1.0.0": iso(t0 - 300 * hour), "1.1.0": iso(t0 - 60 * hour), "1.2.0": iso(t0 - hour), "1.3.0-beta.1": iso(t0 - 100 * hour), "0.9.0": iso(t0 - 400 * hour) },
+      versions: { "0.9.0": {}, "1.0.0": {}, "1.1.0": {}, "1.2.0": {}, "1.3.0-beta.1": {} },
+    };
+    const releases = readReleases(doc);
+    expect(releases.latest).toBe("1.2.0");
+    // Prereleases are left out, newest first.
+    expect(releases.recent.map(([version]) => version)).toEqual(["1.2.0", "1.1.0", "1.0.0", "0.9.0"]);
+    expect(settledVersion(releases.recent, t0)).toBe("1.1.0");
+    expect(automaticTargets([{ id: "codex-cli", current: "1.0.0" }], () => releases.recent, t0)).toEqual({ "codex-cli": "1.1.0" });
+    // 47 hours after its publish 1.2.0 still waits; at 48 it is the target.
+    expect(settledVersion(releases.recent, t0 + 46 * hour)).toBe("1.1.0");
+    expect(settledVersion(releases.recent, t0 + 47 * hour)).toBe("1.2.0");
+    // Already on the settled version, or ahead of it: nothing to do unattended.
+    expect(automaticTargets([{ id: "codex-cli", current: "1.1.0" }], () => releases.recent, t0)).toEqual({});
+    expect(automaticTargets([{ id: "codex-cli", current: "1.2.0" }], () => releases.recent, t0)).toEqual({});
+    // A release the publisher deprecated is never a target, and an unpublished one (in time, not in versions) neither.
+    const withdrawn = readReleases({ ...doc, time: { ...doc.time, "1.1.5": iso(t0 - 50 * hour) }, versions: { ...doc.versions, "1.1.0": { deprecated: "broken install" } } });
+    expect(withdrawn.recent.map(([version]) => version)).toEqual(["1.2.0", "1.0.0", "0.9.0"]);
+    expect(settledVersion(withdrawn.recent, t0)).toBe("1.0.0");
+    // Nothing known about the publish times: nothing is installed unattended.
+    expect(settledVersion(undefined, t0)).toBeUndefined();
+    expect(settledLongEnough(undefined, t0)).toBe(false);
+    expect(settledLongEnough(t0 - 48 * hour, t0)).toBe(true);
+    // The newest version is checked like before: only a plain one is taken.
+    expect(() => readReleases({ "dist-tags": { latest: "1.0.0 && calc" }, versions: {} })).toThrow(/did not name a version/);
+  });
+
+  test("an automatic update installs its settled version exactly, even with Claude Code's own updater", () => {
+    const service = new ToolchainService({ updates: () => updates, agents: () => [], activeTasks: () => 0, alert: () => {} }, join(mkdtempSync(join(tmpdir(), "switchyard-toolchain-")), "toolchain.json"));
+    const claude = tool({ id: "claude-code", label: "Claude Code", agent: "claude", installed: [{ path: "C:\\x\\claude.exe", version: "1.0.0", method: "native", active: true }], latest: "1.2.0" });
+    // Update by hand: Claude Code's own "update".
+    expect(service.plan(claude)?.command).toEqual(["C:\\x\\claude.exe", "update"]);
+    // Automatic: "update" would take whatever is newest when it runs, so the settled version is named.
+    expect(service.plan(claude, "1.2.0", true)?.command).toEqual(["C:\\x\\claude.exe", "install", "1.2.0"]);
+    expect(service.plan(claude, "1.1.0", true)?.command).toEqual(["C:\\x\\claude.exe", "install", "1.1.0"]);
   });
 });
 

@@ -2,7 +2,7 @@
 // never a branch whose commits would be lost or that the user named.
 import "./home";
 import { describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { agentBranch, copiesIn, copyOrigin, LeftoverService } from "../src/leftovers";
@@ -102,6 +102,27 @@ describe("a sub-agent's copy with a folder", () => {
     expect(found.map((copy) => [copy.branch, copy.keepsBranch])).toEqual([["worktree-agent-y", undefined]]);
     await service.removeCopy(found[0]!.repo, found[0]!.path, found[0]!.branch);
     expect(git(dir, "branch", "--list", "worktree-agent-y")).toBe("");
+  }, 60_000);
+});
+
+describe("a link inside a copy that is removed", () => {
+  // git's own `worktree remove --force` follows a junction like this one and empties the folder it points to.
+  test("is taken away itself; the folder it points to keeps everything", async () => {
+    const dir = repo();
+    const outside = mkdtempSync(join(tmpdir(), "switchyard-linked-"));
+    writeFileSync(join(outside, "precious.txt"), "keep me");
+    const folder = join(dir, ".claude", "worktrees", "agent-z");
+    git(dir, "worktree", "add", "-q", "-b", "worktree-agent-z", folder);
+    mkdirSync(join(folder, "node_modules"));
+    symlinkSync(outside, join(folder, "node_modules", "linked"), "junction");
+
+    const service = new LeftoverService(() => [dir], () => [], () => []);
+    const found = (await service.scan()).copies;
+    expect(found.map((copy) => copy.branch)).toEqual(["worktree-agent-z"]);
+    await service.removeCopy(found[0]!.repo, found[0]!.path, found[0]!.branch);
+    expect(existsSync(folder)).toBe(false);
+    expect(readFileSync(join(outside, "precious.txt"), "utf8")).toBe("keep me");
+    expect(git(dir, "worktree", "list").split("\n")).toHaveLength(1);
   }, 60_000);
 });
 
