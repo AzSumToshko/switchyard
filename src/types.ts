@@ -14,9 +14,10 @@ export interface LogEntry {
   /**
    * For a message the user did not write: what sent it. "check" is a failed check going back to
    * the agent, "review" a reviewer's findings, "loop" the request to review again, "resume" the
-   * request to carry on after a limit.
+   * request to carry on after a limit, "program" a message sent with the daemon's token from
+   * somewhere other than the app (the command line, an agent's tools, a worker to a task it delegated).
    */
-  from?: "check" | "review" | "loop" | "resume";
+  from?: "check" | "review" | "loop" | "resume" | "program";
   /** For a command the agent runs: the whole command, so what a task is waiting on can be named. */
   detail?: string;
   /** For a step: its kind as the agent names it ("read", "edit", "execute"), what it was called with (JSON), what came back, both cut short, and when it ended (src/toolstep.ts). */

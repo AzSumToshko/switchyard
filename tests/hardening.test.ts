@@ -83,6 +83,20 @@ describe("schedules keep their word", () => {
     expect(scheduler.list()[0]!.nextRunAt).toBe(clock.now + 2 * 3_600_000);
   });
 
+  test("running one by hand waits, as its time does, until the previous run has ended", () => {
+    const clock = { now: at("2026-11-28T10:00:00") };
+    const working = new Set<string>();
+    const created: CreateTaskRequest[] = [];
+    const scheduler = new Scheduler((request) => { created.push(request); return { id: `t${created.length}` } as Task; }, (id) => working.has(id), () => clock.now);
+    scheduler.save([{ name: "Nightly", prompt: "p", cwd: folder, every: "day", time: "02:00" }]);
+    const id = scheduler.list()[0]!.id;
+    working.add(scheduler.runNow(id).id);
+    expect(() => scheduler.runNow(id)).toThrow("previous run is still working");
+    expect(created).toHaveLength(1);
+    working.clear();
+    expect(scheduler.runNow(id).id).toBe("t2");
+  });
+
   test("a run the computer slept through is skipped, not started hours late", () => {
     const clock = { now: at("2026-11-28T10:00:00") };
     const { scheduler, created } = make(clock);
@@ -339,6 +353,28 @@ describe("only one daemon at a time", () => {
     expect(await acquireLock(lock)).toBe(true);
   });
 
+  test("the running daemon takes a lost lock back only if nobody else has made one, and writes over nothing", async () => {
+    const { lockHolder } = await import("../src/daemon");
+    const dir = mkdtempSync(join(tmpdir(), "switchyard-lock-"));
+    const lock = join(dir, "daemon.lock");
+    // Gone: made again, with this daemon's number.
+    expect(lockHolder(lock, 4242)).toBe(4242);
+    expect(JSON.parse(readFileSync(lock, "utf8")).pid).toBe(4242);
+    // Another daemon's: said, and left as it is.
+    writeFileSync(lock, JSON.stringify({ pid: 777, at: 1 }));
+    expect(lockHolder(lock, 4242)).toBe(777);
+    expect(JSON.parse(readFileSync(lock, "utf8")).pid).toBe(777);
+    // Being written (empty or half a line): says nothing, and is not replaced.
+    writeFileSync(lock, '{"pid":');
+    expect(lockHolder(lock, 4242)).toBeUndefined();
+    expect(readFileSync(lock, "utf8")).toBe('{"pid":');
+    // Not readable at all (here: a folder in its place): left alone too.
+    const odd = join(dir, "odd.lock");
+    mkdirSync(odd);
+    expect(lockHolder(odd, 4242)).toBeUndefined();
+    expect(existsSync(odd)).toBe(true);
+  });
+
   test("of many daemons started at once over a stale lock, exactly one takes it", async () => {
     // What happened on a busy machine: the app started dozens at once, and each slower one removed
     // the lock the first had just taken, so that 25 daemons ran side by side.
@@ -370,6 +406,37 @@ describe("a fault the daemon did not expect", () => {
     // A rejection with a plain value has no stack; its value is still there to read.
     expect(faultText({ code: 7 })).toBe('{"code":7} (not an Error, so no stack)');
     expect(faultText("gone")).toBe("gone (not an Error, so no stack)");
+  });
+
+  test("leaves secrets out, and is cut to a size", async () => {
+    const { faultText, logSafe } = await import("../src/daemon");
+    const text = faultText(new Error("request failed: authorization: Bearer abcdefghijklmnopqrstuvwxyz0123 and API_TOKEN=s3cr3t-value"));
+    expect(text).not.toContain("abcdefghijklmnopqrstuvwxyz0123");
+    expect(text).not.toContain("s3cr3t-value");
+    expect(text).toContain("[redacted]");
+    const long = logSafe("x".repeat(20_000), 100);
+    expect(long.startsWith("x".repeat(100))).toBe(true);
+    expect(long).toContain("19900 more characters left out");
+    expect(long.length).toBeLessThan(160);
+  });
+
+  test("the log is set aside while the daemon runs, and what it writes next still reaches it", async () => {
+    const { rotateLog } = await import("../src/daemon");
+    const { closeSync, openSync, writeSync } = await import("node:fs");
+    const log = join(mkdtempSync(join(tmpdir(), "switchyard-log-")), "daemon.log");
+    // Written as the daemon's own output is: through a handle opened for appending before it started.
+    const handle = openSync(log, "a");
+    try {
+      writeSync(handle, "old line\n".repeat(20));
+      expect(rotateLog(log, 1000)).toBe(false);
+      writeSync(handle, "old line\n".repeat(200));
+      expect(rotateLog(log, 1000)).toBe(true);
+      writeSync(handle, "new line\n");
+      expect(readFileSync(log, "utf8")).toBe("new line\n");
+      expect(readFileSync(`${log}.1`, "utf8")).toBe("old line\n".repeat(220));
+    } finally {
+      closeSync(handle);
+    }
   });
 });
 

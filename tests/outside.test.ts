@@ -134,6 +134,11 @@ describe("stopping a session Switchyard did not start", () => {
     await expect(stopOutside("codex:cx1", [codex], two.access)).rejects.toThrow("Could not tell");
     expect(two.killed).toEqual([]);
     await expect(stopOutside("codex:cx1", [{ ...codex, source: "desktop" }], one.access)).rejects.toThrow("Stop it there");
+    // One plain "codex" that started before the conversation may be running another one of the
+    // user's (switched to since): without its command line naming the conversation, nothing is ended.
+    const alone = system({ processes: [{ pid: 303, ppid: 1, name: "codex.exe" }], started: { 303: filetime(STARTED) }, lines: { 303: "codex.exe" } });
+    await expect(stopOutside("codex:cx1", [codex], alone.access)).rejects.toThrow("Could not tell");
+    expect(alone.killed).toEqual([]);
   });
 });
 

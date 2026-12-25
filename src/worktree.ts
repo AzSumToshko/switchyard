@@ -5,9 +5,9 @@
 // Git is run without blocking: checking out or diffing a large repository can take seconds,
 // and the daemon has other tasks and the app to answer meanwhile. The two exceptions are
 // noted where they occur.
-import { existsSync, mkdirSync, rmSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, realpathSync, rmSync } from "node:fs";
 import { rm, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { HOME } from "./config";
 
 export const WORKTREE_DIR = join(HOME, "worktrees");
@@ -47,11 +47,29 @@ interface GitResult {
 // (checking out a very large repository takes a while, so it is generous) is stopped.
 const OPTIONS = { stdout: "pipe", stderr: "pipe", windowsHide: true, env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never" } } as const;
 const GIT_TIMEOUT_MS = 10 * 60_000;
+/** The blocking calls are quick lookups, and one that hangs holds up the whole daemon while it does. */
+const GIT_SYNC_TIMEOUT_MS = 30_000;
 const decode = (bytes: Uint8Array) => new TextDecoder().decode(bytes).trim();
+
+/**
+ * An empty folder that git is told to take its hooks from. A repository's own hooks are programs
+ * that its files (or an agent that worked in it) put there; checking out a copy runs post-checkout,
+ * and the seal's commit runs post-commit even with --no-verify. None of them may run inside the
+ * daemon, which runs with the user's whole account. The user's own commits (src/gitops.ts) keep their hooks.
+ */
+export const NO_HOOKS = join(HOME, "no-hooks");
+function noHooks(): string[] {
+  try {
+    if (!existsSync(NO_HOOKS)) mkdirSync(NO_HOOKS, { recursive: true });
+  } catch {
+    // a folder that is not there holds no hooks either
+  }
+  return ["-c", `core.hooksPath=${NO_HOOKS}`];
+}
 
 async function git(cwd: string, args: string[]): Promise<GitResult> {
   try {
-    const child = Bun.spawn(["git", ...args], { cwd, ...OPTIONS, stdin: "ignore", timeout: GIT_TIMEOUT_MS });
+    const child = Bun.spawn(["git", ...noHooks(), ...args], { cwd, ...OPTIONS, stdin: "ignore", timeout: GIT_TIMEOUT_MS });
     const [raw, err, code] = await Promise.all([new Response(child.stdout).bytes(), new Response(child.stderr).text(), child.exited]);
     if (child.signalCode && code !== 0) return { ok: false, out: decode(raw), err: `git ${args[0]} took longer than ${GIT_TIMEOUT_MS / 60_000} minutes and was stopped`, raw };
     return { ok: code === 0, out: decode(raw), err: err.trim(), raw };
@@ -60,9 +78,10 @@ async function git(cwd: string, args: string[]): Promise<GitResult> {
   }
 }
 
-function gitSync(cwd: string, args: string[]): GitResult {
+function gitSync(cwd: string, args: string[], timeoutMs = GIT_SYNC_TIMEOUT_MS): GitResult {
   try {
-    const result = Bun.spawnSync(["git", ...args], { cwd, ...OPTIONS });
+    const result = Bun.spawnSync(["git", ...noHooks(), ...args], { cwd, ...OPTIONS, stdin: "ignore", timeout: timeoutMs });
+    if (result.exitedDueToTimeout) return { ok: false, out: decode(result.stdout), err: `git ${args[0]} took longer than ${Math.round(timeoutMs / 1000)} seconds and was stopped`, raw: result.stdout };
     return { ok: result.exitCode === 0, out: decode(result.stdout), err: decode(result.stderr), raw: result.stdout };
   } catch (err) {
     return { ok: false, out: "", err: (err as Error).message, raw: new Uint8Array() };
@@ -156,9 +175,10 @@ export async function sealWorktree(worktree: Worktree, title: string): Promise<v
 /** The same, blocking. Only for shutdown, when there is no later moment to finish in. */
 export function sealWorktreeSync(worktree: Worktree, title: string): void {
   if (worktree.state !== "active" || worktree.pending || !existsSync(worktree.path)) return;
-  must(gitSync(worktree.path, ["add", "-A"]), "Could not stage the agent's changes");
-  if (must(gitSync(worktree.path, ["status", "--porcelain"]), "Could not read the copy's status")) {
-    must(gitSync(worktree.path, COMMIT(title)), "Could not record the agent's changes");
+  // Staging a large copy takes a while; a shutdown still has to end.
+  must(gitSync(worktree.path, ["add", "-A"], 2 * 60_000), "Could not stage the agent's changes");
+  if (must(gitSync(worktree.path, ["status", "--porcelain"], 2 * 60_000), "Could not read the copy's status")) {
+    must(gitSync(worktree.path, COMMIT(title), 2 * 60_000), "Could not record the agent's changes");
   }
   record(worktree, names(gitSync(worktree.path, ["diff", ...PLAIN, "--name-only", "-z", worktree.base, "HEAD"]).raw), gitSync(worktree.path, ["diff", ...PLAIN, "--shortstat", worktree.base, "HEAD"]).out);
 }
@@ -184,7 +204,7 @@ async function remove(worktree: Worktree): Promise<void> {
   for (let attempt = 0; ; attempt++) {
     await git(home, ["worktree", "remove", "--force", worktree.path]);
     try {
-      if (existsSync(worktree.path)) await rm(worktree.path, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 });
+      if (existsSync(worktree.path) && ownCopy(worktree.path)) await rm(worktree.path, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 });
     } catch {
       // still held; tried again below
     }
@@ -197,6 +217,31 @@ async function remove(worktree: Worktree): Promise<void> {
 }
 
 const REMOVE_ATTEMPTS = 5;
+
+/** A path written out in full and in one case: absolute, without "..", by its real name where it exists (a short 8.3 name, a junction). */
+export function fullPath(path: string): string {
+  let out = resolve(path);
+  try {
+    out = realpathSync.native(out);
+  } catch {
+    // not there (any more): as written
+  }
+  return out.replace(/[\\/]+$/, "").toLowerCase();
+}
+
+/**
+ * Whether a folder is one of Switchyard's own copies: a folder (not a link) directly inside
+ * WORKTREE_DIR. Nothing else is deleted from here, whatever a task's record on disk says.
+ */
+export function ownCopy(path: string): boolean {
+  const full = fullPath(path);
+  try {
+    if (lstatSync(path).isSymbolicLink()) return false;
+  } catch {
+    // gone: nothing to delete, and nothing outside to reach
+  }
+  return Boolean(basename(full)) && dirname(full) === fullPath(WORKTREE_DIR);
+}
 
 /** Removes a copy's folder and branch whatever its recorded state: for a copy that was created after its task had already ended. */
 export function removeWorktree(worktree: Worktree): Promise<void> {

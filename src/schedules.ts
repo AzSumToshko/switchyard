@@ -208,10 +208,14 @@ export class Scheduler {
 
   // ---- end schedules started by an event ----
 
-  /** Starts a schedule's task now, without moving its next due time. */
+  /**
+   * Starts a schedule's task now, without moving its next due time. Not while its previous run is
+   * still working, as at its time: a second run on top of it would work on the same things at once.
+   */
   runNow(id: string): Task {
     const schedule = this.schedules.find((s) => s.id === id);
     if (!schedule) throw new Error("That schedule no longer exists.");
+    if (schedule.lastTaskId && this.taskActive(schedule.lastTaskId)) throw new Error("Its previous run is still working. Wait for it, or stop it first.");
     return this.run(schedule);
   }
 

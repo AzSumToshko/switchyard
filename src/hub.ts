@@ -1,10 +1,12 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { readFile, readdir, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { extname, isAbsolute, join, relative } from "node:path";
 import type * as acp from "@agentclientprotocol/sdk";
 import { runCheck } from "./checks";
 import { TASK_DIR, harnessOf, withCustomModels, type Config } from "./config";
 import { agentLaunch, unavailableReason as customUnavailable, type Health } from "./custom";
+import { narrowOptions } from "./freedom";
 import { GitError, branchName, commit, diffOf, inspect, type CommitRequest, type RepoInfo } from "./gitops";
 import { catalog } from "./models";
 import { loadProjects, profileFor, saveProjects, type ProjectProfile } from "./projects";
@@ -74,6 +76,12 @@ interface Runtime {
   pauseRequested?: boolean;
   /** The user interrupted the turn to say this instead; it is sent as soon as the agent has stopped. */
   redirect?: string;
+  /** Who interrupted: a program or another agent, when it was not the user. */
+  redirectFrom?: LogEntry["from"];
+  /** The agent's options were narrowed: the next turn starts it again, in the same session, without them. */
+  reopen?: boolean;
+  /** The turn was stopped for running past its time limit, which is worth a notice. */
+  timedOut?: boolean;
   /** Stops the project's check when the task is stopped. */
   checkAbort?: AbortController;
   /** A pending save of the task (see SAVE_EVERY_MS). */
@@ -458,11 +466,12 @@ export class Hub {
    * Continues a task that a usage limit stopped. If the agent's limit has not reset yet, the task
    * waits for that moment and continues by itself; otherwise it continues now.
    */
-  resume(id: string, automatic = false): Task {
+  resume(id: string, automatic = false, from?: LogEntry["from"]): Task {
     const task = this.mustGet(id);
     if (!FINISHED.has(task.status)) throw new RoutingError(`Task ${id} is still ${task.status}.`);
     if (!task.sessionId) throw new RoutingError(`Task ${id} has no session to continue.`);
     if (task.worktree && task.worktree.state !== "active") throw new RoutingError(`The isolated copy of task ${id} was already ${task.worktree.state}, so it cannot continue.`);
+    if (from === "program") this.restrain(task);
     const limit = this.tightestLimit(task.agent);
     const label = this.config.agents[task.agent]?.label ?? task.agent;
     let at = 0;
@@ -511,12 +520,15 @@ export class Hub {
     });
   }
 
-  /** Sends a follow-up message into a finished task's session. */
+  /**
+   * Sends a follow-up message into a finished task's session. A message `from` "program" did not
+   * come from the app: the agent is told so, and the task loses what only the app gives (restrain).
+   */
   send(id: string, message: string, from?: LogEntry["from"]): Task {
     const task = this.mustGet(id);
     if (!message.trim()) throw new RoutingError("The message is empty.");
     // A paused task goes on with this message instead of the usual "continue".
-    if (task.status === "paused") return this.unpause(id, message);
+    if (task.status === "paused") return this.unpause(id, message, from);
     if (!FINISHED.has(task.status)) throw new RoutingError(`Task ${id} is still ${task.status}; interrupt it to say something now, or wait for it.`);
     if (!task.sessionId) throw new RoutingError(`Task ${id} has no session to continue.`);
     if (task.worktree && task.worktree.state !== "active") throw new RoutingError(`The isolated copy of task ${id} was already ${task.worktree.state}, so it cannot continue.`);
@@ -526,11 +538,36 @@ export class Hub {
     if (loop?.everyTurn && !["building", "reviewing", "fixing"].includes(loop.state)) {
       task.pipeline = { reviewer: loop.reviewer, maxRounds: loop.maxRounds, reviewId: loop.reviewId, everyTurn: true, round: 0, state: "building", edits: 0 };
     }
+    if (from === "program") this.restrain(task);
     task.status = "queued";
     task.error = undefined;
     task.endedAt = undefined;
-    void this.runTurn(task, message, message, from);
+    void this.runTurn(task, from === "program" ? prompt("relayed", { message }) : message, message, from);
     return task;
+  }
+
+  /**
+   * Takes from a task what only the app may give it, before something other than the app continues
+   * it: approving its requests without asking, and options such as a mode that acts unasked
+   * (src/freedom.ts). The token alone may start a task with neither, so continuing one that has them
+   * must not borrow the user's trust. The agent's usual settings stay: they are the user's for every
+   * task, whoever starts it.
+   */
+  restrain(task: Task): void {
+    const { kept, dropped } = narrowOptions(task.options);
+    const wide = task.permissions === "allow";
+    if (!wide && !dropped.length) return;
+    if (wide) task.permissions = "ask";
+    if (dropped.length) {
+      task.options = kept;
+      // The agent was started with them; its next turn starts it again without them, in the same session.
+      const rt = this.runtime.get(task.id);
+      if (rt) rt.reopen = true;
+    }
+    const taken = [wide ? "it asks before it acts from now on" : "", dropped.length ? `its ${dropped.join(", ")} setting was taken back` : ""].filter(Boolean).join(", and ");
+    this.log(task, { type: "info", text: `Continued by a program or another agent, not from the app: ${taken}.` });
+    this.persist(task);
+    this.changed(task);
   }
 
   async cancel(id: string): Promise<Task> {
@@ -585,6 +622,9 @@ export class Hub {
     const rt = this.runtime.get(id)!;
     if (FINISHED.has(task.status)) throw new RoutingError(`Task ${id} has already ended.`);
     if (task.status === "paused") return task;
+    // Its turn is over and its isolated copy is being recorded: there is nothing left to pause, and a
+    // pause asked for now would stay behind and stop the next turn the moment it began.
+    if (rt.finishing) throw new RoutingError("It has just finished and its work is being recorded, so there is nothing to pause.");
     if (task.status === "scheduled") {
       clearTimeout(rt.startTimer);
       task.paused = { at: Date.now(), from: "scheduled", runAt: task.runAt };
@@ -615,8 +655,11 @@ export class Hub {
     return task;
   }
 
-  /** Lets a paused task go on: with `message` when given, else with a plain "continue". */
-  unpause(id: string, message?: string): Task {
+  /**
+   * Lets a paused task go on: with `message` when given, else with a plain "continue". A message
+   * `from` "program" is told to the agent as not the user's, as `send` does.
+   */
+  unpause(id: string, message?: string, from?: LogEntry["from"]): Task {
     const task = this.mustGet(id);
     const rt = this.runtime.get(id)!;
     if (task.status !== "paused") throw new RoutingError(`Task ${id} is not paused.`);
@@ -625,6 +668,8 @@ export class Hub {
     task.paused = undefined;
     task.error = undefined;
     const said = message?.trim();
+    const program = from === "program" && Boolean(said);
+    if (program) this.restrain(task);
     // Paused before its time came: it goes back to waiting for that time, unless told something now.
     if (paused?.from === "scheduled" && paused.runAt && paused.runAt > Date.now() + 5000 && !said) {
       task.status = "scheduled";
@@ -634,10 +679,10 @@ export class Hub {
       this.arm(task);
       return task;
     }
-    this.log(task, { type: "info", text: "Resumed by you" });
+    this.log(task, { type: "info", text: program ? "Resumed by a program or another agent" : "Resumed by you" });
     // Never started: it starts now, with anything said meanwhile added to the task.
     if (!task.turns && !task.sessionId && !task.resumePrompt) {
-      if (said) task.prompt = `${task.prompt}\n\nAdded before it started: ${said}`;
+      if (said) task.prompt = `${task.prompt}\n\nAdded before it started${program ? " (sent by a program or another agent, not by the user)" : ""}: ${said}`;
       task.status = "queued";
       this.persist(task);
       this.start(task);
@@ -646,11 +691,12 @@ export class Hub {
     // Paused while waiting for a slot: what it was about to be told is still to be said.
     const pending = task.resumePrompt;
     task.resumePrompt = undefined;
-    const text = pending ? (said ? `${pending}\n\n${said}` : pending) : said ?? prompt("resumed");
+    const told = said && program ? prompt("relayed", { message: said }) : said;
+    const text = pending ? (told ? `${pending}\n\n${told}` : pending) : told ?? prompt("resumed");
     task.status = "queued";
     task.endedAt = undefined;
     this.persist(task);
-    void this.runTurn(task, text, said ?? (pending ? undefined : "Continue where you left off."));
+    void this.runTurn(task, text, said ?? (pending ? undefined : "Continue where you left off."), program ? "program" : undefined);
     return task;
   }
 
@@ -677,25 +723,31 @@ export class Hub {
    * Stops what the agent is doing and tells it `message` instead, in the same session. A task that
    * is not working takes the message the usual way: as a follow-up, or as what it resumes with.
    */
-  interrupt(id: string, message: string): Task {
+  interrupt(id: string, message: string, from?: LogEntry["from"]): Task {
     const task = this.mustGet(id);
     const rt = this.runtime.get(id)!;
     const text = message.trim();
+    const program = from === "program";
     if (!text) throw new RoutingError("The message is empty.");
-    if (task.status === "paused") return this.unpause(id, text);
-    if (FINISHED.has(task.status)) return this.send(id, text);
+    if (task.status === "paused") return this.unpause(id, text, from);
+    if (FINISHED.has(task.status)) return this.send(id, text, from);
+    // The turn is over and its work is being recorded; what is said now is a follow-up, said once it has ended.
+    if (rt.finishing) throw new RoutingError("It has just finished and its work is being recorded. Send the message in a moment.");
     if (task.status === "scheduled" && !task.turns) {
-      task.prompt = `${task.prompt}\n\nAdded later: ${text}`;
+      if (program) this.restrain(task);
+      task.prompt = `${task.prompt}\n\nAdded later${program ? " (sent by a program or another agent, not by the user)" : ""}: ${text}`;
       this.persist(task);
       this.changed(task);
       return task;
     }
     if (task.status === "scheduled" || task.status === "queued") throw new RoutingError("The task is not working yet. Pause it and resume it with the message, or wait until it works.");
+    if (program) this.restrain(task);
     rt.redirect = text;
+    rt.redirectFrom = program ? "program" : undefined;
     rt.pauseRequested = false;
     rt.checkAbort?.abort();
     for (const pending of rt.permissions.splice(0)) pending.resolve(null);
-    this.log(task, { type: "info", text: "Interrupted by you" });
+    this.log(task, { type: "info", text: program ? "Interrupted by a program or another agent" : "Interrupted by you" });
     const turn = rt.turn;
     setTimeout(() => {
       if (rt.turn === turn && rt.redirect) rt.worker?.close();
@@ -740,11 +792,9 @@ export class Hub {
     const inner = t.worktree && t.cwd.toLowerCase().startsWith(t.worktree.path.toLowerCase()) ? t.cwd.slice(t.worktree.path.length).replace(/^[\\/]+/, "") : "";
     const cwd = t.worktree ? (inner ? join(t.worktree.repo, inner) : t.worktree.repo) : t.cwd;
     let options = agent === t.agent ? t.options : undefined;
-    // The agent's own mode (bypassing its permission prompts, say) is part of that freedom too.
-    if (overrides.ask && options?.mode !== undefined) {
-      const { mode: _mode, ...rest } = options;
-      options = rest;
-    }
+    // The agent's own options that are not plainly harmless (a mode that bypasses its permission
+    // prompts, say) are part of that freedom too (src/freedom.ts).
+    if (overrides.ask && options) options = narrowOptions(options).kept;
     return this.create({
       prompt: overrides.prompt?.trim() || t.prompt, title: t.title, cwd, manager: "you", agent, kind: t.kind,
       options, isolate: Boolean(t.worktree) || undefined, projectRoot: t.projectRoot,
@@ -1172,24 +1222,63 @@ export class Hub {
     return task;
   }
 
-  private historyCache: { at: number; tasks: Task[] } = { at: 0, tasks: [] };
+  /** Every task file on disk, as last read: its time of change, and the task without its log (see history). */
+  private historyIndex = new Map<string, { mtimeMs: number; task: Task }>();
+  private historyAt = 0;
+  private historyRun?: Promise<void>;
 
-  /** Every task still on disk (up to the history limit), for statistics. Most are not in memory, so they are read, at most once a minute. */
+  /**
+   * Every task still on disk, for statistics, the digest and telling Switchyard's own sessions
+   * apart; those in memory as they are now. Answered at once from an index that is brought up to
+   * date in the background at most once a minute, reading only the files that changed: the live
+   * view asks for it every few seconds, and reading hundreds of task files there held the daemon up.
+   */
   history(): Task[] {
-    if (Date.now() - this.historyCache.at < 60_000) return this.historyCache.tasks.map((task) => this.tasks.get(task.id) ?? task);
+    if (Date.now() - this.historyAt > 60_000) void this.refreshHistory();
     const out: Task[] = [];
-    for (const file of readdirSync(TASK_DIR)) {
-      if (!file.endsWith(".json")) continue;
-      try {
-        const task = JSON.parse(readFileSync(join(TASK_DIR, file), "utf8")) as Task;
-        if (typeof task?.id === "string") out.push(this.tasks.get(task.id) ?? task);
-      } catch {
-        // skip unreadable files
-      }
+    const seen = new Set<string>();
+    for (const { task } of this.historyIndex.values()) {
+      if (seen.has(task.id)) continue;
+      seen.add(task.id);
+      out.push(this.tasks.get(task.id) ?? task);
     }
-    // Statistics need neither the logs nor the file contents; keeping them would hold a lot of memory.
-    this.historyCache = { at: Date.now(), tasks: out.map((task) => (this.tasks.has(task.id) ? task : { ...task, log: [], changes: [], output: "" })) };
+    // Made since the index was last read.
+    for (const task of this.tasks.values()) if (!seen.has(task.id)) out.push(task);
     return out;
+  }
+
+  /** The same, waiting for the index to be read when it is older than `maxAgeMs`. */
+  async historyFresh(maxAgeMs = 60_000): Promise<Task[]> {
+    if (Date.now() - this.historyAt > maxAgeMs) await this.refreshHistory();
+    return this.history();
+  }
+
+  private refreshHistory(): Promise<void> {
+    this.historyRun ??= (async () => {
+      const files = await readdir(TASK_DIR).catch(() => [] as string[]);
+      const next = new Map<string, { mtimeMs: number; task: Task }>();
+      for (const file of files) {
+        if (!file.endsWith(".json")) continue;
+        const path = join(TASK_DIR, file);
+        const info = await stat(path).catch(() => undefined);
+        if (!info) continue;
+        const known = this.historyIndex.get(file);
+        if (known && known.mtimeMs === info.mtimeMs) {
+          next.set(file, known);
+          continue;
+        }
+        try {
+          const task = JSON.parse(await readFile(path, "utf8")) as Task;
+          // Statistics need neither the logs nor the file contents; keeping them would hold a lot of memory.
+          if (typeof task?.id === "string") next.set(file, { mtimeMs: info.mtimeMs, task: { ...task, log: [], changes: [], output: "" } });
+        } catch {
+          // skip unreadable files
+        }
+      }
+      this.historyIndex = next;
+      this.historyAt = Date.now();
+    })().finally(() => (this.historyRun = undefined));
+    return this.historyRun;
   }
 
   // ---- internals ----
@@ -1227,6 +1316,7 @@ export class Hub {
     const turn = ++rt.turn;
     clearTimeout(rt.idleTimer);
     rt.cancelRequested = false;
+    rt.timedOut = false;
     if (shownText !== undefined) this.log(task, { type: "user", text: shownText, ...(from ? { from } : {}) });
     await this.acquireSlot();
     let stopping: ReturnType<typeof setInterval> | undefined;
@@ -1242,6 +1332,11 @@ export class Hub {
       if (rt.cancelRequested || FINISHED.has(task.status)) {
         this.finish(task, "cancelled");
         return;
+      }
+      // Options it was started with were taken back (restrain): the agent starts again without them.
+      if (rt.reopen) {
+        rt.reopen = false;
+        rt.worker?.close();
       }
       task.status = "running";
       task.startedAt ??= Date.now();
@@ -1307,6 +1402,8 @@ export class Hub {
         if (limit > 0 && Date.now() - turnStart > limit * 60_000) {
           task.error = `Stopped: the turn ran longer than ${limit} minutes (the limit set in Settings).`;
           this.log(task, { type: "error", text: task.error });
+          // Nobody asked for this stop, so it is told like a failure (see finished).
+          rt.timedOut = true;
           void this.cancel(task.id);
           return;
         }
@@ -1430,7 +1527,9 @@ export class Hub {
   /** Ends a turn the user interrupted, and starts the next one with what they said. */
   private redirectTurn(task: Task, rt: Runtime): void {
     const message = rt.redirect!;
+    const from = rt.redirectFrom;
     rt.redirect = undefined;
+    rt.redirectFrom = undefined;
     task.phase = undefined;
     task.pendingPermission = undefined;
     if (task.check?.status === "running") task.check = undefined;
@@ -1440,7 +1539,7 @@ export class Hub {
     this.changed(task);
     // After this turn has given its slot back.
     setTimeout(() => {
-      if (task.status === "queued") void this.runTurn(task, prompt("interrupted", { message }), message);
+      if (task.status === "queued") void this.runTurn(task, prompt(from === "program" ? "interrupted-relayed" : "interrupted", { message }), message, from);
     }, 0);
   }
 
@@ -1775,6 +1874,17 @@ export class Hub {
 
   private finished(task: Task, status: Task["status"]): void {
     if (FINISHED.has(task.status)) return;
+    const rt = this.runtime.get(task.id);
+    const timedOut = Boolean(rt?.timedOut);
+    // A pause or an interruption asked for while the task was ending has nothing left to act on;
+    // kept, it would stop the next turn as soon as that began.
+    if (rt) {
+      rt.pauseRequested = false;
+      rt.redirect = undefined;
+      rt.redirectFrom = undefined;
+      rt.timedOut = false;
+    }
+    task.paused = undefined;
     task.status = status;
     task.endedAt = Date.now();
     task.pendingPermission = undefined;
@@ -1810,9 +1920,11 @@ export class Hub {
     for (const entry of task.log) if (entry.type === "tool" && (entry.status === "pending" || entry.status === "in_progress")) entry.status = status === "done" ? "completed" : "failed";
     this.persist(task);
     this.changed(task);
-    // A task inside a loop reports through the loop; anything else that ends is worth a notice.
+    // A task inside a loop reports through the loop; anything else that ends is worth a notice. One
+    // that goes on by itself after its limit has not ended, and one stopped for running past its
+    // time limit has: nobody asked for that stop.
     const inLoop = Boolean(task.pipeline) || Boolean(task.reviewOf && this.tasks.get(task.reviewOf)?.pipeline?.reviewId === task.id);
-    if (!inLoop && (status === "done" || status === "failed")) {
+    if (!inLoop && !resuming && (status === "done" || status === "failed" || (status === "cancelled" && timedOut))) {
       this.onEvent({ type: "finished", task, text: status === "done" ? (task.check?.status === "failed" ? "Finished, but the project's check failed." : "Finished.") : task.error ?? "Failed." });
     }
     if (!resuming) queueMicrotask(() => this.advance(task));

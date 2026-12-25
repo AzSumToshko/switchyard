@@ -50,6 +50,7 @@ export const RELAYED: Record<string, string> = {
   review: "The review's findings went back to be fixed",
   loop: "Asked to review the fixes",
   resume: "Asked to carry on where it stopped",
+  program: "Sent by a program or another agent, not by you",
 };
 
 /** The model a task runs on, read from its session options. */

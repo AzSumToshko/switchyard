@@ -1,9 +1,9 @@
 import "./home";
 import { beforeEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { WorktreeError, applyWorktree, createWorktree, discardWorktree, sealWorktree, worktreeDiff } from "../src/worktree";
+import { WORKTREE_DIR, WorktreeError, applyWorktree, createWorktree, discardWorktree, ownCopy, sealWorktree, worktreeDiff } from "../src/worktree";
 
 const git = (cwd: string, ...args: string[]) => {
   const result = Bun.spawnSync(["git", "-c", "user.name=Test", "-c", "user.email=test@localhost", ...args], { cwd, stdout: "pipe", stderr: "pipe" });
@@ -113,5 +113,40 @@ describe("isolated copies", () => {
   test("a folder outside any repository is refused with a clear reason", async () => {
     const plain = mkdtempSync(join(tmpdir(), "switchyard-plain-"));
     expect(createWorktree(nextId(), plain)).rejects.toThrow(/git repository/);
+  });
+});
+
+describe("what the daemon's git does not do", () => {
+  test("no hook of the repository runs: not on checking out the copy, not on recording it", async () => {
+    const marker = join(mkdtempSync(join(tmpdir(), "switchyard-hook-")), "ran");
+    for (const hook of ["post-checkout", "post-commit", "pre-commit"]) {
+      writeFileSync(join(repo, ".git", "hooks", hook), `#!/bin/sh\necho ${hook} >> "${marker.replace(/\\/g, "/")}"\n`, { mode: 0o755 });
+    }
+    // The hooks do run for git as the user runs it; otherwise this test would prove nothing.
+    writeFileSync(join(repo, "b.txt"), "b\n");
+    git(repo, "add", "-A");
+    git(repo, "commit", "-q", "-m", "by hand");
+    expect(read(marker)).toContain("post-commit");
+    rmSync(marker);
+    const { worktree, cwd } = await createWorktree(nextId(), repo);
+    writeFileSync(join(cwd, "src", "app.txt"), "changed\n");
+    await sealWorktree(worktree, "a change");
+    expect(worktree.filesChanged).toBe(1);
+    expect(existsSync(marker)).toBe(false);
+    await discardWorktree(worktree);
+  });
+
+  test("a copy's folder is deleted only where Switchyard keeps its copies, whatever the record says", async () => {
+    expect(ownCopy(join(WORKTREE_DIR, "t123"))).toBe(true);
+    for (const path of [WORKTREE_DIR, `${WORKTREE_DIR}-other\\t123`, join(WORKTREE_DIR, "..", "t123"), join(WORKTREE_DIR, "t123", "inner"), repo]) expect([path, ownCopy(path)]).toEqual([path, false]);
+    const { worktree } = await createWorktree(nextId(), repo);
+    const elsewhere = mkdtempSync(join(tmpdir(), "switchyard-keep-"));
+    writeFileSync(join(elsewhere, "precious.txt"), "keep me");
+    // A task's record on disk names another folder (written by hand, or by a program).
+    const real = worktree.path;
+    worktree.path = elsewhere;
+    await discardWorktree(worktree);
+    expect(read(join(elsewhere, "precious.txt"))).toBe("keep me");
+    rmSync(real, { recursive: true, force: true });
   });
 });

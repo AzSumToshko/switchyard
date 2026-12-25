@@ -57,21 +57,50 @@ export function processImage(pid: number): string | undefined {
   }
 }
 
-/** The process that holds the local end `clientPort` of a loopback connection to `serverPort`. */
-export function connectionOwner(clientPort: number, serverPort: number): number | undefined {
+/** How long one reading of the connection table answers for: long enough for a burst of requests, too short for a port to change hands. */
+const TABLE_MS = 1500;
+const NETSTAT_TIMEOUT_MS = 10_000;
+
+/** The loopback connections and the process holding each, as netstat lists them: "client>server" to pid. */
+async function readTable(): Promise<Map<string, number>> {
+  const rows = new Map<string, number>();
   const netstat = join(process.env.SystemRoot ?? "C:\\Windows", "System32", "netstat.exe");
-  if (!existsSync(netstat)) return undefined;
-  const run = Bun.spawnSync([netstat, "-ano", "-p", "TCP"], { stdout: "pipe", stderr: "ignore", windowsHide: true });
-  if (run.exitCode !== 0) return undefined;
-  for (const line of run.stdout.toString().split("\n")) {
+  if (!existsSync(netstat)) return rows;
+  const child = Bun.spawn([netstat, "-ano", "-p", "TCP"], { stdout: "pipe", stderr: "ignore", stdin: "ignore", windowsHide: true, timeout: NETSTAT_TIMEOUT_MS });
+  const [text, code] = await Promise.all([new Response(child.stdout).text(), child.exited]);
+  if (code !== 0) return rows;
+  for (const line of text.split("\n")) {
     // "  TCP    127.0.0.1:51234    127.0.0.1:47615    ESTABLISHED    4321"
     const row = line.trim().split(/\s+/);
-    if (row.length >= 5 && row[1] === `127.0.0.1:${clientPort}` && row[2] === `127.0.0.1:${serverPort}`) {
-      const pid = Number(row[4]);
-      return Number.isInteger(pid) && pid > 0 ? pid : undefined;
-    }
+    if (row.length < 5 || !row[1]?.startsWith("127.0.0.1:") || !row[2]?.startsWith("127.0.0.1:")) continue;
+    const pid = Number(row[4]);
+    if (Number.isInteger(pid) && pid > 0) rows.set(`${row[1].slice(10)}>${row[2].slice(10)}`, pid);
   }
-  return undefined;
+  return rows;
+}
+
+/**
+ * The connection table, read without blocking the daemon and shared: requests that arrive together
+ * (a command line or an agent asking for several things the app alone may do) wait for one reading
+ * instead of starting one each. A reading begun before `notBefore` cannot know a connection made
+ * after it, so that one is read again.
+ */
+let table: { started: number; rows: Promise<Map<string, number>> } | undefined;
+function connections(notBefore = 0): Promise<Map<string, number>> {
+  const now = Date.now();
+  if (table && table.started >= notBefore && now - table.started < TABLE_MS) return table.rows;
+  const reading = { started: now, rows: readTable().catch(() => new Map<string, number>()) };
+  table = reading;
+  return reading.rows;
+}
+
+/** The process that holds the local end `clientPort` of a loopback connection to `serverPort`. */
+export async function connectionOwner(clientPort: number, serverPort: number): Promise<number | undefined> {
+  const asked = Date.now();
+  const key = `${clientPort}>${serverPort}`;
+  const known = (await connections()).get(key);
+  if (known !== undefined) return known;
+  return (await connections(asked)).get(key);
 }
 
 const sameFile = (a: string, b: string) => resolve(a).toLowerCase() === resolve(b).toLowerCase();
@@ -90,10 +119,10 @@ export function appProgram(): string {
  * Run from source (under bun) there is no installed app to tell apart, and every holder of the
  * token counts: that is a developer's setup, not an installed one.
  */
-export function fromOwnProgram(clientPort: number | undefined, serverPort: number): boolean {
+export async function fromOwnProgram(clientPort: number | undefined, serverPort: number): Promise<boolean> {
   if (!compiled || process.platform !== "win32") return true;
   if (!clientPort) return false;
-  const pid = connectionOwner(clientPort, serverPort);
+  const pid = await connectionOwner(clientPort, serverPort);
   if (!pid) return false;
   // Not the daemon itself: an agent's http_request is fetched from this process, so a request from
   // it proves nothing. The voice assistant, which does call its own API, shows the owner's proof.
@@ -127,6 +156,9 @@ export function ownerOnly(method: string, path: string): boolean {
   // What Jarvis remembers, the reminders it keeps and the owner's voice print are the user's to read.
   // The list of voices is for the settings page alone.
   if (/^\/voice\/(memory|reminders|owner|voices)$/.test(path)) return true;
+  // What Catalina heard and said, word for word; and the record of what every agent did, which names
+  // the keys that tell one agent's browser and servers from another's (the Computer page reads it).
+  if (path === "/voice" || path === "/policy/actions") return true;
   if (method !== "POST") return false;
   // The user's tool permissions and MCP servers; typing into an agent's browser as the user; opening
   // the extension page or making a new pairing code (it disconnects the user's browsers); their own model servers (custom models), which run agents and hold keys.
@@ -147,13 +179,21 @@ export function ownerOnly(method: string, path: string): boolean {
   // Stopping the sessions the user started outside Switchyard: an agent holding the token must not
   // end the user's own work in another window. The command line and the MCP tool say to do it in the app.
   if (path === "/live/stop" || path === "/live/stop-wait") return true;
+  // Speaking into those sessions as the user: continuing one with a message, or after its limit.
+  if (path === "/live/continue" || path === "/live/resume") return true;
+  // Hiding one of them from the map, or showing it again: what the user sees of their own agents is
+  // theirs to choose, and an agent must not hide one that waits for the user.
+  if (path === "/live/dismiss" || path === "/live/undismiss") return true;
   // Deleting the leftover copies and branches, or ending a program found running in a project.
   if (path === "/leftovers/remove" || path === "/leftovers/stop") return true;
   // Clearing finished tasks deletes the record of what agents did; an agent must not tidy its own tracks away.
   if (path === "/clear") return true;
   // Applying or committing an agent's work is the review the person does; an agent must not do it
   // for itself, nor throw another agent's work away. The same holds for a plan's work.
-  if (/^\/plans\/[^/]+\/(apply|discard)$/.test(path)) return true;
+  // Retrying a plan's step throws away what the failed attempt left in its copy, and starts the step
+  // again in the user's plan. (Stopping a plan stays open: it is stopping tasks, which any holder of
+  // the token may do, as it may press the kill switch.)
+  if (/^\/plans\/[^/]+\/(apply|discard|retry)$/.test(path)) return true;
   // Making a report again may photograph the work, which can start the project's dev server.
   if (/^\/tasks\/[^/]+\/report\/regenerate$/.test(path)) return true;
   return /^\/tasks\/[^/]+\/(permission|permissions|apply|commit|discard)$/.test(path);
