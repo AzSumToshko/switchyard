@@ -6,6 +6,7 @@ import { indentUnit } from "@codemirror/language";
 import { EditorView, type ViewUpdate } from "@codemirror/view";
 import { ide, pathKey, pathToUri, type FileContent, type FileText, type UnsavedCopy } from "./api";
 import { overBytes } from "./bytes";
+import { keepRetryDelay, type NotKept } from "./keeping";
 import { darkSlot, editorExtensions, indentFor, indentSlot, languageData, languageSlot, readOnlySlot, serverSlot, tasteEffects, wrapSlot } from "./editing";
 import { blameAgain, blameHost, blameOpener, inlineBlame, inlineBlameSlot } from "./blame";
 import { guideSlot, indentGuides } from "./guides";
@@ -79,6 +80,13 @@ const keepTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const keeping = new Map<string, Promise<unknown>>();
 /** Files whose copy the daemon holds, as far as this side knows. */
 const kept = new Set<string>();
+/**
+ * Files whose latest text the daemon does not hold, and why: the question before closing says so
+ * rather than calling them kept. A failed copy is tried again, waiting longer each time
+ * (`retries` counts the tries).
+ */
+const notKept = new Map<string, NotKept>();
+const retries = new Map<string, number>();
 
 /** Sends the unsaved text of a file to be kept now, in case the window closes. */
 function keepNow(buffer: Buffer): Promise<unknown> {
@@ -89,14 +97,35 @@ function keepNow(buffer: Buffer): Promise<unknown> {
   const dirty = buffer.saved ? !buffer.view.state.doc.eq(buffer.saved) : true;
   if (!dirty) return forgetUnsaved(buffer.path);
   const text = buffer.view.state.doc.toString();
-  // A text too large to save is too large to keep; the tab still says it is not saved. The daemon
-  // counts bytes, and a character beyond plain ASCII is more than one.
-  if (overBytes(text, MAX_SAVE_BYTES)) return Promise.resolve();
-  const sent = ide.unsavedPut({ path: buffer.path, text, version: buffer.version, eol: buffer.eol, bom: buffer.bom, encoding: buffer.encoding }).then(() => kept.add(key), () => {});
+  // A text too large to save is too large to keep; the tab still says it is not saved, and the
+  // question before closing says it is not kept. The daemon counts bytes, and a character beyond
+  // plain ASCII is more than one.
+  if (overBytes(text, MAX_SAVE_BYTES)) {
+    notKept.set(key, "too large");
+    return Promise.resolve();
+  }
+  const sent = ide.unsavedPut({ path: buffer.path, text, version: buffer.version, eol: buffer.eol, bom: buffer.bom, encoding: buffer.encoding }).then(
+    () => {
+      kept.add(key);
+      // Only the newest copy counts: an edit made while this one was on its way has a timer of its own.
+      if (keeping.get(key) === sent) { notKept.delete(key); retries.delete(key); }
+    },
+    () => {
+      if (keeping.get(key) !== sent || keepTimers.has(key)) return;
+      notKept.set(key, "failed");
+      // The daemon may be restarting, or the disk briefly full: the copy is sent again, less often each time.
+      const tries = (retries.get(key) ?? 0) + 1;
+      retries.set(key, tries);
+      keepTimers.set(key, setTimeout(() => void keepNow(buffer), keepRetryDelay(tries)));
+    },
+  );
   keeping.set(key, sent);
   void sent.finally(() => { if (keeping.get(key) === sent) keeping.delete(key); });
   return sent;
 }
+
+/** The files whose latest unsaved text is not kept, and why (see `notKept`). */
+export const notKeptFiles = (): ReadonlyMap<string, NotKept> => notKept;
 
 /** A moment after an edit stops, the text is kept. */
 function keepSoon(buffer: Buffer): void {
@@ -110,6 +139,8 @@ function forgetUnsaved(path: string): Promise<unknown> {
   const key = pathKey(path);
   clearTimeout(keepTimers.get(key));
   keepTimers.delete(key);
+  notKept.delete(key);
+  retries.delete(key);
   if (!kept.has(key)) return Promise.resolve();
   kept.delete(key);
   return ide.unsavedDrop(path).catch(() => {});
@@ -117,6 +148,7 @@ function forgetUnsaved(path: string): Promise<unknown> {
 
 /** Sends every unsaved text to be kept at once, and waits until it is (before the window closes). */
 export async function keepAllUnsaved(): Promise<void> {
+  // A copy waiting to be tried again is tried now too: this is its last chance.
   for (const buffer of buffers.values()) if (keepTimers.has(pathKey(buffer.path))) void keepNow(buffer);
   await Promise.all([...keeping.values()]);
 }

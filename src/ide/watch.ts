@@ -2,23 +2,40 @@
 // git moves to another branch, a build makes a folder. The editor asks "what is new since
 // number N" and is answered at once, or as soon as something is.
 import { watch, type FSWatcher } from "node:fs";
-import { EXCLUDED } from "./files";
+import { EXCLUDED, SAVE_TEMP } from "./files";
 
 export interface IdeEvent {
   seq: number;
   /**
    * "fs": files changed. "git": the repository's own state did (a commit, a branch, the index).
-   * "roots": the open folders changed. "show": an agent asks the editor to show the user a file.
+   * "roots": the open folders changed.
    */
-  type: "fs" | "git" | "roots" | "show";
+  type: "fs" | "git" | "roots";
   root?: string;
-  /** For "show": the file, the line to go to, whether to show its changes, who asks and when. */
-  show?: { path: string; line?: number; changes?: boolean; from: string; taskId?: string; at: number };
   /** Changed paths with "/" between folders, relative to `root`. Missing when too many changed at once: look at everything again. */
   paths?: string[];
 }
 
+/** An agent asks the editor to show the user a file: the file, the line to go to, whether to show its changes, who asks and when. */
+export interface ShowRequest { path: string; line?: number; changes?: boolean; from: string; taskId?: string; at: number }
+
+/** What the editor is told when it asks for news. */
+export interface IdeNews {
+  next: number;
+  events: IdeEvent[];
+  reset?: true;
+  /** Files agents asked to show that no editor has taken yet. Each is given out once. */
+  shows?: ShowRequest[];
+}
+
 const KEEP = 400;
+/**
+ * A request to show a file waits this long for an editor to take it, and at most this many wait.
+ * They are kept apart from the other events, which a busy folder can push out of the list before
+ * the page that shows the file has loaded.
+ */
+const SHOW_WAITS_MS = 10 * 60_000;
+const MAX_SHOWS = 20;
 const MAX_PATHS = 300;
 const SETTLE_MS = 120;
 
@@ -26,6 +43,7 @@ export class Watcher {
   private watchers = new Map<string, FSWatcher>();
   private pending = new Map<string, { paths: Set<string>; git: boolean; timer?: ReturnType<typeof setTimeout> }>();
   private events: IdeEvent[] = [];
+  private shows: ShowRequest[] = [];
   private seq = 0;
   private waiting = new Set<() => void>();
   /** Told about every batch, for services that keep something in step with the files (the file finder). */
@@ -64,7 +82,7 @@ export class Watcher {
       // Git's own files: only what says the repository's state moved is of interest, not every object written.
       if (/^\.git\/(HEAD|index|MERGE_HEAD|REBASE_HEAD|ORIG_HEAD|refs\/|packed-refs)/.test(rel) && !rel.endsWith(".lock")) batch.git = true;
       else if (!batch.timer) return;
-    } else if (parts.some((part) => EXCLUDED.has(part))) {
+    } else if (parts.some((part) => EXCLUDED.has(part)) || SAVE_TEMP.test(parts.at(-1) ?? "")) {
       return;
     } else if (rel) {
       batch.paths.add(rel);
@@ -97,6 +115,20 @@ export class Watcher {
     this.push(event);
   }
 
+  /** Asks the editor to show a file. It waits until an editor takes it (see `since`). */
+  show(request: ShowRequest): void {
+    this.shows = [...this.shows, request].slice(-MAX_SHOWS);
+    for (const wake of this.waiting) wake();
+    this.waiting.clear();
+  }
+
+  /** The requests to show a file that are still fresh, given out once: the next editor to ask does not see them again. */
+  private takeShows(): { shows?: ShowRequest[] } {
+    const fresh = this.shows.filter((show) => Date.now() - show.at < SHOW_WAITS_MS);
+    this.shows = [];
+    return fresh.length ? { shows: fresh } : {};
+  }
+
   private push(event: Omit<IdeEvent, "seq">): void {
     this.events.push({ seq: ++this.seq, ...event });
     if (this.events.length > KEEP) this.events.splice(0, this.events.length - KEEP);
@@ -108,10 +140,10 @@ export class Watcher {
    * Events after number `after`, waiting up to `waitMs` for the first one. `reset` is set when
    * the caller is too far behind (or the daemon restarted) to be told what it missed.
    */
-  async since(after: number, waitMs: number): Promise<{ next: number; events: IdeEvent[]; reset?: true }> {
+  async since(after: number, waitMs: number): Promise<IdeNews> {
     this.askedAt = Date.now();
-    if (after > this.seq || (this.events.length && after < this.events[0]!.seq - 1)) return { next: this.seq, events: [], reset: true };
-    if (after === this.seq && waitMs > 0) {
+    if (after > this.seq || (this.events.length && after < this.events[0]!.seq - 1)) return { next: this.seq, events: [], reset: true, ...this.takeShows() };
+    if (after === this.seq && waitMs > 0 && !this.shows.length) {
       await new Promise<void>((done) => {
         const wake = () => {
           clearTimeout(timer);
@@ -124,7 +156,7 @@ export class Watcher {
         this.waiting.add(wake);
       });
     }
-    return { next: this.seq, events: this.events.filter((event) => event.seq > after) };
+    return { next: this.seq, events: this.events.filter((event) => event.seq > after), ...this.takeShows() };
   }
 
   stop(): void {

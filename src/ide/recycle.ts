@@ -24,13 +24,14 @@ export function windowsRecycleBin(): { recycle: Recycle; stop(): void } {
     shell ??= new Shell();
     let answer;
     try {
-      answer = await toRecycleBin(shell, path, sizeOf(path).size);
+      answer = await toRecycleBin(shell, path, (await sizeOf(path)).size);
     } catch (err) {
       throw new IdeError(`Windows did not move it to the Recycle Bin: ${(err as Error).message}`);
     }
     if (answer.no === "drive") return "This drive has no Recycle Bin.";
     if (answer.no === "off") return "The Recycle Bin is switched off for this drive.";
     if (answer.no === "size") return "It is larger than the Recycle Bin holds.";
+    if (answer.no === "nuke") return "Windows would delete it for good rather than keep it in the Recycle Bin. Its path may be too long for the bin.";
     if (answer.code !== 0 || present(path)) throw new IdeError("Windows did not move it to the Recycle Bin. It may be open in a program; close it there and try again.", 409);
     return undefined;
   };

@@ -227,6 +227,25 @@ here("changing what is ours", () => {
     expect((await box.call("trash_restore", me, { id })).isError).toBe(true);
   }, 60_000);
 
+  test("a file at a path longer than 260 characters is never deleted for good", async () => {
+    const deep = join(dir, ...Array.from({ length: 6 }, (_, index) => `a-rather-long-folder-name-${index}-${"x".repeat(20)}`));
+    mkdirSync(deep, { recursive: true });
+    const file = join(deep, "long.txt");
+    writeFileSync(file, "far down");
+    expect(file.length).toBeGreaterThan(260);
+    const gone = await box.call("trash", me, { paths: [file] });
+    // Windows' bin may not take a path this long; then it is left where it was, and said so.
+    if (gone.isError) {
+      expect(gone.text).toContain("delete it for good");
+      expect(readFileSync(file, "utf8")).toBe("far down");
+      return;
+    }
+    expect(existsSync(file)).toBe(false);
+    const id = /long\.txt .*id (\S+)/.exec(gone.text)?.[1];
+    expect((await box.call("trash_restore", me, id ? { id } : { path: file })).text).toContain("Put back");
+    expect(readFileSync(file, "utf8")).toBe("far down");
+  }, 60_000);
+
   test("nothing goes when one of the paths may not, or is not there", async () => {
     const file = join(dir, "stays.txt");
     writeFileSync(file, "x");

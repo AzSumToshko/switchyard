@@ -1,5 +1,6 @@
 !include LogicLib.nsh
 !include FileFunc.nsh
+!include WordFunc.nsh
 
 ; The daemon runs on after the app closes, and Windows will not replace a running executable.
 ;
@@ -29,11 +30,9 @@
 ; shown, the installed copy is asked what it has set up, and the answers are kept in the setup's
 ; own temporary folder; once the new version is in place it sets up exactly that again (see
 ; src/reinstate.ts). The updater (/UPDATE) never runs the old uninstaller, so it needs none of this.
-Var SwitchyardDirBefore
 Var SwitchyardRunBefore
 !define MUI_CUSTOMFUNCTION_GUIINIT SwitchyardBefore
 Function SwitchyardBefore
-  StrCpy $SwitchyardDirBefore $INSTDIR
   StrCpy $SwitchyardRunBefore ""
   ${GetOptions} $CMDLINE "/UPDATE" $0
   ${If} ${Errors}
@@ -57,12 +56,21 @@ FunctionEnd
     nsExec::Exec '"$INSTDIR\switchyardd.exe" tools restore "$PLUGINSDIR\tools-before.json"'
     Pop $0
   ${EndIf}
-  ; Started with Windows before: again, when the old uninstaller took that away and the app stays where it was.
-  ${If} $SwitchyardRunBefore != ""
-  ${AndIf} $SwitchyardDirBefore == $INSTDIR
-    ReadRegStr $0 HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "Switchyard"
-    ${If} $0 == ""
-      WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "Switchyard" $SwitchyardRunBefore
+  ; Started with Windows before: again, and from where the app is now. The old uninstaller may
+  ; have taken the entry away (up to 0.19.0), or left it naming the folder the app was in before,
+  ; whose files it then removed: with the app installed into another folder, "Start with Windows"
+  ; showed on and started nothing. The entry the app writes is "<folder>\Switchyard.exe" --silent.
+  ReadRegStr $0 HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "Switchyard"
+  ${If} $0 == ""
+    ${If} $SwitchyardRunBefore != ""
+      WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "Switchyard" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\" --silent"
+    ${EndIf}
+  ${ElseIf} $0 != "$\"$INSTDIR\${MAINBINARYNAME}.exe$\" --silent"
+    ; Only an entry that names the app's own program is moved; one the user pointed elsewhere stays.
+    ClearErrors
+    ${WordFind} "$0" "\${MAINBINARYNAME}.exe" "E+1{" $R9
+    ${IfNot} ${Errors}
+      WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "Switchyard" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\" --silent"
     ${EndIf}
   ${EndIf}
 !macroend
