@@ -9,6 +9,17 @@ interface Tauri {
   core: { invoke<T = unknown>(command: string, args?: Record<string, unknown>): Promise<T> };
   event: { listen<T = unknown>(event: string, handler: (event: { payload: T }) => void): Promise<() => void> };
   dialog?: { open(options: { directory?: boolean; multiple?: boolean; defaultPath?: string }): Promise<string | string[] | null> };
+  window?: { getCurrentWindow(): AppWindow };
+}
+
+/** The window a page is drawn in, as far as its own title bar needs it (desktop/TitleBar.tsx). */
+export interface AppWindow {
+  minimize(): Promise<void>;
+  toggleMaximize(): Promise<void>;
+  /** Asks to close, as the frame's close button would: the app decides what closing does. */
+  close(): Promise<void>;
+  isMaximized(): Promise<boolean>;
+  onResized(handler: () => void): Promise<() => void>;
 }
 
 const TAURI = (globalThis as { __TAURI__?: Tauri }).__TAURI__;
@@ -66,3 +77,6 @@ export const bridge = {
     return typeof picked === "string" ? picked : null;
   },
 };
+
+/** The window this page is in, inside the app; null in a browser, where there is no window to move or close. */
+export const currentWindow = (): AppWindow | null => TAURI?.window?.getCurrentWindow() ?? null;

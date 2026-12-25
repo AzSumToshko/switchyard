@@ -14,10 +14,12 @@ import "../styles/memory.css";
 import { restoreColours } from "../lib/themed";
 import { App } from "./App";
 import { openStartPage } from "./navigate";
+import { TitleBar } from "./TitleBar";
 
 // The theme of the last run is on the page before anything is drawn, so the window does not
 // start in one look and change to another.
 restoreColours();
 startPrefs({ main: true });
 openStartPage();
-createRoot(document.getElementById("root")!).render(<App />);
+// The title bar is drawn above the app, not inside it: it belongs to the window, whatever page is open.
+createRoot(document.getElementById("root")!).render(<><TitleBar /><App /></>);

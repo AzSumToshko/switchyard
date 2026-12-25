@@ -1,6 +1,6 @@
 {
   "identifier": "default",
-  "description": "The main window: state broadcasts, the folder picker, notifications, and the commands its pages use. It opens tabs in the terminal window but never reads or writes one; the shells docked in its Code page are its own (app/src/terminal.rs checks which window a tab belongs to).",
+  "description": "The main window: its own title bar (moving, minimizing, maximizing and closing itself; it has no frame), state broadcasts, the folder picker, notifications, and the commands its pages use. It opens tabs in the terminal window but never reads or writes one; the shells docked in its Code page are its own (app/src/terminal.rs checks which window a tab belongs to).",
   "windows": ["main"],
   "permissions": [
     "core:default", "dialog:allow-open", "notification:default",
@@ -8,6 +8,7 @@
     "allow-update-check", "allow-update-install", "allow-gauge-get", "allow-gauge-set", "allow-jarvis-window-get", "allow-jarvis-window-set",
     "allow-terminal-resume", "allow-terminal-shell", "allow-terminal-external", "allow-terminal-tools",
     "allow-terminal-dock", "allow-terminal-write", "allow-terminal-resize", "allow-terminal-close", "allow-terminal-list", "allow-terminal-snapshot",
-    "allow-main-unsaved", "allow-main-window-close"
+    "allow-main-unsaved", "allow-main-window-close",
+    "core:window:allow-start-dragging", "core:window:allow-minimize", "core:window:allow-toggle-maximize", "core:window:allow-close"
   ]
 }

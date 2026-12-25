@@ -22,9 +22,10 @@
 .code * { scrollbar-color: var(--z-scrollbar-thumb-background) transparent; }
 
 /* ---------- the bar of open folders ---------- */
-.code-bar { display: flex; align-items: center; gap: 8px; height: 40px; flex: none; padding: 0 8px; background: var(--z-title-bar-background); border-bottom: 1px solid var(--line); }
+/* The editor's bars are the window's chrome, the same as the title bar and the sidebar beside them. */
+.code-bar { display: flex; align-items: center; gap: 8px; height: 40px; flex: none; padding: 0 8px; background: var(--chrome); border-bottom: 1px solid var(--line); }
 .code-roots { display: flex; align-items: center; gap: 4px; flex: 1; min-width: 0; overflow: hidden; }
-.code-root { display: inline-flex; align-items: center; gap: 6px; height: 26px; min-width: 0; max-width: 280px; padding: 0 2px 0 8px; border-radius: var(--r-control); background: var(--z-element-background); font-weight: 600; }
+.code-root { display: inline-flex; align-items: center; gap: 6px; height: 26px; min-width: 0; max-width: 280px; padding: 0 2px 0 8px; border-radius: var(--r-control); background: var(--selected); font-weight: 600; }
 .code-root .branch { font-weight: 400; font-size: 12px; max-width: 120px; }
 .code-find { width: 260px; height: 26px; flex: none; gap: 8px; padding: 0 8px; border: 1px solid var(--line-strong); background: var(--z-editor-background); justify-content: flex-start; font-weight: 400; color: var(--text-2); }
 .code-find:hover:not(:disabled) { background: var(--z-element-hover); color: var(--text); }
@@ -34,7 +35,7 @@
 
 /* ---------- the layout ---------- */
 .code-body { display: flex; flex: 1; min-height: 0; }
-.code-rail { display: flex; flex-direction: column; gap: 2px; width: 36px; flex: none; padding: 6px 3px; background: var(--z-panel-background); border-right: 1px solid var(--line); }
+.code-rail { display: flex; flex-direction: column; gap: 2px; width: 36px; flex: none; padding: 6px 3px; background: var(--chrome); border-right: 1px solid var(--line); }
 .code-rail button { width: 30px; height: 30px; padding: 0; justify-content: center; color: var(--text-3); }
 .code-rail button:hover:not(:disabled) { color: var(--text); }
 /* The open panel's button carries the accent on its outer edge, so it is not mistaken for a page of the app's own rail beside it. */
@@ -319,7 +320,7 @@
 .code .problem.sev-3 svg, .code .problem.sev-4 svg { color: var(--z-info); }
 
 /* ---------- the status bar ---------- */
-.code-status { display: flex; align-items: center; gap: 2px; height: 24px; flex: none; padding: 0 6px; font-size: 12px; color: var(--text-2); background: var(--z-status-bar-background); border-top: 1px solid var(--line); white-space: nowrap; overflow: hidden; }
+.code-status { display: flex; align-items: center; gap: 2px; height: 24px; flex: none; padding: 0 6px; font-size: 12px; color: var(--text-2); background: var(--chrome); border-top: 1px solid var(--line); white-space: nowrap; overflow: hidden; }
 .code-status button, .code-status .item { display: inline-flex; align-items: center; gap: 5px; height: 20px; padding: 0 6px; font-size: 12px; font-weight: 400; border-radius: var(--r-chip); min-width: 0; }
 .code-status svg { width: 13px; height: 13px; flex: none; }
 .code-status .spinner { width: 10px; height: 10px; margin: 0; }

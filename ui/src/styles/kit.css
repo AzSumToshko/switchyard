@@ -12,7 +12,7 @@
 .kit-tip i.sw { width: 8px; height: 8px; border-radius: 2px; flex: none; }
 
 /* ---------- a year of days ---------- */
-.kit-heat { --empty: color-mix(in srgb, var(--text) 8%, var(--surface)); --heat: var(--focus); --gap: 3px; --label: 32px; position: relative; container-type: inline-size; padding: 16px; border: 1px solid var(--line); border-radius: var(--r-box); }
+.kit-heat { --empty: color-mix(in srgb, var(--text) 8%, var(--raised)); --heat: var(--focus); --gap: 3px; --label: 32px; position: relative; container-type: inline-size; padding: 16px; border: 1px solid var(--line); border-radius: var(--r-card); background: var(--raised); }
 /* Written from right to left, a grid that does not fit starts at its newest weeks. The padding leaves room for the ring of a day at the edge. */
 .kit-heat .scroller { direction: rtl; overflow-x: auto; overflow-y: hidden; margin: -4px; padding: 4px; }
 .kit-heat .canvas { --cell: clamp(9px, calc((100cqi - 40px - var(--label) - var(--gap) * var(--weeks)) / var(--weeks)), 15px); direction: ltr; display: grid; grid-template-columns: var(--label) auto; gap: 4px var(--gap); width: max-content; font-size: 11px; line-height: 16px; color: var(--text-3); }
@@ -80,12 +80,12 @@
 
 /* ---------- cards on a tray ---------- */
 .kit-pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px; align-items: start; }
-.kit-tray { min-width: 0; padding: 4px; border-radius: var(--r-dialog); background: var(--surface-3); }
+.kit-tray { min-width: 0; padding: 4px; border: 1px solid var(--line); border-radius: var(--r-dialog); background: color-mix(in srgb, var(--text) 4%, var(--surface)); }
 .kit-tray header { display: flex; align-items: center; gap: 8px; padding: 8px 12px; color: var(--text-2); font-size: 12px; }
 .kit-tray header h2 { color: var(--text); }
 .kit-tray header.warn > svg { color: var(--warn); }
 .kit-tray header.ok > svg { color: var(--ok); }
-.kit-sheet { margin: 0; overflow: hidden; border: 1px solid var(--line); border-radius: var(--r-box); background: var(--surface); }
+.kit-sheet { margin: 0; overflow: hidden; border: 1px solid var(--line); border-radius: var(--r-box); background: var(--raised); box-shadow: var(--shadow-card); }
 .kit-sheet > .note { padding: 12px 16px; }
 
 .kit-changes > div { display: grid; grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.2fr); align-items: center; gap: 16px; min-height: var(--row-h); padding: 4px 16px; animation: kit-row 0.24s ease-out backwards; }
