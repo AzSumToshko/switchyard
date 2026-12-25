@@ -11,8 +11,9 @@
 //    while a phone's command is in hand every call she makes is checked against that list
 //    (`refuses`), whatever her brain decided. What she does without the API (her microphone, what
 //    she remembers, her reminders) is turned away before she is asked.
-// 3. The phone sees only what was typed on a phone and what she answered to that: never what was
-//    said to her at the computer, and it can say yes only to a question its own command raised.
+// 3. A phone sees only what was typed on it and what she answered to that: never what was said
+//    to her at the computer or typed on another paired phone, and it can say yes only to a
+//    question its own command raised.
 //
 // Her own rules stay as they are: stopping, sleeping and answering a permission request need a
 // yes first, and so does starting work unless voice.confirm_tasks is off. What she is asked to
@@ -50,6 +51,8 @@ export interface PhoneVoiceDeps {
 /** One thing typed on a phone and what she said to it. */
 export interface PhoneExchange {
   id: number;
+  /** The paired phone it was typed on (its id in the list of phones); kept here, never sent. */
+  phone?: string;
   at: number;
   text: string;
   /** thinking: no answer yet. asked: she wants a yes first. refused: not something a phone may ask for. */
@@ -110,8 +113,8 @@ export class PhoneVoice {
   private exchanges: PhoneExchange[] = [];
   private seq = 0;
   private busy = false;
-  /** The question a phone's command raised: the only one a phone may answer. */
-  private own?: { question: string; expiresAt: number };
+  /** The question a phone's command raised: the only one a phone may answer, and only that phone. */
+  private own?: { question: string; expiresAt: number; phone?: string };
   /** When the command in hand began, and which of her "show" answers were given to a phone. */
   private began = 0;
   private shown = new Set<number>();
@@ -149,8 +152,8 @@ export class PhoneVoice {
     return DOES.some((form) => form.test(route)) ? undefined : NOT_FROM_PHONE.other;
   }
 
-  /** The question a phone raised, while it is still the one she waits on. */
-  private pending(): PhoneVoiceView["pending"] {
+  /** The question this phone raised, while it is still the one she waits on. */
+  private pending(phone?: string): PhoneVoiceView["pending"] {
     const own = this.own;
     if (!own) return null;
     const waiting = this.deps.jarvis().status().pending;
@@ -158,12 +161,15 @@ export class PhoneVoice {
       this.own = undefined;
       return null;
     }
+    if (own.phone !== phone) return null;
     return { question: waiting.question, action: waiting.action, expiresAt: waiting.expiresAt, left: waiting.expiresAt - this.now };
   }
 
-  view(): PhoneVoiceView {
+  /** What one phone sees: its own exchanges, and her question when its own command raised it. */
+  view(phone?: string): PhoneVoiceView {
     const status = this.deps.jarvis().status();
-    return { name: status.name, enabled: status.enabled, busy: this.busy, exchanges: this.exchanges, pending: this.pending() };
+    const exchanges = this.exchanges.filter((one) => one.phone === phone).map(({ phone: _, ...one }) => one);
+    return { name: status.name, enabled: status.enabled, busy: this.busy, exchanges, pending: this.pending(phone) };
   }
 
   /** Her status as the computer's windows get it: a page a phone asked her to show does not open there. */
@@ -171,8 +177,8 @@ export class PhoneVoice {
     return status.show && (this.shown.has(status.show.at) || (this.busy && status.show.at >= this.began)) ? { ...status, show: null } : status;
   }
 
-  private add(text: string, state: PhoneExchange["state"], reply?: string): PhoneExchange {
-    const exchange: PhoneExchange = { id: ++this.seq, at: this.now, text, state, reply };
+  private add(phone: string | undefined, text: string, state: PhoneExchange["state"], reply?: string): PhoneExchange {
+    const exchange: PhoneExchange = { id: ++this.seq, phone, at: this.now, text, state, reply };
     this.exchanges = [...this.exchanges, exchange].slice(-KEPT);
     return exchange;
   }
@@ -193,52 +199,52 @@ export class PhoneVoice {
    * Hands her a sentence typed on a phone and returns at once: the answer is read with `view`.
    * `settled` resolves when she has answered (for tests; the phone asks again instead).
    */
-  command(text: string, lang?: Lang): PhoneVoiceView & { settled: Promise<void> } {
+  command(text: string, lang?: Lang, phone?: string): PhoneVoiceView & { settled: Promise<void> } {
     const jarvis = this.deps.jarvis();
     if (this.busy) throw new Error(NOT_FROM_PHONE.busy);
     if (!jarvis.status().enabled) throw new Error(NOT_FROM_PHONE.off);
     // "Yes" typed under her question is the answer to it, like the button.
-    const asked = this.pending();
+    const asked = this.pending(phone);
     const answer = asked ? confirmation(text, asked.question, asked.action) : null;
     if (answer) {
-      const settled = this.confirm(answer === "yes", text).then(() => {});
-      return { ...this.view(), settled };
+      const settled = this.confirm(answer === "yes", text, phone).then(() => {});
+      return { ...this.view(phone), settled };
     }
     const refusal = this.turnedAway(text);
     if (refusal) {
-      this.add(text, "refused", refusal);
-      return { ...this.view(), settled: Promise.resolve() };
+      this.add(phone, text, "refused", refusal);
+      return { ...this.view(phone), settled: Promise.resolve() };
     }
-    // A question she put to someone at the computer is theirs to answer: words from a phone would be taken as the answer.
+    // A question she put to someone at the computer, or to another phone, is theirs to answer: words from this phone would be taken as the answer.
     // The same goes for a command of theirs still in hand: it may end in such a question.
     if (jarvis.status().state === "thinking" || (jarvis.status().pending && !asked)) throw new Error(NOT_FROM_PHONE.waiting);
-    const exchange = this.add(text, "thinking");
+    const exchange = this.add(phone, text, "thinking");
     const before = this.begin();
     const settled = this.scope.run({ phone: true }, () => jarvis.command(text, lang, true)).then(
-      () => this.settle(exchange, text, before),
+      () => this.settle(exchange, text, before, phone),
       (err) => this.change(exchange, { state: "failed", reply: `She could not answer: ${(err as Error).message}` }),
     ).finally(() => { this.busy = false; });
-    return { ...this.view(), settled };
+    return { ...this.view(phone), settled };
   }
 
-  /** Yes or no to the question a phone's command raised. */
-  async confirm(yes: boolean, typed?: string): Promise<PhoneVoiceView> {
+  /** Yes or no to the question this phone's command raised. */
+  async confirm(yes: boolean, typed?: string, phone?: string): Promise<PhoneVoiceView> {
     const jarvis = this.deps.jarvis();
     if (this.busy) throw new Error(NOT_FROM_PHONE.busy);
-    if (!this.pending()) throw new PhoneVoiceGone("That question is no longer open.");
+    if (!this.pending(phone)) throw new PhoneVoiceGone("That question is no longer open.");
     this.own = undefined;
     const said = yes ? "yes" : "no";
-    const exchange = this.add(typed ?? (yes ? "Yes" : "No"), "thinking");
+    const exchange = this.add(phone, typed ?? (yes ? "Yes" : "No"), "thinking");
     const before = this.begin();
     try {
       await this.scope.run({ phone: true }, () => jarvis.confirm(yes));
-      this.settle(exchange, said, before);
+      this.settle(exchange, said, before, phone);
     } catch (err) {
       this.change(exchange, { state: "failed", reply: `She could not answer: ${(err as Error).message}` });
     } finally {
       this.busy = false;
     }
-    return this.view();
+    return this.view(phone);
   }
 
   /** Marks a phone's command as in hand, and remembers how things stood before it. */
@@ -255,7 +261,7 @@ export class PhoneVoice {
   }
 
   /** Reads what she answered to a phone's words, and puts right what a phone must not have changed. */
-  private settle(exchange: PhoneExchange, heard: string, before: Before): void {
+  private settle(exchange: PhoneExchange, heard: string, before: Before, phone?: string): void {
     const jarvis = this.deps.jarvis();
     const status = jarvis.status();
     const said = status.recent.filter((one) => one.heard === heard && one.at >= (before.seen?.at ?? 0)).at(-1);
@@ -272,7 +278,7 @@ export class PhoneVoice {
       return this.change(exchange, { state: "refused", reply: NOT_FROM_PHONE.mic, action: "mute" });
     }
     const asked = said.outcome === "asked" && status.pending;
-    if (asked) this.own = { question: status.pending!.question, expiresAt: status.pending!.expiresAt };
+    if (asked) this.own = { question: status.pending!.question, expiresAt: status.pending!.expiresAt, phone };
     this.change(exchange, { state: asked ? "asked" : said.outcome === "failed" ? "failed" : "answered", reply: said.reply, action: said.action ?? undefined, show: show?.target });
   }
 }

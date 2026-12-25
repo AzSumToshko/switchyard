@@ -421,7 +421,7 @@ final class Render {
         switch (type) {
             case "ask":
                 row = row(c, WARN, n.optString("title"), join(who, n.optString("detail")), needRoute(n));
-                if (buttons) button(c, row, "Allow", Notifier.act(c, ActionReceiver.ALLOW, askExtras(n)));
+                if (buttons) button(c, row, "Allow", Notifier.allow(c, askExtras(n)));
                 break;
             case "limit":
                 row = row(c, WARN, n.optString("title"), join(who, "stopped by a limit"), needRoute(n));
@@ -458,7 +458,7 @@ final class Render {
         card.setTextViewText(R.id.line3, n.optString("detail"));
         if (!withTask) card.setViewVisibility(R.id.line3, View.GONE);
         card.setOnClickPendingIntent(R.id.row, Notifier.open(c, needRoute(n)));
-        card.setOnClickPendingIntent(R.id.allow, Notifier.act(c, ActionReceiver.ALLOW, askExtras(n)));
+        card.setOnClickPendingIntent(R.id.allow, Notifier.allow(c, askExtras(n)));
         card.setOnClickPendingIntent(R.id.deny, Notifier.act(c, ActionReceiver.DENY, askExtras(n)));
         card.setOnClickPendingIntent(R.id.open, Notifier.open(c, needRoute(n)));
         if (k.w < 220) {

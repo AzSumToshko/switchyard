@@ -740,7 +740,9 @@ function serve(): void {
     if (await remote.delivered(made.seq, 8_000)) return true;
     const config = hub.getConfig();
     const page = remote.status.url ? `${remote.status.url}/${event.taskId ? `#task/${event.taskId}` : ""}` : undefined;
-    const sent = await push(config.notify_url, event.title, event.task ? `${event.task}\n${event.body}` : event.body, { click: remote.opensApp ? (event.taskId ? `switchyard://open/task/${event.taskId}` : "switchyard://open") : page, token: config.notify_token });
+    // An ntfy server reads what it carries, so by default it is told only what kind of thing happened.
+    const told = phoneWords(config, event, "ntfy");
+    const sent = await push(config.notify_url, told.title, told.task ? `${told.task}\n${told.body}` : told.body, { click: remote.opensApp ? (event.taskId ? `switchyard://open/task/${event.taskId}` : "switchyard://open") : page, token: config.notify_token });
     if (sent) made.pushed = true;
     return sent;
   };

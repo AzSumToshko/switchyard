@@ -76,6 +76,19 @@ final class Notifier {
         return PendingIntent.getBroadcast(c, (action + extras).hashCode(), intent, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
     }
 
+    /**
+     * Allow, which lets an agent do what it asked: only with the phone unlocked. From Android 12 the
+     * notification's button asks for that itself (setAuthenticationRequired); on Android 11 the
+     * answer goes through UnlockActivity, which asks Android to unlock first.
+     */
+    static PendingIntent allow(Context c, Bundle extras) {
+        if (Build.VERSION.SDK_INT >= 31) return act(c, ActionReceiver.ALLOW, extras);
+        Intent intent = new Intent(ActionReceiver.ALLOW, Uri.parse("switchyard://unlock/" + extras.toString().hashCode()), c, UnlockActivity.class);
+        intent.putExtras(extras);
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_NO_HISTORY | Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS);
+        return PendingIntent.getActivity(c, ("unlock:" + extras).hashCode(), intent, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+    }
+
     /** Asks first, then does it: for what cannot be taken back. */
     static PendingIntent confirm(Context c, String action, Bundle extras) {
         Intent intent = new Intent(action, Uri.parse("switchyard://confirm/" + action + "/" + extras.toString().hashCode()), c, ConfirmActivity.class);
@@ -119,7 +132,7 @@ final class Notifier {
                 String task = e.optString("task", "");
                 String text = body + (task.isEmpty() ? "" : "\n" + task);
                 Bundle ids = extras("task", taskId, "ask", askId, "title", title, "body", body);
-                Notification.Action allow = new Notification.Action.Builder(Icon.createWithResource(c, R.drawable.ic_w_check), "Allow", act(c, ActionReceiver.ALLOW, ids)).build();
+                Notification.Action allow = new Notification.Action.Builder(Icon.createWithResource(c, R.drawable.ic_w_check), "Allow", allow(c, ids)).build();
                 if (Build.VERSION.SDK_INT >= 31) allow = new Notification.Action.Builder(allow).setAuthenticationRequired(true).build();
                 Notification.Action deny = new Notification.Action.Builder(Icon.createWithResource(c, R.drawable.ic_w_close), "Deny", act(c, ActionReceiver.DENY, ids)).build();
                 Bundle keep = new Bundle();

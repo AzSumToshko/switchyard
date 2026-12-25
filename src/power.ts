@@ -234,8 +234,31 @@ export function checkRelay(url: string, secret: string): { url: string; secret: 
   const key = String(secret ?? "").trim();
   if (!address && !key) return { url: "", secret: "" };
   if (!/^https?:\/\/[^\s/]+(:\d+)?$/.test(address)) throw new PowerError("The relay's address is like http://100.101.102.103:47619, with nothing after the port.");
+  if (!relayAddressOk(address)) throw new PowerError("Over plain http the relay has to be on your Tailscale network: an address from 100.64.0.0 to 100.127.255.255, or a name ending in .ts.net. Otherwise use https.");
   if (key.length < 16 || /\s/.test(key)) throw new PowerError("The relay's secret is at least 16 characters, without spaces. install.sh prints it.");
   return { url: address, secret: key };
+}
+
+/**
+ * Whether the relay's secret may be sent to this address. The phone and this computer send it as
+ * a bearer token, so over plain http it goes only inside Tailscale, which encrypts the way itself,
+ * or to the same machine (127.x), where it never travels at all.
+ */
+export function relayAddressOk(address: string): boolean {
+  let url: URL;
+  try {
+    url = new URL(address);
+  } catch {
+    return false;
+  }
+  if (url.protocol === "https:") return true;
+  if (url.protocol !== "http:") return false;
+  const host = url.hostname.toLowerCase();
+  if (host.endsWith(".ts.net") || host === "localhost") return true;
+  const parts = host.split(".");
+  if (parts.length !== 4 || !parts.every((part) => /^\d{1,3}$/.test(part))) return false;
+  const [a, b] = parts.map(Number) as [number, number];
+  return a === 127 || (a === 100 && b >= 64 && b <= 127);
 }
 
 // ---- the service ----
@@ -326,7 +349,8 @@ export class Power {
     const relay = this.settings();
     return {
       mac: info?.adapter?.mac, broadcast: info?.adapter?.broadcast, address: info?.adapter?.address, ready: info?.ready ?? false,
-      relay: relay.relay_url && relay.relay_secret ? { url: relay.relay_url, secret: relay.relay_secret } : null,
+      // A relay saved before plain http was held to Tailscale is not handed out: its secret would travel in the open.
+      relay: relay.relay_url && relay.relay_secret && relayAddressOk(relay.relay_url) ? { url: relay.relay_url, secret: relay.relay_secret } : null,
     };
   }
 
@@ -374,6 +398,7 @@ export class Power {
   async testRelay(): Promise<string> {
     const { relay_url: url, relay_secret: secret } = this.settings();
     if (!url || !secret) throw new PowerError("No relay is set yet.");
+    if (!relayAddressOk(url)) throw new PowerError("The relay's address is plain http outside your Tailscale network, so its secret is not sent there. Set an address on Tailscale, or one with https.");
     let response: Response;
     try {
       response = await fetch(`${url}/check`, { method: "POST", headers: { authorization: `Bearer ${secret}` }, redirect: "error", signal: AbortSignal.timeout(8000) });

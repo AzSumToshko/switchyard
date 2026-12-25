@@ -106,8 +106,8 @@ public class MainActivity extends Activity {
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 Uri target = request.getUrl();
                 Uri home = Uri.parse(server());
-                // Only the computer's own pages open here; any other link goes to the browser.
-                if (target.getHost() != null && target.getHost().equals(home.getHost()) && target.getPort() == home.getPort()) return false;
+                // Only the computer's own pages open here, and only over a way the app may use; any other link goes to the browser.
+                if (target.getHost() != null && target.getHost().equals(home.getHost()) && target.getPort() == home.getPort()) return !Net.allowed(target.toString());
                 // Only ordinary web links leave the app; anything else a page might carry is ignored.
                 String scheme = target.getScheme() == null ? "" : target.getScheme().toLowerCase();
                 if (!scheme.equals("https") && !scheme.equals("http")) return true;
@@ -202,21 +202,34 @@ public class MainActivity extends Activity {
         String asked = link.getQueryParameter("server");
         final String value = asked == null ? "" : asked.trim().replaceAll("/+$", "");
         if (!value.startsWith("http://") && !value.startsWith("https://")) return false;
+        // Plain http outside Tailscale is not offered at all: the pairing would travel in the open.
+        if (!Net.allowed(value)) {
+            new AlertDialog.Builder(this)
+                .setTitle("Can't connect to this address")
+                .setMessage(value + "\n\n" + Net.REFUSED)
+                .setPositiveButton("OK", (dialog, which) -> {
+                    if (server().isEmpty()) askServer();
+                    else open(null);
+                })
+                .setCancelable(false)
+                .show();
+            return true;
+        }
         String code = link.getFragment();
         final String page = code != null && code.matches("[A-Za-z0-9-]{4,12}") ? "/pair#" + code : "/";
         if (value.equals(server())) {
             offline = false;
-            web.loadUrl(value + page);
+            load(value + page);
             return true;
         }
         String host = Uri.parse(value).getHost();
         new AlertDialog.Builder(this)
             .setTitle("Connect to this computer?")
-            .setMessage(tailnet(host) ? value : value + "\n\nThis address is not on your Tailscale network. What you see and type would travel unencrypted. Connect only if you know this computer.")
+            .setMessage(Net.tailnet(host) ? value : value + "\n\nThis address is not on your Tailscale network. Connect only if you know this computer.")
             .setPositiveButton("Connect", (dialog, which) -> {
                 changeComputer(value);
                 offline = false;
-                web.loadUrl(value + page);
+                load(value + page);
             })
             .setNegativeButton("Cancel", (dialog, which) -> {
                 if (server().isEmpty()) askServer();
@@ -227,18 +240,13 @@ public class MainActivity extends Activity {
         return true;
     }
 
-    /** True for an address on a Tailscale network: 100.64.0.0/10, or a name under .ts.net. */
-    static boolean tailnet(String host) {
-        if (host == null) return false;
-        if (host.toLowerCase().endsWith(".ts.net")) return true;
-        String[] parts = host.split("\\.");
-        if (parts.length != 4) return false;
-        try {
-            int a = Integer.parseInt(parts[0]), b = Integer.parseInt(parts[1]);
-            return a == 100 && b >= 64 && b <= 127;
-        } catch (NumberFormatException e) {
-            return false;
+    /** Loads a page of the computer, unless its address is one the app does not use (Net). */
+    private void load(String url) {
+        if (!Net.allowed(url)) {
+            showRefused();
+            return;
         }
+        web.loadUrl(url);
     }
 
     /** Opens the computer's page, or the page a link pointed at when it belongs to the computer. */
@@ -247,12 +255,12 @@ public class MainActivity extends Activity {
         Uri link = intent == null ? null : intent.getData();
         String route = routeOf(link);
         if (route != null) {
-            web.loadUrl(server() + "/" + (route.isEmpty() ? "" : "#" + route));
+            load(server() + "/" + (route.isEmpty() ? "" : "#" + route));
             return;
         }
         Uri home = Uri.parse(server());
         boolean ours = link != null && !"switchyard".equals(link.getScheme()) && link.getHost() != null && link.getHost().equals(home.getHost()) && link.getPort() == home.getPort();
-        web.loadUrl(ours ? link.toString() : server() + "/");
+        load(ours ? link.toString() : server() + "/");
     }
 
     @Override
@@ -283,11 +291,11 @@ public class MainActivity extends Activity {
         if (route.isEmpty() && pageReady) return;
         if (pageReady && !offline) {
             web.evaluateJavascript("window.switchyardGo ? window.switchyardGo(" + org.json.JSONObject.quote(route) + ") : false", handled -> {
-                if (!"true".equals(handled)) web.loadUrl(server() + "/#" + route);
+                if (!"true".equals(handled)) load(server() + "/#" + route);
             });
         } else {
             offline = false;
-            web.loadUrl(server() + "/" + (route.isEmpty() ? "" : "#" + route));
+            load(server() + "/" + (route.isEmpty() ? "" : "#" + route));
         }
     }
 
@@ -377,19 +385,33 @@ public class MainActivity extends Activity {
         });
     }
 
-    private void showOffline() {
-        offline = true;
-        boolean wakeable = Wake.known(this);
+    /** The app's own page, in the colours of the computer's, around this body. */
+    private String ownPage(String body) {
         boolean night = isNight();
         String bg = night ? "#0e0e10" : "#f4f4f5", text = night ? "#ececef" : "#18181b", muted = night ? "#a3a3ad" : "#5d5d67";
         String ink = night ? "#ececef" : "#18181b", on = night ? "#141416" : "#ffffff", line = night ? "#2c2c33" : "#dedee3";
-        String page = "<!doctype html><html><head><meta name='viewport' content='width=device-width,initial-scale=1'>"
+        return "<!doctype html><html><head><meta name='viewport' content='width=device-width,initial-scale=1'>"
             + "<style>body{margin:0;background:" + bg + ";color:" + text + ";font:16px/1.45 system-ui,sans-serif;padding:56px 24px}"
             + "h1{font-size:22px;margin:0 0 12px}p,li{color:" + muted + "}ul{padding-left:20px}li{margin:6px 0}code{color:" + text + "}"
             + "button{display:block;width:100%;height:50px;border-radius:12px;font:inherit;font-weight:600;margin-top:12px;border:1px solid " + line + ";background:transparent;color:" + text + "}"
             + "button.go{background:" + ink + ";color:" + on + ";border-color:" + ink + ";margin-top:28px}button:disabled{opacity:.5}"
             + "#wake{color:" + text + ";white-space:pre-line;min-height:1.45em;margin-top:20px}</style></head><body>"
-            + "<h1>Can't reach your computer</h1><p>Switchyard on the phone shows what is happening on your computer, so it needs to reach it:</p>"
+            + body + "</body></html>";
+    }
+
+    /** Said instead of loading an address the app does not use: plain http outside Tailscale. */
+    private void showRefused() {
+        offline = true;
+        String page = ownPage("<h1>This address is not allowed</h1><p>" + android.text.TextUtils.htmlEncode(Net.REFUSED) + "</p>"
+            + "<p><code>" + android.text.TextUtils.htmlEncode(server()) + "</code></p>"
+            + "<button class='go' onclick='SwitchyardApp.changeServer()'>Change the address</button>");
+        web.loadDataWithBaseURL(null, page, "text/html", "utf-8", null);
+    }
+
+    private void showOffline() {
+        offline = true;
+        boolean wakeable = Wake.known(this);
+        String page = ownPage("<h1>Can't reach your computer</h1><p>Switchyard on the phone shows what is happening on your computer, so it needs to reach it:</p>"
             + "<ul><li>Tailscale has to be switched on on this phone.</li><li>The computer has to be on and awake, with Switchyard running.</li>"
             + "<li>The phone page has to be turned on there (Settings, Phone).</li></ul>"
             + "<p>Looking for it at <code>" + android.text.TextUtils.htmlEncode(server()) + "</code></p>"
@@ -397,7 +419,7 @@ public class MainActivity extends Activity {
             + (wakeable ? "<p id='wake' role='status' aria-live='polite'></p><button class='go' id='wakeup' onclick='SwitchyardApp.wake()'>Wake your computer</button><button onclick='SwitchyardApp.retry()'>Try again</button>"
                 : "<button class='go' onclick='SwitchyardApp.retry()'>Try again</button>")
             + "<button onclick='SwitchyardApp.changeServer()'>Change the address</button>"
-            + "<script>function say(t,busy){document.getElementById('wake').textContent=t;document.getElementById('wakeup').disabled=busy}</script></body></html>";
+            + "<script>function say(t,busy){document.getElementById('wake').textContent=t;document.getElementById('wakeup').disabled=busy}</script>");
         web.loadDataWithBaseURL(null, page, "text/html", "utf-8", null);
     }
 
@@ -434,6 +456,11 @@ public class MainActivity extends Activity {
             .setPositiveButton("Connect", (dialog, which) -> {
                 String value = input.getText().toString().trim().replaceAll("/+$", "");
                 if (!value.startsWith("http://") && !value.startsWith("https://")) value = "http://" + value;
+                if (!Net.allowed(value)) {
+                    android.widget.Toast.makeText(this, Net.REFUSED, android.widget.Toast.LENGTH_LONG).show();
+                    askServer();
+                    return;
+                }
                 changeComputer(value);
                 open(null);
             })

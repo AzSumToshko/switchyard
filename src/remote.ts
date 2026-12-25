@@ -346,6 +346,8 @@ const PAIR_HEADERS = pageHeaders(PAIR_PAGE);
 const DAY = 86_400_000;
 /** A phone's last use is written down at most this often, not on every request. */
 const SEEN_EVERY_MS = 10 * 60_000;
+/** How old a phone's cookie may get before it is given again with a fresh lifetime. */
+const COOKIE_RENEW_MS = DAY;
 
 /** A short name for a phone, from what its browser says about itself. */
 export function deviceName(userAgent: string, app?: boolean): string {
@@ -417,6 +419,8 @@ interface Session {
   app?: number;
   /** The newest app version this phone was sent a notification about. */
   told?: number;
+  /** When its cookie was last given a lifetime (Max-Age), at pairing and on each renewal. */
+  cookieAt?: number;
 }
 
 export class Remote {
@@ -444,8 +448,10 @@ export class Remote {
   private config?: Config;
   /** The address it is served on, to notice when Tailscale gives the computer another. */
   private served?: string;
-  /** A picture of the screen being taken; one at a time. */
-  private screening?: Promise<boolean>;
+  /** A picture of the screen being taken, one at a time: whoever asks meanwhile gets the same file (undefined when it failed). */
+  private screening?: Promise<string | undefined>;
+  /** Takes the picture; a test puts a stand-in here. */
+  private capture: (out: string) => Promise<boolean> = captureScreen;
   // ---- seeing and deciding ----
   /** The changes of the tasks last looked at, kept briefly: a phone asks for one file after another. */
   private changeSets = new Map<string, { key: string; at: number; set: ChangeSet }>();
@@ -771,7 +777,7 @@ export class Remote {
     this.pairing = undefined;
     const token = randomBytes(32).toString("base64url");
     const now = Date.now();
-    this.sessions = [...this.sessions, { id: randomBytes(6).toString("hex"), hash: hash(token), createdAt: now, lastSeen: now, name: name.slice(0, 60) }].slice(-MAX_PHONES);
+    this.sessions = [...this.sessions, { id: randomBytes(6).toString("hex"), hash: hash(token), createdAt: now, lastSeen: now, cookieAt: now, name: name.slice(0, 60) }].slice(-MAX_PHONES);
     this.save();
     // The oldest phone, if a ninth pushed it out, stops hearing what happens at once.
     this.closeStrangers();
@@ -1020,7 +1026,8 @@ export class Remote {
   }
   // ---- end of seeing and deciding ----
 
-  async api(url: URL, post: boolean, body: any, device = "A phone"): Promise<unknown> {
+  /** `phone` is the id of the paired phone asking, for what each phone keeps apart from the others. */
+  async api(url: URL, post: boolean, body: any, device = "A phone", phone?: string): Promise<unknown> {
     const path = url.pathname;
     if (path === "/api/state" && !post) {
       const everyone = this.sources.live();
@@ -1083,7 +1090,7 @@ export class Remote {
           choices: agent.choices.filter((choice) => ["model", "effort", "reasoning_effort", "mode"].includes(choice.id)),
         })),
         asks: this.openAsks(),
-        voice: ((v) => v && { name: v.name, enabled: v.enabled, pending: v.pending?.question })(this.sources.voice?.().view()),
+        voice: ((v) => v && { name: v.name, enabled: v.enabled, pending: v.pending?.question })(this.sources.voice?.().view(phone)),
         folders: this.roots().length > 0,
         // What a new task starts with, and when a limit's bar changes colour (Settings).
         defaults: readTasks(this.config?.tasks),
@@ -1303,10 +1310,13 @@ export class Remote {
     }
     if (path === "/api/screen" && !post) {
       if (this.config?.remote.screen !== true) throw new Error("Seeing the screen from the phone is turned off. Turn it on on the computer: Settings, Phone.");
-      const out = join(SHOTS_DIR, `screen-${Date.now().toString(36)}.jpg`);
-      this.screening ??= captureScreen(out).finally(() => (this.screening = undefined));
-      if (!(await this.screening) || !existsSync(out)) throw new Error("The screen could not be captured. It can only be seen while someone is signed in and the computer is not locked.");
-      return new Response(Bun.file(out), { headers: { "content-type": "image/jpeg", "cache-control": "no-store", "x-content-type-options": "nosniff" } });
+      this.screening ??= (async () => {
+        const out = join(SHOTS_DIR, `screen-${Date.now().toString(36)}.jpg`);
+        return (await this.capture(out)) && existsSync(out) ? out : undefined;
+      })().finally(() => (this.screening = undefined));
+      const taken = await this.screening;
+      if (!taken) throw new Error("The screen could not be captured. It can only be seen while someone is signed in and the computer is not locked.");
+      return new Response(Bun.file(taken), { headers: { "content-type": "image/jpeg", "cache-control": "no-store", "x-content-type-options": "nosniff" } });
     }
     // ---- task reports (src/report.ts) ----
     const reportRoute = path.match(/^\/api\/tasks\/([\w-]+)\/report(?:\/(file|regenerate))?$/);
@@ -1553,14 +1563,14 @@ export class Remote {
     // The assistant, typed to and read: nothing is said aloud on the computer. The answer to a command comes with a later GET.
     if (path === "/api/voice" && !post) {
       if (!this.sources.voice) throw new Error("Not available.");
-      return this.sources.voice().view();
+      return this.sources.voice().view(phone);
     }
     if (path === "/api/voice/command" && post) {
       if (!this.sources.voice) throw new Error("Not available.");
       if (typeof body.text !== "string") throw new Error("Write what you want to ask.");
       const text = short(body.text, 2000).trim();
       if (!text) throw new Error("Write what you want to ask.");
-      const { settled, ...view } = this.sources.voice().command(text);
+      const { settled, ...view } = this.sources.voice().command(text, undefined, phone);
       void settled.catch(() => {});
       return view;
     }
@@ -1568,7 +1578,7 @@ export class Remote {
       if (!this.sources.voice) throw new Error("Not available.");
       if (typeof body.yes !== "boolean") throw new Error("Answer yes or no.");
       try {
-        return await this.sources.voice().confirm(body.yes);
+        return await this.sources.voice().confirm(body.yes, undefined, phone);
       } catch (err) {
         if (err instanceof PhoneVoiceGone) throw new Conflict(err.message);
         throw err;
@@ -1597,7 +1607,8 @@ export class Remote {
       if (verb === "commit") {
         // Pushing the branch that is checked out and asking to merge it into itself helps nobody; the desktop asks for a branch too.
         if (body.pullRequest === true && !(typeof body.newBranch === "string" && body.newBranch.trim())) throw new Error("A pull request needs a new branch. Name one first.");
-        const t = await this.hub.commitTask(id, { message: short(body.message, 5000), newBranch: typeof body.newBranch === "string" && body.newBranch.trim() ? body.newBranch.trim() : undefined, push: body.push === true, pullRequest: body.pullRequest === true });
+        // From the phone nothing is committed onto the main branch, and a new branch is made without switching the computer to it (src/gitops.ts).
+        const t = await this.hub.commitTask(id, { message: short(body.message, 5000), newBranch: typeof body.newBranch === "string" && body.newBranch.trim() ? body.newBranch.trim() : undefined, push: body.push === true, pullRequest: body.pullRequest === true, fromPhone: true });
         return { committed: t.committed };
       }
       if (verb === "cancel") await this.hub.cancel(id);
@@ -1722,6 +1733,18 @@ export class Remote {
     return session;
   }
 
+  /**
+   * The cookie again, with its lifetime counted from now, once the one the phone holds is a day old.
+   * The computer counts `device_days` from the last use, and so does the phone's cookie this way:
+   * otherwise a phone in daily use would lose its pairing when the first cookie ran out.
+   */
+  private renewal(phone: Session, token: string, maxAge: number): Record<string, string> {
+    if (Date.now() - (phone.cookieAt ?? phone.createdAt) < COOKIE_RENEW_MS) return {};
+    phone.cookieAt = Date.now();
+    this.save();
+    return { "set-cookie": `${COOKIE}=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${maxAge}` };
+  }
+
   /** True when the page should be started again: it is not running, or Tailscale moved it to another address. */
   needsRestart(): boolean {
     const address = tailscaleAddress();
@@ -1791,7 +1814,8 @@ export class Remote {
           // The page asks for a commit message or a capture and waits for it.
           // Stopping an agent started elsewhere first asks Windows about its processes.
           if (/\/(commit-message|capture|usage\/refresh|toolchain\/check)$|^\/api\/screen$|^\/api\/live\/stop/.test(url.pathname)) server.timeout(req, 0);
-          if (url.pathname === "/" && !post) return new Response(MOBILE, { headers: MOBILE_HEADERS });
+          // The page and its state are what a phone asks for whenever it is used: they carry the renewed cookie.
+          if (url.pathname === "/" && !post) return new Response(MOBILE, { headers: { ...MOBILE_HEADERS, ...this.renewal(phone, this.tokenOf(req)!, maxAge) } });
           if (url.pathname === "/api/events" && !post) {
             // A stream stays open for as long as the phone listens; the beat keeps it from looking idle.
             server.timeout(req, 0);
@@ -1807,9 +1831,9 @@ export class Remote {
               this.usesApp(this.tokenOf(req) ?? "", body.app);
               return json({ ok: true });
             }
-            const answer = await this.api(url, post, body, this.nameOfDevice(this.tokenOf(req)));
+            const answer = await this.api(url, post, body, this.nameOfDevice(this.tokenOf(req)), phone.id);
             if (answer instanceof Response) return answer;
-            if (answer !== undefined) return json(answer);
+            if (answer !== undefined) return json(answer, 200, url.pathname === "/api/state" && !post ? this.renewal(phone, this.tokenOf(req)!, maxAge) : {});
           } catch (err) {
             return json({ error: (err as Error).message }, err instanceof Conflict ? 409 : 400);
           }

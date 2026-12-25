@@ -7,6 +7,8 @@ import type { Alert } from "./alerts";
 import type { PhoneEvent } from "./remote";
 
 export type Channel = "desktop" | "phone";
+/** Where a notification for the phone travels: to the app over the tailnet, or through an ntfy server. */
+export type PhoneRoute = "app" | "ntfy";
 
 /** Which setting an alert falls under. None for what is always shown (a reply the user asked for by voice). */
 export function topicOfAlert(kind: Alert["kind"]): NotifyTopic | null {
@@ -54,9 +56,10 @@ export function mayNotify(config: Config, topic: NotifyTopic | null, channel: Ch
   return true;
 }
 
-export const hidesDetails = (config: Config, channel: Channel): boolean => {
+/** Whether what a notification says is left out there. ntfy counts as the phone, and is told less unless details are shown everywhere. */
+export const hidesDetails = (config: Config, channel: Channel | "ntfy"): boolean => {
   const hide = readNotifications(config.notifications).hide_details;
-  return hide === "all" || (hide === "phone" && channel === "phone");
+  return hide === "all" || (hide === "phone" && channel !== "desktop") || (hide === "ntfy" && channel === "ntfy");
 };
 
 const PLAIN: Record<NotifyTopic, string> = {
@@ -68,9 +71,9 @@ const PLAIN: Record<NotifyTopic, string> = {
  * The event as the phone may show it. Without details it says only what kind of thing happened,
  * and an approval loses its buttons: nobody should allow what they cannot read.
  */
-export function phoneWords<E extends Omit<PhoneEvent, "seq" | "at">>(config: Config, event: E): E {
+export function phoneWords<E extends Omit<PhoneEvent, "seq" | "at">>(config: Config, event: E, route: PhoneRoute = "app"): E {
   const topic = topicOfEvent(event);
-  if (!topic || !hidesDetails(config, "phone")) return event;
+  if (!topic || !hidesDetails(config, route === "ntfy" ? "ntfy" : "phone")) return event;
   return { ...event, title: PLAIN[topic], body: "Open Switchyard to see it.", task: undefined, askId: undefined };
 }
 

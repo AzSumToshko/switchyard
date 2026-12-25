@@ -119,6 +119,9 @@ describe("the relay's settings and what a phone is given", () => {
     expect(() => checkRelay("http://100.64.1.2:47619/wake", "x".repeat(20))).toThrow(PowerError);
     expect(() => checkRelay("http://100.64.1.2:47619", "short")).toThrow(PowerError);
     expect(checkRelay("http://100.64.1.2:47619/", "s".repeat(20))).toEqual({ url: "http://100.64.1.2:47619", secret: "s".repeat(20) });
+    // The secret is a bearer token: over plain http it goes only inside Tailscale (or stays on this machine).
+    for (const outside of ["http://192.168.1.20:47619", "http://10.0.0.5:47619", "http://relay.example.com:47619", "http://100.128.0.1:47619", "http://8.8.8.8"]) expect(() => checkRelay(outside, "s".repeat(20))).toThrow(/Tailscale/);
+    for (const fine of ["https://relay.example.com", "http://home.tail1234.ts.net:47619", "http://100.127.255.254:47619", "http://127.0.0.1:47619"]) expect(checkRelay(fine, "s".repeat(20)).url).toBe(fine);
 
     const collect = async () => ({ adapters: JSON.stringify([{ name: "Ethernet", description: "Realtek PCIe GbE Family Controller", mac: "00-00-5E-00-53-01", status: "Up", media: "802.3", magic: "1", pattern: "0" }]), programmable: "Realtek PCIe GbE Family Controller\r\n", armed: "Realtek PCIe GbE Family Controller\r\n" });
     const power = new Power(() => ({ tasks: [], outside: 0 }), () => {}, collect);
@@ -136,6 +139,11 @@ describe("the relay's settings and what a phone is given", () => {
     }
     power.setRelay("", "");
     expect((await power.phone()).relay).toBeNull();
+    // One saved before the rule (written straight to the file) is neither handed to a phone nor tried.
+    writeFileSync(WAKE_PATH, JSON.stringify({ relay_url: "http://192.168.1.20:47619", relay_secret: "s".repeat(20) }));
+    expect((await power.phone()).relay).toBeNull();
+    await expect(power.testRelay()).rejects.toThrow(/Tailscale/);
+    power.setRelay("", "");
   });
 
   test("the phone page: wake details for a paired phone, and a refusal it can override", async () => {

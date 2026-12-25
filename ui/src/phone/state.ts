@@ -325,7 +325,8 @@ export async function openCommit(t: { id: string; title: string }): Promise<void
   try {
     const info = await api<CommitInfo>("GET", "/tasks/" + t.id + "/commit");
     const open = ui.get().open;
-    if (open && open.kind === "commit") setOpen({ ...open, info, name: info.suggestedBranch || "" });
+    // On the main branch the work has to go on a new one, so that is where the form starts.
+    if (open && open.kind === "commit") setOpen({ ...open, info, name: info.suggestedBranch || "", branch: open.branch || Boolean(info.onDefault) });
   } catch (err) { toast(message(err)); void openTask(t.id); }
 }
 /** Changes the commit being written, when it is still the page showing. */
@@ -340,8 +341,10 @@ export async function writeCommitMessage(id: string): Promise<void> {
 }
 export async function commit(c: OpenCommit): Promise<void> {
   if (!c.message.trim()) return toast("Write the commit message first.");
+  if (c.info?.onDefault && !(c.branch && c.name.trim())) return toast("Name a new branch first. From the phone, nothing is committed onto " + c.info.branch + ".");
   const done = await act<Committed>("POST", "/tasks/" + c.id + "/commit", { message: c.message, newBranch: c.branch ? c.name : undefined, push: c.push, pullRequest: c.push && c.pr });
-  if (done && done.committed) { toast("Committed " + done.committed.sha.slice(0, 8) + (done.committed.pushed ? " and pushed" : "")); void openTask(c.id); }
+  const made = done?.committed;
+  if (made) { toast("Committed " + made.sha.slice(0, 8) + (made.stayedOn ? " on " + made.branch : "") + (made.pushed ? " and pushed" : "")); void openTask(c.id); }
 }
 
 // ---------------- the computer's screen ----------------

@@ -100,7 +100,8 @@ function QuietHours() {
 
 /** What a notification looks like with the present choice, on each side. */
 function Preview() {
-  const hide = String(useSetting("notifications.hide_details")?.setting.value ?? "off");
+  const hide = String(useSetting("notifications.hide_details")?.setting.value ?? "ntfy");
+  const ntfy = Boolean(useSettings().loaded.config.notify_url);
   const card = (where: string, hidden: boolean, icon: "screen" | "phone") => (
     <figure className="notify-card">
       <figcaption className="help"><Icon name={icon} size={12} />{where}</figcaption>
@@ -108,7 +109,13 @@ function Preview() {
       <span className="muted">{hidden ? "Open Switchyard to see it." : "3 files changed, tests pass."}</span>
     </figure>
   );
-  return <div className="notify-cards" aria-label="What a notification shows">{card("On the computer", hide === "all", "screen")}{card("On the phone", hide !== "off", "phone")}</div>;
+  return (
+    <div className="notify-cards" aria-label="What a notification shows">
+      {card("On the computer", hide === "all", "screen")}
+      {card("In the phone app", hide === "phone" || hide === "all", "phone")}
+      {ntfy ? card("Through ntfy", hide !== "show", "phone") : null}
+    </div>
+  );
 }
 
 /** The two marks on a bar like the ones usage is shown with. */

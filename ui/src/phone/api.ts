@@ -163,8 +163,9 @@ export interface TaskDetail {
 
 // ---------------- the rest ----------------
 
-export interface CommitInfo { files: string[]; branch: string; remote?: string; gh?: boolean; suggestedBranch?: string }
-export interface Committed { committed?: { sha: string; pushed?: boolean } }
+/** `onDefault`: the computer is on its main branch, which the phone does not commit onto. */
+export interface CommitInfo { files: string[]; branch: string; remote?: string; gh?: boolean; suggestedBranch?: string; onDefault?: boolean }
+export interface Committed { committed?: { sha: string; branch?: string; pushed?: boolean; stayedOn?: string } }
 export interface FolderList { path: string; name: string; parent: string; folders: { name: string; path: string; repo?: boolean }[] }
 export interface DigestSession { provider: string; title: string; prompts: number; tokens?: number; lastAt: number }
 export interface Digest {

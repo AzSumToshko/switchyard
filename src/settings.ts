@@ -11,12 +11,13 @@ import type { AgentInfo } from "./types";
 export type SettingValue = string | number | boolean | string[];
 
 /**
- * What a phone may do with a setting. "yes": change it. "no": it is not shown there. An object: the
+ * What a phone may do with a setting. "yes": change it. "no": it is not shown there. `only`: the
  * phone may set it only to this value, the careful one, and sees it otherwise. That is for what
  * gives agents more freedom or this computer less privacy: a phone can be lost, so it may take
- * such a thing back at once, and granting it is done at the computer.
+ * such a thing back at once, and granting it is done at the computer. `lower`: a limit the phone
+ * may only make stricter, a smaller number and never 0, which means no limit at all.
  */
-export type PhoneRule = "yes" | "no" | { only: SettingValue };
+export type PhoneRule = "yes" | "no" | { only: SettingValue } | { lower: true };
 
 export interface Setting {
   /** Its path in the config: "budget.enabled", "agents.claude.permissions". */
@@ -82,7 +83,7 @@ const FIXED: Setting[] = [
   { key: "notifications.quiet_from", group: "notifications", title: "Quiet from", text: "Nothing is shown between these two times. What happened is in the app in the morning. Empty turns the quiet hours off.", type: "time", phone: "yes" },
   { key: "notifications.quiet_to", group: "notifications", title: "Quiet until", text: "May be past midnight.", type: "time", phone: "yes" },
   { key: "notifications.quiet_urgent", group: "notifications", title: "Let permission requests through", text: "Also in the quiet hours: an agent stands still until it is answered.", type: "switch", phone: "yes" },
-  { key: "notifications.hide_details", group: "notifications", title: "Hide what it is about", text: "Leaves out titles and results, for a screen others can see. An approval then has no buttons; it opens Switchyard.", type: "choice", choices: pairs([["off", "Show details"], ["phone", "Hide on the phone"], ["all", "Hide everywhere"]]), phone: "yes" },
+  { key: "notifications.hide_details", group: "notifications", title: "Hide what it is about", text: "Leaves out titles and results, for a screen others can see. An approval then has no buttons; it opens Switchyard. Through ntfy they are left out unless you show details everywhere, since the ntfy server reads every message.", type: "choice", choices: pairs([["show", "Show details"], ["ntfy", "Hide in ntfy"], ["phone", "Hide on the phone"], ["all", "Hide everywhere"]]), phone: "yes" },
   { key: "notifications.warn_percent", group: "notifications", title: "First warning at", text: "How full a limit is when you are told, and when its bar turns amber.", type: "number", min: 10, max: 99, step: 5, unit: "%", phone: "yes" },
   { key: "notifications.alarm_percent", group: "notifications", title: "Second warning at", text: "Told again, and the bar turns red. Never below the first.", type: "number", min: 10, max: 100, step: 5, unit: "%", phone: "yes" },
 
@@ -110,8 +111,8 @@ const FIXED: Setting[] = [
   { key: "budget.effort", group: "budget", title: "Effort while saving", text: "How hard the saved agent thinks on what it still receives.", type: "choice", choices: pairs([["", "Unchanged"], ["low", "Low"], ["medium", "Medium"], ["high", "High"]]), phone: "yes" },
   { key: "budget.keep_kinds", group: "budget", title: "Kinds it still receives", text: "Everything else goes elsewhere.", type: "words", phone: "yes" },
 
-  { key: "stuck_minutes", group: "safety", title: "Call a task stuck after", text: "No activity for this long is reported once.", type: "number", min: 0, max: 600, step: 5, unit: "min", zero: "Never", phone: "yes" },
-  { key: "turn_timeout_minutes", group: "safety", title: "Stop a turn after", text: "A turn that runs longer is stopped and marked failed, so a hung agent cannot hold a place for ever.", type: "number", min: 0, max: 1440, step: 15, unit: "min", zero: "No limit", phone: "yes" },
+  { key: "stuck_minutes", group: "safety", title: "Call a task stuck after", text: "No activity for this long is reported once.", type: "number", min: 0, max: 600, step: 5, unit: "min", zero: "Never", phone: { lower: true } },
+  { key: "turn_timeout_minutes", group: "safety", title: "Stop a turn after", text: "A turn that runs longer is stopped and marked failed, so a hung agent cannot hold a place for ever.", type: "number", min: 0, max: 1440, step: 15, unit: "min", zero: "No limit", phone: { lower: true } },
   { key: "notify_outside", group: "safety", title: "Watch agents started elsewhere", text: "Tells you when a session you started in an editor or a terminal finishes, or goes quiet.", type: "switch", phone: "yes" },
   { key: "remote.screen", group: "safety", title: "See the screen from the phone", text: "A paired phone may take a picture of this computer's screens, and tasks may photograph them.", type: "switch", phone: { only: false } },
 
@@ -235,7 +236,12 @@ export function changeSettings(config: Config, agents: Pick<AgentInfo, "id" | "c
     const setting = known.find((one) => one.key === change?.key);
     if (!setting || (forPhone && setting.phone === "no")) throw new SettingError(`There is no setting "${String(change?.key).slice(0, 80)}" that can be changed here.`);
     const value = checked(setting, change.value);
-    if (forPhone && typeof setting.phone === "object" && !sameValue(value, setting.phone.only)) throw new SettingError(`${setting.title}: this can only be granted at the computer.`);
+    if (forPhone && typeof setting.phone === "object" && "only" in setting.phone && !sameValue(value, setting.phone.only)) throw new SettingError(`${setting.title}: this can only be granted at the computer.`);
+    if (forPhone && typeof setting.phone === "object" && "lower" in setting.phone) {
+      // Against the value before this request, so several changes in one cannot climb step by step.
+      const now = Number(valueAt(config, setting.key) ?? 0);
+      if (value === 0 || (now > 0 && (value as number) > now)) throw new SettingError(`${setting.title}: from the phone this can only be made shorter. Longer, or no limit, is set at the computer.`);
+    }
     const path = setting.key.split(".");
     const last = path.pop()!;
     // Every part of the path comes from the list above, never from the request.

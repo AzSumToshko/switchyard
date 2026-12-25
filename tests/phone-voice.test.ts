@@ -64,6 +64,23 @@ describe("the assistant from a phone", () => {
     await expect(phone.confirm(true)).rejects.toBeInstanceOf(PhoneVoiceGone);
   });
 
+  test("each phone sees its own exchanges, and only the phone that raised a question answers it", async () => {
+    const { phone, calls } = setup({ brain: () => ({ say: "Stop the export?", action: "stop_task", task_id: "t1" }) });
+    await phone.command("stop the export", undefined, "phone-a").settled;
+    expect(phone.view("phone-a").exchanges.map((one) => one.text)).toEqual(["stop the export"]);
+    expect(phone.view("phone-a").pending).toMatchObject({ question: "Stop the export?" });
+    // Another paired phone sees none of it, and its yes reaches nothing.
+    expect(phone.view("phone-b")).toMatchObject({ exchanges: [], pending: null });
+    await expect(phone.confirm(true, undefined, "phone-b")).rejects.toBeInstanceOf(PhoneVoiceGone);
+    await phone.command("yes", undefined, "phone-b").settled;
+    expect(phone.view("phone-b").exchanges).toMatchObject([{ text: "yes", state: "refused" }]);
+    expect(() => phone.command("stop everything", undefined, "phone-b")).toThrow(/waiting for an answer/);
+    expect(calls).toEqual([]);
+    await phone.confirm(true, undefined, "phone-a");
+    expect(calls).toEqual(["/tasks/t1/cancel"]);
+    expect(JSON.stringify(phone.view("phone-a"))).not.toContain("phone-a");
+  });
+
   test("work starts only where a phone may start it, whatever the brain chose", async () => {
     let project = "Private";
     const { tell, calls } = setup({ voice: { confirm_tasks: false }, brain: () => ({ say: "On it.", action: "delegate", project, prompt: "Fix it" }) });

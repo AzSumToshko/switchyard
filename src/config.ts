@@ -106,8 +106,11 @@ export interface NotificationsConfig {
   quiet_to: string;
   /** A request for permission is shown in the quiet hours too: an agent stands still until it is answered. */
   quiet_urgent: boolean;
-  /** Leaves out titles and what was done, for a screen others can see: nowhere, on the phone, or everywhere. */
-  hide_details: "off" | "phone" | "all";
+  /**
+   * Leaves out titles and what was done: only in what goes through ntfy (the default, since an ntfy
+   * server reads every message), nowhere, on the phone (its app and ntfy), or everywhere.
+   */
+  hide_details: "show" | "ntfy" | "phone" | "all";
   /** How full a limit is, in percent, when it is told about, and told about again. The bars change colour at the same marks. */
   warn_percent: number;
   alarm_percent: number;
@@ -156,7 +159,8 @@ export function readNotifications(raw: any): NotificationsConfig {
     quiet_from: clockTime(raw?.quiet_from),
     quiet_to: clockTime(raw?.quiet_to),
     quiet_urgent: raw?.quiet_urgent !== false,
-    hide_details: oneOf(raw?.hide_details, ["off", "phone", "all"] as const, "off"),
+    // "off" is what showing everything was called before ntfy was told less by default; it now means the default too.
+    hide_details: oneOf(raw?.hide_details, ["show", "ntfy", "phone", "all"] as const, "ntfy"),
     warn_percent: warn,
     // The second mark is never below the first.
     alarm_percent: Math.max(warn, within(raw?.alarm_percent, 10, 100, 95)),
