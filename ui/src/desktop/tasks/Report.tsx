@@ -306,7 +306,7 @@ function ReportPicture({ taskId, image }: { taskId: string; image: TaskReport["i
   return (
     <figure>
       {broken ? <div className="note">The picture could not be loaded.</div>
-        : <img alt={image.caption} className="shot" title="Click to open full size" src={src} onClick={() => { if (src) openPicture(src, image.caption); }} />}
+        : <img alt={image.caption} className="shot" role="button" tabIndex={0} title="Click to open full size" src={src} onClick={() => { if (src) openPicture(src, image.caption); }} onKeyDown={pressKey(() => { if (src) openPicture(src, image.caption); })} />}
       <figcaption className="note" title={image.caption}>{image.caption}<span className="faint">{` · ${PICTURE_FROM[image.source] ?? image.source}`}</span></figcaption>
     </figure>
   );

@@ -14,6 +14,7 @@ import type { AgentInfo, CreateTaskRequest, FileChange, TaskDetail, TaskRow } fr
 import type { Toolbox } from "../../../../src/toolbox/service";
 import { app } from "../state";
 import { ide, pathKey, relativeTo } from "./api";
+import { editorLoaded } from "./later";
 import { readTrust } from "./lsp";
 import { code, inUntrusted } from "./state";
 import { trustedFor } from "./trust";
@@ -131,6 +132,7 @@ export function panelShows(ask: { taskId?: string }): boolean {
   if (!open || !threadId || !ask.taskId || app.get().view !== "code") return false;
   return ask.taskId === threadId || threadFamily(threadId, app.get().tasks).some((task) => task.id === ask.taskId);
 }
+editorLoaded({ panelShows });
 
 /** The tasks a conversation started, directly or through others, and the reviews of it: its sub-agents. */
 export function threadFamily(id: string, tasks: TaskRow[]): TaskRow[] {

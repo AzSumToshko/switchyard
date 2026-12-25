@@ -161,7 +161,7 @@ function SessionDialog({ session, close }: { session: Session; close: () => void
       <div className="dialog-head"><h1 className="grow truncate" id="dialog-title">{session.prompts[0]?.text ?? "Session"}</h1><IconButton icon="x" label="Close (Esc)" onClick={close} /></div>
       <div className="dialog-body">
         <div className="insp-route">
-          <AgentLabel id={session.provider} /><span className="sep">·</span><span className="link mono" title="Open in Explorer" onClick={() => void openFolder(session.cwd)}>{session.cwd}</span>
+          <AgentLabel id={session.provider} /><span className="sep">·</span><span className="link mono" role="button" tabIndex={0} title="Open in Explorer" onClick={() => void openFolder(session.cwd)} onKeyDown={pressKey(() => void openFolder(session.cwd))}>{session.cwd}</span>
           <span className="sep">·</span><span className="num">{new Date(session.startedAt).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}</span>
           {session.tokens ? <><span className="sep">·</span><span className="num">{`${formatTokens(session.tokens)} tokens`}</span></> : null}
         </div>

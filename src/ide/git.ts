@@ -131,11 +131,31 @@ interface Place { root: string; top: string }
 /** How long a fetch, pull or push may take before it is stopped. */
 export const NETWORK_TIMEOUT_MS = 5 * 60_000;
 
+/**
+ * How long git may run before it is stopped, so that a git that waits for something nobody sees
+ * (a lock another program holds, a hook that hangs, a filter that asks for input) does not hold
+ * the Git panel busy for good. Each is well under the 8 minutes the app waits for an answer
+ * (timeout_for in app/src/main.rs), so the panel hears why instead of a dropped call.
+ * - `network`: fetch, pull and push.
+ * - `hooks`: a commit and a branch switch, which run the repository's own hooks (a pre-commit hook
+ *   may run a project's linters or tests) and may fetch large files (Git LFS) while switching.
+ * - `local`: everything else that changes the repository here: staging, unstaging, discarding,
+ *   reading the status. Clean filters (Git LFS again) run while staging, so it is not seconds.
+ */
+export interface GitTimeouts { network: number; hooks: number; local: number }
+export const GIT_TIMEOUTS: GitTimeouts = { network: NETWORK_TIMEOUT_MS, hooks: 5 * 60_000, local: 2 * 60_000 };
+
+/** "2 minutes", "1 minute", or "2 seconds" in a test that waits less. */
+const spoken = (ms: number) => (ms >= 60_000 ? `${Math.round(ms / 60_000)} ${ms >= 90_000 ? "minutes" : "minute"}` : `${Math.max(1, Math.round(ms / 1000))} seconds`);
+
 const capital = (word: string) => word.charAt(0).toUpperCase() + word.slice(1);
 
 export class Git {
-  /** `networkTimeoutMs` is shorter only in tests. */
-  constructor(private readonly workspace: Workspace, private readonly runner: GitRunner, private readonly networkTimeoutMs = NETWORK_TIMEOUT_MS) {}
+  private readonly timeouts: GitTimeouts;
+  /** `timeouts` are shorter only in tests. */
+  constructor(private readonly workspace: Workspace, private readonly runner: GitRunner, timeouts: Partial<GitTimeouts> = {}) {
+    this.timeouts = { ...GIT_TIMEOUTS, ...timeouts };
+  }
 
   private git(at: Place, args: string[], options: RunOptions = {}): Promise<Ran> {
     return this.runner.run(at.root, at.top, args, options);
@@ -146,8 +166,9 @@ export class Git {
     return this.runner.bytes(at.root, at.top, ["cat-file", "blob", spec]);
   }
 
-  private async must(at: Place, args: string[], what: string): Promise<string> {
-    const ran = await this.git(at, args);
+  private async must(at: Place, args: string[], what: string, timeoutMs = this.timeouts.local): Promise<string> {
+    const ran = await this.git(at, args, { timeoutMs });
+    if (ran.timedOut) throw new IdeError(`${what}: git took longer than ${spoken(timeoutMs)} and was stopped. Another program may be using the repository.`, 504);
     if (!ran.ok) throw new IdeError(`${what}: ${ran.err || ran.out.trim() || "git failed"}`);
     return ran.out;
   }
@@ -370,7 +391,8 @@ export class Git {
     // part of a larger repository, what lies outside it is not the person's to commit from here.
     if (body.all === true) await this.must(at, ["--literal-pathspecs", "add", "-A", "--", relative(at.top, at.root).split(sep).join("/") || "."], "Could not stage");
     const args = ["commit", ...(body.amend === true ? ["--amend"] : []), ...(message ? ["-F", "-"] : ["--no-edit"])];
-    const ran = await this.git(at, args, { input: message ? `${message}\n` : undefined });
+    const ran = await this.git(at, args, { input: message ? `${message}\n` : undefined, timeoutMs: this.timeouts.hooks });
+    if (ran.timedOut) throw new IdeError(`The commit took longer than ${spoken(this.timeouts.hooks)} and was stopped. A hook of the repository's may be waiting; nothing was committed.`, 504);
     if (!ran.ok) throw new IdeError(`The commit was not made: ${ran.err || ran.out.trim()}`);
     const head = (await this.git(at, ["rev-parse", "--short", "HEAD"])).out.trim();
     return { ...(await this.statusOf(at)), committed: head };
@@ -437,7 +459,7 @@ export class Git {
     const name = typeof body.branch === "string" ? body.branch.trim() : "";
     // The name is checked by git itself before it is used as one, so it cannot be read as an option or a path.
     if (!name || name.startsWith("-") || !(await this.git(at, ["check-ref-format", "--branch", name])).ok) throw new IdeError("That is not a branch name git accepts.");
-    await this.must(at, body.create === true ? ["switch", "-c", name] : ["switch", name], body.create === true ? "Could not make the branch" : "Could not switch");
+    await this.must(at, body.create === true ? ["switch", "-c", name] : ["switch", name], body.create === true ? "Could not make the branch" : "Could not switch", this.timeouts.hooks);
     return this.statusOf(at);
   }
 
@@ -448,11 +470,11 @@ export class Git {
     if (!args) throw new IdeError("Unknown action.");
     // A server that does not answer, or a sign-in that waits for a prompt nobody sees, would
     // otherwise hold the panel busy for good. Prompts are off already (GitRunner); this ends the rest.
-    const timeoutMs = this.networkTimeoutMs;
+    const timeoutMs = this.timeouts.network;
     let ran = await this.git(at, args, { timeoutMs });
     // A new branch has nowhere to push to yet; the usual answer is to push it to origin under its own name.
     if (!ran.ok && !ran.timedOut && body.action === "push" && /no upstream branch/.test(ran.err)) ran = await this.git(at, ["push", "--set-upstream", "origin", "HEAD"], { timeoutMs });
-    if (ran.timedOut) throw new IdeError(`${capital(String(body.action))} took longer than ${Math.round(timeoutMs / 60_000) || 1} ${timeoutMs >= 120_000 ? "minutes" : "minute"} and was stopped. Check the network and that git can sign in to the server, then try again.`, 504);
+    if (ran.timedOut) throw new IdeError(`${capital(String(body.action))} took longer than ${spoken(timeoutMs)} and was stopped. Check the network and that git can sign in to the server, then try again.`, 504);
     if (!ran.ok) throw new IdeError(`${String(body.action)} failed: ${ran.err || ran.out.trim()}`);
     return { ...(await this.statusOf(at)), output: (ran.err || ran.out).trim().slice(0, 4000) };
   }

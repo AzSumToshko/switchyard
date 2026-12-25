@@ -6,7 +6,7 @@ import { attempt, confirmAction, copyText, openDialog, openMenu, toast } from ".
 import { bridge } from "../../lib/bridge";
 import { agentName, isActive } from "../../lib/format";
 import type { AgentInfo, AnyTask, TaskDetail } from "../../lib/types";
-import { openTaskInEditor } from "../code/reveal";
+import { openTaskInEditor } from "../code/later";
 import { app, openFolder, refreshDetail, select } from "../state";
 import { terminalAction } from "../terminal-open";
 import { openCommit } from "./commit";

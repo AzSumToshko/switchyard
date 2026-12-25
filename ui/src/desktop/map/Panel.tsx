@@ -9,8 +9,7 @@ import { agentName, baseName, formatAgo, formatClock, formatDuration, formatToke
 import { pressKey } from "../../lib/keys";
 import { useStore } from "../../lib/store";
 import type { LiveAgent, TaskDetail } from "../../lib/types";
-import { openFolderInEditor, openTaskInEditor } from "../code/reveal";
-import { openFile } from "../code/workbench";
+import { openFile, openFolderInEditor, openTaskInEditor } from "../code/later";
 import { SessionReportRows, sessionReports } from "../tasks/session-reports";
 import { canStopOutside, mapPost, nodeActions, stoppableWait, waitActions, type MapAction } from "./actions";
 import { SinceClock } from "./cards";
@@ -129,7 +128,7 @@ function PanelFrame({ node, now }: { node: MapNode; now: number }) {
           {/* Only an agent started elsewhere says which model it runs on; a task's is in its own page. */}
           <Fact label="Model">{agent?.model ? <span className="mono">{agent.model}</span> : null}</Fact>
           <Fact label="Branch">{(agent?.branch && agent.branch !== "HEAD") || task?.worktree?.branch ? <span className="mono">{branch}</span> : null}</Fact>
-          <Fact label="Folder">{(agent?.cwd || task?.cwd) && folder ? <span className="link mono" title="Open in Explorer" onClick={() => void bridge.invoke("open_folder", { path: folder }).catch(() => {})}>{folder}</span> : null}</Fact>
+          <Fact label="Folder">{(agent?.cwd || task?.cwd) && folder ? <span className="link mono" role="button" tabIndex={0} title="Open in Explorer" onClick={() => void bridge.invoke("open_folder", { path: folder }).catch(() => {})} onKeyDown={pressKey(() => void bridge.invoke("open_folder", { path: folder }).catch(() => {}))}>{folder}</span> : null}</Fact>
         </div>
         <WaitsPanel node={node} now={now} />
         {asked ? <><h3>{node.plan && !node.step ? "Goal" : "Asked"}</h3><div className="map-asked selectable">{asked}</div></> : null}

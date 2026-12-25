@@ -6,6 +6,7 @@ import { Icon } from "../../components/icons";
 import { attempt, confirmAction, dialogOpen, openDialog, toast } from "../../components/overlay";
 import { bridge } from "../../lib/bridge";
 import { agentName, baseName, cap } from "../../lib/format";
+import { pressKey } from "../../lib/keys";
 import { saved } from "../../lib/storage";
 import type { Plan, TaskRow } from "../../lib/types";
 import { setView } from "../navigate";
@@ -206,7 +207,7 @@ function PlanDialog({ close }: { close: () => void }) {
               ) : null}
               {open
                 ? <textarea rows={6} value={step.prompt} aria-label={`Instructions for step ${index + 1}`} onChange={(event) => change(index, { prompt: event.target.value })} />
-                : <div className="plan-preview" onClick={() => change(index, { open: true })}>{step.prompt}</div>}
+                : <div className="plan-preview" role="button" tabIndex={0} title="Edit the instructions" onClick={() => change(index, { open: true })} onKeyDown={pressKey(() => change(index, { open: true }))}>{step.prompt}</div>}
             </div>
           );
         })}

@@ -6,6 +6,7 @@ import { Icon } from "../../components/icons";
 import { attempt, confirmAction, openDialog } from "../../components/overlay";
 import { bridge } from "../../lib/bridge";
 import { agentName, baseName, cap, formatAgo, formatClock, formatSpan } from "../../lib/format";
+import { pressKey } from "../../lib/keys";
 import { saved } from "../../lib/storage";
 import { createStore, useNow, useStore } from "../../lib/store";
 import type { Schedule } from "../../../../src/schedules";
@@ -90,7 +91,7 @@ function ScheduleRow({ schedule, schedules }: { schedule: Schedule; schedules: S
         <p className="num">
           {schedule.enabled ? `Next run ${formatClock(schedule.nextRunAt)} (in ${formatSpan(schedule.nextRunAt - now)})` : "Paused"}
           {schedule.lastNote ? ` · ${schedule.lastNote}`
-            : schedule.lastRunAt ? <>{" · last ran "}{lastTask ? <span className="link" onClick={() => navigate(`task:${lastTask.id}`)}>{formatAgo(schedule.lastRunAt, now)}</span> : formatAgo(schedule.lastRunAt, now)}</>
+            : schedule.lastRunAt ? <>{" · last ran "}{lastTask ? <span className="link" role="button" tabIndex={0} onClick={() => navigate(`task:${lastTask.id}`)} onKeyDown={pressKey(() => navigate(`task:${lastTask.id}`))}>{formatAgo(schedule.lastRunAt, now)}</span> : formatAgo(schedule.lastRunAt, now)}</>
             : null}
         </p>
       </div>

@@ -54,6 +54,9 @@ struct AppState {
     main_unsaved: Mutex<bool>,
     /// When the page was asked about closing and has not answered yet.
     main_close_asked: Mutex<Option<Instant>>,
+    /// Waits for the page's answer when the app is about to quit or restart with unsaved changes
+    /// (see `page_lets_go`), and when it asked.
+    leave_answer: Mutex<Option<(std::sync::mpsc::Sender<bool>, Instant)>>,
 }
 
 /// How long the page has to answer before a second close of the window closes it anyway, so a
@@ -405,8 +408,76 @@ async fn update_install(app: AppHandle) -> Result<(), String> {
             return Err(reason.into());
         }
     }
+    // The installer ends the app (on Windows it does not wait for a restart), so the page is asked first.
+    if !page_lets_go(&app, "update").await {
+        return Err("Not updated, so the unsaved changes can be saved first.".into());
+    }
     update.download_and_install(|_, _| {}, || {}).await.map_err(|e| format!("The update could not be installed: {e}"))?;
     app.restart();
+}
+
+/// How long the app waits for the page to answer whether it may quit or restart. The question may
+/// sit unanswered while the person is away; after this the app stays, and nothing is lost.
+const LEAVE_ANSWER: Duration = Duration::from_secs(30 * 60);
+
+/// Asks the main window's page whether the app may quit or restart (`how` is "quit" or "update",
+/// which the page names in its question), when it holds unsaved changes, and waits for the
+/// answer. The page keeps the unsaved text before it asks, as when its window is closed. Without
+/// the window, or without unsaved changes, the answer is yes at once. A page that has not answered
+/// in MAIN_CLOSE_ANSWER is taken as stuck, and the next ask goes through, as a second close of the
+/// window does.
+async fn page_lets_go(app: &AppHandle, how: &'static str) -> bool {
+    let state = app.state::<AppState>();
+    let unsaved = app.get_webview_window("main").is_some() && *state.main_unsaved.lock().unwrap_or_else(PoisonError::into_inner);
+    if !unsaved {
+        return true;
+    }
+    let (tell, answer) = std::sync::mpsc::channel();
+    {
+        let mut waiting = state.leave_answer.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((earlier, at)) = waiting.take() {
+            let stuck = at.elapsed() > MAIN_CLOSE_ANSWER;
+            // Only the newest question is waited for; one asked before it gets the same answer as a stuck page's.
+            let _ = earlier.send(stuck);
+            if stuck {
+                return true;
+            }
+        }
+        *waiting = Some((tell, Instant::now()));
+    }
+    show_main(app, None);
+    let _ = app.emit_to("main", "main-close-asked", how);
+    tauri::async_runtime::spawn_blocking(move || answer.recv_timeout(LEAVE_ANSWER).unwrap_or(false)).await.unwrap_or(false)
+}
+
+/// Gives the page's answer to a waiting `page_lets_go`. Returns whether one was waiting.
+fn answer_leave(app: &AppHandle, go: bool) -> bool {
+    let waiting = app.state::<AppState>().leave_answer.lock().unwrap_or_else(PoisonError::into_inner).take();
+    waiting.map(|(tell, _)| tell.send(go)).is_some()
+}
+
+/// Asks a yes-or-no question in a window of Windows' own, which works with no window of the app open.
+async fn confirm(app: &AppHandle, title: &str, text: &str, yes: &str) -> bool {
+    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
+    let dialog = app.dialog().message(text).title(title).buttons(MessageDialogButtons::OkCancelCustom(yes.into(), "Cancel".into()));
+    // The dialog waits for an answer, so it waits on a thread of its own.
+    tauri::async_runtime::spawn_blocking(move || dialog.blocking_show()).await.unwrap_or(false)
+}
+
+/// The tray's Quit. It goes the way closing the main window does: unsaved changes are asked about
+/// first, and programs still at work in a terminal are ended only after a yes. An idle shell is
+/// not asked about (see terminal::any_running).
+fn quit_app(app: &AppHandle) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        if !page_lets_go(&app, "quit").await {
+            return;
+        }
+        if terminal::any_running(&app) && !confirm(&app, "Quit Switchyard", "Programs are still running in a terminal. Quit and end them?", "Quit").await {
+            return;
+        }
+        app.exit(0);
+    });
 }
 
 /// Keeps Switchyard current: a little after start and every few hours it looks for a newer signed
@@ -421,6 +492,8 @@ fn keep_updated(app: AppHandle) {
         let mut asked = String::new();
         let mut agreed = String::new();
         let mut told_waiting = String::new();
+        // The version the page was asked about because of unsaved changes, and said not yet.
+        let mut held_by_page = String::new();
         loop {
             let mut wait = Duration::from_secs(4 * 3600);
             let found = match app.updater() {
@@ -451,6 +524,12 @@ fn keep_updated(app: AppHandle) {
                             told_waiting = update.version.clone();
                             notify(&app, "Switchyard update waits", &format!("Version {} is installed once no task is running and nothing runs in a terminal.", update.version));
                         }
+                        wait = Duration::from_secs(300);
+                    } else if held_by_page == update.version && *app.state::<AppState>().main_unsaved.lock().unwrap_or_else(PoisonError::into_inner) {
+                        // Asked once already: the update waits until the changes are saved or the window is closed.
+                        wait = Duration::from_secs(300);
+                    } else if !page_lets_go(&app, "update").await {
+                        held_by_page = update.version.clone();
                         wait = Duration::from_secs(300);
                     } else {
                         notify(&app, "Updating Switchyard", &format!("Installing version {}. It is back in the tray in a moment.", update.version));
@@ -741,12 +820,22 @@ async fn main_unsaved(app: AppHandle, window: tauri::WebviewWindow, unsaved: boo
     *state.main_unsaved.lock().unwrap() = unsaved;
     // Said again after an ask (the person chose to stay): the next close asks again.
     *state.main_close_asked.lock().unwrap() = None;
+    // Still unsaved after a question about quitting or updating: the person chose to stay. (Saving
+    // everything says false first, and then closes through `main_window_close`.)
+    if unsaved {
+        answer_leave(&app, false);
+    }
 }
 
 /// Closes the main window once the page has asked the person and they chose to close.
 #[tauri::command]
 async fn main_window_close(app: AppHandle, window: tauri::WebviewWindow) {
     if window.label() != "main" {
+        return;
+    }
+    // The question was about quitting or updating: the app goes on with that, and the window stays
+    // until then (a terminal may still ask, and the answer may be to stay).
+    if answer_leave(&app, true) {
         return;
     }
     let state = app.state::<AppState>();
@@ -777,6 +866,8 @@ fn on_main_window_event(window: &tauri::Window, event: &WindowEvent) {
         WindowEvent::Destroyed => {
             *state.main_unsaved.lock().unwrap() = false;
             *state.main_close_asked.lock().unwrap() = None;
+            // A page that is gone kept its unsaved text before it asked: quitting or updating loses nothing now.
+            answer_leave(window.app_handle(), true);
         }
         _ => {}
     }
@@ -807,7 +898,8 @@ fn show_main_now(app: &AppHandle, view: Option<&str>) {
         let _ = window.show();
         let _ = window.set_focus();
         if let Some(view) = view {
-            let _ = window.emit("navigate", view);
+            // To this window alone: an event emitted without a target reaches every window that listens.
+            let _ = window.emit_to("main", "navigate", view);
         }
         return;
     }
@@ -886,7 +978,7 @@ fn toggle_popup(app: &AppHandle, click: PhysicalPosition<f64>) {
     *state.popup_shown_at.lock().unwrap_or_else(PoisonError::into_inner) = Some(Instant::now());
     let _ = popup.show();
     let _ = popup.set_focus();
-    let _ = popup.emit("popup-shown", ());
+    let _ = popup.emit_to("popup", "popup-shown", ());
 }
 
 // ---- tray ----
@@ -932,7 +1024,7 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
             }
             // The menu has already flipped the tick; the setting follows it.
             "gauge" => set_gauge(app, !gauge_enabled()),
-            "quit" => app.exit(0),
+            "quit" => quit_app(app),
             _ => {}
         })
         .on_tray_icon_event(|tray, event| {

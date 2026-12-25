@@ -201,11 +201,13 @@ function NewTaskDialog({ close, prefill }: { close: () => void; prefill?: { prom
           <div className="templates">
             <span className="label">Start from</span>
             {BUILT_IN_TEMPLATES.map((template) => <button key={template.name} className="template" onClick={() => useTemplate(template)}>{template.name}</button>)}
+            {/* Two buttons side by side, the second drawn inside the first's pill: a button cannot hold another, and the
+                cross has to be reachable by Tab on its own. */}
             {templates.map((template) => (
-              <button key={template.prompt} className="template" title={template.prompt} onClick={() => useTemplate(template)}>
-                {template.name}
-                <span className="remove" role="button" aria-label={`Delete template ${template.name}`} title="Delete this template" onClick={(event) => { event.stopPropagation(); saved.set("templates", userTemplates().filter((t) => t.prompt !== template.prompt)); setTemplates(userTemplates()); }}><Icon name="x" size={12} /></span>
-              </button>
+              <span key={template.prompt} className="template-own">
+                <button className="template" title={template.prompt} onClick={() => useTemplate(template)}>{template.name}</button>
+                <button className="template-remove" aria-label={`Delete template ${template.name}`} title="Delete this template" onClick={() => { saved.set("templates", userTemplates().filter((t) => t.prompt !== template.prompt)); setTemplates(userTemplates()); }}><Icon name="x" size={12} /></button>
+              </span>
             ))}
           </div>
         </div>

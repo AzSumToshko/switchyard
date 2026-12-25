@@ -1,10 +1,11 @@
 // The files that are open, each with its own editor that lives for as long as the file stays
 // open (so its undo history, folds and cursor survive a change of tab), and the reading, saving
 // and reloading of them.
-import { EditorState, type Text } from "@codemirror/state";
+import { EditorState, Text } from "@codemirror/state";
 import { indentUnit } from "@codemirror/language";
 import { EditorView, type ViewUpdate } from "@codemirror/view";
-import { ide, pathKey, pathToUri, type FileContent, type FileText } from "./api";
+import { ide, pathKey, pathToUri, type FileContent, type FileText, type UnsavedCopy } from "./api";
+import { overBytes } from "./bytes";
 import { darkSlot, editorExtensions, indentFor, indentSlot, languageData, languageSlot, readOnlySlot, serverSlot, tasteEffects, wrapSlot } from "./editing";
 import { blameAgain, blameHost, blameOpener, inlineBlame, inlineBlameSlot } from "./blame";
 import { guideSlot, indentGuides } from "./guides";
@@ -19,6 +20,7 @@ import { stickyScroll, stickySlot } from "./sticky";
 import { attempt } from "../../components/overlay";
 import { visited } from "../../lib/places";
 import { isDark } from "../../lib/themed";
+import { editorLoaded } from "./later";
 import { code, inUntrusted, rootFor, setMark, type CodeSettings } from "./state";
 import { loadLanguage } from "./treesitter";
 
@@ -41,6 +43,8 @@ export interface Buffer {
   readOnly?: boolean;
   /** Why it is read-only, for the notice above the editor. */
   note?: string;
+  /** Made from unsaved text kept for a file that is no longer on disk (holdGone). */
+  gone?: boolean;
 }
 
 const buffers = new Map<string, Buffer>();
@@ -85,8 +89,9 @@ function keepNow(buffer: Buffer): Promise<unknown> {
   const dirty = buffer.saved ? !buffer.view.state.doc.eq(buffer.saved) : true;
   if (!dirty) return forgetUnsaved(buffer.path);
   const text = buffer.view.state.doc.toString();
-  // A text too large to save is too large to keep; the tab still says it is not saved.
-  if (text.length > MAX_SAVE_BYTES) return Promise.resolve();
+  // A text too large to save is too large to keep; the tab still says it is not saved. The daemon
+  // counts bytes, and a character beyond plain ASCII is more than one.
+  if (overBytes(text, MAX_SAVE_BYTES)) return Promise.resolve();
   const sent = ide.unsavedPut({ path: buffer.path, text, version: buffer.version, eol: buffer.eol, bom: buffer.bom, encoding: buffer.encoding }).then(() => kept.add(key), () => {});
   keeping.set(key, sent);
   void sent.finally(() => { if (keeping.get(key) === sent) keeping.delete(key); });
@@ -132,14 +137,18 @@ export async function restoreUnsaved(open: (path: string) => Promise<unknown>): 
     kept.add(key);
     let buffer: Buffer;
     try {
+      buffer = await ensureBuffer(copy.path).catch((err: unknown) => {
+        // The file is gone: its text is put in a new tab of the same name, which saving writes again.
+        if (!isGone(err)) throw err;
+        return holdGone(copy);
+      });
       await open(copy.path);
-      buffer = await ensureBuffer(copy.path);
     } catch {
-      // The file is gone: its text is put in a new tab of the same name, which saving writes again.
       lost.push(copy.path);
       continue;
     }
     if (!buffer.view || buffer.readOnly) { lost.push(copy.path); continue; }
+    if (buffer.gone) { restored++; continue; }
     const now = buffer.view.state.doc;
     if (now.toString() === copy.text) { if (buffer.saved && now.eq(buffer.saved)) void forgetUnsaved(copy.path); continue; }
     // Typed into since the window opened: that is newer than the copy.
@@ -154,6 +163,28 @@ export async function restoreUnsaved(open: (path: string) => Promise<unknown>): 
     }
   }
   return { restored, changed, lost };
+}
+
+/** The daemon's answer for a file that is not on disk (Files.read in src/ide/files.ts). */
+const isGone = (err: unknown): boolean => /no longer there/i.test(String((err as Error)?.message ?? err));
+
+const eolOf = (eol: string): FileText["eol"] => (eol === "crlf" || eol === "mixed" ? eol : "lf");
+const encodingOf = (encoding: string): FileText["encoding"] => (encoding === "utf-16le" || encoding === "utf-16be" ? encoding : "utf-8");
+
+/**
+ * A tab for a file that was deleted while it had unsaved changes, holding the text kept for it.
+ * Its saved text is empty, so every way of asking what is unsaved counts it; the tab says the
+ * file is no longer on disk, and saving writes it again where it was.
+ */
+function holdGone(copy: UnsavedCopy): Buffer {
+  const key = pathKey(copy.path);
+  const buffer: Buffer = { path: copy.path, kind: "text", view: null, size: 0, saved: Text.empty, version: "", eol: eolOf(copy.eol), bom: copy.bom, encoding: encodingOf(copy.encoding), gone: true };
+  buffer.language = languageForPath(copy.path, copy.text.slice(0, 200).split("\n")[0] ?? "");
+  buffer.view = makeView(buffer, copy.text);
+  buffers.set(key, buffer);
+  setMark(copy.path, { dirty: true, conflict: false, missing: true });
+  void attachLanguage(buffer);
+  return buffer;
 }
 
 /** Which files have unsaved changes: the app asks before its window closes while there are some. */
@@ -357,7 +388,7 @@ export async function saveBuffer(path: string, options: { force?: boolean; quiet
   }
   const doc = view.state.doc;
   // A file larger than the daemon saves is said so plainly, before the text is sent.
-  if (doc.length > MAX_SAVE_BYTES / 4 && new Blob([doc.toString()]).size > MAX_SAVE_BYTES) {
+  if (doc.length > MAX_SAVE_BYTES / 3 && overBytes(doc.toString(), MAX_SAVE_BYTES)) {
     if (options.quiet) return false;
     throw new Error(TOO_LARGE_TO_SAVE);
   }
@@ -365,6 +396,7 @@ export async function saveBuffer(path: string, options: { force?: boolean; quiet
     const written = await ide.write({ path: buffer.path, text: doc.toString(), ...(options.force ? { force: true } : { expect: buffer.version }), eol: buffer.eol, bom: buffer.bom, encoding: buffer.encoding });
     buffer.version = written.version;
     buffer.saved = doc;
+    buffer.gone = false;
     setMark(buffer.path, { dirty: !view.state.doc.eq(doc), conflict: false, missing: false });
     if (view.state.doc.eq(doc)) void forgetUnsaved(buffer.path);
     return true;
@@ -443,6 +475,9 @@ export function applyEditorSettings(): void {
     buffer.view?.dispatch({ effects: [indentSlot.reconfigure(indentFor(buffer.view.state.doc, buffer.language?.config, settings.tabSize)), wrapSlot.reconfigure(settings.wrap ? EditorView.lineWrapping : []), darkSlot.reconfigure(EditorView.darkTheme.of(dark)), inlineBlameSlot.reconfigure(inlineBlame(settings.inlineBlame)), inlayHintSlot.reconfigure(inlayHints(settings.inlayHints)), ...surfaceEffects(settings)] });
   }
 }
+// The rest of the window puts its settings on open files through later.ts, which has nothing to
+// put them on until this module is loaded.
+editorLoaded({ applyEditorSettings });
 
 /** Makes a file's editor read-only or not (used for the right-hand side of a diff). */
 export const readOnly = (on: boolean) => readOnlySlot.reconfigure(on ? [EditorState.readOnly.of(true), EditorView.editable.of(false)] : []);

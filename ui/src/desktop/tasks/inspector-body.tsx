@@ -12,7 +12,7 @@ import { agentName, cap, formatTokens, isActive, RELAYED, statusMeta, taskElapse
 import { pressKey } from "../../lib/keys";
 import { createStore, useStore } from "../../lib/store";
 import type { AnyTask, LogEntry, TaskDetail } from "../../lib/types";
-import { openTaskInEditor } from "../code/reveal";
+import { openTaskInEditor } from "../code/later";
 import { openFolder, select, useApp } from "../state";
 import { effortName, settingName } from "./actions";
 
@@ -87,7 +87,7 @@ export function Details({ task }: { task: AnyTask }) {
       <dl className="props">
         {row("Agent", <AgentLabel id={task.agent} />)}
         {row("Managed by", <AgentLabel id={task.manager} />)}
-        {row("Reviews", reviewed ? <span className="link" onClick={() => select(reviewed.id)}>{reviewed.title}</span> : null)}
+        {row("Reviews", reviewed ? <span className="link" role="button" tabIndex={0} onClick={() => select(reviewed.id)} onKeyDown={pressKey(() => select(reviewed.id))}>{reviewed.title}</span> : null)}
         {row("Model", model ? <span className="mono">{model}</span> : <span className="faint">Not reported yet</span>)}
         {row("Effort", effortName(task))}
         {row("Mode", settingName(task, "mode"))}

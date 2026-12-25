@@ -27,6 +27,9 @@ const q = (params: Record<string, string | number | undefined>) => {
   return parts.length ? `?${parts.join("&")}` : "";
 };
 
+/** A delete that did not happen because the Recycle Bin cannot take the file; the message says why. */
+export class NotRecycled extends Error {}
+
 export const ide = {
   workspace: () => bridge.get<WorkspaceView>("/ide/workspace"),
   setRoots: (roots: string[]) => bridge.post<WorkspaceView>("/ide/workspace", { roots }),
@@ -46,7 +49,15 @@ export const ide = {
   create: (parent: string, name: string, kind: "file" | "dir") => bridge.post<{ path: string }>("/ide/fs/create", { parent, name, kind }),
   rename: (path: string, target: { name: string } | { to: string }) => bridge.post<{ path: string }>("/ide/fs/rename", { path, ...target }),
   copy: (path: string, to?: string) => bridge.post<{ path: string }>("/ide/fs/copy", { path, to }),
-  remove: (path: string) => bridge.post<{ removed: string }>("/ide/fs/delete", { path }),
+  /**
+   * Moves a file or folder to the Recycle Bin; with `permanent`, deletes it for good. Throws
+   * NotRecycled, having deleted nothing, when it cannot go to the bin (Files.remove in src/ide/files.ts).
+   */
+  remove: async (path: string, permanent = false) => {
+    const done = await bridge.post<{ removed: string; recycled: boolean } | { kept: string; reason: string }>("/ide/fs/delete", { path, ...(permanent ? { permanent: true } : {}) });
+    if ("kept" in done) throw new NotRecycled(done.reason);
+    return done;
+  },
   /** Unsaved text kept outside the page, so closing the window does not lose it (src/ide/unsaved.ts). Never written to the file. */
   unsaved: () => bridge.get<UnsavedCopy[]>("/ide/unsaved"),
   unsavedPut: (body: { path: string; text: string; version: string; eol: string; bom: boolean; encoding: string }) => bridge.post<{ kept: true }>("/ide/unsaved/put", body),

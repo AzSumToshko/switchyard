@@ -7,7 +7,7 @@ import { attempt, confirmAction, copyText, openMenu, toast, type MenuEntry } fro
 import { saved } from "../../lib/storage";
 import { createStore, useStore } from "../../lib/store";
 import { newTerminal } from "./terminal";
-import { fileName, ide, joinPath, parentOf, pathKey, relativeTo, type Entry, type GitStatus, type Root } from "./api";
+import { fileName, ide, joinPath, NotRecycled, parentOf, pathKey, relativeTo, type Entry, type GitStatus, type Root } from "./api";
 import { renameBuffer } from "./buffers";
 import { ui } from "./commands";
 import { FileIcon } from "./FileIcon";
@@ -174,11 +174,21 @@ function isFolder(path: string): boolean {
 }
 
 function remove(row: Row): void {
-  confirmAction(`Delete ${row.name}?`, row.kind === "dir" ? "The folder and everything in it will be deleted from the disk." : "The file will be deleted from the disk.", "Delete", async () => {
-    if (!(await attempt(() => ide.remove(row.path)))) return;
+  const removed = () => {
     const open = findFileTab(row.path);
     if (open) { renameBuffer(row.path); void closeTab(open.pane.id, open.tab.id); }
     void load(parentOf(row.path));
+  };
+  confirmAction(`Delete ${row.name}?`, row.kind === "dir" ? "The folder and everything in it will be moved to the Recycle Bin." : "The file will be moved to the Recycle Bin.", "Delete", async () => {
+    try {
+      await ide.remove(row.path);
+    } catch (err) {
+      // Nothing was deleted: the bin cannot take it here. Deleting it for good is the person's choice, asked for plainly.
+      if (err instanceof NotRecycled) confirmAction(`Delete ${row.name} for good?`, `${err.message} Deleting it cannot be undone.`, "Delete for good", async () => { if (await attempt(() => ide.remove(row.path, true))) removed(); });
+      else toast(String((err as Error)?.message ?? err), "error");
+      return;
+    }
+    removed();
   });
 }
 

@@ -1,8 +1,10 @@
 // A newer version of Switchyard itself.
 //
 // Opening the window is when a newer version is offered: a dialog with what changed and a button
-// that installs it. "Later" holds for a day; the automatic install still happens once the window
-// is closed and nothing is running.
+// that installs it. "Later" holds for a day. The app also asks once per version on its own, from
+// the tray (keep_updated in app/src/main.rs). Nothing installs unasked unless "Install updates
+// automatically" is on in Settings, and then only once this window is closed, no task is running
+// and nothing runs in a terminal.
 import { useState } from "react";
 import { dialogOpen, openDialog } from "../components/overlay";
 import { bridge } from "../lib/bridge";

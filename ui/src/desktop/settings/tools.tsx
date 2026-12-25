@@ -6,7 +6,7 @@
 import { useEffect, useState } from "react";
 import { attempt, dialogOpen, openDialog, toast } from "../../components/overlay";
 import { bridge } from "../../lib/bridge";
-import { panelShows } from "../code/agent";
+import { panelShows } from "../code/later";
 import type { PLAYWRIGHT_MAP, SetupResult, TargetStatus } from "../../../../src/toolbox/install";
 import type { Toolbox } from "../../../../src/toolbox/service";
 import { Section } from "./fields";

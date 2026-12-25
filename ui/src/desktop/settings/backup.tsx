@@ -11,7 +11,7 @@ import { cleanPrefs, prefs, setPrefs } from "../../lib/prefs";
 import { sameValue, showValue } from "../../lib/settings";
 import type { SettingsEntry, SettingValue, SettingView } from "../../lib/types";
 import { code, updateSettings, type CodeSettings } from "../code/state";
-import { applyEditorSettings } from "../code/buffers";
+import { applyEditorSettings } from "../code/later";
 import { settingIn, useSettings } from "./draft";
 import { Section } from "./fields";
 import { openSettings } from "./place";

@@ -2,6 +2,7 @@
 // describes a terminal, hearing its events, the colours and fonts xterm.js is given, and the
 // keys for copying and pasting. The programs themselves run in the app (app/src/terminal.rs).
 import type { ITheme, Terminal } from "@xterm/xterm";
+import { listenHere } from "./bridge";
 import { isDark } from "./themed";
 
 /** A terminal as the app describes it (Info in app/src/terminal.rs). */
@@ -10,21 +11,14 @@ export interface Info { id: number; title: string; cwd: string; command: string;
 export interface Snapshot { data: string; seq: number; alive: boolean; exitCode: number | null }
 export interface Piece { seq: number; data: string }
 
-interface TauriEvents {
-  event: { listen<T = unknown>(event: string, handler: (event: { payload: T }) => void): Promise<() => void> };
-}
-const TAURI = (globalThis as { __TAURI__?: TauriEvents }).__TAURI__;
-
 /**
- * Hears one of the app's events. Resolves, with what stops listening, once the app has taken the
- * listener in: a window must know that listening has begun before it reads the list of
- * terminals, so nothing that happens in between is missed. In a browser there is no app: nothing
- * is ever heard.
+ * Hears one of the app's events sent to this window. Resolves, with what stops listening, once the
+ * app has taken the listener in: a window must know that listening has begun before it reads the
+ * list of terminals, so nothing that happens in between is missed. Only this window's: the shells
+ * docked in the main window and the tabs of the terminal window are sent to their own window, and
+ * a listener for every window would show each in the other (lib/bridge.ts, listenHere).
  */
-export function listenReady<T>(event: string, handler: (payload: T) => void): Promise<() => void> {
-  if (!TAURI) return Promise.resolve(() => {});
-  return TAURI.event.listen<T>(event, (e) => handler(e.payload));
-}
+export const listenReady = listenHere;
 
 // The colours used while no theme has been put on the page.
 const PALETTE: Record<"dark" | "light", ITheme> = {

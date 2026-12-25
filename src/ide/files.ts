@@ -1,7 +1,9 @@
 // Reading, writing and arranging the files of the open folders.
-import { copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmdirSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { chmodSync, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmdirSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, extname, join } from "node:path";
 import type { GitRunner } from "./gitrun";
+import type { Recycle } from "./recycle";
 import { IdeError, within, type Workspace } from "./workspace";
 
 /** Larger text files are not opened for editing: the editor holds a file whole, and so does every save. */
@@ -169,14 +171,79 @@ const OUTSIDE_NOTE = "Read-only. This file is outside the open folders; a langua
 /** What a save of a file larger than the editor opens is told. */
 export const TOO_LARGE_TO_SAVE = "This file is too large to save from the editor: it saves files of up to 4 MB.";
 
+/** ReplaceFileW from kernel32, loaded the first time a file is saved over; null where there is none. */
+let replaceFileW: ((replaced: Buffer, replacement: Buffer) => boolean) | null | undefined;
+function windowsReplace(): typeof replaceFileW {
+  if (replaceFileW !== undefined) return replaceFileW;
+  replaceFileW = null;
+  if (process.platform !== "win32") return null;
+  try {
+    // Loaded lazily: bun:ffi is only needed, and only present, where this runs.
+    const { dlopen, FFIType } = require("bun:ffi") as typeof import("bun:ffi");
+    const lib = dlopen("kernel32.dll", { ReplaceFileW: { args: [FFIType.ptr, FFIType.ptr, FFIType.ptr, FFIType.u32, FFIType.ptr, FFIType.ptr], returns: FFIType.i32 } });
+    // REPLACEFILE_IGNORE_MERGE_ERRORS: a file system that cannot carry over every attribute still gets the new text.
+    replaceFileW = (replaced, replacement) => lib.symbols.ReplaceFileW(replaced, replacement, null, 0x2, null, null) !== 0;
+  } catch {
+    replaceFileW = null;
+  }
+  return replaceFileW;
+}
+
+const wide = (path: string) => Buffer.from(`${path}\0`, "utf16le");
+
+/**
+ * Writes a whole file so that it is either all old or all new: the bytes go to a file beside it
+ * first, which then takes its place. Written in place, a crash, a full disk or a program reading
+ * at the wrong moment would find half a file, and the person's file would be cut short for good.
+ *
+ * On Windows the old file is swapped out by ReplaceFileW, which keeps what belongs to the file
+ * rather than to its text: hidden and other attributes, its permissions, when it was made, and
+ * the note of where it was downloaded from. A plain rename would drop all of those. Where the
+ * swap is not possible (a read-only file, one a program holds open without letting it be
+ * replaced, a file with other names, a drive that cannot) the file is written in place as before,
+ * so a save never fails only for being careful; a read-only file is then refused by Windows.
+ */
+export function writeWhole(path: string, bytes: Uint8Array): void {
+  const before = lstatSync(path, { throwIfNoEntry: false });
+  // A file with more than one name (a hard link) would lose the link to the new file.
+  if (before && (!before.isFile() || before.nlink > 1)) return writeFileSync(path, bytes);
+  const temporary = join(dirname(path), `.${basename(path)}.${randomBytes(4).toString("hex")}.switchyard-save`);
+  try {
+    writeFileSync(temporary, bytes, { flag: "wx" });
+  } catch {
+    // A folder that takes no new files (the person may write the file, not beside it): as before.
+    return writeFileSync(path, bytes);
+  }
+  try {
+    if (!before) return renameSync(temporary, path);
+    const replace = windowsReplace();
+    if (replace) {
+      if (replace(wide(path), wide(temporary))) return;
+    } else {
+      renameSync(temporary, path);
+      chmodSync(path, before.mode & 0o7777);
+      return;
+    }
+  } catch {
+    // Taken up below: the file is written in place.
+  } finally {
+    rmSync(temporary, { force: true });
+  }
+  writeFileSync(path, bytes);
+}
+
 export const versionOf = (path: string): string => {
   const stat = statSync(path);
   return `${Math.round(stat.mtimeMs)}:${stat.size}`;
 };
 
 export class Files {
-  /** `git` says which files are ignored; without it, and in a folder that is not trusted (src/ide/gitrun.ts), none is marked. */
-  constructor(private readonly workspace: Workspace, private readonly git?: GitRunner) {}
+  /**
+   * `git` says which files are ignored; without it, and in a folder that is not trusted
+   * (src/ide/gitrun.ts), none is marked. `recycle` is where deleted files go (src/ide/recycle.ts);
+   * without it nothing is deleted except by the person's choice to delete for good.
+   */
+  constructor(private readonly workspace: Workspace, private readonly git?: GitRunner, private readonly recycle?: Recycle) {}
 
   /**
    * Which of `names` in `dir` git ignores. Empty when the folder is not in a repository, when git
@@ -278,7 +345,7 @@ export class Files {
     const bytes = encode(raw, encoding, bom);
     if (bytes.length > MAX_TEXT_BYTES) throw new IdeError(TOO_LARGE_TO_SAVE, 413);
     if (!exists && !existsSync(dirname(path))) mkdirSync(dirname(path), { recursive: true });
-    writeFileSync(path, bytes);
+    writeWhole(path, bytes);
     return { path, version: versionOf(path) };
   }
 
@@ -334,18 +401,32 @@ export class Files {
     return { path: target };
   }
 
-  remove(body: { path?: unknown }): { removed: string } {
+  /**
+   * Deletes a file or folder by moving it to the Recycle Bin. Where it cannot go there without
+   * Windows deleting it for good (a drive without a bin, one too large for it) nothing is deleted:
+   * the answer says why (`kept`), and the page asks whether to delete it for good, which it then
+   * asks for with `permanent`.
+   */
+  async remove(body: { path?: unknown; permanent?: unknown }): Promise<{ removed: string; recycled: boolean } | { kept: string; reason: string }> {
     const { path, root, link } = this.workspace.entry(body.path);
     if (path === root) throw new IdeError("An open folder cannot be deleted from here. Close it instead.");
     if (!present(path)) throw new IdeError("That file is no longer there.", 404);
     if (link) {
-      // Only the link goes: removing it recursively would delete the files it points at, for good.
+      // Only the link goes, and nothing is lost with it: removing it recursively, or through the
+      // bin, could take the files it points at.
       try {
         unlinkSync(path);
       } catch {
         rmdirSync(path);
       }
-    } else rmSync(path, { recursive: true, force: true });
-    return { removed: path };
+      return { removed: path, recycled: false };
+    }
+    if (body.permanent !== true) {
+      const reason = this.recycle ? await this.recycle(path) : "There is no Recycle Bin here.";
+      if (reason !== undefined) return { kept: path, reason };
+      return { removed: path, recycled: true };
+    }
+    rmSync(path, { recursive: true, force: true });
+    return { removed: path, recycled: false };
   }
 }

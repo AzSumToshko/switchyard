@@ -3,13 +3,15 @@
 // the way a request from the app does.
 import "./home";
 import { afterAll, describe, expect, test } from "bun:test";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { writeWhole } from "../src/ide/files";
 import { matchPaths } from "../src/ide/fuzzy";
 import { vtslsSettings } from "../src/ide/lsp";
 import { IdeService } from "../src/ide/service";
+import type { Recycle } from "../src/ide/recycle";
 import { NOT_TRUSTED } from "../src/ide/trust";
 import { MAX_USER_FILE_BYTES } from "../src/ide/userfiles";
 import { IdeError } from "../src/ide/workspace";
@@ -31,10 +33,26 @@ function service(...roots: string[]): ReturnType<typeof serviceWith> {
   return serviceWith({}, ...roots);
 }
 
-function serviceWith(options: { gitNetworkTimeoutMs?: number }, ...roots: string[]): { ide: IdeService; home: string; get: (path: string, query?: Record<string, string | number>) => Promise<any>; post: (path: string, body?: unknown) => Promise<any> } {
+/**
+ * A Recycle Bin of the test's own, so no test fills the real one: what is deleted is moved into a
+ * folder of its own, and `refuse` makes it answer as a drive without a bin does.
+ */
+function fakeBin(): { recycle: Recycle; folder: string; taken: string[]; refuse?: string } {
+  const bin = { folder: mkdtempSync(join(tmpdir(), "switchyard-bin-")), taken: [] as string[], refuse: undefined as string | undefined, recycle: (async () => undefined) as Recycle };
+  bin.recycle = async (path) => {
+    if (bin.refuse) return bin.refuse;
+    bin.taken.push(path);
+    renameSync(path, join(bin.folder, `${bin.taken.length}-${path.split(/[\\/]/).pop()}`));
+    return undefined;
+  };
+  return bin;
+}
+
+function serviceWith(options: { gitNetworkTimeoutMs?: number; gitTimeouts?: { hooks?: number; local?: number }; bin?: ReturnType<typeof fakeBin> }, ...roots: string[]): { ide: IdeService; home: string; get: (path: string, query?: Record<string, string | number>) => Promise<any>; post: (path: string, body?: unknown) => Promise<any> } {
   const state = join(mkdtempSync(join(tmpdir(), "switchyard-ide-state-")), "ide.json");
+  const { bin = fakeBin(), ...rest } = options;
   // The built-in search is used: these tests are to pass on a machine without ripgrep too.
-  const ide = new IdeService(() => [], { statePath: state, extensionsDir: join(state, "..", "none"), ripgrep: false, userFilesDir: join(state, "..", "editor"), unsavedDir: join(state, "..", "unsaved"), ...options });
+  const ide = new IdeService(() => [], { statePath: state, extensionsDir: join(state, "..", "none"), ripgrep: false, userFilesDir: join(state, "..", "editor"), unsavedDir: join(state, "..", "unsaved"), recycle: bin.recycle, ...rest });
   services.push(ide);
   const call = (method: "GET" | "POST") => (path: string, extra?: unknown) =>
     ide.handle({ method, path, query: new URLSearchParams(method === "GET" ? Object.entries((extra as Record<string, string | number>) ?? {}).map(([key, value]): [string, string] => [key, String(value)]) : []), body: method === "POST" ? (extra ?? {}) : undefined });
@@ -201,6 +219,84 @@ describe("files", () => {
     expect(await status(post("/fs/rename", { path: link, name: "out2" }))).toBe(403);
     expect(readFileSync(join(other, "theirs.txt"), "utf8")).toBe("theirs");
     expect(present(link)).toBe(true);
+  });
+
+  test("a deleted file or folder goes to the Recycle Bin, and a link goes without it", async () => {
+    const root = project({ "a.txt": "a", "dir/inner.txt": "inner", "packages/lib/index.ts": "x\n" });
+    const bin = fakeBin();
+    const { post } = serviceWith({ bin }, root);
+    expect(await post("/fs/delete", { path: join(root, "a.txt") })).toMatchObject({ recycled: true });
+    expect(await post("/fs/delete", { path: join(root, "dir") })).toMatchObject({ recycled: true });
+    expect(existsSync(join(root, "a.txt")) || existsSync(join(root, "dir"))).toBe(false);
+    expect(bin.taken.map((path) => path.split(/[\\/]/).pop())).toEqual(["a.txt", "dir"]);
+    expect(readFileSync(join(bin.folder, "2-dir", "inner.txt"), "utf8")).toBe("inner");
+    // A junction is only a link: it is removed, and the bin never sees it or what it points at.
+    const link = join(root, "lib-link");
+    symlinkSync(join(root, "packages", "lib"), link, "junction");
+    expect(await post("/fs/delete", { path: link })).toMatchObject({ recycled: false });
+    expect(bin.taken.length).toBe(2);
+    expect(readFileSync(join(root, "packages", "lib", "index.ts"), "utf8")).toBe("x\n");
+  });
+
+  test("where the bin cannot take a file nothing is deleted, until deleting for good is asked for", async () => {
+    const root = project({ "big.bin": "data", "dir/inner.txt": "inner" });
+    const bin = fakeBin();
+    bin.refuse = "This drive has no Recycle Bin.";
+    const { post } = serviceWith({ bin }, root);
+    expect(await post("/fs/delete", { path: join(root, "big.bin") })).toEqual({ kept: join(realpathSync.native(root), "big.bin"), reason: "This drive has no Recycle Bin." });
+    expect(readFileSync(join(root, "big.bin"), "utf8")).toBe("data");
+    // Only the word itself counts: a "true" in quotes is not a choice to delete for good.
+    expect(await post("/fs/delete", { path: join(root, "dir"), permanent: "true" })).toMatchObject({ reason: "This drive has no Recycle Bin." });
+    expect(existsSync(join(root, "dir", "inner.txt"))).toBe(true);
+    expect(await post("/fs/delete", { path: join(root, "big.bin"), permanent: true })).toMatchObject({ recycled: false });
+    expect(existsSync(join(root, "big.bin"))).toBe(false);
+    expect(bin.taken).toEqual([]);
+  });
+
+  test("a save replaces the file whole: no copy is left beside it, and it stays hidden and keeps when it was made", async () => {
+    const root = project({});
+    const path = join(root, "win.txt");
+    writeFileSync(path, "\uFEFFone\r\ntwo\r\n");
+    const made = statSync(path).birthtimeMs;
+    if (process.platform === "win32") Bun.spawnSync(["attrib", "+h", path]);
+    const { get, post } = service(root);
+    const file = await get("/fs/read", { path });
+    await Bun.sleep(20);
+    const saved = await post("/fs/write", { path: file.path, text: "one\ntwo\nthree\n", expect: file.version });
+    expect(readFileSync(path, "utf8")).toBe("\uFEFFone\r\ntwo\r\nthree\r\n");
+    expect(readdirSync(root)).toEqual(["win.txt"]);
+    expect(saved.version).toBe((await get("/fs/read", { path })).version);
+    if (process.platform === "win32") {
+      expect(statSync(path).birthtimeMs).toBe(made);
+      const listed = Bun.spawnSync(["attrib", path], { stdout: "pipe" }).stdout.toString();
+      expect(listed.slice(0, 12)).toContain("H");
+    }
+  });
+
+  test("a read-only file is not saved over, and nothing is left beside it", async () => {
+    const root = project({ "locked.txt": "as it was" });
+    const path = join(root, "locked.txt");
+    chmodSync(path, 0o444);
+    try {
+      const { get, post } = service(root);
+      const file = await get("/fs/read", { path });
+      expect(await status(post("/fs/write", { path: file.path, text: "changed", expect: file.version }))).not.toBe(200);
+      expect(readFileSync(path, "utf8")).toBe("as it was");
+      expect(readdirSync(root)).toEqual(["locked.txt"]);
+    } finally {
+      chmodSync(path, 0o666);
+    }
+  });
+
+  test("a whole write makes a new file, and a file with a second name is written where both names see it", () => {
+    const root = project({ "first.txt": "one" });
+    writeWhole(join(root, "new.txt"), new TextEncoder().encode("fresh"));
+    expect(readFileSync(join(root, "new.txt"), "utf8")).toBe("fresh");
+    Bun.spawnSync(process.platform === "win32" ? ["cmd", "/d", "/c", "mklink", "/H", join(root, "second.txt"), join(root, "first.txt")] : ["ln", join(root, "first.txt"), join(root, "second.txt")]);
+    if (!existsSync(join(root, "second.txt"))) return;
+    writeWhole(join(root, "first.txt"), new TextEncoder().encode("both"));
+    expect(readFileSync(join(root, "second.txt"), "utf8")).toBe("both");
+    expect(readdirSync(root).sort()).toEqual(["first.txt", "new.txt", "second.txt"]);
   });
 
   test("UTF-16 files and a UTF-8 mark are kept by a save that does not say how to write", async () => {
@@ -597,6 +693,22 @@ describe("git", () => {
     expect(await status(post("/git/stage", { root, paths: ["../elsewhere.txt"] }))).toBe(403);
     expect(await status(post("/git/discard", { root, paths: ["..\\..\\elsewhere.txt"] }))).toBe(403);
   });
+
+  test("a commit whose hook does not finish is stopped and said so, and nothing is committed", async () => {
+    const root = repo();
+    const { post } = (() => { const made = serviceWith({ gitTimeouts: { hooks: 1500 } }, root); void made.post("/trust", { root, trusted: true }); return made; })();
+    // Git runs the repository's own hooks; this one never ends on its own.
+    writeFileSync(join(root, ".git", "hooks", "pre-commit"), "#!/bin/sh\nsleep 20\n");
+    chmodSync(join(root, ".git", "hooks", "pre-commit"), 0o755);
+    writeFileSync(join(root, "a.txt"), "one changed\n");
+    const before = git(root, "rev-parse", "HEAD").trim();
+    const started = Date.now();
+    const refused = await post("/git/commit", { root, message: "waits", all: true }).then(() => null, (err: IdeError) => err);
+    expect(Date.now() - started).toBeLessThan(15_000);
+    expect(refused?.status).toBe(504);
+    expect(refused?.message).toContain("took longer than");
+    expect(git(root, "rev-parse", "HEAD").trim()).toBe(before);
+  }, 30_000);
 
   /** A service whose agent is made up: it records what it was asked and answers with `answer`. No model is called. */
   function withAgent(root: string, answer: (prompt: string, stop: AbortSignal) => string | Promise<string>) {

@@ -480,9 +480,25 @@ fn end_owned(app: &AppHandle, owner: &str) {
     });
 }
 
-/// Whether any tab still has its program running: then the app must not restart for an update.
+/// Whether a tab is at work, from what is known of it: an agent's conversation is while it runs; a
+/// plain shell only while a program it started runs (`processes` counts the shell and everything
+/// it started, when that could be read). A shell waiting at its prompt loses nothing when it is
+/// ended, and must not hold back an update for good.
+fn at_work(ended: bool, agent: bool, processes: Option<u32>) -> bool {
+    !ended && (agent || processes.map_or(true, |count| count > 1))
+}
+
+fn busy(session: &Session) -> bool {
+    #[cfg(windows)]
+    let processes = session.job.as_ref().and_then(job::Job::active_processes);
+    #[cfg(not(windows))]
+    let processes = None;
+    at_work(session.output.lock().unwrap().ended, session.provider.is_some(), processes)
+}
+
+/// Whether any tab has a program at work: then the app must not restart for an update, and quitting asks first.
 pub fn any_running(app: &AppHandle) -> bool {
-    app.try_state::<Terminals>().map(|t| t.sessions.lock().unwrap().values().any(|s| !s.output.lock().unwrap().ended)).unwrap_or(false)
+    app.try_state::<Terminals>().map(|t| t.sessions.lock().unwrap().values().any(busy)).unwrap_or(false)
 }
 
 /// The same for the tabs of one window.
@@ -711,15 +727,31 @@ mod job {
         peak_job_memory_used: usize,
     }
 
+    /// JOBOBJECT_BASIC_ACCOUNTING_INFORMATION.
+    #[repr(C)]
+    #[derive(Default)]
+    struct Accounting {
+        total_user_time: i64,
+        total_kernel_time: i64,
+        this_period_user_time: i64,
+        this_period_kernel_time: i64,
+        page_faults: u32,
+        total_processes: u32,
+        active_processes: u32,
+        terminated_processes: u32,
+    }
+
     #[link(name = "kernel32")]
     extern "system" {
         fn CreateJobObjectW(attributes: *mut c_void, name: *const u16) -> Handle;
         fn SetInformationJobObject(job: Handle, class: i32, info: *mut c_void, length: u32) -> i32;
+        fn QueryInformationJobObject(job: Handle, class: i32, info: *mut c_void, length: u32, returned: *mut u32) -> i32;
         fn AssignProcessToJobObject(job: Handle, process: Handle) -> i32;
         fn TerminateJobObject(job: Handle, exit_code: u32) -> i32;
         fn CloseHandle(handle: Handle) -> i32;
     }
 
+    const BASIC_ACCOUNTING_INFORMATION: i32 = 1;
     const EXTENDED_LIMIT_INFORMATION: i32 = 9;
     const KILL_ON_JOB_CLOSE: u32 = 0x2000;
 
@@ -744,6 +776,13 @@ mod job {
                 }
                 Some(job)
             }
+        }
+
+        /// How many processes of the tree are running now: the first program and all it started.
+        pub fn active_processes(&self) -> Option<u32> {
+            let mut info = Accounting::default();
+            let read = unsafe { QueryInformationJobObject(self.0, BASIC_ACCOUNTING_INFORMATION, &mut info as *mut _ as *mut c_void, std::mem::size_of::<Accounting>() as u32, std::ptr::null_mut()) };
+            (read != 0).then_some(info.active_processes)
         }
 
         pub fn kill(&self) {
@@ -786,6 +825,34 @@ mod tests {
         assert!(resume_args("cursor", "abc-1", true).is_err());
         assert!(resume_args("claude", "a b", false).is_err());
         assert!(resume_args("claude", "x\"; calc", false).is_err());
+    }
+
+    #[test]
+    fn an_idle_shell_is_not_at_work() {
+        // A shell alone at its prompt, and one whose count could not be read (taken as working).
+        assert!(!at_work(false, false, Some(1)));
+        assert!(at_work(false, false, Some(2)));
+        assert!(at_work(false, false, None));
+        // An agent's conversation is work while it runs, whatever runs under it.
+        assert!(at_work(false, true, Some(1)));
+        assert!(!at_work(true, true, Some(3)));
+    }
+
+    /// The count the job gives is what tells an idle shell from a busy one: a shell waiting for
+    /// input is one process, and becomes two while a command it was given runs.
+    #[cfg(windows)]
+    #[test]
+    fn the_job_counts_what_a_shell_started() {
+        use std::os::windows::io::AsRawHandle;
+        let shell = std::env::var_os("ComSpec").unwrap_or_else(|| "cmd.exe".into());
+        let mut child = std::process::Command::new(shell).args(["/d", "/q", "/k"]).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().unwrap();
+        let job = job::Job::around(child.as_raw_handle() as _).expect("a job around the shell");
+        let wait_for = |wanted: &dyn Fn(u32) -> bool| (0..100).any(|_| { std::thread::sleep(Duration::from_millis(50)); job.active_processes().is_some_and(wanted) });
+        assert!(wait_for(&|count| count == 1), "an idle shell is one process");
+        child.stdin.as_mut().unwrap().write_all(b"ping -n 4 127.0.0.1\r\n").unwrap();
+        assert!(wait_for(&|count| count >= 2), "a command it runs is counted");
+        job.kill();
+        let _ = child.wait();
     }
 
     #[test]
