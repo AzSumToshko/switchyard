@@ -138,3 +138,48 @@ export class KeptBrain {
     kept.process.kill();
   }
 }
+
+/**
+ * One kept brain for each place a command comes from (the computer, each paired phone). A process
+ * remembers every command it was given, so one shared by all places would show the brain what was
+ * said at the computer while it answers a phone, and the other way round: the conversations are
+ * kept apart in Jarvis, and so they are here. Only the places used last keep one; the oldest goes.
+ */
+export class KeptBrains {
+  private readonly brains = new Map<string, KeptBrain>();
+
+  constructor(private readonly start: BrainStarter, private readonly opts: Partial<KeptBrainOptions> = {}, private readonly most = 3) {}
+
+  /** The brain of this place, started when it has none; it becomes the one used last. */
+  of(origin: string): KeptBrain {
+    let brain = this.brains.get(origin);
+    if (brain) this.brains.delete(origin);
+    else brain = new KeptBrain(this.start, this.opts);
+    this.brains.set(origin, brain);
+    for (const [place, old] of this.brains) {
+      if (this.brains.size <= this.most) break;
+      old.close();
+      this.brains.delete(place);
+    }
+    return brain;
+  }
+
+  warm(origin: string, model: string): void {
+    this.of(origin).warm(model);
+  }
+
+  ask(origin: string, prompt: string, model: string): Promise<any> {
+    return this.of(origin).ask(prompt, model);
+  }
+
+  /** Ends them all: Jarvis was muted or turned off, her instructions changed, or the daemon stops. */
+  close(): void {
+    for (const brain of this.brains.values()) brain.close();
+    this.brains.clear();
+  }
+
+  /** The places that have one now, for the tests. */
+  get places(): string[] {
+    return [...this.brains.keys()];
+  }
+}

@@ -185,7 +185,11 @@ describe("pausing, going on, showing, and the desk", () => {
     const paused = recorder({ "GET /tasks/t1": { status: 200, data: { id: "t1", title: "Docs build", agent: "claude", status: "paused" } } });
     expect(await routeAction(reply({ action: "pause", task_id: "t1" }), "en", paused.call, [])).toEqual({ confirm: true, question: 'Shall I pause the task "Docs build" (Claude)?', bind: { task_id: "t1" } });
     expect(await routeAction(reply({ action: "pause", task_id: "t1" }), "en", paused.call, [], true)).toEqual({ say: "Paused." });
-    expect(await routeAction(reply({ action: "resume", task_id: "t1" }), "en", paused.call, [])).toEqual({ confirm: true });
+    // The question names the task the id names, and the yes is bound to that id.
+    const resume = await routeAction(reply({ action: "resume", task_id: "t1" }), "en", paused.call, []);
+    expect(resume).toEqual({ confirm: true, bind: { task_id: "t1" }, about: { title: "Docs build", agent: "claude" } });
+    expect(workQuestion({ ...reply({ action: "resume" }), ...resume.bind }, "en", undefined, false, resume.about)).toBe('Shall I let the task "Docs build" (Claude) go on?');
+    expect(workQuestion({ ...reply({ action: "resume" }), ...resume.bind }, "bg", undefined, false, resume.about)).toBe("Да оставя ли задачата „Docs build“ (Claude) да продължи?");
     expect(await routeAction(reply({ action: "resume", task_id: "t1" }), "en", paused.call, [], true)).toEqual({ say: "It goes on." });
     expect(paused.posts().map((one) => one.path)).toEqual(["/tasks/t1/pause", "/tasks/t1/unpause"]);
     const cut = recorder({ "GET /tasks/t1": { status: 200, data: { id: "t1", status: "interrupted" } } });

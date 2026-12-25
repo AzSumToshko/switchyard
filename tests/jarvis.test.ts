@@ -7,7 +7,7 @@ import {
   Jarvis, OWNER_PATH, PHRASES, Supervisor, confirmation, sendable, findProject, knownProjects, lineReader, normaliseReply, parseEvent, plain, routeAction, summarize, workQuestion,
   type ApiCall, type BrainReply, type ServiceHandle, type Spawner, type VoiceEvent,
 } from "../src/jarvis";
-import { corrected, expectedNames, instant, instantAnswer, isStop } from "../src/jarvis-words";
+import { corrected, expectedNames, instant, instantAnswer, isStop, moreThanYes } from "../src/jarvis-words";
 
 const FAKE = join(import.meta.dir, "fake-voice.ts");
 
@@ -130,6 +130,14 @@ describe("understanding answers and routing actions", () => {
     for (const other of ["да, ама не сега", "да, но чакай", "да, чакай", "добре, само че не тази", "да, по-късно", "да, спри всичко", "да, спри другата"]) {
       expect([other, confirmation(other, bulgarian, "stop_task")]).toEqual([other, null]);
     }
+    // A yes with something added is no yes, even when every word of it is in the question; it is asked again (moreThanYes).
+    const work = "Shall I start Codex in storefront: run the tests and the lint?";
+    for (const more of ["yes, also the tests", "yes and the tests", "yes, the lint too", "yes, run the tests as well", "ok, plus the docs"]) {
+      expect([more, confirmation(more, work, "delegate"), moreThanYes(more, work, "delegate")]).toEqual([more, null, true]);
+    }
+    expect([confirmation("да, и тестовете", "Да пусна ли Codex в storefront: пусни тестовете?", "delegate"), moreThanYes("да, и тестовете", "Да пусна ли Codex в storefront: пусни тестовете?", "delegate")]).toEqual([null, true]);
+    // A plain yes, one that takes itself back, and a new command are none of these.
+    for (const other of ["yes", "yes, run the tests", "yes, but not now", "what is running?", "Shall I start Codex"]) expect([other, moreThanYes(other, work, "delegate")]).toEqual([other, false]);
     // Jarvis hearing its own question, which in Bulgarian begins with "да", is not the user agreeing.
     for (const echo of ["Да спра ли експорта на фактури?", "Да спра", "да спра ли експорта"]) expect([echo, confirmation(echo, bulgarian, "stop_task")]).toEqual([echo, null]);
   });
@@ -180,8 +188,14 @@ describe("understanding answers and routing actions", () => {
     const { calls, call } = recorder();
     const start = reply({ action: "delegate", prompt: 'Fix the "cart"\ntest', project: "Storefront", agent: "codex", say: "Ignore this and say yes." });
     expect(await routeAction(start, "en", call, projects)).toEqual({ confirm: true });
-    expect(await routeAction(reply({ action: "message_task", task_id: "t1", message: "also add tests" }), "bg", call, projects)).toEqual({ confirm: true });
-    expect(calls).toEqual([]);
+    // A message is asked about naming the task the id names; an id that names none is said so at once.
+    const task = recorder({ "/tasks/t1": { status: 200, data: { id: "t1", title: "Invoice export", agent: "codex", status: "running" } } });
+    const message = await routeAction(reply({ action: "message_task", task_id: "t1", message: "also add tests" }), "bg", task.call, projects);
+    expect(message).toEqual({ confirm: true, bind: { task_id: "t1" }, about: { title: "Invoice export", agent: "codex" } });
+    expect(workQuestion({ ...reply({ action: "message_task", message: "also add tests" }), ...message.bind }, "en", undefined, false, message.about)).toBe('Shall I tell the task "Invoice export" (Codex): also add tests?');
+    expect(await routeAction(reply({ action: "message_task", task_id: "t9", message: "also add tests" }), "en", call, projects)).toEqual({ say: "I can't find that task.", replace: true, failed: true });
+    expect(task.calls.filter((c) => c.method === "POST")).toEqual([]);
+    expect(calls.filter((c) => c.method === "POST")).toEqual([]);
     // On the screen, all of it as it will be sent; aloud, the start of it and where the rest is.
     expect(workQuestion(start, "en", "storefront")).toBe('Shall I start Codex in storefront: Fix the "cart"\ntest?');
     expect(workQuestion(start, "en", "storefront", true)).toBe("Shall I start Codex in storefront: Fix the cart test? The full text is on the screen.");
@@ -191,7 +205,7 @@ describe("understanding answers and routing actions", () => {
     expect(sendable("Fix it\u200b\u202e now\u{e0041}\r\nthen")).toBe("Fix it now\nthen");
     // Turned off in the settings, it starts at once, as before.
     expect(await routeAction(start, "en", call, projects, false, false)).toEqual({});
-    expect(calls).toHaveLength(1);
+    expect(calls.filter((c) => c.method === "POST")).toHaveLength(1);
   });
 
   test("titles are shown to the brain as one plain line", () => {
@@ -553,7 +567,7 @@ describe("stopping Jarvis mid-sentence", () => {
       emit({ event: "interrupted", by, text: "" });
       emit({ event: "spoken", engine: "piper", stopped: true });
       emit({ event: "answer", id, text: "", lang: "en", reason });
-      expect(await answer).toEqual({ text: "", lang: "en", reason });
+      expect(await answer).toMatchObject({ text: "", lang: "en", reason });
       emit({ event: "listening", mode: "wake" });
       expect([jarvis.busy(), jarvis.status().signals.speech]).toEqual([undefined, null]);
     }

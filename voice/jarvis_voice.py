@@ -7,7 +7,7 @@ speaks replies. It talks to the daemon with one JSON object per line:
   stdout (events)  ready, listening, wake, partial, final {text, lang, owner?}, speaking,
                    loudness {levels, step_ms} (one for each sentence, as its sound begins),
                    interrupted {by, text}, spoken {engine, id?, stopped?}, muted, unmuted, progress, mics,
-                   answer {id, text, lang, reason}, enrol {step, ok, reason, done}, error, log
+                   answer {id, text, lang, reason, owner?}, enrol {step, ok, reason, done}, error, log
   stdin (commands) mute, unmute, speak {text, lang, listen?, id?, confirm?}, ptt_start, ptt_stop,
                    listen {seconds}, ask {id, text, lang, seconds, language?}, cancel_ask {id},
                    stop_speaking, names {names}, enrol, cancel_enrol,
@@ -1026,6 +1026,12 @@ class Listener:
         whose voice it is, and comparing takes a tenth of a second. Every doubt is told as one."""
         if not self.args.owner_check or time.monotonic() > self.confirm_until:
             return {}
+        return self._judge(audio)
+
+    def _judge(self, audio) -> dict:
+        """Whose voice it was, with the check on; an agent's question is answered under it as well."""
+        if not self.args.owner_check:
+            return {}
         try:
             who, likeness = self.owner.judge(audio) if self.owner else ("unknown", None)
         except Exception as err:  # noqa: BLE001
@@ -1100,14 +1106,14 @@ class Listener:
         else:
             self.cancelled.add(ask_id)
 
-    def _answered(self, text: str, lang: str, reason: str) -> None:
+    def _answered(self, text: str, lang: str, reason: str, whose: dict | None = None) -> None:
         answer, self.answer = self.answer, None
         if answer is None:
             return
         self._reset_segment()
         if not self.muted and not self.ptt:
             self.set_mode("wake")
-        emit("answer", id=answer["id"], text=text, lang=lang, reason=reason)
+        emit("answer", id=answer["id"], text=text, lang=lang, reason=reason, **(whose or {}))
 
     def ptt_start(self) -> None:
         # Whoever holds the button wants to be heard, so Jarvis stops talking.
@@ -1152,7 +1158,8 @@ class Listener:
             if self.answer is not asked:
                 return
             if text.strip():
-                self._answered(text.strip(), script_language(text, lang), "answered")
+                # Said to an agent, the words are checked like a command: the daemon labels what is not surely the owner's.
+                self._answered(text.strip(), script_language(text, lang), "answered", self._judge(audio))
             elif time.monotonic() < self.mode_until:
                 self.mode = "answer"  # a cough or a door: keep listening for the rest of the time
             else:

@@ -116,6 +116,8 @@ describe("listen", () => {
     const answer = await voice.listen(caller, { prompt: "Which one?", seconds: 7, language: "en" });
     expect(answer.isError).toBeFalsy();
     expect(answer.text).toContain("Which one? (en, 7s)");
+    // Nobody checked whose voice it was: the agent is told so, and not that it was surely the user.
+    expect(answer.text).toStartWith("Heard at the computer (the voice was not checked");
     expect(heard).toEqual([]);
   });
 
