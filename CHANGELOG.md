@@ -1,5 +1,92 @@
 # Changelog
 
+## 0.20.0
+
+Fewer questions and more that holds: agents ask once for a site, a program or a folder, nothing
+an agent sends is taken for you, the memory stays fast with thousands of notes, and the phone
+only ever takes freedom away. A full review of 0.18 found these; this release closes them.
+
+### Computer control
+- **Fewer questions**: a permission question offers "Allow on <site>", "Allow in <program>",
+  "Allow in <folder>" or "Allow for <program> commands" for the task or the session. Allowing a
+  mild call never covers a riskier one of the same tool. A stored secret asks once. Tasks you let
+  act without asking are no longer stopped by default questions.
+- The question shows the **whole call**, typed text included.
+- An agent keeps its browser, terminals, servers and answers when it restarts its tools.
+- Typing into a terminal window follows "Run commands". **Password managers, Windows password
+  prompts and UAC are off limits**, and reading the screen stops with "Stop all agents".
+- Acting in your own browser asks per site. The per-agent desktop choice applies to Claude Code
+  and Codex started outside Switchyard too.
+- A web request goes to exactly the address that was checked; secrets never go to this computer's
+  own addresses. Agents' search patterns are stopped after 1.5 s, cancelled tasks stop their
+  tools, and servers and terminals of ended sessions are closed.
+
+### The service
+- Messages, resumes and interruptions sent by programs or other agents are **marked as not yours**,
+  and a task they continue asks before it acts. Agents and the command line can set only the model,
+  the effort and modes that still ask.
+- Continuing or resuming a session you started outside Switchyard, hiding one from the map,
+  retrying a plan step, Catalina's transcript and the agents' action log are the app's alone.
+  Questions to your own models are limited per caller. The settings, read by anything but the
+  app, hide tokens, keys and passwords.
+- **One Switchyard service, enforced by Windows**: its place is a file Windows lets only one
+  process hold, released when that process ends.
+- Pausing a task as it finishes no longer stops its next turn; a turn stopped by the time limit
+  sends a notice; a task that continues after its limit no longer reports itself finished.
+- Task history is read in the background, git calls have time limits, copies never run the
+  repository's hooks, cleanup deletes only inside agents' own copy folders, daemon.log hides
+  secrets and is trimmed while running, and "Run now" waits for a schedule's previous run.
+- Coordination: block mode refuses every attempt, agents cannot act as each other or end
+  another's claims, and messages between agents are quoted as data.
+
+### Memory
+- Stays quick with **thousands of notes** (the page answers in well under a second; which notes
+  are alike is worked out in the background).
+- When Switchyard is busy or restarting, tools you turned off **stay off** and tools you want to
+  be asked about still ask.
+- One project's notes never stand in for another's; only notes you saved in Switchyard count as
+  yours or pinned by you; agents see who wrote each note and cannot change yours; at the end of a
+  task an agent can only save notes.
+- Import from Claude Code asks which folder when a name fits more than one, and saving a note no
+  longer overwrites an agent's change made meanwhile.
+
+### Reports and Catalina
+- Reports hide many more kinds of secrets (Azure keys and SAS signatures, unsigned JWTs,
+  `curl -u`, `mysql -p`, AWS files, webhook URLs, SendGrid and Google tokens, `.env` names like
+  `DB_PASS`), in titles, errors and file names too; `.env` and key files keep no text in a report.
+- Automatic tool updates wait 48 hours from the first newer version; Switchyard's helper jobs
+  no longer appear as your sessions.
+- Catalina **shows the whole text** before you say yes, names the task she would stop or pause and
+  asks before pausing. With the voice check on, a voice that is not yours changes nothing by
+  itself. She keeps no facts from what she read out, agents speak as themselves, and each phone
+  has its own conversation. The voice install can be stopped and started again; Claude answers
+  for your own brain model only if you turn that on.
+- Custom-model keys are encrypted with Windows' DPAPI, and addresses with a password are masked.
+
+### The app and the editor
+- Upgrading by running a new setup keeps Switchyard in Claude Code, Codex, Cursor and Zed and
+  keeps "Start with Windows"; upgrades from older versions put back what their uninstaller removed.
+- The main window's first load is **0.6 MB instead of 2.1 MB**.
+- Quit from the tray and installing an update ask about unsaved changes first; an idle terminal
+  no longer holds back updates; a docked terminal no longer shows in the terminal window.
+- Deleting in the editor moves files to the **Recycle Bin**; saving replaces a file in one step and
+  keeps it hidden and its dates; unsaved text of a deleted file comes back in its tab.
+- Everything clickable works from the keyboard, field edges are easier to see, and the popup,
+  gauge and terminal follow Windows light/dark with the main window closed. No window has more
+  of Tauri than it uses.
+
+### The phone (app 0.19.1)
+- Your pairing is sent **only while Tailscale is on**; addresses written in unusual ways are
+  refused; a relay on the computer itself is never handed to a phone.
+- Allow from a widget asks you to unlock; widgets hide details when the phone does.
+- Each phone confirms notifications for itself, and missed ones survive a restart.
+- From the phone, settings only get more careful, commits never land on the default, develop,
+  trunk or release branches, and Catalina keeps each phone's conversation apart.
+- Android release builds need the release key.
+
+### Releases
+- Publishing to the public releases page is automatic, and the update key has a password.
+
 ## 0.19.0
 
 Docker without Docker Desktop's window: containers, compose stacks, logs, images, volumes and the
