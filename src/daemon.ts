@@ -484,7 +484,8 @@ function serve(): void {
     sessions: (query) => searchSessions(insights.sessions(), query, { limit: 30 }).map((s) => ({ id: s.id, provider: s.provider, title: s.title, project: s.project, turns: s.turns, lastAt: s.lastAt, match: s.match })),
     live: () => liveView(live.peek()),
     usage: () => usage.all(),
-    alerts: () => alerts.recent(),
+    // Her replies at the computer are the computer's: a phone sees only what was said to it (src/phone-voice.ts).
+    alerts: () => alerts.recent().filter((alert) => alert.kind !== "voice"),
     digest: async (date) => buildDigest({ sessions: insights.sessions(), tasks: hub.history(), live: liveView(await live.agents()) }, date),
     // ---- stopping and dismissing agents Switchyard did not start ----
     stopOutside: stopLive,
@@ -792,7 +793,7 @@ function serve(): void {
     if (task.status === "done" || task.status === "failed") {
       const own = jarvis.started(task.id);
       // What the agent answered is data, said as such: cut to a few sentences, with nothing in it that is not words.
-      jarvis.spokesman.tell({ kind: task.status, title: task.title, taskId: task.id, own, detail: own ? speakable(task.status === "done" ? task.output : task.error) : undefined });
+      jarvis.spokesman.tell({ kind: task.status, title: task.title, taskId: task.id, own, agent: label(task.agent), detail: own ? speakable(task.status === "done" ? task.output : task.error) : undefined });
     }
     const title = type === "pipeline" ? `Loop ended: ${task.title}` : `${label(task.agent)} ${task.status === "done" ? "finished" : task.status === "cancelled" ? "stopped" : "failed"}: ${task.title}`;
     const pictures = type === "finished" && task.images?.length ? `\n${task.images.length} ${task.images.length === 1 ? "picture" : "pictures"} attached.` : "";
@@ -850,6 +851,7 @@ function serve(): void {
     },
     // The phone shows the answer to its own command; nothing pops up on the computer for it.
     notify: (title, body) => void (phoneVoice.active || alerts.add("voice", title, body)),
+    origin: () => phoneVoice.origin,
     log: (message) => console.error(`[${stamp()}] ${message}`),
     // custom models: one may be the brain; a server known to be down is not waited for
     askCustom: async (target, prompt, system) => {
@@ -934,6 +936,9 @@ function serve(): void {
       return jarvis.voices.sample(body); // a sound file for whoever asked to play; nothing is played here
     } else if (path === "/voice/install") {
       void jarvis.runInstall();
+      return jarvis.status();
+    } else if (path === "/voice/install/cancel") {
+      jarvis.cancelInstall();
       return jarvis.status();
     } else throw new RoutingError("not found");
     await jarvis.apply();

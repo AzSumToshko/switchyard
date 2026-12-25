@@ -277,8 +277,10 @@ export interface VoiceConfig {
   volume: number;
   /** Claude model that answers and decides what to do. */
   brain_model: string;
-  /** A custom model ("<endpoint id>" or "<endpoint id>/<model>") to use as the brain instead; Claude is the fallback. "" = Claude. */
+  /** A custom model ("<endpoint id>" or "<endpoint id>/<model>") to use as the brain instead. "" = Claude. */
   brain_custom?: string;
+  /** When that custom model does not answer, Claude answers in its place (and is sent what the custom model would have been). Left out = no. */
+  brain_fallback?: boolean;
   /** Seconds after a reply in which a follow-up needs no wake word. 0 = always say the name. */
   followup_seconds: number;
   /** "Stop" or "спри" said while Jarvis speaks ends it. Left out = yes. */
@@ -811,6 +813,7 @@ export function voiceConfig(raw: Partial<VoiceConfig> | undefined, defaults: Voi
     brain_model: /^[\w.\[\]-]+$/.test(String(raw?.brain_model ?? "")) ? String(raw!.brain_model) : defaults.brain_model,
     // A model's name may hold ":" and "/" (qwen3-coder:30b, org/model), but nothing that needs quoting.
     brain_custom: /^[a-z0-9_-]+(\/[\w.:\/@+-]+)?$/.test(String(raw?.brain_custom ?? "")) ? String(raw!.brain_custom) : "",
+    brain_fallback: raw?.brain_fallback === true,
     followup_seconds: Number.isFinite(followup) && followup >= 0 ? Math.min(60, Math.round(followup)) : defaults.followup_seconds,
     interrupt: raw?.interrupt !== false,
     chimes: raw?.chimes !== false,
@@ -853,6 +856,7 @@ pitch = ${v.pitch}
 volume = ${v.volume}
 brain_model = ${str(v.brain_model)}
 brain_custom = ${str(v.brain_custom ?? "")}
+brain_fallback = ${v.brain_fallback === true}
 followup_seconds = ${v.followup_seconds}
 interrupt = ${v.interrupt !== false}
 chimes = ${v.chimes !== false}

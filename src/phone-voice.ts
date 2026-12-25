@@ -109,7 +109,7 @@ const NOT_FROM_PHONE = {
 
 export class PhoneVoice {
   /** Set for as long as a phone's command (or its yes) is being carried out, through every await of it. */
-  private scope = new AsyncLocalStorage<{ phone: true }>();
+  private scope = new AsyncLocalStorage<{ phone: true; id?: string }>();
   private exchanges: PhoneExchange[] = [];
   private seq = 0;
   private busy = false;
@@ -128,6 +128,12 @@ export class PhoneVoice {
   /** True while what runs now was asked for by a phone. */
   get active(): boolean {
     return this.scope.getStore()?.phone === true;
+  }
+
+  /** Where what runs now comes from: "computer", or "phone:<id>". Each keeps its own conversation with her. */
+  get origin(): string {
+    const store = this.scope.getStore();
+    return store?.phone ? `phone:${store.id ?? ""}` : "computer";
   }
 
   /**
@@ -220,7 +226,7 @@ export class PhoneVoice {
     if (jarvis.status().state === "thinking" || (jarvis.status().pending && !asked)) throw new Error(NOT_FROM_PHONE.waiting);
     const exchange = this.add(phone, text, "thinking");
     const before = this.begin();
-    const settled = this.scope.run({ phone: true }, () => jarvis.command(text, lang, true)).then(
+    const settled = this.scope.run({ phone: true, id: phone }, () => jarvis.command(text, lang, true)).then(
       () => this.settle(exchange, text, before, phone),
       (err) => this.change(exchange, { state: "failed", reply: `She could not answer: ${(err as Error).message}` }),
     ).finally(() => { this.busy = false; });
@@ -237,7 +243,7 @@ export class PhoneVoice {
     const exchange = this.add(phone, typed ?? (yes ? "Yes" : "No"), "thinking");
     const before = this.begin();
     try {
-      await this.scope.run({ phone: true }, () => jarvis.confirm(yes));
+      await this.scope.run({ phone: true, id: phone }, () => jarvis.confirm(yes));
       this.settle(exchange, said, before, phone);
     } catch (err) {
       this.change(exchange, { state: "failed", reply: `She could not answer: ${(err as Error).message}` });

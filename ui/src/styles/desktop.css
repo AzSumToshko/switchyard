@@ -1328,6 +1328,8 @@ button.link:hover:not(:disabled), button.link:active:not(:disabled) { background
 .voice-ask p { margin: 0; overflow-wrap: anywhere; }
 .voice-ask-text { display: flex; flex-direction: column; gap: 4px; max-height: 112px; overflow-y: auto; overscroll-behavior: contain; }
 .voice-ask-text > * { flex: none; }
+/* The text a yes would send is shown whole, line breaks included: nothing of it may be out of sight. */
+.voice-ask-text > p { white-space: pre-wrap; overflow-wrap: anywhere; }
 .voice-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .voice-type { display: flex; flex-direction: column; gap: 4px; }
 .voice-type-row { position: relative; display: flex; }

@@ -15,7 +15,7 @@ import { PARTS, speakersLine, unsavedIn, wakeWords, type PartId } from "../../li
 import { settingsPlace } from "./place";
 import { HearingPart } from "./voice-hearing";
 import { HerPart } from "./voice-her";
-import { Installing, installVoice, voicePost } from "./voice-install";
+import { cancelInstall, Installing, installVoice, voicePost } from "./voice-install";
 import { ActivityPart, MayPart, MindPart, ScreenPart, SpeakingPart } from "./voice-more";
 import { herPlace, showPart, useHer } from "./voice-parts";
 import { SoundPart } from "./voice-sound";
@@ -33,7 +33,7 @@ const MORE = [
 function Missing() {
   const status = useStore(voice, (s) => s.status);
   if (!status) return null;
-  if (status.install?.state === "running") return <div className="her-missing"><Installing install={status.install} /></div>;
+  if (status.install?.state === "running") return <div className="her-missing"><Installing install={status.install} /><button onClick={() => void cancelInstall()}>Stop</button></div>;
   const failed = status.install?.state === "failed" ? status.install.message : status.state === "failed" ? status.error : null;
   if (failed) return <div className="her-missing" role="alert"><span className="status bad"><Icon name="alert" /></span><p className="grow">{failed}</p>{status.installed === false ? <button onClick={() => void installVoice()}>Install again</button> : null}</div>;
   if (status.installed !== false) return null;

@@ -20,6 +20,24 @@ const WAIT_MS = 45_000;
 
 const languageOf = (text: string): Lang => (/[Ѐ-ӿ]/.test(text) ? "bg" : "en");
 
+/** The agent as the user hears it named: "Claude", "Codex", or "An agent" when it is not known. */
+export function speakerOf(caller: Pick<Caller, "client">, lang: Lang): string {
+  const client = String(caller.client ?? "").toLowerCase();
+  const known: Record<string, string> = { claude: "Claude", codex: "Codex", cursor: "Cursor", gemini: "Gemini" };
+  const name = Object.entries(known).find(([key]) => client.includes(key))?.[1];
+  return name ?? (lang === "bg" ? "Агент" : "An agent");
+}
+
+/**
+ * An agent's words as they are said: announced as the agent's ("Claude says: …"), so the user
+ * never takes them for the assistant's own, or for an answer she worked out.
+ */
+export function announced(caller: Pick<Caller, "client">, text: string, lang: Lang, asking = false): string {
+  const who = speakerOf(caller, lang);
+  const verb = lang === "bg" ? (asking ? "пита" : "казва") : asking ? "asks" : "says";
+  return `${who} ${verb}: ${text}`;
+}
+
 /** Speaks with the voices built into Windows. Returns the voice used, and whether it was one for the language. */
 export async function windowsSpeak(text: string, lang: Lang, voice: string | undefined, signal?: AbortSignal): Promise<{ voice: string; matches: boolean }> {
   if (process.platform !== "win32") throw new ToolError("There is no voice on this computer that can speak.");
@@ -92,6 +110,18 @@ export class AgentVoice {
     }
   }
 
+  /**
+   * Why an agent's text may not be said: it names the assistant. Said in her voice, it would sound
+   * like her speaking, and her name (her wake word) could set her listening for a command.
+   */
+  private namesHer(text: string): string | undefined {
+    const config = this.config();
+    if (!config) return undefined;
+    const said = ` ${wordsOf(text).join(" ")} `;
+    const name = namesOf(config).find((one) => said.includes(` ${one} `));
+    return name ? `The text names the assistant ("${this.name}"). Speak as yourself, without her name: it is said as yours ("Claude says: …").` : undefined;
+  }
+
   /** Waits until Jarvis is done with the user. Returns the reason when it is still busy after a while. */
   private async jarvisFree(jarvis: Jarvis, signal: AbortSignal): Promise<string | undefined> {
     const until = Date.now() + this.waitMs;
@@ -108,6 +138,8 @@ export class AgentVoice {
     if (!text) throw new ToolError("Write what to say.");
     if (text.length > MAX_CHARS) throw new ToolError(`That is ${text.length} characters; at most ${MAX_CHARS} can be spoken at once. Say the short version and leave the rest in writing.`);
     const lang = args.language ?? languageOf(text);
+    const named = this.namesHer(text);
+    if (named) throw new ToolError(named);
     const voice = args.voice?.trim();
     const config = this.config();
     // An agent may ask for her voice by her name.
@@ -121,17 +153,19 @@ export class AgentVoice {
         const busy = await this.jarvisFree(running, signal);
         if (busy && !isNotRunning(busy)) throw new ToolError(`Nothing was said: ${busy}. Try again in a moment, or use notify_user.`);
       }
+      // Whatever voice says it, it is said as the agent's.
+      const said = announced(caller, text, lang);
       try {
         if (own && running) {
-          const engine = await running.agentSpeak(text, lang, signal);
+          const engine = await running.agentSpeak(said, lang, signal);
           if (!engine) throw new ToolError(`${this.name}'s voice could not speak the text. Use notify_user instead.`);
           return { text: `Said out loud in ${lang === "bg" ? "Bulgarian" : "English"} with ${this.name}'s voice.` };
         }
         if (own && !missing) {
-          await this.engines.once(config!, text, lang, signal);
+          await this.engines.once(config!, said, lang, signal);
           return { text: `Said out loud in ${lang === "bg" ? "Bulgarian" : "English"} with ${this.name}'s voice (${this.name} herself is off).` };
         }
-        const used = await this.engines.windows(text, lang, own || /^windows$/i.test(voice!) ? undefined : voice, signal);
+        const used = await this.engines.windows(said, lang, own || /^windows$/i.test(voice!) ? undefined : voice, signal);
         const why = own ? ` ${this.name}'s own voice is not used: ${missing} The user can install it in Settings > ${this.name}.` : "";
         const wrong = used.matches ? "" : ` Windows has no ${lang === "bg" ? "Bulgarian" : "English"} voice, so it may not have been understandable; notify_user is the safer way.`;
         return { text: `Said out loud with the Windows voice ${used.voice}.${why}${wrong}` };
@@ -147,6 +181,8 @@ export class AgentVoice {
     if (prompt.length > MAX_CHARS) throw new ToolError(`The question is too long to be spoken: ${prompt.length} characters, at most ${MAX_CHARS}.`);
     const seconds = Math.min(Math.max(args.seconds ?? 10, 2), 60);
     const other = "Ask in writing with ask_user instead.";
+    const named = this.namesHer(prompt);
+    if (named) throw new ToolError(named);
     const refuse = () => {
       const config = this.config();
       const missing = config ? this.engines.installProblem(config) : "Voice is not installed yet.";
@@ -167,7 +203,8 @@ export class AgentVoice {
       if (busy) throw new ToolError(`The user was not asked: ${busy}. Try again in a moment, or: ${other}`);
       let answer: { text: string; lang: Lang; reason: string };
       try {
-        answer = await this.jarvis!.agentAsk(prompt, args.language ?? languageOf(prompt), seconds, args.language, signal);
+        const lang = args.language ?? languageOf(prompt);
+        answer = await this.jarvis!.agentAsk(prompt ? announced(caller, prompt, lang, true) : prompt, lang, seconds, args.language, signal);
       } catch (err) {
         throw new ToolError(`The answer could not be heard: ${(err as Error).message} ${other}`);
       }

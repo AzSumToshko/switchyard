@@ -347,10 +347,10 @@ describe("asking a custom model", () => {
     expect(sent.stream).toBe(false);
   });
 
-  test("Jarvis can think with a custom model, and Claude answers when it cannot", async () => {
+  test("Jarvis can think with a custom model, and Claude answers when it cannot, if the settings allow it", async () => {
     expect(parseBrainText('```json\n{"say":"Two tasks are running.","action":"none"}\n```')).toMatchObject({ say: "Two tasks are running.", action: "none" });
     expect(parseBrainText("<think>hmm</think>Just words.")).toMatchObject({ say: "Just words.", action: "none" });
-    const voice = { ...config.loadConfig().voice!, brain_custom: "box" };
+    const voice = { ...config.loadConfig().voice!, brain_custom: "box", brain_fallback: true };
     let customUp = true;
     const jarvis = new Jarvis({
       config: () => voice,
@@ -366,7 +366,8 @@ describe("asking a custom model", () => {
     expect(jarvis.status().brainNote).toBeNull();
     customUp = false;
     await jarvis.command("and now?", "en");
-    expect(jarvis.status().reply?.text).toBe("Claude here.");
+    // She says it was Claude.
+    expect(jarvis.status().reply?.text).toBe("box did not answer, so Claude did. Claude here.");
     expect(jarvis.status().brainNote).toContain("box did not answer (Nothing answered at box:11434.), so Claude answered instead.");
   });
 });

@@ -4,7 +4,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import * as config from "../src/config";
 import {
-  Jarvis, OWNER_PATH, PHRASES, Supervisor, confirmation, findProject, knownProjects, lineReader, normaliseReply, parseEvent, plain, routeAction, summarize, workQuestion,
+  Jarvis, OWNER_PATH, PHRASES, Supervisor, confirmation, sendable, findProject, knownProjects, lineReader, normaliseReply, parseEvent, plain, routeAction, summarize, workQuestion,
   type ApiCall, type BrainReply, type ServiceHandle, type Spawner, type VoiceEvent,
 } from "../src/jarvis";
 import { corrected, expectedNames, instant, instantAnswer, isStop } from "../src/jarvis-words";
@@ -145,12 +145,19 @@ describe("understanding answers and routing actions", () => {
   const projects = [{ name: "storefront", path: "C:\\work\\storefront" }, { name: "billing-api", path: "C:\\work\\billing-api" }];
   const reply = (over: Partial<BrainReply>): BrainReply => ({ say: "", action: "none", ...over });
 
-  test("stopping waits for a yes, then calls the API", async () => {
-    const { calls, call } = recorder();
-    expect(await routeAction(reply({ action: "stop_task", task_id: "t1" }), "bg", call, projects)).toEqual({ confirm: true });
-    expect(calls).toEqual([]);
+  test("stopping waits for a yes, asked of the task the id names, then calls the API", async () => {
+    const { calls, call } = recorder({ "/tasks/t1": { status: 200, data: { id: "t1", title: "Invoice export", agent: "codex", status: "running" } } });
+    // The brain's words name another task than its id: the question names the one that would be stopped.
+    expect(await routeAction(reply({ action: "stop_task", task_id: "t1", say: "Shall I stop the docs build?" }), "bg", call, projects)).toEqual({ confirm: true, question: "Да спра ли задачата „Invoice export“ (Codex)?", bind: { task_id: "t1" } });
+    expect(await routeAction(reply({ action: "pause", task_id: "t1" }), "en", call, projects)).toEqual({ confirm: true, question: 'Shall I pause the task "Invoice export" (Codex)?', bind: { task_id: "t1" } });
+    expect(calls.filter((c) => c.method === "POST")).toEqual([]);
     expect(await routeAction(reply({ action: "stop_task", task_id: "t1" }), "bg", call, projects, true)).toEqual({ say: "Спрях я." });
-    expect(calls).toEqual([{ method: "POST", path: "/tasks/t1/cancel", body: {} }]);
+    expect(calls.at(-1)).toEqual({ method: "POST", path: "/tasks/t1/cancel", body: {} });
+    // An id that names nothing is said so at once, with no question to say yes to.
+    expect(await routeAction(reply({ action: "stop_task", task_id: "t9" }), "en", call, projects)).toEqual({ say: "I can't find that task.", replace: true, failed: true });
+    const live = recorder({ "/state": { status: 200, data: { live: [{ id: "claude:s1", provider: "claude", title: "Refactor auth", projectName: "api" }] } } });
+    expect(await routeAction(reply({ action: "stop_live", live_id: "claude:s1" }), "en", live.call, projects)).toMatchObject({ confirm: true, question: 'Shall I stop Claude "Refactor auth" in api?', bind: { live_id: "claude:s1" } });
+    expect(await routeAction(reply({ action: "stop_all", say: "Stop the docs build?" }), "en", call, projects)).toEqual({ confirm: true, question: "Stop every Switchyard task?" });
   });
 
   test("an endpoint this version does not have is said plainly", async () => {
@@ -175,8 +182,13 @@ describe("understanding answers and routing actions", () => {
     expect(await routeAction(start, "en", call, projects)).toEqual({ confirm: true });
     expect(await routeAction(reply({ action: "message_task", task_id: "t1", message: "also add tests" }), "bg", call, projects)).toEqual({ confirm: true });
     expect(calls).toEqual([]);
-    expect(workQuestion(start, "en", "storefront")).toBe("Shall I start Codex in storefront: Fix the cart test?");
+    // On the screen, all of it as it will be sent; aloud, the start of it and where the rest is.
+    expect(workQuestion(start, "en", "storefront")).toBe('Shall I start Codex in storefront: Fix the "cart"\ntest?');
+    expect(workQuestion(start, "en", "storefront", true)).toBe("Shall I start Codex in storefront: Fix the cart test? The full text is on the screen.");
     expect(workQuestion(reply({ action: "message_task", task_id: "t1", message: "also add tests" }), "bg")).toBe("Да изпратя ли на задачата: also add tests?");
+    expect(workQuestion(reply({ action: "message_task", task_id: "t1", message: "also add tests" }), "bg", undefined, true)).toBe("Да изпратя ли на задачата: also add tests?");
+    // What cannot be seen is taken out of what is sent, so the screen shows every character that goes.
+    expect(sendable("Fix it\u200b\u202e now\u{e0041}\r\nthen")).toBe("Fix it now\nthen");
     // Turned off in the settings, it starts at once, as before.
     expect(await routeAction(start, "en", call, projects, false, false)).toEqual({});
     expect(calls).toHaveLength(1);
@@ -251,6 +263,7 @@ describe("Jarvis end to end, with a fake service and a fake brain", () => {
         calls.push({ method, path, body });
         if (path === "/state") return { status: 200, data: { tasks: [{ id: "t1", title: "Invoice export", agent: "codex", status: "running", projectName: "billing-api", projectRoot: "C:\\work\\billing-api" }] } };
         if (path === "/projects") return { status: 200, data: [] };
+        if (method === "GET" && path === "/tasks/t1" && !answers[path]) return { status: 200, data: { id: "t1", title: "Invoice export", agent: "codex", status: "running" } };
         return answers[path] ?? { status: 200, data: { ok: true } };
       },
       ask: async (prompt, system) => {
@@ -299,7 +312,8 @@ describe("Jarvis end to end, with a fake service and a fake brain", () => {
     h.say("спри експорта");
     await until(() => h.jarvis.status().pending !== null);
     // The question keeps the microphone open longer for the answer.
-    expect(h.sent.at(-1)).toEqual({ cmd: "speak", text: "Да спра ли експорта на фактури?", lang: "bg", listen: 12 });
+    // Worded from the task the id names, not from the brain's words.
+    expect(h.sent.at(-1)).toEqual({ cmd: "speak", text: "Да спра ли задачата „Invoice export“ (Codex)?", lang: "bg", listen: 12 });
     expect(h.calls.some((c) => c.path.endsWith("/cancel"))).toBe(false);
     h.say("Да.");
     await until(() => h.calls.some((c) => c.path === "/tasks/t1/cancel"));
@@ -575,7 +589,11 @@ describe("the owner's voice", () => {
     const posted: string[] = [];
     const jarvis = new Jarvis({
       config: () => ({ ...config.loadConfig().voice!, enabled: true, owner_check: true }),
-      call: async (method, path) => { if (method === "POST") posted.push(path); return { status: 200, data: { ok: true } }; },
+      call: async (method, path) => {
+        if (method === "POST") posted.push(path);
+        if (method === "GET" && path === "/tasks/t1") return { status: 200, data: { id: "t1", title: "Invoice export", agent: "codex", status: "running" } };
+        return { status: 200, data: { ok: true } };
+      },
       ask: async () => ({ say: "Stop the invoice export?", action: "stop_task", task_id: "t1" }),
       spawn: () => (onLine) => {
         emit = (event) => onLine(JSON.stringify(event));
@@ -593,7 +611,7 @@ describe("the owner's voice", () => {
       return sent.at(-1).text as string;
     };
     await say("stop the invoice export", "yes");
-    expect(jarvis.status().pending).toMatchObject({ question: "Stop the invoice export?", refused: null });
+    expect(jarvis.status().pending).toMatchObject({ question: 'Shall I stop the task "Invoice export" (Codex)?', refused: null });
     // The service compares voices only while an answer is waited for.
     expect(sent.at(-1)).toMatchObject({ cmd: "speak", listen: 12, confirm: 30 });
     return { jarvis, say, posted, sent, emit: (event: object) => emit(event) };
@@ -604,7 +622,7 @@ describe("the owner's voice", () => {
       const h = await asked();
       expect(await h.say("yes", owner)).toContain(words);
       expect(h.posted).toEqual([]);
-      expect(h.jarvis.status().pending).toMatchObject({ question: "Stop the invoice export?", refused: owner === "short" || owner === "no" ? owner : "unknown" });
+      expect(h.jarvis.status().pending).toMatchObject({ question: 'Shall I stop the task "Invoice export" (Codex)?', refused: owner === "short" || owner === "no" ? owner : "unknown" });
       await h.jarvis.confirm(true);
       expect(h.posted).toEqual(["/tasks/t1/cancel"]);
       await h.jarvis.stop();

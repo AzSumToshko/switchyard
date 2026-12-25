@@ -32,6 +32,7 @@ function setup(over: { brain?: (prompt: string) => Partial<BrainReply> | Promise
       return { say: "", action: "none", ...reply } as BrainReply;
     },
     notify: (_title, body) => void (phone.active || notes.push(body)),
+    origin: () => phone.origin,
   });
   // Anything sent to be said aloud would show here.
   (jarvis as any).supervisor = { running: true, restarts: 0, send: (command: any) => { spoken.push(command.cmd); return true; } };
@@ -41,6 +42,20 @@ function setup(over: { brain?: (prompt: string) => Partial<BrainReply> | Promise
 }
 
 describe("the assistant from a phone", () => {
+  test("a phone's command has its own conversation: what was said at the computer or on another phone is not in it", async () => {
+    const { phone, jarvis, prompts } = setup();
+    await jarvis.command("the launch code is under the keyboard", "en", true);
+    await phone.command("what did I just say?", undefined, "phone-a").settled;
+    expect(prompts.at(-1)).not.toContain("launch code");
+    await phone.command("and before that?", undefined, "phone-a").settled;
+    expect(prompts.at(-1)).toContain("what did I just say?");
+    await phone.command("hello", undefined, "phone-b").settled;
+    expect(prompts.at(-1)).not.toContain("what did I just say?");
+    await jarvis.command("and at the computer?", "en", true);
+    expect(prompts.at(-1)).toContain("launch code");
+    expect(phone.origin).toBe("computer");
+  });
+
   test("answers in writing: nothing is said, and nothing pops up on the computer", async () => {
     const { phone, tell, spoken, notes, jarvis } = setup();
     expect(await tell("how is it going?")).toMatchObject({ text: "how is it going?", state: "answered", reply: "Two tasks." });
@@ -53,8 +68,8 @@ describe("the assistant from a phone", () => {
 
   test("stopping needs a yes, which the phone gives with a button or by typing it", async () => {
     const { phone, tell, calls } = setup({ brain: () => ({ say: "Stop the export?", action: "stop_task", task_id: "t1" }) });
-    expect(await tell("stop the export")).toMatchObject({ state: "asked", reply: "Stop the export?" });
-    expect(phone.view().pending).toMatchObject({ question: "Stop the export?", action: "stop_task" });
+    expect(await tell("stop the export")).toMatchObject({ state: "asked", reply: 'Shall I stop the task "Export" (Claude)?' });
+    expect(phone.view().pending).toMatchObject({ question: 'Shall I stop the task "Export" (Claude)?', action: "stop_task" });
     expect(calls).toEqual([]);
     await phone.confirm(false);
     expect([calls, phone.view().pending]).toEqual([[], null]);
@@ -68,7 +83,7 @@ describe("the assistant from a phone", () => {
     const { phone, calls } = setup({ brain: () => ({ say: "Stop the export?", action: "stop_task", task_id: "t1" }) });
     await phone.command("stop the export", undefined, "phone-a").settled;
     expect(phone.view("phone-a").exchanges.map((one) => one.text)).toEqual(["stop the export"]);
-    expect(phone.view("phone-a").pending).toMatchObject({ question: "Stop the export?" });
+    expect(phone.view("phone-a").pending).toMatchObject({ question: 'Shall I stop the task "Export" (Claude)?' });
     // Another paired phone sees none of it, and its yes reaches nothing.
     expect(phone.view("phone-b")).toMatchObject({ exchanges: [], pending: null });
     await expect(phone.confirm(true, undefined, "phone-b")).rejects.toBeInstanceOf(PhoneVoiceGone);

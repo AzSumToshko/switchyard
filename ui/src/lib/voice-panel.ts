@@ -416,7 +416,7 @@ export const PART_FIELDS: Record<PartId, Key[]> = {
   her: ["name", "call_me", "wake_word", "style", "greet"],
   voice: ["tts", "tts_bg", "tts_en", "voice_bg", "voice_en", "piper_bg", "piper_en", "rate", "pitch", "volume"],
   hearing: ["mic", "languages", "model", "device", "followup_seconds", "interrupt", "chimes", "owner_check"],
-  mind: ["brain_model", "brain_custom", "memory"],
+  mind: ["brain_model", "brain_custom", "brain_fallback", "memory"],
   speaking: ["announce", "quiet_from", "quiet_to", "reminders"],
   may: ["confirm_tasks", "approve"],
   screen: [],
