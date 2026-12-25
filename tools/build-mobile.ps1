@@ -6,7 +6,9 @@
 #
 # Android only accepts a newer app over an installed one when both are signed with the same key.
 # The key is taken from SWITCHYARD_KEYSTORE / SWITCHYARD_KEYSTORE_PASSWORD, or from
-# ~\.tauri\switchyard-android.jks with its password in ~\.tauri\switchyard-android.pass. Without a
+# ~\.tauri\switchyard-android.jks with its password in the Windows Credential Manager
+# (switchyard-android-keystore; an old ~\.tauri\switchyard-android.pass file is read if it is still
+# there, never written). Without a
 # key the build fails, unless -DebugKey asks for this machine's debug key: fine to try things, but
 # such an app cannot replace one signed with the real key. Changing the key: mobile/app/build.gradle.
 #
@@ -23,7 +25,14 @@ $env:ANDROID_HOME = $sdk
 if (-not $env:SWITCHYARD_KEYSTORE) {
   $store = Join-Path $env:USERPROFILE ".tauri\switchyard-android.jks"
   $pass = Join-Path $env:USERPROFILE ".tauri\switchyard-android.pass"
-  if ((Test-Path $store) -and (Test-Path $pass)) {
+  # The password lives in the Credential Manager, like the update key's, not in a file beside the key.
+  # A process of its own: the helper writes the password to its own output, which is captured here
+  # and never reaches this console.
+  $saved = & pwsh -NoProfile -File (Join-Path $root "app\tools\update-key-password.ps1") -Read -Target "switchyard-android-keystore" 2>$null
+  if ((Test-Path $store) -and ($LASTEXITCODE -eq 0) -and $saved) {
+    $env:SWITCHYARD_KEYSTORE = $store
+    $env:SWITCHYARD_KEYSTORE_PASSWORD = "$saved".Trim()
+  } elseif ((Test-Path $store) -and (Test-Path $pass)) {
     $env:SWITCHYARD_KEYSTORE = $store
     $env:SWITCHYARD_KEYSTORE_PASSWORD = (Get-Content $pass -Raw).Trim()
   }
