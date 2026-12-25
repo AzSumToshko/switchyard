@@ -9,13 +9,15 @@ describe("what only Switchyard's own programs may do", () => {
     for (const path of ["/config", "/settings", "/settings/restore", "/budget", "/projects", "/schedules", "/stats/apply", "/setup/zed", "/remote/pair", "/remote/devices/forget", "/power/fix", "/power/sleep", "/toolchain/update", "/voice/command",
       "/voice/stop", "/voice/memory", "/voice/memory/forget", "/voice/reminders", "/voice/reminders/cancel", "/voice/owner/enrol", "/voice/owner/cancel", "/voice/owner/forget",
       "/tasks/t1/permission", "/tasks/t1/permissions", "/tasks/t1/apply", "/tasks/t1/commit", "/coord/post", "/coord/clear", "/coord/setup",
-      "/tools/setup/install", "/tools/setup/remove", "/tools/asks/answer"]) {
+      "/tools/setup/install", "/tools/setup/remove", "/tools/asks/answer",
+      // Throwing work away, clearing the record of it, and stopping the user's own sessions.
+      "/tasks/t1/discard", "/plans/p1/apply", "/plans/p1/discard", "/leftovers/remove", "/leftovers/stop", "/clear", "/live/stop", "/live/stop-wait"]) {
       expect([path, ownerOnly("POST", path)]).toEqual([path, true]);
     }
   });
 
   test("what agents and their tools need stays open to the token", () => {
-    for (const path of ["/tasks", "/tasks/t1/message", "/tasks/t1/cancel", "/tasks/t1/wait", "/coord/hook", "/coord/claim", "/coord/peers", "/schedules/s1/run", "/stop-all", "/usage/refresh",
+    for (const path of ["/tasks", "/tasks/t1/message", "/tasks/t1/cancel", "/tasks/t1/wait", "/tasks/t1/rerun", "/plans/p1/stop", "/plans/p1/retry", "/live/dismiss", "/coord/hook", "/coord/claim", "/coord/peers", "/schedules/s1/run", "/stop-all", "/usage/refresh",
       "/tools/call/browser_open", "/tools/call/ask_user", "/tools/browser/stop", "/tools/serve/stop"]) {
       expect([path, ownerOnly("POST", path)]).toEqual([path, false]);
     }

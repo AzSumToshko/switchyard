@@ -99,6 +99,23 @@ describe("waiting for a limit to reset", () => {
   });
 });
 
+describe("running a task again", () => {
+  test("a rerun the app did not ask for asks before it acts, whatever the first run was given", async () => {
+    // Codex has no quota left, so nothing here starts a program.
+    const h = hub([exhausted("codex", Date.now() + 3_600_000)]);
+    const first = h.create({ prompt: "draw a logo", agent: "codex", cwd: process.cwd(), manager: "you", permissions: "allow", options: { mode: "full-auto", model: "x" } });
+    const asking = h.rerun(first.id, { ask: true });
+    expect(asking.permissions).toBe("ask");
+    expect(asking.options?.mode).toBeUndefined();
+    expect(asking.options?.model).toBe("x");
+    // The app's own rerun keeps what the user chose for the first run.
+    const same = h.rerun(first.id);
+    expect(same.permissions).toBe("allow");
+    expect(same.options?.mode).toBe("full-auto");
+    for (const task of [first, asking, same]) await h.cancel(task.id);
+  });
+});
+
 describe("project profiles", () => {
   const profile = (path: string, over: Partial<ProjectProfile> = {}): ProjectProfile => ({ path, name: "", notes: "", check: "", agent: "", isolate: false, preview: "", ...over });
 

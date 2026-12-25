@@ -1,5 +1,5 @@
 // The main window: the sidebar, the page that is open, and the wiring to the daemon.
-import { useEffect, useState, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useState, type ComponentType } from "react";
 import { ListState } from "../components/basics";
 import { ErrorBoundary } from "../components/ErrorBoundary";
 import { Icon } from "../components/icons";
@@ -9,11 +9,9 @@ import { formatClock } from "../lib/format";
 import type { Config, DaemonState } from "../lib/types";
 import { useShown } from "../lib/voice-show";
 import { applyEditorSettings } from "./code/buffers";
-import { CodePage } from "./code/CodePage";
 import { useCode } from "./code/state";
 import { applyTheme, pickTheme } from "./code/theme";
 import { MapPage } from "./map/MapPage";
-import { MemoryPage } from "./memory/MemoryPage";
 import { navigate, setView } from "./navigate";
 import { CleanupPage } from "./pages/CleanupPage";
 import { ComputerPage } from "./pages/ComputerPage";
@@ -63,7 +61,15 @@ function Banner() {
   );
 }
 
-const PAGES: Record<Exclude<ViewId, "tasks" | "code">, () => ReactNode> = {
+// The editor and the memory's map (three.js) are most of the window's script, and many people open
+// neither: each is fetched the first time its page is shown, not before the window can draw.
+const CodePage = lazy(() => import("./code/CodePage").then((module) => ({ default: module.CodePage })));
+const MemoryPage = lazy(() => import("./memory/MemoryPage").then((module) => ({ default: module.MemoryPage })));
+
+/** Shown for the moment a page that is fetched on first use takes to arrive. */
+const pageLoading = <ListState full kind="loading" title="Opening…" />;
+
+const PAGES: Record<Exclude<ViewId, "tasks" | "code">, ComponentType> = {
   map: MapPage, coord: CoordPage, memory: MemoryPage, computer: ComputerPage, today: TodayPage, history: HistoryPage, schedules: SchedulesPage, usage: UsagePage, versions: VersionsPage, cleanup: CleanupPage, settings: SettingsPage,
 };
 
@@ -133,8 +139,8 @@ export function App() {
         <Banner />
         {/* The task list stays in the page while another one is open, so a half-written reply is still there on the way back. */}
         <section className={`page ${view === "tasks" ? "on" : ""}`} id="page-tasks"><ErrorBoundary fallback={pageFailed}><TasksPage /></ErrorBoundary></section>
-        <section className={`page ${view === "code" ? "on" : ""}`} id="page-code">{codeSeen || view === "code" ? <ErrorBoundary fallback={pageFailed}><CodePage /></ErrorBoundary> : null}</section>
-        {Page ? <section className="page on" id={`page-${view}`} key={view}><ErrorBoundary fallback={pageFailed}><Page /></ErrorBoundary></section> : null}
+        <section className={`page ${view === "code" ? "on" : ""}`} id="page-code">{codeSeen || view === "code" ? <ErrorBoundary fallback={pageFailed}><Suspense fallback={pageLoading}><CodePage /></Suspense></ErrorBoundary> : null}</section>
+        {Page ? <section className="page on" id={`page-${view}`} key={view}><ErrorBoundary fallback={pageFailed}><Suspense fallback={pageLoading}><Page /></Suspense></ErrorBoundary></section> : null}
       </div>
       <OverlayHost />
     </div>

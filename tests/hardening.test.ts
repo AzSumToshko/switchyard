@@ -351,3 +351,40 @@ describe("only one daemon at a time", () => {
     expect(said.filter((word) => word === "lost")).toHaveLength(7);
   });
 });
+
+describe("a fault the daemon did not expect", () => {
+  test("is written down with the stack where it was thrown", async () => {
+    const { faultText } = await import("../src/daemon");
+    function deepInside(): never {
+      throw new TypeError("the thing was undefined");
+    }
+    let caught: unknown;
+    try {
+      deepInside();
+    } catch (err) {
+      caught = err;
+    }
+    const text = faultText(caught);
+    expect(text).toContain("TypeError: the thing was undefined");
+    expect(text).toContain("deepInside");
+    // A rejection with a plain value has no stack; its value is still there to read.
+    expect(faultText({ code: 7 })).toBe('{"code":7} (not an Error, so no stack)');
+    expect(faultText("gone")).toBe("gone (not an Error, so no stack)");
+  });
+});
+
+describe("uninstalling", () => {
+  test("takes Switchyard out of the agent programs and Windows, and leaves the user's data", () => {
+    const hooks = readFileSync(join(import.meta.dir, "..", "app", "tools", "hooks.nsh"), "utf8");
+    const before = hooks.slice(hooks.indexOf("!macro NSIS_HOOK_PREUNINSTALL"), hooks.indexOf("!macroend", hooks.indexOf("!macro NSIS_HOOK_PREUNINSTALL")));
+    const after = hooks.slice(hooks.indexOf("!macro NSIS_HOOK_POSTUNINSTALL"));
+    // The hooks and the tools server go, through the program itself, while its file is still there; not on an update.
+    expect(before).toContain('"$INSTDIR\\switchyardd.exe" coord remove');
+    expect(before).toContain('"$INSTDIR\\switchyardd.exe" tools remove');
+    expect(before).toContain("${If} $UpdateMode <> 1");
+    expect(after).toContain('DeleteRegKey HKCU "Software\\Classes\\AppUserModelId\\dev.switchyard.app"');
+    // The name it is removed under is the one the app writes.
+    expect(JSON.parse(readFileSync(join(import.meta.dir, "..", "app", "tauri.conf.json"), "utf8")).identifier).toBe("dev.switchyard.app");
+    expect(hooks).not.toMatch(/RMDir[^\n]*switchyard/i);
+  });
+});

@@ -130,7 +130,7 @@ pub fn apply(app: &AppHandle) {
     let window = match built {
         Ok(window) => window,
         Err(err) => {
-            eprintln!("could not open Catalina's window: {err}");
+            crate::applog!("could not open Catalina's window: {err}");
             return;
         }
     };

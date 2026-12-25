@@ -58,9 +58,16 @@ export class DaemonError extends Error {
   }
 }
 
-/** An older daemon has no way to stop agents it did not start. */
+/** An older daemon has no way to stop agents it did not start; a newer one does it for the app alone. */
 const liveUnsupported = (err: unknown): never => {
   if (err instanceof DaemonError && err.status === 404 && err.message === "not found") throw new Error("This Switchyard daemon cannot stop agents it did not start. Update Switchyard, or stop the agent where it runs.");
+  if (err instanceof DaemonError && err.status === 403) throw new Error("An agent you started outside Switchyard can be stopped only in the Switchyard app (or where it runs).");
+  throw err;
+};
+
+/** What only the app may do (src/peer.ts) is refused here with a plain pointer to the app. */
+const appOnly = (what: string) => (err: unknown): never => {
+  if (err instanceof DaemonError && err.status === 403) throw new Error(`${what} is done in the Switchyard app.`);
   throw err;
 };
 
@@ -149,9 +156,9 @@ export class Client {
   message = (id: string, message: string) => this.call<Task>("POST", `/tasks/${id}/message`, { message });
   cancel = (id: string) => this.call<Task>("POST", `/tasks/${id}/cancel`);
   permission = (id: string, optionId: string | null) => this.call<Task>("POST", `/tasks/${id}/permission`, { optionId });
-  clear = () => this.call<{ removed: number; kept: number }>("POST", "/clear");
-  apply = (id: string) => this.call<Task>("POST", `/tasks/${id}/apply`);
-  discard = (id: string) => this.call<Task>("POST", `/tasks/${id}/discard`);
+  clear = () => this.call<{ removed: number; kept: number }>("POST", "/clear").catch(appOnly("Clearing finished tasks"));
+  apply = (id: string) => this.call<Task>("POST", `/tasks/${id}/apply`).catch(appOnly("Applying a task's work"));
+  discard = (id: string) => this.call<Task>("POST", `/tasks/${id}/discard`).catch(appOnly("Throwing a task's work away"));
   diff = (id: string) => this.call<{ diff: string }>("GET", `/tasks/${id}/diff`);
   doctor = () => this.call<Record<string, any>>("GET", "/doctor");
   draft = (prompt: string, cwd: string) => this.call<{ ok: boolean }>("POST", "/draft", { prompt, cwd });
@@ -167,7 +174,7 @@ export class Client {
   plans = () => this.call<any[]>("GET", "/plans");
   draftPlan = (goal: string, cwd: string, agent?: string) => this.call<{ steps: any[] }>("POST", "/plans/draft", { goal, cwd, agent }, 400_000);
   startPlan = (plan: { goal: string; cwd: string; steps: unknown[] }) => this.call<any>("POST", "/plans", plan);
-  planAction = (id: string, action: "apply" | "discard" | "stop" | "retry", step?: string) => this.call<any>("POST", `/plans/${id}/${action}`, { step }, 60_000);
+  planAction = (id: string, action: "apply" | "discard" | "stop" | "retry", step?: string) => this.call<any>("POST", `/plans/${id}/${action}`, { step }, 60_000).catch(appOnly(action === "apply" ? "Applying a plan's work" : "Throwing a plan's work away"));
   saveConfig = (config: Config) => this.call<Config>("POST", "/config", config);
   setBudget = (enabled: boolean) => this.call<{ enabled: boolean }>("POST", "/budget", { enabled });
   startNow = (id: string) => this.call<Task>("POST", `/tasks/${id}/start`);

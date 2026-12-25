@@ -136,6 +136,15 @@ export function ownerOnly(method: string, path: string): boolean {
   // The memory's notes as the user changes them (agents have the memory tools, which keep to their
   // project and leave alone what the user pinned), and the instructions every agent is given.
   if (/^\/(memory|prompts)\//.test(path)) return true;
-  // Applying or committing an agent's work is the review the person does; an agent must not do it for itself.
-  return /^\/tasks\/[^/]+\/(permission|permissions|apply|commit)$/.test(path);
+  // Stopping the sessions the user started outside Switchyard: an agent holding the token must not
+  // end the user's own work in another window. The command line and the MCP tool say to do it in the app.
+  if (path === "/live/stop" || path === "/live/stop-wait") return true;
+  // Deleting the leftover copies and branches, or ending a program found running in a project.
+  if (path === "/leftovers/remove" || path === "/leftovers/stop") return true;
+  // Clearing finished tasks deletes the record of what agents did; an agent must not tidy its own tracks away.
+  if (path === "/clear") return true;
+  // Applying or committing an agent's work is the review the person does; an agent must not do it
+  // for itself, nor throw another agent's work away. The same holds for a plan's work.
+  if (/^\/plans\/[^/]+\/(apply|discard)$/.test(path)) return true;
+  return /^\/tasks\/[^/]+\/(permission|permissions|apply|commit|discard)$/.test(path);
 }

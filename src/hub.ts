@@ -728,17 +728,27 @@ export class Hub {
   }
 
   /** Starts the same task again as a new one, on another agent or with a changed prompt when asked. */
-  rerun(id: string, overrides: { agent?: string; prompt?: string } = {}): Task {
+  /**
+   * `ask` is set when the request did not come from the app: the token alone may start a task but
+   * not choose how much it does unasked, so a rerun asks before it acts, whatever the first run was given.
+   */
+  rerun(id: string, overrides: { agent?: string; prompt?: string; ask?: boolean } = {}): Task {
     const t = this.mustGet(id);
     const agent = overrides.agent?.trim() || t.agent;
-    if (t.reviewOf && this.tasks.has(t.reviewOf)) return this.create({ reviewOf: t.reviewOf, prompt: overrides.prompt?.trim() || undefined, agent, kind: "review", manager: "you", cwd: t.cwd });
+    if (t.reviewOf && this.tasks.has(t.reviewOf)) return this.create({ reviewOf: t.reviewOf, prompt: overrides.prompt?.trim() || undefined, agent, kind: "review", manager: "you", cwd: t.cwd, ...(overrides.ask ? { permissions: "ask" as const } : {}) });
     // An isolated copy's own folder is gone once the task is settled; the project it came from is not.
     const inner = t.worktree && t.cwd.toLowerCase().startsWith(t.worktree.path.toLowerCase()) ? t.cwd.slice(t.worktree.path.length).replace(/^[\\/]+/, "") : "";
     const cwd = t.worktree ? (inner ? join(t.worktree.repo, inner) : t.worktree.repo) : t.cwd;
+    let options = agent === t.agent ? t.options : undefined;
+    // The agent's own mode (bypassing its permission prompts, say) is part of that freedom too.
+    if (overrides.ask && options?.mode !== undefined) {
+      const { mode: _mode, ...rest } = options;
+      options = rest;
+    }
     return this.create({
       prompt: overrides.prompt?.trim() || t.prompt, title: t.title, cwd, manager: "you", agent, kind: t.kind,
-      options: agent === t.agent ? t.options : undefined, isolate: Boolean(t.worktree) || undefined, projectRoot: t.projectRoot,
-      permissions: t.permissions, capture: t.capture, screenOnFinish: t.screenOnFinish,
+      options, isolate: Boolean(t.worktree) || undefined, projectRoot: t.projectRoot,
+      permissions: overrides.ask ? "ask" : t.permissions, capture: t.capture, screenOnFinish: t.screenOnFinish,
       pipeline: t.pipeline ? { reviewer: t.pipeline.reviewer, maxRounds: t.pipeline.maxRounds } : undefined,
     });
   }
