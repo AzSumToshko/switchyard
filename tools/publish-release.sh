@@ -58,7 +58,7 @@ PY
 export GH_TOKEN="${PUBLIC_TOKEN:-${GH_TOKEN:-}}"
 if gh release view "$tag" --repo "$public_repo" >/dev/null 2>&1; then
   gh release upload "$tag" "$work"/files/* --repo "$public_repo" --clobber
-  gh release edit "$tag" --repo "$public_repo" --notes-file "$work/page.md"
+  gh release edit "$tag" --repo "$public_repo" --notes-file "$work/page.md" --draft=false --latest
 else
   gh release create "$tag" "$work"/files/* --repo "$public_repo" --title "Switchyard $tag" --notes-file "$work/page.md" --latest
 fi
