@@ -9,10 +9,13 @@
 // nor changed, and its conversations are not counted as use of the user's Claude or Codex plan.
 //
 // The endpoints are in config.toml ([custom_models.<id>], see config.ts). Their API keys are not:
-// they are in model-keys.json beside it, are never sent back to a window in full, and never logged.
-import { existsSync, mkdirSync } from "node:fs";
+// they are in model-keys.json beside it, sealed with Windows' DPAPI for this user (so the file
+// alone, copied or backed up, gives nothing away), are never sent back to a window in full, and
+// never logged. An address with a password in it is shown masked too.
+import { existsSync, mkdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { HOME, harnessOf, resolveLaunch, type AgentConfig, type Config, type CustomModelConfig, type Launch } from "./config";
+import { redact } from "./reportkit";
 import { readJson, writeJson } from "./store";
 
 /** A request the caller got wrong, or a server that cannot be used; reported back as a 400 with the message. */
@@ -22,20 +25,99 @@ export class CustomModelError extends Error {}
 
 export const KEYS_PATH = () => join(HOME, "model-keys.json");
 
+/** A stored key sealed with DPAPI: "dpapi:" and the sealed bytes in base64. */
+const SEALED = "dpapi:";
+
+/**
+ * Seals or opens texts with DPAPI for the current Windows user, all in one PowerShell call. The
+ * texts go in on stdin and come out on stdout, never on a command line. Undefined when it cannot
+ * be done (not Windows, PowerShell missing); for opening, an entry that cannot be opened is null.
+ */
+export function dpapi(direction: "seal" | "open", texts: string[]): (string | null)[] | undefined {
+  if (process.platform !== "win32" || !texts.length) return texts.length ? undefined : [];
+  const script = [
+    "$ErrorActionPreference = 'Stop'",
+    "Add-Type -AssemblyName System.Security",
+    "$in = (New-Object IO.StreamReader([Console]::OpenStandardInput(), [Text.Encoding]::UTF8)).ReadToEnd() | ConvertFrom-Json",
+    "$scope = [Security.Cryptography.DataProtectionScope]::CurrentUser",
+    "$out = @(foreach ($item in @($in)) { try {",
+    direction === "seal"
+      ? "  [Convert]::ToBase64String([Security.Cryptography.ProtectedData]::Protect([Text.Encoding]::UTF8.GetBytes([string]$item), $null, $scope))"
+      : "  [Text.Encoding]::UTF8.GetString([Security.Cryptography.ProtectedData]::Unprotect([Convert]::FromBase64String([string]$item), $null, $scope))",
+    "} catch { $null } })",
+    "[Console]::Out.Write((ConvertTo-Json -InputObject $out -Compress))",
+  ].join("\n");
+  try {
+    const run = Bun.spawnSync(["powershell", "-NoProfile", "-NonInteractive", "-Command", script], { stdin: new TextEncoder().encode(JSON.stringify(texts)), stdout: "pipe", stderr: "pipe", windowsHide: true, timeout: 30_000 });
+    if (run.exitCode !== 0) return undefined;
+    const parsed = JSON.parse(run.stdout.toString() || "null");
+    const list = Array.isArray(parsed) ? parsed : [parsed];
+    return list.length === texts.length ? list.map((one) => (typeof one === "string" ? one : null)) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The keys as last read, while the file is unchanged: opening them costs a PowerShell call. */
+let cached: { stamp: string; keys: Record<string, string> } | undefined;
+
+const stampOf = (path: string): string => {
+  try {
+    const info = statSync(path);
+    return `${info.mtimeMs}:${info.size}`;
+  } catch {
+    return "none";
+  }
+};
+
 function readKeys(): Record<string, string> {
-  const stored = readJson<Record<string, unknown>>(KEYS_PATH(), {});
-  return Object.fromEntries(Object.entries(stored ?? {}).filter((entry): entry is [string, string] => typeof entry[1] === "string" && entry[1].length > 0));
+  const path = KEYS_PATH();
+  const stamp = stampOf(path);
+  if (cached?.stamp === stamp) return { ...cached.keys };
+  const stored = readJson<Record<string, unknown>>(path, {});
+  const entries = Object.entries(stored ?? {}).filter((entry): entry is [string, string] => typeof entry[1] === "string" && entry[1].length > 0);
+  const sealed = entries.filter(([, value]) => value.startsWith(SEALED));
+  const opened = dpapi("open", sealed.map(([, value]) => value.slice(SEALED.length))) ?? sealed.map(() => null);
+  const keys: Record<string, string> = {};
+  sealed.forEach(([id], i) => {
+    // One sealed by another user or on another computer cannot be opened: it is as if there were none.
+    if (opened[i]) keys[id] = opened[i]!;
+  });
+  const plain = entries.filter(([, value]) => !value.startsWith(SEALED));
+  for (const [id, value] of plain) keys[id] = value;
+  // Keys written before they were sealed are sealed now, once.
+  if (plain.length && process.platform === "win32") writeKeys(keys);
+  else cached = { stamp, keys };
+  return { ...keys };
+}
+
+/** Writes the keys, sealed where DPAPI can seal them; only this user may read the file either way. */
+function writeKeys(keys: Record<string, string>): void {
+  const ids = Object.keys(keys);
+  const sealed = dpapi("seal", ids.map((id) => keys[id]!));
+  const stored = Object.fromEntries(ids.map((id, i) => [id, sealed?.[i] ? `${SEALED}${sealed[i]}` : keys[id]!]));
+  writeJson(KEYS_PATH(), stored, { pretty: true, mode: 0o600 });
+  cached = { stamp: stampOf(KEYS_PATH()), keys: { ...keys } };
 }
 
 export const keyFor = (id: string): string | undefined => readKeys()[id];
 
-/** Stores, replaces or (with an empty key) removes an endpoint's key. Only this user may read the file. */
+/** Stores, replaces or (with an empty key) removes an endpoint's key. */
 export function setKey(id: string, key: string | undefined): void {
   const keys = readKeys();
   if (key) keys[id] = key;
   else delete keys[id];
-  writeJson(KEYS_PATH(), keys, { pretty: true, mode: 0o600 });
+  writeKeys(keys);
 }
+
+/**
+ * An endpoint's address as a window may see it: a password in it (https://user:pass@host) or a
+ * key in its query (?api_key=...) is masked. Sent back unchanged from a form, it means the stored one.
+ */
+export const maskUrl = (url: string): string => redact(url);
+
+/** The address a form sent: the stored one when the form sent back its masked form. */
+const unmasked = (sent: string, stored: string | undefined): string => (stored && sent === maskUrl(stored).replace(/\/+$/, "") ? stored.replace(/\/+$/, "") : sent);
 
 /** What a window may see of a key: that there is one, and its last four characters when it is long enough to spare them. */
 export function maskKey(key: string | undefined): string | null {
@@ -458,6 +540,9 @@ export function codexEnv(root: string, model: string, key: string | undefined, c
         requires_openai_auth: false,
       },
     },
+    // Codex reads the key from its own environment; the commands it runs do not get it, whatever
+    // else they inherit (its default leaves out names with KEY in them too; this holds even if that changes).
+    shell_environment_policy: { exclude: ["SWITCHYARD_MODEL_KEY"] },
   };
   return {
     // Its own settings folder: the user's sign-in, config.toml and history stay out of it.
@@ -531,6 +616,7 @@ export function describe(config: Config, health: CustomHealth) {
     const status = health.get(id);
     return {
       id, ...model,
+      base_url: maskUrl(model.base_url),
       harnessUsed: harnessOf(model),
       key: maskKey(keyFor(id)),
       health: status,
@@ -553,7 +639,7 @@ export function readForm(body: any, existing?: CustomModelConfig): CustomModelCo
   if (!label) throw new CustomModelError("Give it a name.");
   const api = String(body?.api ?? existing?.api ?? "");
   if (!["openai", "anthropic", "ollama"].includes(api)) throw new CustomModelError("Choose the kind of API the server speaks.");
-  const base = String(body?.base_url ?? existing?.base_url ?? "").trim().replace(/\/+$/, "");
+  const base = unmasked(String(body?.base_url ?? existing?.base_url ?? "").trim().replace(/\/+$/, ""), existing?.base_url);
   if (!/^https?:\/\/[^\s/]+[^\s]*$/.test(base)) throw new CustomModelError("The address must start with http:// or https://, for example http://localhost:11434.");
   const model = String(body?.model ?? existing?.model ?? "").trim();
   if (!model) throw new CustomModelError("Choose the model to use, or type its name.");
@@ -586,7 +672,7 @@ export function readForm(body: any, existing?: CustomModelConfig): CustomModelCo
 /** The endpoint a test from the form talks to: the form's address and key, or the stored key when the form left it alone. */
 export function formEndpoint(body: any, stored?: CustomModelConfig, storedId?: string): Endpoint {
   const api = String(body?.api ?? stored?.api ?? "openai");
-  const base = String(body?.base_url ?? stored?.base_url ?? "").trim().replace(/\/+$/, "");
+  const base = unmasked(String(body?.base_url ?? stored?.base_url ?? "").trim().replace(/\/+$/, ""), stored?.base_url);
   if (!/^https?:\/\/\S+$/.test(base)) throw new CustomModelError("The address must start with http:// or https://, for example http://localhost:11434.");
   if (!["openai", "anthropic", "ollama"].includes(api)) throw new CustomModelError("Choose the kind of API the server speaks.");
   const typed = typeof body?.apiKey === "string" ? body.apiKey.trim() : "";

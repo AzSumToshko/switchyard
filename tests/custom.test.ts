@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as config from "../src/config";
 import type { AgentConfig, Config, CustomModelConfig } from "../src/config";
-import { CustomHealth, KEYS_PATH, askModel, claudeEnv, codexEnv, customLaunch, findTarget, keyFor, listModels, maskKey, readForm, serverRoot, setKey, testEndpoint } from "../src/custom";
+import { CustomHealth, KEYS_PATH, askModel, claudeEnv, codexEnv, customLaunch, describe as describeModels, findTarget, formEndpoint, keyFor, listModels, maskKey, maskUrl, readForm, serverRoot, setKey, testEndpoint } from "../src/custom";
 import { Hub, RoutingError } from "../src/hub";
 import { Jarvis, parseBrainText } from "../src/jarvis";
 import type { Task } from "../src/types";
@@ -162,13 +162,43 @@ describe("settings and keys", () => {
     expect(toml).toContain("[custom_models.homelab]");
     expect(toml).not.toContain("[agents.homelab]");
     expect(toml).not.toContain(KEY);
-    expect(JSON.parse(readFileSync(KEYS_PATH(), "utf8")).homelab).toBe(KEY);
+    // Sealed with DPAPI for this user: the file alone gives nothing away.
+    const file = readFileSync(KEYS_PATH(), "utf8");
+    if (process.platform === "win32") {
+      expect(file).not.toContain(KEY);
+      expect(JSON.parse(file).homelab).toStartWith("dpapi:");
+    } else expect(JSON.parse(file).homelab).toBe(KEY);
     expect(keyFor("homelab")).toBe(KEY);
     expect(maskKey(KEY)).toBe("••••cdef");
     expect(maskKey("short")).toBe("••••");
     // Loading what was saved gives the same, and adding the roster entries twice changes nothing.
     expect(config.loadConfig()).toEqual(saved);
     expect(config.withCustomModels(saved)).toEqual(saved);
+  });
+
+  test("a key stored in the clear before is sealed the first time it is read, and one that cannot be opened counts as none", () => {
+    writeFileSync(KEYS_PATH(), JSON.stringify({ old: KEY, broken: "dpapi:bm90IHNlYWxlZA==" }));
+    expect(keyFor("old")).toBe(KEY);
+    expect(keyFor("broken")).toBeUndefined();
+    if (process.platform === "win32") expect(readFileSync(KEYS_PATH(), "utf8")).not.toContain(KEY);
+    setKey("old", undefined);
+    expect(keyFor("old")).toBeUndefined();
+    setKey("homelab", KEY);
+  });
+
+  test("an address with a password is masked for the window, and the masked one sent back means the stored one", () => {
+    const stored = model({ base_url: "https://me:s3cret-pass@models.example.com/v1?api_key=abcdef123456" });
+    const shown = maskUrl(stored.base_url);
+    expect(shown).not.toContain("s3cret-pass");
+    expect(shown).not.toContain("abcdef123456");
+    expect(shown).toContain("models.example.com");
+    expect(readForm({ label: "Box", api: "openai", base_url: shown, model: "m" }, stored).base_url).toBe(stored.base_url);
+    expect(formEndpoint({ base_url: shown }, stored).base_url).toBe(stored.base_url);
+    // A new address typed in is taken as typed.
+    expect(readForm({ label: "Box", api: "openai", base_url: "http://other:8080", model: "m" }, stored).base_url).toBe("http://other:8080");
+    const health = new CustomHealth(() => ({}));
+    const listed = describeModels({ ...config.loadConfig(), custom_models: { box: stored } }, health);
+    expect(listed[0]!.base_url).toBe(shown);
   });
 
   test("routing rules edited on the custom model's roster entry are kept with the custom model", () => {
@@ -235,6 +265,8 @@ describe("the agent that runs a custom model", () => {
       model: "llama3.1:8b",
       model_context_window: 65536,
       model_providers: { switchyard: { name: "Lab", base_url: "http://lab:1234/v1", wire_api: "responses", env_key: "SWITCHYARD_MODEL_KEY", requires_openai_auth: false } },
+      // The commands Codex runs do not get the key.
+      shell_environment_policy: { exclude: ["SWITCHYARD_MODEL_KEY"] },
     });
   });
 
@@ -433,7 +465,10 @@ permissions = "allow"
     expect(JSON.stringify(await call("GET", "/custom-models"))).not.toContain(KEY);
     expect(JSON.stringify(await call("GET", "/config"))).not.toContain(KEY);
     expect(readFileSync(join(home, "config.toml"), "utf8")).not.toContain(KEY);
-    expect(JSON.parse(readFileSync(join(home, "model-keys.json"), "utf8"))["homelab-qwen"]).toBe(KEY);
+    // Kept sealed for this user, never in the clear.
+    const stored = readFileSync(join(home, "model-keys.json"), "utf8");
+    expect(JSON.parse(stored)["homelab-qwen"]).toBeDefined();
+    if (process.platform === "win32") expect(stored).not.toContain(KEY);
 
     // A test with the stored key, from the stored id.
     const tested = await call("POST", "/custom-models/test", { id: "homelab-qwen" });
