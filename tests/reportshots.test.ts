@@ -74,7 +74,12 @@ describe("automatic screenshots", () => {
         return fakeCamera(seen).shoot(url, key);
       },
     };
-    const result = await autoShots({ id: "t2", links: [], cwd, files: ["src/app.tsx"] }, out(), { camera, serve });
+    // Not in a registered project and not a task allowed to act: the project's own script is not run.
+    const refused = await autoShots({ id: "t2", links: [], cwd, files: ["src/app.tsx"] }, out(), { camera, serve });
+    expect(seen).toHaveLength(0);
+    expect(refused.images).toHaveLength(0);
+    expect(serve.list()).toHaveLength(0);
+    const result = await autoShots({ id: "t2", links: [], cwd, files: ["src/app.tsx"], mayStartServer: true }, out(), { camera, serve });
     expect(seen[0]).toMatch(/^http:\/\/127\.0\.0\.1:\d+/);
     expect(during).toBe(1);
     expect(result.images).toHaveLength(2);
