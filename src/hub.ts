@@ -5,7 +5,7 @@ import { extname, isAbsolute, join, relative } from "node:path";
 import type * as acp from "@agentclientprotocol/sdk";
 import { runCheck } from "./checks";
 import { TASK_DIR, harnessOf, withCustomModels, type Config } from "./config";
-import { agentLaunch, unavailableReason as customUnavailable, type Health } from "./custom";
+import { agentLaunch, maskUrl, unavailableReason as customUnavailable, type Health } from "./custom";
 import { narrowOptions } from "./freedom";
 import { GitError, branchName, commit, diffOf, inspect, type CommitRequest, type RepoInfo } from "./gitops";
 import { catalog } from "./models";
@@ -198,7 +198,8 @@ export class Hub {
       const model = agent.custom ? this.config.custom_models?.[agent.custom] : undefined;
       const health = model ? this.customHealth(agent.custom!) : undefined;
       const unavailableReason = !agent.enabled ? "disabled in config" : "error" in launch ? launch.error : model ? customUnavailable(model, health!) : undefined;
-      const custom: AgentInfo["custom"] = model ? { api: model.api, baseUrl: model.base_url, model: model.model, harness: harnessOf(model), state: health!.state, checkedAt: health!.checkedAt, latencyMs: health!.latencyMs } : undefined;
+      // The address is masked: this list reaches any program holding the token (/agents, /state, /settings).
+      const custom: AgentInfo["custom"] = model ? { api: model.api, baseUrl: maskUrl(model.base_url), model: model.model, harness: harnessOf(model), state: health!.state, checkedAt: health!.checkedAt, latencyMs: health!.latencyMs } : undefined;
       // Its models are the ones chosen for it on its page; what the agent running it says it offers are Claude's or OpenAI's.
       const remembered = this.choices[id] ?? [];
       const choices = model
