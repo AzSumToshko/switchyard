@@ -1498,6 +1498,10 @@ export class Hub {
       void rt.worker?.cancel();
       hard = setTimeout(() => rt.worker?.close(), HARD_CANCEL_MS);
     }, REMEMBER_MS);
+    // memory: this turn may only use the memory's tools. An agent whose own mode edits without asking
+    // (Claude's acceptEdits) asks for this turn instead, and onPermission refuses all but those tools.
+    const mode = rt.worker!.configOptions.find((option) => option.id === "mode")?.currentValue;
+    const asked = typeof mode === "string" && mode !== "default" && (await rt.worker!.setOption("mode", "default"));
     try {
       await rt.worker!.prompt(ask);
     } catch (err) {
@@ -1506,6 +1510,7 @@ export class Hub {
       clearTimeout(soft);
       clearTimeout(hard);
       rt.remembering = false;
+      if (asked) await rt.worker?.setOption("mode", mode as string);
     }
   }
 
@@ -1655,6 +1660,11 @@ export class Hub {
       case "tool_call":
         task.toolCalls++;
         if (!remembering) task.output = ""; // text before a tool call is commentary, not the answer
+        // memory: the last step only saves what was learned; a change it makes by itself ends it.
+        else if (["edit", "delete", "move", "execute"].includes(u.kind) && !MEMORY_TOOL.test(String(u._meta?.claudeCode?.toolName ?? u.title ?? "").trim())) {
+          this.log(task, { type: "info", text: `The memory step tried something else (${u.title ?? u.kind}) and was stopped` });
+          void this.runtime.get(task.id)?.worker?.cancel();
+        }
         this.collectChanges(task, u);
         this.log(task, { type: "tool", text: u.title ?? u.kind ?? "tool", toolId: u.toolCallId, status: u.status ?? "pending", detail: commandOf(u.rawInput), ...stepFacts(u) });
         break;

@@ -7,9 +7,11 @@
 //
 // This file keeps the notes: reading and writing them, finding them, how they link, their earlier
 // versions. What agents are told, and the tools they use, is in src/memoryagent.ts.
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
+import { createHmac, randomBytes } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, watch, writeFileSync, type Dirent, type FSWatcher, type Stats } from "node:fs";
+import { readFile, readdir, stat } from "node:fs/promises";
+import { basename, isAbsolute, join, relative, resolve } from "node:path";
 import { canonical } from "./gitops";
-import { basename, join } from "node:path";
 import { HOME } from "./config";
 import { redact } from "./reportkit";
 import { readJson, writeJson, writeText } from "./store";
@@ -56,17 +58,23 @@ export interface Note {
   tags: string[];
   /** Files it is about, relative to the project, with forward slashes. */
   files: string[];
-  /** Given to every agent in full. Only the user pins. */
+  /** Given to every agent in full. Only the user pins, in the app; see `signed`. */
   pinned: boolean;
   /** No longer true; kept because it explains something. */
   outdated: boolean;
   created: number;
   updated: number;
-  /** Who changed it last: "you", an agent ("claude"), or "switchyard". */
+  /** Who changed it last: "you", an agent ("claude"), "switchyard", or "" when nobody is known (a file made by hand). */
   by: string;
   /** Where it came from: "task:<id>", "claude:<session>", or an imported file's path. */
   source: string;
   body: string;
+  /**
+   * True while the note is as Switchyard last wrote it (its signature, kept apart from the notes,
+   * holds), so `by` and `pinned` can be believed. A note changed in an editor, or written by an
+   * agent's own shell, is false whatever its header says: agents get it as data from somebody unknown.
+   */
+  signed: boolean;
 }
 
 export interface NoteInput {
@@ -95,15 +103,6 @@ export interface Usage {
   lastRead?: number;
 }
 
-interface Stored {
-  note: Note;
-  path: string;
-  mtime: number;
-  size: number;
-  /** Header lines Switchyard does not know (an Obsidian plugin's, say), kept as they are. */
-  extra: string[];
-}
-
 // ---------------- text ----------------
 
 const FOLD: Record<string, string> = { ß: "ss", ø: "o", ł: "l", đ: "d" };
@@ -128,13 +127,28 @@ const STOP = new Set("a an and are as at be been but by can could did do does fo
 export function words(text: string): string[] {
   const out: string[] = [];
   for (const [raw] of text.matchAll(/[\p{L}\p{N}_]+/gu)) {
-    const parts = raw.split(/_+|(?<=[\p{Ll}\p{N}])(?=\p{Lu})|(?<=\p{Lu})(?=\p{Lu}\p{Ll})/u).filter(Boolean);
-    const all = parts.length > 1 ? [raw.replace(/_/g, ""), ...parts] : parts;
-    for (const part of all) {
-      const word = part.toLowerCase();
-      if (word.length < 2 || STOP.has(word)) continue;
-      out.push(stem(word));
+    let found = wordCache.get(raw);
+    if (!found) {
+      found = wordsOf(raw);
+      // The same words come back in note after note; working each out once makes reading a large memory quick.
+      if (wordCache.size > 200_000) wordCache.clear();
+      wordCache.set(raw, found);
     }
+    for (const word of found) out.push(word);
+  }
+  return out;
+}
+
+const wordCache = new Map<string, string[]>();
+
+function wordsOf(raw: string): string[] {
+  const parts = /^[a-z0-9]+$/.test(raw) ? [raw] : raw.split(/_+|(?<=[\p{Ll}\p{N}])(?=\p{Lu})|(?<=\p{Lu})(?=\p{Lu}\p{Ll})/u).filter(Boolean);
+  const all = parts.length > 1 ? [raw.replace(/_/g, ""), ...parts] : parts;
+  const out: string[] = [];
+  for (const part of all) {
+    const word = part.toLowerCase();
+    if (word.length < 2 || STOP.has(word)) continue;
+    out.push(stem(word));
   }
   return out;
 }
@@ -204,7 +218,8 @@ const time = (value: unknown, fallback: number) => {
   return Number.isFinite(at) ? at : fallback;
 };
 
-function readNote(id: string, text: string, mtime: number): { note: Note; extra: string[] } {
+/** A note as its file says. `ownProject` is false when the header names no project: where it lies decides then. */
+function readNote(id: string, text: string, mtime: number): { note: Note; extra: string[]; ownProject: boolean } {
   const { header, body } = parseHeader(text);
   const one = (key: string) => {
     const value = header.get(key)?.value;
@@ -216,12 +231,13 @@ function readNote(id: string, text: string, mtime: number): { note: Note; extra:
   };
   const heading = body.match(/^#\s+(.+)$/m)?.[1];
   const type = one("type").toLowerCase();
+  const project = one("project").trim();
   return {
     note: {
       id,
       title: oneLine(one("title") || heading || id.replace(/-/g, " "), MAX_TITLE),
       type: isType(type) ? type : "knowledge",
-      project: one("project"),
+      project,
       summary: oneLine(one("summary"), MAX_SUMMARY),
       tags: many("tags").slice(0, MAX_TAGS),
       files: many("files").slice(0, MAX_FILES),
@@ -229,11 +245,14 @@ function readNote(id: string, text: string, mtime: number): { note: Note; extra:
       outdated: one("outdated") === "true",
       created: time(one("created"), mtime),
       updated: time(one("updated"), mtime),
-      by: one("by") || "you",
+      // Nobody is assumed: a file without its writer's name was not written here.
+      by: one("by"),
       source: one("source"),
       body,
+      signed: false,
     },
     extra: [...header.entries()].filter(([key]) => !KNOWN.has(key)).flatMap(([, entry]) => entry.lines),
+    ownProject: project !== "",
   };
 }
 
@@ -283,82 +302,386 @@ const WEIGHT = { title: 4, tags: 3, summary: 2.5, files: 1.5, body: 1 };
 interface Indexed {
   terms: Map<string, number>;
   length: number;
-  /** For likeness: each term's weight, and the length of that vector. */
+  /** For likeness: the length of the note's weighted vector, as of `normAt`. */
   norm: number;
 }
 
+interface Stored {
+  note: Note;
+  path: string;
+  /** The folder it lies in, and its file's name without ".md": together they are what makes it one note. */
+  folder: string;
+  name: string;
+  mtime: number;
+  size: number;
+  /** Header lines Switchyard does not know (an Obsidian plugin's, say), kept as they are. */
+  extra: string[];
+  /** Whether its header names its project; if not, the folder it lies in decides. */
+  ownProject: boolean;
+  entry: Indexed;
+  /** The names its [[links]] use, read once each time it changes. */
+  refs?: string[];
+}
+
+/**
+ * What only Switchyard writes, beside the notes: a signature for each note as it last wrote it, and
+ * which project each folder is for. A note whose signature holds is as Switchyard wrote it, so who
+ * wrote it and whether the user pinned it can be believed; a note changed in an editor or by a
+ * program is not, whatever its header says.
+ */
+interface Ledger {
+  signed: Record<string, string>;
+  folders: Record<string, string>;
+}
+
+/** A note that was changed since the one it was written over: the app says so instead of overwriting. */
+export class MemoryConflict extends MemoryError {
+  constructor(readonly current: Note) {
+    super(`"${current.title}" was changed meanwhile${current.by && current.by !== "you" ? ` by ${current.by}` : ""}. Look at what it says now before saving over it.`);
+  }
+}
+
+/** The whole folder is looked at again this often even when the folder's own changes are heard: some go unheard. */
+const FULL_RESCAN_MS = 60_000;
+/** Work done in one go before the daemon answers others again, when likeness is worked out in the background. */
+const SLICE_MS = 8;
+/** Two notes at least this alike are shown as related. */
+const RELATED = 0.22;
+
+const keyOf = (folder: string, name: string) => `${folder}/${name}`.toLowerCase();
+/** The file a temporary copy is written to (src/store.ts writeText): "<name>.md.<pid>.<n>.tmp". */
+const TEMP_OF = /^(.+\.md)\.\d+\.\d+\.tmp$/i;
+
 export class MemoryStore {
+  /** By id: the file's name, or "<folder>/<name>" for a name that more than one folder holds. */
   private notes = new Map<string, Stored>();
+  private byPath = new Map<string, Stored>();
+  private byName = new Map<string, Stored[]>();
+  private byTitle = new Map<string, Stored[]>();
+  /** Which project a folder is for, as the notes in it say. */
+  private owners = new Map<string, string>();
+  private loaded = false;
   private scannedAt = 0;
-  private index = new Map<string, Indexed>();
   private frequency = new Map<string, number>();
-  private averageLength = 1;
-  private indexedVersion = -1;
-  /** Counts changes, so anything worked out from the notes knows when to work it out again. */
+  private totalLength = 0;
+  private normAt = -1;
+  /** Counts changes to the notes themselves; what is worked out from them is kept until it moves. */
+  private content = 0;
+  /** Counts changes to anything shown: the notes, and the likeness worked out in the background. */
   version = Date.now() % 1_000_000_000;
   private usage: Record<string, Usage>;
   private usageTimer?: ReturnType<typeof setTimeout>;
-  private relatedCache = { version: -1, pairs: [] as { from: string; to: string; score: number }[] };
+  private linkCache = { at: -1, edges: [] as { from: string; to: string }[], missing: [] as { from: string; name: string }[] };
+  private relatedCache = { at: -1, pairs: [] as { from: string; to: string; score: number }[] };
+  private relatedJob?: Promise<void>;
+  private ledger: Ledger;
+  private key: Buffer;
+  /** No signatures were kept before: the notes found the first time are taken as they are. */
+  private trustFirst: boolean;
+  private batching = 0;
+  private ledgerDirty = false;
+  private watcher?: FSWatcher;
+  private watchFailed = false;
+  /** Files heard to change, as "<folder>/<file>", read again before the notes are next used. */
+  private dirty = new Set<string>();
+  /** Folders heard to change without saying which file: looked at again in the background. */
+  private suspect = new Set<string>();
+  private suspectTimer?: ReturnType<typeof setTimeout>;
+  private scanning = false;
+  private warming?: Promise<void>;
 
-  constructor(readonly dir = VAULT) {
+  constructor(readonly dir = VAULT, private options: { keyFile?: string; watch?: boolean } = {}) {
     this.usage = readJson<Record<string, Usage>>(join(dir, ".usage.json"), {});
+    const ledgerPath = join(dir, ".ledger.json");
+    const kept = readJson<Partial<Ledger>>(ledgerPath, {}, () => {});
+    this.ledger = { signed: { ...kept.signed }, folders: { ...kept.folders } };
+    const { key, made } = memoryKey(options.keyFile ?? join(HOME, "memory.key"));
+    this.key = key;
+    this.trustFirst = made || !existsSync(ledgerPath);
   }
 
   // ---- reading the folder ----
 
-  /** Looks at the folder again when the last look is old enough: notes may be edited in any editor. */
+  /**
+   * Brings the notes up to date with the folder: notes may be edited in any editor. Changes the
+   * folder reports are read at once, file by file; the whole folder is looked at again now and then
+   * in the background, and every few seconds where changes cannot be heard. `force` looks at once.
+   */
   refresh(force = false): void {
-    if (!force && Date.now() - this.scannedAt < RESCAN_MS) return;
-    this.scannedAt = Date.now();
-    if (!existsSync(this.dir)) {
-      if (this.notes.size) this.changed(() => this.notes.clear());
+    if (force || !this.loaded) return this.scanAll();
+    this.listen();
+    if (!this.watcher) {
+      if (Date.now() - this.scannedAt >= RESCAN_MS) this.scanAll();
       return;
     }
-    const seen = new Set<string>();
-    let changes = false;
-    for (const folder of readdirSync(this.dir, { withFileTypes: true })) {
-      // .trash, .history and an editor's own folders (.obsidian) hold no notes.
-      if (!folder.isDirectory() || folder.name.startsWith(".")) continue;
-      const loaded: Stored[] = [];
-      for (const file of readdirSync(join(this.dir, folder.name), { withFileTypes: true })) {
-        if (!file.isFile() || !/\.md$/i.test(file.name)) continue;
-        const path = join(this.dir, folder.name, file.name);
-        const id = file.name.replace(/\.md$/i, "");
-        try {
-          const stat = statSync(path);
-          const known = this.notes.get(id);
-          // The same name in two folders: the one already known keeps it, the other is not listed.
-          if (seen.has(id) || (known && known.path !== path && existsSync(known.path))) continue;
-          seen.add(id);
-          if (known && known.path === path && known.mtime === stat.mtimeMs && known.size === stat.size) continue;
-          const stored: Stored = { ...readNote(id, readFileSync(path, "utf8"), stat.mtimeMs), path, mtime: stat.mtimeMs, size: stat.size };
-          // Changed in an editor: its header still names the last change made here.
-          if (known && known.note.body !== stored.note.body && stored.note.updated === known.note.updated) stored.note.updated = Math.round(stat.mtimeMs);
-          this.notes.set(id, stored);
-          loaded.push(stored);
-          changes = true;
-        } catch {
-          // being written or removed right now; the next look gets it
-        }
-      }
-      // A note made by hand has no project in its header: it belongs with the others in its folder.
-      if (folder.name !== GLOBAL) {
-        const orphans = loaded.filter((one) => !one.note.project);
-        const project = orphans.length ? [...this.notes.values()].find((one) => one.note.project && basename(join(one.path, "..")) === folder.name)?.note.project : undefined;
-        if (project) for (const one of orphans) one.note.project = project;
-      }
+    if (this.dirty.size) {
+      const files = [...this.dirty];
+      this.dirty.clear();
+      let changes = false;
+      for (const file of files) changes = this.reload(file) || changes;
+      if (changes) this.touched();
     }
-    for (const [id, one] of [...this.notes]) {
-      if (seen.has(id) || existsSync(one.path)) continue;
-      this.notes.delete(id);
-      changes = true;
+    if (Date.now() - this.scannedAt >= FULL_RESCAN_MS) {
+      this.scannedAt = Date.now();
+      void this.lookAgain(undefined);
     }
-    if (changes) this.version++;
   }
 
-  private changed(work: () => void): void {
-    work();
+  /** Hears the folder's changes, where the system can tell. Not hearing them only means looking more often. */
+  private listen(): void {
+    if (this.watcher || this.watchFailed || this.options.watch === false || !existsSync(this.dir)) return;
+    try {
+      this.watcher = watch(this.dir, { recursive: true }, (_event, file) => this.heard(file ? String(file) : ""));
+      this.watcher.on("error", () => {
+        this.watcher?.close();
+        this.watcher = undefined;
+        this.watchFailed = true;
+      });
+      this.watcher.unref?.();
+    } catch {
+      this.watchFailed = true;
+    }
+  }
+
+  private heard(file: string): void {
+    const parts = file.split(/[\\/]/).filter(Boolean);
+    const folder = parts[0];
+    // The trash, earlier versions, Switchyard's own files and an editor's folder (.obsidian) hold no notes.
+    if (!folder || folder.startsWith(".")) return;
+    if (parts.length === 2) {
+      const temp = parts[1]!.match(TEMP_OF)?.[1];
+      if (/\.md$/i.test(parts[1]!) || temp) {
+        this.dirty.add(`${folder}/${temp ?? parts[1]}`);
+        return;
+      }
+    }
+    // A folder that came or went, or a file renamed into place: which note it was is not said.
+    this.suspect.add(folder);
+    this.lookSoon();
+  }
+
+  /** Looks at the folders heard about once they have been quiet a moment: a burst of changes is one look. */
+  private lookSoon(): void {
+    clearTimeout(this.suspectTimer);
+    this.suspectTimer = setTimeout(() => {
+      const folders = [...this.suspect];
+      this.suspect.clear();
+      void this.lookAgain(folders);
+    }, 300);
+    this.suspectTimer.unref?.();
+  }
+
+  /** Looks at folders (all when none are named) in the background, and marks what changed to be read. */
+  private async lookAgain(folders: string[] | undefined): Promise<void> {
+    if (this.scanning) {
+      for (const folder of folders ?? []) this.suspect.add(folder);
+      return;
+    }
+    this.scanning = true;
+    try {
+      const names = folders ?? (await readdir(this.dir, { withFileTypes: true }).catch(() => [])).filter((entry) => entry.isDirectory() && !entry.name.startsWith(".")).map((entry) => entry.name);
+      const found = new Set<string>();
+      for (const folder of names) {
+        const files = (await readdir(join(this.dir, folder)).catch(() => [] as string[])).filter((file) => /\.md$/i.test(file));
+        for (let i = 0; i < files.length; i += 64) {
+          await Promise.all(files.slice(i, i + 64).map(async (file) => {
+            found.add(keyOf(folder, file.slice(0, -3)));
+            const now = await stat(join(this.dir, folder, file)).catch(() => undefined);
+            const known = this.byPath.get(keyOf(folder, file.slice(0, -3)));
+            if (now && (!known || known.mtime !== now.mtimeMs || known.size !== now.size)) this.dirty.add(`${folder}/${file}`);
+          }));
+        }
+      }
+      const looked = new Set(names.map((name) => name.toLowerCase()));
+      for (const [key, one] of this.byPath) if (looked.has(one.folder.toLowerCase()) && !found.has(key)) this.dirty.add(`${one.folder}/${one.name}.md`);
+      // A folder that is gone is not listed, so the notes in folders not listed are looked for too.
+      if (!folders) for (const one of this.byPath.values()) if (!looked.has(one.folder.toLowerCase())) this.dirty.add(`${one.folder}/${one.name}.md`);
+    } finally {
+      this.scanning = false;
+      if (this.suspect.size) this.lookSoon();
+    }
+  }
+
+  /** Reads the whole folder now. */
+  private scanAll(): void {
+    this.listen();
+    this.scannedAt = Date.now();
+    this.dirty.clear();
+    const seen = new Set<string>();
+    let changes = false;
+    if (existsSync(this.dir)) {
+      for (const folder of readdirSync(this.dir, { withFileTypes: true })) {
+        if (!folder.isDirectory() || folder.name.startsWith(".")) continue;
+        let files: Dirent[];
+        try {
+          files = readdirSync(join(this.dir, folder.name), { withFileTypes: true });
+        } catch {
+          continue;
+        }
+        for (const file of files) {
+          if (!file.isFile() || !/\.md$/i.test(file.name)) continue;
+          seen.add(keyOf(folder.name, file.name.slice(0, -3)));
+          changes = this.reload(`${folder.name}/${file.name}`) || changes;
+        }
+      }
+    }
+    for (const [key, one] of [...this.byPath]) {
+      if (seen.has(key)) continue;
+      this.drop(one);
+      changes = true;
+    }
+    this.settle();
+    if (changes) this.touched();
+  }
+
+  /** After a look at the whole folder. */
+  private settle(): void {
+    // Read before the notes that name the project of their folder: placed now that those are known.
+    for (const one of this.byPath.values()) if (!one.ownProject && one.folder !== GLOBAL) one.note.project = this.ownerOf(one.folder);
+    if (!this.loaded) {
+      this.loaded = true;
+      if (this.trustFirst) this.trustAsFound();
+    }
+  }
+
+  /**
+   * Reads the folder the first time in the background, a little at a time: a large memory takes
+   * seconds to read, and the daemon answers others meanwhile. Whoever needs the notes before that
+   * reads them at once instead.
+   */
+  warm(): Promise<void> {
+    this.warming ??= (async () => {
+      this.listen();
+      const files: string[] = [];
+      for (const folder of await readdir(this.dir, { withFileTypes: true }).catch(() => [])) {
+        if (!folder.isDirectory() || folder.name.startsWith(".")) continue;
+        for (const file of await readdir(join(this.dir, folder.name)).catch(() => [] as string[])) if (/\.md$/i.test(file)) files.push(`${folder.name}/${file}`);
+      }
+      let slice = performance.now();
+      for (let i = 0; i < files.length && !this.loaded; i += 32) {
+        const read = await Promise.all(files.slice(i, i + 32).map(async (file) => {
+          const path = join(this.dir, ...file.split("/"));
+          const [stats, text] = await Promise.all([stat(path), readFile(path, "utf8")]).catch(() => [undefined, ""] as const);
+          return { file, stats, text };
+        }));
+        if (this.loaded) break;
+        // A note read meanwhile (written, or asked for) is newer than what was read here.
+        for (const one of read) if (one.stats && !this.byPath.has(one.file.slice(0, -3).toLowerCase())) this.reload(one.file, { stats: one.stats, text: one.text });
+        if (performance.now() - slice > SLICE_MS) {
+          await new Promise((resolve) => setImmediate(resolve));
+          slice = performance.now();
+        }
+      }
+      if (this.loaded) return;
+      this.scannedAt = Date.now();
+      const seen = new Set(files.map((file) => file.slice(0, -3).toLowerCase()));
+      for (const [key, one] of [...this.byPath]) if (!seen.has(key)) this.drop(one);
+      this.settle();
+      this.touched();
+    })();
+    return this.warming;
+  }
+
+  /**
+   * Reads one file again if it changed; true when something did. "<folder>/<file>" as on disk.
+   * `read` is the file as it was just read in the background, when it was.
+   */
+  private reload(file: string, read?: { stats: Stats; text: string }): boolean {
+    const [folder, base] = file.split("/") as [string, string];
+    const name = base.replace(/\.md$/i, "");
+    const path = join(this.dir, folder, base);
+    const known = this.byPath.get(keyOf(folder, name));
+    let now: Stats;
+    try {
+      now = read?.stats ?? statSync(path);
+    } catch {
+      if (!known) return false;
+      this.drop(known);
+      return true;
+    }
+    if (!now.isFile() || (known && known.mtime === now.mtimeMs && known.size === now.size)) return false;
+    let text: string;
+    try {
+      text = read?.text ?? readFileSync(path, "utf8");
+    } catch {
+      return false; // being written right now; the next look gets it
+    }
+    const { note, extra, ownProject } = readNote(name, text, now.mtimeMs);
+    // Changed in an editor: its header still names the last change made here.
+    if (known && known.note.body !== note.body && note.updated === known.note.updated) note.updated = Math.round(now.mtimeMs);
+    // A note without a project in its header belongs with the others in its folder, never everywhere.
+    if (!ownProject && folder !== GLOBAL) note.project = this.ownerOf(folder);
+    note.signed = this.ledger.signed[keyOf(folder, name)] === this.mac(name, note);
+    this.put({ note, extra, path, folder: known?.folder ?? folder, name: known?.name ?? name, mtime: now.mtimeMs, size: now.size, ownProject, entry: { terms: new Map(), length: 0, norm: 1 } }, known);
+    return true;
+  }
+
+  /** The project a folder is for: as Switchyard recorded it, else as its notes say. A folder nobody claims is a project of its own. */
+  private ownerOf(folder: string): string {
+    return this.ledger.folders[folder.toLowerCase()] ?? this.owners.get(folder.toLowerCase()) ?? join(this.dir, folder);
+  }
+
+  /** Signs the notes found the first time signatures are kept: what was there before is believed as it is. */
+  private trustAsFound(): void {
+    for (const one of this.byPath.values()) {
+      if (!one.note.by) continue; // written by hand: nobody is known to have written it
+      this.ledger.signed[keyOf(one.folder, one.name)] = this.mac(one.name, one.note);
+      one.note.signed = true;
+    }
+    this.ledgerDirty = true;
+    this.saveLedger();
+  }
+
+  private touched(): void {
+    this.content++;
     this.version++;
+  }
+
+  private put(stored: Stored, known?: Stored): void {
+    if (known) this.drop(known);
+    stored.entry = this.indexOf(stored.note);
+    this.byPath.set(keyOf(stored.folder, stored.name), stored);
+    const group = this.byName.get(stored.name.toLowerCase()) ?? [];
+    group.push(stored);
+    this.byName.set(stored.name.toLowerCase(), group);
+    this.name(group);
+    const title = stored.note.title.toLowerCase();
+    this.byTitle.set(title, [...(this.byTitle.get(title) ?? []), stored]);
+    if (stored.ownProject && stored.folder !== GLOBAL && !this.owners.has(stored.folder.toLowerCase())) this.owners.set(stored.folder.toLowerCase(), stored.note.project);
+  }
+
+  private drop(stored: Stored): void {
+    const key = keyOf(stored.folder, stored.name);
+    if (this.byPath.get(key) !== stored) return;
+    this.byPath.delete(key);
+    this.notes.delete(stored.note.id);
+    const group = (this.byName.get(stored.name.toLowerCase()) ?? []).filter((one) => one !== stored);
+    if (group.length) this.byName.set(stored.name.toLowerCase(), group);
+    else this.byName.delete(stored.name.toLowerCase());
+    this.name(group);
+    const title = stored.note.title.toLowerCase();
+    const titled = (this.byTitle.get(title) ?? []).filter((one) => one !== stored);
+    if (titled.length) this.byTitle.set(title, titled);
+    else this.byTitle.delete(title);
+    for (const word of stored.entry.terms.keys()) {
+      const left = (this.frequency.get(word) ?? 0) - 1;
+      if (left > 0) this.frequency.set(word, left);
+      else this.frequency.delete(word);
+    }
+    this.totalLength -= stored.entry.length;
+  }
+
+  /**
+   * The ids of the notes of one name. A name in one folder is the id; when a second folder has a
+   * file of the same name, each is named with its folder, so one project's note never stands in
+   * for another's, whichever was there first.
+   */
+  private name(group: Stored[]): void {
+    for (const one of group) if (this.notes.get(one.note.id) === one) this.notes.delete(one.note.id);
+    for (const one of group) {
+      one.note.id = group.length === 1 ? one.name : `${one.folder}/${one.name}`;
+      this.notes.set(one.note.id, one);
+    }
   }
 
   all(): Note[] {
@@ -380,15 +703,21 @@ export class MemoryStore {
     return this.notes.get(id)?.path;
   }
 
-  /** The note a link or an agent means: its id, or its title in any case. A note of the same project is preferred. */
+  /**
+   * The note a link or an agent means: its id, or its title in any case. A note of the same project
+   * comes first, then one that holds everywhere; another project's only when nothing nearer has that name.
+   */
   resolve(ref: string, project = ""): Note | undefined {
     this.refresh();
     const name = ref.trim().replace(/^\[\[|\]\]$/g, "").split(/[|#]/)[0]!.trim();
-    const direct = this.notes.get(name) ?? this.notes.get(slug(name));
-    if (direct) return direct.note;
-    const wanted = name.toLowerCase();
-    const titled = [...this.notes.values()].map((one) => one.note).filter((note) => note.title.toLowerCase() === wanted);
-    return titled.find((note) => samePath(note.project, project)) ?? titled.find((note) => !note.project) ?? titled[0];
+    if (!name) return undefined;
+    const exact = this.notes.get(name);
+    if (exact && name.includes("/")) return exact.note;
+    const named = [...new Set([...(this.byName.get(name.toLowerCase()) ?? []), ...(this.byName.get(slug(name)) ?? [])])];
+    const titled = this.byTitle.get(name.toLowerCase()) ?? [];
+    const here = (one: Stored) => (project ? samePath(one.note.project, project) : !one.note.project);
+    const everywhere = (one: Stored) => !one.note.project;
+    return (named.find(here) ?? named.find(everywhere) ?? titled.find(here) ?? titled.find(everywhere) ?? named[0] ?? titled[0])?.note;
   }
 
   // ---- writing ----
@@ -396,23 +725,34 @@ export class MemoryStore {
   /** The folder a project's notes are in. Two projects whose folders have the same name get folders of their own. */
   private folderFor(project: string): string {
     if (!project) return GLOBAL;
-    const taken = new Map<string, string>();
-    for (const one of this.notes.values()) if (one.note.project) taken.set(basename(join(one.path, "..")), one.note.project);
-    for (const [folder, owner] of taken) if (samePath(owner, project)) return folder;
+    const taken = new Map<string, string>([...this.owners, ...Object.entries(this.ledger.folders)]);
+    for (const [folder, owner] of taken) if (samePath(owner, project)) return this.folderName(folder);
     const base = slug(basename(project.replace(/[\\/]+$/, "")), 40) || "project";
     for (let n = 1; ; n++) {
       const name = n === 1 ? base : `${base}-${n}`;
-      if (name !== GLOBAL && !taken.has(name)) return name;
+      // A folder that is there already, made by hand say, is somebody else's.
+      if (name !== GLOBAL && !taken.has(name) && !existsSync(join(this.dir, name))) return name;
     }
   }
 
-  private freeId(title: string): string {
+  /** A folder as it is spelled on disk. */
+  private folderName(lower: string): string {
+    for (const one of this.byPath.values()) if (one.folder.toLowerCase() === lower) return one.folder;
+    return lower;
+  }
+
+  /** A name no note has yet, in any folder, nor in the trash. */
+  private freeName(wish: string, folder: string): boolean {
+    return !this.byName.has(wish.toLowerCase()) && !existsSync(join(this.dir, ".trash", `${wish}.md`)) && !existsSync(join(this.dir, folder, `${wish}.md`));
+  }
+
+  private freeId(title: string, folder: string): string {
     const base = slug(title) || "note";
     // Names Windows keeps for its devices cannot be files.
     const safe = /^(?:con|prn|aux|nul|com\d|lpt\d)$/.test(base) ? `${base}-note` : base;
     for (let n = 1; ; n++) {
       const id = n === 1 ? safe : `${safe}-${n}`;
-      if (!this.notes.has(id) && !existsSync(join(this.dir, ".trash", `${id}.md`))) return id;
+      if (this.freeName(id, folder)) return id;
     }
   }
 
@@ -433,7 +773,8 @@ export class MemoryStore {
     }
     const tags = list(input.tags, MAX_TAGS)?.map((tag) => slug(tag, 40)).filter(Boolean);
     if (tags) out.tags = [...new Set(tags)];
-    const files = list(input.files, MAX_FILES)?.map((file) => file.replace(/\\/g, "/").replace(/^\.\//, ""));
+    // A note is about files inside its project: a path that leads out of it is not kept.
+    const files = list(input.files, MAX_FILES)?.map((file) => file.replace(/\\/g, "/").replace(/^\.\//, "")).filter(insideProject);
     if (files) out.files = files;
     if (input.pinned !== undefined) out.pinned = input.pinned === true;
     if (input.outdated !== undefined) out.outdated = input.outdated === true;
@@ -443,59 +784,110 @@ export class MemoryStore {
 
   /** Makes a note. */
   create(input: NoteInput, by: string, source = "", stamps: { created?: number; updated?: number; id?: string } = {}): Note {
-    this.refresh(true);
+    this.refresh();
     if (this.notes.size >= MAX_NOTES) throw new MemoryError(`The memory is full (${MAX_NOTES} notes). Delete some that are no longer needed.`);
     const fields = this.clean(input);
     if (!fields.title) throw new MemoryError("Give the note a title.");
     if (!fields.body) throw new MemoryError("The note is empty.");
     const now = Date.now();
-    const id = stamps.id && !this.notes.has(stamps.id) ? stamps.id : this.freeId(fields.title);
+    const project = fields.project ?? "";
+    const folder = this.folderFor(project);
+    const name = stamps.id && slug(stamps.id) === stamps.id && this.freeName(stamps.id, folder) ? stamps.id : this.freeId(fields.title, folder);
     const note: Note = {
-      id, title: fields.title, type: fields.type ?? "knowledge", project: fields.project ?? "",
+      id: name, title: fields.title, type: fields.type ?? "knowledge", project,
       summary: fields.summary || firstSentence(fields.body), tags: fields.tags ?? [], files: fields.files ?? [],
       pinned: fields.pinned ?? false, outdated: fields.outdated ?? false,
-      created: stamps.created ?? now, updated: stamps.updated ?? now, by, source, body: fields.body,
+      created: stamps.created ?? now, updated: stamps.updated ?? now, by, source, body: fields.body, signed: true,
     };
-    this.write(note, []);
+    this.write(note, [], undefined, name);
     return note;
   }
 
-  /** Changes a note; what is not given stays. The version before is kept. */
-  update(id: string, input: NoteInput, by: string, source?: string): Note {
-    this.refresh(true);
-    const stored = this.notes.get(id);
+  /**
+   * Changes a note; what is not given stays. The version before is kept. With `base`, the time of
+   * the change the writer last saw: a note changed after that is not written over (MemoryConflict).
+   */
+  update(id: string, input: NoteInput, by: string, source?: string, base?: number): Note {
+    this.refresh();
+    let stored = this.notes.get(id);
     if (!stored) throw new MemoryError(`There is no note "${id}".`);
+    // Changed on disk since it was last read: that is what is changed now.
+    const key = keyOf(stored.folder, stored.name);
+    if (this.reload(`${stored.folder}/${stored.name}.md`)) {
+      this.touched();
+      stored = this.byPath.get(key);
+      if (!stored) throw new MemoryError(`There is no note "${id}".`);
+    }
+    if (base !== undefined && stored.note.updated !== base) throw new MemoryConflict(stored.note);
     const fields = this.clean(input);
     if (fields.title === "") throw new MemoryError("Give the note a title.");
     if (fields.body === "") throw new MemoryError("The note is empty. Delete it instead.");
     // A summary nobody wrote follows the text it was taken from.
     if (fields.body && !fields.summary && stored.note.summary === firstSentence(stored.note.body)) fields.summary = firstSentence(fields.body);
-    const next: Note = { ...stored.note, ...fields, updated: Date.now(), by, source: source ?? stored.note.source };
-    const same = JSON.stringify({ ...next, updated: 0, by: "", source: "" }) === JSON.stringify({ ...stored.note, updated: 0, by: "", source: "" });
-    if (same) return stored.note;
+    const next: Note = { ...stored.note, ...fields, updated: Date.now(), by, source: source ?? stored.note.source, signed: true };
+    const plain = (note: Note) => JSON.stringify({ ...note, updated: 0, by: "", source: "", signed: true });
+    // Nothing new: unless it was changed outside, and the user now says it is theirs as it stands.
+    if (plain(next) === plain(stored.note) && (stored.note.signed || by !== "you")) return stored.note;
     // The journal grows with every task; its earlier versions would only repeat it.
     if (stored.note.type !== "journal") this.keepVersion(stored);
-    const old = stored.path;
-    this.write(next, stored.extra);
-    if (this.notes.get(id)!.path !== old) rmSync(old, { force: true });
+    this.write(next, stored.extra, stored);
     return next;
   }
 
-  private write(note: Note, extra: string[]): void {
-    const known = this.notes.get(note.id);
+  private write(note: Note, extra: string[], known?: Stored, wish = note.id): void {
     // Moved to another project, or new: into that project's folder. Otherwise it stays where it is.
     const stay = known && samePath(known.note.project, note.project);
-    const path = stay ? known.path : join(this.dir, this.folderFor(note.project), `${note.id}.md`);
+    const folder = stay ? known.folder : this.folderFor(note.project);
+    const name = known?.name ?? wish;
+    const path = join(this.dir, folder, `${name}.md`);
     mkdirSync(join(path, ".."), { recursive: true });
     writeText(path, writeNote(note, extra));
-    const stat = statSync(path);
-    this.changed(() => this.notes.set(note.id, { note, path, extra, mtime: stat.mtimeMs, size: stat.size }));
+    const now = statSync(path);
+    note.signed = true;
+    this.ledger.signed[keyOf(folder, name)] = this.mac(name, note);
+    if (note.project && folder !== GLOBAL) this.ledger.folders[folder.toLowerCase()] ??= note.project;
+    if (known && known.path !== path) {
+      rmSync(known.path, { force: true });
+      delete this.ledger.signed[keyOf(known.folder, known.name)];
+      this.drop(known);
+    }
+    this.put({ note, extra, path, folder, name, mtime: now.mtimeMs, size: now.size, ownProject: note.project !== "", entry: { terms: new Map(), length: 0, norm: 1 } }, this.byPath.get(keyOf(folder, name)));
+    this.ledgerDirty = true;
+    this.saveLedger();
+    this.touched();
+  }
+
+  /** Many writes at once (an import): what is kept beside the notes is written once, at the end. */
+  batch<T>(work: () => T): T {
+    this.batching++;
+    try {
+      return work();
+    } finally {
+      if (--this.batching === 0) this.saveLedger();
+    }
+  }
+
+  private saveLedger(): void {
+    if (this.batching || !this.ledgerDirty || !existsSync(this.dir)) return;
+    this.ledgerDirty = false;
+    try {
+      writeJson(join(this.dir, ".ledger.json"), this.ledger);
+    } catch (err) {
+      this.ledgerDirty = true;
+      console.error(`the memory's signatures could not be saved: ${(err as Error).message}`);
+    }
+  }
+
+  /** What makes a note the one Switchyard wrote: everything in it but its dates. */
+  private mac(name: string, note: Note): string {
+    const { title, type, project, summary, tags, files, pinned, outdated, by, source, body } = note;
+    return createHmac("sha256", this.key).update(JSON.stringify([name.toLowerCase(), title, type, project, summary, tags, files, pinned, outdated, by, source, body])).digest("hex").slice(0, 40);
   }
 
   // ---- earlier versions, and notes thrown away ----
 
   private keepVersion(stored: Stored): void {
-    const dir = join(this.dir, ".history", stored.note.id);
+    const dir = join(this.dir, ".history", stored.name);
     mkdirSync(dir, { recursive: true });
     writeText(join(dir, `${stored.note.updated}.md`), writeNote(stored.note, stored.extra));
     const files = readdirSync(dir).filter((name) => /^\d+\.md$/.test(name)).sort((a, b) => parseInt(a) - parseInt(b));
@@ -504,12 +896,13 @@ export class MemoryStore {
 
   /** A note's earlier versions, newest first. */
   versions(id: string): { version: string; at: number; by: string; title: string; summary: string; body: string }[] {
-    if (!this.notes.has(id)) return [];
-    const dir = join(this.dir, ".history", id);
+    const stored = this.notes.get(id);
+    if (!stored) return [];
+    const dir = join(this.dir, ".history", stored.name);
     if (!existsSync(dir)) return [];
     return readdirSync(dir).filter((name) => /^\d+\.md$/.test(name)).sort((a, b) => parseInt(b) - parseInt(a)).flatMap((name) => {
       try {
-        const { note } = readNote(id, readFileSync(join(dir, name), "utf8"), parseInt(name));
+        const { note } = readNote(stored.name, readFileSync(join(dir, name), "utf8"), parseInt(name));
         return [{ version: name.slice(0, -3), at: parseInt(name), by: note.by, title: note.title, summary: note.summary, body: note.body }];
       } catch {
         return [];
@@ -526,14 +919,18 @@ export class MemoryStore {
 
   /** Takes a note out. It can be brought back until its place in the trash is emptied by hand. */
   remove(id: string, by: string): Note {
-    this.refresh(true);
+    this.refresh();
     const stored = this.notes.get(id);
     if (!stored) throw new MemoryError(`There is no note "${id}".`);
     const trash = join(this.dir, ".trash");
     mkdirSync(trash, { recursive: true });
-    writeText(join(trash, `${id}.md`), writeNote({ ...stored.note, by, updated: Date.now() }, stored.extra));
+    writeText(join(trash, `${stored.name}.md`), writeNote({ ...stored.note, by, updated: Date.now() }, stored.extra));
     rmSync(stored.path, { force: true });
-    this.changed(() => this.notes.delete(id));
+    delete this.ledger.signed[keyOf(stored.folder, stored.name)];
+    this.ledgerDirty = true;
+    this.saveLedger();
+    this.drop(stored);
+    this.touched();
     return stored.note;
   }
 
@@ -550,14 +947,16 @@ export class MemoryStore {
     }).sort((a, b) => b.at - a.at);
   }
 
+  /** Brings a note back from the trash; the user does, so it is theirs as it stands. */
   restore(id: string): Note {
-    this.refresh(true);
+    this.refresh();
     // The name comes from outside; only one that is in the trash's own list is opened.
     if (!this.trash().some((one) => one.id === id)) throw new MemoryError("That note is not in the trash.");
-    if (this.notes.has(id)) throw new MemoryError("There is a note with that name again.");
+    if (this.byName.has(id.toLowerCase())) throw new MemoryError("There is a note with that name again.");
     const from = join(this.dir, ".trash", `${id}.md`);
     const { note, extra } = readNote(id, readFileSync(from, "utf8"), Date.now());
-    this.write(note, extra);
+    note.by = "you";
+    this.write(note, extra, undefined, id);
     rmSync(from, { force: true });
     return note;
   }
@@ -586,35 +985,45 @@ export class MemoryStore {
     }
   }
 
+  /** Stops hearing the folder. */
+  close(): void {
+    this.watcher?.close();
+    this.watcher = undefined;
+    clearTimeout(this.suspectTimer);
+    this.saveUsage();
+  }
+
   // ---- finding ----
 
-  private reindex(): void {
-    this.refresh();
-    if (this.indexedVersion === this.version) return;
-    this.indexedVersion = this.version;
-    this.index.clear();
-    this.frequency.clear();
-    let total = 0;
-    for (const { note } of this.notes.values()) {
-      const terms = new Map<string, number>();
-      let length = 0;
-      const add = (text: string, weight: number) => {
-        for (const word of words(text)) {
-          terms.set(word, (terms.get(word) ?? 0) + weight);
-          length += weight;
-        }
-      };
-      add(note.title, WEIGHT.title);
-      add(note.tags.join(" "), WEIGHT.tags);
-      add(note.summary, WEIGHT.summary);
-      add(note.files.join(" "), WEIGHT.files);
-      add(note.body, WEIGHT.body);
-      for (const word of terms.keys()) this.frequency.set(word, (this.frequency.get(word) ?? 0) + 1);
-      this.index.set(note.id, { terms, length, norm: 0 });
-      total += length;
-    }
-    this.averageLength = total / Math.max(1, this.index.size) || 1;
-    for (const entry of this.index.values()) {
+  /** One note's words and what they weigh, worked out once each time the note changes. */
+  private indexOf(note: Note): Indexed {
+    const terms = new Map<string, number>();
+    let length = 0;
+    const add = (text: string, weight: number) => {
+      for (const word of words(text)) {
+        terms.set(word, (terms.get(word) ?? 0) + weight);
+        length += weight;
+      }
+    };
+    add(note.title, WEIGHT.title);
+    add(note.tags.join(" "), WEIGHT.tags);
+    add(note.summary, WEIGHT.summary);
+    add(note.files.join(" "), WEIGHT.files);
+    add(note.body, WEIGHT.body);
+    for (const word of terms.keys()) this.frequency.set(word, (this.frequency.get(word) ?? 0) + 1);
+    this.totalLength += length;
+    return { terms, length, norm: 1 };
+  }
+
+  private get averageLength(): number {
+    return this.totalLength / Math.max(1, this.byPath.size) || 1;
+  }
+
+  /** The lengths of the notes' vectors move as words become more or less common; worked out again when asked after a change. */
+  private norms(): void {
+    if (this.normAt === this.content) return;
+    this.normAt = this.content;
+    for (const { entry } of this.byPath.values()) {
       let sum = 0;
       for (const [word, count] of entry.terms) sum += (this.weight(word) * Math.log1p(count)) ** 2;
       entry.norm = Math.sqrt(sum) || 1;
@@ -624,7 +1033,7 @@ export class MemoryStore {
   /** How telling a word is: high when few notes have it. */
   private rarity(word: string): number {
     const seen = this.frequency.get(word) ?? 0;
-    return Math.log(1 + (this.index.size - seen + 0.5) / (seen + 0.5));
+    return Math.log(1 + (this.byPath.size - seen + 0.5) / (seen + 0.5));
   }
 
   /**
@@ -632,7 +1041,7 @@ export class MemoryStore {
    * notes to make it rare: in a new memory the first two notes may already say the same.
    */
   private weight(word: string): number {
-    return 1 + Math.log((this.index.size + 1) / ((this.frequency.get(word) ?? 0) + 1));
+    return 1 + Math.log((this.byPath.size + 1) / ((this.frequency.get(word) ?? 0) + 1));
   }
 
   /**
@@ -640,29 +1049,42 @@ export class MemoryStore {
    * is outdated, or is only a journal, has to fit much better to be shown.
    */
   search(query: string, among: Note[] = this.all(), limit = 10): Hit[] {
-    this.reindex();
+    this.refresh();
     const wanted = [...new Set(words(query))];
     if (!wanted.length) return [];
     const hits: Hit[] = [];
     // Only for a short question: a whole task's text has words enough, and trying each as a beginning takes long.
     const open = wanted.length <= 8;
+    const average = this.averageLength;
+    // The longer words that begin with a word, of all the notes' words: found once, not in each note.
+    const forms = new Map<string, string[]>();
+    const longer = (word: string) => {
+      let found = forms.get(word);
+      if (!found) forms.set(word, (found = [...this.frequency.keys()].filter((term) => term !== word && term.startsWith(word))));
+      return found;
+    };
     for (const note of among) {
-      const entry = this.index.get(note.id);
+      const entry = this.notes.get(note.id)?.entry;
       if (!entry) continue;
       let score = 0;
       let matched = 0;
       for (const word of wanted) {
         let count = entry.terms.get(word) ?? 0;
         // A word still being typed, or a longer form of one, finds the words that begin with it.
-        if (!count && open && word.length >= 3) for (const [term, n] of entry.terms) if (term.startsWith(word)) count = Math.max(count, n * 0.6);
+        if (!count && open && word.length >= 3) {
+          const forms = longer(word);
+          if (forms.length < entry.terms.size) for (const term of forms) count = Math.max(count, (entry.terms.get(term) ?? 0) * 0.6);
+          else for (const [term, n] of entry.terms) if (term.startsWith(word)) count = Math.max(count, n * 0.6);
+        }
         if (!count) continue;
         matched++;
-        score += this.rarity(word) * ((count * 2.2) / (count + 1.2 * (0.25 + 0.75 * (entry.length / this.averageLength))));
+        score += this.rarity(word) * ((count * 2.2) / (count + 1.2 * (0.25 + 0.75 * (entry.length / average))));
       }
       if (!score) continue;
       if (note.outdated) score *= 0.35;
       if (note.type === "journal") score *= 0.4;
-      if (note.pinned) score *= 1.1;
+      // Pinned counts only where the user pinned it (see Note.signed).
+      if (note.pinned && note.signed && note.by === "you") score *= 1.1;
       score *= 1 + Math.min(0.15, Math.log1p(this.usageOf(note.id).reads) * 0.03);
       hits.push({ note, score, matched, snippet: "" });
     }
@@ -684,7 +1106,8 @@ export class MemoryStore {
 
   /** Notes that say much the same as this text would: what a second note about the same thing is caught by. */
   similar(title: string, text: string, among: Note[]): { note: Note; score: number }[] {
-    this.reindex();
+    this.refresh();
+    this.norms();
     const terms = new Map<string, number>();
     for (const word of words(title)) terms.set(word, (terms.get(word) ?? 0) + WEIGHT.title);
     for (const word of words(text)) terms.set(word, (terms.get(word) ?? 0) + 1);
@@ -692,56 +1115,145 @@ export class MemoryStore {
     for (const [word, count] of terms) sum += (this.weight(word) * Math.log1p(count)) ** 2;
     const probe: Indexed = { terms, length: 0, norm: Math.sqrt(sum) || 1 };
     return among.flatMap((note) => {
-      const entry = this.index.get(note.id);
+      const entry = this.notes.get(note.id)?.entry;
       return entry && note.type !== "journal" ? [{ note, score: this.likeness(probe, entry) }] : [];
     }).sort((a, b) => b.score - a.score);
   }
 
-  /** Pairs of notes that are about the same things though neither links to the other: at most two per note. */
+  /**
+   * Pairs of notes that are about the same things though neither links to the other: at most two
+   * per note. Comparing every note with every other takes long in a large memory, so it is worked
+   * out in the background, a little at a time, and what was worked out last is given meanwhile;
+   * `version` goes up when a newer answer is ready.
+   */
   related(): { from: string; to: string; score: number }[] {
-    this.reindex();
-    if (this.relatedCache.version === this.version) return this.relatedCache.pairs;
-    const notes = this.all().filter((note) => note.type !== "journal");
+    this.refresh();
+    if (this.relatedCache.at !== this.content && !this.relatedJob) {
+      this.relatedJob = this.workOutRelated().finally(() => (this.relatedJob = undefined));
+    }
+    return this.relatedCache.pairs;
+  }
+
+  /** The pairs as of now, once they are worked out. */
+  async relatedNow(): Promise<{ from: string; to: string; score: number }[]> {
+    for (let i = 0; i < 5 && this.relatedCache.at !== this.content; i++) {
+      this.related();
+      await this.relatedJob;
+    }
+    return this.relatedCache.pairs;
+  }
+
+  private async workOutRelated(): Promise<void> {
+    await new Promise((resolve) => setImmediate(resolve));
+    const at = this.content;
     const linked = new Set(this.links().edges.map(({ from, to }) => [from, to].sort().join("|")));
-    const best = new Map<string, { to: string; score: number }[]>();
+    const notes = [...this.notes.values()].filter((one) => one.note.type !== "journal");
+    // Each note as a list of its words' weights; each word with the notes that have it, in order.
+    const ids = new Map<string, number>();
+    const weights = new Map<string, number>();
+    const vectors: { terms: number[]; values: number[]; norm: number }[] = [];
+    let slice = performance.now();
+    const pause = async () => {
+      if (performance.now() - slice < SLICE_MS) return;
+      await new Promise((resolve) => setImmediate(resolve));
+      slice = performance.now();
+    };
+    for (const one of notes) {
+      const terms: number[] = [];
+      const values: number[] = [];
+      let sum = 0;
+      for (const [word, count] of one.entry.terms) {
+        let id = ids.get(word);
+        if (id === undefined) {
+          ids.set(word, (id = ids.size));
+          // As things are when the work starts: later changes are worked out the next time.
+          weights.set(word, this.weight(word));
+        }
+        const value = weights.get(word)! * Math.log1p(count);
+        terms.push(id);
+        values.push(value);
+        sum += value * value;
+      }
+      vectors.push({ terms, values, norm: Math.sqrt(sum) || 1 });
+      await pause();
+    }
+    // In flat lists: with thousands of notes this is where the time goes.
+    const counts = new Int32Array(ids.size + 1);
+    for (const vector of vectors) for (const term of vector.terms) counts[term + 1]!++;
+    for (let t = 0; t < ids.size; t++) counts[t + 1]! += counts[t]!;
+    const starts = counts.slice();
+    const holders = new Int32Array(counts[ids.size]!);
+    const shares = new Float64Array(counts[ids.size]!);
+    vectors.forEach((vector, index) => vector.terms.forEach((term, k) => {
+      const at = starts[term]!++;
+      holders[at] = index;
+      shares[at] = vector.values[k]!;
+    }));
+    // Across projects a likeness is mostly shared vocabulary; and one client's notes are not another's.
+    const project = notes.map((one) => (one.note.project ? fold(one.note.project) : ""));
+    const best = new Map<number, { to: number; score: number }[]>();
+    const keep = (from: number, to: number, score: number) => {
+      const list = best.get(from) ?? [];
+      if (list.length === 2 && list[1]!.score >= score) return;
+      list.push({ to, score });
+      list.sort((x, y) => y.score - x.score);
+      if (list.length > 2) list.pop();
+      best.set(from, list);
+    };
+    const dots = new Float64Array(notes.length);
     for (let i = 0; i < notes.length; i++) {
-      for (let j = i + 1; j < notes.length; j++) {
-        const a = notes[i]!;
-        const b = notes[j]!;
-        // Across projects a likeness is mostly shared vocabulary; and one client's notes are not another's.
-        if (a.project && b.project && !samePath(a.project, b.project)) continue;
-        const score = this.likeness(this.index.get(a.id)!, this.index.get(b.id)!);
-        if (score < 0.22 || linked.has([a.id, b.id].sort().join("|"))) continue;
-        for (const [from, to] of [[a.id, b.id], [b.id, a.id]] as const) {
-          const list = best.get(from) ?? [];
-          list.push({ to, score });
-          best.set(from, list.sort((x, y) => y.score - x.score).slice(0, 2));
+      const touched: number[] = [];
+      const { terms, values } = vectors[i]!;
+      for (let k = 0; k < terms.length; k++) {
+        const term = terms[k]!;
+        const value = values[k]!;
+        // Later notes only: each pair is worked out once. The list is in order, so it is read from its end.
+        for (let p = counts[term + 1]! - 1, first = counts[term]!; p >= first; p--) {
+          const j = holders[p]!;
+          if (j <= i) break;
+          if (dots[j] === 0) touched.push(j);
+          dots[j] = dots[j]! + value * shares[p]!;
         }
       }
+      for (const j of touched) {
+        const score = dots[j]! / (vectors[i]!.norm * vectors[j]!.norm);
+        dots[j] = 0;
+        if (score < RELATED || (project[i] && project[j] && project[i] !== project[j])) continue;
+        const [a, b] = [notes[i]!.note.id, notes[j]!.note.id];
+        if (linked.has([a, b].sort().join("|"))) continue;
+        keep(i, j, score);
+        keep(j, i, score);
+      }
+      await pause();
     }
     const seen = new Set<string>();
     const pairs: { from: string; to: string; score: number }[] = [];
     for (const [from, list] of best) {
       for (const { to, score } of list) {
-        const key = [from, to].sort().join("|");
+        const [a, b] = [notes[from]!.note.id, notes[to]!.note.id];
+        const key = [a, b].sort().join("|");
         if (seen.has(key)) continue;
         seen.add(key);
-        pairs.push({ from, to, score: Math.round(score * 100) / 100 });
+        pairs.push({ from: a, to: b, score: Math.round(score * 100) / 100 });
       }
     }
-    this.relatedCache = { version: this.version, pairs };
-    return pairs;
+    // Ids may have moved meanwhile (a note removed): pairs of notes no longer there are left out.
+    this.relatedCache = { at, pairs: pairs.filter((pair) => this.notes.has(pair.from) && this.notes.has(pair.to)) };
+    this.version++;
   }
 
   // ---- links ----
 
   /** Which notes link where. A link to a note nobody has written is listed under `missing`, by the name it uses. */
   links(): { edges: { from: string; to: string }[]; missing: { from: string; name: string }[] } {
+    this.refresh();
+    if (this.linkCache.at === this.content) return { edges: this.linkCache.edges, missing: this.linkCache.missing };
     const edges: { from: string; to: string }[] = [];
     const missing: { from: string; name: string }[] = [];
     const seen = new Set<string>();
-    for (const note of this.all()) {
-      for (const ref of linksIn(note.body)) {
+    for (const one of this.notes.values()) {
+      const { note } = one;
+      for (const ref of (one.refs ??= linksIn(note.body))) {
         const target = this.resolve(ref, note.project);
         if (!target) missing.push({ from: note.id, name: ref });
         else if (target.id !== note.id && !seen.has(`${note.id}|${target.id}`)) {
@@ -750,30 +1262,66 @@ export class MemoryStore {
         }
       }
     }
+    this.linkCache = { at: this.content, edges, missing };
     return { edges, missing };
   }
 
   /** The notes that link to this one. */
   backlinks(id: string): Note[] {
-    return this.all().filter((note) => note.id !== id && linksIn(note.body).some((ref) => this.resolve(ref, note.project)?.id === id));
+    return this.links().edges.filter((edge) => edge.to === id).flatMap((edge) => this.notes.get(edge.from)?.note ?? []);
   }
 
   /**
    * How a note's files are now: gone, or changed after the note was. A changed file does not make a
-   * note wrong, but it says what to check before relying on it.
+   * note wrong, but it says what to check before relying on it. Only files inside the note's project
+   * are looked at: a note does not tell whether a file elsewhere exists.
    */
   fileStates(note: Note): { path: string; state: "ok" | "changed" | "missing" }[] {
+    const root = note.project && isAbsolute(note.project) && existsSync(note.project) ? resolve(note.project) : "";
     return note.files.map((path) => {
-      if (!note.project || !existsSync(note.project)) return { path, state: "ok" as const };
+      const full = root ? resolve(root, path) : "";
+      const inside = full !== "" && insideProject(path) && !relative(root, full).startsWith("..") && !isAbsolute(relative(root, full));
+      if (!inside) return { path, state: "ok" as const };
       try {
-        const stat = statSync(join(note.project, path));
-        return { path, state: stat.isFile() && stat.mtimeMs > note.updated + 60_000 ? "changed" as const : "ok" as const };
+        const now = statSync(full);
+        return { path, state: now.isFile() && now.mtimeMs > note.updated + 60_000 ? "changed" as const : "ok" as const };
       } catch {
         return { path, state: "missing" as const };
       }
     });
   }
 }
+
+/** A file named relative to its project that stays inside it: no "..", no drive or root of its own. */
+function insideProject(path: string): boolean {
+  return path !== "" && !isAbsolute(path) && !/^[a-zA-Z]:/.test(path) && !path.split(/[\\/]/).includes("..");
+}
+
+/** The key notes are signed with: made once, kept in Switchyard's folder, never in the notes' own. */
+function memoryKey(path: string): { key: Buffer; made: boolean } {
+  try {
+    const kept = readFileSync(path, "utf8").trim();
+    if (/^[0-9a-f]{64}$/.test(kept)) return { key: Buffer.from(kept, "hex"), made: false };
+  } catch {
+    // made below
+  }
+  const fresh = randomBytes(32).toString("hex");
+  try {
+    mkdirSync(join(path, ".."), { recursive: true });
+    writeFileSync(path, fresh, { flag: "wx", mode: 0o600 });
+    return { key: Buffer.from(fresh, "hex"), made: true };
+  } catch {
+    // Another process made it just now, or it cannot be written: the one there counts, or one for this run.
+    try {
+      const kept = readFileSync(path, "utf8").trim();
+      if (/^[0-9a-f]{64}$/.test(kept)) return { key: Buffer.from(kept, "hex"), made: false };
+    } catch {
+      // for this run only
+    }
+    return { key: Buffer.from(fresh, "hex"), made: true };
+  }
+}
+
 
 /** What a note says in one sentence, when its writer gave no summary. */
 export function firstSentence(body: string): string {

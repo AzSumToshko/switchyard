@@ -205,6 +205,23 @@ export class Worker {
     return !this.closed;
   }
 
+  /** Sets one of the session's options now, between turns. False when the agent does not offer that value, or refused it. */
+  async setOption(configId: string, value: string): Promise<boolean> {
+    const option = this.configOptions.find((o) => o.id === configId);
+    if (!option || this.closed) return false;
+    if (option.currentValue === value) return true;
+    const values = option.type === "select" ? (option.options as any[]).flatMap((o) => (Array.isArray(o.options) ? o.options : [o])).map((o) => o.value) : [];
+    if (!values.includes(value)) return false;
+    try {
+      const res = await Promise.race([withTimeout(this.conn.agent.request(acp.methods.agent.session.setConfigOption, { sessionId: this.sessionId, configId, value }), OPTION_TIMEOUT_MS, `Setting ${configId}`), this.gone]);
+      const updated = (res as { configOptions?: acp.SessionConfigOption[] } | undefined)?.configOptions;
+      if (updated) this.configOptions = updated;
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   /** Sends a turn. Fails at once when the agent process is gone, rather than waiting for an answer that cannot come. */
   prompt(text: string): Promise<acp.PromptResponse> {
     if (this.closed) return Promise.race([this.gone, Promise.reject(new Error("The agent process has already ended."))]);

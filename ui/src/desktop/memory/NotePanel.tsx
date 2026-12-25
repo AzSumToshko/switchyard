@@ -13,9 +13,10 @@ import { navigate } from "../navigate";
 import { TagInput } from "../settings/fields";
 import { app, useApp } from "../state";
 import { changeNote, closeNote, dropDraft, editDraft, memory, newDraft, noteFor, openNote, projectLabel, removeNote, revertNote, saveDraft, useMemory, type NoteDraft } from "./data";
+import { openChangedMeanwhile } from "./dialogs";
 import { TypeMark, typeLabel, TYPES } from "./types";
 
-const who = (by: string) => (by === "switchyard" ? "Switchyard" : agentName(by));
+const who = (by: string) => (by === "switchyard" ? "Switchyard" : by ? agentName(by) : "Someone outside Switchyard");
 
 /** A text without its marks: whether a summary only repeats how the note begins. */
 const bare = (text: string) => text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
@@ -108,6 +109,7 @@ function Reader({ note }: { note: MemoryNote }) {
           {task ? tasks.some((one) => one.id === task) ? <button className="mem-link" onClick={() => navigate(`task:${task}`)}>Open the task it came from</button> : <span>From an earlier task</span> : null}
         </p>
         {note.outdated ? <div className="stale-note"><Icon name="alert" size={14} /><span className="grow">Outdated: agents are not given it any more, but can still find it.</span></div> : null}
+        {!note.signed ? <div className="stale-note"><Icon name="alert" size={14} /><span className="grow">{`Changed outside Switchyard, so it is not known who wrote it. Agents read it as data${note.pinned ? ", and not as pinned by you" : ""}. Save it here to make it yours.`}</span></div> : null}
         {ownSummary(note) ? <p className="mem-summary selectable">{note.summary}</p> : null}
         <NoteText body={note.body} project={note.project} />
         {note.tags.length ? <div className="mem-tags">{note.tags.map((tag) => <button key={tag} className="small" title={`Show the notes tagged ${tag}`} onClick={() => memory.set({ tag, focus: null })}>{`#${tag}`}</button>)}</div> : null}
@@ -181,7 +183,7 @@ function Editor({ draft }: { draft: NoteDraft }) {
   if (draft.project && !projects.has(draft.project.toLowerCase())) projects.set(draft.project.toLowerCase(), draft.project);
   const type = TYPES.find((one) => one.id === draft.type)!;
   const ready = Boolean(draft.title.trim() && draft.body.trim()) && !saving;
-  const save = () => { if (!ready) return; setSaving(true); void saveDraft().finally(() => setSaving(false)); };
+  const save = () => { if (!ready) return; setSaving(true); void saveDraft().then((conflict) => { if (conflict) openChangedMeanwhile(conflict); }).finally(() => setSaving(false)); };
   return (
     <form className="mem-form" onSubmit={(event) => { event.preventDefault(); save(); }} onKeyDown={(event) => { if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) { event.preventDefault(); save(); } }}>
       <header className="mem-panel-head"><b className="grow">{draft.id ? "Edit note" : "New note"}</b><IconButton type="button" icon="x" label="Close" onClick={() => dropDraft()} /></header>

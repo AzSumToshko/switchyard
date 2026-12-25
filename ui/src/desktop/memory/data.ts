@@ -1,7 +1,7 @@
 // What the Memory page shows and has chosen: the notes as the daemon last sent them, the filters,
 // the note that is open and what is being written. Kept outside the page, which is taken out of
 // the document when another one is opened, so coming back finds it as it was.
-import { attempt, confirmAction } from "../../components/overlay";
+import { attempt, confirmAction, toast } from "../../components/overlay";
 import { bridge } from "../../lib/bridge";
 import { saved } from "../../lib/storage";
 import { createStore, useStore } from "../../lib/store";
@@ -12,8 +12,8 @@ export type Show = "all" | "pinned" | "loose" | "unread" | "outdated";
 export const SHOWS: [Show, string][] = [["all", "All notes"], ["pinned", "Pinned"], ["loose", "Not linked"], ["unread", "Never read by an agent"], ["outdated", "Outdated"]];
 export type Sort = "updated" | "title" | "links" | "reads";
 
-/** A note being written: an existing one by its id, or a new one ("" as id). */
-export interface NoteDraft { id: string; title: string; type: NoteType; project: string; summary: string; body: string; tags: string[]; files: string }
+/** A note being written: an existing one by its id, or a new one ("" as id). `base` is when the note had last changed as it was opened. */
+export interface NoteDraft { id: string; title: string; type: NoteType; project: string; summary: string; body: string; tags: string[]; files: string; base?: number }
 
 export type MemoryTab = "graph" | "universe" | "list";
 const TABS: MemoryTab[] = ["graph", "universe", "list"];
@@ -191,16 +191,47 @@ const write = (draft: NoteDraft, more: Partial<MemoryState> = {}): void => leavi
 
 export const newDraft = (more: Partial<NoteDraft> = {}): void => write({ id: "", title: "", type: "knowledge", project: projectPath(memory.get().project), summary: "", body: "", tags: [], files: "", ...more }, { selected: null, note: null });
 
-export const editDraft = (note: MemoryNote): void => write({ id: note.id, title: note.title, type: note.type, project: note.project, summary: note.summary, body: note.body, tags: note.tags, files: note.files.map((file) => file.path).join("\n") });
+export const editDraft = (note: MemoryNote): void => write({ id: note.id, title: note.title, type: note.type, project: note.project, summary: note.summary, body: note.body, tags: note.tags, files: note.files.map((file) => file.path).join("\n"), base: note.updated });
 
 export const dropDraft = (): void => leaving(() => memory.set({ draft: null }));
 
-export async function saveDraft(): Promise<void> {
+/** What the daemon says when the note was changed (by an agent, say) after the draft was opened (src/memory.ts MemoryConflict). */
+const CHANGED_MEANWHILE = /was changed meanwhile/;
+
+/**
+ * Saves the draft. A note that was changed since it was opened is not written over: the answer is
+ * then what the daemon said, for the page to ask which wins. With `over`, it is written over all the same.
+ */
+export async function saveDraft(over = false): Promise<string> {
   const { draft } = memory.get();
-  if (!draft) return;
-  const { id, files, ...fields } = draft;
-  const note = await attempt(() => bridge.post<MemoryNote>("/memory/save", { ...(id ? { id } : {}), ...fields, files: files.split("\n").map((file) => file.trim()).filter(Boolean) }), id ? "Note saved" : "Note added");
-  if (note) shown(note, { draft: null });
+  if (!draft) return "";
+  const { id, files, base, ...fields } = draft;
+  const body = { ...(id ? { id } : {}), ...(id && base !== undefined && !over ? { base } : {}), ...fields, files: files.split("\n").map((file) => file.trim()).filter(Boolean) };
+  let conflict = "";
+  const note = await attempt(async () => {
+    try {
+      return await bridge.post<MemoryNote>("/memory/save", body);
+    } catch (err) {
+      const message = String((err as Error)?.message ?? err);
+      if (!CHANGED_MEANWHILE.test(message)) throw err;
+      conflict = message;
+      return null;
+    }
+  });
+  if (conflict) return conflict;
+  if (note) {
+    toast(id ? "Note saved" : "Note added");
+    shown(note, { draft: null });
+  }
+  return "";
+}
+
+/** Drops the draft without asking, to see the note as it is now. */
+export function discardDraft(): void {
+  const { draft } = memory.get();
+  opened = "";
+  memory.set({ draft: null });
+  if (draft?.id) openNote(draft.id);
 }
 
 const shown = (note: MemoryNote, more: Partial<MemoryState> = {}): void => {

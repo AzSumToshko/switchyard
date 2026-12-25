@@ -56,11 +56,7 @@ function find(folder: string): string {
     if (existsSync(marker)) {
       try {
         if (statSync(marker).isDirectory()) return dir;
-        // A linked working copy has a file that points into the main repository: "gitdir: <main>/.git/worktrees/<name>".
-        const target = readFileSync(marker, "utf8").match(/^gitdir:\s*(.+)$/m)?.[1]?.trim();
-        const main = target ? resolve(dir, target).replace(/[\\/]\.git[\\/]worktrees[\\/][^\\/]+[\\/]?$/, "") : "";
-        // Copies of copies point at the same main repository, so one step is enough.
-        return main && main !== resolve(dir, target ?? "") && existsSync(main) ? main : dir;
+        return linkedMain(dir, marker) ?? dir;
       } catch {
         return dir;
       }
@@ -70,6 +66,40 @@ function find(folder: string): string {
     dir = parent;
   }
   return folder;
+}
+
+/**
+ * The main repository of a linked working copy, whose ".git" file says "gitdir: <main>/.git/worktrees/<name>".
+ * Any file can say that, and the project decides which notes and rules an agent gets, so it is
+ * believed only when the main repository says the same back: the folder it keeps for the copy
+ * names this copy's ".git" (its "gitdir" file), and leads back to the main repository's own (its
+ * "commondir" file). Copies of copies point at the same main repository, so one step is enough.
+ */
+function linkedMain(dir: string, marker: string): string | undefined {
+  const target = readFileSync(marker, "utf8").match(/^gitdir:\s*(.+)$/m)?.[1]?.trim();
+  if (!target) return undefined;
+  const admin = resolve(dir, target);
+  const main = admin.replace(/[\\/]\.git[\\/]worktrees[\\/][^\\/]+[\\/]?$/, "");
+  if (main === admin || !existsSync(main)) return undefined;
+  try {
+    const back = readFileSync(join(admin, "gitdir"), "utf8").trim();
+    const common = readFileSync(join(admin, "commondir"), "utf8").trim();
+    if (!back || !common) return undefined;
+    if (!samePlace(resolve(admin, back), marker)) return undefined;
+    if (!samePlace(resolve(admin, common), join(main, ".git")) || !statSync(join(main, ".git")).isDirectory()) return undefined;
+    return main;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Whether two paths are the same place, however they are spelled. */
+function samePlace(a: string, b: string): boolean {
+  const plain = (path: string) => {
+    const real = canonical(path).replace(/[\\/]+$/, "");
+    return process.platform === "win32" ? real.toLowerCase() : real;
+  };
+  return plain(a) === plain(b);
 }
 
 const tops = new Map<string, { at: number; top: string }>();
