@@ -10,6 +10,8 @@
 // or just restarting), a tool the user turned off in the tool permissions is still refused, and one
 // they want to be asked about is still asked about: the hook applies the copy of those rules the
 // daemon keeps beside daemon.json (src/hookpolicy.ts). Being slow never lets such a tool through.
+// Nor does being gone: when Switchyard was quit, daemon.json is deleted but the copy of the rules
+// stays, and the hook applies it all the same (the kill switch, off, ask).
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -43,13 +45,21 @@ export async function runHook(tool: string, event?: string): Promise<void> {
     const name = event || (typeof input.hook_event_name === "string" ? input.hook_event_name : "");
     if (!name || !["claude", "codex", "cursor"].includes(tool)) return;
     const home = process.env.SWITCHYARD_HOME ?? join(homedir(), ".switchyard");
-    const info = JSON.parse(readFileSync(join(home, "daemon.json"), "utf8")) as { port?: number; token?: string };
-    if (!info.port || !info.token) return;
-    unanswered = async () => {
+    const answerFromRules = (gone: boolean) => async () => {
       const snapshot = readSnapshot(home);
-      const verdict = snapshot ? fallbackVerdict(tool, name, input, snapshot) : undefined;
+      const verdict = snapshot ? fallbackVerdict(tool, name, input, snapshot, gone) : undefined;
       if (verdict) await Bun.write(Bun.stdout, JSON.stringify(verdict));
     };
+    // Switchyard quit (or never wrote its address): nobody can be asked, but what the user set still holds.
+    unanswered = answerFromRules(true);
+    let info: { port?: number; token?: string };
+    try {
+      info = JSON.parse(readFileSync(join(home, "daemon.json"), "utf8"));
+    } catch {
+      return await unanswered();
+    }
+    if (!info?.port || !info.token) return await unanswered();
+    unanswered = answerFromRules(false);
     const left = budget - (performance.now() - started);
     if (left < 15) return await unanswered();
     const res = await fetch(`http://127.0.0.1:${info.port}/coord/hook`, {
