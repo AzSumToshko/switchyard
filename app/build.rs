@@ -30,6 +30,8 @@ const COMMANDS: &[&str] = &[
     "terminal_tools",
     "terminal_window_close",
     "terminal_external",
+    "main_unsaved",
+    "main_window_close",
 ];
 
 fn main() {

@@ -146,10 +146,11 @@ function Notice({ tab }: { tab: Tab }) {
     );
   }
   // `mark` is set when the buffer is made, so this is drawn again once the file is there.
-  if (bufferFor(tab.path)?.readOnly) {
+  const buffer = bufferFor(tab.path);
+  if (buffer?.readOnly) {
     return (
       <div className="code-notice" role="status">
-        <Icon name="open" /><span className="grow">Read-only. This file is outside the open folders; a language server pointed here.</span>
+        <Icon name="open" /><span className="grow">{buffer.note ?? "Read-only. This file cannot be saved from here."}</span>
       </div>
     );
   }

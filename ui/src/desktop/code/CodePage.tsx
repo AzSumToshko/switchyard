@@ -20,7 +20,7 @@ import { code, codeFont, useCode, type SidePanel } from "./state";
 import { TerminalPanel } from "./TerminalPanel";
 import { TrustBar } from "./TrustBar";
 import { loadUserFiles } from "./userfiles";
-import { addFolders, closeFolder, loadWorkspace, pickFolder, restoreTabs, startEvents } from "./workbench";
+import { addFolders, closeFolder, loadWorkspace, pickFolder, restoreTabs, restoreUnsavedTabs, startEvents } from "./workbench";
 
 const PANELS: [SidePanel, string, IconName, string][] = [["files", "Files", "folder", "project_panel::ToggleFocus"], ["search", "Search", "search", "pane::DeploySearch"], ["git", "Git", "branch", "git_panel::ToggleFocus"], ["outline", "Outline", "list", "outline_panel::ToggleFocus"]];
 
@@ -94,7 +94,7 @@ export function CodePage() {
   useKeymapVersion();
 
   useEffect(() => {
-    void loadWorkspace().then(() => { restoreTabs(); startEvents(); });
+    void loadWorkspace().then(() => { restoreTabs(); startEvents(); void restoreUnsavedTabs(); });
     loadUserFiles();
     ui.openPicker = openPicker;
     ui.newFile = () => newInTree("file");

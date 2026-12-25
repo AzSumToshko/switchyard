@@ -9,7 +9,7 @@ import { attempt, confirmAction, openDialog, openMenu, toast } from "../../compo
 import { createStore, useStore } from "../../lib/store";
 import { formatAgo } from "../../lib/format";
 import { pressKey } from "../../lib/keys";
-import { fileName, ide, joinPath, pathKey, type GitFile, type GitStatus, type Stash } from "./api";
+import { fileName, ide, joinPath, pathKey, relativeTo, type GitFile, type GitStatus, type Stash } from "./api";
 import { when } from "./blame";
 import { ui } from "./commands";
 import { FileIcon } from "./FileIcon";
@@ -252,10 +252,13 @@ export function GitPanel() {
   const commit = async () => {
     if (conflicts.length) { toast("Settle the conflicts first: put each file right, then stage it."); return; }
     if (!message.trim()) { toast("Write what the commit is about first."); return; }
-    // With nothing staged, everything that changed goes into the commit, as in Zed.
+    // With nothing staged, everything that changed goes into the commit, as in Zed: everything in
+    // this folder, that is. When the folder is part of a larger repository, changes outside it are
+    // not the person's to commit from here.
     if (!staged.length) {
-      if (!changes.length) { toast("There is nothing to commit."); return; }
-      if (!(await act(root, "stage", () => ide.gitStage(root, changes.map((file) => file.path))))) return;
+      const mine = changes.filter((file) => relativeTo(root, joinPath(status.repo, file.path)) !== undefined);
+      if (!mine.length) { toast(changes.length ? "Nothing changed in this folder. The changes are elsewhere in the repository." : "There is nothing to commit."); return; }
+      if (!(await act(root, "stage", () => ide.gitStage(root, mine.map((file) => file.path))))) return;
     }
     if (await act(root, "commit", () => ide.gitCommit(root, message), "Committed")) panel.set({ messages: { ...panel.get().messages, [root]: "" } });
   };

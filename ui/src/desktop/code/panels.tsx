@@ -202,7 +202,7 @@ export function StatusBar() {
       <button className={`quiet ${bottom === "terminal" ? "on" : ""}`} aria-pressed={bottom === "terminal"} title={`Terminal (${keysFor("terminal_panel::Toggle")})`} aria-label="Terminal" onClick={() => runCommand("terminal_panel::Toggle")}><Icon name="terminal" /></button>
       {autosave ? <span className="item muted autosave" title="Files are saved a moment after you stop typing">Autosave</span> : null}
       {buffer?.view && cursor ? <button className="quiet num" title="Go to line" onClick={() => ui.openPicker("line")}>{`Ln ${cursor.line}, Col ${cursor.column}${cursor.selected ? ` (${cursor.selected} selected)` : ""}${cursor.cursors > 1 ? ` · ${cursor.cursors} cursors` : ""}`}</button> : null}
-      {buffer?.view ? <span className="item muted encoding" title="Line endings and encoding of this file">{`${buffer.eol.toUpperCase()} · ${buffer.encoding.toUpperCase()}${buffer.bom ? " BOM" : ""}`}</span> : null}
+      {buffer?.view ? <span className="item muted encoding" title="Line endings and encoding of this file">{`${buffer.eol === "mixed" ? "Mixed line endings" : buffer.eol.toUpperCase()} · ${buffer.encoding === "legacy" ? "Not UTF-8 (read-only)" : buffer.encoding.toUpperCase()}${buffer.bom ? " BOM" : ""}`}</span> : null}
       {buffer?.view ? <span className="item muted" title="Language">{buffer.language?.name ?? "Plain text"}</span> : null}
     </footer>
   );

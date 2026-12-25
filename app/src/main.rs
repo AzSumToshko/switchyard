@@ -46,7 +46,16 @@ struct AppState {
     gauge_moved: Mutex<Option<(i32, i32)>>,
     /// The tray menu's tick for the gauge, kept so it follows a change made in Settings.
     gauge_item: Mutex<Option<tauri::menu::CheckMenuItem<tauri::Wry>>>,
+    /// True while the main window's page has unsaved changes (it says so through `main_unsaved`):
+    /// closing the window then asks the page first.
+    main_unsaved: Mutex<bool>,
+    /// When the page was asked about closing and has not answered yet.
+    main_close_asked: Mutex<Option<Instant>>,
 }
+
+/// How long the page has to answer before a second close of the window closes it anyway, so a
+/// page that is stuck cannot keep the window open. The page keeps its unsaved text before it asks.
+const MAIN_CLOSE_ANSWER: Duration = Duration::from_secs(20);
 
 fn home_dir() -> PathBuf {
     std::env::var_os("SWITCHYARD_HOME")
@@ -653,6 +662,58 @@ async fn window_zoom(window: tauri::WebviewWindow, percent: u32) -> Result<(), S
     window.set_zoom(f64::from(percent.clamp(50, 200)) / 100.0).map_err(|err| err.to_string())
 }
 
+/// The main window's page says whether it has unsaved changes. While it has, closing the window
+/// (its close button, Alt+F4, or the page's own window controls) asks the page first.
+#[tauri::command]
+async fn main_unsaved(app: AppHandle, window: tauri::WebviewWindow, unsaved: bool) {
+    if window.label() != "main" {
+        return;
+    }
+    let state = app.state::<AppState>();
+    *state.main_unsaved.lock().unwrap() = unsaved;
+    // Said again after an ask (the person chose to stay): the next close asks again.
+    *state.main_close_asked.lock().unwrap() = None;
+}
+
+/// Closes the main window once the page has asked the person and they chose to close.
+#[tauri::command]
+async fn main_window_close(app: AppHandle, window: tauri::WebviewWindow) {
+    if window.label() != "main" {
+        return;
+    }
+    let state = app.state::<AppState>();
+    *state.main_unsaved.lock().unwrap() = false;
+    *state.main_close_asked.lock().unwrap() = None;
+    let _ = window.destroy();
+}
+
+/// Called for the main window's events. A close while the page has unsaved changes is held, and
+/// the page is told to ask; it closes through `main_window_close`. When the page has not answered
+/// in MAIN_CLOSE_ANSWER, a second close goes through.
+fn on_main_window_event(window: &tauri::Window, event: &WindowEvent) {
+    let state = window.app_handle().state::<AppState>();
+    match event {
+        WindowEvent::CloseRequested { api, .. } if *state.main_unsaved.lock().unwrap() => {
+            let mut asked = state.main_close_asked.lock().unwrap();
+            match *asked {
+                Some(at) if at.elapsed() > MAIN_CLOSE_ANSWER => {}
+                Some(_) => api.prevent_close(),
+                None => {
+                    api.prevent_close();
+                    *asked = Some(Instant::now());
+                    let _ = window.emit_to("main", "main-close-asked", ());
+                }
+            }
+        }
+        // A window opened later has a new page, which says again what it holds.
+        WindowEvent::Destroyed => {
+            *state.main_unsaved.lock().unwrap() = false;
+            *state.main_close_asked.lock().unwrap() = None;
+        }
+        _ => {}
+    }
+}
+
 /// Async so that it runs off the main thread and only queues the window work (see open_main).
 #[tauri::command]
 async fn gauge_set(app: AppHandle, visible: bool) -> bool {
@@ -1078,8 +1139,11 @@ fn main() {
         .invoke_handler(tauri::generate_handler![api, open_main, window_zoom, hide_popup, autostart_get, autostart_set, open_folder, open_link, open_notices, update_check, update_install, gauge_get, gauge_set, gauge_resize, open_in_editor,
             jarvis_window::jarvis_window_get, jarvis_window::jarvis_window_set, jarvis_window::jarvis_window_areas,
             terminal::terminal_resume, terminal::terminal_shell, terminal::terminal_dock, terminal::terminal_write, terminal::terminal_resize, terminal::terminal_close,
-            terminal::terminal_list, terminal::terminal_snapshot, terminal::terminal_tools, terminal::terminal_window_close, terminal::terminal_external])
+            terminal::terminal_list, terminal::terminal_snapshot, terminal::terminal_tools, terminal::terminal_window_close, terminal::terminal_external, main_unsaved, main_window_close])
         .on_window_event(|window, event| {
+            if window.label() == "main" {
+                on_main_window_event(window, event);
+            }
             if window.label() == terminal::WINDOW {
                 terminal::on_window_event(window, event);
             }

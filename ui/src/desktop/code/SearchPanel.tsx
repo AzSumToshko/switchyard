@@ -5,8 +5,8 @@ import { ListState } from "../../components/basics";
 import { Icon } from "../../components/icons";
 import { attempt, confirmAction, toast } from "../../components/overlay";
 import { createStore, useStore } from "../../lib/store";
-import { fileName, ide, joinPath, type SearchQuery, type SearchResult } from "./api";
-import { allBuffers, reloadBuffer } from "./buffers";
+import { fileName, ide, joinPath, pathKey, type SearchQuery, type SearchResult, type SkipReason } from "./api";
+import { allBuffers, bufferFor, reloadBuffer } from "./buffers";
 import { FileIcon } from "./FileIcon";
 import { markOf, useCode } from "./state";
 import { openFile } from "./workbench";
@@ -16,6 +16,8 @@ interface SearchState extends Required<Pick<SearchQuery, "query" | "regex" | "ca
   replacing: boolean;
   filters: boolean;
   result: SearchResult | null;
+  /** The search that gave `result`: a replace uses it, so it changes what the list shows and nothing else. */
+  searched: SearchQuery | null;
   busy: boolean;
   error: string | null;
   closed: Record<string, boolean>;
@@ -23,19 +25,20 @@ interface SearchState extends Required<Pick<SearchQuery, "query" | "regex" | "ca
   current: string | null;
 }
 // Kept outside the component, so the search is still there after a look at another panel.
-const search = createStore<SearchState>({ query: "", regex: false, caseSensitive: false, wholeWord: false, include: "", exclude: "", replacement: "", replacing: false, filters: false, result: null, busy: false, error: null, closed: {}, current: null });
+const search = createStore<SearchState>({ query: "", regex: false, caseSensitive: false, wholeWord: false, include: "", exclude: "", replacement: "", replacing: false, filters: false, result: null, searched: null, busy: false, error: null, closed: {}, current: null });
 
 let run = 0;
 async function runSearch(): Promise<void> {
   const state = search.get();
   const mine = ++run;
-  if (!state.query) { search.set({ result: null, error: null, busy: false }); return; }
+  if (!state.query) { search.set({ result: null, searched: null, error: null, busy: false }); return; }
   search.set({ busy: true, error: null });
   try {
-    const result = await ide.search({ query: state.query, regex: state.regex, caseSensitive: state.caseSensitive, wholeWord: state.wholeWord, include: state.include, exclude: state.exclude });
-    if (mine === run) search.set({ result, busy: false, closed: {} });
+    const searched: SearchQuery = { query: state.query, regex: state.regex, caseSensitive: state.caseSensitive, wholeWord: state.wholeWord, include: state.include, exclude: state.exclude };
+    const result = await ide.search(searched);
+    if (mine === run) search.set({ result, searched, busy: false, closed: {} });
   } catch (err) {
-    if (mine === run) search.set({ result: null, busy: false, error: String((err as Error)?.message ?? err) });
+    if (mine === run) search.set({ result: null, searched: null, busy: false, error: String((err as Error)?.message ?? err) });
   }
 }
 
@@ -45,15 +48,37 @@ export function searchFor(query: string): void {
   void runSearch();
 }
 
+const SKIPPED: Record<SkipReason | "unsaved", string> = {
+  unsaved: "it has unsaved changes",
+  changed: "it changed since the search",
+  gone: "it is no longer there",
+  large: "it is too large",
+  "not-text": "it is not UTF-8 or UTF-16 text",
+};
+
+/** What was left alone, in a sentence: a few files by name, then how many more. */
+function skippedText(skipped: { path: string; reason: SkipReason | "unsaved" }[]): string {
+  if (!skipped.length) return "";
+  const named = skipped.slice(0, 3).map((file) => `${fileName(file.path)} (${SKIPPED[file.reason]})`).join(", ");
+  return ` Left alone: ${named}${skipped.length > 3 ? ` and ${skipped.length - 3} more` : ""}.`;
+}
+
 function replaceAll(): void {
   const state = search.get();
   const result = state.result;
-  if (!result?.matches) return;
-  const unsaved = allBuffers().filter((buffer) => markOf(buffer.path).dirty).length;
-  confirmAction("Replace in all files?", `${result.matches}${result.truncated ? "+" : ""} ${result.matches === 1 ? "match" : "matches"} in ${result.files.length} ${result.files.length === 1 ? "file" : "files"} will be changed on disk.${unsaved ? " Files with unsaved changes are skipped by the editor and keep what you typed." : ""}`, "Replace all", async () => {
-    const done = await attempt(() => ide.replace({ query: state.query, regex: state.regex, caseSensitive: state.caseSensitive, wholeWord: state.wholeWord, include: state.include, exclude: state.exclude, replacement: state.replacement }));
+  const searched = state.searched;
+  if (!result?.matches || !searched) return;
+  // Only the files the list shows, as they were when searched. One open with unsaved changes keeps
+  // what was typed in it; replacing on disk under it would leave the tab and the file at odds.
+  const files = result.files.map((file) => ({ path: joinPath(file.root, file.path), ...(file.version ? { version: file.version } : {}) }));
+  const unsaved = files.filter((file) => { const buffer = bufferFor(file.path); return buffer && markOf(buffer.path).dirty; });
+  const left = new Set(unsaved.map((file) => pathKey(file.path)));
+  const targets = files.filter((file) => !left.has(pathKey(file.path)));
+  confirmAction("Replace in all files?", `${result.matches}${result.truncated ? "+" : ""} ${result.matches === 1 ? "match" : "matches"} in ${result.files.length} ${result.files.length === 1 ? "file" : "files"} will be changed on disk.${unsaved.length ? ` ${unsaved.length === 1 ? "One file has" : `${unsaved.length} files have`} unsaved changes and ${unsaved.length === 1 ? "is" : "are"} left alone.` : ""} A file that changed since the search is left alone too.`, "Replace all", async () => {
+    const done = targets.length ? await attempt(() => ide.replace({ ...searched, replacement: state.replacement, files: targets })) : { files: 0, replacements: 0, skipped: [] };
     if (!done) return;
-    toast(`Replaced ${done.replacements} ${done.replacements === 1 ? "match" : "matches"} in ${done.files} ${done.files === 1 ? "file" : "files"}`);
+    const skipped = [...unsaved.map((file) => ({ path: file.path, reason: "unsaved" as const })), ...done.skipped];
+    toast(`Replaced ${done.replacements} ${done.replacements === 1 ? "match" : "matches"} in ${done.files} ${done.files === 1 ? "file" : "files"}.${skippedText(skipped)}`, skipped.length ? "error" : "");
     for (const buffer of allBuffers()) void reloadBuffer(buffer.path);
     void runSearch();
   });

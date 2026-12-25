@@ -4,7 +4,7 @@
 import { EditorState, type Text } from "@codemirror/state";
 import { indentUnit } from "@codemirror/language";
 import { EditorView, type ViewUpdate } from "@codemirror/view";
-import { ide, pathKey, pathToUri, type FileContent } from "./api";
+import { ide, pathKey, pathToUri, type FileContent, type FileText } from "./api";
 import { darkSlot, editorExtensions, indentFor, indentSlot, languageData, languageSlot, readOnlySlot, serverSlot, tasteEffects, wrapSlot } from "./editing";
 import { blameAgain, blameHost, blameOpener, inlineBlame, inlineBlameSlot } from "./blame";
 import { guideSlot, indentGuides } from "./guides";
@@ -34,11 +34,13 @@ export interface Buffer {
   /** The text as it is on disk, as far as this side knows, and the version the daemon gave it. */
   saved: Text | null;
   version: string;
-  eol: "lf" | "crlf";
+  eol: FileText["eol"];
   bom: boolean;
-  encoding: "utf-8" | "utf-16le";
-  /** A file outside the open folders, shown because a language server pointed at it. It cannot be saved. */
+  encoding: FileText["encoding"];
+  /** A file that cannot be saved: outside the open folders (a language server pointed at it), or not in an encoding a save keeps. */
   readOnly?: boolean;
+  /** Why it is read-only, for the notice above the editor. */
+  note?: string;
 }
 
 const buffers = new Map<string, Buffer>();
@@ -62,6 +64,101 @@ export const allBuffers = (): Buffer[] => [...buffers.values()];
 let outlineTimer: ReturnType<typeof setTimeout> | undefined;
 const autosaveTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
+// ---- unsaved changes kept across a closed window (src/ide/unsaved.ts) ----
+
+/** The largest file the editor saves, as the daemon counts it (MAX_TEXT_BYTES in src/ide/files.ts). */
+export const MAX_SAVE_BYTES = 4 * 1024 * 1024;
+export const TOO_LARGE_TO_SAVE = "This file is too large to save from the editor: it saves files of up to 4 MB.";
+
+const keepTimers = new Map<string, ReturnType<typeof setTimeout>>();
+/** Copies on their way to the daemon, so closing the window can wait for them. */
+const keeping = new Map<string, Promise<unknown>>();
+/** Files whose copy the daemon holds, as far as this side knows. */
+const kept = new Set<string>();
+
+/** Sends the unsaved text of a file to be kept now, in case the window closes. */
+function keepNow(buffer: Buffer): Promise<unknown> {
+  const key = pathKey(buffer.path);
+  clearTimeout(keepTimers.get(key));
+  keepTimers.delete(key);
+  if (!buffer.view || buffer.readOnly || buffers.get(key) !== buffer) return Promise.resolve();
+  const dirty = buffer.saved ? !buffer.view.state.doc.eq(buffer.saved) : true;
+  if (!dirty) return forgetUnsaved(buffer.path);
+  const text = buffer.view.state.doc.toString();
+  // A text too large to save is too large to keep; the tab still says it is not saved.
+  if (text.length > MAX_SAVE_BYTES) return Promise.resolve();
+  const sent = ide.unsavedPut({ path: buffer.path, text, version: buffer.version, eol: buffer.eol, bom: buffer.bom, encoding: buffer.encoding }).then(() => kept.add(key), () => {});
+  keeping.set(key, sent);
+  void sent.finally(() => { if (keeping.get(key) === sent) keeping.delete(key); });
+  return sent;
+}
+
+/** A moment after an edit stops, the text is kept. */
+function keepSoon(buffer: Buffer): void {
+  const key = pathKey(buffer.path);
+  clearTimeout(keepTimers.get(key));
+  keepTimers.set(key, setTimeout(() => void keepNow(buffer), 700));
+}
+
+/** The file was saved, or what was typed was thrown away: its kept copy goes. */
+function forgetUnsaved(path: string): Promise<unknown> {
+  const key = pathKey(path);
+  clearTimeout(keepTimers.get(key));
+  keepTimers.delete(key);
+  if (!kept.has(key)) return Promise.resolve();
+  kept.delete(key);
+  return ide.unsavedDrop(path).catch(() => {});
+}
+
+/** Sends every unsaved text to be kept at once, and waits until it is (before the window closes). */
+export async function keepAllUnsaved(): Promise<void> {
+  for (const buffer of buffers.values()) if (keepTimers.has(pathKey(buffer.path))) void keepNow(buffer);
+  await Promise.all([...keeping.values()]);
+}
+
+/**
+ * Puts back the unsaved text kept for files in the open folders, as unsaved changes in their
+ * tabs. Nothing is written to a file. When a file changed on disk after its text was kept, the
+ * tab is marked as in conflict: the person compares and chooses, as when an agent writes to a file
+ * being edited. `open` opens a tab for a file. Answers how many files got their text back.
+ */
+export async function restoreUnsaved(open: (path: string) => Promise<unknown>): Promise<{ restored: number; changed: number; lost: string[] }> {
+  const copies = await ide.unsaved().catch(() => []);
+  let restored = 0;
+  let changed = 0;
+  const lost: string[] = [];
+  for (const copy of copies) {
+    const key = pathKey(copy.path);
+    kept.add(key);
+    let buffer: Buffer;
+    try {
+      await open(copy.path);
+      buffer = await ensureBuffer(copy.path);
+    } catch {
+      // The file is gone: its text is put in a new tab of the same name, which saving writes again.
+      lost.push(copy.path);
+      continue;
+    }
+    if (!buffer.view || buffer.readOnly) { lost.push(copy.path); continue; }
+    const now = buffer.view.state.doc;
+    if (now.toString() === copy.text) { if (buffer.saved && now.eq(buffer.saved)) void forgetUnsaved(copy.path); continue; }
+    // Typed into since the window opened: that is newer than the copy.
+    if (buffer.saved && !now.eq(buffer.saved)) continue;
+    replaceText(buffer.view, copy.text);
+    restored++;
+    if (copy.version && copy.version !== buffer.version) {
+      // The file changed on disk since: a save would replace that, so it is refused until the person chooses.
+      buffer.version = copy.version;
+      setMark(buffer.path, { dirty: true, conflict: true });
+      changed++;
+    }
+  }
+  return { restored, changed, lost };
+}
+
+/** Which files have unsaved changes: the app asks before its window closes while there are some. */
+export const unsavedFiles = (): string[] => [...buffers.values()].filter((buffer) => buffer.view && buffer.saved && !buffer.view.state.doc.eq(buffer.saved)).map((buffer) => buffer.path);
+
 function reportCursor(view: EditorView, path: string): void {
   const { state } = view;
   const main = state.selection.main;
@@ -78,6 +175,9 @@ function onUpdate(buffer: Buffer, update: ViewUpdate): void {
   if (update.docChanged) {
     const dirty = buffer.saved ? !update.state.doc.eq(buffer.saved) : true;
     setMark(buffer.path, { dirty });
+    // What is typed is kept outside the page a moment later, so closing the window does not lose it.
+    if (dirty) keepSoon(buffer);
+    else void forgetUnsaved(buffer.path);
     if (update.transactions.some((tr) => tr.isUserEvent("input") || tr.isUserEvent("delete") || tr.isUserEvent("undo") || tr.isUserEvent("redo") || tr.isUserEvent("move"))) hooks.edited(buffer.path);
     clearTimeout(outlineTimer);
     outlineTimer = setTimeout(() => code.set((state) => ({ outlineVersion: state.outlineVersion + 1 })), 350);
@@ -189,6 +289,7 @@ export function ensureBuffer(path: string): Promise<Buffer> {
         buffer.saved = buffer.view.state.doc;
         if (content.readOnly) {
           buffer.readOnly = true;
+          buffer.note = content.note;
           buffer.view.dispatch({ effects: readOnly(true) });
         }
       }
@@ -210,6 +311,8 @@ export function dropBuffer(path: string): void {
   if (!buffer) return;
   buffers.delete(key);
   clearTimeout(autosaveTimers.get(buffer.path));
+  // The tab was closed: saved, or its changes thrown away on the person's say.
+  void forgetUnsaved(buffer.path);
   buffer.view?.destroy();
   const marks = { ...code.get().marks };
   delete marks[key];
@@ -253,11 +356,17 @@ export async function saveBuffer(path: string, options: { force?: boolean; quiet
     try { await formatBuffer(path); } catch { /* a server that cannot format does not stop the save */ }
   }
   const doc = view.state.doc;
+  // A file larger than the daemon saves is said so plainly, before the text is sent.
+  if (doc.length > MAX_SAVE_BYTES / 4 && new Blob([doc.toString()]).size > MAX_SAVE_BYTES) {
+    if (options.quiet) return false;
+    throw new Error(TOO_LARGE_TO_SAVE);
+  }
   try {
     const written = await ide.write({ path: buffer.path, text: doc.toString(), ...(options.force ? { force: true } : { expect: buffer.version }), eol: buffer.eol, bom: buffer.bom, encoding: buffer.encoding });
     buffer.version = written.version;
     buffer.saved = doc;
     setMark(buffer.path, { dirty: !view.state.doc.eq(doc), conflict: false, missing: false });
+    if (view.state.doc.eq(doc)) void forgetUnsaved(buffer.path);
     return true;
   } catch (err) {
     if (isConflict(err)) {
@@ -319,6 +428,7 @@ export async function reloadBuffer(path: string, options: { discard?: boolean } 
   buffer.encoding = content.encoding;
   buffer.saved = buffer.view.state.doc;
   setMark(buffer.path, { dirty: false, conflict: false, missing: false });
+  void forgetUnsaved(buffer.path);
 }
 
 /** Editors made with `editorExtensions` that are not a file's (the user's keymap and snippets): they follow line wrapping and light or dark as well. */

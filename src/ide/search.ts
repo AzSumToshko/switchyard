@@ -2,8 +2,9 @@
 // ripgrep does the looking when it is installed, since it reads a large project in a moment;
 // without it the daemon reads the files itself. Either way files git ignores are left out, as
 // in Zed's project search, and the answer is cut off at a number of matches the list can show.
-import { readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { decode, encode, versionOf } from "./files";
 import type { Finder } from "./finder";
 import { IdeError, type Workspace } from "./workspace";
 
@@ -35,7 +36,8 @@ export interface SearchMatch {
 }
 
 export interface SearchResult {
-  files: { root: string; path: string; matches: SearchMatch[] }[];
+  /** `version` is the file's version (as a read gives it) when it was searched: a replace made from this list skips a file that changed since. */
+  files: { root: string; path: string; matches: SearchMatch[]; version?: string }[];
   matches: number;
   /** True when there were more matches than are returned. */
   truncated: boolean;
@@ -140,7 +142,7 @@ export class Search {
       const message = (await errors).split("\n").find((line) => line.trim()) ?? "ripgrep failed";
       throw new IdeError(`The search could not run: ${message.trim().slice(0, 300)}`);
     }
-    for (const [path, matches] of files) result.files.push({ root, path, matches });
+    for (const [path, matches] of files) result.files.push({ root, path, matches, ...versionAt(join(root, path)) });
   }
 
   private async builtin(root: string, query: SearchQuery, regex: RegExp, result: SearchResult): Promise<void> {
@@ -149,9 +151,11 @@ export class Search {
     for (const path of await this.finder.files(root)) {
       if (include.length && !matchGlob(include, path)) continue;
       if (exclude.length && matchGlob(exclude, path)) continue;
+      // The version is taken before the file is read, so a change made while it is read counts as a change.
+      const version = versionAt(join(root, path));
       const matches = fileMatches(join(root, path), regex);
       if (!matches.length) continue;
-      result.files.push({ root, path, matches });
+      result.files.push({ root, path, matches, ...version });
       result.matches += matches.reduce((sum, match) => sum + match.ranges.length, 0);
       if (result.matches >= MAX_MATCHES) {
         result.truncated = true;
@@ -161,35 +165,60 @@ export class Search {
   }
 
   /**
-   * Replaces every match in the named files (or in every file that has one). The files are
-   * written as they are on disk now; a file open in the editor with unsaved changes is the
-   * interface's to deal with before it asks.
+   * Replaces every match in the named files (or in every file that has one). `files` are paths,
+   * or paths with the version the search found them at: a file that changed since it was searched
+   * is skipped, as the matches the person saw are no longer the ones in it. A file that is not
+   * text this can write back byte for byte (not UTF-8 or UTF-16, or binary) is skipped too, and
+   * so is one too large to search. Each file keeps its encoding, its byte order mark and its line
+   * endings. What was skipped, and why, is in the answer. A file open in the editor with unsaved
+   * changes is the interface's to leave out before it asks.
    */
-  async replace(body: SearchQuery & { replacement?: unknown; files?: unknown }): Promise<{ files: number; replacements: number }> {
+  async replace(body: SearchQuery & { replacement?: unknown; files?: unknown }): Promise<{ files: number; replacements: number; skipped: { path: string; reason: SkipReason }[] }> {
     if (typeof body.replacement !== "string") throw new IdeError("No replacement was given.");
     const regex = pattern(body);
-    let targets: string[];
-    if (Array.isArray(body.files) && body.files.length) targets = body.files.map((file) => this.workspace.resolve(file).path);
-    else targets = (await this.search(body)).files.map((file) => join(file.root, file.path));
+    let targets: { path: string; version?: string }[];
+    if (Array.isArray(body.files) && body.files.length) {
+      targets = body.files.map((file) => {
+        const named: { path?: unknown; version?: unknown } = typeof file === "object" && file !== null ? file : { path: file };
+        return { path: this.workspace.resolve(named.path).path, ...(typeof named.version === "string" ? { version: named.version } : {}) };
+      });
+    } else targets = (await this.search(body)).files.map((file) => ({ path: join(file.root, file.path), ...(file.version ? { version: file.version } : {}) }));
     let files = 0;
     let replacements = 0;
-    for (const path of targets) {
-      const text = readText(path);
-      if (text === undefined) continue;
+    const skipped: { path: string; reason: SkipReason }[] = [];
+    for (const { path, version } of targets) {
+      if (!existsSync(path)) { skipped.push({ path, reason: "gone" }); continue; }
+      if (version !== undefined && versionOf(path) !== version) { skipped.push({ path, reason: "changed" }); continue; }
+      if (statSync(path).size > MAX_FILE_BYTES) { skipped.push({ path, reason: "large" }); continue; }
+      const decoded = decode(readFileSync(path));
+      if (decoded.kind !== "text") { skipped.push({ path, reason: "not-text" }); continue; }
       let count = 0;
+      regex.lastIndex = 0;
       // A plain-text search replaces with the text as typed; a pattern search may refer to its groups ($1).
-      const next = text.replace(regex, (...args) => {
+      const next = decoded.raw.replace(regex, (...args) => {
         count++;
         if (!body.regex) return body.replacement as string;
         const groups = args.slice(1, -2) as (string | undefined)[];
         return (body.replacement as string).replace(/\$(\$|&|\d{1,2})/g, (whole, key: string) => (key === "$" ? "$" : key === "&" ? (args[0] as string) : groups[Number(key) - 1] ?? (Number(key) <= groups.length ? "" : whole)));
       });
-      if (!count || next === text) continue;
-      writeFileSync(path, next, "utf8");
+      if (!count || next === decoded.raw) continue;
+      writeFileSync(path, encode(next, decoded.encoding, decoded.bom));
       files++;
       replacements += count;
     }
-    return { files, replacements };
+    return { files, replacements, skipped };
+  }
+}
+
+/** Why a replace left a file alone: it is no longer there, it changed since the search, it is too large, or it is not text that can be written back as it was. */
+export type SkipReason = "gone" | "changed" | "large" | "not-text";
+
+/** A file's version, or nothing when it cannot be looked at. */
+function versionAt(path: string): { version?: string } {
+  try {
+    return { version: versionOf(path) };
+  } catch {
+    return {};
   }
 }
 

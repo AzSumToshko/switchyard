@@ -10,7 +10,7 @@ import { openNewTask } from "../tasks/NewTask";
 import { app } from "../state";
 import { openShellHere } from "../terminal-open";
 import { fileName, ide, joinPath, parentOf, pathKey, relativeTo, type GitStatus, type IdeEvent, type WorkspaceView } from "./api";
-import { allBuffers, bufferFor, dropBuffer, ensureBuffer, hooks, refreshOriginal, reloadBuffer, saveBuffer, attachServer } from "./buffers";
+import { allBuffers, bufferFor, dropBuffer, ensureBuffer, hooks, keepAllUnsaved, refreshOriginal, reloadBuffer, restoreUnsaved, saveBuffer, attachServer, unsavedFiles } from "./buffers";
 import { readTrust, setFileOpener, stopServers, stopServersIn } from "./lsp";
 import { noteFile } from "./recent";
 import { inUntrusted, refreshTrust, shellFolder, trustHooks, trustKnown, trustedFor } from "./trust";
@@ -502,6 +502,64 @@ function showForAgent(show: NonNullable<IdeEvent["show"]>): void {
 }
 
 /** The tabs remembered from last time are read, the one on screen first. */
+/**
+ * Brings back the unsaved changes kept when the window was last closed (src/ide/unsaved.ts), as
+ * unsaved changes in their tabs. Called once the open folders are known.
+ */
+export async function restoreUnsavedTabs(): Promise<void> {
+  const { restored, changed, lost } = await restoreUnsaved((path) => openFile(path, { focus: false }).then((view) => { if (!view) throw new Error("not opened"); }));
+  if (restored) toast(`Brought back unsaved changes in ${restored === 1 ? "one file" : `${restored} files`}. They are not saved yet.${changed ? ` ${changed === 1 ? "One file" : `${changed} files`} changed on disk meanwhile: compare before saving.` : ""}`);
+  if (lost.length) toast(`Unsaved changes to ${lost.length === 1 ? fileName(lost[0]!) : `${lost.length} files`} could not be brought back: the file is gone or is no longer text.`, "error");
+}
+
+// ---- closing the window with unsaved changes ----
+
+/** Whether any tab has unsaved changes: files, and the user's keymap and snippets. */
+const anyUnsaved = (): boolean => Object.values(code.get().marks).some((mark) => mark.dirty);
+
+let toldUnsaved: boolean | null = null;
+/** Tells the app whether to ask before the window closes (app/src/main.rs). Sent only when it changes. */
+function tellUnsaved(force = false): void {
+  const now = anyUnsaved();
+  if (!force && now === toldUnsaved) return;
+  toldUnsaved = now;
+  void bridge.invoke("main_unsaved", { unsaved: now }).catch(() => {});
+}
+code.subscribe(() => tellUnsaved());
+
+/**
+ * The window is being closed while something is unsaved. File changes are kept first (they come
+ * back next time either way); then the person chooses to save them, close, or stay. The app
+ * closes the window when this does not answer, so a page that is stuck cannot keep it open.
+ */
+bridge.listen("main-close-asked", () => void (async () => {
+  await keepAllUnsaved();
+  const files = unsavedFiles();
+  const userFiles = Object.entries(code.get().marks).filter(([key, mark]) => mark.dirty && isUserFile(key)).length;
+  const close = () => void bridge.invoke("main_window_close").catch(() => {});
+  const stay = () => tellUnsaved(true);
+  let answered = false;
+  openDialog((done) => (
+    <>
+      <WhenGone run={() => { if (!answered) stay(); }} />
+      <div className="dialog-body">
+        <h1 id="dialog-title">Close with unsaved changes?</h1>
+        <p className="muted">{`${files.length ? `${files.length === 1 ? `${fileName(files[0]!)} has` : `${files.length} files have`} changes that are not saved. They are kept, and come back in their tabs when you open the Code page again.` : ""}${userFiles ? ` Changes to your ${userFiles === 1 ? "keymap or snippets" : "keymap and snippets"} are lost unless you save them.` : ""}`}</p>
+      </div>
+      <div className="dialog-foot">
+        <button onClick={() => { answered = true; done(); close(); }}>Close</button>
+        <span className="grow" />
+        <button onClick={() => { answered = true; done(); stay(); }}>Cancel</button>
+        <button className="primary" autoFocus onClick={() => { answered = true; done(); void (async () => {
+          await saveAll();
+          for (const name of Object.keys(code.get().marks)) if (isUserFile(name) && code.get().marks[name]?.dirty) await attempt(() => userTabs.save(name));
+          if (anyUnsaved()) { toast("Some files were not saved. Look at the tabs marked as changed."); stay(); } else close();
+        })(); }}>Save all and close</button>
+      </div>
+    </>
+  ), "confirm");
+})());
+
 export function restoreTabs(): void {
   for (const pane of code.get().panes) {
     const active = pane.tabs.find((tab) => tab.id === pane.active);

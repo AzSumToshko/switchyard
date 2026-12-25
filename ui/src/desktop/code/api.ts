@@ -6,7 +6,8 @@ import type { FoundFile } from "../../../../src/ide/finder";
 import type { CommitDetail, FileAtCommit, FileHistory, GitHead, GitStatus, Stash } from "../../../../src/ide/git";
 import type { ExtensionLanguage } from "../../../../src/ide/languages";
 import type { ServerInfo } from "../../../../src/ide/lsp";
-import type { SearchQuery, SearchResult } from "../../../../src/ide/search";
+import type { SearchQuery, SearchResult, SkipReason } from "../../../../src/ide/search";
+import type { UnsavedCopy } from "../../../../src/ide/unsaved";
 import type { FolderTrust } from "../../../../src/ide/trust";
 import type { UserFile } from "../../../../src/ide/userfiles";
 import type { IdeEvent } from "../../../../src/ide/watch";
@@ -15,7 +16,8 @@ import type { Root } from "../../../../src/ide/workspace";
 export type { Entry, FileContent, FoundFile, FolderTrust, GitHead, GitStatus, ExtensionLanguage, ServerInfo, SearchQuery, SearchResult, IdeEvent, Root, UserFile };
 export type { FileText } from "../../../../src/ide/files";
 export type { CommitDetail, CommitFile, FileCommit, FileHistory, GitFile, Stash } from "../../../../src/ide/git";
-export type { SearchMatch } from "../../../../src/ide/search";
+export type { SearchMatch, SkipReason } from "../../../../src/ide/search";
+export type { UnsavedCopy } from "../../../../src/ide/unsaved";
 
 export interface WorkspaceView { roots: Root[]; recent: string[]; projects: { path: string; name: string }[]; /** The user's home folder: where a terminal starts that is not to start in an untrusted folder. */ home: string }
 export type LspSession = { id: string; server: string; name: string; rootUri: string; initializationOptions?: unknown } | { missing: true; name: string; hint: string };
@@ -45,10 +47,15 @@ export const ide = {
   rename: (path: string, target: { name: string } | { to: string }) => bridge.post<{ path: string }>("/ide/fs/rename", { path, ...target }),
   copy: (path: string, to?: string) => bridge.post<{ path: string }>("/ide/fs/copy", { path, to }),
   remove: (path: string) => bridge.post<{ removed: string }>("/ide/fs/delete", { path }),
+  /** Unsaved text kept outside the page, so closing the window does not lose it (src/ide/unsaved.ts). Never written to the file. */
+  unsaved: () => bridge.get<UnsavedCopy[]>("/ide/unsaved"),
+  unsavedPut: (body: { path: string; text: string; version: string; eol: string; bom: boolean; encoding: string }) => bridge.post<{ kept: true }>("/ide/unsaved/put", body),
+  unsavedDrop: (path: string) => bridge.post<{ dropped: boolean }>("/ide/unsaved/drop", { path }),
 
   find: (query: string, limit = 60) => bridge.get<FoundFile[]>(`/ide/find${q({ q: query, limit })}`),
   search: (query: SearchQuery) => bridge.post<SearchResult>("/ide/search", query),
-  replace: (query: SearchQuery & { replacement: string; files?: string[] }) => bridge.post<{ files: number; replacements: number }>("/ide/replace", query),
+  /** `files` are the files the search found, with the version it found each at: one that changed since is skipped and named in the answer. */
+  replace: (query: SearchQuery & { replacement: string; files?: { path: string; version?: string }[] }) => bridge.post<{ files: number; replacements: number; skipped: { path: string; reason: SkipReason }[] }>("/ide/replace", query),
 
   gitStatus: (root: string) => bridge.get<GitStatus>(`/ide/git/status${q({ root })}`),
   gitVersions: (path: string) => bridge.get<{ repo: string; path: string; head: string | null; index: string | null }>(`/ide/git/versions${q({ path })}`),

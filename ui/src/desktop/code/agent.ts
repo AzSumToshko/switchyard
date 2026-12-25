@@ -17,6 +17,7 @@ import { ide, pathKey, relativeTo } from "./api";
 import { readTrust } from "./lsp";
 import { code, inUntrusted } from "./state";
 import { trustedFor } from "./trust";
+import { undoneText } from "./undo";
 
 /** A question an agent put to the user (src/toolbox), as GET /tools/view lists it. */
 export type Ask = ReturnType<Toolbox["view"]>["asks"][number];
@@ -302,7 +303,12 @@ export const answerAsk = (ask: Ask, answer: string) =>
 // ---- the files a conversation changed ----
 
 /** One file as a conversation left it: what it held before the first edit, and what the last edit made of it. */
-export interface FileEdit { path: string; key: string; oldText: string | null; newText: string; truncated: boolean; stamp: string }
+/**
+ * `fragment`: the texts are the piece of the file the agent replaced and what it put there, not
+ * the whole file. `several`: the agent changed pieces of the file more than once, so the texts do
+ * not belong together and the change cannot be put back from them.
+ */
+export interface FileEdit { path: string; key: string; oldText: string | null; newText: string; truncated: boolean; stamp: string; fragment: boolean; several: boolean }
 
 /** A short mark of a text, to tell whether a file was edited again since it was looked at. */
 function stampOf(text: string): string {
@@ -317,7 +323,11 @@ export function editsByFile(task: Pick<TaskDetail, "changes" | "cwd">): FileEdit
   for (const change of (task.changes ?? []) as FileChange[]) {
     const path = /^([a-zA-Z]:[\\/]|[\\/])/.test(change.path) ? change.path : `${task.cwd.replace(/[\\/]+$/, "")}/${change.path}`;
     const key = pathKey(path);
-    files.set(key, { path, key, oldText: files.get(key)?.oldText ?? change.oldText, newText: change.newText, truncated: Boolean(change.truncated), stamp: stampOf(change.newText) });
+    const before = files.get(key);
+    const fragment = Boolean(change.fragment) || Boolean(before?.fragment);
+    // The same file under two spellings of its path is two records joined: with a piece in either, they are no pair.
+    const several = Boolean(change.several) || Boolean(before?.several) || (before !== undefined && fragment);
+    files.set(key, { path, key, oldText: before ? before.oldText : change.oldText, newText: change.newText, truncated: Boolean(change.truncated), stamp: stampOf(change.newText), fragment, several });
   }
   return [...files.values()];
 }
@@ -332,7 +342,9 @@ export function keepEdit(taskId: string, edit: FileEdit): void {
 /**
  * Puts a file back to what it held before the conversation's first edit of it (or removes it,
  * when the agent created it). Refused when the file is no longer what the agent left: then
- * someone else has changed it since, and undoing would take their work with it.
+ * someone else has changed it since, and undoing would take their work with it. The file keeps
+ * its encoding and line endings, and the save names the version just read, so a write that
+ * lands in between is not lost either.
  */
 export async function undoEdit(taskId: string, edit: FileEdit): Promise<void> {
   if (edit.truncated) { toast("This file was too large to keep a copy of, so it cannot be undone from here. Use git.", "error"); return; }
@@ -341,18 +353,20 @@ export async function undoEdit(taskId: string, edit: FileEdit): Promise<void> {
     // A file that is no longer there was removed since, by the agent or by someone else: there is
     // nothing left to take back, and writing the old text would bring a deleted file back.
     if (!now) {
-      if (edit.oldText === null) return true;
+      if (edit.oldText === null && !edit.fragment) return true;
       throw new Error("The file has been deleted since the agent edited it. Restore it in the Git panel instead.");
     }
-    if (now.kind !== "text" || now.text.replace(/\r\n/g, "\n") !== edit.newText.replace(/\r\n/g, "\n")) throw new Error("The file has changed since the agent edited it. Compare it in the Git panel instead.");
-    if (edit.oldText === null) {
+    if (now.kind !== "text" || now.readOnly) throw new Error("The file has changed since the agent edited it. Compare it in the Git panel instead.");
+    const back = undoneText(edit, now.text);
+    if ("refused" in back) throw new Error(back.refused);
+    if (edit.oldText === null && !edit.fragment) {
       // "No old text" is also what Claude reports when it writes over a file that was already there,
       // so a file git knows about is not removed: that would delete the user's own file for good.
       const known = await ide.gitVersions(edit.path).catch(() => null);
       if (!known || known.head !== null || known.index !== null) throw new Error("The agent's record does not say what this file held before, so it is not removed. Restore or delete it in the Git panel.");
       await ide.remove(edit.path);
-    } else await ide.write({ path: edit.path, text: edit.oldText, force: true });
+    } else await ide.write({ path: edit.path, text: back.text, expect: now.version, eol: now.eol, bom: now.bom, encoding: now.encoding });
     return true;
-  }, edit.oldText === null ? "File removed" : "Change undone");
+  }, edit.oldText === null && !edit.fragment ? "File removed" : "Change undone");
   if (done) keepEdit(taskId, edit);
 }
