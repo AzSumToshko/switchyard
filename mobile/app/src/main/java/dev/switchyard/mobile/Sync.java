@@ -12,16 +12,30 @@ public final class Sync {
     private Sync() {}
 
     private static final ExecutorService WORK = Executors.newSingleThreadExecutor();
+    /**
+     * Answers to the computer: Allow and Deny, and "this notification arrived". Kept apart from WORK,
+     * where a refresh or a wake lookup can wait twenty seconds on a computer that does not answer:
+     * an agent stands still until its question is answered, and the computer sends through ntfy when
+     * no word comes within a few seconds. Two threads, so one slow answer does not hold up the next.
+     */
+    private static final ExecutorService ANSWERS = Executors.newFixedThreadPool(2);
 
     /** Runs a piece of network work off the main thread, one at a time. */
     public static void background(Runnable work) {
-        WORK.execute(() -> {
-            try {
-                work.run();
-            } catch (Throwable ignored) {
-                // a failed refresh shows as "offline" on the widgets; it must never crash the app
-            }
-        });
+        WORK.execute(() -> guarded(work));
+    }
+
+    /** Runs an answer to the computer off the main thread, never behind refreshes. */
+    public static void urgent(Runnable work) {
+        ANSWERS.execute(() -> guarded(work));
+    }
+
+    private static void guarded(Runnable work) {
+        try {
+            work.run();
+        } catch (Throwable ignored) {
+            // a failed refresh shows as "offline" on the widgets; it must never crash the app
+        }
     }
 
     public static void refreshSoon(Context c) {

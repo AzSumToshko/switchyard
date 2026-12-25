@@ -119,6 +119,22 @@ public class MainActivity extends Activity {
                 return true;
             }
 
+            /**
+             * Every request to the computer, the page's own calls included, is checked again as it
+             * goes: Tailscale may have been switched off since the page loaded, and then the cookie
+             * must not go out over the carrier's network. Called off the main thread.
+             */
+            @Override
+            public android.webkit.WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+                Uri target = request.getUrl();
+                Uri home = Uri.parse(server());
+                if (target.getHost() == null || !target.getHost().equals(home.getHost()) || target.getPort() != home.getPort()) return null;
+                String problem = Net.problem(MainActivity.this, target.toString());
+                if (problem == null) return null;
+                if (request.isForMainFrame()) runOnUiThread(() -> showProblem(problem));
+                return new android.webkit.WebResourceResponse("text/plain", "utf-8", 503, "Not sent", null, new java.io.ByteArrayInputStream(new byte[0]));
+            }
+
             @Override
             public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
                 if (request.isForMainFrame()) showOffline();
@@ -240,13 +256,25 @@ public class MainActivity extends Activity {
         return true;
     }
 
-    /** Loads a page of the computer, unless its address is one the app does not use (Net). */
+    /**
+     * Loads a page of the computer, unless its address is one the app does not use (Net), or plain
+     * http to Tailscale while Tailscale is off. Whether it is on is asked off the main thread, since a
+     * .ts.net name has to be looked up.
+     */
     private void load(String url) {
         if (!Net.allowed(url)) {
             showRefused();
             return;
         }
-        web.loadUrl(url);
+        android.content.Context app = getApplicationContext();
+        new Thread(() -> {
+            String problem = Net.problem(app, url);
+            runOnUiThread(() -> {
+                if (isDestroyed()) return;
+                if (problem == null) web.loadUrl(url);
+                else showProblem(problem);
+            });
+        }, "switchyard-check").start();
     }
 
     /** Opens the computer's page, or the page a link pointed at when it belongs to the computer. */
@@ -408,6 +436,18 @@ public class MainActivity extends Activity {
         web.loadDataWithBaseURL(null, page, "text/html", "utf-8", null);
     }
 
+    /** Said instead of loading the computer's page when nothing may be sent there now, usually because Tailscale is off. */
+    private void showProblem(String problem) {
+        offline = true;
+        boolean off = Net.TAILSCALE_OFF.equals(problem);
+        String page = ownPage("<h1>" + (off ? "Tailscale is off on this phone" : "Not connecting to this address") + "</h1><p>" + android.text.TextUtils.htmlEncode(problem) + "</p>"
+            + "<p>Switchyard sends this phone's pairing only through Tailscale, which keeps it private on the way.</p>"
+            + "<p><code>" + android.text.TextUtils.htmlEncode(server()) + "</code></p>"
+            + "<button class='go' onclick='SwitchyardApp.retry()'>Try again</button>"
+            + "<button onclick='SwitchyardApp.changeServer()'>Change the address</button>");
+        web.loadDataWithBaseURL(null, page, "text/html", "utf-8", null);
+    }
+
     private void showOffline() {
         offline = true;
         boolean wakeable = Wake.known(this);
@@ -481,6 +521,12 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public int version() {
             return BuildConfig.VERSION_CODE;
+        }
+
+        /** This installation's own name, sent when pairing, so pairing again replaces this phone's old pairing on the computer. */
+        @JavascriptInterface
+        public String device() {
+            return Store.device(MainActivity.this);
         }
 
         /** Tells the page that a picture field opens the chooser here; apps before 0.17 ignored it. */

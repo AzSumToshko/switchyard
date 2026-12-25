@@ -43,6 +43,7 @@ import { PowerError, type PhoneWake } from "./power";
 import type { Wait } from "./waits";
 import type { Ask } from "./toolbox/misc";
 import { PhonePictures, withPictures } from "./phone-pictures";
+import { hidesDetails } from "./notify-rules";
 import { PhoneVoiceGone, type PhoneVoice } from "./phone-voice";
 // ---- seeing and deciding: a task's changes and steps for the phone, and what the phone sees of the computer ----
 import { editedFile, parseDiff, type ChangedFile } from "./phonediff";
@@ -53,8 +54,14 @@ import type { RoutingStats } from "./stats";
 import type { TaskSummary } from "./types";
 
 const SESSIONS_PATH = join(HOME, "remote.json");
+/** The recent events, kept across restarts of the service, so a phone that was away still catches up. */
+const FEED_PATH = join(HOME, "phone-events.json");
+const FEED_KEPT = 100;
 const CODE_TTL_MS = 10 * 60_000;
+/** Wrong codes one device may try in CODE_TTL_MS; then it waits, while the code stays good for everyone else. */
 const CODE_ATTEMPTS = 5;
+/** Wrong codes from all devices together before the code is withdrawn: many devices of the tailnet guessing at once. */
+const CODE_ATTEMPTS_IN_ALL = 50;
 const MAX_PHONES = 8;
 const COOKIE = "switchyard_session";
 /** No look-alike characters: the code is read off one screen and typed on another. */
@@ -146,7 +153,7 @@ const PAIR_PAGE = `${HEAD}<body><h1>Switchyard</h1><p class="sub">Pair this phon
 <p class="sub" style="text-align:center;margin-top:20px"><a href="/app.apk" style="color:inherit">Get the Android app</a> &nbsp;·&nbsp; <a id="inapp" href="#" style="color:inherit">Open in the app</a></p>
 <script>
 const input=document.getElementById("code"),err=document.getElementById("err");
-async function pair(){err.textContent="";const r=await fetch("/api/pair",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({code:input.value})}).catch(()=>null);
+async function pair(){err.textContent="";const r=await fetch("/api/pair",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({code:input.value,device:window.SwitchyardApp&&typeof SwitchyardApp.device==="function"?SwitchyardApp.device():undefined})}).catch(()=>null);
 if(r&&r.ok){location.replace("/");return}err.textContent=r?(await r.json().catch(()=>({}))).error||"That did not work.":"Not reachable."}
 document.getElementById("go").onclick=pair;input.addEventListener("keydown",e=>{if(e.key==="Enter")pair()});
 // Hands this computer's address, and the code if the link carried one, to the installed app, so neither has to be typed there.
@@ -182,7 +189,21 @@ const realName = (path: string) => {
     return path;
   }
 };
-const pathKey = (path: string) => realName(path).replace(/\//g, "\\").replace(/\\+$/, "").toLowerCase();
+/**
+ * The key a folder is compared by, kept for half a minute: a phone asks for its state every few
+ * seconds, and each answer compares every task's folder, which would ask the disk each time.
+ */
+const PATH_KEY_MS = 30_000;
+const pathKeys = new Map<string, { at: number; key: string }>();
+const pathKey = (path: string) => {
+  const now = Date.now();
+  const kept = pathKeys.get(path);
+  if (kept && now - kept.at < PATH_KEY_MS) return kept.key;
+  const key = realName(path).replace(/\//g, "\\").replace(/\\+$/, "").toLowerCase();
+  if (pathKeys.size >= 2000) pathKeys.clear();
+  pathKeys.set(path, { at: now, key });
+  return key;
+};
 class Conflict extends Error {}
 
 // ---- seeing and deciding ----
@@ -391,7 +412,12 @@ export interface Glance {
   at: number;
   counts: { working: number; needsYou: number; asks: number; queued: number; doneToday: number; failedToday: number; review: number; live: number };
   /** Everything waiting for the user, most urgent first. */
-  needs: { type: "ask" | "review" | "limit" | "plan" | "collision" | "session"; id: string; title: string; detail: string; agent?: string; project?: string; askId?: string; at?: number }[];
+  /**
+   * `hidden`: its words are left out (Settings, Notifications, Hide what it is about, on the phone).
+   * A permission request then comes without its id, and the widgets offer no Allow for it: nobody
+   * should allow what they cannot read.
+   */
+  needs: { type: "ask" | "review" | "limit" | "plan" | "collision" | "session"; id: string; title: string; detail: string; agent?: string; project?: string; askId?: string; at?: number; hidden?: boolean }[];
   working: { id: string; source: "task" | "live"; title: string; agent: string; project: string; activity?: string; status: string; startedAt?: number; tokens?: number; isolated?: boolean }[];
   recent: { id: string; title: string; agent: string; project: string; status: string; endedAt?: number; review: boolean; check?: string }[];
   usage: { provider: string; label: string; status: string; windows: { label: string; used: number; resetsAt?: number; exhaustsAt?: number }[] }[];
@@ -399,10 +425,37 @@ export interface Glance {
   schedules: { id: string; name: string; when: string; project: string; enabled: boolean; nextRunAt?: number; lastRunAt?: number }[];
   today: { sessions: number; tasks: number; commits: number; tokens: number; projects: { name: string; tasks: number; commits: number; tokens: number; sessions: number }[] };
   alerts: { title: string; body: string; at: number; kind: string }[];
+  /** True when titles and results are left out, by the same rule as the phone's notifications. */
+  hidden?: boolean;
+}
+
+/** What each kind of thing waiting is called when its words are hidden. */
+const HIDDEN_NEED: Record<Glance["needs"][number]["type"], string> = {
+  ask: "An agent needs your approval", review: "Work is ready to review", limit: "A task stopped at its limit", plan: "A plan needs a look", collision: "Two agents in one file", session: "A session stopped at its limit",
+};
+const OPEN_TO_SEE = "Open Switchyard to see it.";
+
+/**
+ * The glance without what it is about: for a home screen others can see. Titles, activities, what
+ * an agent asks, plans' goals, schedules' names and alerts go; counts, agents and projects stay.
+ */
+export function hideGlance(glance: Glance): Glance {
+  return {
+    ...glance,
+    hidden: true,
+    needs: glance.needs.map((need) => ({ ...need, title: HIDDEN_NEED[need.type], detail: OPEN_TO_SEE, askId: undefined, hidden: true })),
+    working: glance.working.map((work) => ({ ...work, title: "A task", activity: undefined })),
+    recent: glance.recent.map((done) => ({ ...done, title: "A task", check: undefined })),
+    plans: glance.plans.map((plan) => ({ ...plan, goal: "A plan" })),
+    schedules: glance.schedules.map((schedule) => ({ ...schedule, name: "A schedule" })),
+    alerts: glance.alerts.map((alert) => ({ ...alert, title: "Something needs a look", body: OPEN_TO_SEE })),
+  };
 }
 
 interface Stream {
   hash: string;
+  /** The paired phone listening (its id in the list of phones). */
+  phone?: string;
   send: (text: string) => void;
   close: () => void;
 }
@@ -421,12 +474,16 @@ interface Session {
   told?: number;
   /** When its cookie was last given a lifetime (Max-Age), at pairing and on each renewal. */
   cookieAt?: number;
+  /** A hash of the name the Android app gave itself when pairing: pairing the same phone again replaces this pairing. */
+  device?: string;
 }
 
 export class Remote {
   private server?: ReturnType<typeof Bun.serve>;
   private sessions: Session[] = [];
   private pairing?: { code: string; expiresAt: number; attempts: number };
+  /** Wrong pairing codes per address of the tailnet, so one device cannot use up the code for the phone it was made for. */
+  private guesses = new Map<string, { count: number; since: number }>();
   /** Plans being drafted for a phone. Drafting outlasts what a phone keeps a request open for, so the phone asks again until it is ready. */
   private drafts = new Map<string, { goal: string; cwd: string; at: number; steps?: StepDraft[]; error?: string }>();
   /** Address of the page, or the reason it is not being served. */
@@ -436,9 +493,11 @@ export class Remote {
   private seq = Date.now();
   /** Phones listening right now through /api/events. */
   private streams = new Set<Stream>();
-  /** Events an app said it showed, and the senders waiting to hear that. */
-  private seen = new Set<number>();
+  /** Which phones said they showed each event, and the senders waiting to hear that from all of them. */
+  private seen = new Map<number, Set<string>>();
   private waiting = new Map<number, () => void>();
+  /** Writes the feed to disk a moment after it changed. */
+  private feedTimer?: ReturnType<typeof setTimeout>;
   /** What the listening phones were last sent, to send again only when it changed. */
   private sent = { full: "", urgent: "", at: 0 };
   /** The day's totals, which take a while to read (git logs), so they are kept for a minute. */
@@ -473,6 +532,27 @@ export class Remote {
       session.lastSeen ??= session.createdAt;
       session.name ??= session.app ? "Android · Switchyard app" : "Phone";
     }
+    // What happened before a restart, for a phone that reconnects after it: only what is still worth a notification.
+    const kept = readJson<{ feed?: PhoneEvent[] }>(FEED_PATH, {});
+    this.feed = (Array.isArray(kept.feed) ? kept.feed : [])
+      .filter((event) => Number.isFinite(event?.seq) && Number.isFinite(event?.at) && typeof event.title === "string" && Date.now() - event.at < CATCH_UP_MS)
+      .slice(-FEED_KEPT);
+    // Numbers go on rising across restarts, so a phone's "after" still means what it meant.
+    this.seq = Math.max(this.seq, ...this.feed.map((event) => event.seq));
+  }
+
+  /** Writes the feed to disk after `ms`, once, however often it changed meanwhile. */
+  private saveFeedSoon(ms = 2000): void {
+    if (this.feedTimer) clearTimeout(this.feedTimer);
+    this.feedTimer = setTimeout(() => this.saveFeed(), ms);
+    (this.feedTimer as { unref?: () => void }).unref?.();
+  }
+
+  private saveFeed(): void {
+    if (this.feedTimer) clearTimeout(this.feedTimer);
+    this.feedTimer = undefined;
+    // It holds titles of tasks: for this user only, like the pairings.
+    writeJson(FEED_PATH, { feed: this.feed.slice(-FEED_KEPT) }, { mode: 0o600 });
   }
 
   private save(): void {
@@ -558,19 +638,35 @@ export class Remote {
     return this.streams.size > 0;
   }
 
+  /** True when every paired phone said it showed this event. */
+  private seenByAll(seq: number): boolean {
+    const seen = this.seen.get(seq);
+    return this.sessions.length > 0 && this.sessions.every((session) => seen?.has(session.id!));
+  }
+
   /**
-   * Resolves true once a listening app says it showed the event, or false after `ms` without a
-   * word: a connection can die without either side noticing for minutes, and then ntfy has to step in.
+   * Resolves true once the app of every paired phone says it showed the event, or false after `ms`
+   * without that word from each: a connection can die without either side noticing for minutes, and
+   * then ntfy has to step in. One phone's word does not count for another: a phone that is not
+   * listening at all, or uses only the browser, gets it through ntfy.
    */
   delivered(seq: number, ms: number): Promise<boolean> {
-    if (this.seen.has(seq)) return Promise.resolve(true);
-    if (!this.streams.size) return Promise.resolve(false);
+    this.expire();
+    if (this.seenByAll(seq)) return Promise.resolve(true);
+    const fallBack = () => {
+      // The sender may now mark it as pushed; the feed on disk should say so too.
+      this.saveFeedSoon(15_000);
+      return false;
+    };
+    const listening = new Set([...this.streams].map((stream) => stream.phone));
+    if (!this.sessions.length || this.sessions.some((session) => !listening.has(session.id))) return Promise.resolve(fallBack());
     return new Promise((resolve) => {
       const timer = setTimeout(() => {
         this.waiting.delete(seq);
-        resolve(false);
+        resolve(fallBack());
       }, ms);
       this.waiting.set(seq, () => {
+        if (!this.seenByAll(seq)) return;
         clearTimeout(timer);
         this.waiting.delete(seq);
         resolve(true);
@@ -578,17 +674,21 @@ export class Remote {
     });
   }
 
-  private ack(seq: number): void {
-    if (!Number.isFinite(seq) || !this.feed.some((event) => event.seq === seq)) return;
-    this.seen.add(seq);
-    if (this.seen.size > 200) this.seen = new Set([...this.seen].slice(-100));
+  /** A phone's app says it showed this event. */
+  private ack(seq: number, phone?: string): void {
+    if (!phone || !Number.isFinite(seq) || !this.feed.some((event) => event.seq === seq)) return;
+    const seen = this.seen.get(seq) ?? new Set<string>();
+    seen.add(phone);
+    this.seen.set(seq, seen);
+    if (this.seen.size > 200) this.seen = new Map([...this.seen].slice(-100));
     this.waiting.get(seq)?.();
   }
 
   /** Hands an event to every listening phone and keeps it for one that is away. */
   announce(event: Omit<PhoneEvent, "seq" | "at">): PhoneEvent {
     const made: PhoneEvent = { ...event, title: short(event.title, 200), body: short(event.body, 1000), seq: ++this.seq, at: Date.now() };
-    this.feed = [...this.feed, made].slice(-100);
+    this.feed = [...this.feed, made].slice(-FEED_KEPT);
+    this.saveFeedSoon();
     this.broadcast("notify", made);
     // Whatever caused the event usually changed what the widgets show too.
     this.changed(true);
@@ -676,7 +776,7 @@ export class Remote {
     }));
     const endedToday = ended.filter((t) => (t.endedAt ?? 0) >= midnight);
 
-    return {
+    const whole: Glance = {
       at: now,
       counts: {
         working: working.length,
@@ -705,6 +805,8 @@ export class Remote {
       today: this.today(),
       alerts: this.sources.alerts().slice(-6).reverse().map((a) => ({ title: short(a.title, 160), body: short(a.body, 300), at: a.at, kind: a.kind })),
     };
+    // The widgets and the status notification are on the phone's home screen: the phone's rule for hiding details holds there too.
+    return config && hidesDetails(config, "phone") ? hideGlance(whole) : whole;
   }
 
   /** The last thing a task did, in a few words. */
@@ -718,7 +820,7 @@ export class Remote {
   }
 
   /** Opens an event stream for a paired phone: the glance now, missed events since `after`, then everything as it happens. */
-  private listen(token: string, after: number): Response {
+  private listen(token: string, after: number, phone?: string): Response {
     const encoder = new TextEncoder();
     let stream: Stream | undefined;
     let beat: ReturnType<typeof setInterval> | undefined;
@@ -735,7 +837,7 @@ export class Remote {
             end();
           }
         };
-        stream = { hash: hash(token), send, close: () => { end(); try { controller.close(); } catch { /* already closed */ } } };
+        stream = { hash: hash(token), phone, send, close: () => { end(); try { controller.close(); } catch { /* already closed */ } } };
         this.streams.add(stream);
         send(`retry: 5000\nevent: hello\ndata: ${JSON.stringify({ seq: this.seq, glance: this.glance() })}\n\n`);
         // Events missed while away, except those ntfy already delivered, and none that are stale by now.
@@ -753,6 +855,8 @@ export class Remote {
     const raw = Array.from({ length: 8 }, () => ALPHABET[randomInt(ALPHABET.length)]).join("");
     const code = `${raw.slice(0, 4)}-${raw.slice(4)}`;
     this.pairing = { code, expiresAt: Date.now() + CODE_TTL_MS, attempts: 0 };
+    // A new code is made at the computer, on purpose: whoever mistyped the last one may try again.
+    this.guesses.clear();
     return { code, url: `${this.status.url}/pair#${code}`, expiresAt: this.pairing.expiresAt };
   }
 
@@ -764,22 +868,43 @@ export class Remote {
     this.save();
   }
 
-  /** Exchanges a pairing code for a session token, or says why not. */
-  redeem(given: string, name = "Phone"): { token: string } | { error: string } {
+  /**
+   * Exchanges a pairing code for a session token, or says why not. `from` is the address asking:
+   * wrong codes are counted per address, so a device of the tailnet guessing does not use up the code
+   * for the phone it was made for. `device` (the Android app's own name for itself) and `replaces`
+   * (the token the asking browser or app still holds) say the same phone paired before: that pairing
+   * is replaced, not kept beside the new one.
+   */
+  redeem(given: string, name = "Phone", options: { from?: string; device?: unknown; replaces?: string } = {}): { token: string } | { error: string } {
     const pairing = this.pairing;
     if (!pairing || Date.now() > pairing.expiresAt) return { error: "There is no valid pairing code. Make a new one in Switchyard on your computer." };
+    const from = options.from ?? "";
+    const now = Date.now();
+    let mine = this.guesses.get(from);
+    if (mine && now - mine.since > CODE_TTL_MS) {
+      this.guesses.delete(from);
+      mine = undefined;
+    }
+    if (mine && mine.count >= CODE_ATTEMPTS) return { error: "Too many wrong codes from this device. Wait ten minutes, or make a new code on the computer." };
     const normal = (text: string) => text.toUpperCase().replace(/[^A-Z0-9]/g, "");
     if (!sameText(normal(String(given ?? "")), normal(pairing.code))) {
-      // A handful of guesses, then the code is gone: eight characters must not be searchable.
-      if (++pairing.attempts >= CODE_ATTEMPTS) this.pairing = undefined;
+      // A handful of guesses per device, and a few dozen in all, then the code is gone: eight characters must not be searchable.
+      this.guesses.set(from, { count: (mine?.count ?? 0) + 1, since: mine?.since ?? now });
+      if (this.guesses.size > 500) this.guesses = new Map([...this.guesses].slice(-250));
+      if (++pairing.attempts >= CODE_ATTEMPTS_IN_ALL) this.pairing = undefined;
       return { error: "That code is not right." };
     }
     this.pairing = undefined;
+    this.guesses.clear();
     const token = randomBytes(32).toString("base64url");
-    const now = Date.now();
-    this.sessions = [...this.sessions, { id: randomBytes(6).toString("hex"), hash: hash(token), createdAt: now, lastSeen: now, cookieAt: now, name: name.slice(0, 60) }].slice(-MAX_PHONES);
+    const device = typeof options.device === "string" && /^[0-9a-f]{16,64}$/.test(options.device) ? hash(`device:${options.device}`) : undefined;
+    const old = options.replaces ? hash(options.replaces) : undefined;
+    this.sessions = [
+      ...this.sessions.filter((session) => !(device && session.device === device) && !(old && sameText(session.hash, old))),
+      { id: randomBytes(6).toString("hex"), hash: hash(token), createdAt: now, lastSeen: now, cookieAt: now, name: name.slice(0, 60), device },
+    ].slice(-MAX_PHONES);
     this.save();
-    // The oldest phone, if a ninth pushed it out, stops hearing what happens at once.
+    // The pairing this one replaced, and the oldest phone if a ninth pushed it out, stop hearing what happens at once.
     this.closeStrangers();
     return { token };
   }
@@ -1234,7 +1359,7 @@ export class Remote {
     if (path === "/api/reports/sessions" && !post) return { reports: this.sources.reports?.sessions({ liveId: url.searchParams.get("live") ?? undefined, since: Number(url.searchParams.get("since")) || undefined, limit: 30 }) ?? [] };
     if (path === "/api/glance" && !post) return this.glance();
     if (path === "/api/events/ack" && post) {
-      this.ack(Number(body.seq));
+      this.ack(Number(body.seq), phone);
       return { ok: true };
     }
     if (path === "/api/notify-test" && post) {
@@ -1800,13 +1925,21 @@ export class Remote {
           // Only requests addressed to this address: a page on another site that rebinds its own name to
           // this address (DNS rebinding) sends its own name here, and is turned away.
           if (req.headers.get("host") !== host) return json({ error: "misdirected" }, 421);
-          // A request another site makes the browser send carries that site as its origin.
+          // A request another site makes the browser send carries that site as its origin. For reading
+          // too: a page elsewhere must not be able to read the phone's answers, nor load them as a script.
           const origin = req.headers.get("origin");
-          if (post && origin && origin !== url.origin) return json({ error: "forbidden" }, 403);
+          const api = url.pathname.startsWith("/api/");
+          if ((post || api) && origin && origin !== url.origin) return json({ error: "forbidden" }, 403);
+          // Browsers also say where a request comes from: only the page itself, or nothing (typed, the app's own calls).
+          const site = req.headers.get("sec-fetch-site");
+          if (api && site && site !== "same-origin" && site !== "none") return json({ error: "forbidden" }, 403);
 
           if (url.pathname === "/pair" && !post) return new Response(PAIR_PAGE, { headers: PAIR_HEADERS });
           if (url.pathname === "/api/pair" && post) {
-            const result = this.redeem(((await req.json().catch(() => ({}))) as any)?.code, deviceName(req.headers.get("user-agent") ?? "", /SwitchyardApp|; wv\)/.test(req.headers.get("user-agent") ?? "")));
+            const asked = ((await req.json().catch(() => ({}))) as any) ?? {};
+            const result = this.redeem(asked.code, deviceName(req.headers.get("user-agent") ?? "", /SwitchyardApp|; wv\)/.test(req.headers.get("user-agent") ?? "")), {
+              from: server.requestIP(req)?.address ?? "", device: asked.device, replaces: this.tokenOf(req),
+            });
             if ("error" in result) return json(result, 400);
             return json({ ok: true }, 200, { "set-cookie": `${COOKIE}=${result.token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${maxAge}` });
           }
@@ -1827,10 +1960,15 @@ export class Remote {
           if (/\/(commit-message|capture|usage\/refresh|toolchain\/check)$|^\/api\/screen$|^\/api\/live\/stop/.test(url.pathname)) server.timeout(req, 0);
           // The page and its state are what a phone asks for whenever it is used: they carry the renewed cookie.
           if (url.pathname === "/" && !post) return new Response(MOBILE, { headers: { ...MOBILE_HEADERS, ...this.renewal(phone, this.tokenOf(req)!, maxAge) } });
+          // The Android app keeps a renewed cookie from its own calls too (it says so), so a phone used
+          // only through its widgets and notifications stays paired; an older app would drop it.
+          const native = req.headers.get("x-switchyard-renew") === "1";
           if (url.pathname === "/api/events" && !post) {
             // A stream stays open for as long as the phone listens; the beat keeps it from looking idle.
             server.timeout(req, 0);
-            return this.listen(this.tokenOf(req)!, Number(url.searchParams.get("after")) || 0);
+            const stream = this.listen(this.tokenOf(req)!, Number(url.searchParams.get("after")) || 0, phone.id);
+            if (native) for (const [name, value] of Object.entries(this.renewal(phone, this.tokenOf(req)!, maxAge))) stream.headers.set(name, value);
+            return stream;
           }
           if (url.pathname === "/api/unpair" && post) {
             this.forget(this.tokenOf(req)!);
@@ -1844,7 +1982,7 @@ export class Remote {
             }
             const answer = await this.api(url, post, body, this.nameOfDevice(this.tokenOf(req)), phone.id);
             if (answer instanceof Response) return answer;
-            if (answer !== undefined) return json(answer, 200, url.pathname === "/api/state" && !post ? this.renewal(phone, this.tokenOf(req)!, maxAge) : {});
+            if (answer !== undefined) return json(answer, 200, (url.pathname === "/api/state" && !post) || native ? this.renewal(phone, this.tokenOf(req)!, maxAge) : {});
           } catch (err) {
             return json({ error: (err as Error).message }, err instanceof Conflict ? 409 : 400);
           }
@@ -1859,6 +1997,7 @@ export class Remote {
   }
 
   stop(): void {
+    if (this.feedTimer) this.saveFeed();
     for (const stream of [...this.streams]) stream.close();
     this.server?.stop(true);
   }

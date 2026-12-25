@@ -36,6 +36,7 @@ export function CommitSheet({ open: c }: { open: OpenCommit }) {
         {i.remote ? <ToggleRow title={"Push to " + i.remote} on={c.push} flip={() => set({ push: !c.push })} /> : null}
         {i.remote && i.gh && c.push ? <ToggleRow title="Open a pull request" on={c.pr} flip={() => set({ pr: !c.pr })} /> : null}
       </div>
+      <div className="m">The project's commit hooks run, as they do on the computer, and may refuse the commit.</div>
     </Sheet>
   );
 }

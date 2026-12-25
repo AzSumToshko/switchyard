@@ -58,6 +58,39 @@ final class Store {
         return true;
     }
 
+    /**
+     * The computer renewed the cookie in an answer to one of the app's own calls. Kept here, and
+     * handed to the WebView too, so the page goes on with the same pairing.
+     */
+    static void renewCookie(Context c, String pair, String header) {
+        prefs(c).edit().putString("cookie", pair).remove("unpaired").apply();
+        try {
+            CookieManager cookies = CookieManager.getInstance();
+            cookies.setCookie(server(c), header);
+            cookies.flush();
+        } catch (Throwable ignored) {
+            // no WebView in this process yet; the page renews its own when it loads
+        }
+    }
+
+    /**
+     * A random name for this installation of the app, sent when it pairs, so that pairing again
+     * replaces this phone's old pairing on the computer instead of adding a second one. Not secret:
+     * it only says "the same phone as before".
+     */
+    static String device(Context c) {
+        String id = prefs(c).getString("device", null);
+        if (id == null || id.isEmpty()) {
+            byte[] bytes = new byte[16];
+            new java.security.SecureRandom().nextBytes(bytes);
+            StringBuilder hex = new StringBuilder();
+            for (byte b : bytes) hex.append(String.format("%02x", b));
+            id = hex.toString();
+            prefs(c).edit().putString("device", id).apply();
+        }
+        return id;
+    }
+
     static boolean paired(Context c) {
         String cookie = cookie(c);
         return !server(c).isEmpty() && cookie != null && !prefs(c).getBoolean("unpaired", false);

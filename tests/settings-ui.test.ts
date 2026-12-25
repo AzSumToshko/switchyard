@@ -71,19 +71,21 @@ describe("the phone's route", () => {
     const keys = view.settings.map((one: any) => one.key);
     expect(keys).toContain("max_concurrent");
     for (const hidden of ["port", "remote.enabled", "remote.settings", "notify_url", "notify_token"]) expect(keys).not.toContain(hidden);
-    const after = await call(true, { changes: [{ key: "max_concurrent", value: 7 }] }, "Pixel 9");
+    // Fewer at once: a phone may lower it, never raise it.
+    const after = await call(true, { changes: [{ key: "max_concurrent", value: 2 }] }, "Pixel 9");
     const one = after.settings.find((other: any) => other.key === "max_concurrent");
-    expect([one.value, isChanged(one), by.at(-1)]).toEqual([7, true, "Pixel 9"]);
+    expect([one.value, isChanged(one), by.at(-1)]).toEqual([2, true, "Pixel 9"]);
   });
   test("refuses to grant, and refuses everything once it is turned off", async () => {
     const refused = async (changes: unknown) => { try { await call(true, { changes }); return ""; } catch (err) { return String(err); } };
     expect(await refused([{ key: "agents.claude.permissions", value: "allow" }])).toContain("at the computer");
     expect(await refused([{ key: "remote.settings", value: true }])).toContain("no setting");
+    expect(await refused([{ key: "max_concurrent", value: 7 }])).toContain("only be made lower");
     expect(await refused("everything")).not.toBe("");
     expect(await refused(undefined)).not.toBe("");
     config = { ...config, remote: { ...config.remote, settings: false } };
     expect((await call(false)).editable).toBe(false);
-    expect(await refused([{ key: "max_concurrent", value: 2 }])).toContain("turned off");
-    expect(config.max_concurrent).toBe(7);
+    expect(await refused([{ key: "max_concurrent", value: 1 }])).toContain("turned off");
+    expect(config.max_concurrent).toBe(2);
   });
 });

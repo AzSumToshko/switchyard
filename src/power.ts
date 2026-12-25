@@ -12,6 +12,7 @@
 // listens for magic packets (an advanced adapter property). Both need an administrator, so this file
 // only reads them; changing them is one script the user approves with Windows' own prompt.
 import { createHash } from "node:crypto";
+import { lookup } from "node:dns/promises";
 import { networkInterfaces } from "node:os";
 import { join } from "node:path";
 import { HOME } from "./config";
@@ -234,6 +235,17 @@ export function checkRelay(url: string, secret: string): { url: string; secret: 
   const key = String(secret ?? "").trim();
   if (!address && !key) return { url: "", secret: "" };
   if (!/^https?:\/\/[^\s/]+(:\d+)?$/.test(address)) throw new PowerError("The relay's address is like http://100.101.102.103:47619, with nothing after the port.");
+  // A browser, and the phone's app, read 100.064.0.1 as octal (100.52.0.1, a public address): only the plain spelling is taken.
+  const typed = address.replace(/^https?:\/\//i, "").replace(/:\d+$/, "").toLowerCase();
+  let parsed: string;
+  try {
+    parsed = new URL(address).hostname;
+  } catch {
+    throw new PowerError("The relay's address is like http://100.101.102.103:47619, with nothing after the port.");
+  }
+  if (parsed !== typed) throw new PowerError("Write the relay's address plainly: four numbers from 0 to 255 without leading zeros, like http://100.101.102.103:47619, or its name.");
+  // A relay on this computer cannot wake it (it sleeps too), and its 127.0.0.1 would mean the phone itself on the phone.
+  if (loopbackRelay(address)) throw new PowerError("The relay runs on another machine that stays on, not on this computer. Use that machine's Tailscale address.");
   if (!relayAddressOk(address)) throw new PowerError("Over plain http the relay has to be on your Tailscale network: an address from 100.64.0.0 to 100.127.255.255, or a name ending in .ts.net. Otherwise use https.");
   if (key.length < 16 || /\s/.test(key)) throw new PowerError("The relay's secret is at least 16 characters, without spaces. install.sh prints it.");
   return { url: address, secret: key };
@@ -259,6 +271,49 @@ export function relayAddressOk(address: string): boolean {
   if (parts.length !== 4 || !parts.every((part) => /^\d{1,3}$/.test(part))) return false;
   const [a, b] = parts.map(Number) as [number, number];
   return a === 127 || (a === 100 && b >= 64 && b <= 127);
+}
+
+/**
+ * True when the relay is this machine itself (127.x, localhost, ::1). The computer may use such a
+ * relay, but a phone must never be handed it: on the phone that address is the phone, where any app
+ * could be listening for the secret.
+ */
+export function loopbackRelay(address: string): boolean {
+  let host: string;
+  try {
+    host = new URL(address).hostname.toLowerCase();
+  } catch {
+    return false;
+  }
+  return host === "localhost" || host.endsWith(".localhost") || host === "[::1]" || /^127\.\d+\.\d+\.\d+$/.test(host);
+}
+
+/** True for an address Tailscale gives: 100.64.0.0/10, or fd7a:115c:a1e0::/48. */
+export function tailnetIp(ip: string): boolean {
+  const v4 = ip.match(/^(\d+)\.(\d+)\.\d+\.\d+$/);
+  if (v4) return Number(v4[1]) === 100 && Number(v4[2]) >= 64 && Number(v4[2]) <= 127;
+  return /^fd7a:115c:a1e0:/i.test(ip);
+}
+
+/**
+ * Whether a .ts.net name leads into Tailscale right now: every address it resolves to is one
+ * Tailscale gives. With Tailscale off the name may resolve elsewhere, or not at all. Other hosts
+ * are left to relayAddressOk.
+ */
+export async function relayNameOk(address: string, resolve: (host: string) => Promise<{ address: string }[]> = (host) => lookup(host, { all: true })): Promise<boolean> {
+  let host: string;
+  try {
+    host = new URL(address).hostname.toLowerCase();
+  } catch {
+    return false;
+  }
+  if (new URL(address).protocol !== "http:" || !host.endsWith(".ts.net")) return true;
+  try {
+    const found = await resolve(host);
+    return found.length > 0 && found.every((one) => tailnetIp(one.address));
+  } catch {
+    return false;
+  }
 }
 
 // ---- the service ----
@@ -350,7 +405,8 @@ export class Power {
     return {
       mac: info?.adapter?.mac, broadcast: info?.adapter?.broadcast, address: info?.adapter?.address, ready: info?.ready ?? false,
       // A relay saved before plain http was held to Tailscale is not handed out: its secret would travel in the open.
-      relay: relay.relay_url && relay.relay_secret && relayAddressOk(relay.relay_url) ? { url: relay.relay_url, secret: relay.relay_secret } : null,
+      // Nor is one on this machine's own 127.0.0.1: on the phone that address is the phone itself.
+      relay: relay.relay_url && relay.relay_secret && relayAddressOk(relay.relay_url) && !loopbackRelay(relay.relay_url) ? { url: relay.relay_url, secret: relay.relay_secret } : null,
     };
   }
 
@@ -399,6 +455,7 @@ export class Power {
     const { relay_url: url, relay_secret: secret } = this.settings();
     if (!url || !secret) throw new PowerError("No relay is set yet.");
     if (!relayAddressOk(url)) throw new PowerError("The relay's address is plain http outside your Tailscale network, so its secret is not sent there. Set an address on Tailscale, or one with https.");
+    if (!(await relayNameOk(url))) throw new PowerError("The relay's name does not lead to an address on your Tailscale network right now, so its secret is not sent there. Is Tailscale on on this computer?");
     let response: Response;
     try {
       response = await fetch(`${url}/check`, { method: "POST", headers: { authorization: `Bearer ${secret}` }, redirect: "error", signal: AbortSignal.timeout(8000) });

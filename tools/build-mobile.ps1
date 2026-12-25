@@ -7,13 +7,13 @@
 # Android only accepts a newer app over an installed one when both are signed with the same key.
 # The key is taken from SWITCHYARD_KEYSTORE / SWITCHYARD_KEYSTORE_PASSWORD, or from
 # ~\.tauri\switchyard-android.jks with its password in ~\.tauri\switchyard-android.pass. Without a
-# key the build is signed with this machine's debug key: fine to try things, but it cannot replace
-# an app signed with the real one.
+# key the build fails, unless -DebugKey asks for this machine's debug key: fine to try things, but
+# such an app cannot replace one signed with the real key. Changing the key: mobile/app/build.gradle.
 #
 # Needs the Android SDK, a JDK and Gradle 8.13 or newer.
-# Usage: pwsh tools/build-mobile.ps1 [-Server http://host:port]
+# Usage: pwsh tools/build-mobile.ps1 [-Server http://host:port] [-DebugKey]
 #   -Server makes the app look for that computer on first start; without it the app asks.
-param([string]$Server = "")
+param([string]$Server = "", [switch]$DebugKey)
 $ErrorActionPreference = "Stop"
 $root = Split-Path $PSScriptRoot -Parent
 $sdk = @($env:ANDROID_HOME, $env:ANDROID_SDK_ROOT, "$env:LOCALAPPDATA\Android\Sdk") | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
@@ -34,7 +34,7 @@ $version = (Get-Content (Join-Path $root "mobile\version.json") -Raw | ConvertFr
 
 Push-Location (Join-Path $root "mobile")
 try {
-  gradle --console=plain -q assembleRelease "-PswitchyardServer=$Server"
+  gradle --console=plain -q assembleRelease "-PswitchyardServer=$Server" "-PswitchyardDebugKey=$(if ($DebugKey -and -not $signed) { 'true' } else { 'false' })"
   if ($LASTEXITCODE -ne 0) { throw "Building the Android app failed." }
 } finally { Pop-Location }
 

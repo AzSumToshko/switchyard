@@ -104,7 +104,7 @@ final class Wake {
         p.update("Sending the wake-up…", false, false);
         String broadcast = info.optString("broadcast");
         String local = sendHere(c, mac, broadcast);
-        String[] relay = askRelay(info.optJSONObject("relay"));
+        String[] relay = askRelay(c, info.optJSONObject("relay"));
         boolean relayed = relay != null && "ok".equals(relay[0]);
         String how = join(local, relay == null ? null : relay[1]);
         if (local == null && !relayed) {
@@ -132,7 +132,7 @@ final class Wake {
             if (!again && System.currentTimeMillis() - start > WAIT_MS / 4) {
                 again = true;
                 sendHere(c, mac, broadcast);
-                askRelay(info.optJSONObject("relay"));
+                askRelay(c, info.optJSONObject("relay"));
             }
         }
         p.update("Your computer did not answer within two minutes. It may be off rather than asleep, or not set up to wake: on the computer, see Settings, Health, Wake from the phone.", true, false);
@@ -225,12 +225,15 @@ final class Wake {
      * Asks the relay to send the packet on the home network. Returns {"ok" or "failed", what happened},
      * or null when no relay is set up.
      */
-    private static String[] askRelay(JSONObject relay) {
+    private static String[] askRelay(Context c, JSONObject relay) {
         String url = relay == null ? "" : relay.optString("url").replaceAll("/+$", "");
         String secret = relay == null ? "" : relay.optString("secret");
         if (url.isEmpty() || secret.isEmpty()) return null;
-        // The secret is a bearer token: over plain http it goes only inside Tailscale.
-        if (!Net.allowed(url)) return new String[] { "failed", "The wake relay's address is not on your Tailscale network, so its secret is not sent there. Set it again on the computer: Settings, Phone." };
+        // The secret is a bearer token: over plain http it goes only inside Tailscale, never to this phone's own 127.0.0.1.
+        if (!Net.relayAllowed(url)) return new String[] { "failed", "The wake relay's address is not on your Tailscale network, so its secret is not sent there. Set it again on the computer: Settings, Phone." };
+        // And only while Tailscale is on: without it, the relay's Tailscale address may lead somewhere else.
+        String problem = Net.problem(c, url);
+        if (problem != null) return new String[] { "failed", problem };
         HttpURLConnection conn = null;
         try {
             conn = (HttpURLConnection) new URL(url + "/wake").openConnection();

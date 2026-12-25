@@ -10,8 +10,14 @@ import type { Draft, Tab } from "./state";
 export const THEMES = ["system", "light", "dark"] as const;
 export const SIZES = ["small", "normal", "large", "largest"] as const;
 export const TABS = ["now", "map", "new", "usage", "more"] as const satisfies readonly Tab[];
-/** Seconds between two readings of the computer's state while the page is looked at. */
-export const REFRESH = [4, 10, 30] as const;
+/**
+ * Seconds between two readings of the computer's state while the page is looked at. "auto": every
+ * 8 s while the Android app's live connection is up (the computer tells it at once of anything
+ * that needs the user), every 4 s otherwise.
+ */
+export const REFRESH = ["auto", 4, 10, 30] as const;
+/** The seconds "auto" stands for now. */
+export const autoRefresh = (connected: boolean): number => (connected ? 8 : 4);
 
 export interface PhonePrefs {
   theme: (typeof THEMES)[number];
@@ -22,7 +28,7 @@ export interface PhonePrefs {
   start: Tab;
   refresh: (typeof REFRESH)[number];
 }
-export const DEFAULTS: PhonePrefs = { theme: "system", size: "normal", rows: "comfortable", motion: "system", clock: "system", start: "now", refresh: 4 };
+export const DEFAULTS: PhonePrefs = { theme: "system", size: "normal", rows: "comfortable", motion: "system", clock: "system", start: "now", refresh: "auto" };
 
 const KEY = "phonePrefs";
 
@@ -37,7 +43,8 @@ export function cleanPhonePrefs(input: unknown): PhonePrefs {
     motion: one(given.motion, ["system", "off"] as const, DEFAULTS.motion),
     clock: one(given.clock, ["system", "24", "12"] as const, DEFAULTS.clock),
     start: one<Tab>(given.start, TABS, DEFAULTS.start),
-    refresh: one(given.refresh, REFRESH, DEFAULTS.refresh),
+    // 4 was the default before "auto" was: a phone that never chose gets the new default.
+    refresh: given.refresh === 4 && given.poll !== 2 ? DEFAULTS.refresh : one(given.refresh, REFRESH, DEFAULTS.refresh),
   };
 }
 
@@ -57,7 +64,8 @@ function put(): void {
 
 export function setPhonePrefs(change: Partial<PhonePrefs>): void {
   phonePrefs.set(change);
-  saved.set(KEY, phonePrefs.get());
+  // poll: 2 marks a record written since "auto" came, so a refresh of 4 in it was chosen.
+  saved.set(KEY, { ...phonePrefs.get(), poll: 2 });
   put();
 }
 

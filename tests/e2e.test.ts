@@ -510,7 +510,12 @@ describe("the phone", () => {
     expect(missed.body.length).toBeLessThanOrEqual(1000);
     expect(phone.listening).toBe(false);
 
-    const response: Response = (phone as any).listen("token-a", before + 1);
+    // One paired phone, listening: its own word is what keeps ntfy out of it.
+    phone.unpair();
+    phone.status = { url: "http://100.64.0.1:47617" };
+    phone.redeem(phone.pair().code);
+    const me = (phone as any).sessions[0].id as string;
+    const response: Response = (phone as any).listen("token-a", before + 1, me);
     expect(response.headers.get("content-type")).toContain("text/event-stream");
     const reader = response.body!.getReader();
     let text = "";
@@ -529,7 +534,7 @@ describe("the phone", () => {
     expect(text).toMatch(/event: notify\ndata: \{[^\n]*"kind":"approval"/);
     // The app says it showed it, so ntfy stays out of it; one it never confirms falls back to ntfy.
     const waiting = phone.delivered(shown.seq, 2_000);
-    await call("POST", "/api/events/ack", { seq: shown.seq });
+    await phone.api(new URL("http://phone/api/events/ack"), true, { seq: shown.seq }, "A phone", me);
     expect(await waiting).toBe(true);
     expect(await phone.delivered(phone.announce({ kind: "test", title: "lost", body: "" }).seq, 20)).toBe(false);
 
@@ -537,6 +542,8 @@ describe("the phone", () => {
     await finished(asking);
     await reader.cancel();
     expect(phone.listening).toBe(false);
+    phone.unpair();
+    phone.status = { reason: "Turned off." };
   });
 
   test("anything that is not one of its calls is not answered", async () => {

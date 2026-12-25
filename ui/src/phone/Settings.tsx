@@ -101,17 +101,33 @@ interface Page { settings: SettingView[]; get: Get; editable: boolean }
 const guarded = (one: Setting): { only: SettingValue } | null => (typeof one.phone === "object" && "only" in one.phone ? one.phone : null);
 /** A limit the phone may only make stricter: smaller, and never 0 (no limit). */
 const lowerOnly = (one: Setting): boolean => typeof one.phone === "object" && "lower" in one.phone;
-/** The range the phone may move a lower-only limit in: from 1 up to where it stands now, or anywhere when there is none. */
+/** A number the phone may only raise: what is held back for the user. */
+const higherOnly = (one: Setting): boolean => typeof one.phone === "object" && "higher" in one.phone;
+/** Choices from the freest to the most careful, when the phone may only move toward the careful end. */
+const stricterOrder = (one: Setting): string[] | null => (typeof one.phone === "object" && "stricter" in one.phone ? one.phone.stricter : null);
+/** The range the phone may move a lower-only limit in: from 1 up to where it stands now, or anywhere when there is none. A higher-only one: from where it stands up. */
 const lowerRange = (one: SettingView): { min: number; max: number } => {
   const { min = 0, max = Number.MAX_SAFE_INTEGER } = one;
   const now = Number(one.value);
+  if (higherOnly(one)) return { min: Math.max(min, now), max };
   return { min: Math.max(min, 1), max: now > 0 ? Math.min(max, now) : max };
 };
+/** Whether the phone may choose this value of a choice it may only make more careful. */
+const mayChoose = (one: SettingView, value: string): boolean => {
+  const order = stricterOrder(one);
+  if (!order) return true;
+  const now = order.indexOf(String(one.value));
+  return order.indexOf(value) >= (now < 0 ? order.length - 1 : now);
+};
+/** What the phone may not do with a setting it may change only one way, said under it. */
+const oneWay = (one: Setting): string => lowerOnly(one) ? (one.unit === "min" ? "Only shorter from the phone" : "Only lower from the phone")
+  : higherOnly(one) ? "Only higher from the phone" : stricterOrder(one) ? "Only more careful from the phone" : "";
 const lockedNow = (one: SettingView): boolean => { const rule = guarded(one); return Boolean(rule && sameValue(one.value, rule.only)); };
 /** Whether the phone may put it back to what it is on a new installation. */
 const canReset = (one: SettingView): boolean => {
   const rule = guarded(one);
-  if (lowerOnly(one)) { const back = Number(one.default), range = lowerRange(one); return isChanged(one) && back >= range.min && back <= range.max; }
+  if (lowerOnly(one) || higherOnly(one)) { const back = Number(one.default), range = lowerRange(one); return isChanged(one) && back >= range.min && back <= range.max; }
+  if (stricterOrder(one)) return isChanged(one) && mayChoose(one, String(one.default));
   return isChanged(one) && (!rule || sameValue(one.default, rule.only));
 };
 
@@ -138,15 +154,15 @@ function idle(one: SettingView, get: Get): string {
 
 // ---------------- the controls ----------------
 
-function Choices<T extends string | number>({ label, value, options, off, pick }: { label: string; value: T; options: readonly { value: T; label: string }[]; off?: boolean; pick: (value: T) => void }) {
-  return <div className="segs" role="radiogroup" aria-label={label}>{options.map((option) => <button key={option.value} role="radio" aria-checked={option.value === value} className={option.value === value ? "on" : ""} disabled={off} onClick={() => pick(option.value)}>{option.label}</button>)}</div>;
+function Choices<T extends string | number>({ label, value, options, off, pick, may }: { label: string; value: T; options: readonly { value: T; label: string }[]; off?: boolean; pick: (value: T) => void; /** Whether this one may be chosen here. */ may?: (value: T) => boolean }) {
+  return <div className="segs" role="radiogroup" aria-label={label}>{options.map((option) => <button key={option.value} role="radio" aria-checked={option.value === value} className={option.value === value ? "on" : ""} disabled={off || (may ? !may(option.value) : false)} onClick={() => pick(option.value)}>{option.label}</button>)}</div>;
 }
 
 /** A number: a step down, the number itself to type over, a step up. */
 function Stepper({ one, off }: { one: SettingView; off: boolean }) {
   const [typed, setTyped] = useState<string | null>(null);
   // A limit the phone may only tighten has its range narrowed here too; the computer refuses the rest either way.
-  const { min = 0, max = Number.MAX_SAFE_INTEGER } = lowerOnly(one) ? lowerRange(one) : one;
+  const { min = 0, max = Number.MAX_SAFE_INTEGER } = lowerOnly(one) || higherOnly(one) ? lowerRange(one) : one;
   const step = one.step ?? 1;
   const value = Number(one.value);
   const within = (n: number) => Math.min(max, Math.max(min, n));
@@ -203,8 +219,8 @@ function SettingRow({ one, page, title, after }: { one: SettingView; page: Page;
     : one.type === "number" ? <Stepper one={one} off={off} />
     : one.type === "time" ? <div className="when"><input type="time" aria-label={name} value={String(one.value)} disabled={off} onChange={(event) => set(one, event.target.value)} />{one.value && !off ? <button className="more" onClick={() => set(one, "")}>Clear</button> : null}</div>
     : one.type === "words" ? <Words one={one} off={off} offered={words} />
-    : spread ? <Choices label={name} value={String(one.value)} options={choices} off={off} pick={(value) => set(one, value)} />
-    : one.type === "choice" ? <select aria-label={name} value={String(one.value)} disabled={off} onChange={(event) => set(one, event.target.value)}>{choices.some((choice) => choice.value === one.value) ? null : <option value={String(one.value)}>{showValue(one, one.value)}</option>}{choices.map((choice) => <option key={choice.value} value={choice.value}>{choice.label}</option>)}</select>
+    : spread ? <Choices label={name} value={String(one.value)} options={choices} off={off} pick={(value) => set(one, value)} may={(value) => mayChoose(one, value)} />
+    : one.type === "choice" ? <select aria-label={name} value={String(one.value)} disabled={off} onChange={(event) => set(one, event.target.value)}>{choices.some((choice) => choice.value === one.value) ? null : <option value={String(one.value)}>{showValue(one, one.value)}</option>}{choices.map((choice) => <option key={choice.value} value={choice.value} disabled={!mayChoose(one, choice.value)}>{choice.label}</option>)}</select>
     : <span className="m">{showValue(one, one.value)}</span>;
   return (
     <div className={"set" + (wide ? " wide" : "") + (why ? " idle" : "")}>
@@ -213,7 +229,7 @@ function SettingRow({ one, page, title, after }: { one: SettingView; page: Page;
       <div className="m">{one.text}{why && !(after && idle(after, page.get) === why) ? <div className="why">{why}</div> : null}</div>
       {wide ? control : null}
       {locked && page.editable ? <div className="only"><Glyph paths={DRAWN.lock!} />Can only be changed at the computer</div> : null}
-      {lowerOnly(one) && page.editable ? <div className="only"><Glyph paths={DRAWN.lock!} />Only shorter from the phone</div> : null}
+      {oneWay(one) && page.editable ? <div className="only"><Glyph paths={DRAWN.lock!} />{oneWay(one)}</div> : null}
       {isChanged(one) && !locked ? <div className="was"><span>{`Normally: ${showValue(one, one.default)}`}</span>{page.editable && canReset(one) ? <button className="more" onClick={() => set(one, one.default)}>Put back</button> : null}</div> : null}
     </div>
   );
@@ -283,7 +299,7 @@ function LookPage({ s }: { s: Ui }) {
       <h2>Opening and following</h2>
       <div className="card setlist">
         <div className="set"><div className="t">Open on</div><select aria-label="Open on" value={prefs.start} onChange={(event) => setPhonePrefs({ start: event.target.value as PhonePrefs["start"] })}>{Object.entries(TITLES).map(([id, title]) => <option key={id} value={id}>{title}</option>)}</select><div className="m">The tab shown first.</div></div>
-        <PrefRow title="Refresh" text="While the page is open. Less often is easier on the battery."><Choices label="Refresh" value={prefs.refresh} options={[{ value: 4, label: "Every 4 s" }, { value: 10, label: "10 s" }, { value: 30, label: "30 s" }]} pick={(refresh) => setPhonePrefs({ refresh })} /></PrefRow>
+        <PrefRow title="Refresh" text="While the page is open. Less often is easier on the battery. Auto: every 8 s while the app's live connection is up, 4 s otherwise."><Choices label="Refresh" value={prefs.refresh} options={[{ value: "auto", label: "Auto" }, { value: 4, label: "4 s" }, { value: 10, label: "10 s" }, { value: 30, label: "30 s" }]} pick={(refresh) => setPhonePrefs({ refresh })} /></PrefRow>
       </div>
       {sameValue(prefs, DEFAULTS) ? null : <button className="more" onClick={() => setPhonePrefs(DEFAULTS)}>Put this phone's settings back</button>}
       <h2>This phone</h2>

@@ -15,9 +15,11 @@ export type SettingValue = string | number | boolean | string[];
  * phone may set it only to this value, the careful one, and sees it otherwise. That is for what
  * gives agents more freedom or this computer less privacy: a phone can be lost, so it may take
  * such a thing back at once, and granting it is done at the computer. `lower`: a limit the phone
- * may only make stricter, a smaller number and never 0, which means no limit at all.
+ * may only make stricter, a smaller number and never 0, which means no limit at all. `higher`: a
+ * number the phone may only raise (what is held back for the user). `stricter`: the choices from
+ * the freest to the most careful; the phone may only move toward the careful end.
  */
-export type PhoneRule = "yes" | "no" | { only: SettingValue } | { lower: true };
+export type PhoneRule = "yes" | "no" | { only: SettingValue } | { lower: true } | { higher: true } | { stricter: string[] };
 
 export interface Setting {
   /** Its path in the config: "budget.enabled", "agents.claude.permissions". */
@@ -83,15 +85,15 @@ const FIXED: Setting[] = [
   { key: "notifications.quiet_from", group: "notifications", title: "Quiet from", text: "Nothing is shown between these two times. What happened is in the app in the morning. Empty turns the quiet hours off.", type: "time", phone: "yes" },
   { key: "notifications.quiet_to", group: "notifications", title: "Quiet until", text: "May be past midnight.", type: "time", phone: "yes" },
   { key: "notifications.quiet_urgent", group: "notifications", title: "Let permission requests through", text: "Also in the quiet hours: an agent stands still until it is answered.", type: "switch", phone: "yes" },
-  { key: "notifications.hide_details", group: "notifications", title: "Hide what it is about", text: "Leaves out titles and results, for a screen others can see. An approval then has no buttons; it opens Switchyard. Through ntfy they are left out unless you show details everywhere, since the ntfy server reads every message.", type: "choice", choices: pairs([["show", "Show details"], ["ntfy", "Hide in ntfy"], ["phone", "Hide on the phone"], ["all", "Hide everywhere"]]), phone: "yes" },
+  { key: "notifications.hide_details", group: "notifications", title: "Hide what it is about", text: "Leaves out titles and results, for a screen others can see. An approval then has no buttons; it opens Switchyard. Through ntfy they are left out unless you show details everywhere, since the ntfy server reads every message.", type: "choice", choices: pairs([["show", "Show details"], ["ntfy", "Hide in ntfy"], ["phone", "Hide on the phone"], ["all", "Hide everywhere"]]), phone: { stricter: ["show", "ntfy", "phone", "all"] } },
   { key: "notifications.warn_percent", group: "notifications", title: "First warning at", text: "How full a limit is when you are told, and when its bar turns amber.", type: "number", min: 10, max: 99, step: 5, unit: "%", phone: "yes" },
   { key: "notifications.alarm_percent", group: "notifications", title: "Second warning at", text: "Told again, and the bar turns red. Never below the first.", type: "number", min: 10, max: 100, step: 5, unit: "%", phone: "yes" },
 
-  { key: "tasks.isolate", group: "tasks", title: "Work in an isolated copy", text: "A git copy of the project, applied when you say so. This is where the switch stands in a new task.", type: "choice", choices: pairs([["last", "As the last task did"], ["on", "Always on"], ["off", "Always off"]]), phone: "yes" },
+  { key: "tasks.isolate", group: "tasks", title: "Work in an isolated copy", text: "A git copy of the project, applied when you say so. This is where the switch stands in a new task.", type: "choice", choices: pairs([["last", "As the last task did"], ["on", "Always on"], ["off", "Always off"]]), phone: { stricter: ["off", "last", "on"] } },
   { key: "tasks.review", group: "tasks", title: "Start with a review loop", text: "A second agent reviews the result and its findings go back to be fixed.", type: "switch", phone: "yes" },
   { key: "tasks.rounds", group: "tasks", title: "Rounds of fixes in a review loop", text: "How often findings go back before the loop gives up.", type: "number", min: 1, max: 5, phone: "yes" },
   { key: "tasks.capture", group: "tasks", title: "Photograph the page", text: "Takes a picture of the project's preview page before and after a new task.", type: "switch", phone: "yes" },
-  { key: "max_concurrent", group: "tasks", title: "Tasks at the same time", text: "Further tasks wait in a queue.", type: "number", min: 1, max: 32, phone: "yes" },
+  { key: "max_concurrent", group: "tasks", title: "Tasks at the same time", text: "Further tasks wait in a queue.", type: "number", min: 1, max: 32, phone: { lower: true } },
   { key: "idle_minutes", group: "tasks", title: "Keep idle workers for", text: "A worker that stays loaded answers a follow-up sooner, and uses memory meanwhile.", type: "number", min: 1, max: 720, unit: "min", phone: "yes" },
   { key: "tasks.history", group: "tasks", title: "Finished tasks to keep", text: "The oldest beyond this are removed when the service starts. One with work not applied yet is always kept.", type: "number", min: 60, max: 5000, step: 50, phone: "yes" },
 
@@ -101,7 +103,7 @@ const FIXED: Setting[] = [
   { key: "wait_for_reset", group: "routing", title: "Wait for a limit to reset", text: "A task for an agent with nothing left is held and starts after the reset, instead of failing.", type: "switch", phone: "yes" },
   { key: "auto_resume", group: "routing", title: "Continue after a usage limit", text: "A task that stopped at its limit goes on in the same session once the limit has reset.", type: "switch", phone: "yes" },
   { key: "tasks.auto_resumes", group: "routing", title: "Continue at most", text: "How many times one task is continued like that.", type: "number", min: 0, max: 20, unit: "times", zero: "Never", phone: "yes" },
-  { key: "tasks.reserve_percent", group: "routing", title: "Leave unused of each limit", text: "Kept for your own sessions: once only this much is left, tasks go to another agent or wait for the reset.", type: "number", min: 0, max: 50, step: 5, unit: "%", zero: "Nothing", phone: "yes" },
+  { key: "tasks.reserve_percent", group: "routing", title: "Leave unused of each limit", text: "Kept for your own sessions: once only this much is left, tasks go to another agent or wait for the reset.", type: "number", min: 0, max: 50, step: 5, unit: "%", zero: "Nothing", phone: { higher: true } },
   { key: "read_usage", group: "routing", title: "Read usage limits", text: "Asks each provider how much of your plan is used, with the sign-in its own tool saved on the computer.", type: "switch", phone: { only: false } },
   { key: "usage_refresh_seconds", group: "routing", title: "Read limits again every", text: "A provider that asks for a pause gets it.", type: "number", min: 15, max: 3600, step: 15, unit: "s", phone: "yes" },
   { key: "coordination_mode", group: "routing", title: "When an agent reaches for another's file", text: "It is told who has the file either way. Asking works in Claude Code only.", type: "choice", choices: pairs([["warn", "Warn the agent"], ["ask", "Ask me"], ["block", "Stop the edit"]]), phone: { only: "block" } },
@@ -139,8 +141,8 @@ const FIXED: Setting[] = [
   { key: "voice.confirm_tasks", group: "voice", title: "Ask before starting work", text: "A spoken command that starts a task is repeated back first.", type: "switch", phone: { only: true } },
   { key: "voice.approve", group: "voice", title: "Answer permission requests by voice", text: "A spoken yes lets an agent do what it asked.", type: "switch", phone: { only: false } },
 
-  { key: "auto_update", group: "updates", title: "Install new versions of Switchyard", text: "Without asking, once the window is closed, no task is running and nothing runs in a terminal. Off, you are asked first.", type: "switch", phone: "yes" },
-  { key: "updates.auto", group: "updates", title: "Keep the agents' tools current", text: "Claude Code, Codex, Cursor and their adapters, when nothing is using them.", type: "switch", phone: "yes" },
+  { key: "auto_update", group: "updates", title: "Install new versions of Switchyard", text: "Without asking, once the window is closed, no task is running and nothing runs in a terminal. Off, you are asked first.", type: "switch", phone: { only: false } },
+  { key: "updates.auto", group: "updates", title: "Keep the agents' tools current", text: "Claude Code, Codex, Cursor and their adapters, when nothing is using them.", type: "switch", phone: { only: false } },
   { key: "updates.check_hours", group: "updates", title: "Look for new versions every", text: "For the agents' tools.", type: "number", min: 1, max: 168, unit: "h", phone: "yes" },
 
   { key: "remote.enabled", group: "phone", title: "Phone page", text: "Served on this computer's Tailscale address only.", type: "switch", phone: "no" },
@@ -166,7 +168,8 @@ export function settingsOf(config: Config, agents: Pick<AgentInfo, "id" | "choic
     const own = { group: "agents", agent: id };
     const offered = agents.find((one) => one.id === id)?.choices ?? [];
     return [
-      { ...own, key: `agents.${id}.enabled`, title: agent.label, text: "Off, it receives no work.", type: "switch", phone: "yes" },
+      // An agent turned off may be turned off from the phone, never on: it would start receiving work, with whatever freedom it has.
+      { ...own, key: `agents.${id}.enabled`, title: agent.label, text: "Off, it receives no work.", type: "switch", phone: { only: false } },
       { ...own, key: `agents.${id}.permissions`, title: "When it asks for permission", text: "Approving automatically lets it do whatever its own settings allow.", type: "choice", choices: pairs([["ask", "Ask me each time"], ["allow", "Approve automatically"]]), phone: { only: "ask" } },
       ...offered.filter((choice) => OPTIONS.includes(choice.id) && choice.values.length).map((choice): Setting => ({
         ...own, key: `agents.${id}.options.${choice.id}`, title: `Default ${choice.name.toLowerCase()}`, text: "For every task that names no other.", type: "choice",
@@ -232,15 +235,29 @@ export function changeSettings(config: Config, agents: Pick<AgentInfo, "id" | "c
   if (forPhone && config.remote.settings === false) throw new SettingError("Changing settings from the phone is turned off. Turn it on at the computer: Settings, Phone.");
   const known = settingsOf(config, agents);
   const next = structuredClone(config);
+  // What a setting is now: as written, or what a new installation has when it is not written at all.
+  const fresh = defaultConfig();
+  const before = (key: string) => valueAt(config, key) ?? valueAt(fresh, key);
   for (const change of changes) {
     const setting = known.find((one) => one.key === change?.key);
     if (!setting || (forPhone && setting.phone === "no")) throw new SettingError(`There is no setting "${String(change?.key).slice(0, 80)}" that can be changed here.`);
     const value = checked(setting, change.value);
     if (forPhone && typeof setting.phone === "object" && "only" in setting.phone && !sameValue(value, setting.phone.only)) throw new SettingError(`${setting.title}: this can only be granted at the computer.`);
+    // Each against the value before this request, so several changes in one cannot climb step by step.
     if (forPhone && typeof setting.phone === "object" && "lower" in setting.phone) {
-      // Against the value before this request, so several changes in one cannot climb step by step.
-      const now = Number(valueAt(config, setting.key) ?? 0);
-      if (value === 0 || (now > 0 && (value as number) > now)) throw new SettingError(`${setting.title}: from the phone this can only be made shorter. Longer, or no limit, is set at the computer.`);
+      const now = Number(before(setting.key) ?? 0);
+      if (value === 0 || (now > 0 && (value as number) > now)) throw new SettingError(`${setting.title}: from the phone this can only be made ${setting.unit === "min" ? "shorter" : "lower"}. ${setting.unit === "min" ? "Longer" : "Higher"}, or no limit, is set at the computer.`);
+    }
+    if (forPhone && typeof setting.phone === "object" && "higher" in setting.phone) {
+      const now = Number(before(setting.key) ?? 0);
+      if ((value as number) < now) throw new SettingError(`${setting.title}: from the phone this can only be raised. Lower is set at the computer.`);
+    }
+    if (forPhone && typeof setting.phone === "object" && "stricter" in setting.phone) {
+      const order = setting.phone.stricter;
+      // A value it does not know counts as the most careful: then nothing looser can be chosen.
+      const at = order.indexOf(String(before(setting.key) ?? ""));
+      const now = at < 0 ? order.length - 1 : at;
+      if (order.indexOf(String(value)) < now) throw new SettingError(`${setting.title}: from the phone this can only be made more careful. The rest is set at the computer.`);
     }
     const path = setting.key.split(".");
     const last = path.pop()!;
