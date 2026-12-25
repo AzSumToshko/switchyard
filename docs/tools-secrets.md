@@ -11,7 +11,7 @@ a program's environment) and does not come back: answers, the action log and rep
 | --- | --- | --- |
 | `secret_list` | observe | The secrets this agent may use here: name, kind, description, where each may be used. Never a value. |
 | `secret_fill { name, field, target, nth?, tab?, purpose? }` | outward | Fills `username`, `password` or `value` into one field of the agent's own browser. Only on the secret's sites. Submits nothing. |
-| `secret_http { name, request, placement, key?, username_key?, purpose? }` | outward | `http_request` with the secret placed in it: `bearer`, `basic`, `header`, `query` or `body_field`. Redirects are not followed. |
+| `secret_http { name, request, placement, key?, username_key?, purpose? }` | outward | `http_request` with the secret placed in it: `bearer`, `basic`, `header`, `query` or `body_field`. Redirects are not followed. Never to this computer itself or a link-local address. |
 | `secret_request { name, kind?, description?, why, sites?, id?, wait_seconds? }` | observe | Asks the user to add a secret in the app. Waits, or gives an id to keep waiting with. |
 
 Signing in to a site:
@@ -44,9 +44,14 @@ without `key` the secret itself is the user name and the password is empty.
   (`localhost:3000`) or a scheme (`http://example.com`) counts when written. Without a scheme, a
   host outside this computer and the local network has to be reached over https.
   - Pages: a secret without hosts is not filled in anywhere.
-  - Requests: a secret without hosts may be sent to any host, so give it one.
-  - Programs: Switchyard cannot see where a program sends what it was given, so for a secret with
-    hosts the user is asked before a program gets it.
+  - Requests: a secret without hosts could go to any host, so the user is asked before each use
+    (Allow once or Deny; no "for this task"). `secret_http` never sends a secret to this computer
+    itself (localhost, 127.x, ::1, 0.0.0.0, or a name that points there) nor to a link-local
+    address: anything an agent started could be what listens there.
+  - Programs and windows (`secret_env`, `desktop_type` with `secret`): Switchyard cannot see where
+    a program sends what it was given, so the user is asked before every such use, whatever the
+    secret's hosts.
+- **New secrets ask before each use** until the user turns that off.
 - **Ask before use**: the user answers Allow once, Allow for this task or Deny. "For this task"
   covers the same secret in the same place until the task ends or the secret's rules change. One
   "Allow once" on a page covers both halves of a login. A "Deny" holds for ten minutes without a

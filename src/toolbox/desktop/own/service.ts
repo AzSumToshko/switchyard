@@ -25,6 +25,8 @@ export interface OwnHooks {
   settings(): { memory_mb: number; vgpu: boolean };
   setMode(key: string, mode: DesktopMode): void;
   mode(caller: Caller): DesktopMode;
+  /** The desktop the user chose for a caller. Their "own" binds: an agent cannot move itself to their screen. */
+  userMode?(caller: Caller): DesktopMode;
 }
 
 export interface OwnTimes {
@@ -102,7 +104,7 @@ export class OwnDesktops {
       if (own?.state !== "running") throw new BackendError("gone");
       return own.backend;
     }
-    if (own?.state === "closed" || own?.state === "failed") throw new ToolError(`${own.why} desktop_own with action "start" opens a new one; desktop_mode "shared" goes to the user's desktop.`);
+    if (own?.state === "closed" || own?.state === "failed") throw new ToolError(`${own.why} desktop_own with action "start" opens a new one.${this.toShared(caller)}`);
     if (!live(own) || own!.state === "stopping") own = await this.begin(caller);
     own!.usedAt = Date.now();
     await this.patiently(own!);
@@ -120,12 +122,12 @@ export class OwnDesktops {
   // ---- starting ----
 
   /** Refuses where there is no sandbox to be had, in words the agent can pass on to the user. */
-  private async possible(): Promise<void> {
+  private async possible(caller: Caller): Promise<void> {
     const health = await this.host.health();
     if (health.ready) return;
     const steps = health.steps.map((step, index) => `${index + 1}. ${step}`).join("\n");
-    const how = steps ? `\nOnly the user can change that:\n${steps}${health.command ? `\nOr, in a PowerShell opened as administrator: ${health.command}` : ""}\nTo ask them, call ask_user with: "I need a desktop of my own for this. Please turn on Windows Sandbox (Start > Turn Windows features on or off > Windows Sandbox) and restart, or let me work on your desktop." and the options "Use my desktop", "I will turn it on".` : "";
-    throw new ToolError(`A desktop of your own cannot be started: ${health.message}${how}\nUntil then, desktop_mode "shared" works on the user's desktop beside them.`);
+    const how = steps ? `\nOnly the user can change that:\n${steps}${health.command ? `\nOr, in a PowerShell opened as administrator: ${health.command}` : ""}\nTo ask them, call ask_user with: "I need a desktop of my own for this. Please turn on Windows Sandbox (Start > Turn Windows features on or off > Windows Sandbox) and restart." and the options "I will turn it on", "Do it without".` : "";
+    throw new ToolError(`A desktop of your own cannot be started: ${health.message}${how}${this.toShared(caller)}`);
   }
 
   private async begin(caller: Caller): Promise<Own> {
@@ -136,11 +138,11 @@ export class OwnDesktops {
       if (live(mine) && mine!.state !== "stopping") return mine!;
       const other = [...this.desktops.values()].find(live);
       if (!other) {
-        await this.possible();
+        await this.possible(caller);
         if ([...this.desktops.values()].some(live) || this.hooks.frozen()) continue;
         return this.create(caller);
       }
-      if (other.state !== "stopping") throw new ToolError(`Windows runs one sandbox at a time, and ${other.label} has it (since ${new Date(other.startedAt).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" })}). Try again when that work is done, or use desktop_mode "shared" to work on the user's desktop.`);
+      if (other.state !== "stopping") throw new ToolError(`Windows runs one sandbox at a time, and ${other.label} has it (since ${new Date(other.startedAt).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" })}). Try again when that work is done.${this.toShared(caller)}`);
       await other.stopped;
     }
   }
@@ -399,8 +401,15 @@ export class OwnDesktops {
 
   // ---- the tools ----
 
+  /** Where an agent may go instead of its own desktop: the user's screen, unless the user chose "own" for it. */
+  private toShared(caller: Caller): string {
+    return this.hooks.userMode?.(caller) === "own" ? " The user chose a desktop of your own for you; only they can let you work on their screen, in Switchyard." : ' desktop_mode "shared" works on the user\'s desktop beside them.';
+  }
+
   async setMode(caller: Caller, mode: DesktopMode): Promise<ToolResult> {
     if (mode === "own") return this.start(caller);
+    // The user's choice of a desktop of its own is binding: an agent does not move itself onto the user's screen.
+    if (this.hooks.userMode?.(caller) === "own") throw new ToolError("The user chose a desktop of your own for you, so you cannot switch to their screen. If the work needs their desktop, tell them why; only they can change it, in Switchyard.");
     this.hooks.setMode(caller.key, "shared");
     return { text: `You work on the user's desktop now, beside them.${live(this.desktops.get(caller.key)) ? ' Your own desktop stays open: desktop_mode "own" goes back to it, desktop_own "stop" closes it.' : ""}` };
   }
@@ -422,7 +431,7 @@ export class OwnDesktops {
     if (args.action === "start") return this.start(caller);
     if (args.action === "stop") {
       const had = await this.stop(caller.key, "you closed it");
-      return { text: `${had ? `Closed. ${LOST}` : "You have no desktop of your own open."}${this.hooks.mode(caller) === "own" ? ' Your next desktop call opens a new one; desktop_mode "shared" goes to the user\'s desktop.' : ""}` };
+      return { text: `${had ? `Closed. ${LOST}` : "You have no desktop of your own open."}${this.hooks.mode(caller) === "own" ? ` Your next desktop call opens a new one.${this.toShared(caller)}` : ""}` };
     }
     if (args.action === "copy_in") return this.copyIn(caller, args);
     if (args.action === "copy_out") return this.copyOut(caller, args);

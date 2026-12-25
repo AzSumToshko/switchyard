@@ -41,6 +41,7 @@ import { MAX_FACTS, SENT_FACTS } from "./jarvis-memory";
 import { VoiceError } from "./jarvis-voices";
 import { TOOLS, ToolchainError, ToolchainService, type ToolId } from "./toolchain";
 // The browser and tools agents work with (src/toolbox), and registering them with the agents' own programs.
+import { guardOwnPort } from "./toolbox/misc";
 import { Toolbox } from "./toolbox/service";
 import { browserRoute } from "./toolbox/browser-routes";
 import { LINK_PATH, type LinkData } from "./toolbox/browser-user";
@@ -1551,6 +1552,8 @@ function serve(): void {
     }
   }
 
+  // toolbox: an agent's http_request never reaches the daemon itself, whatever name it uses for it
+  guardOwnPort(Number(server.port));
   // Windows refuses to replace a file another process is replacing at that moment (EPERM): try
   // again briefly rather than fail, since a daemon that cannot say where it is serves nobody.
   const announce = () => {

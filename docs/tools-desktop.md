@@ -76,7 +76,7 @@ holds the hotkey, the daemon's log says so. From the app:
 
 - `GET /tools/area/desktop/cursors` → `{ cursors: [{ key, label, color, position, window, doing, waiting, visible, mode }], borrowing }` (also in `GET /tools/view` under `areas.desktop`).
 - `POST /tools/area/desktop/stop {key}` stops one caller's desktop work: `{ stopped: true }` when it was doing something.
-- `POST /tools/area/desktop/mode {key, mode}` sets a caller's desktop: `"shared"` (default) or `"own"`.
+- `POST /tools/area/desktop/mode {key, mode}` sets a caller's desktop: `"shared"` (default) or `"own"`. Set from the app, it holds over the agent's own `desktop_mode`.
 
 Settings (environment of the daemon, all on by default): `SWITCHYARD_DESKTOP_CURSORS=0` draws no
 cursors, `SWITCHYARD_DESKTOP_HOTKEY=0` registers no hotkey, `SWITCHYARD_DESKTOP_BORROW=0` never
@@ -133,16 +133,21 @@ desktop_own   { "action": "stop" }
 
 ```toml
 [desktop]
-mode = "shared"        # where agents start: "shared" or "own"
+mode = "shared"        # where agents work: "shared" or "own" ("own" binds, see below)
 memory_mb = 4096       # memory of the sandbox (2048 at least)
 vgpu = false           # give it the graphics card: faster drawing, less isolation
 [desktop.agents]
 codex = "own"          # for one kind of agent, before mode
 ```
 
-For one task, the app sets it with `POST /tools/area/desktop/mode {key: "task-<id>", mode}`. These
-are where an agent starts; it may change with `desktop_mode`. To hold agents to the setting, turn
-the `desktop_mode` and `desktop_own` tools off in the tool permissions.
+For one task, the app sets it with `POST /tools/area/desktop/mode {key: "task-<id>", mode}`. With
+"shared" an agent may move to a desktop of its own with `desktop_mode`, and back. With "own" (from
+the settings or the app) it is held there: `desktop_mode "shared"` is refused, and no answer tells
+it to try; only the user puts it on their screen, in the app.
+
+Clicking, typing, pressing keys, menus and moving windows on the user's own screen ask the user
+first until they allow it (the tool permissions' default); on a desktop of the agent's own they do
+not. `app_launch` asks on both, as it can start any program with any arguments.
 
 ### For the app
 

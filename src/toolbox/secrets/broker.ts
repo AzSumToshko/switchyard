@@ -29,7 +29,7 @@ export interface SecretMeta {
   agents: string[];
   /** Project folders it may be used in; empty: any. */
   projects: string[];
-  /** Sites and hosts it may be sent to; empty: any host for requests, no site for filling in pages. */
+  /** Sites and hosts it may be sent to; empty: no site for filling in pages, and the user is asked before every other use. */
   hosts: string[];
   /** The user is asked before each use. */
   ask: boolean;
@@ -241,16 +241,17 @@ export class SecretsBroker implements SecretsService {
       if (use.way === "page" && !meta.hosts.length) refuse(`"${meta.name}" has no allowed sites, so it is not filled into pages. Ask the user to add ${use.url.origin} to its sites in Switchyard.`);
       if (meta.hosts.length && !hostAllowed(meta.hosts, use.url)) refuse(`"${meta.name}" may not be used on ${use.url.origin}. It is for ${meta.hosts.join(", ")}.${use.url.protocol === "http:" ? " Without encryption (http) it is only sent to this computer and the local network, unless the user wrote http:// in its sites." : ""}`);
     }
-    // A program can send what it is given anywhere, so a list of hosts cannot be kept to there: the user decides.
-    const unbound = use.way === "env" && meta.hosts.length > 0;
-    if (meta.ask || unbound) await this.approval(caller, meta, { ...use, where }, unbound, refuse);
+    // A program (or a window typed into) can send what it is given anywhere, and a secret with no
+    // hosts may go to any address: neither is kept anywhere by a list, so the user decides each time.
+    const unbound = use.way === "env" || !meta.hosts.length;
+    if (meta.ask || unbound) await this.approval(caller, meta, { ...use, where }, refuse);
     if (this.box.frozen) refuse("The user stopped all agents while this was waiting. Nothing was used.");
     // The user may have changed or deleted it while the question was open.
     if (this.get(name) !== meta) throw new ToolError(`"${name}" was changed meanwhile. Call again.`);
     return meta;
   }
 
-  private async approval(caller: Caller, meta: SecretMeta, use: { way: SecretWay; purpose: string; where: string; part?: "username" | "password" }, unbound: boolean, refuse: (reason: string) => never): Promise<void> {
+  private async approval(caller: Caller, meta: SecretMeta, use: { way: SecretWay; purpose: string; where: string; part?: "username" | "password" }, refuse: (reason: string) => never): Promise<void> {
     const key = `${caller.key}|${meta.name.toLowerCase()}|${use.way}|${use.where}`;
     if (this.grants.has(key)) return;
     const half = this.halves.get(key);
@@ -264,8 +265,9 @@ export class SecretsBroker implements SecretsService {
       const verb = use.way === "page" ? `fill it in on ${use.where}` : use.way === "http" ? `send it to ${use.where}` : "give it to a program";
       ask = this.box.asks.create(caller, {
         question: `May ${caller.label} use the secret "${meta.name}" to ${verb}?`,
-        detail: [this.redact.clean(use.purpose) && `For: ${this.redact.clean(use.purpose)}`, unbound ? `It is limited to ${meta.hosts.join(", ")}, which Switchyard cannot check once a program has it.` : "", "The agent does not see the value."].filter(Boolean).join("\n"),
-        options: [ALLOW_ONCE, ALLOW_TASK, DENY], free_text: false,
+        detail: [this.redact.clean(use.purpose) && `For: ${this.redact.clean(use.purpose)}`, !meta.hosts.length ? "It has no sites set, so nothing keeps it to one place." : use.way === "env" ? `It is limited to ${meta.hosts.join(", ")}, which Switchyard cannot check once a program has it.` : "", "The agent does not see the value."].filter(Boolean).join("\n"),
+        // A secret with no sites could go anywhere next time, so each use is its own question.
+        options: meta.hosts.length ? [ALLOW_ONCE, ALLOW_TASK, DENY] : [ALLOW_ONCE, DENY], free_text: false,
       });
       this.asking.set(key, ask.id);
     }
@@ -274,7 +276,7 @@ export class SecretsBroker implements SecretsService {
     // One answer is for one use: of two calls that waited for it, the second asks again.
     if (this.asking.get(key) !== ask.id) {
       if (this.get(meta.name) !== meta) throw new ToolError(`"${meta.name}" was changed meanwhile. Call again.`);
-      return this.approval(caller, meta, use, unbound, refuse);
+      return this.approval(caller, meta, use, refuse);
     }
     this.asking.delete(key);
     if (answered.answer === ALLOW_TASK) this.grants.add(key);
@@ -357,7 +359,8 @@ export class SecretsBroker implements SecretsService {
       agents: body.agents === undefined ? base?.agents ?? [] : list(body.agents),
       projects: body.projects === undefined ? base?.projects ?? [] : list(body.projects),
       hosts: body.hosts === undefined ? base?.hosts ?? [] : [...new Set(list(body.hosts).map(cleanHost))],
-      ask: body.ask === undefined ? base?.ask ?? false : body.ask === true,
+      // A new secret asks before each use until the user says otherwise.
+      ask: body.ask === undefined ? base?.ask ?? true : body.ask === true,
     };
   }
 

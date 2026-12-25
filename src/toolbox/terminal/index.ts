@@ -30,9 +30,11 @@ function ownerFor(box: Toolbox, key: string, cwd: string | undefined): Caller {
 
 export const area: ToolArea = {
   name: "terminal",
+  // A terminal or a background process runs whatever it is given, as the agent's own shell does:
+  // both ask first, and follow what the user set for that shell. Checking a host reaches the network.
   tools: [
     {
-      name: "term_open", risk: "act", group: "terminal", title: "Open a terminal",
+      name: "term_open", risk: "act", shellLike: true, asksFirst: true, group: "terminal", title: "Open a terminal",
       description: "Open a real terminal that stays open between your calls, for anything that asks, prompts or keeps state: a REPL, an ssh session, an installer, a database shell, npm init, an editor. " +
         "Without a command you get a shell (PowerShell unless you name another); with one, the terminal ends when it does. host opens ssh to a host from the user's ~/.ssh/config. You get its id and first screen. " +
         "Other agents cannot see it, and it is closed when your task ends. For a command that just runs, use your own shell tool; for one that runs on with nothing to type, proc_start.",
@@ -103,7 +105,7 @@ export const area: ToolArea = {
       run: (box, caller, args) => service(box).termClose(caller, args),
     },
     {
-      name: "proc_start", risk: "act", group: "terminal", title: "Run something in the background",
+      name: "proc_start", risk: "act", shellLike: true, asksFirst: true, group: "terminal", title: "Run something in the background",
       description: "Start a long-running command that needs no typing and is not a web server: a watcher, a long build, a tunnel, docker compose up. It keeps running after this call, with its output kept to read; you are told at once if it fails right away. " +
         "It runs in cmd, as npm scripts do, and is stopped when your task ends. For a web server use serve_start; for something you type into, term_open.",
       schema: {
@@ -141,7 +143,7 @@ export const area: ToolArea = {
       run: (box, caller) => service(box).procList(caller),
     },
     {
-      name: "host_check", risk: "observe", group: "terminal", title: "Check an ssh host",
+      name: "host_check", risk: "observe", reachesOut: true, group: "terminal", title: "Check an ssh host",
       description: "Whether an ssh host can be reached right now, and if not, what is likely wrong: its address, its port, whether ssh signs in without asking, and the Wi-Fi network and Tailscale state of this computer. Changes nothing. Use it before term_open with a host, or when ssh fails.",
       schema: { host: z.string().describe('A name from ~/.ssh/config, e.g. "home", or user@address.') },
       maxSeconds: 60, run: async (_box, _caller, args) => ({ text: (await checkHost(String(args.host ?? ""))).text }),

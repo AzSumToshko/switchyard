@@ -12,6 +12,7 @@ const path = (what: string) => z.string().optional().describe(what);
 /** The risk of a call by its action, for the tools that both look and change. */
 const byAction = (observe: string[], outward: string[] = []) => (args: Record<string, unknown>): Risk => (observe.includes(String(args.action)) ? "observe" : outward.includes(String(args.action)) ? "outward" : "act");
 
+// Outlook may fetch mail from the server even to read it, so nothing of it runs while the kill switch is on.
 const tools: ToolDef[] = [
   {
     name: "speak", group: "extras", risk: "act", title: "Say something out loud",
@@ -77,7 +78,7 @@ const tools: ToolDef[] = [
     maxSeconds: 150, run: (box, caller, args) => office(box).word(caller, args),
   },
   {
-    name: "outlook", group: "extras", risk: "outward", riskFor: byAction(["list_folders", "search", "read", "calendar_list"], ["send", "calendar_create"]), title: "Mail and calendar in Outlook",
+    name: "outlook", group: "extras", risk: "outward", reachesOut: true, riskFor: byAction(["list_folders", "search", "read", "calendar_list"], ["send", "calendar_create"]), title: "Mail and calendar in Outlook",
     description: "The user's mail and calendar in Outlook. list_folders, search (newest first; gives each mail an id), read (by id; it stays unread), calendar_list. draft: write a mail and leave it in Drafts for the user, which is the right choice unless they asked you to send. send: send a draft by its id, or a new mail; it goes out in the user's name and cannot be taken back. calendar_create: add an entry; with attendees, invitations go out.",
     schema: {
       action: z.enum(["list_folders", "search", "read", "draft", "send", "calendar_list", "calendar_create"]),

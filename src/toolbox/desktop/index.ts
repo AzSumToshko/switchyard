@@ -3,7 +3,7 @@
 import { z } from "zod";
 import type { Toolbox } from "../service";
 import type { ToolArea, ToolDef } from "../tooldef";
-import { ToolError } from "../outputs";
+import { ToolError, type Caller } from "../outputs";
 import { secretsOf } from "../secrets/index";
 import { HelperBackend } from "./helper";
 import { ownDesktops, ownTools, provideOwn } from "./own/index";
@@ -61,6 +61,13 @@ export function desktopService(box: Toolbox): DesktopService {
   });
 }
 
+/**
+ * The user's own screen is theirs: clicking and typing there asks first until they allow it. On a
+ * desktop of the agent's own (a sandbox) nothing of theirs is in reach, so it does not.
+ */
+const onUsersScreen = (box: Toolbox, caller: Caller) => desktopService(box).mode(caller.key, caller.client) === "shared";
+
+// app_launch starts any program with any arguments, as a shell would.
 const tools: ToolDef[] = [
   {
     name: "desktop_windows", risk: "observe", group: "desktop", title: "List the open windows",
@@ -84,7 +91,7 @@ const tools: ToolDef[] = [
     run: (box, caller, args) => desktopService(box).snapshot(caller, args),
   },
   {
-    name: "desktop_click", group: "desktop", title: "Click in a window",
+    name: "desktop_click", asksFirst: onUsersScreen, group: "desktop", title: "Click in a window",
     description: "Click a control in a window on the user's desktop. It is pressed directly, without moving the user's pointer or taking their keyboard; your own drawn cursor shows where. " +
       "Where a program takes only real clicks, the pointer is borrowed for a split second while the user is still, and put back. If the user is in that window it waits until they leave. Answers with what changed.",
     schema: {
@@ -97,7 +104,7 @@ const tools: ToolDef[] = [
     maxSeconds: 660, run: (box, caller, args) => desktopService(box).click(caller, args),
   },
   {
-    name: "desktop_type", group: "desktop", title: "Type in a window",
+    name: "desktop_type", asksFirst: onUsersScreen, group: "desktop", title: "Type in a window",
     description: "Type text into a field of a window, named by its label, text or ref; without a target, where that window's caret is. Works on windows in the background. A field's content is replaced, a document is added to at the caret; clear says otherwise. Answers with what changed.",
     schema: {
       target: target().optional(), text: z.string().optional().describe("The text. An empty text with a target clears the field."), window: windowArg(), nth: nth(),
@@ -118,7 +125,7 @@ const tools: ToolDef[] = [
     },
   },
   {
-    name: "desktop_press", group: "desktop", title: "Press keys in a window",
+    name: "desktop_press", asksFirst: onUsersScreen, group: "desktop", title: "Press keys in a window",
     description: "Press a key or shortcut in a window: enter, esc, tab, down, f5, ctrl+s, alt+f4, or a list pressed in order. Plain keys go to the control directly; most shortcuts borrow the keyboard for a moment. To type text use desktop_type; for a menu entry desktop_action menu needs no keyboard.",
     schema: {
       keys: z.union([z.string(), z.array(z.string())]).describe('One key or shortcut, or a list, e.g. ["down","down","enter"].'),
@@ -128,7 +135,7 @@ const tools: ToolDef[] = [
     maxSeconds: 660, run: (box, caller, args) => desktopService(box).press(caller, args),
   },
   {
-    name: "desktop_action", group: "desktop", title: "Menus, lists, sliders, scrolling, dragging",
+    name: "desktop_action", asksFirst: onUsersScreen, group: "desktop", title: "Menus, lists, sliders, scrolling, dragging",
     description: "What a click is not enough for: menu (\"File > Save As\"; with a target, that control's context menu), select a list entry or tab, expand or collapse, toggle, set_value (a field, a slider, a dropdown's entry, a checkbox on/off), scroll, focus, invoke, and drag to another control or point. All but drag work without the pointer. Answers with what changed.",
     schema: {
       action: z.enum(["invoke", "toggle", "select", "expand", "collapse", "scroll", "set_value", "focus", "menu", "drag"]),
@@ -178,7 +185,7 @@ const tools: ToolDef[] = [
     run: (box, caller, args) => desktopService(box).ocr(caller, args),
   },
   {
-    name: "window_manage", group: "desktop", title: "Move, size, minimize or close a window",
+    name: "window_manage", asksFirst: onUsersScreen, group: "desktop", title: "Move, size, minimize or close a window",
     description: "Bring a window to the front for the user, minimize, maximize, restore, move (to a point or another screen), resize or close it. All but focus leave the user's own window in front. close asks politely: a program with unsaved work asks back, and you are told.",
     schema: {
       window: windowArg(), action: z.enum(["focus", "minimize", "maximize", "restore", "move", "resize", "close"]),
@@ -190,7 +197,7 @@ const tools: ToolDef[] = [
     maxSeconds: 660, run: (box, caller, args) => desktopService(box).manage(caller, args),
   },
   {
-    name: "app_launch", group: "desktop", title: "Start a program",
+    name: "app_launch", shellLike: true, asksFirst: true, group: "desktop", title: "Start a program",
     description: "Start a program by its Start-menu name (Notepad, Excel, Calculator, also Store apps) or its path, and get the window it opens. The user's own window stays in front. The program stays open after your task unless you close it with window_manage.",
     schema: {
       name: z.string().optional().describe("As in the Start menu."), path: z.string().optional().describe("Or the path of a program or document."),
@@ -215,7 +222,7 @@ export const area: ToolArea = {
     if (req.path === "stop" && req.method === "POST") return { stopped: service.stopCaller(String(req.body?.key ?? "")) };
     // Which desktop a caller works on: { key, mode: "shared" | "own" }.
     if (req.path === "mode" && req.method === "POST") {
-      service.setMode(String(req.body?.key ?? ""), req.body?.mode);
+      service.setMode(String(req.body?.key ?? ""), req.body?.mode, true);
       return { key: req.body?.key, mode: service.mode(String(req.body?.key ?? "")) };
     }
     return undefined;

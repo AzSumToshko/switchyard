@@ -197,6 +197,13 @@ export class ServeService {
   async start(caller: Caller, args: { command: string; name?: string; cwd?: string; port?: number; env?: Record<string, string>; ready_path?: string; ready_log?: string; timeout_seconds?: number; keep?: boolean }): Promise<ToolResult> {
     if (!args.command?.trim()) throw new ToolError("Give the command that starts the server, for example \"bun run dev\".");
     const cwd = folderFor(caller, args.cwd);
+    // A mistake in the pattern is told before anything starts, not after the server already runs.
+    let readyLog: RegExp | undefined;
+    try {
+      readyLog = args.ready_log ? new RegExp(args.ready_log, "i") : undefined;
+    } catch (err) {
+      throw new ToolError(`ready_log is not a regular expression: ${(err as Error).message}. Nothing was started.`);
+    }
     const split = splitEnvPrefix(args.command);
     const name = slug(args.name ?? split.command.split(/\s+/).slice(0, 3).join(" "), 24);
     const same = this.mine(caller).find((entry) => entry.name === name);
@@ -226,7 +233,6 @@ export class ServeService {
 
     // Ready when it answers on its port (any answer, an error page included), or prints what the caller said to wait for.
     const timeoutMs = Math.min(Math.max(args.timeout_seconds ?? 40, 1), 300) * 1000;
-    const readyLog = args.ready_log ? new RegExp(args.ready_log, "i") : undefined;
     const path = args.ready_path ? (args.ready_path.startsWith("/") ? args.ready_path : `/${args.ready_path}`) : "/";
     const deadline = Date.now() + timeoutMs;
     let answered = false;

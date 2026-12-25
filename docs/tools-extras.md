@@ -9,7 +9,7 @@ Part 8 of [computer control](computer-control.md). The code is in `src/toolbox/e
 | `machine_profile` | observe | What this computer is and has. Also the resource `switchyard://machine`. |
 | `excel` | observe / act | Reads and changes the workbooks open in the user's Excel. |
 | `word` | observe / act | Reads and changes the documents open in the user's Word. |
-| `outlook` | observe / act / outward | Mail and calendar. Sending and calendar entries are outward. |
+| `outlook` | observe / act / outward | Mail and calendar. Sending and calendar entries are outward, and ask first by default. Nothing of it runs while the kill switch is on. |
 | `powerpoint` | observe / act | Reads and exports the presentations open in PowerPoint. |
 
 A tool with several risks says the risk of each call through `riskFor(args)` in its definition

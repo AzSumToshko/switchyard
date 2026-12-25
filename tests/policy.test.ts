@@ -11,7 +11,9 @@ import { McpHub, type McpPaths } from "../src/mcphub";
 import { COORDINATION, PolicyRules, builtinId } from "../src/policy";
 import { PolicyService, editsOnly } from "../src/policygate";
 import { Toolbox } from "../src/toolbox/service";
-import { TOOLS } from "../src/toolbox/tools";
+import { desktopService } from "../src/toolbox/desktop/index";
+import { allowedWhileFrozen } from "../src/toolbox/tooldef";
+import { TOOLS, toolByName } from "../src/toolbox/tools";
 
 const temp = (name: string) => mkdtempSync(join(tmpdir(), `switchyard-${name}-`));
 const repo = (name = "shop") => {
@@ -292,6 +294,100 @@ describe("Switchyard's own tools", () => {
     hub.onSettled(tasks.get("t1"));
     expect((await going).isError).toBe(true);
     expect(policy.taskAsk("t1")).toBeUndefined();
+  });
+});
+
+describe("safe defaults", () => {
+  const me = (toolbox: Toolbox, client = "claude-code") => toolbox.caller("full", { id: "safe", cwd: "C:\\work\\shop", client });
+  const value = (policy: PolicyService, name: string, args?: Record<string, unknown>, agent = "claude") => policy.resolve(`mcp:switchyard-tools:${name}`, agent, undefined, args ? { args } : undefined).value;
+
+  test("what looks or works in the agent's own space is on; the computer, outside, secrets, shells, the user's browser and screen ask", () => {
+    const { policy } = service();
+    for (const name of ["browser_snapshot", "browser_open", "browser_check", "browser_click", "free_port", "serve_logs", "serve_stop", "memory_search", "term_read", "desktop_windows", "desktop_own"]) expect([name, value(policy, name)]).toEqual([name, "on"]);
+    for (const name of ["term_open", "proc_start", "serve_start", "wsl_run", "app_launch", "open_for_user", "browser_attach", "http_request", "proc_kill", "software_change", "secret_http", "secret_fill", "desktop_click", "desktop_type", "window_manage"]) expect([name, value(policy, name)]).toEqual([name, "ask"]);
+    // A tool whose calls differ is judged by the call.
+    expect([value(policy, "outlook", { action: "read", id: "1" }), value(policy, "outlook", { action: "send" })]).toEqual(["on", "ask"]);
+    expect([value(policy, "clipboard", { action: "write", text: "x" }), value(policy, "clipboard", { action: "read" })]).toEqual(["on", "ask"]);
+    expect([value(policy, "env", { action: "get", name: "PATH" }), value(policy, "env", { action: "get", name: "TOKEN", reveal: true })]).toEqual(["on", "ask"]);
+    expect([value(policy, "screen_capture", {}), value(policy, "screen_capture", { window: "Notepad" })]).toEqual(["on", "on"]);
+    // The agents' own programs and other servers ask by themselves; nothing changes for them.
+    expect(policy.resolve("builtin:claude:Bash", "claude").value).toBe("on");
+    expect(policy.resolve("mcp:github:push", "claude").value).toBe("on");
+    // The panel shows where the value comes from.
+    expect(policy.effective("claude").values["mcp:switchyard-tools:term_open"]).toEqual({ value: "ask", by: "default" });
+  });
+
+  test("risk labels: requests, pages, windows and revealed variables are not mere looking", () => {
+    const tool = (name: string) => toolByName(name)!;
+    expect(tool("http_request").risk).toBe("outward");
+    for (const name of ["browser_open", "browser_check"]) expect(tool(name).risk).not.toBe("observe");
+    expect(allowedWhileFrozen(tool("screen_capture"), { window: "Notepad" })).toBe(false);
+    expect(allowedWhileFrozen(tool("screen_capture"), {})).toBe(true);
+    expect(allowedWhileFrozen(tool("env"), { action: "get", name: "TOKEN", reveal: true })).toBe(false);
+  });
+
+  test("a rule the user saved wins over every default, and allowing one of these tools is kept", async () => {
+    const { policy } = service();
+    await set(policy, "mcp:switchyard-tools:term_open", "on");
+    expect(policy.rules.list().map((rule) => rule.capability)).toEqual(["mcp:switchyard-tools:term_open"]);
+    expect(value(policy, "term_open")).toBe("on");
+    await set(policy, "mcp:switchyard-tools:*", "on", { agent: "codex" });
+    expect([value(policy, "serve_start", undefined, "codex"), value(policy, "serve_start")]).toEqual(["on", "ask"]);
+    await set(policy, "mcp:switchyard-tools:free_port", "off");
+    expect(value(policy, "free_port")).toBe("off");
+  });
+
+  test("a call that asks by default waits for the user, as one with an ask rule does", async () => {
+    const { policy, toolbox } = service();
+    const first = await policy.gate("mcp:switchyard-tools:http_request", me(toolbox), { url: "https://example.com" }, 10);
+    expect((first as any).reason).toContain("has not answered yet");
+    expect(toolbox.asks.open()[0]).toMatchObject({ kind: "permission" });
+    toolbox.asks.answer(toolbox.asks.open()[0]!.id, "Allow once");
+    expect(await policy.gate("mcp:switchyard-tools:http_request", me(toolbox), { url: "https://example.com" }, 10)).toEqual({ allow: true });
+  });
+
+  test("the desktop asks on the user's screen, not on a desktop of the agent's own", async () => {
+    const { policy, toolbox } = service();
+    const caller = me(toolbox);
+    expect(await policy.gate("mcp:switchyard-tools:desktop_click", caller, { target: "Save" }, 10)).toMatchObject({ allow: false });
+    desktopService(toolbox).setMode(caller.key, "own", true);
+    expect(await policy.gate("mcp:switchyard-tools:desktop_click", caller, { target: "Save" }, 10)).toEqual({ allow: true });
+    toolbox.shutdown();
+  });
+
+  test("running commands off or ask takes the tools that run programs along, for that agent's program", async () => {
+    const { policy, toolbox } = service();
+    await set(policy, "mcp:switchyard-tools:term_open", "on");
+    await set(policy, "builtin:claude:Bash", "ask");
+    expect(policy.resolve("mcp:switchyard-tools:term_open", "claude")).toMatchObject({ value: "ask", by: "shell" });
+    await set(policy, "builtin:claude:Bash", "off");
+    for (const name of ["term_open", "proc_start", "serve_start", "wsl_run", "app_launch", "open_for_user"]) expect([name, value(policy, name)]).toEqual([name, "off"]);
+    expect(policy.resolve("mcp:switchyard-tools:term_open", "claude").reason).toContain('"Run commands" off');
+    expect(value(policy, "browser_click")).toBe("on");
+    expect(value(policy, "term_open", undefined, "codex")).toBe("on"); // Codex's own rule for it
+    // A custom model run by Claude Code follows Claude Code's Bash.
+    expect(value(policy, "term_open", undefined, "qwen")).toBe("off");
+    expect((await toolbox.call("term_open", me(toolbox), {})).text).toContain("Run commands");
+    // A worker of Claude is started without them.
+    const options = (policy.prepare({ id: "t8", title: "T", agent: "claude", status: "running", cwd: repo(), log: [] } as any, { cmd: "x", args: [] }).launch.sessionMeta as any).claudeCode.options;
+    expect(options.disallowedTools).toContain("mcp__switchyard-tools__term_open");
+    await set(policy, "builtin:codex:shell", "off");
+    expect(value(policy, "proc_start", undefined, "codex")).toBe("off");
+  });
+
+  test("while everything is stopped, only what looks at this computer runs", async () => {
+    const { policy, toolbox } = service();
+    policy.freeze("testing");
+    try {
+      for (const [name, args] of [["browser_open", { url: "https://example.com" }], ["browser_check", {}], ["screen_capture", { window: "Notepad" }], ["env", { action: "get", name: "X", reveal: true }], ["outlook", { action: "read", id: "1" }], ["network", { action: "ping", host: "example.com" }], ["host_check", { host: "home" }], ["software", { action: "search", query: "x" }]] as const) {
+        expect([name, (await toolbox.call(name, me(toolbox), args)).text]).toEqual([name, expect.stringContaining("stopped all agents")]);
+      }
+      expect((policy.hook("claude", "PreToolUse", call("mcp__switchyard-tools__browser_open", { url: "https://example.com" })) as any).hookSpecificOutput.permissionDecision).toBe("deny");
+      expect(policy.hook("claude", "PreToolUse", call("mcp__switchyard-tools__browser_snapshot"))).toBeUndefined();
+      for (const [name, args] of [["browser_snapshot", {}], ["env", { action: "get", name: "PATH" }], ["network", { action: "status" }], ["desktop_windows", {}]] as const) expect([name, allowedWhileFrozen(toolByName(name)!, args)]).toEqual([name, true]);
+    } finally {
+      policy.unfreeze();
+    }
   });
 });
 

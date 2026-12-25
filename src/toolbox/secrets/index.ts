@@ -4,7 +4,7 @@
 // are in broker.ts, the hiding in redact.ts, the storage in credman.ts.
 import { z } from "zod";
 import { hideAlso } from "../../reportkit";
-import { httpRequest } from "../misc";
+import { httpRequest, refuseNear } from "../misc";
 import { ToolError, type Caller, type ToolResult } from "../outputs";
 import type { Toolbox } from "../service";
 import type { AreaRequest, ToolArea } from "../tooldef";
@@ -18,7 +18,7 @@ export const secretsOf = (box: Toolbox) => box.service("secrets", () => new Secr
 const describeSecret = (meta: SecretMeta) => {
   const where = meta.hosts.length
     ? `pages and requests on ${meta.hosts.join(", ")}; programs when the user agrees`
-    : "requests to any host and programs; not pages (no sites are set)";
+    : "requests and programs, with the user asked each time; not pages (no sites are set)";
   return `${meta.name} (${meta.kind.replace("_", " ")}${meta.hasUsername ? ", with a user name" : ""})${meta.description ? `: ${meta.description}` : ""}\n  For ${where}.${meta.ask ? " The user is asked each time." : ""}`;
 };
 
@@ -110,6 +110,8 @@ async function http(box: Toolbox, caller: Caller, args: { name: string; request:
   if (!URL.canParse(href)) throw new ToolError(`"${given}" is not an address.`);
   const url = new URL(href);
   if (!/^https?:$/.test(url.protocol)) throw new ToolError("Only http and https addresses can be requested.");
+  // Anything an agent started here could be what listens on this computer, so a secret never goes there.
+  await refuseNear(url, { loopback: false });
   // Tried with a stand-in first, so a mistake in the request is told before the user is asked and a use is counted.
   placeSecret({ ...args.request, url: url.href }, args.placement, args.key, { value: "x" }, args.username_key);
   const use = { way: "http" as const, purpose: args.purpose || `${(args.request.method ?? "a request").toUpperCase()} ${url.origin}${url.pathname}` };
@@ -118,7 +120,7 @@ async function http(box: Toolbox, caller: Caller, args: { name: string; request:
   const clean = broker.redactor();
   // Redirects are not followed: the secret would go along to wherever they lead.
   const request = { ...placeSecret({ ...args.request, url: url.href }, args.placement, args.key, secret, args.username_key), follow_redirects: false };
-  const result = await httpRequest(caller, request, clean);
+  const result = await httpRequest(caller, request, clean, { loopback: false });
   const moved = /^3\d\d\b/.test(result.text) ? "\nThis is a redirect. It was not followed, so the secret does not go to another address by itself; call again with the new address if it is the right one." : "";
   return { ...result, text: clean(result.text) + moved };
 }
@@ -176,7 +178,7 @@ export const area: ToolArea = {
     },
     {
       name: "secret_http", risk: "outward", group: "secrets", title: "Make an HTTP request with a secret",
-      description: "Call an HTTP API with a stored key, token or login placed in the request for you: as a bearer token, basic authentication, a header, a query parameter or a field of the body. The answer is like http_request's, with the value hidden wherever the server repeats it. Only to the hosts the user set, when there are any. Redirects are not followed.",
+      description: "Call an HTTP API with a stored key, token or login placed in the request for you: as a bearer token, basic authentication, a header, a query parameter or a field of the body. The answer is like http_request's, with the value hidden wherever the server repeats it. Only to the hosts the user set; without any, the user is asked each time. Never to this computer itself. Redirects are not followed.",
       schema: {
         name: secretName(),
         request: z.object({

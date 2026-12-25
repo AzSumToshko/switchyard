@@ -22,6 +22,7 @@ export function provideOwn(box: Toolbox, desktop: DesktopService): void {
     settings: () => box.hub.getConfig?.().desktop ?? { memory_mb: 4096, vgpu: false },
     setMode: (key, mode) => desktop.setMode(key, mode),
     mode: (caller) => desktop.mode(caller.key, caller.client),
+    userMode: (caller) => desktop.userMode(caller.key, caller.client),
   }));
   desktop.provide("own", (key, caller) => own.backend(key, caller));
   box.onFreeze((frozen) => own.freeze(frozen));
@@ -32,7 +33,7 @@ export function provideOwn(box: Toolbox, desktop: DesktopService): void {
 export const ownTools: ToolDef[] = [
   {
     name: "desktop_mode", group: "desktop", title: "Choose the desktop to work on",
-    description: 'Which desktop your desktop_* tools, window_manage and app_launch work on. "shared": the user\'s own, beside them. "own": a separate Windows (a sandbox in a window the user can watch) with its own pointer and keyboard, where nothing waits for the user. ' +
+    description: 'Which desktop your desktop_* tools, window_manage and app_launch work on. "shared": the user\'s own, beside them, unless the user chose a desktop of your own for you; only they can undo that. "own": a separate Windows (a sandbox in a window the user can watch) with its own pointer and keyboard, where nothing waits for the user. ' +
       "Choose own for long work with many clicks, for trying out programs or installers, and for anything that would be in the user's way; it has none of the user's programs, files or sign-ins. Starting it takes about a minute.",
     schema: { mode: z.enum(["shared", "own"]) },
     maxSeconds: 120, run: (box, caller, args) => ownDesktops(box).setMode(caller, args.mode),

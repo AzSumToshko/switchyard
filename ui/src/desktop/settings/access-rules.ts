@@ -98,6 +98,8 @@ export function setHere(found: EffectiveValue | undefined, id: string, scope: Po
 export function origin(found: EffectiveValue | undefined, id: string, scope: PolicyScope, names: { agent: (id: string) => string; project: (path: string) => string }): string {
   if (!found) return "";
   if (found.by === "server") return "Off, because of what is chosen for the server under MCP servers.";
+  if (found.by === "shell") return found.value === "off" ? "Off, because running commands is off." : "Asks, because running commands asks.";
+  if (found.by === "default") return "Asks first until you allow it.";
   const rule = found.rule as Pick<PolicyRule, "capability" | "scope"> | undefined;
   if (!rule || setHere(found, id, scope)) return "";
   if (sameScope(rule.scope, scope)) {

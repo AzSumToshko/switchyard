@@ -1,7 +1,10 @@
 // The tool permissions: every tool, MCP server and built-in ability an agent can have, and whether
 // the user lets it be used.
 //
-// Everything is on until the user turns it off, or sets it to "ask". A rule covers one capability
+// Most things are on until the user turns them off, or sets them to "ask". Switchyard's own tools that
+// change the computer, reach outside, use a secret, run programs like a shell or work on the user's
+// own screen or browser ask first until the user allows them (src/policygate.ts, byDefault); a rule
+// the user saved always wins over that. A rule covers one capability
 // (or a pattern of them) for everyone, for one agent, for one project, or for one agent in one
 // project. This file holds the rules and the list; src/policygate.ts carries them out.
 //
@@ -39,6 +42,8 @@ export class PolicyError extends Error {}
 export const POLICY_PATH = join(HOME, "policy.json");
 const VALUES: PolicyValue[] = ["on", "ask", "off"];
 const MAX_RULES = 2000;
+/** Switchyard's own tools: some of them ask unless a rule allows them, so "on" is kept for them. */
+const OWN_TOOLS = "mcp:switchyard-tools:";
 
 interface Compiled extends PolicyRule {
   projectKey?: string;
@@ -97,7 +102,7 @@ export class PolicyRules {
   }
 
   /**
-   * The rule that decides about a capability, or undefined when none does (then it is on). The scope
+   * The rule that decides about a capability, or undefined when none does (then the default holds). The scope
    * counts first: agent and project together, then the project, then the agent, then everyone.
    * Within a scope a whole name beats a pattern, a longer pattern a shorter one, and the later the earlier.
    */
@@ -132,8 +137,11 @@ export class PolicyRules {
       const made = compile(rule);
       const id = rule.capability.toLowerCase();
       next = next.filter((old) => !(old.capability.toLowerCase() === id && old.scope.agent === rule.scope.agent && old.projectKey === made.projectKey));
-      // On is what everything is anyway: kept only where another rule says otherwise about the same thing.
-      if (rule.value === "on" && !next.some((old) => old.value !== "on" && (old.test(id) || made.test(old.capability.toLowerCase())))) continue;
+      // On is what most things are anyway: kept only where another rule says otherwise about the same
+      // thing, or where it may cover one of Switchyard's own tools, some of which ask unless allowed.
+      const head = id.split("*")[0]!;
+      const coversOwn = OWN_TOOLS.startsWith(head) || head.startsWith(OWN_TOOLS);
+      if (rule.value === "on" && !coversOwn && !next.some((old) => old.value !== "on" && (old.test(id) || made.test(old.capability.toLowerCase())))) continue;
       next.push(made);
     }
     if (next.length > MAX_RULES) throw new PolicyError(`There are too many rules (the most is ${MAX_RULES}). Use a pattern such as mcp:<server>:* instead.`);
