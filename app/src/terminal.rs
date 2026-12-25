@@ -15,7 +15,7 @@
 use portable_pty::{native_pty_system, ChildKiller, CommandBuilder, MasterPty, PtySize};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -56,6 +56,46 @@ struct Session {
     #[cfg(windows)]
     job: Option<job::Job>,
     output: Arc<Mutex<Output>>,
+    /// What ran in a plain shell before anything was entered at its prompt (see `Prompt`).
+    prompt: Mutex<Prompt>,
+}
+
+/// The processes a plain shell had before the first command was entered at its prompt: the shell
+/// itself, a shim that started it, and helpers its profile left running (an ssh agent, say). They
+/// are not work: only what runs besides them holds back an update or makes Quit ask. Nothing can
+/// be running at a user's word before Enter was first pressed, so until then the list is only
+/// added to.
+#[derive(Default)]
+struct Prompt {
+    entered: bool,
+    before: HashSet<u32>,
+}
+
+impl Prompt {
+    /// Notes what runs now, while nothing was entered yet. `input` is what is about to be typed:
+    /// a line's end (Enter, or a pasted line) is the first command.
+    fn note(&mut self, running: Option<Vec<u32>>, input: &str) {
+        if self.entered {
+            return;
+        }
+        self.before.extend(running.into_iter().flatten());
+        if input.contains(['\r', '\n']) {
+            self.entered = true;
+        }
+    }
+
+    /// How many of the processes running now are work: started after the first command, and not
+    /// one of Windows' console helpers. None while nothing has been entered.
+    fn work(&self, running: &[(u32, String)]) -> Option<u32> {
+        self.entered.then(|| running.iter().filter(|(pid, name)| !self.before.contains(pid) && !helper(name)).count() as u32)
+    }
+}
+
+/// Programs that run beside a shell without being anything it was asked to do: the console host,
+/// and agents that profiles start and leave running.
+fn helper(name: &str) -> bool {
+    const HELPERS: [&str; 8] = ["conhost.exe", "openconsole.exe", "ssh-agent.exe", "gpg-agent.exe", "dirmngr.exe", "keyboxd.exe", "pageant.exe", "wslhost.exe"];
+    HELPERS.iter().any(|helper| helper.eq_ignore_ascii_case(name))
 }
 
 #[derive(Default)]
@@ -378,6 +418,7 @@ fn spawn(app: &AppHandle, request: OpenRequest, owner: &'static str) -> Result<u
         #[cfg(windows)]
         job,
         output: output.clone(),
+        prompt: Mutex::new(Prompt::default()),
     };
     let added = info(id, &session);
     terminals.sessions.lock().unwrap().insert(id, session);
@@ -481,19 +522,35 @@ fn end_owned(app: &AppHandle, owner: &str) {
 }
 
 /// Whether a tab is at work, from what is known of it: an agent's conversation is while it runs; a
-/// plain shell only while a program it started runs (`processes` counts the shell and everything
-/// it started, when that could be read). A shell waiting at its prompt loses nothing when it is
-/// ended, and must not hold back an update for good.
-fn at_work(ended: bool, agent: bool, processes: Option<u32>) -> bool {
-    !ended && (agent || processes.map_or(true, |count| count > 1))
+/// plain shell only while a program started at its prompt runs (`work` counts those, when that
+/// could be read; see `Prompt`). A shell waiting at its prompt loses nothing when it is ended, and
+/// must not hold back an update for good.
+fn at_work(ended: bool, agent: bool, work: Option<u32>) -> bool {
+    !ended && (agent || work.map_or(true, |count| count > 0))
+}
+
+/// The processes in a tab's job now, with their names. None when that cannot be read.
+#[cfg(windows)]
+fn running(session: &Session) -> Option<Vec<(u32, String)>> {
+    let ids = session.job.as_ref()?.process_ids()?;
+    let names = job::names();
+    Some(ids.into_iter().map(|pid| (pid, names.get(&pid).cloned().unwrap_or_default())).collect())
 }
 
 fn busy(session: &Session) -> bool {
+    if session.provider.is_some() {
+        return at_work(session.output.lock().unwrap().ended, true, None);
+    }
     #[cfg(windows)]
-    let processes = session.job.as_ref().and_then(job::Job::active_processes);
+    let work = running(session).and_then(|now| {
+        let mut prompt = session.prompt.lock().unwrap();
+        // Nothing entered yet: what runs belongs to the shell's start, and nothing is work.
+        prompt.note(Some(now.iter().map(|(pid, _)| *pid).collect()), "");
+        prompt.work(&now).or(Some(0))
+    });
     #[cfg(not(windows))]
-    let processes = None;
-    at_work(session.output.lock().unwrap().ended, session.provider.is_some(), processes)
+    let work = None;
+    at_work(session.output.lock().unwrap().ended, false, work)
 }
 
 /// Whether any tab has a program at work: then the app must not restart for an update, and quitting asks first.
@@ -576,7 +633,11 @@ fn owned<'a>(sessions: &'a mut HashMap<u32, Session>, id: u32, window: &tauri::W
 pub fn terminal_write(app: AppHandle, window: tauri::WebviewWindow, id: u32, data: String) -> Result<(), String> {
     let terminals = app.state::<Terminals>();
     let mut sessions = terminals.sessions.lock().unwrap();
-    let writer = owned(&mut sessions, id, &window).and_then(|s| s.writer.as_mut()).ok_or("This terminal has ended.")?;
+    let session = owned(&mut sessions, id, &window).ok_or("This terminal has ended.")?;
+    // Before the first command reaches the shell, what runs in it is noted as the shell's own.
+    #[cfg(windows)]
+    session.prompt.lock().unwrap().note(session.job.as_ref().and_then(job::Job::process_ids), &data);
+    let writer = session.writer.as_mut().ok_or("This terminal has ended.")?;
     writer.write_all(data.as_bytes()).and_then(|_| writer.flush()).map_err(|e| e.to_string())
 }
 
@@ -728,6 +789,7 @@ mod job {
     }
 
     /// JOBOBJECT_BASIC_ACCOUNTING_INFORMATION.
+    #[cfg(test)]
     #[repr(C)]
     #[derive(Default)]
     struct Accounting {
@@ -741,8 +803,30 @@ mod job {
         terminated_processes: u32,
     }
 
+    /// PROCESSENTRY32W.
+    #[repr(C)]
+    struct ProcessEntry {
+        size: u32,
+        usage: u32,
+        pid: u32,
+        heap: usize,
+        module: u32,
+        threads: u32,
+        parent: u32,
+        priority: i32,
+        flags: u32,
+        exe: [u16; 260],
+    }
+
     #[link(name = "kernel32")]
     extern "system" {
+        fn CreateToolhelp32Snapshot(flags: u32, pid: u32) -> Handle;
+        fn Process32FirstW(snapshot: Handle, entry: *mut ProcessEntry) -> i32;
+        fn Process32NextW(snapshot: Handle, entry: *mut ProcessEntry) -> i32;
+        fn OpenProcess(access: u32, inherit: i32, pid: u32) -> Handle;
+        fn IsProcessInJob(process: Handle, job: Handle, result: *mut i32) -> i32;
+        fn GetProcessTimes(process: Handle, created: *mut u64, exited: *mut u64, kernel: *mut u64, user: *mut u64) -> i32;
+        fn GetProcessId(process: Handle) -> u32;
         fn CreateJobObjectW(attributes: *mut c_void, name: *const u16) -> Handle;
         fn SetInformationJobObject(job: Handle, class: i32, info: *mut c_void, length: u32) -> i32;
         fn QueryInformationJobObject(job: Handle, class: i32, info: *mut c_void, length: u32, returned: *mut u32) -> i32;
@@ -751,7 +835,44 @@ mod job {
         fn CloseHandle(handle: Handle) -> i32;
     }
 
+    #[cfg(test)]
     const BASIC_ACCOUNTING_INFORMATION: i32 = 1;
+    const BASIC_PROCESS_ID_LIST: i32 = 3;
+    const SNAPSHOT_PROCESSES: u32 = 0x2;
+    /// PROCESS_TERMINATE, PROCESS_SET_QUOTA and PROCESS_QUERY_LIMITED_INFORMATION: what joining a job takes.
+    const JOIN_ACCESS: u32 = 0x0001 | 0x0100 | 0x1000;
+
+    /// Every process running now: its id, its parent's, and its program's file name.
+    fn all_processes() -> Vec<(u32, u32, String)> {
+        let mut out = Vec::new();
+        unsafe {
+            let snapshot = CreateToolhelp32Snapshot(SNAPSHOT_PROCESSES, 0);
+            if snapshot.is_null() || snapshot as isize == -1 {
+                return out;
+            }
+            let mut entry: ProcessEntry = std::mem::zeroed();
+            entry.size = std::mem::size_of::<ProcessEntry>() as u32;
+            let mut more = Process32FirstW(snapshot, &mut entry) != 0;
+            while more {
+                let end = entry.exe.iter().position(|&c| c == 0).unwrap_or(entry.exe.len());
+                out.push((entry.pid, entry.parent, String::from_utf16_lossy(&entry.exe[..end])));
+                more = Process32NextW(snapshot, &mut entry) != 0;
+            }
+            CloseHandle(snapshot);
+        }
+        out
+    }
+
+    /// The program name of each running process, by id.
+    pub fn names() -> std::collections::HashMap<u32, String> {
+        all_processes().into_iter().map(|(pid, _, name)| (pid, name)).collect()
+    }
+
+    /// When a process was started, as a FILETIME; None when it cannot be read.
+    unsafe fn started(process: Handle) -> Option<u64> {
+        let (mut created, mut exited, mut kernel, mut user) = (0u64, 0u64, 0u64, 0u64);
+        (GetProcessTimes(process, &mut created, &mut exited, &mut kernel, &mut user) != 0).then_some(created)
+    }
     const EXTENDED_LIMIT_INFORMATION: i32 = 9;
     const KILL_ON_JOB_CLOSE: u32 = 0x2000;
 
@@ -774,11 +895,62 @@ mod job {
                 if set == 0 || AssignProcessToJobObject(handle, process) == 0 {
                     return None;
                 }
+                // The pseudo-console's process is started before it can be put in the job (the
+                // terminal library starts it, not this code), so what it started in that moment
+                // would run outside the job: not counted, and not ended with the tab. They are
+                // looked for once and put in too.
+                job.adopt_started_by(GetProcessId(process), started(process));
                 Some(job)
             }
         }
 
+        /// Puts into the job every process descended from `root` that is not in it yet. A
+        /// process counts as descended only if it started after `root` did, as ids are reused.
+        fn adopt_started_by(&self, root: u32, root_started: Option<u64>) {
+            let Some(root_started) = root_started else { return };
+            let all = all_processes();
+            let mut family = vec![root];
+            let mut index = 0;
+            while index < family.len() {
+                let parent = family[index];
+                index += 1;
+                for &(pid, of, _) in &all {
+                    if of != parent || pid == root || family.contains(&pid) {
+                        continue;
+                    }
+                    unsafe {
+                        let process = OpenProcess(JOIN_ACCESS, 0, pid);
+                        if process.is_null() {
+                            continue;
+                        }
+                        if started(process).is_some_and(|at| at >= root_started) {
+                            family.push(pid);
+                            let mut inside = 0;
+                            if IsProcessInJob(process, self.0, &mut inside) != 0 && inside == 0 {
+                                AssignProcessToJobObject(self.0, process);
+                            }
+                        }
+                        CloseHandle(process);
+                    }
+                }
+            }
+        }
+
+        /// The ids of the processes in the job now (at most 512 are read).
+        pub fn process_ids(&self) -> Option<Vec<u32>> {
+            #[repr(C)]
+            struct IdList {
+                assigned: u32,
+                listed: u32,
+                ids: [usize; 512],
+            }
+            let mut list = IdList { assigned: 0, listed: 0, ids: [0; 512] };
+            let read = unsafe { QueryInformationJobObject(self.0, BASIC_PROCESS_ID_LIST, &mut list as *mut _ as *mut c_void, std::mem::size_of::<IdList>() as u32, std::ptr::null_mut()) };
+            (read != 0).then(|| list.ids[..(list.listed as usize).min(512)].iter().map(|&id| id as u32).collect())
+        }
+
         /// How many processes of the tree are running now: the first program and all it started.
+        #[cfg(test)]
         pub fn active_processes(&self) -> Option<u32> {
             let mut info = Accounting::default();
             let read = unsafe { QueryInformationJobObject(self.0, BASIC_ACCOUNTING_INFORMATION, &mut info as *mut _ as *mut c_void, std::mem::size_of::<Accounting>() as u32, std::ptr::null_mut()) };
@@ -829,13 +1001,31 @@ mod tests {
 
     #[test]
     fn an_idle_shell_is_not_at_work() {
-        // A shell alone at its prompt, and one whose count could not be read (taken as working).
-        assert!(!at_work(false, false, Some(1)));
-        assert!(at_work(false, false, Some(2)));
+        // A shell with nothing started at its prompt, and one whose count could not be read (taken as working).
+        assert!(!at_work(false, false, Some(0)));
+        assert!(at_work(false, false, Some(1)));
         assert!(at_work(false, false, None));
         // An agent's conversation is work while it runs, whatever runs under it.
-        assert!(at_work(false, true, Some(1)));
+        assert!(at_work(false, true, Some(0)));
         assert!(!at_work(true, true, Some(3)));
+    }
+
+    #[test]
+    fn what_ran_before_the_first_command_is_not_work() {
+        let named = |list: &[(u32, &str)]| list.iter().map(|(pid, name)| (*pid, name.to_string())).collect::<Vec<_>>();
+        let mut prompt = Prompt::default();
+        // A shim started the shell, and the profile left an ssh agent running; the console's own replies are typed meanwhile.
+        prompt.note(Some(vec![10, 11]), "\u{1b}[12;1R");
+        prompt.note(Some(vec![10, 11, 12]), "");
+        assert_eq!(prompt.work(&named(&[(10, "pwsh.exe"), (11, "pwsh.exe"), (12, "ssh-agent.exe")])), None, "nothing entered yet");
+        // The first command: what ran until now is the shell's own.
+        prompt.note(Some(vec![10, 11, 12]), "npm run dev\r");
+        assert_eq!(prompt.work(&named(&[(10, "pwsh.exe"), (11, "pwsh.exe"), (12, "ssh-agent.exe")])), Some(0));
+        assert_eq!(prompt.work(&named(&[(10, "pwsh.exe"), (11, "pwsh.exe"), (20, "node.exe")])), Some(1));
+        // A console host is never work; and nothing is added to what was there before once a command ran.
+        assert_eq!(prompt.work(&named(&[(10, "pwsh.exe"), (21, "conhost.exe")])), Some(0));
+        prompt.note(Some(vec![10, 20]), "");
+        assert_eq!(prompt.work(&named(&[(10, "pwsh.exe"), (20, "node.exe")])), Some(1));
     }
 
     /// The count the job gives is what tells an idle shell from a busy one: a shell waiting for
@@ -849,8 +1039,11 @@ mod tests {
         let job = job::Job::around(child.as_raw_handle() as _).expect("a job around the shell");
         let wait_for = |wanted: &dyn Fn(u32) -> bool| (0..100).any(|_| { std::thread::sleep(Duration::from_millis(50)); job.active_processes().is_some_and(wanted) });
         assert!(wait_for(&|count| count == 1), "an idle shell is one process");
+        assert_eq!(job.process_ids(), Some(vec![child.id()]));
         child.stdin.as_mut().unwrap().write_all(b"ping -n 4 127.0.0.1\r\n").unwrap();
         assert!(wait_for(&|count| count >= 2), "a command it runs is counted");
+        let names = job::names();
+        assert!(job.process_ids().unwrap().iter().any(|pid| names.get(pid).is_some_and(|name| name.eq_ignore_ascii_case("PING.EXE"))));
         job.kill();
         let _ = child.wait();
     }
