@@ -215,7 +215,9 @@ export function nodeVersion(): string | undefined {
   let version: string | undefined;
   if (path) {
     try {
-      version = spawnSync(path, ["--version"], { encoding: "utf8", timeout: 5000, windowsHide: true }).stdout?.trim() || undefined;
+      // No timeout option: Bun ends a synchronous child with a timeout at once when another synchronous
+      // child ran longer than that earlier, which made this answer "no node" at random.
+      version = spawnSync(path, ["--version"], { encoding: "utf8", windowsHide: true }).stdout?.trim() || undefined;
     } catch {
       version = undefined;
     }

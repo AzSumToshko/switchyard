@@ -266,6 +266,21 @@ export function logSafe(text: string, max = MAX_FAULT_CHARS): string {
   return hidden.length > max ? `${hidden.slice(0, max)}... (${hidden.length - max} more characters left out)` : hidden;
 }
 
+/** A copy of `value` with secrets hidden: values under names that hold one, and passwords in addresses. */
+export function withoutSecrets<T>(value: T): T {
+  const SECRET_NAME = /(token|secret|password|passwd|api[_-]?key|apikey|private[_-]?key|credential|auth)/i;
+  const walk = (item: unknown, name = ""): unknown => {
+    if (typeof item === "string") {
+      if (item && SECRET_NAME.test(name)) return "[hidden]";
+      return item.replace(/^([a-z][a-z0-9+.-]*:\/\/)[^\s/@]+@/i, "$1[hidden]@");
+    }
+    if (Array.isArray(item)) return item.map((one) => walk(one, name));
+    if (item && typeof item === "object") return Object.fromEntries(Object.entries(item).map(([key, one]) => [key, walk(one, key)]));
+    return item;
+  };
+  return walk(value) as T;
+}
+
 /** Runs the hub and serves it on localhost. Runs until shut down. */
 export function runDaemon(): void {
   void acquireLock().then((mine) => {
@@ -1278,7 +1293,9 @@ function serve(): void {
           if (path === "/state") return json({ agents: hub.agents(), tasks: tasksView(), usage: usage.all(), notice: configProblem ?? (corruptFiles.length ? `A data file was damaged and has been set aside (${corruptFiles.at(-1)}). Switchyard started with that part empty.` : null), draft: hub.draft, budget: hub.getConfig().budget.enabled, setup: !setupDone(), live: liveView(live.peek()), alerts: alerts.recent(), collisions: watch.collisions, watches: [...watch.watched], plans: plans.list().filter((p) => p.state !== "discarded").slice(-12), coord: coord.overview(), notify: desktopRules(hub.getConfig()), defaults: hub.getConfig().tasks });
           if (path === "/usage") return json(usage.all());
           if (path === "/usage/refresh" && post) return json(await usage.refresh());
-          if (path === "/config" && !post) return json(hub.getConfig());
+          // Anyone but the app gets the settings without what unlocks something: tokens, keys,
+          // passwords, and the sign-in part of an address.
+          if (path === "/config" && !post) return json((await fromApp()) ? hub.getConfig() : withoutSecrets(hub.getConfig()));
           if (path === "/config" && post) {
             // Custom models are changed on their own (/custom-models/...), at once. A settings form
             // loaded before such a change would otherwise put back what it saw then.
