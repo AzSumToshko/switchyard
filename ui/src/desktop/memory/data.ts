@@ -240,8 +240,12 @@ const shown = (note: MemoryNote, more: Partial<MemoryState> = {}): void => {
 };
 
 export async function changeNote(id: string, fields: { pinned?: boolean; outdated?: boolean }, message: string): Promise<void> {
-  const note = await attempt(() => bridge.post<MemoryNote>("/memory/save", { id, ...fields }), message);
+  // The version shown: a note an agent changed meanwhile is not pinned or marked unseen; it is shown as it is now.
+  const open = memory.get().note;
+  const base = open?.id === id ? open.updated : undefined;
+  const note = await attempt(() => bridge.post<MemoryNote>("/memory/save", { id, ...fields, ...(base !== undefined ? { base } : {}) }), message);
   if (note) shown(note);
+  else void readNote(id);
 }
 
 export async function revertNote(id: string, version: string): Promise<void> {

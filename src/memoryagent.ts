@@ -5,7 +5,7 @@
 // project's: projects may belong to different clients. Which project that is comes from the task or
 // the folder the agent works in, not from anything it says.
 import { isAbsolute, relative } from "node:path";
-import { MemoryError, NOTE_TYPES, firstSentence, linksIn, samePath, slug, type MemoryStore, type Note, type NoteType } from "./memory";
+import { MemoryError, NOTE_TYPES, firstSentence, linksIn, markedByUser, pinnedByUser, samePath, slug, type MemoryStore, type Note, type NoteType } from "./memory";
 import { prompt } from "./prompts";
 import { projectRoot, workingTop } from "./roots";
 import type { MemoryConfig } from "./config";
@@ -45,7 +45,7 @@ const REPORTED = 220;
  * since. A header that says "by you" or "pinned" is not enough; an agent with a shell can write one.
  */
 export const byUser = (note: Note): boolean => note.signed && note.by === "you";
-export const pinnedByUser = (note: Note): boolean => note.pinned && byUser(note);
+export { pinnedByUser };
 
 /** Who a note is from, as agents are told: every note says it, so what an agent wrote is never taken for the user's word. */
 export function authorOf(note: Note): string {
@@ -407,6 +407,7 @@ export class MemoryAgent {
     const instead = `If it is wrong, tell them in your report, and save what you found as a note of its own that links to [[${note.id}]].`;
     if (pinnedByUser(note)) throw new MemoryError(`The user pinned "${note.title}", so only they change it. ${instead}`);
     if (byUser(note)) throw new MemoryError(`The user wrote "${note.title}", so only they change it. ${instead}`);
+    if (markedByUser(note)) throw new MemoryError(`The user marked "${note.title}" as ${note.outdated ? "outdated" : "true"}, so only they change it. ${instead}`);
     return note;
   }
 
