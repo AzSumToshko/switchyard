@@ -5,6 +5,7 @@ import { IconButton } from "../../components/basics";
 import { openDialog } from "../../components/overlay";
 import { bridge } from "../../lib/bridge";
 import { formatAgo } from "../../lib/format";
+import { pressKey } from "../../lib/keys";
 import type { AnyTask, TaskImage } from "../../lib/types";
 
 /** Pictures already read from the daemon, so a tab shown again does not read them again. */
@@ -24,7 +25,7 @@ function Shot({ cacheKey, path, label, alt, failed, zoom }: { cacheKey: string; 
     <div className="shot-box">
       <div className="muted">{label}</div>
       {broken ? <div className="note">{failed}</div>
-        : zoom != null ? <img alt={alt} className="shot" title="Click to open full size" src={src} onClick={() => { if (src) openPicture(src, zoom); }} />
+        : zoom != null ? <img alt={alt} className="shot" role="button" tabIndex={0} title="Click to open full size" src={src} onClick={() => { if (src) openPicture(src, zoom); }} onKeyDown={pressKey(() => { if (src) openPicture(src, zoom); })} />
         : <img alt={alt} className="shot" src={src} />}
     </div>
   );

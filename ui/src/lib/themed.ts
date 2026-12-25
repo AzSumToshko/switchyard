@@ -3,13 +3,9 @@
 // out from a Zed theme (desktop/code/theme.ts) and remembers them here, so the tray popup, the
 // gauge and the terminal start with the same look without carrying the themes themselves.
 import { saved } from "./storage";
+import { coloursFor, type ThemeColours } from "./theme-colours";
 
-export interface ThemeColours {
-  name: string;
-  appearance: "light" | "dark";
-  /** "--z-editor-background" and the like, each a colour written as "#rrggbbaa". */
-  vars: Record<string, string>;
-}
+export { coloursFor, type RememberedColours, type ThemeColours } from "./theme-colours";
 
 const KEY = "theme.colours";
 // What is remembered is read back from storage, so it is checked like anything else that is read.
@@ -24,24 +20,27 @@ export function putColours(theme: ThemeColours): void {
   root.dataset.appearance = theme.appearance === "light" ? "light" : "dark";
 }
 
-export function rememberColours(theme: ThemeColours): void {
-  saved.set(KEY, theme);
+export function rememberColours(theme: ThemeColours, system?: { light: ThemeColours; dark: ThemeColours }): void {
+  saved.set(KEY, system ? { ...theme, system } : theme);
 }
+
+const systemDark = (): boolean => typeof matchMedia === "function" && matchMedia("(prefers-color-scheme: dark)").matches;
 
 /** Puts the remembered theme on the page, when there is one. Called before a window draws anything. */
 export function restoreColours(): void {
-  const theme = saved.get<ThemeColours | null>(KEY, null);
-  if (theme && typeof theme === "object" && theme.vars && typeof theme.vars === "object") putColours(theme);
+  const theme = coloursFor(saved.get<unknown>(KEY, null), systemDark());
+  if (theme) putColours(theme);
 }
 
-/** Takes on a theme chosen in another window as soon as it is chosen there. */
+/** Takes on a theme chosen in another window as soon as it is chosen there, and a change of Windows between light and dark while the look follows it. */
 export function followColours(): void {
   window.addEventListener("storage", (event) => { if (event.key === KEY) restoreColours(); });
+  if (typeof matchMedia === "function") matchMedia("(prefers-color-scheme: dark)").addEventListener("change", restoreColours);
 }
 
 /** Whether the page is dark now: by its theme, or by the system while no theme has been put on it. */
 export function isDark(): boolean {
   const appearance = document.documentElement.dataset.appearance;
   if (appearance) return appearance !== "light";
-  return typeof matchMedia === "function" && matchMedia("(prefers-color-scheme: dark)").matches;
+  return systemDark();
 }

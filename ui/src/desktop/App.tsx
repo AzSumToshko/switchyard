@@ -8,9 +8,8 @@ import { bridge } from "../lib/bridge";
 import { formatClock } from "../lib/format";
 import type { Config, DaemonState } from "../lib/types";
 import { useShown } from "../lib/voice-show";
-import { applyEditorSettings } from "./code/buffers";
+import { applyEditorSettings } from "./code/later";
 import { useCode } from "./code/state";
-import { applyTheme, pickTheme } from "./code/theme";
 import { MapPage } from "./map/MapPage";
 import { navigate, setView } from "./navigate";
 import { CleanupPage } from "./pages/CleanupPage";
@@ -20,7 +19,6 @@ import { HistoryPage } from "./pages/HistoryPage";
 import { SchedulesPage } from "./pages/SchedulesPage";
 import { TodayPage } from "./pages/TodayPage";
 import { VersionsPage } from "./pages/VersionsPage";
-import { SettingsPage } from "./settings/SettingsPage";
 import { openSetup } from "./settings/setup";
 import { watchAsks } from "./settings/tools";
 import { Sidebar } from "./Sidebar";
@@ -67,6 +65,8 @@ function Banner() {
 const CodePage = lazy(() => import("./code/CodePage").then((module) => ({ default: module.CodePage })));
 const MemoryPage = lazy(() => import("./memory/MemoryPage").then((module) => ({ default: module.MemoryPage })));
 const DockerPage = lazy(() => import("./docker/DockerPage").then((module) => ({ default: module.DockerPage })));
+// Settings carries the editor's own settings (its themes, its commands and their keys), so it is fetched with its page too.
+const SettingsPage = lazy(() => import("./settings/SettingsPage").then((module) => ({ default: module.SettingsPage })));
 
 /** Shown for the moment a page that is fetched on first use takes to arrive. */
 const pageLoading = <ListState full kind="loading" title="Opening…" />;
@@ -118,15 +118,17 @@ export function App() {
   }, [inspecting]);
 
   // The theme colours the whole window, and is put on again when the system goes between light
-  // and dark while no theme was chosen.
+  // and dark while no theme was chosen. The themes are fetched after the window has drawn: until
+  // then it wears the colours remembered from the last run (main.tsx).
   const theme = useCode((s) => s.settings.theme);
   useEffect(() => {
-    const put = () => { applyTheme(pickTheme(theme), true); applyEditorSettings(); };
+    let live = true;
+    const put = () => void import("./code/theme").then(({ applyTheme, pickTheme }) => { if (live) { applyTheme(pickTheme(theme), true); applyEditorSettings(); } });
     put();
-    if (theme) return;
+    if (theme) return () => { live = false; };
     const media = matchMedia("(prefers-color-scheme: dark)");
     media.addEventListener("change", put);
-    return () => media.removeEventListener("change", put);
+    return () => { live = false; media.removeEventListener("change", put); };
   }, [theme]);
 
   // The editor is drawn the first time it is asked for, and then stays: open files keep their place.

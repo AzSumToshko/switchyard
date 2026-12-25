@@ -104,7 +104,7 @@ if($b -and $b.MaxCapacity -and $a.size -gt [int64]$b.MaxCapacity*1MB){ return @{
 @{code=[SyBin]::Trash($a.path)}`;
 
 /** The size of a file or folder, counting at most `max` entries. */
-function sizeOf(path: string, max = 200_000): { size: number; files: number; whole: boolean } {
+export function sizeOf(path: string, max = 200_000): { size: number; files: number; whole: boolean } {
   let size = 0;
   let files = 0;
   const queue = [path];
@@ -122,6 +122,18 @@ function sizeOf(path: string, max = 200_000): { size: number; files: number; who
     }
   }
   return { size, files, whole: true };
+}
+
+/**
+ * What moving one thing to the Recycle Bin came to: `code` 0 when Windows moved it, another code
+ * when it did not, or `no` when it was not tried because Windows would have deleted it for good
+ * ("drive": the drive has no bin; "off": the user switched the bin off there; "size": it is more
+ * than the bin holds, `max`). The editor's Explorer deletes through this too (src/ide/files.ts).
+ */
+export interface BinAnswer { code?: number; no?: "drive" | "off" | "size"; max?: number }
+
+export function toRecycleBin(shell: Shell, path: string, size: number): Promise<BinAnswer> {
+  return shell.run<BinAnswer>(TRASH, { path, size }, 180_000);
 }
 
 export async function trash(shell: Shell, caller: Caller, args: { paths: string | string[] }): Promise<ToolResult> {
@@ -146,7 +158,7 @@ export async function trash(shell: Shell, caller: Caller, args: { paths: string 
   const failed: string[] = [];
   for (const path of paths) {
     const { size, files, whole } = sizeOf(path);
-    const answer = await shell.run<{ code?: number; no?: string; max?: number }>(TRASH, { path, size }, 180_000);
+    const answer = await toRecycleBin(shell, path, size);
     if (answer.no) {
       failed.push(`${path}: ${answer.no === "size" ? `${bytes(size)} is more than the Recycle Bin holds (${bytes(answer.max)}), so Windows would delete it for good` : answer.no === "off" ? "the user switched the Recycle Bin off for this drive, so it would be deleted for good" : "this drive has no Recycle Bin"}. It was left alone; ask the user.`);
       continue;

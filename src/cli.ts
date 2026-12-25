@@ -304,8 +304,16 @@ switch (command) {
         const targets = toolsetup.status(server);
         if (json) console.log(JSON.stringify(targets, null, 2));
         else show(targets);
-      } else if (sub === "install" || sub === "remove") {
-        const result = sub === "install" ? toolsetup.install(server, words.slice(1)) : toolsetup.remove(words.slice(1), undefined, server);
+      } else if (sub === "install" || sub === "remove" || sub === "restore") {
+        // "restore" registers it again where `tools status --json` (saved to a file) found it, for the installer (src/reinstate.ts).
+        let targets: string[] = words.slice(1);
+        if (sub === "restore") {
+          const { readSnapshot, toolsToRestore } = await import("./reinstate");
+          if (!words[1]) usage("switchyard tools restore <file written by tools status --json>");
+          targets = toolsToRestore(readSnapshot(words[1]!));
+          if (!targets.length) break;
+        }
+        const result = sub === "remove" ? toolsetup.remove(targets, undefined, server) : toolsetup.install(server, targets);
         if (json) console.log(JSON.stringify(result, null, 2));
         else for (const line of result.changes) console.log(line);
       } else if (sub === "playwright") {
@@ -625,7 +633,20 @@ switch (command) {
     const chosen = flag("tool") ?? "all";
     if (chosen !== "all" && !setup.HOOK_TOOLS.includes(chosen as never)) usage("switchyard coord status|install|remove [--tool claude|codex|cursor]");
     const tools = chosen === "all" ? setup.HOOK_TOOLS : [chosen as (typeof setup.HOOK_TOOLS)[number]];
-    if (!["status", "install", "remove"].includes(action)) usage("switchyard coord status|install|remove [--tool claude|codex|cursor] [--dry-run]");
+    if (!["status", "install", "remove", "restore"].includes(action)) usage("switchyard coord status|install|remove [--tool claude|codex|cursor] [--dry-run]");
+    if (action === "restore") {
+      // Puts back the hooks `coord status --json` (saved to a file) found, for the installer (src/reinstate.ts).
+      const { hooksToRestore, readSnapshot } = await import("./reinstate");
+      if (!words[1]) usage("switchyard coord restore <file written by coord status --json>");
+      for (const tool of hooksToRestore(readSnapshot(words[1]!))) {
+        try {
+          setup.installHooks(tool);
+        } catch (err) {
+          console.error(`${tool}: ${(err as Error).message}`);
+        }
+      }
+      break;
+    }
     const line = (state: { tool: string; file: string; state: string; found: number; expected: number; note?: string }) =>
       `${state.tool.padEnd(7)} ${state.state.padEnd(10)} ${state.file}${state.state === "outdated" ? ` (${state.found} of ${state.expected} entries, or another copy of Switchyard)` : ""}${state.note ? `\n        ${state.note}` : ""}`;
     if (action === "status" || flags.has("dry-run")) {

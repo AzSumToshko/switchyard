@@ -1,6 +1,6 @@
 {
   "identifier": "popup",
-  "description": "The tray popup: state broadcasts, the daemon's API, opening the main window and hiding itself",
+  "description": "The tray popup: hearing the state broadcasts and being shown, the daemon's API, opening the main window and hiding itself",
   "windows": ["popup"],
-  "permissions": ["core:default", "notification:default", "allow-api", "allow-open-main", "allow-hide-popup"]
+  "permissions": ["core:event:allow-listen", "core:event:allow-unlisten", "allow-api", "allow-open-main", "allow-hide-popup"]
 }

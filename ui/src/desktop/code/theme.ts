@@ -39,10 +39,17 @@ export function classesFor(capture: string): string {
 
 export const themeByName = (name: string): Theme | undefined => THEMES.find((theme) => theme.name === name);
 
+// The theme pickTheme last chose because none was chosen (or the chosen one is gone). Remembering
+// that theme also remembers both One themes, so the other windows follow the system on their own.
+let systemPick: Theme | null = null;
+
 /** The theme to start with: the chosen one, or the One theme that fits how the system is set. */
 export function pickTheme(name: string | null): Theme {
   const dark = typeof matchMedia === "function" && matchMedia("(prefers-color-scheme: dark)").matches;
-  return (name ? themeByName(name) : undefined) ?? themeByName(dark ? DEFAULT_DARK : DEFAULT_LIGHT) ?? THEMES[0]!;
+  const chosen = name ? themeByName(name) : undefined;
+  const theme = chosen ?? themeByName(dark ? DEFAULT_DARK : DEFAULT_LIGHT) ?? THEMES[0]!;
+  systemPick = chosen ? null : theme;
+  return theme;
 }
 
 // A colour in a theme file is "#rrggbbaa". Anything else is not passed on to the page.
@@ -107,7 +114,10 @@ export function applyTheme(theme: Theme, remember = false): void {
   const colours = coloursOf(theme);
   shown = theme;
   putColours(colours);
-  if (remember) rememberColours(colours);
+  if (remember) {
+    const light = themeByName(DEFAULT_LIGHT), dark = themeByName(DEFAULT_DARK);
+    rememberColours(colours, theme === systemPick && light && dark ? { light: coloursOf(light), dark: coloursOf(dark) } : undefined);
+  }
 
   const page = colours.vars["--z-editor-background"], text = colours.vars["--z-editor-foreground"] ?? colours.vars["--z-text"];
   const rules: string[] = [];

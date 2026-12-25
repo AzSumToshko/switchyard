@@ -1,6 +1,6 @@
 {
   "identifier": "jarvis",
-  "description": "Jarvis on the screen: the daemon's API (its state, mute, hold to talk, yes and no), dragging itself, saying which places on it take clicks, and opening the main window on what a command asked to see",
+  "description": "Jarvis on the screen: the daemon's API (its state, mute, hold to talk, yes and no), hearing the events sent to it, dragging itself, saying which places on it take clicks, and opening the main window on what a command asked to see",
   "windows": ["jarvis"],
-  "permissions": ["core:default", "core:window:allow-start-dragging", "allow-api", "allow-open-main", "allow-jarvis-window-get", "allow-jarvis-window-areas"]
+  "permissions": ["core:event:allow-listen", "core:event:allow-unlisten", "core:window:allow-start-dragging", "allow-api", "allow-open-main", "allow-jarvis-window-get", "allow-jarvis-window-areas"]
 }

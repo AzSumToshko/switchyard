@@ -55,7 +55,7 @@ export function UpdateSection() {
     <Section id="updates" title="Updates" keys={["auto_update", "updates.auto", "updates.check_hours"]} text="Switchyard looks for a newer version when it starts and every few hours, and asks before installing it."
       more={["Downloads are verified against the project's key before they run.", "The Android app updates itself from this computer, so it follows along."]}>
       <div className="table-box">
-        <div className="set-row"><div className="text"><h2>Install updates automatically</h2><p>A newer version is installed without asking when no task is running and this window is closed. Turned off, Switchyard asks first, and you can also install it here.</p></div>
+        <div className="set-row"><div className="text"><h2>Install updates automatically</h2><p>A newer version is installed without asking once this window is closed, no task is running and nothing runs in a terminal. Turned off, Switchyard asks first, and you can also install it here.</p></div>
           <Toggle checked={draft.config.auto_update === true} onChange={(value) => edit((d) => { d.config.auto_update = value; })} label="Install updates automatically" /></div>
         <SettingRow k="updates.auto" title="Keep the agents' tools current" />
         <SettingRow k="updates.check_hours" />

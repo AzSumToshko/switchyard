@@ -6,7 +6,7 @@ import { useEffect, useState } from "react";
 import { IconButton, Toggle } from "../../components/basics";
 import { Icon } from "../../components/icons";
 import { sameValue } from "../../lib/settings";
-import { applyEditorSettings } from "../code/buffers";
+import { applyEditorSettings } from "../code/later";
 import { codeFont, DEFAULT_SETTINGS, updateSettings, useCode, type CodeSettings } from "../code/state";
 import { NumberField, Segmented } from "./controls";
 import { Row, Section } from "./fields";

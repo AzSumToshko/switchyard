@@ -10,10 +10,11 @@ import { canonical } from "../gitops";
 import { cleanMessage, commitPrompt, type WrittenMessage } from "./commitmessage";
 import { Files } from "./files";
 import { Finder } from "./finder";
-import { Git } from "./git";
+import { Git, type GitTimeouts } from "./git";
 import { GitRunner } from "./gitrun";
 import { ExtensionLanguages } from "./languages";
 import { LanguageServers } from "./lsp";
+import { windowsRecycleBin, type Recycle } from "./recycle";
 import { Search } from "./search";
 import { Trust, type FolderTrust } from "./trust";
 import { Unsaved } from "./unsaved";
@@ -65,17 +66,29 @@ export class IdeService {
   private readonly ask: AskAgent | undefined;
   /** The commit messages being written, by folder, so that one can be stopped and a second asking replaces the first. */
   private writing = new Map<string, AbortController>();
+  /** Ends the PowerShell process the Recycle Bin is reached through, when it was started here. */
+  private stopRecycle: () => void = () => {};
 
-  /** `projects` are the folders known from Settings: offered when a folder is to be opened, and trusted (src/ide/trust.ts). `ask` writes commit messages; without it that is refused. */
-  constructor(private readonly projects: () => { path: string; name: string }[] = () => [], options: { statePath?: string; extensionsDir?: string; ripgrep?: boolean; ask?: AskAgent; userFilesDir?: string; unsavedDir?: string; gitNetworkTimeoutMs?: number } = {}) {
+  /**
+   * `projects` are the folders known from Settings: offered when a folder is to be opened, and
+   * trusted (src/ide/trust.ts). `ask` writes commit messages; without it that is refused.
+   * `recycle` takes deleted files; without it they go to Windows' Recycle Bin (tests give their own).
+   */
+  constructor(private readonly projects: () => { path: string; name: string }[] = () => [], options: { statePath?: string; extensionsDir?: string; ripgrep?: boolean; ask?: AskAgent; userFilesDir?: string; unsavedDir?: string; gitNetworkTimeoutMs?: number; gitTimeouts?: Partial<GitTimeouts>; recycle?: Recycle } = {}) {
     this.ask = options.ask;
     this.workspace = new Workspace(options.statePath);
     this.trust = new Trust(this.workspace, projects);
     this.gitRunner = new GitRunner(this.workspace, this.trust);
-    this.files = new Files(this.workspace, this.gitRunner);
+    let recycle = options.recycle;
+    if (!recycle) {
+      const bin = windowsRecycleBin();
+      recycle = bin.recycle;
+      this.stopRecycle = bin.stop;
+    }
+    this.files = new Files(this.workspace, this.gitRunner, recycle);
     this.finder = new Finder(this.gitRunner);
     this.search = new Search(this.workspace, this.finder, options.ripgrep !== false);
-    this.git = new Git(this.workspace, this.gitRunner, options.gitNetworkTimeoutMs);
+    this.git = new Git(this.workspace, this.gitRunner, { ...(options.gitNetworkTimeoutMs ? { network: options.gitNetworkTimeoutMs } : {}), ...options.gitTimeouts });
     this.servers = new LanguageServers(this.workspace, this.trust);
     this.languages = new ExtensionLanguages(options.extensionsDir);
     this.userFiles = new UserFiles(options.userFilesDir);
@@ -304,5 +317,6 @@ export class IdeService {
     for (const stop of this.writing.values()) stop.abort();
     this.watcher.stop();
     this.servers.stop();
+    this.stopRecycle();
   }
 }

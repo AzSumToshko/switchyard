@@ -7,7 +7,8 @@ import type { DaemonState } from "./types";
 
 interface Tauri {
   core: { invoke<T = unknown>(command: string, args?: Record<string, unknown>): Promise<T> };
-  event: { listen<T = unknown>(event: string, handler: (event: { payload: T }) => void): Promise<() => void> };
+  event: { listen<T = unknown>(event: string, handler: (event: { payload: T }) => void, options?: { target: { kind: "AnyLabel"; label: string } }): Promise<() => void> };
+  webviewWindow?: { getCurrentWebviewWindow(): { label: string } };
   dialog?: { open(options: { directory?: boolean; multiple?: boolean; defaultPath?: string; filters?: { name: string; extensions: string[] }[] }): Promise<string | string[] | null> };
   window?: { getCurrentWindow(): AppWindow };
 }
@@ -26,6 +27,26 @@ const TAURI = (globalThis as { __TAURI__?: Tauri }).__TAURI__;
 
 /** True inside the desktop app, false in a browser. */
 export const inApp = Boolean(TAURI);
+
+/** This window's label ("main", "popup", "terminal"...), as the app addresses it. */
+function ownLabel(): string | undefined {
+  return TAURI?.webviewWindow?.getCurrentWebviewWindow().label ?? (globalThis as { __TAURI_INTERNALS__?: { metadata?: { currentWebview?: { label?: string } } } }).__TAURI_INTERNALS__?.metadata?.currentWebview?.label;
+}
+
+/**
+ * Hears an event the app sends to this window. Resolves, with what stops listening, once the app
+ * has taken the listener in. A listener without a target hears what the app sends to every window
+ * (Tauri's default), so the output of a shell docked in the main window would also reach the
+ * terminal window, and an agent's conversation the Code page: each window listens for its own
+ * label only. In a browser there is no app, and nothing is ever heard.
+ */
+export function listenHere<T>(event: string, handler: (payload: T) => void): Promise<() => void> {
+  if (!TAURI) return Promise.resolve(() => {});
+  const label = ownLabel();
+  // Without its label a window cannot tell its own events from another's, so it hears none.
+  if (!label) return Promise.resolve(() => {});
+  return TAURI.event.listen<T>(event, (e) => handler(e.payload), { target: { kind: "AnyLabel", label } });
+}
 
 async function api<T = any>(method: "GET" | "POST", path: string, body?: unknown): Promise<T> {
   if (TAURI) return TAURI.core.invoke<T>("api", { method, path, body: body ?? null });
@@ -51,7 +72,7 @@ export const bridge = {
     const offline = (err: unknown) => { if (!stopped) onOffline?.(String((err as Error)?.message ?? err)); };
     const deliver = (state: DaemonState) => { if (!stopped) { setMarks(state.notify); onState(state); } };
     if (TAURI) {
-      const unlisten = [TAURI.event.listen<DaemonState>("state", (event) => deliver(event.payload)), TAURI.event.listen<string>("offline", (event) => offline(event.payload))];
+      const unlisten = [listenHere<DaemonState>("state", deliver), listenHere<string>("offline", offline)];
       bridge.get<DaemonState>("/state").then(deliver).catch(offline);
       return () => { stopped = true; for (const pending of unlisten) void pending.then((stop) => stop()); };
     }
@@ -64,10 +85,9 @@ export const bridge = {
   /** Runs one of the app's own commands (app/src/main.rs). In a browser there is no app: the answer is null. */
   invoke: <T = any>(command: string, args?: Record<string, unknown>): Promise<T | null> => (TAURI ? TAURI.core.invoke<T>(command, args) : Promise.resolve(null)),
 
-  /** Hears one of the app's events. Returns what stops listening. */
+  /** Hears one of the app's events sent to this window (see listenHere). Returns what stops listening. */
   listen<T = any>(event: string, handler: (payload: T) => void): () => void {
-    if (!TAURI) return () => {};
-    const pending = TAURI.event.listen<T>(event, (e) => handler(e.payload));
+    const pending = listenHere<T>(event, handler);
     return () => void pending.then((stop) => stop());
   },
 

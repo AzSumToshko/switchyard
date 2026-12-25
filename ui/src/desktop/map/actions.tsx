@@ -4,7 +4,7 @@ import { attempt, confirmAction, copyText, toast, type MenuItem } from "../../co
 import { bridge } from "../../lib/bridge";
 import { agentName, isActive, resumeCommand } from "../../lib/format";
 import type { LiveAgent, Wait } from "../../lib/types";
-import { openFolderInEditor, openTaskInEditor } from "../code/reveal";
+import { openFolderInEditor, openTaskInEditor } from "../code/later";
 import { navigate, setView } from "../navigate";
 import { app } from "../state";
 import { openNewTask } from "../tasks/NewTask";

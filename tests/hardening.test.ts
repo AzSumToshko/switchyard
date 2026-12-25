@@ -445,11 +445,24 @@ describe("uninstalling", () => {
     const hooks = readFileSync(join(import.meta.dir, "..", "app", "tools", "hooks.nsh"), "utf8");
     const before = hooks.slice(hooks.indexOf("!macro NSIS_HOOK_PREUNINSTALL"), hooks.indexOf("!macroend", hooks.indexOf("!macro NSIS_HOOK_PREUNINSTALL")));
     const after = hooks.slice(hooks.indexOf("!macro NSIS_HOOK_POSTUNINSTALL"));
-    // The hooks and the tools server go, through the program itself, while its file is still there; not on an update.
+    // The hooks and the tools server go, through the program itself, while its file is still there;
+    // not on an update or a reinstall (a new setup runs the uninstaller in place, from the installation folder).
     expect(before).toContain('"$INSTDIR\\switchyardd.exe" coord remove');
     expect(before).toContain('"$INSTDIR\\switchyardd.exe" tools remove');
-    expect(before).toContain("${If} $UpdateMode <> 1");
+    expect(before).toContain("!insertmacro SWITCHYARD_REINSTALLING");
+    expect(before.indexOf("${Else}")).toBeLessThan(before.indexOf("coord remove"));
+    const reinstalling = hooks.slice(hooks.indexOf("!macro SWITCHYARD_REINSTALLING"), hooks.indexOf("!macroend", hooks.indexOf("!macro SWITCHYARD_REINSTALLING")));
+    expect(reinstalling).toContain("${If} $UpdateMode = 1");
+    expect(reinstalling).toContain("${OrIf} $EXEDIR == $INSTDIR");
+    expect(after).toContain("!insertmacro SWITCHYARD_REINSTALLING");
     expect(after).toContain('DeleteRegKey HKCU "Software\\Classes\\AppUserModelId\\dev.switchyard.app"');
+    // What an older uninstaller took out on a manual upgrade is put back from what the installed copy said it had.
+    const postinstall = hooks.slice(hooks.indexOf("!macro NSIS_HOOK_POSTINSTALL"), hooks.indexOf("!macroend", hooks.indexOf("!macro NSIS_HOOK_POSTINSTALL")));
+    expect(hooks).toContain('coord status --json > "$PLUGINSDIR\\coord-before.json"');
+    expect(postinstall).toContain('coord restore "$PLUGINSDIR\\coord-before.json"');
+    expect(postinstall).toContain('tools restore "$PLUGINSDIR\\tools-before.json"');
+    // The installer's script keeps Windows line endings, as NSIS files are kept.
+    expect(hooks.split("\n").every((line, index, all) => index === all.length - 1 || line.endsWith("\r"))).toBe(true);
     // The name it is removed under is the one the app writes.
     expect(JSON.parse(readFileSync(join(import.meta.dir, "..", "app", "tauri.conf.json"), "utf8")).identifier).toBe("dev.switchyard.app");
     expect(hooks).not.toMatch(/RMDir[^\n]*switchyard/i);

@@ -1,9 +1,9 @@
 {
   "identifier": "terminal",
-  "description": "The terminal window: its tabs and their output. It cannot reach the daemon's API.",
+  "description": "The terminal window: its tabs and their output, heard as events sent to it. It cannot reach the daemon's API.",
   "windows": ["terminal"],
   "permissions": [
-    "core:default",
+    "core:event:allow-listen", "core:event:allow-unlisten",
     "allow-terminal-shell", "allow-terminal-write", "allow-terminal-resize", "allow-terminal-close", "allow-terminal-list",
     "allow-terminal-snapshot", "allow-terminal-tools", "allow-terminal-window-close"
   ]

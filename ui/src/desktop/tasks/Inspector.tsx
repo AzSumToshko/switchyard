@@ -8,7 +8,7 @@ import { bridge } from "../../lib/bridge";
 import { activityLabel, agentName, baseName, formatAgo, formatTokens, isActive, statusMeta, taskElapsed, taskModel } from "../../lib/format";
 import { useNow } from "../../lib/store";
 import type { AnyTask } from "../../lib/types";
-import { openTaskInEditor } from "../code/reveal";
+import { openTaskInEditor } from "../code/later";
 import { app, closeInspector, openFolder, refreshDetail, selectedTask, useApp, type InspectorTab } from "../state";
 import { TerminalButton } from "../terminal-open";
 import { effortName, openReview, taskMenu } from "./actions";

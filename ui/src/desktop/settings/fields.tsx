@@ -1,6 +1,6 @@
 // The pieces the settings sections are made of: a section with its heading, a row with its
 // control, and the field that holds a list of words.
-import { useContext, useRef, useState, type ReactNode } from "react";
+import { useContext, useId, useRef, useState, type ReactNode } from "react";
 import { Icon } from "../../components/icons";
 import { SettingsContext, settingIn } from "./draft";
 
@@ -43,7 +43,7 @@ export function Row({ title, text, children }: { title: string; text: ReactNode;
 /** A list of words, each removable; Enter or a comma adds what was typed, Backspace in the empty field takes the last one away. */
 export function TagInput({ values, onChange, placeholder, label }: { values: string[]; onChange: (values: string[]) => void; placeholder: string; label: string }) {
   const [text, setText] = useState("");
-  const input = useRef<HTMLInputElement>(null);
+  const id = useId();
   const commit = () => {
     const value = text.trim().toLowerCase().replace(/,$/, "");
     setText("");
@@ -51,13 +51,15 @@ export function TagInput({ values, onChange, placeholder, label }: { values: str
     onChange([...values, value]);
   };
   return (
-    <div className="tags" onClick={(event) => { if (event.target === event.currentTarget) input.current?.focus(); }}>
+    // A click on the box around the words puts the cursor in the field, as it would in a plain field. A label does that
+    // without a click handler of its own, which a keyboard could not reach; the field is named, so the label is not its name.
+    <label className="tags" htmlFor={id}>
       {values.map((value) => (
         <span key={value} className="tag">{value}
           <button title={`Remove ${value}`} aria-label={`Remove ${value}`} onClick={() => onChange(values.filter((other) => other !== value))}><Icon name="x" size={12} /></button>
         </span>
       ))}
-      <input ref={input} spellCheck={false} aria-label={label} placeholder={values.length ? "" : placeholder} value={text} onChange={(event) => setText(event.target.value)} onBlur={commit}
+      <input id={id} spellCheck={false} aria-label={label} placeholder={values.length ? "" : placeholder} value={text} onChange={(event) => setText(event.target.value)} onBlur={commit}
         onKeyDown={(event) => {
           if (event.key === "Enter" || event.key === ",") {
             event.preventDefault();
@@ -66,7 +68,7 @@ export function TagInput({ values, onChange, placeholder, label }: { values: str
             onChange(values.slice(0, -1));
           }
         }} />
-    </div>
+    </label>
   );
 }
 

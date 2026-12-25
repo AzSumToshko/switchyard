@@ -528,12 +528,15 @@ function tellUnsaved(force = false): void {
 code.subscribe(() => tellUnsaved());
 
 /**
- * The window is being closed while something is unsaved. File changes are kept first (they come
- * back next time either way); then the person chooses to save them, close, or stay. The app
- * closes the window when this does not answer, so a page that is stuck cannot keep it open.
+ * The window is being closed while something is unsaved, or the app is about to quit or restart
+ * for an update (`leaving`, from the tray's Quit and from the updater). File changes are kept
+ * first (they come back next time either way); then the person chooses to save them, close, or
+ * stay. The app closes the window when this does not answer, so a page that is stuck cannot keep
+ * it open.
  */
-bridge.listen("main-close-asked", () => void (async () => {
+bridge.listen<"quit" | "update" | null>("main-close-asked", (leaving) => void (async () => {
   await keepAllUnsaved();
+  const verb = leaving === "quit" ? "Quit" : leaving === "update" ? "Update" : "Close";
   const files = unsavedFiles();
   const userFiles = Object.entries(code.get().marks).filter(([key, mark]) => mark.dirty && isUserFile(key)).length;
   const close = () => void bridge.invoke("main_window_close").catch(() => {});
@@ -543,22 +546,27 @@ bridge.listen("main-close-asked", () => void (async () => {
     <>
       <WhenGone run={() => { if (!answered) stay(); }} />
       <div className="dialog-body">
-        <h1 id="dialog-title">Close with unsaved changes?</h1>
+        <h1 id="dialog-title">{leaving === "update" ? "Update Switchyard with unsaved changes?" : `${verb} with unsaved changes?`}</h1>
         <p className="muted">{`${files.length ? `${files.length === 1 ? `${fileName(files[0]!)} has` : `${files.length} files have`} changes that are not saved. They are kept, and come back in their tabs when you open the Code page again.` : ""}${userFiles ? ` Changes to your ${userFiles === 1 ? "keymap or snippets" : "keymap and snippets"} are lost unless you save them.` : ""}`}</p>
       </div>
       <div className="dialog-foot">
-        <button onClick={() => { answered = true; done(); close(); }}>Close</button>
+        <button onClick={() => { answered = true; done(); close(); }}>{verb}</button>
         <span className="grow" />
         <button onClick={() => { answered = true; done(); stay(); }}>Cancel</button>
         <button className="primary" autoFocus onClick={() => { answered = true; done(); void (async () => {
           await saveAll();
           for (const name of Object.keys(code.get().marks)) if (isUserFile(name) && code.get().marks[name]?.dirty) await attempt(() => userTabs.save(name));
           if (anyUnsaved()) { toast("Some files were not saved. Look at the tabs marked as changed."); stay(); } else close();
-        })(); }}>Save all and close</button>
+        })(); }}>{`Save all and ${verb.toLowerCase()}`}</button>
       </div>
     </>
   ), "confirm");
 })());
+
+// What was typed in the last moment is kept as soon as the window is left, not after the usual
+// pause: signing out of Windows, or quitting from the tray, starts by leaving the window, and may
+// not leave the page time for more.
+window.addEventListener("blur", () => void keepAllUnsaved());
 
 export function restoreTabs(): void {
   for (const pane of code.get().panes) {
