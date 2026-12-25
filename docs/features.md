@@ -12,6 +12,9 @@ What Switchyard does, with the file to start reading in for each.
   networks, builds, disk use, events, the engine itself), so that window can stay closed. Agents get
   it as tools (`src/toolbox/docker`), and a container that fails can be handed to an agent with
   everything it needs to find out why.
+- **Blender** (`src/blender`, `src/toolbox/blender`, [blender.md](blender.md)): agents model, texture, rig,
+  animate, simulate and render in a Blender of their own, step by step, with a picture from any side
+  whenever they ask; the Computer page shows each scene and its renders.
 - **Changes**: every file edit an agent reports is kept as before/after text and shown as
   a diff per file.
 - **Reports** (`src/report.ts`, the Report tab in `ui/src/desktop/tasks/Report.tsx`): every task that ends

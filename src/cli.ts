@@ -101,7 +101,7 @@ Tools for agents (a browser of their own, dev servers, requests, questions to yo
                                     it from standard input]  [--as <session name>: a browser of its own per name]
   switchyard stop-all               Stop every agent on this computer: tasks are paused, tools refused
   switchyard go-on                  Let them go on (the app's alone, so an agent cannot release itself; works only when run from source)
-  switchyard tools mcp              Run the tools server (started by agents, not by hand)  [--only browser|toolbox|docker|…]
+  switchyard tools mcp              Run the tools server (started by agents, not by hand)  [--only browser|toolbox|docker|blender|…]
 
 Memory (notes agents and you keep for the agents after them; the Memory page shows them all)
   switchyard memory list            The notes for the project in this folder  [--type <type>] [--tag <tag>]

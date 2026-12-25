@@ -1,6 +1,7 @@
 // Made-up answers for the Computer page (ui/src/desktop/computer), so DEMO=1 shows every part of it
 // filled in: cursors on two screens, a desktop of an agent's own, the action log, terminals,
 // browsers, a tab that waits for the user, triggers and the machine profile. Nothing real is read or done.
+import { crc32, deflateSync } from "node:zlib";
 import type { Config } from "../src/config";
 
 const HOME = "C:\\Users\\you";
@@ -12,6 +13,35 @@ const started = Date.now();
 /** A drawing in place of a photographed page, as the picture's own address. */
 const drawing = (width: number, height: number, inside: string) =>
   `data:image/svg+xml;base64,${Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" font-family="Segoe UI, sans-serif">${inside}</svg>`).toString("base64")}`;
+
+/** Sky, sea and a lighthouse, written as a PNG by hand: the page takes no other kind of picture here. */
+function scenePng(): string {
+  const width = 960, height = 420;
+  const rows = Buffer.alloc((width * 3 + 1) * height);
+  const mix = (a: number[], b: number[], t: number) => a.map((part, i) => Math.round(part + (b[i]! - part) * t));
+  for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
+    let tint = mix([72, 98, 138], [232, 190, 150], Math.min(1, y / 260));
+    if (y > 270) tint = mix([58, 92, 110], [30, 52, 70], (y - 270) / 150);
+    if (Math.hypot((x - 480) / 230, (y - 330) / 62) < 1) tint = mix([104, 94, 84], [58, 52, 48], (x - 300) / 380);
+    const wide = 30 + (y - 90) * 0.085;
+    if (y > 90 && y < 300 && Math.abs(x - 480) < wide) tint = mix(Math.floor((y - 90) / 42) % 2 ? [196, 60, 48] : [240, 234, 222], [60, 40, 50], Math.max(0, (x - 470) / wide) * 0.6);
+    if (y > 52 && y <= 90 && Math.abs(x - 480) < 22) tint = [255, 226, 150];
+    if (y > 34 && y <= 52 && Math.abs(x - 480) < (y - 30) * 1.3) tint = [70, 40, 40];
+    rows.set(tint, y * (width * 3 + 1) + 1 + x * 3);
+  }
+  const part = (kind: string, data: Buffer) => {
+    const body = Buffer.concat([Buffer.from(kind), data]), out = Buffer.alloc(body.length + 8);
+    out.writeUInt32BE(data.length, 0);
+    body.copy(out, 4);
+    out.writeUInt32BE(crc32(body), body.length + 4);
+    return out;
+  };
+  const head = Buffer.alloc(13);
+  head.writeUInt32BE(width, 0);
+  head.writeUInt32BE(height, 4);
+  head.set([8, 2, 0, 0, 0], 8);
+  return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), part("IHDR", head), part("IDAT", deflateSync(rows)), part("IEND", Buffer.alloc(0))]).toString("base64");
+}
 
 const page = () => drawing(900, 560, `<rect width="900" height="560" fill="#fff"/><rect width="900" height="52" fill="#1d3b2f"/><text x="28" y="33" fill="#fff" font-size="18" font-weight="600">Storefront</text>
   <text x="28" y="104" font-size="24" font-weight="600" fill="#1b1b1b">Checkout</text><g fill="#f4f4f2" stroke="#dcdcd8"><rect x="28" y="128" width="520" height="44" rx="6"/><rect x="28" y="188" width="520" height="44" rx="6"/><rect x="28" y="248" width="252" height="44" rx="6"/><rect x="296" y="248" width="252" height="44" rx="6"/></g>
@@ -58,6 +88,18 @@ export function demoToolsView(): object {
         term("p1", "process", "tests", "task-d2", "Export button on the invoices page", "bun test --watch", WEB, 8, { taskId: "d2" }),
         term("p2", "process", "tunnel", "session-s2", "codex in billing-api", "ssh -N -L 5433:localhost:5432 home", API, 16, { state: "exited", exitCode: 255, endedAt: started - minutes(4) }),
       ],
+      blender: {
+        installed: [{ path: "C:\\Program Files\\Blender Foundation\\Blender 4.2\\blender.exe", version: "4.2" }],
+        sessions: [
+          { key: "task-d2", owner: "Export button on the invoices page", taskId: "d2", state: "working", window: false, version: "4.2.2", file: `${WEB}\\models\\lighthouse.blend`, unsaved: true, objects: 48, doing: "modelling", since: started - 7000, usedAt: started, picture: "a" },
+          { key: "session-s2", owner: "codex in billing-api", state: "ready", window: true, version: "4.2.2", file: "", unsaved: true, objects: 3, usedAt: started - minutes(6) },
+        ],
+        jobs: [
+          { id: "r3", key: "task-d2", owner: "Export button on the invoices page", taskId: "d2", name: "lighthouse-turntable", what: "turntable", state: "rendering", total: 72, done: 31, part: 0.4, files: ["31.png"], device: "OPTIX", queuedAt: started - minutes(5), startedAt: started - minutes(4) },
+          { id: "r2", key: "task-d2", owner: "Export button on the invoices page", taskId: "d2", name: "lighthouse-dusk", what: "1 picture", state: "done", total: 1, done: 1, part: 0, files: ["dusk.png"], device: "OPTIX", queuedAt: started - minutes(12), startedAt: started - minutes(12), endedAt: started - minutes(10) },
+          { id: "r1", key: "session-s2", owner: "codex in billing-api", name: "logo", what: "1 picture", state: "failed", total: 1, done: 0, part: 0, files: [], queuedAt: started - minutes(40), startedAt: started - minutes(40), endedAt: started - minutes(40), error: "System is out of GPU memory" },
+        ],
+      },
       extras: { voice: { available: true, jarvis: "listening", speaking: false, problem: null }, office: { installed: ["Excel", "Word", "Outlook"] }, profile: { at: started - minutes(190), ageMs: minutes(190), refreshing: false, notes: true } },
     },
   };
@@ -127,6 +169,9 @@ export const demoVoiceSettings = () => config.voice;
 /** Takes on settings changed on the Settings page (dev/demo-settings.ts), so the voice's own demo follows them. */
 export const setDemoConfig = (next: Config): void => { config = next; };
 
+/** A made-up scene: a striped lighthouse on its rock. */
+const SCENE = scenePng();
+
 /** Whether the user has "taken over" the demo's browser. */
 let taken = false;
 
@@ -141,6 +186,7 @@ export function demoComputer(path: string, query: URLSearchParams, method: strin
     case "/api/tools/browser/input": taken = body?.type === "take" || (taken && body?.type !== "release"); return { ok: true, user: taken };
     case "/api/tools/browser/extension":
     case "/api/tools/browser/extension/open": return { folder: `${HOME}\\.switchyard\\browser-user\\extension`, code: "47600-0123456789abcdef0123456789abcdef", connected: [], browsers: [{ name: "edge", address: "edge://extensions", steps: steps("Edge") }, { name: "chrome", address: "chrome://extensions", steps: steps("Chrome") }] };
+    case "/api/tools/area/blender/picture": return query.get("key") === "session-s2" ? { data: null, mime: "" } : { data: SCENE, mime: "image/png" };
     case "/api/tools/area/desktop/own": return { desktops: [], health: health() };
     case "/api/tools/area/desktop/own/screenshot": return { dataUrl: sandbox(), width: 1280, height: 720, at: Date.now() };
     case "/api/tools/area/extras/profile":

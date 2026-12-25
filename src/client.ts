@@ -106,7 +106,10 @@ export class Client {
       headers: { "x-switchyard-token": this.info.token, "content-type": "application/json", ...(this.scope ? { "x-switchyard-scope": this.scope } : {}) },
       body: method === "POST" ? JSON.stringify(body ?? {}) : undefined,
       signal: signal ? AbortSignal.any([timeout, signal]) : timeout,
-    });
+      // Bun gives up on any request after five minutes, whatever the signal says; a tool may wait
+      // much longer for a render or a terminal. The signal above is the only limit.
+      timeout: false,
+    } as RequestInit);
   }
 
   private async call<T>(method: "GET" | "POST", path: string, body?: unknown, timeoutMs = 30_000, signal?: AbortSignal): Promise<T> {

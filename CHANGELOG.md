@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.21.0
+
+Agents get Blender: they model, texture, rig, animate and render 3D scenes step by step, looking at
+their work from every side, in a Blender of their own.
+
+### Blender
+- **Seventeen tools** (`blender`, `blender_look`, `blender_mesh`, `blender_material`, `blender_rig`,
+  `blender_simulate`, `blender_render`…) for the Blender installed on this computer (4.1 or newer).
+  Nothing is downloaded, no port is opened, and no add-on is needed.
+- **It looks before it goes on**: pictures of the scene from any side in under a second, with edges,
+  bones, x-ray, UV checker or real light, also beside a photograph to model after.
+- **Every step can be undone**, a step that fails leaves nothing behind, and after a crash of Blender
+  the scene is there again.
+- Materials by name (gold, oak, marble, wicker, silk…), textures baked to picture files, skeletons
+  with inverse kinematics, cloth, sand and grass, and a check that finds holes, stretched UVs and
+  points no bone moves.
+- **Renders run beside the work** on the graphics card: pictures, animations and turntables as mp4.
+- The Computer page has a **Blender tab**: each agent's scene as it grows, what it is doing, and the
+  renders with their progress, to look at or stop.
+- Agents' Python in Blender asks first, as their shell does; files stay inside their project, and
+  scripts hidden in a .blend are never run.
+- `switchyard tools mcp --only blender` serves just these.
+
+### Fixed
+- A tool call that waits longer than five minutes (a render, `term_wait`) is no longer cut off.
+
 ## 0.20.0
 
 Fewer questions and more that holds: agents ask once for a site, a program or a folder, nothing

@@ -281,6 +281,12 @@ claims, 300 messages (a day at most), 300 agents heard of by their hooks.
 listening to its events; the desktop's Docker page and the agents' docker tools both ask it. How it
 works, and how Docker Desktop's window stays closed, is in [docker.md](docker.md).
 
+## Blender
+
+`src/blender/` keeps a Blender per agent, spoken to over its standard input, and a line of renders in
+Blenders of their own; the tools in `src/toolbox/blender` and the Computer page's Blender tab ask it.
+See [blender.md](blender.md).
+
 ## Tools for agents
 
 `src/toolbox/` is the browser and the tools agents work with ([browser-mcp.md](browser-mcp.md)

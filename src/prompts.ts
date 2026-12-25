@@ -145,6 +145,7 @@ export const PROMPTS: PromptDef[] = [
       "Start with browser_check (open a page and get its screenshot, console errors and failed requests in one call) or browser_open. After an action you are told what changed, so you do not need a new snapshot each time. " +
       "When a page needs the user (a login, a captcha, a payment) use browser_handoff; browser_attach works in the user's own signed-in browser. " +
       "serve_start runs a dev server on a free port and waits until it answers. http_request, screen_capture, clipboard, open_for_user, notify_user and ask_user cover the rest. " +
+      "blender_*: 3D models, animation and renders in a Blender of your own; begin with blender_file new, and look with blender_look as you go. " +
       "memory_*: a long-term memory shared by every agent that works for this user, kept per project. Search it before you work out something that may have come up before; save what the next agent should know.",
     vars: {},
   },

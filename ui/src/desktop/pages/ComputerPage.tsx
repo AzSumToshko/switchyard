@@ -5,6 +5,7 @@ import { useRef, type KeyboardEvent } from "react";
 import { ListState, StaleNote } from "../../components/basics";
 import { Icon } from "../../components/icons";
 import { ActionsTab } from "../computer/ActionsTab";
+import { BlenderTab } from "../computer/BlenderTab";
 import { BrowserTab } from "../computer/BrowserTab";
 import { computer, readComputer, useComputer, usePoll, type ComputerTab } from "../computer/data";
 import { DesktopsTab } from "../computer/DesktopsTab";
@@ -12,8 +13,8 @@ import { ExtrasTab } from "../computer/ExtrasTab";
 import { TerminalsTab } from "../computer/TerminalsTab";
 import { useKeptScroll } from "./kept-scroll";
 
-const TABS: [ComputerTab, string][] = [["desktops", "Desktops"], ["actions", "Action log"], ["terminals", "Terminals"], ["browser", "Browser"], ["extras", "Extras"]];
-const PARTS = { desktops: DesktopsTab, actions: ActionsTab, terminals: TerminalsTab, browser: BrowserTab, extras: ExtrasTab };
+const TABS: [ComputerTab, string][] = [["desktops", "Desktops"], ["actions", "Action log"], ["terminals", "Terminals"], ["browser", "Browser"], ["blender", "Blender"], ["extras", "Extras"]];
+const PARTS = { desktops: DesktopsTab, actions: ActionsTab, terminals: TerminalsTab, browser: BrowserTab, blender: BlenderTab, extras: ExtrasTab };
 
 function Body({ tab }: { tab: ComputerTab }) {
   const body = useKeptScroll(`computer-${tab}`);
@@ -38,6 +39,7 @@ export function ComputerPage() {
     desktops: useComputer((s) => s.desktop?.cursors.filter((cursor) => cursor.doing || cursor.waiting).length ?? 0),
     terminals: useComputer((s) => (s.terminals?.filter((row) => row.state === "running").length ?? 0) + s.servers.length),
     browser: useComputer((s) => s.browsers.length),
+    blender: useComputer((s) => (s.blender?.sessions.length ?? 0) + (s.blender?.jobs.filter((job) => job.state === "rendering" || job.state === "waiting").length ?? 0)),
   };
   const tabs = useRef<HTMLDivElement>(null);
   usePoll(readComputer, 3000);

@@ -149,6 +149,7 @@ daemon running, 124 a wait ran out of time.
 - [Features](docs/features.md): everything it does.
 - [Tools for agents](docs/browser-mcp.md): the browser and toolbox agents get, and how they map from Playwright's.
 - [Docker](docs/docker.md): the Docker page, the engine, and the agents' Docker tools.
+- [Blender](docs/blender.md): how agents model, animate and render, and their Blender tools.
 - [Architecture](docs/architecture.md): the daemon, the apps, routing and security.
 - [Development](docs/development.md): building, testing and releasing.
 - [Privacy](PRIVACY.md): what leaves your computer, and when.
