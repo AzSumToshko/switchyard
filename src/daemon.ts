@@ -315,8 +315,8 @@ function serve(): void {
       models[key] = entry;
       saveCustomModels(models);
       // The key is stored only once the rest was saved, and only when one was typed (or cleared).
-      if (body.clearKey === true) setKey(key, undefined);
-      else if (typeof body.apiKey === "string" && body.apiKey.trim()) setKey(key, body.apiKey.trim());
+      if (body.clearKey === true) await setKey(key, undefined);
+      else if (typeof body.apiKey === "string" && body.apiKey.trim()) await setKey(key, body.apiKey.trim());
       // Waited for briefly, so the list comes back saying whether the server answers.
       await Promise.race([customHealth.check(key).catch(() => {}), Bun.sleep(5000)]);
       return { id: key, ...list() };
@@ -325,7 +325,7 @@ function serve(): void {
       known(id);
       delete models[id!];
       saveCustomModels(models);
-      setKey(id!, undefined);
+      await setKey(id!, undefined);
       return list();
     }
     if (path === "/custom-models/enable") {

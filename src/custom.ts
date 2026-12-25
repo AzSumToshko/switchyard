@@ -28,14 +28,9 @@ export const KEYS_PATH = () => join(HOME, "model-keys.json");
 /** A stored key sealed with DPAPI: "dpapi:" and the sealed bytes in base64. */
 const SEALED = "dpapi:";
 
-/**
- * Seals or opens texts with DPAPI for the current Windows user, all in one PowerShell call. The
- * texts go in on stdin and come out on stdout, never on a command line. Undefined when it cannot
- * be done (not Windows, PowerShell missing); for opening, an entry that cannot be opened is null.
- */
-export function dpapi(direction: "seal" | "open", texts: string[]): (string | null)[] | undefined {
-  if (process.platform !== "win32" || !texts.length) return texts.length ? undefined : [];
-  const script = [
+/** The PowerShell that seals or opens the texts it reads as JSON on stdin, and writes them back as JSON. */
+function dpapiScript(direction: "seal" | "open"): string {
+  return [
     "$ErrorActionPreference = 'Stop'",
     "Add-Type -AssemblyName System.Security",
     "$in = (New-Object IO.StreamReader([Console]::OpenStandardInput(), [Text.Encoding]::UTF8)).ReadToEnd() | ConvertFrom-Json",
@@ -47,12 +42,47 @@ export function dpapi(direction: "seal" | "open", texts: string[]): (string | nu
     "} catch { $null } })",
     "[Console]::Out.Write((ConvertTo-Json -InputObject $out -Compress))",
   ].join("\n");
+}
+
+const dpapiResult = (out: string, count: number): (string | null)[] | undefined => {
   try {
-    const run = Bun.spawnSync(["powershell", "-NoProfile", "-NonInteractive", "-Command", script], { stdin: new TextEncoder().encode(JSON.stringify(texts)), stdout: "pipe", stderr: "pipe", windowsHide: true, timeout: 30_000 });
-    if (run.exitCode !== 0) return undefined;
-    const parsed = JSON.parse(run.stdout.toString() || "null");
+    const parsed = JSON.parse(out || "null");
     const list = Array.isArray(parsed) ? parsed : [parsed];
-    return list.length === texts.length ? list.map((one) => (typeof one === "string" ? one : null)) : undefined;
+    return list.length === count ? list.map((one) => (typeof one === "string" ? one : null)) : undefined;
+  } catch {
+    return undefined;
+  }
+};
+
+/**
+ * Seals or opens texts with DPAPI for the current Windows user, all in one PowerShell call. The
+ * texts go in on stdin and come out on stdout, never on a command line. Undefined when it cannot
+ * be done (not Windows, PowerShell missing); for opening, an entry that cannot be opened is null.
+ */
+export async function dpapi(direction: "seal" | "open", texts: string[]): Promise<(string | null)[] | undefined> {
+  if (!texts.length) return [];
+  if (process.platform !== "win32") return undefined;
+  try {
+    const child = Bun.spawn(["powershell", "-NoProfile", "-NonInteractive", "-Command", dpapiScript(direction)], { stdin: new Blob([JSON.stringify(texts)]), stdout: "pipe", stderr: "ignore", windowsHide: true });
+    const timer = setTimeout(() => child.kill(), 30_000);
+    const [out, code] = await Promise.all([new Response(child.stdout).text(), child.exited]).finally(() => clearTimeout(timer));
+    return code === 0 ? dpapiResult(out, texts.length) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The same, waited for in place: only for a key asked for before the keys were read (keysReady).
+ * A synchronous start of a program is avoided otherwise, as Bun then ends a later one that has a
+ * time limit at once (node --version in src/adapters.ts).
+ */
+function dpapiNow(texts: string[]): (string | null)[] | undefined {
+  if (!texts.length) return [];
+  if (process.platform !== "win32") return undefined;
+  try {
+    const run = Bun.spawnSync(["powershell", "-NoProfile", "-NonInteractive", "-Command", dpapiScript("open")], { stdin: new TextEncoder().encode(JSON.stringify(texts)), stdout: "pipe", stderr: "ignore", windowsHide: true });
+    return run.exitCode === 0 ? dpapiResult(run.stdout.toString(), texts.length) : undefined;
   } catch {
     return undefined;
   }
@@ -60,6 +90,7 @@ export function dpapi(direction: "seal" | "open", texts: string[]): (string | nu
 
 /** The keys as last read, while the file is unchanged: opening them costs a PowerShell call. */
 let cached: { stamp: string; keys: Record<string, string> } | undefined;
+let loading: Promise<void> | undefined;
 
 const stampOf = (path: string): string => {
   try {
@@ -70,31 +101,54 @@ const stampOf = (path: string): string => {
   }
 };
 
-function readKeys(): Record<string, string> {
-  const path = KEYS_PATH();
-  const stamp = stampOf(path);
-  if (cached?.stamp === stamp) return { ...cached.keys };
-  const stored = readJson<Record<string, unknown>>(path, {});
+/** The file's entries: the sealed ones, and any written in the clear before keys were sealed. */
+function storedEntries(): { sealed: [string, string][]; plain: [string, string][] } {
+  const stored = readJson<Record<string, unknown>>(KEYS_PATH(), {});
   const entries = Object.entries(stored ?? {}).filter((entry): entry is [string, string] => typeof entry[1] === "string" && entry[1].length > 0);
-  const sealed = entries.filter(([, value]) => value.startsWith(SEALED));
-  const opened = dpapi("open", sealed.map(([, value]) => value.slice(SEALED.length))) ?? sealed.map(() => null);
+  return { sealed: entries.filter(([, value]) => value.startsWith(SEALED)), plain: entries.filter(([, value]) => !value.startsWith(SEALED)) };
+}
+
+function gather(sealed: [string, string][], opened: (string | null)[] | undefined, plain: [string, string][]): Record<string, string> {
   const keys: Record<string, string> = {};
+  // One sealed by another user or on another computer cannot be opened: it is as if there were none.
   sealed.forEach(([id], i) => {
-    // One sealed by another user or on another computer cannot be opened: it is as if there were none.
-    if (opened[i]) keys[id] = opened[i]!;
+    if (opened?.[i]) keys[id] = opened[i]!;
   });
-  const plain = entries.filter(([, value]) => !value.startsWith(SEALED));
   for (const [id, value] of plain) keys[id] = value;
-  // Keys written before they were sealed are sealed now, once.
-  if (plain.length && process.platform === "win32") writeKeys(keys);
-  else cached = { stamp, keys };
+  return keys;
+}
+
+/**
+ * Reads and opens the keys, once, ahead of their first use (the health checks wait for it). Keys
+ * stored in the clear by an older version are sealed now.
+ */
+export function keysReady(): Promise<void> {
+  if (cached?.stamp === stampOf(KEYS_PATH())) return Promise.resolve();
+  loading ??= (async () => {
+    const stamp = stampOf(KEYS_PATH());
+    const { sealed, plain } = storedEntries();
+    const keys = gather(sealed, await dpapi("open", sealed.map(([, value]) => value.slice(SEALED.length))), plain);
+    if (plain.length && process.platform === "win32") await writeKeys(keys);
+    else cached = { stamp, keys };
+  })().finally(() => (loading = undefined));
+  return loading;
+}
+
+function readKeys(): Record<string, string> {
+  const stamp = stampOf(KEYS_PATH());
+  if (cached?.stamp === stamp) return { ...cached.keys };
+  const { sealed, plain } = storedEntries();
+  const keys = gather(sealed, dpapiNow(sealed.map(([, value]) => value.slice(SEALED.length))), plain);
+  cached = { stamp, keys };
+  // Keys still in the clear are sealed in the background.
+  if (plain.length && process.platform === "win32") void keysReady().catch(() => {});
   return { ...keys };
 }
 
 /** Writes the keys, sealed where DPAPI can seal them; only this user may read the file either way. */
-function writeKeys(keys: Record<string, string>): void {
+async function writeKeys(keys: Record<string, string>): Promise<void> {
   const ids = Object.keys(keys);
-  const sealed = dpapi("seal", ids.map((id) => keys[id]!));
+  const sealed = await dpapi("seal", ids.map((id) => keys[id]!));
   const stored = Object.fromEntries(ids.map((id, i) => [id, sealed?.[i] ? `${SEALED}${sealed[i]}` : keys[id]!]));
   writeJson(KEYS_PATH(), stored, { pretty: true, mode: 0o600 });
   cached = { stamp: stampOf(KEYS_PATH()), keys: { ...keys } };
@@ -103,11 +157,12 @@ function writeKeys(keys: Record<string, string>): void {
 export const keyFor = (id: string): string | undefined => readKeys()[id];
 
 /** Stores, replaces or (with an empty key) removes an endpoint's key. */
-export function setKey(id: string, key: string | undefined): void {
+export async function setKey(id: string, key: string | undefined): Promise<void> {
+  await keysReady();
   const keys = readKeys();
   if (key) keys[id] = key;
   else delete keys[id];
-  writeKeys(keys);
+  await writeKeys(keys);
 }
 
 /**
@@ -433,6 +488,7 @@ export class CustomHealth {
   }
 
   async checkAll(): Promise<void> {
+    await keysReady().catch(() => {});
     const models = this.models();
     for (const id of this.status.keys()) if (!models[id]) this.status.delete(id);
     await Promise.all(Object.entries(models).filter(([, model]) => model.enabled).map(([id]) => this.check(id).catch(() => undefined)));

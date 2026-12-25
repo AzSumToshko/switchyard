@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as config from "../src/config";
 import type { AgentConfig, Config, CustomModelConfig } from "../src/config";
-import { CustomHealth, KEYS_PATH, askModel, claudeEnv, codexEnv, customLaunch, describe as describeModels, findTarget, formEndpoint, keyFor, listModels, maskKey, maskUrl, readForm, serverRoot, setKey, testEndpoint } from "../src/custom";
+import { CustomHealth, KEYS_PATH, askModel, claudeEnv, codexEnv, customLaunch, describe as describeModels, findTarget, formEndpoint, keyFor, keysReady, listModels, maskKey, maskUrl, readForm, serverRoot, setKey, testEndpoint } from "../src/custom";
 import { Hub, RoutingError } from "../src/hub";
 import { Jarvis, parseBrainText } from "../src/jarvis";
 import type { Task } from "../src/types";
@@ -146,16 +146,16 @@ describe("settings and keys", () => {
     config.loadConfig();
     before = readFileSync(config.CONFIG_PATH, "utf8");
   });
-  afterAll(() => {
+  afterAll(async () => {
     writeFileSync(config.CONFIG_PATH, before);
-    setKey("homelab", undefined);
+    await setKey("homelab", undefined);
   });
 
-  test("a custom model is saved in config.toml, joins the roster, and its key is kept elsewhere", () => {
+  test("a custom model is saved in config.toml, joins the roster, and its key is kept elsewhere", async () => {
     const loaded = config.loadConfig();
     loaded.custom_models = { homelab: model({ label: "Homelab Qwen", base_url: "http://home:11434/v1", models: ["qwen3-coder:30b", "llama3.1:8b"], kinds: ["docs"] }) };
     const saved = config.saveConfig(config.withCustomModels(loaded));
-    setKey("homelab", KEY);
+    await setKey("homelab", KEY);
     expect(saved.custom_models?.homelab).toMatchObject({ label: "Homelab Qwen", base_url: "http://home:11434/v1", models: ["qwen3-coder:30b", "llama3.1:8b"], kinds: ["docs"] });
     expect(saved.agents.homelab).toMatchObject({ custom: "homelab", label: "Homelab Qwen", kinds: ["docs"], enabled: true });
     const toml = readFileSync(config.CONFIG_PATH, "utf8");
@@ -176,14 +176,15 @@ describe("settings and keys", () => {
     expect(config.withCustomModels(saved)).toEqual(saved);
   });
 
-  test("a key stored in the clear before is sealed the first time it is read, and one that cannot be opened counts as none", () => {
+  test("a key stored in the clear before is sealed when the keys are read, and one that cannot be opened counts as none", async () => {
     writeFileSync(KEYS_PATH(), JSON.stringify({ old: KEY, broken: "dpapi:bm90IHNlYWxlZA==" }));
+    await keysReady();
     expect(keyFor("old")).toBe(KEY);
     expect(keyFor("broken")).toBeUndefined();
     if (process.platform === "win32") expect(readFileSync(KEYS_PATH(), "utf8")).not.toContain(KEY);
-    setKey("old", undefined);
+    await setKey("old", undefined);
     expect(keyFor("old")).toBeUndefined();
-    setKey("homelab", KEY);
+    await setKey("homelab", KEY);
   });
 
   test("an address with a password is masked for the window, and the masked one sent back means the stored one", () => {
@@ -321,7 +322,7 @@ describe("custom models in the roster", () => {
   });
 
   test("a task runs through the agent with the server and the chosen model, and costs nothing on a plan", async () => {
-    setKey("box", KEY);
+    await setKey("box", KEY);
     const hub = new Hub(roster({ box: model({ api: "anthropic", base_url: anthropic.url, models: ["glm-4.6", "glm-4.5-air"], model: "glm-4.6" }) }), { command: "bun", args: [] });
     try {
       const dir = mkdtempSync(join(tmpdir(), "switchyard-custom-"));
@@ -338,7 +339,7 @@ describe("custom models in the roster", () => {
       expect(done.usage?.cost).toBeUndefined();
     } finally {
       hub.shutdown();
-      setKey("box", undefined);
+      await setKey("box", undefined);
     }
   });
 

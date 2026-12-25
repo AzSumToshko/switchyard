@@ -5,8 +5,10 @@
 // and a stand-in brain: no microphone, no sound.
 import "./home";
 import { describe, expect, test } from "bun:test";
+import { rmSync } from "node:fs";
 import * as config from "../src/config";
 import { Jarvis, type BrainReply, type InstallStatus } from "../src/jarvis";
+import { MEMORY_PATH } from "../src/jarvis-memory";
 
 const until = async (check: () => boolean, ms = 5000) => {
   const end = Date.now() + ms;
@@ -140,6 +142,8 @@ describe("what she remembers", () => {
     await h.jarvis.command("remember that the staging server is called kepler", "en");
     expect(h.jarvis.memory.list().map((fact) => fact.text)).toHaveLength(2);
     for (const fact of h.jarvis.memory.list()) h.jarvis.memory.forget(fact.id);
+    // Other tests share this home, and some expect no memory file at all.
+    rmSync(MEMORY_PATH, { force: true });
     await h.jarvis.stop();
   });
 });
