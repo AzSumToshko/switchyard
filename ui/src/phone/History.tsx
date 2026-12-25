@@ -8,6 +8,7 @@ import { Fact, join, Sheet, Who } from "./parts";
 import { go, openTask, search, setDraft, setOpen, setQuery, type Open, type Ui } from "./state";
 import { money, see, useRead, type PastTalk, type TaskFilter, type TaskPage } from "./see";
 import { ago, clock, count, STATUS, taskTone, tokens } from "./words";
+import { pressKey } from "../lib/keys";
 
 const STATES: [string, string][] = [["", "All"], ["active", "Working"], ["waiting", "To decide"], ["done", "Done"], ["failed", "Failed"], ["stopped", "Stopped"]];
 const setFilter = (change: Partial<TaskFilter>) => see.set((v) => ({ filter: { ...v.filter, ...change } }));
@@ -54,7 +55,7 @@ function TaskList() {
           {narrowed ? <div className="btns"><button className="b" onClick={() => see.set({ filter: { q: "", state: "", project: "", agent: "" } })}>Show all tasks</button></div> : <div className="m" style={{ marginTop: "8px" }}>Tasks you start appear here and stay after they finish.</div>}</div>
         : <>
           <h2>{count(tasks.total, "task")}</h2>
-          {tasks.tasks.map((t) => <div key={t.id} className={"card tap" + (t.ask ? " attn" : "")} role="button" tabIndex={0} onClick={() => void openTask(t.id)}>
+          {tasks.tasks.map((t) => <div key={t.id} className={"card tap" + (t.ask ? " attn" : "")} role="button" tabIndex={0} onClick={() => void openTask(t.id)} onKeyDown={pressKey(() => void openTask(t.id))}>
             <div className="row"><Who id={t.agent} /><div className="grow"><div className="t two">{t.title}</div>
               <div className="m">{join([t.pending ? "Waits for your decision" : t.active ? t.activity || STATUS[t.status] : (STATUS[t.status] || t.status) + " " + ago(t.endedAt || t.createdAt), t.project])}</div>
               <div className="meta">{[t.review ? "review" : "", t.files ? count(t.files, "file") : "", tokens(t.tokens), money(t.cost), t.check === "failed" ? "check failed" : "", t.committed ? "committed" : ""].filter(Boolean).map((text) => <span key={text} className={text === "check failed" ? "warn" : ""}>{text}</span>)}</div></div>
@@ -74,7 +75,7 @@ function Talks({ s }: { s: Ui }) {
       <div id="found" style={{ marginTop: "12px" }}>
         {found === null ? <div className="empty">Searching…</div>
           : !found.length ? <div className="empty">{query.trim() ? "No conversation matches. Every word has to appear in what you asked or in the project's name." : "No conversations in the last 30 days."}</div>
-          : found.map((session, index) => <div key={session.id ?? index} className="card tap" role="button" tabIndex={0} onClick={() => setOpen(session.id ? { kind: "past", id: session.id, provider: session.provider, title: session.title } : { kind: "session", ...session })}>
+          : found.map((session, index) => <div key={session.id ?? index} className="card tap" role="button" tabIndex={0} onClick={() => setOpen(session.id ? { kind: "past", id: session.id, provider: session.provider, title: session.title } : { kind: "session", ...session })} onKeyDown={pressKey(() => setOpen(session.id ? { kind: "past", id: session.id, provider: session.provider, title: session.title } : { kind: "session", ...session }))}>
             <div className="row"><Who id={session.provider} /><div className="grow"><div className="t two">{session.title}</div><div className="m one">{[session.project, session.turns + (session.turns === 1 ? " prompt" : " prompts"), ago(session.lastAt)].join(" · ")}</div>
               {session.match ? <div className="m two">{session.match}</div> : null}</div></div></div>)}
       </div>

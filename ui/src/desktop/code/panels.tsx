@@ -77,9 +77,13 @@ export function OutlinePanel() {
           const parent = !searching && items[items.indexOf(item) + 1]?.depth! > item.depth;
           const split = item.text.lastIndexOf(item.name);
           return (
-            <button key={`${item.from}:${item.text}`} className={`outline-row quiet ${items[current] === item ? "current" : ""}`} style={{ paddingLeft: 6 + (searching ? 0 : item.depth) * 12 }} title={`${mark.word}, line ${item.line}`} onClick={() => go(item)}>
+            // One control per row: the arrow folds with a click, and from the keyboard Left folds and
+            // Right unfolds, as in a tree. A button inside the row's button would reach nobody's keyboard.
+            <button key={`${item.from}:${item.text}`} className={`outline-row quiet ${items[current] === item ? "current" : ""}`} style={{ paddingLeft: 6 + (searching ? 0 : item.depth) * 12 }} title={`${mark.word}, line ${item.line}`} onClick={() => go(item)}
+              aria-expanded={parent ? !folded.has(item.from) : undefined}
+              onKeyDown={(event) => { if (parent && ((event.key === "ArrowLeft" && !folded.has(item.from)) || (event.key === "ArrowRight" && folded.has(item.from)))) { event.preventDefault(); fold(item); } }}>
               {parent
-                ? <span className="twist" role="button" aria-label={folded.has(item.from) ? "Unfold" : "Fold"} onClick={(event) => { event.stopPropagation(); fold(item); }}><Icon name={folded.has(item.from) ? "chevronRight" : "chevronDown"} size={12} /></span>
+                ? <span className="twist" aria-hidden="true" title={folded.has(item.from) ? "Unfold" : "Fold"} onClick={(event) => { event.stopPropagation(); fold(item); }}><Icon name={folded.has(item.from) ? "chevronRight" : "chevronDown"} size={12} /></span>
                 : <span className="twist" />}
               <span className={`sym hl-${mark.syntax}`} aria-hidden="true">{mark.letter}</span>
               <span className="truncate">{split > 0 ? <span className="context">{item.text.slice(0, split)}</span> : null}{split >= 0 ? item.text.slice(split) : item.text}</span>

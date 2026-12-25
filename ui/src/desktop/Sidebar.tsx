@@ -8,6 +8,7 @@ import { BudgetToggle } from "./settings/budget";
 import { StopRow } from "./settings/stop";
 import { VoiceBlock } from "./settings/voice";
 import { outsideAgents, useApp, VIEWS, type ViewId } from "./state";
+import { pressKey } from "../lib/keys";
 
 // Thirteen destinations in one flat list read as twelve equal things; grouped, the work comes first. Schedules is with the work:
 // a schedule is a task that starts by itself, and a heading over one item said nothing.
@@ -69,7 +70,7 @@ export function Sidebar() {
             <div className="side-label">Limits</div>
             {limits.map(({ provider, worst, stale }) => (
               <div key={provider} className={`side-limit${stale ? " is-stale" : ""}`} role="button" tabIndex={0} title={`${worst.label}: ${percent(worst.used)}% used${stale ? " (last known)" : ""}`}
-                onClick={() => setView("usage")} onKeyDown={(event) => { if (event.key === "Enter") setView("usage"); }}>
+                onClick={() => setView("usage")} onKeyDown={pressKey(() => setView("usage"))}>
                 <AgentMark id={provider} size={14} /><span className="truncate">{agentName(provider)}</span><Meter used={worst.used} className="thin" /><span className="num">{`${percent(worst.used)}%`}</span>
               </div>
             ))}

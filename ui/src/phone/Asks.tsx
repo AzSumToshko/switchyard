@@ -6,6 +6,7 @@ import { cap } from "../lib/format";
 import { Glyph, ICONS, join, Who } from "./parts";
 import { act, openTask, setCompose, written, type Ui } from "./state";
 import { ago } from "./words";
+import { pressKey } from "../lib/keys";
 
 /** The names Switchyard gives its own answers to a request to use a tool (src/policygate.ts). */
 const tone = (ask: PhoneAsk, option: string): string => (ask.kind === "permission" ? (option === "Allow once" ? "go" : option === "Deny" ? "no" : "") : ask.kind === "handoff" ? (option === "Done" ? "go" : option === "Cancel" ? "no" : "") : "");
@@ -20,7 +21,7 @@ export function AskCard({ s, ask, bare }: { s: Ui; ask: PhoneAsk; bare?: boolean
   const who = <><Who id={task?.agent ?? ""} /><div className="grow"><div className="t one">{task?.title ?? ask.from}</div><div className="m one">{join([task?.project, task ? cap(task.agent) + " asks" : "Asks", ago(ask.at)])}</div></div></>;
   return (
     <div className="card attn question">
-      {bare ? null : taskId ? <div className="row" role="button" tabIndex={0} onClick={() => void openTask(taskId)}>{who}</div>
+      {bare ? null : taskId ? <div className="row" role="button" tabIndex={0} onClick={() => void openTask(taskId)} onKeyDown={pressKey(() => void openTask(taskId))}>{who}</div>
         : <div className="row"><span className="who line"><Glyph paths={ICONS.bell} /></span><div className="grow"><div className="t one">{ask.from}</div><div className="m one">{"Asks · " + ago(ask.at)}</div></div></div>}
       <div className="t" style={{ marginTop: bare ? 0 : "8px" }}>{ask.question}</div>
       {ask.detail ? <pre className="detail">{ask.detail}</pre> : null}
