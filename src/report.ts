@@ -230,11 +230,12 @@ function within<T>(ms: number, what: string, work: Promise<T>): Promise<T> {
 async function git(cwd: string, args: string[]): Promise<{ ok: boolean; out: string }> {
   if (!existsSync(cwd)) return { ok: false, out: "" };
   try {
-    const child = Bun.spawn(["git", ...args], { cwd, stdout: "pipe", stderr: "ignore", stdin: "ignore", windowsHide: true });
-    const timer = setTimeout(() => child.kill(), GIT_TIMEOUT_MS);
-    const [out, code] = await Promise.all([new Response(child.stdout).text(), child.exited]);
-    clearTimeout(timer);
-    return { ok: code === 0, out };
+    // Never a prompt nobody would answer. Git is stopped after GIT_TIMEOUT_MS, and the answer is not
+    // waited for much longer either: a program git started may keep its output open after it is gone.
+    const env = { ...process.env, GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never" };
+    const child = Bun.spawn(["git", ...args], { cwd, env, stdout: "pipe", stderr: "ignore", stdin: "ignore", windowsHide: true, timeout: GIT_TIMEOUT_MS });
+    const [out, code] = await within(GIT_TIMEOUT_MS + 5000, `git ${args[0]}`, Promise.all([new Response(child.stdout).text(), child.exited]));
+    return { ok: code === 0 && !child.signalCode, out };
   } catch {
     return { ok: false, out: "" };
   }
@@ -1290,7 +1291,7 @@ export class Reports {
     await this.part(report, "changes", async (part) => {
       const copy = task.worktree;
       if (copy && copy.state === "active" && !copy.pending && existsSync(copy.path)) {
-        diff = await within(GIT_TIMEOUT_MS * 2, "Reading the isolated copy's diff", worktreeDiff(copy));
+        diff = await within(GIT_TIMEOUT_MS * 2, "Reading the isolated copy's diff", worktreeDiff(copy, { withoutSecrets: true }));
         const log = await git(copy.path, ["log", "--no-show-signature", "--format=%h%x09%s", "--max-count=40", `${copy.base}..HEAD`]);
         report.commits = log.out.split("\n").filter(Boolean).map((line) => {
           const [sha = "", ...subject] = line.split("\t");

@@ -22,13 +22,16 @@ export function canonical(path: string): string {
 
 export class GitError extends Error {}
 
+/** Every command ends at some point; generous, since the repository's own hooks (tests, linters) run inside a commit, and a push waits on the network. */
+const LOCAL_TIMEOUT_MS = 10 * 60_000;
+
 /**
  * Runs a command without blocking the daemon: a push or a pull request waits on the network. `raw`
  * is its untrimmed output. `timeoutMs` stops one that hangs (a remote that does not answer).
  */
-async function run(cwd: string, argv: string[], env?: Record<string, string | undefined>, timeoutMs?: number): Promise<{ ok: boolean; out: string; err: string; raw: string }> {
+async function run(cwd: string, argv: string[], env?: Record<string, string | undefined>, timeoutMs = LOCAL_TIMEOUT_MS): Promise<{ ok: boolean; out: string; err: string; raw: string }> {
   try {
-    const child = Bun.spawn(argv, { cwd, env, stdout: "pipe", stderr: "pipe", stdin: "ignore", windowsHide: true, ...(timeoutMs ? { timeout: timeoutMs } : {}) });
+    const child = Bun.spawn(argv, { cwd, env, stdout: "pipe", stderr: "pipe", stdin: "ignore", windowsHide: true, timeout: timeoutMs });
     const [raw, err, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
     return { ok: code === 0, out: raw.trim(), err: err.trim(), raw };
   } catch (err) {
