@@ -177,26 +177,48 @@ async function startBrowser(dir: string, options: { headed?: boolean; timeoutMs?
   const child = Bun.spawn([exe, ...args], { stdout: "ignore", stderr: "ignore", stdin: "ignore", windowsHide: !options.headed });
   // It ends with the daemon, like every process Switchyard starts.
   guard(child.pid, "browser");
+  // Edge may hand the launch over to a second process and end the one started, with code 0, while
+  // the browser runs on under another number and still writes its port file. Then that browser is
+  // the one to watch and to end.
+  let pid = child.pid;
+  let cdp: CdpConnection | undefined;
   const kill = () => {
     try {
-      if (process.platform === "win32") Bun.spawnSync(["taskkill", "/PID", String(child.pid), "/T", "/F"], { windowsHide: true, stdout: "ignore", stderr: "ignore" });
-      else child.kill();
+      void cdp?.send("Browser.close").catch(() => undefined);
     } catch {
-      // already gone
+      // the connection is already closed
     }
-    release(child.pid);
+    for (const one of new Set([child.pid, pid])) {
+      try {
+        if (process.platform === "win32") Bun.spawnSync(["taskkill", "/PID", String(one), "/T", "/F"], { windowsHide: true, stdout: "ignore", stderr: "ignore" });
+        else process.kill(one);
+      } catch {
+        // already gone
+      }
+      release(one);
+    }
   };
-  const deadline = Date.now() + (options.timeoutMs ?? 20_000);
-  let exited = false;
-  void child.exited.then(() => (exited = true));
+  let deadline = Date.now() + (options.timeoutMs ?? 20_000);
+  let exitCode: number | null | undefined;
+  void child.exited.then((code) => (exitCode = code));
+  let handedOver = false;
   for (;;) {
     if (existsSync(portFile)) {
       const [port, path] = readFileSync(portFile, "utf8").trim().split(/\r?\n/);
       if (Number(port) > 0 && path) {
         try {
-          const cdp = await Cdp.connect(`ws://127.0.0.1:${port}${path}`);
+          cdp = await Cdp.connect(`ws://127.0.0.1:${port}${path}`);
           const version = await cdp.send<{ product: string }>("Browser.getVersion");
-          return { cdp, pid: child.pid, dir, product: version.product, kill };
+          if (handedOver) {
+            // The browser that runs is not the one started: find its number so it ends with the daemon too.
+            const info = await cdp.send<{ processInfo?: { type: string; id: number }[] }>("SystemInfo.getProcessInfo").catch(() => undefined);
+            const running = info?.processInfo?.find((one) => one.type === "browser")?.id;
+            if (running && running !== child.pid) {
+              pid = running;
+              guard(pid, "browser");
+            }
+          }
+          return { cdp, pid, dir, product: version.product, kill };
         } catch (err) {
           if (Date.now() > deadline) {
             kill();
@@ -205,10 +227,17 @@ async function startBrowser(dir: string, options: { headed?: boolean; timeoutMs?
         }
       }
     }
-    if (exited) throw new ProfileBusy("The browser ended as soon as it started. Another browser may be using the same profile folder.");
+    if (exitCode !== undefined && !handedOver) {
+      // Ended with an error: another browser most likely holds the profile. Ended cleanly: handed over; wait for its port.
+      if (exitCode !== 0) throw new ProfileBusy("The browser ended as soon as it started. Another browser may be using the same profile folder.");
+      handedOver = true;
+      deadline = Math.max(deadline, Date.now() + 10_000);
+    }
     if (Date.now() > deadline) {
       kill();
-      throw new CdpError("The browser did not start in time.");
+      throw handedOver
+        ? new ProfileBusy("The browser handed its start to another window of itself and never answered. Another browser may be using the same profile folder.")
+        : new CdpError("The browser did not start in time.");
     }
     await Bun.sleep(60);
   }

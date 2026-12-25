@@ -150,5 +150,7 @@ export function ownerOnly(method: string, path: string): boolean {
   // Applying or committing an agent's work is the review the person does; an agent must not do it
   // for itself, nor throw another agent's work away. The same holds for a plan's work.
   if (/^\/plans\/[^/]+\/(apply|discard)$/.test(path)) return true;
+  // Making a report again may photograph the work, which can start the project's dev server.
+  if (/^\/tasks\/[^/]+\/report\/regenerate$/.test(path)) return true;
   return /^\/tasks\/[^/]+\/(permission|permissions|apply|commit|discard)$/.test(path);
 }

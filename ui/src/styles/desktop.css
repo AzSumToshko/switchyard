@@ -349,7 +349,7 @@ textarea.mono { font: 12px/20px var(--mono); }
 /* ---------- shell ---------- */
 /* The main window is its title bar over the app; the bar and the sidebar are one piece of chrome around the pages. */
 body:has(> #root > .titlebar) { display: flex; flex-direction: column; background: var(--chrome); }
-.titlebar { position: relative; z-index: 15; display: flex; align-items: center; gap: 8px; height: var(--titlebar-h); flex: none; padding-left: 14px; background: var(--chrome); border-bottom: 1px solid var(--line); font-size: 12px; line-height: 16px; color: var(--text-2); }
+.titlebar { position: relative; z-index: 25; display: flex; align-items: center; gap: 8px; height: var(--titlebar-h); flex: none; padding-left: 14px; background: var(--chrome); border-bottom: 1px solid var(--line); font-size: 12px; line-height: 16px; color: var(--text-2); }
 .titlebar-mark { width: 14px; height: 14px; flex: none; background: var(--text); -webkit-mask: url("../assets/img/logo.svg") center / contain no-repeat; mask: url("../assets/img/logo.svg") center / contain no-repeat; }
 .titlebar-name { font-weight: 600; color: var(--text); }
 .titlebar-page { display: inline-flex; align-items: center; gap: 8px; min-width: 0; }
@@ -574,7 +574,7 @@ pre.output { margin: 0; padding: 12px 16px; border-radius: var(--r-box); backgro
 .diff-gap:last-child { border-bottom: none; }
 
 /* ---------- dialogs and menus ---------- */
-.overlay { position: fixed; inset: 0; background: rgba(8, 8, 12, 0.5); display: flex; align-items: flex-start; justify-content: center; padding-top: 10vh; z-index: 20; animation: fade 0.14s ease-out; }
+.overlay { position: fixed; inset: 0; top: var(--titlebar-h); background: rgba(8, 8, 12, 0.5); display: flex; align-items: flex-start; justify-content: center; padding-top: 10vh; z-index: 20; animation: fade 0.14s ease-out; }
 .dialog { width: 640px; max-width: calc(100vw - 48px); max-height: 82vh; display: flex; flex-direction: column; background: var(--overlay); border: 1px solid var(--line-strong); border-radius: var(--r-dialog); box-shadow: var(--shadow); overflow: hidden; animation: dialog-in 0.18s cubic-bezier(0.2, 0.8, 0.2, 1); }
 .dialog.confirm { width: 400px; }
 .dialog.medium { width: 520px; }

@@ -38,7 +38,7 @@ describe("what only Switchyard's own programs may do", () => {
 
   test("one agent cannot list, watch or end what another agent runs", () => {
     for (const path of ["/tools/view", "/tools/frame"]) expect([path, ownerOnly("GET", path)]).toEqual([path, true]);
-    for (const path of ["/tools/browser/stop", "/tools/serve/stop"]) expect([path, ownerOnly("POST", path)]).toEqual([path, true]);
+    for (const path of ["/tools/browser/stop", "/tools/serve/stop", "/tasks/t1/report/regenerate"]) expect([path, ownerOnly("POST", path)]).toEqual([path, true]);
   });
 
   test("run from source, every holder of the token counts as Switchyard", () => {

@@ -10,6 +10,7 @@ import { agentName, formatTokens } from "../../lib/format";
 import type { Ask } from "../code/agent";
 import { navigate } from "../navigate";
 import { useApp } from "../state";
+import { inAnswerOrder } from "../../lib/answers";
 
 /** What a day's digest is summed up by here (Digest in src/digest.ts). */
 interface DayTotals {
@@ -64,7 +65,7 @@ export function InboxCard() {
       return [{
         id: `permission:${pending.id}`, title: pending.title, detail: pending.detail, from: `${agentName(task.agent)} asks for permission · ${task.title}`,
         answers: [
-          ...pending.options.map((option) => ({
+          ...inAnswerOrder(pending.options).map((option) => ({
             label: option.name, look: option.kind === "allow_once" ? "primary" as const : option.kind.startsWith("allow") ? undefined : "danger" as const,
             send: () => sent(attempt(() => bridge.post(`/tasks/${task.id}/permission`, { optionId: option.optionId, askId: pending.id }))),
           })),

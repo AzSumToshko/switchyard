@@ -646,6 +646,9 @@ function serve(): void {
       id = guess ? (guess.taskId ? `task:${guess.taskId}` : guess.id) : undefined;
     }
     if (!id) id = `${tool}:mcp-${String(body.pid ?? "0").replace(/\D/g, "").slice(0, 10) || "0"}`;
+    // The user writes in the app (/coord/post, the app's alone). An agent naming itself "you" or "user"
+    // would post, claim and read as the user.
+    if (id === "you") throw new CoordError("An agent speaks as itself. Messages from the user are written in the Switchyard app.");
     if (!cwd) throw new CoordError("Pass cwd: the folder you work in, so Switchyard knows which project you mean.");
     return { id, tool, cwd };
   };

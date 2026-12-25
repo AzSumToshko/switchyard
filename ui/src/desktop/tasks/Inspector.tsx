@@ -17,6 +17,7 @@ import { openCompare } from "./compare";
 import { Activity, Changes, Details, forgetGitDiff, Prompt } from "./inspector-body";
 import { Pictures } from "./pictures";
 import { Report } from "./Report";
+import { inAnswerOrder } from "../../lib/answers";
 
 export function Inspector() {
   const selectedId = useApp((s) => s.selectedId);
@@ -156,7 +157,7 @@ function Approval({ task }: { task: AnyTask }) {
         {pending.detail && pending.detail !== pending.title ? <pre className="approval-detail selectable">{pending.detail}</pre> : null}
       </div>
       <div className="row">
-        {pending.options.map((option) => (
+        {inAnswerOrder(pending.options).map((option) => (
           <button key={option.optionId} className={option.kind === "allow_once" ? "primary" : option.kind.startsWith("allow") ? "" : "danger"} onClick={() => void attempt(() => bridge.post(`/tasks/${task.id}/permission`, { optionId: option.optionId, askId: pending.id }))}>{option.name}</button>
         ))}
       </div>

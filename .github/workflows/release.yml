@@ -126,9 +126,22 @@ jobs:
       - name: Remove the code-signing certificate
         if: always()
         shell: pwsh
+        # Through the certificate store itself: PowerShell 7's certificate provider has no -DeleteKey,
+        # which is what made the first run of this workflow fail. The private key goes with it.
         run: |
           $thumbprint = (Get-Content app/tauri.conf.json -Raw | ConvertFrom-Json).bundle.windows.certificateThumbprint
-          Get-ChildItem Cert:\CurrentUser\My | Where-Object Thumbprint -eq $thumbprint | Remove-Item -DeleteKey
+          $store = [System.Security.Cryptography.X509Certificates.X509Store]::new("My", "CurrentUser")
+          $store.Open("ReadWrite")
+          try {
+            foreach ($cert in @($store.Certificates | Where-Object Thumbprint -eq $thumbprint)) {
+              $store.Remove($cert)
+              try {
+                $key = [System.Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPrivateKey($cert)
+                if ($key -is [System.Security.Cryptography.RSACng]) { $key.Key.Delete() }
+              } catch { Write-Host "The certificate is removed; its private key could not be deleted: $($_.Exception.Message)" }
+            }
+          } finally { $store.Close() }
+          if (Get-ChildItem Cert:\CurrentUser\My | Where-Object Thumbprint -eq $thumbprint) { throw "The code-signing certificate is still in the store." }
       - name: Collect what is released
         shell: bash
         run: |
