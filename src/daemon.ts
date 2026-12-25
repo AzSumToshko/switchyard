@@ -1,7 +1,7 @@
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { closeSync, copyFileSync, existsSync, linkSync, openSync, readFileSync, renameSync, rmSync, statSync, truncateSync, writeSync } from "node:fs";
+import { closeSync, copyFileSync, existsSync, linkSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, truncateSync, writeSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { CONFIG_PATH, DAEMON_INFO_PATH, DAEMON_LOG_PATH, HOME, RESERVED_IDS, configError, harnessOf, loadConfig, resolveLaunch, saveConfig, withCustomModels, type Config } from "./config";
 import { desktopRules, mayNotify, phoneWords, topicOfEvent } from "./notify-rules";
 import { SettingError, changeSettings, describeChanges, settingsView } from "./settings";
@@ -110,17 +110,25 @@ const processAlive = (pid: number): boolean => {
   }
 };
 
-/** True when the daemon that wrote daemon.json is the process `pid` and answers. */
-async function answering(pid: number): Promise<boolean> {
+/** What the daemon that wrote daemon.json says about itself, when it is the process `pid` and answers. */
+async function healthOf(pid: number): Promise<{ pid?: number; busy?: unknown; version?: unknown } | undefined> {
   try {
     const info = JSON.parse(readFileSync(DAEMON_INFO_PATH, "utf8"));
-    if (info.pid !== pid) return false;
+    if (info.pid !== pid) return undefined;
     const response = await fetch(`http://127.0.0.1:${info.port}/health`, { signal: AbortSignal.timeout(4000) });
-    return response.ok && ((await response.json()) as { pid?: number }).pid === pid;
+    const health = response.ok ? ((await response.json()) as { pid?: number; busy?: unknown; version?: unknown }) : undefined;
+    return health?.pid === pid ? health : undefined;
   } catch {
-    return false;
+    return undefined;
   }
 }
+
+/** True when the daemon that wrote daemon.json is the process `pid` and answers. */
+async function answering(pid: number): Promise<boolean> {
+  return (await healthOf(pid)) !== undefined;
+}
+
+const lockLog = (text: string) => console.error(`[${new Date().toISOString()}] ${text}`);
 
 /**
  * Makes this the one daemon, or says that another one already is. The lock is a file that only
@@ -147,14 +155,31 @@ export async function acquireLock(path = LOCK_PATH, patienceMs = 24_000): Promis
   // On Windows the place is a file held open with no sharing: only one process can hold it, and
   // Windows lets go of it when that process ends, however it ends. Any lock made of file steps
   // (read, judge, remove, create) leaves a moment in which two daemons started together both win.
-  if (process.platform === "win32" && holdExclusive(`${path}.held`) !== undefined) {
+  if (process.platform === "win32") {
+    const held = `${path}.held`;
     for (let attempt = 0; attempt < 3; attempt++) {
-      if (holdExclusive(`${path}.held`)) {
+      const hold = await holdPlace(held);
+      if (hold === "held") {
+        // A daemon from before 0.20 keeps only the lock file, never the held one: it is asked
+        // whether it is busy before its place is taken, as the app does after an update.
+        if (!(await earlierDaemonAllows(path, patienceMs))) {
+          letGo(held);
+          return false;
+        }
         writeLockFile(path);
         return true;
       }
-      // A live daemon holds it. Only a hung one is stopped, and then its place is free.
-      if (!(await stopHungHolder(path, patienceMs))) return false;
+      if (hold === "busy") {
+        // A live daemon holds it. Only a hung one is stopped, and then its place is free.
+        if (!(await stopHungHolder(path, patienceMs))) return false;
+        continue;
+      }
+      // Not a daemon holding it: Windows could not be asked, or refused for another reason. The
+      // lock file still keeps a second daemon out, only less surely when two start at one instant.
+      lockLog(hold === undefined
+        ? "the daemon's place cannot be held through Windows here (bun:ffi did not load); using the lock file instead"
+        : `the daemon's place ${held} could not be opened (${windowsError(hold.failed)}); using the lock file instead`);
+      return acquireFileLock(path, patienceMs);
     }
     return false;
   }
@@ -163,15 +188,34 @@ export async function acquireLock(path = LOCK_PATH, patienceMs = 24_000): Promis
 
 /** Handles held open for the whole life of this daemon, by lock path. */
 const heldHandles = new Map<string, bigint>();
-let kernel32: { CreateFileW: (...args: unknown[]) => bigint } | null | undefined;
+let kernel32: { CreateFileW: (...args: unknown[]) => bigint; GetLastError: () => number; CloseHandle: (handle: bigint) => number } | null | undefined;
 
-/** Holds `path` open with no sharing and delete-on-close. True when this process holds it now, false when another does, undefined when the call cannot be made. */
-function holdExclusive(path: string): boolean | undefined {
-  if (heldHandles.has(path)) return true;
+const ERROR_FILE_NOT_FOUND = 2, ERROR_PATH_NOT_FOUND = 3, ERROR_ACCESS_DENIED = 5, ERROR_SHARING_VIOLATION = 32;
+
+/** A Windows error code as daemon.log says it. */
+export function windowsError(code: number): string {
+  const name = { [ERROR_FILE_NOT_FOUND]: "file not found", [ERROR_PATH_NOT_FOUND]: "folder not found", [ERROR_ACCESS_DENIED]: "access denied", [ERROR_SHARING_VIOLATION]: "in use by another process" }[code];
+  return code ? `Windows error ${code}${name ? `, ${name}` : ""}` : "for a reason Windows did not say";
+}
+
+/** What opening the place came to: this process holds it, another one does, or it failed with a Windows error. */
+export type Hold = "held" | "busy" | { failed: number };
+
+/**
+ * Holds `path` open with no sharing and delete-on-close; undefined when the call cannot be made.
+ * Only a sharing violation means another process holds it. Any other failure (the folder missing,
+ * access denied) says nothing about another daemon and is reported as it is.
+ */
+function holdExclusive(path: string): Hold | undefined {
+  if (heldHandles.has(path)) return "held";
   if (kernel32 === undefined) {
     try {
       const { dlopen, FFIType } = require("bun:ffi") as typeof import("bun:ffi");
-      kernel32 = dlopen("kernel32.dll", { CreateFileW: { args: [FFIType.ptr, FFIType.u32, FFIType.u32, FFIType.ptr, FFIType.u32, FFIType.u32, FFIType.ptr], returns: FFIType.i64 } }).symbols as never;
+      kernel32 = dlopen("kernel32.dll", {
+        CreateFileW: { args: [FFIType.ptr, FFIType.u32, FFIType.u32, FFIType.ptr, FFIType.u32, FFIType.u32, FFIType.ptr], returns: FFIType.i64 },
+        GetLastError: { args: [], returns: FFIType.u32 },
+        CloseHandle: { args: [FFIType.u64], returns: FFIType.i32 },
+      }).symbols as never;
     } catch {
       kernel32 = null;
     }
@@ -181,8 +225,117 @@ function holdExclusive(path: string): boolean | undefined {
   const name = Buffer.from(`${path}\0`, "utf16le");
   const GENERIC_READ_WRITE = 0xc0000000, OPEN_ALWAYS = 4, NORMAL = 0x80, DELETE_ON_CLOSE = 0x04000000;
   const handle = BigInt(kernel32.CreateFileW(ptr(name), GENERIC_READ_WRITE, 0, null, OPEN_ALWAYS, NORMAL | DELETE_ON_CLOSE, null));
-  if (handle === -1n || handle === 0n) return false;
+  if (handle === -1n || handle === 0n) {
+    // Asked at once, before anything else can set it again.
+    const code = kernel32.GetLastError();
+    if (code === ERROR_SHARING_VIOLATION) return "busy";
+    return { failed: code || openError(path) };
+  }
   heldHandles.set(path, handle);
+  return "held";
+}
+
+/** When Windows did not keep the reason, the same open through Node says it: EBUSY is another holder. */
+function openError(path: string): number {
+  try {
+    closeSync(openSync(path, "a"));
+    return 0;
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === "EBUSY") return ERROR_SHARING_VIOLATION;
+    if (code === "ENOENT") return existsSync(dirname(path)) ? ERROR_FILE_NOT_FOUND : ERROR_PATH_NOT_FOUND;
+    if (code === "EPERM" || code === "EACCES") return ERROR_ACCESS_DENIED;
+    return 0;
+  }
+}
+
+/**
+ * Holds the place, putting right what can be: a home folder that does not exist yet is made, and
+ * "access denied" is looked at again for a moment, since a daemon that has just ended leaves its
+ * held file waiting to be deleted for that long.
+ */
+export async function holdPlace(path: string): Promise<Hold | undefined> {
+  let hold = holdExclusive(path);
+  for (let tries = 0; typeof hold === "object" && tries < 8; tries++) {
+    if (hold.failed === ERROR_SHARING_VIOLATION) return "busy";
+    if (hold.failed === ERROR_PATH_NOT_FOUND || (hold.failed === ERROR_FILE_NOT_FOUND && !existsSync(dirname(path)))) {
+      try {
+        mkdirSync(dirname(path), { recursive: true });
+        lockLog(`made the folder ${dirname(path)}, which did not exist`);
+      } catch (err) {
+        lockLog(`the folder ${dirname(path)} does not exist and could not be made: ${(err as Error).message}`);
+        return hold;
+      }
+    } else if (hold.failed === ERROR_ACCESS_DENIED) {
+      await Bun.sleep(250);
+    } else {
+      return hold;
+    }
+    hold = holdExclusive(path);
+  }
+  return hold;
+}
+
+/** Lets go of a place this process holds. */
+function letGo(path: string): void {
+  const handle = heldHandles.get(path);
+  if (handle === undefined) return;
+  heldHandles.delete(path);
+  try {
+    kernel32?.CloseHandle(handle);
+  } catch {
+    // ends with the process anyway
+  }
+}
+
+/**
+ * Whether a daemon from before 0.20, which marks its place only in the lock file, lets this one
+ * take it. One that answers is left alone while it is busy (tasks running; the app retires it once
+ * it is idle) and stops by itself when it sees the lock name another daemon. One that does not
+ * answer is given `patienceMs`, like any slow daemon, and stopped only when it is hung.
+ */
+async function earlierDaemonAllows(path: string, patienceMs: number): Promise<boolean> {
+  let text: string;
+  try {
+    text = readFileSync(path, "utf8");
+  } catch {
+    return true; // no lock file: nobody else
+  }
+  let holder: { pid?: number; at?: number };
+  try {
+    holder = JSON.parse(text);
+  } catch {
+    // Just created by such a daemon, its number not written yet.
+    try {
+      return !(text === "" && Date.now() - statSync(path).mtimeMs < 5000);
+    } catch {
+      return true;
+    }
+  }
+  const pid = Number(holder.pid);
+  if (!pid || pid === process.pid || !processAlive(pid)) return true;
+  for (let waited = 0; ; waited += 4000) {
+    const health = await healthOf(pid);
+    if (health) {
+      const version = typeof health.version === "string" ? health.version : "an older version";
+      // A daemon too old to say whether it is busy is taken to be busy, as the app does.
+      if (health.busy !== false) {
+        lockLog(`the daemon with pid ${pid} (${version}) is still working; this one steps aside until it is idle`);
+        return false;
+      }
+      lockLog(`taking over from the idle daemon with pid ${pid} (${version}); it stops when it sees the lock`);
+      return true;
+    }
+    if (!processAlive(pid)) return true;
+    // A number reused by another program: nobody to wait for.
+    if (waited === 0 && Date.now() - Number(holder.at ?? 0) < STARTING_MS) return false; // probably still starting
+    if (waited === 0 && !(await isDaemon(pid))) return true;
+    if (waited >= patienceMs) break;
+    await Bun.sleep(Math.min(4000, patienceMs - waited));
+  }
+  lockLog(`the daemon with pid ${pid} does not answer; stopping it and taking over`);
+  Bun.spawnSync(["taskkill", "/PID", String(pid), "/T", "/F"], { windowsHide: true });
+  await Bun.sleep(500);
   return true;
 }
 
