@@ -4,7 +4,7 @@
 // not started there (src/ide/gitrun.ts).
 import { readdirSync } from "node:fs";
 import { basename, join } from "node:path";
-import { EXCLUDED } from "./files";
+import { EXCLUDED, saveLeftover } from "./files";
 import { matchPaths } from "./fuzzy";
 import type { GitRunner } from "./gitrun";
 import { inGit } from "./workspace";
@@ -34,7 +34,7 @@ function walk(root: string): string[] {
       continue;
     }
     for (const entry of entries) {
-      if (EXCLUDED.has(entry.name)) continue;
+      if (EXCLUDED.has(entry.name) || saveLeftover(join(root, rel), entry.name)) continue;
       const path = rel ? `${rel}/${entry.name}` : entry.name;
       if (entry.isDirectory()) {
         if (!HEAVY.has(entry.name)) queue.push(path);

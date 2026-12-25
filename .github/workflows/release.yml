@@ -27,9 +27,16 @@ jobs:
       contents: read
     steps:
       # The token is not left in the checkout, where the packages and tests run below could read it.
+      # The whole history is fetched (while the token is still there) so the next step can see main.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+          fetch-depth: 0
+      # Only what was merged into main is released: a tag pushed on another branch's commit stops here.
+      - name: The tagged commit must be on main
+        shell: bash
+        run: |
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then echo "$GITHUB_REF_NAME ($GITHUB_SHA) is not on main; release from a commit on main."; exit 1; fi
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: 1.3.11
@@ -44,9 +51,10 @@ jobs:
       # The desktop app's build step needs the daemon's executable beside it.
       - name: Build the daemon executable
         run: bun tools/build-daemon.ts
+      # The same Rust as app/rust-toolchain.toml, so a release is not built with whatever is newest that day.
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
-          toolchain: stable
+          toolchain: 1.98.1
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: app
@@ -91,9 +99,10 @@ jobs:
           finally { Remove-Item $env:SWITCHYARD_KEYSTORE }
       - name: Build the daemon executable
         run: bun tools/build-daemon.ts
+      # The same Rust as app/rust-toolchain.toml, so a release is not built with whatever is newest that day.
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
-          toolchain: stable
+          toolchain: 1.98.1
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: app
@@ -150,10 +159,12 @@ jobs:
           ls -l release
       # Handed to the publish job through this repository's cache, keyed by this run: artifacts count
       # against the account's storage, which other repositories can fill (that failed a release).
+      # The attempt is part of the key: a cache key is written once, so a build run again would
+      # otherwise fail to save what it built, and the publish job would take the first build's files.
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: release/
-          key: release-${{ github.run_id }}
+          key: release-${{ github.run_id }}-${{ github.run_attempt }}
 
   publish:
     needs: build
@@ -169,10 +180,12 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+      # This attempt's build, or, when only the publish job is run again, the newest earlier one of this run.
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: release/
-          key: release-${{ github.run_id }}
+          key: release-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: release-${{ github.run_id }}-
           fail-on-cache-miss: true
       # What the desktop app's updater reads: the version, where the installer is and its signature.
       - name: Write latest.json

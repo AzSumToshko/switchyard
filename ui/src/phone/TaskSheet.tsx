@@ -15,6 +15,7 @@ import { ChangesCard } from "./Changes";
 import { FindingsCard, LoopCard, openReview, openRivals } from "./Deciding";
 import { DoingNow, OwnSteps } from "./Output";
 import { money, openChanges, openOutput } from "./see";
+import { pressKey } from "../lib/keys";
 
 const opened = (made: Made | undefined) => { if (made && made.id) void openTask(made.id); };
 
@@ -206,9 +207,9 @@ export function TaskSheet({ s, open }: { s: Ui; open: OpenTask }) {
         <Fact label="Model" value={settings} /><Fact label="Used" value={join([tokens(t.usage && t.usage.totalTokens), money(t.usage?.cost)])} /><Fact label="Memory" value={t.usage?.used && t.usage.size ? Math.round((t.usage.used / t.usage.size) * 100) + "% of what it can keep in mind" : ""} />
         <Fact label="Took" value={t.startedAt ? lasted((t.endedAt || Date.now()) - t.startedAt) + (t.endedAt ? "" : " so far") : ""} /><Fact label="Steps" value={t.toolCalls ? String(t.toolCalls) : ""} /><Fact label="Chosen" value={t.routeReason} /><Fact label="Turns" value={t.turns ? String(t.turns) : ""} /><Fact label="Started" value={t.startedAt ? ago(t.startedAt) : ""} />
       </div>
-      {t.children && t.children.length ? <><h2>Agents it started</h2>{t.children.map((c) => <div key={c.id} className="card tap" role="button" tabIndex={0} onClick={() => void openTask(c.id)}>
+      {t.children && t.children.length ? <><h2>Agents it started</h2>{t.children.map((c) => <div key={c.id} className="card tap" role="button" tabIndex={0} onClick={() => void openTask(c.id)} onKeyDown={pressKey(() => void openTask(c.id))}>
         <div className="row"><Who id={c.agent} /><div className="grow"><div className="t one">{c.title}</div><div className="m one">{(c.review ? "Review · " : "") + (STATUS[c.status] || c.status)}</div></div><span className={"dot " + taskTone(c)} /></div></div>)}</> : null}
-      {t.compare && t.compare.length ? <><h2>Racing against</h2>{t.compare.map((c) => <div key={c.id} className="card tap" role="button" tabIndex={0} onClick={() => void openTask(c.id)}>
+      {t.compare && t.compare.length ? <><h2>Racing against</h2>{t.compare.map((c) => <div key={c.id} className="card tap" role="button" tabIndex={0} onClick={() => void openTask(c.id)} onKeyDown={pressKey(() => void openTask(c.id))}>
         <div className="row"><Who id={c.agent} /><div className="grow"><div className="t">{agentName(c.agent)}</div><div className="m">{STATUS[c.status] || c.status}</div></div><span className={"dot " + taskTone(c)} /></div></div>)}
         <div className="btns"><button className="b" onClick={() => openRivals(t)}>Compare side by side</button></div></> : null}
       {log.length ? <><h2>Asked</h2>{asked}</> : null}

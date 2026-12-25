@@ -1,0 +1,7 @@
+# The Rust release the desktop app is built and tested with, here and in the workflows
+# (.github/workflows/ci.yml and release.yml name the same one; tests/release-tooling.test.ts
+# checks). A new Rust is taken on purpose, by changing all three, not by whatever is newest the
+# day a release is built.
+[toolchain]
+channel = "1.98.1"
+profile = "minimal"

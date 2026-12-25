@@ -3,7 +3,8 @@
 // the capability files that grant them per window (app/capabilities), and the pages' invoke()
 // calls. A name missing from one of them fails only when the window is used. These tests read the
 // files as text and check that they agree, and that the main window's first script stays free of
-// the editor. Nothing is built or started.
+// the editor. The same for the events the app sends each window (emit_to) and those its page
+// listens for. Nothing is built or started.
 import { expect, test } from "bun:test";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -110,4 +111,61 @@ test("the main window's first script does not carry the editor", () => {
   const first = [...reach(entryOf("index.html"), false)].map((path) => path.replace(/\\/g, "/"));
   const heavy = first.filter((path) => /^npm:(@codemirror\/|@lezer\/|@xterm\/xterm$|web-tree-sitter|three|marked)|\/ui\/zed\/index\.ts$|\/desktop\/code\/(buffers|workbench|editing|lsp|terminal|commands|theme)\.tsx?$/.test(path));
   expect(heavy).toEqual([]);
+});
+
+/**
+ * The events the app sends to each window (emit_to in app/src), by the window's label. A target
+ * written as a constant or a variable is read as what it holds: WINDOW is the file's own window,
+ * STATE_WINDOWS the windows that show the state, and a terminal's `owner` is the main window (its
+ * docked shells) or the terminal window.
+ */
+function emitted(): Map<string, Set<string>> {
+  const sent = new Map<string, Set<string>>();
+  const stateWindows = [...read("app/src/main.rs").match(/const STATE_WINDOWS: \[&str; \d+\] = \[([^\]]+)\]/)![1]!.matchAll(/"([a-z]+)"/g)].map((m) => m[1]!);
+  for (const file of readdirSync(join(root, "app/src")).filter((name) => name.endsWith(".rs"))) {
+    const text = read(`app/src/${file}`);
+    const own = /pub const WINDOW: &str = "([a-z]+)"/.exec(text)?.[1];
+    for (const [, target, event] of text.matchAll(/emit_to\(\s*([A-Za-z_"]+)\s*,\s*"([^"]+)"/g)) {
+      const windows = target!.startsWith('"') ? [target!.slice(1, -1)] : target === "WINDOW" ? [own!] : target === "window" ? stateWindows : target === "owner" ? ["main", "terminal"] : [`unknown target ${target} in ${file}`];
+      for (const window of windows) {
+        if (!sent.has(window)) sent.set(window, new Set());
+        sent.get(window)!.add(event!);
+      }
+    }
+  }
+  return sent;
+}
+
+/** The app's events a set of modules listens for: bridge.listen("x"), listenHere("x"), listenReady("x"). Tauri's own (tauri://) are left out. */
+function heard(modules: Set<string>): Set<string> {
+  const names = new Set<string>();
+  for (const file of modules) {
+    if (!/\.tsx?$/.test(file)) continue;
+    for (const match of readFileSync(file, "utf8").matchAll(/\b(?:listen|listenHere|listenReady)(?:<[^>()]*(?:<[^>()]*>)?[^>()]*>)?\(\s*"([^"]+)"/g)) if (!match[1]!.startsWith("tauri://")) names.add(match[1]!);
+  }
+  return names;
+}
+
+/**
+ * Events the scan finds in a window's modules that the window never listens for: lib/bridge.ts
+ * listens for the state only when a page subscribes to it, which the terminal window and
+ * Catalina's never do (the app sends the state only to STATE_WINDOWS).
+ */
+const NOT_HEARD: Record<string, string[]> = { terminal: ["state", "offline"], jarvis: ["state", "offline"] };
+
+test("every event the app sends to a window is listened for there, and every event a page listens for is sent to its window", () => {
+  const sent = emitted();
+  const wrong: string[] = [];
+  for (const window of sent.keys()) if (!(window in WINDOWS)) wrong.push(`the app sends to a window labelled "${window}", which has no page`);
+  for (const [window, page] of Object.entries(WINDOWS)) {
+    const listens = heard(reach(entryOf(page), true));
+    for (const name of NOT_HEARD[window] ?? []) listens.delete(name);
+    const to = sent.get(window) ?? new Set<string>();
+    for (const event of to) if (!listens.has(event)) wrong.push(`the app sends ${event} to ${window}, whose page does not listen for it`);
+    for (const event of listens) if (!to.has(event)) wrong.push(`${window} listens for ${event}, which the app never sends it`);
+    // Listening needs the permission in the window's capability, and nothing else of the event API is granted.
+    if (listens.size || to.size) expect(granted(window).has("core:event:allow-listen"), window).toBe(true);
+    for (const permission of granted(window)) if (permission.startsWith("core:event:")) expect(["core:event:allow-listen", "core:event:allow-unlisten"], `${window}: ${permission}`).toContain(permission);
+  }
+  expect(wrong).toEqual([]);
 });

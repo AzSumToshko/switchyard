@@ -7,6 +7,7 @@ import { setView } from "../navigate";
 import { nodeActions, type MapAction } from "./actions";
 import { limitSoon, mapState, shortSpan, type MapModel, type MapNode } from "./model";
 import { mapView, saveMapChoices, selectOnMap } from "./view";
+import { pressKey } from "../../lib/keys";
 
 /** Each agent's tightest limit, small, in the page's header. A click opens the Usage page. */
 export function MapUsage({ usage, now }: { usage: UsageSnapshot[]; now: number }) {
@@ -17,7 +18,7 @@ export function MapUsage({ usage, now }: { usage: UsageSnapshot[]; now: number }
         if (!worst) return null;
         const soon = limitSoon(usage, u.provider, now);
         return (
-          <div key={u.provider} className={`map-limit ${u.status === "stale" ? "is-stale" : ""} ${soon ? "warn" : ""}`} role="button" tabIndex={0} onClick={() => setView("usage")}
+          <div key={u.provider} className={`map-limit ${u.status === "stale" ? "is-stale" : ""} ${soon ? "warn" : ""}`} role="button" tabIndex={0} onClick={() => setView("usage")} onKeyDown={pressKey(() => setView("usage"))}
             title={`${agentName(u.provider)}, ${worst.label.toLowerCase()}: ${percent(worst.used)}% used${soon ? `. At this pace it runs out in about ${shortSpan(soon)}` : ""}${u.status === "stale" ? " (last known reading)" : ""}`}>
             <AgentMark id={u.provider} size={14} /><Meter used={worst.used} className="thin" /><span className="num">{soon ? `${shortSpan(soon)} left` : `${percent(worst.used)}%`}</span>
           </div>

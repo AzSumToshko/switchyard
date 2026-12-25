@@ -8,6 +8,7 @@ import { act, ask, go, load, loadMapDigest, menu, openTask, setDraft, setOpen, t
 import { useStore } from "../lib/store";
 import { see } from "./see";
 import { ago, clock, count, firstWait, lasted, limitSoon, liveLine, PLAN, span, taskLine, taskTone, tokens } from "./words";
+import { pressKey } from "../lib/keys";
 
 const RANGES: [string, string][] = [["now", "Now"], ["hour", "Last hour"], ["today", "Today"]];
 const QUIET_MS = 120000;
@@ -142,7 +143,7 @@ function MapCard({ n, state, pinned }: { n: MapNode; state: PhoneState; pinned?:
   // A card that only opens has nothing to offer on a long press.
   const held = useHold(items.length > 1 || (items[0] && items[0].label !== "Open") ? () => menu(n.title, items) : null);
   return (
-    <div ref={held} className={"card tap map" + (n.needs ? " attn" : "") + (n.ghost ? " ghost" : "") + (n.past ? " past" : "")} role="button" tabIndex={0} onClick={() => void (first && first.run())}>
+    <div ref={held} className={"card tap map" + (n.needs ? " attn" : "") + (n.ghost ? " ghost" : "") + (n.past ? " past" : "")} role="button" tabIndex={0} onClick={() => void (first && first.run())} onKeyDown={pressKey(() => void (first && first.run()))}>
       <div className="row">{n.provider ? <Who id={n.provider} /> : <span className="who line"><Glyph paths={n.schedule ? ICONS.clock : ICONS.plan} /></span>}
         <div className="grow">
           <div className="t one">{n.title}</div>
@@ -179,7 +180,7 @@ function ProjectHead({ name, list, s, shut, toggle }: { name: string; list: MapN
     { label: shut ? "Show its agents" : "Hide its agents", run: toggle }]);
   const held = useHold(actions);
   return (
-    <div ref={held} className={"proj" + (need ? " attn" : "")} role="button" tabIndex={0} aria-expanded={!shut} onClick={toggle}>
+    <div ref={held} className={"proj" + (need ? " attn" : "")} role="button" tabIndex={0} aria-expanded={!shut} onClick={toggle} onKeyDown={pressKey(toggle)}>
       <Glyph paths={shut ? ICONS.right : ICONS.down} /><div className="grow"><div className="t one">{name}</div>
         <div className="m one">{join([busy ? busy + " working" : count(list.length, "agent"), need ? need + (need === 1 ? " needs you" : " need you") : ""])}</div>
         {today ? <div className="meta"><span>{"Today " + today}</span></div> : null}</div>
@@ -195,7 +196,7 @@ function CoordBlock({ name, state }: { name: string; state: PhoneState }) {
   if (!p || (!p.claims.length && !p.messages.length)) return null;
   const last = p.messages[p.messages.length - 1];
   return (
-    <div className={"card tap" + (p.conflicts.length ? " attn" : "")} role="button" tabIndex={0} onClick={() => setOpen({ kind: "coord", id: p.root })}>
+    <div className={"card tap" + (p.conflicts.length ? " attn" : "")} role="button" tabIndex={0} onClick={() => setOpen({ kind: "coord", id: p.root })} onKeyDown={pressKey(() => setOpen({ kind: "coord", id: p.root }))}>
       <div className="t">Working together</div>
       <div className="m">{[p.claims.length ? p.claims.length + (p.claims.length === 1 ? " file claimed" : " files claimed") : "", p.conflicts.length ? p.conflicts.length + (p.conflicts.length === 1 ? " clash" : " clashes") : "", p.messages.length ? p.messages.length + (p.messages.length === 1 ? " message" : " messages") : ""].filter(Boolean).join(" · ")}</div>
       {last ? <div className="m one">{last.from + " → " + last.to + ": " + last.text}</div> : null}
@@ -245,7 +246,7 @@ export function MapView({ s }: { s: Ui }) {
   };
   return (
     <>
-      {limits.length ? <div className="limits" role="button" tabIndex={0} aria-label="Usage" onClick={() => go("usage")}>{limits.map((u) => {
+      {limits.length ? <div className="limits" role="button" tabIndex={0} aria-label="Usage" onClick={() => go("usage")} onKeyDown={pressKey(() => go("usage"))}>{limits.map((u) => {
         const worst = [...u.windows].sort((a, b) => b.used - a.used)[0]!;
         const soon = limitSoon(state, u.provider);
         const used = Math.round(worst.used * 100);

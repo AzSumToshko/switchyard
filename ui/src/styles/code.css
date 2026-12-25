@@ -29,17 +29,20 @@
 .code-root .branch { font-weight: 400; font-size: 12px; max-width: 120px; }
 .code-find { width: 260px; height: 26px; flex: none; gap: 8px; padding: 0 8px; border: 1px solid var(--line-strong); background: var(--z-editor-background); justify-content: flex-start; font-weight: 400; color: var(--text-2); }
 .code-find:hover:not(:disabled) { background: var(--z-element-hover); color: var(--text); }
+/* A button centres its text: "Go to file" starts right after its search icon, and the keys go to the far end. */
+.code-find .grow { text-align: left; }
+/* The side panels' buttons, at the start of the bar (not a second rail beside the app's own). */
+.code-panels { display: flex; align-items: center; gap: 2px; flex: none; padding-right: 8px; margin-right: 2px; border-right: 1px solid var(--line); }
+.code-panels button { width: 28px; height: 28px; padding: 0; justify-content: center; color: var(--text-3); }
+.code-panels button:hover:not(:disabled) { color: var(--text); }
+/* The open panel's button carries the accent on its lower edge, so it is not mistaken for a page of the app's rail. */
+.code-panels button.on { color: var(--text); box-shadow: inset 0 -2px 0 var(--focus); }
 .code .tab-close { position: relative; width: 20px; height: 20px; padding: 0; border: none; border-radius: var(--r-chip); background: transparent; color: var(--text-3); flex: none; justify-content: center; }
 .code .tab-close:hover { background: var(--z-element-hover); color: var(--text); }
 .code .tab-close svg { width: 12px; height: 12px; }
 
 /* ---------- the layout ---------- */
 .code-body { display: flex; flex: 1; min-height: 0; }
-.code-rail { display: flex; flex-direction: column; gap: 2px; width: 36px; flex: none; padding: 6px 3px; background: var(--chrome); border-right: 1px solid var(--line); }
-.code-rail button { width: 30px; height: 30px; padding: 0; justify-content: center; color: var(--text-3); }
-.code-rail button:hover:not(:disabled) { color: var(--text); }
-/* The open panel's button carries the accent on its outer edge, so it is not mistaken for a page of the app's own rail beside it. */
-.code-rail button.on { color: var(--text); box-shadow: inset 2px 0 0 var(--focus); }
 .code-side-wrap { position: relative; display: flex; flex: none; min-width: 0; max-width: 34vw; }
 .code-side { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; background: var(--z-panel-background); border-right: 1px solid var(--line); }
 .code-resize { position: absolute; top: 0; bottom: 0; right: -3px; width: 6px; cursor: col-resize; z-index: 3; touch-action: none; transition: background 0.12s 0.08s; }

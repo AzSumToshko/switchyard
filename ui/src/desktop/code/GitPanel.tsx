@@ -75,7 +75,7 @@ function FileRow({ root, status, file, staged }: { root: string; status: GitStat
   return (
     <div className={`git-row git-${code_ === "?" ? "untracked" : code_ === "A" ? "added" : code_ === "D" ? "deleted" : code_ === "U" ? "conflict" : "modified"}`} role="button" tabIndex={0} title={`${file.path} — ${WORD[code_] ?? code_}${file.from ? ` (was ${file.from})` : ""}`}
       onClick={() => (deleted || code_ !== "?" ? openDiff(full, staged) : void openFile(full, { preview: true }))}
-      onKeyDown={(event) => { if (event.key === "Enter") { if (deleted || code_ !== "?") openDiff(full, staged); else void openFile(full, { preview: true }); } }}
+      onKeyDown={pressKey(() => (deleted || code_ !== "?" ? openDiff(full, staged) : void openFile(full, { preview: true })))}
       onContextMenu={(event) => { event.preventDefault(); openMenu(event.currentTarget, [
         { label: "Show changes", icon: "branch", run: () => openDiff(full, staged) },
         deleted ? null : { label: "Open file", icon: "open", run: () => void openFile(full) },

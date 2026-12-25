@@ -46,14 +46,9 @@ Switchyard is free software under the GNU General Public License, version 3 or l
 
 **Source:** the complete source of this version is attached as \`$source_name\`; \`docs/development.md\` inside it says how to build it. (The "Source code" archives GitHub adds below are of this releases repository, not of Switchyard.) \`THIRD-PARTY-NOTICES.txt\` lists the other free software the app carries and their licences. \`SOURCE.md\`, in the installer, also offers the source on request for three years.
 NOTE
-# The app shows the manifest's notes when it offers the update, so they should say what changed.
-python - "$work/files/latest.json" "$work/notes.md" <<'PY'
-import json, sys
-path, notes = sys.argv[1], open(sys.argv[2], encoding="utf-8").read().strip()
-data = json.load(open(path, encoding="utf-8"))
-data["notes"] = " ".join(line.strip().lstrip("- ").strip() for line in notes.splitlines() if line.strip())[:600]
-json.dump(data, open(path, "w", encoding="utf-8"), indent=2)
-PY
+# The app shows the manifest's notes when it offers the update, so they should say what changed:
+# the section's first paragraph, cut after a whole sentence (tools/lib/update-notes.py).
+python "$root/tools/lib/update-notes.py" "$work/files/latest.json" "$work/notes.md"
 
 export GH_TOKEN="${PUBLIC_TOKEN:-${GH_TOKEN:-}}"
 if gh release view "$tag" --repo "$public_repo" >/dev/null 2>&1; then

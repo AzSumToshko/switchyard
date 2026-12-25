@@ -482,6 +482,10 @@ describe("uninstalling", () => {
     expect(hooks).toContain('coord status --json > "$PLUGINSDIR\\coord-before.json"');
     expect(postinstall).toContain('coord restore "$PLUGINSDIR\\coord-before.json"');
     expect(postinstall).toContain('tools restore "$PLUGINSDIR\\tools-before.json"');
+    // "Start with Windows" names the program where it is now, also after a move to another folder.
+    expect(postinstall).not.toContain("$SwitchyardDirBefore == $INSTDIR");
+    expect(postinstall.match(/WriteRegStr HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Run" "Switchyard" "\$\\"\$INSTDIR\\\$\{MAINBINARYNAME\}\.exe\$\\" --silent"/g)?.length).toBe(2);
+    expect(postinstall).toContain('${WordFind} "$0" "\\${MAINBINARYNAME}.exe" "E+1{" $R9');
     // The installer's script keeps Windows line endings, as NSIS files are kept.
     expect(hooks.split("\n").every((line, index, all) => index === all.length - 1 || line.endsWith("\r"))).toBe(true);
     // The name it is removed under is the one the app writes.

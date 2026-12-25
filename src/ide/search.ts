@@ -2,9 +2,9 @@
 // ripgrep does the looking when it is installed, since it reads a large project in a moment;
 // without it the daemon reads the files itself. Either way files git ignores are left out, as
 // in Zed's project search, and the answer is cut off at a number of matches the list can show.
-import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { decode, encode, versionOf } from "./files";
+import { decode, encode, versionOf, writeWhole } from "./files";
 import type { Finder } from "./finder";
 import { IdeError, type Workspace } from "./workspace";
 
@@ -98,7 +98,7 @@ export class Search {
 
   private async ripgrep(root: string, query: SearchQuery, result: SearchResult): Promise<void> {
     // "--crlf": a line that ends in "\r\n" ends before the "\r", as it does for the built-in search and for replace.
-    const args = ["--json", "--hidden", "--glob", "!.git", "--max-filesize", "2M", "--max-columns", "2000", "--crlf", query.caseSensitive ? "--case-sensitive" : "--ignore-case"];
+    const args = ["--json", "--hidden", "--glob", "!.git", "--glob", "!.*.switchyard-save", "--max-filesize", "2M", "--max-columns", "2000", "--crlf", query.caseSensitive ? "--case-sensitive" : "--ignore-case"];
     if (!query.regex) args.push("--fixed-strings");
     if (query.wholeWord) args.push("--word-regexp");
     for (const glob of globs(query.include)) args.push("--glob", glob);
@@ -211,7 +211,8 @@ export class Search {
       // Nothing follows the ending of the last line, as there is no line there to search.
       const next = linesOf(decoded.raw).map(({ line, end }, index, all) => (index === all.length - 1 && line === "" ? "" : line.replace(regex, replaced) + end)).join("");
       if (!count || next === decoded.raw) continue;
-      writeFileSync(path, encode(next, decoded.encoding, decoded.bom));
+      // Written as a save from the editor is: all old or all new, never half a file (writeWhole).
+      writeWhole(path, encode(next, decoded.encoding, decoded.bom));
       files++;
       replacements += count;
     }

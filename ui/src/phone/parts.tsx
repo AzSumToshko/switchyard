@@ -6,6 +6,7 @@ import { cap } from "../lib/format";
 import type { LiveAgent, Permission, PhoneTask, Wait } from "./api";
 import { act, ask, flipExpanded, openTask, reopenTask, setCompose, setOpen, showPicture, type Ui } from "./state";
 import { lasted, liveLine, taskLine, taskTone, WAIT_KIND } from "./words";
+import { pressKey } from "../lib/keys";
 
 export const ICONS = {
   now: "M13 3L5 13.5h6L10 21l8-10.5h-6z",
@@ -38,7 +39,7 @@ const join = (parts: (string | undefined | null | false | 0)[]): string => parts
 
 export function TaskCard({ t, extra }: { t: PhoneTask; extra?: string }) {
   return (
-    <div className={"card tap" + (t.ask || (t.limitHit && !t.active) ? " attn" : "")} role="button" tabIndex={0} onClick={() => void openTask(t.id)}>
+    <div className={"card tap" + (t.ask || (t.limitHit && !t.active) ? " attn" : "")} role="button" tabIndex={0} onClick={() => void openTask(t.id)} onKeyDown={pressKey(() => void openTask(t.id))}>
       <div className="row"><Who id={t.agent} />
         <div className="grow"><div className="t one">{t.title}</div><div className="m one">{join([extra, taskLine(t), t.pending ? "work not applied yet" : ""])}</div></div>
         <span className={"dot " + taskTone(t)} /></div>
@@ -47,7 +48,7 @@ export function TaskCard({ t, extra }: { t: PhoneTask; extra?: string }) {
 }
 export function LiveCard({ a, extra }: { a: LiveAgent; extra?: string }) {
   return (
-    <div className={"card tap" + (a.state === "limited" ? " attn" : "")} role="button" tabIndex={0} onClick={() => setOpen({ kind: "live", id: a.id })}>
+    <div className={"card tap" + (a.state === "limited" ? " attn" : "")} role="button" tabIndex={0} onClick={() => setOpen({ kind: "live", id: a.id })} onKeyDown={pressKey(() => setOpen({ kind: "live", id: a.id }))}>
       <div className="row"><Who id={a.provider} />
         <div className="grow"><div className="t one">{a.title}</div><div className="m one">{join([extra, liveLine(a)])}</div></div>
         <span className={"dot " + a.state} /></div>

@@ -6,16 +6,17 @@ import { openMenu } from "../../../components/overlay";
 import { containerMenu } from "../actions";
 import { goTo, useDocker, type ContainerRow, type StackRow } from "../data";
 import { stateText } from "../format";
-import { Copy, HealthMark, rowKeys, Section, StateGlyph } from "../parts";
+import { Copy, HealthMark, Section, StateGlyph } from "../parts";
 import { PortLinks, Scale, ServiceGlyph, Use, WHEN } from "./bits";
 import { mainRow, openLogs, openShell, serviceMenu, showPlace, stackDo } from "./deeds";
 import { met, outdated, serviceWords, shortName, stateOf, troubled, type Service } from "./model";
+import { pressKey } from "../../../lib/keys";
 
 /** One container of a service, as a line that opens it. */
 export function ContainerLine({ row }: { row: ContainerRow }) {
   const show = () => goTo("container", row.id);
   return (
-    <div className="dk-st-box" role="button" tabIndex={0} data-container={row.id} title={`Open ${row.name}`} onClick={show} onKeyDown={rowKeys(show)} onContextMenu={(event) => { event.preventDefault(); openMenu(event.currentTarget, containerMenu(row), { start: true }); }}>
+    <div className="dk-st-box" role="button" tabIndex={0} data-container={row.id} title={`Open ${row.name}`} onClick={show} onKeyDown={pressKey(show)} onContextMenu={(event) => { event.preventDefault(); openMenu(event.currentTarget, containerMenu(row), { start: true }); }}>
       <StateGlyph row={row} /><span className="truncate name">{row.name}</span><HealthMark health={row.health} />
       <span className="grow" />
       {row.state === "running" ? <Use rows={[row]} /> : <span className={`truncate ${row.problem ? "bad-text" : "faint"}`} title={row.status}>{stateText(row)}</span>}

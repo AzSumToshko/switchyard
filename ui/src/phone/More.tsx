@@ -11,6 +11,7 @@ import { PlanCard } from "./Now";
 import { join } from "./parts";
 import { act, appCode, ask, flipExpanded, isoDay, loadDigest, openForm, openSettings, openTask, redraw, setMoreTab, setOpen, shell, toast, type MoreTab, type Ui } from "./state";
 import { ago, count, span, tokens } from "./words";
+import { pressKey } from "../lib/keys";
 
 /** The day in one line, against the day before it. */
 function DayTotals({ digest, before }: { digest: Digest; before?: Digest }) {
@@ -26,7 +27,7 @@ function DayReports({ date }: { date: string }) {
   const { data } = useRead<{ reports: SessionReport[] }>("/reports/sessions?since=" + dayStart(date));
   const list = (data?.reports ?? []).filter((r) => isoDay(r.at) === date);
   if (!list.length) return null;
-  return <><h2>Reports from your sessions</h2>{list.slice(0, 8).map((r) => <div key={r.id} className="card tap" role="button" tabIndex={0} onClick={() => void openTask(r.id)}><div className="t two">{r.headline || r.title}</div><div className="m one">{join([r.kind ? WORK_KIND[r.kind] : "", r.pictures ? count(r.pictures, "screenshot") : "", ago(r.at)])}</div></div>)}</>;
+  return <><h2>Reports from your sessions</h2>{list.slice(0, 8).map((r) => <div key={r.id} className="card tap" role="button" tabIndex={0} onClick={() => void openTask(r.id)} onKeyDown={pressKey(() => void openTask(r.id))}><div className="t two">{r.headline || r.title}</div><div className="m one">{join([r.kind ? WORK_KIND[r.kind] : "", r.pictures ? count(r.pictures, "screenshot") : "", ago(r.at)])}</div></div>)}</>;
 }
 const dayStart = (date: string): number => { const [y = 0, m = 1, d = 1] = date.split("-").map(Number); return new Date(y, m - 1, d).getTime(); };
 
@@ -73,7 +74,7 @@ function SchedulesView({ s }: { s: Ui }) {
   if (!state.schedules.length) return <>{make}<div className="empty"><div className="t">No schedules</div><div className="m" style={{ marginTop: "8px" }}>A schedule starts a task on a rhythm: every morning, on weekdays, once a week, or every few hours.</div></div></>;
   return (
     <>{make}{state.schedules.map((sched) => <div key={sched.id} className="card">
-      <div className="open-it" role="button" tabIndex={0} aria-label={"Open " + sched.name} onClick={() => setOpen({ kind: "schedule", id: sched.id })}>
+      <div className="open-it" role="button" tabIndex={0} aria-label={"Open " + sched.name} onClick={() => setOpen({ kind: "schedule", id: sched.id })} onKeyDown={pressKey(() => setOpen({ kind: "schedule", id: sched.id }))}>
       <div className="t">{sched.name}</div><div className="m">{sched.when + " · " + sched.project}</div>
       <div className="m">{[sched.enabled ? sched.event || !sched.nextRunAt ? "" : "Next run in " + span((sched.nextRunAt as number) - Date.now()) : "Paused", sched.lastNote || (sched.lastRunAt ? "last ran " + ago(sched.lastRunAt) : "")].filter(Boolean).join(" · ")}</div></div>
       <div className="btns">

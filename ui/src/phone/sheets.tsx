@@ -11,6 +11,7 @@ import { act, ask, commit, go, grabScreen, openFolders, openTask, setCommit, set
 import { addStep, draftSteps, MOST_STEPS, openStep, PlanSteps, stepFacts } from "./PlanEdit";
 import { SchedFields, schedProblem } from "./Schedule";
 import { ago, clock, count, liveLine, PLAN, tokens } from "./words";
+import { pressKey } from "../lib/keys";
 
 const loading = <div className="empty">Loading…</div>;
 
@@ -57,7 +58,7 @@ export function ScreenSheet({ open: s }: { open: OpenScreen }) {
 export function FoldersSheet({ open }: { open: Open & { kind: "folders" } }) {
   const f = open.data;
   if (!f) return <Sheet title="Folder">{loading}</Sheet>;
-  const row = (icon: string, title: string, sub: string | null, run: () => void) => <div key={icon + title} className="folder" role="button" tabIndex={0} onClick={run}><Glyph paths={icon} /><div className="grow"><div className="t one">{title}</div>{sub ? <div className="m one">{sub}</div> : null}</div></div>;
+  const row = (icon: string, title: string, sub: string | null, run: () => void) => <div key={icon + title} className="folder" role="button" tabIndex={0} onClick={run} onKeyDown={pressKey(run)}><Glyph paths={icon} /><div className="grow"><div className="t one">{title}</div>{sub ? <div className="m one">{sub}</div> : null}</div></div>;
   return (
     <Sheet title={f.name || "Folders"} actions={f.path ? <button className="b go" onClick={() => { setDraft({ folder: { path: f.path, name: f.name }, cwd: f.path }); setOpen(null); }}>{"Work in " + f.name}</button> : null}>
       <div className="card">
@@ -100,7 +101,7 @@ function SessionReports({ id }: { id: string }) {
     return () => { gone = true; clearInterval(timer); };
   }, [id]);
   if (!list.length) return null;
-  return <><h2>Reports</h2>{list.slice(0, 5).map((r) => <div key={r.id} className="card tap" role="button" tabIndex={0} onClick={() => void openTask(r.id)}>
+  return <><h2>Reports</h2>{list.slice(0, 5).map((r) => <div key={r.id} className="card tap" role="button" tabIndex={0} onClick={() => void openTask(r.id)} onKeyDown={pressKey(() => void openTask(r.id))}>
     <div className="t">{r.headline || r.title}</div>
     <div className="m one">{[r.kind ? WORK_KIND[r.kind] : "", r.links?.some((link) => link.kind === "live") ? "live link" : "", r.pictures ? count(r.pictures, "screenshot") : "", ago(r.at)].filter(Boolean).join(" · ")}</div></div>)}</>;
 }

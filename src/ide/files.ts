@@ -16,6 +16,30 @@ const MAX_IMAGE_BYTES = 12 * 1024 * 1024;
  */
 export const EXCLUDED = new Set([".git", ".svn", ".hg", ".jj", ".sl", ".repo", "CVS", ".DS_Store", "Thumbs.db", ".classpath", ".settings"]);
 
+/**
+ * The file a save writes first, beside the file it replaces (see writeWhole): `.name.1a2b3c4d.switchyard-save`.
+ * It is hidden from the tree, the finder, the search, the watcher, git's list of changes and
+ * "commit all", and one left by a daemon that stopped in the middle of a save is removed when its
+ * folder is next read.
+ */
+export const SAVE_TEMP = /^\..+\.[0-9a-f]{8}\.switchyard-save$/;
+/** The same for git: the pathspec that leaves such files out. */
+export const SAVE_TEMP_PATHSPEC = ":(exclude,glob)**/.*.switchyard-save";
+/** A save is over in moments: a temporary file older than this was left by one that did not finish. */
+const SAVE_TEMP_STALE_MS = 60_000;
+
+/** Removes a save's temporary file that was left behind; answers whether `name` is one (and so not to be shown). */
+export function saveLeftover(folder: string, name: string): boolean {
+  if (!SAVE_TEMP.test(name)) return false;
+  const path = join(folder, name);
+  try {
+    if (Date.now() - lstatSync(path).mtimeMs > SAVE_TEMP_STALE_MS) rmSync(path, { force: true });
+  } catch {
+    // gone already, or in use: the next look tries again
+  }
+  return true;
+}
+
 const IMAGES: Record<string, string> = { ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp", ".bmp": "image/bmp", ".ico": "image/x-icon", ".avif": "image/avif" };
 
 /** Whether there is an entry at `path`: a link counts, also one whose target is gone. */
@@ -171,23 +195,34 @@ const OUTSIDE_NOTE = "Read-only. This file is outside the open folders; a langua
 /** What a save of a file larger than the editor opens is told. */
 export const TOO_LARGE_TO_SAVE = "This file is too large to save from the editor: it saves files of up to 4 MB.";
 
-/** ReplaceFileW from kernel32, loaded the first time a file is saved over; null where there is none. */
-let replaceFileW: ((replaced: Buffer, replacement: Buffer) => boolean) | null | undefined;
-function windowsReplace(): typeof replaceFileW {
-  if (replaceFileW !== undefined) return replaceFileW;
-  replaceFileW = null;
+/**
+ * ReplaceFileW and SetFileAttributesW from kernel32, loaded the first time a file is saved; null
+ * where there are none.
+ */
+let kernel: { replace(replaced: Buffer, replacement: Buffer): boolean; attributes(path: Buffer, attributes: number): boolean } | null | undefined;
+function windowsFiles(): typeof kernel {
+  if (kernel !== undefined) return kernel;
+  kernel = null;
   if (process.platform !== "win32") return null;
   try {
     // Loaded lazily: bun:ffi is only needed, and only present, where this runs.
     const { dlopen, FFIType } = require("bun:ffi") as typeof import("bun:ffi");
-    const lib = dlopen("kernel32.dll", { ReplaceFileW: { args: [FFIType.ptr, FFIType.ptr, FFIType.ptr, FFIType.u32, FFIType.ptr, FFIType.ptr], returns: FFIType.i32 } });
-    // REPLACEFILE_IGNORE_MERGE_ERRORS: a file system that cannot carry over every attribute still gets the new text.
-    replaceFileW = (replaced, replacement) => lib.symbols.ReplaceFileW(replaced, replacement, null, 0x2, null, null) !== 0;
+    const lib = dlopen("kernel32.dll", {
+      ReplaceFileW: { args: [FFIType.ptr, FFIType.ptr, FFIType.ptr, FFIType.u32, FFIType.ptr, FFIType.ptr], returns: FFIType.i32 },
+      SetFileAttributesW: { args: [FFIType.ptr, FFIType.u32], returns: FFIType.i32 },
+    });
+    kernel = {
+      // REPLACEFILE_IGNORE_MERGE_ERRORS: a file system that cannot carry over every attribute still gets the new text.
+      replace: (replaced, replacement) => lib.symbols.ReplaceFileW(replaced, replacement, null, 0x2, null, null) !== 0,
+      attributes: (path, attributes) => lib.symbols.SetFileAttributesW(path, attributes) !== 0,
+    };
   } catch {
-    replaceFileW = null;
+    kernel = null;
   }
-  return replaceFileW;
+  return kernel;
 }
+const HIDDEN_SYSTEM = 0x2 | 0x4;
+const NORMAL = 0x80;
 
 const wide = (path: string) => Buffer.from(`${path}\0`, "utf16le");
 
@@ -214,11 +249,18 @@ export function writeWhole(path: string, bytes: Uint8Array): void {
     // A folder that takes no new files (the person may write the file, not beside it): as before.
     return writeFileSync(path, bytes);
   }
+  const windows = windowsFiles();
+  // Hidden and a system file while it is there, so Explorer and other programs pass it over (it is
+  // not shown here either; see SAVE_TEMP). ReplaceFileW keeps the attributes of the file replaced.
+  windows?.attributes(wide(temporary), HIDDEN_SYSTEM);
   try {
-    if (!before) return renameSync(temporary, path);
-    const replace = windowsReplace();
-    if (replace) {
-      if (replace(wide(path), wide(temporary))) return;
+    if (!before) {
+      // A new file takes the temporary one's place and attributes: it is made a plain file first.
+      windows?.attributes(wide(temporary), NORMAL);
+      return renameSync(temporary, path);
+    }
+    if (windows) {
+      if (windows.replace(wide(path), wide(temporary))) return;
     } else {
       renameSync(temporary, path);
       chmodSync(path, before.mode & 0o7777);
@@ -227,7 +269,11 @@ export function writeWhole(path: string, bytes: Uint8Array): void {
   } catch {
     // Taken up below: the file is written in place.
   } finally {
-    rmSync(temporary, { force: true });
+    // A hidden system file is removed like any other by Node; its attributes are cleared first all the same, in case.
+    if (existsSync(temporary)) {
+      windows?.attributes(wide(temporary), NORMAL);
+      rmSync(temporary, { force: true });
+    }
   }
   writeFileSync(path, bytes);
 }
@@ -271,7 +317,7 @@ export class Files {
     }
     const entries: Entry[] = [];
     for (const item of raw) {
-      if (EXCLUDED.has(item.name)) continue;
+      if (EXCLUDED.has(item.name) || saveLeftover(path, item.name)) continue;
       let dir = item.isDirectory();
       const link = item.isSymbolicLink();
       if (link) {

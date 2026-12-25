@@ -17,6 +17,7 @@ use tauri_plugin_window_state::{StateFlags, WindowExt as _};
 
 mod applog;
 mod jarvis_window;
+mod leave;
 mod terminal;
 
 /// The daemon's entry point, relative to this crate.
@@ -52,11 +53,9 @@ struct AppState {
     /// True while the main window's page has unsaved changes (it says so through `main_unsaved`):
     /// closing the window then asks the page first.
     main_unsaved: Mutex<bool>,
-    /// When the page was asked about closing and has not answered yet.
-    main_close_asked: Mutex<Option<Instant>>,
-    /// Waits for the page's answer when the app is about to quit or restart with unsaved changes
-    /// (see `page_lets_go`), and when it asked.
-    leave_answer: Mutex<Option<(std::sync::mpsc::Sender<bool>, Instant)>>,
+    /// The questions put to the page about closing the window, quitting or updating, while they
+    /// wait for an answer (see `page_lets_go` and `on_main_window_event`).
+    leave: Mutex<leave::Leave>,
 }
 
 /// How long the page has to answer before a second close of the window closes it anyway, so a
@@ -390,32 +389,38 @@ async fn update_install(app: AppHandle) -> Result<(), String> {
     use tauri_plugin_updater::UpdaterExt;
     let update = app.updater().map_err(|e| e.to_string())?.check().await.map_err(|e| e.to_string())?;
     let Some(update) = update else { return Err("This is already the newest version.".into()) };
-    if terminal::any_running(&app) {
-        return Err("Programs are still running in a terminal. Close them, then update.".into());
-    }
-    // The installer stops the daemon and the agents it runs, so it must not start while they work.
-    // A daemon that does not answer may be working all the same: only one that is not running at
-    // all (or never was) lets the update go ahead without its word.
-    let state = app.state::<AppState>();
-    let known = state.daemon.lock().unwrap_or_else(PoisonError::into_inner).clone();
-    if let Some(info) = known.or_else(read_info) {
-        let busy = tauri::async_runtime::spawn_blocking(move || match health(&info) {
-            Some(answer) => answer.get("busy").and_then(|b| b.as_bool()).unwrap_or(true).then_some("Tasks are still running. Wait for them or stop them, then update."),
-            None if listening(&info) => Some("Switchyard's background service is not answering, so it is not known whether tasks are running. Try again in a moment."),
-            None => None,
-        })
-        .await
-        .map_err(|e| e.to_string())?;
-        if let Some(reason) = busy {
-            return Err(reason.into());
-        }
+    if let Some(reason) = update_blocked(&app).await {
+        return Err(reason.into());
     }
     // The installer ends the app (on Windows it does not wait for a restart), so the page is asked first.
     if !page_lets_go(&app, "update").await {
         return Err("Not updated, so the unsaved changes can be saved first.".into());
     }
+    // The answer may have taken many minutes, and a task or a program may have started meanwhile.
+    if let Some(reason) = update_blocked(&app).await {
+        return Err(reason.into());
+    }
     update.download_and_install(|_, _| {}, || {}).await.map_err(|e| format!("The update could not be installed: {e}"))?;
     app.restart();
+}
+
+/// Why an update may not be installed now: the installer stops the daemon and the agents it runs,
+/// and restarting ends whatever runs in a terminal. A daemon that does not answer may be working
+/// all the same: only one that is not running at all (or never was) lets the update go ahead
+/// without its word. Asked again after any wait, since work may have started meanwhile.
+async fn update_blocked(app: &AppHandle) -> Option<&'static str> {
+    if terminal::any_running(app) {
+        return Some("Programs are still running in a terminal. Close them, then update.");
+    }
+    let known = app.state::<AppState>().daemon.lock().unwrap_or_else(PoisonError::into_inner).clone();
+    let info = known.or_else(read_info)?;
+    tauri::async_runtime::spawn_blocking(move || match health(&info) {
+        Some(answer) => answer.get("busy").and_then(|b| b.as_bool()).unwrap_or(true).then_some("Tasks are still running. Wait for them or stop them, then update."),
+        None if listening(&info) => Some("Switchyard's background service is not answering, so it is not known whether tasks are running. Try again in a moment."),
+        None => None,
+    })
+    .await
+    .unwrap_or(Some("Could not tell whether tasks are running. Try again in a moment."))
 }
 
 /// How long the app waits for the page to answer whether it may quit or restart. The question may
@@ -427,35 +432,26 @@ const LEAVE_ANSWER: Duration = Duration::from_secs(30 * 60);
 /// answer. The page keeps the unsaved text before it asks, as when its window is closed. Without
 /// the window, or without unsaved changes, the answer is yes at once. A page that has not answered
 /// in MAIN_CLOSE_ANSWER is taken as stuck, and the next ask goes through, as a second close of the
-/// window does.
+/// window does. A question left unanswered for LEAVE_ANSWER is forgotten, so the next Quit or
+/// Install asks again rather than going ahead unasked.
 async fn page_lets_go(app: &AppHandle, how: &'static str) -> bool {
     let state = app.state::<AppState>();
     let unsaved = app.get_webview_window("main").is_some() && *state.main_unsaved.lock().unwrap_or_else(PoisonError::into_inner);
     if !unsaved {
         return true;
     }
-    let (tell, answer) = std::sync::mpsc::channel();
-    {
-        let mut waiting = state.leave_answer.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some((earlier, at)) = waiting.take() {
-            let stuck = at.elapsed() > MAIN_CLOSE_ANSWER;
-            // Only the newest question is waited for; one asked before it gets the same answer as a stuck page's.
-            let _ = earlier.send(stuck);
-            if stuck {
-                return true;
-            }
-        }
-        *waiting = Some((tell, Instant::now()));
-    }
+    let asked = state.leave.lock().unwrap_or_else(PoisonError::into_inner).ask(MAIN_CLOSE_ANSWER);
+    let (id, answer) = match asked {
+        leave::Asked::GoAhead => return true,
+        leave::Asked::Wait(id, answer) => (id, answer),
+    };
     show_main(app, None);
-    let _ = app.emit_to("main", "main-close-asked", how);
-    tauri::async_runtime::spawn_blocking(move || answer.recv_timeout(LEAVE_ANSWER).unwrap_or(false)).await.unwrap_or(false)
-}
-
-/// Gives the page's answer to a waiting `page_lets_go`. Returns whether one was waiting.
-fn answer_leave(app: &AppHandle, go: bool) -> bool {
-    let waiting = app.state::<AppState>().leave_answer.lock().unwrap_or_else(PoisonError::into_inner).take();
-    waiting.map(|(tell, _)| tell.send(go)).is_some()
+    let _ = app.emit_to("main", "main-close-asked", json!({ "how": how, "ask": id }));
+    let answer = tauri::async_runtime::spawn_blocking(move || answer.recv_timeout(LEAVE_ANSWER).ok()).await.ok().flatten();
+    if answer.is_none() {
+        state.leave.lock().unwrap_or_else(PoisonError::into_inner).expire(id);
+    }
+    answer.unwrap_or(false)
 }
 
 /// Asks a yes-or-no question in a window of Windows' own, which works with no window of the app open.
@@ -532,6 +528,9 @@ fn keep_updated(app: AppHandle) {
                         wait = Duration::from_secs(300);
                     } else if !page_lets_go(&app, "update").await {
                         held_by_page = update.version.clone();
+                        wait = Duration::from_secs(300);
+                    } else if update_blocked(&app).await.is_some() {
+                        // Work started while the page was asked: the update waits for it.
                         wait = Duration::from_secs(300);
                     } else {
                         notify(&app, "Updating Switchyard", &format!("Installing version {}. It is back in the tray in a moment.", update.version));
@@ -812,37 +811,44 @@ async fn window_zoom(window: tauri::WebviewWindow, percent: u32) -> Result<(), S
 }
 
 /// The main window's page says whether it has unsaved changes. While it has, closing the window
-/// (its close button, Alt+F4, or the page's own window controls) asks the page first.
+/// (its close button, Alt+F4, or the page's own window controls) asks the page first. `ask` names
+/// the question the person answered by staying; without it nothing waiting is answered.
 #[tauri::command]
-async fn main_unsaved(app: AppHandle, window: tauri::WebviewWindow, unsaved: bool) {
+async fn main_unsaved(app: AppHandle, window: tauri::WebviewWindow, unsaved: bool, ask: Option<u64>) {
     if window.label() != "main" {
         return;
     }
     let state = app.state::<AppState>();
     *state.main_unsaved.lock().unwrap() = unsaved;
-    // Said again after an ask (the person chose to stay): the next close asks again.
-    *state.main_close_asked.lock().unwrap() = None;
-    // Still unsaved after a question about quitting or updating: the person chose to stay. (Saving
-    // everything says false first, and then closes through `main_window_close`.)
-    if unsaved {
-        answer_leave(&app, false);
+    let mut leave = state.leave.lock().unwrap_or_else(PoisonError::into_inner);
+    if !unsaved {
+        leave.forget_close();
+    }
+    if let Some(id) = ask {
+        // The person chose to stay: the next close asks again, and a quit or update does not go on.
+        if !leave.answer_close(id) {
+            leave.answer(id, false);
+        }
     }
 }
 
-/// Closes the main window once the page has asked the person and they chose to close.
+/// Closes the main window once the page has asked the person and they chose to close, quit or
+/// update. `ask` is the question they answered; an answer to a question no longer waiting is
+/// dropped.
 #[tauri::command]
-async fn main_window_close(app: AppHandle, window: tauri::WebviewWindow) {
+async fn main_window_close(app: AppHandle, window: tauri::WebviewWindow, ask: u64) {
     if window.label() != "main" {
         return;
     }
+    let state = app.state::<AppState>();
+    let mut leave = state.leave.lock().unwrap_or_else(PoisonError::into_inner);
     // The question was about quitting or updating: the app goes on with that, and the window stays
     // until then (a terminal may still ask, and the answer may be to stay).
-    if answer_leave(&app, true) {
+    if leave.answer(ask, true) || !leave.answer_close(ask) {
         return;
     }
-    let state = app.state::<AppState>();
+    drop(leave);
     *state.main_unsaved.lock().unwrap() = false;
-    *state.main_close_asked.lock().unwrap() = None;
     let _ = window.destroy();
 }
 
@@ -853,23 +859,20 @@ fn on_main_window_event(window: &tauri::Window, event: &WindowEvent) {
     let state = window.app_handle().state::<AppState>();
     match event {
         WindowEvent::CloseRequested { api, .. } if *state.main_unsaved.lock().unwrap() => {
-            let mut asked = state.main_close_asked.lock().unwrap();
-            match *asked {
-                Some(at) if at.elapsed() > MAIN_CLOSE_ANSWER => {}
-                Some(_) => api.prevent_close(),
-                None => {
-                    api.prevent_close();
-                    *asked = Some(Instant::now());
-                    let _ = window.emit_to("main", "main-close-asked", ());
-                }
+            let mut leave = state.leave.lock().unwrap_or_else(PoisonError::into_inner);
+            if leave.close_goes_through(MAIN_CLOSE_ANSWER) {
+                return;
+            }
+            api.prevent_close();
+            if let Some(id) = leave.ask_close() {
+                let _ = window.emit_to("main", "main-close-asked", json!({ "how": "close", "ask": id }));
             }
         }
         // A window opened later has a new page, which says again what it holds.
         WindowEvent::Destroyed => {
             *state.main_unsaved.lock().unwrap() = false;
-            *state.main_close_asked.lock().unwrap() = None;
             // A page that is gone kept its unsaved text before it asked: quitting or updating loses nothing now.
-            answer_leave(window.app_handle(), true);
+            state.leave.lock().unwrap_or_else(PoisonError::into_inner).answer_any(true);
         }
         _ => {}
     }

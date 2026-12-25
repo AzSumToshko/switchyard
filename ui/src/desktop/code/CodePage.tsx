@@ -24,8 +24,12 @@ import { addFolders, closeFolder, loadWorkspace, pickFolder, restoreTabs, restor
 
 const PANELS: [SidePanel, string, IconName, string][] = [["files", "Files", "folder", "project_panel::ToggleFocus"], ["search", "Search", "search", "pane::DeploySearch"], ["git", "Git", "branch", "git_panel::ToggleFocus"], ["outline", "Outline", "list", "outline_panel::ToggleFocus"]];
 
-/** The open folders, and the way to open more: this is where several projects are chosen. */
-function ProjectBar() {
+/**
+ * The open folders, and the way to open more: this is where several projects are chosen. It
+ * starts with the buttons of the side panels: beside the app's own rail of pages, a second column
+ * of icons read as one more rail and took the editor's width.
+ */
+function ProjectBar({ side, pick }: { side: SidePanel | null; pick: (panel: SidePanel) => void }) {
   const roots = useCode((s) => s.roots);
   const projects = useCode((s) => s.projects);
   const recent = useCode((s) => s.recent);
@@ -37,6 +41,11 @@ function ProjectBar() {
     .filter((entry, index, all) => all.findIndex((other) => pathKey(other.path) === pathKey(entry.path)) === index && !open.has(pathKey(entry.path)));
   return (
     <header className="code-bar">
+      <nav className="code-panels" aria-label="Panels">
+        {PANELS.map(([id, label, icon, command]) => (
+          <button key={id} className={`quiet ${side === id ? "on" : ""}`} aria-pressed={side === id} title={`${label}${keysFor(command) ? ` (${keysFor(command)})` : ""}`} aria-label={label} onClick={() => pick(id)}><Icon name={icon} /></button>
+        ))}
+      </nav>
       <div className="code-roots" role="list" aria-label="Open folders">
         {roots.map((root) => {
           const branch = (git[root.path] ?? heads[root.path])?.branch;
@@ -170,14 +179,8 @@ export function CodePage() {
     <div className="code" ref={root}>
       {error ? <ListState full kind="error" title="The editor could not reach the background service" text={error} action={{ label: "Try again", icon: "refresh", run: () => void loadWorkspace() }} /> : !loaded ? <ListState full kind="loading" /> : (
         <>
-          <ProjectBar />
+          <ProjectBar side={side} pick={(id) => { code.set({ side: side === id ? null : id }); if (side !== id) setFocusKey((key) => key + 1); }} />
           <div className="code-body">
-            <nav className="code-rail" aria-label="Panels">
-              {PANELS.map(([id, label, icon, command]) => (
-                <button key={id} className={`quiet ${side === id ? "on" : ""}`} aria-pressed={side === id} title={`${label}${keysFor(command) ? ` (${keysFor(command)})` : ""}`} aria-label={label}
-                  onClick={() => { code.set({ side: side === id ? null : id }); if (side !== id) setFocusKey((key) => key + 1); }}><Icon name={icon} /></button>
-              ))}
-            </nav>
             {side ? <div className="code-side-wrap" style={{ width: sideWidth }}><Side panel={side} focusKey={focusKey} /><div className="code-resize" role="separator" aria-orientation="vertical" aria-label="Resize the panel" tabIndex={0} aria-valuenow={sideWidth} aria-valuemin={180} aria-valuemax={640} onPointerDown={resize} onKeyDown={resizeKey("sideWidth", 180, 640, "ArrowRight", "ArrowLeft")} /></div> : null}
             <div className="code-center" style={{ "--bottom-h": `${bottomHeight}px` } as CSSProperties}>
               <TrustBar />

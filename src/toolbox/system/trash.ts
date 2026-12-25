@@ -5,6 +5,7 @@
 // and $Ixxxxxx, a note with its old path, its size and when it went. Listing reads the notes;
 // restoring moves the thing back and removes its note, which is what Explorer does.
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync } from "node:fs";
+import { lstat, readdir } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, parse, resolve } from "node:path";
 import { HOME } from "../../config";
@@ -82,16 +83,88 @@ export function untouchable(path: string, home = homedir()): string | undefined 
   return undefined;
 }
 
-// The shell's own delete, told to keep an undo and to stay silent: an error comes back as a number
-// and not as a window nobody sees. What would not fit the bin is refused before, because silent
-// means Windows would then delete it for good.
+// The shell's own delete (IFileOperation, which Explorer uses), told to recycle and to stay
+// silent: an error comes back as a number and not as a window nobody sees. Silent, Windows deletes
+// for good what it cannot recycle, so a watcher stops the operation before any item that would
+// not go to the bin (-3): too large for it, a path too long for it, or a bin that is switched off.
+// What clearly would not fit is refused before even that. It does not take "connected" files along
+// (a saved web page's folder beside its .html), which the person did not choose. A path longer
+// than the shell parses (260 characters) is named by its short 8.3 form. The work runs on a thread
+// of its own in a single-threaded apartment, as the shell expects.
 const TRASH = `param($a)
-if(-not ('SyBin' -as [type])){ Add-Type @'
-using System; using System.Runtime.InteropServices;
-public class SyBin {
-  [StructLayout(LayoutKind.Sequential, CharSet=CharSet.Unicode)] struct OP { public IntPtr h; public uint f; public string from; public string to; public ushort flags; public bool aborted; public IntPtr map; public string title; }
-  [DllImport("shell32.dll", CharSet=CharSet.Unicode)] static extern int SHFileOperation(ref OP op);
-  public static int Trash(string path) { var o=new OP(); o.f=3; o.from=path+"\\0\\0"; o.flags=0x40|0x10|0x4|0x400; int r=SHFileOperation(ref o); return r!=0 ? r : (o.aborted ? -1 : 0); }
+if(-not ('SyBin2' -as [type])){ Add-Type @'
+using System; using System.Text; using System.Threading; using System.Runtime.InteropServices;
+public class SyBin2 {
+  [ComImport, Guid("43826d1e-e718-42ee-bc55-a1e261c37bfe"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)] public interface IShellItem {}
+  [ComImport, Guid("04b0f1a7-9490-44bc-96e1-4296a31252e2"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+  public interface ISink {
+    [PreserveSig] int StartOperations(); [PreserveSig] int FinishOperations(int result);
+    [PreserveSig] int PreRenameItem(uint flags, IntPtr item, IntPtr name); [PreserveSig] int PostRenameItem(uint flags, IntPtr item, IntPtr name, int result, IntPtr created);
+    [PreserveSig] int PreMoveItem(uint flags, IntPtr item, IntPtr to, IntPtr name); [PreserveSig] int PostMoveItem(uint flags, IntPtr item, IntPtr to, IntPtr name, int result, IntPtr created);
+    [PreserveSig] int PreCopyItem(uint flags, IntPtr item, IntPtr to, IntPtr name); [PreserveSig] int PostCopyItem(uint flags, IntPtr item, IntPtr to, IntPtr name, int result, IntPtr created);
+    [PreserveSig] int PreDeleteItem(uint flags, IntPtr item); [PreserveSig] int PostDeleteItem(uint flags, IntPtr item, int result, IntPtr created);
+    [PreserveSig] int PreNewItem(uint flags, IntPtr folder, IntPtr name); [PreserveSig] int PostNewItem(uint flags, IntPtr folder, IntPtr name, IntPtr template, uint attributes, int result, IntPtr created);
+    [PreserveSig] int UpdateProgress(uint total, uint sofar); [PreserveSig] int ResetTimer(); [PreserveSig] int PauseTimer(); [PreserveSig] int ResumeTimer();
+  }
+  [ComImport, Guid("947aab5f-0a5c-4c13-b4d6-4bf7836fc9f8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+  interface IFileOperation {
+    uint Advise(ISink sink); void Unadvise(uint cookie); void SetOperationFlags(uint flags);
+    void SetProgressMessage([MarshalAs(UnmanagedType.LPWStr)] string message); void SetProgressDialog(IntPtr dialog);
+    void SetProperties(IntPtr properties); void SetOwnerWindow(IntPtr owner); void ApplyPropertiesToItem(IShellItem item);
+    void ApplyPropertiesToItems(IntPtr items); void RenameItem(IShellItem item, [MarshalAs(UnmanagedType.LPWStr)] string name, IntPtr sink);
+    void RenameItems(IntPtr items, [MarshalAs(UnmanagedType.LPWStr)] string name); void MoveItem(IShellItem item, IShellItem to, [MarshalAs(UnmanagedType.LPWStr)] string name, IntPtr sink);
+    void MoveItems(IntPtr items, IShellItem to); void CopyItem(IShellItem item, IShellItem to, [MarshalAs(UnmanagedType.LPWStr)] string name, IntPtr sink);
+    void CopyItems(IntPtr items, IShellItem to); void DeleteItem(IShellItem item, IntPtr sink); void DeleteItems(IntPtr items);
+    void NewItem(IShellItem folder, uint attributes, [MarshalAs(UnmanagedType.LPWStr)] string name, [MarshalAs(UnmanagedType.LPWStr)] string template, IntPtr sink);
+    void PerformOperations(); [return: MarshalAs(UnmanagedType.Bool)] bool GetAnyOperationsAborted();
+  }
+  // Stops the operation before an item that would be deleted for good: Windows says it will
+  // recycle an item with TSF_DELETE_RECYCLE_IF_POSSIBLE.
+  class Guard : ISink {
+    public bool WouldNuke;
+    public int PreDeleteItem(uint flags, IntPtr item) { if ((flags & 0x80) == 0) { WouldNuke = true; return unchecked((int)0x80004004); } return 0; }
+    public int StartOperations() { return 0; } public int FinishOperations(int result) { return 0; }
+    public int PreRenameItem(uint flags, IntPtr item, IntPtr name) { return 0; } public int PostRenameItem(uint flags, IntPtr item, IntPtr name, int result, IntPtr created) { return 0; }
+    public int PreMoveItem(uint flags, IntPtr item, IntPtr to, IntPtr name) { return 0; } public int PostMoveItem(uint flags, IntPtr item, IntPtr to, IntPtr name, int result, IntPtr created) { return 0; }
+    public int PreCopyItem(uint flags, IntPtr item, IntPtr to, IntPtr name) { return 0; } public int PostCopyItem(uint flags, IntPtr item, IntPtr to, IntPtr name, int result, IntPtr created) { return 0; }
+    public int PostDeleteItem(uint flags, IntPtr item, int result, IntPtr created) { return 0; }
+    public int PreNewItem(uint flags, IntPtr folder, IntPtr name) { return 0; } public int PostNewItem(uint flags, IntPtr folder, IntPtr name, IntPtr template, uint attributes, int result, IntPtr created) { return 0; }
+    public int UpdateProgress(uint total, uint sofar) { return 0; } public int ResetTimer() { return 0; } public int PauseTimer() { return 0; } public int ResumeTimer() { return 0; }
+  }
+  [DllImport("shell32.dll", CharSet=CharSet.Unicode, PreserveSig=false)] static extern void SHCreateItemFromParsingName(string path, IntPtr bind, [MarshalAs(UnmanagedType.LPStruct)] Guid iid, out IShellItem item);
+  [DllImport("kernel32.dll", CharSet=CharSet.Unicode)] static extern uint GetShortPathName(string path, StringBuilder shortPath, uint size);
+  // FOF_SILENT, FOF_NOCONFIRMATION, FOF_ALLOWUNDO, FOF_NOERRORUI, FOF_NO_CONNECTED_ELEMENTS, FOFX_RECYCLEONDELETE, FOFX_EARLYFAILURE.
+  const uint FLAGS = 0x4 | 0x10 | 0x40 | 0x400 | 0x2000 | 0x80000 | 0x100000;
+  static string Named(string path) {
+    if (path.Length < 260) return path;
+    var room = new StringBuilder(32768);
+    uint got = GetShortPathName(@"\\\\?\\" + path, room, (uint)room.Capacity);
+    var shortened = got > 0 && got < room.Capacity ? room.ToString() : path;
+    return shortened.StartsWith(@"\\\\?\\") ? shortened.Substring(4) : shortened;
+  }
+  static int Run(string path) {
+    var guard = new Guard();
+    try {
+      IShellItem item;
+      SHCreateItemFromParsingName(Named(path), IntPtr.Zero, typeof(IShellItem).GUID, out item);
+      var op = (IFileOperation)Activator.CreateInstance(Type.GetTypeFromCLSID(new Guid("3ad05575-8857-4850-9277-11b85bdb8e09")));
+      try {
+        op.SetOperationFlags(FLAGS);
+        op.Advise(guard);
+        op.DeleteItem(item, IntPtr.Zero);
+        op.PerformOperations();
+        return guard.WouldNuke ? -3 : op.GetAnyOperationsAborted() ? -1 : 0;
+      } finally { Marshal.ReleaseComObject(op); Marshal.ReleaseComObject(item); }
+    } catch (COMException e) { return guard.WouldNuke ? -3 : e.ErrorCode; } catch (Exception e) { return guard.WouldNuke ? -3 : Marshal.GetHRForException(e); }
+  }
+  public static int Trash(string path) {
+    int code = -2;
+    var worker = new Thread(() => { code = Run(path); });
+    worker.SetApartmentState(ApartmentState.STA);
+    worker.Start();
+    worker.Join();
+    return code;
+  }
 }
 '@ }
 $drive=New-Object IO.DriveInfo ([IO.Path]::GetPathRoot($a.path))
@@ -101,18 +174,23 @@ $guid=$(if($vol -match '\\{[^}]+\\}'){ $Matches[0] })
 $b=Get-ItemProperty "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\BitBucket\\Volume\\$guid" -ErrorAction SilentlyContinue
 if($b -and $b.NukeOnDelete -eq 1){ return @{no='off'} }
 if($b -and $b.MaxCapacity -and $a.size -gt [int64]$b.MaxCapacity*1MB){ return @{no='size'; max=[int64]$b.MaxCapacity*1MB} }
-@{code=[SyBin]::Trash($a.path)}`;
+$code=[SyBin2]::Trash($a.path)
+if($code -eq -3){ return @{no='nuke'} }
+@{code=$code}`;
 
-/** The size of a file or folder, counting at most `max` entries. */
-export function sizeOf(path: string, max = 200_000): { size: number; files: number; whole: boolean } {
+/**
+ * The size of a file or folder, counting at most `max` entries. Asynchronous, a folder at a time,
+ * so that a large tree does not hold up the daemon while it is counted.
+ */
+export async function sizeOf(path: string, max = 200_000): Promise<{ size: number; files: number; whole: boolean }> {
   let size = 0;
   let files = 0;
   const queue = [path];
   while (queue.length) {
     const at = queue.pop()!;
     try {
-      const facts = lstatSync(at);
-      if (facts.isDirectory()) for (const name of readdirSync(at)) queue.push(join(at, name));
+      const facts = await lstat(at);
+      if (facts.isDirectory()) for (const name of await readdir(at)) queue.push(join(at, name));
       else {
         size += facts.size;
         if (++files >= max) return { size, files, whole: false };
@@ -128,9 +206,11 @@ export function sizeOf(path: string, max = 200_000): { size: number; files: numb
  * What moving one thing to the Recycle Bin came to: `code` 0 when Windows moved it, another code
  * when it did not, or `no` when it was not tried because Windows would have deleted it for good
  * ("drive": the drive has no bin; "off": the user switched the bin off there; "size": it is more
- * than the bin holds, `max`). The editor's Explorer deletes through this too (src/ide/files.ts).
+ * than the bin holds, `max`; "nuke": Windows said it would delete it for good, for a reason of
+ * its own such as a path too long for the bin, and was stopped). The editor's Explorer deletes
+ * through this too (src/ide/files.ts).
  */
-export interface BinAnswer { code?: number; no?: "drive" | "off" | "size"; max?: number }
+export interface BinAnswer { code?: number; no?: "drive" | "off" | "size" | "nuke"; max?: number }
 
 export function toRecycleBin(shell: Shell, path: string, size: number): Promise<BinAnswer> {
   return shell.run<BinAnswer>(TRASH, { path, size }, 180_000);
@@ -157,10 +237,10 @@ export async function trash(shell: Shell, caller: Caller, args: { paths: string 
   const done: string[] = [];
   const failed: string[] = [];
   for (const path of paths) {
-    const { size, files, whole } = sizeOf(path);
+    const { size, files, whole } = await sizeOf(path);
     const answer = await toRecycleBin(shell, path, size);
     if (answer.no) {
-      failed.push(`${path}: ${answer.no === "size" ? `${bytes(size)} is more than the Recycle Bin holds (${bytes(answer.max)}), so Windows would delete it for good` : answer.no === "off" ? "the user switched the Recycle Bin off for this drive, so it would be deleted for good" : "this drive has no Recycle Bin"}. It was left alone; ask the user.`);
+      failed.push(`${path}: ${answer.no === "size" ? `${bytes(size)} is more than the Recycle Bin holds (${bytes(answer.max)}), so Windows would delete it for good` : answer.no === "off" ? "the user switched the Recycle Bin off for this drive, so it would be deleted for good" : answer.no === "nuke" ? "Windows would delete it for good rather than keep it in the Recycle Bin (its path may be too long for the bin)" : "this drive has no Recycle Bin"}. It was left alone; ask the user.`);
       continue;
     }
     if (answer.code !== 0 || lstatSync(path, { throwIfNoEntry: false })) {

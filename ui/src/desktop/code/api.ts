@@ -10,10 +10,10 @@ import type { SearchQuery, SearchResult, SkipReason } from "../../../../src/ide/
 import type { UnsavedCopy } from "../../../../src/ide/unsaved";
 import type { FolderTrust } from "../../../../src/ide/trust";
 import type { UserFile } from "../../../../src/ide/userfiles";
-import type { IdeEvent } from "../../../../src/ide/watch";
+import type { IdeEvent, IdeNews, ShowRequest } from "../../../../src/ide/watch";
 import type { Root } from "../../../../src/ide/workspace";
 
-export type { Entry, FileContent, FoundFile, FolderTrust, GitHead, GitStatus, ExtensionLanguage, ServerInfo, SearchQuery, SearchResult, IdeEvent, Root, UserFile };
+export type { Entry, FileContent, FoundFile, FolderTrust, GitHead, GitStatus, ExtensionLanguage, ServerInfo, SearchQuery, SearchResult, IdeEvent, Root, ShowRequest, UserFile };
 export type { FileText } from "../../../../src/ide/files";
 export type { CommitDetail, CommitFile, FileCommit, FileHistory, GitFile, Stash } from "../../../../src/ide/git";
 export type { SearchMatch, SkipReason } from "../../../../src/ide/search";
@@ -41,7 +41,7 @@ export const ide = {
   setTrust: (root: string, trusted: boolean) => bridge.post<{ folders: FolderTrust[] }>("/ide/trust", { root, trusted }),
   /** The branch of an open folder as its .git/HEAD names it, read as a file: git is not run, so this answers for a folder that is not trusted too. */
   branch: (root: string) => bridge.get<GitHead>(`/ide/branch${q({ root })}`),
-  events: (after: number, wait: number) => bridge.get<{ next: number; events: IdeEvent[]; reset?: true }>(`/ide/events${q({ after, wait })}`),
+  events: (after: number, wait: number) => bridge.get<IdeNews>(`/ide/events${q({ after, wait })}`),
 
   list: (path: string) => bridge.get<{ path: string; entries: Entry[] }>(`/ide/fs/list${q({ path })}`),
   read: (path: string) => bridge.get<FileContent & { path: string }>(`/ide/fs/read${q({ path })}`),

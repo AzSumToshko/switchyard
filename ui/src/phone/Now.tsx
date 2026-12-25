@@ -7,6 +7,7 @@ import { ago, PLAN } from "./words";
 import { AsksView } from "./Asks";
 import { StopBanner } from "./Computer";
 import { see } from "./see";
+import { pressKey } from "../lib/keys";
 
 /** The card that offers a newer Android app, when the computer carries one. */
 function updateCard(state: PhoneState) {
@@ -28,7 +29,7 @@ function updateCard(state: PhoneState) {
 export function PlanCard({ p }: { p: Plan }) {
   const needs = p.state === "ready" || p.state === "blocked";
   return (
-    <div className={"card tap" + (needs ? " attn" : "")} role="button" tabIndex={0} onClick={() => setOpen({ kind: "plan", id: p.id })}>
+    <div className={"card tap" + (needs ? " attn" : "")} role="button" tabIndex={0} onClick={() => setOpen({ kind: "plan", id: p.id })} onKeyDown={pressKey(() => setOpen({ kind: "plan", id: p.id }))}>
       <div className="row"><span className="who line"><Glyph paths={ICONS.plan} /></span>
         <div className="grow"><div className="t one">{p.goal}</div><div className="m one">{[p.project, PLAN[p.state] || p.state, p.merged + " of " + p.steps.length + " merged"].join(" · ")}</div></div>
         <span className={"dot " + (p.state === "running" ? "working" : needs ? "asking" : p.state === "applied" ? "done" : "")} /></div>
@@ -64,7 +65,7 @@ export function NowView({ s }: { s: Ui }) {
       <StopBanner stop={state.frozen} />
       {state.screen ? <div className="btns" style={{ marginTop: "4px" }}><button className="b" onClick={() => void openScreen()}>See the computer's screen</button></div> : null}
       {asking.length ? <><h2>Needs your answer</h2>{asking.map((t) => <Approval key={t.id} taskId={t.id} p={{ id: t.askId, title: t.ask, detail: t.askDetail, options: t.askOptions }}
-        head={<div className="row" role="button" tabIndex={0} onClick={() => void openTask(t.id)}><Who id={t.agent} /><div className="grow"><div className="t one">{t.title}</div><div className="m one">{join([t.project, cap(t.agent) + " asks"])}</div></div></div>} />)}</> : null}
+        head={<div className="row" role="button" tabIndex={0} onClick={() => void openTask(t.id)} onKeyDown={pressKey(() => void openTask(t.id))}><Who id={t.agent} /><div className="grow"><div className="t one">{t.title}</div><div className="m one">{join([t.project, cap(t.agent) + " asks"])}</div></div></div>} />)}</> : null}
       <AsksView s={s} />
       {deciding.length ? <><h2>{deciding.length === 1 ? "Waits for your decision" : deciding.length + " wait for your decision"}</h2>{deciding.slice(0, 6).map((t) => <TaskCard key={t.id} t={t} extra={t.project} />)}
         {deciding.length > 6 ? <div className="btns" style={{ marginTop: 0 }}><button className="b" onClick={() => openTasks("waiting")}>{"See all " + deciding.length}</button></div> : null}</> : null}
@@ -76,7 +77,7 @@ export function NowView({ s }: { s: Ui }) {
         return <LiveCard key={a.id} a={a} extra={join([a.project, kids ? kids + (kids === 1 ? " sub-agent" : " sub-agents") : ""])} />;
       })}</> : null}
       {state.alerts.length ? <><h2>Latest</h2>{state.alerts.slice(-3).reverse().map((a, index) => { const leads = LEADS[a.kind ?? ""]; const words = <><div className="t">{a.title}</div><div className="m">{a.body.split("\n")[0] + " · " + ago(a.at)}</div></>;
-        return leads ? <div key={index} className="card tap" role="button" tabIndex={0} onClick={() => go(leads)}>{words}</div> : <div key={index} className="card">{words}</div>; })}</> : null}
+        return leads ? <div key={index} className="card tap" role="button" tabIndex={0} onClick={() => go(leads)} onKeyDown={pressKey(() => go(leads))}>{words}</div> : <div key={index} className="card">{words}</div>; })}</> : null}
       {recent.length ? <><h2>Recent tasks</h2>{recent.map((t) => <TaskCard key={t.id} t={t} extra={t.project} />)}
         <div className="btns" style={{ marginTop: 0 }}><button className="b" onClick={() => openTasks()}>All tasks</button></div></> : null}
       {quiet ? <div className="empty"><div className="t">All quiet</div><div className="m" style={{ marginTop: "8px" }}>No agent is working and nothing has been delegated yet.</div><div className="btns"><button className="b go" onClick={() => go("new")}>Start a task</button></div></div> : null}

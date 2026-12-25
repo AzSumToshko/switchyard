@@ -9,8 +9,9 @@ import { agentName } from "../../lib/format";
 import { openNewTask } from "../tasks/NewTask";
 import { app } from "../state";
 import { openShellHere } from "../terminal-open";
-import { fileName, ide, joinPath, parentOf, pathKey, relativeTo, type GitStatus, type IdeEvent, type WorkspaceView } from "./api";
-import { allBuffers, bufferFor, dropBuffer, ensureBuffer, hooks, keepAllUnsaved, refreshOriginal, reloadBuffer, restoreUnsaved, saveBuffer, attachServer, unsavedFiles } from "./buffers";
+import { fileName, ide, joinPath, parentOf, pathKey, relativeTo, type GitStatus, type ShowRequest, type WorkspaceView } from "./api";
+import { allBuffers, bufferFor, dropBuffer, ensureBuffer, hooks, keepAllUnsaved, notKeptFiles, refreshOriginal, reloadBuffer, restoreUnsaved, saveBuffer, attachServer, unsavedFiles } from "./buffers";
+import { unsavedSummary } from "./keeping";
 import { readTrust, setFileOpener, stopServers, stopServersIn } from "./lsp";
 import { noteFile } from "./recent";
 import { inUntrusted, refreshTrust, shellFolder, trustHooks, trustKnown, trustedFor } from "./trust";
@@ -451,13 +452,13 @@ export function startEvents(): void {
           await loadWorkspace();
           for (const buffer of allBuffers()) void reloadBuffer(buffer.path);
           code.set((state) => ({ treeVersion: state.treeVersion + 1, treeChanged: null }));
+          for (const show of answer.shows ?? []) showForAgent(show);
           continue;
         }
         const folders = new Set<string>();
         let all = false;
         for (const event of answer.events) {
           if (event.type === "roots") { await loadWorkspace(); all = true; continue; }
-          if (event.type === "show") { if (event.show) showForAgent(event.show); continue; }
           if (!event.root) continue;
           if (event.type === "git") {
             refreshGitSoon(event.root);
@@ -477,6 +478,7 @@ export function startEvents(): void {
           }
         }
         if (all || folders.size) code.set((state) => ({ treeVersion: state.treeVersion + 1, treeChanged: all ? null : [...folders] }));
+        for (const show of answer.shows ?? []) showForAgent(show);
       } catch {
         await new Promise((resolve) => setTimeout(resolve, 2000));
       }
@@ -489,9 +491,9 @@ export function startEvents(): void {
  * taking the keyboard, and a line says who put it there. The page is not switched: whoever is
  * reading something else is told where to look.
  */
-function showForAgent(show: NonNullable<IdeEvent["show"]>): void {
-  // The list of events is read from its start when the page opens: what was asked before then is old news.
-  if (Date.now() - show.at > 20_000) return;
+function showForAgent(show: ShowRequest): void {
+  // The daemon keeps each request until a page takes it, so one made while the page was loading
+  // (or its window was closed for a moment) is shown once the page is there, and only once.
   if (show.changes) openDiff(show.path, false);
   else void openFile(show.path, { line: show.line, preview: true, focus: false });
   const what = `${fileName(show.path)}${show.line && !show.changes ? `:${show.line}` : ""}`;
@@ -518,12 +520,15 @@ export async function restoreUnsavedTabs(): Promise<void> {
 const anyUnsaved = (): boolean => Object.values(code.get().marks).some((mark) => mark.dirty);
 
 let toldUnsaved: boolean | null = null;
-/** Tells the app whether to ask before the window closes (app/src/main.rs). Sent only when it changes. */
-function tellUnsaved(force = false): void {
+/**
+ * Tells the app whether to ask before the window closes (app/src/main.rs). Sent only when it
+ * changes, or with `ask`, the number of the question the person answered by staying.
+ */
+function tellUnsaved(ask?: number): void {
   const now = anyUnsaved();
-  if (!force && now === toldUnsaved) return;
+  if (ask === undefined && now === toldUnsaved) return;
   toldUnsaved = now;
-  void bridge.invoke("main_unsaved", { unsaved: now }).catch(() => {});
+  void bridge.invoke("main_unsaved", ask === undefined ? { unsaved: now } : { unsaved: now, ask }).catch(() => {});
 }
 code.subscribe(() => tellUnsaved());
 
@@ -534,20 +539,21 @@ code.subscribe(() => tellUnsaved());
  * stay. The app closes the window when this does not answer, so a page that is stuck cannot keep
  * it open.
  */
-bridge.listen<"quit" | "update" | null>("main-close-asked", (leaving) => void (async () => {
+bridge.listen<{ how: "quit" | "update" | "close"; ask: number }>("main-close-asked", ({ how: leaving, ask }) => void (async () => {
   await keepAllUnsaved();
   const verb = leaving === "quit" ? "Quit" : leaving === "update" ? "Update" : "Close";
   const files = unsavedFiles();
   const userFiles = Object.entries(code.get().marks).filter(([key, mark]) => mark.dirty && isUserFile(key)).length;
-  const close = () => void bridge.invoke("main_window_close").catch(() => {});
-  const stay = () => tellUnsaved(true);
+  // Each answer names the question it answers: an old dialog left open cannot answer a newer one.
+  const close = () => void bridge.invoke("main_window_close", { ask }).catch(() => {});
+  const stay = () => tellUnsaved(ask);
   let answered = false;
   openDialog((done) => (
     <>
       <WhenGone run={() => { if (!answered) stay(); }} />
       <div className="dialog-body">
         <h1 id="dialog-title">{leaving === "update" ? "Update Switchyard with unsaved changes?" : `${verb} with unsaved changes?`}</h1>
-        <p className="muted">{`${files.length ? `${files.length === 1 ? `${fileName(files[0]!)} has` : `${files.length} files have`} changes that are not saved. They are kept, and come back in their tabs when you open the Code page again.` : ""}${userFiles ? ` Changes to your ${userFiles === 1 ? "keymap or snippets" : "keymap and snippets"} are lost unless you save them.` : ""}`}</p>
+        <p className="muted">{`${unsavedSummary(files, notKeptFiles(), pathKey)}${userFiles ? ` Changes to your ${userFiles === 1 ? "keymap or snippets" : "keymap and snippets"} are lost unless you save them.` : ""}`.trim()}</p>
       </div>
       <div className="dialog-foot">
         <button onClick={() => { answered = true; done(); close(); }}>{verb}</button>

@@ -119,7 +119,7 @@ export class IdeService {
     if (recent.length >= MAX_SHOWN_A_MINUTE) throw new IdeError("You have shown the user several files in the last minute. Tell them about the rest in your answer.", 429);
     this.shown.set(request.key, [...recent, now]);
     const line = Number.isInteger(request.line) && request.line! > 0 ? request.line : undefined;
-    this.watcher.announce({ type: "show", root: at.root, show: { path: at.path, ...(line ? { line } : {}), ...(request.changes ? { changes: true } : {}), from: request.from.slice(0, 120), ...(request.taskId ? { taskId: request.taskId } : {}), at: now } });
+    this.watcher.show({ path: at.path, ...(line ? { line } : {}), ...(request.changes ? { changes: true } : {}), from: request.from.slice(0, 120), ...(request.taskId ? { taskId: request.taskId } : {}), at: now });
     return true;
   }
 

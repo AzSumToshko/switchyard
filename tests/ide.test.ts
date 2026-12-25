@@ -3,12 +3,13 @@
 // the way a request from the app does.
 import "./home";
 import { afterAll, describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { writeWhole } from "../src/ide/files";
 import { matchPaths } from "../src/ide/fuzzy";
+import { gitDirOf } from "../src/ide/gitrun";
 import { vtslsSettings } from "../src/ide/lsp";
 import { IdeService } from "../src/ide/service";
 import type { Recycle } from "../src/ide/recycle";
@@ -292,6 +293,8 @@ describe("files", () => {
     const root = project({ "first.txt": "one" });
     writeWhole(join(root, "new.txt"), new TextEncoder().encode("fresh"));
     expect(readFileSync(join(root, "new.txt"), "utf8")).toBe("fresh");
+    // The temporary file is hidden while it is there; the new file it becomes is not.
+    if (process.platform === "win32") expect(Bun.spawnSync(["attrib", join(root, "new.txt")], { stdout: "pipe" }).stdout.toString().slice(0, 12)).not.toMatch(/[HS]/);
     Bun.spawnSync(process.platform === "win32" ? ["cmd", "/d", "/c", "mklink", "/H", join(root, "second.txt"), join(root, "first.txt")] : ["ln", join(root, "first.txt"), join(root, "second.txt")]);
     if (!existsSync(join(root, "second.txt"))) return;
     writeWhole(join(root, "first.txt"), new TextEncoder().encode("both"));
@@ -425,6 +428,21 @@ describe("search and replace", () => {
     expect(readFileSync(join(root, "src/one.ts"), "utf8")).toBe("const sum = 1;\nconst Total = 2;\n");
     expect(readFileSync(join(root, "src/two.ts"), "utf8")).toBe("// sum of sums\n");
   });
+
+  test("replace writes each file whole, as a save does: a hidden file stays hidden and keeps when it was made", async () => {
+    const root = project(files);
+    const path = join(root, "src/one.ts");
+    const made = statSync(path).birthtimeMs;
+    if (process.platform === "win32") Bun.spawnSync(["attrib", "+h", path]);
+    const { post } = service(root);
+    await Bun.sleep(20);
+    expect((await post("/replace", { query: "total", caseSensitive: true, replacement: "sum" })).files).toBe(2);
+    expect(readdirSync(join(root, "src")).sort()).toEqual(["one.ts", "two.ts"]);
+    if (process.platform === "win32") {
+      expect(statSync(path).birthtimeMs).toBe(made);
+      expect(Bun.spawnSync(["attrib", path], { stdout: "pipe" }).stdout.toString().slice(0, 12)).toContain("H");
+    }
+  });
 });
 
 describe("replacing safely", () => {
@@ -547,6 +565,25 @@ describe("git", () => {
     git(root, "commit", "-q", "-m", "first");
     return root;
   }
+
+  test("a save's temporary file left by a daemon that stopped is not shown, not committed, and goes", async () => {
+    const root = repo();
+    const { get, post } = trusted(root);
+    const leftover = join(root, ".a.txt.0a1b2c3d.switchyard-save");
+    writeFileSync(leftover, "half a save");
+    writeFileSync(join(root, "a.txt"), "one changed\n");
+    // A young one may be a save at work: hidden, and left alone.
+    expect((await get("/fs/list", { path: root })).entries.map((entry: { name: string }) => entry.name)).not.toContain(".a.txt.0a1b2c3d.switchyard-save");
+    expect(existsSync(leftover)).toBe(true);
+    expect((await get("/git/status", { root })).files.map((file: { path: string }) => file.path)).toEqual(["a.txt"]);
+    await post("/git/commit", { root, message: "all", all: true });
+    expect(git(root, "show", "--name-only", "--format=", "HEAD").trim()).toBe("a.txt");
+    // An old one was left by a save that never finished: the next look at its folder removes it.
+    const old = new Date(Date.now() - 5 * 60_000);
+    utimesSync(leftover, old, old);
+    await get("/fs/list", { path: root });
+    expect(existsSync(leftover)).toBe(false);
+  });
 
   test("changes are listed, staged, committed and discarded", async () => {
     const root = repo();
@@ -697,8 +734,9 @@ describe("git", () => {
   test("a commit whose hook does not finish is stopped and said so, and nothing is committed", async () => {
     const root = repo();
     const { post } = (() => { const made = serviceWith({ gitTimeouts: { hooks: 1500 } }, root); void made.post("/trust", { root, trusted: true }); return made; })();
-    // Git runs the repository's own hooks; this one never ends on its own.
-    writeFileSync(join(root, ".git", "hooks", "pre-commit"), "#!/bin/sh\nsleep 20\n");
+    // Git runs the repository's own hooks; this one never ends on its own. It takes the index's
+    // lock first, as a git stopped in the middle of writing the index (`commit -a`, `add`) holds it.
+    writeFileSync(join(root, ".git", "hooks", "pre-commit"), "#!/bin/sh\n: > .git/index.lock\nsleep 20\n");
     chmodSync(join(root, ".git", "hooks", "pre-commit"), 0o755);
     writeFileSync(join(root, "a.txt"), "one changed\n");
     const before = git(root, "rev-parse", "HEAD").trim();
@@ -708,7 +746,33 @@ describe("git", () => {
     expect(refused?.status).toBe(504);
     expect(refused?.message).toContain("took longer than");
     expect(git(root, "rev-parse", "HEAD").trim()).toBe(before);
+    // The stopped git left the index's lock: it is taken away, so the next commit is not refused for it.
+    expect(refused?.message).toContain("lock file git left behind was removed");
+    expect(existsSync(join(root, ".git", "index.lock"))).toBe(false);
+    rmSync(join(root, ".git", "hooks", "pre-commit"));
+    await post("/git/commit", { root, message: "goes", all: true });
+    expect(git(root, "rev-parse", "HEAD").trim()).not.toBe(before);
   }, 30_000);
+
+  test("a lock on the index that was there before git started is left, and the way out is said", async () => {
+    const root = repo();
+    const { post } = trusted(root);
+    writeFileSync(join(root, ".git", "index.lock"), "");
+    writeFileSync(join(root, "a.txt"), "changed\n");
+    const refused = await post("/git/commit", { root, message: "x", all: true }).then(() => null, (err: IdeError) => err);
+    expect(refused?.message).toContain("delete that file and try again");
+    expect(existsSync(join(root, ".git", "index.lock"))).toBe(true);
+  });
+
+  test("the git folder is found without git, for a worktree's .git file too", () => {
+    const root = repo();
+    expect(gitDirOf(join(root))?.toLowerCase()).toBe(join(root, ".git").toLowerCase());
+    mkdirSync(join(root, "deep", "er"), { recursive: true });
+    expect(gitDirOf(join(root, "deep", "er"))?.toLowerCase()).toBe(join(root, ".git").toLowerCase());
+    const linked = mkdtempSync(join(tmpdir(), "switchyard-linked-"));
+    writeFileSync(join(linked, ".git"), `gitdir: ${join(root, ".git", "worktrees", "x")}\n`);
+    expect(gitDirOf(linked)).toBe(join(root, ".git", "worktrees", "x"));
+  });
 
   /** A service whose agent is made up: it records what it was asked and answers with `answer`. No model is called. */
   function withAgent(root: string, answer: (prompt: string, stop: AbortSignal) => string | Promise<string>) {
@@ -1035,11 +1099,30 @@ describe("a file an agent asks to show", () => {
     expect(ide.show({ ...ask, path: join(other, "secret.txt") })).toBe(false);
     expect(ide.show({ ...ask, path: join(folder, "..", "elsewhere.txt") })).toBe(false);
     const news = await get("/events", { after: next, wait: 0 });
-    const shows = news.events.filter((event: { type: string }) => event.type === "show");
+    const shows = news.shows;
     expect(shows.length).toBe(1);
-    expect(shows[0].show).toMatchObject({ line: 1, from: "A task", taskId: "t1" });
-    expect(shows[0].show.path.toLowerCase()).toBe(join(realpathSync.native(folder), "src", "app.ts").toLowerCase());
-    expect(shows[0].show.changes).toBeUndefined();
+    expect(shows[0]).toMatchObject({ line: 1, from: "A task", taskId: "t1" });
+    expect(shows[0].path.toLowerCase()).toBe(join(realpathSync.native(folder), "src", "app.ts").toLowerCase());
+    expect(shows[0].changes).toBeUndefined();
+  });
+
+  test("a request waits for the page to take it, however long the page takes to load, and is given out once", async () => {
+    const folder = project({ "a.txt": "a" });
+    const { ide, get } = service(folder);
+    await get("/events", { after: 0, wait: 0 });
+    expect(ide.show({ ...ask, path: join(folder, "a.txt") })).toBe(true);
+    // Many changes to the files push old events out of the list before the page asks.
+    for (let index = 0; index < 450; index++) ide.watcher.announce({ type: "roots" });
+    // A new page reads from the start and is told to look at everything again; the request is still there.
+    const fresh = await get("/events", { after: 0, wait: 0 });
+    expect(fresh.reset).toBe(true);
+    expect(fresh.shows?.length).toBe(1);
+    // Given out once: the next answer does not repeat it, and one waiting for news wakes for a new request.
+    const again = await get("/events", { after: fresh.next, wait: 0 });
+    expect(again.shows).toBeUndefined();
+    const waiting = get("/events", { after: fresh.next, wait: 5000 });
+    setTimeout(() => ide.show({ ...ask, key: "task-2", path: join(folder, "a.txt") }), 50);
+    expect((await waiting).shows?.length).toBe(1);
   });
 
   test("one agent cannot fill the editor with tabs", async () => {

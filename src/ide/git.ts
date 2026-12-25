@@ -15,8 +15,8 @@ import { existsSync, readFileSync, rmSync, statSync } from "node:fs";
 import { dirname, join, relative, sep } from "node:path";
 import { canonical } from "../gitops";
 import { MAX_DIFF, type PendingChange } from "./commitmessage";
-import { MAX_TEXT_BYTES } from "./files";
-import type { GitRunner, Ran, RunOptions } from "./gitrun";
+import { MAX_TEXT_BYTES, SAVE_TEMP, SAVE_TEMP_PATHSPEC } from "./files";
+import { lockAdvice, type GitRunner, type Ran, type RunOptions } from "./gitrun";
 import { IdeError, within, type Workspace } from "./workspace";
 
 export interface GitFile {
@@ -168,8 +168,8 @@ export class Git {
 
   private async must(at: Place, args: string[], what: string, timeoutMs = this.timeouts.local): Promise<string> {
     const ran = await this.git(at, args, { timeoutMs });
-    if (ran.timedOut) throw new IdeError(`${what}: git took longer than ${spoken(timeoutMs)} and was stopped. Another program may be using the repository.`, 504);
-    if (!ran.ok) throw new IdeError(`${what}: ${ran.err || ran.out.trim() || "git failed"}`);
+    if (ran.timedOut) throw new IdeError(`${what}: git took longer than ${spoken(timeoutMs)} and was stopped. Another program may be using the repository.${lockAdvice(ran)}`, 504);
+    if (!ran.ok) throw new IdeError(`${what}: ${ran.err || ran.out.trim() || "git failed"}${lockAdvice(ran)}`);
     return ran.out;
   }
 
@@ -267,6 +267,8 @@ export class Git {
         status.files.push({ path: fields.slice(10).join(" "), index: "U", worktree: "U", conflict: fields[1]! });
       } else if (line.startsWith("? ")) status.files.push({ path: line.slice(2), index: "?", worktree: "?" });
     }
+    // A save's temporary file is not a change of the person's (see SAVE_TEMP).
+    status.files = status.files.filter((file) => !SAVE_TEMP.test(file.path.split("/").pop() ?? ""));
     return status;
   }
 
@@ -389,11 +391,12 @@ export class Git {
     if (!message && body.amend !== true) throw new IdeError("Write a commit message.");
     // "All" is every change in the open folder, not in the whole repository: when the folder is a
     // part of a larger repository, what lies outside it is not the person's to commit from here.
-    if (body.all === true) await this.must(at, ["--literal-pathspecs", "add", "-A", "--", relative(at.top, at.root).split(sep).join("/") || "."], "Could not stage");
+    // The folder is named literally; a save's temporary file left by a daemon that stopped mid-save is left out.
+    if (body.all === true) await this.must(at, ["add", "-A", "--", `:(literal)${relative(at.top, at.root).split(sep).join("/") || "."}`, SAVE_TEMP_PATHSPEC], "Could not stage");
     const args = ["commit", ...(body.amend === true ? ["--amend"] : []), ...(message ? ["-F", "-"] : ["--no-edit"])];
     const ran = await this.git(at, args, { input: message ? `${message}\n` : undefined, timeoutMs: this.timeouts.hooks });
-    if (ran.timedOut) throw new IdeError(`The commit took longer than ${spoken(this.timeouts.hooks)} and was stopped. A hook of the repository's may be waiting; nothing was committed.`, 504);
-    if (!ran.ok) throw new IdeError(`The commit was not made: ${ran.err || ran.out.trim()}`);
+    if (ran.timedOut) throw new IdeError(`The commit took longer than ${spoken(this.timeouts.hooks)} and was stopped. A hook of the repository's may be waiting; nothing was committed.${lockAdvice(ran)}`, 504);
+    if (!ran.ok) throw new IdeError(`The commit was not made: ${ran.err || ran.out.trim()}${lockAdvice(ran)}`);
     const head = (await this.git(at, ["rev-parse", "--short", "HEAD"])).out.trim();
     return { ...(await this.statusOf(at)), committed: head };
   }
@@ -474,7 +477,7 @@ export class Git {
     let ran = await this.git(at, args, { timeoutMs });
     // A new branch has nowhere to push to yet; the usual answer is to push it to origin under its own name.
     if (!ran.ok && !ran.timedOut && body.action === "push" && /no upstream branch/.test(ran.err)) ran = await this.git(at, ["push", "--set-upstream", "origin", "HEAD"], { timeoutMs });
-    if (ran.timedOut) throw new IdeError(`${capital(String(body.action))} took longer than ${spoken(timeoutMs)} and was stopped. Check the network and that git can sign in to the server, then try again.`, 504);
+    if (ran.timedOut) throw new IdeError(`${capital(String(body.action))} took longer than ${spoken(timeoutMs)} and was stopped. Check the network and that git can sign in to the server, then try again.${lockAdvice(ran)}`, 504);
     if (!ran.ok) throw new IdeError(`${String(body.action)} failed: ${ran.err || ran.out.trim()}`);
     return { ...(await this.statusOf(at)), output: (ran.err || ran.out).trim().slice(0, 4000) };
   }
