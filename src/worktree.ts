@@ -220,13 +220,20 @@ const REMOVE_ATTEMPTS = 5;
 
 /** A path written out in full and in one case: absolute, without "..", by its real name where it exists (a short 8.3 name, a junction). */
 export function fullPath(path: string): string {
-  let out = resolve(path);
+  return real(resolve(path)).replace(/[\\/]+$/, "").toLowerCase();
+}
+
+/**
+ * The path as the file system spells it. A part that is not there (any more) keeps its name under
+ * its folder's real spelling, so a short 8.3 name (RUNNER~1) and the long one still compare equal.
+ */
+function real(full: string): string {
   try {
-    out = realpathSync.native(out);
+    return realpathSync.native(full);
   } catch {
-    // not there (any more): as written
+    const parent = dirname(full);
+    return parent === full ? full : join(real(parent), basename(full));
   }
-  return out.replace(/[\\/]+$/, "").toLowerCase();
 }
 
 /**

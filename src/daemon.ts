@@ -1,5 +1,5 @@
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { closeSync, copyFileSync, existsSync, openSync, readFileSync, rmSync, statSync, truncateSync, writeSync } from "node:fs";
+import { closeSync, copyFileSync, existsSync, linkSync, openSync, readFileSync, renameSync, rmSync, statSync, truncateSync, writeSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { CONFIG_PATH, DAEMON_INFO_PATH, DAEMON_LOG_PATH, HOME, RESERVED_IDS, configError, harnessOf, loadConfig, resolveLaunch, saveConfig, withCustomModels, type Config } from "./config";
@@ -144,8 +144,92 @@ async function isDaemon(pid: number): Promise<boolean> {
  * over from a daemon that is merely slow would leave two running. `patienceMs` is how long.
  */
 export async function acquireLock(path = LOCK_PATH, patienceMs = 24_000): Promise<boolean> {
+  // On Windows the place is a file held open with no sharing: only one process can hold it, and
+  // Windows lets go of it when that process ends, however it ends. Any lock made of file steps
+  // (read, judge, remove, create) leaves a moment in which two daemons started together both win.
+  if (process.platform === "win32" && holdExclusive(`${path}.held`) !== undefined) {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      if (holdExclusive(`${path}.held`)) {
+        writeLockFile(path);
+        return true;
+      }
+      // A live daemon holds it. Only a hung one is stopped, and then its place is free.
+      if (!(await stopHungHolder(path, patienceMs))) return false;
+    }
+    return false;
+  }
+  return acquireFileLock(path, patienceMs);
+}
+
+/** Handles held open for the whole life of this daemon, by lock path. */
+const heldHandles = new Map<string, bigint>();
+let kernel32: { CreateFileW: (...args: unknown[]) => bigint } | null | undefined;
+
+/** Holds `path` open with no sharing and delete-on-close. True when this process holds it now, false when another does, undefined when the call cannot be made. */
+function holdExclusive(path: string): boolean | undefined {
+  if (heldHandles.has(path)) return true;
+  if (kernel32 === undefined) {
+    try {
+      const { dlopen, FFIType } = require("bun:ffi") as typeof import("bun:ffi");
+      kernel32 = dlopen("kernel32.dll", { CreateFileW: { args: [FFIType.ptr, FFIType.u32, FFIType.u32, FFIType.ptr, FFIType.u32, FFIType.u32, FFIType.ptr], returns: FFIType.i64 } }).symbols as never;
+    } catch {
+      kernel32 = null;
+    }
+  }
+  if (!kernel32) return undefined;
+  const { ptr } = require("bun:ffi") as typeof import("bun:ffi");
+  const name = Buffer.from(`${path}\0`, "utf16le");
+  const GENERIC_READ_WRITE = 0xc0000000, OPEN_ALWAYS = 4, NORMAL = 0x80, DELETE_ON_CLOSE = 0x04000000;
+  const handle = BigInt(kernel32.CreateFileW(ptr(name), GENERIC_READ_WRITE, 0, null, OPEN_ALWAYS, NORMAL | DELETE_ON_CLOSE, null));
+  if (handle === -1n || handle === 0n) return false;
+  heldHandles.set(path, handle);
+  return true;
+}
+
+/** Writes this daemon's number into the lock file, which says who holds the place. */
+function writeLockFile(path: string): void {
+  try {
+    writeJson(path, { pid: process.pid, at: Date.now() });
+  } catch {
+    // the held file is what counts; the lock watch writes this again
+  }
+}
+
+/**
+ * Stops the daemon that holds the place when it is hung: alive but not answering for
+ * `patienceMs`. True when it was stopped (its place is then free), false when it answers or
+ * is still starting, or is not a daemon.
+ */
+async function stopHungHolder(path: string, patienceMs: number): Promise<boolean> {
+  let holder: { pid?: number; at?: number } = {};
+  try {
+    holder = JSON.parse(readFileSync(path, "utf8"));
+  } catch {
+    return false; // being written by the daemon that holds the place
+  }
+  const pid = Number(holder.pid);
+  if (!pid || pid === process.pid || !processAlive(pid)) {
+    await Bun.sleep(500); // its file is not written yet, or it is ending: look again
+    return true;
+  }
+  if (await answering(pid)) return false;
+  if (Date.now() - Number(holder.at ?? 0) < STARTING_MS) return false;
+  for (let waited = 0; waited < patienceMs; waited += 4000) {
+    await Bun.sleep(Math.min(4000, patienceMs - waited));
+    if (await answering(pid)) return false;
+    if (!processAlive(pid)) return true;
+  }
+  if (!(await isDaemon(pid))) return false;
+  console.error(`[${new Date().toISOString()}] the daemon with pid ${pid} does not answer; stopping it and taking over`);
+  Bun.spawnSync(["taskkill", "/PID", String(pid), "/T", "/F"], { windowsHide: true });
+  await Bun.sleep(500);
+  return true;
+}
+
+/** The lock made of file steps, where no exclusive handle can be held. Also what tests use to play other holders. */
+export async function acquireFileLock(path = LOCK_PATH, patienceMs = 24_000): Promise<boolean> {
   for (let attempt = 0; attempt < 3; attempt++) {
-    if (createLock(path)) return true;
+    if (createLock(path)) return await stillMine(path);
     let holder: { pid?: number; at?: number } = {};
     let seen: string | undefined;
     try {
@@ -186,14 +270,48 @@ export async function acquireLock(path = LOCK_PATH, patienceMs = 24_000): Promis
     // Removed only if it still says what was judged stale: several daemons started together all
     // judge the same dead lock, and the slower ones used to remove the one the first had just
     // taken, so that each believed it was the only one (25 ran side by side).
+    // Moved aside rather than deleted, and only then looked at: a move takes whatever is there at
+    // that instant, so a lock another daemon took meanwhile is seen and put back, never thrown away.
+    const aside = `${path}.${process.pid}.stale`;
     try {
-      if (readFileSync(path, "utf8") !== seen) return false;
-      rmSync(path, { force: true });
+      renameSync(path, aside);
     } catch {
-      // already gone: try again
+      continue; // already gone: try again
     }
+    let moved: string | undefined;
+    try {
+      moved = readFileSync(aside, "utf8");
+    } catch {
+      moved = undefined;
+    }
+    if (moved !== seen) {
+      // Someone else's fresh lock: back where it was, unless yet another one is there by now (that
+      // daemon and this one then sort it out through the lock watch).
+      try {
+        linkSync(aside, path);
+      } catch {
+        // its place is taken
+      }
+      rmSync(aside, { force: true });
+      return false;
+    }
+    rmSync(aside, { force: true });
   }
   return false;
+}
+
+/**
+ * Whether the lock still names this daemon a moment after it was taken. A daemon that judged the
+ * old lock stale before this one took it may still move it aside; it then puts it back, or takes
+ * the place itself, and this one sees which.
+ */
+async function stillMine(path: string): Promise<boolean> {
+  await Bun.sleep(250);
+  try {
+    return Number(JSON.parse(readFileSync(path, "utf8")).pid) === process.pid;
+  } catch {
+    return false;
+  }
 }
 
 /** Creates the lock with this daemon's number, only if there is none: the one step two daemons cannot both win. */
@@ -217,6 +335,16 @@ function createLock(path: string, pid = process.pid): boolean {
  * meanwhile keeps it. One that cannot be read just now says nothing, and nothing is written over it.
  */
 export function lockHolder(path = LOCK_PATH, pid = process.pid): number | undefined {
+  // Holding the place itself, this daemon is the holder whatever the file says: it is written again.
+  if (pid === process.pid && heldHandles.has(`${path}.held`)) {
+    try {
+      if (Number(JSON.parse(readFileSync(path, "utf8")).pid) === pid) return pid;
+    } catch {
+      // gone or being written: written again below
+    }
+    writeLockFile(path);
+    return pid;
+  }
   let text: string;
   try {
     text = readFileSync(path, "utf8");

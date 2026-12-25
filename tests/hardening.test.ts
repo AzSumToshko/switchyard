@@ -341,7 +341,8 @@ describe("registering with Zed", () => {
 
 describe("only one daemon at a time", () => {
   test("the lock goes to the first, is refused while its holder is starting, and is taken over once the holder is gone", async () => {
-    const { acquireLock } = await import("../src/daemon");
+    // The file steps alone, as where no exclusive handle can be held: other holders are played by writing the file.
+    const { acquireFileLock: acquireLock } = await import("../src/daemon");
     const lock = join(mkdtempSync(join(tmpdir(), "switchyard-lock-")), "daemon.lock");
     expect(await acquireLock(lock)).toBe(true);
     expect(JSON.parse(readFileSync(lock, "utf8")).pid).toBe(process.pid);
@@ -387,9 +388,22 @@ describe("only one daemon at a time", () => {
     // the lock the first had just taken, so that 25 daemons ran side by side.
     const lock = join(mkdtempSync(join(tmpdir(), "switchyard-lock-")), "daemon.lock");
     writeFileSync(lock, JSON.stringify({ pid: 999_999, at: Date.now() - 120_000 }));
-    const script = `const { acquireLock } = await import(${JSON.stringify(join(import.meta.dir, "../src/daemon.ts"))}); const mine = await acquireLock(${JSON.stringify(lock)}, 0); console.log(mine ? "won" : "lost"); await Bun.sleep(3000);`;
+    const script = `const { acquireLock } = await import(${JSON.stringify(join(import.meta.dir, "../src/daemon.ts"))}); const mine = await acquireLock(${JSON.stringify(lock)}, 0); console.log(mine ? "won" : "lost"); await Bun.sleep(20000);`;
     const runs = Array.from({ length: 8 }, () => Bun.spawn([process.execPath, "-e", script], { stdout: "pipe", stderr: "ignore", env: { ...process.env } }));
-    const said = await Promise.all(runs.map(async (run) => (await new Response(run.stdout).text()).trim()));
+    // The winner holds its place until every one has answered: on a loaded machine one can take
+    // seconds just to start, and a daemon that ended meanwhile rightly leaves its place to it.
+    const firstLine = async (run: (typeof runs)[number]) => {
+      const reader = run.stdout.getReader();
+      let text = "";
+      while (!text.includes("\n")) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        text += new TextDecoder().decode(value);
+      }
+      return text.trim();
+    };
+    const said = await Promise.all(runs.map(firstLine));
+    for (const run of runs) run.kill();
     expect(said.filter((word) => word === "won")).toHaveLength(1);
     expect(said.filter((word) => word === "lost")).toHaveLength(7);
   });
