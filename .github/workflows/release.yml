@@ -148,12 +148,12 @@ jobs:
           mkdir release
           cp app/target/release/bundle/nsis/*-setup.exe app/target/release/bundle/nsis/*-setup.exe.sig app/binaries/Switchyard.apk release/
           ls -l release
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      # Handed to the publish job through this repository's cache, keyed by this run: artifacts count
+      # against the account's storage, which other repositories can fill (that failed a release).
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          name: release
           path: release/
-          if-no-files-found: error
-          retention-days: 7
+          key: release-${{ github.run_id }}
 
   publish:
     needs: build
@@ -169,10 +169,11 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          name: release
-          path: release
+          path: release/
+          key: release-${{ github.run_id }}
+          fail-on-cache-miss: true
       # What the desktop app's updater reads: the version, where the installer is and its signature.
       - name: Write latest.json
         shell: bash
