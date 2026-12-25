@@ -16,6 +16,10 @@ and licences, and a calmer, cleaner look with the window's own title bar.
   and the "…" button only when you point at a card. Usage limits at its top are grouped, each
   with its agent's mark.
 - The main window opens faster: the Code and Memory pages load when you first open them.
+- A dialog no longer covers the title bar: the window can be moved, minimized and closed while
+  one is open.
+- A permission request shows "allow once" first everywhere (Today, the task inspector, the
+  popup); a lasting "allow always" comes last.
 
 ### Computer control
 - **Safe by default**: tools that change the computer, reach the internet, use a password or key,
@@ -35,6 +39,10 @@ and licences, and a calmer, cleaner look with the window's own title bar.
 - If you choose a desktop of its own for an agent, it stays there; only you can put it on your
   screen.
 - Opening a file in VS Code or Cursor no longer goes through the command prompt.
+- Typing into a terminal that is already open follows "Run commands" too.
+- Switchyard's own browser starts when Edge hands its start over to another window of itself.
+- Report pictures start a project's own dev server only in a project you registered, or for a task
+  you let act without asking.
 
 ### The editor
 - **Closing the window no longer loses unsaved files**: Switchyard asks first, and unsaved changes
@@ -62,6 +70,10 @@ and licences, and a calmer, cleaner look with the window's own title bar.
 - The wake relay's address must be on Tailscale unless it uses https.
 - Two phones asking for the screen at once both get the picture, and Catalina's conversation
   typed on one phone is not shown on another.
+- Running a task again from the phone asks first, unless the computer lets that agent act by
+  itself; "allow always" and other lasting answers are given only at the computer.
+- With details hidden, an approval reaches the Android app as a plain notice that stays, instead
+  of vanishing.
 
 ### The service and the app
 - Agents can no longer throw away a task's or a plan's work, apply a plan, clear the task list,
@@ -70,6 +82,7 @@ and licences, and a calmer, cleaner look with the window's own title bar.
 - **Cleanup** never offers branches you made, branches that are checked out, or branches whose
   commits exist nowhere else. Removing an agent's copy keeps its branch when it holds work.
 - The usage strip, the tray popup and Catalina's window can do only their own jobs.
+- An agent can no longer post, claim files or read messages as you in coordination.
 - When something goes wrong in the app it is written to `~/.switchyard/app.log`, and
   notifications keep coming after an internal fault.
 - Updating by hand waits while Switchyard's service is busy and not answering.
@@ -80,7 +93,7 @@ and licences, and a calmer, cleaner look with the window's own title bar.
 - Updates are still looked for automatically, but Switchyard **asks before installing** one,
   unless "Install updates automatically" is on (off for new installs).
 - Each release on the public releases page has its **complete source** attached beside the
-  installer.
+  installer, back to 0.17.0.
 - The installer carries **THIRD-PARTY-NOTICES.txt**, the other free software inside Switchyard
   and their licences; Settings, Updates opens it with "Licences".
 - Releases: every test, the desktop app's Rust tests and the licence list must pass before
