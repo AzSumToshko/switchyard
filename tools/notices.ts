@@ -46,6 +46,24 @@ const PREFERENCE = ["MIT", "Apache-2.0", "ISC", "BSD-3-Clause", "BSD-2-Clause", 
 const rank = (id: string) => (PREFERENCE.includes(id) ? PREFERENCE.indexOf(id) + 1 : 50);
 
 /**
+ * The licences under which a piece may be carried in Switchyard, which is GPL-3.0-or-later: the
+ * permissive ones, the weak copyleft ones whose terms allow it (MPL-2.0, the LGPLs), and the GPLs
+ * that become GPL-3.0 together with it. Any other (GPL-2.0-only, the CDDL, a licence that forbids
+ * commercial use, one not named at all) stops the build until a person has looked at it.
+ */
+const GPL3_COMPATIBLE = new Set([
+  "MIT", "MIT-0", "Apache-2.0", "Apache-2.0 WITH LLVM-exception", "ISC", "BSD-2-Clause", "BSD-3-Clause", "Zlib", "0BSD", "CC0-1.0", "Unlicense",
+  "Unicode-3.0", "Unicode-DFS-2016", "BSL-1.0", "BlueOak-1.0.0", "Python-2.0", "CDLA-Permissive-2.0", "MPL-2.0",
+  "LGPL-2.1", "LGPL-2.1-only", "LGPL-2.1-or-later", "LGPL-3.0", "LGPL-3.0-only", "LGPL-3.0-or-later",
+  "GPL-2.0-or-later", "GPL-3.0", "GPL-3.0-only", "GPL-3.0-or-later",
+]);
+
+/** What stops a piece from being carried: a licence that is not known, or not compatible with GPL-3.0-or-later. Empty when nothing does. */
+export function licenceProblems(pieces: { name: string; version: string; chosen: string[] }[]): string[] {
+  return pieces.flatMap((piece) => piece.chosen.filter((id) => !GPL3_COMPATIBLE.has(id)).map((id) => `${piece.version ? `${piece.name} ${piece.version}` : piece.name}: ${id === "UNKNOWN" || !id ? "no licence is declared" : `${id} is not known to be compatible with GPL-3.0-or-later`}`));
+}
+
+/**
  * The licences a package is used under, from an SPDX expression such as "(MIT OR Apache-2.0) AND
  * Unicode-3.0". Older packages write "MIT/Apache-2.0"; that is read as OR.
  */
@@ -410,6 +428,9 @@ export async function render(): Promise<string> {
   const npm = npmPieces(npmDirs, standard).sort((a, b) => a.name.localeCompare(b.name) || a.version.localeCompare(b.version));
   const rust = cratePieces(crates, standard).sort((a, b) => a.name.localeCompare(b.name) || a.version.localeCompare(b.version));
   const local = localPieces(standard);
+  // A licence that is unknown, or that GPL-3.0 cannot carry, fails the file: it is not written, and the check fails.
+  const problems = licenceProblems([...npm, ...rust, ...local]);
+  if (problems.length) throw new Error(`These pieces may not be carried as they are:\n  ${problems.join("\n  ")}\nLook at each, then allow its licence in tools/notices.ts (GPL3_COMPATIBLE) or remove it.`);
 
   // Each different text gets a number, in the order it is first needed.
   const numbers = new Map<string, number>();

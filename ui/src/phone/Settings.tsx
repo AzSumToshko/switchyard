@@ -28,7 +28,38 @@ const DRAWN: Record<string, string | string[]> = {
   updates: ["M19.5 12a7.5 7.5 0 1 1-2.3-5.4", "M19.5 3.5v4h-4"],
   changed: ["M4 7h9M17 7h3M4 17h3M11 17h9", "M15 9a2 2 0 1 0 0-4 2 2 0 0 0 0 4z", "M9 19a2 2 0 1 0 0-4 2 2 0 0 0 0 4z"],
   lock: ["M6.5 11h11v8.5h-11z", "M9 11V8a3 3 0 0 1 6 0v3"],
+  licences: ["M6 3.5h8l4 4v13H6z", "M14 3.5v4h4", "M9 12.5h6M9 16h6"],
 };
+
+/** Where every version of Switchyard is published with its complete source and its list of other people's software (SOURCE.md). */
+export const RELEASES_URL = "https://github.com/AzSumToshko/switchyard-releases/releases";
+const LICENCES = "Open-source licences";
+
+/**
+ * What the Android app owes its user under the GPL: the licence, the way to the source of this
+ * version, and the list of other people's software it carries. The app is this page in a shell,
+ * and its releases carry THIRD-PARTY-NOTICES.txt beside the installer and the source.
+ */
+function LicencesPage() {
+  return (
+    <>
+      <div className="card">
+        <div className="t">Switchyard is free software</div>
+        <div className="m">You may use it, pass it on and change it under the GNU General Public License, version 3 or (at your option) any later version. It comes with no warranty, to the extent the law allows.</div>
+      </div>
+      <div className="card">
+        <div className="t">The source</div>
+        <div className="m">{`The complete source of each version is attached to its release, next to the installer and ${shell ? "this app" : "the Android app"}. You may also ask there for the source of exactly the version you have; it costs nothing.`}</div>
+        <div className="btns"><button className="b" onClick={() => window.open(RELEASES_URL, "_blank", "noopener")}>Open the releases</button></div>
+      </div>
+      <div className="card">
+        <div className="t">Other people's software</div>
+        <div className="m">Switchyard carries libraries made by others, among them React on this page. Each one, with the licence it is used under and that licence's text, is listed in THIRD-PARTY-NOTICES.txt, attached to every release and installed with the computer's app (Settings, Updates opens it there).</div>
+      </div>
+      <div className="card"><Fact label="Releases" value={RELEASES_URL.replace("https://", "")} />{appCode ? <Fact label="This app" value={`Build ${appCode}`} /> : null}</div>
+    </>
+  );
+}
 
 /** In the page's title row: the way into Settings. */
 export function SettingsButton() {
@@ -364,6 +395,7 @@ function ListPage({ page, view, error, go }: { page: Page | null; view: Settings
         <div className="card list">
           <ListRow icon="look" title={LOOK} text={join([`${themeWord[prefs.theme]}${prefs.theme === "system" ? "" : " theme"}`, `${sizeWord[prefs.size].toLowerCase()} text`])} open={() => go("look")} />
           {alerts ? <ListRow icon="alerts" title={ALERTS} text={!alerts.notifications ? "Off" : alerts.live && alerts.connected ? "On, connected" : "On"} open={() => go("alerts")} /> : null}
+          <ListRow icon="licences" title={LICENCES} text="The GPL, the source of this version, and the software it carries" open={() => go("licences")} />
         </div>
         <h2>The computer</h2>
         {error && !view ? <div className="card attn"><div className="t">Could not be read</div><div className="m">{error}</div><div className="btns"><button className="b" onClick={() => void read()}>Try again</button></div></div> : null}
@@ -400,12 +432,13 @@ export function SettingsSheet({ s, id }: { s: Ui; id: string }) {
   const settings = view?.settings.map((one) => (Object.hasOwn(waiting, one.key) ? { ...one, value: waiting[one.key]! } : one)) ?? [];
   const page: Page | null = view ? { settings, editable: view.editable, get: (key) => settings.find((one) => one.key === key)?.value } : null;
   const group = view?.groups.find((one) => one.id === id);
-  const title = id === "all" ? "Settings" : id === "look" ? LOOK : id === "alerts" ? ALERTS : id === "changed" ? "What you changed" : group?.title ?? "Settings";
-  const own = id === "look" || id === "alerts";
+  const title = id === "all" ? "Settings" : id === "look" ? LOOK : id === "alerts" ? ALERTS : id === "licences" ? LICENCES : id === "changed" ? "What you changed" : group?.title ?? "Settings";
+  const own = id === "look" || id === "alerts" || id === "licences";
   return (
     <Sheet title={title} back={id === "all" ? () => { lastQuery = ""; listAt = 0; setOpen(null); } : () => openSettings()}>
       {id === "all" ? <ListPage page={page} view={view} error={error} go={openSettings} />
         : id === "look" ? <LookPage s={s} />
+        : id === "licences" ? <LicencesPage />
         : id === "alerts" ? <>{phoneInfo() ? <PhoneView /> : <div className="empty"><div className="t">Part of the Android app</div><div className="m">Notifications and widgets belong to the Switchyard app. This is a browser.</div></div>}<div className="card list"><ListRow icon="notifications" title="What you are told about" text="And the quiet hours" open={() => openSettings("notifications")} /></div></>
         : !page || !view ? <div className="empty">{error || "Loading…"}</div>
         : <>
