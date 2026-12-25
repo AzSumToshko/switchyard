@@ -18,6 +18,11 @@ export interface LeftoverCopy {
   uncommitted: number;
   /** Commits on its branch that are not in the repository's current branch. */
   unmerged: number;
+  /**
+   * Removing it deletes the folder only and keeps the branch: the branch has commits found on no
+   * other branch, tag or remote, or it is not one an agent named. Only a copy with a folder can.
+   */
+  keepsBranch?: boolean;
   lastChange?: number;
 }
 
@@ -61,16 +66,44 @@ async function repoOf(folder: string): Promise<string | undefined> {
   return common.out.replace(/[\\/]\.git$/, "").replace(/\//g, "\\");
 }
 
+/**
+ * Whether a branch carries a name an agent gives its copy: "switchyard/<task id>" (src/worktree.ts)
+ * or Claude Code's "worktree-agent-<id>". A branch the user named, also one Switchyard suggested
+ * when committing a task ("switchyard/fix-the-login-form", src/gitops.ts), is theirs. A task id is
+ * "t", the time it was made in base 36 (eight letters until 2059), and a counter; a name whose
+ * "time" is not a plausible one is a word, not an id.
+ */
+export function agentBranch(branch: string, now = Date.now()): boolean {
+  if (/^worktree-agent-[\w-]+$/.test(branch)) return true;
+  const time = branch.match(/^switchyard\/t([0-9a-z]{8})[0-9a-z]+$/)?.[1];
+  if (!time) return false;
+  const at = parseInt(time, 36);
+  return at >= Date.UTC(2024, 0, 1) && at <= now + 86_400_000;
+}
+
+/**
+ * How many commits of a branch are on no other branch, tag or remote: what deleting it would
+ * lose. Other agent branches do not count as a home for them, since they are leftovers too and
+ * may be removed in the same sitting. An answer git cannot give counts as "some".
+ */
+async function onlyOn(repo: string, branch: string): Promise<number> {
+  const counted = await run(["git", "rev-list", "--count", `refs/heads/${branch}`, "--not", "--exclude=switchyard/*", "--exclude=worktree-agent-*", "--branches", "--tags", "--remotes"], repo);
+  const count = Number(counted.out);
+  return counted.ok && Number.isInteger(count) ? count : Infinity;
+}
+
 /** Copies and branches in one repository that agents made and nothing uses now. */
 export async function copiesIn(repo: string, inUse: Set<string>, ownedBySwitchyard: Set<string>): Promise<LeftoverCopy[]> {
   const listed = await run(["git", "worktree", "list", "--porcelain"], repo);
   if (!listed.ok) return [];
-  const withFolder = new Set<string>();
-  const found = await Promise.all(listed.out.split(/\n\s*\n/).slice(1).map(async (block): Promise<LeftoverCopy | undefined> => {
+  const blocks = listed.out.split(/\n\s*\n/);
+  const branchOf = (block: string) => block.match(/^branch refs\/heads\/(.+)$/m)?.[1] ?? "";
+  // Every checked-out branch, the main folder's included: a branch someone has checked out is in use.
+  const checkedOut = new Set(blocks.map(branchOf).filter(Boolean));
+  const found = await Promise.all(blocks.slice(1).map(async (block): Promise<LeftoverCopy | undefined> => {
     const path = block.match(/^worktree (.+)$/m)?.[1]?.replace(/\//g, "\\");
-    const branch = block.match(/^branch refs\/heads\/(.+)$/m)?.[1] ?? "";
+    const branch = branchOf(block);
     if (!path) return undefined;
-    if (branch) withFolder.add(branch);
     const origin = key(path).startsWith(key(WORKTREE_DIR)) ? "switchyard" : /[\\/]\.claude[\\/]worktrees[\\/]agent-/i.test(path) ? "claude" : undefined;
     // Anything else is a working copy the user made themselves.
     if (!origin || inUse.has(key(path))) return undefined;
@@ -79,18 +112,22 @@ export async function copiesIn(repo: string, inUse: Set<string>, ownedBySwitchya
     // Untracked folders are counted as one entry each, so a copy full of installed packages is still quick to check.
     const status = existsSync(path) ? await run(["git", "status", "--porcelain", "--untracked-files=normal"], path) : { ok: false, out: "" };
     const ahead = branch ? await run(["git", "rev-list", "--count", `HEAD..${branch}`], repo) : { ok: false, out: "0" };
+    // The folder may go; committed work that lives nowhere else, or a branch the user named, stays.
+    const keepsBranch = Boolean(branch) && (!agentBranch(branch) || (await onlyOn(repo, branch)) > 0);
     return {
       repo, path, branch, origin,
       uncommitted: status.ok && status.out ? status.out.split("\n").length : 0,
       unmerged: Number(ahead.out) || 0,
+      ...(keepsBranch ? { keepsBranch } : {}),
       lastChange: (await stat(path).catch(() => undefined))?.mtimeMs,
     };
   }));
   const out = found.filter((copy): copy is LeftoverCopy => Boolean(copy));
-  // Branches whose folder is already gone.
+  // Branches whose folder is already gone. Only an agent's own, checked out nowhere, and holding
+  // nothing that is not also somewhere else: deleting one of them loses no work.
   const branches = await run(["git", "for-each-ref", "--format=%(refname:short)", "refs/heads/switchyard/", "refs/heads/worktree-agent-*"], repo);
   for (const branch of branches.out.split("\n").filter(Boolean)) {
-    if (withFolder.has(branch)) continue;
+    if (checkedOut.has(branch) || !agentBranch(branch) || (await onlyOn(repo, branch)) > 0) continue;
     const ahead = await run(["git", "rev-list", "--count", `HEAD..${branch}`], repo);
     out.push({ repo, path: "", branch, origin: branch.startsWith("switchyard/") ? "switchyard" : "claude", uncommitted: 0, unmerged: Number(ahead.out) || 0 });
   }
@@ -187,7 +224,10 @@ export class LeftoverService {
     return this.last;
   }
 
-  /** Removes a copy (folder and branch) that is on the list. Unmerged work on it is lost. */
+  /**
+   * Removes a copy (folder and branch) that is on the list. Uncommitted files in its folder are
+   * lost; a branch it keeps (keepsBranch) is left where it is.
+   */
   async removeCopy(repo: string, path: string, branch: string): Promise<void> {
     const same = (copy: LeftoverCopy) => key(copy.repo) === key(repo) && key(copy.path) === key(path) && copy.branch === branch;
     const known = this.last.copies.find(same);
@@ -201,7 +241,11 @@ export class LeftoverService {
       await run(["git", "worktree", "prune"], listed.repo);
       if (existsSync(listed.path)) throw new LeftoverError(`The folder could not be removed; a program still has it open: ${listed.path}`);
     }
-    if (listed.branch) await run(["git", "branch", "-D", listed.branch], listed.repo);
+    // Judged again now that the folder is gone: the branch is deleted only when it holds nothing
+    // that lives nowhere else, and when an agent named it.
+    if (listed.branch && !listed.keepsBranch && agentBranch(listed.branch) && (await onlyOn(listed.repo, listed.branch)) === 0) {
+      await run(["git", "branch", "-D", listed.branch], listed.repo);
+    }
     this.last = { ...this.last, copies: this.last.copies.filter((copy) => !same(copy)) };
   }
 

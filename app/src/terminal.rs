@@ -507,7 +507,7 @@ fn show_window(app: &AppHandle) {
             .center()
             .build();
         if let Err(err) = built {
-            eprintln!("could not open the terminal window: {err}");
+            crate::applog!("could not open the terminal window: {err}");
         }
     });
 }

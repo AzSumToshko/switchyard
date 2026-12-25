@@ -20,12 +20,18 @@ export interface BuildOptions {
   out?: string;
 }
 
-async function bundle(entrypoints: string[], outdir: string, dev: boolean): Promise<void> {
+/**
+ * `split` puts what is imported with import() in files of its own, fetched when first used (the
+ * desktop windows: the editor and the memory's map are loaded with their pages). The phone page
+ * must stay one file, so it is built without.
+ */
+async function bundle(entrypoints: string[], outdir: string, dev: boolean, split = false): Promise<void> {
   rmSync(outdir, { recursive: true, force: true });
   const result = await Bun.build({
     entrypoints,
     outdir,
     target: "browser",
+    splitting: split,
     minify: !dev,
     sourcemap: dev ? "inline" : "none",
     define: { "process.env.NODE_ENV": JSON.stringify(dev ? "development" : "production") },
@@ -99,7 +105,7 @@ export async function build(options: BuildOptions = {}): Promise<{ desktop: stri
   const out = options.out ?? dist;
   const desktop = join(out, "desktop");
   const pages = pageEntrypoints();
-  await bundle(pages.desktop, desktop, dev);
+  await bundle(pages.desktop, desktop, dev, true);
   // Files the pages name by address (pictures drawn through CSS, the window icon) are copied as they are.
   if (existsSync(join(root, "public"))) cpSync(join(root, "public"), desktop, { recursive: true });
   copyEditorFiles(desktop);

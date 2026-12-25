@@ -190,6 +190,19 @@ function releaseLock(): void {
   }
 }
 
+/**
+ * A fault as daemon.log keeps it: with the stack where it was thrown, so it can be traced later.
+ * A rejection with something other than an Error has no stack; its value is written as it is.
+ */
+export function faultText(fault: unknown): string {
+  if (fault instanceof Error) return fault.stack && fault.stack.includes(fault.message) ? fault.stack : `${fault.name}: ${fault.message}\n${fault.stack ?? "(no stack)"}`;
+  try {
+    return `${typeof fault === "string" ? fault : JSON.stringify(fault)} (not an Error, so no stack)`;
+  } catch {
+    return `${String(fault)} (not an Error, so no stack)`;
+  }
+}
+
 /** Runs the hub and serves it on localhost. Runs until shut down. */
 export function runDaemon(): void {
   void acquireLock().then((mine) => {
@@ -218,9 +231,10 @@ function serve(): void {
   process.env.GIT_CONFIG_VALUE_0 = "false";
   rotateLog();
   const stamp = () => new Date().toISOString();
-  // A stray rejection in one task must not take every other task down with it.
-  process.on("unhandledRejection", (reason) => console.error(`[${stamp()}] unhandled rejection:`, reason));
-  process.on("uncaughtException", (err) => console.error(`[${stamp()}] uncaught exception:`, err));
+  // A stray rejection in one task must not take every other task down with it; it is written to
+  // daemon.log with its stack, so it can be traced afterwards.
+  process.on("unhandledRejection", (reason) => console.error(`[${stamp()}] unhandled rejection: ${faultText(reason)}`));
+  process.on("uncaughtException", (err) => console.error(`[${stamp()}] uncaught exception: ${faultText(err)}`));
 
   try {
     migrateState();
@@ -1518,7 +1532,8 @@ function serve(): void {
             if (post && action === "kill") return json(hub.kill(id));
             if (post && action === "interrupt") return json(hub.interrupt(id, String(body.message ?? "")));
             if (post && action === "permissions") return json(hub.setPermissions(id, body.mode));
-            if (post && action === "rerun") return json(hub.rerun(id, { agent: typeof body.agent === "string" ? body.agent : undefined, prompt: typeof body.prompt === "string" ? body.prompt : undefined }));
+            // Only the app's rerun keeps the freedom the first run was given (see the start of a task above).
+            if (post && action === "rerun") return json(hub.rerun(id, { agent: typeof body.agent === "string" ? body.agent : undefined, prompt: typeof body.prompt === "string" ? body.prompt : undefined, ask: !fromApp() }));
             if (post && action === "attach") return json(hub.attachImage(id, String(body.path ?? ""), String(body.caption ?? "")));
             if (post && action === "capture") {
               server.timeout(req, 0);

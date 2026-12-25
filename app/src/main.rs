@@ -6,7 +6,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 use tauri::menu::{CheckMenuItemBuilder, MenuBuilder, MenuItemBuilder};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -15,6 +15,7 @@ use tauri_plugin_autostart::ManagerExt as _;
 use tauri_plugin_notification::NotificationExt as _;
 use tauri_plugin_window_state::{StateFlags, WindowExt as _};
 
+mod applog;
 mod jarvis_window;
 mod terminal;
 
@@ -22,6 +23,8 @@ mod terminal;
 const CLI_PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../src/cli.ts");
 const POPUP_WIDTH: f64 = 392.0;
 const POPUP_HEIGHT: f64 = 600.0;
+/// The windows that show the daemon's state, and so are sent it each time it is read.
+const STATE_WINDOWS: [&str; 3] = ["main", "popup", "gauge"];
 
 #[derive(Clone, Deserialize)]
 struct DaemonInfo {
@@ -102,7 +105,7 @@ fn retire_other_version(info: &DaemonInfo) -> bool {
     if same || busy || TRIED.swap(true, std::sync::atomic::Ordering::SeqCst) {
         return false;
     }
-    let _ = request(info, "POST", "/shutdown", &None);
+    let _ = request(info, "POST", "/shutdown", &None, false);
     std::thread::sleep(Duration::from_millis(1500));
     true
 }
@@ -147,7 +150,11 @@ fn spawn_daemon() -> Result<(), String> {
         // CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP: no console, and the daemon outlives the app.
         cmd.creation_flags(0x0800_0000 | 0x0000_0200);
     }
-    cmd.spawn().map(|_| ()).map_err(|e| format!("could not start the Switchyard daemon: {e}"))
+    applog!("starting the daemon");
+    cmd.spawn().map(|_| ()).map_err(|e| {
+        applog!("could not start the daemon: {e}");
+        format!("could not start the Switchyard daemon: {e}")
+    })
 }
 
 /// Asks the daemon for the proof it hands to its own app. The daemon checks which program is
@@ -210,12 +217,14 @@ fn ensure_daemon(state: &AppState) -> Result<DaemonInfo, String> {
     Err("The Switchyard daemon did not answer. See ~/.switchyard/daemon.log".into())
 }
 
-fn request(info: &DaemonInfo, method: &str, path: &str, body: &Option<Value>) -> Result<Value, ureq::Error> {
+/// `owner` sends the proof that this is the app (see `prove`); only calls the app itself decided
+/// may carry it get it (see `window_reach`).
+fn request(info: &DaemonInfo, method: &str, path: &str, body: &Option<Value>, owner: bool) -> Result<Value, ureq::Error> {
     let mut req = ureq::request(method, &format!("http://127.0.0.1:{}{}", info.port, path))
         .set("x-switchyard-token", &info.token)
         .timeout(timeout_for(path));
-    if let Some(owner) = &info.owner {
-        req = req.set("x-switchyard-owner", owner);
+    if let Some(proof) = info.owner.as_ref().filter(|_| owner) {
+        req = req.set("x-switchyard-owner", proof);
     }
     let resp = if method == "POST" {
         req.send_json(body.clone().unwrap_or_else(|| json!({})))?
@@ -234,11 +243,11 @@ fn timeout_for(path: &str) -> Duration {
 
 /// Calls the daemon. A daemon that restarted has a new token, so one retry reconnects.
 /// A call that was sent and then failed is never sent twice unless repeating it is harmless.
-fn call_daemon(state: &AppState, method: &str, path: &str, body: Option<Value>) -> Result<Value, String> {
+fn call_daemon(state: &AppState, method: &str, path: &str, body: Option<Value>, owner: bool) -> Result<Value, String> {
     let mut last_error = String::new();
     for attempt in 0..2 {
         let info = ensure_daemon(state)?;
-        match request(&info, method, path, &body) {
+        match request(&info, method, path, &body, owner) {
             Ok(value) => return Ok(value),
             Err(ureq::Error::Status(401, _)) if attempt == 0 => {
                 *state.daemon.lock().unwrap() = None;
@@ -267,19 +276,68 @@ fn call_daemon(state: &AppState, method: &str, path: &str, body: Option<Value>) 
 
 // ---- commands ----
 
+/// Which daemon routes a window may reach, and whether the owner's proof goes with the call
+/// (Some(true)), goes without it (Some(false)), or the call is refused (None). `path` is without
+/// its query.
+///
+/// The main window is the whole interface and reaches everything as the owner. The small windows
+/// each show one thing, and reach only what that thing needs, so a fault in one of them (or a page
+/// it was made to show) cannot change the settings or answer for the user beyond its own job:
+/// - the usage gauge reads the state, nothing else;
+/// - the tray popup reads the state, starts a task (with the agent's usual permissions), stops
+///   one, and answers a task's permission request, which is its job and the one call that needs
+///   the proof;
+/// - Catalina's window reads the voice status and mutes, stops, holds to talk and answers yes or no.
+/// The daemon also knows the app by its process (src/peer.ts), so the proof alone does not decide
+/// what reaches it: this list does.
+fn window_reach(window: &str, method: &str, path: &str) -> Option<bool> {
+    let task_action = |action: &str| {
+        path.strip_prefix("/tasks/")
+            .and_then(|rest| rest.strip_suffix(action))
+            .and_then(|id| id.strip_suffix('/'))
+            .is_some_and(|id| !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-'))
+    };
+    match (window, method) {
+        ("main", _) => Some(true),
+        ("popup" | "gauge", "GET") if path == "/state" => Some(false),
+        ("popup", "POST") if path == "/tasks" || task_action("cancel") => Some(false),
+        ("popup", "POST") if task_action("permission") => Some(true),
+        (jarvis_window::WINDOW, "GET") if path == "/voice" => Some(false),
+        (jarvis_window::WINDOW, "POST") if matches!(path, "/voice/mute" | "/voice/unmute" | "/voice/stop" | "/voice/confirm" | "/voice/ptt") => Some(true),
+        _ => None,
+    }
+}
+
+/// What of a body the popup's new task keeps: the prompt, the folder, who asked and which agent.
+/// Not the agent's permissions or mode, which are chosen in the main window.
+fn popup_task(body: Option<Value>) -> Option<Value> {
+    let fields = ["prompt", "cwd", "manager", "agent"];
+    body.map(|body| {
+        let kept: serde_json::Map<String, Value> = body.as_object().map(|all| all.iter().filter(|(name, _)| fields.contains(&name.as_str())).map(|(name, value)| (name.clone(), value.clone())).collect()).unwrap_or_default();
+        Value::Object(kept)
+    })
+}
+
 #[tauri::command]
-async fn api(app: AppHandle, method: String, path: String, body: Option<Value>) -> Result<Value, String> {
+async fn api(app: AppHandle, window: tauri::WebviewWindow, method: String, path: String, body: Option<Value>) -> Result<Value, String> {
     // The path is appended to the daemon's address together with its token, so it must be a plain
     // local path: anything else (for example "@host/...") could send the token somewhere else.
     if !path.starts_with('/') || path.starts_with("//") || path.contains('@') || path.contains('\\') || !matches!(method.as_str(), "GET" | "POST") {
         return Err("invalid request".into());
     }
+    let route = path.split('?').next().unwrap_or_default().to_string();
     // The proof that this is the app (see `prove`) is asked for by Rust alone. The page has no use
     // for it, and what the page never holds cannot be taken from it.
-    if path.split('?').next() == Some("/owner/session") {
+    if route == "/owner/session" {
         return Err("invalid request".into());
     }
-    tauri::async_runtime::spawn_blocking(move || call_daemon(&app.state::<AppState>(), &method, &path, body))
+    let label = window.label().to_string();
+    let Some(owner) = window_reach(&label, &method, &route) else {
+        applog!("refused {method} {route} from the {label} window");
+        return Err("This window cannot do that. Open Switchyard to do it there.".into());
+    };
+    let body = if label == "popup" && route == "/tasks" { popup_task(body) } else { body };
+    tauri::async_runtime::spawn_blocking(move || call_daemon(&app.state::<AppState>(), &method, &path, body, owner))
         .await
         .map_err(|e| e.to_string())?
 }
@@ -331,10 +389,20 @@ async fn update_install(app: AppHandle) -> Result<(), String> {
         return Err("Programs are still running in a terminal. Close them, then update.".into());
     }
     // The installer stops the daemon and the agents it runs, so it must not start while they work.
+    // A daemon that does not answer may be working all the same: only one that is not running at
+    // all (or never was) lets the update go ahead without its word.
     let state = app.state::<AppState>();
-    if let Some(info) = state.daemon.lock().unwrap().clone() {
-        if health(&info).and_then(|h| h.get("busy").and_then(|b| b.as_bool())).unwrap_or(false) {
-            return Err("Tasks are still running. Wait for them or stop them, then update.".into());
+    let known = state.daemon.lock().unwrap_or_else(PoisonError::into_inner).clone();
+    if let Some(info) = known.or_else(read_info) {
+        let busy = tauri::async_runtime::spawn_blocking(move || match health(&info) {
+            Some(answer) => answer.get("busy").and_then(|b| b.as_bool()).unwrap_or(true).then_some("Tasks are still running. Wait for them or stop them, then update."),
+            None if listening(&info) => Some("Switchyard's background service is not answering, so it is not known whether tasks are running. Try again in a moment."),
+            None => None,
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+        if let Some(reason) = busy {
+            return Err(reason.into());
         }
     }
     update.download_and_install(|_, _| {}, || {}).await.map_err(|e| format!("The update could not be installed: {e}"))?;
@@ -360,7 +428,7 @@ fn keep_updated(app: AppHandle) {
                 Err(_) => None,
             };
             if let Some(update) = found {
-                let info = app.state::<AppState>().daemon.lock().unwrap().clone();
+                let info = app.state::<AppState>().daemon.lock().unwrap_or_else(PoisonError::into_inner).clone();
                 let state = info.as_ref().and_then(health);
                 let automatic = state.as_ref().and_then(|h| h.get("autoUpdate").and_then(|v| v.as_bool())).unwrap_or(false);
                 if !automatic && agreed != update.version {
@@ -488,7 +556,7 @@ fn gauge_enabled() -> bool {
 /// Turns the gauge on or off. Safe to call from any thread.
 fn set_gauge(app: &AppHandle, visible: bool) {
     save_gauge(|settings| settings["visible"] = json!(visible));
-    if let Some(item) = app.state::<AppState>().gauge_item.lock().unwrap().as_ref() {
+    if let Some(item) = app.state::<AppState>().gauge_item.lock().unwrap_or_else(PoisonError::into_inner).as_ref() {
         let _ = item.set_checked(visible);
     }
     let handle = app.clone();
@@ -593,7 +661,7 @@ fn apply_gauge(app: &AppHandle) {
     let window = match built {
         Ok(window) => window,
         Err(err) => {
-            eprintln!("could not open the usage gauge: {err}");
+            applog!("could not open the usage gauge: {err}");
             return;
         }
     };
@@ -759,7 +827,7 @@ fn show_main_now(app: &AppHandle, view: Option<&str>) {
         Ok(window) => {
             let _ = window.restore_state(StateFlags::SIZE | StateFlags::POSITION | StateFlags::MAXIMIZED);
         }
-        Err(err) => eprintln!("could not open the main window: {err}"),
+        Err(err) => applog!("could not open the main window: {err}"),
     }
 }
 
@@ -771,7 +839,7 @@ fn toggle_popup(app: &AppHandle, click: PhysicalPosition<f64>) {
             return;
         }
     }
-    let just_closed = state.popup_hidden_at.lock().unwrap().map(|t| t.elapsed() < Duration::from_millis(300)).unwrap_or(false);
+    let just_closed = state.popup_hidden_at.lock().unwrap_or_else(PoisonError::into_inner).map(|t| t.elapsed() < Duration::from_millis(300)).unwrap_or(false);
     if just_closed {
         return;
     }
@@ -790,7 +858,7 @@ fn toggle_popup(app: &AppHandle, click: PhysicalPosition<f64>) {
             match built {
                 Ok(popup) => popup,
                 Err(err) => {
-                    eprintln!("could not open the popup: {err}");
+                    applog!("could not open the popup: {err}");
                     return;
                 }
             }
@@ -811,7 +879,7 @@ fn toggle_popup(app: &AppHandle, click: PhysicalPosition<f64>) {
         let y = (click.y - size.1 / 2.0).clamp(top, bottom.max(top));
         let _ = popup.set_position(PhysicalPosition::new(x, y));
     }
-    *state.popup_shown_at.lock().unwrap() = Some(Instant::now());
+    *state.popup_shown_at.lock().unwrap_or_else(PoisonError::into_inner) = Some(Instant::now());
     let _ = popup.show();
     let _ = popup.set_focus();
     let _ = popup.emit("popup-shown", ());
@@ -829,7 +897,7 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
         .checked(app.autolaunch().is_enabled().unwrap_or(false))
         .build(app)?;
     let gauge = CheckMenuItemBuilder::with_id("gauge", "Show usage gauge on screen").checked(gauge_enabled()).build(app)?;
-    *app.state::<AppState>().gauge_item.lock().unwrap() = Some(gauge.clone());
+    *app.state::<AppState>().gauge_item.lock().unwrap_or_else(PoisonError::into_inner) = Some(gauge.clone());
     let quit = MenuItemBuilder::with_id("quit", "Quit").build(app)?;
     let menu = MenuBuilder::new(app)
         .items(&[&open, &new_task, &usage])
@@ -875,7 +943,8 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
 fn background_call(app: &AppHandle, path: &'static str) {
     let app = app.clone();
     std::thread::spawn(move || {
-        let _ = call_daemon(&app.state::<AppState>(), "POST", path, None);
+        // The tray's own calls (refresh the usage, stop every task) are open to any holder of the token.
+        let _ = call_daemon(&app.state::<AppState>(), "POST", path, None, false);
     });
 }
 
@@ -963,8 +1032,25 @@ fn alert_topic(kind: &str) -> Option<&'static str> {
     }
 }
 
+/// Starts the watcher. A fault in it (a panic) is written to the app's log and the watcher starts
+/// over: were it to end, notifications and the windows' state would stop without a word.
 fn watch(app: AppHandle) {
-    std::thread::spawn(move || {
+    let started = std::thread::Builder::new().name("watcher".into()).spawn(move || loop {
+        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| watch_state(&app))).is_err() {
+            applog!("the watcher stopped on a fault (see the panic above); it starts again");
+            // Starting over reads the state afresh, so nothing that happened before is told twice.
+            std::thread::sleep(Duration::from_secs(2));
+        }
+    });
+    if let Err(err) = started {
+        applog!("could not start the watcher: {err}");
+    }
+}
+
+/// Reads the daemon's state over and over; returns only by panicking.
+fn watch_state(app: &AppHandle) {
+    let app = app.clone();
+    {
         let mut seen: HashMap<String, String> = HashMap::new();
         let mut first = true;
         let mut last_tooltip = String::new();
@@ -974,7 +1060,7 @@ fn watch(app: AppHandle) {
         let mut last_alert: u64 = 0;
         let mut failures: u32 = 0;
         loop {
-            match call_daemon(&app.state::<AppState>(), "GET", "/state", None) {
+            match call_daemon(&app.state::<AppState>(), "GET", "/state", None, false) {
                 Ok(state) => {
                     // "Hide what it is about" (Settings, Notifications): the kind of news stays, the words go.
                     let hide = state.pointer("/notify/hide").and_then(|v| v.as_bool()).unwrap_or(false);
@@ -1075,9 +1161,13 @@ fn watch(app: AppHandle) {
                         }
                         last_tooltip = text;
                     }
-                    let _ = app.emit("state", &state);
+                    // Only to the windows that show it: not the terminal window, which is kept away from
+                    // the daemon's data, nor Catalina's, which reads its own.
+                    for window in STATE_WINDOWS {
+                        let _ = app.emit_to(window, "state", &state);
+                    }
                     // The gauge reports where it is dragged to; written here, at most once a second, not on every pixel.
-                    if let Some((x, y)) = app.state::<AppState>().gauge_moved.lock().unwrap().take() {
+                    if let Some((x, y)) = app.state::<AppState>().gauge_moved.lock().unwrap_or_else(PoisonError::into_inner).take() {
                         save_gauge(|settings| {
                             settings["x"] = json!(x);
                             settings["y"] = json!(y);
@@ -1086,13 +1176,15 @@ fn watch(app: AppHandle) {
                 }
                 Err(message) => {
                     failures += 1;
-                    let _ = app.emit("offline", &message);
+                    for window in STATE_WINDOWS {
+                        let _ = app.emit_to(window, "offline", &message);
+                    }
                 }
             }
             // Each failed attempt may try to start the daemon, so retries back off (1s, 2s, 4s ... 30s).
             // With no window showing, the state is only needed for notifications and the tray's
             // tooltip, so it is read every 4 seconds instead of every second.
-            let showing = |app: &AppHandle| ["main", "popup", "gauge"].iter().any(|name| app.get_webview_window(name).and_then(|w| w.is_visible().ok()).unwrap_or(false));
+            let showing = |app: &AppHandle| STATE_WINDOWS.iter().any(|name| app.get_webview_window(name).and_then(|w| w.is_visible().ok()).unwrap_or(false));
             let pause = if failures > 0 { (1000u64 << failures.min(5)).min(30_000) } else if showing(&app) { 1000 } else { 4000 };
             // Slept in short steps, so a window that opens meanwhile is brought up to date at once.
             let mut slept = 0;
@@ -1104,10 +1196,13 @@ fn watch(app: AppHandle) {
                 }
             }
         }
-    });
+    }
 }
 
 fn main() {
+    // Before anything else: a fault from here on is written to ~/.switchyard/app.log, since a
+    // release build has no console to print it to.
+    applog::catch_panics();
     // The web view reads these from the environment of whoever started the app. Left in, a program
     // could start Switchyard with a debugging port open, with its own browser in place of the
     // system's, or with a profile folder it prepared, and drive the interface from outside.
@@ -1149,7 +1244,7 @@ fn main() {
             }
             if window.label() == "gauge" {
                 if let WindowEvent::Moved(position) = event {
-                    *window.app_handle().state::<AppState>().gauge_moved.lock().unwrap() = Some((position.x, position.y));
+                    *window.app_handle().state::<AppState>().gauge_moved.lock().unwrap_or_else(PoisonError::into_inner) = Some((position.x, position.y));
                 }
                 // The strip sizes itself to what it shows. If that pushes it past the edge of the
                 // screen it is pulled back in, so it is never partly out of sight.
@@ -1170,7 +1265,7 @@ fn main() {
             if window.label() == "popup" {
                 if let WindowEvent::Focused(false) = event {
                     let state = window.app_handle().state::<AppState>();
-                    let just_shown = state.popup_shown_at.lock().unwrap().map(|t| t.elapsed() < Duration::from_millis(700)).unwrap_or(false);
+                    let just_shown = state.popup_shown_at.lock().unwrap_or_else(PoisonError::into_inner).map(|t| t.elapsed() < Duration::from_millis(700)).unwrap_or(false);
                     if just_shown {
                         // Focus bounced back to the taskbar. Keep the popup and take focus again,
                         // so that a later click elsewhere still closes it.
@@ -1181,7 +1276,7 @@ fn main() {
                         });
                     } else {
                         let _ = window.hide();
-                        *state.popup_hidden_at.lock().unwrap() = Some(Instant::now());
+                        *state.popup_hidden_at.lock().unwrap_or_else(PoisonError::into_inner) = Some(Instant::now());
                     }
                 }
             }
@@ -1210,4 +1305,56 @@ fn main() {
         RunEvent::Exit => terminal::end_all(app),
         _ => {}
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_main_window_reaches_everything_as_the_owner() {
+        for (method, path) in [("POST", "/config"), ("POST", "/tasks/t1/apply"), ("GET", "/ide/files"), ("POST", "/leftovers/remove")] {
+            assert_eq!(window_reach("main", method, path), Some(true), "{method} {path}");
+        }
+    }
+
+    #[test]
+    fn the_gauge_only_reads_the_state() {
+        assert_eq!(window_reach("gauge", "GET", "/state"), Some(false));
+        for (method, path) in [("POST", "/config"), ("POST", "/settings"), ("GET", "/config"), ("POST", "/tasks"), ("POST", "/tasks/t1/permission"), ("POST", "/state")] {
+            assert_eq!(window_reach("gauge", method, path), None, "{method} {path}");
+        }
+    }
+
+    #[test]
+    fn the_popup_answers_permission_requests_and_nothing_of_the_settings() {
+        assert_eq!(window_reach("popup", "GET", "/state"), Some(false));
+        assert_eq!(window_reach("popup", "POST", "/tasks"), Some(false));
+        assert_eq!(window_reach("popup", "POST", "/tasks/t1a-2/cancel"), Some(false));
+        assert_eq!(window_reach("popup", "POST", "/tasks/t1/permission"), Some(true));
+        for (method, path) in [("POST", "/config"), ("POST", "/tasks/t1/permissions"), ("POST", "/tasks/t1/apply"), ("POST", "/tasks//permission"), ("POST", "/tasks/../config/permission"), ("POST", "/policy/set"), ("GET", "/voice")] {
+            assert_eq!(window_reach("popup", method, path), None, "{method} {path}");
+        }
+        // A new task from the popup keeps only what it names; how much the agent may do is chosen in the main window.
+        let kept = popup_task(Some(json!({ "prompt": "p", "cwd": "c", "manager": "you", "agent": "codex", "permissions": "allow", "options": { "mode": "bypass" } })));
+        assert_eq!(kept, Some(json!({ "prompt": "p", "cwd": "c", "manager": "you", "agent": "codex" })));
+    }
+
+    #[test]
+    fn catalinas_window_reaches_its_voice_controls_only() {
+        assert_eq!(window_reach(jarvis_window::WINDOW, "GET", "/voice"), Some(false));
+        for path in ["/voice/mute", "/voice/unmute", "/voice/stop", "/voice/confirm", "/voice/ptt"] {
+            assert_eq!(window_reach(jarvis_window::WINDOW, "POST", path), Some(true), "{path}");
+        }
+        for (method, path) in [("GET", "/voice/memory"), ("POST", "/voice/owner/forget"), ("POST", "/voice/settings"), ("GET", "/state"), ("POST", "/config")] {
+            assert_eq!(window_reach(jarvis_window::WINDOW, method, path), None, "{method} {path}");
+        }
+    }
+
+    #[test]
+    fn the_terminal_window_and_unknown_windows_reach_nothing() {
+        for window in [terminal::WINDOW, "other"] {
+            assert_eq!(window_reach(window, "GET", "/state"), None);
+        }
+    }
 }

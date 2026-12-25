@@ -270,7 +270,8 @@ export async function runMcp(): Promise<void> {
         title: "Stop a task or a running agent",
         description:
           "Stop a Switchyard task (an id like \"t…\"), an agent working outside Switchyard (an id from list_live such as \"claude:<session>\"), or with \"all\" every Switchyard task that is working. " +
-          "With wait_id it stops only one thing a live agent waits on (a sub-agent or a background command), leaving the agent itself running.",
+          "With wait_id it stops only one thing a live agent waits on (a sub-agent or a background command), leaving the agent itself running. " +
+          "Agents working outside Switchyard are the user's own: on an installed Switchyard only the user can stop them, in the Switchyard app.",
         inputSchema: {
           id: z.string().describe('Task id, live agent id, or "all".'),
           now: z.boolean().optional().describe("For tasks: end the processes at once instead of asking the agent to stop first."),

@@ -38,7 +38,10 @@ async function act(request: () => Promise<LeftoversAnswer>, done: string): Promi
 }
 
 const nameOf = (copy: LeftoverCopy): string => copy.branch || baseName(copy.path);
-const holdsOf = (copy: LeftoverCopy): string => [copy.unmerged ? `${copy.unmerged} ${copy.unmerged === 1 ? "commit" : "commits"} not in your current branch` : null, copy.uncommitted ? `${copy.uncommitted} uncommitted ${copy.uncommitted === 1 ? "file" : "files"}` : null].filter(Boolean).join(" and ");
+// Only uncommitted files can be lost: the daemon deletes a branch only when its commits are also on
+// another branch, a tag or a remote, and keeps it otherwise (keepsBranch).
+const holdsOf = (copy: LeftoverCopy): string => (copy.uncommitted ? `${copy.uncommitted} uncommitted ${copy.uncommitted === 1 ? "file" : "files"}` : "");
+const removedOf = (copy: LeftoverCopy): string => (copy.keepsBranch ? `Its folder is deleted. Its branch ${copy.branch} is kept.` : "Its folder and branch are deleted.");
 const remove = (copy: LeftoverCopy) => bridge.post<LeftoversAnswer>("/leftovers/remove", { repo: copy.repo, path: copy.path, branch: copy.branch });
 
 function CopyRow({ copy, now }: { copy: LeftoverCopy; now: number }) {
@@ -52,7 +55,7 @@ function CopyRow({ copy, now }: { copy: LeftoverCopy; now: number }) {
           : <p className="truncate">{copy.origin === "claude" ? "A sub-agent's copy" : "A Switchyard task's copy"}{copy.path ? "" : " (branch only, its folder is gone)"}{copy.lastChange ? ` · last changed ${formatAgo(copy.lastChange, now)}` : ""}</p>}
       </div>
       {copy.path ? <IconButton icon="folder" label="Open the folder" onClick={() => void bridge.invoke("open_folder", { path: copy.path }).catch(() => {})} /> : null}
-      <button className={`small ${holds ? "danger" : ""}`} onClick={() => confirmAction(`Remove ${nameOf(copy)}?`, holds ? `It holds ${holds}. That work is deleted with it and cannot be brought back.` : "Its folder and branch are deleted. It holds nothing your current branch lacks.", "Remove",
+      <button className={`small ${holds ? "danger" : ""}`} onClick={() => confirmAction(`Remove ${nameOf(copy)}?`, holds ? `${removedOf(copy)} It holds ${holds}. They are deleted with it and cannot be brought back.` : `${removedOf(copy)} No work is lost.`, "Remove",
         () => act(() => remove(copy), "Removed"))}>Remove</button>
     </div>
   );
