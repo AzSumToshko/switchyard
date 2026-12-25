@@ -60,6 +60,8 @@ describe("what only Switchyard's own programs may do", () => {
   });
 });
 
+const spawn = Bun.spawn;
+
 describe.if(windows)("who holds the other end of a connection", () => {
   test("a process is found by its executable", () => {
     expect(processImage(process.pid)?.toLowerCase()).toBe(process.execPath.toLowerCase());
@@ -68,13 +70,22 @@ describe.if(windows)("who holds the other end of a connection", () => {
   });
 
   test("the caller of a loopback request is found by its port", async () => {
-    let seen: { client?: number; owner?: number } = {};
+    let seen: { client?: number; owner?: number; readAfter?: boolean } = {};
+    let fresh = false;
     const server = Bun.serve({
       hostname: "127.0.0.1",
       port: 0,
       async fetch(req, self) {
         const client = self.requestIP(req)?.port;
-        seen = { client, owner: client ? await connectionOwner(client, self.port!) : undefined };
+        const asked = Date.now();
+        let readAt = 0;
+        // Watches when netstat is started, to tell a fresh reading from one kept from before.
+        (Bun as any).spawn = new Proxy(spawn, { apply: (target, self2, args) => ((readAt ||= Date.now()), Reflect.apply(target, self2, args)) });
+        try {
+          seen = { client, owner: client ? await connectionOwner(client, self.port!, fresh) : undefined, readAfter: readAt >= asked };
+        } finally {
+          (Bun as any).spawn = spawn;
+        }
         return new Response("ok");
       },
     });
@@ -87,6 +98,11 @@ describe.if(windows)("who holds the other end of a connection", () => {
       // Requests that come together share one reading of the table, and a new connection is still found.
       const [a, b] = await Promise.all([fetch(`http://127.0.0.1:${server.port}/`, { keepalive: false }), fetch(`http://127.0.0.1:${server.port}/`, { keepalive: false })]);
       expect([a.ok, b.ok, seen.owner]).toEqual([true, true, process.pid]);
+      // For what only the app may do, the table is read after the request came, never taken from a reading before it.
+      fresh = true;
+      await fetch(`http://127.0.0.1:${server.port}/`, { keepalive: false });
+      expect(seen.owner).toBe(process.pid);
+      expect(seen.readAfter).toBe(true);
     } finally {
       server.stop(true);
     }

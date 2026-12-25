@@ -4,11 +4,12 @@ import { z } from "zod";
 import type { Toolbox } from "../service";
 import type { ToolArea, ToolDef } from "../tooldef";
 import { ToolError, clientAgent, type Caller } from "../outputs";
-import { placed, programScope } from "../scopes";
+import { appScope, placed } from "../scopes";
 import { secretsOf } from "../secrets/index";
 import { HelperBackend } from "./helper";
 import { ownDesktops, ownTools, provideOwn } from "./own/index";
-import { isConsole, privateWindow } from "./sensitive";
+import { privateWindow, typingRuns } from "./sensitive";
+import type { WindowInfo } from "./protocol";
 import { DesktopService } from "./service";
 
 const TARGET =
@@ -82,18 +83,32 @@ const onUsersScreen = (box: Toolbox, caller: Caller) => desktopService(box).mode
 
 /**
  * What the tool permissions are told about an action on the user's screen: the program it acts in,
- * so one answer can cover that program ("Allow in notepad"), and, for keys typed into a console or
- * the Run box, that they run as commands.
+ * so one answer can cover that program ("Allow in notepad"), and, for keys typed into a console, the
+ * Run box or an editor with a terminal inside, that they run as commands. The program is its file,
+ * and where typing runs commands is a place of its own: "Allow in explorer" given for a folder
+ * window is not an answer for the Run box. A window that cannot be told gets no place, and keys
+ * typed there count as commands: what is not known is not allowed by default.
  */
 const screenFacts = (keys: boolean) => async (box: Toolbox, caller: Caller, args: Record<string, unknown>) => {
   if (!onUsersScreen(box, caller)) return undefined;
-  const window = await desktopService(box).peek(caller, { window: typeof args.window === "string" ? args.window : undefined, target: typeof args.target === "string" ? args.target : undefined }).catch(() => undefined);
-  if (!window || privateWindow(window)) return undefined;
+  let window: WindowInfo | undefined;
+  try {
+    window = await desktopService(box).peek(caller, { window: typeof args.window === "string" ? args.window : undefined, target: typeof args.target === "string" ? args.target : undefined });
+  } catch {
+    window = undefined;
+  }
+  if (!window) return { shellLike: keys, target: "unknown", about: `The window could not be told${keys ? "; what is typed may run as a command" : ""}.` };
+  const target = `${window.hwnd}|${window.pid}`;
+  if (privateWindow(window)) return { shellLike: keys, target };
+  const commands = keys && typingRuns(window);
   const program = window.process.toLowerCase().replace(/\.exe$/, "");
+  const file = (window.path || window.process).toLowerCase();
+  const name = program.length > 24 ? `${program.slice(0, 23)}…` : program;
   return {
-    scope: { kind: "app" as const, value: program, label: `in ${program.length > 30 ? `${program.slice(0, 29)}…` : program}`, family: "desktop" },
-    shellLike: keys && isConsole(window),
-    about: `In the window "${window.title.slice(0, 120)}" of ${window.process}${keys && isConsole(window) ? ", a console: what is typed there runs as a command" : ""}.`,
+    scope: { kind: "app" as const, value: `${file}${commands ? "|commands" : ""}`, label: commands ? `for commands in ${name}` : `in ${name}`, family: "desktop" },
+    shellLike: commands,
+    target: `${target}|${commands ? "commands" : "window"}`,
+    about: `In the window "${window.title.slice(0, 120)}" of ${window.path || window.process}${commands ? ", where what is typed may run as a command" : ""}.`,
   };
 };
 
@@ -228,8 +243,8 @@ const tools: ToolDef[] = [
   },
   {
     name: "app_launch", shellLike: true, asksFirst: true, group: "desktop", title: "Start a program",
-    // Without arguments of its own, one program can be allowed by name; with them it is asked about each time.
-    facts: (_box, _caller, args) => placed(args.args ? undefined : programScope(typeof args.path === "string" ? `"${args.path}"` : args.name, (name) => `for starting ${name}`)),
+    // Without arguments of its own, one program file can be allowed; with them it is asked about each time.
+    facts: async (box, caller, args) => (args.args ? undefined : placed(appScope(caller, await desktopService(box).launchFile(caller, args).catch(() => undefined)))),
     description: "Start a program by its Start-menu name (Notepad, Excel, Calculator, also Store apps) or its path, and get the window it opens. The user's own window stays in front. The program stays open after your task unless you close it with window_manage.",
     schema: {
       name: z.string().optional().describe("As in the Start menu."), path: z.string().optional().describe("Or the path of a program or document."),

@@ -17,6 +17,22 @@ const KEEP_DAYS = 30;
 
 /** A session's name as both of its servers send it: the tools server and the coordination server agree on it. */
 export const cleanSession = (name: string) => name.replace(/[^\w-]/g, "_").slice(0, 64);
+
+/** The variables an agent's program names its session in, first to last. */
+const SESSION_VARS = ["SWITCHYARD_SESSION", "CLAUDE_CODE_SESSION_ID", "CODEX_SESSION_ID", "CURSOR_SESSION_ID"] as const;
+
+/**
+ * The session a call belongs to, worked out the same way by both of a session's servers (the tools
+ * server, src/toolbox/mcp.ts, and the coordination server, src/mcp.ts), so an answer the user gave
+ * the one is found by the other: the name the environment gives, then the one the call carries
+ * (Codex names its thread with every call), then the server's own `fallback`.
+ */
+export function sessionOf(env: Record<string, string | undefined>, meta: Record<string, unknown> | undefined, fallback: string): string {
+  const named = SESSION_VARS.map((name) => env[name]).find((value) => typeof value === "string" && value.trim() !== "");
+  if (named) return cleanSession(named);
+  const fromCall = [meta?.sessionId, meta?.threadId].find((value): value is string => typeof value === "string" && value.trim() !== "");
+  return cleanSession(fromCall ?? `mcp-${fallback}`);
+}
 const made = new Map<string, string>();
 
 const dirOf = (home: string) => join(home, "tool-proofs");

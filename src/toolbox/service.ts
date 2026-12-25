@@ -34,7 +34,7 @@ export interface ToolboxHooks {
  * Whether a caller may use a tool right now. Set by the tool permissions (src/policy.ts); until
  * then everything is allowed. "ask" is answered by the gate itself (it asks the user and waits).
  */
-export type ToolGate = (tool: ToolDef, caller: Caller, args: Record<string, unknown>, facts?: CallFacts) => Promise<{ allow: true; asked?: boolean } | { allow: false; reason: string }>;
+export type ToolGate = (tool: ToolDef, caller: Caller, args: Record<string, unknown>, facts?: CallFacts) => Promise<{ allow: true; asked?: boolean; secrets?: string[] } | { allow: false; reason: string }>;
 
 /** One finished tool call, as the action log (and a task's report) keeps it. */
 export interface ToolCallRecord {
@@ -74,7 +74,7 @@ const PROOF_DAYS = 30;
 const MAX_PROOFS = 5000;
 /** A session whose tools server has ended is taken for gone after this long without a call. */
 const GONE_MS = 10 * 60_000;
-/** A session that has said nothing for this long is gone, whether its server still runs or not. */
+/** A session that has said nothing for this long, and whose tools server is not known to run, is gone. */
 const SILENT_MS = 12 * 3_600_000;
 const SWEEP_MS = 5 * 60_000;
 
@@ -260,7 +260,8 @@ export class Toolbox {
     if (!this.proofs) {
       const saved = readJson<Record<string, { hash?: string; at?: number }>>(PROOFS_PATH, {}, () => {});
       const fresh = Date.now() - PROOF_DAYS * 86_400_000;
-      this.proofs = new Map(Object.entries(saved).filter(([, one]) => typeof one?.hash === "string" && Number(one.at) > fresh).map(([name, one]) => [name, { hash: one.hash!, at: Number(one.at) }]));
+      // Oldest first, so the first is the one to let go of when there are too many.
+      this.proofs = new Map(Object.entries(saved).filter(([, one]) => typeof one?.hash === "string" && Number(one.at) > fresh).sort((a, b) => Number(a[1].at) - Number(b[1].at)).map(([name, one]) => [name, { hash: one.hash!, at: Number(one.at) }]));
     }
     if (typeof proof !== "string" || proof.length < 16) return `${id}-unproven`;
     const hash = createHash("sha256").update(proof).digest("hex");
@@ -268,6 +269,9 @@ export class Toolbox {
     if (bound && bound.hash !== hash) return `${id}-${hash.slice(0, 8)}`;
     // Written down once a day per name at most, so every call does not write a file.
     if (!bound || Date.now() - bound.at > 86_400_000) {
+      // Taken out and put back, so the order is the order of use: a name in use is never the one let go
+      // of (which would let another proof take it), the one unused the longest is.
+      this.proofs.delete(id);
       this.proofs.set(id, { hash, at: Date.now() });
       if (this.proofs.size > MAX_PROOFS) this.proofs.delete(this.proofs.keys().next().value!);
       try {
@@ -309,6 +313,7 @@ export class Toolbox {
       if (stop.signal.aborted) return { text: (stop.signal.reason as Error)?.message ?? "Stopped.", isError: true };
       // The user was asked about exactly this call and allowed it: a tool that would ask about it again takes that answer.
       if (gate.asked) caller = { ...caller, approved: true };
+      else if (gate.secrets?.length) caller = { ...caller, approvedSecrets: gate.secrets };
       return await this.runTool(tool, name, caller, args);
     } finally {
       signal?.removeEventListener("abort", quit);
@@ -326,7 +331,8 @@ export class Toolbox {
 
   /**
    * Sessions outside Switchyard have no end of their own: one whose tools server has ended and that
-   * has been quiet a while, or that has said nothing for half a day, is gone. What it left running
+   * has been quiet a while, or that has said nothing for half a day and whose server is not known, is
+   * gone. One whose server still runs is never taken for gone. What it left running
    * (servers, terminals, its browser, its cursor) ends as a task's does, and so do its answers.
    */
   sweep(now = Date.now()): string[] {
@@ -334,8 +340,13 @@ export class Toolbox {
     for (const [key, seen] of this.sessions) {
       if (this.running.has(key)) continue;
       const quiet = now - seen.at;
-      // Gone once every server it called from has ended (an agent restarts them), or after half a day of silence.
-      if (quiet < SILENT_MS && !(seen.pids.length && quiet >= GONE_MS && !seen.pids.some(alive))) continue;
+      // A session whose tools server still runs is there, however long it has been quiet: the user may
+      // come back to it after a night, and find its terminals and browser as they were.
+      const living = seen.pids.some(alive);
+      if (living) continue;
+      // Gone once every server it called from has ended (an agent restarts them), or after half a day
+      // of silence when it is not known which server it called from.
+      if (quiet < SILENT_MS && !(seen.pids.length && quiet >= GONE_MS)) continue;
       this.sessions.delete(key);
       gone.push(key);
       void this.serve.stopFor(key).catch(() => {});

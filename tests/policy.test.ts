@@ -615,20 +615,39 @@ describe("standing answers and what a question shows", () => {
     const { policy, toolbox } = service();
     const caller = me(toolbox, "folders");
     await ask(policy, toolbox, caller, "trash", { paths: ["src\\old\\a.ts"] });
-    expect(lastAsk(toolbox).options).toContain("Allow in old for this session");
-    toolbox.asks.answer(lastAsk(toolbox).id, "Allow in old for this session");
+    // The whole path, cut on the left: the drive and parents are what tell one folder from another.
+    expect(lastAsk(toolbox).options).toContain("Allow in C:\\work\\shop\\src\\old for this session");
+    toolbox.asks.answer(lastAsk(toolbox).id, "Allow in C:\\work\\shop\\src\\old for this session");
     expect(await ask(policy, toolbox, caller, "trash", { paths: ["src\\old\\deeper\\b.ts", "C:\\work\\shop\\src\\old\\c.ts"] })).toEqual({ allow: true });
     expect(await ask(policy, toolbox, caller, "trash", { paths: ["src\\older\\d.ts"] })).toMatchObject({ allow: false });
     // The home folder or a drive is too much for one answer.
     expect(toolByName("trash")!.facts!(toolbox, caller, { paths: ["C:\\a.txt"] })).toBeUndefined();
 
-    await ask(policy, toolbox, caller, "proc_start", { command: "npm test" });
-    expect(lastAsk(toolbox).options).toContain("Allow for npm commands for this session");
-    toolbox.asks.answer(lastAsk(toolbox).id, "Allow for npm commands for this session");
-    expect(await ask(policy, toolbox, caller, "proc_start", { command: "npm run build" })).toEqual({ allow: true });
-    expect(await ask(policy, toolbox, caller, "proc_start", { command: "npm test & del /q *" })).toMatchObject({ allow: false });
-    expect(lastAsk(toolbox).options).toEqual(["Allow once", "Allow for this session", "Deny"]);
-    for (const command of ["python x.py", "powershell -c x", "npm test | tee x", "FOO=$(id) npm test"]) expect([command, toolByName("proc_start")!.facts!(toolbox, caller, { command })]).toEqual([command, undefined]);
+    // A real project, with npm found on a PATH of the test's own.
+    const project = repo("cmds");
+    const bin = temp("bin");
+    writeFileSync(join(bin, "npm.cmd"), "@echo npm");
+    const path = process.env.PATH;
+    process.env.PATH = bin;
+    try {
+      const dev = toolbox.caller("full", { id: "cmds", proof: "c".repeat(48), cwd: project, client: "claude-code" });
+      await ask(policy, toolbox, dev, "proc_start", { command: "npm test" });
+      expect(lastAsk(toolbox).options).toContain("Allow for npm commands for this session");
+      expect(lastAsk(toolbox).detail).toContain(join(bin, "npm.cmd"));
+      toolbox.asks.answer(lastAsk(toolbox).id, "Allow for npm commands for this session");
+      expect(await ask(policy, toolbox, dev, "proc_start", { command: "npm run build" })).toEqual({ allow: true });
+      expect(await ask(policy, toolbox, dev, "proc_start", { command: "npm test & del /q *" })).toMatchObject({ allow: false });
+      expect(lastAsk(toolbox).options).toEqual(["Allow once", "Allow for this session", "Deny"]);
+      // The same name somewhere else, with settings of its own, or in a terminal of another shell: not the same answer.
+      for (const args of [{ command: "C:\\Temp\\npm.exe test" }, { command: ".\\npm test" }, { command: "FOO=1 npm test" }, { command: "npm test", env: { NODE_OPTIONS: "--require x" } }, { command: "npm test", secret_env: { T: "tok" } }, { command: "npm test", cwd: "C:\\elsewhere" }]) {
+        expect([args, toolByName("proc_start")!.facts!(toolbox, dev, args)]).toEqual([args, undefined]);
+      }
+      expect(await ask(policy, toolbox, dev, "term_open", { command: "npm test", shell: "cmd" })).toMatchObject({ allow: false }); // another tool: an answer for proc_start is not one for a terminal
+      expect(toolByName("term_open")!.facts!(toolbox, dev, { command: "npm test", host: "home" })).toBeUndefined();
+      for (const command of ["python x.py", "powershell -c x", "npm test | tee x", "FOO=$(id) npm test", "npx evil", "timeout 5 calc", "git -c alias.x=!calc x", "git -c core.pager=calc log"]) expect([command, toolByName("proc_start")!.facts!(toolbox, dev, { command })]).toEqual([command, undefined]);
+    } finally {
+      process.env.PATH = path;
+    }
   });
 
   test("an answer for a program on the screen holds for every desktop tool there, and not elsewhere", async () => {
@@ -659,17 +678,22 @@ describe("standing answers and what a question shows", () => {
     tasks.set("free", { id: "free", title: "Free", agent: "claude", status: "running", cwd: repo(), log: [] });
     tasks.set("careful", { id: "careful", title: "Careful", agent: "claude", permissions: "ask", status: "running", cwd: repo(), log: [] });
     const free = toolbox.caller({ scope: "free" });
-    expect(await ask(policy, toolbox, free, "http_request", { url: "https://example.com" })).toEqual({ allow: true });
-    expect(await ask(policy, toolbox, toolbox.caller({ scope: "careful" }), "http_request", { url: "https://example.com" })).toMatchObject({ allow: false });
-    await set(policy, "mcp:switchyard-tools:http_request", "ask");
-    expect(await ask(policy, toolbox, free, "http_request", { url: "https://example.com/x" })).toMatchObject({ allow: false });
+    // What runs programs as its own shell would: it may go ahead.
+    expect(await ask(policy, toolbox, free, "proc_start", { command: "npm test" })).toEqual({ allow: true });
+    expect(await ask(policy, toolbox, toolbox.caller({ scope: "careful" }), "proc_start", { command: "npm test" })).toMatchObject({ allow: false });
+    // Reaching outside, changing the computer, acting as the user: still asked, "allow" or not.
+    expect(await ask(policy, toolbox, free, "http_request", { url: "https://example.com" })).toMatchObject({ allow: false });
+    expect(await ask(policy, toolbox, free, "outlook", { action: "send", to: "a@b.c" })).toMatchObject({ allow: false });
+    expect(await policy.gate("mcp:switchyard-tools:browser_click", free, { target: "Pay" }, 10, { asks: true })).toMatchObject({ allow: false });
+    expect(await ask(policy, toolbox, free, "browser_attach", {})).toMatchObject({ allow: false });
     await set(policy, "mcp:switchyard-tools:http_request", "on");
+    expect(await ask(policy, toolbox, free, "http_request", { url: "https://example.com/x" })).toEqual({ allow: true });
     await set(policy, "builtin:claude:Bash", "ask");
     expect(await ask(policy, toolbox, free, "proc_start", { command: "npm test" })).toMatchObject({ allow: false });
     await set(policy, "builtin:claude:Bash", "on");
     policy.freeze("testing");
     try {
-      expect(await ask(policy, toolbox, free, "http_request", { url: "https://example.com" })).toMatchObject({ allow: false });
+      expect(await ask(policy, toolbox, free, "http_request", { url: "https://example.com/y" })).toMatchObject({ allow: false });
     } finally {
       policy.unfreeze();
     }
@@ -727,5 +751,147 @@ describe("standing answers and what a question shows", () => {
     expect(await broker.authorize(caller, "deploy-key", use).then(() => "used", (err) => err.message)).toContain("has not yet said");
     expect(toolbox.asks.open()).toHaveLength(1);
     void policy;
+  });
+});
+
+describe("answers bound to what the call acts on", () => {
+  const me = (toolbox: Toolbox, id: string) => toolbox.caller("full", { id, proof: "s".repeat(48), cwd: "C:\\work\\shop", client: "claude-code" });
+  const lastAsk = (toolbox: Toolbox) => toolbox.asks.open().at(-1)!;
+  const window = (hwnd: number, path: string, commands = false) => ({
+    scope: { kind: "app" as const, value: `${path}${commands ? "|commands" : ""}`, label: commands ? "for commands in x" : "in x", family: "desktop" },
+    shellLike: commands, target: `${hwnd}|1|${commands ? "commands" : "window"}`,
+  });
+
+  test("a late \"Allow once\" is for the window it was asked about: the same keys aimed at a console are asked anew", async () => {
+    const { policy, toolbox } = service();
+    const caller = me(toolbox, "late");
+    const args = { text: "del /q *", submit: true };
+    const notepad = window(1, "c:\\windows\\notepad.exe");
+    expect(await policy.gate("mcp:switchyard-tools:desktop_type", caller, args, 10, notepad)).toMatchObject({ allow: false });
+    const first = lastAsk(toolbox);
+    toolbox.asks.answer(first.id, "Allow once");
+    // The window changed meanwhile: now it is a console.
+    const console = window(2, "c:\\windows\\system32\\cmd.exe", true);
+    expect(await policy.gate("mcp:switchyard-tools:desktop_type", caller, args, 10, console)).toMatchObject({ allow: false });
+    expect(lastAsk(toolbox).id).not.toBe(first.id);
+    // A question about the old target, still open when the call is aimed elsewhere, is closed.
+    const other = me(toolbox, "moved");
+    await policy.gate("mcp:switchyard-tools:desktop_type", other, args, 10, notepad);
+    const stale = lastAsk(toolbox);
+    await policy.gate("mcp:switchyard-tools:desktop_type", other, args, 10, console);
+    expect(toolbox.asks.get(stale.id)?.answer).toBe("Deny");
+    toolbox.shutdown();
+  });
+
+  test("\"Allow in explorer\" for its windows is not an answer for the Run box, nor for commands the user asks about", async () => {
+    const { policy, toolbox } = service();
+    const caller = me(toolbox, "explorer");
+    const folders = window(1, "c:\\windows\\explorer.exe");
+    await policy.gate("mcp:switchyard-tools:desktop_click", caller, { target: "Documents" }, 10, folders);
+    toolbox.asks.answer(lastAsk(toolbox).id, "Allow in x for this session");
+    expect(await policy.gate("mcp:switchyard-tools:desktop_type", caller, { text: "notes" }, 10, folders)).toEqual({ allow: true });
+    const run = window(2, "c:\\windows\\explorer.exe", true);
+    expect(await policy.gate("mcp:switchyard-tools:desktop_type", caller, { text: "calc", submit: true }, 10, run)).toMatchObject({ allow: false });
+    // With "Run commands" on ask, an answer given to a question that was not about a command does not cover one.
+    await set(policy, "builtin:claude:Bash", "ask");
+    const shellCaller = me(toolbox, "explorer-ask");
+    await policy.gate("mcp:switchyard-tools:desktop_click", shellCaller, { target: "x" }, 10, run);
+    toolbox.asks.answer(lastAsk(toolbox).id, "Allow for this session");
+    expect(await policy.gate("mcp:switchyard-tools:desktop_click", shellCaller, { target: "x" }, 10, run)).toMatchObject({ allow: true });
+    // That question was asked as a command too (the window runs what is typed): it covers commands there.
+    await policy.gate("mcp:switchyard-tools:desktop_type", shellCaller, { text: "calc" }, 10, run);
+    toolbox.asks.answer(lastAsk(toolbox).id, "Allow for commands in x for this session");
+    expect(await policy.gate("mcp:switchyard-tools:desktop_type", shellCaller, { text: "notepad" }, 10, run)).toEqual({ allow: true });
+    const plain = me(toolbox, "plain-then-shell");
+    await set(policy, "builtin:claude:Bash", "on");
+    await policy.gate("mcp:switchyard-tools:desktop_type", plain, { text: "a" }, 10, run);
+    toolbox.asks.answer(lastAsk(toolbox).id, "Allow for commands in x for this session");
+    await set(policy, "builtin:claude:Bash", "ask");
+    expect(await policy.gate("mcp:switchyard-tools:desktop_type", plain, { text: "b" }, 10, run)).toMatchObject({ allow: false });
+    toolbox.shutdown();
+  });
+
+  test("a window that cannot be told is not covered by any answer, and typing there counts as commands", async () => {
+    const { policy, toolbox } = service();
+    const caller = me(toolbox, "unknown-window");
+    (desktopService(toolbox) as any).peek = async () => {
+      throw new Error("the helper is gone");
+    };
+    (desktopService(toolbox) as any).mode = () => "shared";
+    const facts = await toolByName("desktop_type")!.facts!(toolbox, caller, { text: "x", window: "w1" });
+    expect(facts).toMatchObject({ shellLike: true, target: "unknown" });
+    expect(facts?.scope).toBeUndefined();
+    await set(policy, "builtin:claude:Bash", "off");
+    expect(((await policy.gate("mcp:switchyard-tools:desktop_type", caller, { text: "x" }, 10, facts!)) as any).reason).toContain('"Run commands" off');
+    toolbox.shutdown();
+  });
+
+  test("in the user's browser a site answer covers clicks there, not running code or reading its cookies", async () => {
+    const { policy, toolbox } = service();
+    const caller = me(toolbox, "deep");
+    const tab = { id: "t1", url: "https://mail.example.com/inbox" };
+    (toolbox.browser as any).current = () => ({ mode: "user", tabs: [tab], active: tab });
+    const ask = async (name: string, args: Record<string, unknown>) => policy.gate(`mcp:switchyard-tools:${name}`, caller, args, 10, await toolByName(name)!.facts?.(toolbox, caller, args));
+    await ask("browser_click", { target: "Inbox" });
+    toolbox.asks.answer(lastAsk(toolbox).id, "Allow on mail.example.com for this session");
+    expect(await ask("browser_type", { target: "To", text: "x" })).toEqual({ allow: true });
+    expect(await ask("browser_eval", { code: "document.cookie" })).toMatchObject({ allow: false });
+    expect(lastAsk(toolbox).detail).toContain("runs code in the page as the user");
+    expect(await ask("browser_storage", { kind: "cookies" })).toMatchObject({ allow: false });
+    // Opening another site in a new tab is asked about by that site, not the one the tab shows.
+    expect(await ask("browser_tabs", { action: "new", url: "https://bank.example.com/" })).toMatchObject({ allow: false });
+    expect(lastAsk(toolbox).options).toContain("Allow on bank.example.com for this session");
+  });
+
+  test("the standing answers are listed and can be taken back, by the app alone", async () => {
+    const { policy, toolbox } = service();
+    const caller = me(toolbox, "listed");
+    await policy.gate("mcp:switchyard-tools:http_request", caller, { url: "https://api.example.com/a" }, 10, { scope: { kind: "site", value: "https://api.example.com", label: "on api.example.com" } });
+    toolbox.asks.answer(lastAsk(toolbox).id, "Allow on api.example.com for this session");
+    expect(await policy.gate("mcp:switchyard-tools:http_request", caller, { url: "https://api.example.com/a" }, 10, { scope: { kind: "site", value: "https://api.example.com", label: "on api.example.com" } })).toMatchObject({ allow: true });
+    const { grants } = (await policy.route("GET", "/policy/grants", {}, new URLSearchParams())) as any;
+    expect(grants).toHaveLength(1);
+    expect(grants[0]).toMatchObject({ caller: caller.key, capability: "mcp:switchyard-tools:http_request", title: "Make an HTTP request", risk: "outward", scope: { kind: "site", value: "https://api.example.com" } });
+    const after = (await policy.route("POST", "/policy/grants/revoke", { caller: caller.key, id: grants[0].id }, new URLSearchParams())) as any;
+    expect(after).toMatchObject({ removed: 1, grants: [] });
+    expect(await policy.gate("mcp:switchyard-tools:http_request", caller, { url: "https://api.example.com/b" }, 10, { scope: { kind: "site", value: "https://api.example.com", label: "on api.example.com" } })).toMatchObject({ allow: false });
+    await expect(policy.route("POST", "/policy/grants/revoke", {}, new URLSearchParams())).rejects.toThrow("caller");
+    const { ownerOnly } = await import("../src/peer");
+    expect(ownerOnly("GET", "/policy/grants")).toBe(true);
+    expect(ownerOnly("POST", "/policy/grants/revoke")).toBe(true);
+  });
+
+  test("a standing answer to a question that named a secret covers that secret in the calls it covers; the secret's question speaks of the session", async () => {
+    const { policy, toolbox } = service();
+    const kept = new Map<string, any>();
+    const broker = new SecretsBroker(toolbox, { read: (t) => kept.get(t), write: (t, c) => void kept.set(t, c), remove: (t) => kept.delete(t), targets: (p) => [...kept.keys()].filter((k) => k.startsWith(p)) }, { home: temp("secrets"), prefix: "t:", askMs: 20 });
+    broker.set({ name: "deploy-key", value: "deploy-value-123456", ask: true, hosts: ["api.example.com"] });
+    const caller = me(toolbox, "secret-standing");
+    const site = { scope: { kind: "site" as const, value: "https://api.example.com", label: "on api.example.com" } };
+    const args = { name: "deploy-key", request: { url: "https://api.example.com/x" }, placement: "bearer" };
+    await policy.gate("mcp:switchyard-tools:secret_http", caller, args, 10, site);
+    toolbox.asks.answer(lastAsk(toolbox).id, "Allow on api.example.com for this session");
+    await policy.gate("mcp:switchyard-tools:secret_http", caller, args, 10, site);
+    const again = await policy.gate("mcp:switchyard-tools:secret_http", caller, { ...args, request: { url: "https://api.example.com/y" } }, 10, site);
+    expect(again).toEqual({ allow: true, secrets: ["deploy-key"] });
+    const use = { way: "http" as const, purpose: "deploy", url: new URL("https://api.example.com/y") };
+    expect((await broker.authorize({ ...caller, approvedSecrets: (again as any).secrets }, "deploy-key", use)).name).toBe("deploy-key");
+    expect(toolbox.asks.open()).toHaveLength(0);
+    // Another secret is not covered; and asked of a session, it offers "for this session".
+    broker.set({ name: "other-key", value: "other-value-1234567", ask: true, hosts: ["api.example.com"] });
+    await broker.authorize({ ...caller, approvedSecrets: ["deploy-key"] }, "other-key", use).catch(() => {});
+    expect(lastAsk(toolbox).options).toEqual(["Allow once", "Allow for this session", "Deny"]);
+  });
+});
+
+describe("one session, one name", () => {
+  test("both servers of a session name it the same way, Codex's and Cursor's names included", async () => {
+    const { sessionOf } = await import("../src/toolbox/proofs");
+    expect(sessionOf({ CODEX_SESSION_ID: "c-1" }, { threadId: "t" }, "1")).toBe("c-1");
+    expect(sessionOf({ CURSOR_SESSION_ID: "k:1" }, {}, "1")).toBe("k_1");
+    expect(sessionOf({ SWITCHYARD_SESSION: "s", CLAUDE_CODE_SESSION_ID: "x" }, {}, "1")).toBe("s");
+    expect(sessionOf({}, { sessionId: "abc" }, "1")).toBe("abc");
+    expect(sessionOf({}, { threadId: "th" }, "1")).toBe("th");
+    expect(sessionOf({}, {}, "42")).toBe("mcp-42");
   });
 });

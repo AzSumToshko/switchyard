@@ -104,6 +104,23 @@ describe("calls that end", () => {
     expect(Date.now() - started).toBeLessThan(5000);
   });
 
+  test("when too many names are kept, the one unused the longest goes, never one in use", () => {
+    const { createHash } = require("node:crypto") as typeof import("node:crypto");
+    const proof = "p".repeat(48);
+    const hash = createHash("sha256").update(proof).digest("hex");
+    box.caller("full", { id: "warm-up", proof: "w".repeat(48) });
+    const kept = new Map<string, { hash: string; at: number }>([["in-use", { hash, at: Date.now() - 2 * 86_400_000 }]]);
+    for (let i = 0; i < 4999; i++) kept.set(`idle-${i}`, { hash: "x", at: Date.now() - 3_600_000 });
+    (box as any).proofs = kept;
+    // Used again: it is now the most recently used, so the newcomer pushes out an idle one.
+    expect(box.caller("full", { id: "in-use", proof }).key).toBe("session-in-use");
+    box.caller("full", { id: "newcomer", proof: "n".repeat(48) });
+    expect(kept.has("in-use")).toBe(true);
+    expect(kept.has("idle-0")).toBe(false);
+    // So another proof still cannot take its name.
+    expect(box.caller("full", { id: "in-use", proof: "q".repeat(48) }).key).not.toBe("session-in-use");
+  });
+
   test("a session whose tools server has ended, and that has been quiet a while, is gone: what it left running ends", () => {
     const ended: string[] = [];
     box.onTaskEnd((key) => void ended.push(key));
@@ -114,7 +131,11 @@ describe("calls that end", () => {
     expect(gone).toContain(dead.key);
     expect(gone).not.toContain(living.key);
     expect(ended).toContain(dead.key);
-    expect(box.sweep(Date.now() + 13 * 3_600_000)).toContain(living.key); // half a day without a word
+    // Half a day without a word: still there while its tools server runs, and gone once it does not.
+    expect(box.sweep(Date.now() + 13 * 3_600_000)).not.toContain(living.key);
+    expect(ended).not.toContain(living.key);
+    const unknown = box.caller("full", { id: "no-server-known", proof: "k".repeat(48) });
+    expect(box.sweep(Date.now() + 13 * 3_600_000)).toContain(unknown.key);
   });
 });
 
@@ -123,6 +144,9 @@ describe("where a request goes", () => {
     expect(pinned(new URL("https://api.example.com:8443/x?y=1"), "93.184.215.14")).toEqual({ href: "https://93.184.215.14:8443/x?y=1", host: "api.example.com:8443", tls: { serverName: "api.example.com" } });
     expect(pinned(new URL("http://v6.example.com/"), "2606:2800::1")?.href).toBe("http://[2606:2800::1]/");
     expect(pinned(new URL("http://x/"), undefined)).toBeUndefined();
+    // A name that cannot be looked up is not sent by name, to be looked up again unchecked.
+    expect(await failure(refuseNear(new URL("http://no-such-host.invalid/")))).toContain("could not be looked up");
+    expect(await failure(httpRequest({ key: "k", label: "k", roots: [] }, { url: "http://no-such-host.invalid/x" }))).toContain("Nothing was sent");
     const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: (req) => new Response(`host ${req.headers.get("host")}`) });
     try {
       const me: Caller = { key: "session-pin", label: "pin", roots: [], cwd: tmpdir() };

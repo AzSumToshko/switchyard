@@ -21,6 +21,7 @@ import { redact } from "../../reportkit";
 import { projectPath, ToolError, type Caller, type ToolResult } from "../outputs";
 import type { Toolbox } from "../service";
 import { ago, bytes, clamp, count, cut, limited, stamp, table } from "../system/format";
+import { composeReach } from "./composefacts";
 import type { ToolArea, ToolDef } from "../tooldef";
 
 const of = (box: Toolbox): DockerService => {
@@ -528,6 +529,16 @@ const TOOLS: ToolDef[] = [
   {
     // A tool of its own, apart from starting and stopping: a compose file can name any command and any folder.
     name: "docker_compose", risk: "act", shellLike: true, asksFirst: true, group: "docker", title: "Bring up a compose stack",
+    // The question shows what the file mounts and which powers it asks for, read from the file.
+    facts: (_box, caller, args) => {
+      if (!args.folder || typeof args.folder !== "string") return args.project ? { about: `The stack "${String(args.project).slice(0, 80)}" as Docker knows it; its compose file is not read here.` } : undefined;
+      try {
+        const about = composeReach(projectPath(caller, args.folder));
+        return about ? { about } : undefined;
+      } catch {
+        return undefined;
+      }
+    },
     description: "Bring a compose stack up from its file (up: makes what is missing, makes anew what changed), pull its images, build it, recreate it, or scale one service. Name a stack Docker knows, or the folder in your project with the compose file. A failure answers with the lines that say why. Taking a stack down is docker_remove { what: \"stack\" }.",
     schema: {
       action: z.enum(["up", "pull", "build", "recreate", "scale"]),

@@ -5,7 +5,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 import { connect, type Client } from "./client";
-import { cleanSession, proofFor } from "./toolbox/proofs";
+import { proofFor, sessionOf } from "./toolbox/proofs";
 import { prompt } from "./prompts";
 import { activity, isFinished, liveLine, resultText, span, statusText, taskLine } from "./taskview";
 import type { Task } from "./types";
@@ -93,12 +93,12 @@ export async function runMcp(): Promise<void> {
   (server as { registerTool: unknown }).registerTool = (name: string, config: object, run: (args: any, extra: any) => unknown) =>
     register(name, config, async (args, extra) => {
       const meta = extra?._meta ?? {};
-      const session = [process.env.SWITCHYARD_SESSION, process.env.CLAUDE_CODE_SESSION_ID, meta.sessionId, meta.threadId].find((id) => typeof id === "string" && id) ?? `mcp-${process.pid}`;
+      // Named as the tools server beside it names it (src/toolbox/proofs.ts), so the answers the user gave there count here.
+      const id = sessionOf(process.env, meta, String(process.pid));
       const cwd = args?.cwd?.trim?.() || (await resolveCwd().catch(() => process.env.CLAUDE_PROJECT_DIR || process.cwd()));
       // With the session's proof, so the answers the user gave this session count here too (and the
       // tools server beside this one is the same session). When the daemon cannot say, nothing is
       // done: a tool the user turned off must not run because the check failed.
-      const id = cleanSession(String(session));
       const verdict = await client.policyCheck(name, args, { id, proof: proofFor(id), pid: process.pid, client: managerName(), cwd }).catch((err: Error) => ({ allow: false as const, reason: `Switchyard could not check whether you may use ${name} (${err.message}). Nothing was done; try again in a moment.` }));
       return verdict.allow ? run(args, extra) : text(verdict.reason, true);
     });

@@ -35,6 +35,11 @@ export interface Caller {
    * that would ask again about the same thing (a secret's own rules) takes that answer instead.
    */
   approved?: boolean;
+  /**
+   * Set for one call that a standing answer let through, when that answer was given to a question
+   * naming these stored secrets: their own question is not put again for them (secrets/broker.ts).
+   */
+  approvedSecrets?: string[];
 }
 
 /**

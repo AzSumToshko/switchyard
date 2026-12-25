@@ -9,7 +9,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { connect } from "../client";
 import { prompt } from "../prompts";
-import { cleanSession, proofFor } from "./proofs";
+import { proofFor, sessionOf } from "./proofs";
 import { TOOLS } from "./tools";
 
 /**
@@ -19,8 +19,7 @@ import { TOOLS } from "./tools";
  * used instead, so a session keeps its browser when its tools server is started again.
  */
 export function sessionName(env: Record<string, string | undefined> = process.env, fallback = `${process.pid}-${randomBytes(4).toString("hex")}`): string {
-  const named = env.SWITCHYARD_SESSION || env.CLAUDE_CODE_SESSION_ID || env.CODEX_SESSION_ID || env.CURSOR_SESSION_ID;
-  return cleanSession(named ? named : `mcp-${fallback}`);
+  return sessionOf(env, undefined, fallback);
 }
 
 export async function runToolsMcp(only?: string): Promise<void> {
@@ -34,8 +33,7 @@ export async function runToolsMcp(only?: string): Promise<void> {
   // environment, Codex with every call. Without either, this process is the session.
   const named = /^mcp-/.test(session) ? undefined : session;
   const caller = async (meta: Record<string, unknown> = {}) => {
-    const fromCall = typeof meta.sessionId === "string" ? meta.sessionId : typeof meta.threadId === "string" ? meta.threadId : undefined;
-    const id = named ?? (fromCall ? sessionName({ SWITCHYARD_SESSION: fromCall }) : session);
+    const id = named ?? sessionOf({}, meta, session.replace(/^mcp-/, ""));
     if (!roots) {
       try {
         roots = (await server.server.listRoots()).roots.filter((root) => root.uri.startsWith("file:")).map((root) => fileURLToPath(root.uri));

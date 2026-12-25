@@ -30,7 +30,7 @@ export type BlenderView = ReturnType<BlenderService["view"]>;
 export type BlenderSession = BlenderView["sessions"][number];
 export type BlenderJob = BlenderView["jobs"][number];
 
-export type ComputerTab = "desktops" | "actions" | "terminals" | "browser" | "blender" | "extras";
+export type ComputerTab = "desktops" | "actions" | "permissions" | "terminals" | "browser" | "blender" | "extras";
 
 export interface ComputerState {
   tab: ComputerTab;

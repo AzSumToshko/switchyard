@@ -1076,6 +1076,24 @@ export class DesktopService {
     });
   }
 
+  /**
+   * The program file app_launch would start on the user's screen, worked out the way launch does,
+   * for the tool permissions: an answer for "starting notepad" is bound to that file. Undefined
+   * when it is not one file (a Store app, a document) or the desktop is the agent's own.
+   */
+  async launchFile(caller: Caller, args: { name?: string; path?: string }): Promise<string | undefined> {
+    if (!args.name === !args.path) return undefined;
+    const desktop = await this.backend(caller.key, caller);
+    if (!desktop.shared) return undefined;
+    if (args.path) {
+      const local = isAbsolute(args.path) ? args.path : caller.cwd ? resolvePath(join(caller.cwd, args.path)) : undefined;
+      return local && existsSync(local) ? local : undefined;
+    }
+    if (!this.appList || Date.now() - this.appList.at > 300_000) this.appList = { at: Date.now(), apps: await desktop.apps() };
+    const { app } = pickApp(this.appList.apps, args.name!);
+    return app?.path && /\.exe$/i.test(app.path) && isAbsolute(app.path) ? app.path : undefined;
+  }
+
   launch(caller: Caller, args: { name?: string; path?: string; args?: string; focus?: boolean; timeout?: number }): Promise<ToolResult> {
     if (!args.name === !args.path) throw new ToolError("Give the program's name (as in the Start menu) or its path, one of them.");
     return this.work(caller, `starting ${args.name ?? args.path}`, async (seat, desktop) => {

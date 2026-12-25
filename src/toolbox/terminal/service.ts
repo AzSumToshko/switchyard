@@ -348,7 +348,7 @@ export class TerminalService {
 
   async termWait(caller: Caller, args: { id?: string; for?: string; quiet_ms?: number; exit?: boolean; timeout_seconds?: number }): Promise<ToolResult> {
     const term = this.term(caller, args.id);
-    const pattern = args.for ? looseRegex(args.for, "im") : undefined;
+    const pattern = args.for ? looseRegex(args.for, "im", caller.key) : undefined;
     const quietMs = args.quiet_ms !== undefined ? clamp(args.quiet_ms, 1000, 50, 600_000) : !pattern && !args.exit ? 1000 : undefined;
     const timeout = clamp(args.timeout_seconds, 60, 1, 840);
     const started = Date.now();
@@ -453,7 +453,7 @@ export class TerminalService {
       proc.exitCode = code;
       proc.endedAt = Date.now();
     });
-    const ready = args.ready_pattern ? looseRegex(args.ready_pattern) : undefined;
+    const ready = args.ready_pattern ? looseRegex(args.ready_pattern, "i", caller.key) : undefined;
     // Without something to wait for, just long enough to see a command that fails at once.
     const timeout = ready ? clamp(args.timeout_seconds, 60, 1, 840) * 1000 : 1500;
     const until = Date.now() + timeout;
@@ -483,7 +483,7 @@ export class TerminalService {
     const proc = this.proc(caller, args.id);
     const total = proc.out.dropped + proc.out.lines.length;
     const since = args.new ? proc.read : undefined;
-    const shown = args.filter ? await pickMatching(proc.out, { since, contains: args.filter, count: args.lines }) : pickLines(proc.out, { since, count: args.lines });
+    const shown = args.filter ? await pickMatching(proc.out, { since, contains: args.filter, count: args.lines, lane: caller.key }) : pickLines(proc.out, { since, count: args.lines });
     const missed = args.new && proc.read < proc.out.dropped ? ` ${proc.out.dropped - proc.read} lines in between are only in the log file.` : "";
     proc.read = total;
     const which = `${args.new ? ", new since you last read" : ""}${args.filter ? `, matching /${args.filter}/` : ""}`;

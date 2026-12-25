@@ -1500,7 +1500,7 @@ export class BrowserService {
       // The address as a pattern, when it is a safe one; it is searched with in a worker, with a time limit.
       let urlRule: AgentPattern | undefined;
       try {
-        urlRule = args.url ? agentPattern(args.url, "") : undefined;
+        urlRule = args.url ? agentPattern(args.url, "", { lane: caller.key }) : undefined;
       } catch {
         urlRule = undefined; // then the address only has to contain it
       }
