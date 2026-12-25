@@ -46,13 +46,17 @@ export interface SearchResult {
 
 const globs = (text: unknown): string[] => (typeof text === "string" ? text.split(",").map((glob) => glob.trim()).filter(Boolean) : []);
 
-/** The query as a JavaScript pattern, used by the built-in search and by every replace. */
+/**
+ * The query as a JavaScript pattern, used by the built-in search and by every replace. It is only
+ * ever run over one line at a time, without the line's ending, the way ripgrep searches: so "^" and
+ * "$" are the line's start and end, and no match reaches into the next line.
+ */
 export function pattern(query: SearchQuery): RegExp {
   if (!query.query) throw new IdeError("Type what to search for.");
   let source = query.regex ? query.query : query.query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   if (query.wholeWord) source = `\\b(?:${source})\\b`;
   try {
-    return new RegExp(source, `g${query.caseSensitive ? "" : "i"}m`);
+    return new RegExp(source, `g${query.caseSensitive ? "" : "i"}`);
   } catch (err) {
     throw new IdeError(`That pattern is not valid: ${(err as Error).message}`);
   }
@@ -93,7 +97,8 @@ export class Search {
   }
 
   private async ripgrep(root: string, query: SearchQuery, result: SearchResult): Promise<void> {
-    const args = ["--json", "--hidden", "--glob", "!.git", "--max-filesize", "2M", "--max-columns", "2000", query.caseSensitive ? "--case-sensitive" : "--ignore-case"];
+    // "--crlf": a line that ends in "\r\n" ends before the "\r", as it does for the built-in search and for replace.
+    const args = ["--json", "--hidden", "--glob", "!.git", "--max-filesize", "2M", "--max-columns", "2000", "--crlf", query.caseSensitive ? "--case-sensitive" : "--ignore-case"];
     if (!query.regex) args.push("--fixed-strings");
     if (query.wholeWord) args.push("--word-regexp");
     for (const glob of globs(query.include)) args.push("--glob", glob);
@@ -193,14 +198,18 @@ export class Search {
       const decoded = decode(readFileSync(path));
       if (decoded.kind !== "text") { skipped.push({ path, reason: "not-text" }); continue; }
       let count = 0;
-      regex.lastIndex = 0;
       // A plain-text search replaces with the text as typed; a pattern search may refer to its groups ($1).
-      const next = decoded.raw.replace(regex, (...args) => {
+      const replaced = (...args: unknown[]) => {
         count++;
         if (!body.regex) return body.replacement as string;
-        const groups = args.slice(1, -2) as (string | undefined)[];
+        // After the groups come the offset and the whole line, and an object of named groups when the pattern has some.
+        const groups = args.slice(1, typeof args.at(-1) === "object" ? -3 : -2) as (string | undefined)[];
         return (body.replacement as string).replace(/\$(\$|&|\d{1,2})/g, (whole, key: string) => (key === "$" ? "$" : key === "&" ? (args[0] as string) : groups[Number(key) - 1] ?? (Number(key) <= groups.length ? "" : whole)));
-      });
+      };
+      // Line by line, as the search found the matches: a pattern never sees a line's ending, so it
+      // cannot take or move one ("\s+$" on "a  \r\n"), and it changes only text a line showed.
+      // Nothing follows the ending of the last line, as there is no line there to search.
+      const next = linesOf(decoded.raw).map(({ line, end }, index, all) => (index === all.length - 1 && line === "" ? "" : line.replace(regex, replaced) + end)).join("");
       if (!count || next === decoded.raw) continue;
       writeFileSync(path, encode(next, decoded.encoding, decoded.bom));
       files++;
@@ -234,15 +243,25 @@ function readText(path: string): string | undefined {
   }
 }
 
+/** A text's lines, each with the ending it has ("" for the last), split where ripgrep splits them: at "\n" and "\r\n". */
+function linesOf(raw: string): { line: string; end: string }[] {
+  const lines: { line: string; end: string }[] = [];
+  let at = 0;
+  for (const found of raw.matchAll(/\r?\n/g)) {
+    lines.push({ line: raw.slice(at, found.index), end: found[0] });
+    at = found.index + found[0].length;
+  }
+  lines.push({ line: raw.slice(at), end: "" });
+  return lines;
+}
+
 function fileMatches(path: string, regex: RegExp): SearchMatch[] {
   const text = readText(path);
   if (text === undefined) return [];
-  regex.lastIndex = 0;
-  if (!regex.test(text)) return [];
   const matches: SearchMatch[] = [];
-  const lines = text.split(/\r?\n/);
+  const lines = linesOf(text);
   for (let index = 0; index < lines.length; index++) {
-    const line = lines[index]!;
+    const { line } = lines[index]!;
     const ranges: [number, number][] = [];
     regex.lastIndex = 0;
     for (let found = regex.exec(line); found; found = regex.exec(line)) {

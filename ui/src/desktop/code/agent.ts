@@ -306,9 +306,10 @@ export const answerAsk = (ask: Ask, answer: string) =>
 /**
  * `fragment`: the texts are the piece of the file the agent replaced and what it put there, not
  * the whole file. `several`: the agent changed pieces of the file more than once, so the texts do
- * not belong together and the change cannot be put back from them.
+ * not belong together and the change cannot be put back from them. `paired`: both texts come from
+ * one report of the agent, so they describe the same span of the file.
  */
-export interface FileEdit { path: string; key: string; oldText: string | null; newText: string; truncated: boolean; stamp: string; fragment: boolean; several: boolean }
+export interface FileEdit { path: string; key: string; oldText: string | null; newText: string; truncated: boolean; stamp: string; fragment: boolean; several: boolean; paired: boolean }
 
 /** A short mark of a text, to tell whether a file was edited again since it was looked at. */
 function stampOf(text: string): string {
@@ -327,7 +328,7 @@ export function editsByFile(task: Pick<TaskDetail, "changes" | "cwd">): FileEdit
     const fragment = Boolean(change.fragment) || Boolean(before?.fragment);
     // The same file under two spellings of its path is two records joined: with a piece in either, they are no pair.
     const several = Boolean(change.several) || Boolean(before?.several) || (before !== undefined && fragment);
-    files.set(key, { path, key, oldText: before ? before.oldText : change.oldText, newText: change.newText, truncated: Boolean(change.truncated), stamp: stampOf(change.newText), fragment, several });
+    files.set(key, { path, key, oldText: before ? before.oldText : change.oldText, newText: change.newText, truncated: Boolean(change.truncated), stamp: stampOf(change.newText), fragment, several, paired: !before && Boolean(change.paired) });
   }
   return [...files.values()];
 }

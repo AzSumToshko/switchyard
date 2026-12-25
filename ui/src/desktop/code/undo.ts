@@ -13,12 +13,15 @@ function occurrences(text: string, piece: string): number {
  * file's text as it is (with "\n" line endings). For a whole-file record the file must be just
  * what the agent left. For a piece (Claude's Edit tool) the piece the agent put there must be in
  * the file exactly once, and only that piece is put back: the agent's record never holds the
- * whole file then, and writing it over the file would throw the rest of the file away.
+ * whole file then, and writing it over the file would throw the rest of the file away. A piece is
+ * put back only when both its texts came from one report of the agent (`paired`): a replaced piece
+ * matched with a longer reported one would take the lines around the change with it.
  */
-export function undoneText(edit: { oldText: string | null; newText: string; fragment: boolean; several: boolean }, now: string): { text: string } | { refused: string } {
+export function undoneText(edit: { oldText: string | null; newText: string; fragment: boolean; several: boolean; paired?: boolean }, now: string): { text: string } | { refused: string } {
   const plain = (text: string) => text.replace(/\r\n/g, "\n");
   if (edit.several) return { refused: "The agent changed this file in several places, so it cannot be put back from here. Compare it in the Git panel instead." };
   if (edit.fragment) {
+    if (!edit.paired) return { refused: "This change was recorded by an older version of Switchyard, which could not say exactly where it is. Compare it in the Git panel instead." };
     const placed = plain(edit.newText);
     if (edit.oldText === null || !placed) return { refused: "The agent's record does not say where in the file its change is, so it is not undone from here. Compare it in the Git panel instead." };
     const count = occurrences(now, placed);
