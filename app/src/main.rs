@@ -632,6 +632,10 @@ fn show_main_now(app: &AppHandle, view: Option<&str>) {
         .title("Switchyard")
         .inner_size(1240.0, 800.0)
         .min_inner_size(940.0, 600.0)
+        // The window draws its own title bar (ui/src/desktop/TitleBar.tsx). Without the frame it
+        // keeps Windows' shadow, rounded corners and resizing at its edges.
+        .decorations(false)
+        .shadow(true)
         .center()
         .build();
     match built {
