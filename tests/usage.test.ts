@@ -264,6 +264,9 @@ describe("local Claude use", () => {
     writeFileSync(log, answer("x", 1));
     const hoursAgo = (Date.now() - 2 * 3_600_000) / 1000;
     utimesSync(log, hoursAgo, hoursAgo);
+    // Created before Switchyard "started": a file's creation time can be stamped a few milliseconds
+    // ahead of Date.now() (it did on the build machine), so the start is set clearly after it.
+    await Bun.sleep(200);
     const activity = new ClaudeActivity(root, Date.now());
     (activity as any).lastLook = 0;
     expect(await activity.counter()).toBe(0);

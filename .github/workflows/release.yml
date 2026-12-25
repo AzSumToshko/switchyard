@@ -198,7 +198,17 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release create "$GITHUB_REF_NAME" release/* --repo "$GITHUB_REPOSITORY" --verify-tag --title "Switchyard $GITHUB_REF_NAME" --notes "See CHANGELOG.md for what changed."
+        # Run again after a failed publish, the release is already there: its files are replaced.
+        run: |
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" release/* --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" release/* --repo "$GITHUB_REPOSITORY" --verify-tag --title "Switchyard $GITHUB_REF_NAME" --notes "See CHANGELOG.md for what changed."
+          fi
+      - name: Say that the public copy needs doing by hand
+        if: env.HAS_RELEASES_TOKEN != 'true'
+        shell: bash
+        run: echo "::warning::RELEASES_TOKEN is not set, so this release is not on the public releases page. Run tools/publish-release.sh $GITHUB_REF_NAME."
       # The public releases repository is where installed copies look for updates, and where the
       # source of each version is attached. Writing to it needs a token of its own; without one
       # this step is skipped and tools/publish-release.sh is run by hand.
