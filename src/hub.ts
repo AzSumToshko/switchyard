@@ -1197,12 +1197,16 @@ export class Hub {
     return { cwd: task.cwd, paths: task.filesChanged };
   }
 
-  /** What committing this task's work would include. */
-  async commitInfo(id: string): Promise<RepoInfo & { suggestedBranch: string }> {
+  /**
+   * What committing this task's work would include. Only the phone needs to know which branches it
+   * may not commit onto, and for that the remote is asked over the network (git ls-remote): the
+   * desktop's commit dialog does not wait for it.
+   */
+  async commitInfo(id: string, options: { askRemote?: boolean } = {}): Promise<RepoInfo & { suggestedBranch: string }> {
     const task = this.mustGet(id);
     const { cwd, paths } = this.commitTarget(task);
     try {
-      return { ...(await inspect(cwd, paths)), suggestedBranch: branchName(task.title) };
+      return { ...(await inspect(cwd, paths, { askRemote: options.askRemote === true })), suggestedBranch: branchName(task.title) };
     } catch (err) {
       throw new RoutingError((err as Error).message);
     }

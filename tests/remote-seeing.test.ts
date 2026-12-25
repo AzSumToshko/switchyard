@@ -339,6 +339,21 @@ describe("a phone takes freedom back, it never grants it", () => {
     expect(answered).toEqual(["once", "no"]);
   });
 
+  test("Allow never falls back to a standing answer: without an \"allow once\" it is for the computer", async () => {
+    const options = [{ optionId: "always", name: "Yes, always", kind: "allow_always" }, { optionId: "never", name: "No, never", kind: "reject_always" }];
+    const answered: (string | null)[] = [];
+    const task = made({ status: "needs_approval", pendingPermission: { id: "p1", title: "Use the network", options } as any });
+    const call = asker(new Remote(fakeHub([task], { resolvePermission: (_id: string, answer: string | null) => void answered.push(answer) })));
+    await expect(call("POST", "/api/tasks/t1/permission", { allow: true, ask: "p1" })).rejects.toThrow(/can only be allowed at the computer/);
+    // Nothing offered at all is not an Allow either.
+    task.pendingPermission = { id: "p1", title: "Use the network", options: [] } as any;
+    await expect(call("POST", "/api/tasks/t1/permission", { allow: true, ask: "p1" })).rejects.toThrow(/can only be allowed at the computer/);
+    // Deny may take the standing "no": that takes freedom away.
+    task.pendingPermission = { id: "p1", title: "Use the network", options } as any;
+    await call("POST", "/api/tasks/t1/permission", { allow: false, ask: "p1" });
+    expect(answered).toEqual(["never"]);
+  });
+
   test("run again from the phone, a task asks unless the computer lets that agent act by itself", async () => {
     const reruns: { agent?: string; ask?: boolean }[] = [];
     const phone = new Remote(fakeHub([made({ id: "t1", agent: "alpha", permissions: "allow" } as any)], { rerun: (_id: string, over: { agent?: string; ask?: boolean }) => (reruns.push(over), { id: "t9" }) }));

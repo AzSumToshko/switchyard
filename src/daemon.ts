@@ -1002,7 +1002,7 @@ function serve(): void {
     // An ntfy server reads what it carries, so by default it is told only what kind of thing happened.
     const told = phoneWords(config, event, "ntfy");
     const sent = await push(config.notify_url, told.title, told.task ? `${told.task}\n${told.body}` : told.body, { click: remote.opensApp ? (event.taskId ? `switchyard://open/task/${event.taskId}` : "switchyard://open") : page, token: config.notify_token });
-    if (sent) made.pushed = true;
+    if (sent) remote.pushed(made.seq);
     return sent;
   };
   // A phone whose app is older than the one this computer carries is told once, soon after a start

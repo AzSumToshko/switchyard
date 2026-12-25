@@ -2,7 +2,7 @@
 import { cap } from "../lib/format";
 import type { PhoneState, Plan } from "./api";
 import { Approval, Glyph, ICONS, join, LiveCard, TaskCard, Who } from "./parts";
-import { appCode, go, openScreen, openTask, setMoreTab, setOpen, shell, type Ui } from "./state";
+import { appCode, go, openScreen, openTask, setMoreTab, setOpen, shell, storeApp, type Ui } from "./state";
 import { ago, PLAN } from "./words";
 import { AsksView } from "./Asks";
 import { StopBanner } from "./Computer";
@@ -11,7 +11,7 @@ import { see } from "./see";
 /** The card that offers a newer Android app, when the computer carries one. */
 function updateCard(state: PhoneState) {
   const offered = state.app;
-  if (!shell || !offered || offered.code <= appCode) return null;
+  if (!shell || storeApp || !offered || offered.code <= appCode) return null;
   const address = location.origin + "/app.apk";
   // A copy from before the app had a version of its own was signed differently and cannot be installed over.
   if (!appCode) return (

@@ -190,15 +190,15 @@ public class LiveService extends Service {
                         Notifier.show(this, json);
                     }
                     // Says it arrived; without that the computer sends it through ntfy as well, in case
-                    // this connection died without either side noticing.
-                    Context c = getApplicationContext();
-                    Sync.urgent(() -> {
-                        try {
-                            Api.post(c, "/events/ack", new JSONObject().put("seq", seq));
-                        } catch (Exception ignored) {
-                            // The computer falls back to ntfy on its own.
-                        }
-                    });
+                    // this connection died without either side noticing. Never on Allow and Deny's threads.
+                    Sync.ack(this, seq);
+                    return true;
+                }
+                case "caught-up": {
+                    // Everything missed while away is here. A request answered meanwhile may have come
+                    // back with it from an older computer: what is shown follows the glance once more.
+                    JSONObject glance = Store.glance(this);
+                    if (glance != null) Notifier.reconcile(this, glance);
                     return true;
                 }
                 case "glance":

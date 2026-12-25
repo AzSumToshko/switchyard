@@ -9,8 +9,7 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
-    <!-- Lets the app ask once to be left out of battery optimisation, so the connection survives the phone idling. -->
-    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <!-- The direct build (src/direct) may also ask once to be left out of battery optimisation; the Play build does not. -->
     <!-- Deliberately nothing else. In particular the app cannot install packages: what it shows comes
          from the computer and is current by itself, and a newer app is fetched through the browser. -->
 

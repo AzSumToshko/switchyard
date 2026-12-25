@@ -156,6 +156,28 @@ describe("a commit from the phone", () => {
     expect(git(dir, "log", "-1", "--format=%s")).toBe("On the feature");
   });
 
+  test("the desktop's dialog does not wait on the remote; the phone's asks it", async () => {
+    const bare = mkdtempSync(join(tmpdir(), "switchyard-phone-head-"));
+    git(bare, "init", "-q", "--bare", "-b", "production-line");
+    const dir = repo("production-line");
+    git(dir, "remote", "add", "origin", bare);
+    git(dir, "push", "-q", "origin", "production-line");
+    writeFileSync(join(dir, "a.txt"), "two\n");
+    const task = { id: "commit-info-1", title: "Change a", status: "done", agent: "alpha", cwd: dir, filesChanged: [join(dir, "a.txt")], createdAt: Date.now(), log: [] } as any;
+    (hub as any).tasks.set(task.id, task);
+    try {
+      // Only the remote names production-line as its main branch: the desktop does not ask it, the phone does.
+      expect((await hub.commitInfo(task.id)).onDefault).toBe(false);
+      expect((await hub.commitInfo(task.id, { askRemote: true })).onDefault).toBe(true);
+      const asked: object[] = [];
+      const phone = new Remote({ list: () => [], get: () => undefined, getProjects: () => [], getConfig: () => config, agents: () => [], commitInfo: async (_id: string, options: object) => { asked.push(options); return {}; } } as any, none);
+      await phone.api(new URL(`http://phone/api/tasks/${task.id}/commit`), false, {});
+      expect(asked).toEqual([{ askRemote: true }]);
+    } finally {
+      (hub as any).tasks.delete(task.id);
+    }
+  });
+
   test("is sent by the phone's route as a phone's", async () => {
     const asked: object[] = [];
     const task = { id: "t1", status: "done", filesChanged: [] } as any;

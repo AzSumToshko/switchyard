@@ -1,6 +1,12 @@
 // The Android app: a full-screen window onto the Switchyard that runs on the computer.
 // Build with tools/build-mobile.ps1.
 //
+// Two flavors. "direct" is the app the computer hands out (tools/build-mobile.ps1 builds it): it is
+// updated from the computer, and asks once to be left out of battery optimisation. "play" is the
+// same app made fit for Google Play, which updates apps itself and allows that request only to a few
+// kinds of app: it never offers a newer app from the computer, does not hold the permission, and
+// opens Android's battery settings for the user to decide instead. Nothing is published from here.
+//
 // Its version is its own (mobile/version.json) and changes only when something in this folder does:
 // what the app shows comes from the computer, so most releases need no new app at all.
 //
@@ -54,6 +60,17 @@ android {
             }
         }
     }
+    flavorDimensions = ["store"]
+    productFlavors {
+        direct {
+            dimension "store"
+            buildConfigField "boolean", "STORE", "false"
+        }
+        play {
+            dimension "store"
+            buildConfigField "boolean", "STORE", "true"
+        }
+    }
     buildTypes {
         release {
             minifyEnabled false
@@ -83,4 +100,4 @@ def checkReleaseKey = tasks.register("checkReleaseKey") {
         if (!System.getenv("SWITCHYARD_KEYSTORE_PASSWORD")) throw new GradleException("SWITCHYARD_KEYSTORE_PASSWORD is not set.")
     }
 }
-tasks.matching { it.name == "preReleaseBuild" }.configureEach { dependsOn checkReleaseKey }
+tasks.matching { it.name ==~ /pre\w*ReleaseBuild/ }.configureEach { dependsOn checkReleaseKey }

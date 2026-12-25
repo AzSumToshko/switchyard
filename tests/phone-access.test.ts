@@ -5,12 +5,12 @@
 // again replaces its old pairing. Also the branches a phone does not commit onto, and the hooks.
 import "./home";
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { HOME, defaultConfig, ensureHome, type Config } from "../src/config";
 import { commit, inspect } from "../src/gitops";
-import { Remote, hideGlance } from "../src/remote";
+import { Remote, hideGlance, readTailscaleName } from "../src/remote";
 import { PhoneVoice } from "../src/phone-voice";
 import { changeSettings, SettingError } from "../src/settings";
 
@@ -100,6 +100,92 @@ describe("notifications the phones say they showed", () => {
     remote.stop();
   });
 
+  /** What a phone's live connection says first: the glance, then what it missed, up to "caught-up". */
+  const replayed = async (remote: Remote, after: number, phone?: string): Promise<{ name: string; data: any }[]> => {
+    const response = (remote as any).listen("x", after, phone) as Response;
+    const reader = response.body!.getReader();
+    let text = "";
+    while (!text.includes("event: caught-up")) text += new TextDecoder().decode((await reader.read()).value);
+    await reader.cancel();
+    return text.split("\n\n").filter((block) => /^event: /m.test(block)).map((block) => ({ name: block.match(/^event: (.+)$/m)![1]!, data: JSON.parse(block.match(/^data: (.+)$/m)![1]!) }));
+  };
+
+  test("a browser pairing on a phone whose app is paired does not call for ntfy", async () => {
+    const { remote, a, b, listen, ack } = twoPhones();
+    const [app, browser] = (remote as any).sessions;
+    app.app = 1901;
+    app.address = browser.address = "100.64.0.5";
+    listen(a);
+    const event = remote.announce({ kind: "finished", title: "Done", body: "" });
+    const waiting = remote.delivered(event.seq, 3000);
+    await ack(event.seq, a);
+    expect(await waiting).toBe(true);
+    // A browser on another device still hears through ntfy, at once.
+    browser.address = "100.64.0.6";
+    const other = remote.announce({ kind: "finished", title: "Done elsewhere", body: "" });
+    const started = Date.now();
+    expect(await remote.delivered(other.seq, 3000)).toBe(false);
+    expect(Date.now() - started).toBeLessThan(1000);
+    // Several words at once, as the app sends them after catching up.
+    const more = [remote.announce({ kind: "finished", title: "One", body: "" }), remote.announce({ kind: "finished", title: "Two", body: "" })];
+    browser.address = "100.64.0.5";
+    await remote.api(new URL("http://phone/api/events/ack"), true, { seqs: more.map((one) => one.seq) }, "A phone", a);
+    expect(await Promise.all(more.map((one) => remote.delivered(one.seq, 100)))).toEqual([true, true]);
+    void b;
+    remote.unpair();
+    remote.stop();
+  });
+
+  test("ntfy is noted per phone: only the phones it was sent for skip it when they catch up", async () => {
+    const { remote, a, b, listen, ack } = twoPhones();
+    listen(a);
+    const start = (remote as any).seq;
+    const event = remote.announce({ kind: "finished", title: "Done", body: "", taskId: "t1" });
+    await ack(event.seq, a);
+    remote.pushed(event.seq);
+    expect((remote as any).feed.at(-1).pushedTo).toEqual([b]);
+    // The phone that showed it and the phone ntfy carried it for both skip it; a phone ntfy was not sent for gets it.
+    expect((await replayed(remote, start, b)).filter((one) => one.name === "notify")).toEqual([]);
+    const third = remote.redeem(remote.pair().code) as { token: string };
+    const c = (remote as any).sessions.at(-1).id;
+    expect((await replayed(remote, start, c)).filter((one) => one.name === "notify").map((one) => one.data.title)).toEqual(["Done"]);
+    void third;
+    remote.unpair();
+    remote.stop();
+  });
+
+  test("a request answered while the phone was away is not brought back when it reconnects", async () => {
+    const tasks = [{ ...asking }, { ...asking, id: "t2", pendingPermission: { id: "p2", title: "Run the tests", options: [] } }];
+    const remote = new Remote(hubWith(withHiding("show"), tasks), none);
+    const start = (remote as any).seq;
+    remote.announce({ kind: "approval", title: "Needs you", body: "rm -rf build", taskId: "t1", askId: "p1" });
+    remote.announce({ kind: "approval", title: "Needs you", body: "bun test", taskId: "t2", askId: "p2" });
+    // p1 was answered at the computer meanwhile.
+    tasks[0] = { ...asking, status: "running", pendingPermission: undefined };
+    const said = await replayed(remote, start, "phone");
+    expect(said.map((one) => one.name)).toEqual(["hello", "notify", "caught-up"]);
+    expect(said[1]!.data.askId).toBe("p2");
+    remote.stop();
+  });
+
+  test("the feed reaches the disk under a steady stream of events", async () => {
+    const remote = new Remote(hubWith(withHiding("show"), []), none);
+    const started = Date.now();
+    let written = false;
+    for (let i = 0; i < 12 && !written; i++) {
+      remote.announce({ kind: "finished", title: `steady ${started}`, body: "" });
+      await Bun.sleep(300);
+      try {
+        written = readFileSync(join(HOME, "phone-events.json"), "utf8").includes(`steady ${started}`);
+      } catch {
+        written = false;
+      }
+    }
+    expect(written).toBe(true);
+    expect(Date.now() - started).toBeLessThan(3000);
+    remote.stop();
+  });
+
   test("the recent events are kept on disk across a restart, and numbers go on rising", () => {
     const first = new Remote(hubWith(withHiding("show"), []), none);
     const made = first.announce({ kind: "finished", title: "Before the restart", body: "b", taskId: "t1" });
@@ -146,6 +232,7 @@ describe("pairing the same phone again", () => {
 describe("the phone page over the network", () => {
   test("its answers are read only by the page, and the app's own calls renew the cookie", async () => {
     process.env.SWITCHYARD_TAILNET_ADDRESS = "127.0.0.1";
+    process.env.SWITCHYARD_TAILNET_NAME = "mypc.tail1234.ts.net";
     const port = 47971;
     const config = withHiding("show");
     const phone = new Remote(hubWith(config, []), none);
@@ -177,11 +264,24 @@ describe("the phone page over the network", () => {
       const events = await fetch(`${base}/api/events`, { headers: { cookie, "x-switchyard-renew": "1" }, signal: controller.signal });
       expect(events.headers.get("set-cookie")).toContain("Max-Age=");
       controller.abort();
+      // This machine's own MagicDNS name is as good as its address; any other name is turned away.
+      expect((await get("/api/glance", { host: `mypc.tail1234.ts.net:${port}` })).status).toBe(200);
+      expect((await get("/api/glance", { host: `MyPC.tail1234.ts.net:${port}` })).status).toBe(200);
+      expect((await get("/api/glance", { host: `evil.example:${port}` })).status).toBe(421);
+      expect((await get("/api/glance", { host: `mypc.tail1234.ts.net:1` })).status).toBe(421);
     } finally {
       phone.unpair();
       phone.stop();
       delete process.env.SWITCHYARD_TAILNET_ADDRESS;
+      delete process.env.SWITCHYARD_TAILNET_NAME;
     }
+  });
+
+  test("the MagicDNS name is read from Tailscale's own answer, and only a .ts.net one", () => {
+    expect(readTailscaleName(JSON.stringify({ Self: { DNSName: "MyPC.tail1234.ts.net." } }))).toBe("mypc.tail1234.ts.net");
+    expect(readTailscaleName(JSON.stringify({ Self: { DNSName: "evil.example." } }))).toBeUndefined();
+    expect(readTailscaleName(JSON.stringify({ Self: { DNSName: "" } }))).toBeUndefined();
+    expect(readTailscaleName("not json")).toBeUndefined();
   });
 });
 
@@ -218,6 +318,59 @@ describe("settings a phone can only make more careful", () => {
     expect(change(reserved, "tasks.reserve_percent", 30).tasks?.reserve_percent).toBe(30);
     // At the computer, anything.
     expect(changeSettings(reserved, [], [{ key: "tasks.reserve_percent", value: 0 }]).tasks?.reserve_percent).toBe(0);
+  });
+});
+
+describe("routing from the phone only goes toward agents that ask as often", () => {
+  // alpha approves by itself, beta accepts edits unasked, gamma and delta ask each time.
+  const routed = (): Config => {
+    const base = { ...defaultConfig(), remote: { ...defaultConfig().remote, settings: true } } as Config;
+    const one = (permissions: "ask" | "allow", options: Record<string, string> = {}) => ({ ...Object.values(base.agents)[0]!, enabled: true, permissions, options, kinds: ["docs"], never: ["deploy"] });
+    return {
+      ...base, default_agent: "gamma", utility_agent: "beta",
+      agents: { alpha: one("allow"), beta: one("ask", { mode: "acceptEdits" }), gamma: one("ask", { effort: "high" }), delta: one("ask") },
+      budget: { enabled: false, protect: "gamma", keep_kinds: ["review"], effort: "" },
+    } as Config;
+  };
+  const change = (base: Config, key: string, value: unknown) => changeSettings(base, [], [{ key, value }], true);
+
+  test("the default and helper agent, and the agent saved by budget mode", () => {
+    const base = routed();
+    expect(() => change(base, "default_agent", "alpha")).toThrow(/asks at least as often/);
+    expect(() => change(base, "default_agent", "beta")).toThrow(/asks at least as often/);
+    expect(change(base, "default_agent", "delta").default_agent).toBe("delta");
+    // From a freer agent to one that asks more: always.
+    expect(change(base, "utility_agent", "delta").utility_agent).toBe("delta");
+    expect(() => change(base, "utility_agent", "alpha")).toThrow(/asks at least as often/);
+    // Saving a freer agent than before hands the work of the one saved until now back out: fine. The other way: not.
+    expect(change(base, "budget.protect", "alpha").budget.protect).toBe("alpha");
+    expect(() => change({ ...base, budget: { ...base.budget, protect: "alpha" } }, "budget.protect", "gamma")).toThrow(/asks at least as often/);
+    // At the computer, anything.
+    expect(changeSettings(base, [], [{ key: "default_agent", value: "alpha" }]).default_agent).toBe("alpha");
+  });
+
+  test("budget mode, the kinds kept for the saved agent, and what each agent is preferred for", () => {
+    const base = routed();
+    // Saving gamma sends its work to the others, alpha among them.
+    expect(() => change(base, "budget.enabled", true)).toThrow(/asks at least as often/);
+    const savingAlpha = { ...base, budget: { ...base.budget, enabled: true, protect: "alpha" } } as Config;
+    expect(change({ ...savingAlpha, budget: { ...savingAlpha.budget, enabled: false } }, "budget.enabled", true).budget.enabled).toBe(true);
+    // Off, alpha's work would come back to it.
+    expect(() => change(savingAlpha, "budget.enabled", false)).toThrow(/asks at least as often/);
+    expect(() => change(savingAlpha, "budget.keep_kinds", ["review", "planning"])).toThrow(/asks at least as often/);
+    expect(change(savingAlpha, "budget.keep_kinds", []).budget.keep_kinds).toEqual([]);
+    expect(() => change(base, "agents.alpha.kinds", ["docs", "tests"])).toThrow(/asks at least as often/);
+    expect(change(base, "agents.alpha.kinds", []).agents.alpha!.kinds).toEqual([]);
+    expect(change(base, "agents.delta.kinds", ["docs", "tests"]).agents.delta!.kinds).toEqual(["docs", "tests"]);
+    expect(() => change(base, "agents.delta.kinds", [])).toThrow(/asks at least as often/);
+  });
+
+  test("what an agent never receives only grows", () => {
+    const base = routed();
+    expect(change(base, "agents.alpha.never", ["deploy", "billing"]).agents.alpha!.never).toEqual(["deploy", "billing"]);
+    expect(() => change(base, "agents.alpha.never", [])).toThrow(/only be added/);
+    expect(() => change(base, "agents.delta.never", ["deploy", "billing"])).toThrow(/asks at least as often/);
+    expect(changeSettings(base, [], [{ key: "agents.delta.never", value: [] }]).agents.delta!.never).toEqual([]);
   });
 });
 
@@ -298,12 +451,42 @@ describe("a commit from the phone", () => {
     git(dir, "config", "core.hooksPath", hooks.replace(/\\/g, "/"));
     writeFileSync(join(hooks, "pre-commit"), "#!/bin/sh\necho 'no commits today' >&2\nexit 1\n", { mode: 0o755 });
     await expect(commit(dir, ["a.txt"], { message: "Here", fromPhone: true })).rejects.toThrow(/no commits today|hook/);
-    await expect(commit(dir, ["a.txt"], { message: "Beside", newBranch: "switchyard/beside", fromPhone: true })).rejects.toThrow(/pre-commit hook refused the commit: no commits today/);
+    await expect(commit(dir, ["a.txt"], { message: "Beside", newBranch: "switchyard/beside", fromPhone: true })).rejects.toThrow(/commit on switchyard\/beside was refused: no commits today/);
     expect(Bun.spawnSync(["git", "rev-parse", "--verify", "-q", "refs/heads/switchyard/beside"], { cwd: dir }).exitCode).not.toBe(0);
     // A commit-msg hook may change the message, as with git commit.
     writeFileSync(join(hooks, "pre-commit"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
     writeFileSync(join(hooks, "commit-msg"), "#!/bin/sh\necho 'Signed: hook' >> \"$1\"\n", { mode: 0o755 });
     await commit(dir, ["a.txt"], { message: "Beside", newBranch: "switchyard/beside", fromPhone: true });
     expect(git(dir, "log", "-1", "--format=%B", "switchyard/beside")).toBe("Beside\nSigned: hook");
+  });
+  test("beside the branch is a plain git commit in a checkout of its own: every hook, the branch's name, nothing of the user's", async () => {
+    const dir = repo("main");
+    writeFileSync(join(dir, "mine.txt"), "the user's own edit\n");
+    git(dir, "add", "mine.txt");
+    writeFileSync(join(dir, "mine.txt"), "the user's own edit, changed again\n");
+    // husky's way: a relative core.hooksPath to a folder that is not committed.
+    const hooks = join(dir, ".husky", "_");
+    mkdirSync(hooks, { recursive: true });
+    writeFileSync(join(dir, ".git", "info", "exclude"), ".husky/\nnode_modules/\nseen.txt\n");
+    git(dir, "config", "core.hooksPath", ".husky/_");
+    const log = join(dir, "seen.txt").replace(/\\/g, "/");
+    // Each hook notes the branch it sees and whether the user's other files are where it runs.
+    const note = (name: string) => writeFileSync(join(hooks, name), `#!/bin/sh\necho "${name} $(git rev-parse --abbrev-ref HEAD) $(test -e mine.txt && echo mine || echo clean) $(test -e node_modules/tool.js && echo tools)" >> "${log}"\n`, { mode: 0o755 });
+    for (const name of ["pre-commit", "prepare-commit-msg", "commit-msg", "post-commit"]) note(name);
+    mkdirSync(join(dir, "node_modules"));
+    writeFileSync(join(dir, "node_modules", "tool.js"), "// a tool a hook runs\n");
+    const head = git(dir, "rev-parse", "HEAD");
+    const staged = git(dir, "diff", "--cached", "--name-only");
+    await commit(dir, ["a.txt"], { message: "Beside", newBranch: "feature/from-phone", fromPhone: true });
+    expect(readFileSync(log, "utf8").trim().split("\n")).toEqual(["pre-commit", "prepare-commit-msg", "commit-msg", "post-commit"].map((name) => `${name} feature/from-phone clean tools`));
+    // The computer: same branch and commit, the user's staged and unstaged edits as they were, its tools still there.
+    expect([git(dir, "rev-parse", "--abbrev-ref", "HEAD"), git(dir, "rev-parse", "HEAD"), git(dir, "diff", "--cached", "--name-only")]).toEqual(["main", head, staged]);
+    expect(readFileSync(join(dir, "mine.txt"), "utf8")).toBe("the user's own edit, changed again\n");
+    expect(readFileSync(join(dir, "a.txt"), "utf8")).toBe("two\n");
+    expect(existsSync(join(dir, "node_modules", "tool.js"))).toBe(true);
+    expect(git(dir, "ls-tree", "--name-only", "feature/from-phone").split("\n")).toEqual(["a.txt"]);
+    expect(git(dir, "show", "feature/from-phone:a.txt")).toBe("two");
+    // No temporary checkout is left registered.
+    expect(git(dir, "worktree", "list", "--porcelain").split("\n").filter((line) => line.startsWith("worktree "))).toHaveLength(1);
   });
 });

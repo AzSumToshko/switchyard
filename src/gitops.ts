@@ -1,7 +1,7 @@
 // Committing a task's work, and optionally pushing it and opening a pull request.
 // Only the files the task changed are committed; anything else in the working tree is left alone.
 import { randomBytes } from "node:crypto";
-import { existsSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readlinkSync, realpathSync, rmdirSync, rmSync, symlinkSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve } from "node:path";
 
@@ -154,8 +154,8 @@ export interface CommitRequest {
    * Asked from the phone, away from the computer. Then nothing lands on the main branch (or a shared
    * one), and a new branch is made beside the one checked out, without switching: whoever sits at
    * the computer, an editor open there included, keeps the branch and the files they have. Either
-   * way the repository's hooks run: `git commit` runs them all on the branch checked out, and a
-   * commit beside it runs pre-commit and commit-msg, the ones that may refuse it.
+   * way it is a plain `git commit`, so the repository's hooks and signing apply: on the branch
+   * checked out, or in a temporary checkout of the new branch.
    */
   fromPhone?: boolean;
 }
@@ -212,53 +212,96 @@ async function commitHere(info: RepoInfo, message: string, branch: string): Prom
   return { sha: await must(info.root, ["git", "rev-parse", "--short", "HEAD"], "Could not read the new commit"), branch, pushed: false };
 }
 
+/** How long making the temporary checkout, the commit itself (hooks, signing) and removing the checkout may take. */
+const CHECKOUT_MS = 180_000;
+const COMMIT_MS = 300_000;
+const REMOVE_MS = 60_000;
+
 /**
- * Runs one of the repository's own hooks (core.hooksPath is honoured) the way `git commit` would.
- * Throws a GitError when the hook refuses. A git too old for `git hook run` (before 2.36) can only
- * go on when the repository has no such hook.
+ * Copies the task's files, as they are on disk at the computer, into the temporary checkout: a
+ * changed or new file is copied, a deleted one is removed there too.
  */
-async function hook(info: RepoInfo, name: "pre-commit" | "commit-msg", env: Record<string, string | undefined>, args: string[] = []): Promise<void> {
-  const result = await run(info.root, ["git", "hook", "run", "--ignore-missing", name, ...(args.length ? ["--", ...args] : [])], env);
-  if (result.ok) return;
-  if (/not a git command|unknown subcommand/i.test(result.err)) {
-    const path = (await run(info.root, ["git", "rev-parse", "--git-path", `hooks/${name}`])).out;
-    if (!path || !existsSync(resolve(info.root, path))) return;
-    throw new GitError(`The repository has a ${name} hook, and this git is too old to run it for a commit made beside the branch. Update git (2.36 or newer).`);
+function copyChanges(root: string, into: string, files: string[]): void {
+  for (const file of files) {
+    const from = join(root, file);
+    const to = join(into, file);
+    // Every path came from git status inside the repository; a name that climbs out of it is not copied.
+    if (relative(into, to).startsWith("..") || relative(root, from).startsWith("..")) throw new GitError(`The path ${file} is outside the repository.`);
+    let found: ReturnType<typeof lstatSync> | undefined;
+    try {
+      found = lstatSync(from);
+    } catch {
+      found = undefined;
+    }
+    rmSync(to, { force: true });
+    if (!found) continue;
+    mkdirSync(dirname(to), { recursive: true });
+    if (found.isSymbolicLink()) symlinkSync(readlinkSync(from), to);
+    else copyFileSync(from, to);
   }
-  throw new GitError(`The repository's ${name} hook refused the commit: ${result.err || result.out || "it gave no reason"}`);
 }
 
 /**
- * Commits the task's files on a new branch made from HEAD, without checking it out: the commit is
- * built in an index of its own, so the checked-out branch, the user's index and the files on disk
- * stay exactly as they were. The task's changes are then still uncommitted on the computer's branch.
- *
- * The repository's hooks that may refuse a commit, pre-commit and commit-msg, run here as they do
- * for `git commit` on the other path, so a commit from the phone passes the same checks whichever
- * way it is made. pre-commit sees the commit's own index (GIT_INDEX_FILE).
+ * Commits the task's files on a new branch made from HEAD, without touching the computer's checkout:
+ * a temporary checkout of the new branch is made beside it (git worktree), the task's files are
+ * copied there, and `git commit` runs in it as it would at the computer. So every hook runs
+ * (pre-commit, prepare-commit-msg, commit-msg, post-commit), a branch-name check sees the new branch,
+ * lint-staged stashes nothing of the user's, and commit.gpgSign is honoured. The checked-out branch,
+ * the user's index and the files on disk stay exactly as they were; the task's changes are then still
+ * uncommitted on the computer's branch. The temporary checkout is removed afterwards; the branch stays.
  */
 async function commitBeside(info: RepoInfo, name: string, message: string): Promise<CommitResult> {
   if ((await run(info.root, ["git", "rev-parse", "--verify", "--quiet", `refs/heads/${name}`])).ok) throw new GitError(`A branch named ${name} exists already. Choose another name.`);
-  const index = join(tmpdir(), `switchyard-index-${randomBytes(6).toString("hex")}`);
-  const env = { ...process.env, GIT_INDEX_FILE: index };
-  const messageFile = `${index}-message`;
+  // The hooks the repository uses, as an absolute path: a relative core.hooksPath (husky's .husky/_,
+  // which is not committed) would otherwise be looked for inside the temporary checkout.
+  const hooks = (await run(info.root, ["git", "rev-parse", "--git-path", "hooks"])).out;
+  const withHooks = hooks ? ["-c", `core.hooksPath=${resolve(info.root, hooks)}`] : [];
+  const place = join(tmpdir(), `switchyard-commit-${randomBytes(6).toString("hex")}`);
+  const made = await run(info.root, ["git", "worktree", "add", "--quiet", "-b", name, "--", place, "HEAD"], undefined, CHECKOUT_MS);
+  if (!made.ok) {
+    rmSync(place, { recursive: true, force: true });
+    await run(info.root, ["git", "worktree", "prune"]);
+    throw new GitError(`Could not make the branch ${name}: ${made.err || made.out || "git worktree failed"}`);
+  }
+  // Tools a hook runs (lint-staged, prettier, eslint) are found in node_modules, which is not part of
+  // the repository: the checkout borrows the computer's through a link, removed before the checkout is.
+  const modules = join(info.root, "node_modules");
+  const borrowed = join(place, "node_modules");
+  let linked = false;
+  let committed = false;
   try {
-    await must(info.root, ["git", "read-tree", "HEAD"], "Could not read the last commit", env);
-    // -A takes deleted files out as well; only the task's files are added to what HEAD holds.
-    await must(info.root, ["git", "--literal-pathspecs", "add", "-A", "--", ...info.files], "Could not stage the files", env);
-    await hook(info, "pre-commit", env);
-    // The message goes through commit-msg in a file, which the hook may change, as with git commit.
-    writeFileSync(messageFile, `${message}\n`);
-    await hook(info, "commit-msg", env, [messageFile]);
-    const finalMessage = readFileSync(messageFile, "utf8").trim() || message;
-    const tree = await must(info.root, ["git", "write-tree"], "Could not write the commit's files", env);
-    const sha = await must(info.root, ["git", "commit-tree", tree, "-p", "HEAD", "-m", finalMessage], "The commit failed");
-    // The empty old value makes git refuse if the branch appeared in the meantime.
-    await must(info.root, ["git", "update-ref", "-m", "switchyard: commit from the phone", `refs/heads/${name}`, sha, ""], "Could not create the branch");
-    return { sha: sha.slice(0, 7), branch: name, pushed: false, stayedOn: info.branch };
+    if (existsSync(modules) && !existsSync(borrowed)) {
+      try {
+        symlinkSync(modules, borrowed, "junction");
+        linked = true;
+      } catch {
+        // without it a hook that needs those tools says so, and the commit is refused
+      }
+    }
+    copyChanges(info.root, place, info.files);
+    await must(place, ["git", "--literal-pathspecs", "add", "-A", "--", ...info.files], "Could not stage the files");
+    // A plain git commit: the repository's hooks and signing apply, never skipped.
+    const done = await run(place, ["git", ...withHooks, "commit", "--quiet", "-m", message], undefined, COMMIT_MS);
+    if (!done.ok) throw new GitError(`The commit on ${name} was refused: ${done.err || done.out || "git commit failed"}`);
+    const sha = await must(place, ["git", "rev-parse", "--short", "HEAD"], "Could not read the new commit");
+    committed = true;
+    return { sha, branch: name, pushed: false, stayedOn: info.branch };
   } finally {
-    rmSync(index, { force: true });
-    rmSync(messageFile, { force: true });
+    // The link goes first, on its own: removing the checkout must never reach into the computer's node_modules.
+    if (linked) {
+      try {
+        unlinkSync(borrowed);
+      } catch {
+        try { rmdirSync(borrowed); } catch { /* checked below */ }
+      }
+    }
+    if (!linked || !existsSync(borrowed)) {
+      await run(info.root, ["git", "worktree", "remove", "--force", "--", place], undefined, REMOVE_MS);
+      rmSync(place, { recursive: true, force: true });
+    }
+    await run(info.root, ["git", "worktree", "prune"]);
+    // A branch that did not get its commit is taken away again: it was made here, a moment ago.
+    if (!committed) await run(info.root, ["git", "branch", "-D", "--", name]);
   }
 }
 
