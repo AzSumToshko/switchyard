@@ -6,7 +6,7 @@ import { appendFileSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Alerts, LiveWatch, findCollisions } from "../src/alerts";
-import { buildDigest, dayRange } from "../src/digest";
+import { buildDigest, commitsIn, dayRange } from "../src/digest";
 import type { Session } from "../src/insights";
 import { pickServers } from "../src/leftovers";
 import { countClaudeTokens, type LiveAgent } from "../src/live";
@@ -184,6 +184,14 @@ describe("servers left running", () => {
 });
 
 describe("daily digest", () => {
+  test("a repository's log that takes too long is left out instead of holding the digest up", async () => {
+    const repo = join(import.meta.dir, "..");
+    expect((await commitsIn(repo, 0, Date.now() + 86_400_000)).length).toBeGreaterThan(0);
+    const started = Date.now();
+    expect(await commitsIn(repo, 0, Date.now() + 86_400_000, 0)).toEqual([]);
+    expect(Date.now() - started).toBeLessThan(5000);
+  });
+
   test("a day is a local calendar day", () => {
     const { date, from, to } = dayRange("2026-12-16");
     expect(date).toBe("2026-12-16");

@@ -12,7 +12,7 @@ import { CustomHealth, CustomModelError, askModel, describe as describeCustom, f
 import { Hub, RoutingError } from "./hub";
 import { Alerts, LiveWatch, type Editor } from "./alerts";
 import { buildDigest } from "./digest";
-import { InsightsService, searchSessions } from "./insights";
+import { InsightsService, isHelperPrompt, searchSessions } from "./insights";
 import { LeftoverError, LeftoverService } from "./leftovers";
 import { DelegationReader, LiveService, delegationOf, type LiveAgent } from "./live";
 import { PlanError, Plans } from "./plans";
@@ -375,6 +375,8 @@ function serve(): void {
     for (const agent of dismissals.filter(agents)) {
       const taskId = bySession.get(agent.sessionId);
       if (!taskId && agent.source === "switchyard") continue;
+      // Switchyard's own helper jobs (a commit message, a report's summary) are not the user's sessions.
+      if (!taskId && (hub.isHelperSession(agent.sessionId) || isHelperPrompt(agent.prompt))) continue;
       if (!taskId && leftovers.has(agent.sessionId) && agent.state !== "working" && agent.state !== "stalled") continue;
       const named = { ...agent, log: undefined, procStart: undefined, projectName: projectLabel(agent.project, hub.getProjects(), agent.cwd) };
       out.push(taskId ? { ...named, taskId, source: "switchyard" } : named);

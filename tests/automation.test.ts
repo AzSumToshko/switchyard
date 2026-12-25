@@ -4,7 +4,7 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AgentConfig, Config } from "../src/config";
-import { promptText, scanClaude, scanCodex, searchSessions, type Session } from "../src/insights";
+import { HELPER_MARK, isHelperPrompt, promptText, scanClaude, scanCodex, searchSessions, type Session } from "../src/insights";
 import { PlanError, parseDraft } from "../src/plans";
 import { Scheduler, nextRun } from "../src/schedules";
 import { applySuggestion, isClean, routingStats, tasksPerDay } from "../src/stats";
@@ -176,6 +176,21 @@ describe("session history", () => {
     const x = await scanCodex(codex);
     expect(x.session).toMatchObject({ id: "cx-9", provider: "codex", tokens: 250, delegated: true });
     expect(x.session!.prompts.map((p) => p.text)).toEqual(["Build the pricing page"]);
+  });
+
+  test("Switchyard's own helper jobs are marked and never listed as the user's", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "switchyard-logs-"));
+    const log = join(dir, "helper-1.jsonl");
+    writeFileSync(log, [
+      { type: "user", timestamp: "2026-11-27T10:00:05Z", cwd: "C:\\work\\shop", message: { content: `${HELPER_MARK}\n\nWrite a commit message for this diff` } },
+      { type: "assistant", timestamp: "2026-11-27T10:00:09Z", cwd: "C:\\work\\shop", message: { id: "m1", usage: { input_tokens: 10, output_tokens: 40 } } },
+    ].map((l) => JSON.stringify(l)).join("\n"));
+    const scanned = await scanClaude(log);
+    expect(scanned.session).toMatchObject({ helper: true, delegated: true });
+    expect(isHelperPrompt(scanned.session!.prompts[0]!.text)).toBe(true);
+    expect(isHelperPrompt("Write a commit message")).toBe(false);
+    const session: Session = { ...scanned.session!, project: "shop" };
+    expect(searchSessions([session], "", { delegated: true })).toEqual([]);
   });
 
   test("search matches every word, shows the matching prompt, and hides delegated sessions unless asked", () => {

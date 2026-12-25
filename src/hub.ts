@@ -8,6 +8,7 @@ import { agentLaunch, unavailableReason as customUnavailable, type Health } from
 import { GitError, branchName, commit, diffOf, inspect, type CommitRequest, type RepoInfo } from "./gitops";
 import { catalog } from "./models";
 import { loadProjects, profileFor, saveProjects, type ProjectProfile } from "./projects";
+import { HELPER_MARK } from "./insights";
 import { prompt } from "./prompts";
 import type { PolicyService } from "./policygate"; // policy
 import { captureScreen, capture, capturePage, imageDir, inside, keepImage, previewTarget, IMAGE_TYPES } from "./shots";
@@ -118,6 +119,8 @@ export class Hub {
   memoryWrapUp: (task: Task, since: { at: number; files: number; toolCalls: number }) => string = () => "";
   /** Folders in which a helper job (a plan, a commit message) runs now. */
   private helpers: string[] = [];
+  /** Sessions of helper jobs (oneShot) lately: the live view leaves them out, as they are not the user's. */
+  private helperSessions = new Set<string>();
   /** Messages from other agents that came while a task was not working, told at the start of its next turn. Set by the daemon. */
   turnNote: (task: Task) => string = () => "";
   /** The address and the token a worker's MCP server uses: valid only for that task and what it delegates. Set by the daemon. */
@@ -1100,11 +1103,16 @@ export class Hub {
       over();
       throw err;
     });
+    if (worker.sessionId) {
+      this.helperSessions.add(worker.sessionId);
+      if (this.helperSessions.size > 200) this.helperSessions.delete(this.helperSessions.values().next().value!);
+    }
     let stopped: (() => void) | undefined;
     try {
       let timer: ReturnType<typeof setTimeout>;
       await Promise.race([
-        worker.prompt(question),
+        // Marked, so its session's log reads as Switchyard's own after a restart too (src/insights.ts).
+        worker.prompt(`${HELPER_MARK}\n\n${question}`),
         new Promise((_, reject) => (timer = setTimeout(() => reject(new Error("The agent took too long to answer.")), options.timeoutMs ?? ONE_SHOT_TIMEOUT_MS))),
         new Promise((_, reject) => {
           stopped = () => reject(new Error("Stopped."));
@@ -1118,6 +1126,11 @@ export class Hub {
       over();
       worker.close();
     }
+  }
+
+  /** True for the session of one of Switchyard's own helper jobs. */
+  isHelperSession(sessionId: string): boolean {
+    return this.helperSessions.has(sessionId);
   }
 
   /** True while Switchyard starts an agent of its own in this folder: a session that appears there is not the user's. */

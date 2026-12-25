@@ -331,6 +331,22 @@ export function stateOf(input: { installed: Install[]; current?: string; latest?
 }
 
 /**
+ * Since when a tool has been behind: the first time any version newer than the one installed was
+ * seen. A newer release meanwhile does not start the automatic update's wait again (tools that
+ * publish every day would never be updated), and being up to date ends it.
+ */
+export function behindSince(previous: number | undefined, state: ToolState, newestSeenSince: number | undefined, now = Date.now()): number | undefined {
+  if (state === "up-to-date") return undefined;
+  if (state !== "update-available" && state !== "failed" && state !== "waiting") return previous;
+  return previous ?? Math.min(now, newestSeenSince ?? now);
+}
+
+/** Whether an automatic update may install now: the tool has been behind for the whole wait. */
+export function settledLongEnough(since: number | undefined, now = Date.now(), wait = SETTLE_MS): boolean {
+  return since === undefined || now - since >= wait;
+}
+
+/**
  * What the automatic updater does now: tools with an update, in automatic updates, not rolled back
  * from that very version, are applied when nothing uses them and wait otherwise. Nothing is ever
  * installed that was not there before.
@@ -365,6 +381,8 @@ interface ToolMemory {
   skip?: string;
   last?: { at: number; ok: boolean; text: string };
   waiting?: string;
+  /** When a version newer than the installed one was first seen; automatic updates wait on it. */
+  behindSince?: number;
 }
 
 interface Stored {
@@ -551,11 +569,17 @@ export class ToolchainService {
     return status;
   }
 
-  private compose(def: ToolDef, installed: Install[], latest: { version?: string; error?: string }): ToolStatus {
+  private compose(def: ToolDef, installed: Install[], latest: { version?: string; error?: string; since?: number }): ToolStatus {
     const memory = this.memory(def.id);
     const active = installed.find((install) => install.active);
     const current = active?.version;
     const state = stateOf({ installed, current, latest: latest.version, updating: this.updating.has(def.id), waiting: memory.waiting, failed: memory.last ? !memory.last.ok : false });
+    const since = behindSince(memory.behindSince, state, latest.since);
+    if (since !== memory.behindSince) {
+      if (since === undefined) delete memory.behindSince;
+      else memory.behindSince = since;
+      this.saveSoon();
+    }
     const status: ToolStatus = {
       id: def.id, label: def.label, kind: def.kind, agent: def.agent, installed, current, latest: latest.version, latestError: latest.error,
       state, notes: def.notes, checkedAt: Date.now(), auto: this.deps.updates().tools[def.id] !== false, canUpdate: false,
@@ -878,9 +902,10 @@ export class ToolchainService {
     for (const id of apply) {
       // A release nobody has had time to look at is not installed unattended: a bad publish to npm
       // is usually withdrawn within a day or two. Update on the Versions page installs it at once.
+      // The wait counts from the first newer version seen, not from the newest one.
       const pkg = TOOLS.find((tool) => tool.id === id)?.pkg;
       const seen = pkg ? this.stored.latest[pkg] : undefined;
-      if (seen && Date.now() - (seen.since ?? seen.at) < SETTLE_MS) continue;
+      if (seen && !settledLongEnough(this.memory(id).behindSince ?? seen.since ?? seen.at)) continue;
       void this.enqueue(() => this.apply(id));
     }
   }

@@ -14,7 +14,8 @@ const SCAN_TIMEOUT_MS = 10 * 60_000;
 export const INSIGHTS_PATH = join(HOME, "insights.json");
 export const SESSIONS_PATH = join(HOME, "sessions.json");
 const CACHE_PATH = join(HOME, "insights-cache.json");
-const CACHE_VERSION = 3;
+// 4: helper jobs are marked (a log read before that is read again once).
+const CACHE_VERSION = 4;
 /** Usage is charted for a week; sessions stay searchable for a month. */
 const USAGE_DAYS = 7;
 const HISTORY_DAYS = 30;
@@ -47,6 +48,8 @@ export interface Session {
   tokens: number;
   /** Started by Switchyard rather than by the user directly. */
   delegated: boolean;
+  /** One of Switchyard's own helper jobs: never shown as a session of the user's. */
+  helper?: boolean;
 }
 
 interface FileEntry {
@@ -105,6 +108,14 @@ export function promptText(content: unknown): string {
 
 const DELEGATED_MARK = "delegated to you by";
 
+/**
+ * The first line of every question Switchyard's own helper jobs ask (Hub.oneShot: a commit
+ * message, a report's summary, a plan). Their sessions are Switchyard's, not the user's: they are
+ * left out of the live view and of the session history.
+ */
+export const HELPER_MARK = "(A Switchyard helper job; this session is Switchyard's own, not the user's.)";
+export const isHelperPrompt = (text: string | undefined): boolean => Boolean(text?.trimStart().startsWith(HELPER_MARK));
+
 /** One Claude Code session file: assistant messages carry `usage`; a message can span several lines, counted once. */
 export async function scanClaude(path: string): Promise<{ buckets: Buckets; session?: FileEntry["session"] }> {
   const messages = new Map<string, { time: number; cwd: string; fresh: number; cached: number }>();
@@ -113,6 +124,7 @@ export async function scanClaude(path: string): Promise<{ buckets: Buckets; sess
   let first = 0;
   let last = 0;
   let delegated = false;
+  let helper = false;
   for await (const line of lines(path)) {
     const isUser = line.includes('"type":"user"');
     if (!isUser && !(line.includes('"usage"') && line.includes('"assistant"'))) continue;
@@ -127,7 +139,8 @@ export async function scanClaude(path: string): Promise<{ buckets: Buckets; sess
       if (entry.type === "user" && !entry.isMeta && !entry.isSidechain) {
         const text = promptText(entry.message?.content);
         if (text) {
-          delegated ||= prompts.length === 0 && text.includes(DELEGATED_MARK);
+          helper ||= prompts.length === 0 && isHelperPrompt(text);
+          delegated ||= prompts.length === 0 && (text.includes(DELEGATED_MARK) || helper);
           if (prompts.length < MAX_PROMPTS) prompts.push({ t: time, text });
         }
         continue;
@@ -151,7 +164,7 @@ export async function scanClaude(path: string): Promise<{ buckets: Buckets; sess
   }
   // Sub-agent logs count towards usage but are not conversations of their own.
   const isMain = !/[\\/]subagents[\\/]/.test(path) && prompts.length > 0;
-  return { buckets, session: isMain ? { id: basename(path, ".jsonl"), provider: "claude", cwd, startedAt: first, lastAt: last, prompts, tokens, delegated } : undefined };
+  return { buckets, session: isMain ? { id: basename(path, ".jsonl"), provider: "claude", cwd, startedAt: first, lastAt: last, prompts, tokens, delegated, ...(helper ? { helper } : {}) } : undefined };
 }
 
 /** One Codex rollout: `token_count` events carry running totals; the growth between events is what was used. */
@@ -161,6 +174,7 @@ export async function scanCodex(path: string): Promise<{ buckets: Buckets; sessi
   let cwd = "";
   let id = "";
   let delegated = false;
+  let helper = false;
   let first = 0;
   let lastAt = 0;
   let tokens = 0;
@@ -185,7 +199,8 @@ export async function scanCodex(path: string): Promise<{ buckets: Buckets; sessi
       if (entry.type === "response_item" && entry.payload?.role === "user") {
         const text = promptText(entry.payload.content);
         if (text && prompts.length < MAX_PROMPTS) {
-          delegated ||= prompts.length === 0 && text.includes(DELEGATED_MARK);
+          helper ||= prompts.length === 0 && isHelperPrompt(text);
+          delegated ||= prompts.length === 0 && (text.includes(DELEGATED_MARK) || helper);
           prompts.push({ t: time, text });
         }
         continue;
@@ -202,7 +217,7 @@ export async function scanCodex(path: string): Promise<{ buckets: Buckets; sessi
       // ignore
     }
   }
-  return { buckets, session: id && prompts.length ? { id, provider: "codex", cwd, startedAt: first, lastAt, prompts, tokens, delegated } : undefined };
+  return { buckets, session: id && prompts.length ? { id, provider: "codex", cwd, startedAt: first, lastAt, prompts, tokens, delegated, ...(helper ? { helper } : {}) } : undefined };
 }
 
 function recentFiles(root: string, match: (name: string) => boolean, since: number, out: string[] = []): string[] {
@@ -281,7 +296,7 @@ export async function scan(): Promise<Insights> {
   const memo = new Map<string, string>();
   const sessions: Session[] = [];
   for (const entry of Object.values(next)) {
-    if (entry.session) {
+    if (entry.session && !entry.session.helper) {
       const cwd = projectOf(entry.session.cwd, memo);
       sessions.push({ ...entry.session, cwd, project: nameOf(cwd) });
     }
@@ -334,7 +349,7 @@ export function searchSessions(sessions: Session[], query: string, options: { pr
   const words = query.toLowerCase().split(/\s+/).filter(Boolean);
   const out: SessionSummary[] = [];
   for (const session of sessions) {
-    if (!options.delegated && session.delegated) continue;
+    if (session.helper || (!options.delegated && session.delegated)) continue;
     if (options.project && session.project !== options.project) continue;
     let match: string | undefined;
     if (words.length) {
