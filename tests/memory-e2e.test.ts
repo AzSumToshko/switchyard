@@ -51,7 +51,7 @@ const repo = (name: string) => {
 };
 
 beforeAll(async () => {
-  const env = { ...process.env, SWITCHYARD_HOME: home, SWITCHYARD_NO_TOOLCHAIN: "1", FAKE_AGENT_STATE: home };
+  const env = { ...process.env, SWITCHYARD_HOME: home, SWITCHYARD_NO_TOOLCHAIN: "1", FAKE_AGENT_STATE: home, FAKE_AGENT_MODES: "1" };
   daemon = Bun.spawn([process.execPath, join(ROOT, "src", "cli.ts"), "daemon"], { env, stdout: "ignore", stderr: "ignore" });
   info = await until("the daemon to start", async () => {
     if (!existsSync(join(home, "daemon.json"))) return undefined;
@@ -78,9 +78,16 @@ describe("a task and the memory", () => {
     expect(second.output).toContain("The bank rounds this way.");
     expect(second.output).toContain("**Rounding** by alpha");
     expect((await run(other, "Look at how cart totals round\nFAKE echo-prompt")).output).not.toContain("half-even");
-    const page = await call("GET", "/memory");
-    expect(page.notes.find((note: any) => note.id === "cart-totals-round-half-even")).toMatchObject({ by: "alpha", source: `task:${first.id}`, type: "decision" });
-    expect(await call("GET", `/memory?version=${page.version}`)).toEqual({ version: page.version, on: true });
+    let page = await call("GET", "/memory");
+    expect(page.notes.find((note: any) => note.id === "cart-totals-round-half-even")).toMatchObject({ by: "alpha", source: `task:${first.id}`, type: "decision", signed: true });
+    // Which notes are alike is worked out in the background, and the page is told once more when it is; after that, only that nothing changed.
+    const settled = await until("the page to be up to date", async () => {
+      const again = await call("GET", `/memory?version=${page.version}`);
+      if (!again.notes) return again;
+      page = again;
+      return undefined;
+    });
+    expect(settled).toEqual({ version: page.version, on: true });
   });
 
   test("one that changed files and saved nothing is asked once; its report stays its report", async () => {
@@ -96,6 +103,20 @@ describe("a task and the memory", () => {
     expect(looked.log.some((entry) => entry.text.includes("Asked what the memory"))).toBe(false);
   });
 
+  test("the last step only saves notes: the agent asks for edits meanwhile, and one it makes by itself ends the step", async () => {
+    const shop = repo("strict");
+    writeFileSync(join(home, "wrapup-edit"), "1");
+    const task = await run(shop, "FAKE write c.txt z\nFAKE say Done.");
+    rmSync(join(home, "wrapup-edit"));
+    expect(task.status).toBe("done");
+    expect(task.output).toBe("Done.");
+    // Its own mode let it edit without asking; for this step it asks, and afterwards it is as it was.
+    expect(readFileSync(join(home, "wrapup-mode"), "utf8")).toBe("default");
+    expect(readFileSync(join(home, "modes"), "utf8").trim().split("\n").slice(-2)).toEqual(["default", "acceptEdits"]);
+    expect(existsSync(join(home, "wrapup-cancelled"))).toBe(true);
+    expect(task.log.some((entry) => entry.text.includes("The memory step tried something else"))).toBe(true);
+  });
+
   test("the user's changes to a note, the trash, and its earlier versions", async () => {
     const made = await call("POST", "/memory/save", { title: "Mine", body: "One.", type: "preference", pinned: true });
     expect(made).toMatchObject({ by: "you", pinned: true, project: "" });
@@ -106,6 +127,12 @@ describe("a task and the memory", () => {
     expect((await call("GET", "/memory/trash")).map((one: any) => one.id)).toContain(made.id);
     expect((await call("POST", "/memory/restore", { id: made.id })).body).toBe("One.");
     expect(call("POST", "/memory/save", { id: "nope", body: "x" })).rejects.toThrow(/no note/);
+    // Saved from a page that opened an older version: refused with 409 and the note as it is now.
+    const now = await call("GET", `/memory/note?id=${made.id}`);
+    await call("POST", "/memory/save", { id: made.id, body: "Three.", base: now.updated });
+    const late = await fetch(`http://127.0.0.1:${info.port}/memory/save`, { method: "POST", headers: { "x-switchyard-token": info.token, "content-type": "application/json" }, body: JSON.stringify({ id: made.id, body: "Mine.", base: now.updated }) });
+    expect(late.status).toBe(409);
+    expect(await late.json()).toMatchObject({ error: expect.stringContaining("was changed meanwhile"), conflict: { id: made.id, body: "Three." } });
   });
 });
 

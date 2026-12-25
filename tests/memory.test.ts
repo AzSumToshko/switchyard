@@ -2,7 +2,7 @@
 // Code, and what agents may see and change of them.
 import { TEST_HOME } from "./home";
 import { describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, utimesSync, writeFileSync, realpathSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, utimesSync, writeFileSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { readMemory, type MemoryConfig } from "../src/config";
@@ -58,6 +58,24 @@ describe("notes on disk", () => {
     expect(store.get("by-hand")!.body).toContain("No header at all");
     store.update(made.id, { tags: ["net"] }, "you");
     expect(readFileSync(path, "utf8")).toContain("cssclass: wide");
+  });
+
+  test("changes made in another editor are heard and read file by file, also one saved through a temporary file", async () => {
+    const dir = vault();
+    const store = new MemoryStore(dir);
+    const made = store.create(note("Port", "It is 3000."), "claude");
+    const path = store.pathOf(made.id)!;
+    writeFileSync(join(dir, "global", "new-one.md"), "# New one\n\nWritten elsewhere.");
+    writeFileSync(`${path}.swap`, readFileSync(path, "utf8").replaceAll("3000", "5000"));
+    renameSync(`${path}.swap`, path);
+    const end = Date.now() + 5000;
+    while ((!store.get("new-one") || store.get(made.id)!.body !== "It is 5000.") && Date.now() < end) await Bun.sleep(50);
+    expect(store.get("new-one")!.body).toContain("Written elsewhere.");
+    expect(store.get(made.id)!.body).toBe("It is 5000.");
+    rmSync(join(dir, "global", "new-one.md"));
+    while (store.get("new-one") && Date.now() < end + 5000) await Bun.sleep(50);
+    expect(store.get("new-one")).toBeUndefined();
+    store.close();
   });
 
   test("secrets are not written", () => {

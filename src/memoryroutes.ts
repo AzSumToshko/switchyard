@@ -53,12 +53,18 @@ export function memoryRoutes(path: string, post: boolean, query: URLSearchParams
   if (path === "/memory/brief" && !post) return agent.overview(projectRoot(query.get("cwd") ?? ""), query.get("prompt") ?? "");
   if (path === "/memory/trash" && !post) return store.trash();
   if (path === "/memory/import" && !post) return importable(store, label);
-  if (path === "/memory/import" && post) return { imported: importNotes(store, list(body.projects)) };
+  if (path === "/memory/import" && post) {
+    // For a folder name that fits several folders, the one the user picked from those offered.
+    const chosen = body.folders && typeof body.folders === "object" ? Object.fromEntries(Object.entries(body.folders).filter(([, folder]) => typeof folder === "string")) as Record<string, string> : {};
+    return { imported: importNotes(store, list(body.projects), undefined, chosen) };
+  }
   if (path === "/memory/save" && post) {
     const input = fields(body);
     if (input.project) input.project = projectRoot(input.project);
     const id = text(body.id);
-    return whole((id ? store.update(id, input, "you") : store.create(input, "you")).id);
+    // The page says which version it edited: a note an agent changed meanwhile is not written over (MemoryConflict, 409).
+    const base = typeof body.base === "number" ? body.base : undefined;
+    return whole((id ? store.update(id, input, "you", undefined, base) : store.create(input, "you")).id);
   }
   if (path === "/memory/delete" && post) return { removed: store.remove(String(body.id ?? ""), "you").id };
   if (path === "/memory/restore" && post) return whole(store.restore(String(body.id ?? "")).id);

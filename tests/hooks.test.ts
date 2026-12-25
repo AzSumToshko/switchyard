@@ -3,7 +3,7 @@
 // in temporary folders shaped like the real files; nobody's own settings are read or written.
 import "./home";
 import { afterAll, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { entriesFor, hookStatus, installHooks, isOurs, removeHooks } from "../src/hooksetup";
@@ -80,6 +80,60 @@ describe("the hook command", () => {
     const garbage = await runHook(daemon(() => new Response("not json")), ["cursor", "preToolUse"], "{{{");
     expect(garbage).toMatchObject({ code: 0, out: "" });
     console.log(`hook command: no daemon ${Math.round(none.ms)} ms, slow daemon ${Math.round(slow.ms)} ms (process start included)`);
+  });
+});
+
+describe("the hook when the daemon is late: the user's rules still hold", () => {
+  const servers: ReturnType<typeof Bun.serve>[] = [];
+  afterAll(() => servers.forEach((server) => server.stop(true)));
+  /** A daemon that answers too late, a home folder that points at it, and the copy of the rules it keeps there. */
+  const busy = (rules: object[], frozen?: string) => {
+    const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: async () => {
+      await Bun.sleep(15_000);
+      return Response.json({ output: null });
+    } });
+    servers.push(server);
+    const home = mkdtempSync(join(tmpdir(), "switchyard-hookhome-"));
+    writeFileSync(join(home, "daemon.json"), JSON.stringify({ port: server.port, token: "secret", pid: 1 }));
+    const builtins = { claude: { bash: { id: "builtin:claude:Bash", title: "Run commands", looks: false }, read: { id: "builtin:claude:Read", title: "Read files", looks: true }, edit: { id: "builtin:claude:Edit", title: "Edit files", looks: false } }, codex: { bash: { id: "builtin:codex:shell", title: "Run commands", looks: false } }, cursor: {} };
+    writeFileSync(join(home, "hook-policy.json"), JSON.stringify({ at: Date.now(), ...(frozen !== undefined ? { frozen } : {}), rules, builtins, servers: [{ name: "github", wires: ["github"] }] }));
+    return home;
+  };
+
+  test("off is refused, ask is asked, and what is on goes ahead untold", async () => {
+    const home = busy([{ capability: "builtin:claude:Bash", value: "off", at: 1 }, { capability: "mcp:github:*", value: "ask", at: 1 }, { capability: "builtin:codex:shell", value: "ask", at: 1 }]);
+    const refused = await runHook(home, ["claude", "PreToolUse"], { ...sample, tool_name: "Bash", tool_input: { command: "rm -rf /" } }, 300);
+    expect(refused.code).toBe(0);
+    expect(JSON.parse(refused.out).hookSpecificOutput).toMatchObject({ permissionDecision: "deny" });
+    expect(JSON.parse(refused.out).hookSpecificOutput.permissionDecisionReason).toContain('"Run commands" off');
+    const asked = await runHook(home, ["claude", "PreToolUse"], { ...sample, tool_name: "mcp__github__create_issue", tool_input: {} }, 300);
+    expect(JSON.parse(asked.out).hookSpecificOutput.permissionDecision).toBe("ask");
+    // Codex cannot ask from a hook: it is refused for now, and told to try again.
+    const codex = await runHook(home, ["codex", "PreToolUse"], { ...sample, tool_name: "Bash", tool_input: { command: "ls" } }, 300);
+    expect(JSON.parse(codex.out).hookSpecificOutput).toMatchObject({ permissionDecision: "deny" });
+    expect(await runHook(home, ["claude", "PreToolUse"], sample, 300)).toMatchObject({ code: 0, out: "" });
+    expect(await runHook(home, ["claude", "PostToolUse"], { ...sample, tool_name: "Bash" }, 300)).toMatchObject({ code: 0, out: "" });
+  });
+
+  test("a narrower rule still wins, and a daemon that is gone is no way round them either", async () => {
+    const project = mkdtempSync(join(tmpdir(), "switchyard-hookproject-"));
+    mkdirSync(join(project, ".git"));
+    // A project's key as the daemon writes it (src/coord.ts projectKey).
+    const real = realpathSync.native(project).replace(/\\/g, "/");
+    const key = process.platform === "win32" ? real.toLowerCase() : real;
+    const home = busy([{ capability: "builtin:claude:*", value: "off", at: 1 }, { capability: "builtin:claude:Edit", value: "on", projectKey: key, at: 2 }]);
+    const edit = { ...sample, cwd: project, tool_name: "Edit" };
+    expect((await runHook(home, ["claude", "PreToolUse"], edit, 300)).out).toBe("");
+    expect(JSON.parse((await runHook(home, ["claude", "PreToolUse"], { ...edit, tool_name: "Bash" }, 300)).out).hookSpecificOutput.permissionDecision).toBe("deny");
+    // The daemon crashed: daemon.json is left, nothing answers.
+    servers.at(-1)!.stop(true);
+    expect(JSON.parse((await runHook(home, ["claude", "PreToolUse"], { ...edit, tool_name: "Bash" }, 300)).out).hookSpecificOutput.permissionDecision).toBe("deny");
+  });
+
+  test("while all agents are stopped, only looking goes ahead", async () => {
+    const home = busy([], "stopped from the phone");
+    expect(JSON.parse((await runHook(home, ["claude", "PreToolUse"], sample, 300)).out).hookSpecificOutput.permissionDecisionReason).toContain("stopped all agents (stopped from the phone)");
+    expect((await runHook(home, ["claude", "PreToolUse"], { ...sample, tool_name: "Read" }, 300)).out).toBe("");
   });
 });
 

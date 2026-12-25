@@ -5,9 +5,15 @@
 // be quick and must never be in the way: it imports almost nothing, never starts the daemon, gives
 // the daemon a fraction of a second, and when anything goes wrong (no daemon, a slow one, bad
 // input) it prints nothing and exits 0, which every tool takes as "go ahead".
+//
+// Except for what the user forbade. When the daemon is running but does not answer in time (busy,
+// or just restarting), a tool the user turned off in the tool permissions is still refused, and one
+// they want to be asked about is still asked about: the hook applies the copy of those rules the
+// daemon keeps beside daemon.json (src/hookpolicy.ts). Being slow never lets such a tool through.
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { fallbackVerdict, readSnapshot } from "./hookpolicy";
 
 /** The whole hook, start to finish, stays inside this many milliseconds (the process's own start comes on top). */
 const BUDGET_MS = 220;
@@ -29,6 +35,8 @@ async function readInput(): Promise<string> {
 export async function runHook(tool: string, event?: string): Promise<void> {
   const started = performance.now();
   const budget = Number(process.env.SWITCHYARD_HOOK_MS) || BUDGET_MS;
+  /** What is said when the daemon, which is meant to be running, does not answer: only the rules the user set. */
+  let unanswered: (() => Promise<void>) | undefined;
   try {
     const text = await readInput();
     const input = text.trim() ? JSON.parse(text) : {};
@@ -37,18 +45,29 @@ export async function runHook(tool: string, event?: string): Promise<void> {
     const home = process.env.SWITCHYARD_HOME ?? join(homedir(), ".switchyard");
     const info = JSON.parse(readFileSync(join(home, "daemon.json"), "utf8")) as { port?: number; token?: string };
     if (!info.port || !info.token) return;
+    unanswered = async () => {
+      const snapshot = readSnapshot(home);
+      const verdict = snapshot ? fallbackVerdict(tool, name, input, snapshot) : undefined;
+      if (verdict) await Bun.write(Bun.stdout, JSON.stringify(verdict));
+    };
     const left = budget - (performance.now() - started);
-    if (left < 15) return;
+    if (left < 15) return await unanswered();
     const res = await fetch(`http://127.0.0.1:${info.port}/coord/hook`, {
       method: "POST",
       headers: { "x-switchyard-token": info.token, "content-type": "application/json" },
       body: JSON.stringify({ tool, event: name, input }),
       signal: AbortSignal.timeout(left),
     });
-    if (!res.ok) return;
+    if (!res.ok) return await unanswered();
     const answer = (await res.json()) as { output?: unknown };
     if (answer?.output) await Bun.write(Bun.stdout, JSON.stringify(answer.output));
   } catch {
-    // Fails open: no daemon, a slow one, or input it did not understand. The edit goes ahead untold.
+    // No daemon, a slow one, or input it did not understand: the edit goes ahead untold, unless the
+    // user's own rules say otherwise.
+    try {
+      await unanswered?.();
+    } catch {
+      // nothing more to say
+    }
   }
 }

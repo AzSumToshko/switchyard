@@ -19,6 +19,8 @@ interface Found {
   summary: string;
   body: string;
   at: number;
+  /** Its folder is one the user picked among several the name fits. */
+  picked: boolean;
 }
 
 export interface ImportGroup {
@@ -29,25 +31,56 @@ export interface ImportGroup {
   known: number;
 }
 
-/** How Claude Code names a project's folder: every character that is not a letter or digit becomes a dash. */
-const encoded = (text: string) => text.replace(/[^a-zA-Z0-9]/g, "-").toLowerCase();
+/**
+ * How Claude Code names a project's folder: every character that is not a letter or digit becomes a
+ * dash. A name longer than this is cut there and given a hash of the whole, which cannot be undone,
+ * so only its beginning is compared.
+ */
+const LONGEST = 200;
+const sanitized = (folder: string) => folder.replace(/[^a-zA-Z0-9]/g, "-");
+/** Windows and macOS do not tell a folder's name from its name in other capitals. */
+const caseless = process.platform === "win32" || process.platform === "darwin";
+const fold = (text: string) => (caseless ? text.toLowerCase() : text);
+/** Whether a folder is the one Claude Code means by `name`. */
+function named(folder: string, name: string): boolean {
+  const own = sanitized(folder);
+  if (name.length > LONGEST && own.length > LONGEST) return fold(own.slice(0, LONGEST)) === fold(name.slice(0, LONGEST));
+  return own === name || fold(own) === fold(name);
+}
 
-/** The real folder behind such a name: from a session log if there is one, else by looking for it on disk. */
-export function folderBehind(name: string, dir: string): string | undefined {
+/** The most folders a name is matched with on disk before it counts as too unclear to offer. */
+const MOST_CHOICES = 8;
+
+/**
+ * The real folders behind such a name. A session log names the folder its session ran in, which is
+ * exact. Without one, every folder on disk the name fits is looked for: "my-app" may be "my-app",
+ * "my app" or "my\app", and more than one of them may be there; then the user chooses.
+ */
+export function foldersBehind(name: string, dir: string): string[] {
   try {
-    for (const file of readdirSync(dir).filter((one) => one.endsWith(".jsonl")).slice(0, 5)) {
+    for (const file of readdirSync(dir).filter((one) => one.endsWith(".jsonl")).slice(0, 20)) {
       // The folder is named near the start of every log; a log may be very large.
       const head = readHead(join(dir, file));
-      const cwd = head.match(/"cwd":("(?:[^"\\]|\\.)*")/)?.[1];
-      const folder = cwd ? (JSON.parse(cwd) as string) : "";
-      if (folder && encoded(folder) === name.toLowerCase()) return folder;
+      for (const [, cwd] of head.matchAll(/"cwd":("(?:[^"\\]|\\.)*")/g)) {
+        const folder = JSON.parse(cwd!) as string;
+        if (folder && named(folder, name)) return [folder];
+      }
     }
   } catch {
     // look on disk instead
   }
+  if (name.length > LONGEST) return [];
   const drive = name.match(/^([a-zA-Z])--/);
   const root = drive ? `${drive[1]!.toUpperCase()}:\\` : parse(homedir()).root;
-  return descend(root, (drive ? name.slice(3) : name.replace(/^-/, "")).toLowerCase(), 0);
+  const found: string[] = [];
+  descend(root, fold(drive ? name.slice(3) : name.replace(/^-/, "")), 0, found);
+  return found;
+}
+
+/** The folder behind a name when there is exactly one. */
+export function folderBehind(name: string, dir: string): string | undefined {
+  const found = foldersBehind(name, dir);
+  return found.length === 1 ? found[0] : undefined;
 }
 
 function readHead(path: string, bytes = 65_536): string {
@@ -60,22 +93,24 @@ function readHead(path: string, bytes = 65_536): string {
   }
 }
 
-/** Follows the encoded name down the folders on disk: several folders can look alike in it, so each that fits is tried. */
-function descend(dir: string, rest: string, depth: number): string | undefined {
-  if (!rest) return dir;
-  if (depth > 12) return undefined;
+/** Follows the encoded name down the folders on disk, every way it fits. */
+function descend(dir: string, rest: string, depth: number, found: string[]): void {
+  if (found.length > MOST_CHOICES) return;
+  if (!rest) {
+    found.push(dir);
+    return;
+  }
+  if (depth > 12) return;
   let names: string[];
   try {
     names = readdirSync(dir, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => entry.name);
   } catch {
-    return undefined;
+    return;
   }
-  const fits = names.map((name) => ({ name, code: encoded(name) })).filter(({ code }) => rest === code || rest.startsWith(`${code}-`)).sort((a, b) => b.code.length - a.code.length);
-  for (const { name, code } of fits) {
-    const found = descend(join(dir, name), rest.slice(code.length + 1), depth + 1);
-    if (found) return found;
+  for (const name of names) {
+    const code = fold(sanitized(name));
+    if (rest === code || rest.startsWith(`${code}-`)) descend(join(dir, name), rest.slice(code.length + 1), depth + 1, found);
   }
-  return undefined;
 }
 
 /** Claude's four kinds as ours. What it calls "project" is a decision when it says so, else knowledge. */
@@ -85,22 +120,40 @@ function typeOf(kind: string, text: string): NoteType {
   return /\bdecisions?\b|\bdecided\b|\bchose\b|\bagreed\b/i.test(text) ? "decision" : "knowledge";
 }
 
-function find(base: string): { notes: Found[]; gone: { folder: string; notes: number }[] } {
+interface Unsure {
+  /** The folder's name as Claude Code wrote it. */
+  folder: string;
+  notes: number;
+  /** The folders on this computer it may stand for. */
+  choices: string[];
+}
+
+/** The notes, by the folders they are for. Where a name fits several folders, those are left out unless `chosen` says which. */
+function find(base: string, chosen: Record<string, string> = {}): { notes: Found[]; gone: { folder: string; notes: number }[]; unsure: Unsure[] } {
   const out: Found[] = [];
   const gone: { folder: string; notes: number }[] = [];
-  if (!existsSync(base)) return { notes: out, gone };
+  const unsure: Unsure[] = [];
+  if (!existsSync(base)) return { notes: out, gone, unsure };
   for (const name of readdirSync(base)) {
     const dir = join(base, name, "memory");
     if (!existsSync(dir)) continue;
     const files = readdirSync(dir).filter((file) => file.endsWith(".md") && file !== "MEMORY.md");
     if (!files.length) continue;
-    const folder = folderBehind(name, join(base, name));
-    // Without its folder a note has no project to belong to; what was in a temporary folder is not worth keeping.
-    if (!folder) {
+    const choices = foldersBehind(name, join(base, name));
+    // Without its folder a note has no project to belong to; with several it is not guessed which.
+    const picked = choices.find((one) => one === chosen[name]);
+    if (!choices.length) {
       gone.push({ folder: name, notes: files.length });
       continue;
     }
-    if (base === CLAUDE_PROJECTS && encoded(folder).startsWith(encoded(tmpdir()))) continue;
+    if (choices.length > 1 && !picked) {
+      if (choices.length <= MOST_CHOICES) unsure.push({ folder: name, notes: files.length, choices });
+      else gone.push({ folder: name, notes: files.length });
+      continue;
+    }
+    const folder = picked ?? choices[0]!;
+    // What was in a temporary folder is not worth keeping.
+    if (base === CLAUDE_PROJECTS && fold(sanitized(folder)).startsWith(fold(sanitized(tmpdir())))) continue;
     const project = projectRoot(folder);
     for (const file of files) {
       const path = join(dir, file);
@@ -119,14 +172,14 @@ function find(base: string): { notes: Found[]; gone: { folder: string; notes: nu
         const plain = own.replace(/[-_]+/g, " ").trim();
         out.push({
           path, project, name: own, title: heading || plain.charAt(0).toUpperCase() + plain.slice(1),
-          type: typeOf(field("metadata.type") || field("type"), `${own} ${summary}`), summary, body: body.trim(), at: stat.mtimeMs,
+          type: typeOf(field("metadata.type") || field("type"), `${own} ${summary}`), summary, body: body.trim(), at: stat.mtimeMs, picked: Boolean(picked),
         });
       } catch {
         // a file that cannot be read is left out
       }
     }
   }
-  return { notes: out, gone };
+  return { notes: out, gone, unsure };
 }
 
 const cameFrom = (store: MemoryStore) => new Set([...store.all().map((note) => note.source)].map((source) => source.toLowerCase()));
@@ -135,6 +188,8 @@ export interface Importable {
   groups: ImportGroup[];
   /** Folders with notes that are no longer on this computer under that name, as Claude Code spells them. */
   gone: { folder: string; notes: number }[];
+  /** Folders whose name fits more than one folder here: brought in only once the user says which. */
+  unsure: Unsure[];
 }
 
 /** What could be brought in, by project. */
@@ -149,16 +204,19 @@ export function importable(store: MemoryStore, label: (root: string) => string, 
     else group.fresh.push({ title: one.title, type: one.type, summary: one.summary });
     groups.set(key, group);
   }
-  return { groups: [...groups.values()].sort((a, b) => b.fresh.length - a.fresh.length || a.label.localeCompare(b.label)), gone: found.gone };
+  return { groups: [...groups.values()].sort((a, b) => b.fresh.length - a.fresh.length || a.label.localeCompare(b.label)), gone: found.gone, unsure: found.unsure };
 }
 
-/** Brings them in, for the given projects or all. Returns how many. */
-export function importNotes(store: MemoryStore, projects?: string[], base = CLAUDE_PROJECTS): number {
+/**
+ * Brings them in, for the given projects or all. `chosen` says, for a folder name that fits several
+ * folders, which one it is. Returns how many.
+ */
+export function importNotes(store: MemoryStore, projects?: string[], base = CLAUDE_PROJECTS, chosen: Record<string, string> = {}): number {
   const known = cameFrom(store);
-  const wanted = find(base).notes.filter((one) => !known.has(one.path.toLowerCase()) && (!projects || projects.some((project) => samePath(project, one.project))));
+  const wanted = find(base, chosen).notes.filter((one) => !known.has(one.path.toLowerCase()) && (!projects || one.picked || projects.some((project) => samePath(project, one.project))));
   // Notes link to each other by name. A name that is taken here gets a number, and the links to it follow.
   const ids = new Map<string, string>();
-  const taken = new Set(store.all().map((note) => note.id));
+  const taken = new Set(store.all().map((note) => note.id.split("/").pop()!.toLowerCase()));
   for (const one of wanted) {
     const wish = slug(one.name) || "note";
     let id = wish;
@@ -166,13 +224,16 @@ export function importNotes(store: MemoryStore, projects?: string[], base = CLAU
     taken.add(id);
     ids.set(`${one.project.toLowerCase()}|${one.name.toLowerCase()}`, id);
   }
-  for (const one of wanted) {
-    const idOf = (name: string) => ids.get(`${one.project.toLowerCase()}|${name.trim().toLowerCase()}`);
-    const body = one.body.replace(/\[\[([^\[\]\n|#]+)\]\]/g, (all, name: string) => {
-      const id = idOf(name);
-      return id && id !== name.trim() ? `[[${id}|${name.trim()}]]` : all;
-    });
-    store.create({ title: one.title, type: one.type, project: one.project, summary: one.summary, body: body.slice(0, 19_000), tags: ["imported"] }, "claude", one.path, { created: one.at, updated: one.at, id: idOf(one.name) });
-  }
+  // All at once: what is kept beside the notes is written once, not once a note.
+  store.batch(() => {
+    for (const one of wanted) {
+      const idOf = (name: string) => ids.get(`${one.project.toLowerCase()}|${name.trim().toLowerCase()}`);
+      const body = one.body.replace(/\[\[([^\[\]\n|#]+)\]\]/g, (all, name: string) => {
+        const id = idOf(name);
+        return id && id !== name.trim() ? `[[${id}|${name.trim()}]]` : all;
+      });
+      store.create({ title: one.title, type: one.type, project: one.project, summary: one.summary, body: body.slice(0, 19_000), tags: ["imported"] }, "claude", one.path, { created: one.at, updated: one.at, id: idOf(one.name) });
+    }
+  });
   return wanted.length;
 }

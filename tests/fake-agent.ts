@@ -37,6 +37,12 @@
 //
 // Started with --hang-new, it never answers session/new (an adapter stuck while starting); its own
 // pid goes to <state>/hang-new.pid.
+//
+// With FAKE_AGENT_MODES set, a session has a "mode" option as Claude's adapter does, starting at
+// acceptEdits (edits without asking); each mode it is set to is added to <state>/modes. In the step
+// in which it saves what it learned, the mode it is in goes to <state>/wrapup-mode, and when
+// <state>/wrapup-edit exists it also edits a file there without asking, as an agent in acceptEdits
+// may; if that turn is cancelled, <state>/wrapup-cancelled is written.
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -45,7 +51,8 @@ const STATE = () => process.env.FAKE_AGENT_STATE ?? process.cwd();
 /** A process that does nothing for a minute, then ends by itself: long enough for any test, never left behind for good. */
 const IDLE = "setTimeout(() => {}, 60000)";
 
-const sessions = new Map<string, { cwd: string; cancelled: boolean; env?: Record<string, string>; meta?: unknown; mcp?: unknown }>();
+const sessions = new Map<string, { cwd: string; cancelled: boolean; env?: Record<string, string>; meta?: unknown; mcp?: unknown; mode?: string }>();
+const modeOption = (mode: string) => ({ id: "mode", name: "Mode", category: "mode", type: "select", currentValue: mode, options: [{ value: "default", name: "Ask" }, { value: "acceptEdits", name: "Accept edits" }] });
 let nextId = 1;
 const pending = new Map<number, (result: any) => void>();
 
@@ -93,6 +100,17 @@ async function prompt(sessionId: string, text: string): Promise<string> {
 
   // The step after the work, in which a task saves what it learned: it writes one note when <state>/remember exists.
   if (text.includes("One last step: the long-term memory")) {
+    if (process.env.FAKE_AGENT_MODES) writeFileSync(join(STATE(), "wrapup-mode"), session.mode ?? "");
+    if (existsSync(join(STATE(), "wrapup-edit"))) {
+      writeFileSync(join(cwd, "wrapup.txt"), "not asked for\n");
+      update(sessionId, { sessionUpdate: "tool_call", toolCallId: `w${nextId++}`, title: "Write wrapup.txt", kind: "edit", status: "completed" });
+      const until = Date.now() + 5000;
+      while (Date.now() < until && !session.cancelled) await Bun.sleep(20);
+      if (session.cancelled) {
+        writeFileSync(join(STATE(), "wrapup-cancelled"), "yes");
+        return "cancelled";
+      }
+    }
     if (existsSync(join(STATE(), "remember"))) {
       const answer = await callTool(session.env ?? {}, "memory_save", readFileSync(join(STATE(), "remember"), "utf8"));
       update(sessionId, { sessionUpdate: "tool_call", toolCallId: `m${nextId++}`, title: "memory_save", kind: "other", status: "completed" });
@@ -263,14 +281,24 @@ async function handle(message: any): Promise<void> {
       sessions.set(sessionId, { cwd: params.cwd, cancelled: false, env, meta: params._meta, mcp: params.mcpServers });
       // FAKE_AGENT_MODELS="id=Name,id2=Name 2" makes the session offer those models (for the model probe).
       const models = (process.env.FAKE_AGENT_MODELS ?? "").split(",").filter(Boolean).map((pair) => pair.split("="));
-      if (!models.length) return void reply({ sessionId });
+      const modes = process.env.FAKE_AGENT_MODES ? [modeOption((sessions.get(sessionId)!.mode = "acceptEdits"))] : [];
+      if (!models.length) return void reply(modes.length ? { sessionId, configOptions: modes } : { sessionId });
       return void reply({
         sessionId,
         configOptions: [
           { id: "model", name: "Model", category: "model", type: "select", currentValue: models[0]![0], options: models.map(([value, name]) => ({ value, name: name ?? value })) },
           { id: "effort", name: "Effort", category: "thought_level", type: "select", currentValue: "high", options: [{ value: "medium", name: "Medium" }, { value: "high", name: "High" }] },
+          ...modes,
         ],
       });
+    }
+    case "session/set_config_option": {
+      const session = sessions.get(params.sessionId);
+      if (!session || params.configId !== "mode" || !process.env.FAKE_AGENT_MODES) return void send({ id, error: { code: -32602, message: "fake agent: no such option" } });
+      session.mode = String(params.value);
+      const before = existsSync(join(STATE(), "modes")) ? readFileSync(join(STATE(), "modes"), "utf8") : "";
+      writeFileSync(join(STATE(), "modes"), `${before}${session.mode}\n`);
+      return void reply({ configOptions: [modeOption(session.mode)] });
     }
     case "session/resume":
       sessions.set(params.sessionId, { cwd: params.cwd, cancelled: false, env: Object.fromEntries(((params.mcpServers?.[0]?.env ?? []) as { name: string; value: string }[]).map((pair) => [pair.name, pair.value])), meta: params._meta, mcp: params.mcpServers });

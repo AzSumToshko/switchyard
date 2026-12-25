@@ -15,7 +15,9 @@ import { join } from "node:path";
 import { ActionLog, safeArgs, safeOutcome, type Action } from "./actionlog";
 import { HOME, harnessOf, type Launch } from "./config";
 import type { Hub } from "./hub";
-import { McpHub, type WorkerPlace } from "./mcphub";
+import { projectKey } from "./coord";
+import { HOOK_POLICY_FILE, type HookSnapshot } from "./hookpolicy";
+import { McpHub, wireName, type WorkerPlace } from "./mcphub";
 import { BUILTINS, COORDINATION, HARNESSES, PolicyError, PolicyRules, builtin, builtinId, catalog, programName, type CapabilityGroup, type Harness, type PolicyValue } from "./policy";
 import { projectRoot } from "./roots";
 import { readJson, writeJson } from "./store";
@@ -116,6 +118,42 @@ export class PolicyService {
       toolbox.freeze(this.frozen.reason);
       if (toolbox.frozen) toolbox.frozen.since = kept.since;
       deps.hub.hold(true);
+    }
+    this.saveHookPolicy();
+  }
+
+  /**
+   * The copy of the rules the hook applies by itself when the daemon is too busy to answer in time
+   * (src/hookpolicy.ts): written whenever they, the MCP servers' choices or the stop change.
+   */
+  saveHookPolicy(): void {
+    try {
+      this.mcp.load();
+    } catch {
+      // the servers known so far
+    }
+    const snapshot: HookSnapshot = {
+      at: Date.now(),
+      ...(this.frozen ? { frozen: this.frozen.reason } : {}),
+      rules: this.rules.list().map((rule) => ({
+        capability: rule.capability, value: rule.value, at: rule.at,
+        ...(rule.scope.agent ? { agent: rule.scope.agent } : {}), ...(rule.scope.project ? { projectKey: projectKey(rule.scope.project) } : {}),
+      })),
+      builtins: Object.fromEntries(HARNESSES.map((harness) => [harness, Object.fromEntries(BUILTINS[harness].flatMap((tool) => [tool.name, ...(tool.also ?? [])].map((name) => [name.toLowerCase(), { id: builtinId(harness, tool.name), title: tool.title, looks: tool.risk === "observe" }])))])),
+      servers: [...new Set([...this.mcp.list().map((server) => server.name), ...this.mcp.seenServers().map((server) => server.name)])].map((name) => {
+        const known = this.mcp.find(name);
+        const choice = this.mcp.choice(known?.name ?? name);
+        return {
+          name: known?.name ?? name, wires: [...new Set([name, ...(known?.aliases ?? [])].map(wireName))],
+          ...(choice.enabled === false ? { off: true } : {}), ...(choice.agents ? { agents: choice.agents } : {}),
+          ...(choice.projects ? { projectKeys: choice.projects.map((folder) => projectKey(projectRoot(folder))) } : {}),
+        };
+      }),
+    };
+    try {
+      writeJson(join(HOME, HOOK_POLICY_FILE), snapshot);
+    } catch (err) {
+      this.deps.log(`the hook's copy of the tool permissions could not be saved: ${(err as Error).message}`);
     }
   }
 
@@ -287,6 +325,16 @@ export class PolicyService {
     return this.risk(capability, args) === "observe";
   }
 
+  /**
+   * A task whose work is done, asked what the memory should keep (src/hub.ts remember), may use the
+   * memory's tools and look around, nothing else: its turn is not a way to do more work unasked.
+   */
+  private remembering(taskId: string | undefined, capability: string, args?: Record<string, unknown>): string | undefined {
+    if (!taskId || this.deps.hub.get(taskId)?.phase !== "remembering") return undefined;
+    if (capability.startsWith("mcp:switchyard-tools:memory_") || (!capability.startsWith("mcp:") && this.looksOnly(capability, args))) return undefined;
+    return "This task's work is done; in this last step only the memory's tools (memory_search, memory_read, memory_save, memory_edit) may be used. Save what you learned, then answer in one short line.";
+  }
+
   private stopped(capability: string, args?: Record<string, unknown>): string | undefined {
     const { frozen } = this.deps.toolbox;
     if (!frozen || this.looksOnly(capability, args)) return undefined;
@@ -299,7 +347,7 @@ export class PolicyService {
       this.actions.add({ kind: "refused", tool: capability, risk: this.risk(capability), caller: caller.key, who: caller.label, taskId: caller.taskId, args: safeArgs(capability.split(":").at(-1)!, args, this.hide), ok: false, outcome: reason });
       return { allow: false, reason };
     };
-    const stopped = this.stopped(capability, args);
+    const stopped = this.stopped(capability, args) ?? this.remembering(caller.taskId, capability, args);
     if (stopped) return refuse(stopped);
     const now = this.decide(capability, caller, args);
     if (now.value === "off") return refuse(now.reason);
@@ -520,7 +568,7 @@ export class PolicyService {
       return program === "cursor" ? { permission: "deny", user_message: reason, agent_message: reason } : { hookSpecificOutput: { hookEventName: event, permissionDecision: "deny", permissionDecisionReason: reason } };
     };
 
-    const stopped = this.stopped(capability, args && typeof args === "object" ? args : {});
+    const stopped = this.stopped(capability, args && typeof args === "object" ? args : {}) ?? this.remembering(task?.id, capability, args && typeof args === "object" ? args : {});
     if (stopped) return deny(stopped);
     const now = this.resolve(capability, agent, task ? taskProject(task) : cwd || undefined);
     if (now.value === "off") return deny(now.reason);
@@ -638,6 +686,7 @@ export class PolicyService {
   }
 
   private saveFrozen(): void {
+    this.saveHookPolicy();
     try {
       if (this.frozen) writeJson(FROZEN_PATH, this.frozen);
       else if (existsSync(FROZEN_PATH)) rmSync(FROZEN_PATH, { force: true });
@@ -681,11 +730,13 @@ export class PolicyService {
     if (path === "/policy/set" && post) {
       this.rules.set(Array.isArray(body.rules) ? body.rules : body);
       this.settleOpen();
+      this.saveHookPolicy();
       return { rules: this.rules.list() };
     }
     if (path === "/policy/reset" && post) {
       const removed = this.rules.reset(body);
       this.settleOpen();
+      this.saveHookPolicy();
       return { removed, rules: this.rules.list() };
     }
     if (path === "/policy/frozen" && !post) return { frozen: this.frozen ?? null };
@@ -706,14 +757,17 @@ export class PolicyService {
     if (path === "/policy/mcp/set" && post) {
       this.mcp.choose(String(body.name ?? ""), body);
       this.settleOpen();
+      this.saveHookPolicy();
       return this.mcp.view();
     }
     if (path === "/policy/mcp/save" && post) {
       this.mcp.saveServer(String(body.name ?? ""), body.server ?? body);
+      this.saveHookPolicy();
       return this.mcp.view();
     }
     if (path === "/policy/mcp/remove" && post) {
       this.mcp.removeServer(String(body.name ?? ""));
+      this.saveHookPolicy();
       return this.mcp.view();
     }
     return undefined;

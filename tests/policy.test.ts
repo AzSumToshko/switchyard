@@ -10,6 +10,7 @@ import { HOME } from "../src/config";
 import { McpHub, type McpPaths } from "../src/mcphub";
 import { COORDINATION, PolicyRules, builtinId } from "../src/policy";
 import { PolicyService, editsOnly } from "../src/policygate";
+import { fallbackVerdict, readSnapshot } from "../src/hookpolicy";
 import { Toolbox } from "../src/toolbox/service";
 import { desktopService } from "../src/toolbox/desktop/index";
 import { allowedWhileFrozen } from "../src/toolbox/tooldef";
@@ -222,6 +223,61 @@ describe("the hook, for sessions outside Switchyard", () => {
     const started = performance.now();
     for (let i = 0; i < 1000; i++) policy.hook("claude", "PreToolUse", call("Bash", { command: "ls" }, { cwd: project }));
     expect((performance.now() - started) / 1000).toBeLessThan(5);
+  });
+
+  test("the copy of the rules the hook keeps for a late daemon says what the daemon says about off and ask", async () => {
+    const { policy } = service({ cursor: { mcpServers: { "File System": { command: "node", args: ["fs.js"] } } } });
+    const project = repo();
+    await set(policy, "builtin:claude:Bash", "off");
+    await set(policy, "builtin:claude:Bash", "on", { project });
+    await set(policy, "builtin:claude:Agent", "ask");
+    await set(policy, "builtin:codex:*", "ask", { agent: "codex" });
+    await set(policy, "mcp:github:*", "off");
+    await policy.route("POST", "/policy/mcp/set", { name: "File System", agents: ["cursor"] }, new URLSearchParams());
+    const snapshot = readSnapshot(HOME)!;
+    expect(snapshot).toBeDefined();
+    const calls: [string, string, any][] = [
+      ["claude", "PreToolUse", call("Bash", { command: "ls" })],
+      ["claude", "PreToolUse", call("Bash", { command: "ls" }, { cwd: join(project, "src") })],
+      ["claude", "PreToolUse", call("Task")],
+      ["claude", "PreToolUse", call("Read")],
+      ["claude", "PreToolUse", call("mcp__github__create_issue")],
+      ["claude", "PreToolUse", call("mcp__File_System__read")],
+      ["claude", "PostToolUse", call("Bash")],
+      ["cursor", "preToolUse", { conversation_id: "c", workspace_roots: ["C:\\x"], tool_name: "Shell", tool_input: {} }],
+    ];
+    for (const [program, event, input] of calls) {
+      const said = policy.hook(program as any, event, input) as any;
+      const kept = fallbackVerdict(program, event, input, snapshot) as any;
+      expect([program, input.tool_name, kept?.hookSpecificOutput?.permissionDecision ?? kept?.permission]).toEqual([program, input.tool_name, said?.hookSpecificOutput?.permissionDecision ?? said?.permission]);
+    }
+    // Codex cannot ask from a hook; without the daemon there is nobody to ask, so it is refused for now.
+    expect((fallbackVerdict("codex", "PreToolUse", call("shell"), snapshot) as any).hookSpecificOutput.permissionDecision).toBe("deny");
+    // Switchyard's own tools are left to the daemon, which decides about each call.
+    expect(fallbackVerdict("claude", "PreToolUse", call("mcp__switchyard-tools__desktop_click"), snapshot)).toBeUndefined();
+    policy.freeze("test");
+    expect((fallbackVerdict("claude", "PreToolUse", call("Edit"), readSnapshot(HOME)!) as any).hookSpecificOutput.permissionDecision).toBe("deny");
+    expect(fallbackVerdict("claude", "PreToolUse", call("Read"), readSnapshot(HOME)!)).toBeUndefined();
+    policy.unfreeze();
+    expect(readSnapshot(HOME)!.frozen).toBeUndefined();
+  });
+
+  test("a task asked what the memory should keep may use the memory and look, nothing else", async () => {
+    const { policy, toolbox, tasks } = service();
+    const project = repo();
+    tasks.set("s1", { id: "s1", title: "T", agent: "claude", status: "running", phase: "remembering", cwd: project, log: [] });
+    const refused = policy.hook("claude", "PreToolUse", call("Edit", { file_path: "a.ts" }, { cwd: project })) as any;
+    expect(refused.hookSpecificOutput.permissionDecision).toBe("deny");
+    expect(refused.hookSpecificOutput.permissionDecisionReason).toContain("only the memory's tools");
+    expect(policy.hook("claude", "PreToolUse", call("Bash", { command: "git push" }, { cwd: project }))).toBeDefined();
+    expect(policy.hook("claude", "PreToolUse", call("Read", {}, { cwd: project }))).toBeUndefined();
+    expect(policy.hook("claude", "PreToolUse", call("mcp__switchyard-tools__memory_save", {}, { cwd: project }))).toBeUndefined();
+    const caller = { key: "task-s1", label: "T", taskId: "s1", cwd: project, roots: [project], client: "claude" };
+    const free = await toolbox.call("free_port", caller, {});
+    expect(free).toMatchObject({ isError: true });
+    expect(free.text).toContain("only the memory's tools");
+    tasks.get("s1").phase = undefined;
+    expect((await toolbox.call("free_port", caller, {})).isError).toBeFalsy();
   });
 
   test("coordination hears of edits only: reading a file is not about to change it", () => {

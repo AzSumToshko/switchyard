@@ -15,6 +15,7 @@
 import { join } from "node:path";
 import { HOME } from "./config";
 import { projectKey } from "./coord";
+import { decidesOver, ruleMatcher, scopeLevel } from "./hookpolicy";
 import type { HubServer, McpHub } from "./mcphub";
 import { projectRoot } from "./roots";
 import { readJson, writeJson } from "./store";
@@ -53,18 +54,11 @@ interface Compiled extends PolicyRule {
 }
 
 function compile(rule: PolicyRule): Compiled {
-  const pattern = rule.capability.toLowerCase();
-  const glob = pattern.includes("*");
-  const regex = glob ? new RegExp(`^${pattern.split("*").map((part) => part.replace(/[.+?^${}()|[\]\\]/g, "\\$&")).join(".*")}$`) : undefined;
-  return {
-    ...rule,
-    projectKey: rule.scope.project ? projectKey(rule.scope.project) : undefined,
-    weight: glob ? pattern.replace(/\*/g, "").length : Infinity,
-    test: regex ? (id) => regex.test(id) : (id) => id === pattern,
-  };
+  const { test, weight } = ruleMatcher(rule.capability);
+  return { ...rule, projectKey: rule.scope.project ? projectKey(rule.scope.project) : undefined, weight, test };
 }
 
-const level = (scope: PolicyScope) => (scope.project ? 2 : 0) + (scope.agent ? 1 : 0);
+const level = (scope: PolicyScope) => scopeLevel(scope);
 
 /** The rules, in memory; the file is read once and written on each change. */
 export class PolicyRules {
@@ -120,7 +114,7 @@ export class PolicyRules {
         if (rule.projectKey !== key) continue;
       }
       if (!rule.test(id)) continue;
-      if (!best || level(rule.scope) > level(best.scope) || (level(rule.scope) === level(best.scope) && (rule.weight > best.weight || (rule.weight === best.weight && rule.at >= best.at)))) best = rule;
+      if (decidesOver({ level: level(rule.scope), weight: rule.weight, at: rule.at }, best && { level: level(best.scope), weight: best.weight, at: best.at })) best = rule;
     }
     return best;
   }

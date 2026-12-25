@@ -61,7 +61,7 @@ import { MAX_TEXT_BYTES } from "./ide/files";
 import { IdeError, IdeService } from "./ide/service";
 import { NOT_TRUSTED } from "./ide/trust";
 // The memory bank: notes agents keep for each other (src/memory.ts), and the instructions agents get (src/prompts.ts).
-import { MemoryError, MemoryStore } from "./memory";
+import { MemoryConflict, MemoryError, MemoryStore } from "./memory";
 import { MemoryAgent } from "./memoryagent";
 import { memoryRoutes } from "./memoryroutes";
 import { PromptError, listPrompts, resetPrompt, savePrompt } from "./prompts";
@@ -542,6 +542,7 @@ function serve(): void {
   // ---- end toolchain ----
   // ---- memory bank ----
   const notes = new MemoryStore();
+  void notes.warm(); // a large memory is read in the background, not by the first request that needs it
   const memory = new MemoryAgent(notes, { config: () => hub.getConfig().memory!, label: (root) => projectLabel(root, hub.getProjects()) });
   hub.memoryBrief = (task) => memory.brief(task);
   hub.memoryWrapUp = (task, since) => memory.wrapUp(task, since);
@@ -1001,7 +1002,7 @@ function serve(): void {
     ide.stop();
     docker.stop();
     coord.save();
-    notes.saveUsage();
+    notes.close(); // the memory: stops hearing its folder, and keeps how often notes were read
     clearTimeout(tellSoon);
     clearInterval(tellTimer);
     toolchain.stop();
@@ -1204,7 +1205,14 @@ function serve(): void {
           if (path === "/settings/storage" && !post) return json(await storage());
           // ---- end settings by name ----
           if (path === "/memory" || path.startsWith("/memory/")) {
-            const answer = memoryRoutes(path, post, url.searchParams, body, { store: notes, agent: memory, label: (root) => projectLabel(root, hub.getProjects()) });
+            let answer: unknown;
+            try {
+              answer = memoryRoutes(path, post, url.searchParams, body, { store: notes, agent: memory, label: (root) => projectLabel(root, hub.getProjects()) });
+            } catch (err) {
+              // An agent changed the note while the user edited it: the page is told, with the note as it is now.
+              if (err instanceof MemoryConflict) return json({ error: err.message, conflict: err.current }, 409);
+              throw err;
+            }
             if (answer !== undefined) return json(answer);
           }
           if (path === "/prompts" && !post) return json(listPrompts());
