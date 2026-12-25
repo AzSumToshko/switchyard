@@ -55,7 +55,12 @@ and licences, and a calmer, cleaner look with the window's own title bar.
   changes and files that are not plain text, and says which.
 - **"Commit all"** commits only the changes in the folder you opened.
 - Fetch, pull and push stop after 5 minutes instead of waiting for ever.
-- **Undoing an agent's edit** puts back only the part it changed, or tells you it can't.
+- **Undoing an agent's edit** puts back only the part it changed, never the lines around it, or
+  tells you it can't.
+- Deleting or renaming a **link or junction** in the file tree affects only the link, never the
+  folder it points to.
+- **Find and replace with a pattern** keeps each line's own ending and changes only text the
+  search showed.
 
 ### The phone
 - The Android app (0.18.0) talks over plain http only to your **Tailscale** address; any other
