@@ -132,6 +132,48 @@ describe("secrets", () => {
     expect(Date.now() - started).toBeLessThan(500);
   });
 
+  test("the shapes the 0.18 audit found leaking are hidden", () => {
+    const cases: [string, string][] = [
+      ["eyJhbGciOiJub25lIn0.eyJzdWIiOiIxMjM0NTY3ODkwIn0.", "eyJzdWIiOiIxMjM0NTY3ODkwIn0"],
+      ["DefaultEndpointsProtocol=https;AccountName=me;AccountKey=Zm9vYmFyYmF6cXV4MTIzNDU2Nzg5MA==;EndpointSuffix=core.windows.net", "Zm9vYmFyYmF6cXV4MTIzNDU2Nzg5MA=="],
+      ["Endpoint=sb://x.servicebus.windows.net/;SharedAccessKeyName=Root;SharedAccessKey=abcDEF123456ghiJKL789=", "abcDEF123456ghiJKL789="],
+      ["https://acct.blob.core.windows.net/c/f.txt?sv=2022-11-02&ss=b&sig=AbC%2Bdef123456%3D&se=2027", "AbC%2Bdef123456%3D"],
+      ["Server=db;Database=app;Uid=sa;Pwd=Hunter2Hunter2;", "Hunter2Hunter2"],
+      ["curl -u admin:s3cretPassw0rd https://api.example.com", "s3cretPassw0rd"],
+      ["mysql -h db -u root -pTopSecret99 app", "TopSecret99"],
+      ["sshpass -p 'Hunter22' ssh me@host", "Hunter22"],
+      ["[default]\naws_access_key_id = AKIAIOSFODNN7EXAMPLE\naws_secret_access_key = wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY", "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"],
+      ['{"AccessKeyId": "ASIAABCDEFGHIJKLMNOP", "SecretAccessKey": "abcdEFGHijklMNOPqrst1234567890"}', "abcdEFGHijklMNOPqrst1234567890"],
+      ['{"AccessKeyId": "ASIAABCDEFGHIJKLMNOP"}', "ASIAABCDEFGHIJKLMNOP"],
+      ["DB_PASS=correcthorse", "correcthorse"],
+      ["OPENAI_KEY=sk1234567890abcdefgh", "sk1234567890abcdefgh"],
+      ["STRIPE_SK=rk9876543210zyxw", "rk9876543210zyxw"],
+      ["SENTRY_DSN=https://abc123@o1.ingest.sentry.io/42", "abc123"],
+      ["https://hooks.slack.com/services/T0000000/B0000000/XXXXXXXXXXXXXXXXXXXXXXXX", "XXXXXXXXXXXXXXXXXXXXXXXX"],
+      ["https://discord.com/api/webhooks/123456789012345678/abcDEFghiJKLmnoPQRstu", "abcDEFghiJKLmnoPQRstu"],
+      ["whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw", "MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw"],
+      ["SG." + "ngeVfQFYQlKU0ufo8x5d1A.TwL2iGABf9DHoTf-09kqeF8tAmbihYzrnopKc-1s5cr", "TwL2iGABf9DHoTf-09kqeF8tAmbihYzrnopKc-1s5cr"],
+      ["ya29.a0AfH6SMBx3kLmNoPqRsTuVwXyZ1234567890", "a0AfH6SMBx3kLmNoPqRsTuVwXyZ1234567890"],
+      ["GOCSPX-1a2B3c4D5e6F7g8H9i0JkLmNoPq", "1a2B3c4D5e6F7g8H9i0JkLmNoPq"],
+      ['const secretKey = "abc123def456"', "abc123def456"],
+      ["password_hash: 9f86d081884c7d659a2feaa0c55ad015", "9f86d081884c7d659a2feaa0c55ad015"],
+    ];
+    for (const [text, secret] of cases) expect(redact(text), text).not.toContain(secret);
+    // What only looks close stays as it was.
+    for (const plain of ["docker run -u 1000:1000 node", "git push -u origin main", "bypass: true", "tests passed: 12", "TASK_SKIP=1", "mysql -h db -P 3306 -p app", "«secret:github»"]) {
+      expect(redact(plain)).toBe(plain);
+    }
+  });
+
+  test("no input makes the patterns slow", () => {
+    for (const unit of ["a", "a-", "a:/", "A_", "A_KEY_", "A_TOKEN_", "eyJ", "pass_", "secret_key", " -u a:", "mysql -p", "token=", "«a-", "https://hooks.slack.com/", "SG.", "x="]) {
+      const text = unit.repeat(Math.ceil(20_000 / unit.length));
+      const started = performance.now();
+      redact(text);
+      expect(performance.now() - started, unit).toBeLessThan(500);
+    }
+  });
+
   test("the commands a report lists are redacted too", () => {
     const runs = commandsFrom([
       { t: 1, ev: "tool", id: "a", kind: "execute", input: "VERCEL_TOKEN=abc123def456ghi789jkl vercel deploy --prod" },

@@ -177,6 +177,8 @@ export interface News {
   own?: boolean;
   /** For such a task: what the agent answered at the end, ready to be said (speakable). */
   detail?: string;
+  /** Who did the work ("Claude"): its words are said as its own, never as hers. */
+  agent?: string;
   /** Whether it is still so when its turn comes: an approval may have been given meanwhile. */
   still?: () => boolean;
 }
@@ -297,7 +299,9 @@ export function newsText(news: News[], lang: Lang): string {
     const of = news.filter((item) => item.kind === kind);
     if (of.length !== 1) return of.length ? many(of.length) : "";
     // The one task the user asked for by voice comes back with its answer, not only with its name.
-    return [one(plain(of[0]!.title, 100)), of[0]!.own && of[0]!.detail ? of[0]!.detail : ""].filter(Boolean).join(" ");
+    // In her voice, but the agent's words: said as the agent's, so they are not taken for hers.
+    const who = plain(of[0]!.agent, 30) || (bg ? "Агентът" : "The agent");
+    return [one(plain(of[0]!.title, 100)), of[0]!.own && of[0]!.detail ? `${who} ${bg ? "казва" : "says"}: ${of[0]!.detail}` : ""].filter(Boolean).join(" ");
   };
   return [
     say("approval", (title) => (bg ? `Чака одобрение: ${title}.` : `Needs your approval: ${title}.`), (n) => (bg ? `${n} задачи чакат одобрение.` : `${n} tasks need your approval.`)),

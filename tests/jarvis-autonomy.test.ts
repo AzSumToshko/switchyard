@@ -7,7 +7,7 @@ import { existsSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as config from "../src/config";
-import { DESK_DIR, Jarvis, TOOL_ANSWERS, chosenOption, knownProjects, normaliseReply, routeAction, summarize, type ApiCall, type BrainReply, type ServiceHandle } from "../src/jarvis";
+import { DESK_DIR, Jarvis, TOOL_ANSWERS, chosenOption, knownProjects, normaliseReply, routeAction, summarize, workQuestion, type ApiCall, type BrainReply, type ServiceHandle } from "../src/jarvis";
 import { ALLOW_ONCE, DENY } from "../src/policygate";
 import { Reminders, Spokesman, newsText } from "../src/jarvis-reminders";
 import { speakable } from "../src/jarvis-words";
@@ -160,7 +160,8 @@ describe("answering an agent's question", () => {
     const { call, posts } = recorder({ "/tools/view": { status: 200, data: { asks: [ask] } } });
     const asked = await routeAction(reply({ action: "answer", ask_id: "q1", message: "postgres" }), "en", call, []);
     expect(asked).toMatchObject({ confirm: true, bind: { message: "Postgres" } });
-    expect(asked.question).toContain("Postgres");
+    // Worded when it is asked, from the answer it is bound to (Jarvis.askFirst).
+    expect(workQuestion({ ...reply({ action: "answer", ask_id: "q1" }), ...asked.bind }, "en")).toBe("Shall I answer: Postgres?");
     expect(await routeAction(reply({ action: "answer", ask_id: "q1", message: "Postgres" }), "en", call, [], true)).toEqual({ say: "Answered.", replace: true });
     expect(posts()).toEqual([{ method: "POST", path: "/tools/asks/answer", body: { id: "q1", answer: "Postgres" } }]);
   });
@@ -180,9 +181,10 @@ describe("answering an agent's question", () => {
 });
 
 describe("pausing, going on, showing, and the desk", () => {
-  test("a pause is done at once; going on is asked about, and takes the task up the way it stopped", async () => {
-    const paused = recorder({ "GET /tasks/t1": { status: 200, data: { id: "t1", status: "paused" } } });
-    expect(await routeAction(reply({ action: "pause", task_id: "t1" }), "en", paused.call, [])).toEqual({ say: "Paused." });
+  test("a pause and going on are asked about, and going on takes the task up the way it stopped", async () => {
+    const paused = recorder({ "GET /tasks/t1": { status: 200, data: { id: "t1", title: "Docs build", agent: "claude", status: "paused" } } });
+    expect(await routeAction(reply({ action: "pause", task_id: "t1" }), "en", paused.call, [])).toEqual({ confirm: true, question: 'Shall I pause the task "Docs build" (Claude)?', bind: { task_id: "t1" } });
+    expect(await routeAction(reply({ action: "pause", task_id: "t1" }), "en", paused.call, [], true)).toEqual({ say: "Paused." });
     expect(await routeAction(reply({ action: "resume", task_id: "t1" }), "en", paused.call, [])).toEqual({ confirm: true });
     expect(await routeAction(reply({ action: "resume", task_id: "t1" }), "en", paused.call, [], true)).toEqual({ say: "It goes on." });
     expect(paused.posts().map((one) => one.path)).toEqual(["/tasks/t1/pause", "/tasks/t1/unpause"]);
@@ -413,7 +415,9 @@ describe("how work ended", () => {
   });
 
   test("the one task asked for by voice comes back with its answer", () => {
-    expect(newsText([{ kind: "done", title: "Weather in Sofia", own: true, detail: "Light snow, minus two to four degrees." }], "en")).toBe("Finished: Weather in Sofia. Light snow, minus two to four degrees.");
+    // The agent's words are said as its own, not as hers.
+    expect(newsText([{ kind: "done", title: "Weather in Sofia", own: true, agent: "Claude", detail: "Light snow, minus two to four degrees." }], "en")).toBe("Finished: Weather in Sofia. Claude says: Light snow, minus two to four degrees.");
+    expect(newsText([{ kind: "done", title: "Времето", own: true, detail: "Сняг." }], "bg")).toBe("Готово: Времето. Агентът казва: Сняг.");
     // Other work, and several at once, are named or counted as before.
     expect(newsText([{ kind: "done", title: "Export", detail: "x" }], "en")).toBe("Finished: Export.");
     expect(newsText([{ kind: "done", title: "A", own: true, detail: "x" }, { kind: "done", title: "B", own: true, detail: "y" }], "en")).toBe("2 tasks finished.");

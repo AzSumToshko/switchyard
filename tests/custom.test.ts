@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as config from "../src/config";
 import type { AgentConfig, Config, CustomModelConfig } from "../src/config";
-import { CustomHealth, KEYS_PATH, askModel, claudeEnv, codexEnv, customLaunch, findTarget, keyFor, listModels, maskKey, readForm, serverRoot, setKey, testEndpoint } from "../src/custom";
+import { CustomHealth, KEYS_PATH, askModel, claudeEnv, codexEnv, customLaunch, describe as describeModels, findTarget, formEndpoint, keyFor, keysReady, listModels, maskKey, maskUrl, readForm, serverRoot, setKey, testEndpoint } from "../src/custom";
 import { Hub, RoutingError } from "../src/hub";
 import { Jarvis, parseBrainText } from "../src/jarvis";
 import type { Task } from "../src/types";
@@ -146,29 +146,60 @@ describe("settings and keys", () => {
     config.loadConfig();
     before = readFileSync(config.CONFIG_PATH, "utf8");
   });
-  afterAll(() => {
+  afterAll(async () => {
     writeFileSync(config.CONFIG_PATH, before);
-    setKey("homelab", undefined);
+    await setKey("homelab", undefined);
   });
 
-  test("a custom model is saved in config.toml, joins the roster, and its key is kept elsewhere", () => {
+  test("a custom model is saved in config.toml, joins the roster, and its key is kept elsewhere", async () => {
     const loaded = config.loadConfig();
     loaded.custom_models = { homelab: model({ label: "Homelab Qwen", base_url: "http://home:11434/v1", models: ["qwen3-coder:30b", "llama3.1:8b"], kinds: ["docs"] }) };
     const saved = config.saveConfig(config.withCustomModels(loaded));
-    setKey("homelab", KEY);
+    await setKey("homelab", KEY);
     expect(saved.custom_models?.homelab).toMatchObject({ label: "Homelab Qwen", base_url: "http://home:11434/v1", models: ["qwen3-coder:30b", "llama3.1:8b"], kinds: ["docs"] });
     expect(saved.agents.homelab).toMatchObject({ custom: "homelab", label: "Homelab Qwen", kinds: ["docs"], enabled: true });
     const toml = readFileSync(config.CONFIG_PATH, "utf8");
     expect(toml).toContain("[custom_models.homelab]");
     expect(toml).not.toContain("[agents.homelab]");
     expect(toml).not.toContain(KEY);
-    expect(JSON.parse(readFileSync(KEYS_PATH(), "utf8")).homelab).toBe(KEY);
+    // Sealed with DPAPI for this user: the file alone gives nothing away.
+    const file = readFileSync(KEYS_PATH(), "utf8");
+    if (process.platform === "win32") {
+      expect(file).not.toContain(KEY);
+      expect(JSON.parse(file).homelab).toStartWith("dpapi:");
+    } else expect(JSON.parse(file).homelab).toBe(KEY);
     expect(keyFor("homelab")).toBe(KEY);
     expect(maskKey(KEY)).toBe("••••cdef");
     expect(maskKey("short")).toBe("••••");
     // Loading what was saved gives the same, and adding the roster entries twice changes nothing.
     expect(config.loadConfig()).toEqual(saved);
     expect(config.withCustomModels(saved)).toEqual(saved);
+  });
+
+  test("a key stored in the clear before is sealed when the keys are read, and one that cannot be opened counts as none", async () => {
+    writeFileSync(KEYS_PATH(), JSON.stringify({ old: KEY, broken: "dpapi:bm90IHNlYWxlZA==" }));
+    await keysReady();
+    expect(keyFor("old")).toBe(KEY);
+    expect(keyFor("broken")).toBeUndefined();
+    if (process.platform === "win32") expect(readFileSync(KEYS_PATH(), "utf8")).not.toContain(KEY);
+    await setKey("old", undefined);
+    expect(keyFor("old")).toBeUndefined();
+    await setKey("homelab", KEY);
+  });
+
+  test("an address with a password is masked for the window, and the masked one sent back means the stored one", () => {
+    const stored = model({ base_url: "https://me:s3cret-pass@models.example.com/v1?api_key=abcdef123456" });
+    const shown = maskUrl(stored.base_url);
+    expect(shown).not.toContain("s3cret-pass");
+    expect(shown).not.toContain("abcdef123456");
+    expect(shown).toContain("models.example.com");
+    expect(readForm({ label: "Box", api: "openai", base_url: shown, model: "m" }, stored).base_url).toBe(stored.base_url);
+    expect(formEndpoint({ base_url: shown }, stored).base_url).toBe(stored.base_url);
+    // A new address typed in is taken as typed.
+    expect(readForm({ label: "Box", api: "openai", base_url: "http://other:8080", model: "m" }, stored).base_url).toBe("http://other:8080");
+    const health = new CustomHealth(() => ({}));
+    const listed = describeModels({ ...config.loadConfig(), custom_models: { box: stored } }, health);
+    expect(listed[0]!.base_url).toBe(shown);
   });
 
   test("routing rules edited on the custom model's roster entry are kept with the custom model", () => {
@@ -235,6 +266,8 @@ describe("the agent that runs a custom model", () => {
       model: "llama3.1:8b",
       model_context_window: 65536,
       model_providers: { switchyard: { name: "Lab", base_url: "http://lab:1234/v1", wire_api: "responses", env_key: "SWITCHYARD_MODEL_KEY", requires_openai_auth: false } },
+      // The commands Codex runs do not get the key.
+      shell_environment_policy: { exclude: ["SWITCHYARD_MODEL_KEY"] },
     });
   });
 
@@ -289,7 +322,7 @@ describe("custom models in the roster", () => {
   });
 
   test("a task runs through the agent with the server and the chosen model, and costs nothing on a plan", async () => {
-    setKey("box", KEY);
+    await setKey("box", KEY);
     const hub = new Hub(roster({ box: model({ api: "anthropic", base_url: anthropic.url, models: ["glm-4.6", "glm-4.5-air"], model: "glm-4.6" }) }), { command: "bun", args: [] });
     try {
       const dir = mkdtempSync(join(tmpdir(), "switchyard-custom-"));
@@ -306,7 +339,7 @@ describe("custom models in the roster", () => {
       expect(done.usage?.cost).toBeUndefined();
     } finally {
       hub.shutdown();
-      setKey("box", undefined);
+      await setKey("box", undefined);
     }
   });
 
@@ -347,10 +380,10 @@ describe("asking a custom model", () => {
     expect(sent.stream).toBe(false);
   });
 
-  test("Jarvis can think with a custom model, and Claude answers when it cannot", async () => {
+  test("Jarvis can think with a custom model, and Claude answers when it cannot, if the settings allow it", async () => {
     expect(parseBrainText('```json\n{"say":"Two tasks are running.","action":"none"}\n```')).toMatchObject({ say: "Two tasks are running.", action: "none" });
     expect(parseBrainText("<think>hmm</think>Just words.")).toMatchObject({ say: "Just words.", action: "none" });
-    const voice = { ...config.loadConfig().voice!, brain_custom: "box" };
+    const voice = { ...config.loadConfig().voice!, brain_custom: "box", brain_fallback: true };
     let customUp = true;
     const jarvis = new Jarvis({
       config: () => voice,
@@ -366,7 +399,8 @@ describe("asking a custom model", () => {
     expect(jarvis.status().brainNote).toBeNull();
     customUp = false;
     await jarvis.command("and now?", "en");
-    expect(jarvis.status().reply?.text).toBe("Claude here.");
+    // She says it was Claude.
+    expect(jarvis.status().reply?.text).toBe("box did not answer, so Claude did. Claude here.");
     expect(jarvis.status().brainNote).toContain("box did not answer (Nothing answered at box:11434.), so Claude answered instead.");
   });
 });
@@ -432,7 +466,10 @@ permissions = "allow"
     expect(JSON.stringify(await call("GET", "/custom-models"))).not.toContain(KEY);
     expect(JSON.stringify(await call("GET", "/config"))).not.toContain(KEY);
     expect(readFileSync(join(home, "config.toml"), "utf8")).not.toContain(KEY);
-    expect(JSON.parse(readFileSync(join(home, "model-keys.json"), "utf8"))["homelab-qwen"]).toBe(KEY);
+    // Kept sealed for this user, never in the clear.
+    const stored = readFileSync(join(home, "model-keys.json"), "utf8");
+    expect(JSON.parse(stored)["homelab-qwen"]).toBeDefined();
+    if (process.platform === "win32") expect(stored).not.toContain(KEY);
 
     // A test with the stored key, from the stored id.
     const tested = await call("POST", "/custom-models/test", { id: "homelab-qwen" });

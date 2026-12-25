@@ -12,7 +12,7 @@ import { CustomHealth, CustomModelError, askModel, describe as describeCustom, f
 import { Hub, RoutingError } from "./hub";
 import { Alerts, LiveWatch, type Editor } from "./alerts";
 import { buildDigest } from "./digest";
-import { InsightsService, searchSessions } from "./insights";
+import { InsightsService, isHelperPrompt, searchSessions } from "./insights";
 import { LeftoverError, LeftoverService } from "./leftovers";
 import { DelegationReader, LiveService, delegationOf, type LiveAgent } from "./live";
 import { PlanError, Plans } from "./plans";
@@ -377,8 +377,8 @@ function serve(): void {
       models[key] = entry;
       saveCustomModels(models);
       // The key is stored only once the rest was saved, and only when one was typed (or cleared).
-      if (body.clearKey === true) setKey(key, undefined);
-      else if (typeof body.apiKey === "string" && body.apiKey.trim()) setKey(key, body.apiKey.trim());
+      if (body.clearKey === true) await setKey(key, undefined);
+      else if (typeof body.apiKey === "string" && body.apiKey.trim()) await setKey(key, body.apiKey.trim());
       // Waited for briefly, so the list comes back saying whether the server answers.
       await Promise.race([customHealth.check(key).catch(() => {}), Bun.sleep(5000)]);
       return { id: key, ...list() };
@@ -387,7 +387,7 @@ function serve(): void {
       known(id);
       delete models[id!];
       saveCustomModels(models);
-      setKey(id!, undefined);
+      await setKey(id!, undefined);
       return list();
     }
     if (path === "/custom-models/enable") {
@@ -437,6 +437,8 @@ function serve(): void {
     for (const agent of dismissals.filter(agents)) {
       const taskId = bySession.get(agent.sessionId);
       if (!taskId && agent.source === "switchyard") continue;
+      // Switchyard's own helper jobs (a commit message, a report's summary) are not the user's sessions.
+      if (!taskId && (hub.isHelperSession(agent.sessionId) || isHelperPrompt(agent.prompt))) continue;
       if (!taskId && leftovers.has(agent.sessionId) && agent.state !== "working" && agent.state !== "stalled") continue;
       const named = { ...agent, log: undefined, procStart: undefined, projectName: projectLabel(agent.project, hub.getProjects(), agent.cwd) };
       out.push(taskId ? { ...named, taskId, source: "switchyard" } : named);
@@ -556,7 +558,8 @@ function serve(): void {
     sessions: (query) => searchSessions(insights.sessions(), query, { limit: 30 }).map((s) => ({ id: s.id, provider: s.provider, title: s.title, project: s.project, turns: s.turns, lastAt: s.lastAt, match: s.match })),
     live: () => liveView(live.peek()),
     usage: () => usage.all(),
-    alerts: () => alerts.recent(),
+    // Her replies at the computer are the computer's: a phone sees only what was said to it (src/phone-voice.ts).
+    alerts: () => alerts.recent().filter((alert) => alert.kind !== "voice"),
     digest: async (date) => buildDigest({ sessions: insights.sessions(), tasks: await hub.historyFresh(), live: liveView(await live.agents()) }, date),
     // ---- stopping and dismissing agents Switchyard did not start ----
     stopOutside: stopLive,
@@ -881,7 +884,7 @@ function serve(): void {
     if (task.status === "done" || task.status === "failed") {
       const own = jarvis.started(task.id);
       // What the agent answered is data, said as such: cut to a few sentences, with nothing in it that is not words.
-      jarvis.spokesman.tell({ kind: task.status, title: task.title, taskId: task.id, own, detail: own ? speakable(task.status === "done" ? task.output : task.error) : undefined });
+      jarvis.spokesman.tell({ kind: task.status, title: task.title, taskId: task.id, own, agent: label(task.agent), detail: own ? speakable(task.status === "done" ? task.output : task.error) : undefined });
     }
     const title = type === "pipeline" ? `Loop ended: ${task.title}` : `${label(task.agent)} ${task.status === "done" ? "finished" : task.status === "cancelled" ? "stopped" : "failed"}: ${task.title}`;
     const pictures = type === "finished" && task.images?.length ? `\n${task.images.length} ${task.images.length === 1 ? "picture" : "pictures"} attached.` : "";
@@ -939,6 +942,7 @@ function serve(): void {
     },
     // The phone shows the answer to its own command; nothing pops up on the computer for it.
     notify: (title, body) => void (phoneVoice.active || alerts.add("voice", title, body)),
+    origin: () => phoneVoice.origin,
     log: (message) => console.error(`[${stamp()}] ${message}`),
     // custom models: one may be the brain; a server known to be down is not waited for
     askCustom: async (target, prompt, system) => {
@@ -1023,6 +1027,9 @@ function serve(): void {
       return jarvis.voices.sample(body); // a sound file for whoever asked to play; nothing is played here
     } else if (path === "/voice/install") {
       void jarvis.runInstall();
+      return jarvis.status();
+    } else if (path === "/voice/install/cancel") {
+      jarvis.cancelInstall();
       return jarvis.status();
     } else throw new RoutingError("not found");
     await jarvis.apply();

@@ -254,4 +254,39 @@ describe("local Claude use", () => {
     (activity as any).lastLook = 0;
     expect(await activity.counter()).toBe(total + 15);
   });
+
+  test("lists a folder again only when it changed, and looks at a quiet log once a minute", async () => {
+    const { utimesSync } = require("node:fs") as typeof import("node:fs");
+    const root = mkdtempSync(join(tmpdir(), "sy-activity-"));
+    const project = join(root, "proj");
+    mkdirSync(project, { recursive: true });
+    const log = join(project, "old.jsonl");
+    writeFileSync(log, answer("x", 1));
+    const hoursAgo = (Date.now() - 2 * 3_600_000) / 1000;
+    utimesSync(log, hoursAgo, hoursAgo);
+    const activity = new ClaudeActivity(root, Date.now());
+    (activity as any).lastLook = 0;
+    expect(await activity.counter()).toBe(0);
+    const listing = (activity as any).listings.get(project);
+    expect(listing.names).toEqual(["old.jsonl"]);
+    // A second look reuses the listing, and leaves the quiet log alone.
+    (activity as any).lastLook = 0;
+    await activity.counter();
+    expect((activity as any).listings.get(project)).toBe(listing);
+    const checked = (activity as any).files.get(log).checkedAt;
+    (activity as any).lastLook = 0;
+    await activity.counter();
+    expect((activity as any).files.get(log).checkedAt).toBe(checked);
+    // The quiet log wakes up: it is caught up at its next minute's look.
+    appendFileSync(log, answer("y", 2));
+    utimesSync(log, hoursAgo, hoursAgo);
+    (activity as any).files.get(log).checkedAt = Date.now() - 61_000;
+    (activity as any).lastLook = 0;
+    expect(await activity.counter()).toBe(10 + 5 * 2);
+    // A new log changes the folder, so it is listed again and seen.
+    await Bun.sleep(30);
+    writeFileSync(join(project, "new.jsonl"), answer("z", 1));
+    (activity as any).lastLook = 0;
+    expect(await activity.counter()).toBe(10 + 5 * 2 + 15);
+  });
 });

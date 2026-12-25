@@ -41,7 +41,8 @@ export function MindPart() {
   return (
     <>
       <Group title="Understanding" text="What you say to her, or type, goes to this model as text. It works out what you meant.">
-        <Row title="Answers come from" text={`Haiku is the quickest. One of your own models (Settings, Custom models) keeps what you say off Claude; when it does not answer, Claude ${v.brain_model === "sonnet" ? "Sonnet" : "Haiku"} does.${note ? ` Last time: ${note}` : ""}`}><BrainSelect /></Row>
+        <Row title="Answers come from" text={`Haiku is the quickest. One of your own models (Settings, Custom models) keeps what you say off Claude.${note ? ` Last time: ${note}` : ""}`}><BrainSelect /></Row>
+        {v.brain_custom ? <Ability name="brain_fallback" title="Ask Claude when my model does not answer" text={`Claude ${v.brain_model === "sonnet" ? "Sonnet" : "Haiku"} then gets what your model would have: your words, a summary of your tasks and the last few minutes of conversation. ${name} says when Claude answered. Off, she tells you your model did not answer.`} /> : null}
       </Group>
       <Group title="Memory" text="Kept in a file on this computer. She adds nothing by herself.">
         <Ability name="memory" title="Remember what I tell her to" text={`“${name}, remember that …” keeps a fact and “forget …” removes it. With each request, the facts that fit it best go to the model that answers.`} />

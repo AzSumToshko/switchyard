@@ -157,6 +157,8 @@ export interface FileChange {
   newText: string;
   /** True when the texts were too large to keep. */
   truncated?: boolean;
+  /** True when the texts were left out because the file holds secrets (.env, a key). */
+  secret?: boolean;
   /**
    * True when the texts are the piece of the file the agent changed (Claude's Edit tool reports
    * the text it replaced and what it put there), not the whole file: putting the file back means

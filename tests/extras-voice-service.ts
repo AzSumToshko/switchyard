@@ -23,11 +23,13 @@ for await (const line of console) {
     say({ event: "listening", mode: "wake" });
   } else if (msg.cmd === "ask") {
     say({ event: "listening", mode: "answer" });
-    if (msg.text === "crash") process.exit(1);
-    if (msg.text === "hang") { hanging = msg.id; continue; }
+    // The question comes announced as the agent's ("An agent asks: …"); what it asks decides what happens here.
+    const text = String(msg.text).replace(/^.*? (?:asks|пита): /, "");
+    if (text === "crash") process.exit(1);
+    if (text === "hang") { hanging = msg.id; continue; }
     await Bun.sleep(40);
-    const reason = msg.text === "silence" ? "silence" : msg.text === "mute" ? "muted" : "answered";
-    say({ event: "answer", id: msg.id, text: reason === "answered" ? `${msg.text} (${msg.language ?? "any"}, ${msg.seconds}s)` : "", lang: msg.lang, reason });
+    const reason = text === "silence" ? "silence" : text === "mute" ? "muted" : "answered";
+    say({ event: "answer", id: msg.id, text: reason === "answered" ? `${text} (${msg.language ?? "any"}, ${msg.seconds}s)` : "", lang: msg.lang, reason });
     say({ event: "listening", mode: "wake" });
   }
 }

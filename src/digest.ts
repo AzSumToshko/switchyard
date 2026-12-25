@@ -41,12 +41,20 @@ export function dayRange(date?: string): { date: string; from: number; to: numbe
   return { date: `${start.getFullYear()}-${pad(start.getMonth() + 1)}-${pad(start.getDate())}`, from: start.getTime(), to: end.getTime() };
 }
 
-async function commitsIn(repo: string, from: number, to: number): Promise<DigestProject["commits"]> {
+/** A repository whose log takes longer than this (a network drive, a huge history) is left out of the digest. */
+const GIT_TIMEOUT_MS = 15_000;
+
+export async function commitsIn(repo: string, from: number, to: number, timeoutMs = GIT_TIMEOUT_MS): Promise<DigestProject["commits"]> {
   if (!existsSync(repo)) return [];
   try {
-    const child = Bun.spawn(["git", "log", "--no-show-signature", "--all", `--since=${new Date(from).toISOString()}`, `--until=${new Date(to).toISOString()}`, "--format=%h%x09%at%x09%an%x09%s", "--max-count=60"], { cwd: repo, stdout: "pipe", stderr: "ignore", stdin: "ignore", windowsHide: true });
-    const [out, code] = await Promise.all([new Response(child.stdout).text(), child.exited]);
-    if (code !== 0) return [];
+    const child = Bun.spawn(["git", "log", "--no-show-signature", "--all", `--since=${new Date(from).toISOString()}`, `--until=${new Date(to).toISOString()}`, "--format=%h%x09%at%x09%an%x09%s", "--max-count=60"], { cwd: repo, stdout: "pipe", stderr: "ignore", stdin: "ignore", windowsHide: true, env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
+    let late = false;
+    const timer = setTimeout(() => {
+      late = true;
+      child.kill();
+    }, timeoutMs);
+    const [out, code] = await Promise.all([new Response(child.stdout).text(), child.exited]).finally(() => clearTimeout(timer));
+    if (code !== 0 || late) return [];
     return out.split("\n").filter(Boolean).map((line) => {
       const [hash = "", at = "0", author = "", ...subject] = line.split("\t");
       return { hash, at: Number(at) * 1000, author, subject: subject.join("\t") };
@@ -78,7 +86,7 @@ export async function buildDigest(input: DigestInput, date?: string): Promise<Di
 
   for (const session of input.sessions) {
     // Sessions Switchyard started are counted as tasks below.
-    if (session.delegated || session.lastAt < from || session.startedAt >= to) continue;
+    if (session.delegated || session.helper || session.lastAt < from || session.startedAt >= to) continue;
     // A conversation in one of Switchyard's own working copies (the planner's, say) is its plumbing, not the user's day.
     if (OWN_COPIES.test(session.cwd)) continue;
     const asked = session.prompts.filter((prompt) => prompt.t >= from && prompt.t < to);

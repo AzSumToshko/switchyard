@@ -64,6 +64,33 @@ export function hideAlso(fn: (text: string) => string): void {
   hideKnown = fn;
 }
 
+/** Tokens whose shape alone says what they are. */
+const TOKEN_SHAPES = new RegExp(String.raw`\b(?:` + [
+  String.raw`gh[pousr]_[A-Za-z0-9]{20,}`, String.raw`github_pat_[A-Za-z0-9_]{20,}`, String.raw`glpat-[A-Za-z0-9_-]{16,}`, String.raw`npm_[A-Za-z0-9]{30,}`,
+  String.raw`xox[abposre]-[A-Za-z0-9-]{10,}`, String.raw`(?:AKIA|ASIA)[0-9A-Z]{16}`, String.raw`AIza[0-9A-Za-z_-]{30,}`,
+  String.raw`sk-(?:ant-|proj-|live-|test-)?[A-Za-z0-9_-]{16,}`, String.raw`(?:rk|pk|sk)_(?:live|test)_[A-Za-z0-9]{16,}`, String.raw`whsec_[A-Za-z0-9+/=]{16,}`,
+  String.raw`hf_[A-Za-z0-9]{30,}`, String.raw`tskey-[A-Za-z0-9-]{16,}`, String.raw`SG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}`,
+  String.raw`ya29\.[A-Za-z0-9_-]{20,}`, String.raw`GOCSPX-[A-Za-z0-9_-]{20,}`, String.raw`1\/\/0[A-Za-z0-9_-]{30,}`,
+  String.raw`pypi-[A-Za-z0-9_-]{50,}`, String.raw`dop_v1_[a-f0-9]{40,}`, String.raw`shp(?:at|ss|ca|pa)_[a-fA-F0-9]{32}`, String.raw`dckr_pat_[A-Za-z0-9_-]{20,}`,
+].join("|") + ")", "g");
+
+/** A setting named like a secret, in code, JSON, ini files and connection strings. */
+const CODE_SECRET = new RegExp(
+  // Found by its keyword, wherever it sits in the name (db_password, clientSecret); the name before
+  // it stays as it is. Starting at the keyword rather than at the name keeps a long run of short
+  // words from costing time.
+  String.raw`(` +
+    // What the name says it holds.
+    String.raw`(?:token|secret|password|passwd|passphrase|api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|client[_-]?secret|private[_-]?key|auth[_-]?token` +
+    String.raw`|(?:account|shared[_-]?access|access|secret|signing|master|encryption|subscription|storage|license)[_-]?key|shared[_-]?access[_-]?signature` +
+    // Short names only as a whole part of the name (pwd, db_pass), so "bypass" and "passed" stay.
+    String.raw`|(?<![A-Za-z])(?:pwd|pass)(?![a-z]))(?<!«[A-Za-z0-9_-]{0,80})` +
+    // What may follow it: secretKey, aws_secret_access_key, password_hash, token2.
+    String.raw`(?:[_-]?(?:access[_-]?)?key|[_-]?(?:value|str|string|hash|b64|base64|plain|raw|text|data)|\d{1,2})?` +
+    String.raw`(?:["'])?\s*[:=]\s*)("[^"\n]{3,}"|'[^'\n]{3,}'|[^\s"',&}\n]{3,})`,
+  "gi",
+);
+
 /**
  * Tokens, keys and passwords in commands and outputs, replaced by "[redacted]". Reports are kept,
  * exported and sent to phones, so nothing that grants access may be written into one. Errs on the
@@ -78,20 +105,53 @@ export function redact(text: string | undefined): string | undefined {
   return hideKnown(text)
     .replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g, "[redacted private key]")
     // Well-known token shapes, wherever they appear.
-    .replace(/\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{16,}|npm_[A-Za-z0-9]{30,}|xox[abposr]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{30,}|sk-(?:ant-|proj-|live-|test-)?[A-Za-z0-9_-]{16,}|(?:rk|pk|sk)_(?:live|test)_[A-Za-z0-9]{16,}|hf_[A-Za-z0-9]{30,}|tskey-[A-Za-z0-9-]{16,})/g, hidden)
-    .replace(/\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g, hidden)
+    .replace(TOKEN_SHAPES, hidden)
+    // A JSON web token, signed or not: an unsigned one ends in a bare dot and still carries its claims.
+    .replace(/\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*/g, hidden)
+    // Webhook addresses are the secret themselves: anyone holding one can post as the app.
+    .replace(/(https?:\/\/(?:hooks\.slack\.com\/(?:services|workflows|triggers)|(?:[\w-]+\.)?discord(?:app)?\.com\/api\/webhooks|[\w-]+\.webhook\.office\.com\/webhookb2)\/)[^\s"'<>)]+/gi, `$1${hidden}`)
     // A password in an address: https://user:password@host.
-    .replace(/\b([a-z][a-z0-9+.-]*:\/\/[^\s/:@'"]+:)[^\s/@'"]+@/gi, `$1${hidden}@`)
+    .replace(/\b([a-z][a-z0-9+.-]{0,30}:\/\/[^\s/:@'"]+:)[^\s/@'"]+@/gi, `$1${hidden}@`)
+    // A shared access signature in an address: ...?sv=2022&sig=abc%2B.
+    .replace(/([?&;]sig=)[^\s&"'<>;]+/gi, `$1${hidden}`)
     // Headers: "Authorization: Bearer x", "x-switchyard-token: x", "X-Api-Key: x".
     .replace(/\b(authorization|proxy-authorization|x-[\w-]*(?:token|key|secret)|api-key|cookie)(["']?\s*[:=]\s*["']?)(?:(?:bearer|basic|token)\s+)?[^\s"',;]+/gi, `$1$2${hidden}`)
     .replace(/\b(bearer\s+)[A-Za-z0-9._~+/=-]{12,}/gi, `$1${hidden}`)
-    // Settings in the environment's style: API_TOKEN=..., DB_PASSWORD: ...
-    .replace(/\b([A-Z][A-Z0-9_]*(?:TOKEN|SECRET|PASSWORD|PASSWD|PWD|API_KEY|APIKEY|ACCESS_KEY|PRIVATE_KEY|CREDENTIALS?|AUTH)[A-Z0-9_]*)(\s*[=:]\s*)("[^"\n]*"|'[^'\n]*'|[^\s"'\n]+)/g, `$1$2${hidden}`)
-    // And in code, JSON and addresses: token=..., "password": "...", ?api_key=... (not the mark «secret:name»)
-    // The name may carry a prefix (db_password, github_token, clientSecret, myApiKey): \b alone missed those.
-    .replace(/((?:["'])?(?<!«)\b[A-Za-z0-9_-]{0,40}?(?:token|secret|password|passwd|api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|client[_-]?secret|private[_-]?key|auth[_-]?token)(?:["'])?\s*[:=]\s*)("[^"\n]{3,}"|'[^'\n]{3,}'|[^\s"',&}\n]{3,})/gi, `$1${hidden}`)
+    // Settings in the environment's style: API_TOKEN=..., DB_PASSWORD: ..., and names whose last
+    // parts say what they hold: DB_PASS, OPENAI_KEY, STRIPE_SK.
+    // The name is looked over first and then taken whole, so a long name costs no more than its length.
+    .replace(/\b(?=[A-Z0-9_]*?(?:TOKEN|SECRET|PASSWORD|PASSWD|PWD|API_KEY|APIKEY|ACCESS_KEY|PRIVATE_KEY|CREDENTIAL|AUTH)|(?:[A-Z0-9]*_)+?(?:KEY|PASS|PASSPHRASE|SK|PAT|PW|DSN)(?![A-Z0-9]))([A-Z][A-Z0-9_]*)(\s*[=:]\s*)("[^"\n]*"|'[^'\n]*'|[^\s"'\n]+)/g, `$1$2${hidden}`)
+    // And in code, JSON, ini files, connection strings and addresses: token=..., "password": "...",
+    // ?api_key=..., aws_secret_access_key = ..., AccountKey=...;, Pwd=... (not the mark «secret:name»).
+    // The name may carry a prefix (db_password, clientSecret) and a suffix (secretKey, password_hash).
+    .replace(CODE_SECRET, `$1${hidden}`)
     // Command-line flags: --token x, --password=x.
-    .replace(/(--?(?:token|password|passwd|secret|api-key|apikey|auth-token|access-token|client-secret)(?:=|\s+))(?!\[redacted\])("[^"]*"|'[^']*'|\S+)/gi, `$1${hidden}`);
+    .replace(/(--?(?:token|password|passwd|secret|api-key|apikey|auth-token|access-token|client-secret)(?:=|\s+))(?!\[redacted\])("[^"]*"|'[^']*'|\S+)/gi, `$1${hidden}`)
+    // A user and password given together: curl -u me:pass, --user me:pass (not docker's -u 1000:1000).
+    .replace(/((?:^|\s)(?:-u|--user|--proxy-user)(?:\s+|=)["']?(?!\d+:\d+\b)[^\s"':]+:)(?!\[redacted\])[^\s"']+/g, `$1${hidden}`)
+    // A password glued to its flag: mysql -pPASS, and sshpass -p PASS.
+    .replace(/(\b(?:mysql|mysqldump|mysqladmin|mysqlimport|mysqlsh|mariadb|mariadb-dump|mariadb-admin|mycli)\b[^\n|;&]{0,200}?\s-p)(?!\[redacted\])("[^"]*"|'[^']*'|[^\s"']+)/g, `$1${hidden}`)
+    .replace(/(\bsshpass\s+-p\s*)(?!\[redacted\])("[^"]*"|'[^']*'|\S+)/g, `$1${hidden}`);
+}
+
+/** Files whose whole point is to hold secrets: their text is never kept in a report, redacted or not. */
+const SECRET_FILE = /(?:^|[\\/])(?:\.env(?:\.[\w.-]*)?|[\w.-]*\.env|\.npmrc|\.pypirc|\.netrc|_netrc|\.git-credentials|\.pgpass|\.dockercfg|(?:credentials|secrets?)(?:\.(?:json|ya?ml|toml|ini|txt|csv|xml))?|id_(?:rsa|dsa|ecdsa|ed25519)\w*|[^\\/]*\.(?:pem|key|p12|pfx|jks|keystore|kdbx|ppk|asc|gpg|tfvars|tfstate))$/i;
+/** A file larger than this is named in a report, but its text is not kept. */
+export const MAX_KEPT_FILE = 200_000;
+
+export function secretFile(path: string): boolean {
+  return SECRET_FILE.test(path);
+}
+
+/**
+ * A file change as a report may keep it: secret-looking files and large files are named only, and
+ * the text of the others has its secrets taken out, before and after alike, so a diff of the two
+ * still lines up.
+ */
+export function keptChange<T extends { path: string; oldText: string | null; newText: string; truncated?: boolean; secret?: boolean }>(change: T): T {
+  if (secretFile(change.path)) return { ...change, oldText: "", newText: "", truncated: true, secret: true };
+  if (change.truncated || (change.oldText?.length ?? 0) > MAX_KEPT_FILE || change.newText.length > MAX_KEPT_FILE) return { ...change, oldText: "", newText: "", truncated: true };
+  return { ...change, oldText: change.oldText === null ? null : redact(change.oldText), newText: redact(change.newText) };
 }
 
 // ---------------- the kind of work ----------------

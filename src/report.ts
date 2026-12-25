@@ -17,7 +17,7 @@ import { actionLine, type Action } from "./actionlog"; // policy
 import { readJson, writeJson, writeText } from "./store";
 import type { Task } from "./types";
 import { worktreeDiff } from "./worktree";
-import { causeFrom, commandKind, commandsFrom, deployFacts, detectKind, extractLinks, hunkLocations, locationText, notableCommands, openFrom, redact, WORK_KINDS, type CommandRun, type DeployFacts, type NotableCommand, type ReportLink, type ReportLocation, type WorkKind } from "./reportkit";
+import { causeFrom, commandKind, commandsFrom, deployFacts, detectKind, extractLinks, hunkLocations, keptChange, locationText, notableCommands, openFrom, redact, secretFile, WORK_KINDS, type CommandRun, type DeployFacts, type NotableCommand, type ReportLink, type ReportLocation, type WorkKind } from "./reportkit";
 import { autoShots, type ShotTools } from "./reportshots";
 
 export const REPORTS_DIR = join(HOME, "reports");
@@ -464,24 +464,24 @@ class Journal {
     this.tools.set(task.id, calls);
     if (kind === "tool_call") {
       calls.set(update.toolCallId, { t: at, title: update.title });
-      buffer.lines.push(JSON.stringify({ t: at, ev: "tool", id: update.toolCallId, title: update.title, kind: update.kind, status: update.status, input: redact(cut(asText(commandOf(update.rawInput, "") || update.rawInput), MAX_TOOL_IO)) || undefined } satisfies Activity));
+      buffer.lines.push(JSON.stringify({ t: at, ev: "tool", id: update.toolCallId, title: redact(update.title), kind: update.kind, status: update.status, input: redact(cut(asText(commandOf(update.rawInput, "") || update.rawInput), MAX_TOOL_IO)) || undefined } satisfies Activity));
       if (update.status === "completed" || update.status === "failed") this.end(buffer, update, at);
     } else if (kind === "tool_call_update") {
       if (update.status === "completed" || update.status === "failed") this.end(buffer, update, at);
       else if (update.rawInput !== undefined && !calls.get(update.toolCallId)?.title) {
         // Some agents send what a tool is given only after the call was announced.
-        buffer.lines.push(JSON.stringify({ t: at, ev: "tool", id: update.toolCallId, title: update.title, kind: update.kind, status: update.status ?? "in_progress", input: redact(cut(asText(commandOf(update.rawInput, "") || update.rawInput), MAX_TOOL_IO)) || undefined } satisfies Activity));
+        buffer.lines.push(JSON.stringify({ t: at, ev: "tool", id: update.toolCallId, title: redact(update.title), kind: update.kind, status: update.status ?? "in_progress", input: redact(cut(asText(commandOf(update.rawInput, "") || update.rawInput), MAX_TOOL_IO)) || undefined } satisfies Activity));
         calls.set(update.toolCallId, { t: calls.get(update.toolCallId)?.t ?? at, title: update.title ?? "tool" });
       }
     } else if (kind === "plan") {
-      buffer.lines.push(JSON.stringify({ t: at, ev: "plan", text: (update.entries ?? []).map((e: any) => `[${e.status}] ${e.content}`).join("\n") } satisfies Activity));
+      buffer.lines.push(JSON.stringify({ t: at, ev: "plan", text: redact((update.entries ?? []).map((e: any) => `[${e.status}] ${e.content}`).join("\n")) } satisfies Activity));
     } else return;
     this.soon(task.id, buffer);
   }
 
   private end(buffer: { lines: string[] }, update: any, at: number): void {
     const { text, exitCode } = outputOf(update);
-    buffer.lines.push(JSON.stringify({ t: at, ev: "tool_end", id: update.toolCallId, status: update.status, title: update.title, output: redact(cut(text, MAX_TOOL_IO)) || undefined, exitCode } satisfies Activity));
+    buffer.lines.push(JSON.stringify({ t: at, ev: "tool_end", id: update.toolCallId, status: update.status, title: redact(update.title), output: redact(cut(text, MAX_TOOL_IO)) || undefined, exitCode } satisfies Activity));
   }
 
   private closeText(buffer: { lines: string[]; text?: Activity }): void {
@@ -552,14 +552,15 @@ function firstSentence(output: string): string {
  * it did, how many files it changed, how the check went. Cheap enough for the moment it finishes.
  */
 export function reportLine(task: Task): string {
-  if (task.status === "failed" || task.status === "interrupted") return oneLine(`Failed: ${task.error || firstSentence(task.output) || "it stopped before it finished."}`, 160);
+  // Notifications and phones show this line: what it quotes (an error, the agent's words, the title) loses its secrets.
+  if (task.status === "failed" || task.status === "interrupted") return oneLine(`Failed: ${redact(task.error) || firstSentence(redact(task.output)) || "it stopped before it finished."}`, 160);
   const facts = [
     task.filesChanged.length || task.worktree?.files?.length ? plural(task.worktree?.files?.length ?? task.filesChanged.length, "file") + " changed" : "",
     task.check && task.check.status !== "running" ? `check ${task.check.status}` : "",
     task.images?.length ? plural(task.images.length, "picture") : "",
   ].filter(Boolean);
-  const said = firstSentence(task.output) || (task.status === "cancelled" ? "Stopped." : "");
-  return oneLine([said, facts.join(", ")].filter(Boolean).join(" · ") || task.title, 160);
+  const said = firstSentence(redact(task.output)) || (task.status === "cancelled" ? "Stopped." : "");
+  return oneLine([said, facts.join(", ")].filter(Boolean).join(" · ") || redact(task.title), 160);
 }
 
 /** What the helper agent wrote, taken apart. */
@@ -655,7 +656,7 @@ function summaryPrompt(task: Task, report: Report, diff: string): string {
   const links = (report.links ?? []).map((link) => `- ${link.kind}: ${link.url}`).join("\n");
   const commands = (report.commands ?? []).map((c) => `- ${c.kind}, ${c.outcome}: ${oneLine(c.command, 200)}`).join("\n");
   const places = locationText(report.locations ?? []).slice(0, 30).map((line) => `- ${line}`).join("\n");
-  const helpers = (report.helpers ?? []).map((h) => `- ${h.title} (${h.status}): ${h.headline}`).join("\n");
+  const helpers = redact((report.helpers ?? []).map((h) => `- ${h.title} (${h.status}): ${h.headline}`).join("\n"));
   return [
     `You are writing the report a developer reads when a coding agent has finished ${report.origin ? "a turn of work" : "a task"}. They will trust it without reading the code, so it must say plainly what was done, what to check and anything left open or risky. Do not use any tools and do not read any files: everything you need is below.`,
     "Reply in exactly this form, in plain text:\n" +
@@ -666,7 +667,7 @@ function summaryPrompt(task: Task, report: Report, diff: string): string {
       "TRY:\n- two to five concrete steps a person can take to see or check the change: what to open, click or run, and what they should see\n" +
       "OPEN:\n- anything left unfinished, risky or worth a second look, one per line; none when nothing",
     `Switchyard takes this for ${report.work?.kind ?? "other"} work${report.work?.why ? ` (${report.work.why})` : ""}.`,
-    `What was asked (it ended as: ${task.status}${task.error ? `, error: ${oneLine(task.error, 400)}` : ""}):\n${quote(task.prompt, 3000)}`,
+    `What was asked (it ended as: ${task.status}${task.error ? `, error: ${oneLine(redact(task.error), 400)}` : ""}):\n${quote(task.prompt, 3000)}`,
     `The agent's own report:\n${quote(task.output || "(it wrote none)", 5000)}`,
     report.check ? `The project's check: ${report.check.command} ${report.check.status}.` : "",
     tests ? `Test and check commands the agent ran:\n${tests}` : "",
@@ -718,14 +719,14 @@ export function timeline(task: Task, activity: Activity[]): (Activity & { durati
 
 function logMarkdown(task: Task, report: Report, lines: ReturnType<typeof timeline>): string {
   const fence = (text: string) => `\`\`\`\n${text.replace(/```/g, "ˋˋˋ")}\n\`\`\``;
-  const out = [`# Activity log: ${task.title}`, "", `- Task: ${task.id}`, `- Agent: ${report.agent}${report.model ? ` (${report.model}${report.effort ? `, ${report.effort} effort` : ""})` : ""}`,
-    `- Status: ${task.status}${task.error ? ` (${task.error})` : ""}`, `- Started: ${task.startedAt ? new Date(task.startedAt).toISOString() : "never"}`, `- Ended: ${task.endedAt ? new Date(task.endedAt).toISOString() : "-"}`,
+  const out = [`# Activity log: ${redact(task.title)}`, "", `- Task: ${task.id}`, `- Agent: ${report.agent}${report.model ? ` (${report.model}${report.effort ? `, ${report.effort} effort` : ""})` : ""}`,
+    `- Status: ${task.status}${task.error ? ` (${redact(task.error)})` : ""}`, `- Started: ${task.startedAt ? new Date(task.startedAt).toISOString() : "never"}`, `- Ended: ${task.endedAt ? new Date(task.endedAt).toISOString() : "-"}`,
     report.tokens ? `- Tokens: ${report.tokens.toLocaleString("en")}` : "", report.cost ? `- Cost (agent's estimate): $${report.cost.toFixed(3)}` : "", "", "## Prompt", "", fence(task.prompt), "", "## Timeline", ""].filter((line) => line !== undefined);
   for (const entry of lines) {
     const at = `\`${clock(entry.t)}\``;
     if (entry.ev === "tool") {
       const took = entry.durationMs !== undefined ? ` in ${(entry.durationMs / 1000).toFixed(1)} s` : "";
-      out.push(`- ${at} **${entry.title ?? "tool"}** (${entry.status ?? "?"}${took}${entry.exitCode !== undefined ? `, exit ${entry.exitCode}` : ""})`);
+      out.push(`- ${at} **${redact(entry.title) ?? "tool"}** (${entry.status ?? "?"}${took}${entry.exitCode !== undefined ? `, exit ${entry.exitCode}` : ""})`);
       if (entry.input) out.push("", "  Input:", "", fence(cut(entry.input, 1500)).replace(/^/gm, "  "), "");
       if (entry.output) out.push("", "  Output:", "", fence(cut(entry.output, 1500)).replace(/^/gm, "  "), "");
     } else if (entry.ev === "message") out.push(`- ${at} Agent:`, "", cut(entry.text, MAX_LOG_TEXT)!.replace(/^/gm, "  > "), "");
@@ -1010,7 +1011,7 @@ export class Reports {
     if (!found) throw new Error("This report has no single-file version yet. Make the report first.");
     const downloads = join(homedir(), "Downloads");
     const folder = existsSync(downloads) ? downloads : reportDir(taskId);
-    const title = (this.get(taskId)?.title ?? taskId).replace(/[^\w -]+/g, "").trim().slice(0, 60) || taskId;
+    const title = redact(this.get(taskId)?.title ?? taskId).replace(/[^\w -]+/g, "").trim().slice(0, 60) || taskId;
     const path = join(folder, `Switchyard report - ${title} (${taskId}).html`);
     if (path !== found.path) copyFileSync(found.path, path);
     return { path, folder };
@@ -1037,10 +1038,12 @@ export class Reports {
     if (!SESSION_REPORT.test(task.id)) throw new Error(`"${task.id}" is not the id of a session's report.`);
     const dir = reportDir(task.id);
     mkdirSync(dir, { recursive: true });
-    const turn: TurnFile = { task: { ...task, prompt: redact(task.prompt), output: redact(task.output) }, origin, pictures: (extra.pictures ?? []).slice(0, 12), helpers: (extra.helpers ?? []).slice(0, 20) };
+    // turn.json is kept with the report: what it quotes loses its secrets, and secret files keep no text.
+    const kept: Task = { ...task, title: redact(task.title), prompt: redact(task.prompt), output: redact(task.output), error: redact(task.error), changes: task.changes.map(keptChange) };
+    const turn: TurnFile = { task: kept, origin, pictures: (extra.pictures ?? []).slice(0, 12), helpers: (extra.helpers ?? []).slice(0, 20) };
     writeJson(join(dir, "turn.json"), turn);
     this.turns.set(task.id, turn);
-    const lines = activity.map((entry) => JSON.stringify({ ...entry, text: redact(entry.text), input: redact(entry.input), output: redact(entry.output) }));
+    const lines = activity.map((entry) => JSON.stringify({ ...entry, title: redact(entry.title), text: redact(entry.text), input: redact(entry.input), output: redact(entry.output) }));
     writeText(join(dir, "journal.jsonl"), lines.length ? `${lines.join("\n")}\n` : "");
     this.listed = undefined;
     const report = this.pending(turn.task, true);
@@ -1086,7 +1089,7 @@ export class Reports {
     const now = Date.now();
     const turn = this.turnOf(task.id);
     return {
-      format: FORMAT, taskId: task.id, title: task.title, state: "pending", taskStatus: task.status, taskEndedAt: task.endedAt, createdAt: now, updatedAt: now, attempts: 0,
+      format: FORMAT, taskId: task.id, title: redact(task.title), state: "pending", taskStatus: task.status, taskEndedAt: task.endedAt, createdAt: now, updatedAt: now, attempts: 0,
       headline: reportLine(task), agent: this.hub.getConfig().agents[task.agent]?.label ?? (task.agent === "claude" ? "Claude" : task.agent === "codex" ? "Codex" : task.agent),
       model: task.settings?.model, effort: task.settings?.effort ?? task.settings?.reasoning_effort, prompt: redact(cut(task.prompt, 20_000)),
       startedAt: task.startedAt, durationMs: task.startedAt && task.endedAt ? task.endedAt - task.startedAt : undefined,
@@ -1297,6 +1300,7 @@ export class Reports {
         const base = copy?.path && task.cwd.toLowerCase().startsWith(copy.path.toLowerCase()) ? copy.path : task.cwd;
         diff = task.changes.map((change) => {
           const name = relative(base, change.path).replace(/\\/g, "/") || change.path;
+          if (change.secret || secretFile(change.path)) return `diff --git a/${name} b/${name}\n(not kept: the file holds secrets)\n`;
           if (change.truncated) return `diff --git a/${name} b/${name}\n(too large to keep)\n`;
           return unifiedDiff(name.startsWith("..") ? change.path : name, change.oldText, change.newText).text;
         }).join("");
@@ -1433,9 +1437,9 @@ export class Reports {
     });
 
     await this.part(report, "log", (part) => {
-      const header = { t: task.createdAt, ev: "task", id: task.id, title: task.title, prompt: report.prompt, agent: task.agent, model: report.model, effort: report.effort, kind: task.kind, cwd: task.cwd, manager: task.manager, routeReason: task.routeReason, options: task.options, settings: task.settings, origin: report.origin };
-      const end = { t: task.endedAt ?? Date.now(), ev: "end", status: task.status, error: task.error, stopReason: task.stopReason, turns: task.turns, toolCalls: task.toolCalls, usage: task.usage, durationMs: report.durationMs, filesChanged: task.filesChanged };
-      const clean = lines.map((line) => ({ ...line, text: redact(line.text), input: redact(line.input), output: redact(line.output) }));
+      const header = { t: task.createdAt, ev: "task", id: task.id, title: report.title, prompt: report.prompt, agent: task.agent, model: report.model, effort: report.effort, kind: task.kind, cwd: task.cwd, manager: task.manager, routeReason: task.routeReason, options: task.options, settings: task.settings, origin: report.origin };
+      const end = { t: task.endedAt ?? Date.now(), ev: "end", status: task.status, error: redact(task.error), stopReason: task.stopReason, turns: task.turns, toolCalls: task.toolCalls, usage: task.usage, durationMs: report.durationMs, filesChanged: task.filesChanged };
+      const clean = lines.map((line) => ({ ...line, title: redact(line.title), text: redact(line.text), input: redact(line.input), output: redact(line.output) }));
       this.write(report, part, "log.jsonl", [header, ...clean, end].map((line) => JSON.stringify(line)).join("\n") + "\n");
       this.write(report, part, "log.md", logMarkdown({ ...task, prompt: report.prompt }, report, clean));
     });

@@ -7,7 +7,7 @@ import { useStore } from "../../lib/store";
 import { voice } from "../../lib/voice";
 import { followupWords, languagesOf } from "../../lib/voice-panel";
 import { Row } from "./fields";
-import { installVoice, Installing } from "./voice-install";
+import { cancelInstall, installVoice, Installing } from "./voice-install";
 import { VoiceOwner } from "./voice-owner";
 import { Ability, Group, Slider, useHer } from "./voice-parts";
 
@@ -30,7 +30,7 @@ function ServiceRow() {
       <div className="text"><h2>Speech service</h2>
         {running ? <Installing install={install} /> : <p>{install?.state === "failed" ? install.message : status?.installed ? `Installed in ${status.dir}.${where}${status.gpuNote ? ` ${status.gpuNote}.` : ""}` : "Not installed. It listens and speaks on this computer."}</p>}
       </div>
-      <button disabled={running || !status} onClick={() => void installVoice()}>{running ? "Installing" : status?.installed ? "Install again" : "Install voice"}</button>
+      {running ? <button onClick={() => void cancelInstall()}>Stop installing</button> : <button disabled={!status} onClick={() => void installVoice()}>{status?.installed ? "Install again" : "Install voice"}</button>}
     </div>
   );
 }

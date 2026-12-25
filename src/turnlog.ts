@@ -14,7 +14,7 @@ import { open } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { describeTool, type LiveAgent } from "./live";
 import type { Activity, ReportHelper, ReportOrigin } from "./report";
-import { commandKind, redact } from "./reportkit";
+import { commandKind, keptChange, redact } from "./reportkit";
 import type { FileChange, Task } from "./types";
 
 /** How long a session must stay waiting, its log unchanged, before its turn counts as ended. */
@@ -134,7 +134,8 @@ class Edits {
       const after = now ?? "";
       if (before !== undefined && before !== null && before === after) continue;
       const truncated = (exists && now === undefined) || (before?.length ?? 0) > MAX_FILE_CHARS || before === undefined;
-      out.push(truncated ? { path, oldText: "", newText: "", truncated: true } : { path, oldText: before ?? null, newText: after });
+      // Kept in turn.json with the report: secret files are named only, the rest has its secrets taken out.
+      out.push(keptChange(truncated ? { path, oldText: "", newText: "", truncated: true } : { path, oldText: before ?? null, newText: after }));
     }
     return out.slice(0, 200);
   }
@@ -256,7 +257,7 @@ export async function readClaudeTurn(path: string, options: { subagents?: boolea
         for (const entry of seen.activity) read.activity.push(entry);
         const meta = parse(existsSync(file.replace(/\.jsonl$/, ".meta.json")) ? readFileSync(file.replace(/\.jsonl$/, ".meta.json"), "utf8") : "") ?? {};
         const changed = subEdits.changes(cwd);
-        helpers.push({ title: String(meta.description ?? "Sub-agent").slice(0, 120), status: "done", agent: typeof meta.agentType === "string" ? meta.agentType : undefined, headline: redact(firstLine(seen.final)), files: changed.length });
+        helpers.push({ title: redact(String(meta.description ?? "Sub-agent")).slice(0, 120), status: "done", agent: typeof meta.agentType === "string" ? meta.agentType : undefined, headline: redact(firstLine(seen.final)), files: changed.length });
         read.tokens += seen.tokens;
         read.toolCalls += seen.toolCalls;
         edits.merge(subEdits);
@@ -362,7 +363,7 @@ export async function readCodexTurn(path: string): Promise<Turn | undefined> {
         const raw = args.command ?? args.cmd ?? "";
         const command = Array.isArray(raw) ? (raw[0] === "bash" || raw[0] === "powershell" || raw[0] === "pwsh") && raw.length >= 3 ? String(raw.at(-1)) : raw.join(" ") : String(raw);
         names.set(payload.call_id, payload.name);
-        activity.push({ t: at, ev: "tool", id: payload.call_id, title: command ? `Run ${command.slice(0, 60)}` : String(payload.name), kind: command ? "execute" : "other", input: cap(redact(command || String(payload.arguments ?? "")), MAX_INPUT) });
+        activity.push({ t: at, ev: "tool", id: payload.call_id, title: command ? `Run ${redact(command.slice(0, 2000)).slice(0, 60)}` : String(payload.name), kind: command ? "execute" : "other", input: cap(redact(command || String(payload.arguments ?? "")), MAX_INPUT) });
       } else if (payload.type === "function_call_output") {
         const raw = typeof payload.output === "string" ? payload.output : JSON.stringify(payload.output ?? "");
         const wrapped = parse(raw);
@@ -405,9 +406,11 @@ export function turnReportId(agent: Pick<LiveAgent, "provider" | "sessionId">, t
 
 /** A turn, dressed as a finished task, so the report is made the same way as a task's. */
 export function turnTask(agent: Pick<LiveAgent, "provider" | "sessionId" | "cwd" | "project" | "title">, turn: Turn): Task {
-  const title = firstLine(turn.prompt).replace(/[.!?]$/, "").slice(0, 100) || agent.title || "Session turn";
+  // The prompt is the title of the report, its notification and its file name: secrets go first.
+  const prompt = redact(turn.prompt);
+  const title = firstLine(prompt).replace(/[.!?]$/, "").slice(0, 100) || redact(agent.title) || "Session turn";
   return {
-    id: turnReportId(agent, turn), title, prompt: cap(turn.prompt, 20_000), agent: agent.provider, routeReason: "a session started outside Switchyard", status: "done",
+    id: turnReportId(agent, turn), title, prompt: cap(prompt, 20_000), agent: agent.provider, routeReason: "a session started outside Switchyard", status: "done",
     manager: "you", depth: 0, cwd: turn.cwd || agent.cwd, createdAt: turn.startedAt, startedAt: turn.startedAt, endedAt: turn.endedAt, turns: 1,
     output: turn.finalMessage, filesChanged: turn.changes.map((change) => change.path), toolCalls: turn.toolCalls,
     usage: turn.tokens ? { totalTokens: turn.tokens } : undefined, settings: turn.model ? { model: turn.model } : undefined,

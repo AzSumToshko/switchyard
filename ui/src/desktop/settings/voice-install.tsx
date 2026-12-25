@@ -13,6 +13,8 @@ export function voicePost(path: string, body?: unknown) {
 }
 
 export const installVoice = () => voicePost("/voice/install");
+/** Stops an install that hangs; it can be started again at once. */
+export const cancelInstall = () => voicePost("/voice/install/cancel");
 
 /** What is being fetched now, and how much of it is there when that is known. */
 export function Installing({ install }: { install: VoiceStatus["install"] }) {

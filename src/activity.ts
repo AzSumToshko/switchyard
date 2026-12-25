@@ -18,6 +18,9 @@ const READ_BUDGET = 8 * 1024 * 1024;
 const SESSION_SCAN_MS = 24 * 60 * 60_000;
 /** Looks closer together than this answer from the last one. */
 const MIN_LOOK_MS = 4000;
+/** A log untouched for this long is quiet: it is looked at only every QUIET_LOOK_MS, not on every look. */
+const QUIET_MS = 30 * 60_000;
+const QUIET_LOOK_MS = 60_000;
 
 /**
  * One answer's use, weighted roughly by what it costs: the limits are metered by cost, so an Opus
@@ -39,10 +42,20 @@ interface Followed {
   decoder: StringDecoder;
   /** The largest use seen per answer: one answer is written as several lines that repeat or extend it. */
   answers: Map<string, number>;
+  /** The log's time of change at the last look, and when that look was. */
+  mtimeMs: number;
+  checkedAt: number;
+}
+
+/** A folder's log names, read again only when the folder itself changed (a log was added or removed). */
+interface Listing {
+  mtimeMs: number;
+  names: string[];
 }
 
 export class ClaudeActivity {
   private files = new Map<string, Followed>();
+  private listings = new Map<string, Listing>();
   private total = 0;
   private lastLook = 0;
   private looking?: Promise<number>;
@@ -64,43 +77,65 @@ export class ClaudeActivity {
     return this.looking;
   }
 
+  // Claude Code keeps every session it ever had, so the folders hold thousands of logs. A look
+  // lists a folder again only when it changed, and stats a quiet log only once a minute.
   private async look(): Promise<number> {
     const now = Date.now();
     const logs: string[] = [];
     const projects = await readdir(this.root, { withFileTypes: true }).catch(() => []);
+    const folders = new Set<string>();
     await Promise.all(projects.filter((dir) => dir.isDirectory()).map(async (dir) => {
       const folder = join(this.root, dir.name);
-      const entries = await readdir(folder, { withFileTypes: true }).catch(() => []);
-      await Promise.all(entries.filter((entry) => entry.isFile() && entry.name.endsWith(".jsonl")).map(async (entry) => {
-        const path = join(folder, entry.name);
+      folders.add(folder);
+      await Promise.all((await this.listed(folder)).map(async (name) => {
+        const path = join(folder, name);
         logs.push(path);
         // Sub-agents write their own logs, beside the session's, while the session's own log can stay quiet.
-        const info = await stat(path).catch(() => undefined);
-        if (!info || now - info.mtimeMs > SESSION_SCAN_MS) return;
-        const subDir = join(folder, entry.name.replace(/\.jsonl$/, ""), "subagents");
-        for (const name of await readdir(subDir).catch(() => [] as string[])) if (name.endsWith(".jsonl")) logs.push(join(subDir, name));
+        const known = this.files.get(path);
+        if (known && now - known.mtimeMs > SESSION_SCAN_MS) return;
+        const subDir = join(folder, name.replace(/\.jsonl$/, ""), "subagents");
+        folders.add(subDir);
+        for (const sub of await this.listed(subDir)) logs.push(join(subDir, sub));
       }));
     }));
-    await Promise.all(logs.map((path) => this.follow(path).catch(() => {})));
-    // Logs that are gone are forgotten, so the list does not grow without end.
+    await Promise.all(logs.map((path) => this.follow(path, now).catch(() => {})));
+    // Logs and folders that are gone are forgotten, so the lists do not grow without end.
     if (this.files.size > logs.length + 200) {
       const live = new Set(logs);
       for (const path of this.files.keys()) if (!live.has(path)) this.files.delete(path);
     }
+    for (const folder of this.listings.keys()) if (!folders.has(folder)) this.listings.delete(folder);
     return this.total;
   }
 
-  private async follow(path: string): Promise<void> {
+  /** The .jsonl files in a folder, from the last listing while the folder has not changed. */
+  private async listed(folder: string): Promise<string[]> {
+    const info = await stat(folder).catch(() => undefined);
+    if (!info?.isDirectory()) {
+      this.listings.delete(folder);
+      return [];
+    }
+    const known = this.listings.get(folder);
+    if (known && known.mtimeMs === info.mtimeMs) return known.names;
+    const names = (await readdir(folder).catch(() => [] as string[])).filter((name) => name.endsWith(".jsonl"));
+    this.listings.set(folder, { mtimeMs: info.mtimeMs, names });
+    return names;
+  }
+
+  private async follow(path: string, now = Date.now()): Promise<void> {
+    let log = this.files.get(path);
+    if (log && now - log.mtimeMs > QUIET_MS && now - log.checkedAt < QUIET_LOOK_MS) return;
     const info = await stat(path).catch(() => undefined);
     if (!info) return;
-    let log = this.files.get(path);
     if (!log) {
       // What was written before Switchyard started was already in the limits it reads first.
       // A log begun since then is counted from its start.
       const fresh = (info.birthtimeMs || info.mtimeMs) >= this.startedAt;
-      log = { offset: fresh ? 0 : info.size, rest: "", decoder: new StringDecoder("utf8"), answers: new Map() };
+      log = { offset: fresh ? 0 : info.size, rest: "", decoder: new StringDecoder("utf8"), answers: new Map(), mtimeMs: info.mtimeMs, checkedAt: now };
       this.files.set(path, log);
     }
+    log.mtimeMs = info.mtimeMs;
+    log.checkedAt = now;
     // A log that shrank was replaced; only what is added from now on counts.
     if (info.size < log.offset) Object.assign(log, { offset: info.size, rest: "", decoder: new StringDecoder("utf8") });
     if (info.size <= log.offset) return;

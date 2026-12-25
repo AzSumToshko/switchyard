@@ -8,7 +8,7 @@ import { delimiter, join } from "node:path";
 import { ADAPTERS, LEAN_LAUNCHER, adapterCopies, compareVersions, forgetAdapterChoice, nodeSatisfies, parseVersion, pickAdapter, type AdapterCopy } from "../src/adapters";
 import { newestSubdir, resolveLaunch, type AgentConfig } from "../src/config";
 import { ModelCatalog, probeModels, readSessionChoices } from "../src/models";
-import { classifyInstall, planAutomatic, processesUnder, stateOf, updateBlocker, whichAll, zedCursorAgent, type ToolStatus } from "../src/toolchain";
+import { behindSince, classifyInstall, planAutomatic, settledLongEnough, processesUnder, stateOf, updateBlocker, whichAll, zedCursorAgent, type ToolStatus } from "../src/toolchain";
 
 const temp = (name: string) => mkdtempSync(join(tmpdir(), `switchyard-${name}-`));
 const write = (path: string, text = "") => {
@@ -152,6 +152,23 @@ describe("automatic updates", () => {
     expect(stateOf({ installed, current: "1.0.0", latest: "1.1.0", waiting: "busy" })).toBe("waiting");
     expect(stateOf({ installed, current: "1.0.0", latest: "1.1.0", updating: true })).toBe("updating");
     expect(stateOf({ installed, current: "1.0.0" })).toBe("unknown");
+  });
+
+  test("the 48-hour wait counts from the first newer version, and a new release meanwhile does not start it again", () => {
+    const hour = 3_600_000;
+    const t0 = 1_000_000_000_000;
+    // 1.1.0 is seen at t0: the tool is behind from then on.
+    let since = behindSince(undefined, "update-available", t0, t0);
+    expect(since).toBe(t0);
+    // 1.2.0 comes out 40 hours later: the wait is not started again.
+    since = behindSince(since, "update-available", t0 + 40 * hour, t0 + 40 * hour);
+    expect(since).toBe(t0);
+    expect(settledLongEnough(since, t0 + 47 * hour)).toBe(false);
+    expect(settledLongEnough(since, t0 + 48 * hour)).toBe(true);
+    // While it updates the mark stays; once up to date it is gone, and the next release waits its own 48 hours.
+    expect(behindSince(since, "updating", t0, t0 + 49 * hour)).toBe(t0);
+    expect(behindSince(since, "up-to-date", t0, t0 + 50 * hour)).toBeUndefined();
+    expect(behindSince(undefined, "update-available", t0 + 60 * hour, t0 + 60 * hour)).toBe(t0 + 60 * hour);
   });
 });
 
