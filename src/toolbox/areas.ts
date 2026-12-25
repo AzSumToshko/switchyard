@@ -4,8 +4,9 @@ import type { ToolArea } from "./tooldef";
 import { area as desktop } from "./desktop/index";
 import { area as terminal } from "./terminal/index";
 import { area as system } from "./system/index";
+import { area as docker } from "./docker/index";
 import { area as secrets } from "./secrets/index";
 import { area as extras } from "./extras/index";
 import { area as memory } from "./memory/index";
 
-export const AREAS: ToolArea[] = [desktop, terminal, system, secrets, extras, memory];
+export const AREAS: ToolArea[] = [desktop, terminal, system, docker, secrets, extras, memory];

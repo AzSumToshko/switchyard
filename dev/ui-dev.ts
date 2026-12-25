@@ -4,6 +4,9 @@
 // Catalina in every state: DEMO=1, then /jarvis-states.html (?flat for the drawing without 3D), or /index.html?jarvis=cycle
 // With DEMO=1 the work shown is made up (dev/demo.ts) and nothing can be changed, which is how
 // the screenshots in the README are taken.
+// The Docker page: with DEMO=1 a made-up Docker that does what it is told (dev/demo-docker.ts), and
+// /index.html?docker=stopped, starting, missing, unreachable, empty, slow or error shows it so.
+// Without DEMO, or with DOCKER=live, it is this computer's real Docker: what is stopped is stopped.
 //
 // The interface is built from ui/src into a folder of this server's own, and built again when a
 // page is asked for after a source file changed: edit, then reload.
@@ -23,11 +26,13 @@ import { demoSettings } from "./demo-settings";
 import { demoComputer, demoToolsView, demoVoiceSettings } from "./demo-computer";
 import { DEMO_REFUSED, demoDigest, demoEditor, demoInsights, demoSessions, demoStats } from "./demo-pages";
 import { demoAccess } from "./demo-access";
+import { demoDocker } from "./demo-docker";
 import { demoMemory } from "./demo-memory";
 import { demoVoiceLists } from "./demo-voice";
 
 const demo = process.env.DEMO === "1";
 const port = Number(process.env.PORT || process.env.UI_PORT) || 47616;
+const liveDocker = !demo || process.env.DOCKER === "live";
 
 await connect(); // make sure the daemon is up
 
@@ -71,6 +76,24 @@ function appPolicy(): string {
   return conf.app.security.csp;
 }
 
+/**
+ * The real Docker, by this source's own service: an installed daemon may be older and know nothing of it.
+ * Loaded when it is first asked, so that the made-up one never comes near it, and with settings of its own.
+ */
+let realDocker: Promise<(req: Request, url: URL) => Promise<Response>> | undefined;
+const askDocker = () => (realDocker ??= import("../src/docker/service").then(({ DockerError, DockerService }) => {
+  const docker = new DockerService({ path: `${out}-docker.json` });
+  return async (req, url) => {
+    try {
+      const body = req.method === "POST" ? await req.json().catch(() => ({})) : {};
+      return Response.json(await docker.handle({ method: req.method, path: url.pathname.slice("/api/docker".length), query: url.searchParams, body }));
+    } catch (err) {
+      if (!(err instanceof DockerError)) console.error("docker:", err);
+      return Response.json({ error: String((err as Error)?.message ?? err) }, { status: err instanceof DockerError ? err.status : 500 });
+    }
+  };
+}));
+
 const server = Bun.serve({
   hostname: "127.0.0.1",
   port,
@@ -79,6 +102,12 @@ const server = Bun.serve({
   async fetch(req) {
     const url = new URL(req.url);
     if (!own(req)) return new Response("refused", { status: 403 });
+    if (url.pathname.startsWith("/api/docker/")) {
+      // A question that waits for news, or a copy of a large folder, may take longer than a connection may be quiet.
+      server.timeout(req, 0);
+      const answer = liveDocker ? await (await askDocker())(req, url) : await demoDocker(url, req);
+      return answer ?? Response.json({ error: "not found" }, { status: 404 });
+    }
     // Catalina in the middle of a question, so her block and settings can be looked at (VOICE=off hides her).
     // A page opened with ?jarvis=thinking (any state of dev/demo.ts's DEMO_JARVIS, or "cycle") gets that state;
     // /jarvis-states.html shows all of them side by side, as the window on the screen draws them.

@@ -562,7 +562,7 @@ export const DESK_DIR = join(VOICE_DIR, "desk");
 export const DESK = "desk";
 
 /** What Jarvis can open in the app's window when asked to show something: the pages, and "task:<id>". */
-export const SHOWN_PAGES = ["tasks", "code", "map", "coordination", "computer", "schedules", "today", "history", "usage", "versions", "cleanup", "settings"];
+export const SHOWN_PAGES = ["tasks", "code", "map", "coordination", "docker", "computer", "schedules", "today", "history", "usage", "versions", "cleanup", "settings"];
 /** The page's id in the app (ui/src/desktop/state.ts) where it differs from its name. */
 const PAGE_IDS: Record<string, string> = { coordination: "coord" };
 
@@ -688,7 +688,7 @@ const INSTRUCTIONS: Record<Lang, string> = {
 - approve or deny: answer the permission request of a task that waits for the user's approval, only when the user says to allow or to refuse it. Set task_id for a task that waits, or ask_id for a request to use a tool (listed under "Requests to use a tool").
 - answer: answer a question an agent has put to the user (listed under "Questions from agents"). Set ask_id, and message to the user's answer; when the question lists choices, message is one of them word for word.
 - pause: hold a running task. resume: let a paused or interrupted task go on. Set task_id.
-- show: open something in the Switchyard window for the user to look at. Set target to tasks, code, map, coordination, computer, schedules, today, history, usage, versions, cleanup or settings, or to task:<id> for one task.
+- show: open something in the Switchyard window for the user to look at. Set target to tasks, code, map, coordination, docker, computer, schedules, today, history, usage, versions, cleanup or settings, or to task:<id> for one task.
 - stop_task: stop a Switchyard task. Set task_id.
 - stop_live: stop an agent started outside Switchyard. Set live_id.
 - stop_all: stop every Switchyard task.
@@ -704,7 +704,7 @@ For stop_task, stop_live, stop_all and sleep, say must be a short question that 
 - approve или deny: отговаряш на искането за разрешение на задача, която чака одобрение – само когато потребителят каже да го разрешиш или да го откажеш. Попълни task_id за задача, която чака, или ask_id за искане за ползване на инструмент (под „Requests to use a tool“).
 - answer: отговаряш на въпрос, който агент е задал на потребителя (под „Questions from agents“). Попълни ask_id, а в message – отговора на потребителя; ако въпросът има изброени възможности, message е една от тях, дума по дума.
 - pause: задържаш работеща задача. resume: оставяш задържана или прекъсната задача да продължи. Попълни task_id.
-- show: отваряш нещо в прозореца на Switchyard, за да го види потребителят. В target напиши tasks, code, map, coordination, computer, schedules, today, history, usage, versions, cleanup или settings, или task:<id> за една задача.
+- show: отваряш нещо в прозореца на Switchyard, за да го види потребителят. В target напиши tasks, code, map, coordination, docker, computer, schedules, today, history, usage, versions, cleanup или settings, или task:<id> за една задача.
 - stop_task: спираш задача в Switchyard. Попълни task_id.
 - stop_live: спираш агент, пуснат извън Switchyard. Попълни live_id.
 - stop_all: спираш всички задачи в Switchyard.

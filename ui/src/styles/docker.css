@@ -1,0 +1,191 @@
+/* The Docker page (ui/src/desktop/docker). The layout rules are at the top of desktop.css; every
+   rule here is under .docker. Measures: head 52 (the app's), strip 40, bar 48, column heads 32,
+   rows 40, group heads 36, one gutter of 24. Colour says a state (ok, warning, error) and nothing
+   else, and a state always has a shape or a word too. People who ask for less motion get none:
+   desktop.css turns it off everywhere. */
+.docker { --dk-ground: color-mix(in srgb, var(--text) 4%, var(--surface)); position: relative; flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; container: docker / inline-size; }
+.docker .num { font-variant-numeric: tabular-nums; }
+.docker .spinner { width: 14px; height: 14px; }
+
+/* ---------- the engine, in the head ---------- */
+.dk-engine .mark { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); }
+.dk-engine.stopped .mark, .dk-engine.missing .mark, .dk-engine.unreachable .mark { border-radius: 2px; background: var(--bad); }
+.dk-engine.missing .mark { background: transparent; border: 1.5px solid var(--bad); }
+
+/* ---------- the strip of parts ---------- */
+.dk-strip { display: flex; align-items: stretch; height: 40px; flex: none; padding: 0 12px; border-bottom: 1px solid var(--line); overflow-x: auto; scrollbar-width: none; }
+.dk-strip::-webkit-scrollbar { display: none; }
+.dk-strip button { position: relative; flex: none; height: 39px; padding: 0 12px; gap: 6px; border: none; border-radius: 0; background: transparent; color: var(--text-2); transition: color 0.1s; }
+.dk-strip button:hover:not(:disabled) { background: transparent; color: var(--text); }
+.dk-strip button.on { color: var(--text); font-weight: 600; }
+.dk-strip button::after { content: ""; position: absolute; left: 12px; right: 12px; bottom: -1px; height: 2px; border-radius: 1px; background: var(--focus); transform: scaleX(0); transition: transform 0.16s ease-out; }
+.dk-strip button.on::after { transform: none; }
+.dk-strip button:focus-visible { outline-offset: -3px; }
+.dk-strip .count { font-size: 11px; line-height: 16px; font-weight: 400; color: var(--text-3); }
+
+.dk-offer { display: flex; align-items: center; gap: 12px; min-height: 40px; padding: 6px var(--gutter-page); flex: none; border-bottom: 1px solid var(--line); background: var(--surface-2); color: var(--text-2); font-size: 12px; line-height: 16px; }
+.docker .stale-note { flex: none; margin: 8px var(--gutter-page); }
+
+/* ---------- a part, and the bar over its list ---------- */
+.dk-part { flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; animation: dk-in 0.16s ease-out; }
+@keyframes dk-in { from { opacity: 0; transform: translateY(4px); } }
+.dk-bar { display: flex; align-items: center; gap: 8px; height: 48px; flex: none; padding: 0 var(--gutter-page); border-bottom: 1px solid var(--line); }
+.dk-bar .tabs { margin-left: -10px; }
+.dk-bulk { display: flex; align-items: center; gap: 8px; animation: dk-bulk 0.14s ease-out; }
+.dk-bulk strong { font-weight: 600; margin-right: 4px; white-space: nowrap; }
+.docker button.danger { color: var(--bad); }
+@keyframes dk-bulk { from { opacity: 0; transform: translateY(-4px); } }
+.dk-search { position: relative; display: flex; align-items: center; width: 260px; min-width: 120px; }
+.dk-search > .icon { position: absolute; left: 8px; color: var(--text-3); pointer-events: none; }
+.dk-search input { padding: 0 32px 0 30px; }
+.dk-search kbd { position: absolute; right: 8px; min-width: 18px; padding: 0 4px; border: 1px solid var(--line-strong); border-radius: var(--r-chip); background: var(--surface-2); color: var(--text-3); font: 11px/16px var(--sans); text-align: center; pointer-events: none; }
+.dk-search input:focus ~ kbd { opacity: 0; }
+.dk-search .icon-button { position: absolute; right: 4px; }
+
+/* ---------- lists ---------- */
+.dk-split { position: relative; flex: 1; min-height: 0; display: flex; }
+.dk-list { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; container: dk-list / inline-size; }
+.dk-scroll { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; scrollbar-gutter: stable; padding-bottom: 56px; }
+.dk-cols, .dk-row { display: grid; align-items: center; column-gap: 12px; padding: 0 12px 0 var(--gutter-page); }
+.dk-cols { height: 32px; flex: none; padding-right: 22px; border-bottom: 1px solid var(--line); color: var(--text-3); font-size: 11px; line-height: 16px; }
+.dk-cols > span { min-width: 0; white-space: nowrap; }
+.dk-cols .right, .dk-row .right { text-align: right; justify-self: end; }
+.dk-cols button { height: 24px; padding: 0 4px; margin: 0 -4px; gap: 2px; border: none; background: transparent; color: inherit; font-size: 11px; }
+.dk-cols button.on { color: var(--text); font-weight: 600; }
+.dk-row { position: relative; min-height: 40px; border-bottom: 1px solid var(--line); cursor: pointer; color: var(--text-2); font-size: 12px; line-height: 16px; transition: background 0.1s; content-visibility: auto; contain-intrinsic-height: auto 40px; }
+/* Moved to with the keys, a row is not left under the heading of its group. */
+.dk-row { scroll-margin-top: 36px; }
+.dk-row > * { min-width: 0; }
+.dk-row:hover { background: var(--hover, var(--surface-2)); }
+.dk-row.ticked { background: color-mix(in srgb, var(--focus) 9%, transparent); }
+.dk-row.open { background: var(--selected, var(--surface-3)); }
+.dk-row.open::before, .dk-row.ticked::before { content: ""; position: absolute; left: 0; top: 8px; bottom: 8px; width: 3px; border-radius: 0 2px 2px 0; background: var(--focus); }
+.dk-row:focus-visible, .dk-group:focus-visible { outline-offset: -2px; }
+.dk-row .name { display: flex; align-items: center; gap: 8px; }
+.dk-row .name strong { font-size: 13px; line-height: 20px; font-weight: 600; color: var(--text); }
+.dk-row.off .name strong { font-weight: 400; color: var(--text-2); }
+.dk-row .state.bad, .docker .bad-text { color: var(--bad); }
+.dk-tick { display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 24px; }
+.dk-tick input { width: 14px; height: 14px; margin: 0; padding: 0; accent-color: var(--focus); cursor: pointer; }
+/* What can be done with a row waits until it is pointed at; its place is always kept, so nothing moves. */
+.dk-actions { display: flex; align-items: center; justify-content: flex-end; }
+.dk-row .dk-actions, .dk-group .dk-actions { opacity: 0; transition: opacity 0.1s; }
+.dk-row:hover .dk-actions, .dk-row:focus-within .dk-actions, .dk-row.open .dk-actions, .dk-group:hover .dk-actions, .dk-group:focus-within .dk-actions { opacity: 1; }
+.dk-actions .gap { width: 24px; }
+
+.dk-containers { grid-template-columns: 16px minmax(180px, 2.2fr) minmax(96px, 0.8fr) minmax(120px, 1.2fr) minmax(88px, 0.8fr) 112px 124px 76px; }
+@container dk-list (max-width: 980px) { .dk-containers { grid-template-columns: 16px minmax(170px, 2fr) minmax(84px, 0.8fr) minmax(88px, 0.8fr) 112px 124px 76px; } .dk-containers > .image { display: none; } }
+@container dk-list (max-width: 760px) { .dk-containers { grid-template-columns: 16px minmax(150px, 1fr) minmax(104px, 0.7fr) 108px 76px; } .dk-containers > .state, .dk-containers > :nth-child(7) { display: none; } }
+@container dk-list (max-width: 520px) { .dk-containers { grid-template-columns: 16px minmax(120px, 1fr) 108px 76px; } .dk-containers > :nth-child(5) { display: none; } }
+
+.dk-group { display: flex; align-items: center; gap: 8px; height: 36px; padding: 0 12px 0 var(--gutter-page); position: sticky; top: 0; z-index: 1; border-bottom: 1px solid var(--line); background: var(--dk-ground); font-size: 12px; line-height: 16px; cursor: pointer; }
+.dk-group > .dk-tick { margin-right: 4px; }
+.dk-group > svg { color: var(--text-3); transition: transform 0.14s ease-out; }
+.dk-group.folded > svg { transform: rotate(-90deg); }
+.dk-group strong { font-size: 13px; line-height: 20px; font-weight: 600; }
+.dk-group .use { display: inline-flex; gap: 16px; color: var(--text-2); white-space: nowrap; }
+.dk-group .dk-actions { width: 76px; }
+.dk-problem { display: inline-flex; align-items: center; gap: 4px; color: var(--bad); white-space: nowrap; }
+.dk-fold { display: grid; grid-template-rows: 1fr; transition: grid-template-rows 0.14s ease-out; }
+.dk-fold.shut { grid-template-rows: 0fr; }
+.dk-fold > div { min-height: 0; overflow: hidden; }
+@container dk-list (max-width: 760px) { .dk-group .use { display: none; } }
+
+/* ---------- how a container is ---------- */
+.dk-state { display: grid; place-items: center; width: 16px; height: 16px; flex: none; color: var(--text-3); animation: dk-pop 0.16s ease-out; }
+.dk-state.running { color: var(--ok); }
+.dk-state.paused, .dk-state.restarting { color: var(--warn); }
+.dk-state.bad, .dk-state.dead { color: var(--bad); }
+.dk-state.restarting svg { animation: spin 1.6s linear infinite; }
+@keyframes dk-pop { from { opacity: 0; transform: scale(0.6); } }
+.dk-health { display: grid; place-items: center; width: 14px; height: 14px; flex: none; color: var(--ok); }
+.dk-health.unhealthy { color: var(--bad); }
+.docker .dk-health .spinner { width: 10px; height: 10px; }
+
+.dk-metric { display: flex; align-items: center; justify-content: flex-end; gap: 8px; white-space: nowrap; }
+.dk-spark { flex: none; overflow: hidden; }
+.dk-spark .base { fill: none; stroke: var(--line); }
+.dk-spark .trace { fill: none; stroke: color-mix(in srgb, var(--text) 62%, transparent); stroke-width: 1.5; stroke-linejoin: round; stroke-linecap: round; }
+.dk-spark.warn .trace { stroke: var(--warn); }
+.dk-spark g { animation: dk-slide 1s linear both; }
+@keyframes dk-slide { to { transform: translateX(var(--step)); } }
+.dk-fill { width: 40px; height: 4px; flex: none; border-radius: 2px; background: var(--track); overflow: hidden; }
+.dk-fill i { display: block; height: 100%; border-radius: 2px; background: color-mix(in srgb, var(--text) 62%, transparent); transition: width 0.6s linear; }
+.dk-fill.warn i { background: var(--warn); }
+
+.dk-ports { display: flex; align-items: center; gap: 8px; overflow: hidden; }
+.docker .dk-port { display: block; height: 20px; line-height: 20px; flex: 0 1 auto; min-width: 32px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0; border: none; border-radius: 2px; background: transparent; color: var(--text-2); font-size: 12px; font-variant-numeric: tabular-nums; text-decoration: underline; text-decoration-color: var(--line-strong); text-underline-offset: 3px; }
+.docker .dk-port:not(.plain):hover { background: transparent; color: var(--text); text-decoration-color: currentColor; }
+.docker .dk-port.plain { text-decoration: none; }
+/* The first port is always whole: it is the one that is looked for. */
+.dk-ports > .dk-port:first-child, .dk-ports > .faint { flex: none; }
+.docker .dk-copy { display: inline-flex; max-width: calc(100% + 8px); min-width: 0; height: auto; min-height: 20px; gap: 6px; padding: 0 4px; margin: 0 -4px; border: none; border-radius: var(--r-chip); background: transparent; color: inherit; font-size: 12px; line-height: 16px; text-align: left; }
+.docker .dk-copy.mono { font-family: var(--mono); }
+.docker .dk-copy svg { flex: none; opacity: 0; color: var(--text-3); transition: opacity 0.1s; }
+.docker .dk-copy:hover svg, .docker .dk-copy:focus-visible svg { opacity: 1; }
+
+/* ---------- the panel beside a list ---------- */
+.dk-panel { position: relative; width: var(--dk-panel, 520px); min-width: 420px; max-width: 75%; flex: none; display: flex; flex-direction: column; min-height: 0; border-left: 1px solid var(--line); background: var(--surface); animation: dk-panel 0.18s cubic-bezier(0.2, 0.8, 0.2, 1); }
+@keyframes dk-panel { from { opacity: 0; transform: translateX(16px); } }
+.dk-grip { position: absolute; left: -5px; top: 0; bottom: 0; width: 9px; z-index: 2; cursor: col-resize; touch-action: none; }
+.dk-grip::after { content: ""; position: absolute; left: 4px; top: 0; bottom: 0; width: 2px; background: transparent; transition: background 0.1s; }
+.dk-grip:hover::after, .dk-grip:active::after { background: var(--focus); }
+.dk-panel-head { display: flex; align-items: flex-start; gap: 4px; padding: 12px 12px 8px var(--gutter-insp); flex: none; }
+.dk-panel-head .who { flex: 1; min-width: 0; }
+.dk-panel-head h2 { display: flex; align-items: center; gap: 8px; margin: 0; font: 600 14px/20px var(--display); }
+.dk-panel-head .sub { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 12px; margin-top: 4px; color: var(--text-2); font-size: 12px; line-height: 16px; }
+.dk-panel > .tabs { flex: none; padding: 0 10px; border-bottom: 1px solid var(--line); }
+.dk-panel-body { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden auto; }
+.dk-panel-body.padded { padding: 16px var(--gutter-insp) 64px; gap: 24px; }
+.dk-section > header { display: flex; align-items: center; gap: 8px; min-height: 24px; margin-bottom: 8px; }
+.dk-section h3, .dk-jobs h3 { margin: 0; font: 600 12px/16px var(--sans); }
+.dk-facts { margin: 0; border: 1px solid var(--line); border-radius: var(--r-box); overflow: hidden; font-size: 12px; line-height: 16px; }
+.dk-facts > div { display: grid; grid-template-columns: minmax(96px, 0.36fr) 1fr; gap: 12px; padding: 7px 12px; }
+.dk-facts > div + div { border-top: 1px solid var(--line); }
+.dk-facts dt { color: var(--text-3); overflow-wrap: anywhere; }
+.dk-facts dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+@container docker (max-width: 1080px) {
+  .dk-panel { position: absolute; right: 0; top: 0; bottom: 0; z-index: 5; width: min(560px, 92%); max-width: none; border-left-color: var(--line-strong); box-shadow: var(--shadow); }
+  .dk-grip { display: none; }
+}
+
+/* ---------- jobs ---------- */
+.dk-jobs { position: absolute; right: 16px; bottom: 16px; z-index: 6; }
+.dk-jobs-button { height: 32px; max-width: 280px; background: var(--overlay, var(--surface)); box-shadow: var(--shadow); font-size: 12px; animation: dk-bulk 0.16s ease-out; }
+.dk-jobs-button.live { height: 44px; width: 280px; justify-content: flex-start; position: relative; overflow: hidden; }
+.dk-jobs-button.live.failed > svg { color: var(--bad); }
+.dk-jobs-button.live.done > svg { color: var(--ok); }
+.dk-jobs-button .text, .dk-job .text { display: flex; flex-direction: column; min-width: 0; flex: 1; text-align: left; line-height: 16px; font-size: 12px; color: var(--text-3); font-weight: 400; }
+.dk-jobs-button .text strong, .dk-job .text strong { color: var(--text); font-weight: 600; }
+.dk-jobs-button .dk-progress { position: absolute; left: 0; right: 0; bottom: 0; height: 2px; border-radius: 0; }
+.dk-progress { display: block; height: 3px; border-radius: 2px; background: var(--track); overflow: hidden; }
+.dk-progress i { display: block; height: 100%; border-radius: inherit; background: var(--focus); transition: width 0.3s ease-out; }
+.dk-progress.unknown i { width: 30%; animation: dk-unknown 1.3s ease-in-out infinite; }
+@keyframes dk-unknown { from { transform: translateX(-110%); } to { transform: translateX(340%); } }
+.dk-jobs-list { width: 420px; max-width: calc(100cqw - 32px); max-height: min(560px, 70cqh); display: flex; flex-direction: column; border: 1px solid var(--line-strong); border-radius: var(--r-box); background: var(--overlay, var(--surface)); box-shadow: var(--shadow); transform-origin: bottom right; animation: dk-grow 0.16s cubic-bezier(0.2, 0.8, 0.2, 1); }
+@keyframes dk-grow { from { opacity: 0; transform: translateY(8px) scale(0.97); } }
+.dk-jobs-list > header { display: flex; align-items: center; gap: 4px; height: 40px; padding: 0 8px 0 16px; flex: none; border-bottom: 1px solid var(--line); }
+.dk-jobs-list ul { list-style: none; margin: 0; padding: 0; }
+.dk-jobs-list > ul { overflow-y: auto; max-height: 480px; }
+.dk-job + .dk-job { border-top: 1px solid var(--line); }
+.dk-job .line { display: flex; align-items: center; padding-right: 8px; }
+.dk-job button.open { flex: 1; min-width: 0; height: 48px; padding: 0 8px 0 16px; border-radius: 0; justify-content: flex-start; }
+.dk-job .open > svg { color: var(--text-3); }
+.dk-job.done .open > svg { color: var(--ok); }
+.dk-job.failed .open > svg, .dk-job.failed .text > span { color: var(--bad); }
+.dk-job > .dk-progress { margin: 0 16px 10px; }
+.dk-layers { padding: 0 16px 12px !important; display: grid; gap: 4px; }
+.dk-layers li { display: grid; grid-template-columns: 88px 1fr 96px; align-items: center; gap: 8px; font-size: 11px; line-height: 16px; color: var(--text-3); }
+.dk-layers code { font: 11px/16px var(--mono); color: var(--text-2); }
+.dk-output { margin: 0; max-height: 240px; overflow: auto; padding: 8px 16px; border-top: 1px solid var(--line); background: var(--dk-ground); color: var(--text-2); font: 11px/16px var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+
+/* ---------- nothing to list ---------- */
+.dk-away { flex: 1; min-height: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; padding: 24px 24px 12vh; text-align: center; }
+.dk-away > svg { color: var(--text-3); margin-bottom: 8px; }
+.docker .dk-away > .spinner { width: 24px; height: 24px; margin-bottom: 8px; }
+.dk-away h2 { margin: 0; font: 600 16px/24px var(--display); }
+.dk-away p { margin: 0; max-width: 420px; color: var(--text-2); }
+.dk-away .row { margin: 12px 0 4px; }
+.dk-loading { padding: 48px 0 0; }
+.dk-loading > div { display: flex; align-items: center; gap: 24px; height: 40px; padding: 0 var(--gutter-page); border-bottom: 1px solid var(--line); }
+.dk-loading i { height: 12px; border-radius: var(--r-chip); background: var(--surface-3); animation: breathe 1.4s ease-in-out infinite; }

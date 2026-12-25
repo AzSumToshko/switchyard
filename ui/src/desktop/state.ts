@@ -6,7 +6,7 @@ import { baseName, isActive } from "../lib/format";
 import { createStore, useStore } from "../lib/store";
 import type { AgentInfo, Alert, AnyTask, Collision, CoordOverview, DaemonState, LiveAgent, Plan, TaskDetail, TaskRow, UsageSnapshot } from "../lib/types";
 
-export type ViewId = "tasks" | "code" | "map" | "coord" | "memory" | "computer" | "today" | "history" | "schedules" | "usage" | "versions" | "cleanup" | "settings";
+export type ViewId = "tasks" | "code" | "map" | "coord" | "memory" | "docker" | "computer" | "today" | "history" | "schedules" | "usage" | "versions" | "cleanup" | "settings";
 export type TaskFilter = "active" | "recent" | "all";
 export type InspectorTab = "activity" | "changes" | "preview" | "report" | "details" | "prompt";
 
@@ -57,7 +57,7 @@ export const app = createStore<AppState>({
 /** Reads part of the state and redraws when it changes: const tasks = useApp((s) => s.tasks). */
 export const useApp = <R,>(select: (state: AppState) => R): R => useStore(app, select);
 
-export const VIEWS: [ViewId, string, string][] = [["tasks", "Tasks", "tasks"], ["code", "Code", "braces"], ["map", "Map", "graph"], ["coord", "Coordination", "coord"], ["memory", "Memory", "memory"], ["computer", "Computer", "screen"], ["today", "Today", "calendar"], ["history", "History", "clock"], ["schedules", "Schedules", "loop"], ["usage", "Usage", "gauge"], ["versions", "Versions", "versions"], ["cleanup", "Cleanup", "trash"], ["settings", "Settings", "sliders"]];
+export const VIEWS: [ViewId, string, string][] = [["tasks", "Tasks", "tasks"], ["code", "Code", "braces"], ["map", "Map", "graph"], ["coord", "Coordination", "coord"], ["memory", "Memory", "memory"], ["docker", "Docker", "box"], ["computer", "Computer", "screen"], ["today", "Today", "calendar"], ["history", "History", "clock"], ["schedules", "Schedules", "loop"], ["usage", "Usage", "gauge"], ["versions", "Versions", "versions"], ["cleanup", "Cleanup", "trash"], ["settings", "Settings", "sliders"]];
 export const isView = (id: string): id is ViewId => VIEWS.some(([view]) => view === id);
 
 // ---------------- what the daemon sent ----------------

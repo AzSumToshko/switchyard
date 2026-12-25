@@ -37,6 +37,10 @@ is no telemetry. The details are in [PRIVACY.md](PRIVACY.md).
 - **A memory they share.** Claude, Codex and Cursor write down what the next agent should know
   and are given it when it fits. You see the notes as a graph, a universe of linked stars or a list, and can change
   them, as you can every instruction Switchyard gives agents.
+- **Docker, without Docker Desktop's window.** Containers, compose stacks with a map of their
+  services, logs of a whole stack in one stream, images, volumes, networks, builds and a careful
+  clean-up, live and in one page. The engine starts and stops from here too. Agents have the same
+  as tools, and "Ask an agent why this fails" hands a broken container to one.
 - **Usage at a glance.** Session and weekly limits for Claude, Codex and Cursor, a forecast
   of when a limit runs out, and tasks that wait for a reset instead of failing.
 - **Your phone, as the remote control.** Start tasks with any agent, model and option; read
@@ -144,6 +148,7 @@ daemon running, 124 a wait ran out of time.
 
 - [Features](docs/features.md): everything it does.
 - [Tools for agents](docs/browser-mcp.md): the browser and toolbox agents get, and how they map from Playwright's.
+- [Docker](docs/docker.md): the Docker page, the engine, and the agents' Docker tools.
 - [Architecture](docs/architecture.md): the daemon, the apps, routing and security.
 - [Development](docs/development.md): building, testing and releasing.
 - [Privacy](PRIVACY.md): what leaves your computer, and when.

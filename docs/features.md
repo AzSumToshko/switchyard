@@ -7,6 +7,11 @@ What Switchyard does, with the file to start reading in for each.
   reaches the project until you press Apply, which adds the changes as uncommitted edits
   and is refused, changing nothing, if they no longer fit. Agents can ask for this with
   `delegate(isolate: true)`.
+- **Docker** (`src/docker`, `ui/src/desktop/docker`, [docker.md](docker.md)): the Docker page does
+  what Docker Desktop's window is for (containers, stacks, logs, terminals, files, images, volumes,
+  networks, builds, disk use, events, the engine itself), so that window can stay closed. Agents get
+  it as tools (`src/toolbox/docker`), and a container that fails can be handed to an agent with
+  everything it needs to find out why.
 - **Changes**: every file edit an agent reports is kept as before/after text and shown as
   a diff per file.
 - **Reports** (`src/report.ts`, the Report tab in `ui/src/desktop/tasks/Report.tsx`): every task that ends

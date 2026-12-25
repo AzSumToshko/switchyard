@@ -7,7 +7,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { AREAS } from "../src/toolbox/areas";
 import { allowedWhileFrozen, riskOf } from "../src/toolbox/tooldef";
-import { parseDistros, parseJsonLines, shortPorts } from "../src/toolbox/system/containers";
+import { parseDistros } from "../src/toolbox/system/containers";
 import { expand, looksSecret, pathWith, pathWithout } from "../src/toolbox/system/env";
 import { fits, globRule, indexSql, parseSince, parseSize, urlPath, zoneSource, type Query } from "../src/toolbox/system/files";
 import { bytes, duration, table } from "../src/toolbox/system/format";
@@ -33,9 +33,9 @@ describe("what the tools are", () => {
 
   test("nothing that changes the computer passes for looking", () => {
     const risk = (name: string) => tools.find((tool) => tool.name === name)!.risk;
-    for (const name of ["proc_kill", "software_change", "env_change", "services_change", "docker_remove", "network_change", "trash", "trash_restore"]) expect(risk(name)).toBe("system");
-    for (const name of ["wsl_run", "docker_control"]) expect(risk(name)).toBe("act");
-    for (const name of ["sys_info", "proc_find", "ports", "software", "services", "wsl", "docker", "network", "file_search", "recent_files", "trash_list"]) expect(risk(name)).toBe("observe");
+    for (const name of ["proc_kill", "software_change", "env_change", "services_change", "network_change", "trash", "trash_restore"]) expect(risk(name)).toBe("system");
+    for (const name of ["wsl_run"]) expect(risk(name)).toBe("act");
+    for (const name of ["sys_info", "proc_find", "ports", "software", "services", "wsl", "network", "file_search", "recent_files", "trash_list"]) expect(risk(name)).toBe("observe");
   });
 
   test("showing a secret's value is not looking, and asking the network waits while everything is stopped", () => {
@@ -198,12 +198,6 @@ describe("WSL and Docker", () => {
     expect(decode(Buffer.from("наздраве €", "utf8"))).toBe("наздраве €");
   });
 
-  test("ports once, not per address family, and lists however docker writes them", () => {
-    expect(shortPorts("0.0.0.0:8099->80/tcp, [::]:8099->80/tcp, 443/tcp, 0.0.0.0:53->53/udp")).toBe("8099->80 53->53/udp");
-    expect(parseJsonLines<{ a: number }>('{"a":1}\n{"a":2}\n')).toEqual([{ a: 1 }, { a: 2 }]);
-    expect(parseJsonLines<{ a: number }>('[{"a":1}]')).toEqual([{ a: 1 }]);
-    expect(parseJsonLines("error: no daemon")).toEqual([]);
-  });
 });
 
 describe("the network", () => {

@@ -111,6 +111,10 @@ export function fromOwnProgram(clientPort: number | undefined, serverPort: numbe
  */
 export function ownerOnly(method: string, path: string): boolean {
   if (path.startsWith("/ide/")) return true;
+  // Docker as the user has it (src/docker), reading included: a container's environment holds
+  // passwords, and whoever may make a container may mount any folder into it. Agents have the
+  // docker tools, which hide secrets and which the user's tool permissions cover.
+  if (path.startsWith("/docker/")) return true;
   // ---- computer control (docs/computer-control.md) ----
   // Every area of the agents' toolbox answers the app alone, reading included: an agent's terminal
   // screen, the use of stored secrets, its desktop (src/toolbox/<area>/). So does the live picture

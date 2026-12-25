@@ -275,6 +275,12 @@ claims, 300 messages (a day at most), 300 agents heard of by their hooks.
   system asks for less motion. A computer that cannot keep up gets a less sharp picture, a step at
   a time. Without a usable graphics card the page says so and offers the list.
 
+## Docker
+
+`src/docker/` asks Docker's engine over the named pipe it listens on and keeps what it says current by
+listening to its events; the desktop's Docker page and the agents' docker tools both ask it. How it
+works, and how Docker Desktop's window stays closed, is in [docker.md](docker.md).
+
 ## Tools for agents
 
 `src/toolbox/` is the browser and the tools agents work with ([browser-mcp.md](browser-mcp.md)

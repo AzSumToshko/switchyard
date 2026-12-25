@@ -56,6 +56,7 @@ import { CoordError, Coordination, projectKey, type TaskInfo } from "./coord";
 import { HOOK_TOOLS, HookSetupError, hookStatus, installHooks, removeHooks, type HookTool } from "./hooksetup";
 import { activity as taskActivity } from "./taskview";
 // The editor: open folders, files, search, git and language servers (src/ide).
+import { DockerError, DockerService } from "./docker/service";
 import { MAX_TEXT_BYTES } from "./ide/files";
 import { IdeError, IdeService } from "./ide/service";
 import { NOT_TRUSTED } from "./ide/trust";
@@ -72,7 +73,7 @@ const MAX_BODY_BYTES = 2 * 1024 * 1024;
 // quote takes two bytes: its routes take bodies of twice that, and a little over.
 const MAX_EDITOR_BODY_BYTES = 2 * MAX_TEXT_BYTES + 1024 * 1024;
 const FINISHED_STATES = new Set(["done", "failed", "cancelled", "interrupted"]);
-export const VERSION = "0.18.0";
+export const VERSION = "0.19.0";
 
 /** Keeps one previous log and starts a fresh one, so the log cannot grow without bound. */
 function rotateLog(): void {
@@ -998,6 +999,7 @@ function serve(): void {
   const stop = () => {
     clearInterval(watchTimer);
     ide.stop();
+    docker.stop();
     coord.save();
     notes.saveUsage();
     clearTimeout(tellSoon);
@@ -1046,6 +1048,10 @@ function serve(): void {
     return ofTask(id);
   };
   // ---- end of the editor ----
+  // ---- Docker (src/docker): the desktop's Docker page; the agents' docker tools share it ----
+  const docker = new DockerService();
+  toolbox.docker = docker;
+  void docker.begin();
 
   let server: ReturnType<typeof Bun.serve>;
   const listen = (port: number) =>
@@ -1140,6 +1146,11 @@ function serve(): void {
           if (path.startsWith("/ide/")) {
             if (url.searchParams.has("wait") || path.startsWith("/ide/git/") || path === "/ide/search" || path === "/ide/replace") server.timeout(req, 0);
             return json(await ide.handle({ method: req.method, path: path.slice(4), query: url.searchParams, body }));
+          }
+          // ---- Docker (src/docker): for the app alone, see ownerOnly ----
+          if (path.startsWith("/docker/")) {
+            server.timeout(req, 0);
+            return json(await docker.handle({ method: req.method, path: path.slice(7), query: url.searchParams, body }));
           }
           // The app starts no agent in a folder that is open in the editor and not trusted. Only the app
           // is held to it: the command line and the agents' tools start tasks in the folder they are run
@@ -1567,7 +1578,7 @@ function serve(): void {
           }
           return json({ error: "not found" }, 404);
         } catch (err) {
-          if (err instanceof IdeError || err instanceof VoiceError) return json({ error: err.message }, err.status);
+          if (err instanceof IdeError || err instanceof VoiceError || err instanceof DockerError) return json({ error: err.message }, err.status);
           // Requests the caller got wrong are answered with the reason; anything else is a fault and is logged.
           if (err instanceof RoutingError || err instanceof SettingError || err instanceof PlanError || /^\/tasks\/[^/]+\/report/.test(path) || err instanceof ZedError || err instanceof LeftoverError || err instanceof PowerError || err instanceof OutsideError || err instanceof ToolchainError || err instanceof CoordError || err instanceof PolicyError || err instanceof McpHubError || err instanceof HookSetupError || err instanceof CustomModelError || err instanceof MemoryError || err instanceof PromptError || path === "/config" || path.startsWith("/schedules") || path.startsWith("/remote") || path.startsWith("/stats")) return json({ error: (err as Error).message }, 400);
           console.error(`[${stamp()}] ${req.method} ${path} failed:`, err);

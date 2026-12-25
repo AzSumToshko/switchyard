@@ -1,0 +1,242 @@
+/* Logs on the Docker page (ui/src/desktop/docker/logs, LogsView.tsx): in a container's panel, in a
+   stack, on the page of their own and in the larger view, which is a dialog and so not inside
+   .docker. Measures: bar 48, strip 40, a line 20, a divider 32 (both also in logs/lay.ts, which
+   counts with them). A line is tinted for an error or a warning, and has a mark for it too. */
+.dk-logs { --gutter: var(--gutter-page); position: relative; flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; container: dk-logs / inline-size; }
+.dk-logs.compact { --gutter: var(--gutter-insp); }
+.dk-logs.elsewhere { align-items: center; justify-content: center; }
+.dk-logs .num { font-variant-numeric: tabular-nums; }
+.dk-logs .bad-text { color: var(--bad); }
+
+/* ---------- the bar ---------- */
+.dk-logs-bar { display: flex; align-items: center; gap: 8px; height: 48px; flex: none; padding: 0 calc(var(--gutter) - 8px) 0 var(--gutter); border-bottom: 1px solid var(--line); }
+.dk-logs-bar .wide { display: flex; align-items: center; gap: 2px; }
+.dk-logs-bar .icon-button.on { background: var(--selected); color: var(--text); }
+.dk-logs-bar .narrow { display: none; }
+.dk-logs-bar button.level { gap: 4px; padding: 0 8px 0 10px; }
+.dk-logs-bar .follow { min-width: 108px; padding: 0 12px 0 10px; }
+.dk-logs-bar .follow.on { background: var(--selected); }
+.dk-log-find { position: relative; display: flex; align-items: center; flex: 0 1 380px; min-width: 140px; }
+.dk-log-find > .icon { position: absolute; left: 8px; color: var(--text-3); pointer-events: none; }
+.dk-log-find input { padding: 0 30px; }
+.dk-log-find.typed input { padding-right: 178px; }
+.dk-log-find > kbd { position: absolute; right: 8px; min-width: 18px; text-align: center; pointer-events: none; }
+.dk-log-find input:focus ~ kbd { opacity: 0; }
+.dk-log-find .does { position: absolute; right: 4px; display: flex; align-items: center; }
+.dk-log-find .does .count { padding: 0 6px; }
+.dk-log-find .does .icon-button.on { background: var(--selected); color: var(--text); }
+.dk-log-find .problem { position: absolute; left: 0; top: 36px; z-index: 6; max-width: 380px; padding: 6px 12px; border: 1px solid var(--line-strong); border-radius: var(--r-box); background: var(--overlay); box-shadow: var(--shadow); color: var(--bad); font-size: 12px; line-height: 16px; }
+
+/* ---------- lines over time ---------- */
+.dk-log-strip { display: flex; align-items: center; gap: 4px; height: 40px; flex: none; padding: 0 calc(var(--gutter) - 8px) 0 var(--gutter); border-bottom: 1px solid var(--line); font-size: 12px; line-height: 16px; }
+.dk-log-density { position: relative; flex: 1; min-width: 0; height: 32px; margin-right: 8px; border-radius: 2px; cursor: pointer; touch-action: none; }
+.dk-log-density svg { display: block; }
+.dk-log-density .rest { fill: color-mix(in srgb, var(--text) 26%, transparent); }
+.dk-log-density .warnings { fill: var(--warn); }
+.dk-log-density .errors { fill: var(--bad); }
+.dk-log-density .hits { fill: var(--focus); }
+.dk-log-density .quiet { stroke: var(--text-3); fill: none; }
+.dk-log-density .over { fill: var(--selected); }
+.dk-log-density .lens { position: absolute; left: 0; top: -1px; bottom: -1px; width: 0; border: 1px solid color-mix(in srgb, var(--text) 42%, transparent); border-radius: 3px; background: color-mix(in srgb, var(--text) 5%, transparent); pointer-events: none; }
+.dk-log-density-says { position: absolute; top: 38px; z-index: 6; transform: translateX(var(--shift)); padding: 4px 8px; border: 1px solid var(--line-strong); border-radius: var(--r-control); background: var(--overlay); box-shadow: var(--shadow); white-space: nowrap; pointer-events: none; font-variant-numeric: tabular-nums; }
+.dk-log-strip .count-of { gap: 4px; padding: 0 6px; }
+.dk-log-strip .count-of.error:not(:disabled) svg { color: var(--bad); }
+.dk-log-strip .count-of.warn:not(:disabled) svg { color: var(--warn); }
+.dk-log-strip .count-of.on { background: var(--selected); color: var(--text); font-weight: 600; }
+.dk-log-strip .lines { min-width: 76px; padding-right: 8px; text-align: right; white-space: nowrap; }
+
+.dk-logs-only, .dk-logs-note { display: flex; align-items: center; gap: 8px; height: 32px; flex: none; padding: 0 var(--gutter); border-bottom: 1px solid var(--line); background: var(--surface-2); color: var(--text-2); font-size: 12px; line-height: 16px; }
+.dk-logs-note .spinner { width: 12px; height: 12px; }
+
+/* ---------- the lines ---------- */
+.dk-logs-body { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; background: var(--canvas); container: dk-log-lines / inline-size; }
+.dk-log-lines { --who: var(--named); --time: 12ch; --mark: 18px; --who-all: 0px; position: relative; flex: 1; min-height: 0; overflow: auto; overflow-anchor: none; overscroll-behavior: contain; font: 12px/20px var(--mono); font-variant-ligatures: none; tab-size: 4; }
+.dk-log-lines:focus-visible { outline-offset: -2px; }
+.dk-log-lines.many { --who-all: calc(var(--who) + 30px); }
+.dk-log-lines.times-date { --time: 19ch; }
+.dk-log-lines.times-ago { --time: 8ch; }
+.dk-log-lines.times-off { --time: 0px; }
+.dk-log-probe { position: absolute; visibility: hidden; font-style: normal; pointer-events: none; }
+.dk-log-lines-room { position: relative; min-width: calc(var(--gutter) + var(--time) + 12px + var(--who-all) + var(--mark) + var(--long, 0ch) + 16px); }
+.dk-log-lines.wrap .dk-log-lines-room { min-width: 0; }
+.dk-log-lines-head { position: absolute; left: 0; display: flex; align-items: center; gap: 8px; width: 100cqw; height: 40px; padding: 0 var(--gutter); color: var(--text-3); font: 12px/16px var(--sans); }
+.dk-log-lines-head > .quiet { margin-left: -8px; }
+.dk-log-lines-head .spinner { width: 12px; height: 12px; }
+.dk-log-lines-block { position: absolute; left: 0; right: 0; }
+
+.dk-log-ln { contain: layout style; cursor: default; }
+.dk-log-ln-row { position: relative; display: flex; align-items: flex-start; min-height: 20px; padding: 0 16px 0 var(--gutter); }
+.dk-log-ln-row:hover { background: var(--hover); }
+.dk-log-ln time { width: var(--time); flex: none; margin-right: 12px; color: var(--text-3); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.dk-log-ln time i { font-style: normal; }
+.dk-log-ln .who { display: flex; align-items: center; gap: 6px; width: calc(var(--who) + 18px); height: 20px; margin-right: 12px; flex: none; color: var(--text-2); }
+.dk-log-ln .lv { display: grid; place-items: center; width: 14px; height: 20px; margin-right: 4px; flex: none; }
+.dk-log-ln .x { flex: 1; min-width: 0; min-height: 20px; white-space: pre; color: var(--text); user-select: text; -webkit-user-select: text; cursor: text; }
+.dk-log-lines.wrap .x { white-space: pre-wrap; overflow-wrap: anywhere; }
+.dk-log-ln .x .cut { color: var(--text-3); font-family: var(--sans); font-style: italic; user-select: none; -webkit-user-select: none; }
+.dk-log-ln.debug .x { color: var(--text-3); }
+.dk-log-ln.error .dk-log-ln-row { background: color-mix(in srgb, var(--bad) 9%, transparent); box-shadow: inset 2px 0 var(--bad); }
+.dk-log-ln.error .dk-log-ln-row:hover { background: color-mix(in srgb, var(--bad) 14%, transparent); }
+.dk-log-ln.error .lv { color: var(--bad); }
+.dk-log-ln.warn .dk-log-ln-row { background: color-mix(in srgb, var(--warn) 6%, transparent); box-shadow: inset 2px 0 color-mix(in srgb, var(--warn) 70%, transparent); }
+.dk-log-ln.warn .dk-log-ln-row:hover { background: color-mix(in srgb, var(--warn) 11%, transparent); }
+.dk-log-ln.warn .lv { color: var(--warn); }
+.dk-log-lines:focus-visible .cursor .dk-log-ln-row { outline: 1px solid var(--focus); outline-offset: -1px; }
+.dk-log-ln.current .dk-log-ln-row { background: color-mix(in srgb, var(--focus) 16%, transparent); box-shadow: inset 3px 0 var(--focus); }
+.dk-log-ln.opened .dk-log-ln-row { background: var(--selected); }
+.dk-log-ln.fresh { animation: dk-log-fresh 0.12s ease-out; }
+@keyframes dk-log-fresh { from { opacity: 0; } }
+.dk-log-ln mark { border-radius: 2px; background: var(--z-search-match-background, color-mix(in srgb, var(--focus) 30%, transparent)); color: var(--text); }
+.dk-log-ln.current mark { background: var(--z-search-active-match-background, var(--z-search-match-background, color-mix(in srgb, var(--focus) 30%, transparent))); box-shadow: 0 0 0 1px var(--focus); }
+
+/* Data as it was printed: names and signs step back, what is said comes forward. */
+.dk-log-ln .x.data { color: var(--text-2); }
+.dk-log-ln .j-name, .dk-log-ln .j-sign, .dk-log-ln .j-skip { color: var(--text-3); }
+.dk-log-lines.brief span.j-skip { display: none; }
+.dk-log-ln .j-said { color: var(--text); }
+.dk-log-ln.debug .j-said { color: var(--text-2); }
+
+/* The colours a program chose itself, as the theme has them; a little towards the text, so they can be read on any ground. */
+.dk-log-ln .a-black, .dk-log-ln .a-b-black { color: var(--text-3); }
+.dk-log-ln .a-white, .dk-log-ln .a-b-white { color: var(--text); }
+.dk-log-ln .a-red, .dk-log-ln .a-b-red { color: color-mix(in srgb, var(--z-terminal-ansi-red, var(--bad)) 86%, var(--text)); }
+.dk-log-ln .a-green, .dk-log-ln .a-b-green { color: color-mix(in srgb, var(--z-terminal-ansi-green, var(--ok)) 86%, var(--text)); }
+.dk-log-ln .a-yellow, .dk-log-ln .a-b-yellow { color: color-mix(in srgb, var(--z-terminal-ansi-yellow, var(--warn)) 86%, var(--text)); }
+.dk-log-ln .a-blue, .dk-log-ln .a-b-blue { color: color-mix(in srgb, var(--z-terminal-ansi-blue, var(--focus)) 86%, var(--text)); }
+.dk-log-ln .a-magenta, .dk-log-ln .a-b-magenta { color: color-mix(in srgb, var(--z-terminal-ansi-magenta, var(--a-cursor)) 86%, var(--text)); }
+.dk-log-ln .a-cyan, .dk-log-ln .a-b-cyan { color: color-mix(in srgb, var(--z-terminal-ansi-cyan, color-mix(in srgb, var(--focus) 50%, var(--ok))) 86%, var(--text)); }
+/* A terminal's yellow is made for a dark ground. */
+:root[data-appearance="light"] .dk-log-ln .a-yellow, :root[data-appearance="light"] .dk-log-ln .a-b-yellow { color: color-mix(in srgb, var(--z-terminal-ansi-yellow, var(--warn)) 45%, var(--text)); }
+.dk-log-ln [class*="on-"] { border-radius: 2px; color: var(--text); }
+.dk-log-ln .on-black, .dk-log-ln .on-b-black, .dk-log-ln .on-white, .dk-log-ln .on-b-white { background: var(--surface-3); }
+.dk-log-ln .on-ink { background: var(--text); color: var(--surface); }
+.dk-log-ln .on-red, .dk-log-ln .on-b-red { background: color-mix(in srgb, var(--z-terminal-ansi-red, var(--bad)) 34%, transparent); }
+.dk-log-ln .on-green, .dk-log-ln .on-b-green { background: color-mix(in srgb, var(--z-terminal-ansi-green, var(--ok)) 30%, transparent); }
+.dk-log-ln .on-yellow, .dk-log-ln .on-b-yellow { background: color-mix(in srgb, var(--z-terminal-ansi-yellow, var(--warn)) 30%, transparent); }
+.dk-log-ln .on-blue, .dk-log-ln .on-b-blue { background: color-mix(in srgb, var(--z-terminal-ansi-blue, var(--focus)) 30%, transparent); }
+.dk-log-ln .on-magenta, .dk-log-ln .on-b-magenta { background: color-mix(in srgb, var(--z-terminal-ansi-magenta, var(--a-cursor)) 30%, transparent); }
+.dk-log-ln .on-cyan, .dk-log-ln .on-b-cyan { background: color-mix(in srgb, var(--z-terminal-ansi-cyan, var(--focus)) 30%, transparent); }
+.dk-log-ln .a-bold { font-weight: 600; }
+.dk-log-ln .a-dim { opacity: 0.68; }
+.dk-log-ln .a-italic { font-style: italic; }
+.dk-log-ln .a-under { text-decoration: underline; text-underline-offset: 2px; }
+.dk-log-ln .a-strike { text-decoration: line-through; }
+
+/* What happened between the lines. */
+.dk-log-ln-note { display: flex; align-items: center; gap: 12px; width: 100cqw; height: 32px; padding: 0 var(--gutter); color: var(--text-3); font: 12px/16px var(--sans); position: sticky; left: 0; }
+.dk-log-ln-note::before, .dk-log-ln-note::after { content: ""; flex: 1; height: 1px; background: var(--line-strong); }
+.dk-log-ln-note::before { flex: 0 0 24px; }
+.dk-log-ln-note > span { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.dk-log-ln-note strong { font-weight: 600; color: var(--text-2); }
+.dk-log-ln-note time { margin-left: 4px; font-variant-numeric: tabular-nums; }
+
+/* Who a line is from. A tint is a theme's colour with some of the text's in it: near enough to the text to be calm. */
+.dk-log-marker { flex: none; }
+.dk-log-marker.tint-0 { color: color-mix(in srgb, var(--focus) 76%, var(--text)); }
+.dk-log-marker.tint-1 { color: color-mix(in srgb, var(--a-claude) 82%, var(--text)); }
+.dk-log-marker.tint-2 { color: color-mix(in srgb, var(--a-cursor) 82%, var(--text)); }
+.dk-log-marker.tint-3 { color: color-mix(in srgb, color-mix(in srgb, var(--focus) 45%, var(--ok)) 82%, var(--text)); }
+.dk-log-marker.tint-4 { color: color-mix(in srgb, color-mix(in srgb, var(--a-cursor) 45%, var(--a-claude)) 78%, var(--text)); }
+.dk-log-marker.tint-5 { color: var(--text-2); }
+
+.dk-log-newest { position: absolute; left: 50%; bottom: 16px; z-index: 3; transform: translateX(-50%); height: 32px; border-radius: 16px; padding: 0 16px 0 12px; background: var(--overlay); box-shadow: var(--shadow); font-size: 12px; animation: dk-log-newest 0.14s ease-out; }
+@keyframes dk-log-newest { from { opacity: 0; transform: translate(-50%, 8px); } }
+
+/* ---------- a line that is open ---------- */
+.dk-log-opened { position: sticky; left: 0; width: calc(100cqw - 10px); padding: 8px 16px 12px var(--gutter); background: var(--raised); border-bottom: 1px solid var(--line); box-shadow: inset 2px 0 var(--focus); font: 12px/16px var(--sans); color: var(--text-2); cursor: default; }
+.dk-log-opened > header { display: flex; align-items: center; gap: 4px 12px; min-height: 24px; }
+.dk-log-opened > header > * { white-space: nowrap; }
+.dk-log-opened .who { display: inline-flex; width: auto; margin: 0; align-items: center; gap: 6px; min-width: 0; max-width: 40%; height: 20px; padding: 0; border: none; background: transparent; color: var(--text); font-size: 12px; font-weight: 600; }
+.dk-log-opened .level.error { color: var(--bad); }
+.dk-log-opened .level.warn { color: var(--warn); }
+.dk-log-opened .before { margin: 4px 0 0; font: 12px/20px var(--mono); overflow-wrap: anywhere; }
+.dk-log-opened pre { margin: 8px 0; max-height: 420px; overflow: auto; color: var(--text); font: 12px/20px var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+.dk-log-opened > .does { display: flex; flex-wrap: wrap; gap: 4px; margin: 4px 0 0 -8px; }
+.dk-log-tree { list-style: none; margin: 4px 0; padding: 0; font: 12px/20px var(--mono); }
+.dk-log-tree .dk-log-tree { margin: 0 0 0 6px; padding-left: 14px; border-left: 1px solid var(--line-strong); }
+.dk-log-field { position: relative; display: grid; grid-template-columns: minmax(72px, max-content) minmax(0, 1fr); gap: 12px; padding: 1px 56px 1px 6px; margin: 0 -6px; border-radius: var(--r-chip); }
+.dk-log-field:hover { background: var(--hover); }
+.dk-log-field .k { min-width: 0; max-width: 28ch; overflow: hidden; text-overflow: ellipsis; color: var(--text-3); white-space: nowrap; }
+.dk-log-field button.k { display: inline-flex; align-items: center; justify-content: flex-start; gap: 2px; height: 20px; padding: 0; margin-left: -4px; border: none; background: transparent; font: inherit; user-select: text; }
+.dk-log-field button.k:hover { color: var(--text); background: transparent; }
+.dk-log-field .v { min-width: 0; max-height: 400px; overflow: auto; color: var(--text); white-space: pre-wrap; overflow-wrap: anywhere; }
+.dk-log-field .v.faint { color: var(--text-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dk-log-field .v.other { color: color-mix(in srgb, var(--focus) 60%, var(--text)); }
+.dk-log-field .does { position: absolute; right: 2px; top: -1px; display: flex; opacity: 0; transition: opacity 0.1s; }
+.dk-log-field:hover .does, .dk-log-field:focus-within .does { opacity: 1; }
+
+/* ---------- before there are lines ---------- */
+.dk-logs-body > .empty { padding-bottom: 12vh; }
+.dk-logs-opening { display: flex; flex-direction: column; gap: 8px; padding: 16px var(--gutter); }
+.dk-logs-opening i { height: 12px; border-radius: var(--r-chip); background: var(--selected); animation: breathe 1.4s ease-in-out infinite; }
+
+/* ---------- a narrow place: what is used less goes into one menu ---------- */
+@container dk-logs (max-width: 720px) {
+  .dk-logs-bar .wide, .dk-logs-bar .level { display: none; }
+  .dk-logs-bar .narrow { display: inline-flex; }
+  .dk-logs-bar .dk-log-find { flex: 1 1 auto; }
+  .dk-logs-bar .dk-log-find + .level + .grow { display: none; }
+}
+/* The text needs the room more than a long name does, whose marker says the rest, or than the year and the thousandths. */
+@container dk-logs (max-width: 900px) { .dk-log-lines { --who: min(var(--named), 14ch); } }
+@container dk-logs (max-width: 760px) { .dk-log-lines { --who: min(var(--named), 10ch); } }
+@container dk-logs (max-width: 700px) {
+  .dk-log-lines.times-time { --time: 8ch; }
+  .dk-log-lines.times-date { --time: 14ch; }
+  .dk-log-ln time i { display: none; }
+}
+@container dk-logs (max-width: 560px) {
+  .dk-log-strip .lines { display: none; }
+  .dk-logs-bar .follow { min-width: 104px; }
+}
+
+/* ---------- the larger view ---------- */
+.dialog.dk-logs-dialog { width: calc(100vw - 48px); height: calc(100vh - 96px); max-height: none; margin-top: calc(56px - 10vh); }
+.dk-logs-head { display: flex; align-items: center; gap: 8px; height: 48px; flex: none; padding: 0 12px 0 var(--gutter-page); border-bottom: 1px solid var(--line); }
+.dk-logs-head h1 { flex: 1; min-width: 0; font: 600 14px/20px var(--display); }
+
+/* ---------- the page of logs: whose at the left, the lines at the right ---------- */
+.dk-logs-page { position: relative; flex: 1; min-height: 0; display: flex; container: dk-logs-page / inline-size; }
+.dk-log-sources { width: 264px; flex: none; min-height: 0; display: flex; flex-direction: column; border-right: 1px solid var(--line); background: var(--surface); }
+.dk-log-sources-find { position: relative; display: flex; align-items: center; height: 48px; flex: none; padding: 0 12px 0 16px; border-bottom: 1px solid var(--line); }
+.dk-log-sources-find > .icon { position: absolute; left: 24px; color: var(--text-3); pointer-events: none; }
+.dk-log-sources-find input { padding: 0 30px; }
+.dk-log-sources-find .icon-button.small { position: absolute; right: 16px; }
+.dk-log-sources-find .drawer-close { display: none; }
+.dk-log-sources-bar { display: flex; align-items: center; height: 40px; flex: none; padding: 0 8px 0 12px; }
+.dk-log-sources-bar .tabs { gap: 0; }
+.dk-log-sources-bar .tabs button { height: 24px; padding: 0 8px; font-size: 12px; }
+.dk-log-sources-bar > button { min-width: 0; max-width: 104px; flex: 0 1 auto; }
+.dk-log-sources-list { flex: 1; min-height: 0; overflow: hidden auto; padding-bottom: 12px; }
+.dk-log-source-stack, .dk-log-source { position: relative; display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 14px 0 16px; cursor: pointer; font-size: 12px; line-height: 16px; color: var(--text-2); content-visibility: auto; contain-intrinsic-height: 32px; }
+.dk-log-source { height: 28px; padding-left: 40px; contain-intrinsic-height: 28px; }
+.dk-log-source-stack:hover, .dk-log-source:hover { background: var(--hover); }
+.dk-log-source-stack:focus-visible, .dk-log-source:focus-visible { outline-offset: -2px; }
+.dk-log-source-stack > .icon { margin: 0 -4px; color: var(--text-3); transition: transform 0.14s ease-out; }
+.dk-log-source-stack.shut > .icon { transform: rotate(-90deg); }
+.dk-log-source-stack strong { flex: 1; font-weight: 600; color: var(--text); }
+.dk-log-source .name { flex: 1; min-width: 0; }
+.dk-log-source.ticked .name { color: var(--text); }
+.dk-log-source.off .name { color: var(--text-3); }
+.dk-log-source .dk-state, .dk-log-source .dk-state svg { width: 14px; height: 14px; }
+.dk-log-source .only, .dk-log-source-stack .only { display: none; height: 20px; padding: 0 6px; }
+.dk-log-source:hover .only, .dk-log-source-stack:hover .only, .dk-log-source:focus-visible .only, .dk-log-source-stack:focus-visible .only { display: inline-flex; }
+.dk-log-sources-list .nothing { display: flex; flex-direction: column; align-items: center; gap: 8px; margin: 0; padding: 24px 16px; color: var(--text-3); text-align: center; }
+.dk-log-sources-foot { display: flex; align-items: center; height: 40px; flex: none; padding: 0 8px 0 16px; border-top: 1px solid var(--line); color: var(--text-2); font-size: 12px; line-height: 16px; }
+.dk-log-choose, .dk-log-sources-veil { display: none; }
+.dk-logs-start { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; padding: 24px 24px 12vh; text-align: center; }
+.dk-logs-start > svg { margin-bottom: 8px; color: var(--text-3); }
+.dk-logs-start h2 { font: 600 16px/24px var(--display); }
+.dk-logs-start p { max-width: 420px; color: var(--text-2); }
+.dk-logs-start .choices { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; max-width: 560px; margin-top: 12px; }
+.dk-logs-start .choices button { max-width: 260px; }
+@container dk-logs-page (max-width: 920px) {
+  .dk-log-sources { display: none; }
+  .dk-log-sources.shown { display: flex; position: absolute; left: 0; top: 0; bottom: 0; z-index: 8; width: 280px; background: var(--overlay); box-shadow: var(--shadow); animation: dk-log-sources 0.16s ease-out; }
+  .dk-log-sources.shown .dk-log-sources-find { gap: 4px; padding-right: 8px; }
+  .dk-log-sources.shown .icon-button.small { right: 44px; }
+  .dk-log-sources.shown .drawer-close { display: inline-flex; }
+  .dk-log-sources-veil { display: block; position: absolute; inset: 0; z-index: 7; }
+  .dk-log-choose { display: inline-flex; }
+}
+@keyframes dk-log-sources { from { opacity: 0; transform: translateX(-12px); } }

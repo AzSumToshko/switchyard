@@ -8,7 +8,7 @@ import type { DaemonState } from "./types";
 interface Tauri {
   core: { invoke<T = unknown>(command: string, args?: Record<string, unknown>): Promise<T> };
   event: { listen<T = unknown>(event: string, handler: (event: { payload: T }) => void): Promise<() => void> };
-  dialog?: { open(options: { directory?: boolean; multiple?: boolean; defaultPath?: string }): Promise<string | string[] | null> };
+  dialog?: { open(options: { directory?: boolean; multiple?: boolean; defaultPath?: string; filters?: { name: string; extensions: string[] }[] }): Promise<string | string[] | null> };
   window?: { getCurrentWindow(): AppWindow };
 }
 
@@ -34,7 +34,7 @@ async function api<T = any>(method: "GET" | "POST", path: string, body?: unknown
     headers: { "content-type": "application/json" },
     body: method === "POST" ? JSON.stringify(body ?? {}) : undefined,
   });
-  const data = await res.json();
+  const data = (await res.json()) as { error?: string } | null;
   if (!res.ok) throw new Error(data?.error ?? `HTTP ${res.status}`);
   return data as T;
 }
@@ -74,6 +74,21 @@ export const bridge = {
   async pickFolder(start?: string): Promise<string | null> {
     if (!TAURI?.dialog) return null;
     const picked = await TAURI.dialog.open({ directory: true, multiple: false, defaultPath: start || undefined });
+    return typeof picked === "string" ? picked : null;
+  },
+
+  /** Asks for files, any number of them; none when nothing was chosen, null in a browser, which has no such window. */
+  async pickFiles(start?: string): Promise<string[] | null> {
+    if (!TAURI?.dialog) return null;
+    const picked = await TAURI.dialog.open({ directory: false, multiple: true, defaultPath: start || undefined });
+    return Array.isArray(picked) ? picked : picked ? [picked] : [];
+  },
+
+  /** Asks for one file. `endings` are what its name may end in, without the dot ("tar"). */
+  async pickFile(start?: string, endings?: string[]): Promise<string | null> {
+    if (!TAURI?.dialog) return null;
+    const filters = endings?.length ? [{ name: endings.map((ending) => `.${ending}`).join(", "), extensions: endings }] : undefined;
+    const picked = await TAURI.dialog.open({ directory: false, multiple: false, defaultPath: start || undefined, filters });
     return typeof picked === "string" ? picked : null;
   },
 };

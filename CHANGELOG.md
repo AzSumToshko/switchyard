@@ -1,5 +1,34 @@
 # Changelog
 
+## 0.19.0
+
+Docker without Docker Desktop's window: containers, compose stacks, logs, images, volumes and the
+engine itself on one page, for you and, as tools, for your agents. Docker Desktop stays installed for
+its engine and never has to be opened.
+
+### Docker
+- **A Docker page**: everything Docker Desktop's window is opened for, so that window can stay closed
+  (one click keeps it so). The engine starts, stops and restarts from the page.
+- **Containers** grouped by stack, with live processor and memory lines, ports that open in the
+  browser, and actions on one or many. Each opens beside the list: logs, charts, a terminal, files,
+  and everything about it, with passwords hidden until you ask.
+- **Stacks**: a live map of a compose project's services and what waits for what, up, down, restart,
+  pull, build and scale, its compose file in an editor that checks it as you type, and the logs of
+  all its services in one stream.
+- **Logs** of any containers together: search, levels, a strip that shows when it got busy, and
+  jumping back in time.
+- **Images, volumes, networks, builds, events**: pull with progress, run with a form, layers, back up,
+  restore and copy volumes, look into a volume nothing uses, build history and its cache.
+- **Disk use** says what each kind of cleaning removes before it does, and never ticks your data.
+- **Ask an agent why this fails** opens a task with the state, the health checks and the last lines of
+  a container or a stack.
+- **For agents**: `docker` sees everything the page does and explains a failure in one call (`why`);
+  new `docker_compose`, `docker_exec`, `docker_run`, `docker_image`, `docker_build`, `docker_push`,
+  `docker_files` and `docker_volume`. What an agent does shows on the page under its name. Only its own project's
+  folders can be mounted, secrets are hidden, and what runs programs asks you first.
+  `switchyard tools mcp --only docker` serves just these.
+- Catalina opens the Docker page when asked to.
+
 ## 0.18.0
 
 Ready for others to use: safe defaults for everything an agent can do on the computer, nothing in

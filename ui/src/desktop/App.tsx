@@ -61,16 +61,18 @@ function Banner() {
   );
 }
 
-// The editor and the memory's map (three.js) are most of the window's script, and many people open
-// neither: each is fetched the first time its page is shown, not before the window can draw.
+// The editor, the memory's map (three.js) and the Docker page (terminals, an editor) are most of the
+// window's script, and many people open none: each is fetched the first time its page is shown, not
+// before the window can draw.
 const CodePage = lazy(() => import("./code/CodePage").then((module) => ({ default: module.CodePage })));
 const MemoryPage = lazy(() => import("./memory/MemoryPage").then((module) => ({ default: module.MemoryPage })));
+const DockerPage = lazy(() => import("./docker/DockerPage").then((module) => ({ default: module.DockerPage })));
 
 /** Shown for the moment a page that is fetched on first use takes to arrive. */
 const pageLoading = <ListState full kind="loading" title="Opening…" />;
 
 const PAGES: Record<Exclude<ViewId, "tasks" | "code">, ComponentType> = {
-  map: MapPage, coord: CoordPage, memory: MemoryPage, computer: ComputerPage, today: TodayPage, history: HistoryPage, schedules: SchedulesPage, usage: UsagePage, versions: VersionsPage, cleanup: CleanupPage, settings: SettingsPage,
+  map: MapPage, coord: CoordPage, memory: MemoryPage, docker: DockerPage, computer: ComputerPage, today: TodayPage, history: HistoryPage, schedules: SchedulesPage, usage: UsagePage, versions: VersionsPage, cleanup: CleanupPage, settings: SettingsPage,
 };
 
 /** In place of a page that threw while drawing: the rest of the window stays usable. */

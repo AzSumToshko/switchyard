@@ -1,7 +1,7 @@
 # System tools
 
 What agents use to see and manage the computer itself: processes, ports, software, variables,
-services, WSL and Docker, the network, files and the Recycle Bin. Answers are short lines and
+services, WSL, the network, files and the Recycle Bin. Docker has tools of its own: [docker.md](docker.md). Answers are short lines and
 aligned columns, made to be read, instead of PowerShell's own output.
 
 The code is in `src/toolbox/system/`; the plan it belongs to is
@@ -26,9 +26,6 @@ still be asked before anything changes, and the kill switch leaves the looking o
 | `services_change` | system | `start`, `stop`, `restart`, `enable`, `disable` one of them |
 | `wsl` | observe | Linux distributions and their state |
 | `wsl_run` | act | Runs a command in a distribution; `stop` one, `shutdown` all. Asks first by default, and follows the agent's own shell tool when that is off or ask. |
-| `docker` | observe | `status`, `containers`, `images`, `projects`, `logs`, `stats` |
-| `docker_control` | act | `start`, `stop`, `restart` a container or compose project, `compose_up`, `start_docker` |
-| `docker_remove` | system | Removes a container, image, volume, network or project, or unused images |
 | `network` | observe | `status`, `wifi`, `tailscale`, `dns`, `ping`, `trace`, `port`, `public_ip`, `ensure_home` (only reports; those that ask the network wait while the kill switch is on) |
 | `network_change` | system | `wifi_connect` to a saved network, `ensure_home` (switches when it has to) |
 | `file_search` | observe | Files anywhere: name, extension, size, date, content |
@@ -48,7 +45,6 @@ software_change { action: "install", id: "BurntSushi.ripgrep.MSVC" }
 software { action: "job" }                              wait for it
 env_change { action: "path_add", folder: "C:\\tools" }
 services { kind: "task" }                               scheduled tasks, without Windows' own
-docker { action: "logs", name: "api", since: "10m", contains: "error" }
 network { action: "ensure_home" }                       can "ssh home" be reached, and if not, why
 file_search { ext: "pdf", since: "7d" }
 trash { paths: ["dist", "old.log"] }
@@ -104,7 +100,6 @@ Variables that look like secrets, by their name or by their value, show as `(hid
 - `netsh` is read by its English words for the band, rate and security of a network; the name and the
   signal are found in any language.
 - The index only covers the folders Windows indexes, and matches whole words in contents.
-- `docker` takes some seconds on a computer with many containers; that is Docker's own time.
 - Another agent's processes are only told apart when they are its servers from `serve_start`. What it
   started in a shell of its own looks like any other program.
 - `public_ip` asks a public service (ipify, else Amazon or icanhazip), which sees this computer's

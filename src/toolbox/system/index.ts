@@ -1,5 +1,5 @@
 // The "system" part of the toolbox: the computer itself, in short answers. Processes and ports,
-// what is installed, the user's variables, services, WSL and Docker, the network, files and the
+// what is installed, the user's variables, services, WSL, the network, files and the
 // Recycle Bin.
 //
 // Looking and changing are separate tools (software and software_change), because the risk is set
@@ -9,7 +9,7 @@ import { z } from "zod";
 import type { Caller } from "../outputs";
 import type { Toolbox } from "../service";
 import type { ToolArea, ToolDef } from "../tooldef";
-import { dockerControl, dockerRead, dockerRemove, dockerUp, wslRead, wslRun } from "./containers";
+import { dockerUp, wslRead, wslRun } from "./containers";
 import { envChange, envRead } from "./env";
 import { fileSearch, recentFiles } from "./files";
 import { cpuLoad, sysInfo } from "./info";
@@ -232,42 +232,6 @@ const tools: ToolDef[] = [
       force: z.boolean().optional(),
     },
     maxSeconds: 620, run: (box, caller, args) => of(box).stoppable(caller, (signal) => wslRun({ ...args, action: args.action ?? "run" }, signal)),
-  },
-  {
-    name: "docker", risk: "observe", group: "system", title: "Look at Docker",
-    description: "Whether Docker runs, its containers with ports and health, images, compose projects, a container's logs, and what containers use. docker_control starts and stops, docker_remove removes.",
-    schema: {
-      action: z.enum(["status", "containers", "images", "projects", "logs", "stats"]).optional().describe("Default status: containers and projects together."),
-      name: z.string().optional().describe("logs: the container. Otherwise only what has this in its name."),
-      all: z.boolean().optional().describe("Stopped containers too."),
-      lines: z.number().int().optional().describe("logs: how many of the last lines (default 60)."),
-      since: z.string().optional().describe('logs: only since then, e.g. "10m".'),
-      contains: z.string().optional().describe("logs: only lines with this in them."),
-      limit: limit("40"),
-    },
-    maxSeconds: 60, run: (_box, _caller, args) => dockerRead(args),
-  },
-  {
-    name: "docker_control", risk: "act", group: "system", title: "Start and stop in Docker",
-    description: "Start, stop or restart a container or a whole compose project, bring a compose project up from its folder, or start Docker Desktop itself and wait until its engine answers.",
-    schema: {
-      action: z.enum(["start", "stop", "restart", "compose_up", "start_docker"]),
-      name: z.string().optional().describe("The container."),
-      project: z.string().optional().describe("Or the compose project."),
-      folder: z.string().optional().describe("compose_up: the folder with the compose file."),
-      timeout_seconds: z.number().optional().describe("Default 60; compose_up 300, start_docker 120."),
-    },
-    maxSeconds: 620, run: (box, caller, args) => of(box).stoppable(caller, (signal) => dockerControl(caller, args, signal)),
-  },
-  {
-    name: "docker_remove", risk: "system", group: "system", title: "Remove from Docker",
-    description: "Remove a container, an image, a volume (its data goes with it), a network, or a compose project's containers (its volumes stay); or the unnamed images nothing uses. This cannot be undone.",
-    schema: {
-      what: z.enum(["container", "image", "volume", "network", "project", "unused_images"]),
-      name: z.string().optional(),
-      force: z.boolean().optional().describe("A running container, or an image still in use, too."),
-    },
-    maxSeconds: 150, run: (box, caller, args) => of(box).stoppable(caller, (signal) => dockerRemove(args, signal)),
   },
   {
     name: "network", risk: "observe", reachesOut: (args) => ["dns", "ping", "trace", "port", "public_ip", "ensure_home"].includes(String(args.action)), group: "system", title: "Look at the network",

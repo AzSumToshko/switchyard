@@ -14,6 +14,7 @@ import { CdpError } from "./cdp";
 import { Asks, clipboard, httpRequest, openForUser, screenCapture, type Ask } from "./misc";
 import { PathError, ToolError, pruneOutputs, safeKey, type Caller, type ToolResult } from "./outputs";
 import { ServeService, freePort, type Served } from "./serve";
+import type { DockerService } from "../docker/service";
 import { AREAS } from "./areas";
 import { allowedWhileFrozen, riskOf, type AreaRequest, type ToolDef } from "./tooldef";
 import { toolByName } from "./tools";
@@ -75,6 +76,8 @@ export class Toolbox {
   readonly asks = new Asks();
   /** The memory bank as agents use it (src/memoryagent.ts). Set by the daemon. */
   memory: MemoryAgent | undefined;
+  /** Docker as the app's Docker page has it (src/docker). Set by the daemon. */
+  docker: DockerService | undefined;
   /** Decides whether a call may run. Replaced by the tool permissions when the daemon starts. */
   gate: ToolGate = async () => ({ allow: true });
   /** Every finished call goes here too (the action log); empty until someone listens. */

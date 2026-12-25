@@ -46,6 +46,8 @@ bun dev/tools-test.ts [exe]   drives the tools server (browser, serve_start, …
                               interface, in a throwaway home; with a path, against a built switchyardd executable
 bun dev/phone-dev.ts          the phone interface on http://127.0.0.1:47618/, with made-up work
 bun dev/shot.ts <url> <png>   a picture of a page, taken with a headless Edge or Chrome
+bun dev/look.ts <url> <steps> clicks and types through a page and takes pictures on the way; also for pages that keep
+                              a request open, such as the Docker page ([docker.md](docker.md))
 ```
 
 Both servers build the interface again when a source file changed and the page is reloaded,

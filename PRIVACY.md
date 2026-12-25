@@ -18,6 +18,9 @@ This page lists everything that can leave your computer because of it, and what 
 | Push notifications | The ntfy address you enter | Only when you enter one, and only when the phone app did not take the notification itself | By default only what kind of thing happened ("A task finished", "An agent needs your approval"), with no title, command or result, because the ntfy server reads every message. Choose **Show details** (Settings, Notifications, Hide what it is about) to send the title of the task or alert and a line about it. The Android app, reached over your Tailscale network, is shown the details unless you hide them on the phone too. |
 | Tool updates | `registry.npmjs.org`, and the agents' own update servers | Every few hours, unless turned off (Versions) | A request for the newest version of each agent tool, and its download when it is installed. |
 | Voice (Catalina) | Anthropic, through the Claude tool on this computer; Microsoft, for a language with an Edge voice (Bulgarian by default) | Only while **Catalina** is on. Off by default. | Listening and recognising speech happen on this computer. What you said after the wake word goes to Claude together with a short summary of Switchyard's state: the titles of running and recent tasks and of agents working outside Switchyard, project names, how much of each limit is used, and the last few exchanges. With the Edge voices, the text of each spoken reply goes to Microsoft. |
+| Docker images | The registry an image is on (Docker Hub, `ghcr.io`, or your own), through Docker itself | When you or an agent pull, push, or run an image that is not on this computer | What Docker sends for it, signed in with the login Docker has saved, if there is one. A push sends the image. |
+| Looking for images | Docker Hub (`hub.docker.com`) | When you type in the search of the pull or run form, or an agent searches | The words you typed, and the name of the repository whose tags are listed. Names of images made on this computer are not sent. |
+| Scanning an image | Docker, through Docker Scout | Only when you or an agent scan an image | The list of packages in the image, with the account Docker is signed in to. |
 | The phone page | Phones you paired, over your Tailscale network | Only while **Phone page** is on | What the page shows: tasks, their conversations, changes, pictures, and, if you allow it, a picture of the screen. |
 
 Nothing else is sent. Switchyard does not report crashes, usage of its features, or anything
@@ -30,6 +33,10 @@ Everything is under `%USERPROFILE%\.switchyard` on your computer:
 - **Tasks**: what was asked, the agent's answers and activity, the files it changed, and
   pictures attached to the task. The most recent tasks are kept; you can clear finished ones
   in the app.
+- **Docker** (`docker.json`, `docker/compose-backups`): the compose stacks seen on this computer (their
+  names, files and folders), and the text of a compose file from before each time you saved it on
+  the Docker page (the newest 20). What you typed into one and have not saved is kept in the app's
+  own storage until you do. Logs, environment values and logins are never kept.
 - **Pictures**: screenshots of pages taken for a task, images an agent attached, and screen
   pictures a task took when it finished, kept with that task. A picture of the screen taken
   from the phone is deleted after an hour.
