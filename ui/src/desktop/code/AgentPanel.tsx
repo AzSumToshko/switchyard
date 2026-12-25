@@ -324,7 +324,7 @@ function EditRow({ taskId, edit, folder, settled }: { taskId: string; edit: File
         <FileIcon path={edit.path} />
         <span className="name truncate grow" role="button" tabIndex={0} title={`Open ${edit.path}`} onClick={show} onKeyDown={pressKey(show)}>{name.split("\\").join("/")}</span>
         <span className="counts num">
-          {edit.oldText === null && !edit.truncated ? <span className="faint">new</span> : null}
+          {edit.oldText === null && !edit.truncated && !edit.fragment ? <span className="faint">new</span> : null}
           {counts?.added ? <span className="add">{`+${counts.added}`}</span> : null}
           {counts?.removed ? <span className="del">{`−${counts.removed}`}</span> : null}
         </span>

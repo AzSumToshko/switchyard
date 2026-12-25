@@ -16,6 +16,7 @@ import { ExtensionLanguages } from "./languages";
 import { LanguageServers } from "./lsp";
 import { Search } from "./search";
 import { Trust, type FolderTrust } from "./trust";
+import { Unsaved } from "./unsaved";
 import { UserFiles } from "./userfiles";
 import { Watcher } from "./watch";
 import { IdeError, networkPath, Workspace } from "./workspace";
@@ -58,13 +59,15 @@ export class IdeService {
   readonly languages: ExtensionLanguages;
   /** The user's keymap and snippets: two files in Switchyard's own folder, not in any open one. */
   readonly userFiles: UserFiles;
+  /** Copies of the text of files with unsaved changes, so closing the window does not lose them. */
+  readonly unsaved: Unsaved;
 
   private readonly ask: AskAgent | undefined;
   /** The commit messages being written, by folder, so that one can be stopped and a second asking replaces the first. */
   private writing = new Map<string, AbortController>();
 
   /** `projects` are the folders known from Settings: offered when a folder is to be opened, and trusted (src/ide/trust.ts). `ask` writes commit messages; without it that is refused. */
-  constructor(private readonly projects: () => { path: string; name: string }[] = () => [], options: { statePath?: string; extensionsDir?: string; ripgrep?: boolean; ask?: AskAgent; userFilesDir?: string } = {}) {
+  constructor(private readonly projects: () => { path: string; name: string }[] = () => [], options: { statePath?: string; extensionsDir?: string; ripgrep?: boolean; ask?: AskAgent; userFilesDir?: string; unsavedDir?: string; gitNetworkTimeoutMs?: number } = {}) {
     this.ask = options.ask;
     this.workspace = new Workspace(options.statePath);
     this.trust = new Trust(this.workspace, projects);
@@ -72,10 +75,11 @@ export class IdeService {
     this.files = new Files(this.workspace, this.gitRunner);
     this.finder = new Finder(this.gitRunner);
     this.search = new Search(this.workspace, this.finder, options.ripgrep !== false);
-    this.git = new Git(this.workspace, this.gitRunner);
+    this.git = new Git(this.workspace, this.gitRunner, options.gitNetworkTimeoutMs);
     this.servers = new LanguageServers(this.workspace, this.trust);
     this.languages = new ExtensionLanguages(options.extensionsDir);
     this.userFiles = new UserFiles(options.userFilesDir);
+    this.unsaved = new Unsaved(this.workspace, options.unsavedDir);
     this.watcher.onChange = (root) => this.finder.changed(root);
     this.watcher.sync(this.workspace.paths());
   }
@@ -238,6 +242,11 @@ export class IdeService {
     if (path === "/fs/rename" && post) return this.files.rename(body);
     if (path === "/fs/copy" && post) return this.files.copy(body);
     if (path === "/fs/delete" && post) return this.files.remove(body);
+
+    // Unsaved changes kept across a closed window. Never written to the files themselves.
+    if (path === "/unsaved" && get) return this.unsaved.list();
+    if (path === "/unsaved/put" && post) return this.unsaved.put(body);
+    if (path === "/unsaved/drop" && post) return this.unsaved.drop(body);
 
     if (path === "/find" && get) return this.finder.find(this.workspace.paths(), query.get("q") ?? "", Math.min(Math.max(Number(query.get("limit")) || 60, 1), 200));
     if (path === "/search" && post) return this.search.search(body);

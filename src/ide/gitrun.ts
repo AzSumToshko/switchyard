@@ -14,13 +14,15 @@
 // Everything under src/ide/ that needs git goes through GitRunner (git.ts, files.ts, finder.ts).
 // Nothing else in this folder may start git; tests/ide-git-trust.test.ts reads the sources and
 // fails when another place does.
+import { killTree } from "../procs";
 import { NotTrustedError, type Trust } from "./trust";
 import { IdeError, within, type Workspace } from "./workspace";
 
 /** What a git route answers (with 423) for a folder that is not trusted. The page shows the same words with its Trust button. */
 export const GIT_OFF_TEXT = "Source control is off until you trust this folder.";
 
-export interface Ran { ok: boolean; out: string; err: string }
+/** `timedOut` is true when git was stopped because it ran longer than it was given (RunOptions.timeoutMs). */
+export interface Ran { ok: boolean; out: string; err: string; timedOut?: boolean }
 
 export interface RunOptions {
   env?: Record<string, string>;
@@ -56,7 +58,6 @@ export class GitRunner {
     this.require(root);
     if (!within(root, cwd) && !within(cwd, root)) throw new IdeError("That path is not inside an open folder.", 403);
     return Bun.spawn(["git", "-C", cwd, ...args], {
-      timeout: options.timeoutMs,
       stdout: "pipe", stderr, stdin: options.input === undefined ? "ignore" : "pipe", windowsHide: true,
       // Never a prompt in a window nobody sees: a command that needs a password fails and says so.
       // Nor a write nobody asked for: reading the status may not refresh the index file, which the watcher would
@@ -69,15 +70,30 @@ export class GitRunner {
   async run(root: string, cwd: string, args: string[], options: RunOptions = {}): Promise<Ran> {
     const child = this.spawned(() => this.start(root, cwd, args, options, "pipe"));
     if ("failed" in child) return { ok: false, out: "", err: child.failed };
+    let timedOut = false;
+    // Git that runs too long is ended with what it started (ssh, a credential helper, the
+    // server's side of a local fetch): those hold its output open, and would otherwise keep the
+    // answer waiting after git itself is gone.
+    const timer = options.timeoutMs === undefined ? undefined : setTimeout(() => {
+      timedOut = true;
+      // While git still runs, so that what it started can be found by it: on Windows a process's children outlive it.
+      killTree(child.pid);
+      child.kill();
+    }, options.timeoutMs);
     try {
       if (options.input !== undefined && child.stdin) {
         child.stdin.write(options.input);
         await child.stdin.end();
       }
-      const [out, err, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr as ReadableStream).text(), child.exited]);
+      const read = Promise.all([new Response(child.stdout).text(), new Response(child.stderr as ReadableStream).text()]);
+      const code = await child.exited;
+      if (timedOut) return { ok: false, out: "", err: "", timedOut: true };
+      const [out, err] = await read;
       return { ok: code === 0, out, err: err.trim() };
     } catch (err) {
-      return { ok: false, out: "", err: (err as Error).message };
+      return { ok: false, out: "", err: (err as Error).message, ...(timedOut ? { timedOut } : {}) };
+    } finally {
+      clearTimeout(timer);
     }
   }
 

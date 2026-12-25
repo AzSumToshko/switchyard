@@ -25,23 +25,141 @@ export interface Entry {
   ignored?: boolean;
 }
 
+export type Encoding = "utf-8" | "utf-16le" | "utf-16be";
+/** How a file ends its lines: all one way, or "mixed" when it has both, which a save keeps line by line. */
+export type Eol = "lf" | "crlf" | "mixed";
+
 export interface FileText {
   kind: "text";
   text: string;
   /** Changes whenever the file on disk does. A save names the version it was made from. */
   version: string;
   /** The line ending the file uses on disk. The editor works with "\n" and the save puts these back. */
-  eol: "lf" | "crlf";
+  eol: Eol;
   /** True when the file starts with a byte order mark, which a save keeps. */
   bom: boolean;
-  encoding: "utf-8" | "utf-16le";
+  /** "legacy" is a file that is not UTF-8 or UTF-16: it is shown read-only, as it cannot be saved without changing its characters. */
+  encoding: Encoding | "legacy";
   size: number;
-  /** True for a file outside the open folders that a language server pointed at: it can be read and not saved. */
+  /** True for a file that can be read and not saved: outside the open folders (a language server pointed at it), or not in an encoding a save keeps. */
   readOnly?: boolean;
+  /** Why the file is read-only, in words for the person. */
+  note?: string;
 }
 export type FileContent = FileText | { kind: "image"; dataUrl: string; size: number; version: string } | { kind: "binary" | "large"; size: number; version: string };
 
-const versionOf = (path: string): string => {
+/** What a file's bytes are, read without changing any of them. `raw` keeps the line endings as they are. */
+export type Decoded = { kind: "text"; raw: string; encoding: Encoding; bom: boolean } | { kind: "legacy"; raw: string } | { kind: "binary" };
+
+/**
+ * Reads bytes as text the way a save can write them back byte for byte: UTF-8 (with or without
+ * its mark), or UTF-16 with its mark. Bytes that are not valid UTF-8 are some older encoding we
+ * cannot name for sure: they are "legacy", shown as Windows-1252 and never written from here.
+ */
+export function decode(bytes: Uint8Array): Decoded {
+  const strict = (encoding: Encoding, from: number) => new TextDecoder(encoding, { fatal: true, ignoreBOM: true }).decode(bytes.subarray(from));
+  const le = bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0xfe;
+  const be = bytes.length >= 2 && bytes[0] === 0xfe && bytes[1] === 0xff;
+  if (le || be) {
+    try {
+      return { kind: "text", raw: strict(le ? "utf-16le" : "utf-16be", 2), encoding: le ? "utf-16le" : "utf-16be", bom: true };
+    } catch {
+      return { kind: "binary" };
+    }
+  }
+  // A zero byte does not occur in text (outside UTF-16, which says so with its mark).
+  if (bytes.subarray(0, 8192).includes(0)) return { kind: "binary" };
+  const bom = bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf;
+  try {
+    return { kind: "text", raw: strict("utf-8", bom ? 3 : 0), encoding: "utf-8", bom };
+  } catch {
+    return { kind: "legacy", raw: new TextDecoder("windows-1252").decode(bytes) };
+  }
+}
+
+/** Text as the bytes of a file in `encoding`. UTF-16 is always written with its mark, as it is only ever read with one. */
+export function encode(raw: string, encoding: Encoding, bom: boolean): Buffer {
+  if (encoding === "utf-16le") return Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(raw, "utf16le")]);
+  if (encoding === "utf-16be") return Buffer.concat([Buffer.from([0xfe, 0xff]), Buffer.from(raw, "utf16le").swap16()]);
+  return Buffer.concat([bom ? Buffer.from([0xef, 0xbb, 0xbf]) : Buffer.alloc(0), Buffer.from(raw, "utf8")]);
+}
+
+/** Each line of a text and the ending it has ("" for the last). */
+function linesOf(raw: string): { line: string; end: string }[] {
+  const lines: { line: string; end: string }[] = [];
+  let at = 0;
+  for (const found of raw.matchAll(/\r\n|\n|\r/g)) {
+    lines.push({ line: raw.slice(at, found.index), end: found[0] });
+    at = found.index + found[0].length;
+  }
+  lines.push({ line: raw.slice(at), end: "" });
+  return lines;
+}
+
+/** The ending most lines have; a file with none, or as many of each, is taken as "\n". */
+function dominant(lines: { end: string }[]): "\n" | "\r\n" {
+  let crlf = 0;
+  let other = 0;
+  for (const { end } of lines) if (end === "\r\n") crlf++; else if (end) other++;
+  return crlf > other ? "\r\n" : "\n";
+}
+
+export function eolOf(raw: string): Eol {
+  const crlf = (raw.match(/\r\n/g) ?? []).length;
+  const all = (raw.match(/\r\n|\n|\r/g) ?? []).length;
+  return crlf === 0 ? (all === 0 || !raw.includes("\r") ? "lf" : "mixed") : crlf === all ? "crlf" : "mixed";
+}
+
+/**
+ * Puts line endings back into text the editor holds with "\n" only. A line that is still as it
+ * was in `before` (the file on disk) keeps the ending it had there; a new or changed line gets
+ * the ending most of the file uses. So a file with mixed endings is not made all one kind by a
+ * save, and a CRLF file stays CRLF. Lines are matched in order: first the unchanged start and
+ * end of the file, then, in between, each line to the next line of the same text.
+ */
+export function withEndings(text: string, before: string): string {
+  const old = linesOf(before);
+  const fresh = text.split("\n");
+  const usual = dominant(old);
+  const ends: (string | undefined)[] = new Array(fresh.length - 1).fill(undefined);
+  // Only lines that have an ending are matched: the last line of either text has none.
+  const oldCount = old.length - 1;
+  const newCount = fresh.length - 1;
+  let start = 0;
+  while (start < oldCount && start < newCount && old[start]!.line === fresh[start]) {
+    ends[start] = old[start]!.end;
+    start++;
+  }
+  let tail = 0;
+  while (tail < oldCount - start && tail < newCount - start && old[oldCount - 1 - tail]!.line === fresh[newCount - 1 - tail]) {
+    ends[newCount - 1 - tail] = old[oldCount - 1 - tail]!.end;
+    tail++;
+  }
+  const waiting = new Map<string, number[]>();
+  for (let index = start; index < oldCount - tail; index++) {
+    const list = waiting.get(old[index]!.line) ?? [];
+    list.push(index);
+    waiting.set(old[index]!.line, list);
+  }
+  let after = start;
+  for (let index = start; index < newCount - tail; index++) {
+    const list = waiting.get(fresh[index]!);
+    while (list?.length && list[0]! < after) list.shift();
+    if (list?.length) {
+      const at = list.shift()!;
+      ends[index] = old[at]!.end;
+      after = at + 1;
+    }
+  }
+  return fresh.map((line, index) => line + (index < newCount ? ends[index] ?? usual : "")).join("");
+}
+
+const LEGACY_NOTE = "Read-only. This file is not UTF-8 or UTF-16 text, so saving it here could change its characters.";
+const OUTSIDE_NOTE = "Read-only. This file is outside the open folders; a language server pointed here.";
+/** What a save of a file larger than the editor opens is told. */
+export const TOO_LARGE_TO_SAVE = "This file is too large to save from the editor: it saves files of up to 4 MB.";
+
+export const versionOf = (path: string): string => {
   const stat = statSync(path);
   return `${Math.round(stat.mtimeMs)}:${stat.size}`;
 };
@@ -112,21 +230,24 @@ export class Files {
       return { path, kind: "image", dataUrl: `data:${image};base64,${readFileSync(path).toString("base64")}`, size: stat.size, version };
     }
     if (stat.size > MAX_TEXT_BYTES) return { path, kind: "large", size: stat.size, version };
-    const bytes = readFileSync(path);
-    const utf16 = bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0xfe;
-    // A zero byte does not occur in text (outside UTF-16, which says so with its mark).
-    if (!utf16 && bytes.subarray(0, 8192).includes(0)) return { path, kind: "binary", size: stat.size, version };
-    const bom = utf16 || (bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf);
-    const raw = utf16 ? new TextDecoder("utf-16le").decode(bytes.subarray(2)) : new TextDecoder("utf-8").decode(bom ? bytes.subarray(3) : bytes);
-    const crlf = (raw.match(/\r\n/g) ?? []).length;
-    const eol = crlf > 0 && crlf >= (raw.match(/\n/g) ?? []).length / 2 ? "crlf" : "lf";
-    return { path, kind: "text", text: raw.replace(/\r\n?/g, "\n"), version, eol, bom, encoding: utf16 ? "utf-16le" : "utf-8", size: stat.size, ...(outside ? { readOnly: true } : {}) };
+    const decoded = decode(readFileSync(path));
+    if (decoded.kind === "binary") return { path, kind: "binary", size: stat.size, version };
+    const eol = eolOf(decoded.raw);
+    const text = decoded.raw.replace(/\r\n?/g, "\n");
+    if (decoded.kind === "legacy") return { path, kind: "text", text, version, eol, bom: false, encoding: "legacy", size: stat.size, readOnly: true, note: LEGACY_NOTE };
+    return { path, kind: "text", text, version, eol, bom: decoded.bom, encoding: decoded.encoding, size: stat.size, ...(outside ? { readOnly: true, note: OUTSIDE_NOTE } : {}) };
   }
 
   /**
    * Saves a file. `expect` is the version the text was edited from: when the file on disk has
    * changed since (an agent wrote to it), the save is refused with 409 unless `force` is set,
    * so neither side's work is lost without the person seeing it.
+   *
+   * The text comes with "\n" line endings. How it is written follows the file on disk: its
+   * encoding, its byte order mark, and its line endings line by line (`withEndings`). `eol`,
+   * `bom` and `encoding` change that only when they are given. A file on disk that is not text
+   * this can write back as it was (an older encoding, a binary file) is not written over unless
+   * `force` is set, which the person chooses after seeing the file changed.
    */
   write(body: { path?: unknown; text?: unknown; expect?: unknown; force?: unknown; eol?: unknown; bom?: unknown; encoding?: unknown }): { path: string; version: string } {
     const { path } = this.workspace.resolve(body.path);
@@ -136,10 +257,18 @@ export class Files {
     if (exists && body.force !== true && typeof body.expect === "string" && versionOf(path) !== body.expect) {
       throw new IdeError("The file changed on disk since it was opened.", 409);
     }
+    let before: Decoded | undefined;
+    if (exists && statSync(path).size <= MAX_TEXT_BYTES) before = decode(readFileSync(path));
+    if (exists && body.force !== true && (!before || before.kind !== "text")) throw new IdeError("This file is not saved from here: it is not UTF-8 or UTF-16 text, and saving would change its characters.", 415);
+    const was = before?.kind === "text" ? before : undefined;
+    const encoding: Encoding = body.encoding === "utf-8" || body.encoding === "utf-16le" || body.encoding === "utf-16be" ? body.encoding : was?.encoding ?? "utf-8";
+    const bom = typeof body.bom === "boolean" ? body.bom : was?.bom ?? false;
+    const plain = body.text.replace(/\r\n?/g, "\n");
+    const raw = body.eol === "crlf" ? plain.replace(/\n/g, "\r\n") : body.eol === "lf" ? plain : was ? withEndings(plain, was.raw) : plain;
+    const bytes = encode(raw, encoding, bom);
+    if (bytes.length > MAX_TEXT_BYTES) throw new IdeError(TOO_LARGE_TO_SAVE, 413);
     if (!exists && !existsSync(dirname(path))) mkdirSync(dirname(path), { recursive: true });
-    const text = body.eol === "crlf" ? body.text.replace(/\n/g, "\r\n") : body.text;
-    if (body.encoding === "utf-16le") writeFileSync(path, Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(text, "utf16le")]));
-    else writeFileSync(path, body.bom === true ? `﻿${text}` : text, "utf8");
+    writeFileSync(path, bytes);
     return { path, version: versionOf(path) };
   }
 

@@ -34,7 +34,9 @@ a merge. It is still open if the web editor turns out not to be enough.
 ```
 src/ide/                 the daemon's side: everything that touches the disk or runs a program
   workspace.ts           the open folders; every path is checked to be inside one
-  files.ts               list, read, write (refused if the file changed on disk), create, rename, copy, delete
+  files.ts               list, read, write (refused if the file changed on disk), create, rename, copy, delete;
+                         a save keeps the file's encoding, byte order mark and line endings, line by line
+  unsaved.ts             copies of unsaved text, so closing the window does not lose it (never written to the file)
   watch.ts               what changed on disk and in git, handed out to a call that waits for it
   finder.ts, fuzzy.ts    the list of files and Zed's matcher
   search.ts              search and replace across files (ripgrep when installed, else built in)
@@ -95,7 +97,11 @@ file changed since it was read, for the same reason.
   Multiple cursors, column selection, bracket matching and closing, comment toggling, moving
   and duplicating lines, folding by indentation, find and replace in the file, line wrapping,
   indentation taken from the file. Pictures are shown; files over 4 MB and files that are not
-  text are not opened.
+  text are not opened. UTF-8 (with or without its mark) and UTF-16 files are saved as they were,
+  each line keeping its own ending; a file in an older encoding opens read-only, as a save could
+  change its characters. Unsaved changes are kept a moment after typing stops: closing the window
+  asks first, and they come back, still unsaved, when the Code page opens again (a file that
+  changed on disk meanwhile is marked, to compare before saving).
 - **Highlighting.** Tree-sitter with Zed's queries: Bash, C, C++, CSS, Go, HTML, JavaScript,
   JSDoc, JSON, JSONC, Markdown, Python, Regex, Rust, TSX, TypeScript, YAML, and the languages of
   the Zed extensions installed on this computer (TOML, SQL, Dockerfile, …).

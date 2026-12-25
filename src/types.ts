@@ -156,6 +156,18 @@ export interface FileChange {
   newText: string;
   /** True when the texts were too large to keep. */
   truncated?: boolean;
+  /**
+   * True when the texts are the piece of the file the agent changed (Claude's Edit tool reports
+   * the text it replaced and what it put there), not the whole file: putting the file back means
+   * putting that piece back, never writing it over the whole file.
+   */
+  fragment?: boolean;
+  /**
+   * True when the agent edited the file more than once and at least one edit was such a piece:
+   * the texts are then the first edit's before and the last edit's after, which do not belong
+   * together, and the change cannot be put back from them.
+   */
+  several?: boolean;
 }
 
 /** What task lists carry: no log, changes or report, and the prompt cut short. */

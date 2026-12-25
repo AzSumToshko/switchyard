@@ -27,10 +27,14 @@ function project(files: Record<string, string>): string {
   return folder;
 }
 
-function service(...roots: string[]): { ide: IdeService; home: string; get: (path: string, query?: Record<string, string | number>) => Promise<any>; post: (path: string, body?: unknown) => Promise<any> } {
+function service(...roots: string[]): ReturnType<typeof serviceWith> {
+  return serviceWith({}, ...roots);
+}
+
+function serviceWith(options: { gitNetworkTimeoutMs?: number }, ...roots: string[]): { ide: IdeService; home: string; get: (path: string, query?: Record<string, string | number>) => Promise<any>; post: (path: string, body?: unknown) => Promise<any> } {
   const state = join(mkdtempSync(join(tmpdir(), "switchyard-ide-state-")), "ide.json");
   // The built-in search is used: these tests are to pass on a machine without ripgrep too.
-  const ide = new IdeService(() => [], { statePath: state, extensionsDir: join(state, "..", "none"), ripgrep: false, userFilesDir: join(state, "..", "editor") });
+  const ide = new IdeService(() => [], { statePath: state, extensionsDir: join(state, "..", "none"), ripgrep: false, userFilesDir: join(state, "..", "editor"), unsavedDir: join(state, "..", "unsaved"), ...options });
   services.push(ide);
   const call = (method: "GET" | "POST") => (path: string, extra?: unknown) =>
     ide.handle({ method, path, query: new URLSearchParams(method === "GET" ? Object.entries((extra as Record<string, string | number>) ?? {}).map(([key, value]): [string, string] => [key, String(value)]) : []), body: method === "POST" ? (extra ?? {}) : undefined });
@@ -133,6 +137,72 @@ describe("files", () => {
     expect(existsSync(join(root, "keep.txt"))).toBe(true);
   });
 
+  test("UTF-16 files and a UTF-8 mark are kept by a save that does not say how to write", async () => {
+    const root = project({});
+    const le = join(root, "le.txt");
+    const be = join(root, "be.txt");
+    const marked = join(root, "marked.txt");
+    writeFileSync(le, Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from("héllo\r\nwörld\r\n", "utf16le")]));
+    writeFileSync(be, Buffer.concat([Buffer.from([0xfe, 0xff]), Buffer.from("héllo\nwörld\n", "utf16le").swap16()]));
+    writeFileSync(marked, "\uFEFFé\n");
+    const { get, post } = service(root);
+    expect(await get("/fs/read", { path: le })).toMatchObject({ kind: "text", text: "héllo\nwörld\n", encoding: "utf-16le", eol: "crlf", bom: true });
+    const read = await get("/fs/read", { path: be });
+    expect(read).toMatchObject({ kind: "text", text: "héllo\nwörld\n", encoding: "utf-16be", bom: true });
+    expect(read.readOnly).toBeUndefined();
+    // Neither the encoding, the mark nor the line endings are sent: the file on disk decides.
+    for (const path of [le, be, marked]) await post("/fs/write", { path, text: "ça va\nbien\n", expect: (await get("/fs/read", { path })).version });
+    expect(readFileSync(le)).toEqual(Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from("ça va\r\nbien\r\n", "utf16le")]));
+    expect(readFileSync(be)).toEqual(Buffer.concat([Buffer.from([0xfe, 0xff]), Buffer.from("ça va\nbien\n", "utf16le").swap16()]));
+    expect(readFileSync(marked, "utf8")).toBe("\uFEFFça va\nbien\n");
+  });
+
+  test("a file that is not UTF-8 is shown read-only and is not saved over", async () => {
+    const root = project({});
+    const path = join(root, "latin.txt");
+    // "café" in Windows-1252: the é is one byte that is not UTF-8.
+    const bytes = Buffer.from([0x63, 0x61, 0x66, 0xe9, 0x0d, 0x0a]);
+    writeFileSync(path, bytes);
+    const { get, post } = service(root);
+    const file = await get("/fs/read", { path });
+    expect(file).toMatchObject({ kind: "text", text: "café\n", encoding: "legacy", readOnly: true });
+    expect(file.note).toContain("not UTF-8");
+    expect(await status(post("/fs/write", { path, text: "café\n", expect: file.version }))).toBe(415);
+    expect(readFileSync(path)).toEqual(bytes);
+  });
+
+  test("a CRLF file stays CRLF, and a file with mixed line endings keeps each line's", async () => {
+    const root = project({});
+    const crlf = join(root, "crlf.txt");
+    const mixed = join(root, "mixed.txt");
+    writeFileSync(crlf, "a\r\nb\r\n");
+    writeFileSync(mixed, "one\r\ntwo\nthree\r\nfour\n");
+    const { get, post } = service(root);
+    // A save that names no line ending (an agent's undo, say) follows the file.
+    await post("/fs/write", { path: crlf, text: "a\nb\nc\n" });
+    expect(readFileSync(crlf, "utf8")).toBe("a\r\nb\r\nc\r\n");
+    const file = await get("/fs/read", { path: mixed });
+    expect(file).toMatchObject({ eol: "mixed", text: "one\ntwo\nthree\nfour\n" });
+    await post("/fs/write", { path: mixed, text: "one\nTWO\nthree\nnew\nfour\n", expect: file.version, eol: file.eol });
+    // Unchanged lines keep their own ending; a changed or new line gets the one most lines have (a tie is "\n").
+    expect(readFileSync(mixed, "utf8")).toBe("one\r\nTWO\nthree\r\nnew\nfour\n");
+  });
+
+  test("a file as large as the editor opens can be saved, and a larger one is refused in plain words", async () => {
+    const root = project({});
+    const path = join(root, "big.txt");
+    const line = `${"x".repeat(99)}\n`;
+    writeFileSync(path, line.repeat(30_000));
+    const { get, post } = service(root);
+    const file = await get("/fs/read", { path });
+    expect(file.kind).toBe("text");
+    await post("/fs/write", { path, text: `${file.text}more\n`, expect: file.version });
+    expect(readFileSync(path, "utf8").endsWith("more\n")).toBe(true);
+    const refused = await post("/fs/write", { path, text: "y".repeat(4 * 1024 * 1024 + 1), force: true }).then(() => null, (err: IdeError) => err);
+    expect(refused?.status).toBe(413);
+    expect(refused?.message).toContain("too large to save");
+  });
+
   test("a file that is not text is not sent as text", async () => {
     const root = project({});
     writeFileSync(join(root, "blob.bin"), Buffer.from([0, 1, 2, 3, 0, 255, 254, 0]));
@@ -189,9 +259,60 @@ describe("search and replace", () => {
     const root = project(files);
     const { post } = service(root);
     const done = await post("/replace", { query: "total", caseSensitive: true, replacement: "sum" });
-    expect(done).toEqual({ files: 2, replacements: 3 });
+    expect(done).toEqual({ files: 2, replacements: 3, skipped: [] });
     expect(readFileSync(join(root, "src/one.ts"), "utf8")).toBe("const sum = 1;\nconst Total = 2;\n");
     expect(readFileSync(join(root, "src/two.ts"), "utf8")).toBe("// sum of sums\n");
+  });
+});
+
+describe("replacing safely", () => {
+  test("a file that changed since the search, or is not UTF-8, is left alone and named", async () => {
+    const root = project({ "a.ts": "old\r\nold\r\n", "b.ts": "old\n", "c.ts": "old\n" });
+    writeFileSync(join(root, "latin.ts"), Buffer.from([0x6f, 0x6c, 0x64, 0xe9, 0x0a]));
+    writeFileSync(join(root, "wide.ts"), Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from("old\r\n", "utf16le")]));
+    writeFileSync(join(root, "marked.ts"), "\uFEFFold\n");
+    const { post } = service(root);
+    const found = await post("/search", { query: "old", caseSensitive: true });
+    const files = found.files.map((file: { root: string; path: string; version: string }) => ({ path: join(file.root, file.path), version: file.version }));
+    // An agent rewrites b.ts after the search (a version is its time and size: the size changes).
+    writeFileSync(join(root, "b.ts"), "old and more\n");
+    // The search does not find text in a UTF-16 file; named, it is replaced and written as it was.
+    files.push({ path: join(root, "wide.ts") });
+    expect(files.some((file: { path: string }) => file.path.endsWith("latin.ts"))).toBe(true);
+    const done = await post("/replace", { query: "old", caseSensitive: true, replacement: "new", files });
+    expect(readFileSync(join(root, "a.ts"), "utf8")).toBe("new\r\nnew\r\n");
+    expect(readFileSync(join(root, "b.ts"), "utf8")).toBe("old and more\n");
+    expect(readFileSync(join(root, "c.ts"), "utf8")).toBe("new\n");
+    expect(readFileSync(join(root, "marked.ts"), "utf8")).toBe("\uFEFFnew\n");
+    expect(readFileSync(join(root, "wide.ts"))).toEqual(Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from("new\r\n", "utf16le")]));
+    expect(readFileSync(join(root, "latin.ts"))).toEqual(Buffer.from([0x6f, 0x6c, 0x64, 0xe9, 0x0a]));
+    expect(done.skipped.map((file: { path: string; reason: string }) => `${file.path.split(/[\\/]/).pop()}:${file.reason}`).sort()).toEqual(["b.ts:changed", "latin.ts:not-text"]);
+    expect(done.files).toBe(4);
+  });
+});
+
+describe("unsaved changes kept across a closed window", () => {
+  test("a copy is kept, listed for an open folder only, and dropped; the file is never written", async () => {
+    const root = project({ "a.txt": "on disk\n" });
+    const other = project({ "b.txt": "x" });
+    const { get, post } = service(root);
+    const path = join(root, "a.txt");
+    const { version } = await get("/fs/read", { path });
+    await post("/unsaved/put", { path, text: "typed\n", version, eol: "crlf", bom: false, encoding: "utf-8", extra: "ignored" });
+    expect(readFileSync(path, "utf8")).toBe("on disk\n");
+    const copies = await get("/unsaved");
+    expect(copies.length).toBe(1);
+    expect(copies[0]).toMatchObject({ path, text: "typed\n", version, eol: "crlf" });
+    expect(copies[0].extra).toBeUndefined();
+    // Only for files inside an open folder, as every editor route.
+    expect(await status(post("/unsaved/put", { path: join(other, "b.txt"), text: "x" }))).toBe(403);
+    // The folder closed: the copy stays, but is not given out until the folder is open again.
+    await post("/workspace", { roots: [other] });
+    expect(await get("/unsaved")).toEqual([]);
+    await post("/workspace", { roots: [root] });
+    expect((await get("/unsaved")).length).toBe(1);
+    expect(await post("/unsaved/drop", { path })).toEqual({ dropped: true });
+    expect(await get("/unsaved")).toEqual([]);
   });
 });
 
@@ -319,6 +440,38 @@ describe("git", () => {
     expect(blame.commits[blame.lines[2]].summary).toBe("second thoughts");
     expect(await status(post("/git/blame", { path: join(root, "..", "elsewhere.txt") }))).toBe(403);
   });
+
+  test("committing every change takes only the open folder's, when it is part of a larger repository", async () => {
+    const top = project({ "sub/a.txt": "one\n", "other.txt": "two\n" });
+    git(top, "init", "-q", "-b", "main");
+    git(top, "config", "user.name", "Test");
+    git(top, "config", "user.email", "test@example.invalid");
+    git(top, "add", "-A");
+    git(top, "commit", "-q", "-m", "first");
+    const root = join(top, "sub");
+    const { post } = trusted(root);
+    writeFileSync(join(root, "a.txt"), "one changed\n");
+    writeFileSync(join(top, "other.txt"), "two changed\n");
+    writeFileSync(join(top, "outside-new.txt"), "new\n");
+    await post("/git/commit", { root, message: "only the folder", all: true });
+    expect(git(top, "show", "--name-only", "--format=", "HEAD").trim()).toBe("sub/a.txt");
+    expect(git(top, "status", "--porcelain").split("\n").filter(Boolean).sort()).toEqual([" M other.txt", "?? outside-new.txt"]);
+  });
+
+  test("a fetch that does not finish is stopped and said so", async () => {
+    const root = repo();
+    const { post } = (() => { const made = serviceWith({ gitNetworkTimeoutMs: 1500 }, root); void made.post("/trust", { root, trusted: true }); return made; })();
+    // A remote whose side of the fetch never answers: git runs this command in place of the server's program.
+    const remote = project({});
+    git(remote, "init", "-q", "--bare");
+    git(root, "remote", "add", "origin", remote);
+    git(root, "config", "remote.origin.uploadpack", "sleep 8; :");
+    const started = Date.now();
+    const refused = await post("/git/sync", { root, action: "fetch" }).then(() => null, (err: IdeError) => err);
+    expect(Date.now() - started).toBeLessThan(20_000);
+    expect(refused?.status).toBe(504);
+    expect(refused?.message).toContain("took longer than");
+  }, 30_000);
 
   test("files outside the open folder are not git's to touch", async () => {
     const root = repo();

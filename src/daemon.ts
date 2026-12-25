@@ -55,6 +55,7 @@ import { CoordError, Coordination, projectKey, type TaskInfo } from "./coord";
 import { HOOK_TOOLS, HookSetupError, hookStatus, installHooks, removeHooks, type HookTool } from "./hooksetup";
 import { activity as taskActivity } from "./taskview";
 // The editor: open folders, files, search, git and language servers (src/ide).
+import { MAX_TEXT_BYTES } from "./ide/files";
 import { IdeError, IdeService } from "./ide/service";
 import { NOT_TRUSTED } from "./ide/trust";
 // The memory bank: notes agents keep for each other (src/memory.ts), and the instructions agents get (src/prompts.ts).
@@ -66,6 +67,9 @@ import { PromptError, listPrompts, resetPrompt, savePrompt } from "./prompts";
 const MAX_WAIT_MS = 15 * 60_000;
 const MAX_LOG_BYTES = 2 * 1024 * 1024;
 const MAX_BODY_BYTES = 2 * 1024 * 1024;
+// The editor saves files as large as it opens (MAX_TEXT_BYTES), sent as JSON, where a line end or a
+// quote takes two bytes: its routes take bodies of twice that, and a little over.
+const MAX_EDITOR_BODY_BYTES = 2 * MAX_TEXT_BYTES + 1024 * 1024;
 const FINISHED_STATES = new Set(["done", "failed", "cancelled", "interrupted"]);
 export const VERSION = "0.17.1";
 
@@ -1006,7 +1010,8 @@ function serve(): void {
       hostname: "127.0.0.1",
       port,
       idleTimeout: 255,
-      maxRequestBodySize: MAX_BODY_BYTES,
+      // The largest body any route takes; each route's own limit is held to below, once the caller is known.
+      maxRequestBodySize: MAX_EDITOR_BODY_BYTES,
       websocket: toolbox.browser.user.websocket, // toolbox: the extension in the user's own browser
       async fetch(req, listener) {
         const url = new URL(req.url);
@@ -1032,14 +1037,28 @@ function serve(): void {
         if (hook) {
           const schedule = who === "full" && req.method === "POST" ? scheduler.hook(hook[1]!, hook[2]!) : undefined;
           if (!schedule) return json({ error: "not found" }, 404);
+          if (Number(req.headers.get("content-length") ?? 0) > MAX_BODY_BYTES) return json({ error: "That is more than can be sent at once." }, 413);
           const sent = await req.text().catch(() => "");
+          if (Buffer.byteLength(sent) > MAX_BODY_BYTES) return json({ error: "That is more than can be sent at once." }, 413);
           const answer = scheduler.fire(schedule.id, { what: "a request to its web address.", label: "The request's body", text: sent });
           return json(answer, answer.started ? 202 : 200);
         }
         // ---- end extras ----
 
         try {
-          const body = req.method === "POST" ? ((await req.json().catch(() => ({}))) as any) ?? {} : {};
+          // Only the editor's routes take bodies above the usual limit: a whole file is saved in one.
+          const limit = path.startsWith("/ide/") ? MAX_EDITOR_BODY_BYTES : MAX_BODY_BYTES;
+          if (Number(req.headers.get("content-length") ?? 0) > limit) return json({ error: "That is more than can be sent at once." }, 413);
+          let body: any = {};
+          if (req.method === "POST") {
+            const sent = await req.arrayBuffer().catch(() => new ArrayBuffer(0));
+            if (sent.byteLength > limit) return json({ error: "That is more than can be sent at once." }, 413);
+            try {
+              body = JSON.parse(new TextDecoder().decode(sent)) ?? {};
+            } catch {
+              body = {};
+            }
+          }
           const post = req.method === "POST";
           const taskMatch = path.match(/^\/tasks\/([^/]+)(?:\/([\w-]+))?$/);
           if (who === "full") {

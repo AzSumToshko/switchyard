@@ -128,8 +128,14 @@ const MAX_STASHES = 200;
  */
 interface Place { root: string; top: string }
 
+/** How long a fetch, pull or push may take before it is stopped. */
+export const NETWORK_TIMEOUT_MS = 5 * 60_000;
+
+const capital = (word: string) => word.charAt(0).toUpperCase() + word.slice(1);
+
 export class Git {
-  constructor(private readonly workspace: Workspace, private readonly runner: GitRunner) {}
+  /** `networkTimeoutMs` is shorter only in tests. */
+  constructor(private readonly workspace: Workspace, private readonly runner: GitRunner, private readonly networkTimeoutMs = NETWORK_TIMEOUT_MS) {}
 
   private git(at: Place, args: string[], options: RunOptions = {}): Promise<Ran> {
     return this.runner.run(at.root, at.top, args, options);
@@ -360,7 +366,9 @@ export class Git {
     const at = await this.repo(body.root);
     const message = typeof body.message === "string" ? body.message.trim() : "";
     if (!message && body.amend !== true) throw new IdeError("Write a commit message.");
-    if (body.all === true) await this.must(at, ["add", "-A"], "Could not stage");
+    // "All" is every change in the open folder, not in the whole repository: when the folder is a
+    // part of a larger repository, what lies outside it is not the person's to commit from here.
+    if (body.all === true) await this.must(at, ["--literal-pathspecs", "add", "-A", "--", relative(at.top, at.root).split(sep).join("/") || "."], "Could not stage");
     const args = ["commit", ...(body.amend === true ? ["--amend"] : []), ...(message ? ["-F", "-"] : ["--no-edit"])];
     const ran = await this.git(at, args, { input: message ? `${message}\n` : undefined });
     if (!ran.ok) throw new IdeError(`The commit was not made: ${ran.err || ran.out.trim()}`);
@@ -438,9 +446,13 @@ export class Git {
     const at = await this.repo(body.root);
     const args = body.action === "fetch" ? ["fetch", "--prune"] : body.action === "pull" ? ["pull", "--ff-only"] : body.action === "push" ? ["push"] : undefined;
     if (!args) throw new IdeError("Unknown action.");
-    let ran = await this.git(at, args);
+    // A server that does not answer, or a sign-in that waits for a prompt nobody sees, would
+    // otherwise hold the panel busy for good. Prompts are off already (GitRunner); this ends the rest.
+    const timeoutMs = this.networkTimeoutMs;
+    let ran = await this.git(at, args, { timeoutMs });
     // A new branch has nowhere to push to yet; the usual answer is to push it to origin under its own name.
-    if (!ran.ok && body.action === "push" && /no upstream branch/.test(ran.err)) ran = await this.git(at, ["push", "--set-upstream", "origin", "HEAD"]);
+    if (!ran.ok && !ran.timedOut && body.action === "push" && /no upstream branch/.test(ran.err)) ran = await this.git(at, ["push", "--set-upstream", "origin", "HEAD"], { timeoutMs });
+    if (ran.timedOut) throw new IdeError(`${capital(String(body.action))} took longer than ${Math.round(timeoutMs / 60_000) || 1} ${timeoutMs >= 120_000 ? "minutes" : "minute"} and was stopped. Check the network and that git can sign in to the server, then try again.`, 504);
     if (!ran.ok) throw new IdeError(`${String(body.action)} failed: ${ran.err || ran.out.trim()}`);
     return { ...(await this.statusOf(at)), output: (ran.err || ran.out).trim().slice(0, 4000) };
   }
