@@ -16,7 +16,7 @@ import { PathError, ToolError, pruneOutputs, safeKey, type Caller, type ToolResu
 import { ServeService, freePort, type Served } from "./serve";
 import type { DockerService } from "../docker/service";
 import { AREAS } from "./areas";
-import { allowedWhileFrozen, riskOf, type AreaRequest, type CallFacts, type ToolDef } from "./tooldef";
+import { JUDGED, allowedWhileFrozen, riskOf, type AreaRequest, type CallFacts, type ToolDef } from "./tooldef";
 import { toolByName } from "./tools";
 
 export interface ToolboxHooks {
@@ -314,6 +314,8 @@ export class Toolbox {
       // The user was asked about exactly this call and allowed it: a tool that would ask about it again takes that answer.
       if (gate.asked) caller = { ...caller, approved: true };
       else if (gate.secrets?.length) caller = { ...caller, approvedSecrets: gate.secrets };
+      // The program file and the window the call was judged on are what it acts on, not what its names find now.
+      if (facts?.bind) args = { ...args, [JUDGED]: facts.bind };
       return await this.runTool(tool, name, caller, args);
     } finally {
       signal?.removeEventListener("abort", quit);
@@ -322,6 +324,19 @@ export class Toolbox {
       const seen = this.sessions.get(caller.key);
       if (seen) seen.at = Date.now();
     }
+  }
+
+  /**
+   * Whether a call another tool makes for its caller may go ahead (each step of a saved browser
+   * script): judged as the caller's own call of that tool would be, the question to the user included.
+   */
+  async allows(name: string, caller: Caller, args: Record<string, unknown>): Promise<{ allow: true } | { allow: false; reason: string }> {
+    const tool = toolByName(name);
+    if (!tool) return { allow: false, reason: `There is no tool "${name}".` };
+    if (this.frozen && !allowedWhileFrozen(tool, args)) return { allow: false, reason: `The user stopped all agents (${this.frozen.reason}).` };
+    const facts = tool.facts ? await Promise.resolve(tool.facts(this, caller, args)).catch(() => undefined) : undefined;
+    const gate = await this.gate(tool, caller, args, facts).catch((err) => ({ allow: false as const, reason: `The tool permissions could not be read: ${(err as Error).message}` }));
+    return gate.allow ? { allow: true } : gate;
   }
 
   /** Stops every call a caller has under way. */

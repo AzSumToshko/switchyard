@@ -5,7 +5,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import "./home";
 import { Lock, userIn, type Occupied } from "../src/toolbox/desktop/inuse";
 import { desktopService } from "../src/toolbox/desktop/index";
-import { chord, isClose } from "../src/toolbox/desktop/keys";
+import { chord, chords, isClose } from "../src/toolbox/desktop/keys";
 import { BackendError, type BorrowStep, type DesktopBackend, type Node, type UserState, type WindowInfo } from "../src/toolbox/desktop/protocol";
 import { DesktopService, pickApp, pickWindow, placed, windowId } from "../src/toolbox/desktop/service";
 import { compact, diff, find, marks, parseTarget, resolve, under, write, type Item } from "../src/toolbox/desktop/tree";
@@ -81,6 +81,19 @@ test("shortcuts become key codes, and what would lock or stop the computer is re
   expect(chord("F5")).toEqual([0x74]);
   expect(isClose(chord("alt+f4"))).toBe(true);
   for (const [keys, why] of [["win+l", /lock/], ["ctrl+alt+del", /no program/], ["ctrl+alt+shift+esc", /stopping all agents/], ["hello", /not a key/], ["a+b", /more than one key/]] as const) expect(() => chord(keys)).toThrow(why);
+});
+
+test("the Windows key is never pressed, and nothing follows a key that moves the keyboard to another window", () => {
+  // Start, Run, the power menu, the search: Windows itself, not the window that was judged.
+  for (const keys of ["win", "win+r", "win+x", "win+s", "ctrl+win+d", "shift+win+s", "windows+e", "meta+r", "cmd+r", "super+1"]) expect(() => chord(keys)).toThrow(/Windows key/);
+  for (const list of [["alt+tab", "enter"], ["ctrl+esc", "c", "m", "d", "enter"], ["alt+f4", "enter"], ["alt+esc", "x"], ["alt+shift+tab", "enter"], ["ctrl+shift+esc", "alt+f", "n"], ["down", "alt+tab", "enter"]]) {
+    expect(() => chords(list)).toThrow(/moves the keyboard to another window/);
+  }
+  // Alone, or last, they are pressed; ordinary lists are as they were.
+  expect(chords(["alt+f4"])).toEqual([[0x12, 0x73]]);
+  expect(chords(["down", "alt+tab"])).toHaveLength(2);
+  expect(chords(["down", "down", "enter"])).toHaveLength(3);
+  expect(chords(["ctrl+a", "ctrl+c", "tab", "alt+f"])).toHaveLength(4);
 });
 
 describe("reading a window", () => {
@@ -449,6 +462,30 @@ describe("windows no agent may read or work, and consoles", () => {
     expect(await facts("desktop_click", { target: "x", window: "PowerShell" })).toMatchObject({ scope: { value: "powershell" }, shellLike: false });
     // Each names the window it is about, so a question is about that window and no other.
     expect((await facts("desktop_type", { text: "dir", window: "PowerShell" }))?.target).toBe("3|30|commands");
+    box.shutdown();
+  });
+
+  test("a call acts on the window it was judged on, not on whichever has that title by the time it runs", async () => {
+    const hub = { onSettled: () => {}, get: () => undefined, getConfig: () => ({ desktop: { mode: "shared", agents: {} } }) } as any;
+    const box = new Toolbox(hub, { notify: () => {}, log: () => {} });
+    const fake = new Fake();
+    fake.state = { ...idle };
+    fake.windowList = [win(1, "Form", "form")];
+    desktopService(box).provide("shared", () => fake);
+    const me = box.caller("full", { id: "pin", proof: "p".repeat(48), client: "claude-code" });
+    // While the user is asked about "Form", it closes and a console with that title opens.
+    box.gate = async (_tool, _caller, _args, facts) => {
+      expect(facts?.bind).toEqual({ window: 1 });
+      fake.windowList = [win(3, "Form", "powershell", { cls: "ConsoleWindowClass" })];
+      return { allow: true };
+    };
+    const raced = await box.call("desktop_click", me, { target: "Save", window: "Form" });
+    expect(raced.isError).toBe(true);
+    expect(fake.did.filter((one) => one.startsWith("invoke") || one.startsWith("click"))).toEqual([]);
+    // Nothing changed meanwhile: the window judged is the one acted on.
+    fake.windowList = [win(1, "Form", "form")];
+    box.gate = async () => ({ allow: true });
+    expect((await box.call("desktop_click", me, { target: "Save", window: "Form" })).text).toContain("Pressed");
     box.shutdown();
   });
 

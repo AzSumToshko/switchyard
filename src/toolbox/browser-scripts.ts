@@ -45,6 +45,9 @@ interface Script {
 /** Finds a path to an element that has no name, from the nearest id down. Runs in the page. */
 const CSS_PATH = `((e) => { const parts = []; for (; e && e.nodeType === 1 && parts.length < 8; e = e.parentElement) { if (e.id && document.querySelectorAll("#" + CSS.escape(e.id)).length === 1) { parts.unshift("#" + CSS.escape(e.id)); break; } const same = e.parentElement ? [...e.parentElement.children].filter((c) => c.localName === e.localName) : []; parts.unshift(e.localName + (same.length > 1 ? ":nth-of-type(" + (same.indexOf(e) + 1) + ")" : "")); } return parts.join(" > "); })`;
 
+/** Whether one call of a tool, made by a script for its caller, may go ahead (Toolbox.allows). */
+export type StepCheck = (tool: string, args: Record<string, unknown>) => Promise<{ allow: true } | { allow: false; reason: string }>;
+
 const hole = (name: string) => `{{${name}}}`;
 const text = (value: unknown) => JSON.stringify(value);
 
@@ -92,7 +95,11 @@ export class Scripts {
     return existsSync(folder) ? readdirSync(folder).filter((name) => name.endsWith(".json")).map((name) => name.slice(0, -5)).sort() : [];
   }
 
-  async tool(caller: Caller, args: { action: "save" | "run" | "list" | "export"; name?: string; description?: string; last?: number; params?: Record<string, string>; from_step?: number; save_to?: string; tab?: string }): Promise<ToolResult> {
+  /**
+   * `check` judges each step of a run as the call of its own tool it stands for (Toolbox.allows):
+   * replaying a flow in the user's own browser is acting there step by step, each on its own site.
+   */
+  async tool(caller: Caller, args: { action: "save" | "run" | "list" | "export"; name?: string; description?: string; last?: number; params?: Record<string, string>; from_step?: number; save_to?: string; tab?: string }, check?: StepCheck): Promise<ToolResult> {
     switch (args.action) {
       case "list": {
         const names = this.names(caller);
@@ -106,7 +113,8 @@ export class Scripts {
       case "save":
         return this.save(caller, args);
       case "run":
-        return this.run(caller, args);
+        if (!check) throw new ToolError("A script can only be run through its tool.");
+        return this.run(caller, args, check);
       case "export":
         return this.export(caller, args);
     }
@@ -153,7 +161,7 @@ export class Scripts {
 
   // ---- running them ----
 
-  private async run(caller: Caller, args: { name?: string; params?: Record<string, string>; from_step?: number }): Promise<ToolResult> {
+  private async run(caller: Caller, args: { name?: string; params?: Record<string, string>; from_step?: number }, check: StepCheck): Promise<ToolResult> {
     const script = this.load(caller, args.name);
     const unknown = Object.keys(args.params ?? {}).filter((name) => !(name in script.params));
     if (unknown.length) throw new ToolError(`"${script.name}" has no parameter ${unknown.join(", ")}. It has: ${Object.keys(script.params).join(", ") || "none"}.`);
@@ -175,7 +183,11 @@ export class Scripts {
       const said = `${number}. ${describe(script.steps[number - 1]!)}`;
       try {
         if (step.do === "secret") throw new ToolError(`this step types a stored secret${step.label ? ` (${step.label})` : ""} into ${step.target}, which a script cannot do by itself. Do it with secret_fill, then run the script again with from_step ${number + 1}`);
-        await this.step(caller, step);
+        for (const call of this.calls(caller, step)) {
+          const verdict = await check(call.tool, call.args);
+          if (!verdict.allow) throw new ToolError(verdict.reason);
+          await call.run();
+        }
         lines.push(said);
       } catch (err) {
         const page = await this.browser.snapshot(caller, { max_chars: 2500 }).then((result) => result.text, (reason) => (reason as Error).message);
@@ -186,30 +198,37 @@ export class Scripts {
     return { text: [`"${script.name}" ran: ${lines.length} steps in ${((Date.now() - started) / 1000).toFixed(1)}s.`, ...lines, `The page now:\n${page}`].join("\n") };
   }
 
-  private step(caller: Caller, step: Step): Promise<ToolResult> {
+  /**
+   * The calls of tools a step is: each is judged as that tool's own call before it is made, with the
+   * arguments the tool is given, so the site it acts on is the one judged.
+   */
+  private calls(caller: Caller, step: Step): { tool: string; args: Record<string, unknown>; run: () => Promise<ToolResult> }[] {
     const { browser } = this;
     // A page of a script may take longer to draw than one an agent has looked at: every element is waited for.
     const nameOf = (at: StepTarget | undefined) => (at ? { target: at.target, nth: at.nth } : {});
+    const call = (tool: string, args: Record<string, unknown>, run: (caller: Caller, args: any) => Promise<ToolResult>) => ({ tool, args, run: () => run(caller, args) });
     switch (step.do) {
       case "open":
-        return browser.open(caller, { url: step.url, action: step.action, snapshot: false });
+        return [call("browser_open", { url: step.url, action: step.action, snapshot: false }, (caller, args) => browser.open(caller, args))];
       case "click":
-        return browser.click(caller, { target: step.target, nth: step.nth, button: step.button, double: step.double, modifiers: step.modifiers, force: step.force, timeout_seconds: 10 });
+        return [call("browser_click", { target: step.target, nth: step.nth, button: step.button, double: step.double, modifiers: step.modifiers, force: step.force, timeout_seconds: 10 }, (caller, args) => browser.click(caller, args))];
       case "type":
-        return browser.type(caller, { target: step.target, nth: step.nth, text: step.text, append: step.append, slowly: step.slowly, submit: step.submit });
+        return [call("browser_type", { target: step.target, nth: step.nth, text: step.text, append: step.append, slowly: step.slowly, submit: step.submit }, (caller, args) => browser.type(caller, args))];
       case "fill": {
         const submit = typeof step.submit === "object" ? step.submit : undefined;
-        const filled = browser.fill(caller, { fields: step.fields.map((field) => ({ target: field.target, nth: field.nth, value: field.value })), submit: step.submit === true });
-        return submit ? filled.then(() => browser.click(caller, { target: submit.target, nth: submit.nth, timeout_seconds: 10 })) : filled;
+        return [
+          call("browser_fill", { fields: step.fields.map((field) => ({ target: field.target, nth: field.nth, value: field.value })), submit: step.submit === true }, (caller, args) => browser.fill(caller, args)),
+          ...(submit ? [call("browser_click", { target: submit.target, nth: submit.nth, timeout_seconds: 10 }, (caller, args) => browser.click(caller, args))] : []),
+        ];
       }
       case "press":
-        return browser.press(caller, { keys: step.keys, target: step.at?.target });
+        return [call("browser_press", { keys: step.keys, target: step.at?.target }, (caller, args) => browser.press(caller, args))];
       case "action":
-        return browser.action(caller, { action: step.action, ...nameOf(step.at), to: step.to?.target, value: step.value, by: step.by });
+        return [call("browser_action", { action: step.action, ...nameOf(step.at), to: step.to?.target, value: step.value, by: step.by }, (caller, args) => browser.action(caller, args))];
       case "wait":
-        return browser.wait(caller, { text: step.text, text_gone: step.text_gone, target: step.target, target_gone: step.target_gone, url: step.url, idle: step.idle, timeout_seconds: step.timeout_seconds ?? 20 });
+        return [call("browser_wait", { text: step.text, text_gone: step.text_gone, target: step.target, target_gone: step.target_gone, url: step.url, idle: step.idle, timeout_seconds: step.timeout_seconds ?? 20 }, (caller, args) => browser.wait(caller, args))];
       case "eval":
-        return browser.evaluate(caller, { code: step.code, target: step.at?.target, max_chars: 500 });
+        return [call("browser_eval", { code: step.code, target: step.at?.target, max_chars: 500 }, (caller, args) => browser.evaluate(caller, args))];
       case "secret":
         throw new ToolError("A script cannot type a secret by itself.");
     }

@@ -2,14 +2,15 @@
 // screen or of one window, the clipboard, opening something for the user, telling the user
 // something, and asking the user a question and waiting for the answer.
 import { lookup } from "node:dns/promises";
-import { existsSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { isIP } from "node:net";
 import { networkInterfaces } from "node:os";
-import { dirname, extname, isAbsolute, join, resolve } from "node:path";
+import { basename, dirname, extname, isAbsolute, join, resolve } from "node:path";
 import { guard, release } from "../procguard";
 import { captureScreen } from "../shots";
 import { prettyBody } from "./browser";
 import { ToolError, outputPath, saveCopy, type Caller, type ToolResult } from "./outputs";
+import { VIEWABLE } from "./scopes";
 
 const kb = (bytes: number) => (bytes < 1024 ? `${bytes} B` : bytes < 1_048_576 ? `${(bytes / 1024).toFixed(1)} KB` : `${(bytes / 1_048_576).toFixed(1)} MB`);
 
@@ -352,6 +353,11 @@ export async function openForUser(
       return { text: `Opened ${where} in ${label}.` };
     }
     if (args.with === "editor") throw new ToolError("No editor was found on this computer's PATH (zed, code or cursor).");
+    // Without an editor only a file that is looked at goes to the program Windows has for it: one that
+    // may run is asked about as such, with with: "default" (scopes.ts, openFacts).
+    if (![extname(full), extname(realpathSync.native(full))].every((type) => VIEWABLE.has(type.toLowerCase()))) {
+      throw new ToolError(`No editor was found on this computer's PATH (zed, code or cursor), and ${basename(full)} is not a file that is only looked at. Pass with: "default" to open it with the program Windows has for it; the user is asked each time.`);
+    }
   }
   if (process.platform === "win32") start(["rundll32", "url.dll,FileProtocolHandler", full]);
   else start([process.platform === "darwin" ? "open" : "xdg-open", full]);

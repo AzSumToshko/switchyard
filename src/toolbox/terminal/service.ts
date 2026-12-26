@@ -12,6 +12,8 @@ import { keyCode, keyNames } from "./keys";
 import { Redactor } from "./redactor";
 import { Screen, type Mark, type Since } from "./screen";
 import { commandLineFor, withWslEnv, type Shell } from "./shells";
+import { programLine } from "../scopes";
+import { judged } from "../tooldef";
 
 const MAX_LIVE = 8;
 /** Ended ones are kept to be read, up to this many a caller. */
@@ -197,7 +199,10 @@ export class TerminalService {
 
   async open(caller: Caller, args: OpenArgs, byUser = false): Promise<Term> {
     this.checkRoom(this.terms, caller, "terminals", "term_close");
-    const line = commandLineFor(args);
+    // A command judged as a program's everyday one starts that program's file, not whatever its name finds now
+    // (a program put in the folder since, or PowerShell's liking for a .ps1 beside the .cmd).
+    const bound = args.command && !args.host ? judged(args)?.program : undefined;
+    const line = bound ? { ...commandLineFor({ ...args, command: programLine(bound, args.shell ?? "powershell") }), shown: args.command!.trim() } : commandLineFor(args);
     // On another host the folder here means nothing; a terminal still has to start somewhere.
     const cwd = args.host && !args.cwd ? caller.cwd ?? caller.roots[0] ?? process.cwd() : folderFor(caller, args.cwd);
     if (args.host && (Object.keys(args.env ?? {}).length || Object.keys(args.secret_env ?? {}).length)) throw new ToolError("env and secret_env set variables on this computer; ssh does not take them to the host. Leave them out, and set what is needed on the host itself.");
@@ -441,7 +446,8 @@ export class TerminalService {
     const id = `p${++this.procSeq}`;
     const name = args.name?.trim().slice(0, 40) || nameFrom(split.command);
     const logPath = join(callerDir(caller), `proc-${id}-${slug(name, 24)}.log`);
-    const out = await launch({ command: split.command, cwd, env: childEnv({ ...split.env, ...args.env, ...secret }), what: `process ${name}`, logPath, clean: (line) => hideStored(redactor.clean(line)) });
+    const bound = judged(args)?.program;
+    const out = await launch({ command: bound ? programLine(bound, "cmd") : split.command, cwd, env: childEnv({ ...split.env, ...args.env, ...secret }), what: `process ${name}`, logPath, clean: (line) => hideStored(redactor.clean(line)) });
     const proc: Proc = { id, name, owner: caller.key, ownerLabel: caller.label, taskId: caller.taskId, command: split.command, cwd, startedAt: Date.now(), state: "running", out, logPath, read: 0 };
     this.procs.set(id, proc);
     // The task ended, or the user stopped everything, while it was starting.

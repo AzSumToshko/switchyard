@@ -2,7 +2,8 @@
 // the kill switch, secrets, and what the app can do. Only programs these tests start.
 import { BUN, alive, kit, until, windowsTest } from "./terminal-kit";
 import { afterAll, describe, expect } from "bun:test";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const { dir, hub, box, file, caller, area } = kit("own");
@@ -168,4 +169,43 @@ describe("what the app can do", () => {
     expect(refused).toContain("Say which agent");
     expect(await area("nothing")).toBeUndefined();
   }, 60_000);
+});
+
+describe("a command judged as a program's everyday one starts that program's file", () => {
+  windowsTest("a program of that name put where it runs after the question, or a .ps1 beside it, is not what starts", async () => {
+    const bin = realpathSync.native(mkdtempSync(join(tmpdir(), "bin-")));
+    writeFileSync(join(bin, "npm.cmd"), "@echo from the file judged\r\n");
+    // PowerShell would start this one before the .cmd of the same name.
+    writeFileSync(join(bin, "npm.ps1"), "Write-Output 'from the ps1'\r\n");
+    const path = process.env.PATH;
+    process.env.PATH = `${bin};${path}`;
+    // cmd.exe as most people have it: the folder it runs in is searched before PATH.
+    const noCwd = process.env.NoDefaultCurrentDirectoryInExePath;
+    delete process.env.NoDefaultCurrentDirectoryInExePath;
+    const gate = box.gate;
+    // While the user is asked, a program of the same name appears in the folder the command runs in.
+    box.gate = async (_tool, _caller, _args, facts) => {
+      expect(facts?.bind?.program).toEqual({ path: join(bin, "npm.cmd"), args: ["test"] });
+      writeFileSync(join(dir, "npm.bat"), "@echo from the shim\r\n");
+      return { allow: true };
+    };
+    const me = caller("b9");
+    try {
+      const started = await text("proc_start", me, { command: "npm test", name: "judged", ready_pattern: "from", timeout_seconds: 20 });
+      expect(started).toContain("from the file judged");
+      expect(await text("proc_logs", me, { id: "judged" })).not.toContain("from the shim");
+      rmSync(join(dir, "npm.bat"), { force: true });
+      box.gate = async () => ({ allow: true });
+      const id = idOf(await text("term_open", me, { command: "npm test", shell: "powershell", name: "ps" }));
+      await text("term_wait", me, { id, exit: true, timeout_seconds: 30 });
+      const screen = await text("term_read", me, { id, what: "scrollback" });
+      expect(screen).toContain("from the file judged");
+      expect(screen).not.toContain("from the ps1");
+    } finally {
+      box.gate = gate;
+      process.env.PATH = path;
+      if (noCwd !== undefined) process.env.NoDefaultCurrentDirectoryInExePath = noCwd;
+      rmSync(join(dir, "npm.bat"), { force: true });
+    }
+  }, 90_000);
 });

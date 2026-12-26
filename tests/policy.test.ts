@@ -14,6 +14,7 @@ import type { Caller } from "../src/toolbox/outputs";
 import { SecretsBroker } from "../src/toolbox/secrets/broker";
 import { fallbackVerdict, readSnapshot } from "../src/hookpolicy";
 import { Toolbox } from "../src/toolbox/service";
+import { Scripts } from "../src/toolbox/browser-scripts";
 import { desktopService } from "../src/toolbox/desktop/index";
 import { allowedWhileFrozen } from "../src/toolbox/tooldef";
 import { TOOLS, toolByName } from "../src/toolbox/tools";
@@ -700,6 +701,55 @@ describe("standing answers and what a question shows", () => {
     }
   });
 
+  test("a file that may run, handed to Windows, is asked about every time: no answer for more covers it, nor a task let act unasked, nor the tool turned on", async () => {
+    const { policy, toolbox, tasks } = service();
+    const project = repo("opens");
+    for (const name of ["x.exe", "a.txt", "b.png"]) writeFileSync(join(project, name), "");
+    const caller = toolbox.caller("full", { id: "opens", proof: "o".repeat(48), cwd: project, client: "claude-code" });
+    expect(await ask(policy, toolbox, caller, "open_for_user", { target: "a.txt", with: "default" })).toMatchObject({ allow: false });
+    expect(lastAsk(toolbox).options).toContain("Allow for this session");
+    toolbox.asks.answer(lastAsk(toolbox).id, "Allow for this session");
+    expect(await ask(policy, toolbox, caller, "open_for_user", { target: "b.png", with: "default" })).toEqual({ allow: true });
+    // The whole tool was allowed for the session; a program is still asked about, with no answer for more than once.
+    expect(await ask(policy, toolbox, caller, "open_for_user", { target: "x.exe", with: "default" })).toMatchObject({ allow: false });
+    expect(lastAsk(toolbox).options).toEqual(["Allow once", "Deny"]);
+    toolbox.asks.answer(lastAsk(toolbox).id, "Allow once");
+    expect(await ask(policy, toolbox, caller, "open_for_user", { target: "x.exe", with: "default" })).toEqual({ allow: true, asked: true });
+    expect(await ask(policy, toolbox, caller, "open_for_user", { target: "x.exe", with: "default" })).toMatchObject({ allow: false });
+    // A task the user lets act unasked opens a text file unasked, never a program.
+    tasks.set("free-open", { id: "free-open", title: "Free", agent: "claude", status: "running", cwd: project, log: [] });
+    const free = toolbox.caller({ scope: "free-open" });
+    expect(await ask(policy, toolbox, free, "open_for_user", { target: "a.txt", with: "default" })).toEqual({ allow: true });
+    expect(await ask(policy, toolbox, free, "open_for_user", { target: "x.exe", with: "default" })).toMatchObject({ allow: false });
+    // Turned on by the user: still asked about; turned off: refused.
+    await set(policy, "mcp:switchyard-tools:open_for_user", "on");
+    expect(await ask(policy, toolbox, free, "open_for_user", { target: "x.exe", with: "browser" })).toMatchObject({ allow: false });
+    expect(toolbox.asks.open().length).toBeGreaterThan(0);
+    await set(policy, "mcp:switchyard-tools:open_for_user", "off");
+    expect((await ask(policy, toolbox, free, "open_for_user", { target: "x.exe", with: "default" }) as any).reason).toContain("off");
+    toolbox.shutdown();
+  });
+
+  test("the same call made several times at once: one \"Allow once\" lets exactly one through", async () => {
+    const { policy, toolbox } = service();
+    await set(policy, "mcp:switchyard-tools:free_port", "ask");
+    const caller = me(toolbox, "twice");
+    const calls = [0, 1, 2].map(() => policy.gate("mcp:switchyard-tools:free_port", caller, { preferred: 4000 }, 2000));
+    await Bun.sleep(20);
+    expect(toolbox.asks.open()).toHaveLength(1);
+    toolbox.asks.answer(toolbox.asks.open()[0]!.id, "Allow once");
+    const verdicts = await Promise.all(calls);
+    expect(verdicts.filter((one) => one.allow)).toHaveLength(1);
+    // The others were asked about anew, as one question.
+    expect(toolbox.asks.open()).toHaveLength(1);
+    // An answer for the session lets every one waiting through.
+    const more = [0, 1].map(() => policy.gate("mcp:switchyard-tools:free_port", caller, { preferred: 4000 }, 2000));
+    await Bun.sleep(20);
+    toolbox.asks.answer(toolbox.asks.open()[0]!.id, "Allow for this session");
+    expect((await Promise.all(more)).every((one) => one.allow)).toBe(true);
+    toolbox.shutdown();
+  });
+
   test("the question shows the whole call, typed text included; a call too long to show is refused, not cut", async () => {
     const { policy, toolbox } = service();
     const caller = me(toolbox, "shown");
@@ -842,6 +892,40 @@ describe("answers bound to what the call acts on", () => {
     // Opening another site in a new tab is asked about by that site, not the one the tab shows.
     expect(await ask("browser_tabs", { action: "new", url: "https://bank.example.com/" })).toMatchObject({ allow: false });
     expect(lastAsk(toolbox).options).toContain("Allow on bank.example.com for this session");
+  });
+
+  test("a saved browser script's steps are each judged as their own tool's call", async () => {
+    const { policy, toolbox } = service();
+    const project = repo("flows");
+    const caller = toolbox.caller("full", { id: "flows", proof: "b".repeat(48), cwd: project, client: "claude-code" });
+    const done: string[] = [];
+    const page = async () => ({ text: "page" });
+    const browser = {
+      open: async (_c: Caller, args: any) => (done.push(`open ${args.url}`), page()), click: async (_c: Caller, args: any) => (done.push(`click ${args.target}`), page()),
+      evaluate: async (_c: Caller, args: any) => (done.push(`eval ${args.code}`), page()), snapshot: page,
+    };
+    const scripts = new Scripts(browser as any);
+    const path = (scripts as any).path(caller, "pay") as string;
+    mkdirSync(join(path, ".."), { recursive: true });
+    writeFileSync(path, JSON.stringify({ name: "pay", steps: [{ do: "open", url: "https://bank.example.com/" }, { do: "click", target: "Pay" }, { do: "eval", code: "document.cookie" }], params: {}, by: "x", at: 1 }));
+    const check = (tool: string, args: Record<string, unknown>) => toolbox.allows(tool, caller, args);
+    // Running code in the page is turned off: the step that does it is refused, and nothing after it runs.
+    await set(policy, "mcp:switchyard-tools:browser_eval", "off");
+    const stopped = await scripts.tool(caller, { action: "run", name: "pay" }, check);
+    expect(stopped.isError).toBe(true);
+    expect(stopped.text).toContain("stopped at step 3");
+    expect(stopped.text).toContain('"Run JavaScript in the page" off');
+    expect(done).toEqual(["open https://bank.example.com/", "click Pay"]);
+    // A click the user wants to be asked about is asked about, as a click of the agent's own would be.
+    await set(policy, "mcp:switchyard-tools:browser_click", "ask");
+    done.length = 0;
+    const asked = await scripts.tool(caller, { action: "run", name: "pay" }, (tool, args) => policy.gate(`mcp:switchyard-tools:${tool}`, caller, args, 10));
+    expect(asked.text).toContain("stopped at step 2");
+    expect(toolbox.asks.open().at(-1)!.question).toContain('use "Click"?');
+    expect(done).toEqual(["open https://bank.example.com/"]);
+    // Without a judge a script does not run at all.
+    await expect(scripts.tool(caller, { action: "run", name: "pay" })).rejects.toThrow("through its tool");
+    toolbox.shutdown();
   });
 
   test("the standing answers are listed and can be taken back, by the app alone", async () => {

@@ -7,10 +7,10 @@
 // switch leaves the looking ones working.
 import { z } from "zod";
 import type { Caller } from "../outputs";
-import { folderScope, placed, programFacts } from "../scopes";
+import { folderScope, placed, wslProgramFacts } from "../scopes";
 import type { Toolbox } from "../service";
-import type { ToolArea, ToolDef } from "../tooldef";
-import { dockerUp, wslRead, wslRun } from "./containers";
+import { judged, type ToolArea, type ToolDef } from "../tooldef";
+import { dockerUp, probeWsl, wslRead, wslRun } from "./containers";
 import { envChange, envRead } from "./env";
 import { fileSearch, recentFiles } from "./files";
 import { cpuLoad, sysInfo } from "./info";
@@ -223,7 +223,8 @@ const tools: ToolDef[] = [
   {
     name: "wsl_run", risk: "act", shellLike: true, asksFirst: true, group: "system", title: "Run a command in Linux (WSL)",
     // Stopping a distribution or all of WSL is never covered by an answer for a program.
-    facts: (_box, caller, args) => ((args.action ?? "run") === "run" ? programFacts(caller, { command: args.command, cwd: args.folder, wsl: { distro: args.distro, user: args.user } }) : undefined),
+    // Only for a distribution named, in a folder of the project, as a user that is not root; bound to the program's file there.
+    facts: (_box, caller, args) => ((args.action ?? "run") === "run" ? wslProgramFacts(caller, { command: args.command, cwd: args.folder, wsl: { distro: args.distro, user: args.user } }, probeWsl) : undefined),
     description: "Run a shell command in a Linux distribution (sh -lc) and get its code and output, without quoting for two shells. Windows drives are under /mnt/c. Also stops one distribution, or shuts all of WSL down (refused while Docker lives in it, unless force).",
     schema: {
       action: z.enum(["run", "stop", "shutdown"]).optional().describe("Default run."),
@@ -234,7 +235,7 @@ const tools: ToolDef[] = [
       timeout_seconds: z.number().optional().describe("Default 60, at most 600."),
       force: z.boolean().optional(),
     },
-    maxSeconds: 620, run: (box, caller, args) => of(box).stoppable(caller, (signal) => wslRun({ ...args, action: args.action ?? "run" }, signal)),
+    maxSeconds: 620, run: (box, caller, args) => of(box).stoppable(caller, (signal) => wslRun({ ...args, action: args.action ?? "run" }, signal, judged(args)?.program)),
   },
   {
     name: "network", risk: "observe", reachesOut: (args) => ["dns", "ping", "trace", "port", "public_ip", "ensure_home"].includes(String(args.action)), group: "system", title: "Look at the network",

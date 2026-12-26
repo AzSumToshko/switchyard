@@ -51,13 +51,23 @@ const EMBEDS_TERMINAL = new Set([
 ]);
 
 /**
- * Whether keys typed into a window may run as commands: a console, the Run box, an editor that holds
- * a terminal, or any of Explorer's dialogs (the Run box in a language not listed above among them).
+ * Places where what is typed is started as a program: Start and Windows' search, Task Manager
+ * ("Run new task"), and the launchers people add (PowerToys Run, the Command Palette, Flow Launcher).
+ */
+const RUNS_WHAT_IS_TYPED = new Set([
+  "searchhost", "searchapp", "searchui", "startmenuexperiencehost", "shellexperiencehost", "taskmgr",
+  "powertoys.powerlauncher", "microsoft.cmdpal.ui", "flow.launcher", "wox", "keypirinha", "listary", "ueli",
+]);
+
+/**
+ * Whether keys typed into a window may run as commands: a console, an editor that holds a terminal,
+ * Start, search, Task Manager and launchers, and every window of Explorer's: the Run box in any
+ * language, and a folder window, whose address bar starts what is typed into it ("cmd", "calc").
  * What cannot be told counts as a console: the question then follows the agent's command tool.
  */
 export function typingRuns(window: Pick<WindowInfo, "process" | "title" | "cls">): boolean {
   const program = window.process.toLowerCase().replace(/\.exe$/, "");
-  return isConsole(window) || EMBEDS_TERMINAL.has(program) || (program === "explorer" && window.cls === "#32770");
+  return isConsole(window) || EMBEDS_TERMINAL.has(program) || RUNS_WHAT_IS_TYPED.has(program) || program === "explorer";
 }
 
 /**

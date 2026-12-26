@@ -4,7 +4,7 @@
 import { z } from "zod";
 import { AREAS } from "./areas";
 import type { Toolbox } from "./service";
-import { openScope, placed, programFacts, siteScope } from "./scopes";
+import { openFacts, placed, programFacts, siteScope } from "./scopes";
 import { riskOf, type CallFacts, type ToolDef } from "./tooldef";
 import type { Caller } from "./outputs";
 
@@ -357,13 +357,13 @@ const BASE_TOOLS: ToolDef[] = [
       save_to: z.string().optional().describe('export: the file in your project, e.g. "tests/sign-in.spec.ts".'),
       tab: tab(),
     },
-    maxSeconds: 600, run: (box, caller, args) => box.browser.scripts.tool(caller, args),
+    maxSeconds: 600, run: (box, caller, args) => box.browser.scripts.tool(caller, args, (tool, stepArgs) => box.allows(tool, caller, stepArgs)),
   },
 
   {
     name: "serve_start", shellLike: true, asksFirst: true, group: "toolbox", title: "Start a dev server",
-    // {port} is filled in by Switchyard, not by a shell: it is a number when the command runs.
-    facts: (_box, caller, args) => programFacts(caller, { command: typeof args.command === "string" ? args.command.replace(/\{port\}|\$PORT\b|%PORT%/g, "3000") : args.command, cwd: args.cwd, env: args.env, shell: "cmd" }),
+    // A line with {port} in it has no answer of its own: none of the everyday commands an answer covers takes one.
+    facts: (_box, caller, args) => programFacts(caller, { command: args.command, cwd: args.cwd, env: args.env, shell: "cmd" }),
     description: "Start a dev server or any long-running command on a port that is free, and wait until it answers. The port is given to the command as the PORT variable and wherever you write {port}. " +
       "You get its address and first output; it keeps running after this call. It is stopped when your Switchyard task ends, or with serve_stop. Use this instead of picking a port and running the server in the background yourself.",
     schema: {
@@ -457,7 +457,7 @@ const BASE_TOOLS: ToolDef[] = [
   },
   {
     name: "open_for_user", shellLike: true, asksFirst: true, group: "toolbox", title: "Open something for the user",
-    facts: (_box, caller, args) => placed(openScope(caller, args)),
+    facts: (_box, caller, args) => openFacts(caller, args),
     description: "Open a web address in the user's own browser, or a file in their editor (at a line), or a folder in the file manager, so they can look at it themselves. This is their screen, not your browser: to look at a page yourself use browser_open.",
     schema: {
       target: z.string().describe("An http(s) address, or a file or folder path."),
