@@ -195,8 +195,9 @@ function redactPiece(text: string): string {
     .replace(/\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*/g, hidden)
     // Webhook addresses are the secret themselves: anyone holding one can post as the app.
     .replace(/(https?:\/\/(?:hooks\.slack\.com\/(?:services|workflows|triggers)|(?:[\w-]+\.)?discord(?:app)?\.com\/api\/webhooks|[\w-]+\.webhook\.office\.com\/webhookb2)\/)[^\s"'<>)]+/gi, `$1${hidden}`)
-    // A password in an address: https://user:password@host.
-    .replace(/\b([a-z][a-z0-9+.-]{0,30}:\/\/[^\s/:@'"]+:)[^\s/@'"]+@/gi, `$1${hidden}@`)
+    // A password in an address: https://user:password@host, up to the last "@" before the path,
+    // since a password may itself hold an "@" (postgres://u:p@ss@host).
+    .replace(/\b([a-z][a-z0-9+.-]{0,30}:\/\/[^\s/:@'"]+:)[^\s/?#'"]*@/gi, `$1${hidden}@`)
     // A shared access signature in an address: ...?sv=2022&sig=abc%2B.
     .replace(/([?&;]sig=)[^\s&"'<>;]+/gi, `$1${hidden}`)
     // A key or token given as a query parameter of an address: ?key=..., &access_token=..., &code=...

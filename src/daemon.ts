@@ -575,7 +575,8 @@ export function withoutSecrets<T>(value: T): T {
   const walk = (item: unknown, name = ""): unknown => {
     if (typeof item === "string") {
       if (item && secretName(name)) return "[hidden]";
-      return redact(item.replace(/^([a-z][a-z0-9+.-]*:\/\/)[^\s/@]+@/i, "$1[hidden]@"));
+      // Everything up to the last "@" before the path signs in: a password may itself hold an "@" (as in maskUrl).
+      return redact(item.replace(/^([a-z][a-z0-9+.-]*:\/\/)[^\s/?#]*@/i, "$1[hidden]@"));
     }
     if (Array.isArray(item)) return item.map((one) => walk(one, name));
     if (item && typeof item === "object") return Object.fromEntries(Object.entries(item).map(([key, one]) => [key, walk(one, key)]));

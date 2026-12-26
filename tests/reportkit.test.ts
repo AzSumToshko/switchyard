@@ -165,6 +165,17 @@ describe("secrets", () => {
     }
   });
 
+  test("a password in an address that holds an \"@\" is hidden whole", () => {
+    expect(redact("postgres://u:p@ss@h/db")).toBe("postgres://u:[redacted]@h/db");
+    expect(redact("git clone https://me:p@ss@w0rd@github.com/me/app.git and https://x.example/a@b")).toBe("git clone https://me:[redacted]@github.com/me/app.git and https://x.example/a@b");
+    // Only what comes before the path signs in: an "@" further on is the address's own.
+    expect(redact("https://host:8080/users/@me")).toBe("https://host:8080/users/@me");
+    const started = performance.now();
+    redact(`a://b:${"c".repeat(100_000)}`);
+    redact("a://b:c/".repeat(20_000));
+    expect(performance.now() - started).toBeLessThan(500);
+  });
+
   test("no input makes the patterns slow", () => {
     for (const unit of ["a", "a-", "a:/", "A_", "A_KEY_", "A_TOKEN_", "eyJ", "pass_", "secret_key", " -u a:", "mysql -p", "token=", "«a-", "https://hooks.slack.com/", "SG.", "x="]) {
       const text = unit.repeat(Math.ceil(20_000 / unit.length));
