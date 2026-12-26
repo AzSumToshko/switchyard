@@ -130,7 +130,7 @@ export async function ghRuns(caller: Caller, args: { folder?: string; repo?: str
     }
     if (run.conclusion && !["success", "skipped", "neutral"].includes(run.conclusion)) {
       const log = await gh(repo.cwd, ["run", "view", "-R", slug, "--log-failed", "--", id], { signal: caller.signal, timeoutMs: 90_000, maxBytes: 8_000_000 });
-      if (log.ok) lines.push("Failed steps' log:", ...failedLogLines(log.out, clampInt(args.failed_lines, 60, 5, 400)));
+      if (log.ok) lines.push("Failed steps' log:", ...failedLogLines(log.out, clampInt(args.failed_lines, 60, 1, 400)));
       else lines.push(`Its failed log could not be read: ${cutLine(redact(log.err), 200)}`);
     }
     return { text: answer(lines.join("\n"), budget, GITHUB_DATA) };

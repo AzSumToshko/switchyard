@@ -231,11 +231,13 @@ async function stashes(cwd: string): Promise<StashEntry[]> {
 export async function gitStashPush(caller: Caller, args: { folder?: string; note?: string; include_untracked?: boolean; paths?: string[] }): Promise<ToolResult> {
   const repo = await repoOf(caller, args.folder, caller.signal);
   const paths = pathsOf(caller, repo, args.paths);
+  // git stash leaves untracked files in place under --literal-pathspecs, so paths are taken as they are, and none may be a pattern.
+  if (paths.some((path) => /[*?[]/.test(path))) throw new ToolError("Give paths without * ? or [: they are taken as written.");
   // A message nobody else will have: who set it aside, when, and a random part.
   const tag = `switchyard-${slug(caller.label || caller.key, 24)}-${Date.now().toString(36)}-${randomBytes(3).toString("hex")}`;
   const note = args.note ? ` ${cutLine(redact(String(args.note)), 120)}` : "";
   const before = new Set((await stashes(repo.cwd)).map((entry) => entry.hash));
-  const ran = await git(repo.cwd, ["--literal-pathspecs", "stash", "push", "-m", `${tag}${note}`, ...(args.include_untracked === false ? [] : ["--include-untracked"]), ...(paths.length ? ["--", ...paths] : [])], { timeoutMs: 120_000, signal: caller.signal });
+  const ran = await git(repo.cwd, ["stash", "push", "-m", `${tag}${note}`, ...(args.include_untracked === false ? [] : ["--include-untracked"]), ...(paths.length ? ["--", ...paths] : [])], { timeoutMs: 120_000, signal: caller.signal });
   if (!ran.ok) throw gitFailure(ran, "Git could not set the changes aside");
   const made = (await stashes(repo.cwd)).find((entry) => !before.has(entry.hash) && entry.subject.includes(tag));
   if (!made) return { text: "There was nothing to set aside: no local changes." };
