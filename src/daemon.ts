@@ -78,7 +78,7 @@ const MAX_BODY_BYTES = 2 * 1024 * 1024;
 // quote takes two bytes: its routes take bodies of twice that, and a little over.
 const MAX_EDITOR_BODY_BYTES = 2 * MAX_TEXT_BYTES + 1024 * 1024;
 const FINISHED_STATES = new Set(["done", "failed", "cancelled", "interrupted"]);
-export const VERSION = "0.22.0";
+export const VERSION = "0.23.0";
 
 /**
  * Keeps one previous log and starts the current one afresh, so the log cannot grow without bound.

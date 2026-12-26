@@ -188,6 +188,8 @@ describe("in the browser", () => {
     await failure(browser.click(a, { target: "Nothing like it", timeout_seconds: 0.1 }));
     await browser.click(a, { target: /(e\d+) button "Add"[\s\S]*?(e\d+) button "Add"/.exec(refs)![2]! });
     await browser.click(a, { target: ref(/(e\d+) span/) });
+    // Each step of a run is judged as its own tool's call; here, as in a task set to allow, all are.
+    const allowed = async () => ({ allow: true as const });
     const saved = await browser.scripts.tool(a, { action: "save", name: "Sign in", params: { email: "a@b.c" } });
     expect(saved.text).toContain("6 steps");
     const [file] = /[A-Z]:.*\.json|\/.*\.json/.exec(saved.text)!;
@@ -198,16 +200,16 @@ describe("in the browser", () => {
     expect(kept).toContain("css=#plain");
     expect(JSON.parse(kept).params).toEqual({ password: null, email: "a@b.c" });
     expect((await browser.scripts.tool({ ...a, key: "session-other" }, { action: "list" })).text).toMatch(/^sign-in: 6 steps, params password \(needed\), email=a@b\.c/);
-    expect(await failure(browser.scripts.tool(a, { action: "run", name: "sign in" }))).toContain("needs the parameter password");
-    expect(await failure(browser.scripts.tool(a, { action: "run", name: "sign in", params: { mail: "x" } }))).toContain("no parameter mail");
-    const ran = await browser.scripts.tool(a, { action: "run", name: "Sign in", params: { password: "12345", email: "bob@b.c" } });
+    expect(await failure(browser.scripts.tool(a, { action: "run", name: "sign in" }, allowed))).toContain("needs the parameter password");
+    expect(await failure(browser.scripts.tool(a, { action: "run", name: "sign in", params: { mail: "x" } }, allowed))).toContain("no parameter mail");
+    const ran = await browser.scripts.tool(a, { action: "run", name: "Sign in", params: { password: "12345", email: "bob@b.c" } }, allowed);
     expect(ran.isError).toBeFalsy();
     expect(ran.text).toContain("6 steps");
     expect(ran.text).not.toContain("12345");
     expect(await out()).toBe("plain");
     // A script that no longer fits stops there and shows the page.
     writeFileSync(file, kept.replace('button \\"Sign in\\"', 'button \\"Log in\\"'));
-    const broken = await browser.scripts.tool(a, { action: "run", name: "sign-in", params: { password: "x" } });
+    const broken = await browser.scripts.tool(a, { action: "run", name: "sign-in", params: { password: "x" } }, allowed);
     expect(broken.isError).toBe(true);
     expect(broken.text).toContain("stopped at step 4 of 6");
     expect(broken.text).toContain('button "Sign in"');

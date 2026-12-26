@@ -1,0 +1,4 @@
+# Every test file starts in a throwaway home folder, before anything from src/ reads where its
+# home is (tests/home.ts). A test must never write the user's real ~/.switchyard.
+[test]
+preload = ["./tests/home.ts"]

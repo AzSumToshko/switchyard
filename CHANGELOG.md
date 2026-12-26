@@ -1,5 +1,75 @@
 # Changelog
 
+## 0.23.0
+
+Switchyard is now an open repository on GitHub, and it is where releases and updates come from. A
+fourth review closed what 0.22 left open. Agents also get their own git and GitHub tools.
+
+### One repository
+- **The code, the releases and the updates live in one place**: github.com/AzSumToshko/switchyard.
+  The app looks for updates there; older versions are sent on automatically.
+- Releases are made from the `prod` branch. Changes come as pull requests to `dev` and are merged
+  only with the owner's approval. Bugs and ideas have issue forms; security problems are reported
+  privately.
+- The homelab's ssh name and Wi-Fi are settings (Settings, Advanced), not built in.
+
+### Git and GitHub tools for agents
+- **New: `git_*` and `gh_*` tools**: status, log, diff, show, branches and blame; staging,
+  committing, switching, branches and stashes; push and fast-forward pull; the GitHub repository,
+  workflow runs, releases, issues and pull requests through your signed-in `gh`, plus commenting
+  and opening pull requests. Pushing, pulling and anything sent to GitHub is asked about first.
+- A commit is refused when a staged file or an added line looks like it holds a secret, naming the
+  files and lines. A push never forces, never sends tags unless named, never creates a `main`
+  beside dev, uat and prod, and refuses a branch whose GitHub rules require pull requests.
+
+### Computer control
+- **"Allow for <program> commands"** is offered only for a program's everyday commands with plain
+  options, never for installs, and the program's own file is started.
+- WSL command answers need a named distribution and a user that is not root.
+- Each step of a saved browser script is checked like the agent's own call.
+- The desktop tools refuse Windows-key shortcuts and keys after a shortcut that switches windows;
+  Explorer, Start, search and Task Manager count as places where typing runs commands.
+- Opening a file that may run with its Windows program is asked about every time. One "Allow once"
+  lets one call through, and desktop calls act on the window that was checked.
+
+### The service, memory and Catalina
+- Tasks started from the command line, MCP or other programs ask before they act. A turn from
+  outside the app never approves by itself, even when the agent is set to "allow".
+- Agent updates hold back dependencies too: nothing newer than 48 hours, or than the release
+  itself. Claude Code doesn't update itself while Switchyard keeps it current. Version checks reuse
+  the registry's answer when it hasn't changed.
+- Hiding secrets never splits a long line between a secret's name and its value, and catches
+  Python typed settings, Ruby `=>`, R `<-` and capitalised values with digits.
+- Memory: "Trust them again" on the Memory page. Agents can't change your notes after the memory
+  loses its signatures; restoring from the trash keeps the writer and unpins the note.
+- Cleanup offers copies whose deletion was cut short.
+- Catalina: a phone's conversation closes after 10 idle minutes, and a question is answered only
+  where it was asked.
+- Custom models: testing a changed address never sends the stored key; addresses with an `@` in the
+  password are masked fully, and editing a masked address keeps the password only on the same
+  server.
+
+### The app and the editor
+- Programs with their own windows started from a terminal tab (`code .`, `start chrome`) stay open
+  when the tab closes or Switchyard quits or updates.
+- An update is downloaded first; if work starts during the download, the update waits instead of
+  ending it.
+- A second Quit no longer goes ahead while the unsaved-changes question is on screen, and Quit
+  never answers an update question.
+- After a git command that took too long is stopped, only lock files it surely left are removed; a
+  lock another git program holds is never removed.
+- Deleting a folder that only partly went to the Recycle Bin says how much went.
+
+### The phone (app 0.22.1)
+- A settings change is refused if it would send any work to an agent that asks less often than the
+  one doing it now.
+- Phone commits no longer use the computer's `node_modules` in the temporary checkout; hooks find
+  the project's tools on PATH. Leftover checkouts are cleaned when Switchyard starts.
+- Reports opened from the phone are shown as plain documents.
+- The Android app connects only through Tailscale's own VPN, remembers the computer's address in
+  one form, clears an approval notification only when that request is answered, and opens links in
+  the browser. The Play version starts its connection only from the app.
+
 ## 0.22.0
 
 A third review found what 0.20 left open; this release closes it. Permissions you give hold for

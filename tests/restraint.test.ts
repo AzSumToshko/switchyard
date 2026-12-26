@@ -3,7 +3,7 @@
 // limit, a task that goes on by itself after its usage limit. Driven on a Hub with the fake agent.
 import "./home";
 import { afterAll, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { TASK_DIR, ensureHome, type AgentConfig, type Config } from "../src/config";
@@ -279,18 +279,21 @@ describe("the Claude Code a worker runs", () => {
 
 describe("task records read at a start (0.22 audit)", () => {
   test("one whose isolated copy is not WORKTREE_DIR\\<its id> is not taken", () => {
+    // The ids sort after every other test's records: only the most recent 60 are loaded, by name.
     const base = { title: "x", prompt: "x", agent: "alpha", manager: "you", cwd: folder(), status: "done", log: [], changes: [], filesChanged: [], toolCalls: 0, turns: 1 };
-    const good = { ...base, id: "t0audit1", worktree: { repo: folder(), path: join(WORKTREE_DIR, "t0audit1"), branch: "switchyard/t0audit1", base: "abc", state: "discarded" } };
-    const bad = { ...base, id: "t0audit2", worktree: { repo: folder(), path: folder(), branch: "switchyard/t0audit2", base: "abc", state: "active" } };
-    const other = { ...base, id: "t0audit3", worktree: { repo: folder(), path: join(WORKTREE_DIR, "t0audit1"), branch: "switchyard/t0audit3", base: "abc", state: "active" } };
+    const good = { ...base, id: "zzaudit1", worktree: { repo: folder(), path: join(WORKTREE_DIR, "zzaudit1"), branch: "switchyard/zzaudit1", base: "abc", state: "discarded" } };
+    const bad = { ...base, id: "zzaudit2", worktree: { repo: folder(), path: folder(), branch: "switchyard/zzaudit2", base: "abc", state: "active" } };
+    const other = { ...base, id: "zzaudit3", worktree: { repo: folder(), path: join(WORKTREE_DIR, "zzaudit1"), branch: "switchyard/zzaudit3", base: "abc", state: "active" } };
     for (const task of [good, bad, other]) writeFileSync(join(TASK_DIR, `${task.id}.json`), JSON.stringify(task));
     const fresh = new Hub(config, { command: "bun", args: [] });
     try {
-      expect(fresh.get("t0audit1")?.id).toBe("t0audit1");
-      expect(fresh.get("t0audit2")).toBeUndefined();
-      expect(fresh.get("t0audit3")).toBeUndefined();
+      expect(fresh.get("zzaudit1")?.id).toBe("zzaudit1");
+      expect(fresh.get("zzaudit2")).toBeUndefined();
+      expect(fresh.get("zzaudit3")).toBeUndefined();
     } finally {
       fresh.shutdown();
+      // Records that sort last would push later tests' records out of the loaded ones.
+      for (const task of [good, bad, other]) rmSync(join(TASK_DIR, `${task.id}.json`), { force: true });
     }
   });
 });
