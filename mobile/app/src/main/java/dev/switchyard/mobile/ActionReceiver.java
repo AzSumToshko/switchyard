@@ -30,9 +30,10 @@ public class ActionReceiver extends BroadcastReceiver {
     public void onReceive(Context context, Intent intent) {
         Context c = context.getApplicationContext();
         String action = intent.getAction() == null ? "" : intent.getAction();
-        // Allow is never taken here: it goes through UnlockActivity, which sends it only once the
-        // phone is unlocked (Notifier.allow). A broadcast that names it anyway is ignored.
-        if (ALLOW.equals(action)) return;
+        // An answer to an agent is never taken here: Allow and Deny go through UnlockActivity, which
+        // sends them only once the phone is unlocked (Notifier.allow, Notifier.deny). A broadcast that
+        // names one anyway is ignored.
+        if (ALLOW.equals(action) || DENY.equals(action)) return;
         PendingResult pending = goAsync();
         String task = intent.getStringExtra("task");
         String ask = intent.getStringExtra("ask");
@@ -46,20 +47,19 @@ public class ActionReceiver extends BroadcastReceiver {
                 pending.finish();
             }
         };
-        // An answer to an agent goes at once, never behind a refresh that waits on the network.
-        if (DENY.equals(action)) Sync.urgent(work);
-        else Sync.background(work);
+        Sync.background(work);
     }
 
-    /** Does one action and says how it went. Runs off the main thread. Allow is not among them: see allowUnlocked. */
+    /** Does one action and says how it went. Runs off the main thread. Allow and Deny are not among them: see answerUnlocked. */
     static void run(Context c, String action, String task, String ask, String id, String title, String body) {
-        if (ALLOW.equals(action)) return;
+        if (ALLOW.equals(action) || DENY.equals(action)) return;
         perform(c, action, task, ask, id, title, body);
     }
 
-    /** Allow, sent by UnlockActivity once Android says the phone is unlocked. Runs off the main thread. */
-    static void allowUnlocked(Context c, String task, String ask, String title, String body) {
-        perform(c, ALLOW, task, ask, null, title, body);
+    /** Allow or Deny, sent by UnlockActivity once Android says the phone is unlocked. Runs off the main thread. */
+    static void answerUnlocked(Context c, String action, String task, String ask, String title, String body) {
+        if (!ALLOW.equals(action) && !DENY.equals(action)) return;
+        perform(c, action, task, ask, null, title, body);
     }
 
     private static void perform(Context c, String action, String task, String ask, String id, String title, String body) {

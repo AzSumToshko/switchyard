@@ -122,6 +122,63 @@ final class Hosts {
         return false;
     }
 
+    /** What a VPN network lacks to be taken for Tailscale's: nothing, a Tailscale address, Tailscale's DNS, or a route to the computer. */
+    static final int TAILSCALE = 0, NO_TAILNET_ADDRESS = 1, NO_TAILSCALE_DNS = 2, NO_ROUTE = 3;
+
+    /** A route a network has: the addresses it covers, as a prefix and its length in bits. */
+    static final class Route {
+        final byte[] prefix;
+        final int length;
+
+        Route(byte[] prefix, int length) {
+            this.prefix = prefix;
+            this.length = length;
+        }
+    }
+
+    /** True for Tailscale's own DNS resolver (MagicDNS): 100.100.100.100, or fd7a:115c:a1e0::53. */
+    static boolean tailscaleDns(byte[] address) {
+        if (address == null) return false;
+        if (address.length == 4) return (address[0] & 255) == 100 && (address[1] & 255) == 100 && (address[2] & 255) == 100 && (address[3] & 255) == 100;
+        if (address.length != 16 || !tailnetAddress(address)) return false;
+        for (int i = 6; i < 15; i++) if (address[i] != 0) return false;
+        return (address[15] & 255) == 0x53;
+    }
+
+    /** True when the route covers this address: same family, and the first `length` bits agree. */
+    static boolean covers(Route route, byte[] address) {
+        if (route == null || route.prefix == null || address == null || route.prefix.length != address.length) return false;
+        int bits = Math.max(0, Math.min(route.length, address.length * 8));
+        for (int i = 0; i < bits; i++) {
+            int mask = 0x80 >> (i % 8);
+            if ((route.prefix[i / 8] & mask) != (address[i / 8] & mask)) return false;
+        }
+        return true;
+    }
+
+    /**
+     * Whether a VPN's network is Tailscale's, and if not, what it lacks. Any VPN app can give itself
+     * an address in Tailscale's range, so that alone does not do: the network must also use
+     * Tailscale's DNS resolver, and when the computer's addresses are known (`computer`, null when
+     * not), have a route that covers each of them, as Tailscale's routes to the devices of the
+     * tailnet do. Plain Java, so a test can run it on the computer.
+     */
+    static int tailscaleNetwork(Iterable<byte[]> addresses, Iterable<byte[]> dns, Iterable<Route> routes, Iterable<byte[]> computer) {
+        if (!tailnetAmong(addresses)) return NO_TAILNET_ADDRESS;
+        boolean resolver = false;
+        if (dns != null) for (byte[] server : dns) resolver |= tailscaleDns(server);
+        if (!resolver) return NO_TAILSCALE_DNS;
+        if (computer == null) return TAILSCALE;
+        boolean any = false;
+        for (byte[] target : computer) {
+            any = true;
+            boolean covered = false;
+            if (routes != null) for (Route route : routes) covered |= covers(route, target);
+            if (!covered) return NO_ROUTE;
+        }
+        return any ? TAILSCALE : NO_ROUTE;
+    }
+
     /**
      * The computer's address written the one way the app keeps and compares it: scheme and host in
      * lower case, without the scheme's own port (80, 443) and without a slash at the end. A browser

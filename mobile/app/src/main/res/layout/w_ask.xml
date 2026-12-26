@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- A permission request: who asks, what for, in which task, and the answers. -->
+<!-- A permission request: who asks, what for, what will run, and the answers. -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/row"
     android:layout_width="match_parent"
@@ -30,12 +30,15 @@
         android:textColor="@color/w_text"
         android:textSize="14sp" />
 
+    <!-- What will run, up to three lines; Allow is offered only when it fits (Render.allowOnCard). -->
     <TextView
         android:id="@+id/line3"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
+        android:layout_marginTop="2dp"
         android:ellipsize="end"
-        android:singleLine="true"
+        android:fontFamily="monospace"
+        android:maxLines="3"
         android:textColor="@color/w_muted"
         android:textSize="12sp" />
 
