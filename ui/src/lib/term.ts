@@ -2,7 +2,7 @@
 // describes a terminal, hearing its events, the colours and fonts xterm.js is given, and the
 // keys for copying and pasting. The programs themselves run in the app (app/src/terminal.rs).
 import type { ITheme, Terminal } from "@xterm/xterm";
-import { listenHere } from "./bridge";
+import { appChannel, bridge, listenHere } from "./bridge";
 import { isDark } from "./themed";
 
 /** A terminal as the app describes it (Info in app/src/terminal.rs). */
@@ -10,15 +10,31 @@ export interface Info { id: number; title: string; cwd: string; command: string;
 /** Everything a terminal has printed so far, and the number of the last piece in it. */
 export interface Snapshot { data: string; seq: number; alive: boolean; exitCode: number | null }
 export interface Piece { seq: number; data: string }
+/** What the app sends down a terminal's channel: a numbered piece of what it printed, or its end. */
+export type TabNews = ({ kind: "output" } & Piece) | { kind: "exit"; exitCode: number | null };
 
 /**
- * Hears one of the app's events sent to this window. Resolves, with what stops listening, once the
- * app has taken the listener in: a window must know that listening has begun before it reads the
- * list of terminals, so nothing that happens in between is missed. Only this window's: the shells
- * docked in the main window and the tabs of the terminal window are sent to their own window, and
- * a listener for every window would show each in the other (lib/bridge.ts, listenHere).
+ * Hears what the app tells this window (a terminal was added, closing the window is asked about).
+ * Resolves, with what stops listening, once the app has taken this window's feed: a window must
+ * know that it hears before it reads the list of terminals, so nothing that happens in between is
+ * missed. Only this window's: the shells docked in the main window and the tabs of the terminal
+ * window are told of to their own window alone (lib/bridge.ts, listenHere).
  */
 export const listenReady = listenHere;
+
+/**
+ * Shows a terminal here: answers with what it has printed so far, with the number of its last
+ * piece, and from then on the app sends what it prints, and its end, to `hear`, down a channel
+ * this page alone reads (terminal_attach in app/src/terminal.rs). Pieces may arrive before the
+ * answer does. Asking again, after a reload, takes the place of the channel before. Null in a
+ * browser, where there is no app.
+ */
+export async function attachTab(id: number, hear: (news: TabNews) => void): Promise<Snapshot | null> {
+  const channel = appChannel<TabNews>();
+  if (!channel) return null;
+  channel.onmessage = hear;
+  return bridge.invoke<Snapshot>("terminal_attach", { id, output: channel });
+}
 
 // The colours used while no theme has been put on the page.
 const PALETTE: Record<"dark" | "light", ITheme> = {

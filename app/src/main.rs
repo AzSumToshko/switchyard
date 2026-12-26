@@ -10,12 +10,13 @@ use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 use tauri::menu::{CheckMenuItemBuilder, MenuBuilder, MenuItemBuilder};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+use tauri::{AppHandle, Manager, PhysicalPosition, PhysicalSize, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 use tauri_plugin_autostart::ManagerExt as _;
 use tauri_plugin_notification::NotificationExt as _;
 use tauri_plugin_window_state::{StateFlags, WindowExt as _};
 
 mod applog;
+mod feeds;
 mod jarvis_window;
 mod leave;
 mod terminal;
@@ -24,7 +25,8 @@ mod terminal;
 const CLI_PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../src/cli.ts");
 const POPUP_WIDTH: f64 = 392.0;
 const POPUP_HEIGHT: f64 = 600.0;
-/// The windows that show the daemon's state, and so are sent it each time it is read.
+/// The windows that show the daemon's state, and so are sent it each time it is read (through
+/// their feeds, app/src/feeds.rs, never as an event, which any window could listen to).
 const STATE_WINDOWS: [&str; 3] = ["main", "popup", "gauge"];
 
 #[derive(Clone, Deserialize)]
@@ -464,7 +466,7 @@ async fn page_lets_go(app: &AppHandle, how: leave::How, may_force: bool) -> bool
         leave::How::Quit => "quit",
         leave::How::Update => "update",
     };
-    let _ = app.emit_to("main", "main-close-asked", json!({ "how": named, "ask": id }));
+    feeds::tell(app, "main", "main-close-asked", json!({ "how": named, "ask": id }));
     let answer = tauri::async_runtime::spawn_blocking(move || answer.recv_timeout(LEAVE_ANSWER).ok()).await.ok().flatten();
     if answer.is_none() {
         state.leave.lock().unwrap_or_else(PoisonError::into_inner).expire(id);
@@ -903,7 +905,7 @@ fn on_main_window_event(window: &tauri::Window, event: &WindowEvent) {
             }
             api.prevent_close();
             if let Some(id) = leave.ask_close() {
-                let _ = window.emit_to("main", "main-close-asked", json!({ "how": "close", "ask": id }));
+                feeds::tell(window.app_handle(), "main", "main-close-asked", json!({ "how": "close", "ask": id }));
             }
         }
         // A window opened later has a new page, which says again what it holds.
@@ -941,8 +943,8 @@ fn show_main_now(app: &AppHandle, view: Option<&str>) {
         let _ = window.show();
         let _ = window.set_focus();
         if let Some(view) = view {
-            // To this window alone: an event emitted without a target reaches every window that listens.
-            let _ = window.emit_to("main", "navigate", view);
+            // To this window alone, through its feed (app/src/feeds.rs).
+            feeds::tell(app, "main", "navigate", view);
         }
         return;
     }
@@ -1021,7 +1023,7 @@ fn toggle_popup(app: &AppHandle, click: PhysicalPosition<f64>) {
     *state.popup_shown_at.lock().unwrap_or_else(PoisonError::into_inner) = Some(Instant::now());
     let _ = popup.show();
     let _ = popup.set_focus();
-    let _ = popup.emit_to("popup", "popup-shown", ());
+    feeds::tell(app, "popup", "popup-shown", ());
 }
 
 // ---- tray ----
@@ -1303,7 +1305,7 @@ fn watch_state(app: &AppHandle) {
                     // Only to the windows that show it: not the terminal window, which is kept away from
                     // the daemon's data, nor Catalina's, which reads its own.
                     for window in STATE_WINDOWS {
-                        let _ = app.emit_to(window, "state", &state);
+                        feeds::tell(&app, window, "state", &state);
                     }
                     // The gauge reports where it is dragged to; written here, at most once a second, not on every pixel.
                     if let Some((x, y)) = app.state::<AppState>().gauge_moved.lock().unwrap_or_else(PoisonError::into_inner).take() {
@@ -1316,7 +1318,7 @@ fn watch_state(app: &AppHandle) {
                 Err(message) => {
                     failures += 1;
                     for window in STATE_WINDOWS {
-                        let _ = app.emit_to(window, "offline", &message);
+                        feeds::tell(&app, window, "offline", &message);
                     }
                 }
             }
@@ -1370,11 +1372,16 @@ fn main() {
         .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, Some(vec!["--silent"])))
         .manage(AppState::default())
         .manage(terminal::Terminals::default())
+        .manage(feeds::WindowFeeds::default())
         .invoke_handler(tauri::generate_handler![api, open_main, window_zoom, hide_popup, autostart_get, autostart_set, open_folder, open_link, open_notices, update_check, update_install, gauge_get, gauge_set, gauge_resize, open_in_editor,
             jarvis_window::jarvis_window_get, jarvis_window::jarvis_window_set, jarvis_window::jarvis_window_areas,
             terminal::terminal_resume, terminal::terminal_shell, terminal::terminal_dock, terminal::terminal_write, terminal::terminal_resize, terminal::terminal_close,
-            terminal::terminal_list, terminal::terminal_snapshot, terminal::terminal_tools, terminal::terminal_window_close, terminal::terminal_external, main_unsaved, main_window_close])
+            terminal::terminal_list, terminal::terminal_attach, terminal::terminal_tools, terminal::terminal_window_close, terminal::terminal_external, main_unsaved, main_window_close, feeds::window_feed])
         .on_window_event(|window, event| {
+            // A window that is gone is told nothing more; one opened again hands in a new feed.
+            if let WindowEvent::Destroyed = event {
+                window.app_handle().state::<feeds::WindowFeeds>().forget(window.label());
+            }
             if window.label() == "main" {
                 on_main_window_event(window, event);
             }

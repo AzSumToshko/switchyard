@@ -8,7 +8,7 @@ use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::Duration;
-use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
+use tauri::{AppHandle, Manager, PhysicalPosition, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
 
 pub const WINDOW: &str = "jarvis";
 /// Room for the picture in the middle and a bubble above, below, left or right of it.
@@ -88,7 +88,7 @@ pub async fn jarvis_window_set(app: AppHandle, visible: bool, rest: String) -> S
         settings["rest"] = json!(known_rest(&rest));
     });
     let now = settings();
-    let _ = app.emit_to(WINDOW, "jarvis-window", &now);
+    crate::feeds::tell(&app, WINDOW, "jarvis-window", &now);
     let handle = app.clone();
     let _ = app.run_on_main_thread(move || apply(&handle));
     now
@@ -226,7 +226,7 @@ fn follow_mouse(app: AppHandle, window: WebviewWindow) {
             if now != on {
                 on = now;
                 let _ = window.set_ignore_cursor_events(!now);
-                let _ = app.emit_to(WINDOW, "jarvis-pointed", now);
+                crate::feeds::tell(&app, WINDOW, "jarvis-pointed", now);
             }
         }
     });

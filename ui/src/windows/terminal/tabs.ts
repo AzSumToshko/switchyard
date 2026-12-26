@@ -2,9 +2,9 @@
 // app/src/terminal.rs), drawn with xterm.js. The programs belong to the app, not to this page:
 // reloading the page or opening the window again shows them where they are.
 //
-// Output arrives as numbered pieces. A tab first asks for everything kept so far, with the number
-// of its last piece, and then takes only the pieces that come after it, so nothing is shown twice
-// or lost while the window starts.
+// Output arrives as numbered pieces, down a channel of this page's own for each tab (attachTab). A
+// tab asks for everything kept so far, with the number of its last piece, and then takes only the
+// pieces that come after it, so nothing is shown twice or lost while the window starts.
 //
 // What React draws (the tab bar, which pane shows, questions) is in the store `view`. The
 // terminals themselves are objects of xterm.js, kept in `tabs`: one is made when its pane is
@@ -16,7 +16,7 @@ import { attempt, toast } from "../../components/overlay";
 import { bridge } from "../../lib/bridge";
 import { saved } from "../../lib/storage";
 import { createStore } from "../../lib/store";
-import { clipboardKey, copyOrPaste, fontList, listenReady, termTheme, type Info, type Piece, type Snapshot } from "../../lib/term";
+import { attachTab, clipboardKey, copyOrPaste, fontList, listenReady, termTheme, type Info, type Piece, type TabNews } from "../../lib/term";
 
 export type { Info };
 
@@ -83,7 +83,7 @@ export function attach(info: Info, pane: HTMLDivElement): () => void {
   pane.addEventListener("contextmenu", onMenu);
 
   // Everything printed before this tab was drawn, then what follows it.
-  bridge.invoke<Snapshot>("terminal_snapshot", { id: info.id }).then((snap) => {
+  attachTab(info.id, (news) => heard(tab, news)).then((snap) => {
     if (!snap) throw new Error("There is no app to ask.");
     term.write(snap.data);
     tab.seq = snap.seq;
@@ -119,6 +119,20 @@ export async function closeTab(id: number): Promise<void> {
   const left = view.get().tabs;
   if (!left.length) return void bridge.invoke("terminal_window_close");
   if (view.get().active === id) select(left.at(-1)?.info.id);
+}
+
+/** A piece of what the tab's program printed, or its end, as the app sends them. */
+function heard(tab: Tab, news: TabNews): void {
+  if (news.kind === "exit") {
+    // Pieces still on their way are written first, so the note comes last.
+    if (!tab.ready) tab.exit = news.exitCode;
+    else tab.term.write("", () => ended(tab, news.exitCode));
+    return;
+  }
+  if (!tab.ready) return void tab.queue.push({ seq: news.seq, data: news.data });
+  if (news.seq <= tab.seq) return;
+  tab.seq = news.seq;
+  tab.term.write(news.data);
 }
 
 function ended(tab: Tab, code: number | null | undefined): void {
@@ -203,22 +217,7 @@ export async function start(): Promise<void> {
   window.addEventListener("focus", focusActive);
 
   fonts = fontList((await bridge.invoke<{ font?: string | null }>("terminal_tools").catch(() => null))?.font);
-  // Listen first, then read what exists: whatever happens in between arrives as an event.
-  await listenReady<{ id: number; seq: number; data: string }>("terminal-output", ({ id, seq, data }) => {
-    const tab = tabs.get(id);
-    if (!tab) return;
-    if (!tab.ready) return void tab.queue.push({ seq, data });
-    if (seq <= tab.seq) return;
-    tab.seq = seq;
-    tab.term.write(data);
-  });
-  await listenReady<{ id: number; exitCode: number | null }>("terminal-exit", ({ id, exitCode }) => {
-    const tab = tabs.get(id);
-    // Pieces still on their way are written first, so the note comes last.
-    if (!tab) return;
-    if (!tab.ready) tab.exit = exitCode;
-    else tab.term.write("", () => ended(tab, exitCode));
-  });
+  // Listen first, then read what exists: whatever happens in between is told down the feed.
   await listenReady<Info>("terminal-added", (info) => { view.set({ empty: false }); addTab(info); select(info.id); });
   await listenReady<null>("terminal-close-asked", async () => {
     const running = [...tabs.values()].filter((tab) => tab.alive).length;

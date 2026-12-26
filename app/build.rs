@@ -26,12 +26,13 @@ const COMMANDS: &[&str] = &[
     "terminal_resize",
     "terminal_close",
     "terminal_list",
-    "terminal_snapshot",
+    "terminal_attach",
     "terminal_tools",
     "terminal_window_close",
     "terminal_external",
     "main_unsaved",
     "main_window_close",
+    "window_feed",
 ];
 
 fn main() {

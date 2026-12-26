@@ -3,9 +3,11 @@
 //! shell docked under the editor on the main window's Code page.
 //!
 //! Each tab is a process on a pseudo-terminal owned here. Its output is decoded as it arrives,
-//! kept (the last part of it) so a window that opens or reloads later can show it, and streamed to
-//! the window it belongs to as events numbered in order. A tab belongs to one window, the terminal
-//! window or the main one, and only that window may read it, write to it, resize it or close it. On Windows every tab runs inside a job object
+//! kept (the last part of it) so a window that opens or reloads later can show it, and streamed,
+//! numbered in order, down the channel the page of its window handed in for that tab
+//! (`terminal_attach`). Not as events: any page may listen to an event sent to another window. A
+//! tab belongs to one window, the terminal window or the main one, and only that window may read
+//! it, write to it, resize it or close it. On Windows every tab runs inside a job object
 //! that ends the process tree with it: when its tab is closed, when the app quits or updates, and
 //! also when the app itself dies, because Windows closes the job's handle then. Programs with
 //! windows of their own that were started from a tab (`code .`, `start chrome`, Start-Process)
@@ -24,7 +26,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
+use tauri::ipc::Channel;
+use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder};
 
 /// The window's label, as the capabilities and the window events know it.
 pub const WINDOW: &str = "terminal";
@@ -35,6 +38,9 @@ const MAX_DOCKED: usize = 12;
 /// How much of a tab's output is kept for a window that attaches late.
 const KEEP_BYTES: usize = 512 * 1024;
 
+/// Where a tab's output goes: the channel the page showing it handed in (see `terminal_attach`).
+type Sink = Box<dyn Fn(Value) + Send>;
+
 /// What a tab has printed so far, and how many pieces of it have been sent.
 #[derive(Default)]
 struct Output {
@@ -42,6 +48,37 @@ struct Output {
     seq: u64,
     exit: Option<i32>,
     ended: bool,
+    /// The page that shows the tab now. None until one asks; a page opened again takes the place
+    /// of the one before, which hears nothing more.
+    sink: Option<Sink>,
+}
+
+impl Output {
+    /// Keeps a piece of what the tab printed, numbers it, and sends it to the page showing the tab.
+    fn push(&mut self, text: &str) {
+        self.text.push_str(text);
+        trim(&mut self.text);
+        self.seq += 1;
+        if let Some(sink) = &self.sink {
+            sink(json!({ "kind": "output", "seq": self.seq, "data": text }));
+        }
+    }
+
+    /// The program ended; the page is told after the last of its output.
+    fn finish(&mut self, code: Option<i32>) {
+        self.exit = code;
+        self.ended = true;
+        if let Some(sink) = &self.sink {
+            sink(json!({ "kind": "exit", "exitCode": code }));
+        }
+    }
+
+    /// From now on what the tab prints goes to `sink`, and to no page before it. Returns what was
+    /// kept so far with the number of its last piece: pieces sent later have higher numbers.
+    fn attach(&mut self, sink: Sink) -> Value {
+        self.sink = Some(sink);
+        json!({ "data": self.text, "seq": self.seq, "alive": !self.ended, "exitCode": self.exit })
+    }
 }
 
 struct Session {
@@ -514,7 +551,7 @@ fn spawn(app: &AppHandle, request: OpenRequest, owner: &'static str) -> Result<u
     terminals.sessions.lock().unwrap().insert(id, session);
 
     // Output: read until the console closes, and pass each piece on, numbered.
-    let (handle, kept) = (app.clone(), output.clone());
+    let kept = output.clone();
     std::thread::spawn(move || {
         let mut buffer = [0u8; 16 * 1024];
         let mut pending = Vec::new();
@@ -527,12 +564,8 @@ fn spawn(app: &AppHandle, request: OpenRequest, owner: &'static str) -> Result<u
             if text.is_empty() {
                 continue;
             }
-            // Numbered and sent under the lock, so a window reading what was kept sees each piece exactly once.
-            let mut out = kept.lock().unwrap();
-            out.text.push_str(&text);
-            trim(&mut out.text);
-            out.seq += 1;
-            let _ = handle.emit_to(owner, "terminal-output", json!({ "id": id, "seq": out.seq, "data": text }));
+            // Numbered and sent under the lock, so a page reading what was kept sees each piece exactly once.
+            kept.lock().unwrap().push(&text);
         }
     });
 
@@ -542,19 +575,14 @@ fn spawn(app: &AppHandle, request: OpenRequest, owner: &'static str) -> Result<u
         let code = child.wait().ok().map(|status| status.exit_code() as i32);
         // Give the console a moment to hand over the last of the output.
         std::thread::sleep(Duration::from_millis(300));
-        {
-            let mut out = output.lock().unwrap();
-            out.exit = code;
-            out.ended = true;
-        }
+        output.lock().unwrap().finish(code);
         if let Some(session) = handle.state::<Terminals>().sessions.lock().unwrap().get_mut(&id) {
             session.writer = None;
             session.master = None;
         }
-        let _ = handle.emit_to(owner, "terminal-exit", json!({ "id": id, "exitCode": code }));
     });
 
-    let _ = app.emit_to(owner, "terminal-added", &added);
+    crate::feeds::tell(app, owner, "terminal-added", &added);
     // A docked shell is drawn where it was asked for; only the terminal window has to be brought up.
     if owner == WINDOW {
         show_window(app);
@@ -684,7 +712,7 @@ pub fn on_window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
     match event {
         tauri::WindowEvent::CloseRequested { api, .. } if running_in(window.app_handle(), WINDOW) => {
             api.prevent_close();
-            let _ = window.emit_to(WINDOW, "terminal-close-asked", ());
+            crate::feeds::tell(window.app_handle(), WINDOW, "terminal-close-asked", ());
         }
         tauri::WindowEvent::Destroyed => end_owned(window.app_handle(), WINDOW),
         _ => {}
@@ -767,15 +795,19 @@ pub fn terminal_list(app: AppHandle, window: tauri::WebviewWindow) -> Vec<Info> 
     list
 }
 
-/// What a tab has printed so far, with the number of the last piece in it; pieces that arrive as
-/// events with a higher number come after it.
+/// The page of the tab's window shows the tab: from now on what it prints, and its end, go down
+/// `output`, which leads back to that page alone, and to no page that showed it before. Answers
+/// with what the tab has printed so far and the number of its last piece; pieces that come down
+/// the channel with a higher number come after it. Another window is told the tab does not exist.
 #[tauri::command]
-pub fn terminal_snapshot(app: AppHandle, window: tauri::WebviewWindow, id: u32) -> Result<Value, String> {
+pub fn terminal_attach(app: AppHandle, window: tauri::WebviewWindow, id: u32, output: Channel<Value>) -> Result<Value, String> {
     let terminals = app.state::<Terminals>();
     let mut sessions = terminals.sessions.lock().unwrap();
     let session = owned(&mut sessions, id, &window).ok_or("This terminal is closed.")?;
-    let out = session.output.lock().unwrap();
-    Ok(json!({ "data": out.text, "seq": out.seq, "alive": !out.ended, "exitCode": out.exit }))
+    let snapshot = session.output.lock().unwrap().attach(Box::new(move |piece| {
+        let _ = output.send(piece);
+    }));
+    Ok(snapshot)
 }
 
 /// Which tools this computer has, so the windows offer only what can work.
@@ -1351,6 +1383,27 @@ mod tests {
         let here = std::env::temp_dir();
         assert_eq!(folder(&here.to_string_lossy()), Ok(here.clone()));
         assert!(folder(&here.join("no-such-folder-here").to_string_lossy()).is_err());
+    }
+
+    #[test]
+    fn a_tabs_output_goes_only_to_the_page_that_showed_it_last() {
+        let heard = |into: &Arc<Mutex<Vec<Value>>>| -> Sink {
+            let into = into.clone();
+            Box::new(move |piece| into.lock().unwrap().push(piece))
+        };
+        let (first, second) = (Arc::new(Mutex::new(Vec::new())), Arc::new(Mutex::new(Vec::new())));
+        let mut out = Output::default();
+        // Printed before any page showed the tab: kept, and handed over when one does.
+        out.push("hello ");
+        assert_eq!(out.attach(heard(&first)), json!({ "data": "hello ", "seq": 1, "alive": true, "exitCode": null }));
+        out.push("world");
+        // The page opened again (or another page of the same window): the earlier one hears no more.
+        let snapshot = out.attach(heard(&second));
+        assert_eq!(snapshot["seq"], 2);
+        out.push("!");
+        out.finish(Some(0));
+        assert_eq!(*first.lock().unwrap(), vec![json!({ "kind": "output", "seq": 2, "data": "world" })]);
+        assert_eq!(*second.lock().unwrap(), vec![json!({ "kind": "output", "seq": 3, "data": "!" }), json!({ "kind": "exit", "exitCode": 0 })]);
     }
 
     #[test]

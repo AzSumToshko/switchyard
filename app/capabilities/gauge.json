@@ -1,6 +1,6 @@
 {
   "identifier": "gauge",
-  "description": "The usage gauge: hearing the state broadcasts, dragging it, fitting its size to its content (gauge_resize, which keeps it on the screen), and opening the main window",
+  "description": "The usage gauge: the state, through its feed (app/src/feeds.rs; it has no event API), dragging it, fitting its size to its content (gauge_resize, which keeps it on the screen), and opening the main window",
   "windows": ["gauge"],
-  "permissions": ["core:event:allow-listen", "core:event:allow-unlisten", "core:window:allow-start-dragging", "allow-api", "allow-open-main", "allow-gauge-resize"]
+  "permissions": ["allow-window-feed", "core:window:allow-start-dragging", "allow-api", "allow-open-main", "allow-gauge-resize"]
 }

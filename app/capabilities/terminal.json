@@ -1,10 +1,10 @@
 {
   "identifier": "terminal",
-  "description": "The terminal window: its tabs and their output, heard as events sent to it. It cannot reach the daemon's API.",
+  "description": "The terminal window: its tabs, told of through its feed, and their output, each down a channel it hands in per tab (app/src/feeds.rs, app/src/terminal.rs). It has no event API, so it cannot hear what is sent to another window, and it cannot reach the daemon's API.",
   "windows": ["terminal"],
   "permissions": [
-    "core:event:allow-listen", "core:event:allow-unlisten",
+    "allow-window-feed",
     "allow-terminal-shell", "allow-terminal-write", "allow-terminal-resize", "allow-terminal-close", "allow-terminal-list",
-    "allow-terminal-snapshot", "allow-terminal-tools", "allow-terminal-window-close"
+    "allow-terminal-attach", "allow-terminal-tools", "allow-terminal-window-close"
   ]
 }

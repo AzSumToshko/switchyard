@@ -58,8 +58,12 @@ its own; every action goes through the daemon's local API.
   Windows) drawn with xterm.js in a window of its own. A separate window rather than a panel in
   the main one: it can sit beside the app or on another screen, and the main window, which is
   destroyed when closed, can come and go without ending what runs in it. Output is decoded and
-  sent as numbered events, and the last 512 KB of each tab is kept, so a window that opens late
-  shows everything once. Only the Claude, Codex and Cursor tools and a shell can be started; the
+  sent in numbered pieces down a channel that the page of the tab's window hands in for that tab
+  (`terminal_attach`), and the last 512 KB of each tab is kept, so a window that opens late shows
+  everything once. Nothing the app tells a window goes as a Tauri event, which a page may hear
+  when it was sent to another window: each window hands in a channel of its own, its feed
+  (`app/src/feeds.rs`), for the daemon's state, a tab that was added and the questions it is asked,
+  and only the main window has the event API at all (for its own resize and dropped files). Only the Claude, Codex and Cursor tools and a shell can be started; the
   app finds them itself (PATH, then the usual install folders; an npm `.cmd` wrapper is run as
   `node <script>` to keep cmd.exe's quoting out of the way), and session ids are checked before
   they reach a command line. Every tab runs in a Windows job object that ends its process tree
