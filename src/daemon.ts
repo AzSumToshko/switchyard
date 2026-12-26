@@ -1420,10 +1420,13 @@ function serve(): void {
       body.parentId = scope;
       // Its key answers only for its own tasks, so it cannot be used to look up someone else's.
       if (typeof body.key === "string" && body.key) body.key = `${scope}:${body.key}`;
-      // What a task that asks before it acts delegates asks too.
+      // Who decides how much a new task does unasked. Only the app may choose "allow". A task that a
+      // worker delegates takes the agent's own setting (the app's, so "allow" only where the user set
+      // it) only when the worker's task itself may act unasked right now; otherwise it asks. A task
+      // started by anything else that holds the token asks (see the full token below).
       const own = hub.get(scope);
-      // So does one whose turn something other than the app asked for (Hub.restrain).
-      if (own && !hub.allowsUnasked(own)) body.permissions = "ask";
+      // So a task that asks, or whose turn something other than the app asked for (Hub.restrain), delegates one that asks.
+      if (!own || !hub.allowsUnasked(own)) body.permissions = "ask";
       return true;
     }
     const match = path.match(/^\/tasks\/([^/]+)(?:\/([\w-]+))?$/);
@@ -1560,7 +1563,9 @@ function serve(): void {
             // harmless (src/freedom.ts), and continuing a session that was started somewhere else.
             const starts = path === "/tasks" && post;
             const narrowed = starts ? narrowOptions(body.options) : undefined;
-            const raises = starts && ((body.permissions !== undefined && body.permissions !== "ask") || Boolean(narrowed?.dropped.length) || body.resumeSession !== undefined);
+            // A task that names no permissions would take the agent's, which may be "allow": only the
+            // app may start one that way, so that counts as asking for more too.
+            const raises = starts && (body.permissions !== "ask" || Boolean(narrowed?.dropped.length) || body.resumeSession !== undefined);
             // The app proves it is the app once (/owner/session) and shows the proof from then on.
             // A proof that is not this daemon's is an old one: 401 makes the app connect anew.
             const proof = req.headers.get("x-switchyard-owner");
@@ -1582,8 +1587,9 @@ function serve(): void {
               }
               // Speaking into a conversation the user started elsewhere is the app's to do (as /live/continue is).
               if (body.resumeSession !== undefined) return json({ error: "Continuing a session that was started elsewhere is done in the Switchyard app." }, 403);
-              // Anyone else may start a task, but not choose how much it may do unasked.
-              delete body.permissions;
+              // Anyone else may start a task, but not choose how much it may do unasked, nor borrow the
+              // agent's "allow": its task asks before it acts.
+              body.permissions = "ask";
               if (body.options !== undefined) body.options = narrowed!.kept;
             }
           } else {

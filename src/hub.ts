@@ -596,12 +596,19 @@ export class Hub {
    */
   restrain(task: Task, from: LogEntry["from"] = "program", by?: string): void {
     const { dropped } = narrowOptions(task.options);
-    const wide = task.permissions === "allow";
-    if (!wide && !dropped.length) return;
+    // What it would approve by itself: its own setting, or else the agent's that it falls back to.
+    const wide = (task.permissions ?? this.config.agents[task.agent]?.permissions) === "allow";
+    // The turn is marked as one from outside the app even when the task has nothing of its own to
+    // take back: the permission path never approves such a turn by itself (allowsUnasked), whatever
+    // the task or the agent says, and what its agent passes on to a task it delegated is marked too.
     task.restrainNext = true;
     // A turn that is being interrupted for it asks from now on, too.
     const rt = this.runtime.get(task.id);
-    if (rt && wide) rt.narrow = true;
+    if (rt) rt.narrow = true;
+    if (!wide && !dropped.length) {
+      this.persist(task);
+      return;
+    }
     const taken = [wide ? "asks before it acts" : "", dropped.length ? `goes without its ${dropped.join(", ")} setting` : ""].filter(Boolean).join(" and ");
     this.log(task, { type: "info", text: `Continued ${this.sentBy(from, by)}, not from the app: that turn ${taken}. A message from the app gives it back.` });
     this.persist(task);
@@ -1876,7 +1883,8 @@ export class Hub {
 
   /**
    * Whether the task's requests are approved without asking now. Only the word "allow" does that;
-   * anything else asks, and so does a turn that something other than the app asked for (restrain).
+   * anything else asks, and so does a turn that something other than the app asked for (restrain),
+   * whether the "allow" is the task's own or the agent's that it falls back to.
    */
   allowsUnasked(task: Task): boolean {
     if (this.runtime.get(task.id)?.narrow) return false;

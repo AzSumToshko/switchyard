@@ -23,7 +23,7 @@ const config: Config = {
   wait_for_reset: true, notify_outside: true, auto_update: true, auto_resume: true, utility_agent: "alpha", notify_url: "", notify_token: "",
   budget: { enabled: false, protect: "alpha", keep_kinds: [], effort: "" },
   remote: { enabled: false, port: 47992, screen: false, roots: [], device_days: 30 },
-  agents: { alpha: agent({ label: "Alpha" }) },
+  agents: { alpha: agent({ label: "Alpha" }), beta: agent({ label: "Beta", permissions: "allow" }) },
 };
 
 ensureHome();
@@ -131,6 +131,24 @@ describe("a message that did not come from the app", () => {
     expect(infos(task, "Continued by a program")).toBe(0);
   });
 
+  test("a task that falls back to the agent's \"allow\" asks too: an outside turn never approves by itself", async () => {
+    const task = hub.create({ prompt: "FAKE ask risky one\nFAKE say free", cwd: folder(), manager: "you", agent: "beta" });
+    await ended(task);
+    expect({ output: task.output, permissions: task.permissions }).toEqual({ output: "allowed free", permissions: undefined });
+    expect(hub.allowsUnasked(task)).toBe(true);
+    hub.send(task.id, "FAKE ask risky two\nFAKE say asked", "program");
+    await until("it to ask", () => task.status === "needs_approval" && task.pendingPermission);
+    expect(infos(task, "auto-approved: risky two")).toBe(0);
+    expect(infos(task, "Continued from outside the app")).toBe(1);
+    approve(task);
+    await ended(task);
+    expect(task.output).toBe("allowed asked");
+    // The app's next message has the agent's "allow" again.
+    hub.send(task.id, "FAKE ask risky three\nFAKE say free again");
+    await ended(task);
+    expect(infos(task, "auto-approved: risky three")).toBe(1);
+  });
+
   test("an interruption says who interrupted", async () => {
     const task = hub.create({ prompt: "FAKE sleep 30000", cwd: folder(), manager: "you", permissions: "allow" });
     await until("it to work", () => task.status === "running" && task.sessionId);
@@ -209,6 +227,25 @@ describe("a message from the agent that delegated the task", () => {
     await ended(child);
     expect({ output: child.output, permissions: child.permissions }).toEqual({ output: "allowed built", permissions: "allow" });
     expect(infos(child, "auto-approved: build")).toBe(1);
+  });
+
+  test("that asks, continued by a program, passes that on to a child that may act unasked", async () => {
+    // The manager asks (the agent's setting): it has nothing of its own to take back, but its turn is still an outside one.
+    const parent = hub.create({ prompt: "FAKE say managing", cwd: folder(), manager: "you", title: "Asking lead" });
+    await ended(parent);
+    const child = hub.create({ prompt: "FAKE say first", cwd: folder(), manager: "alpha", parentId: parent.id, permissions: "allow" });
+    await ended(child);
+    hub.send(parent.id, "FAKE sleep 30000", "program");
+    await until("the manager to work", () => parent.status === "running" && runtime(parent.id).narrow);
+    expect(infos(parent, "Continued from outside the app")).toBe(0);
+    hub.send(child.id, "FAKE ask build\nFAKE say built", "manager", parent.id);
+    await until("it to ask", () => child.status === "needs_approval" && child.pendingPermission);
+    expect(infos(child, "auto-approved: build")).toBe(0);
+    approve(child);
+    await ended(child);
+    expect(child.permissions).toBe("allow");
+    await hub.cancel(parent.id);
+    await ended(parent);
   });
 
   test("whose own turn is restrained passes that on", async () => {
