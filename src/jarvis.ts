@@ -1408,6 +1408,12 @@ export interface Pending {
   refusals?: number;
   /** How often it was asked again after a yes with more to it. */
   again?: number;
+  /**
+   * Where the command that raised it came from ("computer", "phone:<id>"): only an answer from
+   * there counts. A phone's question is not answered at the computer, nor the other way round, so
+   * a yes never carries out at one place what was asked for, and checked, at another.
+   */
+  origin: string;
 }
 
 /** What the owner reads aloud: long enough for a voice, and like what is said to Jarvis every day. */
@@ -1645,9 +1651,9 @@ export class Jarvis {
   }
 
   /** Has Claude ready before the first word, unless something else is the brain. */
-  private warmBrain(): void {
+  private warmBrain(origin = this.origin): void {
     if ((this.deps.ask && !this.deps.startBrain) || this.config.brain_custom) return;
-    this.brain.warm(this.origin, this.config.brain_model);
+    this.brain.warm(origin, this.config.brain_model);
   }
 
   /** Claude's answer from the process that is kept open, or, when that fails, from one started for it. */
@@ -1712,7 +1718,7 @@ export class Jarvis {
       // Nothing it was started with is different: a new voice is only told to it, which keeps its
       // speech model loaded, and the rest of the settings are the daemon's own.
       if (speech !== this.speaksWith && this.supervisor.send({ cmd: "voice", ...speechSettings(config) })) this.speaksWith = speech;
-      if (this.ready && !this.muted) this.warmBrain();
+      if (this.ready && !this.muted) this.warmBrain("computer");
       if (this.ready) void this.look().catch(() => {});
       return;
     }
@@ -1850,7 +1856,7 @@ export class Jarvis {
       recent: this.said.map((item) => ({ at: item.at, heard: item.heard, reply: item.reply, action: item.action ?? null, outcome: item.outcome ?? null })),
       /** What a command last asked to see; the app opens it when `at` changes. */
       show: this.shown ?? null,
-      pending: this.pending ? { question: this.pending.question, action: this.pending.reply.action, expiresAt: this.pending.expiresAt, refused: this.pending.refused ?? null } : null,
+      pending: this.pending ? { question: this.pending.question, action: this.pending.reply.action, expiresAt: this.pending.expiresAt, refused: this.pending.refused ?? null, origin: this.pending.origin } : null,
       restarts: this.supervisor?.restarts ?? 0,
       brain: config.brain_custom || config.brain_model,
       brainNote: this.brainNote ?? null,
@@ -1906,7 +1912,9 @@ export class Jarvis {
     this.muted = muted;
     // Muted, nobody is about to say a command; the process is not kept for nothing.
     if (muted) this.brain.close();
-    else if (this.supervisor?.running) this.warmBrain();
+    // Unmuted, the computer's microphone listens again: the computer's brain is made ready, never
+    // the brain of the phone that spoke last, which is started only when that phone speaks.
+    else if (this.supervisor?.running) this.warmBrain("computer");
     if (this.state === "listening" || this.state === "muted" || this.state === "heard") this.state = muted ? "muted" : "listening";
     this.signals.touch();
     return this.supervisor?.send({ cmd: muted ? "mute" : "unmute" }) ?? false;
@@ -1927,10 +1935,11 @@ export class Jarvis {
     return this.supervisor?.send({ cmd: "speak", text, lang: language }) ?? false;
   }
 
-  /** The on-screen answer to a pending "are you sure?". */
+  /** The on-screen answer to a pending "are you sure?". Only the place that raised it may answer it. */
   async confirm(yes: boolean): Promise<void> {
     const pending = this.pending;
     if (!pending) return;
+    if (pending.origin !== this.origin) throw new Error(pending.origin === "computer" ? "That question was asked at the computer; answer it there." : "That question was asked on a phone; answer it there.");
     this.pending = undefined;
     this.quiet = pending.quiet === true;
     this.signals.touch();
@@ -2003,7 +2012,7 @@ export class Jarvis {
         this.error = undefined;
         this.state = event.muted || this.muted ? "muted" : "listening";
         if (this.muted && !event.muted) this.supervisor?.send({ cmd: "mute" });
-        if (!this.muted) this.warmBrain();
+        if (!this.muted) this.warmBrain("computer");
         this.toldNames = "";
         void this.look().catch(() => {});
         break;
@@ -2015,7 +2024,7 @@ export class Jarvis {
         this.signals.woke();
         this.state = "heard";
         this.partial = undefined;
-        this.warmBrain(); // nearly always there already
+        this.warmBrain("computer"); // nearly always there already
         break;
       case "partial":
         this.partial = event.text;
@@ -2110,7 +2119,8 @@ export class Jarvis {
     // With the voice check on, words not surely in the owner's voice change nothing by themselves:
     // what would change something is asked about first, and the yes has to be theirs or on the screen.
     const unsure = this.config.owner_check === true && voice !== "yes";
-    const pending = this.pending;
+    // A question raised at another place is not answered, nor dropped, by what is said here.
+    const pending = this.pending?.origin === this.origin ? this.pending : undefined;
     if (pending) {
       this.pending = undefined;
       // "Stop" to "shall I start …?" is a no; to "shall I stop …?" it could be either, so it is neither.
@@ -2230,7 +2240,7 @@ export class Jarvis {
     const where = findProject(reply.project, projects)?.name;
     const question = work ? workQuestion(bound, lang, where, false, asked.about) : asked.question ?? (reply.say || (lang === "bg" ? "Да го направя ли?" : "Are you sure?"));
     const spoken = work ? workQuestion(bound, lang, where, true, asked.about) : question;
-    this.pending = { reply: bound, lang, question, ...(spoken !== question ? { spoken } : {}), confirmed: work ? payloadOf(bound) : undefined, projects, expiresAt: Date.now() + CONFIRM_MS, quiet: this.quiet };
+    this.pending = { reply: bound, lang, question, ...(spoken !== question ? { spoken } : {}), confirmed: work ? payloadOf(bound) : undefined, projects, expiresAt: Date.now() + CONFIRM_MS, quiet: this.quiet, origin: this.origin };
     return this.respond(heard, question, lang, bound.action, brainMs, 12, "asked", spoken);
   }
 
@@ -2310,6 +2320,9 @@ export class Jarvis {
   private async finishPending(pending: Pending, yes: boolean, heard = yes ? "yes" : "no"): Promise<void> {
     const t = this.phrases(pending.lang);
     if (!yes) return this.respond(heard, t.cancelled!, pending.lang);
+    // Carried out only as the place that asked: a phone's yes runs as that phone's command, so what
+    // it may do (the folders it may start work in) is checked again now, on every call it makes.
+    if (pending.origin !== this.origin) return this.respond(heard, t.cancelled!, pending.lang);
     let result: ActionResult;
     try {
       // Only the text that was shown for the yes is sent on it: routeAction compares what would go,

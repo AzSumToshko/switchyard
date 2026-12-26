@@ -33,7 +33,7 @@ export interface PhoneVoiceJarvis {
     state: string;
     show: { at: number; target: string } | null;
     recent: { at: number; heard: string; reply: string; action: string | null; outcome: string | null }[];
-    pending: { question: string; action: string; expiresAt: number } | null;
+    pending: { question: string; action: string; expiresAt: number; origin?: string } | null;
   };
   command(text: string, lang?: Lang, quiet?: boolean): Promise<void>;
   confirm(yes: boolean): Promise<void>;
@@ -168,7 +168,7 @@ export class PhoneVoice {
     const own = this.own;
     if (!own) return null;
     const waiting = this.deps.jarvis().status().pending;
-    if (!waiting || waiting.expiresAt !== own.expiresAt || waiting.question !== own.question || waiting.expiresAt < this.now) {
+    if (!waiting || waiting.expiresAt !== own.expiresAt || waiting.question !== own.question || waiting.expiresAt < this.now || (waiting.origin !== undefined && waiting.origin !== `phone:${own.phone ?? ""}`)) {
       this.own = undefined;
       return null;
     }
@@ -195,8 +195,10 @@ export class PhoneVoice {
   }
 
   /** Her status as the computer's windows get it: a page a phone asked her to show does not open there. */
-  forDesktop<T extends { show: { at: number } | null }>(status: T): T {
-    return status.show && (this.shown.has(status.show.at) || (this.busy && status.show.at >= this.began)) ? { ...status, show: null } : status;
+  forDesktop<T extends { show: { at: number } | null; pending?: { origin?: string } | null }>(status: T): T {
+    const hidden = status.show && (this.shown.has(status.show.at) || (this.busy && status.show.at >= this.began)) ? { ...status, show: null } : status;
+    // A question a phone raised is that phone's to answer: the computer does not offer its yes.
+    return hidden.pending && hidden.pending.origin !== undefined && hidden.pending.origin !== "computer" ? { ...hidden, pending: null } : hidden;
   }
 
   private add(phone: string | undefined, text: string, state: PhoneExchange["state"], reply?: string): PhoneExchange {

@@ -8,6 +8,11 @@
 // fresh one that knows nothing. When it does not answer, for whatever reason, the caller asks
 // Claude the slow way (askClaude in src/jarvis.ts): the worst that can happen is the old speed.
 
+/** The place that is the computer itself; every other place (a phone) is away from it. */
+const HERE = "computer";
+/** How long a phone's brain is kept without a command from it. */
+export const AWAY_IDLE_MS = 10 * 60_000;
+
 /** One running Claude Code that takes commands on stdin; its lines go to the callback it was started with. */
 export interface BrainProcess {
   write(line: string): void;
@@ -24,6 +29,10 @@ export interface KeptBrainOptions {
   unusedMs: number;
   /** How long an answer may take before the caller goes the slow way. */
   answerMs: number;
+  /** How long it is kept without being asked anything before it ends for good; 0 keeps it. */
+  idleMs: number;
+  /** Whether one that is replaced (its conversation over, or unused too long) is started again at once. */
+  rewarm: boolean;
 }
 
 interface Kept {
@@ -39,15 +48,30 @@ interface Kept {
 export class KeptBrain {
   private kept: Kept | undefined;
   private readonly opts: KeptBrainOptions;
+  private idle?: ReturnType<typeof setTimeout>;
   /** Processes started so far, for the tests. */
   started = 0;
 
-  constructor(private readonly start: BrainStarter, opts: Partial<KeptBrainOptions> = {}) {
-    this.opts = { conversationMs: 5 * 60_000, unusedMs: 6 * 3_600_000, answerMs: 20_000, ...opts };
+  constructor(private readonly start: BrainStarter, opts: Partial<KeptBrainOptions> = {}, private readonly onIdle: () => void = () => {}) {
+    this.opts = { conversationMs: 5 * 60_000, unusedMs: 6 * 3_600_000, answerMs: 20_000, idleMs: 0, rewarm: true, ...opts };
+  }
+
+  /** Counts the idle time again from now: it was warmed or asked. */
+  private used(): void {
+    if (!this.opts.idleMs) return;
+    clearTimeout(this.idle);
+    this.idle = setTimeout(() => {
+      // Still answering: it is not idle.
+      if (this.kept?.waiting) return this.used();
+      this.close();
+      this.onIdle();
+    }, this.opts.idleMs);
+    this.idle.unref?.();
   }
 
   /** Has a process ready for this model, so the next command does not wait for one to start. Never throws. */
   warm(model: string): void {
+    this.used();
     try {
       this.ready(model);
     } catch {
@@ -57,6 +81,7 @@ export class KeptBrain {
 
   /** Asks, and returns Claude Code's result message. Fails when the process does; it is then gone. */
   async ask(prompt: string, model: string): Promise<any> {
+    this.used();
     const kept = this.ready(model);
     if (kept.waiting) throw new Error("It is still answering.");
     if (kept.firstAskedAt === undefined) {
@@ -83,6 +108,8 @@ export class KeptBrain {
 
   /** Ends the process: Jarvis was muted or turned off, or the daemon stops. */
   close(): void {
+    clearTimeout(this.idle);
+    this.idle = undefined;
     if (this.kept) this.drop(this.kept);
   }
 
@@ -129,7 +156,8 @@ export class KeptBrain {
   private replace(kept: Kept): void {
     if (this.kept !== kept) return;
     this.drop(kept);
-    this.warm(kept.model);
+    // A place that is not used often (a phone) gets a new one when it next asks, not now.
+    if (this.opts.rewarm) this.warm(kept.model);
   }
 
   private drop(kept: Kept): void {
@@ -144,17 +172,24 @@ export class KeptBrain {
  * remembers every command it was given, so one shared by all places would show the brain what was
  * said at the computer while it answers a phone, and the other way round: the conversations are
  * kept apart in Jarvis, and so they are here. Only the places used last keep one; the oldest goes.
+ * The computer's is kept ready; a phone's ends after AWAY_IDLE_MS without a command and is not
+ * started again until that phone says something.
  */
 export class KeptBrains {
   private readonly brains = new Map<string, KeptBrain>();
 
-  constructor(private readonly start: BrainStarter, private readonly opts: Partial<KeptBrainOptions> = {}, private readonly most = 3) {}
+  constructor(private readonly start: BrainStarter, private readonly opts: Partial<KeptBrainOptions> = {}, private readonly most = 3, private readonly away: Partial<KeptBrainOptions> = { idleMs: AWAY_IDLE_MS, rewarm: false }) {}
 
   /** The brain of this place, started when it has none; it becomes the one used last. */
   of(origin: string): KeptBrain {
     let brain = this.brains.get(origin);
     if (brain) this.brains.delete(origin);
-    else brain = new KeptBrain(this.start, this.opts);
+    else {
+      const made: KeptBrain = new KeptBrain(this.start, origin === HERE ? this.opts : { ...this.opts, ...this.away }, () => {
+        if (this.brains.get(origin) === made) this.brains.delete(origin);
+      });
+      brain = made;
+    }
     this.brains.set(origin, brain);
     for (const [place, old] of this.brains) {
       if (this.brains.size <= this.most) break;
