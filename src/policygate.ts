@@ -144,7 +144,7 @@ export class PolicyService {
    * Questions put to the user, by who asked about what with which arguments and what the call turned
    * out to act on (CallFacts.target), and the answers they offer.
    */
-  private pending = new Map<string, { askId: string; caller: Caller; capability: string; risk: Risk; scope?: Scope; scoped?: string; shell: boolean; secrets: string[]; base: string }>();
+  private pending = new Map<string, { askId: string; caller: Caller; capability: string; risk: Risk; scope?: Scope; scoped?: string; shell: boolean; secrets: string[]; base: string; always?: boolean }>();
   /** Standing answers ("Allow for this task", "Allow on github.com for this session"), by caller. */
   private grants = new Map<string, Grant[]>();
   /** Who each caller with standing answers is, for the list of them. */
@@ -324,6 +324,8 @@ export class PolicyService {
    */
   private decide(capability: string, caller: Caller, args?: Record<string, unknown>, facts?: CallFacts): Resolved {
     const resolved = this.resolve(capability, this.agentOf(caller), this.projectOf(caller), { args, caller, facts });
+    // A call asked about every time (a file that may run, handed to Windows) is asked about whatever else holds; off is still off.
+    if (facts?.always) return resolved.value === "off" ? resolved : { value: "ask", by: "default", because: "user", reason: "" };
     if (resolved.value === "ask" && resolved.by === "default" && resolved.because === "shell" && this.unasked(caller)) return { value: "on", reason: "" };
     return resolved;
   }
@@ -424,8 +426,8 @@ export class PolicyService {
   }
 
   /** What a pending question's answer leaves standing, once it is known. */
-  private keep(open: { caller: Caller; capability: string; risk: Risk; scope?: Scope; scoped?: string; shell: boolean; secrets: string[] }, answer: string | undefined): void {
-    if (answer === undefined || answer === DENY || answer === ALLOW_ONCE) return;
+  private keep(open: { caller: Caller; capability: string; risk: Risk; scope?: Scope; scoped?: string; shell: boolean; secrets: string[]; always?: boolean }, answer: string | undefined): void {
+    if (answer === undefined || answer === DENY || answer === ALLOW_ONCE || open.always) return;
     const scoped = answer === open.scoped && open.scope;
     this.grant(open.caller, { capability: open.capability, risk: open.risk, ...(scoped ? { scope: open.scope } : {}), shell: open.shell, secrets: open.secrets });
   }
@@ -439,7 +441,7 @@ export class PolicyService {
     const mine = [...this.pending.values()].filter((open) => open.caller.key === key);
     for (const open of mine) this.keep(open, this.deps.toolbox.asks.get(open.askId)?.answer);
     // A question the answers now cover needs no answer of its own: the call it waits for goes ahead.
-    for (const open of mine) if (this.deps.toolbox.asks.get(open.askId)?.answer === undefined && this.granted(key, open.capability, open.risk, open.scope, open.shell)) this.closeAsk(open.askId, ALLOW_ONCE);
+    for (const open of mine) if (!open.always && this.deps.toolbox.asks.get(open.askId)?.answer === undefined && this.granted(key, open.capability, open.risk, open.scope, open.shell)) this.closeAsk(open.askId, ALLOW_ONCE);
   }
 
   /**
@@ -461,7 +463,8 @@ export class PolicyService {
     const ask = open ? this.deps.toolbox.asks.get(open.askId) : undefined;
     if (!open || ask?.answer === undefined) {
       this.absorb(caller.key);
-      const hit = this.granted(caller.key, capability, risk, facts?.scope, shell);
+      // No standing answer covers a call that is asked about every time.
+      const hit = facts?.always ? undefined : this.granted(caller.key, capability, risk, facts?.scope, shell);
       if (hit) return { state: "allowed", ...(hit.secrets?.length ? { secrets: hit.secrets } : {}) };
       if (Date.now() - (this.denied.get(key) ?? 0) < DENIED_MS) return { state: "denied" };
     }
@@ -486,12 +489,12 @@ export class PolicyService {
     // The user is shown the whole call. One too long to show is not asked about: it would be allowed unseen.
     const detail = this.detail(capability, args, facts);
     if (detail.length > MAX_PERMISSION_DETAIL) return { state: "denied", error: `This call is too long to show the user in full (${detail.length} characters), and they are not asked to allow what they cannot read. Split it into smaller calls.` };
-    const whole = this.forCaller(caller);
-    const scoped = facts?.scope ? `Allow ${facts.scope.label} for this ${caller.taskId ? "task" : "session"}`.slice(0, 80) : undefined;
+    const whole = facts?.always ? undefined : this.forCaller(caller);
+    const scoped = facts?.scope && !facts.always ? `Allow ${facts.scope.label} for this ${caller.taskId ? "task" : "session"}`.slice(0, 80) : undefined;
     try {
       this.asking = true;
-      const made = this.deps.toolbox.asks.create(caller, { question: `May ${caller.label} use "${this.title(capability)}"?`, options: [ALLOW_ONCE, ...(scoped ? [scoped] : []), whole, DENY], detail: detail || undefined, free_text: false, kind: "permission" });
-      this.pending.set(key, { askId: made.id, caller, capability, risk, scope: facts?.scope, scoped, shell, secrets: secretsNamed(capability.split(":").at(-1)!, args), base });
+      const made = this.deps.toolbox.asks.create(caller, { question: `May ${caller.label} use "${this.title(capability)}"?`, options: [ALLOW_ONCE, ...(scoped ? [scoped] : []), ...(whole ? [whole] : []), DENY], detail: detail || undefined, free_text: false, kind: "permission" });
+      this.pending.set(key, { askId: made.id, caller, capability, risk, scope: facts?.scope, scoped, shell, secrets: secretsNamed(capability.split(":").at(-1)!, args), base, ...(facts?.always ? { always: true } : {}) });
       return { state: "waiting", askId: made.id };
     } catch (err) {
       if (err instanceof ToolError) return { state: "denied", error: `The user has to allow "${this.title(capability)}" first, and three questions of yours already wait for them. Wait for those answers.` };
@@ -565,9 +568,18 @@ export class PolicyService {
     if (state.state === "waiting") {
       await this.deps.toolbox.asks.wait(state.askId!, waitMs, caller.signal);
       const answer = this.deps.toolbox.asks.get(state.askId!)?.answer;
-      // The same call made twice at once waits for one question, and a caller that ended has none left:
-      // what counts is the answer to the question this call waited for, never a new question.
-      if (answer !== undefined) state = this.isPending(state.askId!) ? this.settle(caller, capability, args, facts, shell) : { state: answer === DENY ? "denied" : "allowed", asked: answer !== DENY && !this.auto.has(state.askId!) };
+      // The same call made twice at once waits for one question, and a caller that ended has none left.
+      // The first to read the answer takes it; "Allow once" lets that one through and no other. The
+      // others go through only on what now holds (a standing answer the user gave, the tool turned
+      // on), and are otherwise asked about anew.
+      if (answer !== undefined) {
+        if (this.isPending(state.askId!)) state = this.settle(caller, capability, args, facts, shell);
+        else if (answer === DENY) state = { state: "denied" };
+        else {
+          const again = this.decide(capability, caller, args, facts);
+          state = again.value === "on" ? { state: "allowed" } : again.value === "off" ? { state: "denied" } : this.settle(caller, capability, args, facts, again.by === "shell");
+        }
+      }
     }
     if (state.state === "waiting") return { allow: false, reason: `The user is asked before "${this.title(capability)}" is used, and has not answered yet. Nothing was done. Call it again with the same arguments to keep waiting, or carry on with something else first.` };
     if (state.state === "denied") return state.error ? refuse(state.error) : { allow: false, reason: `The user did not allow "${this.title(capability)}" this time. Do the work without it, or tell them why you need it.` };
@@ -633,9 +645,10 @@ export class PolicyService {
 
   /** After a change of the rules: a question about something that is now simply on or off answers itself. */
   private settleOpen(): void {
-    for (const { askId, caller, capability } of this.pending.values()) {
+    for (const { askId, caller, capability, always } of this.pending.values()) {
       const { value } = this.decide(capability, caller);
-      if (value !== "ask") this.closeAsk(askId, value === "on" ? ALLOW_ONCE : DENY);
+      // A question asked every time is answered by the user, never by a tool being turned on.
+      if (value === "off" || (value === "on" && !always)) this.closeAsk(askId, value === "on" ? ALLOW_ONCE : DENY);
     }
   }
 
