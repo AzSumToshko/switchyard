@@ -205,7 +205,7 @@ describe("looking at the repository", () => {
     // The same repository does start them for plain git, so the tools were really put to the test.
     Bun.spawnSync(["git", "diff"], { cwd: r.work, env: process.env, stdout: "ignore", stderr: "ignore" });
     expect(marks.some((mark) => existsSync(mark))).toBe(true);
-  });
+  }, 30_000);
 
   test("a folder outside the caller's project is refused", async () => {
     expect(await r.fail("git_status", { folder: r.bare })).toContain("outside your project");
@@ -250,6 +250,53 @@ describe("changing the repository here", () => {
     // A message carrying a token is refused too.
     expect(await r.fail("git_commit", { message: `Use ${FAKE_TOKEN}` })).toContain("message looks like it holds a secret");
   });
+
+  test("commit: files git counts as binary are looked through too, and unknown binary files are refused", async () => {
+    const utf16 = (text: string) => Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(text, "utf16le")]);
+    // PowerShell's own UTF-16 with a byte-order mark: git shows only "Binary files differ".
+    writeFileSync(join(r.work, "deploy.ps1"), utf16(`Write-Host "deploy"\r\n$token = "${FAKE_TOKEN}"\r\n`));
+    sh(r.work, "add", "deploy.ps1");
+    let said = await r.fail("git_commit", { message: "Deploy script" });
+    expect(said).toContain("deploy.ps1 (line 2)");
+    expect(said).not.toContain(FAKE_TOKEN);
+    // Without a mark, found by the NUL in every other byte.
+    writeFileSync(join(r.work, "deploy.ps1"), Buffer.from(`Write-Host "deploy"\r\n$token = "${FAKE_TOKEN}"\r\n`, "utf16le"));
+    sh(r.work, "add", "deploy.ps1");
+    expect(await r.fail("git_commit", { message: "Deploy script" })).toContain("deploy.ps1 (line 2)");
+    sh(r.work, "rm", "-q", "--cached", "deploy.ps1");
+    // A text file the repository marks -diff: git would print no patch for it.
+    writeFileSync(join(r.work, ".gitattributes"), "*.cfg -diff\n");
+    writeFileSync(join(r.work, "app.cfg"), `name = shop\ntoken = ${FAKE_TOKEN}\n`);
+    sh(r.work, "add", ".gitattributes", "app.cfg");
+    said = await r.fail("git_commit", { message: "Settings" });
+    expect(said).toContain("app.cfg (line 2)");
+    sh(r.work, "rm", "-q", "--cached", "app.cfg");
+    // A binary file of no known kind cannot be read for secrets; a picture can go in.
+    writeFileSync(join(r.work, "blob.dat"), Buffer.from([0, 1, 2, 3, 0, 255, 7, 9, 0, 0, 13]));
+    sh(r.work, "add", "blob.dat");
+    expect(await r.fail("git_commit", { message: "Data" })).toContain("blob.dat is a binary file that cannot be looked through for secrets");
+    sh(r.work, "rm", "-q", "--cached", "blob.dat");
+    writeFileSync(join(r.work, "logo.png"), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13]));
+    sh(r.work, "add", "logo.png");
+    const made = await r.call("git_commit", { message: "Logo" });
+    expect(made.isError).toBeFalsy();
+  }, 30_000);
+
+  test("commit: what a hook stages on the way is looked through, and a commit holding a secret is taken back", async () => {
+    // A pre-commit hook that adds a file with a token after the scan of what was staged.
+    const hook = join(r.work, ".git", "hooks", "pre-commit");
+    writeFileSync(hook, `#!/bin/sh\nprintf 'key = "%s"\\n' "${FAKE_TOKEN}" > generated.ts\ngit add generated.ts\n`);
+    writeFileSync(join(r.work, "ok.ts"), "export const ok = 1;\n");
+    sh(r.work, "add", "ok.ts");
+    const head = sh(r.work, "rev-parse", "HEAD");
+    const said = await r.fail("git_commit", { message: "Fine" });
+    expect(said).toContain("hooks changed what was committed");
+    expect(said).toContain("generated.ts (line 1)");
+    expect(said).toContain("The commit was taken back");
+    expect(said).not.toContain(FAKE_TOKEN);
+    expect(sh(r.work, "rev-parse", "HEAD")).toBe(head);
+    expect(sh(r.work, "diff", "--cached", "--name-only")).toContain("ok.ts");
+  }, 30_000);
 
   test("commit: a template of settings and clean code go in, with the hooks run", async () => {
     writeFileSync(join(r.work, ".env.example"), "DB_HOST=localhost\nDB_PASSWORD=\n");
@@ -328,7 +375,7 @@ describe("pushing and pulling", () => {
     await r.call("git_push", { tags: ["v1.0.0"] });
     expect(sh(r.bare, "tag")).toBe("v1.0.0");
     expect(await r.fail("git_push", { tags: ["nope"] })).toContain("no tag called nope");
-  });
+  }, 30_000);
 
   test("never forces: a push the remote does not have the history for is refused", async () => {
     r.gh(noRules);
@@ -336,7 +383,7 @@ describe("pushing and pulling", () => {
     await r.call("git_push", { set_upstream: true });
     sh(r.work, "commit", "-q", "--amend", "-m", "Rewritten");
     expect(await r.fail("git_push")).toContain("a force push is never made");
-  });
+  }, 30_000);
 
   test("never makes a main on a remote that works with dev, uat and prod", async () => {
     const calls = r.gh(noRules);
@@ -382,7 +429,30 @@ describe("pushing and pulling", () => {
     expect(pushed.isError).toBeFalsy();
     expect(pushed.text).toContain("this account may bypass it");
     expect(pushed.text).toContain("GitHub also checks signed commits for feature/y");
-  });
+  }, 30_000);
+
+  test("a push looks through the commits it sends, and names the file and line of a secret", async () => {
+    r.gh(noRules);
+    sh(r.work, "switch", "-q", "-c", "feature/leak");
+    writeFileSync(join(r.work, "leak.ts"), `const one = 1;\nconst key = "${FAKE_TOKEN}";\n`);
+    sh(r.work, "add", "leak.ts");
+    sh(r.work, "commit", "-q", "-m", "Leak");
+    // Taken out again in a later commit: still in the history the push would send.
+    sh(r.work, "rm", "-q", "leak.ts");
+    sh(r.work, "commit", "-q", "-m", "Remove the leak");
+    const leak = sh(r.work, "rev-parse", "HEAD~1");
+    const said = await r.fail("git_push", { set_upstream: true });
+    expect(said).toContain(`leak.ts (line 2) in ${leak.slice(0, 8)}`);
+    expect(said).toContain("Nothing was pushed");
+    expect(said).not.toContain(FAKE_TOKEN);
+    expect(sh(r.bare, "branch", "--list", "feature/leak")).toBe("");
+    // A binary file of no known kind in an outgoing commit is refused too.
+    sh(r.work, "switch", "-q", "-c", "feature/data", "dev");
+    writeFileSync(join(r.work, "blob.dat"), Buffer.from([0, 1, 2, 0, 255]));
+    sh(r.work, "add", "blob.dat");
+    sh(r.work, "commit", "-q", "-m", "Data");
+    expect(await r.fail("git_push", { set_upstream: true })).toContain("binary files that cannot be looked through for secrets: blob.dat");
+  }, 30_000);
 
   test("the destination is where git really pushes: a pushurl or an ssh alias on GitHub has its rules read", async () => {
     const prOnly: [string, unknown][] = [
@@ -405,7 +475,7 @@ describe("pushing and pulling", () => {
     calls = r.gh(prOnly);
     expect(await r.fail("git_push")).toContain("takes changes through pull requests");
     expect(sh(r.bare, "rev-parse", "dev")).toBe(before);
-  });
+  }, 30_000);
 
   test("where GitHub cannot be confirmed or its rules read, main, dev-style and default branches are refused and others go", async () => {
     sh(r.work, "push", "-q", "origin", "dev:main");
@@ -431,7 +501,7 @@ describe("pushing and pulling", () => {
     } finally {
       standIn(r.bare, "https://github.com/acme/shop.git");
     }
-  });
+  }, 30_000);
 
   test("the question names what a push will do", async () => {
     const facts = await tool("git_push").facts!(box, r.caller, {});
@@ -458,7 +528,7 @@ describe("pushing and pulling", () => {
     const before = sh(r.work, "rev-parse", "HEAD");
     expect(await r.fail("git_pull")).toContain("have both moved on, so a fast-forward is not possible. Nothing was changed.");
     expect(sh(r.work, "rev-parse", "HEAD")).toBe(before);
-  });
+  }, 30_000);
 });
 
 describe("GitHub through gh", () => {
@@ -492,7 +562,7 @@ describe("GitHub through gh", () => {
     expect(one.text).toContain("2 tests failed");
     expect(one.text).not.toContain(FAKE_TOKEN);
     expect(await r.fail("gh_runs", { run: "11; rm" })).toContain("run is a number");
-  });
+  }, 30_000);
 
   test("releases, issues and pull requests", async () => {
     const calls = r.gh([
@@ -543,7 +613,7 @@ describe("GitHub through gh", () => {
     expect(calls().at(-1)).toEqual({ args: ["pr", "create", "-R", "acme/shop", "--base=dev", "--head=feature/z", "--title=Add z", "--body-file", "-"], stdin: "Adds z." });
     const facts = await tool("gh_pr_create").facts!(box, r.caller, { title: "Add z" });
     expect(facts?.about).toBe('Open a pull request in acme/shop from feature/z into dev: "Add z"');
-  });
+  }, 30_000);
 
   test("gh not signed in is said plainly", async () => {
     r.gh([["^issue list", { err: "To get started with GitHub CLI, please run:  gh auth login", code: 4 }]]);

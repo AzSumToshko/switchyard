@@ -26,6 +26,8 @@ export interface Ran {
   /** What it printed was more than the cap; `out` holds the beginning. */
   cut: boolean;
   timedOut: boolean;
+  /** What it printed, as bytes, when they were asked for (`bytes`). */
+  raw?: Uint8Array;
 }
 
 export interface RunOptions {
@@ -37,6 +39,8 @@ export interface RunOptions {
   /** The most of its output that is kept, in bytes. */
   maxBytes?: number;
   signal?: AbortSignal;
+  /** Keep what it printed as bytes too (`raw`): file contents that may not be text. */
+  bytes?: boolean;
 }
 
 const DEFAULT_TIMEOUT_MS = 60_000;
@@ -44,8 +48,8 @@ const DEFAULT_MAX_BYTES = 4_000_000;
 const MAX_ERR_BYTES = 64_000;
 
 /** Reads a stream to its end, keeping no more than `max` bytes of it. Reading on past the cap keeps the program from blocking on a full pipe. */
-async function readCapped(stream: ReadableStream<Uint8Array> | null | undefined, max: number): Promise<{ text: string; cut: boolean }> {
-  if (!stream) return { text: "", cut: false };
+async function readCapped(stream: ReadableStream<Uint8Array> | null | undefined, max: number): Promise<{ text: string; cut: boolean; bytes: Uint8Array }> {
+  if (!stream) return { text: "", cut: false, bytes: new Uint8Array() };
   const parts: Uint8Array[] = [];
   let size = 0;
   let cut = false;
@@ -66,7 +70,7 @@ async function readCapped(stream: ReadableStream<Uint8Array> | null | undefined,
   const all = new Uint8Array(size);
   let at = 0;
   for (const part of parts) { all.set(part, at); at += part.length; }
-  return { text: new TextDecoder().decode(all), cut };
+  return { text: new TextDecoder().decode(all), cut, bytes: all };
 }
 
 /** Starts a program from an argument list and waits for it, within its time limit. Failing to start is an answer with `ok` false. */
@@ -92,7 +96,7 @@ export async function runProgram(argv: string[], options: RunOptions): Promise<R
       readCapped(child.stderr as ReadableStream<Uint8Array>, MAX_ERR_BYTES),
       child.exited,
     ]);
-    return { ok: code === 0 && !timedOut, code, out: out.text, err: err.text.trim(), cut: out.cut, timedOut };
+    return { ok: code === 0 && !timedOut, code, out: out.text, err: err.text.trim(), cut: out.cut, timedOut, ...(options.bytes ? { raw: out.bytes } : {}) };
   } catch (err) {
     return { ok: false, code: null, out: "", err: (err as Error).message, cut: false, timedOut };
   } finally {
@@ -111,6 +115,7 @@ const GIT_FLAGS = ["--no-pager", "-c", "core.fsmonitor=false", "-c", "color.ui=f
 
 export interface GitOptions {
   input?: string;
+  bytes?: boolean;
   timeoutMs?: number;
   maxBytes?: number;
   signal?: AbortSignal;
@@ -130,18 +135,23 @@ export async function git(cwd: string, args: string[], options: GitOptions = {})
   const gitDir = kinds.length ? gitDirOf(cwd) : undefined;
   const before = gitDir ? locksIn(gitDir, kinds) : new Map<string, number>();
   const startedAt = Date.now();
-  const ran = await runProgram(["git", ...GIT_FLAGS, ...args], { cwd, env, input: options.input, timeoutMs: options.timeoutMs, maxBytes: options.maxBytes, signal: options.signal });
+  const ran = await runProgram(["git", ...GIT_FLAGS, ...args], { cwd, env, input: options.input, timeoutMs: options.timeoutMs, maxBytes: options.maxBytes, signal: options.signal, bytes: options.bytes });
   // The stopped git and what it started were ended with their tree before runProgram answered.
   if (ran.timedOut && gitDir) await freeStaleLocks(gitDir, kinds, before, startedAt, () => otherGitRunning(gitDir, new Set()));
   return ran;
 }
 
-/** Commands that never read a file's content through its attributes, so no filter can start for them. */
-const NO_FILTERS = new Set(["config", "rev-parse", "symbolic-ref", "check-ref-format", "remote", "for-each-ref", "rev-list", "ls-remote", "check-attr"]);
+/**
+ * Commands that never pass a file of the working tree through its filters: they read commits and
+ * the object store only (log and show compare commits; cat-file without --filters or --textconv
+ * gives a blob as stored). Status, diff, blame and anything else are guarded.
+ */
+const NO_FILTERS = new Set(["config", "rev-parse", "symbolic-ref", "check-ref-format", "remote", "for-each-ref", "rev-list", "ls-remote", "check-attr", "log", "show", "cat-file"]);
 
 /** Whether a read may pass a file through the repository's filters: anything not known not to. */
 function touchesFiles(args: string[]): boolean {
   const command = args.find((arg) => !arg.startsWith("-"));
+  if (args.some((arg) => arg === "--filters" || arg === "--textconv" || arg.startsWith("--path="))) return true;
   return !command || !NO_FILTERS.has(command);
 }
 

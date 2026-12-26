@@ -12,10 +12,12 @@
 //   that cannot be confirmed as github.com, or GitHub's rules cannot be read, a push onto main or
 //   master, a dev/uat/prod-style branch or the remote's default branch is refused; other branches
 //   go and the answer says the rules were not read.
+// - the commits it sends are looked through for secrets first, as a commit is (scan.ts).
 // A pull only fast-forwards: when both sides moved on, merging or rebasing is the user's decision.
 import { ToolError, type Caller, type ToolResult } from "../outputs";
 import { branchNames, FLOW, flowWithoutMain, MAIN_NAMES } from "./change";
 import { answer, currentBranch, cutLine, gh, git, gitFailure, gitMust, pushDestination, REPO_DATA, repoOf, upstreamOf, type Repo } from "./run";
+import { scanOutgoing, unreadableList, whereFound } from "./scan";
 
 const listed = (names: string[]) => names.join(", ");
 
@@ -166,6 +168,11 @@ export async function gitPush(caller: Caller, args: { folder?: string; remote?: 
     const base = flow.find((one) => /^dev/i.test(one)) ?? flow[0];
     throw new ToolError(`Refused: ${plan.remote} works with ${listed(flow)} and has no ${plan.target}; this push would make a ${plan.target} branch there. Push a branch named after the work (git_branch_create) and open a pull request into ${base} with gh_pr_create.`);
   }
+  // What the push sends is looked through as a commit is: the commits the remote does not have yet.
+  const scan = await scanOutgoing(repo.cwd, plan.remote, [`refs/heads/${plan.branch}`, ...plan.tags.map((tag) => `refs/tags/${tag}`)], caller.signal);
+  if (scan.tooLarge) throw new ToolError(`Refused: the ${scan.commits} commits this push sends are too large to look through for secrets. Ask the user to push them.`);
+  if (scan.hits.length) throw new ToolError(`Refused: the commits this push sends look like they hold a secret (a token, a key or a password) in ${whereFound(scan)}. Nothing was pushed. The secret is in the history now: take it out of those commits (ask the user, who may rewrite them) and replace the value wherever it is used.`);
+  if (scan.unreadable.length) throw new ToolError(`Refused: the commits this push sends hold binary files that cannot be looked through for secrets: ${unreadableList(scan)}. Nothing was pushed. Ask the user to push them.`);
   const notes: string[] = [];
   const where = await pushDestination(repo.cwd, plan.remote, caller.signal);
   const guarded = await guardedBranch(repo.cwd, plan.remote, plan.target);

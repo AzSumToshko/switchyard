@@ -2,7 +2,8 @@
 // making branches, setting work aside. None of them reaches the network.
 //
 // - A commit never takes in what looks like a secret: files named like .env or a key, or added lines
-//   that reportkit's patterns would hide. It refuses with the file names and line numbers, never the text.
+//   that reportkit's patterns would hide, binary and UTF-16 files included (scan.ts). It refuses with
+//   the file names and line numbers, never the text, and looks again at the commit the hooks leave.
 // - Switching never carries uncommitted changes along without saying so, and refuses when they would
 //   land on another commit.
 // - A stash is always pushed with a message of its own and found again by it: the stash list is shared
@@ -12,6 +13,7 @@ import { randomBytes } from "node:crypto";
 import { redact } from "../../reportkit";
 import { slug, ToolError, type Caller, type ToolResult } from "../outputs";
 import { answer, currentBranch, cutLine, git, gitFailure, gitMust, pathsOf, REPO_DATA, repoOf, revArg, secretLookingFile, trackedChanges, untrackedCount, validBranch } from "./run";
+import { scanCommits, scanStaged, unreadableList, whereFound } from "./scan";
 
 const listed = (names: string[], max = 10) => `${names.slice(0, max).join(", ")}${names.length > max ? ` and ${names.length - max} more` : ""}`;
 
@@ -59,52 +61,7 @@ export async function gitUnstage(caller: Caller, args: { folder?: string; paths?
 
 // ---------------- committing ----------------
 
-export interface SecretHit { file: string; lines: number[] }
-
-/**
- * The files and line numbers of a patch (git diff -U0) whose added lines hold something that looks
- * like a secret: what redact() would hide. A private key spans lines, so a file whose added text
- * changes shape when redacted is named from its first changed line on.
- */
-export function secretsInPatch(patch: string): SecretHit[] {
-  const hits: SecretHit[] = [];
-  const files = new Map<string, { lines: number[]; text: string[] }>();
-  let file: string | undefined;
-  let next = 0;
-  for (const line of patch.split("\n")) {
-    if (line.startsWith("+++ ")) {
-      const name = line.slice(4).replace(/^"(.*)"$/, "$1");
-      file = name === "/dev/null" ? undefined : name.replace(/^b\//, "");
-      if (file && !files.has(file)) files.set(file, { lines: [], text: [] });
-      continue;
-    }
-    const hunk = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line);
-    if (hunk) { next = Number(hunk[1]); continue; }
-    if (!file || line.startsWith("--- ") || line.startsWith("diff --git ")) continue;
-    if (line.startsWith("+")) {
-      const entry = files.get(file)!;
-      entry.lines.push(next++);
-      entry.text.push(line.slice(1).replace(/\r$/, ""));
-    }
-  }
-  for (const [name, entry] of files) {
-    if (!entry.text.length) continue;
-    const whole = entry.text.join("\n");
-    const hidden = redact(whole);
-    if (hidden === whole) continue;
-    const after = hidden.split("\n");
-    const found: number[] = [];
-    if (after.length === entry.text.length) entry.text.forEach((text, at) => { if (after[at] !== text) found.push(entry.lines[at]!); });
-    else {
-      const first = entry.text.findIndex((text, at) => after[at] !== text);
-      found.push(entry.lines[Math.max(first, 0)]!);
-    }
-    hits.push({ file: name, lines: found });
-  }
-  return hits;
-}
-
-const MAX_SCANNED = 16_000_000;
+export { secretsInPatch, type SecretHit } from "./scan";
 
 export async function gitCommit(caller: Caller, args: { folder?: string; message: string }): Promise<ToolResult> {
   const repo = await repoOf(caller, args.folder, caller.signal);
@@ -118,17 +75,23 @@ export async function gitCommit(caller: Caller, args: { folder?: string; message
   if (named.length) {
     throw new ToolError(`Refused: ${listed(named)} look${named.length === 1 ? "s" : ""} like ${named.length === 1 ? "a file" : "files"} of secrets (.env, a key or certificate, credentials). Nothing was committed. Take ${named.length === 1 ? "it" : "them"} out with git_unstage and keep ${named.length === 1 ? "it" : "them"} out with .gitignore; a template without values can be named .env.example.`);
   }
-  const patch = await git(repo.cwd, ["diff", "--cached", "--no-ext-diff", "--no-textconv", "--no-color", "--unified=0", "--diff-filter=d", "--no-renames"], { reading: true, maxBytes: MAX_SCANNED, signal: caller.signal });
-  if (!patch.ok) throw gitFailure(patch, "Git could not read what is staged");
-  if (patch.cut) throw new ToolError("Refused: the staged change is larger than 16 MB, too large to look through for secrets. Commit it in smaller parts.");
-  const hits = secretsInPatch(patch.out);
-  if (hits.length) {
-    const where = hits.slice(0, 10).map((hit) => `${hit.file} (line ${hit.lines.slice(0, 5).join(", ")}${hit.lines.length > 5 ? ", …" : ""})`);
-    throw new ToolError(`Refused: what is staged looks like it holds a secret (a token, a key or a password) in ${where.join("; ")}${hits.length > 10 ? ` and ${hits.length - 10} more files` : ""}. Nothing was committed. Keep the value out of the repository (an environment variable, or Switchyard's secret store), stage the files again, and commit.`);
+  const scan = await scanStaged(repo.cwd, caller.signal);
+  if (scan.tooLarge) throw new ToolError("Refused: the staged change is larger than 16 MB, too large to look through for secrets. Commit it in smaller parts.");
+  if (scan.hits.length) {
+    throw new ToolError(`Refused: what is staged looks like it holds a secret (a token, a key or a password) in ${whereFound(scan)}. Nothing was committed. Keep the value out of the repository (an environment variable, or Switchyard's secret store), stage the files again, and commit.`);
   }
+  if (scan.unreadable.length) throw new ToolError(`Refused: ${unreadableList(scan)} ${scan.unreadable.length === 1 ? "is a binary file" : "are binary files"} that cannot be looked through for secrets (not a picture, sound, film or font). Nothing was committed. Leave ${scan.unreadable.length === 1 ? "it" : "them"} out (git_unstage), or ask the user to commit ${scan.unreadable.length === 1 ? "it" : "them"}.`);
   // The repository's hooks run, as they would for the user; the message travels on standard input.
   const ran = await git(repo.cwd, ["commit", "-q", "--cleanup=strip", "-F", "-"], { input: `${message}\n`, timeoutMs: 300_000, signal: caller.signal });
   if (!ran.ok) throw gitFailure(ran, "The commit failed");
+  // A hook may have staged more on the way (a formatter, a generated file): the commit made is looked through as well.
+  const afterHooks = await scanCommits(repo.cwd, ["-1", "HEAD"], caller.signal);
+  if (afterHooks.hits.length || afterHooks.unreadable.length || afterHooks.tooLarge) {
+    const root = !(await git(repo.cwd, ["rev-parse", "--verify", "-q", "HEAD~1"], { reading: true, timeoutMs: 10_000 })).ok;
+    const undone = await git(repo.cwd, root ? ["update-ref", "-d", "HEAD"] : ["reset", "-q", "--soft", "HEAD~1"], { timeoutMs: 60_000 });
+    const what = afterHooks.hits.length ? `looks like it holds a secret in ${whereFound(afterHooks)}` : afterHooks.tooLarge ? "is too large to look through for secrets" : `has binary files that cannot be looked through for secrets: ${unreadableList(afterHooks)}`;
+    throw new ToolError(`Refused: the repository's hooks changed what was committed, and the commit ${what}. ${undone.ok ? "The commit was taken back; its changes are staged, as the hooks left them." : "Taking it back failed: ask the user to look at the last commit before anything is pushed."}`);
+  }
   const made = await gitMust(repo.cwd, ["log", "-1", "--format=%h%x1f%s", "--shortstat"], "Git could not read the commit", { reading: true });
   const [first, ...rest] = made.trim().split("\n");
   const [hash, subject] = first!.split("\x1f");
