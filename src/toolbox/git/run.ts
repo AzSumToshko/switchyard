@@ -3,7 +3,10 @@
 // - Programs are started with an argument list, never a line for a shell, and every one has a time
 //   limit; what it prints is read up to a cap, so a huge diff or log cannot fill the daemon's memory.
 // - Git never asks for a password in a window nobody sees, and the repository's own config may not
-//   name a program for a plain read to start through core.fsmonitor.
+//   name a program for a plain read to start: core.fsmonitor is off, and every filter driver the
+//   repository's config names (clean, smudge, process) is emptied for reads (`readGuard`). Diff
+//   drivers and external diffs are kept out by --no-ext-diff and --no-textconv on every read that
+//   compares, and reads leave submodules' insides alone, where a filter we have not emptied could live.
 // - gh uses the sign-in it already has on this computer. Its token is never read, printed or passed
 //   in an argument; what gh prints is redacted like everything else.
 // - Text that comes from the repository or from GitHub is data: every answer that carries some says so.
@@ -122,6 +125,7 @@ export interface GitOptions {
  */
 export async function git(cwd: string, args: string[], options: GitOptions = {}): Promise<Ran> {
   const env: Record<string, string | undefined> = { ...process.env, GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never", GIT_PAGER: "cat", PAGER: "cat", LANGUAGE: "en", ...(options.reading ? { GIT_OPTIONAL_LOCKS: "0" } : {}) };
+  if (options.reading && touchesFiles(args)) Object.assign(env, await readGuard(cwd, env));
   const kinds = options.reading || options.timeoutMs === undefined ? [] : locksTaken(args);
   const gitDir = kinds.length ? gitDirOf(cwd) : undefined;
   const before = gitDir ? locksIn(gitDir, kinds) : new Map<string, number>();
@@ -130,6 +134,50 @@ export async function git(cwd: string, args: string[], options: GitOptions = {})
   // The stopped git and what it started were ended with their tree before runProgram answered.
   if (ran.timedOut && gitDir) await freeStaleLocks(gitDir, kinds, before, startedAt, () => otherGitRunning(gitDir, new Set()));
   return ran;
+}
+
+/** Commands that never read a file's content through its attributes, so no filter can start for them. */
+const NO_FILTERS = new Set(["config", "rev-parse", "symbolic-ref", "check-ref-format", "remote", "for-each-ref", "rev-list", "ls-remote", "check-attr"]);
+
+/** Whether a read may pass a file through the repository's filters: anything not known not to. */
+function touchesFiles(args: string[]): boolean {
+  const command = args.find((arg) => !arg.startsWith("-"));
+  return !command || !NO_FILTERS.has(command);
+}
+
+/**
+ * Settings that empty every filter driver the repository's own config names, for one read. A clean
+ * filter runs on status, diff and blame of a changed file, so a `[filter "x"] clean = <program>`
+ * in .git/config and `a.txt filter=x` in .gitattributes would otherwise start that program from a
+ * tool that only looks. Drivers from the user's own global and system config (Git LFS) are the
+ * user's programs and stay. The names go through GIT_CONFIG_KEY_n, not `-c`, because a driver's
+ * name may hold "=", which `-c` would split on.
+ */
+export async function readGuard(cwd: string, env: Record<string, string | undefined>): Promise<Record<string, string>> {
+  const listed = await runProgram(["git", "--no-pager", "config", "-z", "--show-scope", "--get-regexp", "^filter\\."], { cwd, env, timeoutMs: 10_000, maxBytes: 1_000_000 });
+  // Code 1 is "no such settings". Anything else means the config could not be read, and then
+  // neither can it be trusted to start nothing: the read is refused.
+  if (!listed.ok && listed.code !== 1) throw new ToolError(`Git could not read the repository's settings: ${redactCut(listed.err || `git ended with code ${listed.code}`, 400)}`);
+  const drivers = new Set<string>();
+  const entries = listed.out.split("\0");
+  for (let at = 0; at + 1 < entries.length; at += 2) {
+    const scope = entries[at]!;
+    const key = entries[at + 1]!.split("\n")[0]!;
+    if (scope === "global" || scope === "system") continue;
+    const name = /^filter\.(.+)\.[^.]+$/s.exec(key)?.[1];
+    if (name !== undefined) drivers.add(name);
+  }
+  const extra: Record<string, string> = {};
+  let count = Number(env.GIT_CONFIG_COUNT) || 0;
+  for (const name of drivers) {
+    for (const [key, value] of [["clean", ""], ["smudge", ""], ["process", ""], ["required", "false"]] as const) {
+      extra[`GIT_CONFIG_KEY_${count}`] = `filter.${name}.${key}`;
+      extra[`GIT_CONFIG_VALUE_${count}`] = value;
+      count++;
+    }
+  }
+  if (count !== (Number(env.GIT_CONFIG_COUNT) || 0)) extra.GIT_CONFIG_COUNT = String(count);
+  return extra;
 }
 
 /** What git said when it failed, redacted and short. */

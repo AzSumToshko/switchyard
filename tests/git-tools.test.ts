@@ -3,7 +3,7 @@
 // github.com/acme/shop), and a fake gh that answers with canned JSON.
 import { TEST_HOME } from "./home";
 import { beforeEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { area } from "../src/toolbox/git/index";
 import { secretsInPatch } from "../src/toolbox/git/change";
@@ -170,6 +170,36 @@ describe("looking at the repository", () => {
     const staged = await r.call("git_diff", { staged: true });
     expect(staged.text).toContain(".env.local looks like a file of secrets: its changes are not shown.");
     expect(staged.text).not.toContain("+A=1");
+  });
+
+  test("a filter the repository's config names never runs from a tool that only looks", async () => {
+    // A clean filter (named with "=", which `-c` would split on) and a process filter, each leaving a marker when it runs.
+    const marks = [join(r.dir, "clean-ran"), join(r.dir, "process-ran")];
+    const slash = (path: string) => path.replace(/\\/g, "/");
+    writeFileSync(join(r.work, "a.txt"), "one\n");
+    writeFileSync(join(r.work, "b.txt"), "two\n");
+    sh(r.work, "add", "a.txt", "b.txt");
+    sh(r.work, "commit", "-q", "-m", "Files with filters");
+    sh(r.work, "config", "filter.a=b.clean", `touch '${slash(marks[0]!)}'; cat`);
+    sh(r.work, "config", "filter.p.process", `touch '${slash(marks[1]!)}'`);
+    sh(r.work, "config", "filter.p.required", "true");
+    writeFileSync(join(r.work, ".git", "info", "attributes"), "a.txt filter=a=b\nb.txt filter=p\n");
+    writeFileSync(join(r.work, ".gitattributes"), "*.txt filter=p\n");
+    // Status hashes a file whose time changed but whose size did not, through its clean filter.
+    for (const name of ["a.txt", "b.txt"]) utimesSync(join(r.work, name), new Date(), new Date(Date.now() + 5000));
+    await r.call("git_status");
+    expect(marks.filter((mark) => existsSync(mark))).toEqual([]);
+    writeFileSync(join(r.work, "a.txt"), "a changed\n");
+    writeFileSync(join(r.work, "b.txt"), "b changed\n");
+    for (const [name, args] of [["git_status", {}], ["git_diff", {}], ["git_diff", { stat_only: true }], ["git_blame", { file: "a.txt" }], ["git_blame", { file: "b.txt" }], ["git_log", { stats: true }], ["git_show", { patch: true }]] as const) {
+      await r.call(name, args);
+      expect([name, marks.filter((mark) => existsSync(mark))]).toEqual([name, []]);
+    }
+    const status = await r.call("git_status");
+    expect(status.text).toMatch(/modified\s+a\.txt/);
+    // The same repository does start them for plain git, so the tools were really put to the test.
+    Bun.spawnSync(["git", "diff"], { cwd: r.work, env: process.env, stdout: "ignore", stderr: "ignore" });
+    expect(marks.some((mark) => existsSync(mark))).toBe(true);
   });
 
   test("a folder outside the caller's project is refused", async () => {

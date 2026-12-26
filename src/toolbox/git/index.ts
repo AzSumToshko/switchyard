@@ -1,7 +1,9 @@
 // The "git" part of the toolbox: git and GitHub as agents use them, in the folder they work in.
 // See docs/tools-git.md.
 //
-// - Looking (status, log, diff, show, branches, blame, and GitHub through gh) is "observe".
+// - Looking (status, log, diff, show, branches, blame, and GitHub through gh) is "observe". It
+//   starts no program the repository's config names: filter drivers are emptied, diff drivers and
+//   external diffs are off, core.fsmonitor is off and submodules' insides are not read (run.ts).
 // - Changing the repository here (stage, commit, switch, branches, stashes) is "act". Those run the
 //   repository's hooks and filters, programs the repository names, so they follow what the user set
 //   for the agent's own shell (shellLike): with the shell off, so are they.
