@@ -45,8 +45,10 @@ jobs:
         with:
           gradle-version: "8.14"
           cache-read-only: ${{ github.event_name != 'push' }}
+      # Checks have no secrets, so the app is built with the runner's debug key; only a release
+      # (release.yml) signs it with the real one.
       - name: Build the Android app
-        run: pwsh tools/build-mobile.ps1
+        run: pwsh tools/build-mobile.ps1 -DebugKey
       - name: Build the daemon executable
         run: bun tools/build-daemon.ts
       # The same Rust as app/rust-toolchain.toml, so a release is not built with whatever is newest that day.
