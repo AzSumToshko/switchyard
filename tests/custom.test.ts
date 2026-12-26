@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as config from "../src/config";
 import type { AgentConfig, Config, CustomModelConfig } from "../src/config";
-import { CustomHealth, KEYS_PATH, askModel, dpapiRunner, claudeEnv, codexEnv, customLaunch, describe as describeModels, findTarget, formEndpoint, keyFor, keysReady, listModels, maskKey, maskUrl, readForm, serverRoot, setKey, testEndpoint } from "../src/custom";
+import { CustomHealth, KEYS_PATH, agentLaunch, askModel, dpapiRunner, claudeEnv, codexEnv, customLaunch, describe as describeModels, findTarget, formEndpoint, keyFor, keysReady, listModels, maskKey, maskUrl, readForm, serverRoot, setKey, testEndpoint } from "../src/custom";
 import { Hub, RoutingError } from "../src/hub";
 import { Jarvis, parseBrainText } from "../src/jarvis";
 import type { Task } from "../src/types";
@@ -411,6 +411,26 @@ describe("the agent that runs a custom model", () => {
       // The commands Codex runs do not get the key.
       shell_environment_policy: { exclude: ["SWITCHYARD_MODEL_KEY"] },
     });
+  });
+
+  test("every start of Claude Code is told not to update itself while Switchyard keeps it current; Codex is not", () => {
+    const env = (cfg: Config, id: string) => {
+      const launch = agentLaunch(cfg, id, config.withCustomModels(cfg).agents[id]!);
+      if ("error" in launch) throw new Error(launch.error);
+      return launch.env ?? {};
+    };
+    // The Claude agent, a custom model run through Claude Code, and another entry started with Claude's adapter.
+    expect(env(base, "claude").DISABLE_AUTOUPDATER).toBe("1");
+    expect(env(base, "box").DISABLE_AUTOUPDATER).toBe("1");
+    const second = { ...base, agents: { ...base.agents, work: { ...base.agents.claude!, command: ["node", "C:\\tools\\claude-agent-acp\\dist\\index.js"] } } };
+    expect(env(second, "work").DISABLE_AUTOUPDATER).toBe("1");
+    expect(env(base, "codex").DISABLE_AUTOUPDATER).toBeUndefined();
+    expect(env(base, "lab").DISABLE_AUTOUPDATER).toBeUndefined();
+    // With automatic updates off, or Claude Code left out of them, it updates itself as it always did.
+    expect(env({ ...base, updates: { auto: false, check_hours: 6, tools: {} } }, "claude").DISABLE_AUTOUPDATER).toBeUndefined();
+    expect(env({ ...base, updates: { auto: true, check_hours: 6, tools: { "claude-code": false } } }, "claude").DISABLE_AUTOUPDATER).toBeUndefined();
+    // On a custom model it never updates itself, whatever the settings: nothing of it goes to Anthropic (claudeEnv).
+    expect(env({ ...base, updates: { auto: false, check_hours: 6, tools: {} } }, "box").DISABLE_AUTOUPDATER).toBe("1");
   });
 
   test("the helpers say the same for a key and a context window", () => {

@@ -14,7 +14,7 @@
 // never logged. An address with a password in it is shown masked too.
 import { existsSync, mkdirSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { HOME, harnessOf, resolveLaunch, type AgentConfig, type Config, type CustomModelConfig, type Launch } from "./config";
+import { HOME, harnessOf, managesClaudeUpdates, resolveLaunch, type AgentConfig, type Config, type CustomModelConfig, type Launch } from "./config";
 import { redact } from "./reportkit";
 import { readJson, writeJson } from "./store";
 
@@ -745,7 +745,21 @@ export function codexEnv(root: string, model: string, key: string | undefined, c
  * `chosenModel` is the model a task asked for, for a custom model with more than one.
  */
 export function agentLaunch(config: Config, id: string, agent: AgentConfig, chosenModel?: string): Launch | { error: string } {
-  return agent.custom ? customLaunch(config, agent.custom, chosenModel) : resolveLaunch(id, agent);
+  const launch = agent.custom ? customLaunch(config, agent.custom, chosenModel) : resolveLaunch(id, agent);
+  if ("error" in launch || !runsClaudeCode(config, id, agent, launch) || !managesClaudeUpdates(config.updates)) return launch;
+  // Where Switchyard keeps Claude Code current, the Claude Code it starts does not update itself:
+  // its updater would install a release out for an hour, past the wait (src/toolchain.ts). This
+  // holds for every start, a task's, a helper job's or a custom model's, so it is said here once.
+  return { ...launch, env: { ...launch.env, DISABLE_AUTOUPDATER: "1" } };
+}
+
+/** Whether a launch runs Claude Code: the Claude agent, a custom model run through it, or another entry started with Claude's adapter. */
+function runsClaudeCode(config: Config, id: string, agent: AgentConfig, launch: Launch): boolean {
+  if (agent.custom) {
+    const model = config.custom_models?.[agent.custom];
+    return Boolean(model) && harnessOf(model!) === "claude";
+  }
+  return id === "claude" || /claude-(?:agent|code)-acp/i.test([launch.cmd, ...launch.args].join(" "));
 }
 
 // ---------------- picking a custom model by name ----------------

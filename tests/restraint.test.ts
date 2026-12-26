@@ -364,6 +364,11 @@ describe("the Claude Code a worker runs", () => {
     expect(claude.output).toContain("DISABLE_AUTOUPDATER=1");
     expect(other.output).not.toContain("DISABLE_AUTOUPDATER=1");
   });
+
+  test("nor does the one a helper job runs (a commit message, a plan's draft)", async () => {
+    expect(await hub.oneShot("claude", folder(), "FAKE env DISABLE_AUTOUPDATER")).toContain("DISABLE_AUTOUPDATER=1");
+    expect(await hub.oneShot("alpha", folder(), "FAKE env DISABLE_AUTOUPDATER")).not.toContain("DISABLE_AUTOUPDATER=1");
+  });
 });
 
 describe("task records read at a start (0.22 audit)", () => {
