@@ -1,0 +1,10 @@
+name: An idea
+description: Something Switchyard could do, or do better.
+labels: [idea]
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: What you would like, and why
+    validations:
+      required: true
