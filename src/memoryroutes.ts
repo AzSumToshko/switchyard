@@ -67,6 +67,8 @@ export function memoryRoutes(path: string, post: boolean, query: URLSearchParams
     return whole((id ? store.update(id, input, "you", undefined, base) : store.create(input, "you")).id);
   }
   if (path === "/memory/delete" && post) return { removed: store.remove(String(body.id ?? ""), "you").id };
+  // The user vouches again for the notes the memory can no longer vouch for (all, or those named).
+  if (path === "/memory/trust" && post) return { trusted: store.trust(list(body.ids)) };
   if (path === "/memory/restore" && post) return whole(store.restore(String(body.id ?? "")).id);
   if (path === "/memory/revert" && post) return whole(store.revert(String(body.id ?? ""), String(body.version ?? ""), "you").id);
   return undefined;

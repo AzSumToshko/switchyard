@@ -259,6 +259,23 @@ export async function removeNote(id: string): Promise<void> {
   loadMemory();
 }
 
+/**
+ * Vouches again for every note the memory can no longer vouch for (changed outside, or its
+ * signatures lost): each keeps who wrote it, and "you" only where it was yours.
+ */
+export function trustNotes(count: number): void {
+  confirmAction(
+    count === 1 ? "Trust this note again?" : `Trust these ${count} notes again?`,
+    "Do this only if nothing else changed them: they are taken as they are now. Each keeps the writer it names, and you only where Switchyard knows the note was yours.",
+    "Trust them",
+    async () => {
+      const done = await attempt(() => bridge.post<{ trusted: number }>("/memory/trust", {}));
+      if (done) toast(done.trusted === 1 ? "1 note is trusted again" : `${done.trusted} notes are trusted again`);
+      loadMemory();
+    },
+  );
+}
+
 export async function restoreNote(id: string): Promise<boolean> {
   const note = await attempt(() => bridge.post<MemoryNote>("/memory/restore", { id }), "Note restored");
   if (note) shown(note);

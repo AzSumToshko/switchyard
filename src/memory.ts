@@ -10,7 +10,7 @@
 import { createHmac, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, watch, writeFileSync, type Dirent, type FSWatcher, type Stats } from "node:fs";
 import { readFile, readdir, stat } from "node:fs/promises";
-import { basename, isAbsolute, join, relative, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { canonical } from "./gitops";
 import { HOME } from "./config";
 import { redact } from "./reportkit";
@@ -409,8 +409,23 @@ export class MemoryStore {
   private scanning = false;
   private warming?: Promise<void>;
 
-  constructor(readonly dir = VAULT, private options: { keyFile?: string; watch?: boolean } = {}) {
+  /**
+   * The notes that were the user's (written, pinned or marked by them in the app), as
+   * "<folder>/<name>": kept in Switchyard's own folder, apart from the notes and their ledger, so a
+   * ledger that is lost or damaged does not let agents change what was the user's (see usersBefore),
+   * and trusting the notes again (trust) gives back "you" only where it was true.
+   */
+  private usersNotes: Set<string>;
+  private usersFile: string;
+  private usersDirty = false;
+  private usersTimer?: ReturnType<typeof setTimeout>;
+
+  constructor(readonly dir = VAULT, private options: { keyFile?: string; watch?: boolean; usersFile?: string } = {}) {
     this.usage = readJson<Record<string, Usage>>(join(dir, ".usage.json"), {});
+    this.usersFile = options.usersFile ?? join(options.keyFile ? dirname(options.keyFile) : HOME, "memory-owners.json");
+    const record = readJson<{ vaults?: Record<string, unknown> }>(this.usersFile, {});
+    const mine = record.vaults?.[this.vaultKey()];
+    this.usersNotes = new Set(Array.isArray(mine) ? mine.filter((one): one is string => typeof one === "string") : []);
     // A ledger or key that is lost or cannot be read vouches for nothing: every note is then from
     // somebody unknown until the user saves it in the app. Taking what is found as it stands would
     // believe whatever an agent wrote into a header meanwhile.
@@ -635,6 +650,11 @@ export class MemoryStore {
     // A note without a project in its header belongs with the others in its folder, never everywhere.
     if (!ownProject && folder !== GLOBAL) note.project = this.ownerOf(folder);
     note.signed = this.vouched(folder, name, note);
+    // Notes the user had before the record was kept are put into it as they are read.
+    if (note.signed) {
+      this.noteUsers(known?.folder ?? folder, known?.name ?? name, note);
+      this.saveUsersSoon();
+    }
     this.put({ note, extra, path, folder: known?.folder ?? folder, name: known?.name ?? name, mtime: now.mtimeMs, size: now.size, ownProject, entry: { terms: new Map(), length: 0, norm: 1 } }, known);
     return true;
   }
@@ -642,6 +662,86 @@ export class MemoryStore {
   /** The project a folder is for: as Switchyard recorded it, else as its notes say. A folder nobody claims is a project of its own. */
   private ownerOf(folder: string): string {
     return this.ledger.folders[folder.toLowerCase()] ?? this.owners.get(folder.toLowerCase()) ?? join(this.dir, folder);
+  }
+
+  /** The vault as the record of the user's notes names it. */
+  private vaultKey(): string {
+    return resolve(this.dir).toLowerCase();
+  }
+
+  /** Keeps in the record whether a signed note is the user's: written, pinned or marked by them. */
+  private noteUsers(folder: string, name: string, note: Note): void {
+    if (!note.signed) return;
+    const key = keyOf(folder, name);
+    const theirs = note.by === "you" || note.markedBy === "you";
+    if (theirs === this.usersNotes.has(key)) return;
+    if (theirs) this.usersNotes.add(key);
+    else this.usersNotes.delete(key);
+    this.usersDirty = true;
+  }
+
+  private saveUsers(): void {
+    clearTimeout(this.usersTimer);
+    this.usersTimer = undefined;
+    if (this.batching || !this.usersDirty) return;
+    this.usersDirty = false;
+    try {
+      const record = readJson<{ vaults?: Record<string, unknown> }>(this.usersFile, {});
+      const vaults = record.vaults && typeof record.vaults === "object" ? record.vaults : {};
+      mkdirSync(dirname(this.usersFile), { recursive: true });
+      writeJson(this.usersFile, { vaults: { ...vaults, [this.vaultKey()]: [...this.usersNotes].sort() } });
+    } catch (err) {
+      this.usersDirty = true;
+      console.error(`the record of the user's notes could not be saved: ${(err as Error).message}`);
+    }
+  }
+
+  private saveUsersSoon(): void {
+    if (!this.usersDirty || this.usersTimer) return;
+    this.usersTimer = setTimeout(() => this.saveUsers(), 1000);
+    this.usersTimer.unref?.();
+  }
+
+  /**
+   * Whether a note that is no longer vouched for was the user's before: its signature was lost (the
+   * ledger or the key went), but Switchyard's own record says the user wrote, pinned or marked it.
+   * Agents leave such a note alone until the user trusts it again.
+   */
+  usersBefore(id: string): boolean {
+    const stored = this.notes.get(id);
+    return Boolean(stored && !stored.note.signed && this.usersNotes.has(keyOf(stored.folder, stored.name)));
+  }
+
+  /**
+   * Who wrote and marked a note that is vouched for again: as its header says, but "you" only where
+   * the record says so. A pin stays only where the user is believed to have given it.
+   */
+  private believed(folder: string, name: string, note: Note): { by: string; markedBy: string; pinned: boolean } {
+    const users = this.usersNotes.has(keyOf(folder, name));
+    const by = note.by === "you" && !users ? "" : note.by;
+    const markedBy = note.markedBy === "you" && !users ? "" : note.markedBy ?? "";
+    return { by, markedBy, pinned: note.pinned && (markedBy ? markedBy === "you" : by === "you") };
+  }
+
+  /**
+   * The user vouches for notes as they stand: those not vouched for now (changed outside, or the
+   * memory's signatures were lost), all of them or the ones named. Each keeps the writer and the
+   * marker its header names, except that "you" is believed only where Switchyard's record says the
+   * note was the user's; elsewhere it is nobody. The text is not changed and no version is kept.
+   */
+  trust(ids?: string[]): number {
+    this.refresh(true);
+    const wanted = ids ? new Set(ids) : undefined;
+    let count = 0;
+    this.batch(() => {
+      for (const stored of [...this.notes.values()]) {
+        if (stored.note.signed || (wanted && !wanted.has(stored.note.id))) continue;
+        const next: Note = { ...stored.note, ...this.believed(stored.folder, stored.name, stored.note), signed: true };
+        this.write(next, stored.extra, stored);
+        count++;
+      }
+    });
+    return count;
   }
 
   /** Whether the ledger's signature for a note holds. */
@@ -849,9 +949,13 @@ export class MemoryStore {
     // Pinning a note, or marking it outdated, does not make its text the marker's: whoever wrote it
     // stays its writer, and the mark is kept apart. A header changed outside names nobody that can
     // be believed, its writer or its marker. Saving a note unchanged is the user taking it as theirs.
-    const writer = content || (!marked && by === "you") ? by : was.signed ? was.by : "";
-    const marker = marked ? by : was.signed ? was.markedBy ?? "" : "";
-    const next: Note = { ...was, ...fields, updated: Date.now(), by: writer, markedBy: marker, source: writer === by ? source ?? was.source : was.source, signed: true };
+    // A note no longer vouched for that the user saves as it stands is vouched for again, as trust
+    // does: its writer stays whoever the header names ("you" only where it was the user's).
+    const vouching = !was.signed && !marked && by === "you";
+    const believed = vouching ? this.believed(stored.folder, stored.name, was) : undefined;
+    const writer = content || (!marked && by === "you" && was.signed) ? by : believed ? believed.by : was.signed ? was.by : "";
+    const marker = marked ? by : believed ? believed.markedBy : was.signed ? was.markedBy ?? "" : "";
+    const next: Note = { ...was, ...(believed ? { pinned: believed.pinned } : {}), ...fields, updated: Date.now(), by: writer, markedBy: marker, source: writer === by ? source ?? was.source : was.source, signed: true };
     const plain = (note: Note) => JSON.stringify({ ...note, updated: 0, by: "", markedBy: "", source: "", signed: true });
     // Nothing new: unless it was changed outside, and the user now says it is theirs as it stands.
     if (plain(next) === plain(stored.note) && (stored.note.signed || by !== "you")) return stored.note;
@@ -875,9 +979,11 @@ export class MemoryStore {
     if (signature) this.ledger.signed[keyOf(folder, name)] = signature;
     else delete this.ledger.signed[keyOf(folder, name)];
     if (note.project && folder !== GLOBAL) this.ledger.folders[folder.toLowerCase()] ??= note.project;
+    this.noteUsers(folder, name, note);
     if (known && known.path !== path) {
       rmSync(known.path, { force: true });
       delete this.ledger.signed[keyOf(known.folder, known.name)];
+      if (this.usersNotes.delete(keyOf(known.folder, known.name))) this.usersDirty = true;
       // Its earlier versions go with it to its new folder.
       const before = this.historyDir(known.folder, name);
       const after = this.historyDir(folder, name);
@@ -894,6 +1000,7 @@ export class MemoryStore {
     this.put({ note, extra, path, folder, name, mtime: now.mtimeMs, size: now.size, ownProject: note.project !== "", entry: { terms: new Map(), length: 0, norm: 1 } }, this.byPath.get(keyOf(folder, name)));
     this.ledgerDirty = true;
     this.saveLedger();
+    this.saveUsers();
     this.touched();
   }
 
@@ -903,7 +1010,10 @@ export class MemoryStore {
     try {
       return work();
     } finally {
-      if (--this.batching === 0) this.saveLedger();
+      if (--this.batching === 0) {
+        this.saveLedger();
+        this.saveUsers();
+      }
     }
   }
 
@@ -1016,7 +1126,8 @@ export class MemoryStore {
     // In the trash by folder too: a note of the same name in another project never takes its place there.
     const trash = join(this.dir, ".trash", stored.folder);
     mkdirSync(trash, { recursive: true });
-    writeText(join(trash, `${stored.name}.md`), writeNote({ ...stored.note, by, updated: Date.now() }, stored.extra));
+    // Its writer stays its writer; who threw it away is said beside it.
+    writeText(join(trash, `${stored.name}.md`), writeNote({ ...stored.note, updated: Date.now() }, [...stored.extra.filter((line) => !/^removed-by:/.test(line)), `removed-by: ${JSON.stringify(by)}`]));
     rmSync(stored.path, { force: true });
     delete this.ledger.signed[keyOf(stored.folder, stored.name)];
     this.ledgerDirty = true;
@@ -1044,15 +1155,22 @@ export class MemoryStore {
     }
     return files.flatMap(({ id, name, path }) => {
       try {
-        const { note } = readNote(name, readFileSync(path, "utf8"), statSync(path).mtimeMs);
-        return [{ id, title: note.title, type: note.type, project: note.project, summary: note.summary, by: note.by, at: note.updated }];
+        const text = readFileSync(path, "utf8");
+        const { note } = readNote(name, text, statSync(path).mtimeMs);
+        // Who threw it away; a note thrown away before that was kept apart names them as its writer.
+        const removedBy = parseHeader(text).header.get("removed-by")?.value;
+        return [{ id, title: note.title, type: note.type, project: note.project, summary: note.summary, by: typeof removedBy === "string" && removedBy ? removedBy : note.by, at: note.updated }];
       } catch {
         return [];
       }
     }).sort((a, b) => b.at - a.at);
   }
 
-  /** Brings a note back from the trash; the user does, so it is theirs as it stands. */
+  /**
+   * Brings a note back from the trash. The trash is a folder anything may write to, so the note
+   * keeps the writer its file names ("you" only where Switchyard's record says it was the user's),
+   * and comes back neither pinned nor marked: a pin is the user's to give again.
+   */
   restore(id: string): Note {
     this.refresh();
     // The id comes from outside; only one that is in the trash's own list is opened.
@@ -1063,9 +1181,10 @@ export class MemoryStore {
     const { note, extra } = readNote(name, readFileSync(from, "utf8"), Date.now());
     const folder = this.folderFor(note.project);
     if (this.byPath.has(keyOf(folder, name)) || existsSync(join(this.dir, folder, `${name}.md`))) throw new MemoryError("There is a note with that name again.");
-    note.by = "you";
+    note.by = this.believed(folder, name, note).by;
     note.markedBy = "";
-    this.write(note, extra, undefined, name);
+    note.pinned = false;
+    this.write(note, extra.filter((line) => !/^removed-by:/.test(line)), undefined, name);
     rmSync(from, { force: true });
     return note;
   }
@@ -1100,6 +1219,7 @@ export class MemoryStore {
     this.watcher = undefined;
     clearTimeout(this.suspectTimer);
     this.saveUsage();
+    this.saveUsers();
   }
 
   // ---- finding ----

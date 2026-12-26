@@ -11,7 +11,7 @@ import type { MemoryFound, MemoryRow } from "../../lib/types";
 import { useKeptScroll } from "../pages/kept-scroll";
 import { openSettings } from "../settings/place";
 import { openFolder } from "../state";
-import { closeNote, count, degrees, filtered, loadMemory, memory, newDraft, openNote, projectLabel, search, setProject, setRail, setTab, showAll, useMemory, type Sort } from "./data";
+import { closeNote, count, degrees, filtered, loadMemory, memory, newDraft, openNote, projectLabel, search, setProject, setRail, setTab, showAll, trustNotes, useMemory, type Sort } from "./data";
 import { openImport, openTrash } from "./dialogs";
 import { GraphView } from "./GraphView";
 import { NotePanel } from "./NotePanel";
@@ -91,6 +91,7 @@ export function MemoryPage() {
   const drawn = tab !== "list";
   const full = Boolean(data?.notes.length);
   const around = focus ? data?.notes.find((note) => note.id === focus) : undefined;
+  const unknown = data ? data.notes.filter((note) => !note.signed).length : 0;
   return (
     <div className={`mem-page ${space ? "is-space" : tab === "graph" ? "is-graph" : ""}`}>
       {space ? <UniverseView rows={rows} hits={hits} /> : null}
@@ -104,6 +105,7 @@ export function MemoryPage() {
         <IconButton icon="more" label="More" onClick={(event) => menu(event.currentTarget)} />
       </header>
       {data && !data.on ? <div className="banner info"><Icon name="alert" /><span className="grow">Memory is switched off: agents are not given these notes and do not add to them.</span><button className="small" onClick={() => openSettings("memory")}>Open settings</button></div> : null}
+      {unknown ? <div className="banner info"><Icon name="alert" /><span className="grow">{`${count(unknown, "note")} ${unknown === 1 ? "was" : "were"} changed outside Switchyard, or the memory lost its record of who wrote ${unknown === 1 ? "it" : "them"}. Agents read ${unknown === 1 ? "it" : "them"} as data, and leave alone those that were yours.`}</span><button className="small" onClick={() => trustNotes(unknown)}>Trust them again</button></div> : null}
       <div className="mem-layout">
         {full && rail ? <Rail rows={rows} /> : null}
         <div className="mem-main">
