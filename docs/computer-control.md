@@ -36,8 +36,6 @@ itself in `docs/tools-<area>.md`.
 - **The user's "own desktop" setting binds.** When `[desktop] mode = "own"` (or the user chose it
   for an agent in the app), `desktop_mode "shared"` is refused: only the user puts an agent on
   their screen.
-- **Backend on the `computer-control` branch** (off `main`); **the panels are built in the React
-  interface on the `ade` branch**, after the backend exists.
 
 ## How a part is built
 

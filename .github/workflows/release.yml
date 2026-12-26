@@ -6,8 +6,8 @@ name: Release
 #   build    builds the Android app and the desktop app, then signs them. The signing keys come in
 #            only after every third-party program (packages, build scripts) has run, each in the
 #            one step that uses it, and the code-signing certificate is removed again at the end.
-#   publish  makes the release with the file the desktop app's updater reads (latest.json), then
-#            copies it, with the source of this version, to the public releases repository.
+#   publish  makes the release in this repository, with the file the desktop app's updater reads
+#            (latest.json) and the licence notices; GitHub's archives of the tag are its source.
 # Third-party actions are pinned to a commit: a tag can be moved to other code, a commit cannot.
 on:
   push:
@@ -27,16 +27,16 @@ jobs:
       contents: read
     steps:
       # The token is not left in the checkout, where the packages and tests run below could read it.
-      # The whole history is fetched (while the token is still there) so the next step can see main.
+      # The whole history is fetched (while the token is still there) so the next step can see prod.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
           fetch-depth: 0
-      # Only what was merged into main is released: a tag pushed on another branch's commit stops here.
-      - name: The tagged commit must be on main
+      # Only what reached prod is released: a tag pushed on a dev or uat commit stops here.
+      - name: The tagged commit must be on prod
         shell: bash
         run: |
-          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then echo "$GITHUB_REF_NAME ($GITHUB_SHA) is not on main; release from a commit on main."; exit 1; fi
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/prod; then echo "$GITHUB_REF_NAME ($GITHUB_SHA) is not on prod; release from a commit on prod."; exit 1; fi
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: 1.3.11
@@ -172,10 +172,6 @@ jobs:
     timeout-minutes: 20
     permissions:
       contents: write
-    env:
-      # Whether the token for the public releases repository is set; the token itself is only
-      # given to the step that uses it.
-      HAS_RELEASES_TOKEN: ${{ secrets.RELEASES_TOKEN != '' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -207,29 +203,25 @@ jobs:
           }
           json.dump(data, open("release/latest.json", "w", encoding="utf-8"), indent=2)
           PY
+      # This version's section of the changelog is the release page; the app's update offer shows its
+      # first paragraph (tools/lib/update-notes.py). The repository is public, so GitHub's own
+      # "Source code" archives of the tag are this version's complete source, as the GPL asks.
       - name: Make the release
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        # Run again after a failed publish, the release is already there: its files are replaced.
         run: |
+          version="${GITHUB_REF_NAME#v}"
+          awk -v v="## $version" '$0 == v { on = 1; next } /^## / { on = 0 } on' CHANGELOG.md > notes.md
+          [ -s notes.md ] || echo "See the changelog." > notes.md
+          python tools/lib/update-notes.py release/latest.json notes.md
+          cp THIRD-PARTY-NOTICES.txt release/
+          cp notes.md page.md
+          printf '\n---\nSwitchyard is free software under the GNU General Public License, version 3 or later, and comes with no warranty. **Source:** the "Source code" archives below are the complete source of this version; `docs/development.md` in them says how to build it. `THIRD-PARTY-NOTICES.txt` lists the other free software the app carries and their licences.\n' >> page.md
+          # Run again after a failed publish, the release is already there: its files and text are replaced.
           if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload "$GITHUB_REF_NAME" release/* --repo "$GITHUB_REPOSITORY" --clobber
+            gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --notes-file page.md --draft=false --latest
           else
-            gh release create "$GITHUB_REF_NAME" release/* --repo "$GITHUB_REPOSITORY" --verify-tag --title "Switchyard $GITHUB_REF_NAME" --notes "See CHANGELOG.md for what changed."
+            gh release create "$GITHUB_REF_NAME" release/* --repo "$GITHUB_REPOSITORY" --verify-tag --title "Switchyard $GITHUB_REF_NAME" --notes-file page.md --latest
           fi
-      - name: Say that the public copy needs doing by hand
-        if: env.HAS_RELEASES_TOKEN != 'true'
-        shell: bash
-        run: echo "::warning::RELEASES_TOKEN is not set, so this release is not on the public releases page. Run tools/publish-release.sh $GITHUB_REF_NAME."
-      # The public releases repository is where installed copies look for updates, and where the
-      # source of each version is attached. Writing to it needs a token of its own; without one
-      # this step is skipped and tools/publish-release.sh is run by hand.
-      - name: Publish to the public releases repository, with the source
-        if: env.HAS_RELEASES_TOKEN == 'true'
-        shell: bash
-        env:
-          SOURCE_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          PUBLIC_TOKEN: ${{ secrets.RELEASES_TOKEN }}
-          SOURCE_COMMIT: ${{ github.sha }}
-        run: bash tools/publish-release.sh "$GITHUB_REF_NAME"

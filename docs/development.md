@@ -169,19 +169,19 @@ what it needs:
   compiled (`cargo tauri build --no-bundle`, which runs the crates' build scripts) before the
   certificate and the update key are given to the one step that makes and signs the installer
   (`cargo tauri bundle`); the certificate is removed from the runner's store afterwards.
-- **publish** makes the release with `latest.json`, the file the desktop app's updater reads,
-  then runs `tools/publish-release.sh <tag>` when the secret `RELEASES_TOKEN` is set.
+- **publish** makes the release in this repository: the installer and its signature, the Android
+  app, `latest.json` (the file the desktop app's updater reads), `THIRD-PARTY-NOTICES.txt`, and
+  this version's changelog section as its text.
 
-`tools/publish-release.sh <tag>` copies the release to the public releases repository,
-`switchyard-releases`, where installed copies look for updates, and attaches the source of that
-version (`switchyard-X.Y.Z-source.tar.gz`, `git archive` of the tag) and
-`THIRD-PARTY-NOTICES.txt` beside the installer, as the GPL asks. Without `RELEASES_TOKEN`, run
-it by hand in a checkout that has the tag, once the workflow has finished, and check that the
-public `latest.json` names the new version.
+This repository is the only place for everything: the code, the releases and their downloads.
+Installed copies look for updates at `github.com/AzSumToshko/switchyard/releases/latest`; copies
+from before 0.23 still ask the old `switchyard-releases` address, which GitHub sends here.
+Switchyard is under the GPL, and GitHub's "Source code" archives of each tag are that version's
+complete source ([SOURCE.md](../SOURCE.md)).
 
-Switchyard is under the GPL, and [SOURCE.md](../SOURCE.md) says where the source of each version
-is and offers it on request too. `tools/send-source.sh <tag>` attaches the source archive to a
-release published without it.
+Branches: `dev` (default, where work lands), `uat` (being tried) and `prod` (released). A
+release is a tag `vX.Y.Z` on a commit of `prod`: move `prod` forward to the tested `uat` commit,
+then push the tag. Only the owner can push or change any branch or tag.
 
 Three keys are involved. Whoever holds them can publish updates that installed copies
 accept, so they are kept out of the repository, in its secrets and on the machine that

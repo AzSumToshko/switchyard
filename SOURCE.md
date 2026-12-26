@@ -9,28 +9,16 @@ the same licence; [ui/zed/NOTICE.md](ui/zed/NOTICE.md) lists them.
 
 ## Where the source is
 
-Every version from 0.17.0 on is published at
-<https://github.com/AzSumToshko/switchyard-releases/releases> with its complete source attached,
-next to the installer and the Android app: `switchyard-X.Y.Z-source.tar.gz`, everything needed
-to build that version, install it and change it, the build scripts included
-(`docs/development.md` inside it says how). The archives GitHub labels "Source code" on that
-page are of the releases repository, not of Switchyard. The libraries Switchyard is built with
-are named with their exact versions in `bun.lock` and `app/Cargo.lock` inside the archive, and
-`THIRD-PARTY-NOTICES.txt` (installed with the app and attached to each release) lists the ones
-it carries, with their licences.
+This repository is the source. Every released version has a tag (`vX.Y.Z`), and its release at
+<https://github.com/AzSumToshko/switchyard/releases> has, next to the installer and the Android
+app, GitHub's "Source code" archives of that tag: everything needed to build that version,
+install it and change it, the build scripts included ([docs/development.md](docs/development.md)
+says how). The libraries it is built with are named with their exact versions in `bun.lock` and
+`app/Cargo.lock`, and `THIRD-PARTY-NOTICES.txt` (installed with the app and attached to each
+release) lists the ones it carries, with their licences.
 
-## The offer
-
-Whoever has a copy of Switchyard (an installer, the installed app or the Android app) may also
-ask for the complete source of exactly that version, for example of a version whose archive is
-missing from that page. It costs nothing. To ask, open an issue at
-<https://github.com/AzSumToshko/switchyard-releases/issues> and say which version you have
-(Settings, Updates shows it). The source archive of that version is then attached to its
-release on that page, where anyone can download it. On request this includes the source of the
-Bun runtime version inside the app, and of its parts under the LGPL.
-
-The offer holds for every version from 0.17.0 on, for as long as that version can be
-downloaded and for three years after.
+The app also carries the Bun runtime, whose JavaScriptCore engine is under the LGPL; where its
+source is kept is named in `THIRD-PARTY-NOTICES.txt`.
 
 ## Earlier versions
 

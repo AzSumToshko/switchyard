@@ -24,6 +24,7 @@ test("the phone's page has an open-source licences page pointing to the releases
   expect(settings).toContain('"Open-source licences"');
   expect(settings).toContain("GNU General Public License, version 3");
   expect(settings).toContain("THIRD-PARTY-NOTICES.txt");
-  expect(settings).toContain('RELEASES_URL = "https://github.com/AzSumToshko/switchyard-releases/releases"');
-  expect(readFileSync(join(import.meta.dir, "..", "SOURCE.md"), "utf8")).toContain("https://github.com/AzSumToshko/switchyard-releases/releases");
+  // The old releases address is sent to this repository by GitHub, so either is right.
+  expect(settings).toMatch(/RELEASES_URL = "https:\/\/github\.com\/AzSumToshko\/switchyard(-releases)?\/releases"/);
+  expect(readFileSync(join(import.meta.dir, "..", "SOURCE.md"), "utf8")).toContain("https://github.com/AzSumToshko/switchyard/releases");
 });

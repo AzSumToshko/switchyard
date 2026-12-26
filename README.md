@@ -2,7 +2,7 @@
 <h1 align="center">Switchyard</h1>
 <p align="center">A local hub that lets your coding agents hand work to each other,<br>and shows you what every one of them is doing.</p>
 <p align="center">
-  <a href="https://github.com/AzSumToshko/switchyard-releases/releases/latest"><img src="https://img.shields.io/github/v/release/AzSumToshko/switchyard-releases?label=release" alt="Latest release"></a>
+  <a href="https://github.com/AzSumToshko/switchyard/releases/latest"><img src="https://img.shields.io/github/v/release/AzSumToshko/switchyard?label=release" alt="Latest release"></a>
   <img src="https://img.shields.io/badge/Windows-10%20%7C%2011-blue" alt="Windows 10 and 11">
   <img src="https://img.shields.io/badge/Android-11%2B-green" alt="Android 11 and later">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--or--later-lightgrey" alt="GPL-3.0-or-later"></a>
@@ -64,7 +64,7 @@ The full list, with where each lives in the code, is in [docs/features.md](docs/
 Windows 10 or 11, 64-bit.
 
 1. Download `Switchyard_<version>_x64-setup.exe` from the
-   [latest release](https://github.com/AzSumToshko/switchyard-releases/releases/latest) and
+   [latest release](https://github.com/AzSumToshko/switchyard/releases/latest) and
    run it. It installs for the current user, without administrator rights.
 2. Start Switchyard. The first run shows which agents it found, offers to add its tools to
    Zed, and asks whether delegated agents should wait for your approval.

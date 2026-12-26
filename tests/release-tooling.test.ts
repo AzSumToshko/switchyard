@@ -20,11 +20,11 @@ test("the workflows build with the Rust named in app/rust-toolchain.toml", () =>
   }
 });
 
-test("only a tagged commit on main is released, and each attempt's build is handed on under its own key", () => {
+test("only a tagged commit on prod is released, and each attempt's build is handed on under its own key", () => {
   const release = read(".github/workflows/release.yml");
   const test = release.slice(release.indexOf("  test:"), release.indexOf("  build:"));
   expect(test).toContain("fetch-depth: 0");
-  expect(test).toContain('git merge-base --is-ancestor "$GITHUB_SHA" origin/main');
+  expect(test).toContain('git merge-base --is-ancestor "$GITHUB_SHA" origin/prod');
   expect(release).toContain("key: release-${{ github.run_id }}-${{ github.run_attempt }}");
   expect(release).toContain("restore-keys: release-${{ github.run_id }}-");
 });
@@ -37,7 +37,7 @@ const notesOf = (markdown: string): string => {
 };
 
 test.skipIf(!python)("the update's notes are the first paragraph, cut after a whole sentence", () => {
-  expect(read("tools/publish-release.sh")).toContain('update-notes.py" "$work/files/latest.json" "$work/notes.md"');
+  expect(read(".github/workflows/release.yml")).toContain("python tools/lib/update-notes.py release/latest.json notes.md");
   expect(notesOf("Short and **clear**.\nSecond line.\n\n### Fixed\n- a thing\n")).toBe("Short and clear. Second line.");
   const long = `${"This sentence is about forty characters. ".repeat(20)}`;
   const cut = notesOf(long);

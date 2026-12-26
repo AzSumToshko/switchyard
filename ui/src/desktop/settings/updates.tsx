@@ -12,7 +12,7 @@ import { Section } from "./fields";
 interface Update { version: string; notes?: string }
 
 /** Where the installers are, each with the source it was built from. */
-const RELEASES = "https://github.com/AzSumToshko/switchyard-releases/releases";
+const RELEASES = "https://github.com/AzSumToshko/switchyard/releases";
 const openReleases = () => attempt(async () => { if (inApp) await bridge.invoke("open_link", { url: RELEASES }); else window.open(RELEASES, "_blank", "noopener,noreferrer"); });
 /** The list of the other software inside Switchyard and their licences, installed beside the app. */
 const openNotices = () => attempt(() => bridge.invoke("open_notices"));

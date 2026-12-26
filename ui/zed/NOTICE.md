@@ -25,7 +25,7 @@ passed on under the GPL: whoever receives the installer must be able to get the 
 under GPL-3.0-or-later. So from version 0.17.0, the first with the editor, all of Switchyard is
 under GPL-3.0-or-later (it was MIT before, and those versions stay MIT). The source of each version
 is attached to its release on the public releases page, beside the installer
-(`tools/publish-release.sh`); `SOURCE.md` at the top of the repository says so and also offers it
+(GitHub's "Source code" archives of each release tag); `SOURCE.md` at the top of the repository says so and also offers it
 on request, the installer carries it, and Settings repeats it. The themes and icons are under permissive
 licences, which the GPL allows inside it.
 

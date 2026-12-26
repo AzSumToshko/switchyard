@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [dev, uat, prod]
   pull_request:
 
 # Third-party actions are pinned to a commit: a tag can be moved to other code, a commit cannot.
