@@ -94,6 +94,9 @@ test("the Windows key is never pressed, and nothing follows a key that moves the
   expect(chords(["down", "alt+tab"])).toHaveLength(2);
   expect(chords(["down", "down", "enter"])).toHaveLength(3);
   expect(chords(["ctrl+a", "ctrl+c", "tab", "alt+f"])).toHaveLength(4);
+  // alt+space opens the window's system menu, whose letters close or minimize it.
+  expect(() => chords(["alt+space", "n"])).toThrow(/moves the keyboard to another window/);
+  expect(chords(["alt+space"])).toHaveLength(1);
 });
 
 describe("reading a window", () => {
@@ -303,6 +306,19 @@ describe("working in a window beside the user", () => {
     await service.click(claude, { target: "300,200" });
     expect(fake.steps[1]![0]).toEqual({ move: [300, 200] });
     await expect(service.click(claude, { target: "900,900" })).rejects.toThrow("outside the window");
+  });
+
+  test("keys stop when another window comes to the front between steps, and say so", async () => {
+    // The helper checks the window in front before every key or text step (FrontIsOurs in
+    // input.cs.txt): the judged window, or one of its own by process and owner chain. When that
+    // fails it stops and answers cut "focus moved to another window", as this fake does.
+    const { fake, service } = rig();
+    fake.borrow = async (_window: number, steps: BorrowStep[]) => {
+      fake.steps.push(steps);
+      return { ms: 40, pointerBack: true, frontBack: false, menu: [], cut: "focus moved to another window" };
+    };
+    await expect(service.press(claude, { keys: ["ctrl+o", "x"], window: "Form" })).rejects.toThrow("another window came to the front, so nothing more was pressed or typed");
+    expect(fake.steps).toHaveLength(1);
   });
 
   test("another agent's window, Switchyard's own and an administrator's are left alone", async () => {

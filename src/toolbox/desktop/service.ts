@@ -526,6 +526,7 @@ export class DesktopService {
       if (done.cut === "stopped") throw new BackendError("stopped");
       if (done.cut === "no menu") throw new ToolError("The right click opened no menu that can be read. desktop_screenshot shows what is there.");
       if (done.cut?.startsWith("not in the menu")) throw new ToolError(`${done.cut.replace("not in the menu: ", "The menu has no ")}. It has: ${(done.menu ?? []).join(", ") || "nothing readable"}.`);
+      if (done.cut === "focus moved to another window") throw new ToolError("Stopped: another window came to the front, so nothing more was pressed or typed (it would have landed there). Look at the windows before you go on.");
       if (done.cut) throw new ToolError(`Broken off: ${done.cut} in the middle of it. Look at the window before you go on.`);
       return { note: desktop.shared ? ` (borrowed the pointer and keyboard for ${done.ms} ms${done.pointerBack && done.frontBack ? "" : `; ${done.pointerBack ? "the user's window" : "the pointer"} could not be put back exactly`})` : "", menu: done.menu ?? [] };
     }
