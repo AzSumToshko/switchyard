@@ -600,9 +600,12 @@ fn open_notices(app: AppHandle) -> Result<(), String> {
 }
 
 /// A path on another computer (a UNC path). Looking at one makes Windows sign in to that server
-/// with the user's account, so a path the interface was handed is never followed there.
-fn network_path(path: &str) -> bool {
-    path.starts_with("\\\\") || path.starts_with("//")
+/// with the user's account, so a path the interface was handed is never followed there. Windows
+/// takes either slash, so any two at the start name a server (`\\server`, `//server`, `\/server`,
+/// `/\server`), as do the device forms `\\?\UNC\` and `\\.\UNC\`, which start with two as well.
+/// The same rule as `networkPath` in src/ide/workspace.ts.
+pub(crate) fn network_path(path: &str) -> bool {
+    matches!(path.as_bytes(), [b'\\' | b'/', b'\\' | b'/', ..])
 }
 
 /// Opens a folder in Explorer. Only existing directories on this computer are accepted.
@@ -1485,6 +1488,19 @@ mod tests {
         for (method, path) in [("GET", "/voice/memory"), ("POST", "/voice/owner/forget"), ("POST", "/voice/settings"), ("GET", "/state"), ("POST", "/config")] {
             assert_eq!(window_reach(jarvis_window::WINDOW, method, path), None, "{method} {path}");
         }
+    }
+
+    #[test]
+    fn a_path_on_another_computer_is_never_followed_whichever_slashes_name_it() {
+        for path in [r"\\server\share", "//server/share", r"\/evil/share/x", r"/\evil\share", r"\\?\UNC\evil\share\x", r"\\.\UNC\evil\share", "//?/UNC/evil/share"] {
+            assert!(network_path(path), "{path}");
+        }
+        for path in [r"C:\work", "C:/work", r"\work", "/home/me", "", r"\"] {
+            assert!(!network_path(path), "{path}");
+        }
+        // Refused before anything looks at the path.
+        assert!(open_folder(r"\/evil/share".into()).is_err());
+        assert!(open_in_editor(r"/\evil\share".into()).is_err());
     }
 
     #[test]

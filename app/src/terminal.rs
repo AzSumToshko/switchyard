@@ -448,11 +448,21 @@ pub struct OpenRequest {
     title: Option<String>,
 }
 
-fn spawn(app: &AppHandle, request: OpenRequest, owner: &'static str) -> Result<u32, String> {
-    let cwd = PathBuf::from(&request.cwd);
-    if !cwd.is_dir() {
-        return Err(format!("The folder {} does not exist any more.", request.cwd));
+/// The folder a tab starts in, as the page named it. A path on another computer is refused before
+/// anything looks at it (see `network_path`); then it must be a folder that exists.
+fn folder(cwd: &str) -> Result<PathBuf, String> {
+    if crate::network_path(cwd) {
+        return Err("A terminal opens only in a folder on this computer.".into());
     }
+    let dir = PathBuf::from(cwd);
+    if !dir.is_dir() {
+        return Err(format!("The folder {cwd} does not exist any more."));
+    }
+    Ok(dir)
+}
+
+fn spawn(app: &AppHandle, request: OpenRequest, owner: &'static str) -> Result<u32, String> {
+    let cwd = folder(&request.cwd)?;
     let command = shown(&request.program, &request.args);
     let (program, args) = resolve(&request.program, request.args)?;
     let (exe, args) = launcher(&program, &args);
@@ -808,10 +818,7 @@ pub async fn terminal_window_close(app: AppHandle) {
 /// installed, otherwise in a console window of its own. For when the built-in terminal cannot be used.
 #[tauri::command]
 pub async fn terminal_external(provider: Option<String>, session_id: Option<String>, cwd: String, fork: bool, title: Option<String>) -> Result<(), String> {
-    let dir = PathBuf::from(&cwd);
-    if !dir.is_dir() {
-        return Err(format!("The folder {cwd} does not exist any more."));
-    }
+    let dir = folder(&cwd)?;
     let (program, args) = match (provider.as_deref(), session_id.as_deref()) {
         (Some(provider), Some(session)) => resolve(provider, resume_args(provider, session, fork)?)?,
         _ => resolve("shell", vec![])?,
@@ -1334,6 +1341,16 @@ mod tests {
         let _ = std::fs::remove_file(&script);
         assert!(alive, "the program with windows is left running");
         assert!(!ping_alive, "the console program is ended");
+    }
+
+    #[test]
+    fn a_terminal_never_opens_in_a_folder_on_another_computer() {
+        for cwd in [r"\\server\share", r"\/evil/share/x", r"/\evil\share", r"\\?\UNC\evil\share"] {
+            assert_eq!(folder(cwd), Err("A terminal opens only in a folder on this computer.".to_string()), "{cwd}");
+        }
+        let here = std::env::temp_dir();
+        assert_eq!(folder(&here.to_string_lossy()), Ok(here.clone()));
+        assert!(folder(&here.join("no-such-folder-here").to_string_lossy()).is_err());
     }
 
     #[test]
