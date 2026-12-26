@@ -149,6 +149,13 @@ app only when that version goes up. After changing anything under `mobile/`:
 
 A test fails when the sources and the recorded fingerprint differ, so this cannot be forgotten.
 
+Gradle checks every library it downloads against the SHA-256 values in
+`mobile/gradle/verification-metadata.xml`, and stops when one differs or is not listed. After
+adding or updating a library, run `gradle --write-verification-metadata sha256
+assembleDirectRelease assembleDirectDebug bundlePlayRelease assemblePlayDebug
+-PswitchyardDebugKey=true` in `mobile/`, look at what changed in the file, and commit it with
+the change. That file is not part of the fingerprint: it changes nothing in the app.
+
 ## Releasing
 
 1. Set the same version in `package.json`, `app/Cargo.toml`, `app/tauri.conf.json` and
@@ -160,18 +167,27 @@ If a dependency changed, run `bun tools/notices.ts` first and commit the new
 `app/Cargo.lock`. It lists what the daemon, the interface and the desktop app carry, with their
 licences; the installer ships it and Settings, Updates opens it.
 
-The release workflow (`.github/workflows/release.yml`) runs in three jobs, each given only
+The release workflow (`.github/workflows/release.yml`) runs in four jobs, each given only
 what it needs:
 
 - **test** runs the typecheck, every test, the desktop app's Rust tests (`cargo test`) and the
   check of `THIRD-PARTY-NOTICES.txt`. Nothing is built or uploaded unless all pass.
-- **build** builds the Android app and the desktop app, then signs them. The desktop app is
-  compiled (`cargo tauri build --no-bundle`, which runs the crates' build scripts) before the
-  certificate and the update key are given to the one step that makes and signs the installer
-  (`cargo tauri bundle`); the certificate is removed from the runner's store afterwards.
-- **publish** makes the release in this repository: the installer and its signature, the Android
-  app, `latest.json` (the file the desktop app's updater reads), `THIRD-PARTY-NOTICES.txt`, and
-  this version's changelog section as its text.
+- **build** builds the Android app (signed with the runner's debug key), the daemon, the desktop
+  app (`cargo tauri build --no-bundle`) and the Tauri command line itself (`cargo install
+  --locked tauri-cli`). No cache is restored: Bun, Gradle and every Gradle library are checked
+  against pinned SHA-256 values, and the rest comes from the lock files. It has no secret. It
+  hands on what it built with the SHA-256 of each file.
+- **sign** is the only job that gets the keys, which are secrets of the `release` environment.
+  It checks the build job's files against their SHA-256 values and then runs only the signing
+  tools: apksigner signs the Android app with the release key, and the Tauri command line from
+  the build job makes the installer (`bundle`), signing the app, the daemon, the uninstaller and
+  the installer with the certificate and the installer with the update key. The certificate is
+  removed from the runner's store afterwards.
+- **publish** checks the signed files against the sign job's SHA-256 values, then makes the
+  release in this repository: the installer and its signature, the Android app, `latest.json`
+  (the file the desktop app's updater reads), `THIRD-PARTY-NOTICES.txt`, and this version's
+  changelog section as its text. It is marked as the latest release only when its version is the
+  highest tagged.
 
 This repository is the only place for everything: the code, the releases and their downloads.
 Installed copies look for updates at `github.com/AzSumToshko/switchyard/releases/latest`; copies
@@ -192,8 +208,8 @@ workflow runs only for a pushed tag, and only for a tag on a commit of `prod`; i
 place the keys below are used.
 
 Three keys are involved. Whoever holds them can publish updates that installed copies
-accept, so they are kept out of the repository, in its secrets and on the machine that
-created them:
+accept, so they are kept out of the repository, in the secrets of its `release` environment
+(which only a `v*` tag may use) and on the machine that created them:
 
 | Key | Secrets | What it is for |
 | --- | --- | --- |

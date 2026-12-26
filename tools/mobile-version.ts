@@ -12,9 +12,16 @@ import { join, relative } from "node:path";
 const root = join(import.meta.dir, "..", "mobile");
 const noted = join(root, "version.json");
 
+/**
+ * Not the app's sources: build output, this file, local settings, and the SHA-256 values Gradle
+ * checks the downloaded libraries against (gradle/verification-metadata.xml), which change no
+ * byte of the app. A new library changes app/build.gradle, which is counted.
+ */
+const NOT_SOURCES = new Set(["build", ".gradle", "version.json", "local.properties", "verification-metadata.xml"]);
+
 function files(dir: string): string[] {
   return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
-    if (entry.name === "build" || entry.name === ".gradle" || entry.name === "version.json" || entry.name === "local.properties") return [];
+    if (NOT_SOURCES.has(entry.name)) return [];
     const path = join(dir, entry.name);
     return entry.isDirectory() ? files(path) : [path];
   });

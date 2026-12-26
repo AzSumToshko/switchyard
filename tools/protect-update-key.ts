@@ -17,8 +17,9 @@
 //                                                        SWITCHYARD_OLD_KEY_PASSWORD
 //   bun tools/protect-update-key.ts --verify             check that the saved password opens the key
 //   bun tools/protect-update-key.ts --github <owner/repo>
-//        also put the new key file and password into that repository's secrets
-//        (TAURI_SIGNING_PRIVATE_KEY, TAURI_SIGNING_PRIVATE_KEY_PASSWORD) with `gh secret set`
+//        also put the new key file and password into the secrets of that repository's `release`
+//        environment, the one the release workflow signs in (TAURI_SIGNING_PRIVATE_KEY,
+//        TAURI_SIGNING_PRIVATE_KEY_PASSWORD) with `gh secret set --env release`
 //   bun tools/protect-update-key.ts --print-password     show the saved password, to copy it
 //        into a password manager
 //   --key <path> uses another key file.
@@ -164,8 +165,11 @@ function credential(action: "-Save" | "-Read", input?: string): string {
   return run.stdout.toString().replace(/\r?\n$/, "");
 }
 
+/** The environment whose secrets the release workflow's sign job reads (.github/workflows/release.yml). */
+const RELEASE_ENVIRONMENT = "release";
+
 function ghSecret(repo: string, name: string, value: string): void {
-  const run = Bun.spawnSync(["gh", "secret", "set", name, "--repo", repo], { stdin: Buffer.from(value, "utf8"), stdout: "inherit", stderr: "inherit" });
+  const run = Bun.spawnSync(["gh", "secret", "set", name, "--repo", repo, "--env", RELEASE_ENVIRONMENT], { stdin: Buffer.from(value, "utf8"), stdout: "inherit", stderr: "inherit" });
   if (run.exitCode !== 0) throw new Error(`gh secret set ${name} failed.`);
 }
 
