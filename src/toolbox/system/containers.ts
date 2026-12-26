@@ -2,6 +2,8 @@
 import { existsSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import { ToolError, type Caller, type ToolResult } from "../outputs";
+import type { WslFound } from "../scopes";
+import type { ProgramRun } from "../tooldef";
 import { clamp, count, cut, limited, table } from "./format";
 import { cli, program, type CliResult } from "./ps";
 
@@ -45,7 +47,29 @@ export async function wslRead(): Promise<ToolResult> {
   return { text: `WSL${release ? ` ${release}` : ""}, ${count(all.length, "distribution")}\n${table(["NAME", "STATE", "WSL", "DEFAULT"], all.map((distro) => [distro.name, distro.state.toLowerCase(), distro.version, distro.isDefault ? "yes" : ""]))}${own ? "\nThese belong to Docker Desktop; there is no distribution of the user's own to work in." : ""}` };
 }
 
-export async function wslRun(args: { action: "run" | "stop" | "shutdown"; distro?: string; command?: string; user?: string; folder?: string; timeout_seconds?: number; force?: boolean }, signal: AbortSignal): Promise<ToolResult> {
+/** What each distribution said, by distribution, user and program, for a few minutes: asking WSL takes a moment. */
+const probed = new Map<string, { at: number; found?: WslFound }>();
+const PROBE_MS = 5 * 60_000;
+
+/**
+ * Who a command in a distribution runs as (by number and name), and the file a program's name finds
+ * there, through a shell that reads no profile, as the command itself then starts it. For the tool
+ * permissions (wslProgramFacts): an answer is never given for root, and is bound to that file.
+ */
+export async function probeWsl(distro: string, user: string | undefined, name: string): Promise<WslFound | undefined> {
+  const key = `${distro.toLowerCase()}|${user ?? ""}|${name}`;
+  const known = probed.get(key);
+  if (known && Date.now() - known.at < PROBE_MS) return known.found;
+  if (!/^[\w.+-]{1,40}$/.test(name)) return undefined;
+  const result = await cli([wslPath(), "--distribution", distro, ...(user ? ["--user", user] : []), "--exec", "/bin/sh", "-c", 'id -u; id -un; command -v "$1" || true', "sh", name], { timeoutMs: 15_000, env: EXTRA });
+  const [uid, who, program] = result.out.split(/\r?\n/).map((line) => line.trim());
+  const found = result.code === 0 && /^\d+$/.test(uid ?? "") && who ? { uid: Number(uid), user: who, ...(program ? { program } : {}) } : undefined;
+  if (probed.size > 200) probed.clear();
+  probed.set(key, { at: Date.now(), found });
+  return found;
+}
+
+export async function wslRun(args: { action: "run" | "stop" | "shutdown"; distro?: string; command?: string; user?: string; folder?: string; timeout_seconds?: number; force?: boolean }, signal: AbortSignal, bound?: ProgramRun): Promise<ToolResult> {
   const all = await distros();
   if (args.action === "shutdown") {
     const running = all.filter((distro) => /^running$/i.test(distro.state));
@@ -67,7 +91,9 @@ export async function wslRun(args: { action: "run" | "stop" | "shutdown"; distro
   if (!args.command?.trim()) throw new ToolError("Give the command to run.");
   const user = args.user ? ["--user", safeName(args.user, "user's name")] : [];
   const folder = args.folder ? ["--cd", args.folder.startsWith("-") ? `./${args.folder}` : args.folder] : [];
-  const result = await cli([wslPath(), "--distribution", known.name, ...user, ...folder, "--exec", "sh", "-lc", args.command], { timeoutMs: clamp(args.timeout_seconds, 60, 1, 600) * 1000, env: EXTRA, signal });
+  // A command judged as a program's everyday one starts that program's file there, without a shell or the login profile.
+  const run = bound ? ["--exec", bound.path, ...bound.args] : ["--exec", "sh", "-lc", args.command];
+  const result = await cli([wslPath(), "--distribution", known.name, ...user, ...folder, ...run], { timeoutMs: clamp(args.timeout_seconds, 60, 1, 600) * 1000, env: EXTRA, signal });
   const show = (text: string) => (text.length > 8000 ? `${text.slice(0, 3000)}\n… ${text.length - 7000} characters left out …\n${text.slice(-4000)}` : text).trimEnd();
   const out = [show(result.out), result.err.trim() ? `stderr:\n${show(result.err)}` : ""].filter(Boolean).join("\n");
   return { text: `${result.timedOut ? "Stopped: it ran out of time" : signal.aborted ? "Stopped" : `Code ${result.code}`} (${known.name})\n${out || "(it printed nothing)"}`, isError: result.code !== 0 };

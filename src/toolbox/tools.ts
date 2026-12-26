@@ -357,7 +357,7 @@ const BASE_TOOLS: ToolDef[] = [
       save_to: z.string().optional().describe('export: the file in your project, e.g. "tests/sign-in.spec.ts".'),
       tab: tab(),
     },
-    maxSeconds: 600, run: (box, caller, args) => box.browser.scripts.tool(caller, args),
+    maxSeconds: 600, run: (box, caller, args) => box.browser.scripts.tool(caller, args, (tool, stepArgs) => box.allows(tool, caller, stepArgs)),
   },
 
   {
