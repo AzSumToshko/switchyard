@@ -416,6 +416,26 @@ describe("where work goes after a change from the phone (0.22 audit)", () => {
     expect(change(careful, [{ key: "agents.gamma.enabled", value: false }]).agents.gamma!.enabled).toBe(false);
   });
 
+  test("turning off reading the limits does not send work back to a freer agent kept off by its limit", () => {
+    const base = { ...defaultConfig(), remote: { ...defaultConfig().remote, settings: true } } as Config;
+    const one = (label: string, permissions: "ask" | "allow") => ({ ...Object.values(base.agents)[0]!, label, enabled: true, permissions, options: {}, kinds: [], never: [] });
+    const config = {
+      ...base, default_agent: "claude", utility_agent: "claude", read_usage: true,
+      agents: { claude: one("Claude", "allow"), codex: one("Codex", "ask") },
+      budget: { enabled: false, protect: "", keep_kinds: [], effort: "" },
+      tasks: { ...base.tasks, reserve_percent: 30 },
+    } as Config;
+    // Claude has used 80%, and 30% is kept back: its work goes to Codex while the limits are read.
+    const known = [{ id: "claude", choices: [], limit: { label: "Session", used: 0.8 } }, { id: "codex", choices: [] }];
+    expect(routeOf(config, known, undefined, undefined)).toBe("codex");
+    expect(() => changeSettings(config, known, [{ key: "read_usage", value: false }], true)).toThrow(SettingError);
+    expect(() => changeSettings(config, known, [{ key: "read_usage", value: false }], true)).toThrow(/would go to Claude instead of Codex/);
+    // With room left on Claude's limit nothing moves, and at the computer it is always allowed.
+    const roomy = [{ id: "claude", choices: [], limit: { label: "Session", used: 0.2 } }, { id: "codex", choices: [] }];
+    expect(changeSettings(config, roomy, [{ key: "read_usage", value: false }], true).read_usage).toBe(false);
+    expect(changeSettings(config, known, [{ key: "read_usage", value: false }]).read_usage).toBe(false);
+  });
+
   test("several changes in one request are judged together", () => {
     const base = { ...roster(), budget: { ...roster().budget, enabled: false } } as Config;
     // Each alone keeps work with an agent that asks; together gamma's work goes to alpha.
