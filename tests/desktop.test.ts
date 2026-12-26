@@ -459,9 +459,49 @@ describe("windows no agent may read or work, and consoles", () => {
     expect(await facts("desktop_click", { target: "Save", window: "Form" })).toMatchObject({ scope: { kind: "app", value: "form", family: "desktop" }, shellLike: false });
     // Where typing runs commands is a place of its own: an answer for clicking there is not one for commands.
     expect(await facts("desktop_type", { text: "dir", window: "PowerShell" })).toMatchObject({ scope: { value: "powershell|commands", label: "for commands in powershell" }, shellLike: true });
-    expect(await facts("desktop_click", { target: "x", window: "PowerShell" })).toMatchObject({ scope: { value: "powershell" }, shellLike: false });
+    expect(await facts("window_manage", { action: "minimize", window: "PowerShell" })).toMatchObject({ scope: { value: "powershell" }, shellLike: false });
+    // A right-click in a console pastes, and a pasted line runs: a click there is a command too.
+    expect(await facts("desktop_click", { target: "x", window: "PowerShell" })).toMatchObject({ scope: { value: "powershell|commands" }, shellLike: true });
     // Each names the window it is about, so a question is about that window and no other.
     expect((await facts("desktop_type", { text: "dir", window: "PowerShell" }))?.target).toBe("3|30|commands");
+    box.shutdown();
+  });
+
+  test("clicks that may start a program count as commands: Explorer, Start, and any program's file dialog", async () => {
+    const hub = { onSettled: () => {}, get: () => undefined, getConfig: () => ({ desktop: { mode: "shared", agents: {} } }) } as any;
+    const box = new Toolbox(hub, { notify: () => {}, log: () => {} });
+    const fake = new Fake();
+    fake.windowList = [
+      win(1, "Downloads - File Explorer", "explorer", { cls: "CabinetWClass", shellView: true }),
+      win(2, "Open", "notepad", { cls: "#32770", owner: 5 }),
+      win(3, "Pick a picture", "paint", { cls: "#32770", shellView: true }),
+      win(4, "Search", "SearchHost", { cls: "Windows.UI.Core.CoreWindow" }),
+      win(5, "notes.txt - Notepad", "notepad", { cls: "Notepad" }),
+      win(6, "Notepad", "notepad", { cls: "#32770" }),
+    ];
+    desktopService(box).provide("shared", () => fake);
+    const me = box.caller("full", { id: "clicks", proof: "c".repeat(48), client: "claude-code" });
+    const facts = (name: string, args: object) => TOOLS.find((tool) => tool.name === name)!.facts!(box, me, args as any);
+    const command = (value: string) => ({ scope: expect.objectContaining({ kind: "app", value: `${value}|commands`, family: "desktop" }), shellLike: true });
+    const calls: [string, object, string][] = [
+      ["desktop_click", { window: "File Explorer", target: "evil.bat", double: true }, "explorer"],
+      ["desktop_click", { window: "File Explorer", target: "evil.bat" }, "explorer"],
+      ["desktop_click", { window: "File Explorer", target: "evil.bat", choose: "Open" }, "explorer"],
+      ["desktop_action", { window: "File Explorer", action: "invoke", target: "evil.bat" }, "explorer"],
+      ["desktop_action", { window: "File Explorer", action: "drag", target: "evil.bat", to: "Desktop" }, "explorer"],
+      ["desktop_action", { window: "File Explorer", action: "menu", target: "evil.bat", menu: "Open" }, "explorer"],
+      ["desktop_type", { window: "w2", text: "C:\\x\\evil.bat", submit: true }, "notepad"],
+      ["desktop_click", { window: "w2", target: "Open" }, "notepad"],
+      ["desktop_click", { window: "Pick a picture", target: "evil.bat", double: true }, "paint"],
+      ["desktop_click", { window: "Search", target: "Command Prompt" }, "searchhost"],
+    ];
+    for (const [tool, args, program] of calls) expect([tool, args, await facts(tool, args)]).toEqual([tool, args, expect.objectContaining(command(program))]);
+    // Elsewhere a click is only a click, also in a dialog that shows no files; scrolling is never a command.
+    expect(await facts("desktop_click", { window: "notes.txt", target: "File" })).toMatchObject({ scope: { value: "notepad" }, shellLike: false });
+    expect(await facts("desktop_click", { window: "w6", target: "Save" })).toMatchObject({ scope: { value: "notepad" }, shellLike: false });
+    expect(await facts("desktop_action", { window: "File Explorer", action: "scroll" })).toMatchObject({ scope: { value: "explorer" }, shellLike: false });
+    // A window that cannot be told: a click there counts as a command too.
+    expect(await facts("desktop_click", { target: "5000,5000" })).toMatchObject({ target: "unknown", shellLike: true });
     box.shutdown();
   });
 

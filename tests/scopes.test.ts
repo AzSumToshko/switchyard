@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { appScope, findProgram, folderScope, openFacts, openScope, programFacts, programLine, programScope, sensitiveFolder, siteScope, wslProgramFacts } from "../src/toolbox/scopes";
 import { browserTarget } from "../src/toolbox/tools";
-import { typingRuns } from "../src/toolbox/desktop/sensitive";
+import { clicksRun, typingRuns } from "../src/toolbox/desktop/sensitive";
 import { composeReach, serviceReach } from "../src/toolbox/docker/composefacts";
 
 const temp = (name: string) => mkdtempSync(join(tmpdir(), `switchyard-${name}-`));
@@ -337,6 +337,17 @@ describe("windows where typing runs commands", () => {
     for (const program of ["SearchHost.exe", "StartMenuExperienceHost.exe", "SearchApp.exe", "Taskmgr.exe", "PowerToys.PowerLauncher.exe"]) expect([program, typingRuns(window(program, "Windows.UI.Core.CoreWindow"))]).toEqual([program, true]);
     expect(typingRuns(window("notepad.exe", "Notepad"))).toBe(false);
     expect(typingRuns(window("Slack.exe"))).toBe(false);
+    // A common Open or Save dialog, whichever program owns it: by its folder view, or by its class and title.
+    expect(typingRuns(window("notepad.exe", "#32770", "Open"))).toBe(true);
+    expect(typingRuns({ ...window("mspaint.exe", "#32770", "Pick a picture"), shellView: true })).toBe(true);
+    expect(typingRuns(window("notepad.exe", "#32770", "Notepad"))).toBe(false);
+  });
+
+  test("clicks start programs in Explorer, Start and search, Task Manager, launchers and file dialogs", () => {
+    const window = (process: string, cls = "Chrome_WidgetWin_1", title = "x") => ({ process, cls, title });
+    for (const one of [window("explorer.exe", "CabinetWClass", "Downloads"), window("StartMenuExperienceHost.exe"), window("SearchHost.exe"), window("Taskmgr.exe"), window("PowerToys.PowerLauncher.exe"), window("notepad.exe", "#32770", "Open"), window("winword.exe", "#32770", "Speichern unter"), window("cmd.exe", "ConsoleWindowClass")]) expect([one, clicksRun(one)]).toEqual([one, true]);
+    expect(clicksRun({ ...window("app.exe", "#32770", "Import"), shellView: true })).toBe(true);
+    for (const one of [window("notepad.exe", "Notepad"), window("Code.exe"), window("notepad.exe", "#32770", "Notepad")]) expect([one, clicksRun(one)]).toEqual([one, false]);
   });
 });
 

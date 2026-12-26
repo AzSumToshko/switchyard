@@ -29,6 +29,8 @@ export interface WindowInfo {
   minimized: boolean;
   maximized: boolean;
   foreground: boolean;
+  /** It holds Explorer's view of a folder's files (a common Open or Save dialog, or Explorer itself). */
+  shellView?: boolean;
   /** The window it belongs to (a dialog's program window). */
   owner?: number;
   /** It runs as administrator and this process does not: it can be seen, not driven. */

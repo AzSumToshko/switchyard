@@ -8,7 +8,7 @@ import { appScope, placed } from "../scopes";
 import { secretsOf } from "../secrets/index";
 import { HelperBackend } from "./helper";
 import { ownDesktops, ownTools, provideOwn } from "./own/index";
-import { privateWindow, typingRuns } from "./sensitive";
+import { clicksRun, privateWindow, typingRuns } from "./sensitive";
 import type { WindowInfo } from "./protocol";
 import { DesktopService, windowId } from "./service";
 
@@ -83,24 +83,29 @@ const onUsersScreen = (box: Toolbox, caller: Caller) => desktopService(box).mode
 
 /**
  * What the tool permissions are told about an action on the user's screen: the program it acts in,
- * so one answer can cover that program ("Allow in notepad"), and, for keys typed into a console, the
- * Run box or an editor with a terminal inside, that they run as commands. The program is its file,
- * and where typing runs commands is a place of its own: "Allow in explorer" given for a folder
- * window is not an answer for the Run box. A window that cannot be told gets no place, and keys
- * typed there count as commands: what is not known is not allowed by default.
+ * so one answer can cover that program ("Allow in notepad"), and, where the action may start a
+ * program, that it is a command. Keys typed into a console, the Run box or an editor with a terminal
+ * inside run as commands; so do clicks, "invoke", a context menu's entry and drags in Explorer, in a
+ * file dialog of any program, in Start, search, Task Manager and launchers (a double-click on a .bat
+ * runs it). The program is its file, and where an action runs commands is a place of its own: "Allow
+ * in explorer" given for moving a window is not an answer for opening files there. A window that
+ * cannot be told gets no place, and what is done there counts as a command: what is not known is
+ * not allowed by default.
  */
-const screenFacts = (keys: boolean) => async (box: Toolbox, caller: Caller, args: Record<string, unknown>) => {
+type Reach = "keys" | "clicks" | undefined;
+export const screenFacts = (reach: (args: Record<string, unknown>) => Reach) => async (box: Toolbox, caller: Caller, args: Record<string, unknown>) => {
   if (!onUsersScreen(box, caller)) return undefined;
+  const how = reach(args);
   let window: WindowInfo | undefined;
   try {
     window = await desktopService(box).peek(caller, { window: typeof args.window === "string" ? args.window : undefined, target: typeof args.target === "string" ? args.target : undefined });
   } catch {
     window = undefined;
   }
-  if (!window) return { shellLike: keys, target: "unknown", about: `The window could not be told${keys ? "; what is typed may run as a command" : ""}.` };
+  if (!window) return { shellLike: how !== undefined, target: "unknown", about: `The window could not be told${how ? `; what is ${how === "keys" ? "typed" : "clicked"} may run as a command` : ""}.` };
   const target = `${window.hwnd}|${window.pid}`;
-  if (privateWindow(window)) return { shellLike: keys, target, bind: { window: window.hwnd } };
-  const commands = keys && typingRuns(window);
+  if (privateWindow(window)) return { shellLike: how !== undefined, target, bind: { window: window.hwnd } };
+  const commands = how === "keys" ? typingRuns(window) : how === "clicks" ? clicksRun(window) : false;
   const program = window.process.toLowerCase().replace(/\.exe$/, "");
   const file = (window.path || window.process).toLowerCase();
   const name = program.length > 24 ? `${program.slice(0, 23)}…` : program;
@@ -109,9 +114,16 @@ const screenFacts = (keys: boolean) => async (box: Toolbox, caller: Caller, args
     shellLike: commands,
     target: `${target}|${commands ? "commands" : "window"}`,
     bind: { window: window.hwnd },
-    about: `In the window "${window.title.slice(0, 120)}" of ${window.path || window.process}${commands ? ", where what is typed may run as a command" : ""}.`,
+    about: `In the window "${window.title.slice(0, 120)}" of ${window.path || window.process}${commands ? `, where what is ${how === "keys" ? "typed" : "clicked"} may run as a command` : ""}.`,
   };
 };
+
+/** desktop_action's actions that press, pick or drop something, and so may open what they are on; and set_value, which types. */
+const ACTION_REACH: Record<string, Reach> = { invoke: "clicks", toggle: "clicks", select: "clicks", menu: "clicks", drag: "clicks", set_value: "keys" };
+const typing = (): Reach => "keys";
+const clicking = (): Reach => "clicks";
+const acting = (args: Record<string, unknown>): Reach => ACTION_REACH[String(args.action)];
+const arranging = (): Reach => undefined;
 
 /**
  * The arguments of a call on the user's screen, aimed at the window it was judged on by its handle:
@@ -146,7 +158,7 @@ const tools: ToolDef[] = [
     run: (box, caller, args) => desktopService(box).snapshot(caller, args),
   },
   {
-    name: "desktop_click", asksFirst: onUsersScreen, facts: screenFacts(false), group: "desktop", title: "Click in a window",
+    name: "desktop_click", asksFirst: onUsersScreen, facts: screenFacts(clicking), group: "desktop", title: "Click in a window",
     description: "Click a control in a window on the user's desktop. It is pressed directly, without moving the user's pointer or taking their keyboard; your own drawn cursor shows where. " +
       "Where a program takes only real clicks, the pointer is borrowed for a split second while the user is still, and put back. If the user is in that window it waits until they leave. Answers with what changed.",
     schema: {
@@ -159,7 +171,7 @@ const tools: ToolDef[] = [
     maxSeconds: 660, run: (box, caller, args) => desktopService(box).click(caller, pinned(args)),
   },
   {
-    name: "desktop_type", asksFirst: onUsersScreen, facts: screenFacts(true), group: "desktop", title: "Type in a window",
+    name: "desktop_type", asksFirst: onUsersScreen, facts: screenFacts(typing), group: "desktop", title: "Type in a window",
     description: "Type text into a field of a window, named by its label, text or ref; without a target, where that window's caret is. Works on windows in the background. A field's content is replaced, a document is added to at the caret; clear says otherwise. Answers with what changed.",
     schema: {
       target: target().optional(), text: z.string().optional().describe("The text. An empty text with a target clears the field."), window: windowArg(), nth: nth(),
@@ -181,7 +193,7 @@ const tools: ToolDef[] = [
     },
   },
   {
-    name: "desktop_press", asksFirst: onUsersScreen, facts: screenFacts(true), group: "desktop", title: "Press keys in a window",
+    name: "desktop_press", asksFirst: onUsersScreen, facts: screenFacts(typing), group: "desktop", title: "Press keys in a window",
     description: "Press a key or shortcut in a window: enter, esc, tab, down, f5, ctrl+s, alt+f4, or a list pressed in order. Plain keys go to the control directly; most shortcuts borrow the keyboard for a moment. To type text use desktop_type; for a menu entry desktop_action menu needs no keyboard.",
     schema: {
       keys: z.union([z.string(), z.array(z.string())]).describe('One key or shortcut, or a list, e.g. ["down","down","enter"].'),
@@ -191,7 +203,7 @@ const tools: ToolDef[] = [
     maxSeconds: 660, run: (box, caller, args) => desktopService(box).press(caller, pinned(args)),
   },
   {
-    name: "desktop_action", asksFirst: onUsersScreen, facts: screenFacts(false), group: "desktop", title: "Menus, lists, sliders, scrolling, dragging",
+    name: "desktop_action", asksFirst: onUsersScreen, facts: screenFacts(acting), group: "desktop", title: "Menus, lists, sliders, scrolling, dragging",
     description: "What a click is not enough for: menu (\"File > Save As\"; with a target, that control's context menu), select a list entry or tab, expand or collapse, toggle, set_value (a field, a slider, a dropdown's entry, a checkbox on/off), scroll, focus, invoke, and drag to another control or point. All but drag work without the pointer. Answers with what changed.",
     schema: {
       action: z.enum(["invoke", "toggle", "select", "expand", "collapse", "scroll", "set_value", "focus", "menu", "drag"]),
@@ -241,7 +253,7 @@ const tools: ToolDef[] = [
     run: (box, caller, args) => desktopService(box).ocr(caller, args),
   },
   {
-    name: "window_manage", asksFirst: onUsersScreen, facts: screenFacts(false), group: "desktop", title: "Move, size, minimize or close a window",
+    name: "window_manage", asksFirst: onUsersScreen, facts: screenFacts(arranging), group: "desktop", title: "Move, size, minimize or close a window",
     description: "Bring a window to the front for the user, minimize, maximize, restore, move (to a point or another screen), resize or close it. All but focus leave the user's own window in front. close asks politely: a program with unsaved work asks back, and you are told.",
     schema: {
       window: windowArg(), action: z.enum(["focus", "minimize", "maximize", "restore", "move", "resize", "close"]),
