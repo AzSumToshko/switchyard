@@ -95,7 +95,7 @@ an agent that calls Switchyard directly. It does not make agents strangers to yo
 program running as you can still change files in your profile, Switchyard's own among them. Run
 agents you do not trust at all under another Windows account or in a virtual machine. The full
 list of what was checked, fixed and left open is in
-[docs/security-audit.md](docs/security-audit.md).
+[SECURITY.md](SECURITY.md).
 
 ## Questions
 

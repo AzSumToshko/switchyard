@@ -15,7 +15,7 @@ programs and change files anywhere the user can, so security rules below are not
 | `voice/` | Catalina's speech service (wake word, speech to text, text to speech). | Python (uv) |
 | `tools/` | Build, release and asset scripts; `tools/wake-relay` (Python, runs on another machine). | TypeScript on Bun |
 | `dev/` | Dev servers with made-up data (`ui-dev.ts`, `phone-dev.ts`), `shot.ts` for screenshots. | |
-| `docs/` | `architecture.md`, `features.md`, `editor.md`, `development.md`, `security-audit.md`. | |
+| `docs/` | `architecture.md`, `features.md`, `editor.md`, `development.md`. | |
 
 ## Commands
 
@@ -60,8 +60,9 @@ pwsh app/tools/install.ps1        build the installer and install it (needs the 
   the interface, never HTML; never an instruction to another model without saying it is data.
 - **Dependencies**: few, pinned by the lock file, each one justified. GitHub Actions are pinned
   to commits.
-- `docs/security-audit.md` is the record of what was checked and what is open. Update it when
-  a change touches any of the above.
+- The security record (what was checked and what is open) is kept privately, outside this
+  repository, in the maintainer's notes (`switchyard-internal-notes/security/security-audit.md`).
+  Update it when a change touches any of the above; public text names no open weakness.
 
 ## Conventions
 

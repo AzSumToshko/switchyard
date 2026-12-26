@@ -10,7 +10,7 @@ Bug reports and pull requests are welcome.
   `ui/src/styles/desktop.css`.
 - Anything that touches who may do what (the daemon's routes, the phone server, the Tauri
   commands, what is run or downloaded) is checked against
-  [docs/security-audit.md](docs/security-audit.md); say in the description what you checked.
+  [SECURITY.md](SECURITY.md); say in the description what you checked.
 - A change under `mobile/` needs the Android app's version raised; see
   [the Android app's version](docs/development.md#the-android-apps-version).
 - Security problems go through [SECURITY.md](SECURITY.md), not public issues.

@@ -572,7 +572,7 @@ room for everything, on the computer and on the phone.
   and **teaches her your voice**: the phrase to read, how many are in, why one was not taken.
 
 ### Security
-A full audit is in `docs/security-audit.md`, with what was fixed and what is open. In short:
+A full security review was done, with what was fixed and what is open. In short:
 - The key in `daemon.json` is no longer enough to change the settings, answer an agent's
   permission request, apply or commit its work, pair a phone, install tools or speak as you to
   other agents: the daemon does those only for the desktop app. An agent that reads the key and

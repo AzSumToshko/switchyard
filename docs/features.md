@@ -302,7 +302,7 @@ What Switchyard does, with the file to start reading in for each.
   beside the title. The phone's own display (theme, text size, rows, clock, first tab, how often
   it refreshes; `ui/src/phone/prefs.ts`) and the computer's settings in nine groups, with search and what was
   changed. What gives agents more freedom can only be taken back there, never granted
-  ([security-audit.md](security-audit.md), S1). `remote.settings` turns changes from phones off.
+  `remote.settings` turns changes from phones off.
 - **Versions** (`src/toolchain.ts`, `ui/src/desktop/pages/VersionsPage.tsx`): every agent's command-line tool
   and ACP adapter, where each is installed and how (npm, native installer, Zed, Switchyard),
   the version in use, the newest release (npm registry, cached for an hour) and its release

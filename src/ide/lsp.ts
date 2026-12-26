@@ -124,7 +124,7 @@ export function vtslsSettings(root: string, trusted: boolean): Record<string, un
 const SERVERS: ServerSpec[] = [
   // vtsls takes the project's own TypeScript where there is one, as in Zed. That copy is a
   // program from the repository, which is why its settings are made per folder, at the start of
-  // a server, and a server is started only in a trusted folder (docs/security-audit.md, E3).
+  // a server, and a server is started only in a trusted folder (the private security record, E3).
   {
     id: "vtsls", name: "vtsls", languages: ["typescript", "typescriptreact", "javascript", "javascriptreact"],
     find: () => zedNode("vtsls", "@vtsls/language-server/bin/vtsls.js", ["--stdio"]) ?? onPath("vtsls", ["--stdio"]) ?? onPath("typescript-language-server", ["--stdio"]),

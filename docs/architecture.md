@@ -385,7 +385,7 @@ Restart the daemon after editing the config: `switchyard shutdown`.
   itself: the daemon looks up the process behind the connection and checks its executable
   (`src/peer.ts`). The command line and the MCP server keep everything else. This stops an
   agent that reads the token and calls the API; it does not separate agents from your Windows
-  account. [security-audit.md](security-audit.md) lists what was checked, fixed and left open.
+  account. Security reports go privately to the maintainer ([SECURITY.md](../SECURITY.md)).
 - A worker's own token reaches only its own tasks, and what it may send when it delegates is
   a fixed list of fields: it cannot give a sub-task more freedom than it has itself.
 - Agents run with the permissions of their own configuration. With "ask" set for an agent,

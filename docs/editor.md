@@ -79,7 +79,7 @@ ui/zed/                  what comes from Zed
 
 The page never touches the disk itself. Each thing it does is a call to the daemon, which checks
 that the path is inside an open folder. The routes are for the desktop app alone
-(see [security-audit.md](security-audit.md)).
+(see [SECURITY.md](../SECURITY.md)).
 
 Agents and the editor work in the same folders at the same time. The daemon watches the open
 folders; when a file changes on disk, an open editor with no unsaved text takes the new text,

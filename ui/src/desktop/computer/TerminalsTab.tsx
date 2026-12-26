@@ -1,7 +1,7 @@
 // Terminals, background processes and servers that agents keep open.
 //
 // This window lists them and can stop them. It never shows what is on an agent's terminal and never
-// types into one (docs/security-audit.md, E11): the last line the daemon also sends is left out
+// types into one (the private security record, E11): the last line the daemon also sends is left out
 // here on purpose. "Open conversation" and "Shell here" ask the terminal window, which is another
 // window with rights of its own (terminal-open.tsx).
 import { IconButton, ListState, Ticking } from "../../components/basics";

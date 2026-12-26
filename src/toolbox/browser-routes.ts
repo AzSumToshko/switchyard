@@ -15,7 +15,7 @@ export interface BrowserRequest {
   /** The port the daemon listens on, which the pairing code names. */
   port: number;
   /**
-   * The request came from the app. Only the app is shown the pairing code (docs/security-audit.md C6).
+   * The request came from the app. Only the app is shown the pairing code (the private security record, C6).
    * A function is asked only where it matters, since telling the app apart can mean a lookup.
    */
   owner?: boolean | (() => Promise<boolean>);
