@@ -233,6 +233,34 @@ describe("secrets", () => {
     }
   });
 
+  test("a line longer than a piece is never cut inside a quoted secret", () => {
+    for (const [lead, secret] of [
+      [' API_TOKEN="', 'Sup3r Secr3tValue"'],
+      [' password: "', 'Sup3r Secr3tValue"'],
+      [" db_password = '", "Sup3r Secr3tValue'"],
+      [' --password "', 'Sup3r Secr3tValue"'],
+      [' {"clientSecret":"', 'Sup3r Secr3t Value with spaces"}'],
+    ] as [string, string][]) {
+      // The space inside the quotes falls just before where the old cut (the last space before 64,000) was made.
+      for (const shift of [0, 3, 10, 40]) {
+        const text = `${"x".repeat(63_980 - shift)}${lead}${secret} ${"tail ".repeat(5000)}`;
+        const clean = redact(text);
+        expect(clean.includes("Secr3t"), `${lead} ${shift}`).toBe(false);
+        expect(clean.includes("Sup3r"), `${lead} ${shift}`).toBe(false);
+      }
+    }
+    // A quoted value longer than a piece cannot be kept whole, but the text is still all there.
+    const long = `password: "${"a b ".repeat(40_000)}" end`;
+    expect(redact(long).endsWith(" end")).toBe(true);
+    // Still linear, with quoted values everywhere on one line and none closed.
+    for (const unit of ['a="b ', "a='b c ", 'x: "y', '--p "q ', '{"k":"v",']) {
+      const text = unit.repeat(Math.ceil(300_000 / unit.length));
+      const started = performance.now();
+      redact(text);
+      expect(performance.now() - started, unit).toBeLessThan(1500);
+    }
+  });
+
   test("a value with digits is no type, and Python's typed, Ruby's and R's settings are read (0.22 audit)", () => {
     for (const [text, secret] of [
       ["password: Hunter2;", "Hunter2"], ["token: Abc123)", "Abc123"], ['password: str = "pyhunter22"', "pyhunter22"],

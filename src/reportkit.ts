@@ -144,14 +144,65 @@ function cuttable(text: string, at: number, start: number): boolean {
   return !/^\s*(?:[=:]|<-)/.test(text.slice(at, at + 8));
 }
 
+/** A value in quotes that is being set (name = "...", name: '...', --flag "..."): where its quote opens. */
+const QUOTED_VALUE = /(?:=>|<-|[:=])[ \t]*(["'])|(?:^|\s)--?[A-Za-z][\w-]*(?:=|[ \t]+)(["'])/g;
+/** How far back from its ":" or "=" the name of a quoted value is looked for. */
+const NAME_REACH = 100;
+
+/**
+ * The stretches of text a cut must not fall in: from the name of a quoted value to its closing quote,
+ * or to the end of its line when it has none. A space inside the quotes (API_TOKEN="Sup3r Secr3t")
+ * would part the secret, and neither piece would be known for one. Read once, front to back.
+ */
+function quotedValues(text: string): { from: number; to: number }[] {
+  const spans: { from: number; to: number }[] = [];
+  // The end of the line the last value was on: looked up again only once a value lies past it.
+  let end = -1;
+  QUOTED_VALUE.lastIndex = 0;
+  for (let match = QUOTED_VALUE.exec(text); match; match = QUOTED_VALUE.exec(text)) {
+    const quote = match[1] ?? match[2]!;
+    const open = match.index + match[0].length - 1;
+    if (open >= end) {
+      end = text.indexOf("\n", open + 1);
+      if (end < 0) end = text.length;
+    }
+    // Each search stops at the next quote of its kind, at the latest the next value's own: read once in all.
+    const close = text.indexOf(quote, open + 1);
+    const to = close >= 0 && close < end ? close + 1 : end;
+    // The name before the ":" or "=" (or the flag, which the match begins with) is kept with its value.
+    const floor = spans.at(-1)?.to ?? 0;
+    let from = match.index;
+    if (!match[2]) while (from > floor && match.index - from < NAME_REACH && /[\w.$"'\]-]/.test(text.charAt(from - 1))) from--;
+    spans.push({ from, to });
+    QUOTED_VALUE.lastIndex = Math.max(to, open + 1);
+  }
+  return spans;
+}
+
+/** The span a cut at `at` would part (after its start, before its end), if any. Spans are in order and do not overlap. */
+function within(spans: { from: number; to: number }[], at: number): { from: number; to: number } | undefined {
+  let low = 0;
+  let high = spans.length - 1;
+  while (low <= high) {
+    const middle = (low + high) >> 1;
+    const span = spans[middle]!;
+    if (at <= span.from) high = middle - 1;
+    else if (at >= span.to) low = middle + 1;
+    else return span;
+  }
+  return undefined;
+}
+
 /**
  * Cuts text into pieces of about `size` for redaction, each ending after a line break that does
  * not leave a setting's value on the next line (API_TOKEN=\nvalue stays together). A line longer
- * than a piece is cut at a space that does not part a name from its value (cuttable); only a run
- * with no such space is cut at its last space, and one with no space at all where it must be.
+ * than a piece is cut at a space that does not part a name from its value (cuttable) and is not
+ * inside a quoted value (quotedValues); only a run with no such space is cut before the quoted
+ * value it is in, or else at its last space, and one with no space at all where it must be.
  */
 function pieces(text: string, size: number): string[] {
   if (text.length <= size) return [text];
+  const quoted = quotedValues(text);
   const out: string[] = [];
   let start = 0;
   while (start < text.length) {
@@ -169,7 +220,7 @@ function pieces(text: string, size: number): string[] {
     }
     if (at < 0) {
       for (let i = text.lastIndexOf(" ", limit - 1); i > start + size / 2; i = text.lastIndexOf(" ", i - 1)) {
-        if (cuttable(text, i, start)) {
+        if (cuttable(text, i, start) && !within(quoted, i + 1)) {
           at = i + 1;
           break;
         }
@@ -178,6 +229,9 @@ function pieces(text: string, size: number): string[] {
     if (at < 0) {
       const space = text.lastIndexOf(" ", limit - 1);
       at = space > start + size / 2 ? space + 1 : limit;
+      // Inside a quoted value that began in this piece: cut before its name, so it is read whole.
+      const span = within(quoted, at);
+      if (span && span.from > start) at = span.from;
     }
     out.push(text.slice(start, at));
     start = at;
