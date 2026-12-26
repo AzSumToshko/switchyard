@@ -407,9 +407,9 @@ export function changeSettings(config: Config, agents: (Pick<AgentInfo, "id" | "
   }
   // Each setting's own rule above judges it alone; where the work goes is judged for the request as a whole.
   if (forPhone) {
-    // Limits that are no longer read no longer keep work away from an agent near its limit: the
-    // config after the change is routed as if no limit were known, as Hub.route will route it.
-    const after = next.read_usage === false ? agents.map(({ limit: _limit, ...rest }) => rest) : agents;
+    // Limits this change stops reading no longer keep work away from an agent near its limit: the
+    // config after it is routed as if no limit were known, as Hub.route will route it.
+    const after = before("read_usage") !== false && next.read_usage === false ? agents.map(({ limit: _limit, ...rest }) => rest) : agents;
     const why = routingMoves(config, next, agents, after);
     if (why) throw new SettingError(`Routing: ${why}`);
   }
