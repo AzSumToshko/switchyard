@@ -5,6 +5,7 @@
 import { existsSync, statSync } from "node:fs";
 import { basename, dirname, extname, isAbsolute, join, resolve as resolvePath } from "node:path";
 import { ToolError, outputPath, saveCopy, type Caller, type ToolResult } from "../outputs";
+import { judged } from "../tooldef";
 import { Lock, userIn, type Occupied } from "./inuse";
 import { chords as readChords, isClose } from "./keys";
 import { isSwitchyard, privateWindow } from "./sensitive";
@@ -1092,6 +1093,8 @@ export class DesktopService {
     }
     if (!this.appList || Date.now() - this.appList.at > 300_000) this.appList = { at: Date.now(), apps: await desktop.apps() };
     const { app } = pickApp(this.appList.apps, args.name!);
+    // A shortcut that adds arguments starts more than its program: it is asked about each time.
+    if (app?.args?.trim()) return undefined;
     return app?.path && /\.exe$/i.test(app.path) && isAbsolute(app.path) ? app.path : undefined;
   }
 
@@ -1100,7 +1103,13 @@ export class DesktopService {
     return this.work(caller, `starting ${args.name ?? args.path}`, async (seat, desktop) => {
       let what: { app?: string; path?: string; args?: string; process?: string; cwd?: string };
       let label = args.name ?? basename(args.path!);
-      if (args.path && !desktop.shared) {
+      const bound = judged(args)?.program;
+      if (bound && desktop.shared) {
+        // Judged as one program file: that file starts, by itself, in its own folder, whatever the
+        // name or shortcut it was found by would add.
+        what = { path: bound.path, cwd: dirname(bound.path), process: basename(bound.path, extname(bound.path)) };
+        if (args.name) label = this.appList?.apps.find((app) => app.path && app.path.toLowerCase() === bound.path.toLowerCase())?.name ?? args.name;
+      } else if (args.path && !desktop.shared) {
         // A path on the agent's own desktop, which has none of this computer's folders.
         what = { path: args.path, args: args.args, process: /\.exe$/i.test(args.path) ? basename(args.path, extname(args.path)) : undefined };
       } else if (args.path) {

@@ -231,9 +231,13 @@ namespace SwitchyardDesktop {
           dynamic shell = Activator.CreateInstance(Type.GetTypeFromProgID("Shell.Application"));
           dynamic folder = shell.NameSpace("shell:AppsFolder");
           foreach (dynamic item in folder.Items()) {
-            string target = null;
+            string target = null, linkArgs = null;
             try { target = item.ExtendedProperty("System.Link.TargetParsingPath") as string; } catch { }
-            result.Add(new Out().Set("name", (string)item.Name).Set("id", (string)item.Path).Set("path", target));
+            // A shortcut's own arguments: starting it is not starting its program plainly.
+            try { linkArgs = item.ExtendedProperty("System.Link.Arguments") as string; } catch { }
+            Out o = new Out().Set("name", (string)item.Name).Set("id", (string)item.Path).Set("path", target);
+            if (!string.IsNullOrEmpty(linkArgs)) o.Set("args", linkArgs);
+            result.Add(o);
           }
         } catch (Exception e) { failed = e; }
       });

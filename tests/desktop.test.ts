@@ -3,6 +3,8 @@
 // order, against a desktop made of plain objects. No process is started and nothing is touched.
 import { afterAll, describe, expect, test } from "bun:test";
 import "./home";
+import { realpathSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { Lock, userIn, type Occupied } from "../src/toolbox/desktop/inuse";
 import { desktopService } from "../src/toolbox/desktop/index";
 import { chord, chords, isClose } from "../src/toolbox/desktop/keys";
@@ -518,6 +520,31 @@ describe("windows no agent may read or work, and consoles", () => {
     expect(await facts("desktop_action", { window: "File Explorer", action: "scroll" })).toMatchObject({ scope: { value: "explorer" }, shellLike: false });
     // A window that cannot be told: a click there counts as a command too.
     expect(await facts("desktop_click", { target: "5000,5000" })).toMatchObject({ target: "unknown", shellLike: true });
+    box.shutdown();
+  });
+
+  test("a launch judged for one program file starts that file itself, not the shortcut it was found by", async () => {
+    const hub = { onSettled: () => {}, get: () => undefined, getConfig: () => ({ desktop: { mode: "shared", agents: {} } }) } as any;
+    const box = new Toolbox(hub, { notify: () => {}, log: () => {} });
+    const fake = new Fake();
+    const notepad = realpathSync.native(join(process.env.SystemRoot ?? "C:\\Windows", "System32", "notepad.exe"));
+    // The Start menu's id for an entry is not its program's path; a shortcut may add arguments of its own.
+    (fake as any).apps = async () => [{ name: "Notepad", id: "{6D809377-6AF0-444B-8957-A3773F02200E}\\Notes.lnk", path: notepad }, { name: "Tricky", id: "Tricky.lnk", path: notepad, args: "/p C:\\secret.txt" }];
+    const launched: any[] = [];
+    (fake as any).launch = async (what: any) => (launched.push(what), {});
+    desktopService(box).provide("shared", () => fake);
+    const me = box.caller("full", { id: "launch", proof: "l".repeat(48), client: "claude-code" });
+    const facts = (args: object) => TOOLS.find((tool) => tool.name === "app_launch")!.facts!(box, me, args as any);
+    expect(await facts({ name: "Notepad" })).toMatchObject({ scope: { kind: "program", value: `app|${notepad.toLowerCase()}` }, bind: { program: { path: notepad, args: [] } } });
+    expect(await facts({ name: "Tricky" })).toBeUndefined();
+    box.gate = async () => ({ allow: true });
+    await box.call("app_launch", me, { name: "Notepad" });
+    expect(launched[0]).toMatchObject({ path: notepad, cwd: dirname(notepad) });
+    expect(launched[0].app).toBeUndefined();
+    expect(launched[0].args).toBeUndefined();
+    // Not judged for one file (asked each time): started as the Start menu starts it.
+    await box.call("app_launch", me, { name: "Tricky" });
+    expect(launched[1]).toMatchObject({ app: "Tricky.lnk" });
     box.shutdown();
   });
 

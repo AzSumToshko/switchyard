@@ -547,5 +547,15 @@ export function appScope(caller: Pick<Caller, "cwd" | "roots">, path: string | u
   return { kind: "program", value: `app|${real.toLowerCase()}`, label: `for starting ${short(name, 28)}` };
 }
 
+/**
+ * app_launch's facts: a standing answer is for one program file, and the call that it covers starts
+ * that file itself (its real path), with no arguments, never the shortcut or name it was found by.
+ */
+export function appFacts(caller: Pick<Caller, "cwd" | "roots">, path: string | undefined): CallFacts | undefined {
+  const scope = appScope(caller, path);
+  const real = scope && path ? realPath(path) : undefined;
+  return scope && real ? { scope, bind: { program: { path: real, args: [] } } } : undefined;
+}
+
 /** Facts with only a place. */
 export const placed = (scope: Scope | undefined): CallFacts | undefined => (scope ? { scope } : undefined);

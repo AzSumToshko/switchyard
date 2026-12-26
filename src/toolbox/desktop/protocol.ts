@@ -151,6 +151,8 @@ export interface AppEntry {
   /** Its application id (AUMID), or the id the Start menu has for it. */
   id: string;
   path?: string | null;
+  /** The arguments its Start-menu shortcut adds, when it has any. */
+  args?: string | null;
 }
 
 export type Manage = { action: "focus" | "minimize" | "maximize" | "restore" | "close" } | { action: "place"; x?: number; y?: number; width?: number; height?: number };

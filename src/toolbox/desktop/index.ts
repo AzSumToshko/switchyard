@@ -4,7 +4,7 @@ import { z } from "zod";
 import type { Toolbox } from "../service";
 import { judged, type ToolArea, type ToolDef } from "../tooldef";
 import { ToolError, clientAgent, type Caller } from "../outputs";
-import { appScope, placed } from "../scopes";
+import { appFacts } from "../scopes";
 import { secretsOf } from "../secrets/index";
 import { HelperBackend } from "./helper";
 import { ownDesktops, ownTools, provideOwn } from "./own/index";
@@ -266,8 +266,8 @@ const tools: ToolDef[] = [
   },
   {
     name: "app_launch", shellLike: true, asksFirst: true, group: "desktop", title: "Start a program",
-    // Without arguments of its own, one program file can be allowed; with them it is asked about each time.
-    facts: async (box, caller, args) => (args.args ? undefined : placed(appScope(caller, await desktopService(box).launchFile(caller, args).catch(() => undefined)))),
+    // Without arguments of its own, one program file can be allowed, and that file is what starts; with them it is asked about each time.
+    facts: async (box, caller, args) => (args.args ? undefined : appFacts(caller, await desktopService(box).launchFile(caller, args).catch(() => undefined))),
     description: "Start a program by its Start-menu name (Notepad, Excel, Calculator, also Store apps) or its path, and get the window it opens. The user's own window stays in front. The program stays open after your task unless you close it with window_manage.",
     schema: {
       name: z.string().optional().describe("As in the Start menu."), path: z.string().optional().describe("Or the path of a program or document."),
