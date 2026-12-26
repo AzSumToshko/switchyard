@@ -9,7 +9,7 @@ import { area } from "../src/toolbox/git/index";
 import { secretsInPatch } from "../src/toolbox/git/change";
 import { failedLogLines } from "../src/toolbox/git/github";
 import { pushLines } from "../src/toolbox/git/remote";
-import { githubSlug, secretLookingFile, useGh } from "../src/toolbox/git/run";
+import { githubSlug, secretLookingFile, standIn, useGh, useSsh } from "../src/toolbox/git/run";
 import type { Caller, ToolResult } from "../src/toolbox/outputs";
 import type { Toolbox } from "../src/toolbox/service";
 import { allowedWhileFrozen, riskOf } from "../src/toolbox/tooldef";
@@ -22,6 +22,7 @@ process.env.GIT_CONFIG_NOSYSTEM = "1";
 
 const FAKE = join(import.meta.dir, "git-fake-gh.ts");
 useGh([process.execPath, FAKE]);
+useSsh([process.execPath, join(import.meta.dir, "git-fake-ssh.ts")]);
 
 function sh(cwd: string, ...args: string[]): string {
   const ran = Bun.spawnSync(["git", ...args], { cwd, env: { ...process.env, GIT_TERMINAL_PROMPT: "0" }, stdout: "pipe", stderr: "pipe" });
@@ -44,6 +45,8 @@ function rig(): Rig {
   for (const [key, value] of [["user.name", "Ada"], ["user.email", "ada@example.com"], ["core.autocrlf", "false"], ["commit.gpgsign", "false"]]) sh(work, "config", key!, value!);
   sh(work, "remote", "add", "origin", "https://github.com/acme/shop.git");
   sh(work, "config", `url.${bare.replace(/\\/g, "/")}.insteadOf`, "https://github.com/acme/shop.git");
+  // Pushes land in the bare repository; where a push's destination is judged, it counts as GitHub's.
+  standIn(bare, "https://github.com/acme/shop.git");
   writeFileSync(join(work, "app.ts"), "export const one = 1;\n");
   sh(work, "add", "app.ts");
   sh(work, "commit", "-q", "-m", "First commit");
@@ -106,6 +109,8 @@ describe("what the git tools are", () => {
     expect(githubSlug("https://github.com/acme/shop.git")).toBe("acme/shop");
     expect(githubSlug("git@github.com:acme/shop.git")).toBe("acme/shop");
     expect(githubSlug("https://gitlab.com/acme/shop.git")).toBeUndefined();
+    expect(githubSlug("ssh://git@github.com:22/acme/shop")).toBe("acme/shop");
+    for (const url of ["https://notgithub.com/acme/shop", "https://evil.example/github.com/acme/shop", "C:/x/github.com/acme/shop.git", "ext::sh -c x github.com:acme/shop"]) expect([url, githubSlug(url)]).toEqual([url, undefined]);
     expect(pushLines("To x\n*\trefs/heads/feat:refs/heads/feat\t[new branch]\n=\trefs/heads/dev:refs/heads/dev\t[up to date]\nDone\n")).toEqual(["feat: new on the remote.", "dev: already up to date."]);
     const hits = secretsInPatch(`diff --git a/a.ts b/a.ts\n--- a/a.ts\n+++ b/a.ts\n@@ -1,0 +5,2 @@\n+const ok = 1;\n+const key = "${FAKE_TOKEN}";\n`);
     expect(hits).toEqual([{ file: "a.ts", lines: [6] }]);
@@ -377,6 +382,55 @@ describe("pushing and pulling", () => {
     expect(pushed.isError).toBeFalsy();
     expect(pushed.text).toContain("this account may bypass it");
     expect(pushed.text).toContain("GitHub also checks signed commits for feature/y");
+  });
+
+  test("the destination is where git really pushes: a pushurl or an ssh alias on GitHub has its rules read", async () => {
+    const prOnly: [string, unknown][] = [
+      ["api repos/acme/shop/rules/branches/dev", { out: [{ type: "pull_request", ruleset_id: 2 }] }],
+      ["api repos/acme/shop/branches/dev$", { out: { name: "dev", protected: true } }],
+      ["api repos/acme/shop/rulesets/2", { out: { name: "Reviews", current_user_can_bypass: "always" } }],
+    ];
+    writeFileSync(join(r.work, "d.ts"), "d\n");
+    sh(r.work, "add", "d.ts");
+    sh(r.work, "commit", "-q", "-m", "D");
+    const before = sh(r.bare, "rev-parse", "dev");
+    // The fetch address names another host; the push goes to GitHub through pushurl (rewritten to the bare one by insteadOf).
+    sh(r.work, "config", "remote.origin.url", "https://git.example.com/acme/shop.git");
+    sh(r.work, "config", "remote.origin.pushurl", "https://github.com/acme/shop.git");
+    let calls = r.gh(prOnly);
+    expect(await r.fail("git_push")).toContain("takes changes through pull requests");
+    expect(calls().some((call) => call.args.join(" ").includes("rules/branches/dev"))).toBe(true);
+    // An ssh alias of the user's that reaches github.com.
+    sh(r.work, "config", "remote.origin.pushurl", "gh-work:acme/shop.git");
+    calls = r.gh(prOnly);
+    expect(await r.fail("git_push")).toContain("takes changes through pull requests");
+    expect(sh(r.bare, "rev-parse", "dev")).toBe(before);
+  });
+
+  test("where GitHub cannot be confirmed or its rules read, main, dev-style and default branches are refused and others go", async () => {
+    sh(r.work, "push", "-q", "origin", "dev:main");
+    sh(r.work, "fetch", "-q", "origin");
+    sh(r.work, "switch", "-q", "-c", "main", "--track", "origin/main");
+    writeFileSync(join(r.work, "m.ts"), "m\n");
+    sh(r.work, "add", "m.ts");
+    sh(r.work, "commit", "-q", "-m", "M");
+    // gh fails: the rules for main cannot be read.
+    r.gh([["api repos/acme/shop/rules/branches/main", { err: "gh: Server Error (HTTP 502)", code: 1 }]]);
+    const said = await r.fail("git_push");
+    expect(said).toContain("Refused: GitHub's rules for main on acme/shop could not be read");
+    expect(sh(r.bare, "rev-parse", "main")).not.toBe(sh(r.work, "rev-parse", "HEAD"));
+    // A remote that is not GitHub (the bare repository as itself): dev is refused, a branch of the work goes with a note.
+    standIn(r.bare, undefined);
+    try {
+      sh(r.work, "switch", "-q", "dev");
+      expect(await r.fail("git_push")).toContain("which could not be confirmed as github.com");
+      sh(r.work, "switch", "-q", "-c", "feature/z");
+      const pushed = await r.call("git_push", { set_upstream: true });
+      expect(pushed.isError).toBeFalsy();
+      expect(pushed.text).toContain("could not be confirmed as github.com, so no rules were read");
+    } finally {
+      standIn(r.bare, "https://github.com/acme/shop.git");
+    }
   });
 
   test("the question names what a push will do", async () => {

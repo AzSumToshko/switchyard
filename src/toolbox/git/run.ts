@@ -360,10 +360,96 @@ export async function ghJson<T = any>(cwd: string, args: string[], what: string,
   }
 }
 
-/** owner/name of a GitHub address: https://github.com/o/r(.git), git@github.com:o/r.git, ssh://git@github.com/o/r. */
-export function githubSlug(url: string | undefined): string | undefined {
-  const match = /github\.com[:/]+([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?\/?$/i.exec(String(url ?? "").trim());
+/** How git reaches an address: over ssh (to a host that may be an alias), over the web, or neither (a folder, a remote helper). */
+export interface Address { kind: "ssh" | "web" | "other"; host?: string; path?: string }
+
+/** An address as git reads it: scheme://[user@]host[:port]/path, the scp-like [user@]host:path, or anything else. */
+export function parseAddress(url: string): Address {
+  const text = String(url ?? "").trim();
+  // <transport>::<address> hands the address to a helper program: nothing here can say where it goes.
+  if (/^[A-Za-z][A-Za-z0-9+.-]*::/.test(text)) return { kind: "other" };
+  const full = /^([A-Za-z][A-Za-z0-9+.-]*):\/\/(?:[^@/]*@)?(\[[^\]]*\]|[^/:?#]*)(?::\d*)?(\/[^?#]*)?$/.exec(text);
+  if (full) {
+    const scheme = full[1]!.toLowerCase();
+    const kind = scheme === "ssh" || scheme === "git+ssh" || scheme === "ssh+git" ? "ssh" : scheme === "https" || scheme === "http" || scheme === "git" ? "web" : "other";
+    return kind === "other" ? { kind } : { kind, host: full[2]!.toLowerCase(), path: full[3] ?? "" };
+  }
+  // git's scp-like form has no slash before its colon; "C:" and "C:\x" are a drive, not a host.
+  const scp = /^(?:[^@/:\\]+@)?([^@/:\\]+):(.*)$/.exec(text);
+  if (scp && scp[1]!.length > 1) return { kind: "ssh", host: scp[1]!.toLowerCase(), path: scp[2]! };
+  return { kind: "other" };
+}
+
+const GITHUB_HOSTS = new Set(["github.com", "www.github.com", "ssh.github.com"]);
+const slugPath = (path: string | undefined) => {
+  const match = /^\/?([A-Za-z0-9_.-]{1,100})\/([A-Za-z0-9_.-]{1,100}?)(?:\.git)?\/?$/.exec(path ?? "");
   return match ? `${match[1]}/${match[2]}` : undefined;
+};
+
+/** owner/name of an address on github.com itself: https://github.com/o/r(.git), git@github.com:o/r.git, ssh://git@github.com/o/r. */
+export function githubSlug(url: string | undefined): string | undefined {
+  const address = parseAddress(String(url ?? ""));
+  return address.host && GITHUB_HOSTS.has(address.host) ? slugPath(address.path) : undefined;
+}
+
+let sshPrefix: string[] | undefined;
+/** For tests: start this instead of ssh when an ssh alias is resolved (e.g. ["bun", "fake-ssh.ts"]). */
+export function useSsh(prefix: string[] | undefined): void {
+  sshPrefix = prefix;
+}
+
+const standIns = new Map<string, string>();
+const pathKey = (path: string) => path.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+/** For tests: a local repository that stands in for an address on GitHub, wherever a push's destination is read. */
+export function standIn(local: string, url: string | undefined): void {
+  if (url) standIns.set(pathKey(local), url);
+  else standIns.delete(pathKey(local));
+}
+
+/** The host an ssh alias really reaches, from `ssh -G` (which prints the settings it would use and connects to nothing). */
+async function sshHostname(cwd: string, alias: string): Promise<string | undefined> {
+  // Only a plain host name goes to ssh: one starting with "-" would be read as an option.
+  if (!/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,252}$/.test(alias)) return undefined;
+  const exe = sshPrefix ?? [program("ssh") ?? "ssh"];
+  const ran = await runProgram([...exe, "-G", "--", alias], { cwd, env: { ...process.env }, timeoutMs: 10_000, maxBytes: 200_000 });
+  if (!ran.ok) return undefined;
+  return /^hostname\s+(\S+)\s*$/im.exec(ran.out)?.[1]?.toLowerCase();
+}
+
+export interface Destination {
+  /** Each address git pushes to, after pushurl, insteadOf and pushInsteadOf. */
+  urls: string[];
+  /** owner/name for each one that is surely on github.com. */
+  slugs: string[];
+  /** The ones that could not be confirmed as github.com. */
+  unconfirmed: string[];
+}
+
+/**
+ * Where a push to `remote` really goes: git remote get-url --push, which applies pushurl,
+ * url.<base>.insteadOf and pushInsteadOf, then an ssh alias resolved to its host. An address is
+ * GitHub only when its host is github.com; an ssh one only when ssh is the one git starts (no
+ * core.sshCommand or GIT_SSH of the repository's or the environment's), so the host read is the host reached.
+ */
+export async function pushDestination(cwd: string, remote: string, signal?: AbortSignal): Promise<Destination> {
+  const ran = await git(cwd, ["remote", "get-url", "--push", remote], { reading: true, timeoutMs: 10_000, signal });
+  const urls = ran.ok ? ran.out.split(/\r?\n/).map((line) => line.trim()).filter(Boolean) : [];
+  const slugs: string[] = [];
+  const unconfirmed: string[] = [];
+  const ownSsh = Boolean(process.env.GIT_SSH_COMMAND || process.env.GIT_SSH || (await gitConfig(cwd, "core.sshCommand")));
+  for (const given of urls) {
+    const url = standIns.get(pathKey(given)) ?? given;
+    const address = parseAddress(url);
+    let host = address.host;
+    // Over ssh the name written may be an alias of the user's ssh config: the host is what ssh makes
+    // of it. github.com written as such stays github.com when ssh cannot be asked.
+    if (address.kind === "ssh" && host) host = ownSsh ? undefined : (await sshHostname(cwd, host)) ?? (GITHUB_HOSTS.has(host) ? host : undefined);
+    const slug = host && GITHUB_HOSTS.has(host) && address.kind !== "other" ? slugPath(address.path) : undefined;
+    if (slug) slugs.push(slug);
+    else unconfirmed.push(url);
+  }
+  if (!urls.length) unconfirmed.push(`${remote} (its address could not be read)`);
+  return { urls, slugs: [...new Set(slugs)], unconfirmed };
 }
 
 const SLUG = /^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/;

@@ -139,7 +139,7 @@ export async function gitCommit(caller: Caller, args: { folder?: string; message
 // ---------------- switching and branches ----------------
 
 /** Shared branch names a repository working with dev, uat and prod (or develop, staging, production) has. */
-const FLOW = /^(?:dev|develop|development|uat|qa|staging|stage|prod|production|release)$/i;
+export const FLOW = /^(?:dev|develop|development|uat|qa|staging|stage|prod|production|release)$/i;
 export const MAIN_NAMES = new Set(["main", "master"]);
 
 /** The names of the branches a repository has here and on its remotes (as last fetched), without the remote's name. */
