@@ -52,7 +52,7 @@ function CopyRow({ copy, now }: { copy: LeftoverCopy; now: number }) {
         <h2 className="mono truncate">{nameOf(copy)}</h2>
         {/* What would be lost is the one thing to read on a copy that holds work. */}
         {holds ? <p className="status warn">{`Holds ${holds}.`}</p>
-          : <p className="truncate">{copy.origin === "claude" ? "A sub-agent's copy" : "A Switchyard task's copy"}{copy.path ? "" : " (branch only, its folder is gone)"}{copy.lastChange ? ` · last changed ${formatAgo(copy.lastChange, now)}` : ""}</p>}
+          : <p className="truncate">{copy.stray ? "What is left of a Switchyard task's copy that was not fully deleted" : copy.origin === "claude" ? "A sub-agent's copy" : "A Switchyard task's copy"}{copy.path ? "" : " (branch only, its folder is gone)"}{copy.lastChange ? ` · last changed ${formatAgo(copy.lastChange, now)}` : ""}</p>}
       </div>
       {copy.path ? <IconButton icon="folder" label="Open the folder" onClick={() => void bridge.invoke("open_folder", { path: copy.path }).catch(() => {})} /> : null}
       <button className={`small ${holds ? "danger" : ""}`} onClick={() => confirmAction(`Remove ${nameOf(copy)}?`, holds ? `${removedOf(copy)} It holds ${holds}. They are deleted with it and cannot be brought back.` : `${removedOf(copy)} No work is lost.`, "Remove",

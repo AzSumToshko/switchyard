@@ -59,7 +59,7 @@ const decode = (bytes: Uint8Array) => new TextDecoder().decode(bytes).trim();
  * daemon, which runs with the user's whole account. The user's own commits (src/gitops.ts) keep their hooks.
  */
 export const NO_HOOKS = join(HOME, "no-hooks");
-function noHooks(): string[] {
+export function noHooks(): string[] {
   try {
     if (!existsSync(NO_HOOKS)) mkdirSync(NO_HOOKS, { recursive: true });
   } catch {
@@ -340,6 +340,15 @@ function real(full: string): string {
  * Whether a folder is one of Switchyard's own copies: a folder (not a link) directly inside
  * WORKTREE_DIR. Nothing else is deleted from here, whatever a task's record on disk says.
  */
+/**
+ * Whether a task record's copy is the one Switchyard makes for that task (prepareWorktree): the
+ * folder WORKTREE_DIR\<task id> exactly, and the branch switchyard/<task id>.
+ */
+export function ownTaskCopy(taskId: string, worktree: Pick<Worktree, "path" | "branch">): boolean {
+  if (typeof worktree?.path !== "string" || typeof worktree.branch !== "string" || !/^[\w-]+$/.test(taskId)) return false;
+  return ownCopy(worktree.path) && fullPath(worktree.path) === fullPath(join(WORKTREE_DIR, taskId)) && worktree.branch === `switchyard/${taskId}`;
+}
+
 export function ownCopy(path: string): boolean {
   const full = fullPath(path);
   try {

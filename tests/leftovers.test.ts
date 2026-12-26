@@ -2,11 +2,11 @@
 // never a branch whose commits would be lost or that the user named.
 import "./home";
 import { describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { agentBranch, copiesIn, copyOrigin, LeftoverService } from "../src/leftovers";
-import { WORKTREE_DIR } from "../src/worktree";
+import { WORKTREE_DIR, ownTaskCopy } from "../src/worktree";
 
 const git = (cwd: string, ...args: string[]) => {
   const result = Bun.spawnSync(["git", "-c", "user.name=Test", "-c", "user.email=test@localhost", ...args], { cwd, stdout: "pipe", stderr: "pipe" });
@@ -82,7 +82,7 @@ describe("a sub-agent's copy with a folder", () => {
     git(folder, "commit", "-q", "--allow-empty", "-m", "the sub-agent's work");
 
     const service = new LeftoverService(() => [dir], () => [], () => []);
-    const found = (await service.scan()).copies;
+    const found = (await service.scan()).copies.filter((copy) => !copy.stray);
     expect(found.length).toBe(1);
     expect(found[0]!.branch).toBe("worktree-agent-x");
     expect(found[0]!.keepsBranch).toBe(true);
@@ -98,7 +98,7 @@ describe("a sub-agent's copy with a folder", () => {
     git(dir, "worktree", "add", "-q", "-b", "worktree-agent-y", folder);
 
     const service = new LeftoverService(() => [dir], () => [], () => []);
-    const found = (await service.scan()).copies;
+    const found = (await service.scan()).copies.filter((copy) => !copy.stray);
     expect(found.map((copy) => [copy.branch, copy.keepsBranch])).toEqual([["worktree-agent-y", undefined]]);
     await service.removeCopy(found[0]!.repo, found[0]!.path, found[0]!.branch);
     expect(git(dir, "branch", "--list", "worktree-agent-y")).toBe("");
@@ -117,7 +117,7 @@ describe("a link inside a copy that is removed", () => {
     symlinkSync(outside, join(folder, "node_modules", "linked"), "junction");
 
     const service = new LeftoverService(() => [dir], () => [], () => []);
-    const found = (await service.scan()).copies;
+    const found = (await service.scan()).copies.filter((copy) => !copy.stray);
     expect(found.map((copy) => copy.branch)).toEqual(["worktree-agent-z"]);
     await service.removeCopy(found[0]!.repo, found[0]!.path, found[0]!.branch);
     expect(existsSync(folder)).toBe(false);
@@ -146,8 +146,48 @@ describe("where a copy's folder really is", () => {
     git(dir, "worktree", "add", "-q", "-b", taskBranch(), folder);
     writeFileSync(join(folder, "notes.txt"), "mine");
     const service = new LeftoverService(() => [dir], () => [], () => []);
-    expect((await service.scan()).copies.filter((copy) => copy.path)).toEqual([]);
+    expect((await service.scan()).copies.filter((copy) => copy.path && !copy.stray)).toEqual([]);
     await expect(service.removeCopy(dir, folder, taskBranch())).rejects.toThrow("not on the list");
     expect(existsSync(join(folder, "notes.txt"))).toBe(true);
   }, 60_000);
+});
+
+describe("a copy whose removal was cut short (0.22 audit)", () => {
+  test("is offered from the copies folder once git has let go of it, and removed; a live or owned copy is not", async () => {
+    const dir = repo();
+    const id = `t${Date.now().toString(36)}9`;
+    const half = join(WORKTREE_DIR, id);
+    git(dir, "worktree", "add", "-q", "-b", `switchyard/${id}`, half);
+    writeFileSync(join(half, "left.txt"), "left behind");
+    // Half deleted: its .git file went, the folder stayed (a program held a file), and git pruned it.
+    rmSync(join(half, ".git"));
+    git(dir, "worktree", "prune");
+    expect(git(dir, "worktree", "list").split("\n")).toHaveLength(1);
+    // A live copy of another task, and the folder of a task that still owns it.
+    const liveId = `t${Date.now().toString(36)}8`;
+    git(dir, "worktree", "add", "-q", "-b", `switchyard/${liveId}`, join(WORKTREE_DIR, liveId));
+    const ownedId = `t${Date.now().toString(36)}7`;
+    mkdirSync(join(WORKTREE_DIR, ownedId), { recursive: true });
+
+    const service = new LeftoverService(() => [], () => [], () => [join(WORKTREE_DIR, ownedId)]);
+    const strays = (await service.scan()).copies.filter((copy) => copy.stray);
+    const mine = strays.find((copy) => copy.path.toLowerCase() === half.toLowerCase());
+    expect(mine).toMatchObject({ repo: WORKTREE_DIR, branch: "", origin: "switchyard", stray: true });
+    expect(strays.some((copy) => copy.path.toLowerCase().endsWith(liveId) || copy.path.toLowerCase().endsWith(ownedId))).toBe(false);
+    await service.removeCopy(mine!.repo, mine!.path, mine!.branch);
+    expect(existsSync(half)).toBe(false);
+    expect(existsSync(join(WORKTREE_DIR, liveId, ".git"))).toBe(true);
+    expect(existsSync(join(WORKTREE_DIR, ownedId))).toBe(true);
+  }, 60_000);
+
+  test("a task record's copy is only ever WORKTREE_DIR\\<its id> on switchyard/<its id>", () => {
+    expect(ownTaskCopy("t1abc", { path: join(WORKTREE_DIR, "t1abc"), branch: "switchyard/t1abc" })).toBe(true);
+    for (const worktree of [
+      { path: join(WORKTREE_DIR, "t2other"), branch: "switchyard/t1abc" },
+      { path: join(WORKTREE_DIR, "t1abc"), branch: "main" },
+      { path: join(tmpdir(), "t1abc"), branch: "switchyard/t1abc" },
+      { path: join(WORKTREE_DIR, "t1abc", "..", "..", "t1abc"), branch: "switchyard/t1abc" },
+    ]) expect(ownTaskCopy("t1abc", worktree)).toBe(false);
+    expect(ownTaskCopy("..", { path: join(WORKTREE_DIR, ".."), branch: "switchyard/.." })).toBe(false);
+  });
 });

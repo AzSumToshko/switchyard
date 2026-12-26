@@ -20,7 +20,7 @@ import type { UsageSnapshot } from "./usage";
 import { StartAborted, Worker } from "./worker";
 import { commandOf } from "./waits";
 import { stepFacts } from "./toolstep";
-import { WorktreeError, applyWorktree, discardWorktree, materializeWorktree, prepareWorktree, removeWorktree, sealWorktree, sealWorktreeSync, worktreeDiff } from "./worktree";
+import { WorktreeError, applyWorktree, discardWorktree, materializeWorktree, ownTaskCopy, prepareWorktree, removeWorktree, sealWorktree, sealWorktreeSync, worktreeDiff } from "./worktree";
 
 const MAX_LOG_ENTRIES = 500;
 const MAX_ENTRY_CHARS = 20_000;
@@ -2097,6 +2097,13 @@ export class Hub {
         }
         const task = JSON.parse(readFileSync(join(TASK_DIR, file), "utf8")) as Task;
         if (typeof task?.id !== "string" || !Array.isArray(task.log)) continue;
+        // A record on disk can be written by any program. A task's copy is always WORKTREE_DIR\<its id>
+        // on the branch switchyard/<its id>; a record that names another folder or branch is not
+        // taken, so Apply, Discard and the removal of the copy never act on a folder it chose.
+        if (task.worktree && !ownTaskCopy(task.id, task.worktree)) {
+          console.error(`[${new Date().toISOString()}] task record ${file} was not loaded: its isolated copy is not where Switchyard puts that task's copy`);
+          continue;
+        }
         if (!FINISHED.has(task.status) && task.worktree?.pending) task.worktree.state = "discarded"; // cut off before its copy existed
         // A task that was waiting for its start time is still waiting; anything else that was in flight was cut off.
         const waiting = task.status === "scheduled" && typeof task.runAt === "number";

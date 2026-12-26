@@ -10,6 +10,7 @@ import { TASK_DIR, ensureHome, type AgentConfig, type Config } from "../src/conf
 import { HARMLESS_OPTIONS, mayChoose, narrowOptions } from "../src/freedom";
 import { Hub, type HubEvent } from "../src/hub";
 import { RateLimit } from "../src/ratelimit";
+import { WORKTREE_DIR } from "../src/worktree";
 import type { Task } from "../src/types";
 
 setDefaultTimeout(120_000);
@@ -273,6 +274,24 @@ describe("the Claude Code a worker runs", () => {
     await ended(other);
     expect(claude.output).toContain("DISABLE_AUTOUPDATER=1");
     expect(other.output).not.toContain("DISABLE_AUTOUPDATER=1");
+  });
+});
+
+describe("task records read at a start (0.22 audit)", () => {
+  test("one whose isolated copy is not WORKTREE_DIR\\<its id> is not taken", () => {
+    const base = { title: "x", prompt: "x", agent: "alpha", manager: "you", cwd: folder(), status: "done", log: [], changes: [], filesChanged: [], toolCalls: 0, turns: 1 };
+    const good = { ...base, id: "t0audit1", worktree: { repo: folder(), path: join(WORKTREE_DIR, "t0audit1"), branch: "switchyard/t0audit1", base: "abc", state: "discarded" } };
+    const bad = { ...base, id: "t0audit2", worktree: { repo: folder(), path: folder(), branch: "switchyard/t0audit2", base: "abc", state: "active" } };
+    const other = { ...base, id: "t0audit3", worktree: { repo: folder(), path: join(WORKTREE_DIR, "t0audit1"), branch: "switchyard/t0audit3", base: "abc", state: "active" } };
+    for (const task of [good, bad, other]) writeFileSync(join(TASK_DIR, `${task.id}.json`), JSON.stringify(task));
+    const fresh = new Hub(config, { command: "bun", args: [] });
+    try {
+      expect(fresh.get("t0audit1")?.id).toBe("t0audit1");
+      expect(fresh.get("t0audit2")).toBeUndefined();
+      expect(fresh.get("t0audit3")).toBeUndefined();
+    } finally {
+      fresh.shutdown();
+    }
   });
 });
 
