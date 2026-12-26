@@ -9,6 +9,8 @@ import { guardTree, type ProcessTree } from "../procguard";
 import type { Wait } from "../waits";
 import { ToolError, callerDir, slug, type Caller, type ToolResult } from "./outputs";
 import { agentPattern, type AgentPattern } from "./saferegex";
+import { programLine } from "./scopes";
+import { judged } from "./tooldef";
 
 const MAX_LINES = 2000;
 const MAX_PER_CALLER = 8;
@@ -238,7 +240,9 @@ export class ServeService {
     const port = await freePort(args.port);
     const moved = args.port && port !== args.port ? ` Port ${args.port} was taken, so it got ${port}.` : "";
     const fill = (text: string) => text.replace(/\{port\}|\$PORT\b|%PORT%/g, String(port));
-    const command = fill(split.command);
+    // A command judged as a program's everyday one starts that program's file, not whatever its name finds now.
+    const bound = judged(args)?.program;
+    const command = fill(bound ? programLine(bound, "cmd") : split.command);
     const env = childEnv({ PORT: String(port), ...Object.fromEntries(Object.entries({ ...split.env, ...args.env }).map(([key, value]) => [key, fill(String(value))])) });
     const logPath = join(callerDir(caller), `serve-${name}.log`);
     let printed: string | undefined;

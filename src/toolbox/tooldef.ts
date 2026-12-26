@@ -87,7 +87,36 @@ export interface CallFacts {
    * new question, so an answer the user gave for one window does not land in the next.
    */
   target?: string;
+  /**
+   * Never covered by an answer for more than this one call, and asked about in a task the user lets
+   * act unasked too: open_for_user handing a file that may run to the program Windows has for it.
+   */
+  always?: boolean;
+  /** What the call was judged on that its run keeps to, so nothing else is acted on in the moment between. */
+  bind?: Bind;
 }
+
+/** A program as a tool is to start it: its file, never its name, so nothing found first by name runs instead. */
+export interface ProgramRun {
+  /** The program's file: a full path on Windows, the path inside the distribution in WSL. */
+  path: string;
+  /** The words after it, as they were checked. */
+  args: string[];
+}
+
+/** What a call was judged on (CallFacts.bind). */
+export interface Bind {
+  program?: ProgramRun;
+  /** The window, by its handle, on the user's screen. */
+  window?: number;
+}
+
+/**
+ * The key a call's Bind is passed to its tool under, beside its arguments. Arguments come as JSON,
+ * which has no symbols: no agent can write it.
+ */
+export const JUDGED = Symbol("judged");
+export const judged = (args: object | undefined): Bind | undefined => (args as { [JUDGED]?: Bind } | undefined)?.[JUDGED];
 
 /** A request from the desktop app to one part of the toolbox: `/tools/area/<name>/<rest>`. */
 export interface AreaRequest {
