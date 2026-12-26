@@ -173,7 +173,8 @@ describe("a program is the file that runs", () => {
     const wsl = (more: Record<string, unknown> = {}, over: Record<string, unknown> = {}) => programFacts(caller, { command: "git status", cwd: project, wsl: { distro: "Ubuntu", found, ...more }, ...over });
     const facts = wsl()!;
     expect(facts.scope!.value).toBe(`wsl|ubuntu|dev|/usr/bin/git|${realpathSync.native(project).toLowerCase()}|git`);
-    expect(facts.bind).toEqual({ program: { path: "/usr/bin/git", args: ["status"] } });
+    // The user the distribution named is kept, so the run is as that user whatever its default is by then.
+    expect(facts.bind).toEqual({ program: { path: "/usr/bin/git", args: ["status"], user: "dev" } });
     expect(wsl({ found: { ...found, program: "/home/dev/bin/git" } })!.scope!.value).not.toBe(facts.scope!.value);
     expect(wsl({ found: { ...found, user: "other" } })!.scope!.value).not.toBe(facts.scope!.value);
     // Root by name or by number, as the default user or as the one given.

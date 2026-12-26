@@ -486,7 +486,7 @@ function wslFacts(caller: Pick<Caller, "cwd" | "roots">, call: CommandCall, shap
   return {
     scope: { kind: "program", value, label: `for ${short(shape.label, 30)} commands` },
     about: `"Allow for ${shape.label} commands" would hold for ${program} in WSL (${distro}, as ${found.user}), run in ${place.root} without a shell or the login profile.`,
-    bind: { program: { path: program, args: shape.args } },
+    bind: { program: { path: program, args: shape.args, user: found.user } },
   };
 }
 

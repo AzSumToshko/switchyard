@@ -35,12 +35,20 @@ function wslPath(): string {
   return path;
 }
 
+type WslCli = (args: string[], options: { timeoutMs?: number; signal?: AbortSignal }) => Promise<CliResult>;
+const realWsl: WslCli = (args, options) => cli([wslPath(), ...args], { ...options, env: EXTRA });
+let wsl: WslCli = realWsl;
+/** For tests: what answers in place of wsl.exe, given its arguments. */
+export function useWsl(fake: WslCli | undefined): void {
+  wsl = fake ?? realWsl;
+}
+
 async function distros(): Promise<Distro[]> {
-  return parseDistros((await cli([wslPath(), "--list", "--verbose"], { timeoutMs: 20_000, env: EXTRA })).out);
+  return parseDistros((await wsl(["--list", "--verbose"], { timeoutMs: 20_000 })).out);
 }
 
 export async function wslRead(): Promise<ToolResult> {
-  const [all, version] = await Promise.all([distros(), cli([wslPath(), "--version"], { timeoutMs: 15_000, env: EXTRA })]);
+  const [all, version] = await Promise.all([distros(), wsl(["--version"], { timeoutMs: 15_000 })]);
   const release = /(\d+\.\d+[\d.]*)/.exec(version.out)?.[1];
   if (!all.length) return { text: `WSL${release ? ` ${release}` : ""} is here, without any distribution. The user can add one with: wsl --install -d Ubuntu` };
   const own = all.every((distro) => /^docker-desktop/.test(distro.name));
@@ -61,7 +69,7 @@ export async function probeWsl(distro: string, user: string | undefined, name: s
   const known = probed.get(key);
   if (known && Date.now() - known.at < PROBE_MS) return known.found;
   if (!/^[\w.+-]{1,40}$/.test(name)) return undefined;
-  const result = await cli([wslPath(), "--distribution", distro, ...(user ? ["--user", user] : []), "--exec", "/bin/sh", "-c", 'id -u; id -un; command -v "$1" || true', "sh", name], { timeoutMs: 15_000, env: EXTRA });
+  const result = await wsl(["--distribution", distro, ...(user ? ["--user", user] : []), "--exec", "/bin/sh", "-c", 'id -u; id -un; command -v "$1" || true', "sh", name], { timeoutMs: 15_000 });
   const [uid, who, program] = result.out.split(/\r?\n/).map((line) => line.trim());
   const found = result.code === 0 && /^\d+$/.test(uid ?? "") && who ? { uid: Number(uid), user: who, ...(program ? { program } : {}) } : undefined;
   if (probed.size > 200) probed.clear();
@@ -76,7 +84,7 @@ export async function wslRun(args: { action: "run" | "stop" | "shutdown"; distro
     if (!running.length) return { text: "No distribution is running." };
     const docker = running.some((distro) => /^docker-desktop/.test(distro.name));
     if (docker && !args.force) throw new ToolError("Docker Desktop runs in WSL: shutting WSL down stops every container on this computer. Pass force: true if that is meant, or stop one distribution with action stop.");
-    const result = await cli([wslPath(), "--shutdown"], { timeoutMs: 60_000, env: EXTRA, signal });
+    const result = await wsl(["--shutdown"], { timeoutMs: 60_000, signal });
     if (result.code !== 0) failed(result, "wsl --shutdown");
     return { text: `Shut down WSL. Stopped: ${running.map((distro) => distro.name).join(", ")}.` };
   }
@@ -84,16 +92,18 @@ export async function wslRun(args: { action: "run" | "stop" | "shutdown"; distro
   if (!known) throw new ToolError(all.length ? `There is no distribution "${args.distro}". Here: ${all.map((distro) => distro.name).join(", ")}.` : "WSL has no distribution on this computer.");
   if (args.action === "stop") {
     if (/^docker-desktop/.test(known.name) && !args.force) throw new ToolError(`${known.name} is Docker Desktop's: stopping it stops every container. Pass force: true if that is meant.`);
-    const result = await cli([wslPath(), "--terminate", known.name], { timeoutMs: 30_000, env: EXTRA, signal });
+    const result = await wsl(["--terminate", known.name], { timeoutMs: 30_000, signal });
     if (result.code !== 0) failed(result, `Stopping ${known.name}`);
     return { text: `Stopped ${known.name}.` };
   }
   if (!args.command?.trim()) throw new ToolError("Give the command to run.");
-  const user = args.user ? ["--user", safeName(args.user, "user's name")] : [];
+  // A command judged for the user the distribution named runs as that user, whoever is its default by now.
+  const asUser = bound?.user ?? args.user;
+  const user = asUser ? ["--user", safeName(asUser, "user's name")] : [];
   const folder = args.folder ? ["--cd", args.folder.startsWith("-") ? `./${args.folder}` : args.folder] : [];
   // A command judged as a program's everyday one starts that program's file there, without a shell or the login profile.
   const run = bound ? ["--exec", bound.path, ...bound.args] : ["--exec", "sh", "-lc", args.command];
-  const result = await cli([wslPath(), "--distribution", known.name, ...user, ...folder, ...run], { timeoutMs: clamp(args.timeout_seconds, 60, 1, 600) * 1000, env: EXTRA, signal });
+  const result = await wsl(["--distribution", known.name, ...user, ...folder, ...run], { timeoutMs: clamp(args.timeout_seconds, 60, 1, 600) * 1000, signal });
   const show = (text: string) => (text.length > 8000 ? `${text.slice(0, 3000)}\n… ${text.length - 7000} characters left out …\n${text.slice(-4000)}` : text).trimEnd();
   const out = [show(result.out), result.err.trim() ? `stderr:\n${show(result.err)}` : ""].filter(Boolean).join("\n");
   return { text: `${result.timedOut ? "Stopped: it ran out of time" : signal.aborted ? "Stopped" : `Code ${result.code}`} (${known.name})\n${out || "(it printed nothing)"}`, isError: result.code !== 0 };

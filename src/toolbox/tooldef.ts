@@ -102,6 +102,8 @@ export interface ProgramRun {
   path: string;
   /** The words after it, as they were checked. */
   args: string[];
+  /** In WSL: the user it was judged to run as, passed by name so a changed default user changes nothing. */
+  user?: string;
 }
 
 /** What a call was judged on (CallFacts.bind). */
