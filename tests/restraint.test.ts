@@ -181,6 +181,32 @@ describe("a message that did not come from the app", () => {
     expect(other.permissions).toBe("allow");
   });
 
+  test("a program's turn that hit its usage limit goes on after it restrained, also when started early", async () => {
+    const task = hub.create({ prompt: "FAKE say first", cwd: folder(), manager: "you", permissions: "allow" });
+    await ended(task);
+    hub.send(task.id, "FAKE limit-once restraint-m1", "program");
+    await until("it to wait for its limit", () => task.status === "scheduled" && task.limitHit && task.resumePrompt && task);
+    expect(task.restrainNext).toBe(true);
+    expect(infos(task, "Going on after its limit")).toBe(1);
+    // What it goes on with, here one that asks; started now rather than when the limit resets.
+    task.resumePrompt = "FAKE ask risky\nFAKE say went on";
+    hub.startNow(task.id);
+    await until("it to ask", () => task.status === "needs_approval" && task.pendingPermission);
+    expect(infos(task, "auto-approved: risky")).toBe(0);
+    approve(task);
+    await ended(task);
+    expect({ output: task.output, permissions: task.permissions }).toEqual({ output: "allowed went on", permissions: "allow" });
+
+    // A turn from the app that hits its limit goes on with the freedom the user gave.
+    const own = hub.create({ prompt: "FAKE limit-once restraint-m1b", cwd: folder(), manager: "you", permissions: "allow" });
+    await until("it to wait for its limit", () => own.status === "scheduled" && own.limitHit && own.resumePrompt && own);
+    expect(own.restrainNext).toBeUndefined();
+    own.resumePrompt = "FAKE ask risky\nFAKE say free";
+    hub.startNow(own.id);
+    await ended(own);
+    expect({ output: own.output, approved: infos(own, "auto-approved: risky") }).toEqual({ output: "allowed free", approved: 1 });
+  });
+
   test("an empty resume from outside the app is restrained and says who resumed it", async () => {
     // Waiting for a slot when it is paused, it keeps its brief to go on with.
     hub.hold(true);

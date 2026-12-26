@@ -553,7 +553,7 @@ export class Hub {
     // The loop's own messages (a failed check, a review, a review asked for again) were not asked for
     // by anyone: they carry the restraint of the turn that started the round.
     const owner = task.pipeline ? task : task.reviewOf ? this.tasks.get(task.reviewOf) : undefined;
-    if ((from === "check" || from === "review" || from === "loop") && owner?.pipeline?.narrow && !task.restrainNext) this.restrain(task, from, by, true);
+    if ((from === "check" || from === "review" || from === "loop") && owner?.pipeline?.narrow && !task.restrainNext) this.restrain(task, from, by, "loop");
     task.status = "queued";
     task.error = undefined;
     task.endedAt = undefined;
@@ -599,7 +599,7 @@ export class Hub {
    * asks for in the app has them again, so a message from the command line does not take for good
    * what the user gave. The agent's usual settings stay: they are the user's for every task.
    */
-  restrain(task: Task, from: LogEntry["from"] = "program", by?: string, loop = false): void {
+  restrain(task: Task, from: LogEntry["from"] = "program", by?: string, why?: "loop" | "limit"): void {
     const { dropped } = narrowOptions(task.options);
     // What it would approve by itself: its own setting, or else the agent's that it falls back to.
     const wide = (task.permissions ?? this.config.agents[task.agent]?.permissions) === "allow";
@@ -615,7 +615,10 @@ export class Hub {
       return;
     }
     const taken = [wide ? "asks before it acts" : "", dropped.length ? `goes without its ${dropped.join(", ")} setting` : ""].filter(Boolean).join(" and ");
-    const text = loop ? `This turn of the review loop ${taken}: the turn that started the loop came from outside the app.` : `Continued ${this.sentBy(from, by)}, not from the app: that turn ${taken}. A message from the app gives it back.`;
+    const text =
+      why === "loop" ? `This turn of the review loop ${taken}: the turn that started the loop came from outside the app.`
+      : why === "limit" ? `Going on after its limit, it ${taken}, as the turn that hit the limit did: that turn came from outside the app.`
+      : `Continued ${this.sentBy(from, by)}, not from the app: that turn ${taken}. A message from the app gives it back.`;
     this.log(task, { type: "info", text });
     this.persist(task);
     this.changed(task);
@@ -2022,11 +2025,16 @@ export class Hub {
     const resuming = Boolean(task.limitHit && this.config.auto_resume && (task.autoResumes ?? 0) < (this.config.tasks?.auto_resumes ?? 3) && task.sessionId);
     if (resuming) {
       task.autoResumes = (task.autoResumes ?? 0) + 1;
+      // The turn that hit the limit was asked for by something other than the app: the turn that
+      // goes on after it, now or once the limit has reset, is restrained the same way.
+      const narrow = Boolean(rt?.narrow);
       queueMicrotask(() => {
         try {
+          if (narrow) this.restrain(task, "program", undefined, "limit");
           this.resume(task.id, true);
         } catch {
           // Left as it is; the user can resume it by hand, and what waits on it moves on now.
+          task.restrainNext = undefined;
           this.advance(task);
         }
       });
