@@ -1,0 +1,27 @@
+name: Pull requests go to dev
+
+# Changes come in through dev; uat and prod are moved forward by the owner after trying them.
+# A pull request aimed at another branch is closed with a note. This runs on the base repository's
+# side (pull_request_target) so it may comment and close, and it never checks out or runs the
+# pull request's own code.
+on:
+  pull_request_target:
+    types: [opened, reopened, edited]
+
+permissions: {}
+
+jobs:
+  base:
+    if: github.event.pull_request.base.ref != 'dev'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pull-requests: write
+    steps:
+      - name: Close it with a note
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          BASE: ${{ github.event.pull_request.base.ref }}
+        run: |
+          gh pr close "$PR" --repo "$GITHUB_REPOSITORY" --comment "Thank you! Pull requests go to \`dev\`; \`$BASE\` is moved forward by the maintainer after a change has been tried. Please open it again against \`dev\`."

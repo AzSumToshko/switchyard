@@ -2,6 +2,11 @@
 
 Bug reports and pull requests are welcome.
 
+- Open pull requests against `dev`. Changes reach `uat` and then `prod` (what is released) only
+  after the maintainer has tried them; a pull request against another branch is closed with a note.
+- Every pull request is reviewed and merged by the maintainer, and CI must pass first. Nobody else
+  can push to any branch.
+
 - [docs/development.md](docs/development.md) explains how to set up, run and test.
 - Before opening a pull request, run `bun run typecheck` and `bun run test`; CI runs the
   same, and builds the daemon, the Android app and the desktop app.
