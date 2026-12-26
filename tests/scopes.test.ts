@@ -144,6 +144,9 @@ describe("a program is the file that runs", () => {
     for (const command of ["npm run build --", "npm run build x", "npm run ../x", "npm test x", "cargo build x", "go build ../x", "go build C:/x", "go build example.com/x", "dotnet test -c", "dotnet test -c -x", "pytest -k"]) {
       expect([command, facts(command)]).toEqual([command, undefined]);
     }
+    // The value of an option is a path too, "." and ".." as much as any other.
+    for (const command of ["tsc -p ..", "tsc --project ..", "tsc -p ../other", "dotnet build -c ..", "dotnet test -c .", "git log -n .."]) expect([command, facts(command)]).toEqual([command, undefined]);
+    expect(facts("tsc -p src")).toBeDefined();
   });
 
   test("a path on the line stays in the project", () => {

@@ -311,8 +311,8 @@ const PYTHONS = setOf("python python3");
 
 /** The characters a line may hold at all: no quotes, escapes, variables, globs, operators, "=", "@", "~" or ",". */
 const PLAIN_LINE = /^[A-Za-z0-9 _./:+-]+$/;
-/** A value of an option: a name or a number. */
-const VALUE = /^[\w.-]{1,80}$/;
+/** A value of an option: a name or a number; never "." or "..", which name folders (tsc -p .., dotnet -c ..). */
+const VALUE = /^(?!\.+$)[\w.-]{1,80}$/;
 
 /** Whether a word without a dash is what the command takes there. */
 function wordFits(word: string, kind: Form["words"]): boolean {
@@ -413,9 +413,13 @@ function placeOf(caller: Pick<Caller, "cwd" | "roots">, given: unknown): { cwd: 
   return root ? { cwd, root } : undefined;
 }
 
-/** A word on the line that names something on disk names it inside the project, junctions followed. */
+/**
+ * A word on the line that names something on disk names it inside the project, junctions followed:
+ * every word without a dash, the values of options included (tsc -p takes a folder), and "." and
+ * ".." as much as any other.
+ */
 function staysInside(args: string[], cwd: string, root: string): boolean {
-  return args.every((word) => word.startsWith("-") || !/[\w]/.test(word) || ((real) => real !== undefined && within(real, root))(realPath(resolve(cwd, word.replace(/\/\.\.\.$/, "")))));
+  return args.every((word) => word.startsWith("-") || ((real) => real !== undefined && within(real, root))(realPath(resolve(cwd, word.replace(/\/\.\.\.$/, "")))));
 }
 
 /** A program file a shell can be handed in quotes: letters, digits, spaces and plain punctuation, nothing a shell reads. */
