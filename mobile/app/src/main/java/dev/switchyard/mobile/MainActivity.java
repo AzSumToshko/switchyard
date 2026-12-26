@@ -35,7 +35,6 @@ import java.util.List;
  * rarely needs replacing; when it does, the page says so and the browser fetches the new one.
  */
 public class MainActivity extends Activity {
-    private static final String KEY_SERVER = "server";
     private WebView web;
     private SharedPreferences prefs;
     /** True while the "cannot reach the computer" page is showing. Read by the bridge's thread too. */
@@ -76,6 +75,9 @@ public class MainActivity extends Activity {
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);
         settings.setTextZoom(100);
+        // window.open is caught (onCreateWindow below): it never opens a second window inside the app.
+        settings.setSupportMultipleWindows(true);
+        settings.setJavaScriptCanOpenWindowsAutomatically(true);
         web.setBackgroundColor(Color.TRANSPARENT);
         web.setOverScrollMode(WebView.OVER_SCROLL_NEVER);
         // The pairing lives in a cookie; it has to survive the app being closed.
@@ -90,7 +92,7 @@ public class MainActivity extends Activity {
             @Override
             public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> answer, FileChooserParams wanted) {
                 // Only the computer's own page may ask, and only for pictures.
-                if (offline || server().isEmpty() || view.getUrl() == null || !view.getUrl().startsWith(server() + "/")) return false;
+                if (offline || server().isEmpty() || view.getUrl() == null || !computerOrigin(Uri.parse(view.getUrl()))) return false;
                 if (picking != null) picking.onReceiveValue(null);
                 picking = answer;
                 // Android's own chooser: the app gets the pictures chosen there and no permission to see others.
@@ -107,14 +109,54 @@ public class MainActivity extends Activity {
                 }
                 return true;
             }
+
+            /**
+             * window.open, as the page uses it for a link, a picture or a report. No second window is
+             * made inside the app, where any site would show with the app's bridge in it: the address
+             * is caught before anything is fetched for it, then a page of the computer opens here (Back
+             * returns) and any other web address in the browser. Only when the user tapped something.
+             */
+            @Override
+            public boolean onCreateWindow(WebView view, boolean isDialog, boolean isUserGesture, android.os.Message resultMsg) {
+                if (!isUserGesture || resultMsg == null || !(resultMsg.obj instanceof WebView.WebViewTransport)) return false;
+                WebView catcher = new WebView(MainActivity.this);
+                catcher.setWebViewClient(new WebViewClient() {
+                    private boolean taken;
+
+                    private void take(WebView w, Uri target) {
+                        runOnUiThread(() -> {
+                            if (taken) return;
+                            taken = true;
+                            w.stopLoading();
+                            w.destroy();
+                            openedFromPage(target);
+                        });
+                    }
+
+                    @Override
+                    public boolean shouldOverrideUrlLoading(WebView w, WebResourceRequest request) {
+                        take(w, request.getUrl());
+                        return true;
+                    }
+
+                    /** Nothing at all is fetched in the caught window: not the address, and never with the pairing cookie. */
+                    @Override
+                    public android.webkit.WebResourceResponse shouldInterceptRequest(WebView w, WebResourceRequest request) {
+                        if (request.isForMainFrame()) take(w, request.getUrl());
+                        return new android.webkit.WebResourceResponse("text/plain", "utf-8", 204, "Not loaded", null, new java.io.ByteArrayInputStream(new byte[0]));
+                    }
+                });
+                ((WebView.WebViewTransport) resultMsg.obj).setWebView(catcher);
+                resultMsg.sendToTarget();
+                return true;
+            }
         });
         web.setWebViewClient(new WebViewClient() {
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 Uri target = request.getUrl();
-                Uri home = Uri.parse(server());
                 // Only the computer's own pages open here, and only over a way the app may use; any other link goes to the browser.
-                if (target.getHost() != null && target.getHost().equals(home.getHost()) && target.getPort() == home.getPort()) return !Net.allowed(target.toString());
+                if (computerOrigin(target)) return !Net.allowed(target.toString());
                 // Only ordinary web links leave the app; anything else a page might carry is ignored.
                 String scheme = target.getScheme() == null ? "" : target.getScheme().toLowerCase();
                 if (!scheme.equals("https") && !scheme.equals("http")) return true;
@@ -129,13 +171,13 @@ public class MainActivity extends Activity {
             /**
              * Every request to the computer, the page's own calls included, is checked again as it
              * goes: Tailscale may have been switched off since the page loaded, and then the cookie
-             * must not go out over the carrier's network. Called off the main thread.
+             * must not go out over the carrier's network. Every port and scheme of the computer's host
+             * counts, since a cookie goes to all of them. Called off the main thread.
              */
             @Override
             public android.webkit.WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
                 Uri target = request.getUrl();
-                Uri home = Uri.parse(server());
-                if (target.getHost() == null || !target.getHost().equals(home.getHost()) || target.getPort() != home.getPort()) return null;
+                if (!computerHost(target)) return null;
                 String problem = Net.problem(MainActivity.this, target.toString());
                 if (problem == null) return null;
                 if (request.isForMainFrame()) runOnUiThread(() -> showProblem(problem));
@@ -157,7 +199,7 @@ public class MainActivity extends Activity {
             @Override
             public void onPageFinished(WebView view, String url) {
                 CookieManager.getInstance().flush();
-                pageReady = !offline && url != null && !server().isEmpty() && url.startsWith(server());
+                pageReady = !offline && url != null && !server().isEmpty() && computerOrigin(Uri.parse(url));
                 // The pairing page is where a pairing is made, not where one is known to hold.
                 if (!pageReady || url.contains("/pair")) return;
                 // The parts that run without this window (notifications, widgets) use the same pairing.
@@ -211,9 +253,38 @@ public class MainActivity extends Activity {
         return (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
     }
 
-    /** The address of the computer, without a trailing slash. */
+    /** The address of the computer, written the one way it is compared (Hosts.server). */
     private String server() {
-        return prefs.getString(KEY_SERVER, BuildConfig.DEFAULT_SERVER).trim().replaceAll("/+$", "");
+        return Store.server(this);
+    }
+
+    /** True when this address is on the computer's host, whatever its port or scheme: the pairing cookie goes to every port of a host. */
+    private boolean computerHost(Uri target) {
+        String home = Uri.parse(server()).getHost();
+        return home != null && !home.isEmpty() && target != null && target.getHost() != null && target.getHost().equalsIgnoreCase(home);
+    }
+
+    /** True when this address is the computer's own: its scheme, host and port, compared without regard to case or a written default port. */
+    private boolean computerOrigin(Uri target) {
+        if (target == null || !computerHost(target)) return false;
+        Uri home = Uri.parse(server());
+        return target.getScheme() != null && target.getScheme().equalsIgnoreCase(home.getScheme()) && port(target) == port(home);
+    }
+
+    /** A page of the computer, or any web address, that the page asked to open in a new window. */
+    private void openedFromPage(Uri target) {
+        if (target == null) return;
+        if (computerOrigin(target)) {
+            if (Net.allowed(target.toString())) load(target.toString());
+            return;
+        }
+        String scheme = target.getScheme() == null ? "" : target.getScheme().toLowerCase();
+        if (!scheme.equals("https") && !scheme.equals("http")) return;
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW, target).addCategory(Intent.CATEGORY_BROWSABLE));
+        } catch (Exception ignored) {
+            // no app can open it
+        }
     }
 
     /**
@@ -225,8 +296,9 @@ public class MainActivity extends Activity {
         Uri link = intent == null ? null : intent.getData();
         if (link == null || !"switchyard".equals(link.getScheme()) || !"connect".equals(link.getHost())) return false;
         String asked = link.getQueryParameter("server");
-        final String value = asked == null ? "" : asked.trim().replaceAll("/+$", "");
-        if (!value.startsWith("http://") && !value.startsWith("https://")) return false;
+        // Written the one way the app keeps it, so it compares equal to the address in use.
+        final String value = asked == null ? null : Hosts.server(asked);
+        if (value == null) return false;
         // Plain http outside Tailscale is not offered at all: the pairing would travel in the open.
         if (!Net.allowed(value)) {
             new AlertDialog.Builder(this)
@@ -298,8 +370,7 @@ public class MainActivity extends Activity {
             load(server() + "/" + (route.isEmpty() ? "" : "#" + route));
             return;
         }
-        Uri home = Uri.parse(server());
-        boolean ours = link != null && !"switchyard".equals(link.getScheme()) && link.getHost() != null && link.getHost().equals(home.getHost()) && link.getPort() == home.getPort();
+        boolean ours = link != null && !"switchyard".equals(link.getScheme()) && computerOrigin(link);
         load(ours ? link.toString() : server() + "/");
     }
 
@@ -424,6 +495,11 @@ public class MainActivity extends Activity {
             finish();
             return;
         }
+        // A page of the computer opened from the page (a report): Back returns to the page.
+        if (web.canGoBack() && reportShowing()) {
+            web.goBack();
+            return;
+        }
         // The page gets the first say: it closes an open task or returns to the first tab.
         web.evaluateJavascript("window.switchyardBack ? window.switchyardBack() : false", handled -> {
             if (!"true".equals(handled)) finish();
@@ -450,14 +526,26 @@ public class MainActivity extends Activity {
         web.loadDataWithBaseURL(null, page, "text/html", "utf-8", null);
     }
 
-    /** True when the page showing is the computer's own: its scheme, host and port. */
+    /**
+     * True when the page showing is the computer's own page: its scheme, host and port, and not one
+     * of the files its API serves (a task's report), which hold what agents wrote and get nothing of
+     * the bridge.
+     */
     private boolean computerShowing() {
-        String home = server();
-        if (home.isEmpty() || offline) return false;
-        Uri shown = Uri.parse(shownUrl), ours = Uri.parse(home);
-        return shown.getScheme() != null && shown.getScheme().equalsIgnoreCase(ours.getScheme())
-            && shown.getHost() != null && shown.getHost().equalsIgnoreCase(ours.getHost())
-            && port(shown) == port(ours);
+        if (server().isEmpty() || offline) return false;
+        Uri shown = Uri.parse(shownUrl);
+        return computerOrigin(shown) && !underApi(shown);
+    }
+
+    /** True when a file of the computer's API shows (a report opened from the page). */
+    private boolean reportShowing() {
+        Uri shown = Uri.parse(shownUrl);
+        return !offline && computerOrigin(shown) && underApi(shown);
+    }
+
+    private static boolean underApi(Uri uri) {
+        String path = uri.getPath() == null ? "" : uri.getPath().toLowerCase();
+        return path.startsWith("/api/") || path.equals("/api");
     }
 
     private static int port(Uri uri) {
@@ -486,6 +574,7 @@ public class MainActivity extends Activity {
     private void showProblem(String problem) {
         offline = true;
         String title = Net.TAILSCALE_OFF.equals(problem) ? "Tailscale is off on this phone"
+            : Net.OTHER_VPN.equals(problem) ? "Another VPN is on"
             : Net.TAILSCALE_SKIPS_APP.equals(problem) ? "Tailscale leaves Switchyard out"
             : Net.networkProblem(problem) ? "No network for Switchyard right now"
             : "Not connecting to this address";
@@ -516,7 +605,9 @@ public class MainActivity extends Activity {
     private void changeComputer(String value) {
         if (value.equals(server())) return;
         LiveService.stop(this);
-        prefs.edit().putString(KEY_SERVER, value).remove("cookie").remove("glance").remove("glanceAt").remove("seq").remove("unpaired").remove("wake").remove("wakeAt").apply();
+        SharedPreferences.Editor edit = prefs.edit();
+        Store.setServer(edit, value);
+        edit.remove("cookie").remove("glance").remove("glanceAt").remove("seq").remove("unpaired").remove("wake").remove("wakeAt").apply();
         Widgets.updateAll(this);
     }
 
@@ -543,9 +634,11 @@ public class MainActivity extends Activity {
             .setMessage("The address Switchyard shows on the computer under Settings, Phone. It starts with http:// and ends with a port, for example http://100.64.0.1:47617")
             .setView(box)
             .setPositiveButton("Connect", (dialog, which) -> {
-                String value = input.getText().toString().trim().replaceAll("/+$", "");
-                if (!value.startsWith("http://") && !value.startsWith("https://")) value = "http://" + value;
-                if (!Net.allowed(value)) {
+                String typed = input.getText().toString().trim();
+                if (!typed.contains("://")) typed = "http://" + typed;
+                // Kept the one way it is compared everywhere: lower-case host, no default port, no slash at the end.
+                String value = Hosts.server(typed);
+                if (value == null || !Net.allowed(value)) {
                     android.widget.Toast.makeText(this, Net.REFUSED, android.widget.Toast.LENGTH_LONG).show();
                     askServer();
                     return;

@@ -2,11 +2,15 @@ package dev.switchyard.mobile;
 
 import android.content.Context;
 import android.net.ConnectivityManager;
+import android.net.LinkAddress;
+import android.net.LinkProperties;
 import android.net.Network;
 import android.net.NetworkCapabilities;
 import android.net.Uri;
 
 import java.net.InetAddress;
+import java.util.ArrayList;
+import java.util.List;
 
 /**
  * Where the app may talk to. The page, the pairing cookie and the wake relay's secret travel over
@@ -19,7 +23,8 @@ import java.net.InetAddress;
  * 100.64.0.0/10 itself (it is the range carriers use behind their own NAT), and the cookie would go
  * to whoever answers there. So before anything secret goes over plain http, `problem` also asks
  * Android whether a VPN carries the phone's traffic now, and a .ts.net name has to resolve to a
- * Tailscale address.
+ * Tailscale address. Any VPN app can be that VPN, so it counts only when the VPN's own network has a
+ * Tailscale address (100.64.0.0/10 or fd7a:115c:a1e0::/48), as Tailscale's does.
  */
 final class Net {
     private Net() {}
@@ -28,6 +33,8 @@ final class Net {
     static final String REFUSED = "This address is not on your Tailscale network, so Switchyard does not connect to it over plain http. Use the address Switchyard shows on the computer under Settings, Phone.";
     /** Said when the address is on Tailscale but Tailscale is not on now. */
     static final String TAILSCALE_OFF = "Tailscale is off on this phone. Switch it on to reach your computer. If it is on, check that Switchyard is not among the apps it leaves out.";
+    /** Said when a VPN carries this app's traffic, but not Tailscale's: another VPN app is on. */
+    static final String OTHER_VPN = "Another VPN carries this phone's traffic, not Tailscale. Android runs one VPN at a time: switch Tailscale on to reach your computer.";
     /** Said when Tailscale is on, but leaves this app out (its split tunneling, "Excluded apps"). */
     static final String TAILSCALE_SKIPS_APP = "Tailscale is on, but it leaves Switchyard out. In the Tailscale app, take Switchyard off the excluded apps (Settings, App-based split tunneling).";
     /** Said when Android holds this app's network back: Data Saver, or a background restriction. */
@@ -39,7 +46,7 @@ final class Net {
 
     /** The reasons that mean Tailscale or the phone's network is in the way, not the address. */
     static boolean networkProblem(String problem) {
-        return TAILSCALE_OFF.equals(problem) || TAILSCALE_SKIPS_APP.equals(problem) || NETWORK_HELD_BACK.equals(problem) || PHONE_RESTING.equals(problem) || NO_NETWORK.equals(problem);
+        return TAILSCALE_OFF.equals(problem) || OTHER_VPN.equals(problem) || TAILSCALE_SKIPS_APP.equals(problem) || NETWORK_HELD_BACK.equals(problem) || PHONE_RESTING.equals(problem) || NO_NETWORK.equals(problem);
     }
     /** Said when a .ts.net name leads somewhere outside Tailscale. */
     static final String NOT_TAILNET_NAME = "This name does not lead to an address on your Tailscale network right now, so Switchyard does not connect to it. Is Tailscale on?";
@@ -116,12 +123,13 @@ final class Net {
             if (cm == null) return TAILSCALE_OFF;
             Network active = cm.getActiveNetwork();
             NetworkCapabilities caps = active == null ? null : cm.getNetworkCapabilities(active);
-            if (caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return null;
+            if (caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return tailscale(cm, active) ? null : OTHER_VPN;
             boolean vpnAround = false, anyNetwork = false;
             for (Network n : cm.getAllNetworks()) {
                 NetworkCapabilities other = cm.getNetworkCapabilities(n);
                 if (other == null) continue;
-                if (other.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) vpnAround = true;
+                // Only Tailscale's VPN means Tailscale is on and leaves this app out.
+                if (other.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) vpnAround |= tailscale(cm, n);
                 else if (other.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) anyNetwork = true;
             }
             if (active == null) {
@@ -136,5 +144,16 @@ final class Net {
         } catch (Exception e) {
             return TAILSCALE_OFF;
         }
+    }
+
+    /** True when this network carries a Tailscale address of the phone's own: Tailscale's VPN, not any VPN. */
+    static boolean tailscale(ConnectivityManager cm, Network network) {
+        LinkProperties link = cm.getLinkProperties(network);
+        if (link == null) return false;
+        List<byte[]> addresses = new ArrayList<>();
+        for (LinkAddress address : link.getLinkAddresses()) {
+            if (address.getAddress() != null) addresses.add(address.getAddress().getAddress());
+        }
+        return Hosts.tailnetAmong(addresses);
     }
 }

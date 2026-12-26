@@ -50,8 +50,9 @@ android {
         versionCode (shell.code as int)
         versionName (shell.version.toString())
         buildConfigField "String", "DEFAULT_SERVER", "\"${server}\""
-        // Links to the computer's page (for example from a notification) open in the app.
-        manifestPlaceholders = [serverHost: serverUri?.host ?: "switchyard.invalid", serverPort: (serverUri?.port ?: 47617).toString()]
+        // Links to the computer's page (for example from a notification) open in the app. Android
+        // matches a host in lower case only, as the app keeps the address (Hosts.server).
+        manifestPlaceholders = [serverHost: serverUri?.host?.toLowerCase(Locale.ROOT) ?: "switchyard.invalid", serverPort: (serverUri?.port ?: 47617).toString()]
     }
     signingConfigs {
         if (keystore) {

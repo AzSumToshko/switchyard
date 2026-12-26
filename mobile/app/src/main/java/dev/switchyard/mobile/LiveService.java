@@ -39,6 +39,16 @@ public class LiveService extends Service {
     private Thread worker;
     private ConnectivityManager.NetworkCallback network;
 
+    /**
+     * Starts listening again from the background (after the phone starts, from the periodic job).
+     * Not in the Play build: there the connection starts only with the app open or a button the user
+     * pressed, as Google Play asks of a foreground service.
+     */
+    static void startInBackground(Context c) {
+        if (BuildConfig.STORE) return;
+        start(c);
+    }
+
     /** Starts listening, when the user wants it and the phone is paired. Safe to call often. */
     static void start(Context c) {
         if (!Store.live(c) || !Store.paired(c)) return;
@@ -94,7 +104,8 @@ public class LiveService extends Service {
         }
         // Opening the app or a change of network is a good moment to try again at once.
         wakeUp();
-        return START_STICKY;
+        // Android starts it again by itself after stopping it, except in the Play build (startInBackground).
+        return BuildConfig.STORE ? START_NOT_STICKY : START_STICKY;
     }
 
     private void wakeUp() {
@@ -185,13 +196,18 @@ public class LiveService extends Service {
                 }
                 case "notify": {
                     long seq = json.optLong("seq");
+                    boolean shown;
                     if (seq > Store.lastSeq(this)) {
                         Store.setLastSeq(this, seq);
-                        Notifier.show(this, json);
+                        shown = Notifier.show(this, json);
+                    } else {
+                        shown = Notifier.canShow(this, Notifier.channelOf(json));
                     }
                     // Says it arrived; without that the computer sends it through ntfy as well, in case
-                    // this connection died without either side noticing. Never on Allow and Deny's threads.
-                    Sync.ack(this, seq);
+                    // this connection died without either side noticing. Not when notifications are
+                    // blocked here: then it did not arrive, and ntfy may still bring it. Never on Allow
+                    // and Deny's threads.
+                    if (shown) Sync.ack(this, seq);
                     return true;
                 }
                 case "caught-up": {

@@ -18,9 +18,26 @@ final class Store {
         return c.getApplicationContext().getSharedPreferences("switchyard", Context.MODE_PRIVATE);
     }
 
-    /** The address of the computer, without a trailing slash; empty until one is given. */
+    /**
+     * The address of the computer, written the one way it is compared everywhere (Hosts.server:
+     * lower-case host, no default port, no trailing slash); empty until one is given. One kept as
+     * typed by an earlier app is written again that way, once.
+     */
     static String server(Context c) {
-        return prefs(c).getString("server", BuildConfig.DEFAULT_SERVER).trim().replaceAll("/+$", "");
+        String kept = prefs(c).getString("server", null);
+        String raw = (kept == null ? BuildConfig.DEFAULT_SERVER : kept).trim();
+        if (raw.isEmpty()) return "";
+        String plain = Hosts.server(raw);
+        // Not an address at all: kept as it is, and refused wherever it is used.
+        if (plain == null) return raw.replaceAll("/+$", "");
+        if (kept != null && !plain.equals(kept)) prefs(c).edit().putString("server", plain).apply();
+        return plain;
+    }
+
+    /** Keeps the computer's address, written the one way (Hosts.server). */
+    static void setServer(SharedPreferences.Editor edit, String value) {
+        String plain = Hosts.server(value);
+        edit.putString("server", plain == null ? value.trim() : plain);
     }
 
     /** The cookie that says this phone is paired, as a Cookie header, or null. */

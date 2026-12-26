@@ -10,7 +10,7 @@ public class BootReceiver extends BroadcastReceiver {
     public void onReceive(Context context, Intent intent) {
         Context c = context.getApplicationContext();
         RefreshJob.schedule(c);
-        LiveService.start(c);
+        LiveService.startInBackground(c);
         Widgets.updateAll(c);
     }
 }

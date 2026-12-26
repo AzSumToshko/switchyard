@@ -30,7 +30,7 @@ public class RefreshJob extends JobService {
         Sync.background(() -> {
             try {
                 if (!LiveService.connected) Sync.refresh(c);
-                if (!LiveService.running) LiveService.start(c);
+                if (!LiveService.running) LiveService.startInBackground(c);
             } finally {
                 jobFinished(params, false);
             }
