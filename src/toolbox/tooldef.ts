@@ -15,7 +15,7 @@ import type { Toolbox } from "./service";
 export type Risk = "observe" | "act" | "system" | "outward";
 
 /** Which part of the toolbox a tool belongs to; `switchyard tools mcp --only <group>` serves one. */
-export type ToolGroup = "browser" | "toolbox" | "desktop" | "terminal" | "system" | "docker" | "blender" | "secrets" | "extras" | "memory";
+export type ToolGroup = "browser" | "toolbox" | "desktop" | "terminal" | "system" | "docker" | "git" | "blender" | "secrets" | "extras" | "memory";
 
 export interface ToolDef {
   name: string;

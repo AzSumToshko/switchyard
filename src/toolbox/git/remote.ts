@@ -1,0 +1,202 @@
+// Pushing and pulling: the two git tools that reach another computer. Both ask the user by default
+// (risk "outward").
+//
+// A push sends the current branch to its upstream and nothing else:
+// - never with force, and never tags unless they are named;
+// - never makes a main or master on a remote that works with dev/uat/prod-style branches and has none;
+// - on GitHub it reads the rules that apply to the branch first (gh api .../rules/branches/<name>)
+//   and refuses, saying which rule, what GitHub would refuse anyway, and a push straight onto a branch
+//   that takes changes through pull requests even when this account could bypass that: an agent
+//   opens a pull request instead.
+// A pull only fast-forwards: when both sides moved on, merging or rebasing is the user's decision.
+import { ToolError, type Caller, type ToolResult } from "../outputs";
+import { branchNames, flowWithoutMain, MAIN_NAMES } from "./change";
+import { answer, currentBranch, cutLine, gh, git, gitConfig, gitFailure, githubSlug, gitMust, REPO_DATA, repoOf, upstreamOf, type Repo } from "./run";
+
+const listed = (names: string[]) => names.join(", ");
+
+// ---------------- GitHub's rules for a branch ----------------
+
+/** Rules that mean changes reach the branch through a pull request (or checks that only a pull request runs). */
+const REVIEW_RULES = new Set(["pull_request", "required_status_checks", "merge_queue", "required_deployments"]);
+const RULE_WORDS: Record<string, string> = {
+  pull_request: "a pull request with approval", required_status_checks: "passing status checks", merge_queue: "the merge queue", required_deployments: "a deployment first",
+  creation: "who may create it", update: "who may update it", deletion: "who may delete it", non_fast_forward: "no force pushes", required_signatures: "signed commits",
+  required_linear_history: "a linear history", commit_message_pattern: "a commit message pattern", commit_author_email_pattern: "an author email pattern", committer_email_pattern: "a committer email pattern",
+  branch_name_pattern: "a branch name pattern", file_path_restriction: "files that may not be changed", max_file_size: "a largest file size", file_extension_restriction: "file types that may not be added", max_file_path_length: "a longest path",
+};
+
+export interface RulesVerdict {
+  /** Set when the push is refused: what will be refused and why, in plain words. */
+  refuse?: string;
+  notes: string[];
+}
+
+interface RuleRow { type: string; ruleset_id?: number; ruleset_source?: string }
+
+/**
+ * What GitHub's rulesets and branch protection say about pushing to `branch` of `slug`, read with
+ * the gh that is signed in here. When they cannot be read the push is not refused for that: the
+ * remote still enforces its rules, and the answer says they were not read.
+ */
+export async function githubRules(cwd: string, slug: string, branch: string, signal?: AbortSignal): Promise<RulesVerdict> {
+  const notes: string[] = [];
+  const api = async (path: string) => {
+    const ran = await gh(cwd, ["api", path], { signal, timeoutMs: 20_000 });
+    if (ran.ok) {
+      try { return { ok: true as const, data: JSON.parse(ran.out || "null") }; } catch { return { ok: false as const, missing: false, said: "not JSON" }; }
+    }
+    return { ok: false as const, missing: /HTTP 404|Not Found/i.test(ran.err), said: cutLine(ran.err || `code ${ran.code}`, 160) };
+  };
+  const name = encodeURIComponent(branch);
+  let rules: RuleRow[];
+  try {
+    const got = await api(`repos/${slug}/rules/branches/${name}`);
+    if (!got.ok) return { notes: [`GitHub's rules for ${branch} could not be read (${got.said}); GitHub still applies them when the push arrives.`] };
+    rules = Array.isArray(got.data) ? got.data : [];
+  } catch (err) {
+    // gh is not installed: nothing can be read, and git's own answer will say what GitHub refused.
+    return { notes: [`GitHub's rules were not read: ${(err as Error).message}`] };
+  }
+  const there = await api(`repos/${slug}/branches/${name}`);
+  const exists = there.ok ? true : there.missing ? false : undefined;
+  const sets = new Map<number, { name: string; bypass: string }>();
+  for (const id of [...new Set(rules.map((rule) => rule.ruleset_id).filter((id): id is number => Number.isInteger(id)))].slice(0, 12)) {
+    const got = await api(`repos/${slug}/rulesets/${id}`);
+    sets.set(id, got.ok ? { name: String(got.data?.name ?? `ruleset ${id}`), bypass: String(got.data?.current_user_can_bypass ?? "never") } : { name: `ruleset ${id}`, bypass: "unknown" });
+  }
+  const setOf = (rule: RuleRow) => sets.get(rule.ruleset_id ?? -1) ?? { name: rule.ruleset_source ? `a ruleset of ${rule.ruleset_source}` : "a ruleset", bypass: "unknown" };
+  const review = rules.filter((rule) => REVIEW_RULES.has(rule.type));
+  if (review.length) {
+    const set = setOf(review[0]!);
+    const what = [...new Set(review.map((rule) => RULE_WORDS[rule.type] ?? rule.type))].join(" and ");
+    return {
+      refuse: `Refused: ${branch} on GitHub (${slug}) takes changes through pull requests: the ruleset "${set.name}" asks for ${what}. Agents do not push straight onto it${set.bypass === "always" ? ", even though this account could bypass the rule" : ", and GitHub would refuse it too"}. Push a branch of your own (git_branch_create, then git_push { set_upstream: true }) and open a pull request into ${branch} with gh_pr_create.`,
+      notes,
+    };
+  }
+  const gate = rules.find((rule) => (rule.type === "creation" && exists === false) || (rule.type === "update" && exists !== false));
+  if (gate) {
+    const set = setOf(gate);
+    const verb = gate.type === "creation" ? "create" : "update";
+    if (set.bypass !== "always") return { refuse: `Refused: GitHub would refuse this push. The ruleset "${set.name}" on ${slug} lets only some people ${verb} ${branch}, and this account ${set.bypass === "unknown" ? "may not be one of them (it could not be read whether it may bypass the rule)" : "cannot bypass it"}. Ask the user to push it, or push to a branch you may ${verb}.`, notes };
+    notes.push(`The ruleset "${set.name}" lets only some people ${verb} ${branch}; this account may bypass it.`);
+  }
+  const others = [...new Set(rules.filter((rule) => !REVIEW_RULES.has(rule.type) && !["creation", "update", "deletion", "non_fast_forward"].includes(rule.type)).map((rule) => RULE_WORDS[rule.type] ?? rule.type))];
+  if (others.length) notes.push(`GitHub also checks ${others.join(", ")} for ${branch}.`);
+  // Branch protection of the older kind, on a branch that exists.
+  if (there.ok && there.data?.protected) {
+    const protection = await api(`repos/${slug}/branches/${name}/protection`);
+    if (protection.ok && protection.data?.required_pull_request_reviews) {
+      return { refuse: `Refused: ${branch} on GitHub (${slug}) is protected and takes changes through reviewed pull requests. Push a branch of your own and open a pull request into ${branch} with gh_pr_create.`, notes };
+    }
+    if (!protection.ok) notes.push(`${branch} is a protected branch on GitHub; what its protection asks could not be read, so GitHub may refuse the push.`);
+    else if (protection.data?.restrictions) notes.push(`${branch} is protected: only some people may push to it.`);
+  }
+  return { notes };
+}
+
+// ---------------- push ----------------
+
+export interface PushPlan { branch: string; remote: string; target: string; setUpstream: boolean; tags: string[] }
+
+/** What a push would do, read from the repository's settings alone (no network): for the user's question too. */
+export async function pushPlan(repo: Repo, args: { remote?: string; set_upstream?: boolean; tags?: string[] }): Promise<PushPlan> {
+  const branch = await currentBranch(repo.cwd);
+  if (!branch) throw new ToolError("HEAD is detached: there is no branch to push. git_branch_create makes one here.");
+  const remotes = (await git(repo.cwd, ["remote"], { reading: true, timeoutMs: 10_000 })).out.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  const upstream = await upstreamOf(repo.cwd, branch);
+  const tags = (Array.isArray(args.tags) ? args.tags : args.tags ? [args.tags] : []).map((tag) => String(tag).trim()).filter(Boolean);
+  if (upstream) {
+    if (args.remote && args.remote !== upstream.remote) throw new ToolError(`${branch} tracks ${upstream.remote}/${upstream.branch}; it is pushed there. Pushing it elsewhere is for the user to do.`);
+    return { branch, remote: upstream.remote, target: upstream.branch, setUpstream: false, tags };
+  }
+  const remote = args.remote ? String(args.remote) : remotes.includes("origin") ? "origin" : remotes.length === 1 ? remotes[0]! : "";
+  if (!remotes.length) throw new ToolError("This repository has no remote to push to.");
+  if (!remote || !remotes.includes(remote)) throw new ToolError(`Name the remote: this repository has ${listed(remotes)}.`);
+  if (!args.set_upstream) throw new ToolError(`${branch} has no upstream yet. git_push { set_upstream: true } pushes it to ${remote}/${branch} and makes that its upstream.`);
+  return { branch, remote, target: branch, setUpstream: true, tags };
+}
+
+const planText = (plan: PushPlan) => `Push ${plan.branch} to ${plan.remote}/${plan.target}${plan.setUpstream ? " (a new upstream)" : ""}${plan.tags.length ? `, with the tags ${listed(plan.tags)}` : ""}.`;
+
+export async function pushAbout(repo: Repo, args: { remote?: string; set_upstream?: boolean; tags?: string[] }): Promise<string> {
+  const plan = await pushPlan(repo, args);
+  const ahead = await git(repo.cwd, ["rev-list", "--count", `refs/remotes/${plan.remote}/${plan.target}..HEAD`], { reading: true, timeoutMs: 10_000 });
+  return `${planText(plan)}${ahead.ok ? ` ${ahead.out.trim()} commit(s) the remote did not have at the last fetch.` : ""}`;
+}
+
+/** The lines of git push --porcelain, in words. */
+export function pushLines(out: string): string[] {
+  const said: string[] = [];
+  for (const line of out.split("\n")) {
+    const match = /^([ +\-*!=])\t([^\t]+)\t(.*)$/.exec(line);
+    if (!match) continue;
+    const [, flag, refs, summary] = match;
+    const to = refs!.split(":")[1]?.replace(/^refs\/(?:heads|tags)\//, "") ?? refs;
+    said.push(flag === "=" ? `${to}: already up to date.` : flag === "*" ? `${to}: new on the remote.` : flag === "!" ? `${to}: refused (${summary}).` : `${to}: ${(summary ?? "").replace(/\.\./, " to ")}.`);
+  }
+  return said;
+}
+
+export async function gitPush(caller: Caller, args: { folder?: string; remote?: string; set_upstream?: boolean; tags?: string[]; timeout_seconds?: number }): Promise<ToolResult> {
+  const repo = await repoOf(caller, args.folder, caller.signal);
+  const plan = await pushPlan(repo, args);
+  for (const tag of plan.tags) {
+    const known = tag.startsWith("-") ? false : (await git(repo.cwd, ["rev-parse", "--verify", "-q", `refs/tags/${tag}`], { reading: true, timeoutMs: 10_000 })).ok;
+    if (!known || !(await git(repo.cwd, ["check-ref-format", `refs/tags/${tag}`], { reading: true })).ok) throw new ToolError(`There is no tag called ${cutLine(tag, 60)} here.`);
+  }
+  // Never makes a main or master on a remote that works with other shared branches and has none.
+  const names = await branchNames(repo.cwd);
+  const flow = flowWithoutMain(plan.target, { local: new Set(), remote: new Map([[plan.remote, names.remote.get(plan.remote) ?? new Set()]]) });
+  if (flow) {
+    const base = flow.find((one) => /^dev/i.test(one)) ?? flow[0];
+    throw new ToolError(`Refused: ${plan.remote} works with ${listed(flow)} and has no ${plan.target}; this push would make a ${plan.target} branch there. Push a branch named after the work (git_branch_create) and open a pull request into ${base} with gh_pr_create.`);
+  }
+  const notes: string[] = [];
+  const slug = githubSlug(await gitConfig(repo.cwd, `remote.${plan.remote}.url`));
+  if (slug) {
+    const verdict = await githubRules(repo.cwd, slug, plan.target, caller.signal);
+    if (verdict.refuse) throw new ToolError(verdict.refuse);
+    notes.push(...verdict.notes);
+  } else if (MAIN_NAMES.has(plan.target)) notes.push(`${plan.remote} is not on GitHub, so no rules were read; the remote applies its own.`);
+  const seconds = Math.min(Math.max(Number(args.timeout_seconds) || 120, 10), 600);
+  // An explicit refspec without "+": a push that is not a fast-forward is refused by git itself. Tags only by name.
+  const argv = ["push", "--porcelain", "--no-follow-tags", ...(plan.setUpstream ? ["--set-upstream"] : []), "--", plan.remote, `refs/heads/${plan.branch}:refs/heads/${plan.target}`, ...plan.tags.map((tag) => `refs/tags/${tag}:refs/tags/${tag}`)];
+  const ran = await git(repo.cwd, argv, { timeoutMs: seconds * 1000, signal: caller.signal });
+  const remoteSaid = ran.err.split(/\r?\n/).filter((line) => /^remote:/.test(line) && line.replace(/^remote:\s*/, "").trim()).slice(0, 15).map((line) => line.replace(/^remote:\s*/, "  "));
+  if (!ran.ok) {
+    const all = `${ran.out}\n${ran.err}`;
+    if (ran.timedOut) throw new ToolError(`The push did not finish in ${seconds}s and was stopped. ${plan.remote} may be slow or waiting for a sign-in; try again with timeout_seconds, or ask the user.`);
+    if (/non-fast-forward|fetch first|\[rejected\]|updates were rejected/i.test(all)) throw new ToolError(`Refused by ${plan.remote}: it has commits that ${plan.branch} does not. git_pull brings them in first; a force push is never made.`);
+    if (/GH013|protected branch|rule violations|push declined/i.test(all)) throw new ToolError(answer(`GitHub refused the push:\n${remoteSaid.join("\n") || cutLine(ran.err, 600)}`, 4000));
+    if (/Authentication failed|could not read Username|Permission denied|403/i.test(all)) throw new ToolError(`${plan.remote} did not accept this computer's sign-in for the push. The user signs in (gh auth login, or their git credential helper); agents never handle passwords or tokens.`);
+    throw gitFailure(ran, "The push failed");
+  }
+  const lines = pushLines(ran.out);
+  return { text: answer([`Pushed ${plan.branch} to ${plan.remote}/${plan.target}${plan.setUpstream ? `, now its upstream` : ""}.`, ...lines.map((line) => `  ${line}`), ...(remoteSaid.length ? ["The remote said:", ...remoteSaid] : []), ...notes].join("\n"), 6000, remoteSaid.length ? REPO_DATA : undefined) };
+}
+
+// ---------------- pull ----------------
+
+export async function gitPull(caller: Caller, args: { folder?: string; timeout_seconds?: number }): Promise<ToolResult> {
+  const repo = await repoOf(caller, args.folder, caller.signal);
+  const branch = await currentBranch(repo.cwd);
+  if (!branch) throw new ToolError("HEAD is detached: there is no branch to pull into.");
+  const upstream = await upstreamOf(repo.cwd, branch);
+  if (!upstream) throw new ToolError(`${branch} has no upstream to pull from.`);
+  const before = (await gitMust(repo.cwd, ["rev-parse", "HEAD"], "Git could not read HEAD", { reading: true })).trim();
+  const seconds = Math.min(Math.max(Number(args.timeout_seconds) || 120, 10), 600);
+  const ran = await git(repo.cwd, ["pull", "--ff-only", "--no-rebase", "--no-edit", "--no-stat"], { timeoutMs: seconds * 1000, signal: caller.signal });
+  if (!ran.ok) {
+    if (ran.timedOut) throw new ToolError(`The pull did not finish in ${seconds}s and was stopped.`);
+    if (/not possible to fast-forward|diverg|fatal: Not possible/i.test(`${ran.out}\n${ran.err}`)) throw new ToolError(`${branch} and ${upstream.remote}/${upstream.branch} have both moved on, so a fast-forward is not possible. Nothing was changed. Merging or rebasing is for the user to decide; git_log { range: "HEAD...${upstream.remote}/${upstream.branch}" } shows both sides.`);
+    if (/would be overwritten/i.test(ran.err)) throw new ToolError(answer(`Nothing was changed: the pull would overwrite uncommitted changes. Commit them (git_commit) or set them aside (git_stash_push) first.\n${cutLine(ran.err, 800)}`, 2000));
+    throw gitFailure(ran, "The pull failed");
+  }
+  const after = (await gitMust(repo.cwd, ["rev-parse", "HEAD"], "Git could not read HEAD", { reading: true })).trim();
+  if (after === before) return { text: `${branch} is already up to date with ${upstream.remote}/${upstream.branch}.` };
+  const count = (await gitMust(repo.cwd, ["rev-list", "--count", `${before}..${after}`], "Git could not count the commits", { reading: true })).trim();
+  const log = await gitMust(repo.cwd, ["log", "--format=%h %s", "-n", "15", `${before}..${after}`], "Git could not read the commits", { reading: true });
+  return { text: answer([`Fast-forwarded ${branch} by ${count} commit${count === "1" ? "" : "s"} from ${upstream.remote}/${upstream.branch} (${before.slice(0, 8)} to ${after.slice(0, 8)}):`, ...log.split("\n").filter(Boolean).map((line) => `  ${cutLine(line, 140)}`), ...(Number(count) > 15 ? ["  …"] : [])].join("\n"), 6000, REPO_DATA) };
+}
