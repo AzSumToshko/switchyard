@@ -189,6 +189,10 @@ export async function commit(cwd: string, paths: string[], request: CommitReques
   let result: CommitResult;
   if (request.fromPhone) {
     if (!name && info.onDefault) throw new GitError(`From the phone, work is not committed onto ${info.branch === "HEAD" ? "a commit with no branch" : `${info.branch}, a main or shared branch`}. Name a new branch for it.`);
+    // A new branch named like the main one or a shared one would be pushed onto the remote's branch of that name.
+    if (name && protectedBranch(name, await mainBranches(info.root, info.remote, { askRemote: true }))) throw new GitError(`From the phone, work is not committed onto ${name}, a main or shared branch. Choose another name.`);
+    // A new branch is pushed only where the remote has no branch of that name yet: never on top of someone's work, or a release.
+    if (name && request.push) await mustBeNewOnRemote(info.root, info.remote!, name);
     result = name ? await commitBeside(info, name, message) : await commitHere(info, message, info.branch);
   } else {
     if (name) await must(info.root, ["git", "switch", "-c", name], "Could not create the branch");
@@ -197,7 +201,10 @@ export async function commit(cwd: string, paths: string[], request: CommitReques
   const branch = result.branch;
 
   if (request.push) {
-    await must(info.root, ["git", "push", "--set-upstream", info.remote!, branch], "The commit was made, but the push failed");
+    // From the phone the branch goes to the remote's branch of the same name, said in full: a push
+    // setting of the repository (remote.<name>.push) cannot send it anywhere else.
+    const target = request.fromPhone ? `refs/heads/${branch}:refs/heads/${branch}` : branch;
+    await must(info.root, ["git", "push", "--set-upstream", info.remote!, target], "The commit was made, but the push failed");
     result.pushed = true;
   }
   if (request.pullRequest) {
@@ -206,6 +213,20 @@ export async function commit(cwd: string, paths: string[], request: CommitReques
       .split("\n").findLast((line) => line.startsWith("http")) ?? "";
   }
   return result;
+}
+
+/**
+ * Throws unless the remote has no branch of this name: neither the copy of it kept here nor the
+ * remote itself, asked now. A remote that cannot be asked counts as having one, since the push
+ * would land on whatever is there.
+ */
+async function mustBeNewOnRemote(root: string, remote: string, name: string): Promise<void> {
+  const taken = `The remote ${remote} has a branch named ${name} already. From the phone a new branch is pushed only under a new name; choose another.`;
+  if ((await run(root, ["git", "rev-parse", "--verify", "--quiet", `refs/remotes/${remote}/${name}`])).ok) throw new GitError(taken);
+  const env = { ...process.env, GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never", GIT_ASKPASS: "", SSH_ASKPASS: "" };
+  const asked = await run(root, ["git", "-c", "credential.interactive=never", "ls-remote", "--heads", "--", remote, `refs/heads/${name}`], env, 15_000);
+  if (!asked.ok) throw new GitError(`Could not ask ${remote} whether a branch named ${name} exists, so nothing was committed: ${asked.err || "no answer"}`);
+  if (asked.out.trim()) throw new GitError(taken);
 }
 
 /** Commits the task's files on the branch that is checked out. */
@@ -283,14 +304,58 @@ async function dropNewBranch(root: string, name: string, from: string): Promise<
  * anywhere in it (a junction, a symbolic link) is taken away as a link and never followed, so the
  * removal cannot reach into anything outside it; `git worktree remove --force` gives no such
  * promise on Windows. Git's own record of the checkout is then pruned.
+ *
+ * When something still holds a file there (a hook left a program running), the folder stays, and
+ * while git still counts it as a checkout of the new branch, that branch cannot be deleted. So git's
+ * link to it (its .git file) goes on its own, which lets the record be pruned; and should the record
+ * stay all the same, `git worktree remove --force` drops it, but only once nothing left in the
+ * folder is a link it could follow. What is left of the folder is found by the sweep at the next start.
  */
 async function removeCheckout(root: string, place: string): Promise<void> {
   try {
     await deleteCopy(place);
   } catch {
-    // what is left is found by the sweep when the service starts next
+    try {
+      const link = join(place, ".git");
+      if (lstatSync(link).isFile()) unlinkSync(link);
+    } catch {
+      // held as well, or gone
+    }
   }
   await run(root, ["git", "worktree", "prune"]);
+  if ((await checkoutsOf(root)).some((one) => basename(one.path) === basename(place)) && !linkInside(place)) {
+    await run(root, ["git", "worktree", "remove", "--force", "--force", "--", place]);
+  }
+}
+
+/** The checkouts git keeps for a repository, besides its own folder: where each is, and the branch it has. */
+async function checkoutsOf(root: string): Promise<{ path: string; branch?: string }[]> {
+  const listed = await run(root, ["git", "worktree", "list", "--porcelain"]);
+  if (!listed.ok) return [];
+  return listed.out.split(/\n\s*\n/).slice(1).map((block) => ({
+    path: block.match(/^worktree (.+)$/m)?.[1]?.trim() ?? "",
+    branch: block.match(/^branch refs\/heads\/(.+)$/m)?.[1]?.trim(),
+  })).filter((one) => one.path);
+}
+
+/** True when a link, or a folder that is really elsewhere, is anywhere inside this folder (or it cannot be told). */
+function linkInside(path: string): boolean {
+  let names: string[];
+  try {
+    names = readdirSync(path);
+  } catch {
+    return existsSync(path);
+  }
+  for (const name of names) {
+    const entry = join(path, name);
+    try {
+      const info = lstatSync(entry);
+      if (info.isSymbolicLink() || (info.isDirectory() && (!samePlace(entry) || linkInside(entry)))) return true;
+    } catch {
+      return true;
+    }
+  }
+  return false;
 }
 
 /**
@@ -330,6 +395,33 @@ export async function sweepCommitCheckouts(dir = tmpdir(), now = Date.now()): Pr
     }
   }
   return removed;
+}
+
+/**
+ * Forgets, in these repositories, the temporary checkouts of a phone's commit whose folders are gone
+ * (sweepCommitCheckouts removed them, or a commit cut off half way left only git's record), and
+ * deletes the branch each one had when that branch holds no commit of its own: a commit that never
+ * happened leaves only a name for a commit other branches have. A branch with its commit stays. The
+ * repositories are the ones Switchyard knows (its projects, its tasks' folders), never one a left
+ * folder names. Returns how many branches went.
+ */
+export async function pruneCommitCheckouts(repos: string[], dir = tmpdir()): Promise<number> {
+  const temp = canonical(dir).toLowerCase();
+  let dropped = 0;
+  for (const repo of [...new Set(repos.filter((one) => one && existsSync(one)))]) {
+    const left = (await checkoutsOf(repo)).filter((one) => CHECKOUT_NAME.test(basename(one.path)) && canonical(dirname(one.path)).toLowerCase() === temp && !existsSync(one.path));
+    if (!left.length) continue;
+    await run(repo, ["git", "worktree", "prune"]);
+    const still = new Set((await checkoutsOf(repo)).map((one) => basename(one.path)));
+    for (const one of left) {
+      if (!one.branch || still.has(basename(one.path))) continue;
+      // Its own commits: on this branch and on no other branch, tag or remote.
+      const own = await run(repo, ["git", "rev-list", "--max-count=1", `refs/heads/${one.branch}`, "--not", `--exclude=${one.branch}`, "--branches", "--tags", "--remotes", "--"]);
+      if (!own.ok || own.out) continue;
+      if ((await run(repo, ["git", "branch", "-D", "--", one.branch])).ok) dropped++;
+    }
+  }
+  return dropped;
 }
 
 /** True when a folder is where its path says, and not reached through a link of a kind lstat does not report. */
