@@ -619,6 +619,32 @@ describe("standing answers and what a question shows", () => {
     }
   });
 
+  test("a call whose facts cannot be worked out is asked about on its own and counts as a command", async () => {
+    const { policy, toolbox } = service();
+    await set(policy, "mcp:switchyard-tools:clipboard", "ask");
+    const caller = me(toolbox, "no-facts");
+    // The same judge the toolbox has, without waiting for answers.
+    toolbox.gate = (tool, who, args, facts) => policy.gate(`mcp:switchyard-tools:${tool.name}`, who, args, 10, facts);
+    await ask(policy, toolbox, caller, "clipboard", { action: "write", text: "x" });
+    toolbox.asks.answer(lastAsk(toolbox).id, "Allow for this session");
+    expect(await toolbox.allows("clipboard", caller, { action: "write", text: "y" })).toEqual({ allow: true });
+    const tool = toolByName("clipboard")!;
+    tool.facts = () => {
+      throw new Error("the helper is gone");
+    };
+    try {
+      // The standing answer for the session does not cover it.
+      expect(await toolbox.allows("clipboard", caller, { action: "write", text: "z" })).toMatchObject({ allow: false });
+      expect(lastAsk(toolbox).detail).toContain("could not be worked out");
+      expect(lastAsk(toolbox).options).toEqual(["Allow once", "Deny"]);
+      // With "Run commands" off it is refused, as a command would be.
+      await set(policy, "builtin:claude:Bash", "off");
+      expect(await toolbox.allows("clipboard", caller, { action: "write", text: "w" })).toMatchObject({ allow: false, reason: expect.stringContaining('"Run commands" off') });
+    } finally {
+      delete tool.facts;
+    }
+  });
+
   test("a question a standing answer closed by itself does not let its call through after that answer is taken back", async () => {
     const { policy, toolbox } = service();
     const caller = me(toolbox, "taken-back");

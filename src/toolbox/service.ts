@@ -307,7 +307,7 @@ export class Toolbox {
     caller = { ...caller, signal: stop.signal };
     try {
       // What the call is about (the site, the program, the folder), for the question and a standing answer.
-      const facts = tool.facts ? await Promise.resolve(tool.facts(this, caller, args)).catch(() => undefined) : undefined;
+      const facts = await this.factsOf(tool, caller, args);
       const gate = await this.gate(tool, caller, args, facts).catch((err) => ({ allow: false as const, reason: `The tool permissions could not be read: ${(err as Error).message}` }));
       if (!gate.allow) return { text: gate.reason, isError: true };
       if (stop.signal.aborted) return { text: (stop.signal.reason as Error)?.message ?? "Stopped.", isError: true };
@@ -336,12 +336,27 @@ export class Toolbox {
     const tool = toolByName(name);
     if (!tool) return { allow: false, reason: `There is no tool "${name}".` };
     if (this.frozen && !allowedWhileFrozen(tool, args)) return { allow: false, reason: `The user stopped all agents (${this.frozen.reason}).` };
-    const facts = tool.facts ? await Promise.resolve(tool.facts(this, caller, args)).catch(() => undefined) : undefined;
+    const facts = await this.factsOf(tool, caller, args);
     const gate = await this.gate(tool, caller, args, facts).catch((err) => ({ allow: false as const, reason: `The tool permissions could not be read: ${(err as Error).message}` }));
     if (!gate.allow) return gate;
     // The step runs as soon as this answers: the tab must still show what the step was judged on.
     const moved = this.tabMoved(caller.key, facts?.bind);
     return moved ? { allow: false, reason: moved } : { allow: true };
+  }
+
+  /**
+   * What the tool permissions learn about a call. When working it out fails, the call is not judged
+   * as if there were nothing to learn: it is asked about on its own, never covered by a standing
+   * answer, and counts as a command, since what it acts on is not known.
+   */
+  private async factsOf(tool: ToolDef, caller: Caller, args: Record<string, unknown>): Promise<CallFacts | undefined> {
+    if (!tool.facts) return undefined;
+    try {
+      return await tool.facts(this, caller, args);
+    } catch (err) {
+      this.hooks.log(this.redact(`facts of ${tool.name} for ${caller.key} could not be worked out: ${(err as Error).message}`));
+      return { always: true, shellLike: true, target: "unknown", about: "What this call acts on could not be worked out, so it is asked about on its own." };
+    }
   }
 
   /**
