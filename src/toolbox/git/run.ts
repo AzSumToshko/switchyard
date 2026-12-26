@@ -9,7 +9,7 @@
 // - Text that comes from the repository or from GitHub is data: every answer that carries some says so.
 import { existsSync, statSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
-import { freeStaleLock, gitDirOf } from "../../ide/gitrun";
+import { freeStaleLocks, gitDirOf, locksIn, locksTaken, otherGitRunning } from "../../ide/gitrun";
 import { killTree } from "../../procs";
 import { redact, redactCut, secretFile } from "../../reportkit";
 import { projectPath, ToolError, type Caller } from "../outputs";
@@ -115,14 +115,20 @@ export interface GitOptions {
   reading?: boolean;
 }
 
-/** Runs git in `cwd`. When it is stopped for running too long, the lock on the index it may have left is taken away. */
+/**
+ * Runs git in `cwd`. When it is stopped for running too long, the locks it surely left are taken
+ * away, by the editor's rules (`freeStaleLocks`): only those its command takes, only ones that were
+ * not there before it started, and never while another git works in the same repository.
+ */
 export async function git(cwd: string, args: string[], options: GitOptions = {}): Promise<Ran> {
   const env: Record<string, string | undefined> = { ...process.env, GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never", GIT_PAGER: "cat", PAGER: "cat", LANGUAGE: "en", ...(options.reading ? { GIT_OPTIONAL_LOCKS: "0" } : {}) };
-  const gitDir = options.reading ? undefined : gitDirOf(cwd);
-  const lockedBefore = gitDir ? existsSync(join(gitDir, "index.lock")) : false;
+  const kinds = options.reading || options.timeoutMs === undefined ? [] : locksTaken(args);
+  const gitDir = kinds.length ? gitDirOf(cwd) : undefined;
+  const before = gitDir ? locksIn(gitDir, kinds) : new Map<string, number>();
   const startedAt = Date.now();
   const ran = await runProgram(["git", ...GIT_FLAGS, ...args], { cwd, env, input: options.input, timeoutMs: options.timeoutMs, maxBytes: options.maxBytes, signal: options.signal });
-  if (ran.timedOut && gitDir) freeStaleLock(gitDir, lockedBefore, startedAt);
+  // The stopped git and what it started were ended with their tree before runProgram answered.
+  if (ran.timedOut && gitDir) await freeStaleLocks(gitDir, kinds, before, startedAt, () => otherGitRunning(gitDir, new Set()));
   return ran;
 }
 
