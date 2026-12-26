@@ -109,6 +109,12 @@ export interface Bind {
   program?: ProgramRun;
   /** The window, by its handle, on the user's screen. */
   window?: number;
+  /**
+   * The tab in the user's own browser and the site it showed when the call was judged; `active`
+   * when the call acts in whichever tab is in front. A tab that shows another site by the time the
+   * call runs, or another tab in front, is not what the user answered for.
+   */
+  tab?: { id: string; origin: string; active: boolean };
 }
 
 /**

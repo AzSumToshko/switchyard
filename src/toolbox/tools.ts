@@ -484,7 +484,7 @@ const DEEP_IN_PAGE = new Set(["browser_eval", "browser_storage", "browser_script
  * The address a call in the user's browser goes to, when it goes somewhere: the one it opens, not the
  * one the tab shows now. Undefined when it is not known before (going back or forward in history).
  */
-export function browserTarget(tool: string, args: Record<string, unknown>, session: { tabs: { id: string; url: string }[]; active?: { id: string; url: string } }): { url?: string; known: boolean } {
+export function browserTarget(tool: string, args: Record<string, unknown>, session: { tabs: { id: string; url: string }[]; active?: { id: string; url: string } }): { url?: string; known: boolean; tab?: { id: string; url: string } } {
   const str = (value: unknown) => (typeof value === "string" && value.trim() ? value.trim() : undefined);
   const tabOf = (id: unknown) => (typeof id === "string" ? session.tabs.find((one) => one.id === id) : session.active);
   if (tool === "browser_open" || tool === "browser_check") {
@@ -493,7 +493,7 @@ export function browserTarget(tool: string, args: Record<string, unknown>, sessi
   }
   if (tool === "browser_tabs") {
     if (args.action === "new") return str(args.url) ? { url: str(args.url), known: true } : { known: false };
-    if (args.action === "select" || args.action === "close") return { url: tabOf(args.id)?.url, known: Boolean(tabOf(args.id)) };
+    if (args.action === "select" || args.action === "close") return { url: tabOf(args.id)?.url, known: Boolean(tabOf(args.id)), tab: tabOf(args.id) };
   }
   if (tool === "browser_storage" && args.kind === "cookies") {
     // A cookie for a domain reaches every site under it: not one site.
@@ -501,7 +501,17 @@ export function browserTarget(tool: string, args: Record<string, unknown>, sessi
     if (str(args.url)) return { url: str(args.url), known: true };
   }
   const tab = tabOf(args.tab);
-  return { url: tab?.url, known: Boolean(tab) };
+  return { url: tab?.url, known: Boolean(tab), tab };
+}
+
+/** A page's origin ("https://mail.example.com"), or the whole address when it has none (about:blank). */
+export function originOf(url: string): string {
+  try {
+    const origin = new URL(url).origin;
+    return origin && origin !== "null" ? origin : url;
+  } catch {
+    return url;
+  }
 }
 
 /**
@@ -517,8 +527,10 @@ function inUsersBrowser(tool: ToolDef) {
     const target = browserTarget(tool.name, args, session);
     const scope = target.known ? siteScope(target.url, deep ? undefined : "user-browser") : undefined;
     const what = tool.name === "browser_eval" ? " It runs code in the page as the user." : tool.name === "browser_storage" ? " It reaches the cookies and storage that keep the user signed in." : tool.name === "browser_script" ? " It replays a saved flow of actions." : "";
+    // The tab it acts in, and the site that tab shows: the run keeps to both (Toolbox.tabMoved).
+    const bind = target.tab ? { tab: { id: target.tab.id, origin: originOf(target.tab.url), active: tool.name !== "browser_tabs" && typeof args.tab !== "string" } } : undefined;
     return {
-      asks: true, scope, target: `user-browser|${target.url ?? "unknown"}`,
+      asks: true, scope, target: `user-browser|${target.url ?? "unknown"}`, bind,
       about: `In the user's own browser, signed in as them${scope ? `, on ${scope.value}` : target.known ? "" : ", at an address not known before it is reached"}.${what}`,
     };
   };

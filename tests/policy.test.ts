@@ -894,6 +894,42 @@ describe("answers bound to what the call acts on", () => {
     expect(lastAsk(toolbox).options).toContain("Allow on bank.example.com for this session");
   });
 
+  test("an answer in the user's browser is for the tab and site it was asked about: a tab that moved on meanwhile is refused", async () => {
+    const { toolbox } = service();
+    const caller = me(toolbox, "moved-tab");
+    const mail = { id: "t1", url: "https://mail.example.com/inbox" };
+    const other = { id: "t2", url: "https://mail.example.com/drafts" };
+    const session: any = { mode: "user", tabs: [mail, other], active: mail };
+    (toolbox.browser as any).current = () => session;
+    const clicked: string[] = [];
+    (toolbox.browser as any).click = async (_caller: Caller, args: any) => (clicked.push(args.target), { text: "clicked" });
+    // While the user is asked, the tab goes to another site, and they allow it once.
+    let meanwhile = () => { mail.url = "https://bank.example.com/pay"; };
+    toolbox.gate = async (_tool, _caller, _args, facts) => {
+      expect(facts?.bind?.tab).toEqual({ id: "t1", origin: "https://mail.example.com", active: true });
+      meanwhile();
+      return { allow: true, asked: true };
+    };
+    let result = await toolbox.call("browser_click", caller, { target: "Send" });
+    expect(result.isError).toBe(true);
+    expect(result.text).toContain("tab t1 now shows https://bank.example.com, not https://mail.example.com");
+    // Another tab came to the front: not the one asked about either.
+    mail.url = "https://mail.example.com/inbox";
+    meanwhile = () => { session.active = other; };
+    result = await toolbox.call("browser_click", caller, { target: "Send" });
+    expect(result.text).toContain("now has tab t2 in front");
+    // Nothing moved: it goes, also within the same site.
+    session.active = mail;
+    meanwhile = () => { mail.url = "https://mail.example.com/sent"; };
+    expect((await toolbox.call("browser_click", caller, { target: "Send" })).text).toBe("clicked");
+    expect(clicked).toEqual(["Send"]);
+    // A step of a saved script is held to the same: allowed by the gate, refused when the tab moved.
+    mail.url = "https://mail.example.com/inbox";
+    meanwhile = () => { mail.url = "https://bank.example.com/pay"; };
+    expect(await toolbox.allows("browser_click", caller, { target: "Pay" })).toMatchObject({ allow: false, reason: expect.stringContaining("now shows https://bank.example.com") });
+    toolbox.shutdown();
+  });
+
   test("a saved browser script's steps are each judged as their own tool's call", async () => {
     const { policy, toolbox } = service();
     const project = repo("flows");
