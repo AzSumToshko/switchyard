@@ -156,6 +156,11 @@ describe("reports of finished tasks", () => {
     expect((await call(`/api/tasks/${task.id}`)).report).toMatchObject({ headline: "Done" });
     const served = (await call(`/api/tasks/${task.id}/report/file?name=summary.md`)) as Response;
     expect(await served.text()).toContain("Done");
+    // A report is a document: nothing in it runs, sends a form, or acts as the phone's page.
+    const policy = served.headers.get("content-security-policy") ?? "";
+    for (const part of ["default-src 'none'", "form-action 'none'", "base-uri 'none'", "frame-ancestors 'none'"]) expect(policy).toContain(part);
+    expect(policy.split(";").map((one) => one.trim())).toContain("sandbox");
+    expect(policy).not.toContain("script-src");
     await expect(call(`/api/tasks/${task.id}/report/file?name=../../config.toml`)).rejects.toThrow("does not exist");
     await expect(call(`/api/tasks/${task.id}/report/file?name=journal.jsonl`)).rejects.toThrow("does not exist");
   });
