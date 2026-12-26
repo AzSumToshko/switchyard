@@ -185,7 +185,12 @@ function remove(row: Row): void {
     } catch (err) {
       // Nothing was deleted: the bin cannot take it here. Deleting it for good is the person's choice, asked for plainly.
       if (err instanceof NotRecycled) confirmAction(`Delete ${row.name} for good?`, `${err.message} Deleting it cannot be undone.`, "Delete for good", async () => { if (await attempt(() => ide.remove(row.path, true))) removed(); });
-      else toast(String((err as Error)?.message ?? err), "error");
+      else {
+        toast(String((err as Error)?.message ?? err), "error");
+        // Part of a folder may have gone to the bin before Windows stopped: the tree shows what is left.
+        void load(parentOf(row.path));
+        if (row.kind === "dir") void load(row.path);
+      }
       return;
     }
     removed();

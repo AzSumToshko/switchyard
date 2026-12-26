@@ -1,9 +1,14 @@
 name: CI
 
+# The repository is public: pull requests, from forks too, run with the pull_request event, which
+# gives the run a read-only token and none of the repository's secrets. Never pull_request_target,
+# which runs with the repository's own rights. Nothing here signs or publishes (release.yml does,
+# only for a tag on prod).
 on:
   push:
     branches: [dev, uat, prod]
   pull_request:
+    branches: [dev, uat, prod]
 
 # Third-party actions are pinned to a commit: a tag can be moved to other code, a commit cannot.
 permissions:
@@ -34,9 +39,12 @@ jobs:
         with:
           distribution: temurin
           java-version: 21
+      # A pull request reads the caches but never writes them: what a release build later restores
+      # comes only from the owner's pushes.
       - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
         with:
           gradle-version: "8.14"
+          cache-read-only: ${{ github.event_name != 'push' }}
       - name: Build the Android app
         run: pwsh tools/build-mobile.ps1
       - name: Build the daemon executable
@@ -48,6 +56,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: app
+          save-if: ${{ github.event_name == 'push' }}
       - name: The desktop app's Rust tests
         working-directory: app
         run: cargo test --locked

@@ -181,7 +181,15 @@ complete source ([SOURCE.md](../SOURCE.md)).
 
 Branches: `dev` (default, where work lands), `uat` (being tried) and `prod` (released). A
 release is a tag `vX.Y.Z` on a commit of `prod`: move `prod` forward to the tested `uat` commit,
-then push the tag. Only the owner can push or change any branch or tag.
+then push the tag. Only the owner can push or change any branch or tag: the repository's
+rulesets refuse everyone else, so a release tag cannot come from anybody but the owner.
+
+The repository is public, so anyone may open a pull request, also from a fork. The CI workflow
+(`.github/workflows/ci.yml`) runs for pull requests with the `pull_request` event, never
+`pull_request_target`: the run gets a read-only token and none of the repository's secrets,
+and its caches are kept apart from the branches'. Nothing in it signs or publishes. The release
+workflow runs only for a pushed tag, and only for a tag on a commit of `prod`; it is the only
+place the keys below are used.
 
 Three keys are involved. Whoever holds them can publish updates that installed copies
 accept, so they are kept out of the repository, in its secrets and on the machine that

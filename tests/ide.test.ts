@@ -9,7 +9,10 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { writeWhole } from "../src/ide/files";
 import { matchPaths } from "../src/ide/fuzzy";
-import { gitDirOf } from "../src/ide/gitrun";
+import { freeStaleLocks, gitDirOf, gitPlace, locksIn, locksTaken } from "../src/ide/gitrun";
+import { binOutcome } from "../src/ide/recycle";
+import { sizeOf } from "../src/toolbox/system/trash";
+import { killTree } from "../src/procs";
 import { vtslsSettings } from "../src/ide/lsp";
 import { IdeService } from "../src/ide/service";
 import type { Recycle } from "../src/ide/recycle";
@@ -237,6 +240,23 @@ describe("files", () => {
     expect(await post("/fs/delete", { path: link })).toMatchObject({ recycled: false });
     expect(bin.taken.length).toBe(2);
     expect(readFileSync(join(root, "packages", "lib", "index.ts"), "utf8")).toBe("x\n");
+  });
+
+  test("a folder that went to the bin only in part says how much went", async () => {
+    const root = project({ "dir/one.txt": "1", "dir/two.txt": "2", "dir/held.txt": "3" });
+    const dir = join(root, "dir");
+    const before = await sizeOf(dir);
+    // Windows moved two files and stopped at the third, which a program had open.
+    rmSync(join(dir, "one.txt"));
+    rmSync(join(dir, "two.txt"));
+    const partly = await binOutcome(dir, before, { code: 0x20 }).then(() => null, (err: IdeError) => err);
+    expect(partly?.status).toBe(409);
+    expect(partly?.message).toContain("Only part of the folder went to the Recycle Bin: 2 files of 3 are there now");
+    // Nothing went: the plain answer.
+    const kept = await binOutcome(dir, await sizeOf(dir), { code: 0x20 }).then(() => null, (err: IdeError) => err);
+    expect(kept?.message).toContain("did not move it");
+    expect(await binOutcome(join(root, "gone"), before, { code: 0 })).toBeUndefined();
+    expect(await binOutcome(dir, before, { no: "drive" })).toBe("This drive has no Recycle Bin.");
   });
 
   test("where the bin cannot take a file nothing is deleted, until deleting for good is asked for", async () => {
@@ -747,7 +767,7 @@ describe("git", () => {
     expect(refused?.message).toContain("took longer than");
     expect(git(root, "rev-parse", "HEAD").trim()).toBe(before);
     // The stopped git left the index's lock: it is taken away, so the next commit is not refused for it.
-    expect(refused?.message).toContain("lock file git left behind was removed");
+    expect(refused?.message).toContain("The lock file git left behind (.git/index.lock) was removed");
     expect(existsSync(join(root, ".git", "index.lock"))).toBe(false);
     rmSync(join(root, ".git", "hooks", "pre-commit"));
     await post("/git/commit", { root, message: "goes", all: true });
@@ -762,6 +782,106 @@ describe("git", () => {
     const refused = await post("/git/commit", { root, message: "x", all: true }).then(() => null, (err: IdeError) => err);
     expect(refused?.message).toContain("delete that file and try again");
     expect(existsSync(join(root, ".git", "index.lock"))).toBe(true);
+  });
+
+  /** A commit made through the editor whose pre-commit hook runs `hook` and then never ends. */
+  async function stuckCommit(hook: string, options: { all?: boolean; timeout?: number; meanwhile?: (root: string) => Promise<void> } = {}) {
+    const root = repo();
+    const { post } = (() => { const made = serviceWith({ gitTimeouts: { hooks: options.timeout ?? 1500 } }, root); void made.post("/trust", { root, trusted: true }); return made; })();
+    writeFileSync(join(root, ".git", "hooks", "pre-commit"), `#!/bin/sh\n${hook}\nsleep 20\n`);
+    chmodSync(join(root, ".git", "hooks", "pre-commit"), 0o755);
+    writeFileSync(join(root, "a.txt"), "one changed\n");
+    if (options.all === false) git(root, "add", "a.txt");
+    const asked = post("/git/commit", { root, message: "waits", all: options.all ?? true }).then(() => null, (err: IdeError) => err);
+    await options.meanwhile?.(root);
+    return { root, post, refused: await asked };
+  }
+
+  test("a lock that another git took while ours was stopped is left to it", async () => {
+    let other: ReturnType<typeof Bun.spawn> | undefined;
+    try {
+      const { root, refused } = await stuckCommit("", {
+        all: false,
+        timeout: 4000,
+        // While the editor's commit waits in its hook (it holds no lock then), another git commits
+        // in the same folder and holds the index's lock through the same hook.
+        meanwhile: async (root) => {
+          await Bun.sleep(800);
+          other = Bun.spawn(["git", "commit", "-a", "-q", "-m", "other"], { cwd: root, stdout: "ignore", stderr: "ignore", stdin: "ignore", windowsHide: true });
+          for (let i = 0; i < 100 && !existsSync(join(root, ".git", "index.lock")); i++) await Bun.sleep(30);
+        },
+      });
+      expect(refused?.status).toBe(504);
+      expect(existsSync(join(root, ".git", "index.lock"))).toBe(true);
+      expect(refused?.message).toContain("(.git/index.lock) is still there");
+      expect(other?.exitCode).toBeNull();
+    } finally {
+      if (other) killTree(other.pid);
+    }
+  }, 30_000);
+
+  test("a tunnelled creation time does not keep the stopped git's lock", async () => {
+    const root = repo();
+    const lock = join(root, ".git", "index.lock");
+    writeFileSync(lock, "");
+    const born = statSync(lock).birthtimeMs;
+    await Bun.sleep(3100);
+    rmSync(lock);
+    const startedAt = Date.now();
+    writeFileSync(lock, "");
+    // On NTFS the new file has the old one's creation time; elsewhere the test holds all the same.
+    if (process.platform === "win32") expect(statSync(lock).birthtimeMs).toBeLessThan(startedAt - 2000 + 1);
+    expect(born).toBeLessThanOrEqual(statSync(lock).birthtimeMs + 1);
+    const done = await freeStaleLocks(join(root, ".git"), ["index"], new Map(), startedAt, async () => false);
+    expect(done).toEqual({ lock: "removed", locks: { removed: [".git/index.lock"], left: [] } });
+    expect(existsSync(lock)).toBe(false);
+  }, 15_000);
+
+  test("HEAD's and a branch's locks left by a stopped commit go; one there before stays", async () => {
+    const { root, refused } = await stuckCommit(": > .git/HEAD.lock; : > .git/refs/heads/main.lock; : > .git/config.lock");
+    expect(refused?.status).toBe(504);
+    expect(refused?.message).toContain(".git/HEAD.lock");
+    expect(refused?.message).toContain(".git/refs/heads/main.lock");
+    expect(existsSync(join(root, ".git", "HEAD.lock"))).toBe(false);
+    expect(existsSync(join(root, ".git", "refs", "heads", "main.lock"))).toBe(false);
+    // A commit does not change the settings: a config.lock that appears meanwhile is not its own.
+    expect(existsSync(join(root, ".git", "config.lock"))).toBe(true);
+
+    const there = repo();
+    writeFileSync(join(there, ".git", "HEAD.lock"), "");
+    const before = locksIn(join(there, ".git"), ["refs"]);
+    const done = await freeStaleLocks(join(there, ".git"), ["refs"], before, Date.now(), async () => false);
+    expect(done).toEqual({ lock: "left", locks: { removed: [], left: [".git/HEAD.lock"] } });
+    expect(existsSync(join(there, ".git", "HEAD.lock"))).toBe(true);
+  }, 30_000);
+
+  test("a lock is left while another git works in the repository, or when it was written before git started", async () => {
+    const root = repo();
+    const lock = join(root, ".git", "index.lock");
+    writeFileSync(lock, "");
+    expect(await freeStaleLocks(join(root, ".git"), ["index"], new Map(), Date.now() - 1000, async () => true)).toMatchObject({ lock: "left" });
+    expect(existsSync(lock)).toBe(true);
+    const old = new Date(Date.now() - 60_000);
+    utimesSync(lock, old, old);
+    expect(await freeStaleLocks(join(root, ".git"), ["index"], new Map(), Date.now(), async () => false)).toMatchObject({ lock: "left" });
+    expect(existsSync(lock)).toBe(true);
+    // Only commands that take a lock are cleaned up after.
+    expect(locksTaken(["--literal-pathspecs", "log", "--follow"])).toEqual([]);
+    expect(locksTaken(["diff-tree", "-r"])).toEqual([]);
+    expect(locksTaken(["constructor"])).toEqual([]);
+    expect(locksTaken(["-c", "core.quotepath=false", "commit", "-F", "-"])).toEqual(["index", "refs"]);
+    expect(locksTaken(["--literal-pathspecs", "add", "-A"])).toEqual(["index"]);
+    expect(locksTaken(["push", "--set-upstream", "origin", "HEAD"])).toEqual(["refs", "config"]);
+  });
+
+  test("where a git program works is read from its command line and its folder", () => {
+    expect(gitPlace('"C:\\Program Files\\Git\\cmd\\git.exe" status', "C:\\work\\repo")).toEqual({ folder: "C:\\work\\repo", gitDir: undefined });
+    expect(gitPlace('git.exe -C "D:\\other place" commit -m x', "C:\\work")?.folder?.toLowerCase()).toBe("d:\\other place");
+    expect(gitPlace("git -C sub status", "C:\\work")?.folder?.toLowerCase()).toBe("c:\\work\\sub");
+    expect(gitPlace("git --git-dir=C:\\x\\.git log", undefined)?.gitDir?.toLowerCase()).toBe("c:\\x\\.git");
+    // Neither its folder nor a path on its command line: where it works is not known.
+    expect(gitPlace("git status", undefined)).toBeUndefined();
+    expect(gitPlace(undefined, undefined)).toBeUndefined();
   });
 
   test("the git folder is found without git, for a worktree's .git file too", () => {

@@ -536,10 +536,14 @@ code.subscribe(() => tellUnsaved());
  * The window is being closed while something is unsaved, or the app is about to quit or restart
  * for an update (`leaving`, from the tray's Quit and from the updater). File changes are kept
  * first (they come back next time either way); then the person chooses to save them, close, or
- * stay. The app closes the window when this does not answer, so a page that is stuck cannot keep
- * it open.
+ * stay. The app closes the window when this never shows the question, so a page that is stuck
+ * cannot keep it open.
  */
 bridge.listen<{ how: "quit" | "update" | "close"; ask: number }>("main-close-asked", ({ how: leaving, ask }) => void (async () => {
+  // The app is told at once that the question is on screen: the page is not stuck, so a second
+  // Quit or close waits for the person's answer instead of going ahead without it.
+  toldUnsaved = anyUnsaved();
+  void bridge.invoke("main_unsaved", { unsaved: toldUnsaved, seen: ask }).catch(() => {});
   await keepAllUnsaved();
   const verb = leaving === "quit" ? "Quit" : leaving === "update" ? "Update" : "Close";
   const files = unsavedFiles();
