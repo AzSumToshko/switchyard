@@ -1739,7 +1739,9 @@ function serve(): void {
             server.timeout(req, 0); // the planner reads the project before answering
             return json({ steps: await plans.draft(String(body.goal ?? ""), String(body.cwd ?? ""), String(body.agent || hub.getConfig().default_agent)) });
           }
-          if (path === "/plans" && post) return json(await plans.start({ goal: String(body.goal ?? ""), cwd: String(body.cwd ?? ""), steps: body.steps }));
+          // Like a task (see `raises` above), a plan started by anything but the app asks before each
+          // of its steps acts: the token alone does not lend the agents the user's "allow".
+          if (path === "/plans" && post) return json(await plans.start({ goal: String(body.goal ?? ""), cwd: String(body.cwd ?? ""), steps: body.steps, ...((await fromApp()) ? {} : { permissions: "ask" as const }) }));
           const planAction = path.match(/^\/plans\/([\w-]+)\/(apply|discard|stop|retry)$/);
           if (planAction && post) {
             const [, planId, action] = planAction as unknown as [string, string, string];

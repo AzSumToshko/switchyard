@@ -53,6 +53,11 @@ export interface Plan {
   note?: string;
   worktree: Worktree;
   steps: PlanStep[];
+  /**
+   * "ask" for a plan that was not started in the app (or on the phone): the daemon's token alone may
+   * start work but not let it act unasked, so every step, retries included, asks before it acts.
+   */
+  permissions?: "ask";
 }
 
 export class PlanError extends Error {}
@@ -176,7 +181,7 @@ export class Plans {
   }
 
   /** Creates the integration copy and starts every step that has nothing to wait for. */
-  async start(input: { goal: string; cwd: string; steps: StepDraft[] }): Promise<Plan> {
+  async start(input: { goal: string; cwd: string; steps: StepDraft[]; permissions?: "ask" }): Promise<Plan> {
     const drafts = Array.isArray(input.steps) ? input.steps.slice(0, MAX_STEPS) : [];
     if (!drafts.length) throw new PlanError("The plan has no steps.");
     const id = `p${Date.now().toString(36)}${randomBytes(2).toString("hex")}`;
@@ -201,7 +206,7 @@ export class Plans {
     } catch (err) {
       throw new PlanError((err as Error).message);
     }
-    const plan: Plan = { id, goal: String(input.goal ?? "").trim(), projectRoot: created.worktree.repo, cwd: created.cwd, createdAt: Date.now(), state: "running", worktree: created.worktree, steps };
+    const plan: Plan = { id, goal: String(input.goal ?? "").trim(), projectRoot: created.worktree.repo, cwd: created.cwd, createdAt: Date.now(), state: "running", worktree: created.worktree, steps, ...(input.permissions === "ask" ? { permissions: "ask" as const } : {}) };
     this.plans.push(plan);
     this.advance(plan);
     return plan;
@@ -230,6 +235,8 @@ export class Plans {
             planId: plan.id,
             stepId: step.id,
             projectRoot: plan.projectRoot,
+            // Without it a step would take the agent's own setting, which may be "allow".
+            ...(plan.permissions === "ask" ? { permissions: "ask" as const } : {}),
           });
           step.taskId = task.id;
           step.state = "running";
