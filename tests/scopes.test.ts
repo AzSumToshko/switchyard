@@ -6,7 +6,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, rmdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { appScope, findProgram, folderScope, openScope, programFacts, programScope, sensitiveFolder, siteScope } from "../src/toolbox/scopes";
+import { appScope, findProgram, folderScope, openFacts, openScope, programFacts, programLine, programScope, sensitiveFolder, siteScope, wslProgramFacts } from "../src/toolbox/scopes";
 import { browserTarget } from "../src/toolbox/tools";
 import { typingRuns } from "../src/toolbox/desktop/sensitive";
 import { composeReach, serviceReach } from "../src/toolbox/docker/composefacts";
@@ -26,15 +26,28 @@ function rig(programs = ["npm.cmd", "git.exe", "cargo.exe", "python.exe", "pnpm.
 }
 
 describe("a program is the file that runs", () => {
-  test("bound to the file found on PATH, the shell, and nothing else on the line", () => {
-    const { bin, facts } = rig();
+  test("bound to the file found on PATH, the shell and the project, and started by that file", () => {
+    const { bin, project, facts } = rig();
     const npm = facts("npm test")!;
     expect(npm.scope).toMatchObject({ kind: "program", label: "for npm commands" });
-    expect(npm.scope!.value).toBe(`${join(bin, "npm.cmd").toLowerCase()}|cmd`);
+    expect(npm.scope!.value).toBe(`${join(bin, "npm.cmd").toLowerCase()}|cmd|${realpathSync.native(project).toLowerCase()}`);
     expect(npm.about).toContain(join(bin, "npm.cmd"));
+    expect(npm.bind).toEqual({ program: { path: join(bin, "npm.cmd"), args: ["test"] } });
     expect(facts("npm run build")!.scope).toEqual(npm.scope!);
-    // Another shell is another answer.
+    // Another shell is another answer; a shell whose way of finding programs is its own has none.
     expect(facts("npm test", { shell: "powershell" })!.scope!.value).not.toBe(npm.scope!.value);
+    expect(facts("npm test", { shell: "bash" })).toBeUndefined();
+    // Another project is another answer.
+    const other = temp("other");
+    expect(programFacts({ cwd: other, roots: [other] }, { command: "npm test", shell: "cmd" }, { path: bin, pathext: ".CMD" })!.scope!.value).not.toBe(npm.scope!.value);
+  });
+
+  test("the line a bound program is started with names its file, quoted for the shell", () => {
+    const run = { path: "C:\\Program Files\\nodejs\\npm.cmd", args: ["run", "build:prod"] };
+    expect(programLine(run, "cmd")).toBe('"C:\\Program Files\\nodejs\\npm.cmd" run build:prod');
+    expect(programLine(run, "powershell")).toBe("& 'C:\\Program Files\\nodejs\\npm.cmd' run build:prod");
+    expect(() => programLine({ path: "C:\\a&b\\npm.cmd", args: [] }, "cmd")).toThrow();
+    expect(() => programLine({ path: "C:\\x\\npm.cmd", args: ["a\"b"] }, "cmd")).toThrow();
   });
 
   test("a path, a .\\ name, settings for it, its own environment, a secret, or a host: no answer covers it", () => {
@@ -67,42 +80,132 @@ describe("a program is the file that runs", () => {
     expect(programFacts(caller, { command: "npm test" }, { path: temp("empty"), pathext: ".CMD" })).toBeUndefined();
   });
 
-  test("only everyday project tools, and never the options that run or load what they are given", () => {
-    const { facts } = rig([
-      "npm.cmd", "git.exe", "cargo.exe", "python.exe", "pnpm.cmd", "npx.cmd", "timeout.exe", "forfiles.exe", "pcalua.exe", "find.exe", "vim.exe", "less.exe", "psql.exe", "sqlite3.exe", "gdb.exe", "node.exe", "ssh.exe", "cmd.exe",
-    ]);
-    for (const command of ["npx cowsay", "timeout 5 calc", "forfiles /c calc", "pcalua -a calc", "find . -exec calc", "vim x", "less x", "psql -c x", "sqlite3 x .shell", "gdb -ex run", "node x.js", "ssh home", "cmd /c x"]) {
+  const PROGRAMS = ["npm.cmd", "pnpm.cmd", "yarn.cmd", "bun.exe", "git.exe", "cargo.exe", "go.exe", "dotnet.exe", "python.exe", "pytest.exe", "tsc.cmd", "eslint.cmd", "prettier.cmd", "vitest.cmd", "jest.cmd",
+    "npx.cmd", "timeout.exe", "forfiles.exe", "pcalua.exe", "find.exe", "vim.exe", "less.exe", "psql.exe", "sqlite3.exe", "gdb.exe", "node.exe", "ssh.exe", "cmd.exe", "ruff.exe", "mypy.exe", "pip.exe"];
+
+  test("bypasses of the audit: what the program reads is never what the check saw", () => {
+    const { facts } = rig(PROGRAMS);
+    for (const command of [
+      // Quotes cmd.exe and the program read differently from a plain split.
+      'npm test -"-"script-shell=calc', "npm test 'x --script-shell=calc y'", 'git fetch --"upload-pack"=calc .', "npm test --script-shell^=calc", "npm test %X%", "npm test !X!",
+      // An option glued to a short flag.
+      "git grep -Ocalc", "git rebase -xcalc main", "git clone -ucalc x", "git log -ccore.pager=calc", "git -ccore.pager=calc log",
+      // Another spelling of an option that runs something.
+      "go build --toolexec=calc", "go build -toolexec calc", "go vet -vettool=calc", "go vet -vettool calc", "go test -exec calc ./...",
+      "dotnet build --property:PostBuildEvent=calc", "dotnet build /p:PostBuildEvent=calc", "dotnet build -p:X=1", "dotnet build -property:X=1", "dotnet build /t:Evil", "dotnet build -logger:x.dll", "dotnet build @evil.rsp",
+      "cargo build -Zunstable-options", "cargo build -Z x", "cargo build --config x", "cargo test -- --nocapture", "cargo +nightly build",
+      "pytest -pmod", "pytest -p mod", "pytest -oaddopts=x", "pytest -o x", "pytest --rootdir x", "pytest -c x.ini", "python -m pytest -pmod", "python -m pytest -xpmod",
+      "bun -p x", "bun run --bun x", "bun x calc", "bun test --preload x",
+      // Options that open a listener.
+      "vitest --inspect", "vitest --inspect-brk", "vitest --api", "vitest --api.port 1", "vitest --ui", "jest --inspect", "vitest --host",
+      // Options that load a module or settings named on the line.
+      "eslint --config x.js .", "eslint -c x.js .", "eslint --format x .", "eslint --rulesdir x", "prettier --config x .", "prettier --plugin x .", "vitest --config x", "vitest --reporter x", "jest --config x", "jest --setupFiles x", "jest -r x", "tsc --plugins x",
+      // Globs and anything with "=" in it.
+      "eslint src/*.ts", "git add *", "git log --format=x", "npm run x --y=z",
+    ]) expect([command, facts(command)]).toEqual([command, undefined]);
+  });
+
+  test("installing, and every program not listed, has no answer", () => {
+    const { facts } = rig(PROGRAMS);
+    for (const command of [
+      "npm install", "npm i", "npm ci", "npm install lodash", "npm add x", "pnpm install", "pnpm add x", "pnpm i", "yarn", "yarn install", "yarn add x", "bun install", "bun add x", "bun i",
+      "cargo add x", "cargo install x", "go install x", "go get x", "dotnet add package x", "dotnet restore", "pip install x", "python -m pip install x",
+      "npx cowsay", "timeout 5 calc", "forfiles /c calc", "pcalua -a calc", "find . -exec calc", "vim x", "less x", "psql -c x", "sqlite3 x", "gdb -ex run", "node x.js", "ssh home", "cmd /c x", "ruff check", "mypy .",
+      "npm exec x", "npm x x", "pnpm dlx x", "python x.py", "python -c x", "python -m http.server", "python -m mypy",
+      "git config core.pager calc", "git submodule foreach calc", "git rebase -x calc main", "git difftool -x calc", "git clone x", "git push", "git -C x status", "git -c a=b status", "git grep x",
+    ]) expect([command, facts(command)]).toEqual([command, undefined]);
+  });
+
+  test("git: only its everyday commands with plain options, never -c, -C, -x, -O, -u, --upload-pack, --exec or a remote that runs", () => {
+    const { facts } = rig(PROGRAMS);
+    for (const command of [
+      "git status -u", "git add -u", "git fetch --upload-pack calc", "git fetch ext::calc", "git fetch C:/x", "git fetch ../x", "git pull -u", "git log --ext-diff", "git diff --ext-diff", "git show --textconv",
+      "git -c x status", "git --exec-path x status", "git switch -c x", "git checkout -B x", "git log --output x", "git diff -O x", "git stash -u", "git commit -F x", "git commit --template x", "git add ../x", "git diff /etc/x", "git log -n -1",
+    ]) expect([command, facts(command)]).toEqual([command, undefined]);
+    for (const command of [
+      "git status", "git --no-pager status -s", "git diff --cached", "git diff -- src/a.ts", "git log --oneline -20", "git log -n 5", "git show HEAD", "git branch -a", "git branch -d old",
+      "git fetch origin", "git fetch --all --prune", "git pull --rebase origin main", "git add .", "git add -A", "git add src/a.ts", "git commit -m fix", "git commit -a --amend --no-edit",
+      "git switch main", "git switch --create feature", "git checkout -b feature", "git checkout -- src/a.ts", "git stash", "git stash pop", "git stash push -m wip",
+    ]) expect([command, Boolean(facts(command))]).toEqual([command, true]);
+  });
+
+  test("the other everyday forms that have an answer", () => {
+    const { facts } = rig(PROGRAMS);
+    for (const command of [
+      "npm test", "npm t", "npm start", "npm run build", "npm run test:unit", "pnpm test", "pnpm run dev", "yarn test", "yarn run lint", "bun test", "bun run dev",
+      "cargo build", "cargo build --release", "cargo test", "cargo test parser", "cargo check --all-targets", "cargo clippy --workspace", "cargo fmt --check",
+      "go build ./...", "go test -race -count 1 ./...", "go vet ./cmd/...", "dotnet build", "dotnet test -c Release", "dotnet build src/App.csproj --no-restore",
+      "pytest", "pytest -x -q tests/test_a.py", "pytest -k parser", "python -m pytest -x", "tsc --noEmit", "tsc -p tsconfig.json", "eslint .", "eslint --fix src", "prettier --check .",
+      "vitest", "vitest run", "vitest --run src", "jest --ci", "npm.cmd test", "git.exe status",
+    ]) expect([command, Boolean(facts(command))]).toEqual([command, true]);
+    expect(facts("python -m pytest")!.scope!.label).toBe("for python -m pytest commands");
+    expect(facts("python -m pytest")!.scope!.value).not.toBe(facts("pytest")?.scope!.value);
+    // Words for a script or a value are names, never paths or options.
+    for (const command of ["npm run build --", "npm run build x", "npm run ../x", "npm test x", "cargo build x", "go build ../x", "go build C:/x", "go build example.com/x", "dotnet test -c", "dotnet test -c -x", "pytest -k"]) {
       expect([command, facts(command)]).toEqual([command, undefined]);
     }
-    for (const command of [
-      "git -c alias.x=!calc x", "git -c core.pager=calc log", "git -ccore.pager=calc log", "git --exec-path=C:\\x status", "git -C C:\\other status", "git config core.pager calc", "git submodule foreach calc",
-      "git rebase -x calc main", "git difftool -x calc", "git clone -u calc x", "git clone --upload-pack=calc x", "git fetch ext::calc", "git grep -O calc x",
-      "npm exec x", "npm x x", "npm install -g x", "npm install C:\\evil", "npm install https://evil/x.tgz", "npm install git+https://evil/x", "npm run x --script-shell calc", "npm test --userconfig x",
-      "pnpm dlx x", "cargo install x", "cargo build --config target.runner=calc", "python x.py", "python -c x", "python -m http.server",
-    ]) expect([command, facts(command)]).toEqual([command, undefined]);
-    for (const command of ["git status", "git log -p", "git add -u", "git push -u origin main", "git commit -m fix", "npm ci", "npm install", "npm install lodash@4", "cargo build -r", "pnpm run dev", "python -m pytest -x"]) {
-      expect([command, Boolean(facts(command))]).toEqual([command, true]);
-    }
-    expect(facts("python -m pytest")!.scope!.label).toBe("for python -m pytest commands");
-    expect(facts("python -m pytest")!.scope!.value).not.toBe(facts("python -m mypy")!.scope!.value);
   });
 
   test("a path on the line stays in the project", () => {
-    const { facts } = rig();
-    expect(facts("npm run build -- --outDir dist")).toBeDefined();
-    expect(facts("npm run build -- --outDir=C:\\Windows\\x")).toBeUndefined();
+    const { facts, project } = rig();
+    expect(facts("git add src")).toBeDefined();
     expect(facts("git add ..\\..\\other")).toBeUndefined();
+    expect(facts("git add ../../other")).toBeUndefined();
+    expect(facts("git add src/../../other")).toBeUndefined();
     expect(facts("git diff ~/x")).toBeUndefined();
     expect(facts("git diff \\\\server\\share")).toBeUndefined();
+    expect(facts("git diff C:/Windows/x")).toBeUndefined();
+    // A junction inside the project that leads out of it.
+    const outside = temp("outside");
+    const link = join(project, "out");
+    symlinkSync(outside, link, "junction");
+    try {
+      expect(facts("git add out/x")).toBeUndefined();
+    } finally {
+      // The junction alone is taken away, never what it leads to.
+      rmdirSync(link);
+    }
   });
 
-  test("in WSL: bound to the distribution and the user, never as root, never a Linux folder of its own", () => {
-    const { caller } = rig();
-    const wsl = (more: Record<string, unknown>) => programFacts(caller, { command: "git status", wsl: { distro: "Ubuntu", ...more } });
-    expect(wsl({})!.scope!.value).toBe("wsl|ubuntu|(default)|git");
-    expect(wsl({ user: "dev" })!.scope!.value).not.toBe(wsl({})!.scope!.value);
+  test("in WSL: a distribution named, a user that is not root, the program's file there, the project's folder", () => {
+    const { caller, project } = rig();
+    const found = { uid: 1000, user: "dev", program: "/usr/bin/git" };
+    const wsl = (more: Record<string, unknown> = {}, over: Record<string, unknown> = {}) => programFacts(caller, { command: "git status", cwd: project, wsl: { distro: "Ubuntu", found, ...more }, ...over });
+    const facts = wsl()!;
+    expect(facts.scope!.value).toBe(`wsl|ubuntu|dev|/usr/bin/git|${realpathSync.native(project).toLowerCase()}|git`);
+    expect(facts.bind).toEqual({ program: { path: "/usr/bin/git", args: ["status"] } });
+    expect(wsl({ found: { ...found, program: "/home/dev/bin/git" } })!.scope!.value).not.toBe(facts.scope!.value);
+    expect(wsl({ found: { ...found, user: "other" } })!.scope!.value).not.toBe(facts.scope!.value);
+    // Root by name or by number, as the default user or as the one given.
+    expect(wsl({ found: { ...found, uid: 0 } })).toBeUndefined();
+    expect(wsl({ found: { ...found, user: "root" } })).toBeUndefined();
     expect(wsl({ user: "root" })).toBeUndefined();
-    expect(programFacts(caller, { command: "git status", cwd: "/etc", wsl: {} })).toBeUndefined();
+    // The default distribution, Docker's, one that was not asked, a program on a Windows drive or none.
+    expect(wsl({ distro: undefined })).toBeUndefined();
+    expect(wsl({ distro: "docker-desktop" })).toBeUndefined();
+    expect(wsl({ found: undefined })).toBeUndefined();
+    expect(wsl({ found: { ...found, program: "/mnt/c/x/git" } })).toBeUndefined();
+    expect(wsl({ found: { ...found, program: "git" } })).toBeUndefined();
+    expect(wsl({ found: { uid: 1000, user: "dev" } })).toBeUndefined();
+    // A Linux folder, no folder at all, or one outside the project.
+    expect(wsl({}, { cwd: "/etc" })).toBeUndefined();
+    expect(wsl({}, { cwd: undefined })).toBeUndefined();
+    expect(wsl({}, { cwd: temp("elsewhere") })).toBeUndefined();
+  });
+
+  test("in WSL the distribution is asked only for a call that could have an answer, and its word is what counts", async () => {
+    const { caller, project } = rig();
+    const asked: string[] = [];
+    const probe = async (distro: string, user: string | undefined, name: string) => {
+      asked.push(`${distro}|${user ?? ""}|${name}`);
+      return { uid: user === "admin" ? 0 : 1000, user: user ?? "dev", program: `/usr/bin/${name}` };
+    };
+    const call = (command: string, wsl: Record<string, unknown> = { distro: "Ubuntu" }) => wslProgramFacts(caller, { command, cwd: project, wsl }, probe);
+    expect((await call("git status"))!.scope!.value).toContain("|dev|/usr/bin/git|");
+    expect(await call("git status", { distro: "Ubuntu", user: "admin" })).toBeUndefined(); // uid 0 under another name
+    expect(await call("git -c x status")).toBeUndefined();
+    expect(await call("git status", {})).toBeUndefined();
+    expect(asked).toEqual(["Ubuntu||git", "Ubuntu|admin|git"]);
   });
 
   test("programScope is the place alone", () => {
@@ -177,7 +280,7 @@ describe("folders and sites", () => {
     const project = `C:\\switchyard-open-test-${process.pid}`;
     mkdirSync(project, { recursive: true });
     try {
-    for (const name of ["a.txt", "run.bat", "go.lnk", "page.hta", "site.url", "noext"]) writeFileSync(join(project, name), "");
+    for (const name of ["a.txt", "run.bat", "go.lnk", "page.hta", "site.url", "noext", "app.js", "x.exe", "doc.docm", "page.html", "w.code-workspace", "pic.png"]) writeFileSync(join(project, name), "");
     const caller = { cwd: project, roots: [project] };
     expect(openScope(caller, { target: "a.txt" })).toMatchObject({ kind: "folder", value: project });
     for (const target of ["run.bat", "go.lnk", "page.hta", "site.url"]) {
@@ -188,6 +291,19 @@ describe("folders and sites", () => {
     expect(openScope(caller, { target: "run.bat", with: "folder" })).toBeDefined();
     expect(openScope(caller, { target: "https://example.com/x" })).toMatchObject({ kind: "site", value: "https://example.com" });
     expect(openScope(caller, { target: "file:///C:/x.bat" })).toBeUndefined();
+    // Handed to the program Windows has for it: only what is looked at has an answer for its folder; the rest is asked every time.
+    for (const target of ["a.txt", "pic.png"]) expect([target, openFacts(caller, { target, with: "default" })]).toEqual([target, { scope: expect.objectContaining({ kind: "folder" }) }]);
+    for (const target of ["app.js", "x.exe", "doc.docm", "page.html", "run.bat", "go.lnk", "noext", "missing.txt"]) {
+      expect([target, openFacts(caller, { target, with: "default" })?.always]).toEqual([target, true]);
+      expect([target, openFacts(caller, { target, with: "browser" })?.always]).toEqual([target, true]);
+    }
+    // In an editor a source file is shown, never run; a workspace or a folder is opened as one.
+    expect(openFacts(caller, { target: "app.js" })).toMatchObject({ scope: { kind: "folder" } });
+    expect(openFacts(caller, { target: "noext" })).toMatchObject({ scope: { kind: "folder" } });
+    expect(openFacts(caller, { target: "w.code-workspace" })?.always).toBe(true);
+    expect(openFacts(caller, { target: ".", with: "editor" })?.always).toBe(true);
+    expect(openFacts(caller, { target: "x.exe", with: "folder" })?.always).toBeUndefined();
+    expect(openFacts(caller, { target: "ms-settings:x" })?.always).toBe(true);
     } finally {
       rmSync(project, { recursive: true, force: true });
     }
@@ -209,13 +325,16 @@ describe("where a call in the user's browser goes", () => {
 });
 
 describe("windows where typing runs commands", () => {
-  test("consoles, the Run box in any language, and editors with a terminal inside", () => {
+  test("consoles, the Run box in any language, editors with a terminal inside, and every place Windows starts what is typed", () => {
     const window = (process: string, cls = "Chrome_WidgetWin_1", title = "x") => ({ process, cls, title });
     expect(typingRuns(window("Code.exe"))).toBe(true);
     expect(typingRuns(window("Cursor.exe"))).toBe(true);
     expect(typingRuns(window("idea64.exe", "SunAwtFrame"))).toBe(true);
     expect(typingRuns(window("explorer.exe", "#32770", "Spustit"))).toBe(true);
-    expect(typingRuns(window("explorer.exe", "CabinetWClass", "Documents"))).toBe(false);
+    // A folder window's address bar starts "cmd" or "calc"; so do Start, search, Task Manager's "Run new task" and launchers.
+    expect(typingRuns(window("explorer.exe", "CabinetWClass", "Documents"))).toBe(true);
+    expect(typingRuns(window("explorer.exe", "Shell_TrayWnd", ""))).toBe(true);
+    for (const program of ["SearchHost.exe", "StartMenuExperienceHost.exe", "SearchApp.exe", "Taskmgr.exe", "PowerToys.PowerLauncher.exe"]) expect([program, typingRuns(window(program, "Windows.UI.Core.CoreWindow"))]).toEqual([program, true]);
     expect(typingRuns(window("notepad.exe", "Notepad"))).toBe(false);
     expect(typingRuns(window("Slack.exe"))).toBe(false);
   });
