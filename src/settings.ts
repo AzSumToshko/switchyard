@@ -159,6 +159,8 @@ const FIXED: Setting[] = [
   { key: "remote.device_days", group: "phone", title: "Keep a phone paired for", text: "Counted from the last time it was used.", type: "number", min: 1, max: 365, unit: "days", phone: "no" },
   { key: "notify_url", group: "phone", title: "Address for notifications", text: "An ntfy topic.", type: "text", phone: "no" },
 
+  { key: "homelab_host", group: "advanced", title: "Homelab ssh name", text: "The name your own server answers to in ~/.ssh/config, for the network tools. \"home\" when empty.", type: "text", phone: "no" },
+  { key: "homelab_wifi", group: "advanced", title: "Homelab Wi-Fi", text: "The Wi-Fi network on which that name is found without Tailscale. Empty when there is none.", type: "text", phone: "no" },
   { key: "port", group: "advanced", title: "Port of the service", text: "On this computer only. Used after the service is started again.", type: "number", min: 1024, max: 65535, phone: "no" },
   { key: "remote.port", group: "advanced", title: "Port of the phone page", text: "A paired phone has to be told the new address.", type: "number", min: 1024, max: 65535, phone: "no" },
   { key: "desktop.mode", group: "advanced", title: "Where agents use windows and programs", text: "On your desktop beside you, or in a Windows Sandbox of their own.", type: "choice", choices: pairs([["shared", "Your desktop"], ["own", "Its own desktop"]]), phone: "no" },

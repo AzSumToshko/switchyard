@@ -68,6 +68,7 @@ import { MemoryConflict, MemoryError, MemoryStore } from "./memory";
 import { MemoryAgent } from "./memoryagent";
 import { memoryRoutes } from "./memoryroutes";
 import { PromptError, listPrompts, resetPrompt, savePrompt } from "./prompts";
+import { useHomelab } from "./toolbox/system/homelab";
 
 const MAX_WAIT_MS = 15 * 60_000;
 const MAX_LOG_BYTES = 2 * 1024 * 1024;
@@ -676,6 +677,8 @@ function serve(): void {
   const usage: UsageService = new UsageService(() => hub.getConfig().usage_refresh_seconds * 1000, undefined, () => hub.getConfig().read_usage);
   const [mcpExe, ...mcpArgs] = selfCommand("mcp") as [string, ...string[]];
   const hub: Hub = new Hub(config, { command: mcpExe, args: mcpArgs }, () => usage.all());
+  // The homelab the network tools know about comes from the settings, read live.
+  useHomelab(() => ({ host: hub.getConfig().homelab_host, wifi: hub.getConfig().homelab_wifi }));
   // ---- custom models (src/custom.ts) ----
   // Each enabled one's server is asked every minute whether it answers; the roster and routing go by that.
   const customHealth = new CustomHealth(() => hub.getConfig().custom_models ?? {});

@@ -51,7 +51,7 @@ The notes are the user's own words about the computer, in `~/.switchyard/machine
 first in what agents read:
 
 ```markdown
-The homelab `home` resolves locally only on the Wi-Fi network HomeNet_5GHz.
+The homelab (its ssh name and the Wi-Fi network it is found on without Tailscale are set in Settings, Advanced) resolves locally only on that network.
 ```
 
 ## Office

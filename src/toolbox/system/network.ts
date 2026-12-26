@@ -4,11 +4,11 @@ import { lookup } from "node:dns/promises";
 import { connect } from "node:net";
 import { ToolError, type ToolResult } from "../outputs";
 import { ago, clamp, count, cut, table } from "./format";
+import { homelab } from "./homelab";
 import { cli, list, program, type Shell } from "./ps";
 
-/** The user's homelab answers to the ssh name `home`, and only on this Wi-Fi network without Tailscale. */
-export const HOME_WIFI = "HomeNet_5GHz";
-export const HOME_HOST = "home";
+// The user's homelab: its ssh name and the Wi-Fi network it is found on without Tailscale come from
+// the settings (homelab.ts), never from here.
 
 // ---- Wi-Fi, through netsh ----
 
@@ -158,18 +158,21 @@ async function sshTarget(name: string): Promise<{ host: string; port: number }> 
 }
 
 async function homeState(shell: Shell): Promise<HomeState> {
-  const [adapters, profiles, target] = await Promise.all([wifiNow(), profilesNow(), sshTarget(HOME_HOST)]);
+  const home = homelab();
+  const [adapters, profiles, target] = await Promise.all([wifiNow(), profilesNow(), sshTarget(home.host)]);
   const wifi = adapters.flatMap((entry) => (entry.ssid ? [entry.ssid] : []));
   const answer = await shell.run<{ open: boolean; address?: string; why?: string }>(REACH, { host: target.host, port: target.port }, 20_000);
-  return { wifi, onHomeWifi: wifi.includes(HOME_WIFI), known: profiles.includes(HOME_WIFI), host: target.host, port: target.port, address: answer.address ?? undefined, reachable: answer.open, why: answer.why };
+  return { wifi, onHomeWifi: Boolean(home.wifi) && wifi.includes(home.wifi), known: Boolean(home.wifi) && profiles.includes(home.wifi), host: target.host, port: target.port, address: answer.address ?? undefined, reachable: answer.open, why: answer.why };
 }
 
 export function tellHome(state: HomeState): string {
-  const where = `ssh ${HOME_HOST} goes to ${state.host}${state.address && state.address !== state.host ? ` (${state.address})` : ""}, port ${state.port}`;
+  const home = homelab();
+  const where = `ssh ${home.host} goes to ${state.host}${state.address && state.address !== state.host ? ` (${state.address})` : ""}, port ${state.port}`;
   const wifi = state.wifi.length ? `Wi-Fi is on "${state.wifi.join('", "')}"` : "Wi-Fi is not connected";
   if (state.reachable) return `The homelab can be reached: ${where}, and it answers. ${wifi}. Nothing needs to change.`;
-  if (state.onHomeWifi) return `The homelab does not answer although Wi-Fi is on its network "${HOME_WIFI}": ${where}; ${state.why}. The server itself, or its ssh, may be down.`;
-  return `The homelab does not answer: ${where}; ${state.why}. ${wifi}, and without Tailscale it is only reached on "${HOME_WIFI}". ${state.known ? 'network_change { action: "ensure_home" } switches to it.' : "This computer has no saved profile for it; the user has to join it once."}`;
+  if (state.onHomeWifi) return `The homelab does not answer although Wi-Fi is on its network "${home.wifi}": ${where}; ${state.why}. The server itself, or its ssh, may be down.`;
+  if (!home.wifi) return `The homelab does not answer: ${where}; ${state.why}. ${wifi}. No home Wi-Fi network is set for it (Settings, Advanced, "Homelab Wi-Fi"), so only Tailscale or the network it is on can reach it.`;
+  return `The homelab does not answer: ${where}; ${state.why}. ${wifi}, and without Tailscale it is only reached on "${home.wifi}". ${state.known ? 'network_change { action: "ensure_home" } switches to it.' : "This computer has no saved profile for it; the user has to join it once."}`;
 }
 
 // ---- the tools ----
@@ -253,7 +256,8 @@ export async function networkChange(shell: Shell, args: { action: "wifi_connect"
     const state = await homeState(shell);
     if (state.reachable || state.onHomeWifi || !state.known) return { text: tellHome(state), isError: !state.reachable };
   }
-  const profile = args.action === "ensure_home" ? HOME_WIFI : args.profile?.trim();
+  if (args.action === "ensure_home" && !homelab().wifi) throw new ToolError('No home Wi-Fi network is set for the homelab. The user sets it in Settings, Advanced, "Homelab Wi-Fi".');
+  const profile = args.action === "ensure_home" ? homelab().wifi : args.profile?.trim();
   if (!profile) throw new ToolError('Give the saved network\'s name; network { action: "wifi" } lists them.');
   const [profiles, before] = await Promise.all([profilesNow(), wifiNow()]);
   if (!before.length) throw new ToolError("This computer has no Wi-Fi adapter, or it is switched off.");

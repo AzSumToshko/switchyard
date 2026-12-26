@@ -4,18 +4,18 @@ import { existsSync, readFileSync } from "node:fs";
 import { createConnection } from "node:net";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { homelab } from "../system/homelab";
 import { hostName, sshPath } from "./shells";
 
 /**
- * What the user said about their own hosts, given with every answer about one. The homelab's name
- * is known only on the home Wi-Fi; from anywhere else it is reached through Tailscale.
+ * What the user said about their own hosts, given with every answer about one: the homelab's name is
+ * found locally only on its home Wi-Fi (both from the settings), and through Tailscale from anywhere else.
  */
-const HOST_RULES: Record<string, { ssid: string; rule: string }> = {
-  home: {
-    ssid: "HomeNet_5GHz",
-    rule: 'The user\'s rule: "home" (the homelab) is found locally only on the Wi-Fi network "HomeNet_5GHz", and through Tailscale from anywhere else. Do not switch networks yourself: tell the user, or ask them to.',
-  },
-};
+function hostRule(name: string): { ssid: string; rule: string } | undefined {
+  const home = homelab();
+  if (!home.wifi || name !== home.host.toLowerCase()) return undefined;
+  return { ssid: home.wifi, rule: `The user's rule: "${home.host}" (the homelab) is found locally only on the Wi-Fi network "${home.wifi}", and through Tailscale from anywhere else. Do not switch networks yourself: tell the user, or ask them to.` };
+}
 
 export interface RunResult {
   code: number | null;
@@ -116,7 +116,7 @@ export function sshProblem(err: string): string {
 
 export async function checkHost(given: string, deps: HostDeps = realDeps()): Promise<{ reachable: boolean; text: string }> {
   const host = hostName(given);
-  const known = HOST_RULES[host.split("@").at(-1)!.toLowerCase()];
+  const known = hostRule(host.split("@").at(-1)!.toLowerCase());
   const steps: string[] = [];
   let problem = "";
   let reachable = false;

@@ -69,6 +69,10 @@ export interface Config {
   notify_url: string;
   /** Access token for the ntfy server, when it does not accept anonymous posts. */
   notify_token: string;
+  /** The ssh name of the user's homelab, if any (src/toolbox/system/homelab.ts). */
+  homelab_host?: string;
+  /** The Wi-Fi network on which the homelab is found without Tailscale; "" when not set. */
+  homelab_wifi?: string;
   agents: Record<string, AgentConfig>;
   /** Jarvis, the voice assistant (src/jarvis.ts). Always filled in by loadConfig. */
   voice?: VoiceConfig;
@@ -740,6 +744,8 @@ function readConfig(user: Partial<Config>): Config {
     utility_agent: typeof user.utility_agent === "string" && user.utility_agent in agents ? user.utility_agent : defaults.utility_agent in agents ? defaults.utility_agent : Object.keys(agents)[0]!,
     notify_url: typeof user.notify_url === "string" && notifyAddressOk(user.notify_url) ? user.notify_url : "",
     notify_token: typeof user.notify_token === "string" ? user.notify_token : "",
+    homelab_host: typeof user.homelab_host === "string" && /^[\w.@-]{1,100}$/.test(user.homelab_host.trim()) ? user.homelab_host.trim() : "home",
+    homelab_wifi: typeof user.homelab_wifi === "string" ? user.homelab_wifi.trim().slice(0, 64) : "",
     budget: {
       enabled: user.budget?.enabled === true,
       protect: typeof user.budget?.protect === "string" && user.budget.protect in agents ? user.budget.protect : defaults.budget.protect,
@@ -909,6 +915,8 @@ auto_resume = ${input.auto_resume !== false}
 utility_agent = ${str(ids.includes(input.utility_agent) ? input.utility_agent : ids[0])}
 notify_url = ${str(notifyUrl)}
 notify_token = ${str(notifyToken)}
+homelab_host = ${str(String(input.homelab_host ?? "home").trim() || "home")}
+homelab_wifi = ${str(String(input.homelab_wifi ?? "").trim().slice(0, 64))}
 
 [budget]
 enabled = ${input.budget?.enabled === true}

@@ -10,6 +10,9 @@ import { Redactor } from "../src/toolbox/terminal/redactor";
 import { SCROLLBACK, Screen } from "../src/toolbox/terminal/screen";
 import { cutStart, nameFrom } from "../src/toolbox/terminal/service";
 import { commandLineFor, hostName, withWslEnv } from "../src/toolbox/terminal/shells";
+import { useHomelab } from "../src/toolbox/system/homelab";
+// The homelab as the settings would give it.
+useHomelab(() => ({ host: "home", wifi: "HomeNet_5GHz" }));
 
 const failure = (call: () => unknown): string => {
   try {

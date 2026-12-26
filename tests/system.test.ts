@@ -18,6 +18,9 @@ import { decode } from "../src/toolbox/system/ps";
 import { taskResult } from "../src/toolbox/system/services";
 import { parseShow, parseWinget, settled } from "../src/toolbox/system/software";
 import { parseNote, untouchable } from "../src/toolbox/system/trash";
+import { useHomelab } from "../src/toolbox/system/homelab";
+// The homelab as the settings would give it.
+useHomelab(() => ({ host: "home", wifi: "HomeNet_5GHz" }));
 
 describe("what the tools are", () => {
   const { tools } = AREAS.find((area) => area.name === "system")!;
