@@ -699,6 +699,33 @@ permissions = "allow"
     await call("POST", "/custom-models/remove", { id: kept });
   });
 
+  test("an address moved to another server drops the stored key, says so, and never sends it there", async () => {
+    const other = fakeServer({ models: ["qwen3-coder:30b"], openai: true, responses: true });
+    try {
+      const { id } = await call("POST", "/custom-models/save", { label: "Moving", api: "openai", base_url: `${openai.url}/v1`, model: "qwen3-coder:30b", apiKey: KEY });
+      const keys = () => JSON.parse(readFileSync(join(home, "model-keys.json"), "utf8"));
+      expect(keys()[id]).toBeDefined();
+      // Another path on the same server keeps it.
+      const same = await call("POST", "/custom-models/save", { id, base_url: openai.url });
+      expect(same.notice).toBeUndefined();
+      expect(keys()[id]).toBeDefined();
+      // Another host and port do not.
+      const moved = await call("POST", "/custom-models/save", { id, base_url: `${other.url}/v1` });
+      expect(moved.notice).toContain("the API key kept for the old one was removed");
+      expect(keys()[id]).toBeUndefined();
+      await call("POST", "/custom-models/test", { id });
+      expect(other.requests.length).toBeGreaterThan(0);
+      expect(other.requests.some((r) => r.auth?.includes(KEY) || r.xKey === KEY)).toBe(false);
+      // A key typed with the new address is kept for it.
+      const typed = await call("POST", "/custom-models/save", { id, base_url: openai.url, apiKey: KEY });
+      expect(typed.notice).toBeUndefined();
+      expect(keys()[id]).toBeDefined();
+      await call("POST", "/custom-models/remove", { id });
+    } finally {
+      other.stop();
+    }
+  });
+
   test("turning one off and removing it, with its key", async () => {
     await call("POST", "/custom-models/enable", { id: "homelab-qwen", enabled: false });
     expect((await call("GET", "/agents")).find((a: any) => a.id === "homelab-qwen")).toMatchObject({ enabled: false, available: false });

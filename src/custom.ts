@@ -204,6 +204,25 @@ export function setKey(id: string, key: string | undefined): Promise<void> {
   });
 }
 
+/** Whether a key is stored for an endpoint, opened or not. */
+export function hasKey(id: string): boolean {
+  return id in storedRaw();
+}
+
+/**
+ * Whether two addresses lead to the same server: the same scheme, host and port. A key was given
+ * for one server; an address changed to another is another server, which may not be the key owner's.
+ */
+export function sameServer(a: string, b: string): boolean {
+  try {
+    const one = new URL(a);
+    const two = new URL(b);
+    return one.protocol === two.protocol && one.host.toLowerCase() === two.host.toLowerCase();
+  } catch {
+    return false;
+  }
+}
+
 /** Query values in an address are hidden whatever their names: ?key=, ?token=, ?api_key=, ?code=... */
 const QUERY_VALUE = /([?&;][^=&#;\s]*=)[^&#;\s]*/g;
 

@@ -150,9 +150,12 @@ function ModelDialog({ existing, close, done }: { existing: CustomModel | null; 
   };
   const save = async () => {
     setBusy("save");
-    const saved = await attempt(() => bridge.post("/custom-models/save", body()), existing ? "Saved" : `${form.label || "The model"} added`);
+    const saved = await attempt(() => bridge.post<{ notice?: string }>("/custom-models/save", body()), existing ? "Saved" : `${form.label || "The model"} added`);
     setBusy("");
     if (!saved) return;
+    // Its address now leads to another server, and the key kept for the old one was removed: shown
+    // as long as a failure is, since the model may not work until a key is typed.
+    if (saved.notice) toast(saved.notice, "error");
     close();
     await done();
   };
