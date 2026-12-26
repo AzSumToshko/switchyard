@@ -6,8 +6,11 @@
 //! kept (the last part of it) so a window that opens or reloads later can show it, and streamed to
 //! the window it belongs to as events numbered in order. A tab belongs to one window, the terminal
 //! window or the main one, and only that window may read it, write to it, resize it or close it. On Windows every tab runs inside a job object
-//! that ends the whole process tree with it: when its tab is closed, when the app quits, and also
-//! when the app itself dies, because Windows closes the job's handle then.
+//! that ends the process tree with it: when its tab is closed, when the app quits or updates, and
+//! also when the app itself dies, because Windows closes the job's handle then. Programs with
+//! windows of their own that were started from a tab (`code .`, `start chrome`, Start-Process)
+//! are the exception while the app is running: as in any other terminal they stay open when the
+//! tab closes or the app quits, together with what they started (see `spared`).
 //!
 //! Only known programs are started: the Claude, Codex and Cursor command-line tools and a shell,
 //! each found the way a terminal would find it. The web content never names an executable path.
@@ -96,6 +99,83 @@ impl Prompt {
 fn helper(name: &str) -> bool {
     const HELPERS: [&str; 8] = ["conhost.exe", "openconsole.exe", "ssh-agent.exe", "gpg-agent.exe", "dirmngr.exe", "keyboxd.exe", "pageant.exe", "wslhost.exe"];
     HELPERS.iter().any(|helper| helper.eq_ignore_ascii_case(name))
+}
+
+/// The processes descended from `root` (which started at `root_started`, a FILETIME), from a list
+/// of every process as (id, parent's id), each with when it started. Windows reuses process ids,
+/// and a process keeps the id of a parent that has ended: one counts as a child only if it started
+/// no earlier than the parent it names, so a program that merely names an id now given to a
+/// process of the tab is not taken in. `started` reads when a process started (None: not known,
+/// and the process is left out).
+fn descended(root: u32, root_started: u64, all: &[(u32, u32)], mut started: impl FnMut(u32) -> Option<u64>) -> Vec<(u32, u64)> {
+    let mut family: Vec<(u32, u64)> = vec![(root, root_started)];
+    let mut index = 0;
+    while index < family.len() {
+        let (parent, parent_started) = family[index];
+        index += 1;
+        for &(pid, of) in all {
+            if of != parent || pid == root || pid == of || family.iter().any(|&(known, _)| known == pid) {
+                continue;
+            }
+            if let Some(at) = started(pid).filter(|&at| at >= parent_started) {
+                family.push((pid, at));
+            }
+        }
+    }
+    family.remove(0);
+    family
+}
+
+/// A process seen in a tab's tree: its parent, when it started, and whether its program is one
+/// with windows (the Windows GUI subsystem) rather than a console program.
+#[cfg_attr(not(windows), allow(dead_code))]
+struct Seen {
+    pid: u32,
+    parent: u32,
+    started: Option<u64>,
+    gui: bool,
+}
+
+/// The processes of a tab that are left running when it is ended: programs with windows (an
+/// editor, a browser, anything Start-Process opened) and everything they started, as when a tab
+/// of Windows Terminal closes. The shell itself (`root`) and console programs are ended. A process
+/// belongs to a program with windows only through parents that started before it (see `descended`).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn spared(root: Option<u32>, seen: &[Seen]) -> HashSet<u32> {
+    let by_id: HashMap<u32, &Seen> = seen.iter().map(|process| (process.pid, process)).collect();
+    let mut out = HashSet::new();
+    for process in seen {
+        let mut at = process;
+        for _ in 0..64 {
+            if Some(at.pid) == root {
+                break;
+            }
+            if at.gui {
+                out.insert(process.pid);
+                break;
+            }
+            let Some(parent) = by_id.get(&at.parent).filter(|parent| parent.pid != at.pid && matches!((parent.started, at.started), (Some(a), Some(b)) if a <= b)) else { break };
+            at = parent;
+        }
+    }
+    out
+}
+
+/// Whether an executable is a program with windows, from the start of its file (its PE header):
+/// the Windows GUI subsystem, as opposed to a console program. None when the header is not one.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn gui_subsystem(header: &[u8]) -> Option<bool> {
+    if header.get(0..2)? != b"MZ" {
+        return None;
+    }
+    let pe = u32::from_le_bytes(header.get(0x3c..0x40)?.try_into().ok()?) as usize;
+    if header.get(pe..pe.checked_add(4)?)? != b"PE\0\0" {
+        return None;
+    }
+    // After the signature, the 20-byte file header; the subsystem is at 68 in the optional header,
+    // in 32-bit and 64-bit programs alike.
+    let at = pe + 4 + 20 + 68;
+    Some(u16::from_le_bytes(header.get(at..at + 2)?.try_into().ok()?) == 2)
 }
 
 #[derive(Default)]
@@ -472,13 +552,14 @@ fn spawn(app: &AppHandle, request: OpenRequest, owner: &'static str) -> Result<u
     Ok(id)
 }
 
-/// Ends a tab's process and everything it started.
+/// Ends a tab's process and everything it started, except programs with windows (see `spared`).
 fn end(session: &mut Session) {
     let ended = session.output.lock().unwrap().ended;
-    if !ended {
-        // The tree is walked from its root first, while the root still exists: that also finds
-        // processes started before the job could take them in.
-        #[cfg(windows)]
+    #[cfg(windows)]
+    if let Some(job) = session.job.take() {
+        job.end(session.pid);
+    } else if !ended {
+        // Without a job (Windows did not give one), the tree is walked from its root.
         if let Some(pid) = session.pid {
             use std::os::windows::process::CommandExt;
             let _ = std::process::Command::new("taskkill")
@@ -488,11 +569,9 @@ fn end(session: &mut Session) {
                 .stderr(std::process::Stdio::null())
                 .status();
         }
-        let _ = session.killer.kill();
     }
-    #[cfg(windows)]
-    if let Some(job) = session.job.take() {
-        job.kill();
+    if !ended {
+        let _ = session.killer.kill();
     }
     session.writer = None;
     session.master = None;
@@ -532,9 +611,13 @@ fn at_work(ended: bool, agent: bool, work: Option<u32>) -> bool {
 /// The processes in a tab's job now, with their names. None when that cannot be read.
 #[cfg(windows)]
 fn running(session: &Session) -> Option<Vec<(u32, String)>> {
-    let ids = session.job.as_ref()?.process_ids()?;
+    let job = session.job.as_ref()?;
+    let ids = job.process_ids()?;
     let names = job::names();
-    Some(ids.into_iter().map(|pid| (pid, names.get(&pid).cloned().unwrap_or_default())).collect())
+    // A program with windows started here outlives the tab (see `spared`): it is not work that
+    // an update or Quit would end, and must not hold an update back for as long as it is open.
+    let lasting = job.spared(session.pid);
+    Some(ids.into_iter().filter(|pid| !lasting.contains(pid)).map(|pid| (pid, names.get(&pid).cloned().unwrap_or_default())).collect())
 }
 
 fn busy(session: &Session) -> bool {
@@ -760,7 +843,11 @@ pub async fn terminal_external(provider: Option<String>, session_id: Option<Stri
 
 #[cfg(windows)]
 mod job {
+    use super::{helper, spared, Seen};
+    use std::collections::{HashMap, HashSet};
     use std::ffi::c_void;
+    use std::io::Read;
+    use std::sync::{Mutex, PoisonError};
     type Handle = *mut c_void;
 
     #[repr(C)]
@@ -832,6 +919,8 @@ mod job {
         fn QueryInformationJobObject(job: Handle, class: i32, info: *mut c_void, length: u32, returned: *mut u32) -> i32;
         fn AssignProcessToJobObject(job: Handle, process: Handle) -> i32;
         fn TerminateJobObject(job: Handle, exit_code: u32) -> i32;
+        fn TerminateProcess(process: Handle, exit_code: u32) -> i32;
+        fn QueryFullProcessImageNameW(process: Handle, flags: u32, name: *mut u16, size: *mut u32) -> i32;
         fn CloseHandle(handle: Handle) -> i32;
     }
 
@@ -841,6 +930,8 @@ mod job {
     const SNAPSHOT_PROCESSES: u32 = 0x2;
     /// PROCESS_TERMINATE, PROCESS_SET_QUOTA and PROCESS_QUERY_LIMITED_INFORMATION: what joining a job takes.
     const JOIN_ACCESS: u32 = 0x0001 | 0x0100 | 0x1000;
+    /// PROCESS_TERMINATE and PROCESS_QUERY_LIMITED_INFORMATION: what looking at a process and ending it take.
+    const LOOK_ACCESS: u32 = 0x0001 | 0x1000;
 
     /// Every process running now: its id, its parent's, and its program's file name.
     fn all_processes() -> Vec<(u32, u32, String)> {
@@ -873,8 +964,56 @@ mod job {
         let (mut created, mut exited, mut kernel, mut user) = (0u64, 0u64, 0u64, 0u64);
         (GetProcessTimes(process, &mut created, &mut exited, &mut kernel, &mut user) != 0).then_some(created)
     }
+
+    /// When the process `pid` started; None when it is not running or cannot be looked at.
+    unsafe fn started_of(pid: u32) -> Option<u64> {
+        let process = OpenProcess(0x1000, 0, pid);
+        if process.is_null() {
+            return None;
+        }
+        let at = started(process);
+        CloseHandle(process);
+        at
+    }
+
+    /// Every process descended from `root` that started no earlier than its parent (`descended`).
+    fn family(root: u32, root_started: u64) -> Vec<(u32, u64)> {
+        let edges: Vec<(u32, u32)> = all_processes().into_iter().map(|(pid, parent, _)| (pid, parent)).collect();
+        super::descended(root, root_started, &edges, |pid| unsafe { started_of(pid) })
+    }
     const EXTENDED_LIMIT_INFORMATION: i32 = 9;
     const KILL_ON_JOB_CLOSE: u32 = 0x2000;
+
+    /// Whether the program a process runs is one with windows. Read from its file once per
+    /// process (by id and start time), since the tabs are looked at again and again.
+    unsafe fn gui(process: Handle, pid: u32, started: Option<u64>) -> bool {
+        static KNOWN: Mutex<Option<HashMap<(u32, u64), bool>>> = Mutex::new(None);
+        let key = started.map(|at| (pid, at));
+        if let Some(key) = key {
+            if let Some(&known) = KNOWN.lock().unwrap_or_else(PoisonError::into_inner).get_or_insert_with(HashMap::new).get(&key) {
+                return known;
+            }
+        }
+        let mut name = [0u16; 1024];
+        let mut size = name.len() as u32;
+        let answer = (QueryFullProcessImageNameW(process, 0, name.as_mut_ptr(), &mut size) != 0)
+            .then(|| String::from_utf16_lossy(&name[..size as usize]))
+            .and_then(|path| {
+                let mut header = Vec::with_capacity(4096);
+                std::fs::File::open(path).ok()?.take(4096).read_to_end(&mut header).ok()?;
+                super::gui_subsystem(&header)
+            })
+            .unwrap_or(false);
+        if let Some(key) = key {
+            let mut known = KNOWN.lock().unwrap_or_else(PoisonError::into_inner);
+            let known = known.get_or_insert_with(HashMap::new);
+            if known.len() > 4096 {
+                known.clear();
+            }
+            known.insert(key, answer);
+        }
+        answer
+    }
 
     /// Everything the process starts joins the job, and closing the job's handle ends all of it.
     pub struct Job(Handle);
@@ -904,35 +1043,91 @@ mod job {
             }
         }
 
-        /// Puts into the job every process descended from `root` that is not in it yet. A
-        /// process counts as descended only if it started after `root` did, as ids are reused.
+        /// Puts into the job every process descended from `root` that is not in it yet (see
+        /// `descended`: each must have started no earlier than its parent).
         fn adopt_started_by(&self, root: u32, root_started: Option<u64>) {
             let Some(root_started) = root_started else { return };
-            let all = all_processes();
-            let mut family = vec![root];
-            let mut index = 0;
-            while index < family.len() {
-                let parent = family[index];
-                index += 1;
-                for &(pid, of, _) in &all {
-                    if of != parent || pid == root || family.contains(&pid) {
+            for (pid, _) in family(root, root_started) {
+                unsafe {
+                    let process = OpenProcess(JOIN_ACCESS, 0, pid);
+                    if process.is_null() {
                         continue;
                     }
+                    let mut inside = 0;
+                    if IsProcessInJob(process, self.0, &mut inside) != 0 && inside == 0 {
+                        AssignProcessToJobObject(self.0, process);
+                    }
+                    CloseHandle(process);
+                }
+            }
+        }
+
+        /// The processes of the tab: those in the job, and those descended from `root` that are
+        /// not (started before the job could take them in), each with what `spared` needs.
+        fn look(&self, root: Option<u32>) -> Vec<Seen> {
+            let all = all_processes();
+            let parents: HashMap<u32, u32> = all.iter().map(|&(pid, parent, _)| (pid, parent)).collect();
+            let names: HashMap<u32, &str> = all.iter().map(|(pid, _, name)| (*pid, name.as_str())).collect();
+            let mut ids: Vec<u32> = self.process_ids().unwrap_or_default();
+            if let Some(root) = root {
+                if let Some(root_started) = unsafe { started_of(root) } {
+                    let edges: Vec<(u32, u32)> = all.iter().map(|&(pid, parent, _)| (pid, parent)).collect();
+                    ids.extend(super::descended(root, root_started, &edges, |pid| unsafe { started_of(pid) }).into_iter().map(|(pid, _)| pid));
+                }
+                ids.push(root);
+            }
+            let mut seen = Vec::new();
+            for pid in ids.into_iter().collect::<HashSet<_>>() {
+                unsafe {
+                    let process = OpenProcess(LOOK_ACCESS, 0, pid);
+                    if process.is_null() {
+                        continue;
+                    }
+                    let at = started(process);
+                    let windows = Some(pid) != root && !names.get(&pid).is_some_and(|name| helper(name)) && gui(process, pid, at);
+                    seen.push(Seen { pid, parent: parents.get(&pid).copied().unwrap_or(0), started: at, gui: windows });
+                    CloseHandle(process);
+                }
+            }
+            seen
+        }
+
+        /// The processes of the tab that ending it leaves running (see `spared`).
+        pub fn spared(&self, root: Option<u32>) -> HashSet<u32> {
+            spared(root, &self.look(root))
+        }
+
+        /// Ends the tab's processes except programs with windows and what they started, which are
+        /// let go: the job no longer ends them when its handle is closed. When the app itself
+        /// dies the job still ends everything in it.
+        pub fn end(self, root: Option<u32>) {
+            let mut lasting = HashSet::new();
+            // Again while something is ended, as a console program may start another as it goes.
+            for _ in 0..5 {
+                let seen = self.look(root);
+                lasting = spared(root, &seen);
+                let doomed: Vec<u32> = seen.iter().map(|process| process.pid).filter(|pid| !lasting.contains(pid)).collect();
+                if doomed.is_empty() {
+                    break;
+                }
+                for pid in doomed {
                     unsafe {
-                        let process = OpenProcess(JOIN_ACCESS, 0, pid);
-                        if process.is_null() {
-                            continue;
+                        let process = OpenProcess(LOOK_ACCESS, 0, pid);
+                        if !process.is_null() {
+                            TerminateProcess(process, 1);
+                            CloseHandle(process);
                         }
-                        if started(process).is_some_and(|at| at >= root_started) {
-                            family.push(pid);
-                            let mut inside = 0;
-                            if IsProcessInJob(process, self.0, &mut inside) != 0 && inside == 0 {
-                                AssignProcessToJobObject(self.0, process);
-                            }
-                        }
-                        CloseHandle(process);
                     }
                 }
+                std::thread::sleep(std::time::Duration::from_millis(30));
+            }
+            if lasting.is_empty() {
+                self.kill();
+                return;
+            }
+            let mut limits = ExtendedLimits::default();
+            unsafe {
+                SetInformationJobObject(self.0, EXTENDED_LIMIT_INFORMATION, &mut limits as *mut _ as *mut c_void, std::mem::size_of::<ExtendedLimits>() as u32);
             }
         }
 
@@ -1046,6 +1241,99 @@ mod tests {
         assert!(job.process_ids().unwrap().iter().any(|pid| names.get(pid).is_some_and(|name| name.eq_ignore_ascii_case("PING.EXE"))));
         job.kill();
         let _ = child.wait();
+    }
+
+    #[test]
+    fn a_process_counts_as_a_child_only_if_it_started_after_its_parent() {
+        // 10 is the tab's shell (started at 100). 11 is its child. 12 names 11 as its parent but
+        // started before 11 did: its own parent had that id and ended, and Windows gave the id to
+        // 11 later. 13 is 12's child, so it is not the tab's either.
+        let all = [(10, 1), (11, 10), (12, 11), (13, 12), (14, 11), (20, 99)];
+        let started = |pid: u32| match pid {
+            11 => Some(200),
+            12 => Some(150),
+            13 => Some(300),
+            14 => Some(250),
+            20 => Some(400),
+            _ => None,
+        };
+        let family = descended(10, 100, &all, started);
+        assert_eq!(family, vec![(11, 200), (14, 250)]);
+        // A process whose start cannot be read is left out, with what it started.
+        assert_eq!(descended(10, 100, &all, |pid| if pid == 11 { None } else { started(pid) }), vec![]);
+    }
+
+    #[test]
+    fn programs_with_windows_and_what_they_started_outlive_the_tab() {
+        let process = |pid, parent, started, gui| Seen { pid, parent, started: Some(started), gui };
+        let seen = [
+            process(10, 1, 100, false),  // the shell
+            process(11, 10, 110, false), // npm run dev
+            process(12, 11, 120, false), // node under it
+            process(13, 10, 130, true),  // start chrome
+            process(14, 13, 140, true),  // a chrome helper
+            process(15, 13, 150, false), // a console program chrome started
+            process(16, 13, 90, false),  // names chrome's id, but started before it: not chrome's
+        ];
+        let lasting = spared(Some(10), &seen);
+        assert_eq!(lasting, HashSet::from([13, 14, 15]));
+        // The shell is never spared, even when its program could have windows.
+        let shell = [process(10, 1, 100, true)];
+        assert!(spared(Some(10), &shell).is_empty());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_subsystem_tells_a_program_with_windows_from_a_console_program() {
+        let windows = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into());
+        let header = |path: &str| std::fs::read(path).unwrap();
+        assert_eq!(gui_subsystem(&header(&format!("{windows}\\explorer.exe"))), Some(true));
+        assert_eq!(gui_subsystem(&header(&format!("{windows}\\System32\\cmd.exe"))), Some(false));
+        assert_eq!(gui_subsystem(b"not a program"), None);
+    }
+
+    /// Closing a tab ends what runs in its console and leaves a program with windows started from
+    /// it running, as `start chrome` or `code .` would. wscript is a program of the Windows kind
+    /// that shows no window when given a script that only waits.
+    #[cfg(windows)]
+    #[test]
+    fn ending_a_tab_leaves_programs_with_windows_running() {
+        use std::os::windows::io::AsRawHandle;
+        let system = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into());
+        if !Path::new(&format!("{system}\\System32\\wscript.exe")).exists() {
+            return;
+        }
+        let script = std::env::temp_dir().join(format!("switchyard-wait-{}.vbs", std::process::id()));
+        std::fs::write(&script, "WScript.Sleep 20000\r\n").unwrap();
+        let shell = std::env::var_os("ComSpec").unwrap_or_else(|| "cmd.exe".into());
+        let mut child = std::process::Command::new(shell).args(["/d", "/q", "/k"]).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().unwrap();
+        let job = job::Job::around(child.as_raw_handle() as _).expect("a job around the shell");
+        let input = format!("start \"\" wscript.exe //B //Nologo \"{}\"\r\nping -n 30 127.0.0.1\r\n", script.display());
+        child.stdin.as_mut().unwrap().write_all(input.as_bytes()).unwrap();
+        let find = |name: &str| {
+            let names = job::names();
+            job.process_ids().unwrap_or_default().into_iter().find(|pid| names.get(pid).is_some_and(|n| n.eq_ignore_ascii_case(name)))
+        };
+        let mut found = (None, None);
+        for _ in 0..100 {
+            found = (find("wscript.exe"), find("PING.EXE"));
+            if found.0.is_some() && found.1.is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let (Some(wscript), Some(ping)) = found else { panic!("the shell did not start both programs") };
+        assert_eq!(job.spared(Some(child.id())), HashSet::from([wscript]));
+        job.end(Some(child.id()));
+        let _ = child.wait();
+        std::thread::sleep(Duration::from_millis(200));
+        let names = job::names();
+        let alive = names.get(&wscript).is_some_and(|n| n.eq_ignore_ascii_case("wscript.exe"));
+        let ping_alive = names.get(&ping).is_some_and(|n| n.eq_ignore_ascii_case("PING.EXE"));
+        let _ = std::process::Command::new("taskkill").args(["/F", "/PID", &wscript.to_string()]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
+        let _ = std::fs::remove_file(&script);
+        assert!(alive, "the program with windows is left running");
+        assert!(!ping_alive, "the console program is ended");
     }
 
     #[test]

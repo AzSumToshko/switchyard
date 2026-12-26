@@ -58,8 +58,9 @@ struct AppState {
     leave: Mutex<leave::Leave>,
 }
 
-/// How long the page has to answer before a second close of the window closes it anyway, so a
-/// page that is stuck cannot keep the window open. The page keeps its unsaved text before it asks.
+/// How long the page has to show its question (it says so through `main_unsaved`) before a second
+/// close of the window, or a second Quit, goes ahead anyway, so a page that is stuck cannot keep
+/// the app open. A question the page shows waits for the person however long they take.
 const MAIN_CLOSE_ANSWER: Duration = Duration::from_secs(20);
 
 fn home_dir() -> PathBuf {
@@ -392,16 +393,28 @@ async fn update_install(app: AppHandle) -> Result<(), String> {
     if let Some(reason) = update_blocked(&app).await {
         return Err(reason.into());
     }
+    // Downloaded before anything is asked: the download may take minutes, and the answer leads
+    // straight to the installer, with no time for work to start in between.
+    let bytes = update.download(|_, _| {}, || {}).await.map_err(|e| format!("The update could not be downloaded: {e}"))?;
     // The installer ends the app (on Windows it does not wait for a restart), so the page is asked first.
-    if !page_lets_go(&app, "update").await {
+    if !page_lets_go(&app, leave::How::Update, true).await {
         return Err("Not updated, so the unsaved changes can be saved first.".into());
     }
-    // The answer may have taken many minutes, and a task or a program may have started meanwhile.
+    // The download and the answer may have taken many minutes, and a task or a program may have started meanwhile.
     if let Some(reason) = update_blocked(&app).await {
-        return Err(reason.into());
+        return Err(format!("Not updated. {reason}"));
     }
-    update.download_and_install(|_, _| {}, || {}).await.map_err(|e| format!("The update could not be installed: {e}"))?;
+    install(&app, &update, &bytes).map_err(|e| format!("The update could not be installed: {e}"))?;
     app.restart();
+}
+
+/// Installs a downloaded update; on Windows the installer then ends the app. The terminals are
+/// ended first, the way quitting ends them, so programs with windows started in them (an editor,
+/// a browser) stay open rather than being ended with the app.
+fn install(app: &AppHandle, update: &tauri_plugin_updater::Update, bytes: &[u8]) -> Result<(), tauri_plugin_updater::Error> {
+    update.verify(bytes)?;
+    terminal::end_all(app);
+    update.install(bytes)
 }
 
 /// Why an update may not be installed now: the installer stops the daemon and the agents it runs,
@@ -427,26 +440,31 @@ async fn update_blocked(app: &AppHandle) -> Option<&'static str> {
 /// sit unanswered while the person is away; after this the app stays, and nothing is lost.
 const LEAVE_ANSWER: Duration = Duration::from_secs(30 * 60);
 
-/// Asks the main window's page whether the app may quit or restart (`how` is "quit" or "update",
-/// which the page names in its question), when it holds unsaved changes, and waits for the
-/// answer. The page keeps the unsaved text before it asks, as when its window is closed. Without
-/// the window, or without unsaved changes, the answer is yes at once. A page that has not answered
-/// in MAIN_CLOSE_ANSWER is taken as stuck, and the next ask goes through, as a second close of the
-/// window does. A question left unanswered for LEAVE_ANSWER is forgotten, so the next Quit or
+/// Asks the main window's page whether the app may quit or restart (`how`, which the page names in
+/// its question), when it holds unsaved changes, and waits for the answer. The page keeps the
+/// unsaved text before it asks, as when its window is closed. Without the window, or without
+/// unsaved changes, the answer is yes at once. A page that has not shown the question in
+/// MAIN_CLOSE_ANSWER is taken as stuck, and the next ask the person made (`may_force`: the tray's
+/// Quit, Install in Settings) goes through, as a second close of the window does; one shown waits
+/// for the person. A question left unanswered for LEAVE_ANSWER is forgotten, so the next Quit or
 /// Install asks again rather than going ahead unasked.
-async fn page_lets_go(app: &AppHandle, how: &'static str) -> bool {
+async fn page_lets_go(app: &AppHandle, how: leave::How, may_force: bool) -> bool {
     let state = app.state::<AppState>();
     let unsaved = app.get_webview_window("main").is_some() && *state.main_unsaved.lock().unwrap_or_else(PoisonError::into_inner);
     if !unsaved {
         return true;
     }
-    let asked = state.leave.lock().unwrap_or_else(PoisonError::into_inner).ask(MAIN_CLOSE_ANSWER);
+    let asked = state.leave.lock().unwrap_or_else(PoisonError::into_inner).ask(how, MAIN_CLOSE_ANSWER, may_force);
     let (id, answer) = match asked {
         leave::Asked::GoAhead => return true,
         leave::Asked::Wait(id, answer) => (id, answer),
     };
     show_main(app, None);
-    let _ = app.emit_to("main", "main-close-asked", json!({ "how": how, "ask": id }));
+    let named = match how {
+        leave::How::Quit => "quit",
+        leave::How::Update => "update",
+    };
+    let _ = app.emit_to("main", "main-close-asked", json!({ "how": named, "ask": id }));
     let answer = tauri::async_runtime::spawn_blocking(move || answer.recv_timeout(LEAVE_ANSWER).ok()).await.ok().flatten();
     if answer.is_none() {
         state.leave.lock().unwrap_or_else(PoisonError::into_inner).expire(id);
@@ -468,7 +486,7 @@ async fn confirm(app: &AppHandle, title: &str, text: &str, yes: &str) -> bool {
 fn quit_app(app: &AppHandle) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        if !page_lets_go(&app, "quit").await {
+        if !page_lets_go(&app, leave::How::Quit, true).await {
             return;
         }
         if terminal::any_running(&app) && !confirm(&app, "Quit Switchyard", "Programs are still running in a terminal. Quit and end them?", "Quit").await {
@@ -492,6 +510,8 @@ fn keep_updated(app: AppHandle) {
         let mut told_waiting = String::new();
         // The version the page was asked about because of unsaved changes, and said not yet.
         let mut held_by_page = String::new();
+        // A downloaded update, kept while work that started during the download is waited for.
+        let mut downloaded: Option<(String, Vec<u8>)> = None;
         loop {
             let mut wait = Duration::from_secs(4 * 3600);
             let found = match app.updater() {
@@ -526,18 +546,28 @@ fn keep_updated(app: AppHandle) {
                     } else if held_by_page == update.version && *app.state::<AppState>().main_unsaved.lock().unwrap_or_else(PoisonError::into_inner) {
                         // Asked once already: the update waits until the changes are saved or the window is closed.
                         wait = Duration::from_secs(300);
-                    } else if !page_lets_go(&app, "update").await {
+                    } else if !page_lets_go(&app, leave::How::Update, false).await {
                         held_by_page = update.version.clone();
                         wait = Duration::from_secs(300);
                     } else if update_blocked(&app).await.is_some() {
                         // Work started while the page was asked: the update waits for it.
                         wait = Duration::from_secs(300);
                     } else {
-                        notify(&app, "Updating Switchyard", &format!("Installing version {}. It is back in the tray in a moment.", update.version));
-                        if update.download_and_install(|_, _| {}, || {}).await.is_ok() {
-                            app.restart();
+                        if downloaded.as_ref().is_none_or(|(version, _)| *version != update.version) {
+                            downloaded = update.download(|_, _| {}, || {}).await.ok().map(|bytes| (update.version.clone(), bytes));
                         }
-                        wait = Duration::from_secs(3600);
+                        if downloaded.is_none() {
+                            wait = Duration::from_secs(3600);
+                        } else if update_blocked(&app).await.is_some() {
+                            // Work started during the download: it is not ended; the update waits for it.
+                            wait = Duration::from_secs(300);
+                        } else if let Some((_, bytes)) = downloaded.take() {
+                            notify(&app, "Updating Switchyard", &format!("Installing version {}. It is back in the tray in a moment.", update.version));
+                            if install(&app, &update, &bytes).is_ok() {
+                                app.restart();
+                            }
+                            wait = Duration::from_secs(3600);
+                        }
                     }
                 }
             }
@@ -812,9 +842,11 @@ async fn window_zoom(window: tauri::WebviewWindow, percent: u32) -> Result<(), S
 
 /// The main window's page says whether it has unsaved changes. While it has, closing the window
 /// (its close button, Alt+F4, or the page's own window controls) asks the page first. `ask` names
-/// the question the person answered by staying; without it nothing waiting is answered.
+/// the question the person answered by staying; without it nothing waiting is answered. `seen`
+/// names a question the page now shows: the page is not stuck, and a second Quit or close waits
+/// for the person instead of going ahead.
 #[tauri::command]
-async fn main_unsaved(app: AppHandle, window: tauri::WebviewWindow, unsaved: bool, ask: Option<u64>) {
+async fn main_unsaved(app: AppHandle, window: tauri::WebviewWindow, unsaved: bool, ask: Option<u64>, seen: Option<u64>) {
     if window.label() != "main" {
         return;
     }
@@ -823,6 +855,9 @@ async fn main_unsaved(app: AppHandle, window: tauri::WebviewWindow, unsaved: boo
     let mut leave = state.leave.lock().unwrap_or_else(PoisonError::into_inner);
     if !unsaved {
         leave.forget_close();
+    }
+    if let Some(id) = seen {
+        leave.seen(id);
     }
     if let Some(id) = ask {
         // The person chose to stay: the next close asks again, and a quit or update does not go on.
