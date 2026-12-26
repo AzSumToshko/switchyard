@@ -1,9 +1,10 @@
 // Committing a task's work, and optionally pushing it and opening a pull request.
 // Only the files the task changed are committed; anything else in the working tree is left alone.
 import { randomBytes } from "node:crypto";
-import { copyFileSync, existsSync, lstatSync, mkdirSync, readlinkSync, realpathSync, rmdirSync, rmSync, symlinkSync, unlinkSync } from "node:fs";
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readlinkSync, realpathSync, rmdirSync, rmSync, symlinkSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, join, relative, resolve } from "node:path";
+import { basename, delimiter, dirname, join, relative, resolve } from "node:path";
+import { deleteCopy } from "./worktree";
 
 /**
  * A path as the file system spells it. The same file can be named in several ways (a short 8.3
@@ -215,10 +216,18 @@ async function commitHere(info: RepoInfo, message: string, branch: string): Prom
   return { sha: await must(info.root, ["git", "rev-parse", "--short", "HEAD"], "Could not read the new commit"), branch, pushed: false };
 }
 
-/** How long making the temporary checkout, the commit itself (hooks, signing) and removing the checkout may take. */
+/** How long making the temporary checkout and the commit itself (hooks, signing) may take. */
 const CHECKOUT_MS = 180_000;
 const COMMIT_MS = 300_000;
-const REMOVE_MS = 60_000;
+
+/** What the temporary checkouts are called, in the system's temporary folder. */
+const CHECKOUT_PREFIX = "switchyard-commit-";
+const CHECKOUT_NAME = /^switchyard-commit-[0-9a-f]{12}$/;
+
+/** True for a path inside a node_modules folder: installed packages, never the task's own work. */
+export function underModules(file: string): boolean {
+  return file.split(/[\\/]/).some((part) => part.toLowerCase() === "node_modules");
+}
 
 /**
  * Copies the task's files, as they are on disk at the computer, into the temporary checkout: a
@@ -245,6 +254,94 @@ function copyChanges(root: string, into: string, files: string[]): void {
 }
 
 /**
+ * The environment a hook runs in inside the temporary checkout. Tools a hook calls by name
+ * (lint-staged, prettier, eslint, as husky's hooks do) are found in the repository's
+ * node_modules/.bin, which is put on PATH; the checkout itself has no node_modules, and is never
+ * given a link to the computer's, so nothing done there can reach the packages installed at the
+ * computer.
+ */
+function hookEnv(root: string): Record<string, string | undefined> | undefined {
+  const modules = join(root, "node_modules");
+  if (!existsSync(join(modules, ".bin"))) return undefined;
+  const env: Record<string, string | undefined> = { ...process.env };
+  // Windows spells it Path; a second PATH beside it would leave which one counts to chance.
+  const key = Object.keys(env).find((name) => name.toUpperCase() === "PATH") ?? "PATH";
+  env[key] = [join(modules, ".bin"), env[key]].filter(Boolean).join(delimiter);
+  env.NODE_PATH = [modules, env.NODE_PATH].filter(Boolean).join(delimiter);
+  return env;
+}
+
+/** Takes a branch away again, but only while it is still the commit it was made from: then nothing but its name is lost. */
+async function dropNewBranch(root: string, name: string, from: string): Promise<void> {
+  const at = await run(root, ["git", "rev-parse", "--verify", "--quiet", `refs/heads/${name}`]);
+  if (!at.ok || !from || at.out !== from) return;
+  await run(root, ["git", "branch", "-D", "--", name]);
+}
+
+/**
+ * Removes a temporary checkout. Its folder is walked and emptied entry by entry, and a link found
+ * anywhere in it (a junction, a symbolic link) is taken away as a link and never followed, so the
+ * removal cannot reach into anything outside it; `git worktree remove --force` gives no such
+ * promise on Windows. Git's own record of the checkout is then pruned.
+ */
+async function removeCheckout(root: string, place: string): Promise<void> {
+  try {
+    await deleteCopy(place);
+  } catch {
+    // what is left is found by the sweep when the service starts next
+  }
+  await run(root, ["git", "worktree", "prune"]);
+}
+
+/**
+ * Removes temporary checkouts left behind by a commit cut off half way (the service was stopped,
+ * the computer went down). Called when the service starts, when no commit of its own is running;
+ * one touched in the last quarter of an hour is left alone all the same. Link-safe like
+ * removeCheckout: a checkout that is itself a link is taken away as a link. Git's record of it is
+ * pruned by the next commit from the phone in that repository; the repository is not looked up
+ * here, since what the folder says about it could have been written by anyone.
+ */
+export async function sweepCommitCheckouts(dir = tmpdir(), now = Date.now()): Promise<number> {
+  let names: string[];
+  try {
+    names = readdirSync(dir);
+  } catch {
+    return 0;
+  }
+  let removed = 0;
+  for (const name of names) {
+    if (!CHECKOUT_NAME.test(name)) continue;
+    const path = join(dir, name);
+    try {
+      const info = lstatSync(path);
+      if (now - info.mtimeMs < 15 * 60_000) continue;
+      if (info.isSymbolicLink() || !samePlace(path)) {
+        try {
+          unlinkSync(path);
+        } catch {
+          rmdirSync(path);
+        }
+      } else if (info.isDirectory()) {
+        await deleteCopy(path);
+      } else continue;
+      removed++;
+    } catch {
+      // in use, or not ours to remove: tried again at the next start
+    }
+  }
+  return removed;
+}
+
+/** True when a folder is where its path says, and not reached through a link of a kind lstat does not report. */
+function samePlace(path: string): boolean {
+  try {
+    return realpathSync.native(path).toLowerCase() === join(realpathSync.native(dirname(path)), basename(path)).toLowerCase();
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Commits the task's files on a new branch made from HEAD, without touching the computer's checkout:
  * a temporary checkout of the new branch is made beside it (git worktree), the task's files are
  * copied there, and `git commit` runs in it as it would at the computer. So every hook runs
@@ -252,59 +349,39 @@ function copyChanges(root: string, into: string, files: string[]): void {
  * lint-staged stashes nothing of the user's, and commit.gpgSign is honoured. The checked-out branch,
  * the user's index and the files on disk stay exactly as they were; the task's changes are then still
  * uncommitted on the computer's branch. The temporary checkout is removed afterwards; the branch stays.
+ * Files under node_modules are never copied there: they are installed packages, not the task's work.
  */
 async function commitBeside(info: RepoInfo, name: string, message: string): Promise<CommitResult> {
   if ((await run(info.root, ["git", "rev-parse", "--verify", "--quiet", `refs/heads/${name}`])).ok) throw new GitError(`A branch named ${name} exists already. Choose another name.`);
+  const files = info.files.filter((file) => !underModules(file));
+  if (!files.length) throw new GitError("This task changed only files under node_modules, which are not committed from the phone.");
+  const head = (await run(info.root, ["git", "rev-parse", "--verify", "--quiet", "HEAD"])).out;
   // The hooks the repository uses, as an absolute path: a relative core.hooksPath (husky's .husky/_,
   // which is not committed) would otherwise be looked for inside the temporary checkout.
   const hooks = (await run(info.root, ["git", "rev-parse", "--git-path", "hooks"])).out;
   const withHooks = hooks ? ["-c", `core.hooksPath=${resolve(info.root, hooks)}`] : [];
-  const place = join(tmpdir(), `switchyard-commit-${randomBytes(6).toString("hex")}`);
+  const place = join(tmpdir(), `${CHECKOUT_PREFIX}${randomBytes(6).toString("hex")}`);
   const made = await run(info.root, ["git", "worktree", "add", "--quiet", "-b", name, "--", place, "HEAD"], undefined, CHECKOUT_MS);
   if (!made.ok) {
-    rmSync(place, { recursive: true, force: true });
-    await run(info.root, ["git", "worktree", "prune"]);
+    await removeCheckout(info.root, place);
+    // git may have made the branch before the checkout failed: it goes again, while it is still only a name for HEAD.
+    await dropNewBranch(info.root, name, head);
     throw new GitError(`Could not make the branch ${name}: ${made.err || made.out || "git worktree failed"}`);
   }
-  // Tools a hook runs (lint-staged, prettier, eslint) are found in node_modules, which is not part of
-  // the repository: the checkout borrows the computer's through a link, removed before the checkout is.
-  const modules = join(info.root, "node_modules");
-  const borrowed = join(place, "node_modules");
-  let linked = false;
   let committed = false;
   try {
-    if (existsSync(modules) && !existsSync(borrowed)) {
-      try {
-        symlinkSync(modules, borrowed, "junction");
-        linked = true;
-      } catch {
-        // without it a hook that needs those tools says so, and the commit is refused
-      }
-    }
-    copyChanges(info.root, place, info.files);
-    await must(place, ["git", "--literal-pathspecs", "add", "-A", "--", ...info.files], "Could not stage the files");
+    copyChanges(info.root, place, files);
+    await must(place, ["git", "--literal-pathspecs", "add", "-A", "--", ...files], "Could not stage the files");
     // A plain git commit: the repository's hooks and signing apply, never skipped.
-    const done = await run(place, ["git", ...withHooks, "commit", "--quiet", "-m", message], undefined, COMMIT_MS);
+    const done = await run(place, ["git", ...withHooks, "commit", "--quiet", "-m", message], hookEnv(info.root), COMMIT_MS);
     if (!done.ok) throw new GitError(`The commit on ${name} was refused: ${done.err || done.out || "git commit failed"}`);
     const sha = await must(place, ["git", "rev-parse", "--short", "HEAD"], "Could not read the new commit");
     committed = true;
     return { sha, branch: name, pushed: false, stayedOn: info.branch };
   } finally {
-    // The link goes first, on its own: removing the checkout must never reach into the computer's node_modules.
-    if (linked) {
-      try {
-        unlinkSync(borrowed);
-      } catch {
-        try { rmdirSync(borrowed); } catch { /* checked below */ }
-      }
-    }
-    if (!linked || !existsSync(borrowed)) {
-      await run(info.root, ["git", "worktree", "remove", "--force", "--", place], undefined, REMOVE_MS);
-      rmSync(place, { recursive: true, force: true });
-    }
-    await run(info.root, ["git", "worktree", "prune"]);
+    await removeCheckout(info.root, place);
     // A branch that did not get its commit is taken away again: it was made here, a moment ago.
-    if (!committed) await run(info.root, ["git", "branch", "-D", "--", name]);
+    if (!committed) await dropNewBranch(info.root, name, head);
   }
 }
 

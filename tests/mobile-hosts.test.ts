@@ -74,6 +74,75 @@ public class Check {
   }, 60_000);
 });
 
+/** Compiles these classes of the app with a Check class and runs it; its lines of output. */
+function runJava(classes: string[], check: string): string[] {
+  const dir = mkdtempSync(join(tmpdir(), "mobile-java-"));
+  try {
+    const pkg = join(dir, "src", "dev", "switchyard", "mobile");
+    mkdirSync(pkg, { recursive: true });
+    for (const name of classes) writeFileSync(join(pkg, `${name}.java`), readFileSync(join(MOBILE, `${name}.java`)));
+    writeFileSync(join(pkg, "Check.java"), `package dev.switchyard.mobile;\nimport java.util.*;\npublic class Check {\n  public static void main(String[] args) {\n${check}\n  }\n}\n`);
+    const compiled = Bun.spawnSync([JAVAC!, "-d", join(dir, "out"), ...[...classes, "Check"].map((name) => join(pkg, `${name}.java`))], { stdout: "pipe", stderr: "pipe", timeout: 60_000 });
+    expect(compiled.stderr.toString()).toBe("");
+    const run = Bun.spawnSync([JAVA!, "-cp", join(dir, "out"), "dev.switchyard.mobile.Check"], { stdout: "pipe", stderr: "pipe", timeout: 60_000 });
+    expect(run.stderr.toString()).toBe("");
+    return run.stdout.toString().trim().split(/\r?\n/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+describe.skipIf(!JAVAC || !JAVA)("the Android app's address and requests (0.22 audit)", () => {
+  test("the computer's address is kept one way: lower-case host, no default port, no slash at the end", () => {
+    const typed: [string, string][] = [
+      ["http://PC.Tail1234.TS.NET:47617/", "http://pc.tail1234.ts.net:47617"],
+      ["  HTTP://100.64.0.1:47617//  ", "http://100.64.0.1:47617"],
+      ["http://100.64.0.1:80", "http://100.64.0.1"],
+      ["https://Switchyard.Example.com:443/", "https://switchyard.example.com"],
+      ["https://example.com:8443", "https://example.com:8443"],
+      ["http://100.64.0.1:0080", "http://100.64.0.1"],
+      ["http://100.64.0.1:047617", "null"],
+      ["http://[FD7A:115C:A1E0::1]:47617", "http://[fd7a:115c:a1e0::1]:47617"],
+      ["http://user@100.64.0.1:47617", "null"],
+      ["http://100.64.0.1:99999", "null"],
+      ["http://100.64.0.1:47617/?x=1", "null"],
+      ["ftp://100.64.0.1", "null"],
+      ["100.64.0.1:47617", "null"],
+      ["http://", "null"],
+    ];
+    const lines = runJava(["Hosts"], typed.map(([value]) => `    System.out.println(Hosts.server(${JSON.stringify(value)}));`).join("\n"));
+    expect(lines).toEqual(typed.map(([, plain]) => plain));
+  });
+
+  test("a VPN counts as Tailscale only with a Tailscale address of its own", () => {
+    const lines = runJava(["Hosts"], `
+    byte[] tail = { 100, 101, 102, 103 };
+    byte[] other = { 10, 8, 0, 2 };
+    byte[] six = new byte[16]; six[0] = (byte) 0xfd; six[1] = 0x7a; six[2] = 0x11; six[3] = 0x5c; six[4] = (byte) 0xa1; six[5] = (byte) 0xe0; six[15] = 1;
+    byte[] otherSix = new byte[16]; otherSix[0] = (byte) 0xfd; otherSix[15] = 1;
+    System.out.println(Hosts.tailnetAmong(Arrays.asList(other, tail)));
+    System.out.println(Hosts.tailnetAmong(Arrays.asList(otherSix, six)));
+    System.out.println(Hosts.tailnetAmong(Arrays.asList(other, otherSix)));
+    System.out.println(Hosts.tailnetAmong(new ArrayList<byte[]>()));`);
+    expect(lines).toEqual(["true", "true", "false", "false"]);
+  });
+
+  test("an answer clears only its own request, and a glance older than a request does not end it", () => {
+    const lines = runJava(["Requests"], `
+    Set<String> waiting = new HashSet<>(Arrays.asList("a2"));
+    Set<String> none = new HashSet<>();
+    // Answered a1 while a2 of the same task shows: a2 stays. Answered a2: it goes.
+    System.out.println(Requests.showsAnswered("a2", "a1") + " " + Requests.showsAnswered("a2", "a2") + " " + Requests.showsAnswered("", "a1") + " " + Requests.showsAnswered(null, "a1"));
+    // A glance from 1000 that does not list a2: a2 made at 1500 stays; one made at 500 is over.
+    System.out.println(Requests.over("a3", "t1", 1500, none, none, 1000) + " " + Requests.over("a3", "t1", 500, none, none, 1000) + " " + Requests.over("a2", "t1", 500, waiting, none, 1000));
+    // Hidden details: the task still asking keeps its notification.
+    System.out.println(Requests.over("", "t1", 500, none, new HashSet<>(Arrays.asList("t1")), 1000) + " " + Requests.over("a3", "t1", 0, none, none, 0));
+    // A late glance is not kept over a newer one; a far older one means the clock moved.
+    System.out.println(Requests.newer(1000, 5000) + " " + Requests.newer(5000, 1000) + " " + Requests.newer(1000, 1000 + Requests.LATE_MS + 1) + " " + Requests.newer(0, 5000));`);
+    expect(lines).toEqual(["false true true true", "false true false", "false true", "false true true true"]);
+  });
+});
+
 describe("the Android app's own rules, as written", () => {
   const read = (name: string) => readFileSync(join(MOBILE, name), "utf8");
 
@@ -97,6 +166,36 @@ describe("the Android app's own rules, as written", () => {
     expect(unlock).toContain("Sync.urgent");
     expect(read("ActionReceiver.java")).toContain("Sync.urgent(work)");
     expect(read("Render.java")).toContain("hidden(n) ? \"Open\" : \"Allow\"");
+  });
+
+  test("0.22 audit: only Tailscale's VPN, the address compared one way, window.open caught, Allow only after the unlock", () => {
+    const net = read("Net.java");
+    expect(net).toContain("getLinkProperties(network)");
+    expect(net).toContain("Hosts.tailnetAmong(addresses)");
+    expect(net).toContain("tailscale(cm, active) ? null : OTHER_VPN");
+    const main = read("MainActivity.java");
+    // Hosts are compared through computerHost / computerOrigin, never by plain equals on the kept address.
+    expect(main).not.toMatch(/getHost\(\)\.equals\(/);
+    expect(main).not.toContain("startsWith(server()");
+    expect(main).toContain("Hosts.server(typed)");
+    expect(main).toContain("Hosts.server(asked)");
+    expect(main).toContain("onCreateWindow");
+    expect(main).toContain("!underApi(shown)");
+    expect(read("Store.java")).toContain("Hosts.server(raw)");
+    const receiver = read("ActionReceiver.java");
+    expect(receiver).toContain("if (ALLOW.equals(action)) return;");
+    expect(read("UnlockActivity.java")).toContain("ActionReceiver.allowUnlocked(");
+    const notifier = read("Notifier.java");
+    expect(notifier).toContain("Requests.showsAnswered(shownAsk(nm, taskId), askId)");
+    expect(notifier).toContain("Requests.over(");
+    expect(notifier).toContain('"app".equals(e.optString("kind")) && BuildConfig.STORE');
+    expect(read("Sync.java")).toContain("Requests.newer(");
+    const live = read("LiveService.java");
+    expect(live).toContain("if (shown) Sync.ack(this, seq);");
+    expect(live).toContain("BuildConfig.STORE ? START_NOT_STICKY : START_STICKY");
+    expect(read("BootReceiver.java")).toContain("LiveService.startInBackground(c)");
+    expect(read("RefreshJob.java")).toContain("LiveService.startInBackground(c)");
+    expect(readFileSync(join(ROOT, "tools", "build-mobile.ps1"), "utf8")).toContain("bundlePlayRelease");
   });
 
   test("a release build without the release key fails", () => {

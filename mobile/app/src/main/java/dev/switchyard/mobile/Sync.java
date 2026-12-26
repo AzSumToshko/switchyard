@@ -108,9 +108,17 @@ public final class Sync {
         return ok;
     }
 
-    /** A glance arrived, by asking or through the live connection. */
+    /**
+     * A glance arrived, by asking or through the live connection. One older than the glance kept
+     * (a refresh that waited on the network while the live connection brought a newer one) is left
+     * out: it would show requests as over that are not, and take their notifications away.
+     */
     static void apply(Context c, JSONObject glance) {
-        Store.saveGlance(c, glance);
+        synchronized (Sync.class) {
+            JSONObject kept = Store.glance(c);
+            if (kept != null && !Requests.newer(glance.optLong("at", 0), kept.optLong("at", 0))) return;
+            Store.saveGlance(c, glance);
+        }
         // The computer is reachable: a good moment to note how to wake it, for when it sleeps.
         Wake.rememberSoon(c, false);
         Widgets.updateAll(c);

@@ -414,6 +414,14 @@ export function pageHeaders(html: string): Record<string, string> {
   ].join("; ");
   return { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "referrer-policy": "no-referrer", "x-frame-options": "DENY", "x-content-type-options": "nosniff", "content-security-policy": policy };
 }
+/**
+ * The policy a report's files are served with. A report holds what agents wrote, so it is a document
+ * and nothing more: no script, no form that sends anything anywhere, no base that turns its links
+ * elsewhere, never inside another page. The sandbox (with nothing allowed) gives it an origin of its
+ * own as well, so even a way around the rest could not act as the phone's page. Its links still work:
+ * following one is the page's own navigation, which a sandbox leaves alone.
+ */
+export const REPORT_POLICY = "default-src 'none'; img-src data:; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'; sandbox";
 const MOBILE_HEADERS = pageHeaders(MOBILE);
 const PAIR_HEADERS = pageHeaders(PAIR_PAGE);
 const DAY = 86_400_000;
@@ -1583,7 +1591,7 @@ export class Remote {
         const found = reports.file(id, short(url.searchParams.get("name"), 200));
         if (!found) throw new Error("That part of the report does not exist.");
         // A report's HTML holds what agents wrote; it is shown as a document that cannot run anything.
-        return new Response(Bun.file(found.path), { headers: { "content-type": found.type, "cache-control": "private, max-age=300", "x-content-type-options": "nosniff", "content-security-policy": "default-src 'none'; img-src data:; style-src 'unsafe-inline'" } });
+        return new Response(Bun.file(found.path), { headers: { "content-type": found.type, "cache-control": "private, max-age=300", "x-content-type-options": "nosniff", "referrer-policy": "no-referrer", "content-security-policy": REPORT_POLICY } });
       }
       throw new Error("not found");
     }

@@ -29,8 +29,11 @@ public class ActionReceiver extends BroadcastReceiver {
     @Override
     public void onReceive(Context context, Intent intent) {
         Context c = context.getApplicationContext();
-        PendingResult pending = goAsync();
         String action = intent.getAction() == null ? "" : intent.getAction();
+        // Allow is never taken here: it goes through UnlockActivity, which sends it only once the
+        // phone is unlocked (Notifier.allow). A broadcast that names it anyway is ignored.
+        if (ALLOW.equals(action)) return;
+        PendingResult pending = goAsync();
         String task = intent.getStringExtra("task");
         String ask = intent.getStringExtra("ask");
         String id = intent.getStringExtra("id");
@@ -44,12 +47,22 @@ public class ActionReceiver extends BroadcastReceiver {
             }
         };
         // An answer to an agent goes at once, never behind a refresh that waits on the network.
-        if (ALLOW.equals(action) || DENY.equals(action)) Sync.urgent(work);
+        if (DENY.equals(action)) Sync.urgent(work);
         else Sync.background(work);
     }
 
-    /** Does one action and says how it went. Runs off the main thread. */
+    /** Does one action and says how it went. Runs off the main thread. Allow is not among them: see allowUnlocked. */
     static void run(Context c, String action, String task, String ask, String id, String title, String body) {
+        if (ALLOW.equals(action)) return;
+        perform(c, action, task, ask, id, title, body);
+    }
+
+    /** Allow, sent by UnlockActivity once Android says the phone is unlocked. Runs off the main thread. */
+    static void allowUnlocked(Context c, String task, String ask, String title, String body) {
+        perform(c, ALLOW, task, ask, null, title, body);
+    }
+
+    private static void perform(Context c, String action, String task, String ask, String id, String title, String body) {
         if (REFRESH.equals(action)) {
             LiveService.start(c);
             say(c, Sync.refresh(c) ? null : Store.failure(c));
@@ -66,7 +79,7 @@ public class ActionReceiver extends BroadcastReceiver {
                 case ALLOW:
                 case DENY:
                     Api.post(c, "/tasks/" + task + "/permission", new JSONObject().put("allow", ALLOW.equals(action)).put("ask", ask));
-                    Notifier.answered(c, task, title, null, true);
+                    Notifier.answered(c, task, ask, title, null, true);
                     done = ALLOW.equals(action) ? "Allowed" : "Denied";
                     break;
                 case RESUME:
@@ -100,18 +113,18 @@ public class ActionReceiver extends BroadcastReceiver {
         } catch (Api.Failure f) {
             // A request answered elsewhere in the meantime is not a failure worth a message.
             if (f.status == 409 && (ALLOW.equals(action) || DENY.equals(action))) {
-                Notifier.answered(c, task, title, null, true);
+                Notifier.answered(c, task, ask, title, null, true);
                 done = "That was already answered";
             } else if (f.status == 409 && SLEEP.equals(action)) {
                 // Work is running. Going ahead anyway is a choice made in the app, where it can be read in full.
                 done = f.getMessage() + " To sleep anyway, open Switchyard: More, Sleep the computer.";
             } else {
-                if (ALLOW.equals(action) || DENY.equals(action)) Notifier.answered(c, task, title == null ? "Switchyard" : title, f.getMessage(), false);
+                if (ALLOW.equals(action) || DENY.equals(action)) Notifier.answered(c, task, ask, title == null ? "Switchyard" : title, f.getMessage(), false);
                 done = f.getMessage();
             }
         } catch (Exception e) {
             String why = Api.reason(e);
-            if (ALLOW.equals(action) || DENY.equals(action)) Notifier.answered(c, task, title == null ? "Switchyard" : title, why + (body == null ? "" : "\n" + body), false);
+            if (ALLOW.equals(action) || DENY.equals(action)) Notifier.answered(c, task, ask, title == null ? "Switchyard" : title, why + (body == null ? "" : "\n" + body), false);
             done = why;
         }
         say(c, done);

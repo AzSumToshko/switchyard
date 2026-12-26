@@ -13,9 +13,12 @@
 # such an app cannot replace one signed with the real key. Changing the key: mobile/app/build.gradle.
 #
 # Needs the Android SDK, a JDK and Gradle 8.13 or newer.
-# Usage: pwsh tools/build-mobile.ps1 [-Server http://host:port] [-DebugKey]
+# Usage: pwsh tools/build-mobile.ps1 [-Server http://host:port] [-DebugKey] [-Play]
 #   -Server makes the app look for that computer on first start; without it the app asks.
-param([string]$Server = "", [switch]$DebugKey)
+#   -Play builds the Google Play flavor as an app bundle (.aab) instead, signed with the release key,
+#   and leaves it in mobile\app\build\outputs\bundle\playRelease. Nothing is uploaded or published:
+#   that is done by hand in the Play Console. The bundle is not copied anywhere the computer serves.
+param([string]$Server = "", [switch]$DebugKey, [switch]$Play)
 $ErrorActionPreference = "Stop"
 $root = Split-Path $PSScriptRoot -Parent
 $sdk = @($env:ANDROID_HOME, $env:ANDROID_SDK_ROOT, "$env:LOCALAPPDATA\Android\Sdk") | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
@@ -38,8 +41,22 @@ if (-not $env:SWITCHYARD_KEYSTORE) {
   }
 }
 $signed = [bool]$env:SWITCHYARD_KEYSTORE
+# Google Play keeps the key an app is first uploaded with: a bundle signed with a debug key is of no use there.
+if ($Play -and -not $signed) { throw "A bundle for Google Play needs the release key (SWITCHYARD_KEYSTORE and SWITCHYARD_KEYSTORE_PASSWORD, or ~\.tauri\switchyard-android.jks)." }
 
 $version = (Get-Content (Join-Path $root "mobile\version.json") -Raw | ConvertFrom-Json).version
+
+if ($Play) {
+  Push-Location (Join-Path $root "mobile")
+  try {
+    gradle --console=plain -q bundlePlayRelease "-PswitchyardServer=$Server" "-PswitchyardDebugKey=false"
+    if ($LASTEXITCODE -ne 0) { throw "Building the Google Play bundle failed." }
+  } finally { Pop-Location }
+  $bundle = Join-Path $root "mobile\app\build\outputs\bundle\playRelease\app-play-release.aab"
+  if (-not (Test-Path $bundle)) { throw "The build finished without $bundle." }
+  "Built the Google Play bundle, version $version ($([int]((Get-Item $bundle).Length / 1KB)) KB), signed with the release key: $bundle. Upload it in the Play Console; nothing was published."
+  return
+}
 
 Push-Location (Join-Path $root "mobile")
 try {

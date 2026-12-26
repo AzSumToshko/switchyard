@@ -290,8 +290,80 @@ export function routeRefused(config: Config, route: Route, key: string, before: 
   return "";
 }
 
+/** What routing reads of an agent beside the config: whether it can run now, and how full its tightest limit is (hub.agents()). */
+export type RouteFacts = Pick<AgentInfo, "id"> & Partial<Pick<AgentInfo, "available" | "unavailableReason" | "limit">>;
+
+/** How full a limit may get before its agent counts as having none left: the same as LIMIT_EXHAUSTED in src/hub.ts. */
+const LIMIT_FULL = 0.995;
+
+/**
+ * The agent Hub.route (src/hub.ts) gives work to when no agent is named, under this config: by its
+ * kind, the default agent, budget mode and what is left of each limit. "" when no agent can take it.
+ * A test runs both on the same configs, so the two cannot drift apart unnoticed.
+ */
+export function routeOf(config: Config, facts: RouteFacts[], kind: string | undefined, manager: string | undefined): string {
+  const usable = Object.keys(config.agents).filter((id) => {
+    if (!config.agents[id]!.enabled) return false;
+    const known = facts.find((one) => one.id === id);
+    // Unavailable for a reason of its own (it cannot start, its server does not answer) stays so; turned off is read from the config.
+    return !known || known.available !== false || known.unavailableReason === "disabled in config";
+  });
+  const allowed = usable.filter((id) => !kind || !config.agents[id]!.never.includes(kind));
+  if (!allowed.length) return "";
+  const spent = LIMIT_FULL - (config.tasks?.reserve_percent ?? 0) / 100;
+  const withQuota = allowed.filter((id) => {
+    const limit = facts.find((one) => one.id === id)?.limit;
+    return !limit || limit.used < spent;
+  });
+  const pool = withQuota.length ? withQuota : allowed;
+  const budget = config.budget;
+  const spare = (picked: string) => (!budget?.enabled || picked !== budget.protect || (kind && budget.keep_kinds.includes(kind)) ? undefined : pool.find((id) => id !== budget.protect));
+  if (kind) {
+    const specialist = pool.find((id) => config.agents[id]!.kinds.includes(kind));
+    if (specialist) return spare(specialist) ?? specialist;
+  }
+  const fallback = pool.find((id) => id === config.default_agent && id !== manager) ?? pool.find((id) => id !== manager) ?? pool[0]!;
+  return spare(fallback) ?? fallback;
+}
+
+/**
+ * Why a phone may not make this change because of where work would go after it, or "" when it may.
+ * Every kind of work a setting names, work of no kind, given by the user or handed on by each
+ * agent, is routed under the config before and after the whole request; none of it may then go to
+ * an agent that acts more freely unasked than the one it goes to now. This catches what the rule of
+ * each single setting does not see: turning the careful default agent off, saving it with budget
+ * mode, or keeping more of its limit unused, all send its work to whichever agent comes next.
+ */
+export function routingMoves(before: Config, after: Config, facts: RouteFacts[] = []): string {
+  const kinds = new Set<string>();
+  for (const config of [before, after]) {
+    for (const agent of Object.values(config.agents)) for (const word of [...agent.kinds, ...agent.never]) kinds.add(word);
+    for (const word of config.budget?.keep_kinds ?? []) kinds.add(word);
+  }
+  const managers = [undefined, ...new Set([...Object.keys(before.agents), ...Object.keys(after.agents)])];
+  // An agent by its name, or by its id where two share a name.
+  const label = (id: string) => {
+    const name = after.agents[id]?.label || before.agents[id]?.label || id;
+    return Object.entries(after.agents).some(([other, agent]) => other !== id && agent.label === name) ? id : name;
+  };
+  for (const kind of [undefined, ...kinds]) {
+    for (const manager of managers) {
+      const was = routeOf(before, facts, kind, manager);
+      const will = routeOf(after, facts, kind, manager);
+      if (!will || will === was) continue;
+      // Judged by the stricter reading of the agent's freedom, before or after the change; work that could go nowhere before counts as moving.
+      const freer = was ? Math.max(freedomOf(before, will), freedomOf(after, will)) > freedomOf(before, was) : true;
+      if (!freer) continue;
+      const what = kind ? `"${kind}" work` : "work of no particular kind";
+      const by = manager ? `, when ${label(manager)} hands it on,` : "";
+      return `from the phone, work can only go to an agent that asks at least as often as the one it goes to now. With this change ${what}${by} would go to ${label(will)}${was ? ` instead of ${label(was)}` : ""}. This change is made at the computer.`;
+    }
+  }
+  return "";
+}
+
 /** The config with these settings changed. Throws, and changes nothing, when one of them is not allowed. */
-export function changeSettings(config: Config, agents: Pick<AgentInfo, "id" | "choices">[], changes: SettingChange[], forPhone = false): Config {
+export function changeSettings(config: Config, agents: (Pick<AgentInfo, "id" | "choices"> & RouteFacts)[], changes: SettingChange[], forPhone = false): Config {
   if (!Array.isArray(changes) || !changes.length || changes.length > 200) throw new SettingError("Nothing to change was named.");
   if (forPhone && config.remote.settings === false) throw new SettingError("Changing settings from the phone is turned off. Turn it on at the computer: Settings, Phone.");
   const known = settingsOf(config, agents);
@@ -330,6 +402,11 @@ export function changeSettings(config: Config, agents: Pick<AgentInfo, "id" | "c
     let at = next as unknown as Record<string, unknown>;
     for (const part of path) at = (at[part] ??= {}) as Record<string, unknown>;
     if (path.at(-1) === "options" && value === "") delete at[last]; else at[last] = value;
+  }
+  // Each setting's own rule above judges it alone; where the work goes is judged for the request as a whole.
+  if (forPhone) {
+    const why = routingMoves(config, next, agents);
+    if (why) throw new SettingError(`Routing: ${why}`);
   }
   return next;
 }

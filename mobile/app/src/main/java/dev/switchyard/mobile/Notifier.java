@@ -60,6 +60,36 @@ final class Notifier {
         return manager(c).areNotificationsEnabled();
     }
 
+    /** The channel an event from the computer shows in. */
+    static String channelOf(JSONObject e) {
+        switch (e.optString("kind")) {
+            case "approval": return APPROVALS;
+            case "finished": case "failed": case "loop": case "test": return RESULTS;
+            case "plan": return PLANS;
+            case "app": return UPDATES;
+            default: return ALERTS;
+        }
+    }
+
+    /**
+     * True when a notification in this channel reaches the user: notifications are allowed for the
+     * app, and neither the channel nor its group is turned off. Otherwise the computer is not told it
+     * arrived, and sends it the other way (ntfy) when that is set up.
+     */
+    static boolean canShow(Context c, String channelId) {
+        try {
+            NotificationManager nm = manager(c);
+            if (!nm.areNotificationsEnabled()) return false;
+            NotificationChannel channel = nm.getNotificationChannel(channelId);
+            if (channel == null) return true;
+            if (channel.getImportance() == NotificationManager.IMPORTANCE_NONE) return false;
+            NotificationChannelGroup group = channel.getGroup() == null ? null : nm.getNotificationChannelGroup(channel.getGroup());
+            return group == null || !group.isBlocked();
+        } catch (Exception e) {
+            return true;
+        }
+    }
+
     // ---- what opens what ----
 
     /** Opens the app at a page of its own: "task/<id>", "plan/<id>", "usage", "new"... */
@@ -115,9 +145,16 @@ final class Notifier {
             .setShowWhen(true);
     }
 
-    /** Shows one event the computer sent. */
-    static void show(Context c, JSONObject e) {
+    /**
+     * Shows one event the computer sent. Returns true when it reached the user, or was left out on
+     * purpose (a newer app, in the Play build, which Google Play updates); false when notifications
+     * are blocked, so the computer is not told it arrived.
+     */
+    static boolean show(Context c, JSONObject e) {
         channels(c);
+        // The Play build is updated by Google Play: it never says a newer app waits on the computer.
+        if ("app".equals(e.optString("kind")) && BuildConfig.STORE) return true;
+        if (!canShow(c, channelOf(e))) return false;
         String kind = e.optString("kind");
         String title = e.optString("title", "Switchyard");
         String body = e.optString("body", "");
@@ -137,6 +174,8 @@ final class Notifier {
                 Bundle keep = new Bundle();
                 keep.putString("askId", askId);
                 keep.putString("taskId", taskId);
+                // The computer's time of the request: a glance taken before it cannot say it is over.
+                keep.putLong("at", at);
                 Notification.Builder b = base(c, APPROVALS, title, body, c.getColor(R.color.w_warn))
                     .setStyle(new Notification.BigTextStyle().bigText(text))
                     .setSubText(task.isEmpty() ? null : task)
@@ -186,13 +225,16 @@ final class Notifier {
                 nm.notify(TAG_ALERT, (int) e.optLong("seq", at), base(c, ALERTS, title, body, color).setWhen(at).setContentIntent(open(c, route)).build());
             }
         }
+        return true;
     }
 
     /**
      * Takes away requests that were answered somewhere else, or whose task is over. A glance that
      * hides what things are about carries no request ids; then a task still asking keeps its own.
+     * A request the computer made after the glance was taken is not in it yet and stays (Requests.over).
      */
     static void reconcile(Context c, JSONObject glance) {
+        long glanceAt = glance.optLong("at", 0);
         Set<String> waiting = new HashSet<>();
         Set<String> asking = new HashSet<>();
         JSONArray needs = glance.optJSONArray("needs");
@@ -208,22 +250,40 @@ final class Notifier {
                 if (!TAG_ASK.equals(shown.getTag())) continue;
                 String askId = shown.getNotification().extras.getString("askId", "");
                 String taskId = shown.getNotification().extras.getString("taskId", "");
-                if (!waiting.contains(askId) && !asking.contains(taskId)) nm.cancel(TAG_ASK, shown.getId());
+                long askedAt = shown.getNotification().extras.getLong("at", 0);
+                if (Requests.over(askId, taskId, askedAt, waiting, asking, glanceAt)) nm.cancel(TAG_ASK, shown.getId());
             }
         } catch (Exception ignored) {
             // the list is only a courtesy
         }
     }
 
-    /** After a button in a notification: done, or why not, in place of the buttons. */
-    static void answered(Context c, String taskId, String title, String text, boolean ok) {
+    /**
+     * After a button in a notification: done, or why not, in place of the buttons. Only while the
+     * task's notification still shows this request: a newer one of the same task that arrived
+     * meanwhile stays as it is, with its own buttons.
+     */
+    static void answered(Context c, String taskId, String askId, String title, String text, boolean ok) {
         NotificationManager nm = manager(c);
+        if (!Requests.showsAnswered(shownAsk(nm, taskId), askId)) return;
         if (ok) {
             nm.cancel(TAG_ASK, taskId.hashCode());
             return;
         }
         nm.notify(TAG_ASK, taskId.hashCode(), base(c, APPROVALS, title, text, c.getColor(R.color.w_bad))
             .setOnlyAlertOnce(true).setContentIntent(open(c, "task/" + taskId)).build());
+    }
+
+    /** The request the task's notification shows now, or null when none shows or it cannot be told. */
+    private static String shownAsk(NotificationManager nm, String taskId) {
+        try {
+            for (StatusBarNotification shown : nm.getActiveNotifications()) {
+                if (TAG_ASK.equals(shown.getTag()) && shown.getId() == taskId.hashCode()) return shown.getNotification().extras.getString("askId", "");
+            }
+        } catch (Exception ignored) {
+            // not known: treated as the one answered, as before
+        }
+        return null;
     }
 
     // ---- waking the computer ----

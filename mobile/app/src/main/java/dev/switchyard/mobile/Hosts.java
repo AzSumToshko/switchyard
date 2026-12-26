@@ -115,6 +115,65 @@ final class Hosts {
         return address >= 0 && dotted(address).equals(host) && tailnetAddress(address);
     }
 
+    /** True when any of these addresses is one Tailscale gives: a network carrying one is Tailscale's own. */
+    static boolean tailnetAmong(Iterable<byte[]> addresses) {
+        if (addresses == null) return false;
+        for (byte[] address : addresses) if (tailnetAddress(address)) return true;
+        return false;
+    }
+
+    /**
+     * The computer's address written the one way the app keeps and compares it: scheme and host in
+     * lower case, without the scheme's own port (80, 443) and without a slash at the end. A browser
+     * and the WebView write a host in lower case, so an address kept as typed (a capital letter in
+     * the name) would never be recognised as the computer's, and the check made on every request to
+     * it would be skipped. Null when it is not an http or https address of a host.
+     */
+    static String server(String typed) {
+        if (typed == null) return null;
+        String value = typed.trim();
+        int mark = value.indexOf("://");
+        if (mark <= 0) return null;
+        String scheme = value.substring(0, mark).toLowerCase(Locale.ROOT);
+        if (!scheme.equals("http") && !scheme.equals("https")) return null;
+        String rest = value.substring(mark + 3);
+        int end = rest.length();
+        for (char stop : new char[] { '/', '?', '#' }) {
+            int at = rest.indexOf(stop);
+            if (at >= 0 && at < end) end = at;
+        }
+        String authority = rest.substring(0, end);
+        String path = rest.substring(end);
+        // A user name before the host, a backslash, a query or a fragment: not an address of a computer.
+        if (authority.isEmpty() || authority.contains("@") || authority.contains("\\") || path.contains("?") || path.contains("#") || path.contains("\\")) return null;
+        String host = authority, port = "";
+        if (authority.startsWith("[")) {
+            int close = authority.indexOf(']');
+            if (close < 0) return null;
+            host = authority.substring(0, close + 1);
+            String after = authority.substring(close + 1);
+            if (!after.isEmpty()) {
+                if (!after.startsWith(":")) return null;
+                port = after.substring(1);
+            }
+        } else {
+            int colon = authority.lastIndexOf(':');
+            if (colon >= 0) {
+                host = authority.substring(0, colon);
+                port = authority.substring(colon + 1);
+            }
+        }
+        if (host.isEmpty() || host.contains(":") && !host.startsWith("[")) return null;
+        if (!port.isEmpty()) {
+            if (!port.matches("[0-9]{1,5}")) return null;
+            int number = Integer.parseInt(port);
+            if (number < 1 || number > 65535) return null;
+            boolean usual = scheme.equals("http") ? number == 80 : number == 443;
+            port = usual ? "" : String.valueOf(number);
+        }
+        return scheme + "://" + host.toLowerCase(Locale.ROOT) + (port.isEmpty() ? "" : ":" + port) + path.replaceAll("/+$", "");
+    }
+
     /** True for this device itself: 127.0.0.1 or localhost, as the app writes them. */
     static boolean loopback(String host) {
         return "127.0.0.1".equals(host) || "localhost".equalsIgnoreCase(host);

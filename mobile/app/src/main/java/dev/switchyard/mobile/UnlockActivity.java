@@ -78,7 +78,7 @@ public class UnlockActivity extends Activity {
         Context app = getApplicationContext();
         for (Intent intent : waiting) {
             String task = intent.getStringExtra("task"), ask = intent.getStringExtra("ask"), title = intent.getStringExtra("title"), body = intent.getStringExtra("body");
-            Sync.urgent(() -> ActionReceiver.run(app, ActionReceiver.ALLOW, task, ask, null, title, body));
+            Sync.urgent(() -> ActionReceiver.allowUnlocked(app, task, ask, title, body));
         }
         waiting.clear();
         finish();

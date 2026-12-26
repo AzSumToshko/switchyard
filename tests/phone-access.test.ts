@@ -12,7 +12,9 @@ import { HOME, defaultConfig, ensureHome, type Config } from "../src/config";
 import { commit, inspect } from "../src/gitops";
 import { Remote, hideGlance, readTailscaleName } from "../src/remote";
 import { PhoneVoice } from "../src/phone-voice";
-import { changeSettings, SettingError } from "../src/settings";
+import { changeSettings, routeOf, SettingError } from "../src/settings";
+import { Hub } from "../src/hub";
+import type { UsageSnapshot } from "../src/usage";
 
 setDefaultTimeout(60_000);
 ensureHome();
@@ -338,7 +340,10 @@ describe("routing from the phone only goes toward agents that ask as often", () 
     const base = routed();
     expect(() => change(base, "default_agent", "alpha")).toThrow(/asks at least as often/);
     expect(() => change(base, "default_agent", "beta")).toThrow(/asks at least as often/);
-    expect(change(base, "default_agent", "delta").default_agent).toBe("delta");
+    // Delta as the default would hand what it delegates itself to the next agent on the roster: alpha.
+    expect(() => change(base, "default_agent", "delta")).toThrow(/when delta hands it on, would go to alpha instead of gamma/);
+    const careful = { ...base, agents: { gamma: base.agents.gamma!, delta: base.agents.delta!, alpha: base.agents.alpha!, beta: base.agents.beta! } } as Config;
+    expect(change(careful, "default_agent", "delta").default_agent).toBe("delta");
     // From a freer agent to one that asks more: always.
     expect(change(base, "utility_agent", "delta").utility_agent).toBe("delta");
     expect(() => change(base, "utility_agent", "alpha")).toThrow(/asks at least as often/);
@@ -371,6 +376,86 @@ describe("routing from the phone only goes toward agents that ask as often", () 
     expect(() => change(base, "agents.alpha.never", [])).toThrow(/only be added/);
     expect(() => change(base, "agents.delta.never", ["deploy", "billing"])).toThrow(/asks at least as often/);
     expect(changeSettings(base, [], [{ key: "agents.delta.never", value: [] }]).agents.delta!.never).toEqual([]);
+  });
+});
+
+describe("where work goes after a change from the phone (0.22 audit)", () => {
+  // alpha approves by itself and is first on the roster; gamma (the default) and delta ask each time.
+  const roster = (): Config => {
+    const base = { ...defaultConfig(), remote: { ...defaultConfig().remote, settings: true } } as Config;
+    const one = (label: string, permissions: "ask" | "allow", kinds: string[] = []) => ({ ...Object.values(base.agents)[0]!, label, enabled: true, permissions, options: {}, kinds, never: [] });
+    return {
+      ...base, default_agent: "gamma", utility_agent: "gamma",
+      agents: { alpha: one("Alpha", "allow", ["images"]), gamma: one("Gamma", "ask", ["backend"]), delta: one("Delta", "ask", ["docs"]) },
+      budget: { enabled: true, protect: "delta", keep_kinds: ["review"], effort: "" },
+      tasks: { ...base.tasks, reserve_percent: 0 },
+    } as Config;
+  };
+  const facts = [{ id: "alpha", choices: [] }, { id: "gamma", choices: [], limit: { label: "Session", used: 0.6 } }, { id: "delta", choices: [] }];
+  const change = (base: Config, changes: { key: string; value: unknown }[]) => changeSettings(base, facts, changes, true);
+
+  test("saving another agent with budget mode does not hand its work to the one that approves by itself", () => {
+    const base = roster();
+    // Delta and gamma ask alike, so the rule for "Agent to save" alone lets it through; gamma's work would then go to alpha.
+    expect(() => change(base, [{ key: "budget.protect", value: "gamma" }])).toThrow(/would go to Alpha instead of Gamma/);
+    expect(() => change(base, [{ key: "budget.protect", value: "gamma" }])).toThrow(SettingError);
+    // At the computer, anything.
+    expect(changeSettings(base, facts, [{ key: "budget.protect", value: "gamma" }]).budget.protect).toBe("gamma");
+  });
+
+  test("turning the careful default agent off, or keeping more of its limit, does not move its work to a freer one", () => {
+    const base = roster();
+    expect(() => change(base, [{ key: "agents.gamma.enabled", value: false }])).toThrow(/would go to Alpha instead of Gamma/);
+    // Gamma's limit is 60% used: keeping 50% back makes it count as used up.
+    expect(() => change(base, [{ key: "tasks.reserve_percent", value: 50 }])).toThrow(/would go to Alpha instead of Gamma/);
+    expect(change(base, [{ key: "tasks.reserve_percent", value: 30 }]).tasks?.reserve_percent).toBe(30);
+    // Turning off the agent that approves by itself is always fine: its work goes to one that asks.
+    expect(change(base, [{ key: "agents.alpha.enabled", value: false }]).agents.alpha!.enabled).toBe(false);
+    // With careful agents next in line, also for what each of them hands on, gamma may be turned off.
+    const careful = { ...roster(), agents: { gamma: base.agents.gamma!, delta: base.agents.delta!, epsilon: { ...base.agents.delta!, label: "Epsilon" }, alpha: base.agents.alpha! }, budget: { ...base.budget, enabled: false } } as Config;
+    expect(change(careful, [{ key: "agents.gamma.enabled", value: false }]).agents.gamma!.enabled).toBe(false);
+  });
+
+  test("several changes in one request are judged together", () => {
+    const base = { ...roster(), budget: { ...roster().budget, enabled: false } } as Config;
+    // Each alone keeps work with an agent that asks; together gamma's work goes to alpha.
+    expect(change(base, [{ key: "budget.protect", value: "gamma" }]).budget.protect).toBe("gamma");
+    expect(() => change(base, [{ key: "budget.protect", value: "gamma" }, { key: "agents.delta.enabled", value: false }])).toThrow(/Alpha/);
+  });
+
+  test("is worked out the way the hub routes", () => {
+    const limits = (used: number): UsageSnapshot[] => [{ provider: "gamma", status: "ok", fetchedAt: Date.now(), note: "", windows: [{ id: "session", label: "Session", used }] }];
+    const variants: Config[] = [];
+    for (const enabled of [true, false]) {
+      for (const protect of ["alpha", "gamma", "delta"]) {
+        for (const reserve of [0, 50]) {
+          for (const off of ["", "gamma", "delta"]) {
+            const config = roster();
+            config.budget = { ...config.budget, enabled, protect };
+            config.tasks = { ...config.tasks, reserve_percent: reserve } as Config["tasks"];
+            if (off) config.agents[off] = { ...config.agents[off]!, enabled: false };
+            variants.push(config);
+          }
+        }
+      }
+    }
+    for (const config of variants) {
+      for (const used of [0.2, 0.7, 1]) {
+        const hub = new Hub(config, { command: "bun", args: [] }, () => limits(used));
+        const known = hub.agents();
+        for (const kind of [undefined, "images", "backend", "docs", "review", "other"]) {
+          for (const manager of ["you", "alpha", "gamma", "delta"]) {
+            let expected = "";
+            try {
+              expected = hub.route({ kind, manager }).agent;
+            } catch {
+              expected = "";
+            }
+            expect({ kind, manager, used, agent: routeOf(config, known, kind, manager) }).toEqual({ kind, manager, used, agent: expected });
+          }
+        }
+      }
+    }
   });
 });
 
@@ -471,14 +556,15 @@ describe("a commit from the phone", () => {
     git(dir, "config", "core.hooksPath", ".husky/_");
     const log = join(dir, "seen.txt").replace(/\\/g, "/");
     // Each hook notes the branch it sees and whether the user's other files are where it runs.
-    const note = (name: string) => writeFileSync(join(hooks, name), `#!/bin/sh\necho "${name} $(git rev-parse --abbrev-ref HEAD) $(test -e mine.txt && echo mine || echo clean) $(test -e node_modules/tool.js && echo tools)" >> "${log}"\n`, { mode: 0o755 });
+    const note = (name: string) => writeFileSync(join(hooks, name), `#!/bin/sh\necho "${name} $(git rev-parse --abbrev-ref HEAD) $(test -e mine.txt && echo mine || echo clean) $(test -e node_modules && echo linked || echo own)" >> "${log}"\n`, { mode: 0o755 });
     for (const name of ["pre-commit", "prepare-commit-msg", "commit-msg", "post-commit"]) note(name);
     mkdirSync(join(dir, "node_modules"));
     writeFileSync(join(dir, "node_modules", "tool.js"), "// a tool a hook runs\n");
     const head = git(dir, "rev-parse", "HEAD");
     const staged = git(dir, "diff", "--cached", "--name-only");
     await commit(dir, ["a.txt"], { message: "Beside", newBranch: "feature/from-phone", fromPhone: true });
-    expect(readFileSync(log, "utf8").trim().split("\n")).toEqual(["pre-commit", "prepare-commit-msg", "commit-msg", "post-commit"].map((name) => `${name} feature/from-phone clean tools`));
+    expect(readFileSync(log, "utf8").trim().split("\n")).toEqual(["pre-commit", "prepare-commit-msg", "commit-msg", "post-commit"].map((name) => `${name} feature/from-phone clean own`));
+    // The checkout has no node_modules of its own and no link to the computer's (tests/phone-commit.test.ts: tools are found through PATH).
     // The computer: same branch and commit, the user's staged and unstaged edits as they were, its tools still there.
     expect([git(dir, "rev-parse", "--abbrev-ref", "HEAD"), git(dir, "rev-parse", "HEAD"), git(dir, "diff", "--cached", "--name-only")]).toEqual(["main", head, staged]);
     expect(readFileSync(join(dir, "mine.txt"), "utf8")).toBe("the user's own edit, changed again\n");
