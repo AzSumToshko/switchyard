@@ -213,9 +213,10 @@ const QUERY_VALUE = /([?&;][^=&#;\s]*=)[^&#;\s]*/g;
  * redact. Sent back unchanged from a form, it means the stored one.
  */
 export function maskUrl(url: string): string {
-  const hidden = "[redacted]";
+  const hidden = HIDDEN;
   const masked = url
-    .replace(/^([a-z][a-z0-9+.-]*:\/\/)([^/?#@\s]*)@/i, (_all, scheme: string, userinfo: string) => {
+    // Everything up to the last "@" before the path signs in: a password may itself hold an "@".
+    .replace(/^([a-z][a-z0-9+.-]*:\/\/)([^/?#\s]*)@/i, (_all, scheme: string, userinfo: string) => {
       const colon = userinfo.indexOf(":");
       return colon > 0 ? `${scheme}${userinfo.slice(0, colon)}:${hidden}@` : `${scheme}${hidden}@`;
     })
@@ -223,8 +224,45 @@ export function maskUrl(url: string): string {
   return redact(masked);
 }
 
-/** The address a form sent: the stored one when the form sent back its masked form. */
-const unmasked = (sent: string, stored: string | undefined): string => (stored && sent === maskUrl(stored).replace(/\/+$/, "") ? stored.replace(/\/+$/, "") : sent);
+const HIDDEN = "[redacted]";
+/** An address in parts: scheme, what signs in (without its "@"), host and port, and the rest. */
+const ADDRESS = /^([a-z][a-z0-9+.-]*:\/\/)(?:([^/?#\s]*)@)?([^/?#\s]*)(.*)$/i;
+const QUERY_PAIR = /([?&;])([^=&#;\s]*)=([^&#;\s]*)/g;
+
+/**
+ * The address a form sent: the stored one when the form sent back its masked form. One edited
+ * from the masked form (a new path or port) gets the stored password and query values back where
+ * it still shows them masked, but only on the same scheme and host: they are never carried to
+ * another server. Whatever cannot be put back is refused rather than saved as "[redacted]".
+ */
+function unmasked(sent: string, stored: string | undefined): string {
+  const plain = stored?.replace(/\/+$/, "");
+  if (plain !== undefined && sent === maskUrl(plain).replace(/\/+$/, "")) return plain;
+  if (!sent.includes(HIDDEN)) return sent;
+  const typeAgain = "The address still shows a hidden part. Type the whole address again, with its password or key.";
+  const now = ADDRESS.exec(sent);
+  const was = plain !== undefined ? ADDRESS.exec(plain) : null;
+  if (!now || !was) throw new CustomModelError(typeAgain);
+  if (now[1]!.toLowerCase() !== was[1]!.toLowerCase() || now[3]!.toLowerCase() !== was[3]!.toLowerCase()) {
+    throw new CustomModelError("The server's address changed, so its hidden password and keys are not sent to the new one. Type them again.");
+  }
+  let userinfo = now[2];
+  if (userinfo?.includes(HIDDEN)) {
+    const user = (was[2] ?? "").split(":")[0];
+    if (!was[2] || (userinfo !== HIDDEN && userinfo !== `${user}:${HIDDEN}`)) throw new CustomModelError(typeAgain);
+    userinfo = was[2];
+  }
+  const kept = new Map<string, string>();
+  for (const [, , name, value] of was[4]!.matchAll(QUERY_PAIR)) if (!kept.has(name!)) kept.set(name!, value!);
+  const rest = now[4]!.replace(QUERY_PAIR, (all, mark: string, name: string, value: string) => {
+    if (value !== HIDDEN) return all;
+    if (!kept.has(name)) throw new CustomModelError(typeAgain);
+    return `${mark}${name}=${kept.get(name)}`;
+  });
+  const out = `${now[1]}${userinfo !== undefined ? `${userinfo}@` : ""}${now[3]}${rest}`;
+  if (out.includes(HIDDEN)) throw new CustomModelError(typeAgain);
+  return out;
+}
 
 /** What a window may see of a key: that there is one, and its last four characters when it is long enough to spare them. */
 export function maskKey(key: string | undefined): string | null {
@@ -583,6 +621,9 @@ export function customLaunch(config: Config, id: string, chosenModel?: string): 
   const base = resolveLaunch(harness, config.agents[harness]?.custom ? fallback : config.agents[harness] ?? fallback);
   if ("error" in base) return { error: `It runs through ${harness === "claude" ? "Claude Code" : "Codex"}, whose adapter is not available: ${base.error}` };
   const key = keyFor(id);
+  // A key that is stored but could not be opened (keysReady not done, or Windows' data protection
+  // failing) is not replaced by none: the server would be asked without it, or with a stand-in.
+  if (!key && storedRaw()[id]) return { error: "Its key could not be opened just now. Try again in a moment." };
   const root = serverRoot(model.base_url);
   const home = harnessHome(harness);
   if (!existsSync(home)) mkdirSync(home, { recursive: true });
@@ -786,6 +827,9 @@ export function formEndpoint(body: any, stored?: CustomModelConfig, storedId?: s
   if (!/^https?:\/\/\S+$/.test(base)) throw new CustomModelError("The address must start with http:// or https://, for example http://localhost:11434.");
   if (!["openai", "anthropic", "ollama"].includes(api)) throw new CustomModelError("Choose the kind of API the server speaks.");
   const typed = typeof body?.apiKey === "string" ? body.apiKey.trim() : "";
-  const key = body?.clearKey ? undefined : typed || (storedId ? keyFor(storedId) : undefined);
+  // The stored key goes only to the stored server: a test against an address typed in its place
+  // (the key's owner may not run it) is sent the key typed with it, or none.
+  const sameServer = Boolean(stored) && base === stored!.base_url.trim().replace(/\/+$/, "");
+  const key = body?.clearKey ? undefined : typed || (storedId && sameServer ? keyFor(storedId) : undefined);
   return { api: api as Endpoint["api"], base_url: base, key };
 }

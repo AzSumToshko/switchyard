@@ -5,7 +5,7 @@ import { extname, isAbsolute, join, relative } from "node:path";
 import type * as acp from "@agentclientprotocol/sdk";
 import { runCheck } from "./checks";
 import { TASK_DIR, harnessOf, managesClaudeUpdates, withCustomModels, type Config } from "./config";
-import { agentLaunch, maskUrl, unavailableReason as customUnavailable, type Health } from "./custom";
+import { agentLaunch, keysReady, maskUrl, unavailableReason as customUnavailable, type Health } from "./custom";
 import { narrowOptions } from "./freedom";
 import { GitError, branchName, commit, diffOf, inspect, type CommitRequest, type RepoInfo } from "./gitops";
 import { catalog } from "./models";
@@ -1176,6 +1176,7 @@ export class Hub {
   async oneShot(agentId: string, cwd: string, question: string, options: { timeoutMs?: number; thorough?: boolean; signal?: AbortSignal } = {}): Promise<string> {
     const agent = this.config.agents[agentId];
     if (!agent) throw new RoutingError(`Unknown agent "${agentId}".`);
+    if (agent.custom) await keysReady().catch(() => {});
     const launch = agentLaunch(this.config, agentId, agent);
     if ("error" in launch) throw new RoutingError(launch.error);
     let text = "";
@@ -1634,6 +1635,8 @@ export class Hub {
       const health = await this.freshHealth(agent.custom);
       if (health.state === "down") throw new Error(`${agent.label}'s server does not answer, so the task was not started: ${health.error ?? "no answer"}`);
     }
+    // Its key is opened before it is read (customLaunch looks it up without waiting).
+    if (agent.custom) await keysReady().catch(() => {});
     let launch = agentLaunch(this.config, task.agent, agent, customModel);
     // ---- end custom models ----
     if ("error" in launch) throw new Error(launch.error);
