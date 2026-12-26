@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { extname, isAbsolute, join, relative } from "node:path";
 import type * as acp from "@agentclientprotocol/sdk";
 import { runCheck } from "./checks";
-import { TASK_DIR, harnessOf, withCustomModels, type Config } from "./config";
+import { TASK_DIR, harnessOf, managesClaudeUpdates, withCustomModels, type Config } from "./config";
 import { agentLaunch, maskUrl, unavailableReason as customUnavailable, type Health } from "./custom";
 import { narrowOptions } from "./freedom";
 import { GitError, branchName, commit, diffOf, inspect, type CommitRequest, type RepoInfo } from "./gitops";
@@ -1637,6 +1637,9 @@ export class Hub {
     let launch = agentLaunch(this.config, task.agent, agent, customModel);
     // ---- end custom models ----
     if ("error" in launch) throw new Error(launch.error);
+    // Where Switchyard keeps Claude Code current, the Claude Code a worker runs does not update
+    // itself: its updater would install a release out for an hour, past the wait (src/toolchain.ts).
+    if (!agent.custom && task.agent === "claude" && managesClaudeUpdates(this.config.updates)) launch = { ...launch, env: { ...launch.env, DISABLE_AUTOUPDATER: "1" } };
     if (!existsSync(task.cwd)) throw new Error(`The working directory no longer exists: ${task.cwd}`);
 
     // Every worker gets Switchyard's tools: to attach pictures of its work, and to delegate further

@@ -6,9 +6,9 @@ import { mkdirSync, mkdtempSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { ADAPTERS, LEAN_LAUNCHER, adapterCopies, compareVersions, forgetAdapterChoice, nodeSatisfies, parseVersion, pickAdapter, type AdapterCopy } from "../src/adapters";
-import { newestSubdir, resolveLaunch, type AgentConfig } from "../src/config";
+import { managesClaudeUpdates, newestSubdir, resolveLaunch, type AgentConfig } from "../src/config";
 import { ModelCatalog, probeModels, readSessionChoices } from "../src/models";
-import { ToolchainService, automaticTargets, classifyInstall, planAutomatic, readReleases, settledLongEnough, settledVersion, processesUnder, stateOf, updateBlocker, whichAll, zedCursorAgent, type ToolStatus } from "../src/toolchain";
+import { ToolchainService, automaticTargets, classifyInstall, npmBefore, npmReleases, planAutomatic, readReleases, settledLongEnough, settledVersion, processesUnder, stateOf, updateBlocker, whichAll, zedCursorAgent, type ToolStatus } from "../src/toolchain";
 
 const temp = (name: string) => mkdtempSync(join(tmpdir(), `switchyard-${name}-`));
 const write = (path: string, text = "") => {
@@ -186,6 +186,54 @@ describe("automatic updates", () => {
     expect(settledLongEnough(t0 - 48 * hour, t0)).toBe(true);
     // The newest version is checked like before: only a plain one is taken.
     expect(() => readReleases({ "dist-tags": { latest: "1.0.0 && calc" }, versions: {} })).toThrow(/did not name a version/);
+  });
+
+  test("what an install pulls in waits too: npm is told to take nothing newer than the wait, or than the release itself", () => {
+    const hour = 3_600_000;
+    const t0 = 1_000_000_000_000;
+    const recent: [string, number][] = [["1.2.0", t0 - hour], ["1.1.0", t0 - 60 * hour]];
+    // A settled release: nothing it depends on may be newer than 48 hours either.
+    expect(npmBefore(recent, "1.1.0", t0)).toBe(`--before=${new Date(t0 - 48 * hour).toISOString()}`);
+    // The newest, asked for by hand: nothing newer than that release itself.
+    expect(npmBefore(recent, "1.2.0", t0)).toBe(`--before=${new Date(t0 - hour + 1000).toISOString()}`);
+    // A version whose time is not known: the wait alone.
+    expect(npmBefore(recent, "0.5.0", t0)).toBe(`--before=${new Date(t0 - 48 * hour).toISOString()}`);
+    expect(npmBefore(undefined, "0.5.0", t0)).toBe(`--before=${new Date(t0 - 48 * hour).toISOString()}`);
+  });
+
+  test("an unchanged registry document is neither downloaded nor read twice", async () => {
+    let full = 0;
+    let conditional = 0;
+    const doc = JSON.stringify({ "dist-tags": { latest: "1.1.0" }, time: { "1.0.0": "2020-01-01T00:00:00.000Z", "1.1.0": "2020-02-01T00:00:00.000Z", "1.2.0-beta.1": "2020-03-01T00:00:00.000Z" }, versions: { "1.0.0": { deprecated: "no" }, "1.1.0": { big: "x".repeat(1000) }, "1.2.0-beta.1": {} } });
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch(req) {
+        if (req.headers.get("if-none-match") === '"v1"') {
+          conditional++;
+          return new Response(null, { status: 304 });
+        }
+        full++;
+        return new Response(doc, { headers: { etag: '"v1"', "content-type": "application/json" } });
+      },
+    });
+    try {
+      const registry = `http://127.0.0.1:${server.port}`;
+      const first = await npmReleases("some-tool", 10_000, registry);
+      expect(first).toEqual({ latest: "1.1.0", recent: [["1.1.0", Date.parse("2020-02-01T00:00:00.000Z")]] });
+      const again = await npmReleases("some-tool", 10_000, registry);
+      expect(again).toEqual(first);
+      expect({ full, conditional }).toEqual({ full: 1, conditional: 1 });
+    } finally {
+      server.stop(true);
+    }
+  });
+
+  test("Claude Code is told not to update itself only while Switchyard keeps it current", () => {
+    expect(managesClaudeUpdates(undefined)).toBe(true);
+    expect(managesClaudeUpdates({ auto: true, check_hours: 6, tools: {} })).toBe(true);
+    expect(managesClaudeUpdates({ auto: false, check_hours: 6, tools: {} })).toBe(false);
+    expect(managesClaudeUpdates({ auto: true, check_hours: 6, tools: { "claude-code": false } })).toBe(false);
   });
 
   test("an automatic update installs its settled version exactly, even with Claude Code's own updater", () => {

@@ -23,7 +23,7 @@ const config: Config = {
   wait_for_reset: true, notify_outside: true, auto_update: true, auto_resume: true, utility_agent: "alpha", notify_url: "", notify_token: "",
   budget: { enabled: false, protect: "alpha", keep_kinds: [], effort: "" },
   remote: { enabled: false, port: 47992, screen: false, roots: [], device_days: 30 },
-  agents: { alpha: agent({ label: "Alpha" }), beta: agent({ label: "Beta", permissions: "allow" }) },
+  agents: { alpha: agent({ label: "Alpha" }), beta: agent({ label: "Beta", permissions: "allow" }), claude: agent({ label: "Claude" }) },
 };
 
 ensureHome();
@@ -262,6 +262,17 @@ describe("a message from the agent that delegated the task", () => {
     approve(child);
     await ended(child);
     expect(child.permissions).toBe("allow");
+  });
+});
+
+describe("the Claude Code a worker runs", () => {
+  test("does not update itself while Switchyard keeps it current", async () => {
+    const claude = hub.create({ prompt: "FAKE env DISABLE_AUTOUPDATER", cwd: folder(), manager: "you", agent: "claude" });
+    const other = hub.create({ prompt: "FAKE env DISABLE_AUTOUPDATER", cwd: folder(), manager: "you", agent: "alpha" });
+    await ended(claude);
+    await ended(other);
+    expect(claude.output).toContain("DISABLE_AUTOUPDATER=1");
+    expect(other.output).not.toContain("DISABLE_AUTOUPDATER=1");
   });
 });
 
