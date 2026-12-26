@@ -1185,7 +1185,10 @@ export class Hub {
     const worker = await Worker.start({
       launch, cwd, mcpServers: [], signal: options.signal,
       // A quick helper job needs no deep reasoning; a thorough one (planning) keeps the agent's usual effort.
-      options: options.thorough ? agent.options : { ...agent.options, effort: "low", reasoning_effort: "low" },
+      // A helper job only answers: its requests are refused below, and it runs without the options
+      // that would let it act unasked (a mode that skips the agent's prompts, src/freedom.ts), since
+      // what it reads (a goal sent by any holder of the token, a diff) is not the user's word.
+      options: options.thorough ? narrowOptions(agent.options).kept : { ...narrowOptions(agent.options).kept, effort: "low", reasoning_effort: "low" },
       handlers: {
         onUpdate: (update) => {
           const u = update as any;
