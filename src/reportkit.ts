@@ -74,22 +74,31 @@ const TOKEN_SHAPES = new RegExp(String.raw`\b(?:` + [
   String.raw`pypi-[A-Za-z0-9_-]{50,}`, String.raw`dop_v1_[a-f0-9]{40,}`, String.raw`shp(?:at|ss|ca|pa)_[a-fA-F0-9]{32}`, String.raw`dckr_pat_[A-Za-z0-9_-]{20,}`,
 ].join("|") + ")", "g");
 
-/** A setting named like a secret, in code, JSON, ini files and connection strings. */
-const CODE_SECRET = new RegExp(
-  // Found by its keyword, wherever it sits in the name (db_password, clientSecret); the name before
-  // it stays as it is. Starting at the keyword rather than at the name keeps a long run of short
-  // words from costing time.
-  String.raw`(` +
-    // What the name says it holds.
-    String.raw`(?:token|secret|password|passwd|passphrase|api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|client[_-]?secret|private[_-]?key|auth[_-]?token` +
-    String.raw`|(?:account|shared[_-]?access|access|secret|signing|master|encryption|subscription|storage|license)[_-]?key|shared[_-]?access[_-]?signature` +
-    // Short names only as a whole part of the name (pwd, db_pass), so "bypass" and "passed" stay.
-    String.raw`|(?<![A-Za-z])(?:pwd|pass)(?![a-z]))(?<!«[A-Za-z0-9_-]{0,80})` +
-    // What may follow it: secretKey, aws_secret_access_key, password_hash, token2.
-    String.raw`(?:[_-]?(?:access[_-]?)?key|[_-]?(?:value|str|string|hash|b64|base64|plain|raw|text|data)|\d{1,2})?` +
-    String.raw`(?:["'])?\s*[:=]\s*)("[^"\n]{3,}"|'[^'\n]{3,}'|[^\s"',&}\n]{3,})`,
-  "gi",
-);
+/**
+ * A name that says it holds a secret. Found by its keyword, wherever it sits in the name (db_password,
+ * clientSecret); the name before it stays as it is. Starting at the keyword rather than at the name
+ * keeps a long run of short words from costing time.
+ */
+const SECRET_NAME =
+  // What the name says it holds.
+  String.raw`(?:token|secret|password|passwd|passphrase|api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|client[_-]?secret|private[_-]?key|auth[_-]?token` +
+  String.raw`|(?:account|shared[_-]?access|access|secret|signing|master|encryption|subscription|storage|license)[_-]?key|shared[_-]?access[_-]?signature` +
+  // Short names only as a whole part of the name (pwd, db_pass), so "bypass" and "passed" stay.
+  String.raw`|(?<![A-Za-z])(?:pwd|pass)(?![a-z]))(?<!«[A-Za-z0-9_-]{0,80})` +
+  // What may follow it: secretKey, aws_secret_access_key, password_hash, token2.
+  String.raw`(?:[_-]?(?:access[_-]?)?key|[_-]?(?:value|str|string|hash|b64|base64|plain|raw|text|data)|\d{1,2})?`;
+
+/**
+ * A setting named like a secret, in code, JSON, ini files and connection strings: set with ":" or
+ * "=", Ruby's "=>" and R's "<-".
+ */
+const CODE_SECRET = new RegExp(String.raw`(` + SECRET_NAME + String.raw`(?:["'])?\s*(?:=>|<-|[:=])\s*)("[^"\n]{3,}"|'[^'\n]{3,}'|[^\s"',&}\n]{3,})`, "gi");
+
+/**
+ * A secret set with its type named first, as Python and TypeScript write it: password: str = "x",
+ * token: Optional[str] = "x", apiKey: string = "x". The type alone would pass for a declaration.
+ */
+const TYPED_SECRET = new RegExp(String.raw`(` + SECRET_NAME + String.raw`["']?\s*:\s*[A-Za-z_][\w.]{0,60}(?:\[[^\]\n]{0,80}\]|<[^>\n]{0,80}>)?(?:\s*\|\s*[A-Za-z_][\w.]{0,30})?\s*=(?![=>])\s*)(?!\[redacted\])("[^"\n]*"|'[^'\n]*'|[^\s"',;)\n]+)`, "gi");
 
 /** Redaction works on pieces about this long, so no input, however shaped, costs more than its length. */
 const REDACT_CHUNK = 64_000;
@@ -97,7 +106,9 @@ const HIDDEN = "[redacted]";
 
 // A value after a secret's name that says what the setting is rather than holding it: a type in
 // code (password: string;), a reference to elsewhere (${DB_PASSWORD}, %TOKEN%), a yes or a no.
-const TYPE_VALUE = /^(?:(?:string|number|boolean|bigint|symbol|any|unknown|undefined|null|void|never|object|str|int|float|bool|bytes|none|nil)(?:\[\])?[;,)]?|[A-Z][A-Za-z0-9_.]*[;,)]|[A-Za-z_][\w.]*(?:<[^>\n]*>|\[\])+[;,)]?)$/;
+// A capitalised name counts as a type (SecretStr;) only without digits: Hunter2; and Abc123) are
+// values, except the types whose names carry their size (Int32, Uint8Array, Float64).
+const TYPE_VALUE = /^(?:(?:string|number|boolean|bigint|symbol|any|unknown|undefined|null|void|never|object|str|int|float|bool|bytes|none|nil)(?:\[\])?[;,)]?|(?:[A-Z][A-Za-z_.]*|(?:Big)?U?[Ii]nt(?:8|16|32|64|128)(?:Clamped)?(?:Array)?|Float(?:16|32|64)(?:Array)?)[;,)]|[A-Za-z_][\w.]*(?:<[^>\n]*>|\[\])+[;,)]?)$/;
 const REFERENCE_VALUE = /^["']?(?:\$\{?[A-Za-z_]\w*(?::?-[^}]*)?\}?|%[A-Za-z_]\w*%|\$env:[A-Za-z_]\w*)["']?[;,]?$/i;
 const FLAG_VALUE = /^["']?(?:true|false|yes|no|on|off|none|null|required|optional|enabled|disabled|\d{1,6})["']?[;,]?$/i;
 // The last part of a name that says the setting is about a secret, not the secret: PASSWORD_MIN_LENGTH, TOKEN_URL, SECRET_FILE.
@@ -110,8 +121,8 @@ function plainEnvValue(name: string, value: string): boolean {
 
 /** Whether a value set under a secret-looking name in code, JSON or ini style is no secret at all. */
 function plainCodeValue(head: string, value: string, before: string): boolean {
-  const separator = /[:=]\s*$/.exec(head)?.[0] ?? "";
-  const name = head.replace(/["']?\s*[:=]\s*$/, "");
+  const separator = /(?:=>|<-|[:=])\s*$/.exec(head)?.[0] ?? "";
+  const name = head.replace(/["']?\s*(?:=>|<-|[:=])\s*$/, "");
   // A type, in TypeScript, Python or Rust: password: string; token: Option<String>.
   if (separator.startsWith(":") && TYPE_VALUE.test(value)) return true;
   if (REFERENCE_VALUE.test(value) || /^["']?(?:true|false|null|none|nil|undefined)["']?[;,]?$/i.test(value)) return true;
@@ -123,9 +134,21 @@ function plainCodeValue(head: string, value: string, before: string): boolean {
 }
 
 /**
+ * Whether text may be cut at `at` without parting a secret's name from its value: not right after
+ * a ":", "=", "=>", "<-" or ",", a "Bearer", a "--flag" or "-p", and not right before a ":" or "=".
+ * Only a short stretch on each side is read, so each place tried costs the same.
+ */
+function cuttable(text: string, at: number, start: number): boolean {
+  const before = text.slice(Math.max(start, at - 48), at);
+  if (/(?:[=:,\\>]|<-|\b(?:bearer|basic|token|digest)|(?:^|\s)--?[A-Za-z][\w-]*)\s*$/i.test(before)) return false;
+  return !/^\s*(?:[=:]|<-)/.test(text.slice(at, at + 8));
+}
+
+/**
  * Cuts text into pieces of about `size` for redaction, each ending after a line break that does
  * not leave a setting's value on the next line (API_TOKEN=\nvalue stays together). A line longer
- * than a piece is cut at a space; only a run with no space at all is cut where it must be.
+ * than a piece is cut at a space that does not part a name from its value (cuttable); only a run
+ * with no such space is cut at its last space, and one with no space at all where it must be.
  */
 function pieces(text: string, size: number): string[] {
   if (text.length <= size) return [text];
@@ -139,9 +162,17 @@ function pieces(text: string, size: number): string[] {
     const limit = start + size;
     let at = -1;
     for (let i = text.lastIndexOf("\n", limit - 1); i > start + size / 2; i = text.lastIndexOf("\n", i - 1)) {
-      if (!/[=:,\\]\s*$/.test(text.slice(Math.max(start, i - 40), i))) {
+      if (cuttable(text, i, start)) {
         at = i + 1;
         break;
+      }
+    }
+    if (at < 0) {
+      for (let i = text.lastIndexOf(" ", limit - 1); i > start + size / 2; i = text.lastIndexOf(" ", i - 1)) {
+        if (cuttable(text, i, start)) {
+          at = i + 1;
+          break;
+        }
       }
     }
     if (at < 0) {
@@ -184,6 +215,8 @@ function redactPiece(text: string): string {
     // And in code, JSON, ini files, connection strings and addresses: token=..., "password": "...",
     // ?api_key=..., aws_secret_access_key = ..., AccountKey=...;, Pwd=... (not the mark «secret:name»).
     // The name may carry a prefix (db_password, clientSecret) and a suffix (secretKey, password_hash).
+    // A type named before the value first (password: str = "x"): the type alone would pass for a declaration.
+    .replace(TYPED_SECRET, (all, head: string, value: string) => (plainCodeValue(head, value, "") ? all : `${head}${hidden}`))
     .replace(CODE_SECRET, (all, head: string, value: string, at: number, whole: string) => (plainCodeValue(head, value, whole.charAt(at - 1)) ? all : `${head}${hidden}`))
     // Command-line flags: --token x, --password=x.
     .replace(/(--?(?:token|password|passwd|secret|api-key|apikey|auth-token|access-token|client-secret)(?:=|\s+))(?!\[redacted\])("[^"]*"|'[^']*'|\S+)/gi, `$1${hidden}`)

@@ -597,7 +597,14 @@ export function redactConsole(target: Pick<Console, "log" | "error" | "warn" | "
   marked[REDACTING] = true;
   for (const level of ["log", "error", "warn", "info", "debug"] as const) {
     const write = target[level].bind(target);
-    target[level] = (...args: unknown[]) => write(...args.map((arg) => (typeof arg === "string" ? redact(arg) : arg instanceof Error ? faultText(arg) : arg !== null && typeof arg === "object" ? redact(Bun.inspect(arg)) : arg)));
+    target[level] = (...args: unknown[]) => {
+      // Numbers, yes and no, nothing: there is nothing to hide in them.
+      if (args.every((arg) => arg === null || (typeof arg !== "string" && typeof arg !== "object" && typeof arg !== "function"))) return write(...args);
+      // The line is redacted as the console prints it, all of it at once: redacted one argument at
+      // a time, a name in one ("token") and its value in the next would each look harmless.
+      const line = args.map((arg) => (typeof arg === "string" ? arg : arg instanceof Error ? faultText(arg) : arg !== null && typeof arg === "object" ? Bun.inspect(arg) : String(arg))).join(" ");
+      write(redact(line));
+    };
   }
 }
 /** Runs the hub and serves it on localhost. Runs until shut down. */

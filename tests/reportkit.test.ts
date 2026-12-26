@@ -198,6 +198,44 @@ describe("secrets", () => {
     expect(clean.split("\n").length).toBe(text.split("\n").length);
   });
 
+  test("a line longer than a piece is never cut between a secret's name and its value (0.22 audit)", () => {
+    // Each secret is placed so its name ends just where the old cut (the last space before 64,000) fell.
+    for (const [lead, secret] of [
+      ['"password": ', '"Correct-Horse-9"'],
+      ["Authorization: Bearer ", "abcdefghijklmnopqrstu123"],
+      ["--token ", "tok-value-123456"],
+      ["password => ", '"ruby-secret-99"'],
+      ["password : ", "spaced-secret-77"],
+    ] as [string, string][]) {
+      const filler = "word ".repeat(Math.ceil((64_000 - lead.length) / 5));
+      const at = 64_000 - lead.length - 1;
+      const text = `${filler.slice(0, at)} ${lead}${secret} ${"tail ".repeat(5000)}`;
+      expect(redact(text).includes(secret.replace(/"/g, "")), lead).toBe(false);
+      expect(redact(text).length).toBeLessThan(text.length);
+    }
+    // Still linear: a whole line of names with nothing to cut between them.
+    for (const unit of ["a: ", "--x ", "Bearer ", "a = "]) {
+      const text = unit.repeat(Math.ceil(300_000 / unit.length));
+      const started = performance.now();
+      redact(text);
+      expect(performance.now() - started, unit).toBeLessThan(1500);
+    }
+  });
+
+  test("a value with digits is no type, and Python's typed, Ruby's and R's settings are read (0.22 audit)", () => {
+    for (const [text, secret] of [
+      ["password: Hunter2;", "Hunter2"], ["token: Abc123)", "Abc123"], ['password: str = "pyhunter22"', "pyhunter22"],
+      ["api_key: Optional[str] = 'opt-secret-1'", "opt-secret-1"], ['apiKey: string = "ts-secret-22"', "ts-secret-22"],
+      [':password => "ruby-secret-1"', "ruby-secret-1"], ['"token" => "ruby-secret-2"', "ruby-secret-2"],
+      ['password <- "r-secret-11"', "r-secret-11"], ["db_password<-'r-secret-22'", "r-secret-22"],
+    ] as [string, string][]) {
+      expect(redact(text), text).not.toContain(secret);
+    }
+    for (const plain of ["size: Int32;", "data: Uint8Array,", "token: SecretStr;", "password: str = None", "token: str = ${TOKEN}"]) {
+      expect(redact(plain), plain).toBe(plain);
+    }
+  });
+
   test("a text cut short is redacted before the cut, so no half secret is left", () => {
     const token = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
     const text = `${"a ".repeat(45)}${token} and more`;
