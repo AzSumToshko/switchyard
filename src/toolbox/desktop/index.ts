@@ -2,7 +2,7 @@
 // user, each with a drawn cursor of its own. The tools here say what they are; service.ts does it.
 import { z } from "zod";
 import type { Toolbox } from "../service";
-import type { ToolArea, ToolDef } from "../tooldef";
+import { judged, type ToolArea, type ToolDef } from "../tooldef";
 import { ToolError, clientAgent, type Caller } from "../outputs";
 import { appScope, placed } from "../scopes";
 import { secretsOf } from "../secrets/index";
@@ -10,7 +10,7 @@ import { HelperBackend } from "./helper";
 import { ownDesktops, ownTools, provideOwn } from "./own/index";
 import { privateWindow, typingRuns } from "./sensitive";
 import type { WindowInfo } from "./protocol";
-import { DesktopService } from "./service";
+import { DesktopService, windowId } from "./service";
 
 const TARGET =
   'Which control: a ref from a snapshot ("d12"), its visible text ("Save"), role and name (button "Save"), its automation id (id=saveButton), or a screen point "x,y". ' +
@@ -99,7 +99,7 @@ const screenFacts = (keys: boolean) => async (box: Toolbox, caller: Caller, args
   }
   if (!window) return { shellLike: keys, target: "unknown", about: `The window could not be told${keys ? "; what is typed may run as a command" : ""}.` };
   const target = `${window.hwnd}|${window.pid}`;
-  if (privateWindow(window)) return { shellLike: keys, target };
+  if (privateWindow(window)) return { shellLike: keys, target, bind: { window: window.hwnd } };
   const commands = keys && typingRuns(window);
   const program = window.process.toLowerCase().replace(/\.exe$/, "");
   const file = (window.path || window.process).toLowerCase();
@@ -108,9 +108,19 @@ const screenFacts = (keys: boolean) => async (box: Toolbox, caller: Caller, args
     scope: { kind: "app" as const, value: `${file}${commands ? "|commands" : ""}`, label: commands ? `for commands in ${name}` : `in ${name}`, family: "desktop" },
     shellLike: commands,
     target: `${target}|${commands ? "commands" : "window"}`,
+    bind: { window: window.hwnd },
     about: `In the window "${window.title.slice(0, 120)}" of ${window.path || window.process}${commands ? ", where what is typed may run as a command" : ""}.`,
   };
 };
+
+/**
+ * The arguments of a call on the user's screen, aimed at the window it was judged on by its handle:
+ * a title names whichever window has it when the call is made, which may be another by then.
+ */
+function pinned<T extends { window?: string }>(args: T): T {
+  const hwnd = judged(args)?.window;
+  return hwnd === undefined ? args : { ...args, window: windowId(hwnd) };
+}
 
 // app_launch starts any program with any arguments, as a shell would.
 const tools: ToolDef[] = [
@@ -146,7 +156,7 @@ const tools: ToolDef[] = [
       choose: z.string().optional().describe('Right-click and take this entry of the context menu, e.g. "Rename" or "New > Folder".'),
       real: real(), wait_seconds: waitSeconds(),
     },
-    maxSeconds: 660, run: (box, caller, args) => desktopService(box).click(caller, args),
+    maxSeconds: 660, run: (box, caller, args) => desktopService(box).click(caller, pinned(args)),
   },
   {
     name: "desktop_type", asksFirst: onUsersScreen, facts: screenFacts(true), group: "desktop", title: "Type in a window",
@@ -158,7 +168,8 @@ const tools: ToolDef[] = [
       submit: z.boolean().optional().describe("Press enter afterwards."),
       real: real(), wait_seconds: waitSeconds(),
     },
-    maxSeconds: 900, run: async (box, caller, args) => {
+    maxSeconds: 900, run: async (box, caller, given) => {
+      const args = pinned(given);
       if (args.secret === undefined) {
         if (args.text === undefined) throw new ToolError("Give the text to type, or the name of a stored secret.");
         return desktopService(box).type(caller, args);
@@ -177,7 +188,7 @@ const tools: ToolDef[] = [
       window: windowArg(), target: z.string().optional().describe("The control to press them in. Default: the one with the focus."),
       real: real(), wait_seconds: waitSeconds(),
     },
-    maxSeconds: 660, run: (box, caller, args) => desktopService(box).press(caller, args),
+    maxSeconds: 660, run: (box, caller, args) => desktopService(box).press(caller, pinned(args)),
   },
   {
     name: "desktop_action", asksFirst: onUsersScreen, facts: screenFacts(false), group: "desktop", title: "Menus, lists, sliders, scrolling, dragging",
@@ -193,7 +204,7 @@ const tools: ToolDef[] = [
       add: z.boolean().optional().describe("For select: keep what is selected already."),
       real: real(), wait_seconds: waitSeconds(),
     },
-    maxSeconds: 660, run: (box, caller, args) => desktopService(box).action(caller, args),
+    maxSeconds: 660, run: (box, caller, args) => desktopService(box).action(caller, pinned(args)),
   },
   {
     name: "desktop_wait", risk: "observe", seesScreen: true, group: "desktop", title: "Wait for something in a window",
@@ -239,7 +250,7 @@ const tools: ToolDef[] = [
       screen: z.number().int().optional().describe("For move: the screen to put it on."),
       wait_seconds: waitSeconds(),
     },
-    maxSeconds: 660, run: (box, caller, args) => desktopService(box).manage(caller, args),
+    maxSeconds: 660, run: (box, caller, args) => desktopService(box).manage(caller, pinned(args)),
   },
   {
     name: "app_launch", shellLike: true, asksFirst: true, group: "desktop", title: "Start a program",

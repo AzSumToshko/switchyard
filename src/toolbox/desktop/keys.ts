@@ -34,15 +34,32 @@ export function chord(text: string): number[] {
   if (rest.length > 1) throw new ToolError(`"${given}" holds more than one key besides ctrl, shift, alt and win. Give several shortcuts as a list, pressed in order.`);
   const has = (...codes: number[]) => codes.every((key) => keys.includes(key));
   if (has(0x5b, 0x4c)) throw new ToolError("win+l would lock the user's computer.");
+  // The Windows key opens Start, Run (win+r), the power menu (win+x) and much else of Windows itself:
+  // what follows would be typed there, outside the window that was judged.
+  if (keys.includes(0x5b)) throw new ToolError(`"${given}" uses the Windows key, which works Windows itself rather than this window. Use desktop_action or app_launch for what it would open.`);
   if (has(0x11, 0x12, 0x2e)) throw new ToolError("Windows lets no program press ctrl+alt+delete.");
   if (has(0x11, 0x12, 0x10, 0x1b)) throw new ToolError("That is the user's shortcut for stopping all agents.");
   return [...new Set([...modifiers, ...rest])];
 }
 
+/**
+ * Shortcuts that take the keyboard away from the window: to another window (alt+tab, alt+esc), to
+ * Start (ctrl+esc) or to whatever is behind a window that closes (alt+f4). Shift and ctrl with them
+ * do the same.
+ */
+export function movesFocus(codes: number[]): boolean {
+  const has = (key: number) => codes.includes(key);
+  return (has(0x12) && (has(0x09) || has(0x1b) || has(0x73))) || (has(0x11) && has(0x1b) && !has(0x12));
+}
+
 export const chords = (keys: string | string[]): number[][] => {
   const list = Array.isArray(keys) ? keys : [keys];
   if (!list.length) throw new ToolError("Say which keys to press.");
-  return list.map(chord);
+  const out = list.map(chord);
+  // The keys after one of these would land in another window than the one judged.
+  const moving = out.findIndex(movesFocus);
+  if (moving >= 0 && moving < out.length - 1) throw new ToolError(`"${list[moving]}" moves the keyboard to another window, so no keys may follow it in the same call: they would land there. Press it alone, then look again.`);
+  return out;
 };
 
 /** alt+f4: asking a window to close has a message of its own, which needs no keyboard. */
