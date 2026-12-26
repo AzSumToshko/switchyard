@@ -312,6 +312,17 @@ export function explain(err: unknown, url: string, timeoutMs: number): string {
   return `The request to ${where} failed: ${text.trim().slice(0, 200)}`;
 }
 
+/** Where a redirect points, as " to <scheme>://<host>", without what signs in or the rest of the address. */
+function redirectTarget(from: string, location: string | null): string {
+  if (!location) return "";
+  try {
+    const target = new URL(location, from);
+    return ` to ${target.protocol}//${target.host}`;
+  } catch {
+    return "";
+  }
+}
+
 /** The server's own explanation from an error body, kept short. */
 function bodyError(body: any, raw: string): string {
   const message = body?.error?.message ?? body?.error ?? body?.message ?? body?.detail;
@@ -323,9 +334,15 @@ async function request(endpoint: Endpoint, method: "GET" | "POST", path: string,
   const started = Date.now();
   let res: Response;
   try {
-    res = await fetch(url, { method, headers: headers(endpoint), body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(timeoutMs) });
+    // Not followed: a redirect would carry the key to wherever it points, and only "authorization"
+    // is dropped on the way to another host, not "x-api-key". The user is told where it points instead.
+    res = await fetch(url, { method, headers: headers(endpoint), body: body === undefined ? undefined : JSON.stringify(body), redirect: "manual", signal: AbortSignal.timeout(timeoutMs) });
   } catch (err) {
     throw new CustomModelError(explain(err, url, timeoutMs));
+  }
+  if (res.status >= 300 && res.status < 400) {
+    void res.body?.cancel().catch(() => {});
+    throw new CustomModelError(`The server sent the request on to another address (HTTP ${res.status}${redirectTarget(url, res.headers.get("location"))}), and Switchyard does not follow it with the key. Put the address it points to in the settings.`);
   }
   const raw = await res.text().catch(() => "");
   let data: any;

@@ -131,6 +131,24 @@ describe("a server's models and a test question", () => {
     expect(result.error).toContain('does not have the model "no-such-model"');
   });
 
+  test("a redirect is reported, not followed: the key never reaches the address it points to", async () => {
+    const elsewhere = fakeServer({ models: ["glm-4.6"], messages: true, openai: true });
+    const first = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: (req) => new Response(null, { status: 302, headers: { location: `${elsewhere.url}${new URL(req.url).pathname}` } }) });
+    try {
+      for (const api of ["anthropic", "openai"] as const) {
+        const endpoint = { api, base_url: `http://127.0.0.1:${first.port}`, key: KEY };
+        await expect(listModels(endpoint)).rejects.toThrow(/another address \(HTTP 302 to http:\/\/127\.0\.0\.1:\d+\)/);
+        const tried = await testEndpoint(endpoint, "glm-4.6", { harness: api === "anthropic" ? "claude" : "codex" });
+        expect(tried.ok).toBe(false);
+        expect(tried.error).not.toContain(KEY);
+      }
+      expect(elsewhere.requests).toEqual([]);
+    } finally {
+      first.stop(true);
+      elsewhere.stop();
+    }
+  });
+
   test("listing only, and the address form each API uses", async () => {
     expect((await listModels({ api: "ollama", base_url: `${ollama.url}/` })).models.map((m) => m.id)).toEqual(["qwen3-coder:30b", "gpt-oss:20b"]);
     expect(serverRoot("http://home:11434/v1/")).toBe("http://home:11434");
