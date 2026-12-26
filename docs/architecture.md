@@ -70,8 +70,11 @@ its own; every action goes through the daemon's local API.
   when the tab closes, when the app quits or updates, and when the app dies. Programs with
   windows of their own started from a tab (`code .`, `start chrome`, Start-Process) and what they
   started are left running when the tab closes or the app quits or updates, as in Windows
-  Terminal; they do not count as work in the tab. The automatic update waits while a tab runs,
-  and looks again after the download, right before it installs. Each terminal belongs to one window: the tabs of the terminal window,
+  Terminal; they do not count as work in the tab. A browser started without windows
+  (`--headless`, as Playwright and Puppeteer run one) is not spared: it and its helpers end with
+  the tab, and count as work while they run. The automatic update waits while a tab runs, and
+  looks again after the download, right before it installs; unsaved changes in the editor are
+  asked about only after the download (`app/src/updating.rs`). Each terminal belongs to one window: the tabs of the terminal window,
   and the plain shells the main window docks under its editor. A window can list, read, write
   and close only its own, which Rust checks on every call.
 - **Usage** (`src/usage.ts`, served by the daemon): Claude, Codex and Cursor subscription

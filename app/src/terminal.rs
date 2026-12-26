@@ -12,7 +12,8 @@
 //! also when the app itself dies, because Windows closes the job's handle then. Programs with
 //! windows of their own that were started from a tab (`code .`, `start chrome`, Start-Process)
 //! are the exception while the app is running: as in any other terminal they stay open when the
-//! tab closes or the app quits, together with what they started (see `spared`).
+//! tab closes or the app quits, together with what they started (see `spared`). A browser started
+//! without windows (`--headless`, as Playwright and Puppeteer start one) is not among them.
 //!
 //! Only known programs are started: the Claude, Codex and Cursor command-line tools and a shell,
 //! each found the way a terminal would find it. The web content never names an executable path.
@@ -163,36 +164,56 @@ fn descended(root: u32, root_started: u64, all: &[(u32, u32)], mut started: impl
     family
 }
 
-/// A process seen in a tab's tree: its parent, when it started, and whether its program is one
-/// with windows (the Windows GUI subsystem) rather than a console program.
+/// A process seen in a tab's tree: its parent, when it started, whether its program is one with
+/// windows (the Windows GUI subsystem) rather than a console program, and whether its command
+/// line asks it to run without any (see `asks_headless`).
 #[cfg_attr(not(windows), allow(dead_code))]
 struct Seen {
     pid: u32,
     parent: u32,
     started: Option<u64>,
     gui: bool,
+    headless: bool,
+}
+
+/// Whether a command line asks the program to run without windows: `--headless` (Chrome, Edge and
+/// other Chromium browsers, also as `--headless=new`) or `-headless` (Firefox). Playwright and
+/// Puppeteer start their browsers so. Such a browser is a program with windows by its file, but
+/// it shows none, and nothing would end it once its tab had gone.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn asks_headless(command_line: &str) -> bool {
+    command_line.split_whitespace().any(|word| {
+        let word = word.trim_matches('"').to_ascii_lowercase();
+        let flag = word.split('=').next().unwrap_or_default();
+        flag == "--headless" || flag == "-headless"
+    })
 }
 
 /// The processes of a tab that are left running when it is ended: programs with windows (an
 /// editor, a browser, anything Start-Process opened) and everything they started, as when a tab
-/// of Windows Terminal closes. The shell itself (`root`) and console programs are ended. A process
-/// belongs to a program with windows only through parents that started before it (see `descended`).
+/// of Windows Terminal closes. The shell itself (`root`) and console programs are ended, and so is
+/// everything a headless program is or started: a browser run without windows by a test, and its
+/// helpers. A process belongs to a program with windows only through parents that started before
+/// it (see `descended`).
 #[cfg_attr(not(windows), allow(dead_code))]
 fn spared(root: Option<u32>, seen: &[Seen]) -> HashSet<u32> {
     let by_id: HashMap<u32, &Seen> = seen.iter().map(|process| (process.pid, process)).collect();
     let mut out = HashSet::new();
     for process in seen {
+        // Up to the tab's shell: spared under a program with windows, unless a headless one is on the way.
+        let (mut windows, mut headless) = (false, false);
         let mut at = process;
         for _ in 0..64 {
             if Some(at.pid) == root {
                 break;
             }
-            if at.gui {
-                out.insert(process.pid);
-                break;
-            }
+            windows |= at.gui;
+            headless |= at.headless;
             let Some(parent) = by_id.get(&at.parent).filter(|parent| parent.pid != at.pid && matches!((parent.started, at.started), (Some(a), Some(b)) if a <= b)) else { break };
             at = parent;
+        }
+        if windows && !headless {
+            out.insert(process.pid);
         }
     }
     out
@@ -892,7 +913,7 @@ pub async fn terminal_external(provider: Option<String>, session_id: Option<Stri
 
 #[cfg(windows)]
 mod job {
-    use super::{helper, spared, Seen};
+    use super::{asks_headless, helper, spared, Seen};
     use std::collections::{HashMap, HashSet};
     use std::ffi::c_void;
     use std::io::Read;
@@ -971,6 +992,74 @@ mod job {
         fn TerminateProcess(process: Handle, exit_code: u32) -> i32;
         fn QueryFullProcessImageNameW(process: Handle, flags: u32, name: *mut u16, size: *mut u32) -> i32;
         fn CloseHandle(handle: Handle) -> i32;
+    }
+
+    #[link(name = "ntdll")]
+    extern "system" {
+        fn NtQueryInformationProcess(process: Handle, class: u32, info: *mut c_void, length: u32, returned: *mut u32) -> i32;
+    }
+
+    /// ProcessCommandLineInformation: a process's command line, read with no more than
+    /// PROCESS_QUERY_LIMITED_INFORMATION (Windows 8.1 and later).
+    const COMMAND_LINE_INFORMATION: u32 = 60;
+
+    /// The command line of a process; None when it cannot be read.
+    pub(super) unsafe fn command_line(process: Handle) -> Option<String> {
+        let mut needed = 0u32;
+        NtQueryInformationProcess(process, COMMAND_LINE_INFORMATION, std::ptr::null_mut(), 0, &mut needed);
+        if needed < 16 || needed > 1 << 20 {
+            return None;
+        }
+        // A UNICODE_STRING (length in bytes, capacity, then a pointer into this same buffer), then the text.
+        let mut buffer = vec![0u64; (needed as usize).div_ceil(8)];
+        if NtQueryInformationProcess(process, COMMAND_LINE_INFORMATION, buffer.as_mut_ptr() as *mut c_void, needed, &mut needed) < 0 {
+            return None;
+        }
+        let base = buffer.as_ptr() as *const u8;
+        let length = usize::from(*(base as *const u16)) / 2;
+        let text = *(base.add(8) as *const *const u16);
+        // The text must lie inside the buffer, after the UNICODE_STRING itself.
+        let (start, end) = (base as usize + 16, base as usize + buffer.len() * 8);
+        if (text as usize) < start || text as usize + length * 2 > end {
+            return None;
+        }
+        Some(String::from_utf16_lossy(std::slice::from_raw_parts(text, length)))
+    }
+
+    /// The command line of the process `pid`, for the tests.
+    #[cfg(test)]
+    pub fn command_line_of(pid: u32) -> Option<String> {
+        unsafe {
+            let process = OpenProcess(0x1000, 0, pid);
+            if process.is_null() {
+                return None;
+            }
+            let line = command_line(process);
+            CloseHandle(process);
+            line
+        }
+    }
+
+    /// Whether a process was started without windows (see `asks_headless`). Read once per
+    /// process (by id and start time), as `gui` is. Not known: taken as not headless.
+    unsafe fn headless(process: Handle, pid: u32, started: Option<u64>) -> bool {
+        static KNOWN: Mutex<Option<HashMap<(u32, u64), bool>>> = Mutex::new(None);
+        let key = started.map(|at| (pid, at));
+        if let Some(key) = key {
+            if let Some(&known) = KNOWN.lock().unwrap_or_else(PoisonError::into_inner).get_or_insert_with(HashMap::new).get(&key) {
+                return known;
+            }
+        }
+        let answer = command_line(process).is_some_and(|line| asks_headless(&line));
+        if let Some(key) = key {
+            let mut known = KNOWN.lock().unwrap_or_else(PoisonError::into_inner);
+            let known = known.get_or_insert_with(HashMap::new);
+            if known.len() > 4096 {
+                known.clear();
+            }
+            known.insert(key, answer);
+        }
+        answer
     }
 
     #[cfg(test)]
@@ -1134,7 +1223,9 @@ mod job {
                     }
                     let at = started(process);
                     let windows = Some(pid) != root && !names.get(&pid).is_some_and(|name| helper(name)) && gui(process, pid, at);
-                    seen.push(Seen { pid, parent: parents.get(&pid).copied().unwrap_or(0), started: at, gui: windows });
+                    // Only a program with windows is asked: the command line of a console program changes nothing.
+                    let without = windows && headless(process, pid, at);
+                    seen.push(Seen { pid, parent: parents.get(&pid).copied().unwrap_or(0), started: at, gui: windows, headless: without });
                     CloseHandle(process);
                 }
             }
@@ -1314,7 +1405,7 @@ mod tests {
 
     #[test]
     fn programs_with_windows_and_what_they_started_outlive_the_tab() {
-        let process = |pid, parent, started, gui| Seen { pid, parent, started: Some(started), gui };
+        let process = |pid, parent, started, gui| Seen { pid, parent, started: Some(started), gui, headless: false };
         let seen = [
             process(10, 1, 100, false),  // the shell
             process(11, 10, 110, false), // npm run dev
@@ -1331,6 +1422,48 @@ mod tests {
         assert!(spared(Some(10), &shell).is_empty());
     }
 
+    #[test]
+    fn a_browser_started_without_windows_and_its_helpers_end_with_the_tab() {
+        let process = |pid, parent, started, gui, headless| Seen { pid, parent, started: Some(started), gui, headless };
+        let seen = [
+            process(10, 1, 100, false, false),  // the shell
+            process(11, 10, 110, false, false), // npx playwright test
+            process(12, 11, 120, true, true),   // chrome --headless=new
+            process(13, 12, 130, true, false),  // a renderer, whose own command line does not say it
+            process(14, 10, 140, true, false),  // start chrome, with a window
+            process(15, 14, 150, true, false),  // its helper
+        ];
+        assert_eq!(spared(Some(10), &seen), HashSet::from([14, 15]));
+    }
+
+    #[test]
+    fn headless_is_read_from_the_command_line() {
+        for line in [r#""C:\Program Files\Google\Chrome\Application\chrome.exe" --headless=new --remote-debugging-pipe about:blank"#, "msedge.exe --headless", "firefox.exe -headless -no-remote", r#"chrome.exe "--headless""#, "chrome.exe --HEADLESS=old"] {
+            assert!(asks_headless(line), "{line}");
+        }
+        for line in ["chrome.exe --new-window https://example.com", r"C:\headless\app.exe --run", "tool.exe --headless-mode-off", "code.exe ."] {
+            assert!(!asks_headless(line), "{line}");
+        }
+    }
+
+    /// The command line is read from the process itself, as `look` reads a browser's.
+    #[cfg(windows)]
+    #[test]
+    fn a_processs_command_line_is_read_from_windows() {
+        let mut child = std::process::Command::new(std::env::var_os("ComSpec").unwrap_or_else(|| "cmd.exe".into()))
+            .args(["/d", "/q", "/k", "rem", "--headless=new"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        use std::os::windows::io::AsRawHandle;
+        let line = unsafe { job::command_line(child.as_raw_handle() as _) };
+        let _ = child.kill();
+        let line = line.expect("the command line");
+        assert!(line.contains("--headless=new"), "{line}");
+        assert!(asks_headless(&line));
+    }
+
     #[cfg(windows)]
     #[test]
     fn the_subsystem_tells_a_program_with_windows_from_a_console_program() {
@@ -1342,8 +1475,9 @@ mod tests {
     }
 
     /// Closing a tab ends what runs in its console and leaves a program with windows started from
-    /// it running, as `start chrome` or `code .` would. wscript is a program of the Windows kind
-    /// that shows no window when given a script that only waits.
+    /// it running, as `start chrome` or `code .` would; the same program started headless is ended.
+    /// wscript is a program of the Windows kind that shows no window when given a script that only
+    /// waits; given `--headless` as well, its command line reads like a browser run by a test.
     #[cfg(windows)]
     #[test]
     fn ending_a_tab_leaves_programs_with_windows_running() {
@@ -1357,32 +1491,48 @@ mod tests {
         let shell = std::env::var_os("ComSpec").unwrap_or_else(|| "cmd.exe".into());
         let mut child = std::process::Command::new(shell).args(["/d", "/q", "/k"]).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().unwrap();
         let job = job::Job::around(child.as_raw_handle() as _).expect("a job around the shell");
-        let input = format!("start \"\" wscript.exe //B //Nologo \"{}\"\r\nping -n 30 127.0.0.1\r\n", script.display());
+        let input = format!("start \"\" wscript.exe //B //Nologo \"{0}\"\r\nstart \"\" wscript.exe //B //Nologo \"{0}\" --headless\r\nping -n 30 127.0.0.1\r\n", script.display());
         child.stdin.as_mut().unwrap().write_all(input.as_bytes()).unwrap();
-        let find = |name: &str| {
+        let named = |name: &str| {
             let names = job::names();
-            job.process_ids().unwrap_or_default().into_iter().find(|pid| names.get(pid).is_some_and(|n| n.eq_ignore_ascii_case(name)))
+            job.process_ids().unwrap_or_default().into_iter().filter(|pid| names.get(pid).is_some_and(|n| n.eq_ignore_ascii_case(name))).collect::<Vec<_>>()
         };
-        let mut found = (None, None);
+        let (mut windowed, mut headless, mut ping) = (None, None, None);
         for _ in 0..100 {
-            found = (find("wscript.exe"), find("PING.EXE"));
-            if found.0.is_some() && found.1.is_some() {
+            for pid in named("wscript.exe") {
+                match job::command_line_of(pid) {
+                    Some(line) if asks_headless(&line) => headless = Some(pid),
+                    Some(_) => windowed = Some(pid),
+                    None => {}
+                }
+            }
+            ping = named("PING.EXE").first().copied();
+            if windowed.is_some() && headless.is_some() && ping.is_some() {
                 break;
             }
             std::thread::sleep(Duration::from_millis(50));
         }
-        let (Some(wscript), Some(ping)) = found else { panic!("the shell did not start both programs") };
-        assert_eq!(job.spared(Some(child.id())), HashSet::from([wscript]));
+        let (Some(windowed), Some(headless), Some(ping)) = (windowed, headless, ping) else { panic!("the shell did not start all three programs") };
+        assert_eq!(job.spared(Some(child.id())), HashSet::from([windowed]));
         job.end(Some(child.id()));
         let _ = child.wait();
-        std::thread::sleep(Duration::from_millis(200));
-        let names = job::names();
-        let alive = names.get(&wscript).is_some_and(|n| n.eq_ignore_ascii_case("wscript.exe"));
-        let ping_alive = names.get(&ping).is_some_and(|n| n.eq_ignore_ascii_case("PING.EXE"));
-        let _ = std::process::Command::new("taskkill").args(["/F", "/PID", &wscript.to_string()]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
+        let running = |pid: u32, name: &str| job::names().get(&pid).is_some_and(|n| n.eq_ignore_ascii_case(name));
+        // Ending a process takes Windows a moment: looked at again for up to two seconds.
+        let mut gone = false;
+        for _ in 0..40 {
+            if !running(ping, "PING.EXE") && !running(headless, "wscript.exe") {
+                gone = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let alive = running(windowed, "wscript.exe");
+        for pid in [windowed, headless] {
+            let _ = std::process::Command::new("taskkill").args(["/F", "/PID", &pid.to_string()]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
+        }
         let _ = std::fs::remove_file(&script);
         assert!(alive, "the program with windows is left running");
-        assert!(!ping_alive, "the console program is ended");
+        assert!(gone, "the console program and the headless one are ended");
     }
 
     #[test]
