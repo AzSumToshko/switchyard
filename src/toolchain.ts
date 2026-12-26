@@ -326,12 +326,73 @@ export function readReleases(doc: { "dist-tags"?: { latest?: unknown }; time?: R
   return { latest, recent };
 }
 
-/** The newest version of an npm package and when its recent releases were published. */
-export async function npmReleases(pkg: string, timeoutMs = 30_000): Promise<NpmReleases> {
-  // The whole document: only it has the publish times (the short one npm installs read has none).
-  const response = await fetch(`https://registry.npmjs.org/${pkg}`, { signal: AbortSignal.timeout(timeoutMs), headers: { accept: "application/json" } });
-  if (!response.ok) throw new Error(`The npm registry answered ${response.status}.`);
-  return readReleases(await response.json() as Parameters<typeof readReleases>[0]);
+/**
+ * Fetches and reads a registry document in a thread of its own: Codex's is over 20 MB, and parsing
+ * it on the daemon's own thread would hold up every request meanwhile. Only what readReleases needs
+ * comes back: the newest version, and each plain release's time and whether it was withdrawn.
+ */
+const REGISTRY_WORKER = `self.onmessage = async (event) => {
+  const { url, etag, modified, timeoutMs } = event.data;
+  try {
+    const headers = { accept: "application/json" };
+    if (etag) headers["if-none-match"] = etag;
+    if (modified) headers["if-modified-since"] = modified;
+    const response = await fetch(url, { headers, signal: AbortSignal.timeout(timeoutMs) });
+    if (response.status === 304) return postMessage({ unchanged: true });
+    if (!response.ok) return postMessage({ error: "The npm registry answered " + response.status + "." });
+    const doc = await response.json();
+    const versions = {};
+    const time = {};
+    for (const [version, manifest] of Object.entries((doc && doc.versions) || {})) {
+      if (!/^\\d+\\.\\d+\\.\\d+$/.test(version)) continue;
+      versions[version] = manifest && manifest.deprecated ? { deprecated: true } : {};
+      if (doc.time && doc.time[version] !== undefined) time[version] = doc.time[version];
+    }
+    postMessage({ doc: { "dist-tags": { latest: doc && doc["dist-tags"] ? doc["dist-tags"].latest : undefined }, time, versions }, etag: response.headers.get("etag"), modified: response.headers.get("last-modified") });
+  } catch (err) {
+    postMessage({ error: String((err && err.message) || err) });
+  }
+};`;
+let registryWorkerUrl: string | undefined;
+
+/** The last answer for each registry document, with what the registry needs to say it has not changed. */
+const registryCache = new Map<string, { etag?: string; modified?: string; releases: NpmReleases }>();
+
+type RegistryAnswer = { unchanged?: true; error?: string; doc?: Parameters<typeof readReleases>[0]; etag?: string | null; modified?: string | null };
+
+function fetchRegistry(url: string, etag: string | undefined, modified: string | undefined, timeoutMs: number): Promise<RegistryAnswer> {
+  registryWorkerUrl ??= URL.createObjectURL(new Blob([REGISTRY_WORKER], { type: "application/javascript" }));
+  const worker = new Worker(registryWorkerUrl);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return new Promise<RegistryAnswer>((done, fail) => {
+    // The thread's own fetch has the time limit; this stops a thread that never answers at all.
+    timer = setTimeout(() => fail(new Error("The npm registry timed out.")), timeoutMs + 10_000);
+    worker.onmessage = (event: MessageEvent<RegistryAnswer>) => done(event.data);
+    worker.onerror = (event) => fail(new Error((event as ErrorEvent).message || "The registry could not be read."));
+    worker.postMessage({ url, etag, modified, timeoutMs });
+  }).finally(() => {
+    clearTimeout(timer);
+    worker.terminate();
+  });
+}
+
+/**
+ * The newest version of an npm package and when its recent releases were published. The whole
+ * document, as only it has the publish times (the short one npm installs read has none); asked for
+ * again with its ETag and date, so an unchanged one is neither downloaded nor read a second time.
+ */
+export async function npmReleases(pkg: string, timeoutMs = 30_000, registry = "https://registry.npmjs.org"): Promise<NpmReleases> {
+  const url = `${registry}/${pkg}`;
+  const cached = registryCache.get(url);
+  const answer = await fetchRegistry(url, cached?.etag, cached?.modified, timeoutMs);
+  if (answer.error) throw new Error(answer.error);
+  if (answer.unchanged) {
+    if (cached) return cached.releases;
+    throw new Error("The npm registry answered 304 to a first request.");
+  }
+  const releases = readReleases(answer.doc!);
+  registryCache.set(url, { etag: answer.etag ?? undefined, modified: answer.modified ?? undefined, releases });
+  return releases;
 }
 
 /** The newest version of an npm package. */
@@ -374,6 +435,19 @@ export function settledLongEnough(publishedAt: number | undefined, now = Date.no
  */
 export function settledVersion(recent: [string, number][] | undefined, now = Date.now(), wait = SETTLE_MS): string | undefined {
   return [...(recent ?? [])].sort((a, b) => compareVersions(b[0], a[0])).find(([, at]) => settledLongEnough(at, now, wait))?.[0];
+}
+
+/**
+ * npm's --before for installing `version`: the newest moment any package of the install may have been
+ * published. The wait holds for what the package pulls in too, which npm resolves afresh without a
+ * lock file: nothing newer than 48 hours, unless the release itself is newer (Update asked for by
+ * hand), when nothing newer than that release. A version whose time is not known gets the wait alone.
+ */
+export function npmBefore(recent: [string, number][] | undefined, version: string, now = Date.now(), wait = SETTLE_MS): string {
+  const published = recent?.find(([known]) => known === version)?.[1];
+  // A second past the release, so npm still counts the release itself as before it.
+  const cutoff = Math.max(now - wait, published !== undefined && Number.isFinite(published) ? published + 1000 : -Infinity);
+  return `--before=${new Date(cutoff).toISOString()}`;
 }
 
 /**
@@ -657,7 +731,7 @@ export class ToolchainService {
       const spec = specFor(tool.id);
       const npm = Bun.which("npm");
       if (!spec || !npm || !version) return undefined;
-      return { command: [npm, "install", `${spec.pkg}@${version}`, "--prefix", join(managedRoot(spec.name), version), "--no-audit", "--no-fund"] };
+      return { command: [npm, "install", `${spec.pkg}@${version}`, "--prefix", join(managedRoot(spec.name), version), "--no-audit", "--no-fund", this.before(spec.pkg, version)] };
     }
     // Zed replaces its own copy; updating it from here would fight Zed over the same folder.
     if (tool.id === "cursor-cli") return active?.method === "zed" ? undefined : active ? { command: [active.path, "update"] } : { command: CURSOR_INSTALL };
@@ -666,10 +740,15 @@ export class ToolchainService {
       // The npm that belongs to the prefix, so the update lands where the CLI is (nvm keeps one per Node version).
       const npm = ["npm.cmd", "npm.exe"].map((name) => join(active.prefix!, name)).find(existsSync) ?? Bun.which("npm");
       const pkg = TOOLS.find((t) => t.id === tool.id)?.pkg;
-      return npm && pkg ? { command: [npm, "install", "-g", `${pkg}@${version}`, "--prefix", active.prefix, "--no-audit", "--no-fund"] } : undefined;
+      return npm && pkg ? { command: [npm, "install", "-g", `${pkg}@${version}`, "--prefix", active.prefix, "--no-audit", "--no-fund", this.before(pkg, version)] } : undefined;
     }
     if (tool.id === "claude-code") return version === tool.latest && !exact ? { command: [active.path, "update"] } : { command: [active.path, "install", version] };
     return undefined;
+  }
+
+  /** npm's --before for installing this version of the package (npmBefore), from the publish times last read. */
+  private before(pkg: string, version: string): string {
+    return npmBefore(this.stored.latest[pkg]?.recent, version);
   }
 
   private rollbackTarget(tool: ToolStatus): string | undefined {
@@ -811,7 +890,7 @@ export class ToolchainService {
     mkdirSync(partial, { recursive: true });
     writeFileSync(join(partial, "package.json"), JSON.stringify({ private: true, description: `${spec.pkg} for Switchyard's workers` }, null, 2));
     try {
-      const args = [npm, "install", `${spec.pkg}@${version}`, "--prefix", partial, "--no-audit", "--no-fund", ...(lean ? ["--omit=optional"] : [])];
+      const args = [npm, "install", `${spec.pkg}@${version}`, "--prefix", partial, "--no-audit", "--no-fund", this.before(spec.pkg, version), ...(lean ? ["--omit=optional"] : [])];
       const result = await run(args, { cwd: partial, timeoutMs: INSTALL_TIMEOUT_MS, onLine: (line) => this.log(spec.name, "out", line) });
       if (result.timedOut) throw new Error("npm did not finish within half an hour and was stopped.");
       // npm reports files it could not write as warnings and still ends with 0.

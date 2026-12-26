@@ -10,6 +10,7 @@ import { TASK_DIR, ensureHome, type AgentConfig, type Config } from "../src/conf
 import { HARMLESS_OPTIONS, mayChoose, narrowOptions } from "../src/freedom";
 import { Hub, type HubEvent } from "../src/hub";
 import { RateLimit } from "../src/ratelimit";
+import { WORKTREE_DIR } from "../src/worktree";
 import type { Task } from "../src/types";
 
 setDefaultTimeout(120_000);
@@ -23,7 +24,7 @@ const config: Config = {
   wait_for_reset: true, notify_outside: true, auto_update: true, auto_resume: true, utility_agent: "alpha", notify_url: "", notify_token: "",
   budget: { enabled: false, protect: "alpha", keep_kinds: [], effort: "" },
   remote: { enabled: false, port: 47992, screen: false, roots: [], device_days: 30 },
-  agents: { alpha: agent({ label: "Alpha" }) },
+  agents: { alpha: agent({ label: "Alpha" }), beta: agent({ label: "Beta", permissions: "allow" }), claude: agent({ label: "Claude" }) },
 };
 
 ensureHome();
@@ -131,6 +132,24 @@ describe("a message that did not come from the app", () => {
     expect(infos(task, "Continued by a program")).toBe(0);
   });
 
+  test("a task that falls back to the agent's \"allow\" asks too: an outside turn never approves by itself", async () => {
+    const task = hub.create({ prompt: "FAKE ask risky one\nFAKE say free", cwd: folder(), manager: "you", agent: "beta" });
+    await ended(task);
+    expect({ output: task.output, permissions: task.permissions }).toEqual({ output: "allowed free", permissions: undefined });
+    expect(hub.allowsUnasked(task)).toBe(true);
+    hub.send(task.id, "FAKE ask risky two\nFAKE say asked", "program");
+    await until("it to ask", () => task.status === "needs_approval" && task.pendingPermission);
+    expect(infos(task, "auto-approved: risky two")).toBe(0);
+    expect(infos(task, "Continued from outside the app")).toBe(1);
+    approve(task);
+    await ended(task);
+    expect(task.output).toBe("allowed asked");
+    // The app's next message has the agent's "allow" again.
+    hub.send(task.id, "FAKE ask risky three\nFAKE say free again");
+    await ended(task);
+    expect(infos(task, "auto-approved: risky three")).toBe(1);
+  });
+
   test("an interruption says who interrupted", async () => {
     const task = hub.create({ prompt: "FAKE sleep 30000", cwd: folder(), manager: "you", permissions: "allow" });
     await until("it to work", () => task.status === "running" && task.sessionId);
@@ -211,6 +230,25 @@ describe("a message from the agent that delegated the task", () => {
     expect(infos(child, "auto-approved: build")).toBe(1);
   });
 
+  test("that asks, continued by a program, passes that on to a child that may act unasked", async () => {
+    // The manager asks (the agent's setting): it has nothing of its own to take back, but its turn is still an outside one.
+    const parent = hub.create({ prompt: "FAKE say managing", cwd: folder(), manager: "you", title: "Asking lead" });
+    await ended(parent);
+    const child = hub.create({ prompt: "FAKE say first", cwd: folder(), manager: "alpha", parentId: parent.id, permissions: "allow" });
+    await ended(child);
+    hub.send(parent.id, "FAKE sleep 30000", "program");
+    await until("the manager to work", () => parent.status === "running" && runtime(parent.id).narrow);
+    expect(infos(parent, "Continued from outside the app")).toBe(0);
+    hub.send(child.id, "FAKE ask build\nFAKE say built", "manager", parent.id);
+    await until("it to ask", () => child.status === "needs_approval" && child.pendingPermission);
+    expect(infos(child, "auto-approved: build")).toBe(0);
+    approve(child);
+    await ended(child);
+    expect(child.permissions).toBe("allow");
+    await hub.cancel(parent.id);
+    await ended(parent);
+  });
+
   test("whose own turn is restrained passes that on", async () => {
     const parent = hub.create({ prompt: "FAKE say managing", cwd: folder(), manager: "you", permissions: "allow" });
     await ended(parent);
@@ -225,6 +263,35 @@ describe("a message from the agent that delegated the task", () => {
     approve(child);
     await ended(child);
     expect(child.permissions).toBe("allow");
+  });
+});
+
+describe("the Claude Code a worker runs", () => {
+  test("does not update itself while Switchyard keeps it current", async () => {
+    const claude = hub.create({ prompt: "FAKE env DISABLE_AUTOUPDATER", cwd: folder(), manager: "you", agent: "claude" });
+    const other = hub.create({ prompt: "FAKE env DISABLE_AUTOUPDATER", cwd: folder(), manager: "you", agent: "alpha" });
+    await ended(claude);
+    await ended(other);
+    expect(claude.output).toContain("DISABLE_AUTOUPDATER=1");
+    expect(other.output).not.toContain("DISABLE_AUTOUPDATER=1");
+  });
+});
+
+describe("task records read at a start (0.22 audit)", () => {
+  test("one whose isolated copy is not WORKTREE_DIR\\<its id> is not taken", () => {
+    const base = { title: "x", prompt: "x", agent: "alpha", manager: "you", cwd: folder(), status: "done", log: [], changes: [], filesChanged: [], toolCalls: 0, turns: 1 };
+    const good = { ...base, id: "t0audit1", worktree: { repo: folder(), path: join(WORKTREE_DIR, "t0audit1"), branch: "switchyard/t0audit1", base: "abc", state: "discarded" } };
+    const bad = { ...base, id: "t0audit2", worktree: { repo: folder(), path: folder(), branch: "switchyard/t0audit2", base: "abc", state: "active" } };
+    const other = { ...base, id: "t0audit3", worktree: { repo: folder(), path: join(WORKTREE_DIR, "t0audit1"), branch: "switchyard/t0audit3", base: "abc", state: "active" } };
+    for (const task of [good, bad, other]) writeFileSync(join(TASK_DIR, `${task.id}.json`), JSON.stringify(task));
+    const fresh = new Hub(config, { command: "bun", args: [] });
+    try {
+      expect(fresh.get("t0audit1")?.id).toBe("t0audit1");
+      expect(fresh.get("t0audit2")).toBeUndefined();
+      expect(fresh.get("t0audit3")).toBeUndefined();
+    } finally {
+      fresh.shutdown();
+    }
   });
 });
 

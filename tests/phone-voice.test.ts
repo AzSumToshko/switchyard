@@ -96,6 +96,37 @@ describe("the assistant from a phone", () => {
     expect(JSON.stringify(phone.view("phone-a"))).not.toContain("phone-a");
   });
 
+  test("a phone's question is not answered at the computer, by the button or by voice (0.22 audit)", async () => {
+    const { phone, jarvis, calls } = setup({ brain: () => ({ say: "Stop the export?", action: "stop_task", task_id: "t1" }) });
+    await phone.command("stop the export", undefined, "phone-a").settled;
+    expect(jarvis.pending?.origin).toBe("phone:phone-a");
+    // The computer's window is not offered its yes.
+    expect(phone.forDesktop(jarvis.status()).pending).toBeNull();
+    await expect(jarvis.confirm(true)).rejects.toThrow(/asked on a phone/);
+    await phone.confirm(true, undefined, "phone-a");
+    expect(calls).toEqual(["/tasks/t1/cancel"]);
+    // Said at the computer, a yes is no answer to it: it is a command of the computer's own, and
+    // nothing the phone asked for is carried out (here the made-up brain asks a question of its own).
+    await phone.command("stop the export", undefined, "phone-a").settled;
+    await jarvis.command("yes", "en", true);
+    expect(calls).toEqual(["/tasks/t1/cancel"]);
+    expect(jarvis.pending?.origin).toBe("computer");
+    expect(phone.view("phone-a").pending).toBeNull();
+  });
+
+  test("a yes on the phone is checked against the phone's folders again when it is carried out (0.22 audit)", async () => {
+    let allowed = true;
+    const { phone, calls } = setup({ brain: () => ({ say: "Start it?", action: "delegate", project: "Shop", prompt: "Fix it" }) });
+    (phone as any).deps.mayWorkIn = (cwd: string) => allowed && cwd === KNOWN;
+    await phone.command("fix the thing", undefined, "phone-a").settled;
+    expect(phone.view("phone-a").pending).not.toBeNull();
+    // The phone lost the folder between the question and its yes.
+    allowed = false;
+    await phone.confirm(true, undefined, "phone-a");
+    expect(calls).toEqual([]);
+    expect(phone.view("phone-a").exchanges.at(-1)!.reply).toContain("only in the projects the phone may use");
+  });
+
   test("work starts only where a phone may start it, whatever the brain chose", async () => {
     let project = "Private";
     const { tell, calls } = setup({ voice: { confirm_tasks: false }, brain: () => ({ say: "On it.", action: "delegate", project, prompt: "Fix it" }) });

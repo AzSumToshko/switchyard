@@ -371,6 +371,16 @@ function readUpdates(raw: any): UpdatesConfig {
   return { auto: raw?.auto !== false, check_hours: Number.isFinite(hours) && hours >= 1 ? Math.round(hours) : 6, tools };
 }
 
+/**
+ * Whether Switchyard keeps Claude Code up to date itself (automatic updates on, Claude Code not left
+ * out of them). Then the Claude Code it starts is told not to update itself: its own updater takes
+ * the newest release at once, past the wait Switchyard's updates keep (src/toolchain.ts).
+ */
+export function managesClaudeUpdates(updates: UpdatesConfig | undefined): boolean {
+  const value = readUpdates(updates);
+  return value.auto && value.tools["claude-code"] !== false;
+}
+
 function writeUpdates(updates: UpdatesConfig | undefined): string {
   const value = readUpdates(updates);
   const ids = Object.keys(value.tools).filter((id) => /^[a-z0-9_-]+$/.test(id));

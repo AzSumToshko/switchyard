@@ -287,6 +287,45 @@ describe("settings and keys", () => {
     expect(listed[0]!.base_url).toBe(shown);
   });
 
+  test("the stored key goes only to the stored server, and a password with an @ is masked whole (0.22 audit)", async () => {
+    await setKey("homelab", KEY);
+    const stored = model({ base_url: "http://home:11434/v1" });
+    expect(formEndpoint({ base_url: "http://home:11434/v1" }, stored, "homelab").key).toBe(KEY);
+    // An address typed in its place is not sent the stored key; one typed with it is.
+    expect(formEndpoint({ base_url: "http://attacker.example:80/v1" }, stored, "homelab").key).toBeUndefined();
+    expect(formEndpoint({ base_url: "http://other:1/v1", apiKey: "sk-typed" }, stored, "homelab").key).toBe("sk-typed");
+    // A password that holds an "@": nothing of it shows.
+    expect(maskUrl("https://me:p@ss-w0rd-tail@models.example.com/v1")).toBe("https://me:[redacted]@models.example.com/v1");
+    expect(maskUrl("https://tok@en-tail-1234@models.example.com/v1")).toBe("https://[redacted]@models.example.com/v1");
+  });
+
+  test("a masked address that is edited keeps the stored password on the same server, and never saves \"[redacted]\" (0.22 audit)", () => {
+    const stored = model({ base_url: "https://me:p@ss-9@models.example.com/v1?api_key=abcdef123456&x=1" });
+    const shown = maskUrl(stored.base_url);
+    // A new path on the same server: the stored password and key are put back.
+    const edited = shown.replace("/v1?", "/v2?");
+    expect(readForm({ label: "Box", api: "openai", base_url: edited, model: "m" }, stored).base_url).toBe("https://me:p@ss-9@models.example.com/v2?api_key=abcdef123456&x=1");
+    // Another server: they are not carried over, and nothing hidden is saved.
+    expect(() => readForm({ label: "Box", api: "openai", base_url: shown.replace("models.example.com", "evil.example"), model: "m" }, stored)).toThrow(/address changed/);
+    expect(() => formEndpoint({ base_url: shown.replace("models.example.com", "evil.example") }, stored, "box")).toThrow(/address changed/);
+    // A query value it never had, or no stored address at all: typed again.
+    expect(() => readForm({ label: "Box", api: "openai", base_url: `${shown}&new=[redacted]`, model: "m" }, stored)).toThrow(/Type the whole address again/);
+    expect(() => readForm({ label: "Box", api: "openai", base_url: "https://me:[redacted]@h.example/v1", model: "m" })).toThrow(/Type the whole address again/);
+  });
+
+  test("a key that is stored but not opened yet is not replaced by none when a task starts (0.22 audit)", async () => {
+    await setKey("homelab", KEY);
+    const cfg: Config = { ...config.loadConfig(), agents: { claude: { enabled: true, label: "Claude", description: "", kinds: [], never: [], options: {}, permissions: "ask", command: FAKE } }, custom_models: { homelab: model({ api: "anthropic", base_url: "http://home:11434" }) } };
+    expect(customLaunch(cfg, "homelab")).toMatchObject({ env: { ANTHROPIC_AUTH_TOKEN: KEY } });
+    // The keys file changed and is opened again: meanwhile the launch never goes with the stand-in instead of the key.
+    const file = readFileSync(KEYS_PATH(), "utf8");
+    writeFileSync(KEYS_PATH(), `${file}\n`);
+    const early = customLaunch(cfg, "homelab");
+    expect("error" in early ? early.error : (early.env!.ANTHROPIC_AUTH_TOKEN)).not.toBe("switchyard-local");
+    await keysReady();
+    expect(customLaunch(cfg, "homelab")).toMatchObject({ env: { ANTHROPIC_AUTH_TOKEN: KEY } });
+  });
+
   test("routing rules edited on the custom model's roster entry are kept with the custom model", () => {
     const loaded = config.loadConfig();
     loaded.agents.homelab!.kinds = ["docs", "tests"];

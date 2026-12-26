@@ -4,8 +4,8 @@ import { tmpdir } from "node:os";
 import { extname, isAbsolute, join, relative } from "node:path";
 import type * as acp from "@agentclientprotocol/sdk";
 import { runCheck } from "./checks";
-import { TASK_DIR, harnessOf, withCustomModels, type Config } from "./config";
-import { agentLaunch, maskUrl, unavailableReason as customUnavailable, type Health } from "./custom";
+import { TASK_DIR, harnessOf, managesClaudeUpdates, withCustomModels, type Config } from "./config";
+import { agentLaunch, keysReady, maskUrl, unavailableReason as customUnavailable, type Health } from "./custom";
 import { narrowOptions } from "./freedom";
 import { GitError, branchName, commit, diffOf, inspect, type CommitRequest, type RepoInfo } from "./gitops";
 import { catalog } from "./models";
@@ -20,7 +20,7 @@ import type { UsageSnapshot } from "./usage";
 import { StartAborted, Worker } from "./worker";
 import { commandOf } from "./waits";
 import { stepFacts } from "./toolstep";
-import { WorktreeError, applyWorktree, discardWorktree, materializeWorktree, prepareWorktree, removeWorktree, sealWorktree, sealWorktreeSync, worktreeDiff } from "./worktree";
+import { WorktreeError, applyWorktree, discardWorktree, materializeWorktree, ownTaskCopy, prepareWorktree, removeWorktree, sealWorktree, sealWorktreeSync, worktreeDiff } from "./worktree";
 
 const MAX_LOG_ENTRIES = 500;
 const MAX_ENTRY_CHARS = 20_000;
@@ -596,12 +596,19 @@ export class Hub {
    */
   restrain(task: Task, from: LogEntry["from"] = "program", by?: string): void {
     const { dropped } = narrowOptions(task.options);
-    const wide = task.permissions === "allow";
-    if (!wide && !dropped.length) return;
+    // What it would approve by itself: its own setting, or else the agent's that it falls back to.
+    const wide = (task.permissions ?? this.config.agents[task.agent]?.permissions) === "allow";
+    // The turn is marked as one from outside the app even when the task has nothing of its own to
+    // take back: the permission path never approves such a turn by itself (allowsUnasked), whatever
+    // the task or the agent says, and what its agent passes on to a task it delegated is marked too.
     task.restrainNext = true;
     // A turn that is being interrupted for it asks from now on, too.
     const rt = this.runtime.get(task.id);
-    if (rt && wide) rt.narrow = true;
+    if (rt) rt.narrow = true;
+    if (!wide && !dropped.length) {
+      this.persist(task);
+      return;
+    }
     const taken = [wide ? "asks before it acts" : "", dropped.length ? `goes without its ${dropped.join(", ")} setting` : ""].filter(Boolean).join(" and ");
     this.log(task, { type: "info", text: `Continued ${this.sentBy(from, by)}, not from the app: that turn ${taken}. A message from the app gives it back.` });
     this.persist(task);
@@ -1169,6 +1176,7 @@ export class Hub {
   async oneShot(agentId: string, cwd: string, question: string, options: { timeoutMs?: number; thorough?: boolean; signal?: AbortSignal } = {}): Promise<string> {
     const agent = this.config.agents[agentId];
     if (!agent) throw new RoutingError(`Unknown agent "${agentId}".`);
+    if (agent.custom) await keysReady().catch(() => {});
     const launch = agentLaunch(this.config, agentId, agent);
     if ("error" in launch) throw new RoutingError(launch.error);
     let text = "";
@@ -1627,9 +1635,14 @@ export class Hub {
       const health = await this.freshHealth(agent.custom);
       if (health.state === "down") throw new Error(`${agent.label}'s server does not answer, so the task was not started: ${health.error ?? "no answer"}`);
     }
+    // Its key is opened before it is read (customLaunch looks it up without waiting).
+    if (agent.custom) await keysReady().catch(() => {});
     let launch = agentLaunch(this.config, task.agent, agent, customModel);
     // ---- end custom models ----
     if ("error" in launch) throw new Error(launch.error);
+    // Where Switchyard keeps Claude Code current, the Claude Code a worker runs does not update
+    // itself: its updater would install a release out for an hour, past the wait (src/toolchain.ts).
+    if (!agent.custom && task.agent === "claude" && managesClaudeUpdates(this.config.updates)) launch = { ...launch, env: { ...launch.env, DISABLE_AUTOUPDATER: "1" } };
     if (!existsSync(task.cwd)) throw new Error(`The working directory no longer exists: ${task.cwd}`);
 
     // Every worker gets Switchyard's tools: to attach pictures of its work, and to delegate further
@@ -1876,7 +1889,8 @@ export class Hub {
 
   /**
    * Whether the task's requests are approved without asking now. Only the word "allow" does that;
-   * anything else asks, and so does a turn that something other than the app asked for (restrain).
+   * anything else asks, and so does a turn that something other than the app asked for (restrain),
+   * whether the "allow" is the task's own or the agent's that it falls back to.
    */
   allowsUnasked(task: Task): boolean {
     if (this.runtime.get(task.id)?.narrow) return false;
@@ -2086,6 +2100,13 @@ export class Hub {
         }
         const task = JSON.parse(readFileSync(join(TASK_DIR, file), "utf8")) as Task;
         if (typeof task?.id !== "string" || !Array.isArray(task.log)) continue;
+        // A record on disk can be written by any program. A task's copy is always WORKTREE_DIR\<its id>
+        // on the branch switchyard/<its id>; a record that names another folder or branch is not
+        // taken, so Apply, Discard and the removal of the copy never act on a folder it chose.
+        if (task.worktree && !ownTaskCopy(task.id, task.worktree)) {
+          console.error(`[${new Date().toISOString()}] task record ${file} was not loaded: its isolated copy is not where Switchyard puts that task's copy`);
+          continue;
+        }
         if (!FINISHED.has(task.status) && task.worktree?.pending) task.worktree.state = "discarded"; // cut off before its copy existed
         // A task that was waiting for its start time is still waiting; anything else that was in flight was cut off.
         const waiting = task.status === "scheduled" && typeof task.runAt === "number";

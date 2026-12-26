@@ -109,7 +109,7 @@ function Reader({ note }: { note: MemoryNote }) {
           {task ? tasks.some((one) => one.id === task) ? <button className="mem-link" onClick={() => navigate(`task:${task}`)}>Open the task it came from</button> : <span>From an earlier task</span> : null}
         </p>
         {note.outdated ? <div className="stale-note"><Icon name="alert" size={14} /><span className="grow">Outdated: agents are not given it any more, but can still find it.</span></div> : null}
-        {!note.signed ? <div className="stale-note"><Icon name="alert" size={14} /><span className="grow">{`Changed outside Switchyard, so it is not known who wrote it. Agents read it as data${note.pinned ? ", and not as pinned by you" : ""}. Save it here to make it yours.`}</span></div> : null}
+        {!note.signed ? <div className="stale-note"><Icon name="alert" size={14} /><span className="grow">{`Changed outside Switchyard, so it is not known who wrote it. Agents read it as data${note.pinned ? ", and not as pinned by you" : ""}. Save it here to vouch for it as it is; it keeps the writer it names.`}</span></div> : null}
         {ownSummary(note) ? <p className="mem-summary selectable">{note.summary}</p> : null}
         <NoteText body={note.body} project={note.project} />
         {note.tags.length ? <div className="mem-tags">{note.tags.map((tag) => <button key={tag} className="small" title={`Show the notes tagged ${tag}`} onClick={() => memory.set({ tag, focus: null })}>{`#${tag}`}</button>)}</div> : null}

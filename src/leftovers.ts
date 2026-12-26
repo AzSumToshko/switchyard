@@ -1,10 +1,10 @@
 // What agents leave behind in the user's projects: working copies and branches nobody uses
 // any more, and servers that are still running. Finding them is read-only; removing one is
 // done only for an item this module itself has just listed, never for a path a caller names.
-import { existsSync, lstatSync } from "node:fs";
-import { stat } from "node:fs/promises";
-import { basename, dirname, join, sep } from "node:path";
-import { WORKTREE_DIR, deleteCopy, fullPath } from "./worktree";
+import { existsSync, lstatSync, readFileSync } from "node:fs";
+import { readdir, stat } from "node:fs/promises";
+import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
+import { WORKTREE_DIR, deleteCopy, fullPath, noHooks } from "./worktree";
 
 export interface LeftoverCopy {
   /** Repository it belongs to. */
@@ -24,6 +24,11 @@ export interface LeftoverCopy {
    */
   keepsBranch?: boolean;
   lastChange?: number;
+  /**
+   * A folder of Switchyard's own copies that git no longer knows: its removal was cut short (a
+   * program held a file) after git had already let go of it. `repo` is then WORKTREE_DIR.
+   */
+  stray?: boolean;
 }
 
 export interface LeftoverServer {
@@ -78,6 +83,8 @@ const RUN_ENV = { ...process.env, GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "ne
 
 async function run(argv: string[], cwd?: string): Promise<{ ok: boolean; out: string }> {
   let timer: ReturnType<typeof setTimeout> | undefined;
+  // A repository's own hooks (reference-transaction runs on a branch's deletion) never run here (worktree.ts noHooks).
+  if (argv[0] === "git") argv = ["git", ...noHooks(), ...argv.slice(1)];
   try {
     const child = Bun.spawn(argv, { cwd, env: RUN_ENV, stdout: "pipe", stderr: "ignore", stdin: "ignore", windowsHide: true, timeout: RUN_TIMEOUT_MS });
     // A program it started may hold the output open after it was stopped; the answer is not waited for then.
@@ -168,6 +175,41 @@ export async function copiesIn(repo: string, inUse: Set<string>, ownedBySwitchya
   return out;
 }
 
+/**
+ * Whether a folder is still a working copy git knows: its ".git" file names a folder that is there.
+ * A folder whose ".git" is gone, or names nothing, was let go of by git (pruned) and is no copy now.
+ * A ".git" folder (a whole repository), or one that cannot be read, is taken as alive: not ours to judge.
+ */
+function liveCopy(folder: string): boolean {
+  const marker = join(folder, ".git");
+  try {
+    const entry = lstatSync(marker);
+    if (!entry.isFile()) return true;
+    const named = readFileSync(marker, "utf8").match(/^gitdir:\s*(.+?)\s*$/m)?.[1];
+    if (!named) return false;
+    return existsSync(isAbsolute(named) ? named : resolve(folder, named));
+  } catch (err) {
+    return (err as NodeJS.ErrnoException)?.code !== "ENOENT";
+  }
+}
+
+/**
+ * Folders in WORKTREE_DIR that git no longer knows as a copy and no task or agent uses: what is
+ * left when a copy's removal was cut short (EBUSY) after its ".git" file had gone, so git pruned
+ * it and no repository lists it any more. Links are not followed, and files are not folders.
+ */
+export async function strayCopies(inUse: Set<string>, owned: Set<string>, root = WORKTREE_DIR): Promise<LeftoverCopy[]> {
+  const entries = await readdir(root, { withFileTypes: true }).catch(() => []);
+  const out: LeftoverCopy[] = [];
+  for (const entry of entries) {
+    if (!entry.isDirectory() || entry.isSymbolicLink()) continue;
+    const path = join(root, entry.name);
+    if (inUse.has(key(path)) || owned.has(key(path)) || dirname(fullPath(path)) !== fullPath(root) || liveCopy(path)) continue;
+    out.push({ repo: root, path, branch: "", origin: "switchyard", uncommitted: 0, unmerged: 0, stray: true, lastChange: (await stat(path).catch(() => undefined))?.mtimeMs });
+  }
+  return out;
+}
+
 /** Programs that are not something an agent left running, whatever folder they mention. */
 const NOT_SERVERS = /^(zed|code|cursor|switchyard|switchyardd|claude|codex|chrome|msedge|msedgewebview2|firefox|explorer|chatgpt|devenv|idea64|rider64|webstorm64)(\.exe)?$/i;
 
@@ -250,10 +292,14 @@ export class LeftoverService {
     for (const repo of await Promise.all(folders.map(repoOf))) if (repo) repos.set(key(repo), repo);
     const inUse = new Set(this.inUse().map(key));
     const owned = new Set(this.owned().map(key));
-    const [copies, servers] = await Promise.all([
+    const [copies, servers, strays] = await Promise.all([
       Promise.all([...repos.values()].map((repo) => copiesIn(repo, inUse, owned))).then((lists) => lists.flat()),
       serversIn([...repos.values()]),
+      strayCopies(inUse, owned),
     ]);
+    // A folder a repository still lists is shown with that repository, not again on its own.
+    const listed = new Set(copies.map((copy) => key(copy.path)).filter(Boolean));
+    copies.push(...strays.filter((copy) => !listed.has(key(copy.path))));
     this.last = { copies, servers, scannedAt: Date.now() };
     return this.last;
   }
@@ -266,6 +312,15 @@ export class LeftoverService {
     const same = (copy: LeftoverCopy) => key(copy.repo) === key(repo) && key(copy.path) === key(path) && copy.branch === branch;
     const known = this.last.copies.find(same);
     if (!known) throw new LeftoverError("That copy is not on the list. Look again first.");
+    if (known.stray) {
+      // Judged again right now: still a folder of Switchyard's copies that git and every task have let go of.
+      const still = (await strayCopies(new Set(this.inUse().map(key)), new Set(this.owned().map(key)))).find(same);
+      if (!still) throw new LeftoverError("That folder is in use again, or already removed.");
+      await deleteCopy(still.path).catch(() => {});
+      if (existsSync(still.path)) throw new LeftoverError(`The folder could not be removed; a program still has it open: ${still.path}`);
+      this.last = { ...this.last, copies: this.last.copies.filter((copy) => !same(copy)) };
+      return;
+    }
     // Checked again right now, for this repository only: an agent may have started using it since the list was made.
     const listed = (await copiesIn(known.repo, new Set(this.inUse().map(key)), new Set(this.owned().map(key)))).find(same);
     if (!listed) throw new LeftoverError("That copy is in use again, or already removed.");

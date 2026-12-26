@@ -45,9 +45,13 @@ test("the daemon's log lines have their secrets taken out, whatever module write
   sink.error("could not push to https://me:hunter2secret@github.com/me/app.git");
   sink.log("ran", { command: "curl -H 'Authorization: Bearer abcdefghijklmnop1234' x" });
   sink.warn(new Error("API_TOKEN=s3cr3t-value-123 refused"));
+  // A name in one argument and its value in the next are read together (0.22 audit).
+  sink.log("--token", "flagvalue-1234567");
+  sink.log("password:", "Hunter2spread");
+  sink.log("Authorization: Bearer", "abcdefghijklmnopqrstu9");
   sink.info(42, null);
   const text = JSON.stringify(written);
-  for (const secret of ["hunter2secret", "abcdefghijklmnop1234", "s3cr3t-value-123"]) expect(text).not.toContain(secret);
+  for (const secret of ["hunter2secret", "abcdefghijklmnop1234", "s3cr3t-value-123", "flagvalue-1234567", "Hunter2spread", "abcdefghijklmnopqrstu9"]) expect(text).not.toContain(secret);
   expect(written.at(-1)).toEqual([42, null]);
-  expect(written).toHaveLength(4);
+  expect(written).toHaveLength(7);
 });

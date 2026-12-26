@@ -111,6 +111,27 @@ describe("a kept brain per place", () => {
   });
 });
 
+describe("a phone's brain (0.22 audit)", () => {
+  test("ends after a while without a command and is not started again until that phone speaks", async () => {
+    const claude = fakeClaude(() => ({ say: "ok", action: "none" }));
+    const brains = new KeptBrains(claude.start, { conversationMs: 40 }, 3, { idleMs: 120, rewarm: false });
+    await brains.ask("computer", "here", "haiku");
+    await brains.ask("phone:a", "away", "haiku");
+    expect(brains.places).toEqual(["computer", "phone:a"]);
+    // Its conversation is over: the phone's is ended, not replaced; the computer's is ready again.
+    await until(() => claude.processes.length === 3);
+    await Bun.sleep(60);
+    expect(claude.processes.map((p) => p.killed)).toEqual([true, true, false]);
+    // And after the idle time the phone's place is gone altogether.
+    await until(() => !brains.places.includes("phone:a"));
+    expect(brains.places).toEqual(["computer"]);
+    expect(claude.processes.length).toBe(3);
+    await brains.ask("phone:a", "back", "haiku");
+    expect(claude.processes.length).toBe(4);
+    brains.close();
+  });
+});
+
 describe("Jarvis with a kept brain", () => {
   function harness(claude: ReturnType<typeof fakeClaude>, slow: () => { say: string; action: "none" }, origin: () => string = () => "computer") {
     const said: string[] = [];
@@ -148,6 +169,23 @@ describe("Jarvis with a kept brain", () => {
     expect(claude.processes.length).toBe(2);
     await h.jarvis.stop();
     expect(claude.processes[1]!.killed).toBe(true);
+  });
+
+  test("unmuting after a phone spoke readies the computer's brain, not the phone's", async () => {
+    const claude = fakeClaude(() => ({ say: "ok", action: "none" }));
+    let place = "computer";
+    const h = harness(claude, () => ({ say: "slow", action: "none" }), () => place);
+    await h.jarvis.apply();
+    await until(() => claude.processes.length === 1);
+    place = "phone:p1";
+    await h.jarvis.command("hello", "en", true);
+    expect(claude.processes.length).toBe(2);
+    h.jarvis.setMuted(true);
+    expect(claude.processes.every((p) => p.killed)).toBe(true);
+    h.jarvis.setMuted(false);
+    expect(claude.processes.length).toBe(3);
+    expect((h.jarvis as any).brain.places).toEqual(["computer"]);
+    await h.jarvis.stop();
   });
 
   test("a phone's command goes to a process of its own, which never saw what was said at the computer", async () => {

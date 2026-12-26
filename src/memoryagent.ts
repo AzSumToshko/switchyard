@@ -408,6 +408,8 @@ export class MemoryAgent {
     if (pinnedByUser(note)) throw new MemoryError(`The user pinned "${note.title}", so only they change it. ${instead}`);
     if (byUser(note)) throw new MemoryError(`The user wrote "${note.title}", so only they change it. ${instead}`);
     if (markedByUser(note)) throw new MemoryError(`The user marked "${note.title}" as ${note.outdated ? "outdated" : "true"}, so only they change it. ${instead}`);
+    // Its signature was lost, but it was the user's: it stays theirs until they trust it again.
+    if (this.store.usersBefore(note.id)) throw new MemoryError(`"${note.title}" was the user's, and the memory can no longer vouch for it, so only they change it. ${instead}`);
     return note;
   }
 
