@@ -168,7 +168,7 @@ export interface ProcessView {
   cwd: typeof processCwd;
 }
 
-const thisComputer: ProcessView = { list: listProcesses, commandLines, startTime: processStartTime, cwd: processCwd };
+export const thisComputer: ProcessView = { list: listProcesses, commandLines, startTime: processStartTime, cwd: processCwd };
 
 /**
  * Programs through which a git this side cannot see may work in the repository: WSL (a git inside
@@ -176,7 +176,7 @@ const thisComputer: ProcessView = { list: listProcesses, commandLines, startTime
  * the folder is mounted in). Their gits are not Windows processes, so while one of these runs, any
  * git may be at work.
  */
-const HIDDEN_GITS = /^(wsl|wslhost|vmmem|vmmemwsl|com\.docker\.backend)(\.exe)?$/i;
+export const HIDDEN_GITS = /^(wsl|wslhost|vmmem|vmmemwsl|com\.docker\.backend)(\.exe)?$/i;
 
 /**
  * Whether a git program other than the ones in `exclude` is running in the repository whose git

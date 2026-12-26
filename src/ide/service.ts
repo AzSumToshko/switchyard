@@ -74,11 +74,12 @@ export class IdeService {
    * trusted (src/ide/trust.ts). `ask` writes commit messages; without it that is refused.
    * `recycle` takes deleted files; without it they go to Windows' Recycle Bin (tests give their own).
    */
-  constructor(private readonly projects: () => { path: string; name: string }[] = () => [], options: { statePath?: string; extensionsDir?: string; ripgrep?: boolean; ask?: AskAgent; userFilesDir?: string; unsavedDir?: string; gitNetworkTimeoutMs?: number; gitTimeouts?: Partial<GitTimeouts>; recycle?: Recycle } = {}) {
+  constructor(private readonly projects: () => { path: string; name: string }[] = () => [], options: { statePath?: string; extensionsDir?: string; ripgrep?: boolean; ask?: AskAgent; userFilesDir?: string; unsavedDir?: string; gitNetworkTimeoutMs?: number; gitTimeouts?: Partial<GitTimeouts>; recycle?: Recycle; otherGit?: ConstructorParameters<typeof GitRunner>[2] } = {}) {
     this.ask = options.ask;
     this.workspace = new Workspace(options.statePath);
     this.trust = new Trust(this.workspace, projects);
-    this.gitRunner = new GitRunner(this.workspace, this.trust);
+    // `otherGit`: whether another git is at work in a repository (otherGitRunning); the tests give their own.
+    this.gitRunner = new GitRunner(this.workspace, this.trust, options.otherGit);
     let recycle = options.recycle;
     if (!recycle) {
       const bin = windowsRecycleBin();

@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { writeWhole } from "../src/ide/files";
 import { matchPaths } from "../src/ide/fuzzy";
-import { freeStaleLocks, gitDirOf, gitPlace, locksIn, locksTaken, otherGitRunning, type ProcessView } from "../src/ide/gitrun";
+import { freeStaleLocks, gitDirOf, gitPlace, HIDDEN_GITS, locksIn, locksTaken, otherGitRunning, thisComputer, type ProcessView } from "../src/ide/gitrun";
 import { binOutcome } from "../src/ide/recycle";
 import { sizeOf } from "../src/toolbox/system/trash";
 import { descendants, killTree } from "../src/procs";
@@ -52,11 +52,18 @@ function fakeBin(): { recycle: Recycle; folder: string; taken: string[]; refuse?
   return bin;
 }
 
+/**
+ * The processes of this computer, less WSL's and Docker's: whether the machine running the tests
+ * has those running must not decide whether a stopped git's locks are cleared (that rule has its
+ * own test, with made-up processes). Real git programs are still seen.
+ */
+const withoutHiddenGits: ProcessView = { ...thisComputer, list: () => thisComputer.list()?.filter((entry) => !HIDDEN_GITS.test(entry.name)) };
+
 function serviceWith(options: { gitNetworkTimeoutMs?: number; gitTimeouts?: { hooks?: number; local?: number }; bin?: ReturnType<typeof fakeBin> }, ...roots: string[]): { ide: IdeService; home: string; get: (path: string, query?: Record<string, string | number>) => Promise<any>; post: (path: string, body?: unknown) => Promise<any> } {
   const state = join(mkdtempSync(join(tmpdir(), "switchyard-ide-state-")), "ide.json");
   const { bin = fakeBin(), ...rest } = options;
   // The built-in search is used: these tests are to pass on a machine without ripgrep too.
-  const ide = new IdeService(() => [], { statePath: state, extensionsDir: join(state, "..", "none"), ripgrep: false, userFilesDir: join(state, "..", "editor"), unsavedDir: join(state, "..", "unsaved"), recycle: bin.recycle, ...rest });
+  const ide = new IdeService(() => [], { statePath: state, extensionsDir: join(state, "..", "none"), ripgrep: false, userFilesDir: join(state, "..", "editor"), unsavedDir: join(state, "..", "unsaved"), recycle: bin.recycle, otherGit: (gitDir, exclude) => otherGitRunning(gitDir, exclude, withoutHiddenGits), ...rest });
   services.push(ide);
   const call = (method: "GET" | "POST") => (path: string, extra?: unknown) =>
     ide.handle({ method, path, query: new URLSearchParams(method === "GET" ? Object.entries((extra as Record<string, string | number>) ?? {}).map(([key, value]): [string, string] => [key, String(value)]) : []), body: method === "POST" ? (extra ?? {}) : undefined });
