@@ -15,9 +15,9 @@ Codex) that is better at it. You can also start, review, compare and schedule ta
 from a small app in the tray, and follow all of it from your phone.
 
 It runs on your computer. Agents use the sign-ins you already have, and Switchyard stores
-none of its own. It sends nothing anywhere unless you turn it on: push notifications to the
-address you set, and, if you allow it, a request to each provider for your usage limits. There
-is no telemetry. The details are in [PRIVACY.md](PRIVACY.md).
+none of its own. Apart from looking for its own updates here on GitHub, it sends nothing anywhere
+unless you turn it on: push notifications to the address you set, and, if you allow it, a request
+to each provider for your usage limits. There is no telemetry. The details are in [PRIVACY.md](PRIVACY.md).
 
 ## What you get
 
@@ -79,8 +79,9 @@ What it needs on the computer:
 - **Git**, for isolated copies, plans, commits and pull requests.
 - **Zed** is optional: the app and the command line work without it.
 
-The installer is signed with the project's own certificate, which Windows does not know, so
-SmartScreen asks for confirmation the first time.
+The installer is signed with the project's own certificate, which Windows does not know yet, so
+SmartScreen asks for confirmation the first time. Signing through SignPath Foundation is being
+set up ([CODE_SIGNING.md](CODE_SIGNING.md)).
 
 ### On your phone
 
@@ -101,9 +102,9 @@ on your tailnet.
 
 ## Updates
 
-- **Desktop**: Switchyard looks for a newer release when it starts and every few hours, and
-  installs it by itself when no task is running and its window is closed. Each update is
-  verified against the project's key first. Settings has a switch to be asked instead.
+- **Desktop**: Switchyard looks for a newer release when it starts and every few hours and asks
+  before installing it; it waits while tasks run or unsaved work is open. Each update is verified
+  against the project's key first. Settings, Updates can install them without asking.
 - **Phone**: nothing to do. What the app shows is served by your computer, so it is current
   the moment the computer is. The app itself is only a thin shell and rarely changes; when
   it does, it shows a card with one button, and your browser downloads the new one.
@@ -172,8 +173,10 @@ daemon running, 124 a wait ran out of time.
 
 Switchyard is free software under the [GNU General Public License](LICENSE), version 3 or
 later, and comes with no warranty. Its editor reuses parts of Zed, which are under the same
-licence ([ui/zed/NOTICE.md](ui/zed/NOTICE.md)). Whoever has a copy may have the source of that
-version: [SOURCE.md](SOURCE.md) says how to ask. Versions up to 0.16.0 were released under the
-MIT licence.
+licence ([ui/zed/NOTICE.md](ui/zed/NOTICE.md)). This repository is the source of every release,
+at its tag ([SOURCE.md](SOURCE.md)). Versions up to 0.16.0 were released under the MIT licence.
+
+Security problems are reported privately ([SECURITY.md](SECURITY.md)); how releases are signed is
+in [CODE_SIGNING.md](CODE_SIGNING.md).
 
 The agent marks shown in the interface belong to their owners; see [ui/NOTICE.md](ui/NOTICE.md).
