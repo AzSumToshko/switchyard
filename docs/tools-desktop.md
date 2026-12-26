@@ -64,8 +64,9 @@ Every action answers with what changed in the window (`~ d7 textbox "Name" "Ann"
   there. Each caller has its own refs, cursor and colour; the cursor hides after 20 s idle and goes
   when the task ends, with the caller's refs.
 - **Never.** Switchyard's own windows (where the user sets what agents may do) can be looked at,
-  not worked. Programs running as administrator cannot be driven and say so. `win+l`,
-  `ctrl+alt+del` and the stop hotkey are refused as keys.
+  not worked. Programs running as administrator cannot be driven and say so. Shortcuts with the
+  Windows key, `ctrl+alt+del` and the stop hotkey are refused as keys, and no key may follow one that
+  moves the keyboard to another window (`alt+tab`, `alt+esc`, `ctrl+esc`, `alt+f4`) in the same call.
 
 ## Stopping
 
