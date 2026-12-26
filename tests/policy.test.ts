@@ -14,6 +14,7 @@ import type { Caller } from "../src/toolbox/outputs";
 import { SecretsBroker } from "../src/toolbox/secrets/broker";
 import { fallbackVerdict, readSnapshot } from "../src/hookpolicy";
 import { Toolbox } from "../src/toolbox/service";
+import { Scripts } from "../src/toolbox/browser-scripts";
 import { desktopService } from "../src/toolbox/desktop/index";
 import { allowedWhileFrozen } from "../src/toolbox/tooldef";
 import { TOOLS, toolByName } from "../src/toolbox/tools";
@@ -891,6 +892,40 @@ describe("answers bound to what the call acts on", () => {
     // Opening another site in a new tab is asked about by that site, not the one the tab shows.
     expect(await ask("browser_tabs", { action: "new", url: "https://bank.example.com/" })).toMatchObject({ allow: false });
     expect(lastAsk(toolbox).options).toContain("Allow on bank.example.com for this session");
+  });
+
+  test("a saved browser script's steps are each judged as their own tool's call", async () => {
+    const { policy, toolbox } = service();
+    const project = repo("flows");
+    const caller = toolbox.caller("full", { id: "flows", proof: "b".repeat(48), cwd: project, client: "claude-code" });
+    const done: string[] = [];
+    const page = async () => ({ text: "page" });
+    const browser = {
+      open: async (_c: Caller, args: any) => (done.push(`open ${args.url}`), page()), click: async (_c: Caller, args: any) => (done.push(`click ${args.target}`), page()),
+      evaluate: async (_c: Caller, args: any) => (done.push(`eval ${args.code}`), page()), snapshot: page,
+    };
+    const scripts = new Scripts(browser as any);
+    const path = (scripts as any).path(caller, "pay") as string;
+    mkdirSync(join(path, ".."), { recursive: true });
+    writeFileSync(path, JSON.stringify({ name: "pay", steps: [{ do: "open", url: "https://bank.example.com/" }, { do: "click", target: "Pay" }, { do: "eval", code: "document.cookie" }], params: {}, by: "x", at: 1 }));
+    const check = (tool: string, args: Record<string, unknown>) => toolbox.allows(tool, caller, args);
+    // Running code in the page is turned off: the step that does it is refused, and nothing after it runs.
+    await set(policy, "mcp:switchyard-tools:browser_eval", "off");
+    const stopped = await scripts.tool(caller, { action: "run", name: "pay" }, check);
+    expect(stopped.isError).toBe(true);
+    expect(stopped.text).toContain("stopped at step 3");
+    expect(stopped.text).toContain('"Run JavaScript in the page" off');
+    expect(done).toEqual(["open https://bank.example.com/", "click Pay"]);
+    // A click the user wants to be asked about is asked about, as a click of the agent's own would be.
+    await set(policy, "mcp:switchyard-tools:browser_click", "ask");
+    done.length = 0;
+    const asked = await scripts.tool(caller, { action: "run", name: "pay" }, (tool, args) => policy.gate(`mcp:switchyard-tools:${tool}`, caller, args, 10));
+    expect(asked.text).toContain("stopped at step 2");
+    expect(toolbox.asks.open().at(-1)!.question).toContain('use "Click"?');
+    expect(done).toEqual(["open https://bank.example.com/"]);
+    // Without a judge a script does not run at all.
+    await expect(scripts.tool(caller, { action: "run", name: "pay" })).rejects.toThrow("through its tool");
+    toolbox.shutdown();
   });
 
   test("the standing answers are listed and can be taken back, by the app alone", async () => {
