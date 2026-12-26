@@ -241,7 +241,7 @@ export async function gitShow(caller: Caller, args: { folder?: string; rev?: str
   if (!meta.ok) throw gitFailure(meta, `Git could not find ${rev}`);
   const [hash, author, date, committer, parents, refs, ...body] = meta.out.split("\n");
   const files = await git(repo.cwd, ["show", "--no-color", "--format=", "--name-status", "--find-renames", "--diff-merges=first-parent", "--end-of-options", rev], { reading: true, maxBytes: 2_000_000, signal: caller.signal });
-  const changed = files.ok ? files.out.split("\n").filter(Boolean).map((line) => { const [status, ...names] = line.split("\t"); return `  ${(KIND[status![0]!] ?? status).padEnd(9)} ${names.join(" -> ")}`; }) : [];
+  const changed = files.ok ? files.out.split("\n").filter(Boolean).map((line) => { const [status, ...names] = line.split("\t"); return `  ${(KIND[status?.[0] ?? ""] ?? status ?? "").padEnd(9)} ${names.join(" -> ")}`; }) : [];
   const parentList = (parents ?? "").split(" ").filter(Boolean);
   const lines = [
     `commit ${hash}${refs ? `  (${refs})` : ""}`,

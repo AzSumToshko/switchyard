@@ -134,7 +134,7 @@ export function pushLines(out: string): string[] {
     if (!match) continue;
     const [, flag, refs, summary] = match;
     const to = refs!.split(":")[1]?.replace(/^refs\/(?:heads|tags)\//, "") ?? refs;
-    said.push(flag === "=" ? `${to}: already up to date.` : flag === "*" ? `${to}: new on the remote.` : flag === "!" ? `${to}: refused (${summary}).` : `${to}: ${summary.replace(/\.\./, " to ")}.`);
+    said.push(flag === "=" ? `${to}: already up to date.` : flag === "*" ? `${to}: new on the remote.` : flag === "!" ? `${to}: refused (${summary}).` : `${to}: ${(summary ?? "").replace(/\.\./, " to ")}.`);
   }
   return said;
 }
