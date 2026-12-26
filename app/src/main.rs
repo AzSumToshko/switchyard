@@ -20,6 +20,7 @@ mod feeds;
 mod jarvis_window;
 mod leave;
 mod terminal;
+mod updating;
 
 /// The daemon's entry point, relative to this crate.
 const CLI_PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../src/cli.ts");
@@ -535,42 +536,61 @@ fn keep_updated(app: AppHandle) {
                     }
                 } else {
                     // Without an answer from the daemon it is not known whether agents are working, so nothing is installed.
-                    let busy = state.as_ref().and_then(|h| h.get("busy").and_then(|v| v.as_bool())).unwrap_or(true);
-                    // Restarting would also end whatever runs in the terminal window. Installing unasked
-                    // also waits for the main window to be closed; one the user asked for does not.
-                    let window_open = app.get_webview_window("main").and_then(|w| w.is_visible().ok()).unwrap_or(false);
-                    if busy || terminal::any_running(&app) || (agreed != update.version && window_open) {
-                        if agreed == update.version && told_waiting != update.version {
-                            told_waiting = update.version.clone();
-                            notify(&app, "Switchyard update waits", &format!("Version {} is installed once no task is running and nothing runs in a terminal.", update.version));
-                        }
-                        wait = Duration::from_secs(300);
-                    } else if held_by_page == update.version && *app.state::<AppState>().main_unsaved.lock().unwrap_or_else(PoisonError::into_inner) {
-                        // Asked once already: the update waits until the changes are saved or the window is closed.
-                        wait = Duration::from_secs(300);
-                    } else if !page_lets_go(&app, leave::How::Update, false).await {
-                        held_by_page = update.version.clone();
-                        wait = Duration::from_secs(300);
-                    } else if update_blocked(&app).await.is_some() {
-                        // Work started while the page was asked: the update waits for it.
-                        wait = Duration::from_secs(300);
-                    } else {
-                        if downloaded.as_ref().is_none_or(|(version, _)| *version != update.version) {
-                            downloaded = update.download(|_, _| {}, || {}).await.ok().map(|bytes| (update.version.clone(), bytes));
-                        }
-                        if downloaded.is_none() {
-                            wait = Duration::from_secs(3600);
-                        } else if update_blocked(&app).await.is_some() {
-                            // Work started during the download: it is not ended; the update waits for it.
-                            wait = Duration::from_secs(300);
-                        } else if let Some((_, bytes)) = downloaded.take() {
-                            notify(&app, "Updating Switchyard", &format!("Installing version {}. It is back in the tray in a moment.", update.version));
-                            if install(&app, &update, &bytes).is_ok() {
-                                app.restart();
+                    let unknown = state.as_ref().and_then(|h| h.get("busy").and_then(|v| v.as_bool())).unwrap_or(true);
+                    // Restarting would also end whatever runs in the terminal window.
+                    let mut busy = unknown || terminal::any_running(&app);
+                    // The page's answer about unsaved changes, asked only once the update is downloaded.
+                    let mut page: Option<bool> = None;
+                    // The order is decided in updating.rs; here each step is taken and the facts read again.
+                    wait = loop {
+                        let unsaved = app.get_webview_window("main").is_some() && *app.state::<AppState>().main_unsaved.lock().unwrap_or_else(PoisonError::into_inner);
+                        // Installing unasked also waits for the main window to be closed; one the user asked for does not.
+                        let window_open = app.get_webview_window("main").and_then(|w| w.is_visible().ok()).unwrap_or(false);
+                        let facts = updating::Facts {
+                            busy,
+                            waits_for_window: agreed != update.version && window_open,
+                            unsaved,
+                            held_by_page: held_by_page == update.version && unsaved,
+                            downloaded: downloaded.as_ref().is_some_and(|(version, _)| *version == update.version),
+                            page,
+                        };
+                        match updating::next(facts) {
+                            updating::Step::WaitForWork => {
+                                if agreed == update.version && told_waiting != update.version {
+                                    told_waiting = update.version.clone();
+                                    notify(&app, "Switchyard update waits", &format!("Version {} is installed once no task is running and nothing runs in a terminal.", update.version));
+                                }
+                                break Duration::from_secs(300);
                             }
-                            wait = Duration::from_secs(3600);
+                            // Asked once already, the update waits until the changes are saved or the window is closed.
+                            updating::Step::WaitForWindow | updating::Step::WaitForSave => break Duration::from_secs(300),
+                            updating::Step::Download => {
+                                downloaded = update.download(|_, _| {}, || {}).await.ok().map(|bytes| (update.version.clone(), bytes));
+                                if downloaded.is_none() {
+                                    break Duration::from_secs(3600);
+                                }
+                            }
+                            // After the download, which may have taken minutes: changes made meanwhile are asked about too.
+                            updating::Step::AskPage => {
+                                let yes = page_lets_go(&app, leave::How::Update, false).await;
+                                if !yes {
+                                    held_by_page = update.version.clone();
+                                }
+                                page = Some(yes);
+                            }
+                            updating::Step::Install => {
+                                if let Some((_, bytes)) = downloaded.take() {
+                                    notify(&app, "Updating Switchyard", &format!("Installing version {}. It is back in the tray in a moment.", update.version));
+                                    if install(&app, &update, &bytes).is_ok() {
+                                        app.restart();
+                                    }
+                                }
+                                break Duration::from_secs(3600);
+                            }
                         }
-                    }
+                        // Work may have started during the download or while the page was asked; it is not ended, the update waits for it.
+                        busy = update_blocked(&app).await.is_some();
+                    };
                 }
             }
             tokio_sleep(wait).await;
