@@ -33,6 +33,16 @@ describe("config", () => {
     expect(() => config.saveConfig({ ...loaded, agents: { "Bad Id": loaded.agents.claude! } })).toThrow();
   });
 
+  test("the homelab's ssh name cannot be an option to ssh", () => {
+    const loaded = config.loadConfig();
+    for (const bad of ["-oProxyCommand=calc", "-home", "home box", "a;b"]) expect(() => config.saveConfig({ ...loaded, homelab_host: bad }), bad).toThrow(/ssh name/);
+    for (const good of ["home", "me@homelab.tail-net.ts.net", "box-2", "_lab"]) expect(config.saveConfig({ ...loaded, homelab_host: good }).homelab_host).toBe(good);
+    // One put in the file by hand is not taken either.
+    writeFileSync(config.CONFIG_PATH, 'default_agent = "claude"\nhomelab_host = "-oProxyCommand=calc"\n');
+    expect(config.loadConfig().homelab_host).toBe("home");
+    config.saveConfig(loaded);
+  });
+
   test("a broken file falls back to defaults and says why", () => {
     const good = config.loadConfig();
     writeFileSync(config.CONFIG_PATH, "port = = nonsense [[[");
