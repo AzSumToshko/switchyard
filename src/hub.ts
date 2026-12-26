@@ -542,13 +542,18 @@ export class Hub {
     if (!FINISHED.has(task.status)) throw new RoutingError(`Task ${id} is still ${task.status}; interrupt it to say something now, or wait for it.`);
     if (!task.sessionId) throw new RoutingError(`Task ${id} has no session to continue.`);
     if (task.worktree && task.worktree.state !== "active") throw new RoutingError(`The isolated copy of task ${id} was already ${task.worktree.state}, so it cannot continue.`);
-    // A conversation is checked and reviewed turn by turn: a new message begins the loop again.
+    this.restrainFor(task, from, by);
+    // A conversation is checked and reviewed turn by turn: a new message begins the loop again,
+    // with the restraint of that message (a program's turn makes a loop whose turns are restrained too).
     // While the loop runs, the messages are its own (a failed check, a review) and change nothing here.
     const loop = task.pipeline;
     if (loop?.everyTurn && !["building", "reviewing", "fixing"].includes(loop.state)) {
-      task.pipeline = { reviewer: loop.reviewer, maxRounds: loop.maxRounds, reviewId: loop.reviewId, everyTurn: true, round: 0, state: "building", edits: 0 };
+      task.pipeline = { reviewer: loop.reviewer, maxRounds: loop.maxRounds, reviewId: loop.reviewId, everyTurn: true, round: 0, state: "building", edits: 0, ...(task.restrainNext ? { narrow: true } : {}) };
     }
-    this.restrainFor(task, from, by);
+    // The loop's own messages (a failed check, a review, a review asked for again) were not asked for
+    // by anyone: they carry the restraint of the turn that started the round.
+    const owner = task.pipeline ? task : task.reviewOf ? this.tasks.get(task.reviewOf) : undefined;
+    if ((from === "check" || from === "review" || from === "loop") && owner?.pipeline?.narrow && !task.restrainNext) this.restrain(task, from, by, true);
     task.status = "queued";
     task.error = undefined;
     task.endedAt = undefined;
@@ -594,7 +599,7 @@ export class Hub {
    * asks for in the app has them again, so a message from the command line does not take for good
    * what the user gave. The agent's usual settings stay: they are the user's for every task.
    */
-  restrain(task: Task, from: LogEntry["from"] = "program", by?: string): void {
+  restrain(task: Task, from: LogEntry["from"] = "program", by?: string, loop = false): void {
     const { dropped } = narrowOptions(task.options);
     // What it would approve by itself: its own setting, or else the agent's that it falls back to.
     const wide = (task.permissions ?? this.config.agents[task.agent]?.permissions) === "allow";
@@ -610,7 +615,8 @@ export class Hub {
       return;
     }
     const taken = [wide ? "asks before it acts" : "", dropped.length ? `goes without its ${dropped.join(", ")} setting` : ""].filter(Boolean).join(" and ");
-    this.log(task, { type: "info", text: `Continued ${this.sentBy(from, by)}, not from the app: that turn ${taken}. A message from the app gives it back.` });
+    const text = loop ? `This turn of the review loop ${taken}: the turn that started the loop came from outside the app.` : `Continued ${this.sentBy(from, by)}, not from the app: that turn ${taken}. A message from the app gives it back.`;
+    this.log(task, { type: "info", text });
     this.persist(task);
     this.changed(task);
   }
@@ -1072,8 +1078,12 @@ export class Hub {
     }
     try {
       const builder = task.pipeline ? task : task.reviewOf ? this.tasks.get(task.reviewOf) : undefined;
-      const loop = builder?.pipeline;
-      if (!builder || !loop || !["building", "reviewing", "fixing"].includes(loop.state)) return;
+      if (!builder?.pipeline || !["building", "reviewing", "fixing"].includes(builder.pipeline.state)) return;
+      // A turn of the loop that something other than the app asked for (a message to the builder or
+      // the reviewer while it runs) restrains the rest of the round, as the turn that started it would.
+      const ours = task === builder || builder.pipeline.reviewId === task.id;
+      if (ours && this.runtime.get(task.id)?.narrow && !builder.pipeline.narrow) builder.pipeline = { ...builder.pipeline, narrow: true };
+      const loop = builder.pipeline;
       const end = (state: "ready" | "exhausted" | "stopped", note: string) => {
         builder.pipeline = { ...loop, state, note };
         this.persist(builder);
@@ -1104,7 +1114,10 @@ export class Hub {
         if (existing?.sessionId && FINISHED.has(existing.status)) {
           this.send(existing.id, prompt("review-again", { agent: label(builder.agent), report: builder.output || "(no report)" }), "loop");
         } else {
-          const review = this.create({ reviewOf: builder.id, agent: loop.reviewer, kind: "review", manager: builder.manager, cwd: builder.cwd });
+          // Without its own setting a reviewer takes its agent's, which may be "allow": it asks when the
+          // builder was made to ask, or when the round was started from outside the app.
+          const asks = builder.permissions === "ask" || loop.narrow;
+          const review = this.create({ reviewOf: builder.id, agent: loop.reviewer, kind: "review", manager: builder.manager, cwd: builder.cwd, ...(asks ? { permissions: "ask" as const } : {}) });
           builder.pipeline = { ...builder.pipeline, reviewId: review.id };
         }
         this.persist(builder);

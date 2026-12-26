@@ -266,6 +266,69 @@ describe("a message from the agent that delegated the task", () => {
   });
 });
 
+describe("a build, review and fix loop that did not come from the app", () => {
+  const loopEnded = (task: Task) => until("the loop to end", () => task.pipeline && !["building", "reviewing", "fixing"].includes(task.pipeline.state) && task, 60_000);
+  /** A folder in which the fake agent asks before it reviews and before it fixes. */
+  const asking = () => {
+    const dir = folder();
+    writeFileSync(join(dir, "ASK_IN_LOOP"), "");
+    return dir;
+  };
+
+  test("started by a program, it gets a reviewer that asks, although the reviewer's agent approves by itself", async () => {
+    // As the daemon starts it for a caller other than the app: the task asks, and a loop was asked for.
+    const task = hub.create({ prompt: "FAKE write a.txt x\nFAKE say built", cwd: asking(), manager: "you", permissions: "ask", pipeline: { reviewer: "beta", maxRounds: 1 } });
+    const review = await until("the reviewer to ask", () => {
+      const one = task.pipeline?.reviewId ? hub.get(task.pipeline.reviewId) : undefined;
+      return one?.status === "needs_approval" && one.pendingPermission && one;
+    });
+    expect(review.permissions).toBe("ask");
+    expect(hub.allowsUnasked(review)).toBe(false);
+    expect(infos(review, "auto-approved: review")).toBe(0);
+    approve(review);
+    await loopEnded(task);
+    expect(task.pipeline).toMatchObject({ state: "ready" });
+  });
+
+  test("after a program's message to a conversation reviewed turn by turn, the fix turn asks", async () => {
+    const dir = asking();
+    // The user's own conversation, from the app, on an agent that approves by itself.
+    const task = hub.create({ prompt: "FAKE say an answer", cwd: dir, manager: "you", agent: "beta", pipeline: { reviewer: "beta", maxRounds: 2, everyTurn: true } });
+    await loopEnded(task);
+    expect(task.pipeline!.reviewId).toBeUndefined();
+    hub.send(task.id, "FAKE write NEEDS_FIX x\nFAKE say built", "program");
+    expect(task.pipeline).toMatchObject({ state: "building", narrow: true });
+    const review = await until("the reviewer to ask", () => {
+      const one = task.pipeline?.reviewId ? hub.get(task.pipeline.reviewId) : undefined;
+      return one?.status === "needs_approval" && one.pendingPermission && one;
+    });
+    expect(review.permissions).toBe("ask");
+    approve(review);
+    // The reviewer asks for changes; the findings go back to the builder in a turn of the loop's own.
+    await until("the fix turn to ask", () => task.pipeline?.state === "fixing" && task.status === "needs_approval" && task.pendingPermission);
+    expect(infos(task, "auto-approved: fix")).toBe(0);
+    expect(infos(task, "This turn of the review loop asks before it acts")).toBe(1);
+    expect(task.log.findLast((entry) => entry.type === "user")?.from).toBe("review");
+    approve(task);
+    // The review asked for again is that round's too.
+    await until("the second review to ask", () => review.status === "needs_approval" && review.pendingPermission && review.turns === 2);
+    approve(review);
+    await loopEnded(task);
+    expect(task.pipeline).toMatchObject({ state: "ready", round: 1 });
+    expect(task.permissions).toBeUndefined();
+
+    // The next message from the app has the freedom the user gave: the round is no longer restrained.
+    hub.send(task.id, "FAKE write NEEDS_FIX y\nFAKE say again");
+    expect(task.pipeline!.narrow).toBeUndefined();
+    // The reviewer made for a restrained round keeps asking; the builder's own fix does not.
+    await until("the app's round to end", () => {
+      if (review.status === "needs_approval" && review.pendingPermission) approve(review);
+      return task.turns >= 5 && task.pipeline?.state === "ready" && task.status === "done";
+    });
+    expect(infos(task, "auto-approved: fix")).toBe(1);
+  });
+});
+
 describe("the Claude Code a worker runs", () => {
   test("does not update itself while Switchyard keeps it current", async () => {
     const claude = hub.create({ prompt: "FAKE env DISABLE_AUTOUPDATER", cwd: folder(), manager: "you", agent: "claude" });
