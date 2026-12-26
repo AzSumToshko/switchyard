@@ -14,11 +14,12 @@
 import { FitAddon } from "@xterm/addon-fit";
 import { Terminal } from "@xterm/xterm";
 import { flushSync } from "react-dom";
-import { attempt, toast } from "../../components/overlay";
+import { attempt, confirmAction, toast } from "../../components/overlay";
 import { bridge, inApp } from "../../lib/bridge";
 import { baseName } from "../../lib/format";
 import { TERMINAL_HOME_TEXT } from "../../lib/foldertrust";
 import { createStore } from "../../lib/store";
+import { asksBeforeClosing } from "../../lib/term-close";
 import { plainLine } from "../../lib/runnables";
 import { attachTab, clipboardKey, copyOrPaste, fontList, listenReady, termTheme, type Info, type Piece, type TabNews } from "../../lib/term";
 import { code } from "./state";
@@ -153,8 +154,20 @@ export function selectTerminal(id: number | undefined): void {
   docked.get(id)?.term.focus();
 }
 
-/** Closes a terminal, ending its shell and everything started from it. */
+/**
+ * Closes a terminal, ending its shell and everything started from it. While a program started at
+ * its prompt still runs (the app says so: terminal_busy), the person is asked first; a shell that
+ * only waits at its prompt closes at once. An answer that cannot be had is taken as busy.
+ */
 export async function closeTerminal(id: number): Promise<void> {
+  const alive = docked.get(id)?.alive;
+  const busy = alive === false ? false : await bridge.invoke<boolean>("terminal_busy", { id }).catch(() => null);
+  if (!asksBeforeClosing(alive, busy)) return closeNow(id);
+  const title = dock.get().tabs.find((other) => other.info.id === id)?.info.title ?? "this terminal";
+  confirmAction(`Close ${title}?`, "A program is still running in it. Closing the terminal ends it and everything it started.", "Close", () => closeNow(id));
+}
+
+async function closeNow(id: number): Promise<void> {
   await bridge.invoke("terminal_close", { id }).catch(() => {});
   printed.delete(id);
   // Taking the tab out removes its pane, which disposes of its terminal (see attachDocked).

@@ -772,6 +772,16 @@ pub fn terminal_resize(app: AppHandle, window: tauri::WebviewWindow, id: u32, co
     Ok(())
 }
 
+/// Whether a tab has a program at work (see `busy`): a plain shell only while something started at
+/// its prompt runs, so closing an idle one need not ask. False for a tab of another window, which
+/// to the asking window does not exist.
+#[tauri::command]
+pub async fn terminal_busy(app: AppHandle, window: tauri::WebviewWindow, id: u32) -> bool {
+    let terminals = app.state::<Terminals>();
+    let mut sessions = terminals.sessions.lock().unwrap();
+    owned(&mut sessions, id, &window).is_some_and(|session| busy(session))
+}
+
 /// Closes a tab, ending its program and everything it started.
 #[tauri::command]
 pub async fn terminal_close(app: AppHandle, window: tauri::WebviewWindow, id: u32) {

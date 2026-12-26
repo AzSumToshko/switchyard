@@ -25,6 +25,7 @@ const COMMANDS: &[&str] = &[
     "terminal_write",
     "terminal_resize",
     "terminal_close",
+    "terminal_busy",
     "terminal_list",
     "terminal_attach",
     "terminal_tools",
