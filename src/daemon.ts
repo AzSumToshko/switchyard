@@ -24,6 +24,7 @@ import { ZedError, markSetupDone, registerWithZed, setupDone, zedStatus } from "
 import { applySuggestion, routingStats } from "./stats";
 import { corruptFiles, migrateState, writeJson } from "./store";
 import { Remote, push, tailscaleAddress, type PhoneEvent } from "./remote";
+import { sweepCommitCheckouts } from "./gitops";
 import { Reports, SESSION_REPORT, reportLine, type Report } from "./report";
 import { redact } from "./reportkit";
 import { narrowOptions } from "./freedom";
@@ -643,6 +644,10 @@ function serve(): void {
   // Agents a crashed daemon left running (where Windows could not be told to end them with it).
   const reaped = reapLeftovers();
   if (reaped) console.error(`[${stamp()}] ended ${reaped} agent process${reaped === 1 ? "" : "es"} left running by the previous daemon`);
+  // Temporary checkouts of a phone's commit that a stopped daemon left behind (src/gitops.ts).
+  void sweepCommitCheckouts().then((swept) => {
+    if (swept) console.error(`[${stamp()}] removed ${swept} temporary checkout${swept === 1 ? "" : "s"} left by an interrupted commit`);
+  });
   let config = loadConfig();
   let configProblem = configError;
   const token = randomBytes(24).toString("hex");

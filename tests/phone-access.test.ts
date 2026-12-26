@@ -556,14 +556,15 @@ describe("a commit from the phone", () => {
     git(dir, "config", "core.hooksPath", ".husky/_");
     const log = join(dir, "seen.txt").replace(/\\/g, "/");
     // Each hook notes the branch it sees and whether the user's other files are where it runs.
-    const note = (name: string) => writeFileSync(join(hooks, name), `#!/bin/sh\necho "${name} $(git rev-parse --abbrev-ref HEAD) $(test -e mine.txt && echo mine || echo clean) $(test -e node_modules/tool.js && echo tools)" >> "${log}"\n`, { mode: 0o755 });
+    const note = (name: string) => writeFileSync(join(hooks, name), `#!/bin/sh\necho "${name} $(git rev-parse --abbrev-ref HEAD) $(test -e mine.txt && echo mine || echo clean) $(test -e node_modules && echo linked || echo own)" >> "${log}"\n`, { mode: 0o755 });
     for (const name of ["pre-commit", "prepare-commit-msg", "commit-msg", "post-commit"]) note(name);
     mkdirSync(join(dir, "node_modules"));
     writeFileSync(join(dir, "node_modules", "tool.js"), "// a tool a hook runs\n");
     const head = git(dir, "rev-parse", "HEAD");
     const staged = git(dir, "diff", "--cached", "--name-only");
     await commit(dir, ["a.txt"], { message: "Beside", newBranch: "feature/from-phone", fromPhone: true });
-    expect(readFileSync(log, "utf8").trim().split("\n")).toEqual(["pre-commit", "prepare-commit-msg", "commit-msg", "post-commit"].map((name) => `${name} feature/from-phone clean tools`));
+    expect(readFileSync(log, "utf8").trim().split("\n")).toEqual(["pre-commit", "prepare-commit-msg", "commit-msg", "post-commit"].map((name) => `${name} feature/from-phone clean own`));
+    // The checkout has no node_modules of its own and no link to the computer's (tests/phone-commit.test.ts: tools are found through PATH).
     // The computer: same branch and commit, the user's staged and unstaged edits as they were, its tools still there.
     expect([git(dir, "rev-parse", "--abbrev-ref", "HEAD"), git(dir, "rev-parse", "HEAD"), git(dir, "diff", "--cached", "--name-only")]).toEqual(["main", head, staged]);
     expect(readFileSync(join(dir, "mine.txt"), "utf8")).toBe("the user's own edit, changed again\n");
