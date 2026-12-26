@@ -432,7 +432,7 @@ describe("where work goes after a change from the phone (0.22 audit)", () => {
           for (const off of ["", "gamma", "delta"]) {
             const config = roster();
             config.budget = { ...config.budget, enabled, protect };
-            config.tasks = { ...config.tasks, reserve_percent: reserve };
+            config.tasks = { ...config.tasks, reserve_percent: reserve } as Config["tasks"];
             if (off) config.agents[off] = { ...config.agents[off]!, enabled: false };
             variants.push(config);
           }
