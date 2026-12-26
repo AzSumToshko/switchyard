@@ -109,6 +109,16 @@ const HIDDEN = "[redacted]";
 // A capitalised name counts as a type (SecretStr;) only without digits: Hunter2; and Abc123) are
 // values, except the types whose names carry their size (Int32, Uint8Array, Float64).
 const TYPE_VALUE = /^(?:(?:string|number|boolean|bigint|symbol|any|unknown|undefined|null|void|never|object|str|int|float|bool|bytes|none|nil)(?:\[\])?[;,)]?|(?:[A-Z][A-Za-z_.]*|(?:Big)?U?[Ii]nt(?:8|16|32|64|128)(?:Clamped)?(?:Array)?|Float(?:16|32|64)(?:Array)?)[;,)]|[A-Za-z_][\w.]*(?:<[^>\n]*>|\[\])+[;,)]?)$/;
+// One capitalised word of letters alone before a ";" or ",": a type only when it is a word types are
+// named with (password: Password; token: Secret,). Any other (password: Abcdefgh;) is a value.
+const WORD_VALUE = /^([A-Z][a-z]+)[;,]$/;
+const TYPE_WORDS = new Set([
+  "Secret", "String", "Str", "Text", "Token", "Key", "Password", "Passphrase", "Credential", "Credentials", "Bytes", "Byte", "Buffer", "Blob",
+  "Any", "Object", "Value", "Hash", "Data", "Field", "Number", "Boolean", "Bool", "Integer", "Int", "Float", "Double", "Long", "Short", "Char",
+  "Date", "Time", "Url", "Uri", "Path", "File", "Optional", "Option", "None", "Null", "Unknown", "Void", "Never", "Symbol", "Record", "Map",
+  "Dict", "List", "Array", "Set", "Tuple", "Type", "Enum", "Self", "Required", "Literal", "Union", "Final", "Sensitive", "Masked", "Hidden",
+  "Encrypted", "Secure", "Protected", "Redacted", "Opaque", "Plain", "Raw", "Jwt", "Uuid", "Guid", "Vec", "Box", "Arc", "Rc", "Cow", "Zeroizing",
+]);
 const REFERENCE_VALUE = /^["']?(?:\$\{?[A-Za-z_]\w*(?::?-[^}]*)?\}?|%[A-Za-z_]\w*%|\$env:[A-Za-z_]\w*)["']?[;,]?$/i;
 const FLAG_VALUE = /^["']?(?:true|false|yes|no|on|off|none|null|required|optional|enabled|disabled|\d{1,6})["']?[;,]?$/i;
 // The last part of a name that says the setting is about a secret, not the secret: PASSWORD_MIN_LENGTH, TOKEN_URL, SECRET_FILE.
@@ -121,10 +131,10 @@ function plainEnvValue(name: string, value: string): boolean {
 
 /** Whether a value set under a secret-looking name in code, JSON or ini style is no secret at all. */
 function plainCodeValue(head: string, value: string, before: string): boolean {
-  const separator = /(?:=>|<-|[:=])\s*$/.exec(head)?.[0] ?? "";
-  const name = head.replace(/["']?\s*(?:=>|<-|[:=])\s*$/, "");
+  const separator = /(?:=>|<-|:=|[:=])\s*$/.exec(head)?.[0] ?? "";
+  const name = head.replace(/["']?\s*(?:=>|<-|:=|[:=])\s*$/, "");
   // A type, in TypeScript, Python or Rust: password: string; token: Option<String>.
-  if (separator.startsWith(":") && TYPE_VALUE.test(value)) return true;
+  if (separator.startsWith(":") && TYPE_VALUE.test(value) && TYPE_WORDS.has(WORD_VALUE.exec(value)?.[1] ?? "Type")) return true;
   if (REFERENCE_VALUE.test(value) || /^["']?(?:true|false|null|none|nil|undefined)["']?[;,]?$/i.test(value)) return true;
   // A test runner's verdict (--- PASS: TestX, PASS: 12 tests), not a password: an upper-case PASS with a colon.
   if (/^PASS$/.test(name) && separator.startsWith(":") && /^\s?$/.test(before)) return true;
@@ -279,8 +289,25 @@ function redactPiece(text: string): string {
     .replace(/((?:^|\s)(?:-u|--user|--proxy-user)(?:\s+|=)["']?(?!\d+:\d+\b)[^\s"':]+:)(?!\[redacted\])[^\s"']+/g, `$1${hidden}`)
     // A password glued to its flag: mysql -pPASS, and sshpass -p PASS.
     .replace(/(\b(?:mysql|mysqldump|mysqladmin|mysqlimport|mysqlsh|mariadb|mariadb-dump|mariadb-admin|mycli)\b[^\n|;&]{0,200}?\s-p)(?!\[redacted\])("[^"]*"|'[^']*'|[^\s"']+)/g, `$1${hidden}`)
-    .replace(/(\bsshpass\s+-p\s*)(?!\[redacted\])("[^"]*"|'[^']*'|\S+)/g, `$1${hidden}`);
+    .replace(/(\bsshpass\s+-p\s*)(?!\[redacted\])("[^"]*"|'[^']*'|\S+)/g, `$1${hidden}`)
+    // Go's short declaration with a string: password := "x" (what it is set from in code, os.Getenv("X"), stays).
+    .replace(GO_SECRET, `$1${hidden}`)
+    // PowerShell's plain text made secure: ConvertTo-SecureString "x" -AsPlainText, or -String "x".
+    .replace(/(\bConvertTo-SecureString\b(?:\s+-(?:AsPlainText|Force)\b)*\s+(?:-String\s+)?)(?!\[redacted\])("[^"\n]+"|'[^'\n]+'|[^\s"'$(\-][^\s]*)/gi, `$1${hidden}`)
+    // Tools whose password follows a short flag of their own. Each looks no further than its own command.
+    // docker, podman, az login -p x; redis-cli -a x; ssh-keygen -N x (and -P, the old one); openssl -k x, -K x, -pass x.
+    .replace(/(\b(?:docker|podman|nerdctl|az|oras)\s+login\b[^\n|;&]{0,200}?\s-p(?:\s+|=))(?!\[redacted\])("[^"\n]+"|'[^'\n]+'|[^\s"']+)/g, `$1${hidden}`)
+    .replace(/(\bredis-cli\b[^\n|;&]{0,200}?\s-a\s+)(?!\[redacted\])("[^"\n]+"|'[^'\n]+'|[^\s"']+)/g, `$1${hidden}`)
+    .replace(/(\bssh-keygen\b[^\n|;&]{0,200}?\s-[NP]\s+)(?!\[redacted\])("[^"\n]+"|'[^'\n]+'|[^\s"'\-][^\s"']*)/g, `$1${hidden}`)
+    .replace(/(\bopenssl\b[^\n|;&]{0,300}?\s-(?:k|K|pass|passin|passout)\s+)(?!\[redacted\]|(?:env|file|fd|stdin)(?::|\s|$))("[^"\n]+"|'[^'\n]+'|[^\s"']+)/g, `$1${hidden}`)
+    // sqlcmd and bcp -P x, zip and unzip -P x (a capital P in each); 7-Zip's glued -px.
+    .replace(/(\b(?:sqlcmd|bcp|osql|isql|(?:un)?zip)\b[^\n|;&]{0,200}?\s-P\s*)(?!\[redacted\])("[^"\n]+"|'[^'\n]+'|[^\s"'\-][^\s"']*)/g, `$1${hidden}`)
+    .replace(/(\b7z[ar]?(?:\.exe)?\b[^\n|;&]{0,200}?\s-p)(?!\[redacted\])("[^"\n]+"|'[^'\n]+'|[^\s"']+)/g, `$1${hidden}`);
 }
+
+/** A secret given a string in Go's short declaration: password := "x", or a raw string in backquotes. */
+const GO_SECRET = new RegExp(String.raw`(` + SECRET_NAME + String.raw`\s*:=\s*)(?!\[redacted\])("[^"
+]{3,}"|` + "`[^`\n]{3,}`" + String.raw`)`, "gi");
 
 /**
  * Tokens, keys and passwords in commands and outputs, replaced by "[redacted]". Reports are kept,

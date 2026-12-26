@@ -275,6 +275,55 @@ describe("secrets", () => {
     }
   });
 
+  describe("Windows and command-line forms", () => {
+    const hides = (text: string, secret: string) => {
+      const clean = redact(text);
+      expect(clean, text).not.toContain(secret);
+      expect(clean, text).toContain("[redacted]");
+    };
+    test("PowerShell's ConvertTo-SecureString", () => {
+      hides('$p = ConvertTo-SecureString "Hunter2x" -AsPlainText -Force', "Hunter2x");
+      hides("ConvertTo-SecureString -String 'Hunter2y' -AsPlainText -Force", "Hunter2y");
+      hides("ConvertTo-SecureString -AsPlainText -Force Hunter2z", "Hunter2z");
+    });
+    test("docker login -p", () => hides("docker login -u me -p Dck3rSecret registry.example.com", "Dck3rSecret"));
+    test("az login -p", () => hides("az login --service-principal -u app-id -p Az5ecret99 --tenant t", "Az5ecret99"));
+    test("sqlcmd -P", () => hides("sqlcmd -S db -U sa -P SqlS3cret!", "SqlS3cret!"));
+    test("Go's password := \"x\"", () => {
+      hides('password := "goHunter22"', "goHunter22");
+      hides("dbToken := `raw-token-1`", "raw-token-1");
+    });
+    test("redis-cli -a", () => hides("redis-cli -h cache -a R3disPass ping", "R3disPass"));
+    test("zip -P", () => hides("zip -P Z1pPass out.zip notes.txt", "Z1pPass"));
+    test("7z -p", () => hides("7z a -pS3venZip archive.7z folder", "S3venZip"));
+    test("ssh-keygen -N", () => hides("ssh-keygen -t ed25519 -N Phr4seKey -f id_new", "Phr4seKey"));
+    test("openssl -k", () => {
+      hides("openssl enc -aes-256-cbc -k Opn55lPass -in a -out b", "Opn55lPass");
+      hides("openssl pkcs12 -export -passout pass:Pkcs12Pass -out c.p12", "Pkcs12Pass");
+    });
+    test("a capitalised word set under a secret's name", () => {
+      for (const [text, secret] of [["password: Abcdefgh;", "Abcdefgh"], ["password: Abcdefgh,", "Abcdefgh"], ["token: Sunshine", "Sunshine"], ['"password": "Abcdefgh"', "Abcdefgh"]]) hides(text!, secret!);
+    });
+    test("and what only looks like them stays", () => {
+      for (const plain of [
+        "password: string;", "secret: Secret;", "token: SecretStr;", "password: Password;", "key: Token;", "size: Int32;", "data: Uint8Array,", "apiKey: Option<String>,",
+        'password := os.Getenv("DB_PASSWORD")', "ssh-keygen -t ed25519 -N \"\" -f key", "docker login --password-stdin registry.example.com",
+        "openssl enc -aes-256-cbc -pass env:PW -in a", "ConvertTo-SecureString $plain -AsPlainText -Force", "zip -r out.zip folder", "gzip -P 4 big.log",
+        "redis-cli ping", "docker run -p 8080:80 nginx", "7z x archive.7z -oout",
+      ]) {
+        expect(redact(plain), plain).toBe(plain);
+      }
+    });
+    test("and none of them makes the patterns slow", () => {
+      for (const unit of ["docker login ", "openssl -k", "7z -p", "sqlcmd -P", "ssh-keygen ", "password := ", "ConvertTo-SecureString ", "redis-cli -a"]) {
+        const text = unit.repeat(Math.ceil(100_000 / unit.length));
+        const started = performance.now();
+        redact(text);
+        expect(performance.now() - started, unit).toBeLessThan(1000);
+      }
+    });
+  });
+
   test("a text cut short is redacted before the cut, so no half secret is left", () => {
     const token = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
     const text = `${"a ".repeat(45)}${token} and more`;
