@@ -22,7 +22,9 @@ mod leave;
 mod terminal;
 mod updating;
 
-/// The daemon's entry point, relative to this crate.
+/// The daemon's entry point, relative to this crate. Only a debug build knows it: a release build
+/// runs the daemon installed beside it and nothing else.
+#[cfg(debug_assertions)]
 const CLI_PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../src/cli.ts");
 const POPUP_WIDTH: f64 = 392.0;
 const POPUP_HEIGHT: f64 = 600.0;
@@ -101,7 +103,7 @@ fn sidecar() -> Option<PathBuf> {
 /// stop, so the one that belongs to this version takes over. Tried once per run of the app.
 fn retire_other_version(info: &DaemonInfo) -> bool {
     static TRIED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    if sidecar().is_none() || std::env::var_os("SWITCHYARD_CLI").is_some() {
+    if sidecar().is_none() || developer_cli().is_some() {
         return false;
     }
     let Some(state) = health(info) else { return false };
@@ -116,6 +118,18 @@ fn retire_other_version(info: &DaemonInfo) -> bool {
     true
 }
 
+/// The daemon's source a developer named to run in place of the installed daemon. Read only by a
+/// debug build: in a release build, whoever can set the app's environment could otherwise make it
+/// start a program of their choosing as the daemon.
+fn developer_cli() -> Option<PathBuf> {
+    if cfg!(debug_assertions) {
+        std::env::var_os("SWITCHYARD_CLI").map(PathBuf::from)
+    } else {
+        None
+    }
+}
+
+#[cfg(debug_assertions)]
 fn find_bun() -> PathBuf {
     let local = dirs::home_dir().unwrap_or_default().join(".bun").join("bin").join("bun.exe");
     if local.is_file() {
@@ -133,19 +147,7 @@ fn spawn_daemon() -> Result<(), String> {
         .append(true)
         .open(home.join("daemon.log"))
         .map_err(|e| e.to_string())?;
-    // The daemon's entry point: an explicit override first; then the daemon executable installed
-    // beside this one (an installed copy); then the source this build came from (a developer's
-    // machine); then a `switchyard` command on PATH.
-    let cli = std::env::var_os("SWITCHYARD_CLI").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(CLI_PATH));
-    let mut cmd = if let Some(daemon) = sidecar().filter(|_| std::env::var_os("SWITCHYARD_CLI").is_none()) {
-        std::process::Command::new(daemon)
-    } else if cli.is_file() {
-        let mut cmd = std::process::Command::new(find_bun());
-        cmd.arg(cli);
-        cmd
-    } else {
-        std::process::Command::new("switchyard")
-    };
+    let mut cmd = daemon_command()?;
     cmd.arg("daemon")
         .stdin(std::process::Stdio::null())
         .stdout(log.try_clone().map_err(|e| e.to_string())?)
@@ -160,6 +162,29 @@ fn spawn_daemon() -> Result<(), String> {
     cmd.spawn().map(|_| ()).map_err(|e| {
         applog!("could not start the daemon: {e}");
         format!("could not start the Switchyard daemon: {e}")
+    })
+}
+
+/// The daemon's program: the executable installed beside this one. A debug build (a developer's
+/// machine) first takes an explicit override, then falls back to the source this build came from,
+/// then to a `switchyard` command on PATH.
+fn daemon_command() -> Result<std::process::Command, String> {
+    #[cfg(debug_assertions)]
+    {
+        let cli = developer_cli().unwrap_or_else(|| PathBuf::from(CLI_PATH));
+        let installed = sidecar().filter(|_| developer_cli().is_none());
+        if installed.is_none() {
+            if cli.is_file() {
+                let mut cmd = std::process::Command::new(find_bun());
+                cmd.arg(cli);
+                return Ok(cmd);
+            }
+            return Ok(std::process::Command::new("switchyard"));
+        }
+    }
+    sidecar().map(std::process::Command::new).ok_or_else(|| {
+        applog!("the daemon is not installed beside the app");
+        "Switchyard's background service is missing. Install Switchyard again.".to_string()
     })
 }
 
