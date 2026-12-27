@@ -666,7 +666,9 @@ fn open_notices(app: AppHandle) -> Result<(), String> {
     std::process::Command::new(system::system_program("notepad.exe")).arg(path).spawn().map(|_| ()).map_err(|e| e.to_string())
 }
 
-/// A path on this computer's own drives: a letter, a colon and a slash (`C:\work`, `C:/work`).
+/// A path on this computer's own drives: a letter, a colon and a slash (`C:\work`, `C:/work`), on a
+/// drive that is this computer's own (see `system::local_drive`: a letter mapped to a network share
+/// is refused too).
 /// Anything else is refused before the file system is asked, since Windows has many spellings
 /// that reach another computer and looking at one makes Windows sign in to that server with the
 /// user's account: two slashes of either kind (`\\server`, `//server`, `\/server`), the device
@@ -674,6 +676,11 @@ fn open_notices(app: AppHandle) -> Result<(), String> {
 /// A path relative to the current drive or folder is refused with them: nothing here is handed one.
 /// The same rule as `localPath` in src/ide/workspace.ts.
 pub(crate) fn drive_path(path: &str) -> bool {
+    drive_spelling(path) && system::local_drive(path)
+}
+
+/// The spelling `drive_path` takes, before Windows is asked about the drive.
+fn drive_spelling(path: &str) -> bool {
     matches!(path.as_bytes(), [letter, b':', b'\\' | b'/', ..] if letter.is_ascii_alphabetic())
 }
 
@@ -1590,11 +1597,15 @@ mod tests {
             "",
             r"\",
         ] {
+            assert!(!drive_spelling(path), "{path}");
             assert!(!drive_path(path), "{path}");
         }
         for path in [r"C:\work", "C:/work", r"z:\", r"D:\a\..\b"] {
-            assert!(drive_path(path), "{path}");
+            assert!(drive_spelling(path), "{path}");
         }
+        // Spelled right and on Windows' own drive (a letter nothing is behind: app/src/system.rs).
+        let system = system::system_dir().to_string_lossy().to_string();
+        assert!(drive_path(&system), "{system}");
         // Refused before anything looks at the path.
         for path in [r"\/evil/share", r"\??\UNC\x\y", r"\??\GLOBALROOT\Device\Mup\x", r"\\.\pipe\x"] {
             assert!(open_folder(path.into()).is_err(), "{path}");

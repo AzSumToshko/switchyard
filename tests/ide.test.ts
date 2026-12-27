@@ -18,7 +18,7 @@ import { IdeService } from "../src/ide/service";
 import type { Recycle } from "../src/ide/recycle";
 import { NOT_TRUSTED } from "../src/ide/trust";
 import { MAX_USER_FILE_BYTES } from "../src/ide/userfiles";
-import { IdeError, localPath, Workspace } from "../src/ide/workspace";
+import { IdeError, localDrive, localPath, Workspace } from "../src/ide/workspace";
 import { ownerOnly } from "../src/peer";
 
 const services: IdeService[] = [];
@@ -126,9 +126,20 @@ describe("open folders", () => {
       "\\\\?\\C:\\work", "\\??\\C:\\work", "\\work\\x", "relative\\x", "C:work",
     ];
     for (const path of elsewhere) expect(localPath(path), path).toBe(false);
-    const drives = process.platform === "win32" ? ["C:\\work\\x", "C:/work/x", "z:\\"] : ["/home/me/x"];
+    const drives = process.platform === "win32" ? ["C:\\work\\x", "C:/work/x", "c:\\"] : ["/home/me/x"];
     for (const path of drives) expect(localPath(path), path).toBe(true);
-    if (process.platform === "win32") expect(localPath("/home/me/x")).toBe(false);
+    if (process.platform === "win32") {
+      expect(localPath("/home/me/x")).toBe(false);
+      // Spelled right, but on a letter nothing is behind (as Windows lists its drives): refused, like a share mapped to a letter.
+      const { dlopen, FFIType } = require("bun:ffi") as typeof import("bun:ffi");
+      const used = dlopen("kernel32.dll", { GetLogicalDrives: { args: [], returns: FFIType.u32 } }).symbols.GetLogicalDrives();
+      const free = [..."ZYXWVUTSRQPONMLKJIHGFED"].find((letter) => (used & (1 << (letter.charCodeAt(0) - 65))) === 0)!;
+      expect(free).toBeString();
+      for (const path of [`${free}:\\work\\x`, `${free.toLowerCase()}:/work`]) expect(localPath(path), path).toBe(false);
+      expect(localDrive(free)).toBe(false);
+      expect(localDrive("C")).toBe(true);
+      expect(localDrive("1")).toBe(false);
+    }
     const open = project({ "in.txt": "inside" });
     const { get, post } = service(open);
     for (const path of elsewhere) {
