@@ -108,6 +108,9 @@ const CODE_SECRET = new RegExp(String.raw`(` + SECRET_NAME + String.raw`(?:["'])
  */
 const TYPED_SECRET = new RegExp(String.raw`(` + SECRET_NAME + String.raw`["']?\s*:\s*[A-Za-z_][\w.]{0,60}(?:\[[^\]\n]{0,80}\]|<[^>\n]{0,80}>)?(?:\s*\|\s*[A-Za-z_][\w.]{0,30})?\s*=(?![=>])\s*)(?!\[redacted\])("[^"\n]*"|'[^'\n]*'|[^\s"',;)\n]+)`, "gi");
 
+/** In a "headers" object: a header whose name says it holds a secret, and its quoted value. */
+const HEADER_SECRET = /((?<=[{,\s]|^)(["']?)[\w-]*(?:auth|token|key|secret|cookie|session)[\w-]*\2\s*:\s*)("[^"\n]*"|'[^'\n]*'|`[^`\n]*`)/gi;
+
 /** Redaction works on pieces about this long, so no input, however shaped, costs more than its length. */
 const REDACT_CHUNK = 64_000;
 const HIDDEN = "[redacted]";
@@ -290,6 +293,15 @@ function redactPiece(text: string): string {
     // only looked at from its start, so a long run of "x-x-x-" is read once, not once per "x-".
     .replace(/\b(authorization|proxy-authorization|(?<![\w-])x-[\w-]*(?:token|key|secret)|api-key|cookie)(["']?\s*[:=]\s*["']?)(?:(?:bearer|basic|token)\s+)?[^\s"',;]+/gi, `$1$2${hidden}`)
     .replace(/\b(bearer\s+)[A-Za-z0-9._~+/=-]{12,}/gi, `$1${hidden}`)
+    // Headers in a "headers" object, under any name that says what they hold: {"X-Custom-Auth": "x"},
+    // headers: { "Session-Id": "x" }. Only the object's own level is read, so it costs its length.
+    .replace(/((?:["']headers["']|\bheaders)\s*:\s*\{)([^{}]{0,20000})\}/gi, (all, open: string, inner: string) =>
+      `${open}${inner.replace(HEADER_SECRET, (one, head: string, _quote: string, value: string) => (value.slice(1, -1) === hidden || !value.slice(1, -1) ? one : `${head}${value[0]}${hidden}${value[0]}`))}}`)
+    // A user and password together, as Docker's config.json ("auth": "dXNlcjpwYXNz") and npm's
+    // .npmrc ("_auth": "...", _auth=...) keep them: the name alone, so "author" and "oauth" stay.
+    .replace(/((?<![\w-])["']?_?auth["']?\s*[:=]\s*)(?!\[redacted\])("[^"\n]{3,}"|'[^'\n]{3,}'|[^\s"',}\n]{3,})/gi, (all, head: string, value: string) => (plainCodeValue(head, value, "") ? all : `${head}${hidden}`))
+    // .netrc and _netrc: machine host login me password x, on one line or several.
+    .replace(/(\b(?:machine[ \t]+\S+|default)\b[\s\S]{0,300}?\b(?:password|passwd)[ \t]+)(?!\[redacted\])(\S+)/g, `$1${hidden}`)
     // Settings in the environment's style: API_TOKEN=..., DB_PASSWORD: ..., and names whose last
     // parts say what they hold: DB_PASS, OPENAI_KEY, STRIPE_SK, BASIC_AUTH. AUTH and PWD count only
     // as a whole last part (GIT_AUTHOR_NAME and the shell's PWD hold none), and a name that says

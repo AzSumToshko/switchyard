@@ -382,6 +382,38 @@ describe("secrets", () => {
     });
   });
 
+  test("the shapes the 0.23.1 review found leaking are hidden: Docker's and npm's auth, .netrc, custom headers", () => {
+    const leaking: [string, string][] = [
+      ['{"auths":{"registry.example.com":{"auth":"bWFkZXVwOm5vdHJlYWw="}}}', "bWFkZXVwOm5vdHJlYWw="],
+      ['{\n  "_auth": "bWFkZXVwOnNlY3JldA=="\n}', "bWFkZXVwOnNlY3JldA=="],
+      ["_auth=bWFkZXVwOnNlY3JldA==", "bWFkZXVwOnNlY3JldA=="],
+      ["_auth = bWFkZXVwOnNlY3JldA==", "bWFkZXVwOnNlY3JldA=="],
+      ["machine example.com login someone password Mad3upNetrc", "Mad3upNetrc"],
+      ["machine example.com\n  login someone\n  password Mad3upNetrc2\ndefault login anon password Mad3upNetrc3", "Mad3upNetrc"],
+      ['{"headers":{"X-Custom-Auth":"madeupvalue123","Accept":"application/json"}}', "madeupvalue123"],
+      ['fetch(url, { headers: { "Session-Id": "madeupsession9", "X-Request-Cookie": \'madeupcookie9\' } })', "madeupsession9"],
+      ['fetch(url, { headers: { "Session-Id": "madeupsession9", "X-Request-Cookie": \'madeupcookie9\' } })', "madeupcookie9"],
+      ['{"headers": {"X-Partner-Key": "madeuppartner1", "X-Trace": "t1"}}', "madeuppartner1"],
+    ];
+    for (const [text, secret] of leaking) {
+      const clean = redact(text);
+      expect(clean, text).not.toContain(secret);
+      expect(clean, text).toContain("[redacted]");
+    }
+    // What only names them, or is no secret, stays.
+    for (const plain of ['"auth": true', '"author": "Jane Doe"', "oauth=enabled", '{"headers":{"Accept":"application/json","X-Trace":"t1"}}', "machine learning needs data"]) {
+      expect(redact(plain), plain).toBe(plain);
+    }
+    const header = redact('{"headers":{"X-Custom-Auth":"madeupvalue123","X-Trace":"t1"}}');
+    expect(header).toContain('"X-Trace":"t1"');
+    for (const unit of ['"headers":{', "machine a ", '"auth":"', "headers: { a-auth: 'x', "]) {
+      const text = unit.repeat(Math.ceil(100_000 / unit.length));
+      const started = performance.now();
+      redact(text);
+      expect(performance.now() - started, unit).toBeLessThan(1000);
+    }
+  });
+
   test("a text cut short is redacted before the cut, so no half secret is left", () => {
     const token = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
     const text = `${"a ".repeat(45)}${token} and more`;
