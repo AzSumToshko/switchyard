@@ -162,6 +162,9 @@ export async function gitBranchCreate(caller: Caller, args: { folder?: string; n
   const flow = flowWithoutMain(name, names);
   if (flow) throw new ToolError(`Refused: this repository works with ${flow.join(", ")} and has no ${name}; a branch called ${name} is not made. Name the branch after the work instead.`);
   const from = revArg(args.from, "from");
+  if (from && (await fromStash(repo.cwd, from))) {
+    throw new ToolError(`Refused: ${cutLine(from, 60)} is set-aside work (a stash), not a commit of a branch; a branch is not made from it. git_stash_pop brings the changes back, so they can be looked at and committed.`);
+  }
   const go = args.switch !== false;
   if (go) {
     const { tracked } = await carried(repo.cwd);
@@ -179,6 +182,25 @@ export async function gitBranchCreate(caller: Caller, args: { folder?: string; n
   const ran = await git(repo.cwd, ["switch", "--", name], { timeoutMs: 120_000, signal: caller.signal });
   if (!ran.ok) throw gitFailure(ran, `Made ${name}, but git could not switch to it`);
   return { text: `Made ${name}${from ? ` at ${from}` : ""} and switched to it.${tracked.length ? ` Your uncommitted changes (${tracked.length} file${tracked.length === 1 ? "" : "s"}) came along unchanged; nothing was lost.` : ""} git_push { set_upstream: true } publishes it.` };
+}
+
+/**
+ * Whether a revision is a stash or one of the commits a stash keeps (what was staged, the untracked
+ * files). A stash is not a commit of any branch and was never looked through for secrets: what is
+ * set aside is whatever the folder held. Named as such (stash@{n}, refs/stash) or by its hash.
+ */
+async function fromStash(cwd: string, from: string): Promise<boolean> {
+  if (/^(?:refs\/)?stash(?:@\{|$|[~^:])/i.test(from)) return true;
+  const resolved = await git(cwd, ["rev-parse", "--verify", "-q", "--end-of-options", `${from}^{commit}`], { reading: true, timeoutMs: 10_000 });
+  if (!resolved.ok) return false;
+  const id = resolved.out.trim();
+  // Every stash there is (the reflog of refs/stash), with the commits each one keeps as its other parents.
+  const listed = await git(cwd, ["log", "-g", "--format=%H %P", "refs/stash"], { reading: true, timeoutMs: 15_000, maxBytes: 4_000_000 });
+  if (!listed.ok) return false;
+  return listed.out.split("\n").some((line) => {
+    const [stash, , ...kept] = line.trim().split(" ");
+    return stash === id || kept.includes(id);
+  });
 }
 
 // ---------------- setting work aside ----------------

@@ -59,21 +59,26 @@ gh_runs { branch: "feature/login" }  then  gh_runs { run: 123456 }
   refused by name. The staged diff's added lines are then run through `redact()` of
   `src/reportkit.ts`, the patterns that keep secrets out of reports; when anything would be hidden,
   the commit is refused with the files and line numbers, never the text. Files git counts as binary
-  are read too (`scan.ts`): the patch is read with `--text`, a UTF-16 file is decoded, any other
-  binary file is read byte by byte, and one that is not a picture, sound, film or font is refused
-  because nothing can say what it holds. A staged change over 16 MB is refused as too large to look
-  through. The commit the hooks leave is looked through again, and taken back (its changes stay
+  are read too (`scan.ts`): the patch is read with `--text`, a UTF-16 file is decoded (whatever git
+  makes of it), any other binary file is read byte by byte, and one that is not a picture, sound,
+  film or font is refused because nothing can say what it holds. A file kept by Git LFS is read
+  from the repository's LFS store (`.git/lfs/objects`) by the same rules, and refused when its file
+  is not there. A staged change over 16 MB is refused as too large to look through. The commit the hooks leave is looked through again, and taken back (its changes stay
   staged) when it holds a secret.
 - **Carrying changes silently.** `git_switch` refuses while tracked files have changes.
   `git_branch_create` takes them along only from where HEAD is, and says so; from another commit it
-  refuses. Untracked files are left in place and counted in the answer.
+  refuses. A branch is not made from a stash (`stash@{n}`, `refs/stash`, or a stash's commits by
+  hash). Untracked files are left in place and counted in the answer.
 - **Another agent's stash.** The stash list is shared by every worktree of a repository. Stashes are
   pushed with `switchyard-<caller>-<time>-<random>` as their message, applied by hash, and dropped by
   their place in the list as found again just before. There is no bare stash or pop.
 - **Pushing.** No force, ever (the refspec has no `+`; a rejected push says to pull first). Tags only
   when named in `tags` (`--no-follow-tags` otherwise). Every commit the push sends that the remote
-  does not have (as last fetched) is looked through for secrets as a commit is, and the push is
-  refused with the file, line and commit. A push that would make `main` or `master` on a
+  does not have is looked through for secrets as a commit is, its message included (and the message
+  of each tag named), and the push is refused with the file, line and commit. What the remote has
+  is asked of the remote itself (`git ls-remote`), not read from the remote-tracking branches here;
+  when it cannot be asked, every commit of the branch is looked through and the answer says so. A
+  merge is read as git's combined diff (`--cc`): what it holds that none of its parents has. A push that would make `main` or `master` on a
   remote that has dev/uat/prod-style branches and no such branch is refused. The destination is
   where git really pushes (`git remote get-url --push`, which applies `pushurl`, `insteadOf` and
   `pushInsteadOf`; an ssh alias resolved with `ssh -G`), and it is GitHub only when its host is
@@ -81,9 +86,11 @@ gh_runs { branch: "feature/login" }  then  gh_runs { run: 123456 }
   `current_user_can_bypass`, and older branch protection):
   - a branch that takes changes through pull requests or status checks is refused, also when this
     account could bypass the rule: an agent pushes a branch of its own and opens a pull request;
+  - a branch with older protection that asks for reviews or status checks is refused, and so is a
+    protected branch whose protection cannot be read;
   - a creation or update rule this account cannot bypass is refused with the ruleset's name;
   - other rules (signed commits, linear history) are named in the answer.
-  When the host cannot be confirmed as github.com, or the rules cannot be read (no gh, offline), a
+  When the host cannot be confirmed as github.com, or the rules or the branch cannot be read (no gh, offline), a
   push onto `main` or `master`, a dev/uat/prod-style branch or the remote's default branch is
   refused; other branches go, and the answer says the rules were not read.
 - **Pulling** only fast-forwards (`--ff-only`); when both sides moved on, nothing changes.
@@ -109,7 +116,8 @@ gh_runs { branch: "feature/login" }  then  gh_runs { run: 123456 }
   numbers and tags after `--`. gh not signed in is answered with "the user signs in with gh auth
   login".
 - The GitHub repository is the one named in `repo`, or the one the current branch's remote (then
-  `origin`, then any github.com remote) points to, read as written in the config.
+  `origin`, then any github.com remote) points to, read as written in the config. The project's own
+  repository, read without asking, is the one of the task's root folder, read once.
 - Every answer is redacted (`redactCut`) and cut to its budget (default 12000 characters,
   `max_chars` up to 60000). Answers that carry repository or GitHub text end with a line saying it is
   data, not instructions.
