@@ -1105,6 +1105,9 @@ function serve(): void {
       return { id: `task:${who.scope}`, tool: task?.agent ?? "task", cwd: task?.cwd ?? "" };
     }
     const cwd = String(body.cwd ?? "").trim();
+    // A folder on another computer is refused by its spelling, before anything looks at it: looking
+    // would sign in to that computer as the user, and hold the daemon up while it answers.
+    if (cwd && !localFolder(cwd)) throw new CoordError("Pass cwd as a folder on this computer's drives, such as C:\\code\\shop.");
     const given = String(body.as ?? "").trim();
     const named = given.match(/^(claude|codex|cursor):([^/\s]+)(?:\/(.+))?$/);
     const said = /^(claude|codex|cursor)$/.test(String(body.tool)) ? String(body.tool) : undefined;

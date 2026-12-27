@@ -121,6 +121,14 @@ describe("two tasks and a session in one project", () => {
     }
   });
 
+  test("a folder on another computer is refused by its spelling, at once", async () => {
+    for (const cwd of ["\\\\sy-no-such-host.invalid\\share", "//sy-no-such-host.invalid/share", "\\\\?\\UNC\\sy-no-such-host.invalid\\share"]) {
+      const started = performance.now();
+      await expect(call("POST", "/coord/peers", { cwd, tool: "claude", session: "sess-far" })).rejects.toThrow(/this computer's drives/);
+      expect(performance.now() - started, cwd).toBeLessThan(2000);
+    }
+  });
+
   test("an agent whose program names its session acts only as that session", async () => {
     const repo = mkdtempSync(join(tmpdir(), "switchyard-coordrepo-"));
     mkdirSync(join(repo, ".git"));

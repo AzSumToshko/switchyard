@@ -27,7 +27,9 @@ const TTL_MS = 5 * 60_000;
  * Reads a few small files and never starts git, so it is cheap enough to call for every row.
  */
 export function projectRoot(folder: string): string {
-  if (!folder) return folder;
+  // A folder named any other way than on a drive of this computer is not looked at (localFolder):
+  // asking whether it exists would sign in to the computer it names, and hold the caller up.
+  if (!folder || !localFolder(folder)) return folder;
   const key = folder.toLowerCase();
   const known = cache.get(key);
   if (known && Date.now() - known.at < TTL_MS) return known.root;
@@ -124,7 +126,7 @@ const tops = new Map<string, { at: number; top: string }>();
  * its nearest existing parent. Outside any repository, the folder itself.
  */
 export function workingTop(folder: string): string {
-  if (!folder) return folder;
+  if (!folder || !localFolder(folder)) return folder;
   const key = folder.toLowerCase();
   const known = tops.get(key);
   if (known && Date.now() - known.at < TTL_MS) return known.top;

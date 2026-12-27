@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Coordination, covers, editedFiles, overlaps, patternOf, projectKey, type Mode, type TaskInfo } from "../src/coord";
 import type { LiveAgent } from "../src/live";
+import { projectRoot, workingTop } from "../src/roots";
 
 /** A folder that looks like a repository (a .git folder is all the lookups need). */
 function repo(): string {
@@ -396,5 +397,18 @@ describe("one project, two spellings", () => {
     expect(projectKey(short)).toBe(projectKey(long));
     expect(projectKey(`${short}\\`)).toBe(projectKey(long));
     expect(projectKey(join(long, "..", "gone~1"))).not.toBe(projectKey(long)); // a folder that is not there keeps its name
+  });
+});
+
+describe("a folder on another computer", () => {
+  test("is never looked at: not for its project, its working copy, or what a claim of it covers", () => {
+    for (const far of ["\\\\sy-no-such-host.invalid\\share\\shop", "//sy-no-such-host.invalid/share/shop", "\\\\?\\UNC\\sy-no-such-host.invalid\\s", "\\??\\UNC\\sy-no-such-host.invalid\\s", "\\\\sy~1\\share"]) {
+      const started = performance.now();
+      expect(projectRoot(far)).toBe(far);
+      expect(workingTop(far)).toBe(far);
+      expect(projectKey(far)).toBe(projectKey(far));
+      patternOf("C:\\code", far);
+      expect(performance.now() - started, far).toBeLessThan(50);
+    }
   });
 });
