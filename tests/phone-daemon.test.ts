@@ -31,10 +31,11 @@ const env = { ...process.env, SWITCHYARD_HOME: home, SWITCHYARD_NO_TOOLCHAIN: "1
 let daemon: ReturnType<typeof Bun.spawn> | undefined;
 let info: { port: number; token: string };
 let cookie = "";
+let key = "";
 
 const owner = async (method: "GET" | "POST", path: string, body?: unknown) => (await fetch(`http://127.0.0.1:${info.port}${path}`, { method, headers: { "x-switchyard-token": info.token, "content-type": "application/json" }, body: body ? JSON.stringify(body) : undefined })).json() as Promise<any>;
 const phone = async (method: "GET" | "POST", path: string, body?: unknown) => {
-  const res = await fetch(`http://127.0.0.1:${phonePort}/api${path}`, { method, headers: { cookie, "content-type": "application/json" }, body: body ? JSON.stringify(body) : undefined });
+  const res = await fetch(`http://127.0.0.1:${phonePort}/api${path}`, { method, headers: { cookie, "x-switchyard-key": key, "content-type": "application/json" }, body: body ? JSON.stringify(body) : undefined });
   return { status: res.status, data: (await res.json()) as any };
 };
 /** What the assistant answered to the last thing typed on the phone. */
@@ -63,6 +64,7 @@ beforeAll(async () => {
   const { code } = await owner("POST", "/remote/pair", {});
   const paired = await fetch(`http://127.0.0.1:${phonePort}/api/pair`, { method: "POST", body: JSON.stringify({ code }) });
   cookie = paired.headers.get("set-cookie")!.split(";")[0]!;
+  key = ((await paired.json()) as { key: string }).key;
 });
 afterAll(async () => {
   await owner("POST", "/shutdown").catch(() => {});
@@ -126,7 +128,7 @@ test("a setting changed on the phone is in force and in the history, and freedom
 
 test("a tool's request reaches the phone with what it will do, and the id to allow it with only when that is shown whole", async () => {
   await owner("POST", "/policy/set", { capability: "mcp:switchyard-tools:free_port", value: "ask" });
-  const stream = await fetch(`http://127.0.0.1:${phonePort}/api/events?after=${Number.MAX_SAFE_INTEGER}`, { headers: { cookie } });
+  const stream = await fetch(`http://127.0.0.1:${phonePort}/api/events?after=${Number.MAX_SAFE_INTEGER}`, { headers: { cookie, "x-switchyard-key": key } });
   const reader = stream.body!.getReader();
   try {
     const task = await owner("POST", "/tasks", { prompt: "FAKE use free_port {\"preferred\":45123}", cwd: work, agent: "alpha", manager: "you" });

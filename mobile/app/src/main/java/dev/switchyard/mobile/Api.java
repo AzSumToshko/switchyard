@@ -53,6 +53,9 @@ final class Api {
         conn.setUseCaches(false);
         conn.setInstanceFollowRedirects(false);
         conn.setRequestProperty("Cookie", cookie);
+        // The pairing's second key: without it the computer takes the cookie for one that was taken.
+        String key = Store.key(c);
+        if (key != null) conn.setRequestProperty("X-Switchyard-Key", key);
         // Says the app keeps a renewed cookie from its own calls, so the computer may send one here and
         // not only to the page: a phone used through widgets and notifications alone stays paired.
         conn.setRequestProperty("X-Switchyard-Renew", "1");

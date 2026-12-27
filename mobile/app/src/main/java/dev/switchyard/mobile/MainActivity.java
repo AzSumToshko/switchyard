@@ -625,7 +625,7 @@ public class MainActivity extends Activity {
         LiveService.stop(this);
         SharedPreferences.Editor edit = prefs.edit();
         Store.setServer(edit, value);
-        edit.remove("cookie").remove("glance").remove("glanceAt").remove("seq").remove("unpaired").remove("wake").remove("wakeAt").apply();
+        edit.remove("cookie").remove("key").remove("glance").remove("glanceAt").remove("seq").remove("unpaired").remove("wake").remove("wakeAt").apply();
         Widgets.updateAll(this);
     }
 
@@ -696,6 +696,16 @@ public class MainActivity extends Activity {
         public String device() {
             if (!computerShowing()) return "";
             return Store.device(MainActivity.this);
+        }
+
+        /**
+         * The pairing's second key, handed over by the computer's pairing page once it paired: the
+         * app's own calls (notifications, widgets) send it with the cookie, as the page does.
+         */
+        @JavascriptInterface
+        public void paired(String key) {
+            if (!computerShowing() || key == null || !key.matches("[A-Za-z0-9_-]{20,200}")) return;
+            Store.setKey(MainActivity.this, key);
         }
 
         /** Tells the page that a picture field opens the chooser here; apps before 0.17 ignored it. */

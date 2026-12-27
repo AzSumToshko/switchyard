@@ -314,11 +314,13 @@ test("a phone that is not paired gets none of it", async () => {
     expect(pressed).toEqual([]);
     // The same with a paired one: answered, and a page of another site is still turned away.
     const { token } = phone.redeem(phone.pair().code) as { token: string };
-    const cookie = (await fetch(`${base}/api/pair`, { method: "POST", body: JSON.stringify({ code: phone.pair().code }) })).headers.get("set-cookie")!.split(";")[0]!;
+    const paired = await fetch(`${base}/api/pair`, { method: "POST", body: JSON.stringify({ code: phone.pair().code }) });
+    const cookie = paired.headers.get("set-cookie")!.split(";")[0]!;
+    const { key } = (await paired.json()) as { key: string };
     expect(token).toBeTruthy();
-    expect((await fetch(`${base}/api/tasks`, { headers: { cookie } })).status).toBe(200);
-    expect((await fetch(`${base}/api/tasks/gone/changes`, { headers: { cookie } })).status).toBe(400);
-    expect((await fetch(`${base}/api/freeze`, { method: "POST", headers: { cookie, origin: "http://elsewhere.example" }, body: JSON.stringify({ on: true }) })).status).toBe(403);
+    expect((await fetch(`${base}/api/tasks`, { headers: { cookie, "x-switchyard-key": key } })).status).toBe(200);
+    expect((await fetch(`${base}/api/tasks/gone/changes`, { headers: { cookie, "x-switchyard-key": key } })).status).toBe(400);
+    expect((await fetch(`${base}/api/freeze`, { method: "POST", headers: { cookie, "x-switchyard-key": key, origin: "http://elsewhere.example" }, body: JSON.stringify({ on: true }) })).status).toBe(403);
     expect(pressed).toEqual([]);
   } finally {
     phone.unpair();

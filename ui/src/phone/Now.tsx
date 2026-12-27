@@ -64,7 +64,7 @@ export function NowView({ s }: { s: Ui }) {
       {update}
       <StopBanner stop={state.frozen} />
       {state.screen ? <div className="btns" style={{ marginTop: "4px" }}><button className="b" onClick={() => void openScreen()}>See the computer's screen</button></div> : null}
-      {asking.length ? <><h2>Needs your answer</h2>{asking.map((t) => <Approval key={t.id} taskId={t.id} p={{ id: t.askId, title: t.ask, detail: t.askDetail, options: t.askOptions }}
+      {asking.length ? <><h2>Needs your answer</h2>{asking.map((t) => <Approval key={t.id} taskId={t.id} p={{ id: t.askId, title: t.ask, detail: t.askDetail, complete: t.askWhole, options: t.askOptions }}
         head={<div className="row" role="button" tabIndex={0} onClick={() => void openTask(t.id)} onKeyDown={pressKey(() => void openTask(t.id))}><Who id={t.agent} /><div className="grow"><div className="t one">{t.title}</div><div className="m one">{join([t.project, cap(t.agent) + " asks"])}</div></div></div>} />)}</> : null}
       <AsksView s={s} />
       {deciding.length ? <><h2>{deciding.length === 1 ? "Waits for your decision" : deciding.length + " wait for your decision"}</h2>{deciding.slice(0, 6).map((t) => <TaskCard key={t.id} t={t} extra={t.project} />)}

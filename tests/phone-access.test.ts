@@ -243,7 +243,8 @@ describe("the phone page over the network", () => {
       const base = phone.status.url!;
       const paired = await fetch(`${base}/api/pair`, { method: "POST", body: JSON.stringify({ code: phone.pair().code }) });
       const cookie = paired.headers.get("set-cookie")!.split(";")[0]!;
-      const get = (path: string, headers: Record<string, string> = {}) => fetch(`${base}${path}`, { headers: { cookie, ...headers } });
+      const { key } = (await paired.json()) as { key: string };
+      const get = (path: string, headers: Record<string, string> = {}) => fetch(`${base}${path}`, { headers: { cookie, "x-switchyard-key": key, ...headers } });
       expect((await get("/api/glance")).status).toBe(200);
       // Another site cannot read them, by fetch or as a script or picture.
       expect((await get("/api/glance", { origin: "http://evil.example" })).status).toBe(403);
@@ -263,7 +264,7 @@ describe("the phone page over the network", () => {
       // The live connection too.
       session.cookieAt = Date.now() - 2 * 86_400_000;
       const controller = new AbortController();
-      const events = await fetch(`${base}/api/events`, { headers: { cookie, "x-switchyard-renew": "1" }, signal: controller.signal });
+      const events = await fetch(`${base}/api/events`, { headers: { cookie, "x-switchyard-key": key, "x-switchyard-renew": "1" }, signal: controller.signal });
       expect(events.headers.get("set-cookie")).toContain("Max-Age=");
       controller.abort();
       // This machine's own MagicDNS name is as good as its address; any other name is turned away.

@@ -1,0 +1,258 @@
+// What a phone is trusted with, from the review of 0.23.1: the screen goes through the same gate
+// as an agent's picture of it, what agents answered reaches the phone redacted, and a commit (from
+// the phone or the desktop's dialog) carries no secret.
+import { TEST_HOME } from "./home";
+import { describe, expect, setDefaultTimeout, test } from "bun:test";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { defaultConfig, ensureHome } from "../src/config";
+import { commit } from "../src/gitops";
+import type { Hub } from "../src/hub";
+import { phoneMayAllow, shownMarks } from "../src/phone-marks";
+import { Remote, fromThisComputer, type RemoteSources } from "../src/remote";
+
+setDefaultTimeout(60_000);
+ensureHome();
+void TEST_HOME;
+const folder = realpathSync.native(mkdtempSync(join(tmpdir(), "switchyard-trust-work-")));
+const quiet = { live: () => [], usage: () => [], alerts: () => [], digest: async () => ({ date: "", projects: [], totals: { sessions: 0, tasks: 0, commits: 0, tokens: 0 } }) } satisfies Partial<RemoteSources>;
+const TOKEN = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
+
+/** A hub that writes down what it was told, with tasks given by the test. */
+function fakeHub(tasks: any[], more: Record<string, unknown> = {}) {
+  const said: [string, ...any[]][] = [];
+  return {
+    said, tasks,
+    list: () => tasks, get: (id: string) => tasks.find((task) => task.id === id),
+    agents: () => [],
+    getProjects: () => [{ name: "Work", path: folder }],
+    getConfig: () => defaultConfig(),
+    resolvePermission: (...args: any[]) => said.push(["resolvePermission", ...args]),
+    screenGate: async () => {},
+    ...more,
+  };
+}
+const task = (over: Record<string, unknown> = {}) => ({ id: "t1", title: "Clean the build", status: "done", agent: "claude", cwd: folder, prompt: "x", log: [], changes: [], filesChanged: [], createdAt: 1, turns: 1, ...over });
+const phoneFor = (hub: ReturnType<typeof fakeHub>, sources: Partial<RemoteSources> = {}, screen = false) => {
+  const remote = new Remote(hub as unknown as Hub, { ...quiet, ...sources });
+  remote.configure({ ...defaultConfig(), remote: { ...defaultConfig().remote, enabled: false, roots: [folder], screen } });
+  return { remote, call: (method: "GET" | "POST", path: string, body: object = {}) => remote.api(new URL(`http://phone${path}`), method === "POST", body) as Promise<any> };
+};
+
+describe("the screen from the phone", () => {
+  test("goes through the stop switch and the guard for private windows first", async () => {
+    let gate: () => Promise<void> = async () => { throw new Error("The agents are stopped (testing), so the screen is not pictured until you let them go on."); };
+    const hub = fakeHub([], { screenGate: () => gate() });
+    const { remote, call } = phoneFor(hub, {}, true);
+    let taken = 0;
+    (remote as any).capture = async (out: string) => {
+      taken++;
+      mkdirSync(dirname(out), { recursive: true });
+      writeFileSync(out, "jpeg");
+      return true;
+    };
+    await expect(call("GET", "/api/screen")).rejects.toThrow(/agents are stopped/);
+    expect(taken).toBe(0);
+    // A password window on the screen: the guard says so, and nothing is taken.
+    gate = async () => { throw new Error("A password window is open."); };
+    await expect(call("GET", "/api/screen")).rejects.toThrow(/password window/);
+    expect(taken).toBe(0);
+    gate = async () => {};
+    expect(((await call("GET", "/api/screen")) as Response).status).toBe(200);
+    expect(taken).toBe(1);
+  });
+});
+
+describe("what agents answered, on the phone", () => {
+  test("a task's output, its conversation and its check are redacted", async () => {
+    const log = [
+      { type: "text", t: 1, text: `Here it is: ${TOKEN}` },
+      { type: "thought", t: 2, text: `I read ${TOKEN} from .env` },
+      { type: "info", t: 3, text: `export GITHUB_TOKEN=${TOKEN}` },
+      { type: "tool", t: 4, text: `cat .env ${TOKEN}`, toolId: "s1" },
+    ];
+    const hub = fakeHub([task({ output: `Done. The token is ${TOKEN}.`, error: `failed with ${TOKEN}`, log, check: { status: "failed", command: "bun test", output: `token ${TOKEN}` } })]);
+    const { call } = phoneFor(hub);
+    const detail = JSON.stringify(await call("GET", "/api/tasks/t1"));
+    const page = JSON.stringify(await call("GET", "/api/tasks/t1/log"));
+    for (const text of [detail, page]) {
+      expect(text).not.toContain(TOKEN);
+      expect(text).toContain("redacted");
+    }
+    // What was written around the secret is still there.
+    expect(detail).toContain("Done. The token is");
+  });
+});
+
+describe("a commit, from the phone or the desktop's dialog", () => {
+  const git = (cwd: string, ...args: string[]) => {
+    const result = Bun.spawnSync(["git", "-c", "user.name=Test", "-c", "user.email=test@localhost", ...args], { cwd, stdout: "pipe", stderr: "pipe" });
+    if (result.exitCode !== 0) throw new Error(result.stderr.toString());
+    return result.stdout.toString().trim();
+  };
+  const repo = () => {
+    const dir = realpathSync.native(mkdtempSync(join(tmpdir(), "switchyard-trust-commit-")));
+    git(dir, "init", "-q", "-b", "main");
+    for (const [key, value] of [["user.name", "Test"], ["user.email", "test@localhost"], ["core.autocrlf", "false"]]) git(dir, "config", key!, value!);
+    writeFileSync(join(dir, "a.txt"), "one\n");
+    git(dir, "add", "-A");
+    git(dir, "commit", "-q", "-m", "init");
+    return dir;
+  };
+
+  test("refuses a file named like one of secrets, and a message that holds one", async () => {
+    const dir = repo();
+    writeFileSync(join(dir, ".env"), "PORT=1\n");
+    writeFileSync(join(dir, "a.txt"), "two\n");
+    for (const fromPhone of [false, true]) {
+      await expect(commit(dir, [".env", "a.txt"], { message: "Settings", fromPhone, newBranch: fromPhone ? "switchyard/env" : undefined })).rejects.toThrow(/\.env looks like a file of secrets/);
+      await expect(commit(dir, ["a.txt"], { message: `Token ${TOKEN}`, fromPhone, newBranch: fromPhone ? "switchyard/msg" : undefined })).rejects.toThrow(/message looks like it holds a secret/);
+    }
+    expect(git(dir, "log", "--oneline").split("\n")).toHaveLength(1);
+    expect(git(dir, "branch", "--list", "switchyard/*")).toBe("");
+  });
+
+  test("refuses added lines that hold a secret, and leaves nothing committed", async () => {
+    const dir = repo();
+    writeFileSync(join(dir, "a.txt"), `const token = "${TOKEN}";\n`);
+    // At the desk: the commit made is looked through and taken back; the change is still there.
+    await expect(commit(dir, ["a.txt"], { message: "Add the token" })).rejects.toThrow(/Nothing was committed.*a\.txt \(line 1\)/);
+    expect(git(dir, "log", "--oneline").split("\n")).toHaveLength(1);
+    expect(readFileSync(join(dir, "a.txt"), "utf8")).toContain(TOKEN);
+    // From the phone, on a new branch: the branch is not left behind.
+    await expect(commit(dir, ["a.txt"], { message: "Add the token", newBranch: "switchyard/token", fromPhone: true })).rejects.toThrow(/Nothing was committed.*a\.txt/);
+    expect(git(dir, "branch", "--list", "switchyard/*")).toBe("");
+    // Without the secret it goes through.
+    writeFileSync(join(dir, "a.txt"), "const answer = 42;\n");
+    expect((await commit(dir, ["a.txt"], { message: "No token" })).branch).toBe("main");
+  });
+
+  test("does not push commits that hold a secret, whoever asks", async () => {
+    const dir = repo();
+    const bare = realpathSync.native(mkdtempSync(join(tmpdir(), "switchyard-trust-remote-")));
+    git(bare, "init", "-q", "--bare", "-b", "main");
+    git(dir, "remote", "add", "origin", bare);
+    git(dir, "switch", "-q", "-c", "feature");
+    git(dir, "push", "-q", "origin", "feature");
+    // An earlier commit, made by hand and never pushed, holds a token.
+    writeFileSync(join(dir, "b.txt"), `${TOKEN}\n`);
+    git(dir, "add", "b.txt");
+    git(dir, "commit", "-q", "-m", "by hand");
+    writeFileSync(join(dir, "a.txt"), "two\n");
+    await expect(commit(dir, ["a.txt"], { message: "Change a", push: true })).rejects.toThrow(/not pushed.*b\.txt/);
+    expect(git(bare, "log", "--oneline", "feature").split("\n")).toHaveLength(1);
+  });
+});
+
+describe("Allow from the phone", () => {
+  const RLO = String.fromCharCode(0x202e);
+  const options = [{ optionId: "yes", name: "Yes", kind: "allow_once" }, { optionId: "no", name: "No", kind: "reject_once" }];
+  const asking = (pendingPermission: Record<string, unknown>) => {
+    const hub = fakeHub([task({ status: "needs_approval", pendingPermission: { id: "p1", title: "Run a command", options, ...pendingPermission } })]);
+    const answered = () => hub.said.filter(([what]) => what === "resolvePermission").map(([, , answer]) => answer);
+    return { hub, answered, ...phoneFor(hub) };
+  };
+
+  test("is refused for a request whose arguments are not all shown; Deny still goes", async () => {
+    const { call, answered } = asking({ detail: "$ make build\n…", complete: false });
+    expect((await call("GET", "/api/tasks/t1")).pendingPermission.complete).toBe(false);
+    await expect(call("POST", "/api/tasks/t1/permission", { ask: "p1", allow: true })).rejects.toThrow(/Allow it at the computer/);
+    await expect(call("POST", "/api/tasks/t1/permission", { ask: "p1", option: "yes", allow: true })).rejects.toThrow(/Allow it at the computer/);
+    expect(answered()).toEqual([]);
+    await call("POST", "/api/tasks/t1/permission", { ask: "p1", allow: false });
+    expect(answered()).toEqual(["no"]);
+  });
+
+  test("is refused for a request that holds characters which change how it reads", async () => {
+    for (const where of ["detail", "title"]) {
+      const { call, answered } = asking(where === "detail" ? { detail: `$ echo safe${RLO};rm -rf ~`, complete: true } : { title: `Run ${RLO}a command`, detail: "$ ls", complete: true });
+      expect((await call("GET", "/api/tasks/t1")).pendingPermission.complete).toBe(false);
+      await expect(call("POST", "/api/tasks/t1/permission", { ask: "p1", allow: true })).rejects.toThrow(/hidden characters/);
+      expect(answered()).toEqual([]);
+    }
+  });
+
+  test("goes for a request shown whole", async () => {
+    const { call, answered } = asking({ detail: "$ make build", complete: true });
+    expect((await call("GET", "/api/tasks/t1")).pendingPermission.complete).toBe(true);
+    await call("POST", "/api/tasks/t1/permission", { ask: "p1", allow: true });
+    expect(answered()).toEqual(["yes"]);
+  });
+
+  test("of one of Switchyard's tools: the request comes whole, and one with hidden characters is denied only", async () => {
+    const answers: [string, string][] = [];
+    const long = `${"x".repeat(5000)} end`;
+    const asks = [
+      { id: "q1", from: "Claude", question: "May Claude use \"Run a command\"?", detail: `$ echo safe${RLO};rm -rf ~`, options: ["Allow once", "Deny"], freeText: false, at: Date.now(), kind: "permission" },
+      { id: "q2", from: "Claude", question: "May Claude use \"Write a file\"?", detail: long, options: ["Allow once", "Deny"], freeText: false, at: Date.now(), kind: "permission" },
+    ];
+    const { call } = phoneFor(fakeHub([]), { asks: () => asks as any, answerAsk: (id: string, answer: string) => void answers.push([id, answer]) });
+    const listed = (await call("GET", "/api/state")).asks;
+    expect(listed.map((ask: any) => [ask.id, ask.complete, ask.detail.length])).toEqual([["q1", false, asks[0]!.detail.length], ["q2", true, long.length]]);
+    await expect(call("POST", "/api/asks/answer", { id: "q1", answer: "Allow once" })).rejects.toThrow(/hidden characters/);
+    await call("POST", "/api/asks/answer", { id: "q1", answer: "Deny" });
+    await call("POST", "/api/asks/answer", { id: "q2", answer: "Allow once" });
+    expect(answers).toEqual([["q1", "Deny"], ["q2", "Allow once"]]);
+  });
+
+  test("the page writes hidden characters out, so a request reads as it runs", () => {
+    expect(shownMarks(`$ echo safe${RLO};rm -rf ~`)).toBe("$ echo safe⟨U+202E⟩;rm -rf ~");
+    expect(shownMarks("tab\tand\nline")).toBe("tab\tand\nline");
+    expect(shownMarks(`a${String.fromCodePoint(0xe0041)}b`)).toBe("a⟨U+E0041⟩b");
+    expect(phoneMayAllow({ title: "Run", detail: "$ ls" })).toBe(true);
+    expect(phoneMayAllow({ title: "Run", detail: "$ ls", complete: false })).toBe(false);
+  });
+});
+
+describe("a phone's pairing, held to its own page", () => {
+  test("every call needs the second key the pairing gave the page, besides the cookie", async () => {
+    process.env.SWITCHYARD_TAILNET_ADDRESS = "127.0.0.1";
+    const port = 47961;
+    const phone = new Remote(fakeHub([task()]) as unknown as Hub, quiet as RemoteSources);
+    try {
+      phone.apply({ ...defaultConfig(), remote: { ...defaultConfig().remote, enabled: true, port, roots: [folder] } });
+      const base = phone.status.url!;
+      const paired = await fetch(`${base}/api/pair`, { method: "POST", body: JSON.stringify({ code: phone.pair().code }) });
+      const cookie = paired.headers.get("set-cookie")!.split(";")[0]!;
+      const { key } = (await paired.json()) as { key: string };
+      expect(key).toMatch(/^[\w-]{40,}$/);
+      const get = (path: string, headers: Record<string, string> = {}) => fetch(`${base}${path}`, { headers: { cookie, ...headers } });
+      // The cookie alone, as a page on another port of this address would send it: refused, and the page is told to pair again.
+      const bare = await get("/api/state");
+      expect([bare.status, await bare.json()]).toEqual([401, { error: "Pair this phone again.", again: true }]);
+      expect((await get("/api/state", { "x-switchyard-key": "made-up" })).status).toBe(401);
+      expect((await fetch(`${base}/api/tasks/t1/permission`, { method: "POST", headers: { cookie }, body: JSON.stringify({ ask: "p1", allow: true }) })).status).toBe(401);
+      expect((await get("/api/state", { "x-switchyard-key": key })).status).toBe(200);
+      // The page itself, and a report opened as a page of its own, carry no header.
+      expect((await get("/")).status).toBe(200);
+      expect((await get("/api/tasks/t1/report/file?name=report.html")).status).not.toBe(401);
+      // A pairing from before the key: the page sends it to be paired again, and says why.
+      delete (phone as any).sessions.at(-1).key;
+      const old = await fetch(`${base}/`, { headers: { cookie, "x-switchyard-key": key }, redirect: "manual" });
+      expect([old.status, old.headers.get("location")]).toEqual([302, "/pair?again=1"]);
+      expect((await get("/api/state", { "x-switchyard-key": key })).status).toBe(401);
+      expect(await (await fetch(`${base}/pair?again=1`)).text()).toContain("has to be paired again");
+    } finally {
+      phone.unpair();
+      phone.stop();
+      delete process.env.SWITCHYARD_TAILNET_ADDRESS;
+    }
+  });
+
+  test("a cookie used from this computer itself is refused", () => {
+    const interfaces = { Ethernet: [{ address: "192.168.1.20", family: "IPv4" }], Tailscale: [{ address: "100.64.0.7", family: "IPv4" }, { address: "fd7a:115c:a1e0::7", family: "IPv6" }] } as any;
+    for (const from of ["127.0.0.1", "::1", "::ffff:127.0.0.1", "100.64.0.7", "::ffff:100.64.0.7", "192.168.1.20", "fd7a:115c:a1e0::7"]) expect([from, fromThisComputer(from, "100.64.0.7", interfaces)]).toEqual([from, true]);
+    for (const from of ["100.64.0.9", "100.101.102.103"]) expect([from, fromThisComputer(from, "100.64.0.7", interfaces)]).toEqual([from, false]);
+    // Served on loopback, only in tests, the computer is all there is.
+    expect(fromThisComputer("127.0.0.1", "127.0.0.1", interfaces)).toBe(false);
+  });
+});
+
+describe("the widget's Continue", () => {
+  test("is told when continuing lets the agent act without asking, so the phone is unlocked first", () => {
+    const stopped = (permissions?: string) => task({ status: "done", limitHit: true, sessionId: "s1", endedAt: 2, permissions });
+    const free = (permissions?: string) => new Remote(fakeHub([stopped(permissions)]) as unknown as Hub, quiet as RemoteSources).glance().needs.find((need) => need.type === "limit")?.free;
+    expect([free("allow"), free("ask")]).toEqual([true, undefined]);
+  });
+});

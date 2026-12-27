@@ -95,12 +95,15 @@ const stopSession = (a: LiveAgent): MenuItem => (a.kind === "subagent"
   ? { label: "Stop its session", tone: "no", run: () => ask("Stop the session that started it? A sub-agent cannot be stopped on its own. Its session, all its agents and their commands end. The conversation is kept.", "Stop session", () => act("POST", "/live/stop", { id: a.id }, "Session stopped")) }
   : { label: "Stop session", tone: "no", run: () => ask("Stop this session? Its process, its sub-agents and every command it runs end. The conversation is kept and can be resumed.", "Stop session", () => act("POST", "/live/stop", { id: a.id }, "Session stopped")) });
 
+const SEE_REQUEST = "See what it asks";
+
 function nodeMenu(n: MapNode): MenuItem[] {
   const t = n.task;
   const a = n.live;
   const items: MenuItem[] = [];
   if (t) {
-    if (t.ask) items.push({ label: "Allow", tone: "go", run: () => act("POST", `/tasks/${t.id}/permission`, { allow: true, ask: t.askId }, "Allowed") }, { label: "Deny", tone: "no", run: () => act("POST", `/tasks/${t.id}/permission`, { allow: false, ask: t.askId }, "Denied") });
+    // A request is answered on the task's page, where all of it shows: never from a menu under the title alone.
+    if (t.ask) items.push({ label: SEE_REQUEST, tone: "go", run: () => openTask(t.id) });
     if (t.paused) items.push({ label: "Resume", tone: "go", run: () => act("POST", `/tasks/${t.id}/unpause`, {}, "Resumed") });
     else if (t.active) items.push({ label: "Pause", run: () => act("POST", `/tasks/${t.id}/pause`, {}, "Paused") });
     if (t.canResume) items.push({ label: "Continue the work", tone: "go", run: () => act("POST", `/tasks/${t.id}/resume`, {}, "Continuing") });
@@ -157,8 +160,8 @@ function MapCard({ n, state, pinned }: { n: MapNode; state: PhoneState; pinned?:
           {n.clash ? <div className="m bad">{n.clash}</div> : null}
         </div>
         <span className={"dot " + n.tone} /></div>
-      {/* What it waits for can be answered right on the card. */}
-      {pinned && n.task && n.task.ask ? <div className="btns">{items.filter((item) => item.label === "Deny" || item.label === "Allow").reverse().map((item) => <button key={item.label} className={"b " + item.tone} onClick={(event) => { event.stopPropagation(); void item.run(); }}>{item.label}</button>)}</div> : null}
+      {/* What it waits for is a tap away: its page shows all of the request. */}
+      {pinned && n.task && n.task.ask ? <div className="btns">{items.filter((item) => item.label === SEE_REQUEST).map((item) => <button key={item.label} className={"b " + item.tone} onClick={(event) => { event.stopPropagation(); void item.run(); }}>{item.label}</button>)}</div> : null}
       {pinned && n.task && n.task.canResume ? <div className="btns"><button className="b go" onClick={(event) => { event.stopPropagation(); void items[0]!.run(); }}>Continue the work</button></div> : null}
     </div>
   );

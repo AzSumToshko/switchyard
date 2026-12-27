@@ -8,7 +8,9 @@
 // it can only take back; the switch for it is in Settings, Phone.
 //
 // A phone is paired once with a short code shown in the desktop app (valid for ten minutes, usable
-// once). After that it is recognised by a cookie the page's scripts cannot read. Each phone is a
+// once). After that it is recognised by a cookie the page's scripts cannot read, and by a second
+// key the page keeps for its own address (KEY_HEADER): a cookie goes to every port of an address,
+// so a program serving another port of it could take the cookie, but never the key. Each phone is a
 // device of its own: the computer lists them, can forget any one of them, and forgets one by itself
 // once it has not been used for `remote.device_days` days. The pairing code travels after the # of
 // a link, which browsers never send anywhere; nothing secret is ever part of a path or a query.
@@ -46,9 +48,10 @@ import { PhonePictures, withPictures } from "./phone-pictures";
 import { OWN_HOSTS, capturePhonePage, onLocalDrive } from "./remote-capture";
 import { hidesDetails, mayNotify } from "./notify-rules";
 import { PhoneVoiceGone, type PhoneVoice } from "./phone-voice";
+import { HIDDEN_MARKS, phoneMayAllow } from "./phone-marks";
 // ---- seeing and deciding: a task's changes and steps for the phone, and what the phone sees of the computer ----
 import { editedFile, parseDiff, type ChangedFile } from "./phonediff";
-import { redact } from "./reportkit";
+import { redact, redactCut } from "./reportkit";
 import { mayChoose } from "./freedom";
 import type { Insights, Session as Conversation } from "./insights";
 import type { RoutingStats } from "./stats";
@@ -65,6 +68,13 @@ const CODE_ATTEMPTS = 5;
 const CODE_ATTEMPTS_IN_ALL = 50;
 const MAX_PHONES = 8;
 const COOKIE = "switchyard_session";
+/**
+ * The header every /api/ call carries the pairing's second key in. The page keeps the key in its
+ * localStorage, which belongs to its own origin, port included; the Android app keeps it itself.
+ */
+const KEY_HEADER = "x-switchyard-key";
+/** What a page loads by its address, which carries no header: a task's report, opened as a page of its own. */
+const BY_ADDRESS = /^\/api\/tasks\/[\w-]+\/report\/file$/;
 /** No look-alike characters: the code is read off one screen and typed on another. */
 const ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
@@ -116,6 +126,24 @@ export function privateAddress(address: string): boolean {
   const parts = address.split(".").map(Number);
   if (parts.length !== 4 || parts.some((part) => !Number.isInteger(part) || part < 0 || part > 255) || !/^[\d.]+$/.test(address)) return false;
   return parts[0] === 127 || (parts[0] === 100 && parts[1]! >= 64 && parts[1]! <= 127);
+}
+
+let own = { at: 0, addresses: new Set<string>() };
+/**
+ * True when a request comes from this computer itself: its loopback, the address the page is
+ * served on, or any other address of its own. A phone never does; a program running here that took
+ * the phone's cookie would. A page served on loopback (only in tests) has nothing else to be.
+ */
+export function fromThisComputer(from: string, served: string, interfaces?: ReturnType<typeof networkInterfaces>): boolean {
+  const address = from.replace(/^::ffff:/i, "").toLowerCase();
+  if (/^127\./.test(served)) return false;
+  if (!address || address === "::1" || /^127\./.test(address) || address === served) return true;
+  if (interfaces || Date.now() - own.at > 15_000) {
+    const found = new Set(Object.values(interfaces ?? networkInterfaces()).flatMap((list) => (list ?? []).map((net) => net.address.replace(/^::ffff:/i, "").toLowerCase())));
+    if (interfaces) return found.has(address);
+    own = { at: Date.now(), addresses: found };
+  }
+  return own.addresses.has(address);
 }
 
 let tailnet = { at: 0, found: {} as { address?: string; reason?: string } };
@@ -202,12 +230,16 @@ const HEAD = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta n
 const PAIR_PAGE = `${HEAD}<body><h1>Switchyard</h1><p class="sub">Pair this phone with your computer.</p>
 <div class="card"><div class="t">Pairing code</div><div class="m">On your computer, open Switchyard, go to Settings, Phone, and choose Pair a phone. Type the code shown there.</div>
 <div class="row"><input id="code" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="XXXX-XXXX" aria-label="Pairing code"></div>
-<div class="row"><button class="go" id="go">Pair</button></div><div class="m failed" id="err"></div></div>
+<div class="row"><button class="go" id="go">Pair</button></div><div class="m failed" id="err"></div>
+<div class="m" id="again" hidden>This phone has to be paired again: Switchyard now also keeps a key on the phone itself. Make a new code on the computer.</div></div>
 <p class="sub" style="text-align:center;margin-top:20px"><a href="/app.apk" style="color:inherit">Get the Android app</a> &nbsp;·&nbsp; <a id="inapp" href="#" style="color:inherit">Open in the app</a></p>
 <script>
 const input=document.getElementById("code"),err=document.getElementById("err");
 async function pair(){err.textContent="";const r=await fetch("/api/pair",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({code:input.value,device:window.SwitchyardApp&&typeof SwitchyardApp.device==="function"?SwitchyardApp.device():undefined})}).catch(()=>null);
-if(r&&r.ok){location.replace("/");return}err.textContent=r?(await r.json().catch(()=>({}))).error||"That did not work.":"Not reachable."}
+if(r&&r.ok){if(keep((await r.json().catch(()=>({}))).key)){location.replace("/");return}err.textContent="This browser could not keep the pairing. Turn off private browsing, then pair again.";return}err.textContent=r?(await r.json().catch(()=>({}))).error||"That did not work.":"Not reachable."}
+// The pairing's second key: kept for this page's own address, and by the app for its own calls.
+function keep(k){if(typeof k!=="string"||!k)return false;if(window.SwitchyardApp&&typeof SwitchyardApp.paired==="function")SwitchyardApp.paired(k);try{localStorage.setItem("switchyard_key",k);return localStorage.getItem("switchyard_key")===k}catch(e){return false}}
+if(new URLSearchParams(location.search).has("again"))document.getElementById("again").hidden=false;
 document.getElementById("go").onclick=pair;input.addEventListener("keydown",e=>{if(e.key==="Enter")pair()});
 // Hands this computer's address, and the code if the link carried one, to the installed app, so neither has to be typed there.
 const inapp=document.getElementById("inapp");if(window.SwitchyardApp)inapp.previousSibling.remove(),inapp.remove();else inapp.href="switchyard://connect?server="+encodeURIComponent(location.origin)+location.hash;
@@ -258,6 +290,8 @@ const pathKey = (path: string) => {
   return key;
 };
 class Conflict extends Error {}
+/** Said when the phone is asked to allow a request it cannot show whole (phoneMayAllow). */
+const NOT_WHOLE = "Not all of this request can be shown on the phone, or it holds hidden characters. Allow it at the computer, or deny it here.";
 
 // ---- seeing and deciding ----
 /** How many lines of one file's changes go to the phone at once; the page says so and asks for the next ones. */
@@ -495,7 +529,11 @@ export interface Glance {
    * For a permission request (type "ask"): `detail` is its task's title, `command` what will run,
    * `request` its id, `whole` as in PhoneEvent, and `askId` only when `whole` (as in PhoneEvent).
    */
-  needs: { type: "ask" | "review" | "limit" | "plan" | "collision" | "session"; id: string; title: string; detail: string; agent?: string; project?: string; askId?: string; request?: string; command?: string; whole?: boolean; at?: number; hidden?: boolean }[];
+  /**
+   * `free`, for work stopped by a limit (type "limit" or "session"): continuing it lets its agent act
+   * without asking (permissions "allow"), so the phone asks to be unlocked before it does.
+   */
+  needs: { type: "ask" | "review" | "limit" | "plan" | "collision" | "session"; id: string; title: string; detail: string; agent?: string; project?: string; askId?: string; request?: string; command?: string; whole?: boolean; at?: number; hidden?: boolean; free?: boolean }[];
   working: { id: string; source: "task" | "live"; title: string; agent: string; project: string; activity?: string; status: string; startedAt?: number; tokens?: number; isolated?: boolean }[];
   recent: { id: string; title: string; agent: string; project: string; status: string; endedAt?: number; review: boolean; check?: string }[];
   usage: { provider: string; label: string; status: string; windows: { label: string; used: number; resetsAt?: number; exhaustsAt?: number }[] }[];
@@ -514,13 +552,6 @@ const ASK_TITLE_MAX = 200;
 /** The most of what a request will run that they carry, in characters and in lines. */
 const ASK_COMMAND_MAX = 600;
 const ASK_LINES_MAX = 12;
-
-/**
- * Characters that change how text reads without showing themselves: bidirectional controls, which
- * can make a command display in another order than it runs, zero-width ones, and control characters
- * other than a tab or a line break. Words that hold one are never shown as whole.
- */
-const HIDDEN_MARKS = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff\ufff9-\ufffb]|\udb40[\udc00-\udc7f]/;
 
 /**
  * A permission request's words as the phone's notifications and widgets get them: the title, and
@@ -682,6 +713,8 @@ interface Session {
   told?: number;
   /** When its cookie was last given a lifetime (Max-Age), at pairing and on each renewal. */
   cookieAt?: number;
+  /** A hash of the second key the phone's page or app sends with each call (KEY_HEADER). A pairing from before 0.23.2 has none and is paired again. */
+  key?: string;
   /** A hash of the name the Android app gave itself when pairing: pairing the same phone again replaces this pairing. */
   device?: string;
   /** The app came from Google Play, which updates it: it is never told of the computer's copy. */
@@ -1011,14 +1044,14 @@ export class Remote {
       }
     }
     for (const t of tasks) {
-      if (t.limitHit && FINISHED.has(t.status) && t.sessionId) needs.push({ type: "limit", id: t.id, title: short(t.title, 160), detail: `${label(t.agent)} ran out of its limit. Continue it when you are ready.`, agent: label(t.agent), project: this.nameOf(taskRoot(t), t.cwd), at: t.endedAt });
+      if (t.limitHit && FINISHED.has(t.status) && t.sessionId) needs.push({ type: "limit", id: t.id, title: short(t.title, 160), detail: `${label(t.agent)} ran out of its limit. Continue it when you are ready.`, agent: label(t.agent), project: this.nameOf(taskRoot(t), t.cwd), at: t.endedAt, free: (t.permissions ?? config?.agents?.[t.agent]?.permissions) === "allow" || undefined });
       else if (t.worktree?.state === "active" && !t.worktree.pending && FINISHED.has(t.status)) needs.push({ type: "review", id: t.id, title: short(t.title, 160), detail: t.status === "done" ? "Finished in its own copy. Review and apply it." : `Stopped (${t.status}) in its own copy. Review or discard it.`, agent: label(t.agent), project: this.nameOf(taskRoot(t), t.cwd), at: t.endedAt });
     }
     for (const p of plans) {
       if (p.state === "ready" || p.state === "blocked") needs.push({ type: "plan", id: p.id, title: short(p.goal, 160), detail: p.state === "ready" ? "All steps are merged. Review and apply the plan." : p.note ? short(p.note, 200) : "A step needs you.", project: this.nameOf(projectRoot(p.projectRoot)) });
     }
     for (const a of live) {
-      if (a.state === "limited" && a.kind === "session") needs.push({ type: "session", id: a.id, title: short(a.title, 160), detail: a.note ? short(a.note, 200) : "Stopped by a usage limit.", agent: label(a.provider), project: a.projectName ?? this.nameOf(a.project || a.cwd, a.cwd), at: a.lastAt });
+      if (a.state === "limited" && a.kind === "session") needs.push({ type: "session", id: a.id, title: short(a.title, 160), detail: a.note ? short(a.note, 200) : "Stopped by a usage limit.", agent: label(a.provider), project: a.projectName ?? this.nameOf(a.project || a.cwd, a.cwd), at: a.lastAt, free: config?.agents?.[a.provider]?.permissions === "allow" || undefined });
     }
     for (const c of collisions) needs.push({ type: "collision", id: c.file, title: `Two agents in ${fileName(c.file)}`, detail: c.titles.slice(0, 3).join(" and ") });
 
@@ -1082,7 +1115,7 @@ export class Remote {
     const log = this.hub.get(task.id)?.log ?? [];
     for (let i = log.length - 1; i >= 0; i--) {
       const entry = log[i]!;
-      if (entry.type === "tool" || entry.type === "info") return entry.text.split("\n")[0]!;
+      if (entry.type === "tool" || entry.type === "info") return redact(entry.text.split("\n")[0]!);
     }
     return task.status === "running" ? "Working" : "";
   }
@@ -1164,7 +1197,7 @@ export class Remote {
    * (the token the asking browser or app still holds) say the same phone paired before: that pairing
    * is replaced, not kept beside the new one.
    */
-  redeem(given: string, name = "Phone", options: { from?: string; device?: unknown; replaces?: string } = {}): { token: string } | { error: string } {
+  redeem(given: string, name = "Phone", options: { from?: string; device?: unknown; replaces?: string } = {}): { token: string; key: string } | { error: string } {
     const pairing = this.pairing;
     if (!pairing || Date.now() > pairing.expiresAt) return { error: "There is no valid pairing code. Make a new one in Switchyard on your computer." };
     const from = options.from ?? "";
@@ -1186,16 +1219,17 @@ export class Remote {
     this.pairing = undefined;
     this.guesses.clear();
     const token = randomBytes(32).toString("base64url");
+    const key = randomBytes(32).toString("base64url");
     const device = typeof options.device === "string" && /^[0-9a-f]{16,64}$/.test(options.device) ? hash(`device:${options.device}`) : undefined;
     const old = options.replaces ? hash(options.replaces) : undefined;
     this.sessions = [
       ...this.sessions.filter((session) => !(device && session.device === device) && !(old && sameText(session.hash, old))),
-      { id: randomBytes(6).toString("hex"), hash: hash(token), createdAt: now, lastSeen: now, cookieAt: now, name: name.slice(0, 60), device },
+      { id: randomBytes(6).toString("hex"), hash: hash(token), key: hash(`key:${key}`), createdAt: now, lastSeen: now, cookieAt: now, name: name.slice(0, 60), device },
     ].slice(-MAX_PHONES);
     this.save();
     // The pairing this one replaced, and the oldest phone if a ninth pushed it out, stop hearing what happens at once.
     this.closeStrangers();
-    return { token };
+    return { token, key };
   }
 
   /** Projects a task may be started in from the phone: the ones the computer already works in, never a path the phone names. */
@@ -1379,7 +1413,8 @@ export class Remote {
       entries: entries.map((entry) => ({
         t: entry.t, type: entry.type, status: entry.status, from: entry.from, kind: entry.kind, endedAt: entry.endedAt, step: entry.toolId ? short(entry.toolId, 200) : undefined,
         opens: Boolean(entry.toolId && (entry.args || entry.result || entry.detail)) || undefined,
-        text: entry.type === "tool" ? redact(short(entry.text, 300)) : short(entry.text, entry.type === "thought" ? 1500 : 6000), long: entry.type !== "tool" && entry.text.length > 6000 ? true : undefined,
+        // An agent may echo a token it read; the phone gets every entry as the desktop's reports do, redacted.
+        text: redactCut(entry.text, entry.type === "tool" ? 300 : entry.type === "thought" ? 1500 : 6000), long: entry.type !== "tool" && entry.text.length > 6000 ? true : undefined,
       })),
     };
   }
@@ -1415,7 +1450,7 @@ export class Remote {
     return this.hub.list().filter((other) => other.compareId === compareId).sort((a, b) => a.createdAt - b.createdAt).slice(0, 8).map((other) => ({
       id: other.id, agent: other.agent, model: other.settings?.model, status: other.status, active: ACTIVE.has(other.status), startedAt: other.startedAt, endedAt: other.endedAt, check: other.check?.status,
       tokens: other.usage?.totalTokens, cost: other.usage?.cost, toolCalls: other.toolCalls, files: other.worktree?.files?.length ?? other.filesChanged.length, summary: other.worktree?.summary, copy: other.worktree?.state,
-      output: short(this.hub.get(other.id)?.output, 700) || undefined, decide: other.worktree?.state === "active" && !other.worktree.pending && FINISHED.has(other.status),
+      output: redactCut(this.hub.get(other.id)?.output, 700) || undefined, decide: other.worktree?.state === "active" && !other.worktree.pending && FINISHED.has(other.status),
     }));
   }
 
@@ -1474,6 +1509,8 @@ export class Remote {
         activity: t.phase === "checking" ? "Running the project's check" : t.phase === "remembering" ? "Saving what it learned" : t.status === "queued" ? "Waiting for a free slot" : t.status === "scheduled" ? t.scheduledReason ?? "Scheduled" : undefined,
         pending: t.worktree?.state === "active" && !t.worktree.pending && FINISHED.has(t.status),
         ask: t.pendingPermission?.title, askId: t.pendingPermission?.id, askDetail: t.pendingPermission?.detail,
+        // Whether the page may offer Allow: the request is shown whole (phoneMayAllow); the route checks it again.
+        askWhole: t.pendingPermission ? phoneMayAllow(t.pendingPermission) : undefined,
         askOptions: t.pendingPermission?.options.map((o) => ({ id: o.optionId, name: o.name, kind: o.kind })),
         paused: t.status === "paused", images: t.images?.length ?? 0, review: t.pipeline ? t.pipeline.state : undefined,
         startedAt: t.startedAt, lastAt: this.hub.get(t.id)?.log.at(-1)?.t, tokens: t.usage?.totalTokens, isolated: Boolean(t.worktree), planId: t.planId,
@@ -1743,6 +1780,9 @@ export class Remote {
     if (path === "/api/screen" && !post) {
       if (this.config?.remote.screen !== true) throw new Error("Seeing the screen from the phone is turned off. Turn it on on the computer: Settings, Phone.");
       this.screening ??= (async () => {
+        // What a task's picture of the screen and an agent's screen_capture go through first: the
+        // stop switch, and the guard against password and other private windows (daemon.ts).
+        await this.hub.screenGate();
         const out = join(SHOTS_DIR, `screen-${Date.now().toString(36)}.jpg`);
         return (await this.capture(out)) && existsSync(out) ? out : undefined;
       })().finally(() => (this.screening = undefined));
@@ -1787,17 +1827,18 @@ export class Remote {
         id: t.id, title: t.title, status: t.status, agent: t.agent, kind: t.kind, project: this.nameOf(taskRoot(t), t.cwd), manager: t.manager,
         limitHit: t.limitHit, canResume: Boolean(t.limitHit) && FINISHED.has(t.status) && Boolean(t.sessionId), scheduledReason: t.scheduledReason, runAt: t.runAt,
         createdAt: t.createdAt, startedAt: t.startedAt, endedAt: t.endedAt, turns: t.turns, toolCalls: t.toolCalls, phase: t.phase,
-        prompt: short(t.prompt, 8000), output: short(t.output, 20_000), error: t.error,
+        // What an agent answered and did may hold a secret it read: redacted, as a task's steps are.
+        prompt: short(t.prompt, 8000), output: redactCut(t.output, 20_000), error: redact(t.error),
         // The whole conversation, newest last: what was said to it, what it answered, what it did.
-        log: t.log.slice(-80).map((entry) => ({ type: entry.type, t: entry.t, status: entry.status, from: entry.from, text: short(entry.text, entry.type === "text" || entry.type === "user" ? 4000 : 300) })),
+        log: t.log.slice(-80).map((entry) => ({ type: entry.type, t: entry.t, status: entry.status, from: entry.from, text: redactCut(entry.text, entry.type === "text" || entry.type === "user" ? 4000 : 300) })),
         model: t.settings?.model, effort: t.settings?.effort ?? t.settings?.reasoning_effort, mode: t.settings?.mode,
         usage: t.usage, files: t.filesChanged.slice(0, 60).map(fileName), changes: t.changes.length,
         permissions: t.permissions ?? this.hub.getConfig().agents[t.agent]?.permissions ?? "allow",
-        pendingPermission: t.pendingPermission ? { id: t.pendingPermission.id, title: t.pendingPermission.title, detail: t.pendingPermission.detail, options: t.pendingPermission.options.map((o) => ({ id: o.optionId, name: o.name, kind: o.kind })) } : undefined,
+        pendingPermission: t.pendingPermission ? { id: t.pendingPermission.id, title: t.pendingPermission.title, detail: t.pendingPermission.detail, complete: phoneMayAllow(t.pendingPermission), options: t.pendingPermission.options.map((o) => ({ id: o.optionId, name: o.name, kind: o.kind })) } : undefined,
         images: (t.images ?? []).map((image) => ({ file: image.file, caption: image.caption, source: image.source, at: image.at })),
         shots: t.shots,
         worktree: t.worktree && !t.worktree.pending ? { state: t.worktree.state, summary: t.worktree.summary, files: t.worktree.files?.length } : undefined,
-        check: t.check && t.check.status !== "running" ? { status: t.check.status, command: t.check.command, output: short(t.check.output, 4000) } : undefined,
+        check: t.check && t.check.status !== "running" ? { status: t.check.status, command: t.check.command, output: redactCut(t.check.output, 4000) } : undefined,
         pipeline: t.pipeline ? { state: t.pipeline.state, reviewer: label(t.pipeline.reviewer), round: t.pipeline.round, maxRounds: t.pipeline.maxRounds, note: t.pipeline.note } : undefined,
         committed: t.committed,
         reviewOf: t.reviewOf, parentId: t.parentId,
@@ -1947,6 +1988,7 @@ export class Remote {
       if (!open.freeText && !open.options.includes(answer)) throw new Conflict("That answer is not offered any more.");
       // A request to use one of Switchyard's tools: from the phone "Allow once" or "Deny", never a standing answer.
       if (open.kind === "permission" && answer !== ALLOW_ONCE && answer !== DENY) throw new Conflict("From the phone a tool can be allowed once. A standing answer is given on the computer.");
+      if (open.kind === "permission" && answer !== DENY && !phoneMayAllow({ title: open.question, detail: open.detail })) throw new Conflict(NOT_WHOLE);
       this.sources.answerAsk(open.id, answer);
       return { ok: true };
     }
@@ -2110,6 +2152,10 @@ export class Remote {
         const answer = chosen?.optionId ?? pending.options.find((o) => o.kind === (body.allow === true ? "allow_once" : "reject_once"))?.optionId;
         if (!answer && body.allow === true) throw new Error("This can only be allowed at the computer: it offers no way to allow it just once.");
         if (!answer) throw new Error("This can only be denied at the computer: it offers no way to deny it just once.");
+        // Nobody allows what they cannot read: a request cut short, or with characters that make it
+        // read otherwise than it runs, is allowed at the computer. Whatever the page or the app offered.
+        const kind = pending.options.find((o) => o.optionId === answer)?.kind ?? "";
+        if (kind.startsWith("allow") && !phoneMayAllow(pending)) throw new Conflict(NOT_WHOLE);
         if (own) this.hub.resolvePermission(id, answer, pending.id);
         else if (answer) this.sources.answerToolAsk?.(pending.id, answer); // policy
       }
@@ -2162,12 +2208,15 @@ export class Remote {
    * The questions agents wait on, for the phone. A request to use a tool that a task's own page
    * already shows with its answers (withAsk) is left out, so nothing is asked twice.
    */
-  private openAsks(): { id: string; from: string; taskId?: string; question: string; detail?: string; options: string[]; freeText: boolean; at: number; kind?: Ask["kind"] }[] {
+  private openAsks(): { id: string; from: string; taskId?: string; question: string; detail?: string; complete?: boolean; options: string[]; freeText: boolean; at: number; kind?: Ask["kind"] }[] {
     return (this.sources.asks?.() ?? []).filter((ask) => {
       const task = ask.kind === "permission" && ask.taskId ? this.hub.get(ask.taskId) : undefined;
       return !task || this.withAsk(task).pendingPermission?.id !== ask.id;
     }).slice(-20).map((ask) => ({
-      id: ask.id, from: short(ask.from, 160), taskId: ask.taskId && this.hub.get(ask.taskId) ? ask.taskId : undefined, question: short(ask.question, 600), detail: ask.detail ? short(ask.detail, 2000) : undefined,
+      id: ask.id, from: short(ask.from, 160), taskId: ask.taskId && this.hub.get(ask.taskId) ? ask.taskId : undefined, question: short(ask.question, 600),
+      // A request to use a tool goes whole (it is at most MAX_PERMISSION_DETAIL long): what is allowed is what was read.
+      detail: ask.detail ? short(ask.detail, ask.kind === "permission" ? 16_000 : 2000) : undefined,
+      complete: ask.kind === "permission" ? phoneMayAllow({ title: ask.question, detail: ask.detail }) : undefined,
       options: ask.options, freeText: ask.freeText, at: ask.at, kind: ask.kind,
     }));
   }
@@ -2194,8 +2243,13 @@ export class Remote {
     return this.sessions.find((session) => session.hash === digest)?.name ?? "A phone";
   }
 
-  /** The paired phone making this request, if it is one. Its use is noted, now and then. */
-  private known(req: Request, from?: string): Session | undefined {
+  /**
+   * The paired phone making this request, if it is one. Its use is noted, now and then. "again" when
+   * the cookie is a phone's but the request lacks the pairing's second key: a pairing made before
+   * there was one, or a page that lost it. Calls to /api/ need the key (`keyed`); the page itself
+   * does not, since it holds nothing of the phone's.
+   */
+  private known(req: Request, from?: string, keyed = false): Session | "again" | undefined {
     const token = this.tokenOf(req);
     if (!token) return undefined;
     const digest = hash(token);
@@ -2204,6 +2258,13 @@ export class Remote {
     if (Date.now() - (session.lastSeen ?? session.createdAt) >= this.lifetimeMs) {
       this.expire();
       return undefined;
+    }
+    // The phone is never this computer: a cookie used from here was taken by something running here.
+    if (from && fromThisComputer(from, this.served ?? "")) return undefined;
+    if (!session.key) return "again";
+    if (keyed) {
+      const key = req.headers.get(KEY_HEADER) ?? "";
+      if (!key || !sameText(hash(`key:${key}`), session.key)) return "again";
     }
     from = from?.replace(/^::ffff:/i, "");
     const moved = Boolean(from && privateAddress(from) && session.address !== from);
@@ -2292,12 +2353,15 @@ export class Remote {
 
           if (url.pathname === "/pair" && !post) return new Response(PAIR_PAGE, { headers: PAIR_HEADERS });
           if (url.pathname === "/api/pair" && post) {
+            // Only a phone pairs: a pairing made from this computer would be something running here.
+            if (fromThisComputer(server.requestIP(req)?.address ?? "", this.served ?? "")) return json({ error: "Pair your phone, not this computer: open the link on the phone." }, 403);
             const asked = ((await req.json().catch(() => ({}))) as any) ?? {};
             const result = this.redeem(asked.code, deviceName(req.headers.get("user-agent") ?? "", /SwitchyardApp|; wv\)/.test(req.headers.get("user-agent") ?? "")), {
               from: server.requestIP(req)?.address ?? "", device: asked.device, replaces: this.tokenOf(req),
             });
             if ("error" in result) return json(result, 400);
-            return json({ ok: true }, 200, { "set-cookie": `${COOKIE}=${result.token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${maxAge}` });
+            // The key goes to the page that paired, which keeps it for its own address only.
+            return json({ ok: true, key: result.key }, 200, { "set-cookie": `${COOKIE}=${result.token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${maxAge}` });
           }
           // The Android app, for installing it on the phone. It holds nothing secret, and only the tailnet can reach this.
           if (url.pathname === "/app.apk" && !post) {
@@ -2306,11 +2370,14 @@ export class Remote {
               ? new Response(Bun.file(app.path), { headers: { "content-type": "application/vnd.android.package-archive", "content-disposition": 'attachment; filename="Switchyard.apk"', "cache-control": "no-store" } })
               : json({ error: "This computer has no Android app to offer. Install Switchyard from a release, which carries it, or build it with tools/build-mobile.ps1." }, 404);
           }
-          const phone = this.known(req, server.requestIP(req)?.address);
-          if (!phone) {
-            if (url.pathname === "/" && !post) return new Response(null, { status: 302, headers: { location: "/pair", "cache-control": "no-store" } });
-            return json({ error: "unauthorized" }, 401);
+          const known = this.known(req, server.requestIP(req)?.address, api && !(BY_ADDRESS.test(url.pathname) && !post));
+          if (!known || known === "again") {
+            // A pairing without the second key is made again; the pairing page says why.
+            const pair = known === "again" ? "/pair?again=1" : "/pair";
+            if (url.pathname === "/" && !post) return new Response(null, { status: 302, headers: { location: pair, "cache-control": "no-store" } });
+            return json({ error: known === "again" ? "Pair this phone again." : "unauthorized", ...(known === "again" ? { again: true } : {}) }, 401);
           }
+          const phone = known;
           // The page asks for a commit message or a capture and waits for it.
           // Stopping an agent started elsewhere first asks Windows about its processes.
           if (/\/(commit-message|capture|usage\/refresh|toolchain\/check)$|^\/api\/screen$|^\/api\/live\/stop/.test(url.pathname)) server.timeout(req, 0);

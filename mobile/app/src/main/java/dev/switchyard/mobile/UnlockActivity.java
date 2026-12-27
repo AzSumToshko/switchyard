@@ -11,7 +11,8 @@ import android.os.Bundle;
 import java.util.ArrayDeque;
 
 /**
- * Allow and Deny, from a notification or a widget, on every Android version. A widget's button
+ * Allow and Deny, from a notification or a widget, on every Android version, and continuing work
+ * whose agent then acts without asking. A widget's button
  * cannot ask for the phone to be unlocked by itself (a notification's can, from Android 12, and
  * does as well), so whoever picked up a locked phone could otherwise answer an agent. This screen
  * asks Android to unlock first and sends the answer only once it is unlocked. Not exported: only
@@ -49,7 +50,7 @@ public class UnlockActivity extends Activity {
 
     /** Queues one answer and goes on with the queue. */
     private void take(Intent intent) {
-        if (intent != null && (ActionReceiver.ALLOW.equals(intent.getAction()) || ActionReceiver.DENY.equals(intent.getAction()))) waiting.add(intent);
+        if (intent != null && (ActionReceiver.ALLOW.equals(intent.getAction()) || ActionReceiver.DENY.equals(intent.getAction()) || carriesOn(intent))) waiting.add(intent);
         next();
     }
 
@@ -93,10 +94,34 @@ public class UnlockActivity extends Activity {
                 send(intent);
                 continue;
             }
-            confirm(intent);
+            if (carriesOn(intent)) carryOn(intent);
+            else confirm(intent);
             return;
         }
         finish();
+    }
+
+    /** Continuing work a limit stopped, whose agent then acts without asking (Notifier.carryOn). */
+    private static boolean carriesOn(Intent intent) {
+        return ActionReceiver.RESUME.equals(intent.getAction()) || ActionReceiver.RESUME_SESSION.equals(intent.getAction());
+    }
+
+    /** Asks before continuing work whose agent acts without asking, once the phone is unlocked. */
+    private void carryOn(Intent intent) {
+        boolean night = (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
+        String title = intent.getStringExtra("title");
+        Context app = getApplicationContext();
+        String action = intent.getAction(), task = intent.getStringExtra("task"), id = intent.getStringExtra("id");
+        asking = new AlertDialog.Builder(this, night ? android.R.style.Theme_DeviceDefault_Dialog_Alert : android.R.style.Theme_DeviceDefault_Light_Dialog_Alert)
+            .setTitle("Continue " + (title == null || title.isEmpty() ? "this work" : "“" + title + "”") + "?")
+            .setMessage("Its agent is set to act without asking you.")
+            .setPositiveButton("Continue", (dialog, which) -> Sync.background(() -> ActionReceiver.run(app, action, task, null, id, title, null)))
+            .setNegativeButton("Not now", null)
+            .setOnDismissListener(dialog -> {
+                asking = null;
+                next();
+            })
+            .show();
     }
 
     /** Shows what an Allow is for, in full, and sends it only on "Allow this". */
