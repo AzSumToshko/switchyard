@@ -103,16 +103,14 @@ jobs:
         run: |
           cargo install --locked tauri-cli@2.13.0 --root (Join-Path $env:RUNNER_TEMP "tauri-cli")
           if ($LASTEXITCODE -ne 0) { throw "tauri-cli could not be compiled." }
-          New-Item -ItemType Directory tauri-cli | Out-Null
-          Copy-Item (Join-Path $env:RUNNER_TEMP "tauri-cli\bin\cargo-tauri.exe") tauri-cli/
-          $hash = (Get-FileHash tauri-cli/cargo-tauri.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          $hash = (Get-FileHash (Join-Path $env:RUNNER_TEMP "tauri-cli\bin\cargo-tauri.exe") -Algorithm SHA256).Hash.ToLowerInvariant()
           Write-Host "cargo-tauri.exe $hash"
           "artifact=tauri-cli-$env:GITHUB_RUN_ATTEMPT" | Out-File -Append -Encoding utf8 $env:GITHUB_OUTPUT
           "sha256=$hash" | Out-File -Append -Encoding utf8 $env:GITHUB_OUTPUT
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ steps.cli.outputs.artifact }}
-          path: tauri-cli/cargo-tauri.exe
+          path: ${{ runner.temp }}/tauri-cli/bin/cargo-tauri.exe
           if-no-files-found: error
           retention-days: 1
 

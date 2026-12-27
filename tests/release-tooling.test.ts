@@ -109,7 +109,9 @@ test("the Tauri command line the keys are used with is compiled in a job of its 
   expect(text).not.toMatch(/secrets\.|actions\/checkout|bun |gradle|setup-java|working-directory/);
   const compile = cli.steps.find((step) => step.run?.includes("cargo install"))!;
   expect(compile.run).toContain("cargo install --locked tauri-cli@2.13.0 --root");
-  expect(compile.run).toContain("Get-FileHash tauri-cli/cargo-tauri.exe -Algorithm SHA256");
+  expect(compile.run).toContain('Get-FileHash (Join-Path $env:RUNNER_TEMP "tauri-cli\\bin\\cargo-tauri.exe") -Algorithm SHA256');
+  // What is hashed is what is uploaded, alone.
+  expect(cli.steps.find((step) => step.uses?.startsWith("actions/upload-artifact@"))!.with?.path).toBe("${{ runner.temp }}/tauri-cli/bin/cargo-tauri.exe");
   expect(cli.outputs?.sha256).toBe(`\${{ steps.${compile.id}.outputs.sha256 }}`);
   // The build job only borrows it, and hands no copy on.
   const build = jobs.build!;
