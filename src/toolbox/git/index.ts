@@ -15,7 +15,7 @@ import type { CallFacts, ToolArea, ToolDef } from "../tooldef";
 import { gitBranchCreate, gitCommit, gitStage, gitStashPop, gitStashPush, gitSwitch, gitUnstage } from "./change";
 import { ghIssueComment, ghIssues, ghPrCreate, ghPrs, ghReleases, ghRepo, ghRuns, prPlan } from "./github";
 import { gitBlame, gitBranches, gitDiff, gitLog, gitShow, gitStatus } from "./read";
-import { gitPull, gitPush, pushAbout } from "./remote";
+import { gitPull, gitPush, pushFacts } from "./remote";
 import { cutLine, repoOf, slugOf } from "./run";
 
 const folder = z.string().optional().describe("The repository's folder, in your project (default the folder you work in).");
@@ -162,7 +162,7 @@ const TOOLS: ToolDef[] = [
     name: "git_push", risk: "outward", reachesOut: true, shellLike: true, group: "git", title: "Push",
     description: "Push the current branch to its upstream (set_upstream: true for a new branch). Never with force and never tags unless named in tags. Refused, with the reason, when the push would make a main or master on a remote that works with dev/uat/prod, or when GitHub's rules say the branch takes changes through pull requests (open one with gh_pr_create) or would refuse it.",
     schema: { folder, set_upstream: z.boolean().optional(), remote: z.string().optional().describe("For a new upstream (default origin)."), tags: z.array(z.string()).optional().describe("Tags to push with it, by name."), timeout_seconds: z.number().optional().describe("Default 120, at most 600.") },
-    facts: about(async (caller, args) => pushAbout(await repoOf(caller, args.folder), args)),
+    facts: (_box, caller, args) => pushFacts(caller, args),
     maxSeconds: 640, run: (_box, caller, args) => gitPush(caller, args),
   },
   {

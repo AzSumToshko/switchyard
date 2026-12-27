@@ -12,7 +12,7 @@ import { pushLines } from "../src/toolbox/git/remote";
 import { githubSlug, secretLookingFile, standIn, useGh, useSsh } from "../src/toolbox/git/run";
 import type { Caller, ToolResult } from "../src/toolbox/outputs";
 import type { Toolbox } from "../src/toolbox/service";
-import { allowedWhileFrozen, riskOf } from "../src/toolbox/tooldef";
+import { allowedWhileFrozen, JUDGED, riskOf } from "../src/toolbox/tooldef";
 
 // Git as a fresh install has it: the user's own settings and hooks play no part.
 const globalConfig = join(TEST_HOME, "gitconfig-empty");
@@ -79,6 +79,13 @@ function rig(): Rig {
 }
 
 /** GitHub's rules for every branch, as the fake gh gives them: none unless the test says. */
+/** A commit of one new file, made with git itself. */
+function commitOne(rig: Rig, name: string): void {
+  writeFileSync(join(rig.work, name), `${name}\n`);
+  sh(rig.work, "add", name);
+  sh(rig.work, "commit", "-q", "-m", name);
+}
+
 const noRules: [string, unknown][] = [["api repos/acme/shop/rules/branches/", { out: [] }], ["api repos/acme/shop/branches/", { out: { protected: false } }]];
 
 // Made up, and put together here so that no scanner takes this file for one that holds a token.
@@ -507,6 +514,47 @@ describe("pushing and pulling", () => {
     const facts = await tool("git_push").facts!(box, r.caller, {});
     expect(facts?.about).toContain("Push dev to origin/dev.");
   });
+
+  test("a push sends what the user was asked about; tags are asked about each time", async () => {
+    r.gh(noRules);
+    sh(r.work, "switch", "-q", "-c", "feature/bound");
+    commitOne(r, "b1.ts");
+    const facts = (await tool("git_push").facts!(box, r.caller, { set_upstream: true }))!;
+    const asked = sh(r.work, "rev-parse", "HEAD");
+    expect(facts.about).toContain(`The branch is at ${asked.slice(0, 12)}`);
+    expect(facts.bind).toEqual({ push: { head: asked, tags: {} } });
+    expect(JSON.parse(facts.target!)).toMatchObject({ branch: "feature/bound", target: "feature/bound", head: asked });
+    expect(facts.always).toBeUndefined();
+    // The branch moved after the question: not what was allowed.
+    commitOne(r, "b2.ts");
+    const moved = await Promise.resolve().then(() => tool("git_push").run(box, r.caller, { set_upstream: true, [JUDGED]: facts.bind })).catch((err: Error) => ({ text: err.message, isError: true }));
+    expect(moved.text).toContain("changed after the user was asked");
+    expect(sh(r.bare, "branch", "--list", "feature/bound")).toBe("");
+    // As asked: it goes, and becomes the upstream.
+    const now = (await tool("git_push").facts!(box, r.caller, { set_upstream: true }))!;
+    const pushed = await tool("git_push").run(box, r.caller, { set_upstream: true, [JUDGED]: now.bind });
+    expect(pushed.text).toContain("now its upstream");
+    expect(sh(r.bare, "rev-parse", "feature/bound")).toBe(sh(r.work, "rev-parse", "HEAD"));
+    expect(sh(r.work, "rev-parse", "--abbrev-ref", "@{u}")).toBe("origin/feature/bound");
+    // A tag: its own question every time.
+    sh(r.work, "tag", "v2");
+    const tagged = (await tool("git_push").facts!(box, r.caller, { tags: ["v2"] }))!;
+    expect(tagged.always).toBe(true);
+    expect(tagged.about).toContain("tags: v2");
+  }, 30_000);
+
+  test("release, trunk and stable branches count as shared where the rules cannot be read", async () => {
+    standIn(r.bare, undefined);
+    try {
+      for (const name of ["release/1.0", "trunk", "stable"]) {
+        sh(r.work, "switch", "-q", "-c", name, "dev");
+        commitOne(r, `${name.replace("/", "-")}.ts`);
+        expect([name, await r.fail("git_push", { set_upstream: true })]).toEqual([name, expect.stringContaining("which could not be confirmed as github.com")]);
+      }
+    } finally {
+      standIn(r.bare, "https://github.com/acme/shop.git");
+    }
+  }, 30_000);
 
   test("pull only fast-forwards", async () => {
     const other = join(r.dir, "other");

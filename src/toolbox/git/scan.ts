@@ -414,12 +414,14 @@ export async function scanCommits(cwd: string, range: string[], signal?: AbortSi
 }
 
 /** The tags among `tags` whose own message (an annotated tag's) looks like it holds a secret. */
-export async function tagMessageHits(cwd: string, tags: string[], signal?: AbortSignal): Promise<SecretHit[]> {
+export async function tagMessageHits(cwd: string, tags: string[], signal?: AbortSignal, objects?: Record<string, string>): Promise<SecretHit[]> {
   const hits: SecretHit[] = [];
   for (const tag of tags) {
-    const kind = await git(cwd, ["cat-file", "-t", `refs/tags/${tag}`], { reading: true, timeoutMs: 10_000, signal });
+    // The object read once for the push, when it is given: the tag may be moved meanwhile.
+    const ref = objects?.[tag] ?? `refs/tags/${tag}`;
+    const kind = await git(cwd, ["cat-file", "-t", ref], { reading: true, timeoutMs: 10_000, signal });
     if (!kind.ok || kind.out.trim() !== "tag") continue;
-    const body = await git(cwd, ["cat-file", "tag", `refs/tags/${tag}`], { reading: true, timeoutMs: 10_000, maxBytes: 4_000_000, signal });
+    const body = await git(cwd, ["cat-file", "tag", ref], { reading: true, timeoutMs: 10_000, maxBytes: 4_000_000, signal });
     if (!body.ok) continue;
     // The header (object, type, tag, tagger) ends at the first empty line; the message follows.
     const message = body.out.slice(body.out.indexOf("\n\n") + 2);
