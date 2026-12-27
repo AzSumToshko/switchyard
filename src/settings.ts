@@ -291,7 +291,7 @@ export function routeRefused(config: Config, route: Route, key: string, before: 
 }
 
 /** What routing reads of an agent beside the config: whether it can run now, and how full its tightest limit is (hub.agents()). */
-export type RouteFacts = Pick<AgentInfo, "id"> & Partial<Pick<AgentInfo, "available" | "unavailableReason" | "limit">>;
+export type RouteFacts = Pick<AgentInfo, "id"> & Partial<Pick<AgentInfo, "available" | "unavailableReason" | "limit" | "recentlyLimited">>;
 
 /** How full a limit may get before its agent counts as having none left: the same as LIMIT_EXHAUSTED in src/hub.ts. */
 const LIMIT_FULL = 0.995;
@@ -311,9 +311,10 @@ export function routeOf(config: Config, facts: RouteFacts[], kind: string | unde
   const allowed = usable.filter((id) => !kind || !config.agents[id]!.never.includes(kind));
   if (!allowed.length) return "";
   const spent = LIMIT_FULL - (config.tasks?.reserve_percent ?? 0) / 100;
+  // Without a reading of its limit, an agent whose latest task just ran into it is passed over, as Hub.route does.
   const withQuota = allowed.filter((id) => {
-    const limit = facts.find((one) => one.id === id)?.limit;
-    return !limit || limit.used < spent;
+    const known = facts.find((one) => one.id === id);
+    return known?.limit ? known.limit.used < spent : !known?.recentlyLimited;
   });
   const pool = withQuota.length ? withQuota : allowed;
   const budget = config.budget;

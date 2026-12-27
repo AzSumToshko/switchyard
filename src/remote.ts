@@ -43,6 +43,7 @@ import { PowerError, type PhoneWake } from "./power";
 import { shownWait, type Wait } from "./waits";
 import type { Ask } from "./toolbox/misc";
 import { PhonePictures, withPictures } from "./phone-pictures";
+import { OWN_HOSTS, capturePhonePage, onLocalDrive } from "./remote-capture";
 import { hidesDetails, mayNotify } from "./notify-rules";
 import { PhoneVoiceGone, type PhoneVoice } from "./phone-voice";
 // ---- seeing and deciding: a task's changes and steps for the phone, and what the phone sees of the computer ----
@@ -313,6 +314,7 @@ export interface RemoteSources {
   // ---- end coordination ----
   // ---- toolchain (src/toolchain.ts): the phone's compact Versions card ----
   toolchain?: () => { auto: boolean; checkedAt?: number; tools: { id: string; label: string; current?: string; latest?: string; state: string; detail?: string }[] };
+  /** Not used: updates are started at the computer (/api/toolchain/update says so). Kept while the daemon still passes it. */
   updateAll?: () => Promise<unknown>;
   // ---- end toolchain ----
   /** Agents the user asked to be told about. */
@@ -514,16 +516,26 @@ const ASK_COMMAND_MAX = 600;
 const ASK_LINES_MAX = 12;
 
 /**
+ * Characters that change how text reads without showing themselves: bidirectional controls, which
+ * can make a command display in another order than it runs, zero-width ones, and control characters
+ * other than a tab or a line break. Words that hold one are never shown as whole.
+ */
+const HIDDEN_MARKS = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff\ufff9-\ufffb]|\udb40[\udc00-\udc7f]/;
+
+/**
  * A permission request's words as the phone's notifications and widgets get them: the title, and
  * what will run (`command`), redacted as a task's steps are for the phone. `whole` says both are
  * the request's own words, uncut and short enough to be read in full in a notification; only then
  * may the phone offer Allow outside its page. A detail the agent's own side already cut (it ends
- * in "…"), one with a secret taken out, or one too long, is not whole: the page shows the rest.
+ * in "…") or that leaves out some of the request's arguments (`complete` false, permissionDetail
+ * in src/hub.ts), one with a secret taken out, one too long, or one with characters that change
+ * how it reads (HIDDEN_MARKS), is not whole: the page shows the rest.
  */
-export function askWords(title: string, detail: string | undefined): { title: string; command?: string; whole: boolean } {
+export function askWords(title: string, detail: string | undefined, complete?: boolean): { title: string; command?: string; whole: boolean } {
   const text = detail?.trim() ?? "";
   const clean = text ? redact(text) : "";
-  const whole = title.length <= ASK_TITLE_MAX && clean === text && !text.endsWith("…") && text.length <= ASK_COMMAND_MAX && text.split("\n").length <= ASK_LINES_MAX;
+  const whole = complete !== false && !HIDDEN_MARKS.test(title) && !HIDDEN_MARKS.test(text)
+    && title.length <= ASK_TITLE_MAX && clean === text && !text.endsWith("…") && text.length <= ASK_COMMAND_MAX && text.split("\n").length <= ASK_LINES_MAX;
   return { title: short(title, ASK_TITLE_MAX), command: clean ? short(clean, ASK_COMMAND_MAX) : undefined, whole };
 }
 
@@ -531,8 +543,8 @@ export function askWords(title: string, detail: string | undefined): { title: st
  * The parts of an approval event that name the request: its title as the body, what will run, and
  * its id. The id that older apps answer Allow with (`askId`) only when the words are whole.
  */
-export function approvalWords(id: string | undefined, title: string, detail: string | undefined): Pick<PhoneEvent, "body" | "askId" | "request" | "command" | "whole"> {
-  const words = askWords(title, detail);
+export function approvalWords(id: string | undefined, title: string, detail: string | undefined, complete?: boolean): Pick<PhoneEvent, "body" | "askId" | "request" | "command" | "whole"> {
+  const words = askWords(title, detail, complete);
   return { body: words.title, request: id, askId: id && words.whole ? id : undefined, command: words.command, whole: words.whole };
 }
 
@@ -545,7 +557,10 @@ const unescaped = (value: string) => value
 
 /** True when a link, as a browser reads it, leads to one of these hosts (any port, http or https), or might. */
 function leadsTo(value: string, hosts: Set<string>): boolean {
-  const text = unescaped(value);
+  const spaced = unescaped(value);
+  // A browser takes tabs and line breaks out of an address before it reads it, written as they are
+  // or as character references (&#10;, &Tab;): an address split by one is read here both ways.
+  const text = `${spaced} ${spaced.replace(/[\t\n\r]/g, "")}`;
   // Every spelling a browser accepts is read as it would read it: a number for an address, a host in capitals.
   for (const part of text.split(/[\s,]+/)) {
     try {
@@ -578,8 +593,10 @@ export function withoutOwnLinks(html: string, hosts: string[]): string {
     });
 }
 
-/** The hosts a page captured for the phone may be on, besides the project's own preview: this computer itself. */
-const OWN_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
+export { onLocalDrive };
+
+/** The words for a path that is not on this computer's own drives. */
+const NOT_LOCAL = "From the phone only folders on this computer's own drives can be used.";
 
 /**
  * Why a page the phone names may not be photographed for a task, or "" when it may. A picture
@@ -605,7 +622,10 @@ export function phoneCaptureRefused(target: string, cwd: string, preview?: strin
     }
     return "From the phone only pages on this computer (localhost) or the project's preview address can be photographed.";
   }
+  // A name inside the task's folder, or a full path on a local drive; never a network or device path.
+  if (/^[\\/][\\/?]/.test(target) || (/^[a-z]:/i.test(target) && !onLocalDrive(target))) return "That file is not in the task's folder.";
   const file = resolve(cwd, target);
+  if (!onLocalDrive(file) || !onLocalDrive(cwd)) return "That file is not in the task's folder.";
   let real: string, folder: string;
   try {
     real = realpathSync.native(file);
@@ -919,6 +939,10 @@ export class Remote {
 
   /** Hands an event to every listening phone and keeps it for one that is away. */
   announce(event: Omit<PhoneEvent, "seq" | "at">): PhoneEvent {
+    // A request whose shown words leave out some of its arguments is never allowed outside the page,
+    // whatever the sender worked out from the words alone.
+    const asked = event.kind === "approval" && event.taskId && event.request ? this.hub.get(event.taskId)?.pendingPermission : undefined;
+    if (asked && asked.id === event.request && asked.complete === false) event = { ...event, askId: undefined, whole: false };
     const made: PhoneEvent = { ...event, title: short(event.title, 200), body: short(event.body, 1000), seq: ++this.seq, at: Date.now() };
     this.feed = [...this.feed, made].slice(-FEED_KEPT);
     this.saveFeedSoon();
@@ -968,20 +992,23 @@ export class Remote {
     const midnight = new Date(now).setHours(0, 0, 0, 0);
     const config = this.hub.getConfig?.();
     const label = (id: string) => config?.agents?.[id]?.label ?? (id ? id[0]!.toUpperCase() + id.slice(1) : "Agent");
-    const tasks = this.hub.list().map((task) => this.withAsk(task)).sort((a, b) => b.createdAt - a.createdAt);
+    const listed = this.hub.list();
+    const tasks = listed.map((task) => this.withAsk(task)).sort((a, b) => b.createdAt - a.createdAt);
     const everyone = this.sources.live();
     const live = everyone.filter((agent) => !agent.taskId);
     const plans = (this.sources.plans?.() ?? []).filter((p) => p.state !== "discarded" && (p.state !== "applied" || now - p.createdAt < DAY_MS)).sort((a, b) => b.createdAt - a.createdAt);
     const collisions = this.sources.collisions?.() ?? [];
 
     const needs: Glance["needs"] = [];
-    for (const t of tasks) {
-      if (!t.pendingPermission) continue;
-      const words = askWords(t.pendingPermission.title, t.pendingPermission.detail);
-      needs.push({
-        type: "ask", id: t.id, request: t.pendingPermission.id, askId: words.whole ? t.pendingPermission.id : undefined, title: words.title, command: words.command, whole: words.whole,
-        detail: short(t.title, 160), agent: label(t.agent), project: this.nameOf(taskRoot(t), t.cwd),
-      });
+    // Every open request, each by its own id: a task's agent and one of Switchyard's tools can both be waiting in one task.
+    for (const t of [...listed].sort((a, b) => b.createdAt - a.createdAt)) {
+      for (const asked of this.requestsOf(t)) {
+        const words = askWords(asked.title, asked.detail, asked.complete);
+        needs.push({
+          type: "ask", id: t.id, request: asked.id, askId: words.whole ? asked.id : undefined, title: words.title, command: words.command, whole: words.whole,
+          detail: short(t.title, 160), agent: label(t.agent), project: this.nameOf(taskRoot(t), t.cwd),
+        });
+      }
     }
     for (const t of tasks) {
       if (t.limitHit && FINISHED.has(t.status) && t.sessionId) needs.push({ type: "limit", id: t.id, title: short(t.title, 160), detail: `${label(t.agent)} ran out of its limit. Continue it when you are ready.`, agent: label(t.agent), project: this.nameOf(taskRoot(t), t.cwd), at: t.endedAt });
@@ -1063,10 +1090,7 @@ export class Remote {
   /** The permission requests and questions still waiting for an answer, by their ids. */
   private openRequests(): Set<string> {
     const open = new Set<string>();
-    for (const task of this.hub.list()) {
-      const asking = this.withAsk(task).pendingPermission?.id;
-      if (asking) open.add(asking);
-    }
+    for (const task of this.hub.list()) for (const asked of this.requestsOf(task)) open.add(asked.id);
     for (const ask of this.sources.asks?.() ?? []) open.add(ask.id);
     return open;
   }
@@ -1211,6 +1235,8 @@ export class Remote {
 
   private knownProject(cwd: unknown): { path: string; name: string } {
     const asked = String(cwd ?? "");
+    // Judged by its spelling first: comparing it with the projects below already asks the disk.
+    if (!onLocalDrive(asked)) throw new Error(typeof cwd === "string" && cwd ? NOT_LOCAL : "Choose one of the projects in the list.");
     const project = this.projects().find((candidate) => pathKey(candidate.path) === pathKey(asked));
     if (project) return project;
     if (asked && this.roots().some((root) => inside(asked, root.path))) {
@@ -1248,6 +1274,8 @@ export class Remote {
 
   /** The folders inside `path` (a root, or a folder below one), for choosing where a task works. */
   private browse(path: string): { path: string; name: string; parent?: string; repo: boolean; folders: { name: string; path: string; repo: boolean }[] } {
+    // Judged by its spelling before anything asks the disk.
+    if (path && !onLocalDrive(path)) throw new Error(NOT_LOCAL);
     const roots = this.roots();
     if (!roots.length) throw new Error("No folders are open to the phone. On the computer, add them in Settings, Phone.");
     const target = path ? resolve(path) : "";
@@ -1513,7 +1541,7 @@ export class Remote {
           // Its last task, while that is still kept, and whether an event starts it instead of the clock.
           lastTaskId: s.lastTaskId && this.hub.get(s.lastTaskId) ? s.lastTaskId : undefined, event: Boolean(s.trigger) || undefined,
         })),
-        // toolchain: installed and newest versions of the agents' software, read only (Update all is the one action)
+        // toolchain: installed and newest versions of the agents' software, read only (updates are started at the computer)
         versions: ((snapshot) => snapshot && { auto: snapshot.auto, checkedAt: snapshot.checkedAt, tools: snapshot.tools.filter((t) => t.state !== "not-installed").map((t) => ({ id: t.id, label: t.label, current: t.current, latest: t.latest, state: t.state, detail: t.state === "waiting" || t.state === "failed" ? short(t.detail, 200) : undefined })) })(this.sources.toolchain?.()),
         // ---- seeing and deciding ----
         frozen: ((stop) => (stop ? { since: stop.since, reason: short(stop.reason, 200), byPhone: stop.reason.startsWith(PHONE_STOP) } : undefined))(this.sources.frozen?.()),
@@ -1625,10 +1653,9 @@ export class Remote {
       return { ok: true };
     }
     // ---- end coordination ----
-    if (path === "/api/toolchain/update" && post) {
-      if (!this.sources.updateAll) throw new Error("Not available.");
-      return this.sources.updateAll();
-    }
+    // Installing new versions of the agents' tools is started at the computer, as keeping them current
+    // is switched on there (Settings: the phone may only switch that off).
+    if (path === "/api/toolchain/update" && post) throw new Error("Updates are started at the computer.");
     // Settings a phone may read and change (src/settings.ts decides which, and to what).
     if (path === "/api/settings" && this.sources.settings) return post ? this.sources.settings(body.changes ?? [], device) : this.sources.settings();
     if (path === "/api/digest" && !post) return this.sources.digest(url.searchParams.get("date") ?? undefined);
@@ -1894,7 +1921,11 @@ export class Remote {
     const scheduleDo = path.match(/^\/api\/schedules\/([\w-]+)\/(run|pause|resume|delete)$/);
     if (scheduleDo && post) {
       const [, id, verb] = scheduleDo as unknown as [string, string, string];
-      if (!this.sources.schedules?.().some((s) => s.id === id)) throw new Error("That schedule no longer exists.");
+      const known = this.sources.schedules?.().find((s) => s.id === id);
+      if (!known) throw new Error("That schedule no longer exists.");
+      // Running it, letting it run again, or deleting it is work in its folder, judged as changing it is:
+      // only in a folder the phone may use. Pausing one anywhere only takes work away.
+      if (verb !== "pause" && !this.mayWorkIn(known.cwd)) throw new Error("That schedule works in a folder that is not open to the phone. Change it on the computer.");
       if (verb === "delete") {
         if (!this.sources.removeSchedule) throw new Error("Not available.");
         this.sources.removeSchedule(id);
@@ -2020,13 +2051,21 @@ export class Remote {
         // What is on the screen may have nothing to do with the task; it leaves the computer only when that is switched on.
         if (body.kind === "screen" && this.config?.remote.screen !== true) throw new Error("Pictures of the screen are turned off for the phone (Settings, Phone).");
         const target = typeof body.target === "string" && body.target.trim() ? short(body.target, 2000).trim() : undefined;
-        if (body.kind !== "screen" && target) {
-          const t = this.hub.get(id);
-          if (!t) throw new Error("That task is no longer in the list.");
-          const why = phoneCaptureRefused(target, t.cwd, this.hub.profile(t.projectRoot ?? t.worktree?.repo ?? t.cwd)?.preview);
+        if (body.kind === "screen") return { file: (await this.hub.captureFor(id, "screen")).file };
+        const t = this.hub.get(id);
+        if (!t) throw new Error("That task is no longer in the list.");
+        const preview = this.hub.profile(t.projectRoot ?? t.worktree?.repo ?? t.cwd)?.preview;
+        if (target) {
+          const why = phoneCaptureRefused(target, t.cwd, preview);
           if (why) throw new Error(why);
         }
-        const image = await this.hub.captureFor(id, body.kind === "screen" ? "screen" : "page", target);
+        // What the page loads in turn is held to the same rule as the address the phone named (src/remote-capture.ts).
+        const shoot = async (address: string, out: string) => {
+          const taken = await capturePhonePage(address, out, { preview, folder: t.cwd });
+          if (!taken.ok && taken.refused.length) throw new Error(taken.why ?? "The page reaches outside the task's own pages and files.");
+          return taken.ok;
+        };
+        const image = await this.hub.captureFor(id, "page", target, undefined, shoot);
         return { file: image.file };
       }
       if (verb === "commit-message") return { message: await this.hub.commitMessage(id) };
@@ -2052,10 +2091,11 @@ export class Remote {
       else if (verb === "resume") this.hub.resume(id);
       else if (verb === "start") this.hub.startNow(id);
       else {
-        const own = this.hub.get(id)?.pendingPermission;
-        const pending = own ?? this.sources.toolAsk?.(id);
-        // The answer must name the question it was given for: another one may be showing by now.
-        if (!pending || typeof body?.ask !== "string" || body.ask !== pending.id) throw new Conflict("That request was already answered.");
+        // The answer must name the question it was given for: the agent's own, or a tool's waiting in the same task.
+        const task = this.hub.get(id);
+        const pending = task && typeof body?.ask === "string" ? this.requestsOf(task).find((asked) => asked.id === body.ask) : undefined;
+        if (!pending) throw new Conflict("That request was already answered.");
+        const own = task?.pendingPermission?.id === pending.id ? pending : undefined;
         // A particular answer ("allow always", say), or simply allow or deny.
         const chosen = typeof body.option === "string" ? pending.options.find((o) => o.optionId === body.option) : undefined;
         if (typeof body.option === "string" && !chosen) throw new Conflict("That answer is not offered any more.");
@@ -2076,6 +2116,12 @@ export class Remote {
       return { ok: true };
     }
     return undefined;
+  }
+
+  /** Every request a task waits on: its agent's own, and a tool's (policy) while the task is under way. */
+  private requestsOf(task: { id: string; status: string; pendingPermission?: Task["pendingPermission"] }): NonNullable<Task["pendingPermission"]>[] {
+    const tool = ACTIVE.has(task.status) ? this.sources.toolAsk?.(task.id) : undefined;
+    return [task.pendingPermission, tool].filter((asked): asked is NonNullable<Task["pendingPermission"]> => Boolean(asked)).filter((asked, index, all) => all.findIndex((other) => other.id === asked.id) === index);
   }
 
   /** policy: a task whose tool waits for the user's word shows that as its open request, when it has none of its own. */

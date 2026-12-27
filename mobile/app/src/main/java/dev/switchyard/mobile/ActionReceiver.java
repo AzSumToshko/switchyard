@@ -111,9 +111,11 @@ public class ActionReceiver extends BroadcastReceiver {
                     return;
             }
         } catch (Api.Failure f) {
-            // A request answered elsewhere in the meantime is not a failure worth a message.
-            if (f.status == 409 && (ALLOW.equals(action) || DENY.equals(action))) {
-                Notifier.answered(c, task, ask, title, null, true);
+            // Not open on the computer any more, it says: answered elsewhere, most likely. The
+            // notification stays until a glance confirms the request is over (Requests.afterAnswer),
+            // so one still open (another request of the same task) is never lost.
+            if (Requests.afterAnswer(f.status) == Requests.AfterAnswer.CHECK && (ALLOW.equals(action) || DENY.equals(action))) {
+                Notifier.answered(c, task, ask, title, "Switchyard says this was answered already. It goes away once that is confirmed.", false);
                 done = "That was already answered";
             } else if (f.status == 409 && SLEEP.equals(action)) {
                 // Work is running. Going ahead anyway is a choice made in the app, where it can be read in full.

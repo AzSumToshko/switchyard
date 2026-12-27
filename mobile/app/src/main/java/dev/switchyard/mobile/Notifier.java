@@ -183,7 +183,8 @@ final class Notifier {
                 String task = e.optString("task", "");
                 String text = body + (command.isEmpty() ? "" : "\n\n" + command) + (task.isEmpty() ? "" : "\n\n" + task);
                 boolean mayAllow = Requests.mayAllowInNotification(askId, e.optBoolean("whole"), body, command);
-                Bundle ids = extras("task", taskId, "ask", request, "title", title, "body", body);
+                // What will run and the task go with the answer: Allow shows them in full and asks once more (UnlockActivity).
+                Bundle ids = extras("task", taskId, "ask", request, "title", title, "body", body, "command", command, "about", task);
                 Notification.Action deny = new Notification.Action.Builder(Icon.createWithResource(c, R.drawable.ic_w_close), "Deny", deny(c, ids)).build();
                 if (Build.VERSION.SDK_INT >= 31) deny = new Notification.Action.Builder(deny).setAuthenticationRequired(true).build();
                 Bundle keep = new Bundle();

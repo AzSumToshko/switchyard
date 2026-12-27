@@ -1,28 +1,36 @@
 package dev.switchyard.mobile;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.app.KeyguardManager;
 import android.content.Context;
 import android.content.Intent;
+import android.content.res.Configuration;
 import android.os.Bundle;
 
-import java.util.ArrayList;
-import java.util.List;
+import java.util.ArrayDeque;
 
 /**
  * Allow and Deny, from a notification or a widget, on every Android version. A widget's button
  * cannot ask for the phone to be unlocked by itself (a notification's can, from Android 12, and
- * does as well), so whoever picked up a locked phone could otherwise answer an agent. This
- * invisible screen asks Android to unlock first and sends the answer only once it is unlocked. Not
- * exported: only the app's own notifications and widgets start it.
+ * does as well), so whoever picked up a locked phone could otherwise answer an agent. This screen
+ * asks Android to unlock first and sends the answer only once it is unlocked. Not exported: only
+ * the app's own notifications and widgets start it.
  *
- * It is a single instance: a second answer tapped while the first waits for the unlock arrives
- * through onNewIntent and is queued, and every queued answer is sent once the phone is unlocked.
+ * Allow is asked once more here, with the request and all of what will run shown in a window that
+ * scrolls: a notification, a heads-up line or a widget may cut what it shows however the phone
+ * wraps it, and nobody should allow what they could not read. Only "Allow this" sends it. Deny is
+ * sent as it is tapped.
+ *
+ * It is a single instance: an answer tapped while another waits for the unlock or for its question
+ * arrives through onNewIntent and is queued, and each is dealt with in turn once the phone is unlocked.
  */
 public class UnlockActivity extends Activity {
-    private final List<Intent> waiting = new ArrayList<>();
+    private final ArrayDeque<Intent> waiting = new ArrayDeque<>();
     /** True while Android shows the unlock and the answer is not back yet. */
-    private boolean asking;
+    private boolean unlocking;
+    /** The question before an Allow, while it is shown. */
+    private AlertDialog asking;
 
     @Override
     protected void onCreate(Bundle saved) {
@@ -39,48 +47,103 @@ public class UnlockActivity extends Activity {
         take(intent);
     }
 
-    /** Queues one answer and asks for the unlock, unless that is being asked already. */
+    /** Queues one answer and goes on with the queue. */
     private void take(Intent intent) {
         if (intent != null && (ActionReceiver.ALLOW.equals(intent.getAction()) || ActionReceiver.DENY.equals(intent.getAction()))) waiting.add(intent);
-        if (asking) return;
-        KeyguardManager keyguard = getSystemService(KeyguardManager.class);
-        if (keyguard == null || !keyguard.isKeyguardLocked()) {
-            sendAll();
-            return;
-        }
-        asking = true;
-        keyguard.requestDismissKeyguard(this, new KeyguardManager.KeyguardDismissCallback() {
-            @Override
-            public void onDismissSucceeded() {
-                asking = false;
-                sendAll();
-            }
-
-            @Override
-            public void onDismissCancelled() {
-                // Not unlocked: nothing is sent. The notification stays, to be answered later.
-                asking = false;
-                waiting.clear();
-                finish();
-            }
-
-            @Override
-            public void onDismissError() {
-                asking = false;
-                waiting.clear();
-                finish();
-            }
-        });
+        next();
     }
 
-    /** Sends every answer that waited, in the background, and closes. */
-    private void sendAll() {
+    /** Asks for the unlock, then sends each Deny and asks about each Allow, one at a time, and closes when none is left. */
+    private void next() {
+        if (unlocking || asking != null) return;
+        KeyguardManager keyguard = getSystemService(KeyguardManager.class);
+        if (keyguard != null && keyguard.isKeyguardLocked()) {
+            if (waiting.isEmpty()) {
+                finish();
+                return;
+            }
+            unlocking = true;
+            keyguard.requestDismissKeyguard(this, new KeyguardManager.KeyguardDismissCallback() {
+                @Override
+                public void onDismissSucceeded() {
+                    unlocking = false;
+                    next();
+                }
+
+                @Override
+                public void onDismissCancelled() {
+                    // Not unlocked: nothing is sent. The notification stays, to be answered later.
+                    unlocking = false;
+                    waiting.clear();
+                    finish();
+                }
+
+                @Override
+                public void onDismissError() {
+                    unlocking = false;
+                    waiting.clear();
+                    finish();
+                }
+            });
+            return;
+        }
+        while (!waiting.isEmpty()) {
+            Intent intent = waiting.poll();
+            if (ActionReceiver.DENY.equals(intent.getAction())) {
+                send(intent);
+                continue;
+            }
+            confirm(intent);
+            return;
+        }
+        finish();
+    }
+
+    /** Shows what an Allow is for, in full, and sends it only on "Allow this". */
+    private void confirm(Intent intent) {
+        String command = intent.getStringExtra("command");
+        String task = intent.getStringExtra("task");
+        // From a notification made before the app carried what will run: the page shows the request whole.
+        if (!Requests.mayConfirm(command)) {
+            try {
+                Notifier.open(this, "task/" + (task == null ? "" : task)).send();
+            } catch (Exception ignored) {
+                // the notification is still there, with Open
+            }
+            next();
+            return;
+        }
+        boolean night = (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
+        String title = intent.getStringExtra("title");
+        // The message of an AlertDialog scrolls when it is longer than the screen.
+        asking = new AlertDialog.Builder(this, night ? android.R.style.Theme_DeviceDefault_Dialog_Alert : android.R.style.Theme_DeviceDefault_Light_Dialog_Alert)
+            .setTitle(title == null || title.isEmpty() ? "Allow this?" : title)
+            .setMessage(Requests.confirmText(intent.getStringExtra("body"), command, intent.getStringExtra("about")))
+            .setPositiveButton("Allow this", (dialog, which) -> send(intent))
+            .setNegativeButton("Not now", null)
+            .setOnDismissListener(dialog -> {
+                asking = null;
+                next();
+            })
+            .show();
+    }
+
+    /** Sends one answer in the background. */
+    private void send(Intent intent) {
         Context app = getApplicationContext();
-        for (Intent intent : waiting) {
-            String action = intent.getAction(), task = intent.getStringExtra("task"), ask = intent.getStringExtra("ask"), title = intent.getStringExtra("title"), body = intent.getStringExtra("body");
-            Sync.urgent(() -> ActionReceiver.answerUnlocked(app, action, task, ask, title, body));
+        String action = intent.getAction(), task = intent.getStringExtra("task"), ask = intent.getStringExtra("ask"), title = intent.getStringExtra("title"), body = intent.getStringExtra("body");
+        Sync.urgent(() -> ActionReceiver.answerUnlocked(app, action, task, ask, title, body));
+    }
+
+    @Override
+    protected void onDestroy() {
+        // Leaving the screen (Home, Back) answers nothing: what was not sent stays in its notification.
+        if (asking != null) {
+            asking.setOnDismissListener(null);
+            asking.dismiss();
+            asking = null;
         }
         waiting.clear();
-        finish();
+        super.onDestroy();
     }
 }

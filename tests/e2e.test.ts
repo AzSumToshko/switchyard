@@ -400,6 +400,8 @@ describe("the phone", () => {
       setSchedule: (id, enabled) => void calls.push(`${enabled ? "resume" : "pause"} ${id}`),
       sessions: (query) => [{ id: "a", provider: "claude", title: `found ${query}`, project: "p", turns: 2, lastAt: 1 }],
     });
+    // The schedule's folder is open to the phone: one elsewhere is not run from it (tests/phone-hold.test.ts).
+    other.configure({ ...config, remote: { ...config.remote, enabled: false, roots: [tmpdir()] } });
     const ask = (method: "GET" | "POST", path: string, body: object = {}) => other.api(new URL(`http://phone${path}`), method === "POST", body) as Promise<any>;
     const state = await ask("GET", "/api/state");
     // A discarded plan and one applied days ago are no longer the phone's business.

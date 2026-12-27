@@ -8,6 +8,7 @@
 //   FAKE sleep <ms>                          wait (cancellable)
 //   FAKE wait-file <name>                    wait (cancellable, at most two minutes) until <state>/<name> exists
 //   FAKE ask <title>                         ask for permission before going on
+//   FAKE ask-two <title> | <title>           ask for two permissions at once, as an agent running two tools does; says both answers
 //   FAKE ask-tool <json> <title>             ask for permission as an adapter does for a tool; the JSON is merged into the
 //                                            request ({"toolCall":{"kind":"execute"}}, {"_meta":{...}}); says allowed or refused
 //   FAKE mcp                                 say the names of the MCP servers its session was given, as JSON with their settings
@@ -157,6 +158,15 @@ async function prompt(sessionId: string, text: string): Promise<string> {
         options: [{ optionId: "yes", name: "Allow", kind: "allow_once" }, { optionId: "no", name: "Reject", kind: "reject_once" }],
       });
       say(sessionId, answer?.outcome?.outcome === "selected" && answer.outcome.optionId === "yes" ? "allowed " : "refused ");
+      said = true;
+    } else if (verb === "ask-two") {
+      const titles = rest.split("|").map((title) => title.trim());
+      const answers = await Promise.all(titles.slice(0, 2).map((title) => request("session/request_permission", {
+        sessionId,
+        toolCall: { toolCallId: `p${nextId++}`, title: title || "do something" },
+        options: [{ optionId: "yes", name: "Allow", kind: "allow_once" }, { optionId: "no", name: "Reject", kind: "reject_once" }],
+      })));
+      say(sessionId, answers.map((answer) => (answer?.outcome?.outcome === "selected" && answer.outcome.optionId === "yes" ? "allowed" : "refused")).join(" ") + " ");
       said = true;
     } else if (verb === "ask-tool") {
       const at = rest.lastIndexOf("}") + 1;

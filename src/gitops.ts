@@ -85,8 +85,15 @@ export interface RepoInfo {
   onDefault: boolean;
 }
 
+/**
+ * The shared branches of a repository working with dev, uat and prod (or develop, staging,
+ * production), by name. The one list for the phone's commits here and for the agents' git tools
+ * (src/toolbox/git/change.ts), so the two cannot disagree about which branch is shared.
+ */
+export const FLOW = /^(?:dev|develop|development|uat|qa|staging|stage|prod|production|release)$/i;
+
 /** Shared branches by their usual names: work lands there through review, not straight from a phone. */
-export const SHARED_BRANCH = /^(develop|development|dev|trunk|release|releases?[/-].+|release\d.*|production|prod|stable)$/i;
+export const SHARED_BRANCH = new RegExp(`${FLOW.source}|^(?:trunk|releases?[/-].+|release\\d.*|stable)$`, "i");
 
 /** What the remote said its HEAD is, kept a while per repository: asking it goes over the network. */
 const remoteHeads = new Map<string, { at: number; name?: string }>();
@@ -206,6 +213,9 @@ export async function commit(cwd: string, paths: string[], request: CommitReques
   let result: CommitResult;
   if (request.fromPhone) {
     if (!name && info.onDefault) throw new GitError(`From the phone, work is not committed onto ${info.branch === "HEAD" ? "a commit with no branch" : `${info.branch}, a main or shared branch`}. Name a new branch for it.`);
+    // A push from the phone goes only to a branch it makes now: a branch checked out at the computer
+    // may be shared with others under any name, and pushing it would put this work on top of theirs.
+    if (!name && request.push) throw new GitError("From the phone, work is pushed only on a new branch. Name one for it.");
     // A new branch named like the main one or a shared one would be pushed onto the remote's branch of that name.
     if (name && protectedBranch(name, await mainBranches(info.root, info.remote, { askRemote: true }))) throw new GitError(`From the phone, work is not committed onto ${name}, a main or shared branch. Choose another name.`);
     // A new branch is pushed only where the remote has no branch of that name yet: never on top of someone's work, or a release.

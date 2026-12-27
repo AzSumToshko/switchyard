@@ -67,6 +67,42 @@ final class Requests {
         return out;
     }
 
+    /** What becomes of a request's notification once Allow or Deny was sent. */
+    enum AfterAnswer {
+        /** Answered: it goes. */
+        GONE,
+        /**
+         * The computer says the request is not open (409): answered elsewhere, or this id is not the
+         * one it shows now. It stays until a glance says the request is over, so a request that is
+         * still open is never lost from the phone.
+         */
+        CHECK,
+        /** Failed: it stays, saying why, to be answered again. */
+        KEEP
+    }
+
+    static AfterAnswer afterAnswer(int status) {
+        if (status >= 200 && status < 300) return AfterAnswer.GONE;
+        return status == 409 ? AfterAnswer.CHECK : AfterAnswer.KEEP;
+    }
+
+    /**
+     * True when Allow, tapped outside the page, may be asked about on the phone: the answer carries
+     * what will run (`command`, empty when the request names nothing more). A tap from a
+     * notification made before the app sent it carries none, and opens the request on the page.
+     */
+    static boolean mayConfirm(String command) {
+        return command != null;
+    }
+
+    /** What the question before Allow shows: what is asked, all of what will run, and the task, a blank line apart. */
+    static String confirmText(String request, String command, String task) {
+        StringBuilder out = new StringBuilder(request == null || request.isEmpty() ? "An agent asks for permission." : request);
+        out.append("\n\n").append(command == null || command.isEmpty() ? "It names nothing more to run or change." : command);
+        if (task != null && !task.isEmpty()) out.append("\n\nTask: ").append(task);
+        return out.toString();
+    }
+
     /** How far back a glance may be behind the one kept and still be a late answer to an earlier question, not a clock that moved. */
     static final long LATE_MS = 120_000;
 
