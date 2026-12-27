@@ -35,18 +35,20 @@ describe("a phone's cookie", () => {
       const base = phone.status.url!;
       const paired = await fetch(`${base}/api/pair`, { method: "POST", body: JSON.stringify({ code: phone.pair().code }) });
       const cookie = paired.headers.get("set-cookie")!.split(";")[0]!;
+      const { key } = (await paired.json()) as { key: string };
+      const headers = { cookie, "x-switchyard-key": key };
       expect(paired.headers.get("set-cookie")).toContain(`Max-Age=${30 * 86400}`);
       // Fresh: nothing to renew.
-      expect((await fetch(`${base}/api/state`, { headers: { cookie } })).headers.get("set-cookie")).toBeNull();
+      expect((await fetch(`${base}/api/state`, { headers })).headers.get("set-cookie")).toBeNull();
       // Two days later the same token comes back with the whole lifetime counted from now.
       // The newest pairing is this one; others may be on file from earlier tests in the same run.
       const session = (phone as any).sessions.at(-1);
       session.cookieAt = Date.now() - 2 * 86_400_000;
-      const renewed = await fetch(`${base}/api/state`, { headers: { cookie } });
+      const renewed = await fetch(`${base}/api/state`, { headers });
       expect(renewed.status).toBe(200);
       expect(renewed.headers.get("set-cookie")).toBe(`${cookie}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${30 * 86400}`);
       expect(Date.now() - session.cookieAt).toBeLessThan(60_000);
-      expect((await fetch(`${base}/api/state`, { headers: { cookie } })).headers.get("set-cookie")).toBeNull();
+      expect((await fetch(`${base}/api/state`, { headers })).headers.get("set-cookie")).toBeNull();
       // The page itself renews it too; a stranger gets nothing.
       session.cookieAt = Date.now() - 2 * 86_400_000;
       expect((await fetch(`${base}/`, { headers: { cookie } })).headers.get("set-cookie")).toContain("Max-Age=");

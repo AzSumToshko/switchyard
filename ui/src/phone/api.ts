@@ -7,9 +7,31 @@ import type { Rival } from "./see"; // seeing and deciding
 /** The message of whatever was thrown. */
 export const message = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 
+/** Where the pairing page keeps the pairing's second key: this page's own storage, which no other port of the address can read. */
+const KEY = "switchyard_key";
+
+/** The headers every call carries: the pairing's second key with the cookie (src/remote.ts, KEY_HEADER). */
+function keyed(more: Record<string, string> = {}): Record<string, string> {
+  let key = "";
+  try { key = localStorage.getItem(KEY) ?? ""; } catch { /* storage switched off: the computer asks to pair again */ }
+  return { ...more, "x-switchyard-key": key };
+}
+
+/** Forgets the pairing's second key, when the phone is unpaired. */
+export function forgetKey(): void {
+  try { localStorage.removeItem(KEY); } catch { /* nothing kept */ }
+}
+
+/** Off to the pairing page when the computer does not know this phone, saying why when it has to be paired again. */
+async function unpaired(res: Response): Promise<never> {
+  const again = Boolean(((await res.json().catch(() => ({}))) as { again?: boolean }).again);
+  location.replace(again ? "/pair?again=1" : "/pair");
+  throw new Error("This phone is not paired any more.");
+}
+
 export async function api<T = unknown>(method: "GET" | "POST", path: string, body?: unknown): Promise<T> {
-  const res = await fetch("/api" + path, { method, credentials: "same-origin", headers: { "content-type": "application/json" }, body: method === "POST" ? JSON.stringify(body || {}) : undefined });
-  if (res.status === 401) { location.replace("/pair"); throw new Error("This phone is not paired any more."); }
+  const res = await fetch("/api" + path, { method, credentials: "same-origin", headers: keyed({ "content-type": "application/json" }), body: method === "POST" ? JSON.stringify(body || {}) : undefined });
+  if (res.status === 401) return unpaired(res);
   const data = (await res.json().catch(() => ({}))) as { error?: string };
   if (!res.ok) throw new Error(data.error || "That did not work.");
   return data as T;
@@ -17,14 +39,23 @@ export async function api<T = unknown>(method: "GET" | "POST", path: string, bod
 
 /** A picture of the computer's screen, as an address the page can show. */
 export async function screenPicture(): Promise<string> {
-  const res = await fetch("/api/screen", { cache: "no-store", credentials: "same-origin" });
+  const res = await fetch("/api/screen", { cache: "no-store", credentials: "same-origin", headers: keyed() });
+  if (res.status === 401) return unpaired(res);
   if (!res.ok) throw new Error(((await res.json().catch(() => ({}))) as { error?: string }).error || "The screen could not be captured.");
+  return URL.createObjectURL(await res.blob());
+}
+
+/** A picture of a task's, fetched with the pairing's key, as an address the page can show (an <img> sends no header). */
+export async function picture(path: string): Promise<string> {
+  const res = await fetch(path, { credentials: "same-origin", headers: keyed() });
+  if (res.status === 401) return unpaired(res);
+  if (!res.ok) throw new Error("The picture could not be loaded.");
   return URL.createObjectURL(await res.blob());
 }
 
 /** Asks the computer to sleep. The answer's status matters (409: work is running), so it is given back whole; null when the computer was not reached. */
 export async function sleepRequest(force: boolean): Promise<{ status: number; ok: boolean; error?: string } | null> {
-  const res = await fetch("/api/power/sleep", { method: "POST", credentials: "same-origin", headers: { "content-type": "application/json" }, body: JSON.stringify({ force }) }).catch(() => null);
+  const res = await fetch("/api/power/sleep", { method: "POST", credentials: "same-origin", headers: keyed({ "content-type": "application/json" }), body: JSON.stringify({ force }) }).catch(() => null);
   if (!res) return null;
   const data = (await res.json().catch(() => ({}))) as { error?: string };
   return { status: res.status, ok: res.ok, error: data.error };

@@ -8,7 +8,9 @@
 // it can only take back; the switch for it is in Settings, Phone.
 //
 // A phone is paired once with a short code shown in the desktop app (valid for ten minutes, usable
-// once). After that it is recognised by a cookie the page's scripts cannot read. Each phone is a
+// once). After that it is recognised by a cookie the page's scripts cannot read, and by a second
+// key the page keeps for its own address (KEY_HEADER): a cookie goes to every port of an address,
+// so a program serving another port of it could take the cookie, but never the key. Each phone is a
 // device of its own: the computer lists them, can forget any one of them, and forgets one by itself
 // once it has not been used for `remote.device_days` days. The pairing code travels after the # of
 // a link, which browsers never send anywhere; nothing secret is ever part of a path or a query.
@@ -66,6 +68,13 @@ const CODE_ATTEMPTS = 5;
 const CODE_ATTEMPTS_IN_ALL = 50;
 const MAX_PHONES = 8;
 const COOKIE = "switchyard_session";
+/**
+ * The header every /api/ call carries the pairing's second key in. The page keeps the key in its
+ * localStorage, which belongs to its own origin, port included; the Android app keeps it itself.
+ */
+const KEY_HEADER = "x-switchyard-key";
+/** What a page loads by its address, which carries no header: a task's report, opened as a page of its own. */
+const BY_ADDRESS = /^\/api\/tasks\/[\w-]+\/report\/file$/;
 /** No look-alike characters: the code is read off one screen and typed on another. */
 const ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
@@ -117,6 +126,24 @@ export function privateAddress(address: string): boolean {
   const parts = address.split(".").map(Number);
   if (parts.length !== 4 || parts.some((part) => !Number.isInteger(part) || part < 0 || part > 255) || !/^[\d.]+$/.test(address)) return false;
   return parts[0] === 127 || (parts[0] === 100 && parts[1]! >= 64 && parts[1]! <= 127);
+}
+
+let own = { at: 0, addresses: new Set<string>() };
+/**
+ * True when a request comes from this computer itself: its loopback, the address the page is
+ * served on, or any other address of its own. A phone never does; a program running here that took
+ * the phone's cookie would. A page served on loopback (only in tests) has nothing else to be.
+ */
+export function fromThisComputer(from: string, served: string, interfaces?: ReturnType<typeof networkInterfaces>): boolean {
+  const address = from.replace(/^::ffff:/i, "").toLowerCase();
+  if (/^127\./.test(served)) return false;
+  if (!address || address === "::1" || /^127\./.test(address) || address === served) return true;
+  if (interfaces || Date.now() - own.at > 15_000) {
+    const found = new Set(Object.values(interfaces ?? networkInterfaces()).flatMap((list) => (list ?? []).map((net) => net.address.replace(/^::ffff:/i, "").toLowerCase())));
+    if (interfaces) return found.has(address);
+    own = { at: Date.now(), addresses: found };
+  }
+  return own.addresses.has(address);
 }
 
 let tailnet = { at: 0, found: {} as { address?: string; reason?: string } };
@@ -203,12 +230,16 @@ const HEAD = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta n
 const PAIR_PAGE = `${HEAD}<body><h1>Switchyard</h1><p class="sub">Pair this phone with your computer.</p>
 <div class="card"><div class="t">Pairing code</div><div class="m">On your computer, open Switchyard, go to Settings, Phone, and choose Pair a phone. Type the code shown there.</div>
 <div class="row"><input id="code" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="XXXX-XXXX" aria-label="Pairing code"></div>
-<div class="row"><button class="go" id="go">Pair</button></div><div class="m failed" id="err"></div></div>
+<div class="row"><button class="go" id="go">Pair</button></div><div class="m failed" id="err"></div>
+<div class="m" id="again" hidden>This phone has to be paired again: Switchyard now also keeps a key on the phone itself. Make a new code on the computer.</div></div>
 <p class="sub" style="text-align:center;margin-top:20px"><a href="/app.apk" style="color:inherit">Get the Android app</a> &nbsp;·&nbsp; <a id="inapp" href="#" style="color:inherit">Open in the app</a></p>
 <script>
 const input=document.getElementById("code"),err=document.getElementById("err");
 async function pair(){err.textContent="";const r=await fetch("/api/pair",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({code:input.value,device:window.SwitchyardApp&&typeof SwitchyardApp.device==="function"?SwitchyardApp.device():undefined})}).catch(()=>null);
-if(r&&r.ok){location.replace("/");return}err.textContent=r?(await r.json().catch(()=>({}))).error||"That did not work.":"Not reachable."}
+if(r&&r.ok){if(keep((await r.json().catch(()=>({}))).key)){location.replace("/");return}err.textContent="This browser could not keep the pairing. Turn off private browsing, then pair again.";return}err.textContent=r?(await r.json().catch(()=>({}))).error||"That did not work.":"Not reachable."}
+// The pairing's second key: kept for this page's own address, and by the app for its own calls.
+function keep(k){if(typeof k!=="string"||!k)return false;if(window.SwitchyardApp&&typeof SwitchyardApp.paired==="function")SwitchyardApp.paired(k);try{localStorage.setItem("switchyard_key",k);return localStorage.getItem("switchyard_key")===k}catch(e){return false}}
+if(new URLSearchParams(location.search).has("again"))document.getElementById("again").hidden=false;
 document.getElementById("go").onclick=pair;input.addEventListener("keydown",e=>{if(e.key==="Enter")pair()});
 // Hands this computer's address, and the code if the link carried one, to the installed app, so neither has to be typed there.
 const inapp=document.getElementById("inapp");if(window.SwitchyardApp)inapp.previousSibling.remove(),inapp.remove();else inapp.href="switchyard://connect?server="+encodeURIComponent(location.origin)+location.hash;
@@ -678,6 +709,8 @@ interface Session {
   told?: number;
   /** When its cookie was last given a lifetime (Max-Age), at pairing and on each renewal. */
   cookieAt?: number;
+  /** A hash of the second key the phone's page or app sends with each call (KEY_HEADER). A pairing from before 0.23.2 has none and is paired again. */
+  key?: string;
   /** A hash of the name the Android app gave itself when pairing: pairing the same phone again replaces this pairing. */
   device?: string;
   /** The app came from Google Play, which updates it: it is never told of the computer's copy. */
@@ -1160,7 +1193,7 @@ export class Remote {
    * (the token the asking browser or app still holds) say the same phone paired before: that pairing
    * is replaced, not kept beside the new one.
    */
-  redeem(given: string, name = "Phone", options: { from?: string; device?: unknown; replaces?: string } = {}): { token: string } | { error: string } {
+  redeem(given: string, name = "Phone", options: { from?: string; device?: unknown; replaces?: string } = {}): { token: string; key: string } | { error: string } {
     const pairing = this.pairing;
     if (!pairing || Date.now() > pairing.expiresAt) return { error: "There is no valid pairing code. Make a new one in Switchyard on your computer." };
     const from = options.from ?? "";
@@ -1182,16 +1215,17 @@ export class Remote {
     this.pairing = undefined;
     this.guesses.clear();
     const token = randomBytes(32).toString("base64url");
+    const key = randomBytes(32).toString("base64url");
     const device = typeof options.device === "string" && /^[0-9a-f]{16,64}$/.test(options.device) ? hash(`device:${options.device}`) : undefined;
     const old = options.replaces ? hash(options.replaces) : undefined;
     this.sessions = [
       ...this.sessions.filter((session) => !(device && session.device === device) && !(old && sameText(session.hash, old))),
-      { id: randomBytes(6).toString("hex"), hash: hash(token), createdAt: now, lastSeen: now, cookieAt: now, name: name.slice(0, 60), device },
+      { id: randomBytes(6).toString("hex"), hash: hash(token), key: hash(`key:${key}`), createdAt: now, lastSeen: now, cookieAt: now, name: name.slice(0, 60), device },
     ].slice(-MAX_PHONES);
     this.save();
     // The pairing this one replaced, and the oldest phone if a ninth pushed it out, stop hearing what happens at once.
     this.closeStrangers();
-    return { token };
+    return { token, key };
   }
 
   /** Projects a task may be started in from the phone: the ones the computer already works in, never a path the phone names. */
@@ -2205,8 +2239,13 @@ export class Remote {
     return this.sessions.find((session) => session.hash === digest)?.name ?? "A phone";
   }
 
-  /** The paired phone making this request, if it is one. Its use is noted, now and then. */
-  private known(req: Request, from?: string): Session | undefined {
+  /**
+   * The paired phone making this request, if it is one. Its use is noted, now and then. "again" when
+   * the cookie is a phone's but the request lacks the pairing's second key: a pairing made before
+   * there was one, or a page that lost it. Calls to /api/ need the key (`keyed`); the page itself
+   * does not, since it holds nothing of the phone's.
+   */
+  private known(req: Request, from?: string, keyed = false): Session | "again" | undefined {
     const token = this.tokenOf(req);
     if (!token) return undefined;
     const digest = hash(token);
@@ -2215,6 +2254,13 @@ export class Remote {
     if (Date.now() - (session.lastSeen ?? session.createdAt) >= this.lifetimeMs) {
       this.expire();
       return undefined;
+    }
+    // The phone is never this computer: a cookie used from here was taken by something running here.
+    if (from && fromThisComputer(from, this.served ?? "")) return undefined;
+    if (!session.key) return "again";
+    if (keyed) {
+      const key = req.headers.get(KEY_HEADER) ?? "";
+      if (!key || !sameText(hash(`key:${key}`), session.key)) return "again";
     }
     from = from?.replace(/^::ffff:/i, "");
     const moved = Boolean(from && privateAddress(from) && session.address !== from);
@@ -2303,12 +2349,15 @@ export class Remote {
 
           if (url.pathname === "/pair" && !post) return new Response(PAIR_PAGE, { headers: PAIR_HEADERS });
           if (url.pathname === "/api/pair" && post) {
+            // Only a phone pairs: a pairing made from this computer would be something running here.
+            if (fromThisComputer(server.requestIP(req)?.address ?? "", this.served ?? "")) return json({ error: "Pair your phone, not this computer: open the link on the phone." }, 403);
             const asked = ((await req.json().catch(() => ({}))) as any) ?? {};
             const result = this.redeem(asked.code, deviceName(req.headers.get("user-agent") ?? "", /SwitchyardApp|; wv\)/.test(req.headers.get("user-agent") ?? "")), {
               from: server.requestIP(req)?.address ?? "", device: asked.device, replaces: this.tokenOf(req),
             });
             if ("error" in result) return json(result, 400);
-            return json({ ok: true }, 200, { "set-cookie": `${COOKIE}=${result.token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${maxAge}` });
+            // The key goes to the page that paired, which keeps it for its own address only.
+            return json({ ok: true, key: result.key }, 200, { "set-cookie": `${COOKIE}=${result.token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${maxAge}` });
           }
           // The Android app, for installing it on the phone. It holds nothing secret, and only the tailnet can reach this.
           if (url.pathname === "/app.apk" && !post) {
@@ -2317,11 +2366,14 @@ export class Remote {
               ? new Response(Bun.file(app.path), { headers: { "content-type": "application/vnd.android.package-archive", "content-disposition": 'attachment; filename="Switchyard.apk"', "cache-control": "no-store" } })
               : json({ error: "This computer has no Android app to offer. Install Switchyard from a release, which carries it, or build it with tools/build-mobile.ps1." }, 404);
           }
-          const phone = this.known(req, server.requestIP(req)?.address);
-          if (!phone) {
-            if (url.pathname === "/" && !post) return new Response(null, { status: 302, headers: { location: "/pair", "cache-control": "no-store" } });
-            return json({ error: "unauthorized" }, 401);
+          const known = this.known(req, server.requestIP(req)?.address, api && !(BY_ADDRESS.test(url.pathname) && !post));
+          if (!known || known === "again") {
+            // A pairing without the second key is made again; the pairing page says why.
+            const pair = known === "again" ? "/pair?again=1" : "/pair";
+            if (url.pathname === "/" && !post) return new Response(null, { status: 302, headers: { location: pair, "cache-control": "no-store" } });
+            return json({ error: known === "again" ? "Pair this phone again." : "unauthorized", ...(known === "again" ? { again: true } : {}) }, 401);
           }
+          const phone = known;
           // The page asks for a commit message or a capture and waits for it.
           // Stopping an agent started elsewhere first asks Windows about its processes.
           if (/\/(commit-message|capture|usage\/refresh|toolchain\/check)$|^\/api\/screen$|^\/api\/live\/stop/.test(url.pathname)) server.timeout(req, 0);

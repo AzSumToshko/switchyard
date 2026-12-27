@@ -263,12 +263,14 @@ describe("the served page", () => {
     remote.apply({ ...loadConfig(), remote: { enabled: true, port, screen: false, roots: [], device_days: 30 } });
     try {
       const base = `http://127.0.0.1:${port}`;
-      const call = (method: string, path: string, body?: object, cookie = "") => fetch(base + path, { method, headers: { "content-type": "application/json", ...(cookie ? { cookie } : {}) }, body: body ? JSON.stringify(body) : undefined });
+      let key = "";
+      const call = (method: string, path: string, body?: object, cookie = "") => fetch(base + path, { method, headers: { "content-type": "application/json", ...(cookie ? { cookie, "x-switchyard-key": key } : {}) }, body: body ? JSON.stringify(body) : undefined });
       const routes: [string, string][] = [["POST", "/api/asks/answer"], ["GET", "/api/voice"], ["POST", "/api/voice/command"], ["POST", "/api/voice/confirm"], ["POST", "/api/pictures"], ["POST", "/api/tasks/t1/stop-loop"], ["GET", "/api/plans/p1"], ["POST", "/api/plans/p1/retry"], ["GET", "/api/schedules/s1"], ["POST", "/api/schedules/s1"]];
       for (const [method, path] of routes) expect([path, (await call(method, path, method === "POST" ? { id: ask.id, answer: "Yes" } : undefined)).status]).toEqual([path, 401]);
       expect([hub.said, asks.open().length]).toEqual([[], 1]);
       const paired = await call("POST", "/api/pair", { code: remote.pair().code });
       const cookie = paired.headers.get("set-cookie")!.split(";")[0]!;
+      key = ((await paired.json()) as { key: string }).key;
       expect((await call("POST", "/api/asks/answer", { id: ask.id, answer: "Yes" }, cookie)).status).toBe(200);
       // An answer that came too late is told apart from one that was wrong.
       expect((await call("POST", "/api/asks/answer", { id: ask.id, answer: "Yes" }, cookie)).status).toBe(409);

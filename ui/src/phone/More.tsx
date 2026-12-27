@@ -3,7 +3,7 @@
 import { useEffect, type ReactNode } from "react";
 import { cap } from "../lib/format";
 import { WORK_KIND } from "../lib/report";
-import { api, message, sleepRequest, type Digest, type Made, type SessionReport } from "./api";
+import { api, forgetKey, message, sleepRequest, type Digest, type Made, type SessionReport } from "./api";
 import { useRead } from "./see";
 import { openComputer, StopEverything } from "./Computer";
 import { HistoryView } from "./History";
@@ -138,6 +138,7 @@ export function PhoneView() {
 /** Ends this phone's pairing, once asked. */
 export const removePhone = (): void => ask("Remove this phone? It has to be paired again from the computer before it can open Switchyard.", "Remove this phone", async () => {
   try { await api("POST", "/unpair"); } catch (err) { return toast(message(err)); }
+  forgetKey();
   location.replace("/pair");
 });
 

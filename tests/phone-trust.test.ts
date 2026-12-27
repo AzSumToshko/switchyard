@@ -10,7 +10,7 @@ import { defaultConfig, ensureHome } from "../src/config";
 import { commit } from "../src/gitops";
 import type { Hub } from "../src/hub";
 import { phoneMayAllow, shownMarks } from "../src/phone-marks";
-import { Remote, type RemoteSources } from "../src/remote";
+import { Remote, fromThisComputer, type RemoteSources } from "../src/remote";
 
 setDefaultTimeout(60_000);
 ensureHome();
@@ -202,5 +202,49 @@ describe("Allow from the phone", () => {
     expect(shownMarks(`a${String.fromCodePoint(0xe0041)}b`)).toBe("a⟨U+E0041⟩b");
     expect(phoneMayAllow({ title: "Run", detail: "$ ls" })).toBe(true);
     expect(phoneMayAllow({ title: "Run", detail: "$ ls", complete: false })).toBe(false);
+  });
+});
+
+describe("a phone's pairing, held to its own page", () => {
+  test("every call needs the second key the pairing gave the page, besides the cookie", async () => {
+    process.env.SWITCHYARD_TAILNET_ADDRESS = "127.0.0.1";
+    const port = 47961;
+    const phone = new Remote(fakeHub([task()]) as unknown as Hub, quiet as RemoteSources);
+    try {
+      phone.apply({ ...defaultConfig(), remote: { ...defaultConfig().remote, enabled: true, port, roots: [folder] } });
+      const base = phone.status.url!;
+      const paired = await fetch(`${base}/api/pair`, { method: "POST", body: JSON.stringify({ code: phone.pair().code }) });
+      const cookie = paired.headers.get("set-cookie")!.split(";")[0]!;
+      const { key } = (await paired.json()) as { key: string };
+      expect(key).toMatch(/^[\w-]{40,}$/);
+      const get = (path: string, headers: Record<string, string> = {}) => fetch(`${base}${path}`, { headers: { cookie, ...headers } });
+      // The cookie alone, as a page on another port of this address would send it: refused, and the page is told to pair again.
+      const bare = await get("/api/state");
+      expect([bare.status, await bare.json()]).toEqual([401, { error: "Pair this phone again.", again: true }]);
+      expect((await get("/api/state", { "x-switchyard-key": "made-up" })).status).toBe(401);
+      expect((await fetch(`${base}/api/tasks/t1/permission`, { method: "POST", headers: { cookie }, body: JSON.stringify({ ask: "p1", allow: true }) })).status).toBe(401);
+      expect((await get("/api/state", { "x-switchyard-key": key })).status).toBe(200);
+      // The page itself, and a report opened as a page of its own, carry no header.
+      expect((await get("/")).status).toBe(200);
+      expect((await get("/api/tasks/t1/report/file?name=report.html")).status).not.toBe(401);
+      // A pairing from before the key: the page sends it to be paired again, and says why.
+      delete (phone as any).sessions.at(-1).key;
+      const old = await fetch(`${base}/`, { headers: { cookie, "x-switchyard-key": key }, redirect: "manual" });
+      expect([old.status, old.headers.get("location")]).toEqual([302, "/pair?again=1"]);
+      expect((await get("/api/state", { "x-switchyard-key": key })).status).toBe(401);
+      expect(await (await fetch(`${base}/pair?again=1`)).text()).toContain("has to be paired again");
+    } finally {
+      phone.unpair();
+      phone.stop();
+      delete process.env.SWITCHYARD_TAILNET_ADDRESS;
+    }
+  });
+
+  test("a cookie used from this computer itself is refused", () => {
+    const interfaces = { Ethernet: [{ address: "192.168.1.20", family: "IPv4" }], Tailscale: [{ address: "100.64.0.7", family: "IPv4" }, { address: "fd7a:115c:a1e0::7", family: "IPv6" }] } as any;
+    for (const from of ["127.0.0.1", "::1", "::ffff:127.0.0.1", "100.64.0.7", "::ffff:100.64.0.7", "192.168.1.20", "fd7a:115c:a1e0::7"]) expect([from, fromThisComputer(from, "100.64.0.7", interfaces)]).toEqual([from, true]);
+    for (const from of ["100.64.0.9", "100.101.102.103"]) expect([from, fromThisComputer(from, "100.64.0.7", interfaces)]).toEqual([from, false]);
+    // Served on loopback, only in tests, the computer is all there is.
+    expect(fromThisComputer("127.0.0.1", "127.0.0.1", interfaces)).toBe(false);
   });
 });

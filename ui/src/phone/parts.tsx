@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState, type CSSProperties, type Reac
 import { shownMarks } from "../../../src/phone-marks";
 import { AGENT_MARKS } from "../components/marks";
 import { cap } from "../lib/format";
-import type { LiveAgent, Permission, PhoneTask, Wait } from "./api";
+import { picture, type LiveAgent, type Permission, type PhoneTask, type Wait } from "./api";
 import { act, ask, flipExpanded, openTask, reopenTask, setCompose, setOpen, showPicture, type Ui } from "./state";
 import { lasted, liveLine, taskLine, taskTone, WAIT_KIND } from "./words";
 import { pressKey } from "../lib/keys";
@@ -96,8 +96,16 @@ export function Approval({ taskId, p, head }: { taskId: string; p: Permission; h
   );
 }
 
+/** A picture of a task's. It is fetched with the pairing's key (picture in ./api), which an <img> address alone would not send. */
 export function PictureTile({ src, caption }: { src: string; caption: string }) {
-  return <button className="pic" onClick={() => showPicture(src, caption)}><img src={src} alt={caption} loading="lazy" /><span>{caption}</span></button>;
+  const [shown, setShown] = useState("");
+  useEffect(() => {
+    let url = "";
+    let gone = false;
+    picture(src).then((made) => { if (gone) URL.revokeObjectURL(made); else setShown((url = made)); }, () => {});
+    return () => { gone = true; if (url) URL.revokeObjectURL(url); };
+  }, [src]);
+  return <button className="pic" onClick={() => shown && showPicture(shown, caption)}>{shown ? <img src={shown} alt={caption} /> : null}<span>{caption}</span></button>;
 }
 
 export function ToggleRow({ title, text, on, flip }: { title: string; text?: string | null; on: boolean; flip: () => void }) {
