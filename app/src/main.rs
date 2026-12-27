@@ -450,7 +450,8 @@ const LEAVE_ANSWER: Duration = Duration::from_secs(30 * 60);
 /// MAIN_CLOSE_ANSWER is taken as stuck, and the next ask the person made (`may_force`: the tray's
 /// Quit, Install in Settings) goes through, as a second close of the window does; one shown waits
 /// for the person. A question left unanswered for LEAVE_ANSWER is forgotten, so the next Quit or
-/// Install asks again rather than going ahead unasked.
+/// Install asks again rather than going ahead unasked. An update the app starts on its own while
+/// the person's Quit or Install waits is answered no at once, and the person's question stays.
 async fn page_lets_go(app: &AppHandle, how: leave::How, may_force: bool) -> bool {
     let state = app.state::<AppState>();
     let unsaved = app.get_webview_window("main").is_some() && *state.main_unsaved.lock().unwrap_or_else(PoisonError::into_inner);
@@ -460,6 +461,7 @@ async fn page_lets_go(app: &AppHandle, how: leave::How, may_force: bool) -> bool
     let asked = state.leave.lock().unwrap_or_else(PoisonError::into_inner).ask(how, MAIN_CLOSE_ANSWER, may_force);
     let (id, answer) = match asked {
         leave::Asked::GoAhead => return true,
+        leave::Asked::No => return false,
         leave::Asked::Wait(id, answer) => (id, answer),
     };
     show_main(app, None);
