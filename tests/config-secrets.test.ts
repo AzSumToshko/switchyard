@@ -21,6 +21,14 @@ test("tokens, keys and passwords in addresses are hidden; the rest is kept", () 
   expect(config.notify_token).toBe("tk_live_123");
 });
 
+test("a password that holds an \"@\" is hidden whole, up to the last \"@\" before the path", () => {
+  const seen = withoutSecrets({ custom_models: { local: { base_url: "https://user:p@ssw0rd@llm.example.com/v1?x=a@b" } }, note: "db at postgres://u:p@ss@h/db" });
+  expect(seen.custom_models.local.base_url).toBe("https://[hidden]@llm.example.com/v1?x=a@b");
+  expect(JSON.stringify(seen)).not.toContain("ssw0rd");
+  expect(seen.note).not.toContain("ss@h");
+  expect(seen.note).toContain("@h/db");
+});
+
 test("a secret in any text is hidden too, and names that only look close are not (0.20 audit)", () => {
   const config = {
     agents: { qwen: { label: "Qwen", options: { max_tokens: "4096", author: "Ada", tokenizer: "bpe", token_url: "https://auth.example/token", hotkey: "ctrl+k" } } },

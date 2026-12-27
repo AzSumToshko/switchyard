@@ -201,7 +201,8 @@ export function ownerOnly(method: string, path: string): boolean {
   // for itself, nor throw another agent's work away. The same holds for a plan's work.
   // Retrying a plan's step throws away what the failed attempt left in its copy, and starts the step
   // again in the user's plan. (Stopping a plan stays open: it is stopping tasks, which any holder of
-  // the token may do, as it may press the kill switch.)
+  // the token may do, as it may press the kill switch. So does starting one, as starting a task does:
+  // a plan not started by the app asks before each of its steps acts, see POST /plans in daemon.ts.)
   if (/^\/plans\/[^/]+\/(apply|discard|retry)$/.test(path)) return true;
   // Making a report again may photograph the work, which can start the project's dev server.
   if (/^\/tasks\/[^/]+\/report\/regenerate$/.test(path)) return true;

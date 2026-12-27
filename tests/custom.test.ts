@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as config from "../src/config";
 import type { AgentConfig, Config, CustomModelConfig } from "../src/config";
-import { CustomHealth, KEYS_PATH, askModel, dpapiRunner, claudeEnv, codexEnv, customLaunch, describe as describeModels, findTarget, formEndpoint, keyFor, keysReady, listModels, maskKey, maskUrl, readForm, serverRoot, setKey, testEndpoint } from "../src/custom";
+import { CustomHealth, KEYS_PATH, agentLaunch, askModel, dpapiRunner, claudeEnv, codexEnv, customLaunch, describe as describeModels, findTarget, formEndpoint, keyFor, keysReady, listModels, maskKey, maskUrl, readForm, serverRoot, setKey, testEndpoint } from "../src/custom";
 import { Hub, RoutingError } from "../src/hub";
 import { Jarvis, parseBrainText } from "../src/jarvis";
 import type { Task } from "../src/types";
@@ -129,6 +129,24 @@ describe("a server's models and a test question", () => {
     const result = await testEndpoint({ api: "anthropic", base_url: anthropic.url }, "no-such-model");
     expect(result).toMatchObject({ ok: false, reachable: true, step: "completion" });
     expect(result.error).toContain('does not have the model "no-such-model"');
+  });
+
+  test("a redirect is reported, not followed: the key never reaches the address it points to", async () => {
+    const elsewhere = fakeServer({ models: ["glm-4.6"], messages: true, openai: true });
+    const first = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: (req) => new Response(null, { status: 302, headers: { location: `${elsewhere.url}${new URL(req.url).pathname}` } }) });
+    try {
+      for (const api of ["anthropic", "openai"] as const) {
+        const endpoint = { api, base_url: `http://127.0.0.1:${first.port}`, key: KEY };
+        await expect(listModels(endpoint)).rejects.toThrow(/another address \(HTTP 302 to http:\/\/127\.0\.0\.1:\d+\)/);
+        const tried = await testEndpoint(endpoint, "glm-4.6", { harness: api === "anthropic" ? "claude" : "codex" });
+        expect(tried.ok).toBe(false);
+        expect(tried.error).not.toContain(KEY);
+      }
+      expect(elsewhere.requests).toEqual([]);
+    } finally {
+      first.stop(true);
+      elsewhere.stop();
+    }
   });
 
   test("listing only, and the address form each API uses", async () => {
@@ -393,6 +411,26 @@ describe("the agent that runs a custom model", () => {
       // The commands Codex runs do not get the key.
       shell_environment_policy: { exclude: ["SWITCHYARD_MODEL_KEY"] },
     });
+  });
+
+  test("every start of Claude Code is told not to update itself while Switchyard keeps it current; Codex is not", () => {
+    const env = (cfg: Config, id: string) => {
+      const launch = agentLaunch(cfg, id, config.withCustomModels(cfg).agents[id]!);
+      if ("error" in launch) throw new Error(launch.error);
+      return launch.env ?? {};
+    };
+    // The Claude agent, a custom model run through Claude Code, and another entry started with Claude's adapter.
+    expect(env(base, "claude").DISABLE_AUTOUPDATER).toBe("1");
+    expect(env(base, "box").DISABLE_AUTOUPDATER).toBe("1");
+    const second = { ...base, agents: { ...base.agents, work: { ...base.agents.claude!, command: ["node", "C:\\tools\\claude-agent-acp\\dist\\index.js"] } } };
+    expect(env(second, "work").DISABLE_AUTOUPDATER).toBe("1");
+    expect(env(base, "codex").DISABLE_AUTOUPDATER).toBeUndefined();
+    expect(env(base, "lab").DISABLE_AUTOUPDATER).toBeUndefined();
+    // With automatic updates off, or Claude Code left out of them, it updates itself as it always did.
+    expect(env({ ...base, updates: { auto: false, check_hours: 6, tools: {} } }, "claude").DISABLE_AUTOUPDATER).toBeUndefined();
+    expect(env({ ...base, updates: { auto: true, check_hours: 6, tools: { "claude-code": false } } }, "claude").DISABLE_AUTOUPDATER).toBeUndefined();
+    // On a custom model it never updates itself, whatever the settings: nothing of it goes to Anthropic (claudeEnv).
+    expect(env({ ...base, updates: { auto: false, check_hours: 6, tools: {} } }, "box").DISABLE_AUTOUPDATER).toBe("1");
   });
 
   test("the helpers say the same for a key and a context window", () => {
@@ -679,6 +717,33 @@ permissions = "allow"
     expect(after.custom_models[kept]).toMatchObject({ model: "gpt-oss:20b", kinds: ["planning"] });
     expect(after.agents[kept]).toMatchObject({ custom: kept, kinds: ["planning"] });
     await call("POST", "/custom-models/remove", { id: kept });
+  });
+
+  test("an address moved to another server drops the stored key, says so, and never sends it there", async () => {
+    const other = fakeServer({ models: ["qwen3-coder:30b"], openai: true, responses: true });
+    try {
+      const { id } = await call("POST", "/custom-models/save", { label: "Moving", api: "openai", base_url: `${openai.url}/v1`, model: "qwen3-coder:30b", apiKey: KEY });
+      const keys = () => JSON.parse(readFileSync(join(home, "model-keys.json"), "utf8"));
+      expect(keys()[id]).toBeDefined();
+      // Another path on the same server keeps it.
+      const same = await call("POST", "/custom-models/save", { id, base_url: openai.url });
+      expect(same.notice).toBeUndefined();
+      expect(keys()[id]).toBeDefined();
+      // Another host and port do not.
+      const moved = await call("POST", "/custom-models/save", { id, base_url: `${other.url}/v1` });
+      expect(moved.notice).toContain("the API key kept for the old one was removed");
+      expect(keys()[id]).toBeUndefined();
+      await call("POST", "/custom-models/test", { id });
+      expect(other.requests.length).toBeGreaterThan(0);
+      expect(other.requests.some((r) => r.auth?.includes(KEY) || r.xKey === KEY)).toBe(false);
+      // A key typed with the new address is kept for it.
+      const typed = await call("POST", "/custom-models/save", { id, base_url: openai.url, apiKey: KEY });
+      expect(typed.notice).toBeUndefined();
+      expect(keys()[id]).toBeDefined();
+      await call("POST", "/custom-models/remove", { id });
+    } finally {
+      other.stop();
+    }
   });
 
   test("turning one off and removing it, with its key", async () => {

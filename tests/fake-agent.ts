@@ -33,7 +33,8 @@
 //   FAKE meta                                say the _meta its session was opened with, as JSON
 // A review brief is answered with a verdict: NEEDS CHANGES while a file named NEEDS_FIX exists
 // in the folder, READY otherwise. A message that passes on review findings removes NEEDS_FIX,
-// and one that reports a failed check writes fixed.txt.
+// and one that reports a failed check writes fixed.txt. While a file named ASK_IN_LOOP exists in
+// the folder, the review and the fix each ask for permission first ("review" and "fix").
 //
 // Started with --hang-new, it never answers session/new (an adapter stuck while starting); its own
 // pid goes to <state>/hang-new.pid.
@@ -82,12 +83,18 @@ async function prompt(sessionId: string, text: string): Promise<string> {
   session.cancelled = false;
   const { cwd } = session;
 
+  const loopAsks = (title: string) =>
+    existsSync(join(cwd, "ASK_IN_LOOP"))
+      ? request("session/request_permission", { sessionId, toolCall: { toolCallId: `p${nextId++}`, title }, options: [{ optionId: "yes", name: "Allow", kind: "allow_once" }, { optionId: "no", name: "Reject", kind: "reject_once" }] })
+      : Promise.resolve(undefined);
   if (text.includes("Review the work another agent") || text.includes("Review the work again")) {
+    await loopAsks("review");
     const needsFix = existsSync(join(cwd, "NEEDS_FIX"));
     say(sessionId, needsFix ? "VERDICT: NEEDS CHANGES\n- NEEDS_FIX is still present." : "VERDICT: READY\nNothing to add.");
     return "end_turn";
   }
   if (text.includes("reviewed your work on this task")) {
+    await loopAsks("fix");
     rmSync(join(cwd, "NEEDS_FIX"), { force: true });
     say(sessionId, "Addressed the review.");
     return "end_turn";

@@ -165,6 +165,17 @@ describe("secrets", () => {
     }
   });
 
+  test("a password in an address that holds an \"@\" is hidden whole", () => {
+    expect(redact("postgres://u:p@ss@h/db")).toBe("postgres://u:[redacted]@h/db");
+    expect(redact("git clone https://me:p@ss@w0rd@github.com/me/app.git and https://x.example/a@b")).toBe("git clone https://me:[redacted]@github.com/me/app.git and https://x.example/a@b");
+    // Only what comes before the path signs in: an "@" further on is the address's own.
+    expect(redact("https://host:8080/users/@me")).toBe("https://host:8080/users/@me");
+    const started = performance.now();
+    redact(`a://b:${"c".repeat(100_000)}`);
+    redact("a://b:c/".repeat(20_000));
+    expect(performance.now() - started).toBeLessThan(500);
+  });
+
   test("no input makes the patterns slow", () => {
     for (const unit of ["a", "a-", "a:/", "A_", "A_KEY_", "A_TOKEN_", "eyJ", "pass_", "secret_key", " -u a:", "mysql -p", "token=", "«a-", "https://hooks.slack.com/", "SG.", "x="]) {
       const text = unit.repeat(Math.ceil(20_000 / unit.length));
@@ -222,6 +233,34 @@ describe("secrets", () => {
     }
   });
 
+  test("a line longer than a piece is never cut inside a quoted secret", () => {
+    for (const [lead, secret] of [
+      [' API_TOKEN="', 'Sup3r Secr3tValue"'],
+      [' password: "', 'Sup3r Secr3tValue"'],
+      [" db_password = '", "Sup3r Secr3tValue'"],
+      [' --password "', 'Sup3r Secr3tValue"'],
+      [' {"clientSecret":"', 'Sup3r Secr3t Value with spaces"}'],
+    ] as [string, string][]) {
+      // The space inside the quotes falls just before where the old cut (the last space before 64,000) was made.
+      for (const shift of [0, 3, 10, 40]) {
+        const text = `${"x".repeat(63_980 - shift)}${lead}${secret} ${"tail ".repeat(5000)}`;
+        const clean = redact(text);
+        expect(clean.includes("Secr3t"), `${lead} ${shift}`).toBe(false);
+        expect(clean.includes("Sup3r"), `${lead} ${shift}`).toBe(false);
+      }
+    }
+    // A quoted value longer than a piece cannot be kept whole, but the text is still all there.
+    const long = `password: "${"a b ".repeat(40_000)}" end`;
+    expect(redact(long).endsWith(" end")).toBe(true);
+    // Still linear, with quoted values everywhere on one line and none closed.
+    for (const unit of ['a="b ', "a='b c ", 'x: "y', '--p "q ', '{"k":"v",']) {
+      const text = unit.repeat(Math.ceil(300_000 / unit.length));
+      const started = performance.now();
+      redact(text);
+      expect(performance.now() - started, unit).toBeLessThan(1500);
+    }
+  });
+
   test("a value with digits is no type, and Python's typed, Ruby's and R's settings are read (0.22 audit)", () => {
     for (const [text, secret] of [
       ["password: Hunter2;", "Hunter2"], ["token: Abc123)", "Abc123"], ['password: str = "pyhunter22"', "pyhunter22"],
@@ -234,6 +273,55 @@ describe("secrets", () => {
     for (const plain of ["size: Int32;", "data: Uint8Array,", "token: SecretStr;", "password: str = None", "token: str = ${TOKEN}"]) {
       expect(redact(plain), plain).toBe(plain);
     }
+  });
+
+  describe("Windows and command-line forms", () => {
+    const hides = (text: string, secret: string) => {
+      const clean = redact(text);
+      expect(clean, text).not.toContain(secret);
+      expect(clean, text).toContain("[redacted]");
+    };
+    test("PowerShell's ConvertTo-SecureString", () => {
+      hides('$p = ConvertTo-SecureString "Hunter2x" -AsPlainText -Force', "Hunter2x");
+      hides("ConvertTo-SecureString -String 'Hunter2y' -AsPlainText -Force", "Hunter2y");
+      hides("ConvertTo-SecureString -AsPlainText -Force Hunter2z", "Hunter2z");
+    });
+    test("docker login -p", () => hides("docker login -u me -p Dck3rSecret registry.example.com", "Dck3rSecret"));
+    test("az login -p", () => hides("az login --service-principal -u app-id -p Az5ecret99 --tenant t", "Az5ecret99"));
+    test("sqlcmd -P", () => hides("sqlcmd -S db -U sa -P SqlS3cret!", "SqlS3cret!"));
+    test("Go's password := \"x\"", () => {
+      hides('password := "goHunter22"', "goHunter22");
+      hides("dbToken := `raw-token-1`", "raw-token-1");
+    });
+    test("redis-cli -a", () => hides("redis-cli -h cache -a R3disPass ping", "R3disPass"));
+    test("zip -P", () => hides("zip -P Z1pPass out.zip notes.txt", "Z1pPass"));
+    test("7z -p", () => hides("7z a -pS3venZip archive.7z folder", "S3venZip"));
+    test("ssh-keygen -N", () => hides("ssh-keygen -t ed25519 -N Phr4seKey -f id_new", "Phr4seKey"));
+    test("openssl -k", () => {
+      hides("openssl enc -aes-256-cbc -k Opn55lPass -in a -out b", "Opn55lPass");
+      hides("openssl pkcs12 -export -passout pass:Pkcs12Pass -out c.p12", "Pkcs12Pass");
+    });
+    test("a capitalised word set under a secret's name", () => {
+      for (const [text, secret] of [["password: Abcdefgh;", "Abcdefgh"], ["password: Abcdefgh,", "Abcdefgh"], ["token: Sunshine", "Sunshine"], ['"password": "Abcdefgh"', "Abcdefgh"]]) hides(text!, secret!);
+    });
+    test("and what only looks like them stays", () => {
+      for (const plain of [
+        "password: string;", "secret: Secret;", "token: SecretStr;", "password: Password;", "key: Token;", "size: Int32;", "data: Uint8Array,", "apiKey: Option<String>,",
+        'password := os.Getenv("DB_PASSWORD")', "ssh-keygen -t ed25519 -N \"\" -f key", "docker login --password-stdin registry.example.com",
+        "openssl enc -aes-256-cbc -pass env:PW -in a", "ConvertTo-SecureString $plain -AsPlainText -Force", "zip -r out.zip folder", "gzip -P 4 big.log",
+        "redis-cli ping", "docker run -p 8080:80 nginx", "7z x archive.7z -oout",
+      ]) {
+        expect(redact(plain), plain).toBe(plain);
+      }
+    });
+    test("and none of them makes the patterns slow", () => {
+      for (const unit of ["docker login ", "openssl -k", "7z -p", "sqlcmd -P", "ssh-keygen ", "password := ", "ConvertTo-SecureString ", "redis-cli -a"]) {
+        const text = unit.repeat(Math.ceil(100_000 / unit.length));
+        const started = performance.now();
+        redact(text);
+        expect(performance.now() - started, unit).toBeLessThan(1000);
+      }
+    });
   });
 
   test("a text cut short is redacted before the cut, so no half secret is left", () => {

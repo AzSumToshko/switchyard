@@ -754,7 +754,7 @@ function readConfig(user: Partial<Config>): Config {
     utility_agent: typeof user.utility_agent === "string" && user.utility_agent in agents ? user.utility_agent : defaults.utility_agent in agents ? defaults.utility_agent : Object.keys(agents)[0]!,
     notify_url: typeof user.notify_url === "string" && notifyAddressOk(user.notify_url) ? user.notify_url : "",
     notify_token: typeof user.notify_token === "string" ? user.notify_token : "",
-    homelab_host: typeof user.homelab_host === "string" && /^[\w.@-]{1,100}$/.test(user.homelab_host.trim()) ? user.homelab_host.trim() : "home",
+    homelab_host: typeof user.homelab_host === "string" && homelabHostOk(user.homelab_host.trim()) ? user.homelab_host.trim() : "home",
     homelab_wifi: typeof user.homelab_wifi === "string" ? user.homelab_wifi.trim().slice(0, 64) : "",
     budget: {
       enabled: user.budget?.enabled === true,
@@ -889,6 +889,14 @@ confirm_tasks = ${v.confirm_tasks}
 // ---- end Jarvis (voice) settings ----
 
 /** Checks a config edited in the app and writes it back as TOML. Throws on invalid input. */
+/**
+ * Whether a name may be given to ssh as the homelab's host. It is passed as an argument, so one
+ * that starts with "-" would be read as an option (-oProxyCommand=... runs a command).
+ */
+export function homelabHostOk(host: string): boolean {
+  return /^[\w.@][\w.@-]{0,99}$/.test(host);
+}
+
 export function saveConfig(input: Config): Config {
   const ids = Object.keys(input.agents ?? {});
   if (!ids.length) throw new Error("The config needs at least one agent.");
@@ -903,6 +911,9 @@ export function saveConfig(input: Config): Config {
 
   const notifyUrl = String(input.notify_url ?? "").trim();
   if (notifyUrl && !notifyAddressOk(notifyUrl)) throw new Error("The notification address must start with https://. Plain http:// is taken only for a server on your own network or tailnet.");
+
+  const homelab = String(input.homelab_host ?? "").trim();
+  if (homelab && !homelabHostOk(homelab)) throw new Error("The homelab's ssh name is one name from ~/.ssh/config, such as home: letters, digits, dots, @, _ and -, not starting with -.");
 
   const notifyToken = String(input.notify_token ?? "").trim();
   if (/\s/.test(notifyToken)) throw new Error("The notification token must not contain spaces.");

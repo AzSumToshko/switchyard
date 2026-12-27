@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { extname, isAbsolute, join, relative } from "node:path";
 import type * as acp from "@agentclientprotocol/sdk";
 import { runCheck } from "./checks";
-import { TASK_DIR, harnessOf, managesClaudeUpdates, withCustomModels, type Config } from "./config";
+import { TASK_DIR, harnessOf, withCustomModels, type Config } from "./config";
 import { agentLaunch, keysReady, maskUrl, unavailableReason as customUnavailable, type Health } from "./custom";
 import { narrowOptions } from "./freedom";
 import { GitError, branchName, commit, diffOf, inspect, type CommitRequest, type RepoInfo } from "./gitops";
@@ -542,13 +542,18 @@ export class Hub {
     if (!FINISHED.has(task.status)) throw new RoutingError(`Task ${id} is still ${task.status}; interrupt it to say something now, or wait for it.`);
     if (!task.sessionId) throw new RoutingError(`Task ${id} has no session to continue.`);
     if (task.worktree && task.worktree.state !== "active") throw new RoutingError(`The isolated copy of task ${id} was already ${task.worktree.state}, so it cannot continue.`);
-    // A conversation is checked and reviewed turn by turn: a new message begins the loop again.
+    this.restrainFor(task, from, by);
+    // A conversation is checked and reviewed turn by turn: a new message begins the loop again,
+    // with the restraint of that message (a program's turn makes a loop whose turns are restrained too).
     // While the loop runs, the messages are its own (a failed check, a review) and change nothing here.
     const loop = task.pipeline;
     if (loop?.everyTurn && !["building", "reviewing", "fixing"].includes(loop.state)) {
-      task.pipeline = { reviewer: loop.reviewer, maxRounds: loop.maxRounds, reviewId: loop.reviewId, everyTurn: true, round: 0, state: "building", edits: 0 };
+      task.pipeline = { reviewer: loop.reviewer, maxRounds: loop.maxRounds, reviewId: loop.reviewId, everyTurn: true, round: 0, state: "building", edits: 0, ...(task.restrainNext ? { narrow: true } : {}) };
     }
-    this.restrainFor(task, from, by);
+    // The loop's own messages (a failed check, a review, a review asked for again) were not asked for
+    // by anyone: they carry the restraint of the turn that started the round.
+    const owner = task.pipeline ? task : task.reviewOf ? this.tasks.get(task.reviewOf) : undefined;
+    if ((from === "check" || from === "review" || from === "loop") && owner?.pipeline?.narrow && !task.restrainNext) this.restrain(task, from, by, "loop");
     task.status = "queued";
     task.error = undefined;
     task.endedAt = undefined;
@@ -594,7 +599,7 @@ export class Hub {
    * asks for in the app has them again, so a message from the command line does not take for good
    * what the user gave. The agent's usual settings stay: they are the user's for every task.
    */
-  restrain(task: Task, from: LogEntry["from"] = "program", by?: string): void {
+  restrain(task: Task, from: LogEntry["from"] = "program", by?: string, why?: "loop" | "limit"): void {
     const { dropped } = narrowOptions(task.options);
     // What it would approve by itself: its own setting, or else the agent's that it falls back to.
     const wide = (task.permissions ?? this.config.agents[task.agent]?.permissions) === "allow";
@@ -610,7 +615,11 @@ export class Hub {
       return;
     }
     const taken = [wide ? "asks before it acts" : "", dropped.length ? `goes without its ${dropped.join(", ")} setting` : ""].filter(Boolean).join(" and ");
-    this.log(task, { type: "info", text: `Continued ${this.sentBy(from, by)}, not from the app: that turn ${taken}. A message from the app gives it back.` });
+    const text =
+      why === "loop" ? `This turn of the review loop ${taken}: the turn that started the loop came from outside the app.`
+      : why === "limit" ? `Going on after its limit, it ${taken}, as the turn that hit the limit did: that turn came from outside the app.`
+      : `Continued ${this.sentBy(from, by)}, not from the app: that turn ${taken}. A message from the app gives it back.`;
+    this.log(task, { type: "info", text });
     this.persist(task);
     this.changed(task);
   }
@@ -1072,8 +1081,12 @@ export class Hub {
     }
     try {
       const builder = task.pipeline ? task : task.reviewOf ? this.tasks.get(task.reviewOf) : undefined;
-      const loop = builder?.pipeline;
-      if (!builder || !loop || !["building", "reviewing", "fixing"].includes(loop.state)) return;
+      if (!builder?.pipeline || !["building", "reviewing", "fixing"].includes(builder.pipeline.state)) return;
+      // A turn of the loop that something other than the app asked for (a message to the builder or
+      // the reviewer while it runs) restrains the rest of the round, as the turn that started it would.
+      const ours = task === builder || builder.pipeline.reviewId === task.id;
+      if (ours && this.runtime.get(task.id)?.narrow && !builder.pipeline.narrow) builder.pipeline = { ...builder.pipeline, narrow: true };
+      const loop = builder.pipeline;
       const end = (state: "ready" | "exhausted" | "stopped", note: string) => {
         builder.pipeline = { ...loop, state, note };
         this.persist(builder);
@@ -1104,7 +1117,10 @@ export class Hub {
         if (existing?.sessionId && FINISHED.has(existing.status)) {
           this.send(existing.id, prompt("review-again", { agent: label(builder.agent), report: builder.output || "(no report)" }), "loop");
         } else {
-          const review = this.create({ reviewOf: builder.id, agent: loop.reviewer, kind: "review", manager: builder.manager, cwd: builder.cwd });
+          // Without its own setting a reviewer takes its agent's, which may be "allow": it asks when the
+          // builder was made to ask, or when the round was started from outside the app.
+          const asks = builder.permissions === "ask" || loop.narrow;
+          const review = this.create({ reviewOf: builder.id, agent: loop.reviewer, kind: "review", manager: builder.manager, cwd: builder.cwd, ...(asks ? { permissions: "ask" as const } : {}) });
           builder.pipeline = { ...builder.pipeline, reviewId: review.id };
         }
         this.persist(builder);
@@ -1185,7 +1201,10 @@ export class Hub {
     const worker = await Worker.start({
       launch, cwd, mcpServers: [], signal: options.signal,
       // A quick helper job needs no deep reasoning; a thorough one (planning) keeps the agent's usual effort.
-      options: options.thorough ? agent.options : { ...agent.options, effort: "low", reasoning_effort: "low" },
+      // A helper job only answers: its requests are refused below, and it runs without the options
+      // that would let it act unasked (a mode that skips the agent's prompts, src/freedom.ts), since
+      // what it reads (a goal sent by any holder of the token, a diff) is not the user's word.
+      options: options.thorough ? narrowOptions(agent.options).kept : { ...narrowOptions(agent.options).kept, effort: "low", reasoning_effort: "low" },
       handlers: {
         onUpdate: (update) => {
           const u = update as any;
@@ -1639,10 +1658,8 @@ export class Hub {
     if (agent.custom) await keysReady().catch(() => {});
     let launch = agentLaunch(this.config, task.agent, agent, customModel);
     // ---- end custom models ----
+    // It is told not to update itself there when it runs Claude Code (agentLaunch).
     if ("error" in launch) throw new Error(launch.error);
-    // Where Switchyard keeps Claude Code current, the Claude Code a worker runs does not update
-    // itself: its updater would install a release out for an hour, past the wait (src/toolchain.ts).
-    if (!agent.custom && task.agent === "claude" && managesClaudeUpdates(this.config.updates)) launch = { ...launch, env: { ...launch.env, DISABLE_AUTOUPDATER: "1" } };
     if (!existsSync(task.cwd)) throw new Error(`The working directory no longer exists: ${task.cwd}`);
 
     // Every worker gets Switchyard's tools: to attach pictures of its work, and to delegate further
@@ -2006,11 +2023,16 @@ export class Hub {
     const resuming = Boolean(task.limitHit && this.config.auto_resume && (task.autoResumes ?? 0) < (this.config.tasks?.auto_resumes ?? 3) && task.sessionId);
     if (resuming) {
       task.autoResumes = (task.autoResumes ?? 0) + 1;
+      // The turn that hit the limit was asked for by something other than the app: the turn that
+      // goes on after it, now or once the limit has reset, is restrained the same way.
+      const narrow = Boolean(rt?.narrow);
       queueMicrotask(() => {
         try {
+          if (narrow) this.restrain(task, "program", undefined, "limit");
           this.resume(task.id, true);
         } catch {
           // Left as it is; the user can resume it by hand, and what waits on it moves on now.
+          task.restrainNext = undefined;
           this.advance(task);
         }
       });

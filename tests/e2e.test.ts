@@ -297,6 +297,30 @@ describe("plans", () => {
     expect(existsSync(join(dir, "started.txt"))).toBe(false);
   });
 
+  test("a plan started without the app's proof asks before each step acts, and so does a retried step", async () => {
+    const repo = newRepo();
+    // What the daemon starts for a caller other than the app (POST /plans). Every agent here but
+    // "careful" approves by itself, so without the plan's own "ask" the steps would not wait.
+    const plan = await plans.start({ goal: "outside", cwd: repo, permissions: "ask", steps: [step("Asks", "FAKE ask risky\nFAKE crash-once outside-plan\nFAKE write asked.txt ok")] });
+    expect(plan.permissions).toBe("ask");
+    const waiting = async () => {
+      const task = await until("the step to wait for approval", () => {
+        const one = plan.steps[0]!.taskId ? hub.get(plan.steps[0]!.taskId) : undefined;
+        return one?.status === "needs_approval" && one.pendingPermission && one;
+      });
+      expect(task.permissions).toBe("ask");
+      expect(task.log.some((entry) => entry.type === "info" && entry.text.includes("auto-approved"))).toBe(false);
+      const asked = task.pendingPermission!;
+      hub.resolvePermission(task.id, asked.options.find((one) => one.kind === "allow_once")!.optionId, asked.id);
+    };
+    await waiting();
+    await planState(plan, "blocked");
+    await plans.retry(plan.id, "s1");
+    await waiting();
+    await planState(plan, "ready");
+    await plans.discard(plan.id);
+  });
+
   test("a plan needs a repository with a commit", async () => {
     const dir = mkdtempSync(join(tmpdir(), "switchyard-e2e-"));
     await expect(plans.start({ goal: "x", cwd: dir, steps: [step("A", "FAKE say hi")] })).rejects.toThrow(/git repository/);

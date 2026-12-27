@@ -391,6 +391,9 @@ Restart the daemon after editing the config: `switchyard shutdown`.
   account. Security reports go privately to the maintainer ([SECURITY.md](../SECURITY.md)).
 - A worker's own token reaches only its own tasks, and what it may send when it delegates is
   a fixed list of fields: it cannot give a sub-task more freedom than it has itself.
+- Work started or continued with the token but not from the app asks before it acts: a task, every
+  step of a plan (retries too), and the reviewer and the fix turns of a build, review and fix loop
+  that such a message started. A turn that hit a usage limit goes on after it the same way.
 - Agents run with the permissions of their own configuration. With "ask" set for an agent,
   its permission requests wait for you in the app, and so does the project's check before it
   runs; only "allow" approves them automatically.

@@ -364,6 +364,8 @@ const SLICE_MS = 8;
 const RELATED = 0.22;
 
 const keyOf = (folder: string, name: string) => `${folder}/${name}`.toLowerCase();
+/** How the record of the user's notes names one of theirs that is in the trash, by its id there ("<folder>/<name>"). */
+const trashKey = (id: string) => `.trash/${id}`.toLowerCase();
 /** The file a temporary copy is written to (src/store.ts writeText): "<name>.md.<pid>.<n>.tmp". */
 const TEMP_OF = /^(.+\.md)\.\d+\.\d+\.tmp$/i;
 
@@ -1132,6 +1134,18 @@ export class MemoryStore {
     delete this.ledger.signed[keyOf(stored.folder, stored.name)];
     this.ledgerDirty = true;
     this.saveLedger();
+    // The record of the user's notes no longer names its place: a file written there later, by
+    // anyone, is not the user's (nor pinned by them) when the user trusts the notes again. Whether
+    // it was theirs goes with it to the trash, in the record, so bringing it back believes it as before.
+    const place = keyOf(stored.folder, stored.name);
+    const trashed = trashKey(`${stored.folder}/${stored.name}`);
+    const theirs = this.usersNotes.delete(place);
+    if (theirs || this.usersNotes.has(trashed)) {
+      if (theirs) this.usersNotes.add(trashed);
+      else this.usersNotes.delete(trashed);
+      this.usersDirty = true;
+      this.saveUsers();
+    }
     this.drop(stored);
     this.touched();
     return stored.note;
@@ -1181,6 +1195,11 @@ export class MemoryStore {
     const { note, extra } = readNote(name, readFileSync(from, "utf8"), Date.now());
     const folder = this.folderFor(note.project);
     if (this.byPath.has(keyOf(folder, name)) || existsSync(join(this.dir, folder, `${name}.md`))) throw new MemoryError("There is a note with that name again.");
+    // The record said it was the user's when it was thrown away (remove): it is believed so again.
+    if (this.usersNotes.delete(trashKey(id))) {
+      this.usersNotes.add(keyOf(folder, name));
+      this.usersDirty = true;
+    }
     note.by = this.believed(folder, name, note).by;
     note.markedBy = "";
     note.pinned = false;

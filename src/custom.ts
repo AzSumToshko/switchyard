@@ -14,7 +14,7 @@
 // never logged. An address with a password in it is shown masked too.
 import { existsSync, mkdirSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { HOME, harnessOf, resolveLaunch, type AgentConfig, type Config, type CustomModelConfig, type Launch } from "./config";
+import { HOME, harnessOf, managesClaudeUpdates, resolveLaunch, type AgentConfig, type Config, type CustomModelConfig, type Launch } from "./config";
 import { redact } from "./reportkit";
 import { readJson, writeJson } from "./store";
 
@@ -204,6 +204,25 @@ export function setKey(id: string, key: string | undefined): Promise<void> {
   });
 }
 
+/** Whether a key is stored for an endpoint, opened or not. */
+export function hasKey(id: string): boolean {
+  return id in storedRaw();
+}
+
+/**
+ * Whether two addresses lead to the same server: the same scheme, host and port. A key was given
+ * for one server; an address changed to another is another server, which may not be the key owner's.
+ */
+export function sameServer(a: string, b: string): boolean {
+  try {
+    const one = new URL(a);
+    const two = new URL(b);
+    return one.protocol === two.protocol && one.host.toLowerCase() === two.host.toLowerCase();
+  } catch {
+    return false;
+  }
+}
+
 /** Query values in an address are hidden whatever their names: ?key=, ?token=, ?api_key=, ?code=... */
 const QUERY_VALUE = /([?&;][^=&#;\s]*=)[^&#;\s]*/g;
 
@@ -312,6 +331,17 @@ export function explain(err: unknown, url: string, timeoutMs: number): string {
   return `The request to ${where} failed: ${text.trim().slice(0, 200)}`;
 }
 
+/** Where a redirect points, as " to <scheme>://<host>", without what signs in or the rest of the address. */
+function redirectTarget(from: string, location: string | null): string {
+  if (!location) return "";
+  try {
+    const target = new URL(location, from);
+    return ` to ${target.protocol}//${target.host}`;
+  } catch {
+    return "";
+  }
+}
+
 /** The server's own explanation from an error body, kept short. */
 function bodyError(body: any, raw: string): string {
   const message = body?.error?.message ?? body?.error ?? body?.message ?? body?.detail;
@@ -323,9 +353,15 @@ async function request(endpoint: Endpoint, method: "GET" | "POST", path: string,
   const started = Date.now();
   let res: Response;
   try {
-    res = await fetch(url, { method, headers: headers(endpoint), body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(timeoutMs) });
+    // Not followed: a redirect would carry the key to wherever it points, and only "authorization"
+    // is dropped on the way to another host, not "x-api-key". The user is told where it points instead.
+    res = await fetch(url, { method, headers: headers(endpoint), body: body === undefined ? undefined : JSON.stringify(body), redirect: "manual", signal: AbortSignal.timeout(timeoutMs) });
   } catch (err) {
     throw new CustomModelError(explain(err, url, timeoutMs));
+  }
+  if (res.status >= 300 && res.status < 400) {
+    void res.body?.cancel().catch(() => {});
+    throw new CustomModelError(`The server sent the request on to another address (HTTP ${res.status}${redirectTarget(url, res.headers.get("location"))}), and Switchyard does not follow it with the key. Put the address it points to in the settings.`);
   }
   const raw = await res.text().catch(() => "");
   let data: any;
@@ -709,7 +745,21 @@ export function codexEnv(root: string, model: string, key: string | undefined, c
  * `chosenModel` is the model a task asked for, for a custom model with more than one.
  */
 export function agentLaunch(config: Config, id: string, agent: AgentConfig, chosenModel?: string): Launch | { error: string } {
-  return agent.custom ? customLaunch(config, agent.custom, chosenModel) : resolveLaunch(id, agent);
+  const launch = agent.custom ? customLaunch(config, agent.custom, chosenModel) : resolveLaunch(id, agent);
+  if ("error" in launch || !runsClaudeCode(config, id, agent, launch) || !managesClaudeUpdates(config.updates)) return launch;
+  // Where Switchyard keeps Claude Code current, the Claude Code it starts does not update itself:
+  // its updater would install a release out for an hour, past the wait (src/toolchain.ts). This
+  // holds for every start, a task's, a helper job's or a custom model's, so it is said here once.
+  return { ...launch, env: { ...launch.env, DISABLE_AUTOUPDATER: "1" } };
+}
+
+/** Whether a launch runs Claude Code: the Claude agent, a custom model run through it, or another entry started with Claude's adapter. */
+function runsClaudeCode(config: Config, id: string, agent: AgentConfig, launch: Launch): boolean {
+  if (agent.custom) {
+    const model = config.custom_models?.[agent.custom];
+    return Boolean(model) && harnessOf(model!) === "claude";
+  }
+  return id === "claude" || /claude-(?:agent|code)-acp/i.test([launch.cmd, ...launch.args].join(" "));
 }
 
 // ---------------- picking a custom model by name ----------------

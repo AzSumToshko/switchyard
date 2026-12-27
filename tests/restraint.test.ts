@@ -181,6 +181,32 @@ describe("a message that did not come from the app", () => {
     expect(other.permissions).toBe("allow");
   });
 
+  test("a program's turn that hit its usage limit goes on after it restrained, also when started early", async () => {
+    const task = hub.create({ prompt: "FAKE say first", cwd: folder(), manager: "you", permissions: "allow" });
+    await ended(task);
+    hub.send(task.id, "FAKE limit-once restraint-m1", "program");
+    await until("it to wait for its limit", () => task.status === "scheduled" && task.limitHit && task.resumePrompt && task);
+    expect(task.restrainNext).toBe(true);
+    expect(infos(task, "Going on after its limit")).toBe(1);
+    // What it goes on with, here one that asks; started now rather than when the limit resets.
+    task.resumePrompt = "FAKE ask risky\nFAKE say went on";
+    hub.startNow(task.id);
+    await until("it to ask", () => task.status === "needs_approval" && task.pendingPermission);
+    expect(infos(task, "auto-approved: risky")).toBe(0);
+    approve(task);
+    await ended(task);
+    expect({ output: task.output, permissions: task.permissions }).toEqual({ output: "allowed went on", permissions: "allow" });
+
+    // A turn from the app that hits its limit goes on with the freedom the user gave.
+    const own = hub.create({ prompt: "FAKE limit-once restraint-m1b", cwd: folder(), manager: "you", permissions: "allow" });
+    await until("it to wait for its limit", () => own.status === "scheduled" && own.limitHit && own.resumePrompt && own);
+    expect(own.restrainNext).toBeUndefined();
+    own.resumePrompt = "FAKE ask risky\nFAKE say free";
+    hub.startNow(own.id);
+    await ended(own);
+    expect({ output: own.output, approved: infos(own, "auto-approved: risky") }).toEqual({ output: "allowed free", approved: 1 });
+  });
+
   test("an empty resume from outside the app is restrained and says who resumed it", async () => {
     // Waiting for a slot when it is paused, it keeps its brief to go on with.
     hub.hold(true);
@@ -266,6 +292,69 @@ describe("a message from the agent that delegated the task", () => {
   });
 });
 
+describe("a build, review and fix loop that did not come from the app", () => {
+  const loopEnded = (task: Task) => until("the loop to end", () => task.pipeline && !["building", "reviewing", "fixing"].includes(task.pipeline.state) && task, 60_000);
+  /** A folder in which the fake agent asks before it reviews and before it fixes. */
+  const asking = () => {
+    const dir = folder();
+    writeFileSync(join(dir, "ASK_IN_LOOP"), "");
+    return dir;
+  };
+
+  test("started by a program, it gets a reviewer that asks, although the reviewer's agent approves by itself", async () => {
+    // As the daemon starts it for a caller other than the app: the task asks, and a loop was asked for.
+    const task = hub.create({ prompt: "FAKE write a.txt x\nFAKE say built", cwd: asking(), manager: "you", permissions: "ask", pipeline: { reviewer: "beta", maxRounds: 1 } });
+    const review = await until("the reviewer to ask", () => {
+      const one = task.pipeline?.reviewId ? hub.get(task.pipeline.reviewId) : undefined;
+      return one?.status === "needs_approval" && one.pendingPermission && one;
+    });
+    expect(review.permissions).toBe("ask");
+    expect(hub.allowsUnasked(review)).toBe(false);
+    expect(infos(review, "auto-approved: review")).toBe(0);
+    approve(review);
+    await loopEnded(task);
+    expect(task.pipeline).toMatchObject({ state: "ready" });
+  });
+
+  test("after a program's message to a conversation reviewed turn by turn, the fix turn asks", async () => {
+    const dir = asking();
+    // The user's own conversation, from the app, on an agent that approves by itself.
+    const task = hub.create({ prompt: "FAKE say an answer", cwd: dir, manager: "you", agent: "beta", pipeline: { reviewer: "beta", maxRounds: 2, everyTurn: true } });
+    await loopEnded(task);
+    expect(task.pipeline!.reviewId).toBeUndefined();
+    hub.send(task.id, "FAKE write NEEDS_FIX x\nFAKE say built", "program");
+    expect(task.pipeline).toMatchObject({ state: "building", narrow: true });
+    const review = await until("the reviewer to ask", () => {
+      const one = task.pipeline?.reviewId ? hub.get(task.pipeline.reviewId) : undefined;
+      return one?.status === "needs_approval" && one.pendingPermission && one;
+    });
+    expect(review.permissions).toBe("ask");
+    approve(review);
+    // The reviewer asks for changes; the findings go back to the builder in a turn of the loop's own.
+    await until("the fix turn to ask", () => task.pipeline?.state === "fixing" && task.status === "needs_approval" && task.pendingPermission);
+    expect(infos(task, "auto-approved: fix")).toBe(0);
+    expect(infos(task, "This turn of the review loop asks before it acts")).toBe(1);
+    expect(task.log.findLast((entry) => entry.type === "user")?.from).toBe("review");
+    approve(task);
+    // The review asked for again is that round's too.
+    await until("the second review to ask", () => review.status === "needs_approval" && review.pendingPermission && review.turns === 2);
+    approve(review);
+    await loopEnded(task);
+    expect(task.pipeline).toMatchObject({ state: "ready", round: 1 });
+    expect(task.permissions).toBeUndefined();
+
+    // The next message from the app has the freedom the user gave: the round is no longer restrained.
+    hub.send(task.id, "FAKE write NEEDS_FIX y\nFAKE say again");
+    expect(task.pipeline!.narrow).toBeUndefined();
+    // The reviewer made for a restrained round keeps asking; the builder's own fix does not.
+    await until("the app's round to end", () => {
+      if (review.status === "needs_approval" && review.pendingPermission) approve(review);
+      return task.turns >= 5 && task.pipeline?.state === "ready" && task.status === "done";
+    });
+    expect(infos(task, "auto-approved: fix")).toBe(1);
+  });
+});
+
 describe("the Claude Code a worker runs", () => {
   test("does not update itself while Switchyard keeps it current", async () => {
     const claude = hub.create({ prompt: "FAKE env DISABLE_AUTOUPDATER", cwd: folder(), manager: "you", agent: "claude" });
@@ -274,6 +363,11 @@ describe("the Claude Code a worker runs", () => {
     await ended(other);
     expect(claude.output).toContain("DISABLE_AUTOUPDATER=1");
     expect(other.output).not.toContain("DISABLE_AUTOUPDATER=1");
+  });
+
+  test("nor does the one a helper job runs (a commit message, a plan's draft)", async () => {
+    expect(await hub.oneShot("claude", folder(), "FAKE env DISABLE_AUTOUPDATER")).toContain("DISABLE_AUTOUPDATER=1");
+    expect(await hub.oneShot("alpha", folder(), "FAKE env DISABLE_AUTOUPDATER")).not.toContain("DISABLE_AUTOUPDATER=1");
   });
 });
 

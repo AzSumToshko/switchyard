@@ -8,7 +8,7 @@ import { SettingError, changeSettings, describeChanges, settingsView } from "./s
 import { configBefore, configText, keepBefore, putConfigText, settingsHistory } from "./settings-history";
 import { storage } from "./storage";
 // Model servers of the user's own, run through Claude Code or Codex (src/custom.ts).
-import { CustomHealth, CustomModelError, askModel, describe as describeCustom, findTarget, formEndpoint, newId, readForm, setKey, testEndpoint } from "./custom";
+import { CustomHealth, CustomModelError, askModel, describe as describeCustom, findTarget, formEndpoint, hasKey, newId, readForm, sameServer, setKey, testEndpoint } from "./custom";
 import { Hub, RoutingError } from "./hub";
 import { Alerts, LiveWatch, type Editor } from "./alerts";
 import { buildDigest } from "./digest";
@@ -575,7 +575,8 @@ export function withoutSecrets<T>(value: T): T {
   const walk = (item: unknown, name = ""): unknown => {
     if (typeof item === "string") {
       if (item && secretName(name)) return "[hidden]";
-      return redact(item.replace(/^([a-z][a-z0-9+.-]*:\/\/)[^\s/@]+@/i, "$1[hidden]@"));
+      // Everything up to the last "@" before the path signs in: a password may itself hold an "@" (as in maskUrl).
+      return redact(item.replace(/^([a-z][a-z0-9+.-]*:\/\/)[^\s/?#]*@/i, "$1[hidden]@"));
     }
     if (Array.isArray(item)) return item.map((one) => walk(one, name));
     if (item && typeof item === "object") return Object.fromEntries(Object.entries(item).map(([key, one]) => [key, walk(one, key)]));
@@ -723,14 +724,21 @@ function serve(): void {
       const existing = id ? known(id) : undefined;
       const entry = readForm(body, existing);
       const key = id ?? newId(entry.label, (taken) => taken in models || taken in current.agents || RESERVED_IDS.includes(taken));
+      const typed = typeof body.apiKey === "string" ? body.apiKey.trim() : "";
+      // The stored key was given for the stored server. An address with another scheme, host or
+      // port is another server: the key is taken out before the address is saved, so it is never
+      // sent there, and a key typed with the new address is stored once the address is.
+      const moved = Boolean(existing && id && hasKey(id) && !sameServer(existing.base_url, entry.base_url));
+      if (moved) await setKey(key, undefined);
       models[key] = entry;
       saveCustomModels(models);
       // The key is stored only once the rest was saved, and only when one was typed (or cleared).
       if (body.clearKey === true) await setKey(key, undefined);
-      else if (typeof body.apiKey === "string" && body.apiKey.trim()) await setKey(key, body.apiKey.trim());
+      else if (typed) await setKey(key, typed);
       // Waited for briefly, so the list comes back saying whether the server answers.
       await Promise.race([customHealth.check(key).catch(() => {}), Bun.sleep(5000)]);
-      return { id: key, ...list() };
+      const notice = moved && !typed && body.clearKey !== true ? "The address now leads to another server, so the API key kept for the old one was removed. If this server needs a key, type it and save again." : undefined;
+      return { id: key, ...list(), ...(notice ? { notice } : {}) };
     }
     if (path === "/custom-models/remove") {
       known(id);
@@ -1739,7 +1747,9 @@ function serve(): void {
             server.timeout(req, 0); // the planner reads the project before answering
             return json({ steps: await plans.draft(String(body.goal ?? ""), String(body.cwd ?? ""), String(body.agent || hub.getConfig().default_agent)) });
           }
-          if (path === "/plans" && post) return json(await plans.start({ goal: String(body.goal ?? ""), cwd: String(body.cwd ?? ""), steps: body.steps }));
+          // Like a task (see `raises` above), a plan started by anything but the app asks before each
+          // of its steps acts: the token alone does not lend the agents the user's "allow".
+          if (path === "/plans" && post) return json(await plans.start({ goal: String(body.goal ?? ""), cwd: String(body.cwd ?? ""), steps: body.steps, ...((await fromApp()) ? {} : { permissions: "ask" as const }) }));
           const planAction = path.match(/^\/plans\/([\w-]+)\/(apply|discard|stop|retry)$/);
           if (planAction && post) {
             const [, planId, action] = planAction as unknown as [string, string, string];

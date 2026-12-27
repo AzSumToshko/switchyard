@@ -154,6 +154,12 @@ export interface Pipeline {
   everyTurn?: boolean;
   /** How many file edits the agent has reported in this turn. */
   edits?: number;
+  /**
+   * The turn that started this round of the loop was asked for by something other than the app
+   * (Hub.restrain). Its fix and review turns go without what only the app gives, as that turn did,
+   * and a reviewer it starts asks before it acts.
+   */
+  narrow?: boolean;
 }
 
 export interface FileChange {
