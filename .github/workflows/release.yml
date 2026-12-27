@@ -1,25 +1,30 @@
 name: Release
 
-# Pushing a tag like v0.5.0 releases that version, in four jobs, each with only what it needs:
-#   test     the checks of the CI workflow, the Rust tests and the licence list. Nothing goes on
-#            unless they all pass.
-#   build    builds the Android app (signed with the runner's own debug key), the daemon, the
-#            desktop app and the Tauri command line, from the lock files alone: no cache is
-#            restored, Gradle's own download and every Gradle dependency are checked against
-#            pinned SHA-256 values (mobile/gradle/verification-metadata.xml), and tauri-cli is
-#            compiled from crates.io with its lock file. It holds no secret. It hands on what it
-#            built with the SHA-256 of each file.
-#   sign     the only job with the signing keys, in the `release` environment. It checks that the
-#            files are the ones the build job made, then runs only the signing tools: apksigner
-#            signs the Android app with the release key, and the Tauri command line from the build
-#            job puts the installer together around the binaries, signing them, the installer and
-#            the update with signtool and the update key. Nothing is installed or compiled here.
-#   publish  checks the signed files against the sign job's SHA-256 values, then makes the release
-#            in this repository, with the file the desktop app's updater reads (latest.json) and
-#            the licence notices; GitHub's archives of the tag are its source.
-# Files go from job to job through this repository's cache, keyed by this run: artifacts count
-# against the account's storage, which other repositories can fill (that failed a release). The
-# SHA-256 values travel as job outputs, so a file that changed on the way stops the release.
+# Pushing a tag like v0.5.0 releases that version, in five jobs, each with only what it needs:
+#   test       the checks of the CI workflow, the Rust tests and the licence list. Nothing goes on
+#              unless they all pass.
+#   tauri-cli  compiles the Tauri command line from crates.io with its own lock file, and nothing
+#              else: no checkout of this repository, no package of ours, no other build. The sign
+#              job runs this program with the keys, so it must not pass through the build job,
+#              where every dependency's build script runs. Its SHA-256 goes straight to the sign job.
+#   build      builds the Android app (signed with the runner's own debug key), the daemon and the
+#              desktop app, from the lock files alone: no cache is restored, and Gradle's own
+#              download and every Gradle dependency are checked against pinned SHA-256 values
+#              (mobile/gradle/verification-metadata.xml). It holds no secret. It hands on what it
+#              built with the SHA-256 of each file.
+#   sign       the only job with the signing keys, in the `release` environment. It checks that the
+#              files are the ones the build and tauri-cli jobs made, then runs only the signing
+#              tools: apksigner (the runner's own Android SDK) signs the Android app with the release
+#              key, and the Tauri command line puts the installer together around the binaries,
+#              signing them, the installer and the update with signtool and the update key. Nothing
+#              is installed or compiled here.
+#   publish    checks the signed files against the sign job's SHA-256 values, then makes the release
+#              in this repository, with the file the desktop app's updater reads (latest.json) and
+#              the licence notices; GitHub's archives of the tag are its source.
+# Each job runs on a fresh runner. Files go from job to job as this run's artifacts, which no other
+# run or branch can supply; each is named with the attempt that made it, and the name travels as a
+# job output. The SHA-256 values travel as job outputs too, so a file that changed on the way stops
+# the release. Artifacts are kept for a day.
 # Third-party actions are pinned to a commit: a tag can be moved to other code, a commit cannot.
 on:
   push:
@@ -76,13 +81,49 @@ jobs:
       - name: THIRD-PARTY-NOTICES.txt matches the lock files
         run: bun tools/notices.ts --check
 
+
+  # Needs nothing from this repository, so it runs beside the tests; nothing it makes is used
+  # unless they pass. The same version as the one that builds and signs locally (app/tools/install.ps1).
+  tauri-cli:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    permissions: {}
+    outputs:
+      artifact: ${{ steps.cli.outputs.artifact }}
+      sha256: ${{ steps.cli.outputs.sha256 }}
+    steps:
+      # The same Rust as app/rust-toolchain.toml, so a release is not built with whatever is newest that day.
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: 1.98.1
+      # Compiled from crates.io with its own lock file. No prebuilt download, and no other way if this fails.
+      - name: Compile tauri-cli
+        id: cli
+        shell: pwsh
+        run: |
+          cargo install --locked tauri-cli@2.13.0 --root (Join-Path $env:RUNNER_TEMP "tauri-cli")
+          if ($LASTEXITCODE -ne 0) { throw "tauri-cli could not be compiled." }
+          New-Item -ItemType Directory tauri-cli | Out-Null
+          Copy-Item (Join-Path $env:RUNNER_TEMP "tauri-cli\bin\cargo-tauri.exe") tauri-cli/
+          $hash = (Get-FileHash tauri-cli/cargo-tauri.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          Write-Host "cargo-tauri.exe $hash"
+          "artifact=tauri-cli-$env:GITHUB_RUN_ATTEMPT" | Out-File -Append -Encoding utf8 $env:GITHUB_OUTPUT
+          "sha256=$hash" | Out-File -Append -Encoding utf8 $env:GITHUB_OUTPUT
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.cli.outputs.artifact }}
+          path: tauri-cli/cargo-tauri.exe
+          if-no-files-found: error
+          retention-days: 1
+
   build:
-    needs: test
+    needs: [test, tauri-cli]
     runs-on: windows-latest
     timeout-minutes: 90
     permissions:
       contents: read
     outputs:
+      artifact: ${{ steps.hashes.outputs.artifact }}
       hashes: ${{ steps.hashes.outputs.hashes }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -118,18 +159,17 @@ jobs:
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           toolchain: 1.98.1
-      # The tauri-cli version that builds and signs locally (app/tools/install.ps1), compiled from
-      # crates.io with its own lock file. No prebuilt download, and no other way if this fails.
-      - name: Install tauri-cli
-        shell: pwsh
-        run: |
-          cargo install --locked tauri-cli --version 2.13.0 --root (Join-Path $env:RUNNER_TEMP "tauri-cli")
-          if ($LASTEXITCODE -ne 0) { throw "tauri-cli could not be installed." }
+      # The tauri-cli job's program compiles the app here; the sign job takes its own copy from that
+      # job, not from this one.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.tauri-cli.outputs.artifact }}
+          path: ${{ runner.temp }}/tauri-cli
       - name: Compile the desktop app
         working-directory: app
         shell: pwsh
         run: |
-          & (Join-Path $env:RUNNER_TEMP "tauri-cli\bin\cargo-tauri.exe") build --ci --no-bundle
+          & (Join-Path $env:RUNNER_TEMP "tauri-cli\cargo-tauri.exe") build --ci --no-bundle
           if ($LASTEXITCODE -ne 0) { throw "Compiling the desktop app failed." }
       - name: Collect what the sign job needs
         shell: bash
@@ -137,7 +177,6 @@ jobs:
           mkdir handoff
           cp app/target/release/Switchyard.exe app/binaries/switchyardd-x86_64-pc-windows-msvc.exe handoff/
           cp app/binaries/Switchyard.apk handoff/Switchyard-unsigned.apk
-          cp "$RUNNER_TEMP/tauri-cli/bin/cargo-tauri.exe" handoff/
           ls -l handoff
       - name: SHA-256 of each file
         id: hashes
@@ -146,35 +185,48 @@ jobs:
           (cd handoff && sha256sum -b -- *) > "$RUNNER_TEMP/hashes.txt"
           cat "$RUNNER_TEMP/hashes.txt"
           echo "hashes=$(base64 -w0 "$RUNNER_TEMP/hashes.txt")" >> "$GITHUB_OUTPUT"
-      # The attempt is part of the key: a cache key is written once, so a build run again would
-      # otherwise fail to save what it built, and the next job would take the first build's files.
-      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+          echo "artifact=build-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+      # The attempt is part of the name: an artifact's name is taken once in a run, so a build run
+      # again could not hand on what it built, and the next job would take the first build's files.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
+          name: ${{ steps.hashes.outputs.artifact }}
           path: handoff/
-          key: build-${{ github.run_id }}-${{ github.run_attempt }}
+          if-no-files-found: error
+          retention-days: 1
 
   sign:
-    needs: build
+    needs: [build, tauri-cli]
     runs-on: windows-latest
     timeout-minutes: 30
     # The signing keys are secrets of this environment alone, which only a v* tag may use.
     environment: release
     permissions:
       contents: read
+    env:
+      # The code-signing certificate releases are signed with: the project's own, self-signed
+      # (CN=Switchyard, O=Switchyard (self-signed)). Named in this one place in the workflow, and as
+      # bundle.windows.certificateThumbprint in app/tauri.conf.json, where the bundler reads it (a
+      # test keeps the two equal). Signing through SignPath Foundation will replace it.
+      CODE_SIGNING_THUMBPRINT: 8FBD897C426950A02F65232DB0A6BB9124A67CEE
     outputs:
+      artifact: ${{ steps.hashes.outputs.artifact }}
       hashes: ${{ steps.hashes.outputs.hashes }}
     steps:
       # For the app's configuration, icons, installer hooks and the files the installer carries.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      # This attempt's build, or, when only this job is run again, the newest earlier one of this run.
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      # The files of the build attempt that the build job's outputs name; when only this job is run
+      # again, those are still the earlier attempt's.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          path: handoff/
-          key: build-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: build-${{ github.run_id }}-
-          fail-on-cache-miss: true
+          name: ${{ needs.build.outputs.artifact }}
+          path: handoff
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.tauri-cli.outputs.artifact }}
+          path: ${{ runner.temp }}/tauri-cli
       - name: The files are the ones the build job made
         shell: bash
         env:
@@ -187,6 +239,16 @@ jobs:
           ls -1 | sort > "$RUNNER_TEMP/here.txt"
           diff "$RUNNER_TEMP/named.txt" "$RUNNER_TEMP/here.txt" || { echo "The files are not the ones the build job made."; exit 1; }
           sha256sum -c --strict "$RUNNER_TEMP/expected.txt"
+      # The value comes from the tauri-cli job itself, which the build job cannot change.
+      - name: The Tauri command line is the one the tauri-cli job made
+        shell: bash
+        env:
+          EXPECTED: ${{ needs.tauri-cli.outputs.sha256 }}
+        run: |
+          [[ "$EXPECTED" =~ ^[0-9a-f]{64}$ ]] || { echo "The tauri-cli job gave no SHA-256 value."; exit 1; }
+          cd "$RUNNER_TEMP/tauri-cli"
+          [ "$(ls -1A)" = "cargo-tauri.exe" ] || { echo "The tauri-cli artifact holds other files."; exit 1; }
+          echo "$EXPECTED *cargo-tauri.exe" | sha256sum -c --strict
       # The bundler reads the Cargo manifest (cargo metadata); nothing is compiled.
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
@@ -198,7 +260,8 @@ jobs:
           cp handoff/Switchyard.exe app/target/release/
           cp handoff/switchyardd-x86_64-pc-windows-msvc.exe app/binaries/
       # Signed with the project's own key: Android only installs a newer app over one signed alike.
-      # apksigner replaces the debug key's signature, with the scheme the Gradle build uses (v2).
+      # apksigner is the one in the runner's own Android SDK, which no earlier job touched; it
+      # replaces the debug key's signature, with the scheme the Gradle build uses (v2).
       - name: Sign the Android app
         shell: pwsh
         env:
@@ -217,6 +280,7 @@ jobs:
           } finally { Remove-Item $store }
           & $apksigner verify --print-certs app/binaries/Switchyard.apk
           if ($LASTEXITCODE -ne 0) { throw "The signed Android app does not verify." }
+      # Only the certificate named above is used: a secret holding another one stops here.
       - name: Import the code-signing certificate
         shell: pwsh
         env:
@@ -225,12 +289,13 @@ jobs:
         run: |
           $path = Join-Path $env:RUNNER_TEMP "codesign.pfx"
           [IO.File]::WriteAllBytes($path, [Convert]::FromBase64String($env:WINDOWS_CERTIFICATE))
-          try { Import-PfxCertificate -FilePath $path -CertStoreLocation Cert:\CurrentUser\My -Password (ConvertTo-SecureString $env:WINDOWS_CERTIFICATE_PASSWORD -AsPlainText -Force) | Out-Null }
+          try { $imported = @(Import-PfxCertificate -FilePath $path -CertStoreLocation Cert:\CurrentUser\My -Password (ConvertTo-SecureString $env:WINDOWS_CERTIFICATE_PASSWORD -AsPlainText -Force)) }
           finally { Remove-Item $path }
-      # The Tauri command line the build job compiled (checked above) puts the installer together
+          if (-not ($imported | Where-Object Thumbprint -eq $env:CODE_SIGNING_THUMBPRINT)) { throw "The WINDOWS_CERTIFICATE secret is not the certificate $env:CODE_SIGNING_THUMBPRINT." }
+      # The Tauri command line from the tauri-cli job (checked above) puts the installer together
       # around the binaries. It signs the executables, the uninstaller and the installer with the
       # certificate, and the installer again with the update key, which installed copies check
-      # before they run an update. The NSIS tools it fetches are checked against hashes it carries.
+      # before they run an update. The NSIS tools it fetches here are checked against hashes it carries.
       - name: Make and sign the installer
         working-directory: app
         shell: pwsh
@@ -238,7 +303,7 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
-          & (Join-Path $env:GITHUB_WORKSPACE "handoff\cargo-tauri.exe") bundle --ci
+          & (Join-Path $env:RUNNER_TEMP "tauri-cli\cargo-tauri.exe") bundle --ci
           if ($LASTEXITCODE -ne 0) { throw "Making the installer failed." }
       - name: Remove the code-signing certificate
         if: always()
@@ -246,7 +311,7 @@ jobs:
         # Through the certificate store itself: PowerShell 7's certificate provider has no -DeleteKey,
         # which is what made the first run of this workflow fail. The private key goes with it.
         run: |
-          $thumbprint = (Get-Content app/tauri.conf.json -Raw | ConvertFrom-Json).bundle.windows.certificateThumbprint
+          $thumbprint = $env:CODE_SIGNING_THUMBPRINT
           $store = [System.Security.Cryptography.X509Certificates.X509Store]::new("My", "CurrentUser")
           $store.Open("ReadWrite")
           try {
@@ -259,16 +324,17 @@ jobs:
             }
           } finally { $store.Close() }
           if (Get-ChildItem Cert:\CurrentUser\My | Where-Object Thumbprint -eq $thumbprint) { throw "The code-signing certificate is still in the store." }
+      # The installer, and the app and the daemon as they went into it, are signed with the
+      # certificate named above and unchanged since (tools/check-signed.ps1 says how a self-signed
+      # certificate is told apart from a signature that is wrong).
       - name: Collect what is released
         shell: pwsh
         run: |
           New-Item -ItemType Directory release | Out-Null
           Copy-Item app/target/release/bundle/nsis/*-setup.exe, app/target/release/bundle/nsis/*-setup.exe.sig, app/binaries/Switchyard.apk release/
-          # The installer, and the app and the daemon as they went into it.
-          foreach ($file in @(Get-Item release/*-setup.exe, app/target/release/Switchyard.exe, app/binaries/switchyardd-x86_64-pc-windows-msvc.exe)) {
-            $signature = Get-AuthenticodeSignature $file.FullName
-            if ($signature.Status -ne "Valid") { throw "$($file.Name) is not signed: $($signature.StatusMessage)" }
-          }
+          $signed = @(Get-Item release/*-setup.exe, app/target/release/Switchyard.exe, app/binaries/switchyardd-x86_64-pc-windows-msvc.exe)
+          if ($signed.Count -ne 3) { throw "Expected one installer, the app and the daemon; found $($signed.Count) files." }
+          & ./tools/check-signed.ps1 -Thumbprint $env:CODE_SIGNING_THUMBPRINT -Path $signed.FullName
           Get-ChildItem release | Format-Table Name, Length
       - name: SHA-256 of each file
         id: hashes
@@ -277,10 +343,13 @@ jobs:
           (cd release && sha256sum -b -- *) > "$RUNNER_TEMP/hashes.txt"
           cat "$RUNNER_TEMP/hashes.txt"
           echo "hashes=$(base64 -w0 "$RUNNER_TEMP/hashes.txt")" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+          echo "artifact=release-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
+          name: ${{ steps.hashes.outputs.artifact }}
           path: release/
-          key: release-${{ github.run_id }}-${{ github.run_attempt }}
+          if-no-files-found: error
+          retention-days: 1
 
   publish:
     needs: sign
@@ -292,13 +361,11 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      # This attempt's signed files, or, when only the publish job is run again, the newest earlier ones of this run.
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      # The signed files of the sign attempt that its outputs name.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          path: release/
-          key: release-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: release-${{ github.run_id }}-
-          fail-on-cache-miss: true
+          name: ${{ needs.sign.outputs.artifact }}
+          path: release
       # Before anything is uploaded: exactly the files the sign job signed, unchanged.
       - name: The files are the ones the sign job signed
         shell: bash
@@ -347,11 +414,13 @@ jobs:
           cp THIRD-PARTY-NOTICES.txt release/
           cp notes.md page.md
           printf '\n---\nSwitchyard is free software under the GNU General Public License, version 3 or later, and comes with no warranty. **Source:** the "Source code" archives below are the complete source of this version; `docs/development.md` in them says how to build it. `THIRD-PARTY-NOTICES.txt` lists the other free software the app carries and their licences.\n' >> page.md
-          # Marked as the latest release only when no higher version is tagged: the app's updater reads
-          # latest.json from the latest release, and a fix to an older line must not send users back to it.
-          highest=$(gh api "repos/$GITHUB_REPOSITORY/tags" --paginate --jq '.[].name' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1)
+          # Marked as the latest release only when no published release has a higher version: the app's
+          # updater reads latest.json from the latest release, and a fix to an older line must not send
+          # users back to it. A higher tag whose release never got published (its run failed, or it is
+          # still a draft) does not count, or this release would never become the latest.
+          highest=$( { gh release list --repo "$GITHUB_REPOSITORY" --exclude-drafts --exclude-pre-releases --limit 1000 --json tagName --jq '.[].tagName'; echo "$GITHUB_REF_NAME"; } | { grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' || true; } | sort -V | tail -n 1)
           if [ "$highest" = "$GITHUB_REF_NAME" ]; then latest=true; else latest=false; fi
-          echo "Highest version tagged: $highest; latest: $latest"
+          echo "Highest version released: $highest; latest: $latest"
           # Run again after a failed publish, the release is already there: its files and text are replaced.
           if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload "$GITHUB_REF_NAME" release/* --repo "$GITHUB_REPOSITORY" --clobber

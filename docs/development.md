@@ -167,27 +167,36 @@ If a dependency changed, run `bun tools/notices.ts` first and commit the new
 `app/Cargo.lock`. It lists what the daemon, the interface and the desktop app carry, with their
 licences; the installer ships it and Settings, Updates opens it.
 
-The release workflow (`.github/workflows/release.yml`) runs in four jobs, each given only
+The release workflow (`.github/workflows/release.yml`) runs in five jobs, each given only
 what it needs:
 
 - **test** runs the typecheck, every test, the desktop app's Rust tests (`cargo test`) and the
   check of `THIRD-PARTY-NOTICES.txt`. Nothing is built or uploaded unless all pass.
-- **build** builds the Android app (signed with the runner's debug key), the daemon, the desktop
-  app (`cargo tauri build --no-bundle`) and the Tauri command line itself (`cargo install
-  --locked tauri-cli`). No cache is restored: Bun, Gradle and every Gradle library are checked
-  against pinned SHA-256 values, and the rest comes from the lock files. It has no secret. It
-  hands on what it built with the SHA-256 of each file.
+- **tauri-cli** compiles the Tauri command line (`cargo install --locked tauri-cli@2.13.0`) and
+  does nothing else: it checks out none of this repository and builds nothing of ours. The sign
+  job runs this program with the keys, so it is kept apart from the build job, where the build
+  scripts of every dependency run. Its SHA-256 goes straight to the sign job.
+- **build** builds the Android app (signed with the runner's debug key), the daemon and the
+  desktop app (`cargo tauri build --no-bundle`, with the tauri-cli job's program). No cache is
+  restored: Bun, Gradle and every Gradle library are checked against pinned SHA-256 values, and
+  the rest comes from the lock files. It has no secret. It hands on what it built with the
+  SHA-256 of each file.
 - **sign** is the only job that gets the keys, which are secrets of the `release` environment.
-  It checks the build job's files against their SHA-256 values and then runs only the signing
-  tools: apksigner signs the Android app with the release key, and the Tauri command line from
-  the build job makes the installer (`bundle`), signing the app, the daemon, the uninstaller and
-  the installer with the certificate and the installer with the update key. The certificate is
-  removed from the runner's store afterwards.
+  It checks the build job's files and the tauri-cli job's program against the SHA-256 values
+  those jobs gave, and then runs only the signing tools: apksigner (from the runner's own Android
+  SDK) signs the Android app with the release key, and the Tauri command line makes the installer
+  (`bundle`), signing the app, the daemon, the uninstaller and the installer with the certificate
+  and the installer with the update key. The certificate is removed from the runner's store
+  afterwards, and `tools/check-signed.ps1` checks that the installer, the app and the daemon are
+  signed with the certificate the workflow names (`CODE_SIGNING_THUMBPRINT`, the same as
+  `certificateThumbprint` in `app/tauri.conf.json`).
 - **publish** checks the signed files against the sign job's SHA-256 values, then makes the
   release in this repository: the installer and its signature, the Android app, `latest.json`
   (the file the desktop app's updater reads), `THIRD-PARTY-NOTICES.txt`, and this version's
-  changelog section as its text. It is marked as the latest release only when its version is the
-  highest tagged.
+  changelog section as its text. It is marked as the latest release only when no published
+  release has a higher version.
+
+Files go from job to job as artifacts of the run, kept for a day, never through the cache.
 
 This repository is the only place for everything: the code, the releases and their downloads.
 Installed copies look for updates at `github.com/AzSumToshko/switchyard/releases/latest`; copies
