@@ -123,3 +123,29 @@ test("a setting changed on the phone is in force and in the history, and freedom
   expect(refused.data.error).toContain("at the computer");
   expect(of((await phone("GET", "/settings")).data, "tasks.capture").value).toBe(false);
 });
+
+test("a tool's request reaches the phone with what it will do, and the id to allow it with only when that is shown whole", async () => {
+  await owner("POST", "/policy/set", { capability: "mcp:switchyard-tools:free_port", value: "ask" });
+  const stream = await fetch(`http://127.0.0.1:${phonePort}/api/events?after=${Number.MAX_SAFE_INTEGER}`, { headers: { cookie } });
+  const reader = stream.body!.getReader();
+  try {
+    const task = await owner("POST", "/tasks", { prompt: "FAKE use free_port {\"preferred\":45123}", cwd: work, agent: "alpha", manager: "you" });
+    let text = "";
+    const end = Date.now() + 40_000;
+    let approval: any;
+    while (!approval && Date.now() < end) {
+      text += new TextDecoder().decode((await reader.read()).value);
+      approval = text.split("\n\n").filter((block) => block.startsWith("event: notify")).map((block) => JSON.parse(block.match(/^data: (.+)$/m)![1]!)).find((event) => event.kind === "approval" && event.taskId === task.id);
+    }
+    expect(approval).toBeDefined();
+    // What the call will do is in the event; Allow may be offered for it only with the words whole.
+    expect(approval.command).toContain("45123");
+    expect(approval.request).toEqual(expect.any(String));
+    expect(approval.askId === undefined || (approval.whole === true && approval.askId === approval.request)).toBe(true);
+    const ask = (await owner("GET", "/tools/view")).asks.find((one: any) => one.taskId === task.id);
+    await owner("POST", "/tools/asks/answer", { id: ask.id, answer: "Deny" });
+  } finally {
+    await reader.cancel();
+    await owner("POST", "/policy/reset", {});
+  }
+});

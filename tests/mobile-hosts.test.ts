@@ -127,19 +127,60 @@ describe.skipIf(!JAVAC || !JAVA)("the Android app's address and requests (0.22 a
     expect(lines).toEqual(["true", "true", "false", "false"]);
   });
 
-  test("an answer clears only its own request, and a glance older than a request does not end it", () => {
+  test("only Tailscale's VPN: its address, its DNS, and a route to the computer (0.23 review)", () => {
+    const lines = runJava(["Hosts"], `
+    byte[] tail = { 100, 101, 102, 103 };
+    byte[] magic = { 100, 100, 100, 100 };
+    byte[] carrier = { 8, 8, 8, 8 };
+    byte[] magicSix = new byte[16]; magicSix[0] = (byte) 0xfd; magicSix[1] = 0x7a; magicSix[2] = 0x11; magicSix[3] = 0x5c; magicSix[4] = (byte) 0xa1; magicSix[5] = (byte) 0xe0; magicSix[15] = 0x53;
+    byte[] computer = { 100, 90, 1, 2 };
+    byte[] elsewhere = { 10, 0, 0, 5 };
+    List<byte[]> mine = Arrays.asList(tail);
+    List<Hosts.Route> tailnet = Arrays.asList(new Hosts.Route(new byte[] { 100, 64, 0, 0 }, 10));
+    List<Hosts.Route> everything = Arrays.asList(new Hosts.Route(new byte[] { 0, 0, 0, 0 }, 0));
+    List<Hosts.Route> narrow = Arrays.asList(new Hosts.Route(new byte[] { 100, 101, 0, 0 }, 16));
+    List<byte[]> to = Arrays.asList(computer);
+    // Tailscale's VPN: the address, the DNS, a route to the computer (or to everything, with an exit node).
+    System.out.println(Hosts.tailscaleNetwork(mine, Arrays.asList(magic), tailnet, to) + " " + Hosts.tailscaleNetwork(mine, Arrays.asList(carrier, magicSix), everything, to) + " " + Hosts.tailscaleNetwork(mine, Arrays.asList(magic), null, null));
+    // Another VPN that gave itself a Tailscale address: no Tailscale DNS, or no route to the computer.
+    System.out.println(Hosts.tailscaleNetwork(mine, Arrays.asList(carrier), tailnet, to) + " " + Hosts.tailscaleNetwork(mine, new ArrayList<byte[]>(), tailnet, to) + " " + Hosts.tailscaleNetwork(mine, Arrays.asList(magic), narrow, to) + " " + Hosts.tailscaleNetwork(mine, Arrays.asList(magic), tailnet, Arrays.asList(elsewhere)) + " " + Hosts.tailscaleNetwork(mine, Arrays.asList(magic), tailnet, new ArrayList<byte[]>()));
+    // No Tailscale address at all.
+    System.out.println(Hosts.tailscaleNetwork(Arrays.asList(carrier), Arrays.asList(magic), tailnet, to));
+    System.out.println(Hosts.TAILSCALE + " " + Hosts.NO_TAILNET_ADDRESS + " " + Hosts.NO_TAILSCALE_DNS + " " + Hosts.NO_ROUTE);`);
+    expect(lines).toEqual(["0 0 0", "2 2 3 3 3", "1", "0 1 2 3"]);
+  });
+
+  test("Allow outside the page only for a request shown whole and short; each request has a notification of its own (0.23 review)", () => {
+    const lines = runJava(["Requests"], `
+    String sixLines = "a\\nb\\nc\\nd\\ne\\nf", sevenLines = sixLines + "\\ng";
+    System.out.println(Requests.fits("", 10, 0) + " " + Requests.fits("0123456789", 10, 1) + " " + Requests.fits("01234567890", 10, 1) + " " + Requests.fits(sixLines, 36, 6) + " " + Requests.fits(sevenLines, 36, 6));
+    // Whole and short: Allow. Without the id to allow with, not whole, hidden, or too long: no Allow.
+    System.out.println(Requests.mayAllowInNotification("a1", true, "Run a command", "$ npm test") + " " + Requests.mayAllowInNotification("", true, "Run a command", "$ npm test") + " " + Requests.mayAllowInNotification("a1", false, "Run a command", "$ npm test") + " " + Requests.mayAllowHere(true, "a1", true, "Run", "$ ls", 36, 3, 6) + " " + Requests.mayAllowInNotification("a1", true, "Run a command", "x".repeat(36 * 6 + 1)) + " " + Requests.mayAllowInNotification("a1", true, "Run a command", sevenLines));
+    // A narrow widget card: the same words fit a wide one only.
+    System.out.println(Requests.mayAllowHere(false, "a1", true, "Run a command", "$ npm run build -- --watch", 12, 2, 1) + " " + Requests.mayAllowHere(false, "a1", true, "Run a command", "$ npm run build -- --watch", 40, 2, 1));
+    // Two open requests of one task: an agent's own and a tool's. Each is kept by its own id, and both are shown.
+    String own = Requests.key("t1.4", "t1.4", "t1"), tool = Requests.key("qx81", "", "t1"), old = Requests.key("", "p9", "t1"), none = Requests.key("", "", "t1");
+    System.out.println(own + " " + tool + " " + old + " " + none + " " + (own.hashCode() != tool.hashCode()));
+    System.out.println(Requests.toShow(Arrays.asList(own, tool), new HashSet<>(), new HashSet<>()));
+    // One already showing, or swiped away before, is not shown again; nor is one listed twice.
+    System.out.println(Requests.toShow(Arrays.asList(own, tool, tool), new HashSet<>(Arrays.asList(own)), new HashSet<>()) + " " + Requests.toShow(Arrays.asList(own, tool), new HashSet<>(), new HashSet<>(Arrays.asList(tool))));
+    // Answering the tool's request ends only its notification: the agent's own is still waiting.
+    Set<String> stillWaiting = new HashSet<>(Arrays.asList(own));
+    System.out.println(Requests.over(own, "t1", 500, stillWaiting, new HashSet<>(), 1000) + " " + Requests.over(tool, "t1", 500, stillWaiting, new HashSet<>(), 1000));`);
+    expect(lines).toEqual(["true true false true false", "true false false false false false", "false true", "t1.4 qx81 p9 task:t1 true", "[t1.4, qx81]", "[qx81] [t1.4]", "false true"]);
+  });
+
+  test("a glance older than a request does not end it", () => {
     const lines = runJava(["Requests"], `
     Set<String> waiting = new HashSet<>(Arrays.asList("a2"));
     Set<String> none = new HashSet<>();
-    // Answered a1 while a2 of the same task shows: a2 stays. Answered a2: it goes.
-    System.out.println(Requests.showsAnswered("a2", "a1") + " " + Requests.showsAnswered("a2", "a2") + " " + Requests.showsAnswered("", "a1") + " " + Requests.showsAnswered(null, "a1"));
     // A glance from 1000 that does not list a2: a2 made at 1500 stays; one made at 500 is over.
     System.out.println(Requests.over("a3", "t1", 1500, none, none, 1000) + " " + Requests.over("a3", "t1", 500, none, none, 1000) + " " + Requests.over("a2", "t1", 500, waiting, none, 1000));
     // Hidden details: the task still asking keeps its notification.
     System.out.println(Requests.over("", "t1", 500, none, new HashSet<>(Arrays.asList("t1")), 1000) + " " + Requests.over("a3", "t1", 0, none, none, 0));
     // A late glance is not kept over a newer one; a far older one means the clock moved.
     System.out.println(Requests.newer(1000, 5000) + " " + Requests.newer(5000, 1000) + " " + Requests.newer(1000, 1000 + Requests.LATE_MS + 1) + " " + Requests.newer(0, 5000));`);
-    expect(lines).toEqual(["false true true true", "false true false", "false true", "false true true true"]);
+    expect(lines).toEqual(["false true false", "false true", "false true true true"]);
   });
 });
 
@@ -156,23 +197,50 @@ describe("the Android app's own rules, as written", () => {
     expect(read("MainActivity.java")).toContain("shouldInterceptRequest");
   });
 
-  test("Allow goes through the unlock on every version, queued, and on threads of its own", () => {
+  test("Allow and Deny go through the unlock on every version, queued, and on threads of its own", () => {
     const notifier = read("Notifier.java");
-    const allow = notifier.slice(notifier.indexOf("static PendingIntent allow("), notifier.indexOf("static PendingIntent confirm("));
-    expect(allow).toContain("UnlockActivity.class");
-    expect(allow).not.toContain("SDK_INT");
+    const answers = notifier.slice(notifier.indexOf("static PendingIntent allow("), notifier.indexOf("static PendingIntent confirm("));
+    expect(answers).toContain("UnlockActivity.class");
+    expect(answers).toContain("static PendingIntent deny(");
+    expect(answers).not.toContain("SDK_INT");
+    // Neither answer is taken from a broadcast, a notification's Deny asks for the unlock too, and a widget's goes the same way.
+    expect(notifier).not.toContain("act(c, ActionReceiver.DENY");
+    expect(notifier).toMatch(/deny = new Notification\.Action\.Builder\(deny\)\.setAuthenticationRequired\(true\)/);
+    expect(read("Render.java")).toContain("Notifier.deny(c, askExtras(n))");
+    expect(read("Render.java")).not.toContain("ActionReceiver.DENY");
     const unlock = read("UnlockActivity.java");
     expect(unlock).toContain("onNewIntent");
     expect(unlock).toContain("Sync.urgent");
-    expect(read("ActionReceiver.java")).toContain("Sync.urgent(work)");
-    expect(read("Render.java")).toContain("hidden(n) ? \"Open\" : \"Allow\"");
+    expect(unlock).toContain("ActionReceiver.DENY.equals(intent.getAction())");
+    expect(read("ActionReceiver.java")).toContain("if (ALLOW.equals(action) || DENY.equals(action)) return;");
+  });
+
+  test("0.23 review: Allow only for words shown whole, a notification per request, a failed answer keeps it, no /api/ page from outside", () => {
+    const notifier = read("Notifier.java");
+    expect(notifier).toContain("Requests.mayAllowInNotification(askId, e.optBoolean(\"whole\"), body, command)");
+    expect(notifier).toContain("nm.notify(TAG_ASK, request.hashCode(), b.build())");
+    expect(notifier).not.toContain("TAG_ASK, taskId.hashCode()");
+    expect(notifier).toContain("Requests.toShow(ids, showing, notedBefore(c))");
+    expect(notifier).toContain("glance.optBoolean(\"askAlerts\", false)");
+    expect(notifier).toContain("Notification.Builder.recoverBuilder(c, before)");
+    const render = read("Render.java");
+    expect(render).toContain("Requests.mayAllowHere(hidden(n), n.optString(\"askId\"), n.optBoolean(\"whole\")");
+    expect(render).toContain("else card.setViewVisibility(R.id.allow, View.GONE);");
+    expect(render).toContain('button(c, row, "Open", Notifier.open(c, needRoute(n)))');
+    const main = read("MainActivity.java");
+    expect(main).toContain("computerOrigin(link) && pageLink(link)");
+    expect(main).toContain("a different computer than the one this phone is paired with");
+    const net = read("Net.java");
+    expect(net).toContain("Hosts.tailscaleNetwork(addresses, dns, routes, computer)");
+    expect(net).toContain("link.getDnsServers()");
+    expect(net).toContain("link.getRoutes()");
   });
 
   test("0.22 audit: only Tailscale's VPN, the address compared one way, window.open caught, Allow only after the unlock", () => {
     const net = read("Net.java");
     expect(net).toContain("getLinkProperties(network)");
-    expect(net).toContain("Hosts.tailnetAmong(addresses)");
-    expect(net).toContain("tailscale(cm, active) ? null : OTHER_VPN");
+    expect(net).toContain("tailscale(cm, active, computer)");
+    expect(net).toContain("default: return OTHER_VPN;");
     const main = read("MainActivity.java");
     // Hosts are compared through computerHost / computerOrigin, never by plain equals on the kept address.
     expect(main).not.toMatch(/getHost\(\)\.equals\(/);
@@ -183,10 +251,9 @@ describe("the Android app's own rules, as written", () => {
     expect(main).toContain("!underApi(shown)");
     expect(read("Store.java")).toContain("Hosts.server(raw)");
     const receiver = read("ActionReceiver.java");
-    expect(receiver).toContain("if (ALLOW.equals(action)) return;");
-    expect(read("UnlockActivity.java")).toContain("ActionReceiver.allowUnlocked(");
+    expect(receiver).toContain("if (ALLOW.equals(action) || DENY.equals(action)) return;");
+    expect(read("UnlockActivity.java")).toContain("ActionReceiver.answerUnlocked(");
     const notifier = read("Notifier.java");
-    expect(notifier).toContain("Requests.showsAnswered(shownAsk(nm, taskId), askId)");
     expect(notifier).toContain("Requests.over(");
     expect(notifier).toContain('"app".equals(e.optString("kind")) && BuildConfig.STORE');
     expect(read("Sync.java")).toContain("Requests.newer(");

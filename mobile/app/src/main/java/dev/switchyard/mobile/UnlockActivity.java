@@ -10,13 +10,13 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Allow, from a notification or a widget, on every Android version. A widget's button cannot ask
- * for the phone to be unlocked by itself (a notification's can, from Android 12, and does as well),
- * so whoever picked up a locked phone could otherwise allow an agent's command. This invisible
- * screen asks Android to unlock first and sends the answer only once it is unlocked. Not exported:
- * only the app's own notifications and widgets start it.
+ * Allow and Deny, from a notification or a widget, on every Android version. A widget's button
+ * cannot ask for the phone to be unlocked by itself (a notification's can, from Android 12, and
+ * does as well), so whoever picked up a locked phone could otherwise answer an agent. This
+ * invisible screen asks Android to unlock first and sends the answer only once it is unlocked. Not
+ * exported: only the app's own notifications and widgets start it.
  *
- * It is a single instance: a second Allow tapped while the first waits for the unlock arrives
+ * It is a single instance: a second answer tapped while the first waits for the unlock arrives
  * through onNewIntent and is queued, and every queued answer is sent once the phone is unlocked.
  */
 public class UnlockActivity extends Activity {
@@ -39,9 +39,9 @@ public class UnlockActivity extends Activity {
         take(intent);
     }
 
-    /** Queues one Allow and asks for the unlock, unless that is being asked already. */
+    /** Queues one answer and asks for the unlock, unless that is being asked already. */
     private void take(Intent intent) {
-        if (intent != null && ActionReceiver.ALLOW.equals(intent.getAction())) waiting.add(intent);
+        if (intent != null && (ActionReceiver.ALLOW.equals(intent.getAction()) || ActionReceiver.DENY.equals(intent.getAction()))) waiting.add(intent);
         if (asking) return;
         KeyguardManager keyguard = getSystemService(KeyguardManager.class);
         if (keyguard == null || !keyguard.isKeyguardLocked()) {
@@ -73,12 +73,12 @@ public class UnlockActivity extends Activity {
         });
     }
 
-    /** Sends every Allow that waited, in the background, and closes. */
+    /** Sends every answer that waited, in the background, and closes. */
     private void sendAll() {
         Context app = getApplicationContext();
         for (Intent intent : waiting) {
-            String task = intent.getStringExtra("task"), ask = intent.getStringExtra("ask"), title = intent.getStringExtra("title"), body = intent.getStringExtra("body");
-            Sync.urgent(() -> ActionReceiver.allowUnlocked(app, task, ask, title, body));
+            String action = intent.getAction(), task = intent.getStringExtra("task"), ask = intent.getStringExtra("ask"), title = intent.getStringExtra("title"), body = intent.getStringExtra("body");
+            Sync.urgent(() -> ActionReceiver.answerUnlocked(app, action, task, ask, title, body));
         }
         waiting.clear();
         finish();

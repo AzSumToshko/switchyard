@@ -43,7 +43,7 @@ import { PowerError, type PhoneWake } from "./power";
 import { shownWait, type Wait } from "./waits";
 import type { Ask } from "./toolbox/misc";
 import { PhonePictures, withPictures } from "./phone-pictures";
-import { hidesDetails } from "./notify-rules";
+import { hidesDetails, mayNotify } from "./notify-rules";
 import { PhoneVoiceGone, type PhoneVoice } from "./phone-voice";
 // ---- seeing and deciding: a task's changes and steps for the phone, and what the phone sees of the computer ----
 import { editedFile, parseDiff, type ChangedFile } from "./phonediff";
@@ -457,8 +457,18 @@ export interface PhoneEvent {
   title: string;
   body: string;
   taskId?: string;
-  /** The permission request an approval is for, so the phone can answer exactly that one. */
+  /**
+   * The permission request an approval is for, so the phone can answer exactly that one. Sent only
+   * when the request's words are shown whole (askWords): an app before 0.22.2 offers Allow for any
+   * approval that carries it, without showing what will run.
+   */
   askId?: string;
+  /** The request's id whatever its length, for Deny and to tell one request's notification from another's. */
+  request?: string;
+  /** What will run: the command, the file, the tool's arguments, as the desktop shows them (askWords). */
+  command?: string;
+  /** True when the title and `command` are the request's own words, uncut and short enough to read in a notification. */
+  whole?: boolean;
   /** The task's own title, for an approval, whose title names the agent. */
   task?: string;
   planId?: string;
@@ -479,7 +489,11 @@ export interface Glance {
    * A permission request then comes without its id, and the widgets offer no Allow for it: nobody
    * should allow what they cannot read.
    */
-  needs: { type: "ask" | "review" | "limit" | "plan" | "collision" | "session"; id: string; title: string; detail: string; agent?: string; project?: string; askId?: string; at?: number; hidden?: boolean }[];
+  /**
+   * For a permission request (type "ask"): `detail` is its task's title, `command` what will run,
+   * `request` its id, `whole` as in PhoneEvent, and `askId` only when `whole` (as in PhoneEvent).
+   */
+  needs: { type: "ask" | "review" | "limit" | "plan" | "collision" | "session"; id: string; title: string; detail: string; agent?: string; project?: string; askId?: string; request?: string; command?: string; whole?: boolean; at?: number; hidden?: boolean }[];
   working: { id: string; source: "task" | "live"; title: string; agent: string; project: string; activity?: string; status: string; startedAt?: number; tokens?: number; isolated?: boolean }[];
   recent: { id: string; title: string; agent: string; project: string; status: string; endedAt?: number; review: boolean; check?: string }[];
   usage: { provider: string; label: string; status: string; windows: { label: string; used: number; resetsAt?: number; exhaustsAt?: number }[] }[];
@@ -489,6 +503,118 @@ export interface Glance {
   alerts: { title: string; body: string; at: number; kind: string }[];
   /** True when titles and results are left out, by the same rule as the phone's notifications. */
   hidden?: boolean;
+  /** True when a permission request is told on the phone now, by the computer's rules for notifications. */
+  askAlerts?: boolean;
+}
+
+/** The most of a permission request's title the phone's notifications and widgets carry. */
+const ASK_TITLE_MAX = 200;
+/** The most of what a request will run that they carry, in characters and in lines. */
+const ASK_COMMAND_MAX = 600;
+const ASK_LINES_MAX = 12;
+
+/**
+ * A permission request's words as the phone's notifications and widgets get them: the title, and
+ * what will run (`command`), redacted as a task's steps are for the phone. `whole` says both are
+ * the request's own words, uncut and short enough to be read in full in a notification; only then
+ * may the phone offer Allow outside its page. A detail the agent's own side already cut (it ends
+ * in "…"), one with a secret taken out, or one too long, is not whole: the page shows the rest.
+ */
+export function askWords(title: string, detail: string | undefined): { title: string; command?: string; whole: boolean } {
+  const text = detail?.trim() ?? "";
+  const clean = text ? redact(text) : "";
+  const whole = title.length <= ASK_TITLE_MAX && clean === text && !text.endsWith("…") && text.length <= ASK_COMMAND_MAX && text.split("\n").length <= ASK_LINES_MAX;
+  return { title: short(title, ASK_TITLE_MAX), command: clean ? short(clean, ASK_COMMAND_MAX) : undefined, whole };
+}
+
+/**
+ * The parts of an approval event that name the request: its title as the body, what will run, and
+ * its id. The id that older apps answer Allow with (`askId`) only when the words are whole.
+ */
+export function approvalWords(id: string | undefined, title: string, detail: string | undefined): Pick<PhoneEvent, "body" | "askId" | "request" | "command" | "whole"> {
+  const words = askWords(title, detail);
+  return { body: words.title, request: id, askId: id && words.whole ? id : undefined, command: words.command, whole: words.whole };
+}
+
+/** A few named character references a link may be spelled with, besides numbered ones. */
+const NAMED: Record<string, string> = { amp: "&", colon: ":", sol: "/", period: ".", quot: '"', apos: "'", lt: "<", gt: ">", tab: "\t", newline: "\n", nbsp: " ", num: "#", quest: "?", commat: "@", lsqb: "[", rsqb: "]" };
+const unescaped = (value: string) => value
+  .replace(/&#x([0-9a-f]+);?/gi, (_, hex: string) => String.fromCodePoint(Math.min(parseInt(hex, 16), 0x10ffff)))
+  .replace(/&#(\d+);?/g, (_, dec: string) => String.fromCodePoint(Math.min(Number(dec), 0x10ffff)))
+  .replace(/&([a-z]+);/gi, (found, name: string) => NAMED[name.toLowerCase()] ?? found);
+
+/** True when a link, as a browser reads it, leads to one of these hosts (any port, http or https), or might. */
+function leadsTo(value: string, hosts: Set<string>): boolean {
+  const text = unescaped(value);
+  // Every spelling a browser accepts is read as it would read it: a number for an address, a host in capitals.
+  for (const part of text.split(/[\s,]+/)) {
+    try {
+      const url = new URL(part, "http://report.invalid/");
+      if (hosts.has(url.hostname.toLowerCase().replace(/\.$/, ""))) return true;
+    } catch {
+      // not an address
+    }
+  }
+  // And whatever names one of them in a way not read above is taken away all the same.
+  const lower = text.toLowerCase();
+  return [...hosts].some((host) => lower.includes(host));
+}
+
+/**
+ * A report's page as it is served to the phone, without links to this computer's own Tailscale
+ * address on another port. The phone's pairing cookie is not tied to a port, so a page another
+ * program serves on this address (an agent's dev server, a tool listening on every address) would
+ * receive it when the phone followed such a link from the report. The link's text stays, as text;
+ * a refresh that would go there is left out.
+ */
+export function withoutOwnLinks(html: string, hosts: string[]): string {
+  const own = new Set(hosts.filter(Boolean).map((host) => host.toLowerCase().replace(/\.$/, "")));
+  if (!own.size) return html;
+  return html
+    .replace(/<meta\b[^>]*>/gi, (tag) => (/http-equiv\s*=\s*["']?\s*refresh/i.test(unescaped(tag)) && leadsTo(tag, own) ? "" : tag))
+    .replace(/([\s/"'])(href|src|srcset|action|formaction|ping|poster|data|background|cite|xlink:href|to|from|values)(\s*=\s*)("[^"]*"|'[^']*'|[^\s"'=<>`]+)/gi, (whole, space: string, _name, _eq, value: string) => {
+      const inner = value.startsWith('"') || value.startsWith("'") ? value.slice(1, -1) : value;
+      return leadsTo(inner, own) ? space : whole;
+    });
+}
+
+/** The hosts a page captured for the phone may be on, besides the project's own preview: this computer itself. */
+const OWN_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
+
+/**
+ * Why a page the phone names may not be photographed for a task, or "" when it may. A picture
+ * leaves the computer, so the phone names only what is the task's own: a page on this computer
+ * (localhost), the project's preview address, or a file inside the task's folder, judged by where
+ * it really is, so a link or a junction in the folder cannot lead out of it. Anything else the
+ * computer can reach (another machine on the network, a page signed in elsewhere) is not for a phone.
+ */
+export function phoneCaptureRefused(target: string, cwd: string, preview?: string): string {
+  if (/^[a-z][a-z0-9+.-]*:/i.test(target) && !/^[a-z]:[\\/]/i.test(target)) {
+    let url: URL;
+    try {
+      url = new URL(target);
+    } catch {
+      return "That address cannot be read.";
+    }
+    if (url.protocol !== "http:" && url.protocol !== "https:") return "Give a web address (http or https), or a file inside the task's folder.";
+    if (OWN_HOSTS.has(url.hostname.toLowerCase())) return "";
+    try {
+      if (preview && /^https?:\/\//i.test(preview) && new URL(preview).origin === url.origin) return "";
+    } catch {
+      // a preview that is not an address is a file, and names no other page
+    }
+    return "From the phone only pages on this computer (localhost) or the project's preview address can be photographed.";
+  }
+  const file = resolve(cwd, target);
+  let real: string, folder: string;
+  try {
+    real = realpathSync.native(file);
+    folder = realpathSync.native(cwd);
+  } catch {
+    return "That file is not in the task's folder.";
+  }
+  const a = real.toLowerCase(), b = folder.toLowerCase().replace(/[\\/]+$/, "");
+  return a === b || a.startsWith(`${b}\\`) || a.startsWith(`${b}/`) ? "" : "That file is not in the task's folder.";
 }
 
 /** What each kind of thing waiting is called when its words are hidden. */
@@ -505,7 +631,7 @@ export function hideGlance(glance: Glance): Glance {
   return {
     ...glance,
     hidden: true,
-    needs: glance.needs.map((need) => ({ ...need, title: HIDDEN_NEED[need.type], detail: OPEN_TO_SEE, askId: undefined, hidden: true })),
+    needs: glance.needs.map((need) => ({ ...need, title: HIDDEN_NEED[need.type], detail: OPEN_TO_SEE, askId: undefined, request: undefined, command: undefined, whole: undefined, hidden: true })),
     working: glance.working.map((work) => ({ ...work, title: "A task", activity: undefined })),
     recent: glance.recent.map((done) => ({ ...done, title: "A task", check: undefined })),
     plans: glance.plans.map((plan) => ({ ...plan, goal: "A plan" })),
@@ -816,7 +942,7 @@ export class Remote {
     const glance = this.glance();
     const { at, ...content } = glance;
     const full = JSON.stringify(content);
-    const urgent = JSON.stringify([content.counts, content.needs.map((n) => n.type + n.id + (n.askId ?? "")), content.working.map((w) => w.id + w.status), content.recent.map((r) => r.id + r.status + r.review), content.plans, content.schedules.map((s) => s.id + s.enabled + s.nextRunAt)]);
+    const urgent = JSON.stringify([content.counts, content.needs.map((n) => n.type + n.id + (n.request ?? "")), content.working.map((w) => w.id + w.status), content.recent.map((r) => r.id + r.status + r.review), content.plans, content.schedules.map((s) => s.id + s.enabled + s.nextRunAt)]);
     if (full === this.sent.full) return;
     if (urgent === this.sent.urgent && !soon && Date.now() - this.sent.at < QUIET_CHANGE_MS) return;
     this.sent = { full, urgent, at: Date.now() };
@@ -850,7 +976,12 @@ export class Remote {
 
     const needs: Glance["needs"] = [];
     for (const t of tasks) {
-      if (t.pendingPermission) needs.push({ type: "ask", id: t.id, askId: t.pendingPermission.id, title: short(t.pendingPermission.title, 240), detail: short(t.title, 160), agent: label(t.agent), project: this.nameOf(taskRoot(t), t.cwd) });
+      if (!t.pendingPermission) continue;
+      const words = askWords(t.pendingPermission.title, t.pendingPermission.detail);
+      needs.push({
+        type: "ask", id: t.id, request: t.pendingPermission.id, askId: words.whole ? t.pendingPermission.id : undefined, title: words.title, command: words.command, whole: words.whole,
+        detail: short(t.title, 160), agent: label(t.agent), project: this.nameOf(taskRoot(t), t.cwd),
+      });
     }
     for (const t of tasks) {
       if (t.limitHit && FINISHED.has(t.status) && t.sessionId) needs.push({ type: "limit", id: t.id, title: short(t.title, 160), detail: `${label(t.agent)} ran out of its limit. Continue it when you are ready.`, agent: label(t.agent), project: this.nameOf(taskRoot(t), t.cwd), at: t.endedAt });
@@ -911,6 +1042,9 @@ export class Remote {
       })),
       today: this.today(),
       alerts: this.sources.alerts().slice(-6).reverse().map((a) => ({ title: short(a.title, 160), body: short(a.body, 300), at: a.at, kind: a.kind })),
+      // Whether a request is told on the phone now (Settings, Notifications): the app shows one it
+      // has no notification for from the glance only then, never in quiet hours or with them off.
+      askAlerts: config ? mayNotify(config, "approval", "phone") : true,
     };
     // The widgets and the status notification are on the phone's home screen: the phone's rule for hiding details holds there too.
     return config && hidesDetails(config, "phone") ? hideGlance(whole) : whole;
@@ -966,7 +1100,8 @@ export class Remote {
           for (const event of this.feed) {
             if (event.seq <= after || Date.now() - event.at >= CATCH_UP_MS) continue;
             if (event.pushedTo ? Boolean(phone && event.pushedTo.includes(phone)) : event.pushed) continue;
-            if (event.kind === "approval" && event.askId && !open.has(event.askId)) continue;
+            const request = event.request ?? event.askId;
+            if (event.kind === "approval" && request && !open.has(request)) continue;
             send(`event: notify\ndata: ${JSON.stringify(event)}\n\n`);
           }
         }
@@ -1132,6 +1267,17 @@ export class Remote {
     return { path: target, name: folderName(target), parent, repo: existsSync(join(target, ".git")), folders };
   }
 
+  /** The names this computer's phone page answers to: its Tailscale address and its MagicDNS name. */
+  private ownHosts(): string[] {
+    let served = "";
+    try {
+      served = this.status.url ? new URL(this.status.url).hostname : "";
+    } catch {
+      // not served
+    }
+    return [served, tailscaleState().address ?? "", tailscaleName() ?? ""].filter(Boolean);
+  }
+
   /** What the phone shows of a task's report: the summary and the pictures, small enough to send with the task. */
   private reportFor(id: string): { report: Record<string, unknown> | null } | undefined {
     const read = this.sources.reports?.read(id);
@@ -1146,7 +1292,8 @@ export class Remote {
         images: r.images.map((image) => ({ name: image.name, caption: image.caption, source: image.source })),
         failed: r.parts.filter((part) => part.state === "failed").map((part) => `${part.title}: ${part.note ?? "failed"}`),
         // What the report's kind of work calls for: the links first (live ones on top), the places changed, where it runs.
-        title: r.title, work: r.work?.kind, links: (r.links ?? []).slice(0, 10), cause: short(r.cause, 600), open: (r.open ?? []).slice(0, 6),
+        // A link to another port of this computer's own address is left out: the phone's cookie would go there (withoutOwnLinks).
+        title: r.title, work: r.work?.kind, links: (r.links ?? []).filter((link) => !leadsTo(link.url, new Set(this.ownHosts()))).slice(0, 10), cause: short(r.cause, 600), open: (r.open ?? []).slice(0, 6),
         locations: (r.locations ?? []).slice(0, 30), deploy: r.deploy, shots: r.shots, finalMessage: short(r.finalMessage, 6000),
         helpers: (r.helpers ?? []).slice(0, 10), origin: r.origin ? { provider: r.origin.provider, project: r.origin.project, liveId: r.origin.liveId } : undefined,
         agent: r.agent, durationMs: r.durationMs, tokens: r.tokens, cost: r.cost, taskStatus: r.taskStatus,
@@ -1590,7 +1737,12 @@ export class Remote {
       if (what === "file" && !post) {
         const found = reports.file(id, short(url.searchParams.get("name"), 200));
         if (!found) throw new Error("That part of the report does not exist.");
-        // A report's HTML holds what agents wrote; it is shown as a document that cannot run anything.
+        // A report's HTML holds what agents wrote; it is shown as a document that cannot run anything,
+        // and without links to other ports of this computer's address (withoutOwnLinks).
+        if (/^text\/html/i.test(found.type)) {
+          const page = withoutOwnLinks(await Bun.file(found.path).text(), this.ownHosts());
+          return new Response(page, { headers: { "content-type": found.type, "cache-control": "private, max-age=300", "x-content-type-options": "nosniff", "referrer-policy": "no-referrer", "content-security-policy": REPORT_POLICY } });
+        }
         return new Response(Bun.file(found.path), { headers: { "content-type": found.type, "cache-control": "private, max-age=300", "x-content-type-options": "nosniff", "referrer-policy": "no-referrer", "content-security-policy": REPORT_POLICY } });
       }
       throw new Error("not found");
@@ -1732,9 +1884,10 @@ export class Remote {
       if (!this.sources.addSchedule) throw new Error("Not available.");
       const project = this.knownProject(body.cwd);
       // Only what a schedule is made of is taken from the phone: never an id, and never what the scheduler keeps track of itself.
+      // The agent and the kind of work are checked as when a schedule is changed: one set up here, or none.
       const made = this.sources.addSchedule({
-        name: short(body.name, 80), prompt: short(body.prompt, 20_000), cwd: project.path, agent: typeof body.agent === "string" ? body.agent : "auto",
-        kind: typeof body.kind === "string" ? body.kind : "", every: body.every, time: body.time, weekday: body.weekday, hours: body.hours, enabled: true, isolate: body.isolate === true,
+        name: short(body.name, 80), prompt: short(body.prompt, 20_000), cwd: project.path, agent: this.knownAgent(body.agent) ?? "auto",
+        kind: this.knownKind(body.kind), every: body.every, time: body.time, weekday: body.weekday, hours: body.hours, enabled: true, isolate: body.isolate === true,
       });
       return { id: made.id };
     }
@@ -1866,7 +2019,14 @@ export class Remote {
       if (verb === "capture") {
         // What is on the screen may have nothing to do with the task; it leaves the computer only when that is switched on.
         if (body.kind === "screen" && this.config?.remote.screen !== true) throw new Error("Pictures of the screen are turned off for the phone (Settings, Phone).");
-        const image = await this.hub.captureFor(id, body.kind === "screen" ? "screen" : "page", typeof body.target === "string" ? short(body.target, 2000) : undefined);
+        const target = typeof body.target === "string" && body.target.trim() ? short(body.target, 2000).trim() : undefined;
+        if (body.kind !== "screen" && target) {
+          const t = this.hub.get(id);
+          if (!t) throw new Error("That task is no longer in the list.");
+          const why = phoneCaptureRefused(target, t.cwd, this.hub.profile(t.projectRoot ?? t.worktree?.repo ?? t.cwd)?.preview);
+          if (why) throw new Error(why);
+        }
+        const image = await this.hub.captureFor(id, body.kind === "screen" ? "screen" : "page", target);
         return { file: image.file };
       }
       if (verb === "commit-message") return { message: await this.hub.commitMessage(id) };
@@ -1905,11 +2065,12 @@ export class Remote {
         // A plain Allow is "allow once", and nothing wider: a plan's approval lists "allow, and stop asking"
         // before "allow once", and a tap from the phone, the widget or a notification must not switch an
         // agent to auto mode. A request that offers no way to allow just once is answered at the computer.
-        // Deny may fall back to "deny always": that takes freedom away.
-        let answer = chosen?.optionId ?? pending.options.find((o) => o.kind === (body.allow === true ? "allow_once" : "reject_once"))?.optionId;
+        // So is a plain Deny: it never becomes "deny always", a standing answer too, which a tap on a
+        // notification must not give. The page can still offer that answer by its name (`option`).
+        const answer = chosen?.optionId ?? pending.options.find((o) => o.kind === (body.allow === true ? "allow_once" : "reject_once"))?.optionId;
         if (!answer && body.allow === true) throw new Error("This can only be allowed at the computer: it offers no way to allow it just once.");
-        answer ??= pending.options.find((o) => o.kind === "reject_always")?.optionId;
-        if (own) this.hub.resolvePermission(id, answer ?? null, pending.id);
+        if (!answer) throw new Error("This can only be denied at the computer: it offers no way to deny it just once.");
+        if (own) this.hub.resolvePermission(id, answer, pending.id);
         else if (answer) this.sources.answerToolAsk?.(pending.id, answer); // policy
       }
       return { ok: true };

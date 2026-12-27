@@ -78,7 +78,7 @@ export function phoneWords<E extends Omit<PhoneEvent, "seq" | "at">>(config: Con
   // Allow and Deny for an approval and takes the notification back when its request id is not one
   // it waits for, so a hidden approval used to vanish at once, or fail when tapped.
   const plain = event.kind === "approval" ? { kind: "alert" as const, alert: "agent" as const } : {};
-  return { ...event, ...plain, title: PLAIN[topic], body: "Open Switchyard to see it.", task: undefined, askId: undefined };
+  return { ...event, ...plain, title: PLAIN[topic], body: "Open Switchyard to see it.", task: undefined, askId: undefined, request: undefined, command: undefined, whole: undefined };
 }
 
 /** What the desktop app needs to know to show its own notifications: the answer per topic for this moment. */

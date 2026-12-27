@@ -421,8 +421,8 @@ final class Render {
         switch (type) {
             case "ask":
                 row = row(c, WARN, n.optString("title"), join(who, n.optString("detail")), needRoute(n));
-                // Nobody should allow what they cannot read: a request whose words are hidden only opens the app.
-                if (buttons) button(c, row, hidden(n) ? "Open" : "Allow", hidden(n) ? Notifier.open(c, needRoute(n)) : Notifier.allow(c, askExtras(n)));
+                // Nobody should allow what they cannot read, and a row has no room for what will run: it only opens the app.
+                if (buttons) button(c, row, "Open", Notifier.open(c, needRoute(n)));
                 break;
             case "limit":
                 row = row(c, WARN, n.optString("title"), join(who, "stopped by a limit"), needRoute(n));
@@ -448,29 +448,54 @@ final class Render {
 
     /**
      * True for a permission request the computer sent without its words (Settings, Notifications,
-     * Hide what it is about), or without the request's id: it gets no Allow on a widget.
+     * Hide what it is about), or without the request's id: it gets no answers on a widget.
      */
     private static boolean hidden(JSONObject n) {
-        return n.optBoolean("hidden") || n.optString("askId").isEmpty();
+        return n.optBoolean("hidden") || (n.optString("request").isEmpty() && n.optString("askId").isEmpty());
+    }
+
+    /** The request's id, as the computer sends it now (request) or did before 0.22.2 (askId). */
+    private static String requestOf(JSONObject n) {
+        return n.optString("request").isEmpty() ? n.optString("askId") : n.optString("request");
     }
 
     private static Bundle askExtras(JSONObject n) {
-        return Notifier.extras("task", n.optString("id"), "ask", n.optString("askId"), "title", n.optString("agent", "An agent") + " needs your approval", "body", n.optString("title"));
+        return Notifier.extras("task", n.optString("id"), "ask", requestOf(n), "title", n.optString("agent", "An agent") + " needs your approval", "body", n.optString("title"));
     }
 
-    /** A permission request with room for its answers. */
-    private static RemoteViews askCard(Canvas k, JSONObject n, boolean withTask) {
+    /**
+     * True when the card shows the request's title and what it will run in full, so Allow may be
+     * offered on it: about 8.5 dp a character at 14 sp for the title (two lines), 7.5 at 12 sp for
+     * what will run (three lines), across the card less its padding.
+     */
+    private static boolean allowOnCard(Canvas k, JSONObject n, boolean commandShown) {
+        int inner = Math.max(0, (int) (k.w - 24));
+        String command = n.optString("command");
+        if (!commandShown && !command.isEmpty()) return false;
+        return Requests.mayAllowHere(hidden(n), n.optString("askId"), n.optBoolean("whole"), n.optString("title"), "", inner * 10 / 85, 2, 0)
+            && Requests.fits(command, inner * 10 / 75, 3);
+    }
+
+    /**
+     * A permission request with room for its answers: who asks, what for, and what will run. Allow
+     * is offered only when all of that shows in full on the card (allowOnCard); otherwise Deny and
+     * Open, and the request is decided on the page.
+     */
+    private static RemoteViews askCard(Canvas k, JSONObject n, boolean withCommand) {
         Context c = k.c;
         RemoteViews card = new RemoteViews(c.getPackageName(), R.layout.w_ask);
+        String command = n.optString("command");
         card.setTextViewText(R.id.line1, join(n.optString("agent", "An agent") + " asks", n.optString("project")));
         card.setTextViewText(R.id.line2, n.optString("title"));
-        card.setTextViewText(R.id.line3, n.optString("detail"));
-        if (!withTask) card.setViewVisibility(R.id.line3, View.GONE);
+        card.setTextViewText(R.id.line3, command);
+        if (!withCommand || command.isEmpty()) card.setViewVisibility(R.id.line3, View.GONE);
+        boolean allow = allowOnCard(k, n, withCommand);
         card.setOnClickPendingIntent(R.id.row, Notifier.open(c, needRoute(n)));
-        card.setOnClickPendingIntent(R.id.allow, Notifier.allow(c, askExtras(n)));
-        card.setOnClickPendingIntent(R.id.deny, Notifier.act(c, ActionReceiver.DENY, askExtras(n)));
+        if (allow) card.setOnClickPendingIntent(R.id.allow, Notifier.allow(c, askExtras(n)));
+        else card.setViewVisibility(R.id.allow, View.GONE);
+        card.setOnClickPendingIntent(R.id.deny, Notifier.deny(c, askExtras(n)));
         card.setOnClickPendingIntent(R.id.open, Notifier.open(c, needRoute(n)));
-        if (k.w < 220) {
+        if (k.w < 220 && allow) {
             card.setViewVisibility(R.id.open, View.GONE);
             // Two cells wide: both answers still fit side by side, with less padding.
             int pad = (int) (10 * c.getResources().getDisplayMetrics().density);
@@ -495,8 +520,9 @@ final class Render {
         for (int i = 0; i < n; i++) {
             JSONObject need = list.optJSONObject(i);
             if ("ask".equals(need.optString("type")) && !hidden(need) && !k.strip() && k.w >= 170 && rows.fits(rows.added == 0 ? 124 : 138)) {
-                boolean withTask = room(k) >= 160;
-                rows.add(askCard(k, need, withTask), withTask ? 138 : 122);
+                // What will run takes up to three more lines; without room for them the card offers no Allow.
+                boolean withCommand = room(k) >= 160 && rows.fits(rows.added == 0 ? 174 : 188);
+                rows.add(askCard(k, need, withCommand), withCommand ? 172 : 122);
             } else {
                 rows.add(needRow(k, need, k.w >= 230), 48);
             }

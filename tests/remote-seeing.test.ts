@@ -348,10 +348,10 @@ describe("a phone takes freedom back, it never grants it", () => {
     // Nothing offered at all is not an Allow either.
     task.pendingPermission = { id: "p1", title: "Use the network", options: [] } as any;
     await expect(call("POST", "/api/tasks/t1/permission", { allow: true, ask: "p1" })).rejects.toThrow(/can only be allowed at the computer/);
-    // Deny may take the standing "no": that takes freedom away.
+    // Nor is a plain Deny ever the standing "no" (0.23 review): that too is answered at the computer.
     task.pendingPermission = { id: "p1", title: "Use the network", options } as any;
-    await call("POST", "/api/tasks/t1/permission", { allow: false, ask: "p1" });
-    expect(answered).toEqual(["never"]);
+    await expect(call("POST", "/api/tasks/t1/permission", { allow: false, ask: "p1" })).rejects.toThrow(/can only be denied at the computer/);
+    expect(answered).toEqual([]);
   });
 
   test("run again from the phone, a task asks unless the computer lets that agent act by itself", async () => {

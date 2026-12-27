@@ -6,6 +6,7 @@ import android.net.LinkAddress;
 import android.net.LinkProperties;
 import android.net.Network;
 import android.net.NetworkCapabilities;
+import android.net.RouteInfo;
 import android.net.Uri;
 
 import java.net.InetAddress;
@@ -23,8 +24,10 @@ import java.util.List;
  * 100.64.0.0/10 itself (it is the range carriers use behind their own NAT), and the cookie would go
  * to whoever answers there. So before anything secret goes over plain http, `problem` also asks
  * Android whether a VPN carries the phone's traffic now, and a .ts.net name has to resolve to a
- * Tailscale address. Any VPN app can be that VPN, so it counts only when the VPN's own network has a
- * Tailscale address (100.64.0.0/10 or fd7a:115c:a1e0::/48), as Tailscale's does.
+ * Tailscale address. Any VPN app can be that VPN, and any can give itself an address in Tailscale's
+ * range, so it counts only when the VPN's own network has a Tailscale address (100.64.0.0/10 or
+ * fd7a:115c:a1e0::/48), uses Tailscale's DNS (100.100.100.100), and has a route that covers the
+ * computer's address, as Tailscale's does (Hosts.tailscaleNetwork).
  */
 final class Net {
     private Net() {}
@@ -35,6 +38,10 @@ final class Net {
     static final String TAILSCALE_OFF = "Tailscale is off on this phone. Switch it on to reach your computer. If it is on, check that Switchyard is not among the apps it leaves out.";
     /** Said when a VPN carries this app's traffic, but not Tailscale's: another VPN app is on. */
     static final String OTHER_VPN = "Another VPN carries this phone's traffic, not Tailscale. Android runs one VPN at a time: switch Tailscale on to reach your computer.";
+    /** Said when a VPN has a Tailscale address but not Tailscale's DNS: another VPN, or Tailscale with its DNS turned off. */
+    static final String NO_TAILSCALE_DNS = "A VPN with a Tailscale address is on, but it does not use Tailscale's DNS, so Switchyard cannot tell it is Tailscale. If it is Tailscale, turn on Use Tailscale DNS in the Tailscale app.";
+    /** Said when Tailscale is on, but has no way to the computer's address. */
+    static final String NO_ROUTE = "Tailscale is on, but it does not lead to your computer's address. Check that the computer and this phone are on the same Tailscale network.";
     /** Said when Tailscale is on, but leaves this app out (its split tunneling, "Excluded apps"). */
     static final String TAILSCALE_SKIPS_APP = "Tailscale is on, but it leaves Switchyard out. In the Tailscale app, take Switchyard off the excluded apps (Settings, App-based split tunneling).";
     /** Said when Android holds this app's network back: Data Saver, or a background restriction. */
@@ -46,7 +53,7 @@ final class Net {
 
     /** The reasons that mean Tailscale or the phone's network is in the way, not the address. */
     static boolean networkProblem(String problem) {
-        return TAILSCALE_OFF.equals(problem) || OTHER_VPN.equals(problem) || TAILSCALE_SKIPS_APP.equals(problem) || NETWORK_HELD_BACK.equals(problem) || PHONE_RESTING.equals(problem) || NO_NETWORK.equals(problem);
+        return TAILSCALE_OFF.equals(problem) || OTHER_VPN.equals(problem) || NO_TAILSCALE_DNS.equals(problem) || NO_ROUTE.equals(problem) || TAILSCALE_SKIPS_APP.equals(problem) || NETWORK_HELD_BACK.equals(problem) || PHONE_RESTING.equals(problem) || NO_NETWORK.equals(problem);
     }
     /** Said when a .ts.net name leads somewhere outside Tailscale. */
     static final String NOT_TAILNET_NAME = "This name does not lead to an address on your Tailscale network right now, so Switchyard does not connect to it. Is Tailscale on?";
@@ -91,23 +98,31 @@ final class Net {
         String host = uri.getHost();
         // The phone itself, or the emulator's computer in a debug build: nothing leaves the device.
         if (!tailnet(host)) return null;
-        String off = withoutTailscale(c);
+        // The computer's address, when it is written as one; a name is looked up once Tailscale is known to be on.
+        long written = Hosts.ipv4(host);
+        List<byte[]> computer = new ArrayList<>();
+        if (written >= 0) computer.add(new byte[] { (byte) (written >> 24), (byte) (written >> 16), (byte) (written >> 8), (byte) written });
+        String off = withoutTailscale(c, computer.isEmpty() ? null : computer);
         if (off != null) return off;
         if (Hosts.tailnetName(host)) {
             try {
                 InetAddress[] found = InetAddress.getAllByName(host);
                 if (found.length == 0) return NOT_TAILNET_NAME;
-                for (InetAddress address : found) if (!Hosts.tailnetAddress(address.getAddress())) return NOT_TAILNET_NAME;
+                for (InetAddress address : found) {
+                    if (!Hosts.tailnetAddress(address.getAddress())) return NOT_TAILNET_NAME;
+                    computer.add(address.getAddress());
+                }
             } catch (Exception e) {
                 return NOT_TAILNET_NAME;
             }
+            return withoutTailscale(c, computer);
         }
         return null;
     }
 
     /** True when this app's traffic goes through a VPN now, as it does while Tailscale is on. */
     static boolean vpnOn(Context c) {
-        return withoutTailscale(c) == null;
+        return withoutTailscale(c, null) == null;
     }
 
     /**
@@ -115,21 +130,29 @@ final class Net {
      * an app no default network at all while it holds the app back (Data Saver, a background
      * restriction, the phone resting), so "no network" is not taken to mean Tailscale is off; and
      * Tailscale may be on and still leave this app out, when the app's own network is not the VPN
-     * but a VPN is there.
+     * but a VPN is there. `computer`: the computer's addresses, which Tailscale's routes must cover,
+     * or null when not known.
      */
-    static String withoutTailscale(Context c) {
+    static String withoutTailscale(Context c, List<byte[]> computer) {
         try {
             ConnectivityManager cm = c.getSystemService(ConnectivityManager.class);
             if (cm == null) return TAILSCALE_OFF;
             Network active = cm.getActiveNetwork();
             NetworkCapabilities caps = active == null ? null : cm.getNetworkCapabilities(active);
-            if (caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return tailscale(cm, active) ? null : OTHER_VPN;
+            if (caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
+                switch (tailscale(cm, active, computer)) {
+                    case Hosts.TAILSCALE: return null;
+                    case Hosts.NO_TAILSCALE_DNS: return NO_TAILSCALE_DNS;
+                    case Hosts.NO_ROUTE: return NO_ROUTE;
+                    default: return OTHER_VPN;
+                }
+            }
             boolean vpnAround = false, anyNetwork = false;
             for (Network n : cm.getAllNetworks()) {
                 NetworkCapabilities other = cm.getNetworkCapabilities(n);
                 if (other == null) continue;
                 // Only Tailscale's VPN means Tailscale is on and leaves this app out.
-                if (other.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) vpnAround |= tailscale(cm, n);
+                if (other.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) vpnAround |= tailscale(cm, n, null) == Hosts.TAILSCALE;
                 else if (other.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) anyNetwork = true;
             }
             if (active == null) {
@@ -146,14 +169,23 @@ final class Net {
         }
     }
 
-    /** True when this network carries a Tailscale address of the phone's own: Tailscale's VPN, not any VPN. */
-    static boolean tailscale(ConnectivityManager cm, Network network) {
+    /**
+     * Whether this network is Tailscale's VPN, not any VPN (Hosts.tailscaleNetwork): a Tailscale
+     * address of the phone's own, Tailscale's DNS, and a route to each of the computer's addresses.
+     */
+    static int tailscale(ConnectivityManager cm, Network network, List<byte[]> computer) {
         LinkProperties link = cm.getLinkProperties(network);
-        if (link == null) return false;
+        if (link == null) return Hosts.NO_TAILNET_ADDRESS;
         List<byte[]> addresses = new ArrayList<>();
         for (LinkAddress address : link.getLinkAddresses()) {
             if (address.getAddress() != null) addresses.add(address.getAddress().getAddress());
         }
-        return Hosts.tailnetAmong(addresses);
+        List<byte[]> dns = new ArrayList<>();
+        for (InetAddress server : link.getDnsServers()) if (server != null) dns.add(server.getAddress());
+        List<Hosts.Route> routes = new ArrayList<>();
+        for (RouteInfo route : link.getRoutes()) {
+            if (route.getDestination() != null && route.getDestination().getAddress() != null) routes.add(new Hosts.Route(route.getDestination().getAddress().getAddress(), route.getDestination().getPrefixLength()));
+        }
+        return Hosts.tailscaleNetwork(addresses, dns, routes, computer);
     }
 }

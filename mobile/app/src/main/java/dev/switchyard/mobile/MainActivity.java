@@ -320,15 +320,23 @@ public class MainActivity extends Activity {
             return true;
         }
         String host = Uri.parse(value).getHost();
+        String paired = server();
+        // A link from anywhere can name another computer: say plainly that it is not the one this phone
+        // is paired with, and that the pairing with that one ends.
+        String message = paired.isEmpty()
+            ? (Net.tailnet(host) ? value : value + "\n\nThis address is not on your Tailscale network. Connect only if you know this computer.")
+            : "This link leads to a different computer than the one this phone is paired with.\n\nNew: " + value + "\nPaired now: " + paired
+                + "\n\nConnect only if you made this link yourself, on your own computer. This phone then stops talking to the computer it is paired with now."
+                + (Net.tailnet(host) ? "" : "\n\nThe new address is not on your Tailscale network.");
         new AlertDialog.Builder(this)
-            .setTitle("Connect to this computer?")
-            .setMessage(Net.tailnet(host) ? value : value + "\n\nThis address is not on your Tailscale network. Connect only if you know this computer.")
-            .setPositiveButton("Connect", (dialog, which) -> {
+            .setTitle(paired.isEmpty() ? "Connect to this computer?" : "A different computer")
+            .setMessage(message)
+            .setPositiveButton(paired.isEmpty() ? "Connect" : "Switch computers", (dialog, which) -> {
                 changeComputer(value);
                 offline = false;
                 load(value + page);
             })
-            .setNegativeButton("Cancel", (dialog, which) -> {
+            .setNegativeButton(paired.isEmpty() ? "Cancel" : "Keep the paired one", (dialog, which) -> {
                 if (server().isEmpty()) askServer();
                 else open(null);
             })
@@ -370,8 +378,18 @@ public class MainActivity extends Activity {
             load(server() + "/" + (route.isEmpty() ? "" : "#" + route));
             return;
         }
-        boolean ours = link != null && !"switchyard".equals(link.getScheme()) && computerOrigin(link);
+        boolean ours = link != null && !"switchyard".equals(link.getScheme()) && computerOrigin(link) && pageLink(link);
         load(ours ? link.toString() : server() + "/");
+    }
+
+    /**
+     * True for a link from outside the app (another app, a web page) that may be opened as it is:
+     * the computer's first page or its pairing page, with no query. Never a path under /api/: what
+     * the computer serves there (a report, an answer) is not for another app to point the app at.
+     */
+    private static boolean pageLink(Uri link) {
+        String path = link.getPath() == null ? "" : link.getPath();
+        return link.getQuery() == null && (path.isEmpty() || path.equals("/") || path.equals("/pair"));
     }
 
     @Override

@@ -328,13 +328,15 @@ export function routeOf(config: Config, facts: RouteFacts[], kind: string | unde
 
 /**
  * Why a phone may not make this change because of where work would go after it, or "" when it may.
+ * `factsAfter` is what routing will know after it, when the change itself alters that (limits no
+ * longer read).
  * Every kind of work a setting names, work of no kind, given by the user or handed on by each
  * agent, is routed under the config before and after the whole request; none of it may then go to
  * an agent that acts more freely unasked than the one it goes to now. This catches what the rule of
  * each single setting does not see: turning the careful default agent off, saving it with budget
  * mode, or keeping more of its limit unused, all send its work to whichever agent comes next.
  */
-export function routingMoves(before: Config, after: Config, facts: RouteFacts[] = []): string {
+export function routingMoves(before: Config, after: Config, facts: RouteFacts[] = [], factsAfter: RouteFacts[] = facts): string {
   const kinds = new Set<string>();
   for (const config of [before, after]) {
     for (const agent of Object.values(config.agents)) for (const word of [...agent.kinds, ...agent.never]) kinds.add(word);
@@ -349,7 +351,7 @@ export function routingMoves(before: Config, after: Config, facts: RouteFacts[] 
   for (const kind of [undefined, ...kinds]) {
     for (const manager of managers) {
       const was = routeOf(before, facts, kind, manager);
-      const will = routeOf(after, facts, kind, manager);
+      const will = routeOf(after, factsAfter, kind, manager);
       if (!will || will === was) continue;
       // Judged by the stricter reading of the agent's freedom, before or after the change; work that could go nowhere before counts as moving.
       const freer = was ? Math.max(freedomOf(before, will), freedomOf(after, will)) > freedomOf(before, was) : true;
@@ -405,7 +407,10 @@ export function changeSettings(config: Config, agents: (Pick<AgentInfo, "id" | "
   }
   // Each setting's own rule above judges it alone; where the work goes is judged for the request as a whole.
   if (forPhone) {
-    const why = routingMoves(config, next, agents);
+    // Limits this change stops reading no longer keep work away from an agent near its limit: the
+    // config after it is routed as if no limit were known, as Hub.route will route it.
+    const after = before("read_usage") !== false && next.read_usage === false ? agents.map(({ limit: _limit, ...rest }) => rest) : agents;
+    const why = routingMoves(config, next, agents, after);
     if (why) throw new SettingError(`Routing: ${why}`);
   }
   return next;

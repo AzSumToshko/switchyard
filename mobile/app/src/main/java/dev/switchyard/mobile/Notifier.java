@@ -16,7 +16,9 @@ import android.service.notification.StatusBarNotification;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
 
 /**
@@ -112,10 +114,19 @@ final class Notifier {
      * way to ask, and a notification's (setAuthenticationRequired, from Android 12) asks as well.
      */
     static PendingIntent allow(Context c, Bundle extras) {
-        Intent intent = new Intent(ActionReceiver.ALLOW, Uri.parse("switchyard://unlock/" + extras.toString().hashCode()), c, UnlockActivity.class);
+        return unlocked(c, ActionReceiver.ALLOW, extras);
+    }
+
+    /** Deny, the same way: whoever picked up a locked phone does not answer an agent either way. */
+    static PendingIntent deny(Context c, Bundle extras) {
+        return unlocked(c, ActionReceiver.DENY, extras);
+    }
+
+    private static PendingIntent unlocked(Context c, String action, Bundle extras) {
+        Intent intent = new Intent(action, Uri.parse("switchyard://unlock/" + action.hashCode() + "/" + extras.toString().hashCode()), c, UnlockActivity.class);
         intent.putExtras(extras);
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_NO_HISTORY | Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS);
-        return PendingIntent.getActivity(c, ("unlock:" + extras).hashCode(), intent, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+        return PendingIntent.getActivity(c, ("unlock:" + action + extras).hashCode(), intent, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
     }
 
     /** Asks first, then does it: for what cannot be taken back. */
@@ -164,33 +175,44 @@ final class Notifier {
 
         switch (kind) {
             case "approval": {
+                // The request's id (from 0.22.2 always, before only as askId), and the id to allow it
+                // with, which the computer sends only when what will run is shown whole.
                 String askId = e.optString("askId", "");
+                String request = Requests.key(e.optString("request", ""), askId, taskId);
+                String command = e.optString("command", "");
                 String task = e.optString("task", "");
-                String text = body + (task.isEmpty() ? "" : "\n" + task);
-                Bundle ids = extras("task", taskId, "ask", askId, "title", title, "body", body);
-                Notification.Action allow = new Notification.Action.Builder(Icon.createWithResource(c, R.drawable.ic_w_check), "Allow", allow(c, ids)).build();
-                if (Build.VERSION.SDK_INT >= 31) allow = new Notification.Action.Builder(allow).setAuthenticationRequired(true).build();
-                Notification.Action deny = new Notification.Action.Builder(Icon.createWithResource(c, R.drawable.ic_w_close), "Deny", act(c, ActionReceiver.DENY, ids)).build();
+                String text = body + (command.isEmpty() ? "" : "\n\n" + command) + (task.isEmpty() ? "" : "\n\n" + task);
+                boolean mayAllow = Requests.mayAllowInNotification(askId, e.optBoolean("whole"), body, command);
+                Bundle ids = extras("task", taskId, "ask", request, "title", title, "body", body);
+                Notification.Action deny = new Notification.Action.Builder(Icon.createWithResource(c, R.drawable.ic_w_close), "Deny", deny(c, ids)).build();
+                if (Build.VERSION.SDK_INT >= 31) deny = new Notification.Action.Builder(deny).setAuthenticationRequired(true).build();
                 Bundle keep = new Bundle();
-                keep.putString("askId", askId);
+                keep.putString("askId", request);
                 keep.putString("taskId", taskId);
                 // The computer's time of the request: a glance taken before it cannot say it is over.
                 keep.putLong("at", at);
-                Notification.Builder b = base(c, APPROVALS, title, body, c.getColor(R.color.w_warn))
+                Notification.Builder b = base(c, APPROVALS, title, command.isEmpty() ? body : command, c.getColor(R.color.w_warn))
                     .setStyle(new Notification.BigTextStyle().bigText(text))
                     .setSubText(task.isEmpty() ? null : task)
                     .setCategory(Notification.CATEGORY_REMINDER)
                     .setWhen(at)
-                    .setContentIntent(open(c, "task/" + taskId))
-                    .addAction(allow)
-                    .addAction(deny)
-                    .addAction(new Notification.Action.Builder(null, "Open", open(c, "task/" + taskId)).build())
+                    .setContentIntent(open(c, "task/" + taskId));
+                // Allow only for what the notification shows in full; anything longer is decided on the page.
+                if (mayAllow) {
+                    Notification.Action allow = new Notification.Action.Builder(Icon.createWithResource(c, R.drawable.ic_w_check), "Allow", allow(c, ids)).build();
+                    if (Build.VERSION.SDK_INT >= 31) allow = new Notification.Action.Builder(allow).setAuthenticationRequired(true).build();
+                    b.addAction(allow);
+                }
+                b.addAction(deny)
+                    .addAction(new Notification.Action.Builder(null, mayAllow ? "Open" : "Open to allow", open(c, "task/" + taskId)).build())
                     .setAutoCancel(false)
                     .setExtras(keep)
                     // The command itself is not shown on the lock screen.
                     .setVisibility(Notification.VISIBILITY_PRIVATE)
                     .setPublicVersion(base(c, APPROVALS, title, "Unlock to see what it asks.", c.getColor(R.color.w_warn)).build());
-                nm.notify(TAG_ASK, taskId.hashCode(), b.build());
+                // One notification per request: an agent's own request and a tool's request in the same task are two.
+                nm.notify(TAG_ASK, request.hashCode(), b.build());
+                noted(c, request);
                 // A newer question replaces an older result for the same task.
                 nm.cancel(TAG_TASK, taskId.hashCode());
                 break;
@@ -201,7 +223,7 @@ final class Notifier {
                 int color = c.getColor("failed".equals(kind) ? R.color.w_bad : R.color.w_ok);
                 Notification.Builder b = base(c, RESULTS, title, body, color).setWhen(at).setContentIntent(open(c, "task/" + taskId))
                     .addAction(new Notification.Action.Builder(null, "failed".equals(kind) ? "See what happened" : "Open", open(c, "task/" + taskId)).build());
-                nm.cancel(TAG_ASK, taskId.hashCode());
+                cancelAsksOf(nm, taskId);
                 nm.notify(TAG_TASK, taskId.hashCode(), b.build());
                 break;
             }
@@ -229,22 +251,30 @@ final class Notifier {
     }
 
     /**
-     * Takes away requests that were answered somewhere else, or whose task is over. A glance that
-     * hides what things are about carries no request ids; then a task still asking keeps its own.
-     * A request the computer made after the glance was taken is not in it yet and stays (Requests.over).
+     * Takes away requests that were answered somewhere else, or whose task is over, and shows any
+     * request the glance lists that has no notification yet and never had one (an event missed while
+     * the phone was away). A glance that hides what things are about carries no request ids; then a
+     * task still asking keeps its own. A request the computer made after the glance was taken is not
+     * in it yet and stays (Requests.over).
      */
     static void reconcile(Context c, JSONObject glance) {
         long glanceAt = glance.optLong("at", 0);
         Set<String> waiting = new HashSet<>();
         Set<String> asking = new HashSet<>();
+        List<JSONObject> listed = new ArrayList<>();
         JSONArray needs = glance.optJSONArray("needs");
         for (int i = 0; needs != null && i < needs.length(); i++) {
             JSONObject need = needs.optJSONObject(i);
             if (need == null || !"ask".equals(need.optString("type"))) continue;
-            if (need.optBoolean("hidden")) asking.add(need.optString("id"));
-            else waiting.add(need.optString("askId"));
+            if (need.optBoolean("hidden")) {
+                asking.add(need.optString("id"));
+                continue;
+            }
+            waiting.add(requestOf(need));
+            listed.add(need);
         }
         NotificationManager nm = manager(c);
+        Set<String> showing = new HashSet<>();
         try {
             for (StatusBarNotification shown : nm.getActiveNotifications()) {
                 if (!TAG_ASK.equals(shown.getTag())) continue;
@@ -252,36 +282,94 @@ final class Notifier {
                 String taskId = shown.getNotification().extras.getString("taskId", "");
                 long askedAt = shown.getNotification().extras.getLong("at", 0);
                 if (Requests.over(askId, taskId, askedAt, waiting, asking, glanceAt)) nm.cancel(TAG_ASK, shown.getId());
+                else showing.add(askId);
             }
         } catch (Exception ignored) {
             // the list is only a courtesy
+            return;
+        }
+        // Only while the computer tells this phone about requests now: not in quiet hours, nor with them turned off.
+        if (!glance.optBoolean("askAlerts", false) || !canShow(c, APPROVALS)) return;
+        List<String> ids = new ArrayList<>();
+        for (JSONObject need : listed) ids.add(requestOf(need));
+        List<String> missing = Requests.toShow(ids, showing, notedBefore(c));
+        for (JSONObject need : listed) {
+            String request = requestOf(need);
+            if (!missing.remove(request)) continue;
+            try {
+                show(c, new JSONObject()
+                    .put("kind", "approval").put("title", need.optString("agent", "An agent") + " needs your approval").put("body", need.optString("title"))
+                    .put("task", need.optString("detail")).put("taskId", need.optString("id")).put("request", request).put("askId", need.optString("askId", ""))
+                    .put("command", need.optString("command", "")).put("whole", need.optBoolean("whole")).put("at", glanceAt));
+            } catch (Exception ignored) {
+                // the page shows it all the same
+            }
+        }
+    }
+
+    /** A request's id in the glance, as the computer sends it now or did before 0.22.2. */
+    private static String requestOf(JSONObject need) {
+        return Requests.key(need.optString("request", ""), need.optString("askId", ""), need.optString("id"));
+    }
+
+    /** The requests that had a notification on this phone, so one the user swiped away is not shown again. */
+    private static final String NOTED = "notedAsks";
+
+    private static Set<String> notedBefore(Context c) {
+        return new HashSet<>(Store.prefs(c).getStringSet(NOTED, new HashSet<>()));
+    }
+
+    private static void noted(Context c, String request) {
+        Set<String> kept = notedBefore(c);
+        if (kept.size() > 200) kept.clear();
+        kept.add(request);
+        Store.prefs(c).edit().putStringSet(NOTED, kept).apply();
+    }
+
+    /** Takes away every request's notification of this task: it is over. */
+    private static void cancelAsksOf(NotificationManager nm, String taskId) {
+        try {
+            for (StatusBarNotification shown : nm.getActiveNotifications()) {
+                if (TAG_ASK.equals(shown.getTag()) && taskId.equals(shown.getNotification().extras.getString("taskId", ""))) nm.cancel(TAG_ASK, shown.getId());
+            }
+        } catch (Exception ignored) {
+            // what is left goes with the next glance
         }
     }
 
     /**
-     * After a button in a notification: done, or why not, in place of the buttons. Only while the
-     * task's notification still shows this request: a newer one of the same task that arrived
-     * meanwhile stays as it is, with its own buttons.
+     * After a button in a notification: done, or why not. Done takes that request's notification
+     * away, and no other. A failure keeps it, with its buttons and what it asks, and says why at the
+     * top, so the request can still be answered; a glance takes it away only once it is over.
      */
     static void answered(Context c, String taskId, String askId, String title, String text, boolean ok) {
         NotificationManager nm = manager(c);
-        if (!Requests.showsAnswered(shownAsk(nm, taskId), askId)) return;
+        String request = Requests.key(askId, "", taskId);
         if (ok) {
-            nm.cancel(TAG_ASK, taskId.hashCode());
+            nm.cancel(TAG_ASK, request.hashCode());
             return;
         }
-        nm.notify(TAG_ASK, taskId.hashCode(), base(c, APPROVALS, title, text, c.getColor(R.color.w_bad))
-            .setOnlyAlertOnce(true).setContentIntent(open(c, "task/" + taskId)).build());
+        StatusBarNotification shown = shownRequest(nm, request);
+        if (shown == null) return;
+        Notification before = shown.getNotification();
+        CharSequence said = before.extras.getCharSequence(Notification.EXTRA_BIG_TEXT, before.extras.getCharSequence(Notification.EXTRA_TEXT, ""));
+        String why = text == null || text.isEmpty() ? "That did not work." : text;
+        nm.notify(TAG_ASK, request.hashCode(), Notification.Builder.recoverBuilder(c, before)
+            .setContentText(why)
+            .setStyle(new Notification.BigTextStyle().bigText(why + "\n\n" + said))
+            .setColor(c.getColor(R.color.w_bad))
+            .setOnlyAlertOnce(true)
+            .build());
     }
 
-    /** The request the task's notification shows now, or null when none shows or it cannot be told. */
-    private static String shownAsk(NotificationManager nm, String taskId) {
+    /** The notification showing this request, or null. */
+    private static StatusBarNotification shownRequest(NotificationManager nm, String request) {
         try {
             for (StatusBarNotification shown : nm.getActiveNotifications()) {
-                if (TAG_ASK.equals(shown.getTag()) && shown.getId() == taskId.hashCode()) return shown.getNotification().extras.getString("askId", "");
+                if (TAG_ASK.equals(shown.getTag()) && request.equals(shown.getNotification().extras.getString("askId", ""))) return shown;
             }
         } catch (Exception ignored) {
-            // not known: treated as the one answered, as before
+            // not known
         }
         return null;
     }

@@ -23,8 +23,8 @@ import { selfCommand } from "./self";
 import { ZedError, markSetupDone, registerWithZed, setupDone, zedStatus } from "./setup";
 import { applySuggestion, routingStats } from "./stats";
 import { corruptFiles, migrateState, writeJson } from "./store";
-import { Remote, push, tailscaleAddress, type PhoneEvent } from "./remote";
-import { sweepCommitCheckouts } from "./gitops";
+import { Remote, approvalWords, push, tailscaleAddress, type PhoneEvent } from "./remote";
+import { pruneCommitCheckouts, sweepCommitCheckouts } from "./gitops";
 import { Reports, SESSION_REPORT, reportLine, type Report } from "./report";
 import { redact } from "./reportkit";
 import { narrowOptions } from "./freedom";
@@ -653,7 +653,7 @@ function serve(): void {
   const reaped = reapLeftovers();
   if (reaped) console.error(`[${stamp()}] ended ${reaped} agent process${reaped === 1 ? "" : "es"} left running by the previous daemon`);
   // Temporary checkouts of a phone's commit that a stopped daemon left behind (src/gitops.ts).
-  void sweepCommitCheckouts().then((swept) => {
+  const sweptCheckouts = sweepCommitCheckouts().then((swept) => {
     if (swept) console.error(`[${stamp()}] removed ${swept} temporary checkout${swept === 1 ? "" : "s"} left by an interrupted commit`);
   });
   let config = loadConfig();
@@ -690,6 +690,10 @@ function serve(): void {
   const usage: UsageService = new UsageService(() => hub.getConfig().usage_refresh_seconds * 1000, undefined, () => hub.getConfig().read_usage);
   const [mcpExe, ...mcpArgs] = selfCommand("mcp") as [string, ...string[]];
   const hub: Hub = new Hub(config, { command: mcpExe, args: mcpArgs }, () => usage.all());
+  // Then git's record of those checkouts, and a branch an interrupted commit left without its commit, in the repositories Switchyard knows.
+  void sweptCheckouts.then(() => pruneCommitCheckouts([...hub.getProjects().map((project) => project.path), ...hub.list().slice(-200).map((task) => task.projectRoot ?? task.worktree?.repo ?? task.cwd)])).then((dropped) => {
+    if (dropped) console.error(`[${stamp()}] deleted ${dropped} branch${dropped === 1 ? "" : "es"} an interrupted commit left without its commit`);
+  }, () => {});
   // The homelab the network tools know about comes from the settings, read live.
   useHomelab(() => ({ host: hub.getConfig().homelab_host, wifi: hub.getConfig().homelab_wifi }));
   // ---- custom models (src/custom.ts) ----
@@ -1024,7 +1028,8 @@ function serve(): void {
     } finally {
       phoneKnows = false;
     }
-    void notify({ kind: "approval", title: "An agent needs your approval", body: ask.question, task: ask.from, taskId: ask.taskId, askId: ask.id });
+    // What the call will do goes with it: the phone offers Allow outside its page only for words it can show whole.
+    void notify({ kind: "approval", title: "An agent needs your approval", ...approvalWords(ask.id, ask.question, ask.detail), task: ask.from, taskId: ask.taskId });
   };
   // ---- end policy ----
   // Sessions started outside Switchyard get a report when a turn that changed files or shipped something ends (src/turnlog.ts).
@@ -1232,7 +1237,7 @@ function serve(): void {
     if (type === "stuck") return void alerts.add("stuck", `${label(task.agent)} may be stuck: ${task.title}`, text);
     if (type === "needs_approval") {
       jarvis.spokesman.tell({ kind: "approval", title: task.title, taskId: task.id, own: jarvis.started(task.id), still: () => hub.get(task.id)?.status === "needs_approval" });
-      void notify({ kind: "approval", title: `${label(task.agent)} needs your approval`, body: text, task: task.title, taskId: task.id, askId: task.pendingPermission?.id });
+      void notify({ kind: "approval", title: `${label(task.agent)} needs your approval`, ...approvalWords(task.pendingPermission?.id, task.pendingPermission?.title ?? text, task.pendingPermission?.detail), task: task.title, taskId: task.id });
       return;
     }
     // A task another task started is part of that one's work: its end is told with the parent's report, not on its own.
