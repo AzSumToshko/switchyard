@@ -460,7 +460,7 @@ final class Render {
     }
 
     private static Bundle askExtras(JSONObject n) {
-        return Notifier.extras("task", n.optString("id"), "ask", requestOf(n), "title", n.optString("agent", "An agent") + " needs your approval", "body", n.optString("title"));
+        return Notifier.extras("task", n.optString("id"), "ask", requestOf(n), "title", n.optString("agent", "An agent") + " needs your approval", "body", n.optString("title"), "command", n.optString("command"), "about", n.optString("detail"));
     }
 
     /**

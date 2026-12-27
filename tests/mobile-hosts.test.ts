@@ -184,6 +184,31 @@ describe.skipIf(!JAVAC || !JAVA)("the Android app's address and requests (0.22 a
   });
 });
 
+describe.skipIf(!JAVAC || !JAVA)("the Android app's requests (0.23.1 review)", () => {
+  test("an answer the computer calls already given keeps its notification until a glance says the request is over", () => {
+    const lines = runJava(["Requests"], `
+    System.out.println(Requests.afterAnswer(200) + " " + Requests.afterAnswer(204) + " " + Requests.afterAnswer(409) + " " + Requests.afterAnswer(500) + " " + Requests.afterAnswer(0));
+    // An agent's own request and a tool's in one task: Allow on the tool's came back 409 from a computer that matched only the agent's.
+    String own = Requests.key("t1.4", "t1.4", "t1"), tool = Requests.key("qx81", "", "t1");
+    Set<String> both = new HashSet<>(Arrays.asList(own, tool)), onlyOwn = new HashSet<>(Arrays.asList(own)), none = new HashSet<>();
+    System.out.println(Requests.over(tool, "t1", 500, both, none, 1000) + " " + Requests.over(tool, "t1", 500, onlyOwn, none, 1000) + " " + Requests.over(own, "t1", 500, onlyOwn, none, 1000));`);
+    expect(lines).toEqual(["GONE GONE CHECK KEEP KEEP", "false true false"]);
+  });
+
+  test("Allow asks once more, with all of what will run, however long", () => {
+    const lines = runJava(["Requests"], `
+    String command = "$ " + "x".repeat(2000) + "\\nrm -rf build";
+    String text = Requests.confirmText("Run a command", command, "Clean the build");
+    System.out.println(text.contains(command) + " " + text.startsWith("Run a command\\n\\n") + " " + text.endsWith("\\n\\nTask: Clean the build"));
+    System.out.println(Requests.confirmText("Open a page", "", null).replace("\\n", "|"));
+    // An Allow from a notification made before the app carried what will run opens the page instead.
+    System.out.println(Requests.mayConfirm(null) + " " + Requests.mayConfirm("") + " " + Requests.mayConfirm("$ ls"));
+    // The guess at what fits stays the first filter: Allow is not offered for what clearly does not.
+    System.out.println(Requests.mayAllowInNotification("a1", true, "Run a command", "x".repeat(36 * 6 + 1)) + " " + Requests.mayAllowInNotification("a1", true, "Run a command", "$ npm test"));`);
+    expect(lines).toEqual(["true true true", "Open a page||It names nothing more to run or change.", "false true true", "false true"]);
+  });
+});
+
 describe("the Android app's own rules, as written", () => {
   const read = (name: string) => readFileSync(join(MOBILE, name), "utf8");
 
@@ -209,6 +234,15 @@ describe("the Android app's own rules, as written", () => {
     expect(read("Render.java")).toContain("Notifier.deny(c, askExtras(n))");
     expect(read("Render.java")).not.toContain("ActionReceiver.DENY");
     const unlock = read("UnlockActivity.java");
+    // Allow is sent only from its question, which shows the request in full; Deny goes as it is tapped.
+    expect(unlock).toContain('.setPositiveButton("Allow this", (dialog, which) -> send(intent))');
+    expect(unlock).toContain("Requests.confirmText(");
+    expect(unlock).toContain("Requests.mayConfirm(command)");
+    expect(notifier).toContain('"command", command, "about", task');
+    expect(read("Render.java")).toContain('"command", n.optString("command"), "about", n.optString("detail")');
+    // A 409 no longer takes a request's notification away by itself.
+    expect(read("ActionReceiver.java")).toContain("Requests.afterAnswer(f.status) == Requests.AfterAnswer.CHECK");
+    expect(read("ActionReceiver.java")).not.toMatch(/f\.status == 409 && \(ALLOW[^\n]*\n\s*Notifier\.answered\(c, task, ask, title, null, true\)/);
     expect(unlock).toContain("onNewIntent");
     expect(unlock).toContain("Sync.urgent");
     expect(unlock).toContain("ActionReceiver.DENY.equals(intent.getAction())");
