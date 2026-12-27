@@ -66,7 +66,14 @@ Every action answers with what changed in the window (`~ d7 textbox "Name" "Ann"
 - **Never.** Switchyard's own windows (where the user sets what agents may do) can be looked at,
   not worked. Programs running as administrator cannot be driven and say so. Shortcuts with the
   Windows key, `ctrl+alt+del` and the stop hotkey are refused as keys, and no key may follow one that
-  moves the keyboard to another window (`alt+tab`, `alt+esc`, `ctrl+esc`, `alt+f4`) in the same call.
+  moves the keyboard to another window (`alt+tab`, `alt+esc`, `ctrl+esc`, `alt+f4`) or usually opens
+  a file dialog (`ctrl+o`, `ctrl+s`, `ctrl+shift+s`, `ctrl+p`, `f12`) in the same call. Keys stop when
+  an Open or Save dialog comes to the front, unless the call began in it.
+- **Clicks that start programs** count as commands, as typing in a console does: in Explorer, other
+  file managers (Total Commander, Directory Opus, Files, OneCommander, 7-Zip's) and any Open or Save
+  dialog, in Start, search, Task Manager and launchers (Everything, PowerToys Run), in a console, in
+  an editor that holds a terminal (VS Code, Cursor, JetBrains' IDEs, Visual Studio), and in
+  Notepad++'s Run box.
 
 ## Stopping
 

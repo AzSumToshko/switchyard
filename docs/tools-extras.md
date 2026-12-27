@@ -63,6 +63,10 @@ then answers in milliseconds; it ends after ten idle minutes.
 - Nothing is saved until `save`, and no document or program is ever closed.
 - `open` uses the running program and starts one only when there is none. `outlook` starts Outlook
   without a window when it is not running.
+- `open` in Excel and Word takes a file inside the agent's project only, and opens it with its macros
+  switched off (`AutomationSecurity` set to force-disable for the moment it opens, then put back). A
+  file that is not a plain workbook or document (`.xlsx`, `.xltx`, `.csv`, `.tsv`, `.txt`, `.ods`;
+  `.docx`, `.dotx`, `.txt`, `.odt`) may hold macros, and opening it is asked about every time.
 - A document that was never saved needs `path`, inside the agent's project. One that has a file is
   saved there and not moved. PDFs go to the agent's own folder, with a copy at `save_to`.
 - Word's changes are one step each in its undo. Excel's undo does not cover changes made this way.
