@@ -221,8 +221,9 @@ describe("settings and keys", () => {
         calls.push(direction);
         return direction === "open" ? undefined : real(direction, texts);
       };
-      // Another process wrote the file, so the keys must be opened again.
-      writeFileSync(KEYS_PATH(), stored);
+      // Another process wrote the file, so the keys must be opened again. A line more makes it look
+      // changed even when it is written within the same tick of the file's clock as the last save.
+      writeFileSync(KEYS_PATH(), `${stored}\n`);
       await setKey("third", "sk-third-0123456789");
       expect(calls.filter((c) => c === "open").length).toBeGreaterThanOrEqual(2);
       const after = JSON.parse(readFileSync(KEYS_PATH(), "utf8"));
