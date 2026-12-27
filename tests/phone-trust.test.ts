@@ -9,6 +9,7 @@ import { dirname, join } from "node:path";
 import { defaultConfig, ensureHome } from "../src/config";
 import { commit } from "../src/gitops";
 import type { Hub } from "../src/hub";
+import { phoneMayAllow, shownMarks } from "../src/phone-marks";
 import { Remote, type RemoteSources } from "../src/remote";
 
 setDefaultTimeout(60_000);
@@ -141,5 +142,65 @@ describe("a commit, from the phone or the desktop's dialog", () => {
     writeFileSync(join(dir, "a.txt"), "two\n");
     await expect(commit(dir, ["a.txt"], { message: "Change a", push: true })).rejects.toThrow(/not pushed.*b\.txt/);
     expect(git(bare, "log", "--oneline", "feature").split("\n")).toHaveLength(1);
+  });
+});
+
+describe("Allow from the phone", () => {
+  const RLO = String.fromCharCode(0x202e);
+  const options = [{ optionId: "yes", name: "Yes", kind: "allow_once" }, { optionId: "no", name: "No", kind: "reject_once" }];
+  const asking = (pendingPermission: Record<string, unknown>) => {
+    const hub = fakeHub([task({ status: "needs_approval", pendingPermission: { id: "p1", title: "Run a command", options, ...pendingPermission } })]);
+    const answered = () => hub.said.filter(([what]) => what === "resolvePermission").map(([, , answer]) => answer);
+    return { hub, answered, ...phoneFor(hub) };
+  };
+
+  test("is refused for a request whose arguments are not all shown; Deny still goes", async () => {
+    const { call, answered } = asking({ detail: "$ make build\n…", complete: false });
+    expect((await call("GET", "/api/tasks/t1")).pendingPermission.complete).toBe(false);
+    await expect(call("POST", "/api/tasks/t1/permission", { ask: "p1", allow: true })).rejects.toThrow(/Allow it at the computer/);
+    await expect(call("POST", "/api/tasks/t1/permission", { ask: "p1", option: "yes", allow: true })).rejects.toThrow(/Allow it at the computer/);
+    expect(answered()).toEqual([]);
+    await call("POST", "/api/tasks/t1/permission", { ask: "p1", allow: false });
+    expect(answered()).toEqual(["no"]);
+  });
+
+  test("is refused for a request that holds characters which change how it reads", async () => {
+    for (const where of ["detail", "title"]) {
+      const { call, answered } = asking(where === "detail" ? { detail: `$ echo safe${RLO};rm -rf ~`, complete: true } : { title: `Run ${RLO}a command`, detail: "$ ls", complete: true });
+      expect((await call("GET", "/api/tasks/t1")).pendingPermission.complete).toBe(false);
+      await expect(call("POST", "/api/tasks/t1/permission", { ask: "p1", allow: true })).rejects.toThrow(/hidden characters/);
+      expect(answered()).toEqual([]);
+    }
+  });
+
+  test("goes for a request shown whole", async () => {
+    const { call, answered } = asking({ detail: "$ make build", complete: true });
+    expect((await call("GET", "/api/tasks/t1")).pendingPermission.complete).toBe(true);
+    await call("POST", "/api/tasks/t1/permission", { ask: "p1", allow: true });
+    expect(answered()).toEqual(["yes"]);
+  });
+
+  test("of one of Switchyard's tools: the request comes whole, and one with hidden characters is denied only", async () => {
+    const answers: [string, string][] = [];
+    const long = `${"x".repeat(5000)} end`;
+    const asks = [
+      { id: "q1", from: "Claude", question: "May Claude use \"Run a command\"?", detail: `$ echo safe${RLO};rm -rf ~`, options: ["Allow once", "Deny"], freeText: false, at: Date.now(), kind: "permission" },
+      { id: "q2", from: "Claude", question: "May Claude use \"Write a file\"?", detail: long, options: ["Allow once", "Deny"], freeText: false, at: Date.now(), kind: "permission" },
+    ];
+    const { call } = phoneFor(fakeHub([]), { asks: () => asks as any, answerAsk: (id: string, answer: string) => void answers.push([id, answer]) });
+    const listed = (await call("GET", "/api/state")).asks;
+    expect(listed.map((ask: any) => [ask.id, ask.complete, ask.detail.length])).toEqual([["q1", false, asks[0]!.detail.length], ["q2", true, long.length]]);
+    await expect(call("POST", "/api/asks/answer", { id: "q1", answer: "Allow once" })).rejects.toThrow(/hidden characters/);
+    await call("POST", "/api/asks/answer", { id: "q1", answer: "Deny" });
+    await call("POST", "/api/asks/answer", { id: "q2", answer: "Allow once" });
+    expect(answers).toEqual([["q1", "Deny"], ["q2", "Allow once"]]);
+  });
+
+  test("the page writes hidden characters out, so a request reads as it runs", () => {
+    expect(shownMarks(`$ echo safe${RLO};rm -rf ~`)).toBe("$ echo safe⟨U+202E⟩;rm -rf ~");
+    expect(shownMarks("tab\tand\nline")).toBe("tab\tand\nline");
+    expect(shownMarks(`a${String.fromCodePoint(0xe0041)}b`)).toBe("a⟨U+E0041⟩b");
+    expect(phoneMayAllow({ title: "Run", detail: "$ ls" })).toBe(true);
+    expect(phoneMayAllow({ title: "Run", detail: "$ ls", complete: false })).toBe(false);
   });
 });

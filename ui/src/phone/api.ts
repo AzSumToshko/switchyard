@@ -33,7 +33,7 @@ export async function sleepRequest(force: boolean): Promise<{ status: number; ok
 // ---------------- GET /api/state ----------------
 
 export interface AskOption { id?: string; name: string; kind: string }
-export interface Permission { id?: string; title?: string; detail?: string; options?: AskOption[] }
+export interface Permission { id?: string; title?: string; detail?: string; /** Shown whole, so it may be allowed from here (phoneMayAllow in src/phone-marks.ts). */ complete?: boolean; options?: AskOption[] }
 export interface Wait { id: string; kind: string; label: string; detail?: string; since: number; background?: boolean }
 
 export interface PhoneTask {
@@ -41,7 +41,7 @@ export interface PhoneTask {
   parentId?: string; manager?: string; from?: string; limitHit?: unknown; canResume?: boolean;
   createdAt: number; startedAt?: number; endedAt?: number; runAt?: number; lastAt?: number;
   activity?: string; pending?: boolean; paused?: boolean;
-  ask?: string; askId?: string; askDetail?: string; askOptions?: AskOption[];
+  ask?: string; askId?: string; askDetail?: string; askOptions?: AskOption[]; askWhole?: boolean;
   tokens?: number; isolated?: boolean; planId?: string; files?: string[]; waits?: Wait[];
 }
 
@@ -113,6 +113,8 @@ export interface PhoneState {
 export interface PhoneAsk {
   id: string; from: string; taskId?: string; question: string; detail?: string; options: string[]; freeText: boolean; at: number;
   kind?: "permission" | "handoff";
+  /** For a request to use a tool: shown whole, so it may be allowed from here. */
+  complete?: boolean;
 }
 
 // ---------------- GET /api/tasks/:id ----------------

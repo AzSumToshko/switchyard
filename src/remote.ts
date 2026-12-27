@@ -46,6 +46,7 @@ import { PhonePictures, withPictures } from "./phone-pictures";
 import { OWN_HOSTS, capturePhonePage, onLocalDrive } from "./remote-capture";
 import { hidesDetails, mayNotify } from "./notify-rules";
 import { PhoneVoiceGone, type PhoneVoice } from "./phone-voice";
+import { HIDDEN_MARKS, phoneMayAllow } from "./phone-marks";
 // ---- seeing and deciding: a task's changes and steps for the phone, and what the phone sees of the computer ----
 import { editedFile, parseDiff, type ChangedFile } from "./phonediff";
 import { redact, redactCut } from "./reportkit";
@@ -258,6 +259,8 @@ const pathKey = (path: string) => {
   return key;
 };
 class Conflict extends Error {}
+/** Said when the phone is asked to allow a request it cannot show whole (phoneMayAllow). */
+const NOT_WHOLE = "Not all of this request can be shown on the phone, or it holds hidden characters. Allow it at the computer, or deny it here.";
 
 // ---- seeing and deciding ----
 /** How many lines of one file's changes go to the phone at once; the page says so and asks for the next ones. */
@@ -514,13 +517,6 @@ const ASK_TITLE_MAX = 200;
 /** The most of what a request will run that they carry, in characters and in lines. */
 const ASK_COMMAND_MAX = 600;
 const ASK_LINES_MAX = 12;
-
-/**
- * Characters that change how text reads without showing themselves: bidirectional controls, which
- * can make a command display in another order than it runs, zero-width ones, and control characters
- * other than a tab or a line break. Words that hold one are never shown as whole.
- */
-const HIDDEN_MARKS = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff\ufff9-\ufffb]|\udb40[\udc00-\udc7f]/;
 
 /**
  * A permission request's words as the phone's notifications and widgets get them: the title, and
@@ -1475,6 +1471,8 @@ export class Remote {
         activity: t.phase === "checking" ? "Running the project's check" : t.phase === "remembering" ? "Saving what it learned" : t.status === "queued" ? "Waiting for a free slot" : t.status === "scheduled" ? t.scheduledReason ?? "Scheduled" : undefined,
         pending: t.worktree?.state === "active" && !t.worktree.pending && FINISHED.has(t.status),
         ask: t.pendingPermission?.title, askId: t.pendingPermission?.id, askDetail: t.pendingPermission?.detail,
+        // Whether the page may offer Allow: the request is shown whole (phoneMayAllow); the route checks it again.
+        askWhole: t.pendingPermission ? phoneMayAllow(t.pendingPermission) : undefined,
         askOptions: t.pendingPermission?.options.map((o) => ({ id: o.optionId, name: o.name, kind: o.kind })),
         paused: t.status === "paused", images: t.images?.length ?? 0, review: t.pipeline ? t.pipeline.state : undefined,
         startedAt: t.startedAt, lastAt: this.hub.get(t.id)?.log.at(-1)?.t, tokens: t.usage?.totalTokens, isolated: Boolean(t.worktree), planId: t.planId,
@@ -1798,7 +1796,7 @@ export class Remote {
         model: t.settings?.model, effort: t.settings?.effort ?? t.settings?.reasoning_effort, mode: t.settings?.mode,
         usage: t.usage, files: t.filesChanged.slice(0, 60).map(fileName), changes: t.changes.length,
         permissions: t.permissions ?? this.hub.getConfig().agents[t.agent]?.permissions ?? "allow",
-        pendingPermission: t.pendingPermission ? { id: t.pendingPermission.id, title: t.pendingPermission.title, detail: t.pendingPermission.detail, options: t.pendingPermission.options.map((o) => ({ id: o.optionId, name: o.name, kind: o.kind })) } : undefined,
+        pendingPermission: t.pendingPermission ? { id: t.pendingPermission.id, title: t.pendingPermission.title, detail: t.pendingPermission.detail, complete: phoneMayAllow(t.pendingPermission), options: t.pendingPermission.options.map((o) => ({ id: o.optionId, name: o.name, kind: o.kind })) } : undefined,
         images: (t.images ?? []).map((image) => ({ file: image.file, caption: image.caption, source: image.source, at: image.at })),
         shots: t.shots,
         worktree: t.worktree && !t.worktree.pending ? { state: t.worktree.state, summary: t.worktree.summary, files: t.worktree.files?.length } : undefined,
@@ -1952,6 +1950,7 @@ export class Remote {
       if (!open.freeText && !open.options.includes(answer)) throw new Conflict("That answer is not offered any more.");
       // A request to use one of Switchyard's tools: from the phone "Allow once" or "Deny", never a standing answer.
       if (open.kind === "permission" && answer !== ALLOW_ONCE && answer !== DENY) throw new Conflict("From the phone a tool can be allowed once. A standing answer is given on the computer.");
+      if (open.kind === "permission" && answer !== DENY && !phoneMayAllow({ title: open.question, detail: open.detail })) throw new Conflict(NOT_WHOLE);
       this.sources.answerAsk(open.id, answer);
       return { ok: true };
     }
@@ -2115,6 +2114,10 @@ export class Remote {
         const answer = chosen?.optionId ?? pending.options.find((o) => o.kind === (body.allow === true ? "allow_once" : "reject_once"))?.optionId;
         if (!answer && body.allow === true) throw new Error("This can only be allowed at the computer: it offers no way to allow it just once.");
         if (!answer) throw new Error("This can only be denied at the computer: it offers no way to deny it just once.");
+        // Nobody allows what they cannot read: a request cut short, or with characters that make it
+        // read otherwise than it runs, is allowed at the computer. Whatever the page or the app offered.
+        const kind = pending.options.find((o) => o.optionId === answer)?.kind ?? "";
+        if (kind.startsWith("allow") && !phoneMayAllow(pending)) throw new Conflict(NOT_WHOLE);
         if (own) this.hub.resolvePermission(id, answer, pending.id);
         else if (answer) this.sources.answerToolAsk?.(pending.id, answer); // policy
       }
@@ -2167,12 +2170,15 @@ export class Remote {
    * The questions agents wait on, for the phone. A request to use a tool that a task's own page
    * already shows with its answers (withAsk) is left out, so nothing is asked twice.
    */
-  private openAsks(): { id: string; from: string; taskId?: string; question: string; detail?: string; options: string[]; freeText: boolean; at: number; kind?: Ask["kind"] }[] {
+  private openAsks(): { id: string; from: string; taskId?: string; question: string; detail?: string; complete?: boolean; options: string[]; freeText: boolean; at: number; kind?: Ask["kind"] }[] {
     return (this.sources.asks?.() ?? []).filter((ask) => {
       const task = ask.kind === "permission" && ask.taskId ? this.hub.get(ask.taskId) : undefined;
       return !task || this.withAsk(task).pendingPermission?.id !== ask.id;
     }).slice(-20).map((ask) => ({
-      id: ask.id, from: short(ask.from, 160), taskId: ask.taskId && this.hub.get(ask.taskId) ? ask.taskId : undefined, question: short(ask.question, 600), detail: ask.detail ? short(ask.detail, 2000) : undefined,
+      id: ask.id, from: short(ask.from, 160), taskId: ask.taskId && this.hub.get(ask.taskId) ? ask.taskId : undefined, question: short(ask.question, 600),
+      // A request to use a tool goes whole (it is at most MAX_PERMISSION_DETAIL long): what is allowed is what was read.
+      detail: ask.detail ? short(ask.detail, ask.kind === "permission" ? 16_000 : 2000) : undefined,
+      complete: ask.kind === "permission" ? phoneMayAllow({ title: ask.question, detail: ask.detail }) : undefined,
       options: ask.options, freeText: ask.freeText, at: ask.at, kind: ask.kind,
     }));
   }

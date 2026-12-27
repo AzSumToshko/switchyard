@@ -1,6 +1,7 @@
 // The pieces the phone's pages are made of: an agent's mark, a card for a task or an agent, a
 // question with its answers, a picture, a switch, a text box, a page over the tabs.
-import { useCallback, useEffect, useRef, type CSSProperties, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { shownMarks } from "../../../src/phone-marks";
 import { AGENT_MARKS } from "../components/marks";
 import { cap } from "../lib/format";
 import type { LiveAgent, Permission, PhoneTask, Wait } from "./api";
@@ -56,6 +57,20 @@ export function LiveCard({ a, extra }: { a: LiveAgent; extra?: string }) {
   );
 }
 
+/**
+ * What a request will run, as text, with every hidden character written out (⟨U+202E⟩) so it reads
+ * in the order it runs. A long one shows its start, and all of it on request.
+ */
+export function RequestText({ text }: { text: string }) {
+  const [open, setOpen] = useState(false);
+  const shown = shownMarks(text);
+  const long = shown.length > 600 || shown.split("\n").length > 12;
+  return <><pre className={"detail" + (open ? " tall" : "")}>{shown}</pre>{long ? <button className="more" onClick={() => setOpen(!open)}>{open ? "Show less" : "Show all"}</button> : null}</>;
+}
+
+/** Said under a request that can be denied here, but allowed only at the computer. */
+export const ALLOW_AT_COMPUTER = "Not all of this can be shown here, or it holds hidden characters. Allow it at the computer, or deny it here.";
+
 const rank = (kind: string): number => ["allow_once", "allow_always", "reject_once", "reject_always"].indexOf(kind);
 /**
  * A question an agent is waiting on, with every answer it offered ("allow once", "allow always",
@@ -63,17 +78,20 @@ const rank = (kind: string): number => ["allow_once", "allow_always", "reject_on
  */
 export function Approval({ taskId, p, head }: { taskId: string; p: Permission; head?: ReactNode }) {
   const answer = (option: { id?: string; kind: string }) => void act("POST", `/tasks/${taskId}/permission`, { ask: p.id, option: option.id, allow: option.kind.startsWith("allow") }, option.kind.startsWith("allow") ? "Allowed" : "Denied").then(() => reopenTask(taskId));
+  // Allow only for a request shown whole (the daemon refuses any other): Deny always stays.
+  const whole = p.complete === true;
   // A standing answer ("allow always", "use auto mode") is given at the computer: a phone takes
   // freedom back, it never grants it (the daemon refuses it too).
-  const options = (p.options || []).filter((o) => o.kind !== "allow_always").sort((a, b) => rank(a.kind) - rank(b.kind));
+  const options = (p.options || []).filter((o) => o.kind !== "allow_always" && (whole || !o.kind.startsWith("allow"))).sort((a, b) => rank(a.kind) - rank(b.kind));
   return (
     <div className="card attn">
       {head || null}
-      <div className="t" style={{ marginTop: head ? "8px" : 0 }}>{p.title}</div>
-      {p.detail && p.detail !== p.title ? <pre className="detail">{p.detail}</pre> : null}
+      <div className="t" style={{ marginTop: head ? "8px" : 0 }}>{shownMarks(p.title ?? "")}</div>
+      {p.detail && p.detail !== p.title ? <RequestText text={p.detail} /> : null}
+      {whole ? null : <div className="m" style={gap8}>{ALLOW_AT_COMPUTER}</div>}
       {options.length
         ? <div className="opts">{options.map((o, index) => <button key={index} className={"b " + (o.kind === "allow_once" ? "go" : o.kind.startsWith("reject") ? "no" : "")} onClick={() => answer(o)}>{o.name}</button>)}</div>
-        : <div className="btns"><button className="b no" onClick={() => answer({ id: undefined, kind: "reject_once" })}>Deny</button><button className="b go" onClick={() => answer({ id: undefined, kind: "allow_once" })}>Allow</button></div>}
+        : <div className="btns"><button className="b no" onClick={() => answer({ id: undefined, kind: "reject_once" })}>Deny</button>{whole ? <button className="b go" onClick={() => answer({ id: undefined, kind: "allow_once" })}>Allow</button> : null}</div>}
     </div>
   );
 }
