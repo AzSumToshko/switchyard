@@ -110,6 +110,11 @@ export interface Task {
   /** What to send when a waiting task starts again, instead of its original brief. */
   resumePrompt?: string;
   /**
+   * The saved resumePrompt was asked for by something other than the app: it runs restrained
+   * whoever lets the task go on, since the app's Resume does not make that text the user's.
+   */
+  resumeRestrained?: boolean;
+  /**
    * Its next turn was asked for by something other than the app (Hub.restrain): that turn asks
    * before it acts and leaves out the options only the app may give. Cleared when the turn starts.
    */

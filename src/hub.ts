@@ -459,6 +459,8 @@ export class Hub {
     // the agent already has its instructions from before.
     const resume = task.resumePrompt;
     task.resumePrompt = undefined;
+    if (resume && task.resumeRestrained && !task.restrainNext) this.restrain(task, "program", undefined, "saved");
+    task.resumeRestrained = undefined;
     if (resume) void this.runTurn(task, resume, resume);
     else if (task.resumedSession && task.turns === 0) void this.runTurn(task, task.prompt, task.prompt);
     else void this.runTurn(task, brief, task.prompt);
@@ -637,7 +639,7 @@ export class Hub {
    * prompts, a sandbox with full access) are set aside for that turn too: the user chose them for
    * the work they ask for, not for what any holder of the token asks.
    */
-  restrain(task: Task, from: LogEntry["from"] = "program", by?: string, why?: "loop" | "limit"): void {
+  restrain(task: Task, from: LogEntry["from"] = "program", by?: string, why?: "loop" | "limit" | "saved"): void {
     const dropped = this.withheld(task);
     // What it would approve by itself: its own setting, or else the agent's that it falls back to.
     const wide = (task.permissions ?? this.config.agents[task.agent]?.permissions) === "allow";
@@ -656,6 +658,7 @@ export class Hub {
     const text =
       why === "loop" ? `This turn of the review loop ${taken}: the turn that started the loop came from outside the app.`
       : why === "limit" ? `Going on after its limit, it ${taken}, as the turn that hit the limit did: that turn came from outside the app.`
+      : why === "saved" ? `The message it waited with came from outside the app: that turn ${taken}.`
       : `Continued ${this.sentBy(from, by)}, not from the app: that turn ${taken}. A message from the app gives it back.`;
     this.log(task, { type: "info", text });
     this.persist(task);
@@ -783,6 +786,10 @@ export class Hub {
     // Paused while waiting for a slot: what it was about to be told is still to be said.
     const pending = task.resumePrompt;
     task.resumePrompt = undefined;
+    // What it was about to be told came from outside the app: the app's Resume lets it go on, but
+    // does not make that text the user's, so the turn that carries it stays restrained.
+    if (pending && task.resumeRestrained && !task.restrainNext) this.restrain(task, "program", undefined, "saved");
+    task.resumeRestrained = undefined;
     const told = said ? this.told(said, outside ? from : undefined, by) : undefined;
     const text = pending ? (told ? `${pending}\n\n${told}` : pending) : told ?? (outside ? prompt("resumed-relayed", { who: this.sentBy(from, by) }) : prompt("resumed"));
     task.status = "queued";
@@ -1460,6 +1467,8 @@ export class Hub {
       if (task.status === "paused" && rt.pauseRequested) {
         rt.pauseRequested = false;
         task.resumePrompt = promptText;
+        // The text keeps the mark of whoever asked for it (see unpause).
+        task.resumeRestrained = task.restrainNext || undefined;
         this.persist(task);
         this.changed(task);
         return;
@@ -1522,6 +1531,7 @@ export class Hub {
           task.resumePrompt = promptText;
           // What it waits with is still what something other than the app asked for.
           if (narrow) task.restrainNext = true;
+          task.resumeRestrained = narrow || undefined;
           task.sessionId = started.sessionId;
           return this.parkPaused(task, rt);
         }

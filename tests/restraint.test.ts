@@ -212,6 +212,32 @@ describe("a message that did not come from the app", () => {
     expect({ output: own.output, approved: infos(own, "auto-approved: risky") }).toEqual({ output: "allowed free", approved: 1 });
   });
 
+  test("a program's message that waited through a pause stays restrained when the app resumes it", async () => {
+    const task = hub.create({ prompt: "FAKE say first", cwd: folder(), manager: "you", permissions: "allow" });
+    await ended(task);
+    // The program's message waits for a slot, and the task is paused while it waits.
+    hub.hold(true);
+    hub.send(task.id, "FAKE ask risky\nFAKE say from program", "program");
+    await until("it to wait for a slot", () => task.status === "queued" && task);
+    hub.pause(task.id);
+    hub.hold(false);
+    await until("it to be parked", () => task.status === "paused" && !runtime(task.id).pauseRequested && task.resumePrompt);
+    expect(task.resumeRestrained).toBe(true);
+    // The user presses Resume in the app: the program's text still asks before it acts.
+    hub.continuedInApp(task.id);
+    hub.unpause(task.id);
+    await until("it to ask", () => task.status === "needs_approval" && task.pendingPermission);
+    expect(infos(task, "auto-approved: risky")).toBe(0);
+    approve(task);
+    await ended(task);
+    expect(task.resumeRestrained).toBeUndefined();
+    // The app's own next message has the freedom the user gave.
+    hub.continuedInApp(task.id);
+    hub.send(task.id, "FAKE ask risky\nFAKE say own");
+    await ended(task);
+    expect(infos(task, "auto-approved: risky")).toBe(1);
+  });
+
   test("an empty resume from outside the app is restrained and says who resumed it", async () => {
     // Waiting for a slot when it is paused, it keeps its brief to go on with.
     hub.hold(true);
