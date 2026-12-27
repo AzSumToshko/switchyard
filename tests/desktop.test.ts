@@ -360,7 +360,9 @@ describe("working in a window beside the user", () => {
     await expect(service.snapshot(codex, { window: "w2" })).rejects.toThrow("Switchyard itself");
     await expect(service.ocr(codex, { window: "w2" })).rejects.toThrow("Switchyard itself");
     await expect(service.screenshot(codex, { window: "w2" })).rejects.toThrow("Switchyard itself");
-    await expect(service.screenshot({ ...codex, key: "task-c" }, {})).rejects.toThrow("no agent may see it");
+    // A picture of the whole screen is not refused for it: the app hides its pairing code and secret
+    // fields from screen pictures itself, and it is on screen most of the time.
+    await expect(service.screenshot({ ...codex, key: "task-c" }, {})).resolves.toBeDefined();
     expect((await service.windows(codex)).text).toMatch(/w2 \(private\) Switchyard/);
   });
 

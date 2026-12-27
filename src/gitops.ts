@@ -5,9 +5,8 @@ import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readlinkSy
 import { tmpdir } from "node:os";
 import { basename, delimiter, dirname, join, relative, resolve } from "node:path";
 import { commandOf, guardedEnv } from "./gitguard";
-import { redact } from "./reportkit";
 import { secretLookingFile } from "./toolbox/git/run";
-import { scanCommits, scanOutgoing, scanStaged, unreadableList, whereFound, type Scan } from "./toolbox/git/scan";
+import { holdsSecret, scanCommits, scanOutgoing, scanStaged, unreadableList, whereFound, type Scan } from "./toolbox/git/scan";
 import { deleteCopy } from "./worktree";
 
 /**
@@ -223,7 +222,7 @@ export async function commit(cwd: string, paths: string[], request: CommitReques
   // committed or pushed: the same checks an agent's git_commit and git_push make (src/toolbox/git).
   const named = info.files.filter(secretLookingFile);
   if (named.length) throw new GitError(`Nothing was committed: ${named.slice(0, 10).join(", ")} ${named.length === 1 ? "looks like a file" : "look like files"} of secrets (.env, a key or certificate, credentials). Keep ${named.length === 1 ? "it" : "them"} out of the repository with .gitignore; a template without values can be named .env.example.`);
-  if (redact(message) !== message) throw new GitError("Nothing was committed: the message looks like it holds a secret (a token, a key or a password). Write it without that.");
+  if (holdsSecret(message)) throw new GitError("Nothing was committed: the message looks like it holds a secret (a token, a key or a password). Write it without that.");
 
   const name = request.newBranch?.trim();
   if (name && (!/^[\w./-]+$/.test(name) || name.startsWith("-") || !(await run(info.root, ["git", "check-ref-format", "--branch", name])).ok)) throw new GitError("That branch name is not valid.");

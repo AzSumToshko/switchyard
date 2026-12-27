@@ -157,10 +157,15 @@ function refusePrivate(window: WindowInfo): void {
   if (why) throw new ToolError(`${why}. If the task needs something from it, ask the user (ask_user).`);
 }
 
-/** Refuses a picture of a part of the screen where a window no agent may read is showing. */
+/**
+ * Refuses a picture of a part of the screen where a window no agent may read is showing. Switchyard's
+ * own window is left out here: it is open most of the time, and while it shows the phone's pairing
+ * code or a secret being typed it hides itself from screen pictures (the app's window_protect), so a
+ * picture shows it blank there. Reading or working it directly stays refused (refusePrivate).
+ */
 function refusePrivateIn(all: WindowInfo[], region?: Box): void {
   const meets = (b: Box) => !region || (b[0] < region[0] + region[2] && region[0] < b[0] + b[2] && b[1] < region[1] + region[3] && region[1] < b[1] + b[3]);
-  const shown = all.find((window) => !window.minimized && privateWindow(window) && meets(window.bounds));
+  const shown = all.find((window) => !window.minimized && !isSwitchyard(window) && privateWindow(window) && meets(window.bounds));
   if (shown) throw new ToolError(`${shown.process} is open ${region ? "in that part of the screen" : "on the screen"}, and no agent may see it. Ask the user to minimize it, or take a picture of one window.`);
 }
 
