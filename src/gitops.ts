@@ -4,6 +4,7 @@ import { randomBytes } from "node:crypto";
 import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readlinkSync, realpathSync, rmdirSync, rmSync, symlinkSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, delimiter, dirname, join, relative, resolve } from "node:path";
+import { commandOf, guardedEnv } from "./gitguard";
 import { deleteCopy } from "./worktree";
 
 /**
@@ -49,6 +50,10 @@ const LOCAL_TIMEOUT_MS = 10 * 60_000;
  */
 async function run(cwd: string, argv: string[], env?: Record<string, string | undefined>, timeoutMs = LOCAL_TIMEOUT_MS): Promise<{ ok: boolean; out: string; err: string; raw: string }> {
   try {
+    // What is only read or tidied up here runs none of the repository's own filter programs
+    // (src/gitguard.ts). The user's commit itself keeps them, as it keeps the hooks: staging a file
+    // without its clean filter would commit what the filter keeps out (an encrypted file in plain text).
+    if (argv[0] === "git" && !USERS_OWN.has(commandOf(argv.slice(1)) ?? "")) env = await guardedEnv(cwd, argv.slice(1), env ?? process.env);
     const child = Bun.spawn(argv, { cwd, env, stdout: "pipe", stderr: "pipe", stdin: "ignore", windowsHide: true, timeout: timeoutMs });
     const [raw, err, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
     return { ok: code === 0, out: raw.trim(), err: err.trim(), raw };
@@ -56,6 +61,9 @@ async function run(cwd: string, argv: string[], env?: Record<string, string | un
     return { ok: false, out: "", err: (err as Error).message, raw: "" };
   }
 }
+
+/** The commands of the user's own commit, which keep the repository's filters. */
+const USERS_OWN = new Set(["add", "commit", "switch", "push"]);
 
 /** The uncommitted changes to `files`, as a diff against the last commit. */
 export async function diffOf(root: string, files: string[]): Promise<string> {

@@ -4,6 +4,7 @@
 import { existsSync, lstatSync, readFileSync } from "node:fs";
 import { readdir, stat } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
+import { guardedEnv } from "./gitguard";
 import { WORKTREE_DIR, deleteCopy, fullPath, noHooks } from "./worktree";
 
 export interface LeftoverCopy {
@@ -86,7 +87,9 @@ async function run(argv: string[], cwd?: string): Promise<{ ok: boolean; out: st
   // A repository's own hooks (reference-transaction runs on a branch's deletion) never run here (worktree.ts noHooks).
   if (argv[0] === "git") argv = ["git", ...noHooks(), ...argv.slice(1)];
   try {
-    const child = Bun.spawn(argv, { cwd, env: RUN_ENV, stdout: "pipe", stderr: "ignore", stdin: "ignore", windowsHide: true, timeout: RUN_TIMEOUT_MS });
+    // Nor do its filter programs, which reading a copy's status would start (src/gitguard.ts).
+    const env = argv[0] === "git" && cwd ? await guardedEnv(cwd, argv.slice(1), RUN_ENV) : RUN_ENV;
+    const child = Bun.spawn(argv, { cwd, env, stdout: "pipe", stderr: "ignore", stdin: "ignore", windowsHide: true, timeout: RUN_TIMEOUT_MS });
     // A program it started may hold the output open after it was stopped; the answer is not waited for then.
     const late = new Promise<never>((_, reject) => (timer = setTimeout(() => reject(new Error("timed out")), RUN_TIMEOUT_MS + 5000)));
     const [out, code] = await Promise.race([Promise.all([new Response(child.stdout).text(), child.exited]), late]);

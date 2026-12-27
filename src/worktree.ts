@@ -9,6 +9,7 @@ import { existsSync, lstatSync, mkdirSync, realpathSync, rmSync } from "node:fs"
 import { chmod, lstat, readdir, rmdir, unlink, writeFile } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { HOME } from "./config";
+import { guardedEnv, guardedEnvSync } from "./gitguard";
 import { secretFile } from "./reportkit";
 
 export const WORKTREE_DIR = join(HOME, "worktrees");
@@ -70,7 +71,10 @@ export function noHooks(): string[] {
 
 async function git(cwd: string, args: string[]): Promise<GitResult> {
   try {
-    const child = Bun.spawn(["git", ...noHooks(), ...args], { cwd, ...OPTIONS, stdin: "ignore", timeout: GIT_TIMEOUT_MS });
+    // The repository's own filter drivers never run here (src/gitguard.ts): a copy's checkout would
+    // start its smudge program, staging the agent's work its clean program.
+    const env = await guardedEnv(cwd, args, OPTIONS.env);
+    const child = Bun.spawn(["git", ...noHooks(), ...args], { cwd, ...OPTIONS, env, stdin: "ignore", timeout: GIT_TIMEOUT_MS });
     const [raw, err, code] = await Promise.all([new Response(child.stdout).bytes(), new Response(child.stderr).text(), child.exited]);
     if (child.signalCode && code !== 0) return { ok: false, out: decode(raw), err: `git ${args[0]} took longer than ${GIT_TIMEOUT_MS / 60_000} minutes and was stopped`, raw };
     return { ok: code === 0, out: decode(raw), err: err.trim(), raw };
@@ -81,7 +85,8 @@ async function git(cwd: string, args: string[]): Promise<GitResult> {
 
 function gitSync(cwd: string, args: string[], timeoutMs = GIT_SYNC_TIMEOUT_MS): GitResult {
   try {
-    const result = Bun.spawnSync(["git", ...noHooks(), ...args], { cwd, ...OPTIONS, stdin: "ignore", timeout: timeoutMs });
+    const env = guardedEnvSync(cwd, args, OPTIONS.env);
+    const result = Bun.spawnSync(["git", ...noHooks(), ...args], { cwd, ...OPTIONS, env, stdin: "ignore", timeout: timeoutMs });
     if (result.exitedDueToTimeout) return { ok: false, out: decode(result.stdout), err: `git ${args[0]} took longer than ${Math.round(timeoutMs / 1000)} seconds and was stopped`, raw: result.stdout };
     return { ok: result.exitCode === 0, out: decode(result.stdout), err: decode(result.stderr), raw: result.stdout };
   } catch (err) {
