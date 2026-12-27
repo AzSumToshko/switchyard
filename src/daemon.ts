@@ -2059,6 +2059,8 @@ function serve(): void {
             return json(hub.create(body));
           }
           if (path === "/clear" && post) return json(hub.clearFinished());
+          // Open to every holder of the token, as the kill switch is: stopping the daemon only ends
+          // work (the command line's "stop", an update), it gives nothing and starts nothing.
           if (path === "/shutdown" && post) {
             setTimeout(stop, 50);
             return json({ ok: true });
