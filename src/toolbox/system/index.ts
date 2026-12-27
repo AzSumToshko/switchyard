@@ -19,7 +19,7 @@ import { devPorts, ports, procFind, procKill } from "./processes";
 import { Shell } from "./ps";
 import { servicesChange, servicesRead } from "./services";
 import { Jobs, softwareChange, softwareRead } from "./software";
-import { trash, trashList, trashRestore } from "./trash";
+import { restoreFacts, trash, trashList, trashRestore } from "./trash";
 
 /** What the app shows of the computer. */
 export interface Summary {
@@ -297,7 +297,7 @@ const tools: ToolDef[] = [
     maxSeconds: 60, run: (box, _caller, args) => trashList(of(box).shell, args),
   },
   {
-    name: "trash_restore", risk: "system", group: "system", title: "Put something back from the Recycle Bin", facts: (_box, caller, args) => placed(folderScope(caller, args.path)),
+    name: "trash_restore", risk: "system", group: "system", title: "Put something back from the Recycle Bin", facts: (box, caller, args) => restoreFacts(of(box).shell, caller, args),
     description: "Put a file or folder from the Recycle Bin back where it was, by its id from trash_list or by its old path (the newest one deleted from there). Never overwrites: refused when something is at that place again.",
     schema: { id: z.string().optional(), path: z.string().optional().describe("Where it was.") },
     maxSeconds: 60, run: (box, caller, args) => trashRestore(of(box).shell, caller, args),
