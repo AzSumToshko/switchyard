@@ -450,8 +450,7 @@ export interface Destination {
  * core.sshCommand or GIT_SSH of the repository's or the environment's), so the host read is the host reached.
  */
 export async function pushDestination(cwd: string, remote: string, signal?: AbortSignal): Promise<Destination> {
-  const ran = await git(cwd, ["remote", "get-url", "--push", remote], { reading: true, timeoutMs: 10_000, signal });
-  const urls = ran.ok ? ran.out.split(/\r?\n/).map((line) => line.trim()).filter(Boolean) : [];
+  const urls = await pushUrls(cwd, remote, signal);
   const slugs: string[] = [];
   const unconfirmed: string[] = [];
   const ownSsh = Boolean(process.env.GIT_SSH_COMMAND || process.env.GIT_SSH || (await gitConfig(cwd, "core.sshCommand")));
@@ -468,6 +467,15 @@ export async function pushDestination(cwd: string, remote: string, signal?: Abor
   }
   if (!urls.length) unconfirmed.push(`${remote} (its address could not be read)`);
   return { urls, slugs: [...new Set(slugs)], unconfirmed };
+}
+
+/**
+ * Every address a push to `remote` goes to: a remote may have several (more than one pushurl, or
+ * url), and git pushes to each. Empty when they cannot be read.
+ */
+export async function pushUrls(cwd: string, remote: string, signal?: AbortSignal): Promise<string[]> {
+  const ran = await git(cwd, ["remote", "get-url", "--push", "--all", "--", remote], { reading: true, timeoutMs: 10_000, signal });
+  return ran.ok ? [...new Set(ran.out.split(/\r?\n/).map((line) => line.trim()).filter(Boolean))] : [];
 }
 
 const SLUG = /^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/;

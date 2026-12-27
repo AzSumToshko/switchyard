@@ -763,6 +763,28 @@ describe("what can not slip past the look for secrets", () => {
     expect(sh(r.bare, "branch", "--list", "feature/replaced")).toBe("");
   }, 60_000);
 
+  test("what is sent is judged by every address the push goes to, not the address fetched from", async () => {
+    r.gh(noRules);
+    const other = join(r.dir, "other.git");
+    sh(r.dir, "init", "-q", "--bare", "-b", "dev", other);
+    sh(r.work, "switch", "-q", "-c", "feature/two");
+    const leak = commitFile("two.ts", `const key = "${FAKE_TOKEN}";\n`);
+    // The address fetched from has the leak already; the one pushed to does not.
+    sh(r.work, "push", "-q", "-u", "origin", "feature/two");
+    commitFile("clean.ts", "export const clean = 1;\n");
+    sh(r.work, "config", "remote.origin.pushurl", other.replace(/\\/g, "/"));
+    expect(await r.fail("git_push")).toContain(`two.ts (line 1) in ${leak.slice(0, 8)}`);
+    expect(sh(other, "branch", "--list", "feature/two")).toBe("");
+    // Two addresses to push to: one has it, the other does not.
+    sh(r.work, "config", "--add", "remote.origin.pushurl", "https://github.com/acme/shop.git");
+    expect(sh(r.work, "remote", "get-url", "--push", "--all", "origin").split("\n")).toHaveLength(2);
+    expect(await r.fail("git_push")).toContain(`two.ts (line 1) in ${leak.slice(0, 8)}`);
+    // Once both have it, only the new commit is sent, and it goes.
+    sh(r.work, "push", "-q", other.replace(/\\/g, "/"), `${leak}:refs/heads/feature/two`);
+    const pushed = await r.call("git_push");
+    expect([pushed.isError, pushed.text]).toEqual([undefined, expect.stringContaining("Pushed feature/two")]);
+  }, 60_000);
+
   test("UTF-16 that begins with pages of another script is decoded, whatever git makes of it", async () => {
     const cyrillic = "Здравейсвят".repeat(800);
     const text = `${cyrillic}\r\n$token = "${FAKE_TOKEN}"\r\n`;

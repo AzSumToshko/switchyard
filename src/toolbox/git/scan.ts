@@ -12,7 +12,7 @@
 import { readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { redact } from "../../reportkit";
-import { git, gitFailure } from "./run";
+import { git, gitFailure, pushUrls } from "./run";
 
 export interface SecretHit { file: string; lines: number[]; commit?: string; /** Found in the commit's (or tag's) message, not in a file. */ message?: boolean }
 export interface Unreadable { file: string; commit?: string; /** Kept by Git LFS, and its file is not on this computer. */ missing?: boolean }
@@ -348,17 +348,32 @@ export async function remoteHas(cwd: string, remote: string, signal?: AbortSigna
 }
 
 /**
- * The commits a push would send, looked through one by one: those reachable from `tips` that none
- * of the remote's branches and tags reach, as the remote itself says now (git ls-remote). The
- * remote-tracking branches here are not asked: they are only what was last fetched, and anything
- * running here can set them. When the remote cannot be asked, every commit the tips reach is
- * looked through (`unasked` says why).
+ * The commits a push would send, looked through one by one: those reachable from `tips` that a
+ * destination does not have yet, as the destination itself says now (git ls-remote). A remote may
+ * push to several addresses; each is asked, and a commit is left out only when every one of them
+ * has it already. The remote-tracking branches here are not asked: they are only what was last
+ * fetched, and anything running here can set them. When an address cannot be asked, every commit the
+ * tips reach is looked through (`unasked` says why).
  */
 export async function scanOutgoing(cwd: string, remote: string, tips: string[], signal?: AbortSignal): Promise<Scan & { commits: number; unasked?: string }> {
-  const has = await remoteHas(cwd, remote, signal);
-  const not = "ids" in has ? has.ids : [];
-  const scan = await scanCommits(cwd, [], signal, `${[...tips, ...(not.length ? ["--not", ...not] : [])].join("\n")}\n`);
-  return "failed" in has ? { ...scan, unasked: has.failed } : scan;
+  cwd = await topOf(cwd, signal);
+  const urls = await pushUrls(cwd, remote, signal);
+  const asked = await Promise.all((urls.length ? urls : [remote]).map((url) => remoteHas(cwd, url, signal)));
+  const failed = asked.find((has): has is { failed: string } => "failed" in has);
+  const range = (not: string[]) => `${[...tips, ...(not.length ? ["--not", ...not] : [])].join("\n")}\n`;
+  if (failed || asked.length === 1) {
+    const scan = await scanCommits(cwd, [], signal, range(failed ? [] : (asked[0] as { ids: string[] }).ids));
+    return failed ? { ...scan, unasked: failed.failed } : scan;
+  }
+  // Several destinations: what any one of them lacks goes there, so it is looked through.
+  const sent = new Set<string>();
+  for (const has of asked as { ids: string[] }[]) {
+    const ran = await git(cwd, ["rev-list", "--stdin"], { reading: true, input: range(has.ids), maxBytes: 16_000_000, signal });
+    if (!ran.ok) throw gitFailure(ran, "Git could not tell which commits the push sends");
+    for (const id of ran.out.split("\n").map((line) => line.trim()).filter(Boolean)) sent.add(id);
+  }
+  if (!sent.size) return { hits: [], unreadable: [], commits: 0 };
+  return scanCommits(cwd, ["--no-walk=unsorted"], signal, `${[...sent].join("\n")}\n`);
 }
 
 /**
