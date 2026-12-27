@@ -104,13 +104,24 @@ namespace SwitchyardDesktop {
     /// Whether Explorer's folder view is among a window's child windows: a common Open or Save dialog
     /// of any program, where a double-click starts what it points at. The tool permissions count
     /// clicks there as commands, whichever program owns the dialog.
-    static bool ShowsFiles(IntPtr h) {
+    internal static bool ShowsFiles(IntPtr h) {
       bool found = false;
       Native.EnumChildWindows(h, delegate(IntPtr c, IntPtr l) {
         if (Native.Class(c) == "SHELLDLL_DefView") { found = true; return false; }
         return true;
       }, IntPtr.Zero);
       return found;
+    }
+
+    /// The titles Windows gives its common Open and Save dialogs: FILE_DIALOG_TITLES of sensitive.ts, kept the
+    /// same (letters outside ASCII written as \u escapes: the helper's sources are compiled as plain ASCII).
+    const string FileDialogTitles = "^(?:Open|Save|Save As|Open File|Save File|Browse|Select (?:a )?(?:file|folder).*|Choose (?:a )?(?:file|folder).*|\u00d6ffnen|Speichern(?: unter)?|Ouvrir|Enregistrer(?: sous)?|Abrir|Guardar(?: como)?|Apri|Salva(?: con nome)?|Openen|Opslaan(?: als)?|\u041e\u0442\u043a\u0440\u044b\u0442\u044c|\u0421\u043e\u0445\u0440\u0430\u043d\u0438\u0442\u044c(?: \u043a\u0430\u043a)?|\u041e\u0442\u0432\u0430\u0440\u044f\u043d\u0435|\u0417\u0430\u043f\u0438\u0448\u0438 \u043a\u0430\u0442\u043e|\u0417\u0430\u043f\u0430\u0437\u0432\u0430\u043d\u0435 \u043a\u0430\u0442\u043e)$";
+
+    /// Whether a window shows a folder's files, by the rules of showsFiles in sensitive.ts: Explorer's
+    /// folder view among its children, or a dialog's class and an Open or Save title before that view is made.
+    internal static bool FileWindow(IntPtr h) {
+      if (ShowsFiles(h)) return true;
+      return Native.Class(h) == "#32770" && System.Text.RegularExpressions.Regex.IsMatch(Native.Title(h).Trim(), FileDialogTitles, System.Text.RegularExpressions.RegexOptions.IgnoreCase);
     }
 
     public static object List(bool all) {

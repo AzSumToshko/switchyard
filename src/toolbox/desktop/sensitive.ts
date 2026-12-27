@@ -79,8 +79,8 @@ export function typingRuns(window: Pick<WindowInfo, "process" | "title" | "cls" 
   return isConsole(window) || EMBEDS_TERMINAL.has(program) || RUNS_WHAT_IS_TYPED.has(program) || program === "explorer" || runBox(program, window) || showsFiles(window);
 }
 
-/** The titles Windows gives its common Open and Save dialogs, in the languages people here use. */
-const FILE_DIALOG_TITLES = /^(?:Open|Save|Save As|Open File|Save File|Browse|Select (?:a )?(?:file|folder).*|Choose (?:a )?(?:file|folder).*|Öffnen|Speichern(?: unter)?|Ouvrir|Enregistrer(?: sous)?|Abrir|Guardar(?: como)?|Apri|Salva(?: con nome)?|Openen|Opslaan(?: als)?|Открыть|Сохранить(?: как)?|Отваряне|Запиши като|Запазване като)$/i;
+/** The titles Windows gives its common Open and Save dialogs, in the languages people here use. The helper keeps the same list (windows.cs.txt). */
+export const FILE_DIALOG_TITLES = /^(?:Open|Save|Save As|Open File|Save File|Browse|Select (?:a )?(?:file|folder).*|Choose (?:a )?(?:file|folder).*|Öffnen|Speichern(?: unter)?|Ouvrir|Enregistrer(?: sous)?|Abrir|Guardar(?: como)?|Apri|Salva(?: con nome)?|Openen|Opslaan(?: als)?|Открыть|Сохранить(?: как)?|Отваряне|Запиши като|Запазване като)$/i;
 
 /**
  * Whether a window shows a folder's files the way Explorer does, so a double-click or "Open" in it
