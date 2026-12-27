@@ -46,12 +46,24 @@ export function chord(text: string): number[] {
  * Shortcuts that take the keyboard away from the window: to another window (alt+tab, alt+esc), to
  * Start (ctrl+esc), to whatever is behind a window that closes (alt+f4), or to the window's own
  * system menu (alt+space), whose letters close, move or minimize it. Shift and ctrl with them do the
- * same. This list cannot know every program's shortcuts (ctrl+o opens a dialog); the helper itself
- * also stops before any key when the window in front is no longer the judged one or one of its own.
+ * same. This list cannot know every program's shortcuts (opensDialog names the usual ones for a
+ * file dialog); the helper itself also stops before any key when the window in front is no longer
+ * the judged one or one of its own, and an Open or Save dialog does not count as its own.
  */
 export function movesFocus(codes: number[]): boolean {
   const has = (key: number) => codes.includes(key);
   return (has(0x12) && (has(0x09) || has(0x1b) || has(0x73) || has(0x20))) || (has(0x11) && has(0x1b) && !has(0x12));
+}
+
+/**
+ * Shortcuts that commonly open a file dialog: open (ctrl+o), save and save as (ctrl+s,
+ * ctrl+shift+s, f12), print (ctrl+p), which may ask where to print to a file. Keys after one would
+ * be typed into that dialog, where a path and Enter open or run a file. The helper stops keys at
+ * such a dialog as well; this keeps a list from being written for it.
+ */
+const DIALOG_CHORDS = [[0x11, 0x4f], [0x11, 0x53], [0x11, 0x10, 0x53], [0x11, 0x50], [0x7b]];
+export function opensDialog(codes: number[]): boolean {
+  return DIALOG_CHORDS.some((one) => one.length === codes.length && one.every((key) => codes.includes(key)));
 }
 
 export const chords = (keys: string | string[]): number[][] => {
@@ -61,6 +73,8 @@ export const chords = (keys: string | string[]): number[][] => {
   // The keys after one of these would land in another window than the one judged.
   const moving = out.findIndex(movesFocus);
   if (moving >= 0 && moving < out.length - 1) throw new ToolError(`"${list[moving]}" moves the keyboard to another window, so no keys may follow it in the same call: they would land there. Press it alone, then look again.`);
+  const dialog = out.findIndex(opensDialog);
+  if (dialog >= 0 && dialog < out.length - 1) throw new ToolError(`"${list[dialog]}" usually opens a dialog to open, save or print a file, so no keys may follow it in the same call: they would be typed there. Press it alone, then look again.`);
   return out;
 };
 

@@ -6,8 +6,14 @@ import { describe, expect, spyOn, test } from "bun:test";
 import * as fs from "node:fs";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, rmdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { appScope, findProgram, realPath, folderScope, openFacts, openScope, programFacts, programLine, programScope, sensitiveFolder, siteScope, wslProgramFacts } from "../src/toolbox/scopes";
+import { join, resolve } from "node:path";
+import { canonical } from "../src/gitops";
+import { inside } from "../src/shots";
+import { uploadPath } from "../src/toolbox/browser";
+import { Office, officeOpenFacts } from "../src/toolbox/extras/office";
+import OFFICE_SOURCE from "../src/toolbox/extras/office.cs.txt" with { type: "text" };
+import { area as gitArea } from "../src/toolbox/git/index";
+import { appScope, findProgram, realPath, folderScope, openFacts, openScope, programFacts, programLine, programScope, remotePath, sensitiveFolder, siteScope, wslProgramFacts } from "../src/toolbox/scopes";
 import { browserTarget } from "../src/toolbox/tools";
 import { clicksRun, typingRuns } from "../src/toolbox/desktop/sensitive";
 import { composeReach, serviceReach } from "../src/toolbox/docker/composefacts";
@@ -333,6 +339,110 @@ describe("a share on another computer", () => {
   });
 });
 
+describe("a path on another computer is never looked at, wherever it is given", () => {
+  const shares = ["\\\\switchyard-test.invalid\\s", "//switchyard-test.invalid/s/a.txt", "\\/switchyard-test.invalid\\s\\a.xlsx", "\\\\?\\UNC\\switchyard-test.invalid\\s\\a.docx", "\\??\\UNC\\switchyard-test.invalid\\s\\a.txt"];
+  /** Spies on every file-system call that would reach a share, and says which ones got one. */
+  const watch = () => {
+    const spies = [spyOn(fs, "existsSync"), spyOn(fs, "statSync"), spyOn(fs.realpathSync, "native"), spyOn(fs, "realpathSync"), spyOn(fs, "lstatSync"), spyOn(fs, "readFileSync")];
+    return {
+      remote: () => spies.flatMap((spy) => spy.mock.calls.map((call) => String(call[0]))).filter((path) => /^[\\/]{2}|^[\\/]\?\?[\\/]/.test(path)),
+      done: () => { for (const spy of spies) spy.mockRestore(); },
+    };
+  };
+
+  test("by its spelling: canonical() and inside() answer without the file system", () => {
+    for (const path of [...shares, "\\??\\C:\\Windows"]) expect([path, remotePath(path)]).toEqual([path, true]);
+    for (const path of ["C:\\work\\a.txt", "c:/work/a.txt", "src\\a.ts", "\\work\\a.txt"]) expect([path, remotePath(path)]).toEqual([path, false]);
+    const seen = watch();
+    try {
+      for (const path of shares) {
+        expect(canonical(path)).toBe(resolve(path));
+        expect(inside(path, "C:\\work")).toBe(false);
+        expect(inside("C:\\work\\a.txt", path)).toBe(false);
+        expect(inside(path, path)).toBe(false);
+      }
+      expect(seen.remote()).toEqual([]);
+    } finally {
+      seen.done();
+    }
+  });
+
+  test("git_status of a share, a browser upload and Excel or Word opening a file: refused before anything is looked at", async () => {
+    const project = temp("shares");
+    const caller = { key: "task-shares", label: "Shares", cwd: project, roots: [project] };
+    const office = new Office();
+    const seen = watch();
+    try {
+      for (const path of shares) {
+        const status = await Promise.resolve().then(() => gitArea.tools.find((one) => one.name === "git_status")!.run({} as never, caller, { folder: path })).then((done) => done.text, (err: Error) => err.message);
+        expect([path, status]).toEqual([path, expect.stringContaining("outside your project")]);
+        expect(() => uploadPath(caller, path)).toThrow(/not a file on this computer's drives|outside it/);
+        for (const app of ["excel", "word"] as const) {
+          const said = await office[app](caller, { action: "open", path }).then(() => "opened", (err) => (err as Error).message);
+          expect([app, path, said]).toEqual([app, path, expect.stringMatching(/not a file on this computer's drives|outside your project/)]);
+          expect(officeOpenFacts(app, caller, { action: "open", path })).toBeUndefined();
+        }
+      }
+      expect(seen.remote()).toEqual([]);
+    } finally {
+      seen.done();
+      rmSync(project, { recursive: true, force: true });
+    }
+  });
+
+  test("a browser upload sends files of the project only, never from a folder of keys or settings below it", () => {
+    const project = temp("uploads");
+    writeFileSync(join(project, "photo.png"), "png");
+    const caller = { key: "task-uploads", label: "Uploads", cwd: project, roots: [project] };
+    try {
+      expect(uploadPath(caller, "photo.png")).toBe(join(project, "photo.png"));
+      const elsewhere = temp("elsewhere");
+      writeFileSync(join(elsewhere, "x.txt"), "x");
+      expect(() => uploadPath(caller, join(elsewhere, "x.txt"))).toThrow(/Only files in your own project can be uploaded/);
+      expect(() => uploadPath(caller, "..\\..\\x.txt")).toThrow(/Only files in your own project can be uploaded/);
+      expect(() => uploadPath(caller, "missing.txt")).toThrow(/There is no file/);
+      // A project as wide as the user's home: its keys and settings still stay.
+      const home = process.env.USERPROFILE ?? process.env.HOME!;
+      const wide = { ...caller, cwd: home, roots: [home] };
+      expect(() => uploadPath(wide, join(home, ".ssh", "id_ed25519"))).toThrow(/folder of settings, keys or programs/);
+      expect(() => uploadPath(wide, join(home, "AppData", "Roaming", "x.json"))).toThrow(/folder of settings, keys or programs/);
+    } finally {
+      rmSync(project, { recursive: true, force: true });
+    }
+  });
+
+  test("Excel and Word open files of the project only, and ask every time about one that can hold macros", async () => {
+    const project = temp("office");
+    for (const name of ["a.xlsx", "a.xlsm", "a.xlsb", "a.xls", "a.xlam", "a.docx", "a.docm", "a.dotm", "a.doc", "a.rtf"]) writeFileSync(join(project, name), "");
+    const caller = { key: "task-office-open", label: "Office", cwd: project, roots: [project] };
+    try {
+      expect(officeOpenFacts("excel", caller, { action: "open", path: "a.xlsx" })).toBeUndefined();
+      expect(officeOpenFacts("word", caller, { action: "open", path: "a.docx" })).toBeUndefined();
+      expect(officeOpenFacts("excel", caller, { action: "read_range" })).toBeUndefined();
+      for (const name of ["a.xlsm", "a.xlsb", "a.xls", "a.xlam"]) expect([name, officeOpenFacts("excel", caller, { action: "open", path: name })?.always]).toEqual([name, true]);
+      for (const name of ["a.docm", "a.dotm", "a.doc", "a.rtf"]) expect([name, officeOpenFacts("word", caller, { action: "open", path: name })?.always]).toEqual([name, true]);
+      const elsewhere = join(temp("office-elsewhere"), "b.xlsx");
+      writeFileSync(elsewhere, "");
+      const office = new Office();
+      expect(await office.excel(caller, { action: "open", path: elsewhere }).then(() => "opened", (err) => (err as Error).message)).toContain("outside your project");
+      expect(await office.word(caller, { action: "open", path: elsewhere.replace(/xlsx$/, "docx") }).then(() => "opened", (err) => (err as Error).message)).toContain("outside your project");
+    } finally {
+      rmSync(project, { recursive: true, force: true });
+    }
+  });
+
+  test("the Office helper switches macros off before it opens any file, in Excel and in Word", () => {
+    const source = String(OFFICE_SOURCE);
+    for (const [open, app] of [["app.Workbooks.Open(path)", "Excel"], ["app.Documents.Open(path)", "Word"]] as const) {
+      const at = source.indexOf(open);
+      expect([app, at]).not.toEqual([app, -1]);
+      expect(source.indexOf(open, at + 1)).toBe(-1);
+      const before = source.slice(source.lastIndexOf(`static object ${app}(`, at), at);
+      expect([app, before]).toEqual([app, expect.stringContaining("app.AutomationSecurity = 3;")]);
+    }
+  });
+});
+
 describe("where a call in the user's browser goes", () => {
   const session = { tabs: [{ id: "t1", url: "https://mail.example.com/" }, { id: "t2", url: "https://bank.example.com/" }], active: { id: "t1", url: "https://mail.example.com/" } };
   test("the address it opens, not the tab it is on", () => {
@@ -370,7 +480,17 @@ describe("windows where typing runs commands", () => {
     const window = (process: string, cls = "Chrome_WidgetWin_1", title = "x") => ({ process, cls, title });
     for (const one of [window("explorer.exe", "CabinetWClass", "Downloads"), window("StartMenuExperienceHost.exe"), window("SearchHost.exe"), window("Taskmgr.exe"), window("PowerToys.PowerLauncher.exe"), window("notepad.exe", "#32770", "Open"), window("winword.exe", "#32770", "Speichern unter"), window("cmd.exe", "ConsoleWindowClass")]) expect([one, clicksRun(one)]).toEqual([one, true]);
     expect(clicksRun({ ...window("app.exe", "#32770", "Import"), shellView: true })).toBe(true);
-    for (const one of [window("notepad.exe", "Notepad"), window("Code.exe"), window("notepad.exe", "#32770", "Notepad")]) expect([one, clicksRun(one)]).toEqual([one, false]);
+    for (const one of [window("notepad.exe", "Notepad"), window("notepad.exe", "#32770", "Notepad"), window("notepad++.exe", "Notepad++", "new 1 - Notepad++"), window("Slack.exe")]) expect([one, clicksRun(one)]).toEqual([one, false]);
+  });
+
+  test("clicks in an editor that holds a terminal, other file managers, launchers and Notepad++'s Run box are commands too", () => {
+    const window = (process: string, cls = "Chrome_WidgetWin_1", title = "x") => ({ process, cls, title });
+    for (const one of [window("Code.exe"), window("Cursor.exe"), window("idea64.exe", "SunAwtFrame"), window("devenv.exe", "HwndWrapper"), window("Everything.exe", "EVERYTHING"), window("7zFM.exe", "FM"), window("TOTALCMD64.EXE", "TTOTAL_CMD"), window("dopus.exe", "dopus.lister"), window("Files.exe", "WinUIDesktopWin32WindowClass"), window("OneCommander.exe", "HwndWrapper"), window("notepad++.exe", "#32770", "Run..."), window("notepad++.exe", "#32770", "Run")]) {
+      expect([one, clicksRun(one)]).toEqual([one, true]);
+      expect([one, typingRuns(one)]).toEqual([one, true]);
+    }
+    // Notepad++ itself, and its other dialogs, are an editor like any other.
+    for (const one of [window("notepad++.exe", "Notepad++", "new 1 - Notepad++"), window("notepad++.exe", "#32770", "Replace")]) expect([one, clicksRun(one)]).toEqual([one, false]);
   });
 });
 

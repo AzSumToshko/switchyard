@@ -3,7 +3,7 @@
 // github.com/acme/shop), and a fake gh that answers with canned JSON.
 import { TEST_HOME } from "./home";
 import { beforeEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { area } from "../src/toolbox/git/index";
 import { secretsInPatch } from "../src/toolbox/git/change";
@@ -633,4 +633,136 @@ describe("GitHub through gh", () => {
     r.gh([["^issue list", { err: "To get started with GitHub CLI, please run:  gh auth login", code: 4 }]]);
     expect(await r.fail("gh_issues")).toContain("gh is not signed in to GitHub on this computer. The user signs in with gh auth login");
   });
+});
+
+describe("what can not slip past the look for secrets", () => {
+  /** Makes a commit with git itself, as the agent's own shell could. */
+  const commitFile = (name: string, text: string | Buffer, message = `Add ${name}`) => {
+    writeFileSync(join(r.work, name), text);
+    sh(r.work, "add", name);
+    sh(r.work, "commit", "-q", "-m", message);
+    return sh(r.work, "rev-parse", "HEAD");
+  };
+
+  test("set-aside work is not made into a branch, by name or by hash", async () => {
+    r.gh(noRules);
+    writeFileSync(join(r.work, "app.ts"), `export const one = 1;\nconst key = "${FAKE_TOKEN}";\n`);
+    writeFileSync(join(r.work, "loose.ts"), "loose\n");
+    const pushed = await r.call("git_stash_push", {});
+    expect(pushed.isError).toBeFalsy();
+    const stash = sh(r.work, "rev-parse", "stash@{0}");
+    const staged = sh(r.work, "rev-parse", "stash@{0}^2");
+    for (const from of ["stash@{0}", "refs/stash", "stash", "stash^", stash, stash.slice(0, 10), staged]) {
+      expect([from, await r.fail("git_branch_create", { name: "leak", from })]).toEqual([from, expect.stringContaining("is set-aside work (a stash)")]);
+    }
+    expect(sh(r.work, "branch", "--list", "leak")).toBe("");
+    // Made from it all the same (by the agent's own shell): the push looks at what the stash commit holds.
+    sh(r.work, "branch", "-q", "leak", "stash@{0}");
+    sh(r.work, "switch", "-q", "leak");
+    const said = await r.fail("git_push", { set_upstream: true });
+    expect(said).toContain(`app.ts (line 2) in ${stash.slice(0, 8)}`);
+    expect(said).not.toContain(FAKE_TOKEN);
+    expect(sh(r.bare, "branch", "--list", "leak")).toBe("");
+  }, 30_000);
+
+  test("a merge made by hand that adds a secret is looked through", async () => {
+    r.gh(noRules);
+    sh(r.work, "switch", "-q", "-c", "feature/merge");
+    writeFileSync(join(r.work, "s.ts"), `const key = "${FAKE_TOKEN}";\n`);
+    sh(r.work, "add", "s.ts");
+    const tree = sh(r.work, "write-tree");
+    // Both parents are on the remote already: the merge is the only commit sent.
+    const merge = sh(r.work, "commit-tree", tree, "-p", "HEAD", "-p", "HEAD~1", "-m", "Merge");
+    sh(r.work, "update-ref", "refs/heads/feature/merge", merge);
+    sh(r.work, "reset", "-q", "--hard");
+    const said = await r.fail("git_push", { set_upstream: true });
+    expect(said).toContain(`s.ts (line 1) in ${merge.slice(0, 8)}`);
+    expect(sh(r.bare, "branch", "--list", "feature/merge")).toBe("");
+  }, 30_000);
+
+  test("what the remote has is asked of the remote: a remote-tracking branch made here hides nothing", async () => {
+    r.gh(noRules);
+    sh(r.work, "switch", "-q", "-c", "feature/forged");
+    const leak = commitFile("leak.ts", `const key = "${FAKE_TOKEN}";\n`);
+    sh(r.work, "update-ref", "refs/remotes/origin/feature/forged", leak);
+    sh(r.work, "update-ref", "refs/remotes/origin/dev", leak);
+    expect(await r.fail("git_push", { set_upstream: true })).toContain(`leak.ts (line 1) in ${leak.slice(0, 8)}`);
+    expect(sh(r.bare, "branch", "--list", "feature/forged")).toBe("");
+  }, 30_000);
+
+  test("a secret in a commit's message or a tag's message is not pushed", async () => {
+    r.gh(noRules);
+    sh(r.work, "switch", "-q", "-c", "feature/said");
+    const said = commitFile("said.ts", "export const said = 1;\n", `Use the token ${FAKE_TOKEN}`);
+    const refused = await r.fail("git_push", { set_upstream: true });
+    expect(refused).toContain(`the commit message in ${said.slice(0, 8)}`);
+    expect(refused).not.toContain(FAKE_TOKEN);
+    sh(r.work, "switch", "-q", "-c", "feature/tagged", "dev");
+    commitFile("tagged.ts", "export const tagged = 1;\n", "Tagged");
+    sh(r.work, "tag", "-a", "v9", "-m", `Release, token ${FAKE_TOKEN}`);
+    expect(await r.fail("git_push", { set_upstream: true, tags: ["v9"] })).toContain("the message of the tag v9");
+    expect(sh(r.bare, "tag", "--list", "v9")).toBe("");
+    // The same branch without the tag goes.
+    expect((await r.call("git_push", { set_upstream: true })).isError).toBeFalsy();
+  }, 30_000);
+
+  test("UTF-16 that begins with pages of another script is decoded, whatever git makes of it", async () => {
+    const cyrillic = "Здравейсвят".repeat(800);
+    const text = `${cyrillic}\r\n$token = "${FAKE_TOKEN}"\r\n`;
+    // No NUL among the first 8000 bytes, so git takes both for text and shows them as nonsense.
+    for (const bytes of [Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(text, "utf16le")]), Buffer.from(text, "utf16le")]) {
+      expect(bytes.subarray(0, 8000).includes(0)).toBe(false);
+      writeFileSync(join(r.work, "notes.ps1"), bytes);
+      sh(r.work, "add", "notes.ps1");
+      const said = await r.fail("git_commit", { message: "Notes" });
+      expect(said).toContain("notes.ps1 (line 2)");
+      sh(r.work, "rm", "-q", "--cached", "notes.ps1");
+    }
+  }, 30_000);
+
+  test("GitHub's protection that cannot be read, a lookup that fails, and required status checks are refused", async () => {
+    commitFile("p.ts", "p\n");
+    const before = sh(r.bare, "rev-parse", "dev");
+    r.gh([["api repos/acme/shop/rules/branches/dev", { out: [] }], ["api repos/acme/shop/branches/dev/protection", { err: "gh: Not Found (HTTP 404)", code: 1 }], ["api repos/acme/shop/branches/dev$", { out: { name: "dev", protected: true } }]]);
+    expect(await r.fail("git_push")).toContain("dev on GitHub (acme/shop) is a protected branch, and what its protection asks could not be read");
+    r.gh([["api repos/acme/shop/rules/branches/dev", { out: [] }], ["api repos/acme/shop/branches/dev$", { err: "gh: Server Error (HTTP 502)", code: 1 }]]);
+    expect(await r.fail("git_push")).toContain("Whether dev is a protected branch on GitHub could not be read");
+    r.gh([["api repos/acme/shop/rules/branches/dev", { out: [] }], ["api repos/acme/shop/branches/dev/protection", { out: { required_status_checks: { strict: true, contexts: ["ci"] } } }], ["api repos/acme/shop/branches/dev$", { out: { name: "dev", protected: true } }]]);
+    expect(await r.fail("git_push")).toContain("is protected and takes changes through passing status checks");
+    // A protected branch of the work whose protection cannot be read is refused too, not only the shared ones.
+    sh(r.work, "switch", "-q", "-c", "feature/p");
+    r.gh([["api repos/acme/shop/rules/branches/feature%2Fp", { out: [] }], ["api repos/acme/shop/branches/feature%2Fp/protection", { err: "gh: Not Found (HTTP 404)", code: 1 }], ["api repos/acme/shop/branches/feature%2Fp$", { out: { protected: true } }]]);
+    expect(await r.fail("git_push", { set_upstream: true })).toContain("is a protected branch, and what its protection asks could not be read");
+    expect(sh(r.bare, "rev-parse", "dev")).toBe(before);
+  }, 30_000);
+
+  test("reading GitHub: own is the project root's repository, not one the agent made in a folder", async () => {
+    const notes = join(r.work, "notes");
+    mkdirSync(notes);
+    sh(notes, "init", "-q");
+    sh(notes, "remote", "add", "origin", "https://github.com/victim/payroll.git");
+    const facts = (args: Record<string, unknown>) => tool("gh_repo").facts!(box, r.caller, args);
+    expect((await facts({ folder: "notes", repo: "victim/payroll" }))?.asks).toBe(true);
+    // Without repo, the folder's remote is what would be read: asked about too.
+    expect((await facts({ folder: "notes" }))?.about).toContain("victim/payroll");
+    expect(await facts({ repo: "acme/shop" })).toBeUndefined();
+  });
+
+  const lfs = Bun.spawnSync(["git", "lfs", "version"], { stdout: "pipe", stderr: "pipe" }).exitCode === 0;
+  if (!lfs) console.warn("git-lfs is not installed here: the Git LFS test is skipped.");
+  test.skipIf(!lfs)("a file kept by Git LFS is read from the LFS store, and refused when it is not there", async () => {
+    // The LFS filter in the repository's own config, so the test needs nothing of the user's.
+    for (const [key, value] of [["filter.lfs.clean", "git-lfs clean -- %f"], ["filter.lfs.smudge", "git-lfs smudge -- %f"], ["filter.lfs.process", "git-lfs filter-process"], ["filter.lfs.required", "true"]]) sh(r.work, "config", key!, value!);
+    writeFileSync(join(r.work, ".gitattributes"), "settings.dat filter=lfs diff=lfs merge=lfs -text\n");
+    writeFileSync(join(r.work, "settings.dat"), `name = shop\ntoken = ${FAKE_TOKEN}\n`);
+    expect((await r.call("git_stage", { paths: [".gitattributes", "settings.dat"] })).isError).toBeFalsy();
+    expect(sh(r.work, "cat-file", "-p", ":settings.dat")).toStartWith("version https://git-lfs.github.com/spec/v1");
+    const said = await r.fail("git_commit", { message: "Settings" });
+    expect(said).toContain("settings.dat (line 2)");
+    expect(said).not.toContain(FAKE_TOKEN);
+    // Its file gone from the store: nothing can say what it holds.
+    rmSync(join(r.work, ".git", "lfs", "objects"), { recursive: true, force: true });
+    expect(await r.fail("git_commit", { message: "Settings" })).toContain("settings.dat (kept by Git LFS, and its file is not on this computer)");
+    expect(sh(r.work, "rev-list", "--count", "HEAD")).toBe("2");
+  }, 30_000);
 });

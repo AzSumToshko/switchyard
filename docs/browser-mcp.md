@@ -34,7 +34,7 @@ Browser:
 | `browser_type` | Type into a field named by its label, placeholder, ref or selector |
 | `browser_fill` | A whole form in one call (text, checkboxes, selects, files, dates), with submit |
 | `browser_press` | A key or shortcut, or several in a row |
-| `browser_action` | hover, select, check, uncheck, scroll, drag, upload, focus |
+| `browser_action` | hover, select, check, uncheck, scroll, drag, upload (files of your project only), focus |
 | `browser_wait` | Until text or an element appears or goes, the address changes, or the network is quiet |
 | `browser_screenshot` | Window, full page, one element or PDF; several sizes and light/dark in one call |
 | `browser_diff` | Picture and structure before and after a change, with the differences marked |

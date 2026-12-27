@@ -794,6 +794,64 @@ describe("standing answers and what a question shows", () => {
     toolbox.shutdown();
   });
 
+  test("questions a standing answer covered are kept oldest-first past 500, so taking the answer back still holds for the newest", async () => {
+    const { policy, toolbox } = service();
+    const caller = me(toolbox, "covered");
+    const covered = (policy as unknown as { covered: Set<string> }).covered;
+    for (let at = 0; at < 500; at++) covered.add(`old-${at}`);
+    expect(await ask(policy, toolbox, caller, "http_request", { url: "https://a.example.com/" })).toMatchObject({ allow: false });
+    const first = lastAsk(toolbox);
+    expect(await ask(policy, toolbox, caller, "http_request", { url: "https://b.example.com/" })).toMatchObject({ allow: false });
+    const second = lastAsk(toolbox);
+    // The first is answered for the whole session; the second, called again, is then covered by that answer.
+    toolbox.asks.answer(first.id, "Allow for this session");
+    expect(second.id).not.toBe(first.id);
+    expect(await ask(policy, toolbox, caller, "http_request", { url: "https://b.example.com/" })).toMatchObject({ allow: true });
+    expect(covered.size).toBe(500);
+    expect(covered.has(second.id)).toBe(true);
+    expect(covered.has("old-0")).toBe(false);
+    expect(covered.has("old-1")).toBe(true);
+    expect(await ask(policy, toolbox, caller, "http_request", { url: "https://a.example.com/" })).toEqual({ allow: true, asked: true });
+    // Taken back: the covered call does not go through on that answer.
+    policy.revokeGrants(caller.key);
+    expect(await ask(policy, toolbox, caller, "http_request", { url: "https://b.example.com/" })).toMatchObject({ allow: false });
+    toolbox.shutdown();
+  });
+
+  test("every standing answer taken back: the question it was given on does not give it again with the next call", async () => {
+    const { policy, toolbox } = service();
+    const caller = me(toolbox, "revoked");
+    await set(policy, "mcp:switchyard-tools:free_port", "ask");
+    expect(await ask(policy, toolbox, caller, "free_port", { preferred: 3000 })).toMatchObject({ allow: false });
+    toolbox.asks.answer(lastAsk(toolbox).id, "Allow for this session");
+    // Another call takes the answer on before the one it was given for comes again.
+    expect(await ask(policy, toolbox, caller, "free_port", { preferred: 3001 })).toEqual({ allow: true });
+    expect(policy.revokeGrants(caller.key)).toBe(1);
+    expect(await ask(policy, toolbox, caller, "free_port", { preferred: 3002 })).toMatchObject({ allow: false });
+    toolbox.shutdown();
+  });
+
+  test("Excel or Word opening a file that can hold macros is asked about every time; a plain workbook follows the usual answers", async () => {
+    const { policy, toolbox, tasks } = service();
+    const project = repo("macros");
+    for (const name of ["plan.xlsm", "plan.xlsx", "old.xls", "letter.docm", "letter.docx", "letter.doc"]) writeFileSync(join(project, name), "");
+    tasks.set("free-office", { id: "free-office", title: "Free", agent: "claude", status: "running", cwd: project, log: [] });
+    const free = toolbox.caller({ scope: "free-office" });
+    // A task the user lets act unasked opens a plain workbook unasked, never one that can hold macros.
+    expect(await ask(policy, toolbox, free, "excel", { action: "open", path: "plan.xlsx" })).toEqual({ allow: true });
+    expect(await ask(policy, toolbox, free, "word", { action: "open", path: "letter.docx" })).toEqual({ allow: true });
+    for (const [name, path] of [["excel", "plan.xlsm"], ["excel", "old.xls"], ["word", "letter.docm"], ["word", "letter.doc"]] as const) {
+      expect([path, await ask(policy, toolbox, free, name, { action: "open", path })]).toEqual([path, expect.objectContaining({ allow: false })]);
+      expect(lastAsk(toolbox).options).toEqual(["Allow once", "Deny"]);
+      // Allowed once: that call goes, and the next one is asked about again.
+      toolbox.asks.answer(lastAsk(toolbox).id, "Allow once");
+      expect(await ask(policy, toolbox, free, name, { action: "open", path })).toEqual({ allow: true, asked: true });
+      expect(await ask(policy, toolbox, free, name, { action: "open", path })).toMatchObject({ allow: false });
+      toolbox.asks.answer(lastAsk(toolbox).id, "Deny");
+    }
+    toolbox.shutdown();
+  });
+
   test("the same call made several times at once: one \"Allow once\" lets exactly one through", async () => {
     const { policy, toolbox } = service();
     await set(policy, "mcp:switchyard-tools:free_port", "ask");

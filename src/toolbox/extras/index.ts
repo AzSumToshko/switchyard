@@ -4,7 +4,7 @@
 import { z } from "zod";
 import type { Risk, ToolArea, ToolDef } from "../tooldef";
 import { machine } from "./machine";
-import { office } from "./office";
+import { office, officeOpenFacts } from "./office";
 import { agentVoice } from "./voice";
 
 const language = (what: string) => z.enum(["en", "bg"]).optional().describe(`${what} English or Bulgarian. Default: told from the text.`);
@@ -43,7 +43,7 @@ const tools: ToolDef[] = [
   },
   {
     name: "excel", group: "extras", risk: "act", riskFor: byAction(["list_open", "read_range"]), title: "Excel workbooks that are open",
-    description: "Read and change workbooks live in the user's Excel, as they have them open, unsaved changes included. list_open: what is open, with sheets and their used ranges. read_range, write_range, add_sheet, recalc, save. open: open a file in Excel (without a path: a new empty workbook). " +
+    description: "Read and change workbooks live in the user's Excel, as they have them open, unsaved changes included. list_open: what is open, with sheets and their used ranges. read_range, write_range, add_sheet, recalc, save. open: open a file of your project in Excel (without a path: a new empty workbook); its macros do not run, and a file that can hold them is asked about first. " +
       "The user sees every change as it happens. Nothing is saved until you save, and nothing is ever closed. Excel's undo does not cover what you write, so read a range before you overwrite it.",
     schema: {
       action: z.enum(["list_open", "read_range", "write_range", "add_sheet", "save", "recalc", "open"]),
@@ -55,11 +55,12 @@ const tools: ToolDef[] = [
       path: path("For open: the file. For save: where to put a workbook that was never saved, inside your project."),
       max_cells: z.number().optional().describe("The most cells to read (default 2000, at most 20000)."),
     },
+    facts: (_box, caller, args) => officeOpenFacts("excel", caller, args),
     maxSeconds: 120, run: (box, caller, args) => office(box).excel(caller, args),
   },
   {
     name: "word", group: "extras", risk: "act", riskFor: byAction(["list_open", "read"]), title: "Word documents that are open",
-    description: "Read and change documents live in the user's Word, as they have them open. list_open, read, replace (a text by another, keeping its formatting), insert, save, export_pdf. open: open a file in Word (without a path: a new empty document). Each change is one step in Word's undo. Nothing is saved until you save, and nothing is ever closed.",
+    description: "Read and change documents live in the user's Word, as they have them open. list_open, read, replace (a text by another, keeping its formatting), insert, save, export_pdf. open: open a file of your project in Word (without a path: a new empty document); its macros do not run, and a file that can hold them is asked about first. Each change is one step in Word's undo. Nothing is saved until you save, and nothing is ever closed.",
     schema: {
       action: z.enum(["list_open", "read", "replace", "insert", "save", "open", "export_pdf"]),
       document: z.string().optional().describe("Name or full path of an open document. Default: the one in front."),
@@ -75,6 +76,7 @@ const tools: ToolDef[] = [
       path: path("For open: the file. For save: where to put a document that was never saved, inside your project."),
       save_to: path("For export_pdf: also save a copy here, inside your project."),
     },
+    facts: (_box, caller, args) => officeOpenFacts("word", caller, args),
     maxSeconds: 150, run: (box, caller, args) => office(box).word(caller, args),
   },
   {

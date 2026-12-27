@@ -33,14 +33,35 @@ const about = (work: (caller: Caller, args: any) => Promise<string>) => async (_
 };
 
 /**
+ * The GitHub repository of the project a caller works on: its root folder's remote (not a folder
+ * the call names, where an agent could have made a repository of its own with any address), read
+ * once per caller and root and kept, so a remote changed later does not change what counts as own.
+ */
+const owned = new Map<string, Promise<string | undefined>>();
+function ownRepo(caller: Caller): Promise<string | undefined> {
+  const root = caller.roots[0] ?? caller.cwd;
+  if (!root) return Promise.resolve(undefined);
+  const key = `${caller.key}\0${root}`;
+  let found = owned.get(key);
+  if (!found) {
+    found = repoOf({ ...caller, cwd: root }, undefined, caller.signal).then((repo) => slugOf(repo)).catch(() => undefined);
+    if (owned.size >= 500) owned.delete(owned.keys().next().value!);
+    owned.set(key, found);
+  }
+  return found;
+}
+
+/**
  * Reading a repository on GitHub other than this project's own: gh reaches whatever the user's
  * account can see (private repositories of their work, of other organisations), so that is asked
- * about, as reaching out is. The project's own repository (its GitHub remote) is read without asking.
+ * about, as reaching out is. The project's own repository (its root's GitHub remote) is read without asking.
  */
 const otherRepo = async (_box: unknown, caller: Caller, args: Record<string, unknown>): Promise<CallFacts | undefined> => {
-  if (args.repo === undefined || args.repo === null || args.repo === "") return undefined;
-  const named = cutLine(String(args.repo), 100);
-  const own = await repoOf(caller, typeof args.folder === "string" ? args.folder : undefined, caller.signal).then((repo) => slugOf(repo), () => undefined).catch(() => undefined);
+  const given = args.repo !== undefined && args.repo !== null && args.repo !== "";
+  // Without repo, the one the named folder's remote points to is read: that folder may be another repository.
+  const named = given ? cutLine(String(args.repo), 100) : await repoOf(caller, typeof args.folder === "string" ? args.folder : undefined, caller.signal).then((repo) => slugOf(repo)).catch(() => undefined);
+  if (!named) return undefined;
+  const own = await ownRepo(caller);
   if (own && own.toLowerCase() === named.toLowerCase()) return undefined;
   return { asks: true, about: `It reads ${named} on GitHub with the user's own sign-in, which is not this project's repository${own ? ` (${own})` : ""}.` };
 };

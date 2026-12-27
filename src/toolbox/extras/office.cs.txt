@@ -184,6 +184,15 @@ public static class SyOffice {
     return names.Count == 0 ? "none" : string.Join(", ", names.ToArray());
   }
 
+  /** The program's setting for macros in files it is told to open, to be put back after. */
+  static object Security(dynamic app) {
+    try { return (object)app.AutomationSecurity; } catch (Exception) { return null; }
+  }
+  static void Restore(dynamic app, object was) {
+    if (was == null) return;
+    try { app.AutomationSecurity = was; } catch (Exception) { }
+  }
+
   /** The document with this path if it is open already. */
   static dynamic Already(dynamic all, string path) {
     foreach (dynamic one in all) if (string.Equals((string)one.FullName, path, StringComparison.OrdinalIgnoreCase)) return one;
@@ -199,7 +208,15 @@ public static class SyOffice {
     if (action == "open") {
       string path = Str(q, "path");
       if (started && !own) { app.Visible = true; app.UserControl = true; }
-      dynamic opened = path == null ? app.Workbooks.Add() : (Already(app.Workbooks, path) ?? app.Workbooks.Open(path));
+      dynamic opened = path == null ? app.Workbooks.Add() : Already(app.Workbooks, path);
+      if (opened == null) {
+        // The file's macros never run: it is opened with them switched off (3 is
+        // msoAutomationSecurityForceDisable), and the user's own setting is put back after.
+        object was = Security(app);
+        app.AutomationSecurity = 3;
+        try { opened = app.Workbooks.Open(path); }
+        finally { Restore(app, was); }
+      }
       return Row("name", (string)opened.Name, "path", (string)opened.FullName, "sheets", Sheets(opened), "started", started, "readOnly", (bool)opened.ReadOnly);
     }
     if (action == "list_open") {
@@ -346,7 +363,14 @@ public static class SyOffice {
     if (action == "open") {
       string path = Str(q, "path");
       if (started && !own) app.Visible = true;
-      dynamic opened = path == null ? app.Documents.Add() : (Already(app.Documents, path) ?? app.Documents.Open(path));
+      dynamic opened = path == null ? app.Documents.Add() : Already(app.Documents, path);
+      if (opened == null) {
+        // As in Excel: the document's macros never run (msoAutomationSecurityForceDisable while it opens).
+        object was = Security(app);
+        app.AutomationSecurity = 3;
+        try { opened = app.Documents.Open(path); }
+        finally { Restore(app, was); }
+      }
       return Row("name", (string)opened.Name, "path", (string)opened.FullName, "started", started, "readOnly", (bool)opened.ReadOnly);
     }
     if (action == "list_open") {

@@ -8,6 +8,8 @@ import { guard, release } from "../../procguard";
 import { run } from "../../toolchain";
 import type { Toolbox } from "../service";
 import { ToolError, outputPath, projectPath, saveCopy, type Caller, type ToolResult } from "../outputs";
+import { realPath, remotePath } from "../scopes";
+import type { CallFacts } from "../tooldef";
 import SOURCE from "./office.cs.txt" with { type: "text" };
 
 export type OfficeApp = "excel" | "word" | "outlook" | "powerpoint";
@@ -17,6 +19,47 @@ export const OFFICE_APPS: Record<OfficeApp, { label: string; exe: string }> = {
   outlook: { label: "Outlook", exe: "outlook.exe" },
   powerpoint: { label: "PowerPoint", exe: "powerpnt.exe" },
 };
+
+/**
+ * A file Excel or Word is to open: inside the agent's own project, judged by how it is spelled
+ * first, so a share on another computer is never looked at.
+ */
+export function openPath(caller: Caller, path: string): string {
+  const text = String(path ?? "").trim();
+  if (remotePath(text)) throw new ToolError(`${text} is not a file on this computer's drives. Excel and Word open files in your project only.`);
+  try {
+    return projectPath(caller, text);
+  } catch (err) {
+    throw new ToolError(`${(err as Error).message.replace(/ Files can be saved inside /, " Excel and Word open files inside ")}`);
+  }
+}
+
+/**
+ * Files Excel or Word open that hold no macros and run nothing. Any other kind (.xlsm, .xlsb, .xls,
+ * .xla*, .docm, .dotm, .doc, .dot, .rtf, a web page…) may carry macros or objects that run, and
+ * opening one is asked about every time, like a program handed to Windows (open_for_user).
+ */
+const PLAIN_OPEN: Record<"excel" | "word", Set<string>> = {
+  excel: new Set([".xlsx", ".xltx", ".csv", ".tsv", ".txt", ".ods"]),
+  word: new Set([".docx", ".dotx", ".txt", ".odt"]),
+};
+
+/** What the permissions learn about an excel or word call: opening a file that may hold macros is asked about every time. */
+export function officeOpenFacts(app: "excel" | "word", caller: Caller, args: Record<string, unknown>): CallFacts | undefined {
+  if (args.action !== "open" || typeof args.path !== "string" || !args.path.trim()) return undefined;
+  const always: CallFacts = { always: true, about: `This opens a file in ${app === "excel" ? "Excel" : "Word"} that may hold macros or run something, so it is asked about every time.` };
+  let full: string;
+  try {
+    full = openPath(caller, args.path);
+  } catch {
+    // Refused when it runs: there is nothing to ask about.
+    return undefined;
+  }
+  // By the name it was given and by what it is: a link named a.xlsx that leads to an .xlsm is an .xlsm.
+  const real = realPath(full);
+  const types = [extname(full).toLowerCase(), ...(real ? [extname(real).toLowerCase()] : [])];
+  return types.every((type) => PLAIN_OPEN[app].has(type)) ? undefined : always;
+}
 
 /** A program's file as Windows has it registered, when it is really there. */
 export async function registeredProgram(exe: string): Promise<string | undefined> {
@@ -206,11 +249,21 @@ export class Office {
     }
   }
 
-  /** A file the agent names, as a full path. */
+  /** A file the agent names, as a full path: one on this computer's drives, which is the only kind looked at. */
   private file(caller: Caller, path: string): string {
     const base = caller.cwd ?? caller.roots[0];
+    if (remotePath(path)) throw new ToolError(`${path} is not a file on this computer's drives.`);
     if (!isAbsolute(path) && !base) throw new ToolError("Give the file's full path.");
     const full = resolve(isAbsolute(path) ? path : join(base!, path));
+    if (remotePath(full)) throw new ToolError(`${full} is not a file on this computer's drives.`);
+    if (!existsSync(full) || !statSync(full).isFile()) throw new ToolError(`There is no file at ${full}.`);
+    return full;
+  }
+
+  /** A file to open in Excel or Word: inside the agent's own project (openPath). */
+  private openable(caller: Caller, path: string | undefined): string | undefined {
+    if (!path) return undefined;
+    const full = openPath(caller, path);
     if (!existsSync(full) || !statSync(full).isFile()) throw new ToolError(`There is no file at ${full}.`);
     return full;
   }
@@ -235,12 +288,14 @@ export class Office {
   }
 
   async excel(caller: Caller, args: { action: string; workbook?: string; sheet?: string; range?: string; values?: Cell[][]; formulas?: boolean; path?: string; max_cells?: number }): Promise<ToolResult> {
+    // The file is judged before anything else is done: a path on another computer is never looked at.
+    const opening = args.action === "open" ? this.openable(caller, args.path) : undefined;
     await this.need("excel");
     const target = { workbook: args.workbook, sheet: args.sheet, range: args.range };
     switch (args.action) {
       case "list_open": return this.documents("Excel", await this.helper.call("excel", "list_open"));
       case "open": {
-        const done = await this.helper.call("excel", "open", { path: args.path ? this.file(caller, args.path) : undefined }, 90_000);
+        const done = await this.helper.call("excel", "open", { path: opening }, 90_000);
         return { text: `${args.path ? "Opened" : "Made a new workbook,"} ${done.name} in ${done.started ? "Excel, which was started for it" : "the user's Excel"}${done.readOnly ? " (read-only)" : ""}. Sheets: ${done.sheets.map((sheet: any) => `${sheet.name}${sheet.used ? ` (${sheet.used})` : ""}`).join("; ")}.` };
       }
       case "read_range": {
@@ -272,12 +327,13 @@ export class Office {
   }
 
   async word(caller: Caller, args: { action: string; document?: string; path?: string; find?: string; text?: string; first_only?: boolean; match_case?: boolean; at?: string; after?: string; style?: string; start?: number; max_chars?: number; save_to?: string }): Promise<ToolResult> {
+    const opening = args.action === "open" ? this.openable(caller, args.path) : undefined;
     await this.need("word");
     const document = args.document;
     switch (args.action) {
       case "list_open": return this.documents("Word", await this.helper.call("word", "list_open"));
       case "open": {
-        const done = await this.helper.call("word", "open", { path: args.path ? this.file(caller, args.path) : undefined }, 90_000);
+        const done = await this.helper.call("word", "open", { path: opening }, 90_000);
         return { text: `${args.path ? "Opened" : "Made a new document,"} ${done.name} in ${done.started ? "Word, which was started for it" : "the user's Word"}${done.readOnly ? " (read-only)" : ""}.` };
       }
       case "read": {

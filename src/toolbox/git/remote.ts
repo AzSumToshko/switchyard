@@ -17,7 +17,7 @@
 import { ToolError, type Caller, type ToolResult } from "../outputs";
 import { branchNames, FLOW, flowWithoutMain, MAIN_NAMES } from "./change";
 import { answer, currentBranch, cutLine, gh, git, gitFailure, gitMust, pushDestination, REPO_DATA, repoOf, upstreamOf, type Repo } from "./run";
-import { scanOutgoing, unreadableList, whereFound } from "./scan";
+import { scanOutgoing, tagMessageHits, unreadableList, whereFound } from "./scan";
 
 const listed = (names: string[]) => names.join(", ");
 
@@ -67,7 +67,9 @@ export async function githubRules(cwd: string, slug: string, branch: string, sig
     return { unread: true, notes: [`GitHub's rules were not read: ${(err as Error).message}`] };
   }
   const there = await api(`repos/${slug}/branches/${name}`);
-  const exists = there.ok ? true : there.missing ? false : undefined;
+  // Whether the branch exists, and is protected, could not be read: neither can what its protection asks.
+  if (!there.ok && !there.missing) return { unread: true, notes: [`Whether ${branch} is a protected branch on GitHub could not be read (${there.said}).`] };
+  const exists = there.ok;
   const sets = new Map<number, { name: string; bypass: string }>();
   for (const id of [...new Set(rules.map((rule) => rule.ruleset_id).filter((id): id is number => Number.isInteger(id)))].slice(0, 12)) {
     const got = await api(`repos/${slug}/rulesets/${id}`);
@@ -92,14 +94,20 @@ export async function githubRules(cwd: string, slug: string, branch: string, sig
   }
   const others = [...new Set(rules.filter((rule) => !REVIEW_RULES.has(rule.type) && !["creation", "update", "deletion", "non_fast_forward"].includes(rule.type)).map((rule) => RULE_WORDS[rule.type] ?? rule.type))];
   if (others.length) notes.push(`GitHub also checks ${others.join(", ")} for ${branch}.`);
-  // Branch protection of the older kind, on a branch that exists.
+  // Branch protection of the older kind, on a branch that exists. GitHub answers 404 for the
+  // protection of a branch this account may not administer: a protected branch whose protection
+  // cannot be read may well take changes through pull requests, so it is treated as one that does.
   if (there.ok && there.data?.protected) {
     const protection = await api(`repos/${slug}/branches/${name}/protection`);
-    if (protection.ok && protection.data?.required_pull_request_reviews) {
-      return { refuse: `Refused: ${branch} on GitHub (${slug}) is protected and takes changes through reviewed pull requests. Push a branch of your own and open a pull request into ${branch} with gh_pr_create.`, notes };
+    const data = protection.ok && protection.data && typeof protection.data === "object" ? protection.data : undefined;
+    if (!data) {
+      return { refuse: `Refused: ${branch} on GitHub (${slug}) is a protected branch, and what its protection asks could not be read (${protection.ok ? "an answer that was not a protection" : protection.said}). Agents do not push straight onto it. Push a branch of your own (git_branch_create, then git_push { set_upstream: true }) and open a pull request into ${branch} with gh_pr_create, or ask the user to push it.`, notes };
     }
-    if (!protection.ok) notes.push(`${branch} is a protected branch on GitHub; what its protection asks could not be read, so GitHub may refuse the push.`);
-    else if (protection.data?.restrictions) notes.push(`${branch} is protected: only some people may push to it.`);
+    const asks = [data.required_pull_request_reviews ? "reviewed pull requests" : "", data.required_status_checks ? "passing status checks" : ""].filter(Boolean);
+    if (asks.length) {
+      return { refuse: `Refused: ${branch} on GitHub (${slug}) is protected and takes changes through ${asks.join(" and ")}. Push a branch of your own and open a pull request into ${branch} with gh_pr_create.`, notes };
+    }
+    if (data.restrictions) notes.push(`${branch} is protected: only some people may push to it.`);
   }
   return { notes };
 }
@@ -168,12 +176,14 @@ export async function gitPush(caller: Caller, args: { folder?: string; remote?: 
     const base = flow.find((one) => /^dev/i.test(one)) ?? flow[0];
     throw new ToolError(`Refused: ${plan.remote} works with ${listed(flow)} and has no ${plan.target}; this push would make a ${plan.target} branch there. Push a branch named after the work (git_branch_create) and open a pull request into ${base} with gh_pr_create.`);
   }
-  // What the push sends is looked through as a commit is: the commits the remote does not have yet.
+  // What the push sends is looked through as a commit is: the commits the remote does not have yet,
+  // as the remote says, and the messages of the tags named.
   const scan = await scanOutgoing(repo.cwd, plan.remote, [`refs/heads/${plan.branch}`, ...plan.tags.map((tag) => `refs/tags/${tag}`)], caller.signal);
-  if (scan.tooLarge) throw new ToolError(`Refused: the ${scan.commits} commits this push sends are too large to look through for secrets. Ask the user to push them.`);
+  scan.hits.push(...(await tagMessageHits(repo.cwd, plan.tags, caller.signal)));
+  if (scan.tooLarge) throw new ToolError(`Refused: the ${scan.commits} commits this push sends are too large to look through for secrets${scan.unasked ? ` (${plan.remote} could not be asked which commits it has already: ${scan.unasked}, so every commit of the branch was counted)` : ""}. Ask the user to push them.`);
   if (scan.hits.length) throw new ToolError(`Refused: the commits this push sends look like they hold a secret (a token, a key or a password) in ${whereFound(scan)}. Nothing was pushed. The secret is in the history now: take it out of those commits (ask the user, who may rewrite them) and replace the value wherever it is used.`);
   if (scan.unreadable.length) throw new ToolError(`Refused: the commits this push sends hold binary files that cannot be looked through for secrets: ${unreadableList(scan)}. Nothing was pushed. Ask the user to push them.`);
-  const notes: string[] = [];
+  const notes: string[] = scan.unasked ? [`${plan.remote} could not be asked which commits it has already (${scan.unasked}), so all ${scan.commits} commits of the branch were looked through for secrets.`] : [];
   const where = await pushDestination(repo.cwd, plan.remote, caller.signal);
   const guarded = await guardedBranch(repo.cwd, plan.remote, plan.target);
   const unreadRefusal = (why: string) => `Refused: ${why}, so the rules for ${plan.target} were not read. Agents push straight onto ${plan.target} (main, a dev/uat/prod-style branch or the remote's default branch) only where GitHub's rules have been read. Push a branch named after the work (git_branch_create, then git_push { set_upstream: true }) and open a pull request, or ask the user to push it.`;

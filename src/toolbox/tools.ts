@@ -134,7 +134,7 @@ const BASE_TOOLS: ToolDef[] = [
   },
   {
     name: "browser_action", group: "browser", title: "Hover, select, check, scroll, drag, upload",
-    description: 'The less common ways to act on an element. hover: move the pointer over it (menus, tooltips). select: choose an option by its text. check / uncheck. scroll: to an element, or target "top", "bottom", "down", "up". drag: from target to `to`. upload: give a file input its file(s). focus.',
+    description: 'The less common ways to act on an element. hover: move the pointer over it (menus, tooltips). select: choose an option by its text. check / uncheck. scroll: to an element, or target "top", "bottom", "down", "up". drag: from target to `to`. upload: give a file input its file(s), from your project. focus.',
     schema: {
       action: z.enum(["hover", "select", "check", "uncheck", "scroll", "drag", "upload", "focus"]),
       target: z.string().optional().describe(`${SAME} For scroll also: top, bottom, down, up.`), nth: nth(),

@@ -73,7 +73,10 @@ namespace SwitchyardDesktop {
     /// Whether keys pressed now land in the window that was judged: the window in front is that one,
     /// or one of its own (the same program, with the judged window among its owners: a dialog it
     /// opened, its menu). Keys go to whichever window is in front, and a shortcut, the program or
-    /// another program may have put a different one there since the last step.
+    /// another program may have put a different one there since the last step. An Open or Save
+    /// dialog the window opened is not its own for this (Win.FileWindow): typing a path and Enter
+    /// there opens or runs a file, which was judged as a click in a window that shows files would
+    /// be. Keys go into such a dialog only when the borrow began in it.
     static bool FrontIsOurs(IntPtr window) {
       IntPtr fg = Native.GetForegroundWindow();
       if (fg == IntPtr.Zero) return false;
@@ -81,7 +84,7 @@ namespace SwitchyardDesktop {
       if (root == window) return true;
       uint a, b; Native.GetWindowThreadProcessId(root, out a); Native.GetWindowThreadProcessId(window, out b);
       if (a != b) return false;
-      for (IntPtr o = Native.GetWindow(root, 4); o != IntPtr.Zero; o = Native.GetWindow(o, 4)) if (o == window) return true;
+      for (IntPtr o = Native.GetWindow(root, 4); o != IntPtr.Zero; o = Native.GetWindow(o, 4)) if (o == window) return !Win.FileWindow(root);
       return false;
     }
 

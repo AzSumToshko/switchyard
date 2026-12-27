@@ -8,6 +8,9 @@ import { dirname, join } from "node:path";
 import { Lock, userIn, type Occupied } from "../src/toolbox/desktop/inuse";
 import { desktopService } from "../src/toolbox/desktop/index";
 import { chord, chords, isClose } from "../src/toolbox/desktop/keys";
+import { FILE_DIALOG_TITLES } from "../src/toolbox/desktop/sensitive";
+import INPUT_SOURCE from "../src/toolbox/desktop/helper/input.cs.txt" with { type: "text" };
+import WINDOWS_SOURCE from "../src/toolbox/desktop/helper/windows.cs.txt" with { type: "text" };
 import { BackendError, type BorrowStep, type DesktopBackend, type Node, type UserState, type WindowInfo } from "../src/toolbox/desktop/protocol";
 import { DesktopService, pickApp, pickWindow, placed, windowId } from "../src/toolbox/desktop/service";
 import { compact, diff, find, marks, parseTarget, resolve, under, write, type Item } from "../src/toolbox/desktop/tree";
@@ -99,6 +102,28 @@ test("the Windows key is never pressed, and nothing follows a key that moves the
   // alt+space opens the window's system menu, whose letters close or minimize it.
   expect(() => chords(["alt+space", "n"])).toThrow(/moves the keyboard to another window/);
   expect(chords(["alt+space"])).toHaveLength(1);
+});
+
+test("a key list ends at a shortcut that opens a file dialog; the helper does not count such a dialog as the window's own", () => {
+  for (const list of [["ctrl+o", "c", ";", "enter"], ["ctrl+s", "enter"], ["ctrl+shift+s", "x"], ["s+shift+ctrl", "enter"], ["ctrl+p", "enter"], ["f12", "enter"], ["down", "ctrl+o", "enter"]]) {
+    expect(() => chords(list)).toThrow(/usually opens a dialog to open, save or print a file/);
+  }
+  // Last, or alone, they are pressed; others with the same letters are not stopped.
+  for (const list of [["ctrl+o"], ["ctrl+a", "ctrl+s"], ["ctrl+shift+o", "enter"], ["alt+o", "enter"], ["ctrl+alt+s", "x"], ["f11", "enter"]]) expect(chords(list)).toHaveLength(list.length);
+  // In the helper: an owned window that shows files stops the keys, unless the borrow began in it,
+  // by the same rules and the same titles as showsFiles.
+  const input = String(INPUT_SOURCE);
+  const front = input.slice(input.indexOf("static bool FrontIsOurs("), input.indexOf("public static object Borrow("));
+  expect(front).toContain("if (root == window) return true;");
+  expect(front).toContain("if (o == window) return !Win.FileWindow(root);");
+  const windows = String(WINDOWS_SOURCE);
+  const file = windows.slice(windows.indexOf("internal static bool FileWindow("));
+  expect(file).toContain("if (ShowsFiles(h)) return true;");
+  expect(file).toContain('Native.Class(h) == "#32770"');
+  // Both read with their \\u escapes turned back into letters (a RegExp's source may keep them escaped).
+  const letters = (text: string) => text.replace(/\\u([0-9a-fA-F]{4})/g, (_all, hex) => String.fromCharCode(parseInt(hex, 16)));
+  expect(letters(/const string FileDialogTitles = "([^"]*)";/.exec(windows)![1]!)).toBe(letters(FILE_DIALOG_TITLES.source));
+  expect(FILE_DIALOG_TITLES.flags).toBe("i");
 });
 
 describe("reading a window", () => {
@@ -319,7 +344,7 @@ describe("working in a window beside the user", () => {
       fake.steps.push(steps);
       return { ms: 40, pointerBack: true, frontBack: false, menu: [], cut: "focus moved to another window" };
     };
-    await expect(service.press(claude, { keys: ["ctrl+o", "x"], window: "Form" })).rejects.toThrow("another window came to the front, so nothing more was pressed or typed");
+    await expect(service.press(claude, { keys: ["ctrl+n", "x"], window: "Form" })).rejects.toThrow("another window came to the front, so nothing more was pressed or typed");
     expect(fake.steps).toHaveLength(1);
   });
 
