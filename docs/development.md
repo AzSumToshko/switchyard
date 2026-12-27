@@ -161,6 +161,19 @@ the change. That file is not part of the fingerprint: it changes nothing in the 
 1. Set the same version in `package.json`, `app/Cargo.toml`, `app/tauri.conf.json` and
    `VERSION` in `src/daemon.ts` (a test fails if they differ), and add it to `CHANGELOG.md`.
 2. Commit, then push a tag: `git tag v0.5.0 && git push origin v0.5.0`.
+3. Approve it: the sign job waits for the owner in the run's page on GitHub, Actions, Review
+   deployments, `release`. Nothing is signed or published before that.
+
+Published releases are immutable: their files and tag cannot change. A release is made as a
+draft, its files are uploaded, and then it is published. If publishing fails, run the failed
+jobs again and the draft is finished; a release that is already published stays as it is, so a
+mistake in one is fixed with a new version.
+
+To try the release without one, run a dry run: Actions, Release, Run workflow, on any branch
+(or `gh workflow run release.yml --ref dev`). It runs the same jobs with throwaway keys made in
+the job: no secret, no environment, no approval, and nothing is published. What it built is kept
+a day as the run's artifacts. Run one after changing the workflow, the Tauri command line or
+anything the sign job uses.
 
 If a dependency changed, run `bun tools/notices.ts` first and commit the new
 `THIRD-PARTY-NOTICES.txt`: CI and the release fail when it no longer matches `bun.lock` and
@@ -189,12 +202,15 @@ what it needs:
   and the installer with the update key. The certificate is removed from the runner's store
   afterwards, and `tools/check-signed.ps1` checks that the installer, the app and the daemon are
   signed with the certificate the workflow names (`CODE_SIGNING_THUMBPRINT`, the same as
-  `certificateThumbprint` in `app/tauri.conf.json`).
+  `certificateThumbprint` in `app/tauri.conf.json`); the app and the daemon are checked as the
+  installer carries them.
 - **publish** checks the signed files against the sign job's SHA-256 values, then makes the
   release in this repository: the installer and its signature, the Android app, `latest.json`
   (the file the desktop app's updater reads), `THIRD-PARTY-NOTICES.txt`, and this version's
-  changelog section as its text. It is marked as the latest release only when no published
-  release has a higher version.
+  changelog section as its text, with `SHA256SUMS` listing every file. GitHub records the
+  provenance of the installer, the Android app and the daemon (`gh attestation verify <file>
+  --repo AzSumToshko/switchyard` shows which run built one). It is marked as the latest release
+  only when no published release has a higher version.
 
 Files go from job to job as artifacts of the run, kept for a day, never through the cache.
 
@@ -213,8 +229,8 @@ The repository is public, so anyone may open a pull request, also from a fork. T
 (`.github/workflows/ci.yml`) runs for pull requests with the `pull_request` event, never
 `pull_request_target`: the run gets a read-only token and none of the repository's secrets,
 and its caches are kept apart from the branches'. Nothing in it signs or publishes. The release
-workflow runs only for a pushed tag, and only for a tag on a commit of `prod`; it is the only
-place the keys below are used.
+workflow releases only for a pushed tag, and only for a tag on a commit of `prod`; it is the
+only place the keys below are used. Its dry run uses none of them.
 
 Three keys are involved. Whoever holds them can publish updates that installed copies
 accept, so they are kept out of the repository, in the secrets of its `release` environment
