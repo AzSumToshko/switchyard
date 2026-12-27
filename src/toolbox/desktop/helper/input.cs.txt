@@ -127,7 +127,15 @@ namespace SwitchyardDesktop {
               for (int i = chord.Length - 1; i >= 0; i--) m.Add(Key(chord[i], true));
               Send(m); keysDown.Clear();
             }
-            if (text != null) { List<INPUT> m = new List<INPUT>(); AddText(m, text); Send(m); }
+            // A character at a time, the window in front checked before each: a key typed may itself
+            // open another window (a dialog, a menu of another program), and the rest must not go there.
+            if (text != null) {
+              foreach (char c in text.Replace("\r\n", "\n")) {
+                if (!FrontIsOurs(window)) { cut = "focus moved to another window"; break; }
+                List<INPUT> m = new List<INPUT>(); AddText(m, c.ToString()); Send(m);
+              }
+              if (cut != null) break;
+            }
             string pick = step.Str("pick");
             if (pick != null) { string wrong = Pick(window, pick, popups, menu, begun, key); if (wrong != null) { cut = wrong; break; } }
             if (step.Has("sleep")) Thread.Sleep(Math.Min(1000, step.Int("sleep", 0)));
