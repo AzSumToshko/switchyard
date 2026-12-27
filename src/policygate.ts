@@ -433,8 +433,13 @@ export class PolicyService {
     }
     if (removed) {
       // A question a standing answer closed by itself still lets its one call through: not once the answer is taken back.
+      // Nor, when every answer is taken back, does an answer for more than once that is still
+      // waiting to be taken on (absorb) come back with the caller's next call.
       for (const [key, open] of this.pending) {
-        if (open.caller.key !== caller || !this.covered.has(open.askId)) continue;
+        if (open.caller.key !== caller) continue;
+        const answer = this.deps.toolbox.asks.get(open.askId)?.answer;
+        const standing = !id && answer !== undefined && answer !== DENY && answer !== ALLOW_ONCE && !this.auto.has(open.askId);
+        if (!this.covered.has(open.askId) && !standing) continue;
         this.pending.delete(key);
         this.covered.delete(open.askId);
       }
@@ -462,7 +467,9 @@ export class PolicyService {
     for (const open of mine) {
       if (open.always || this.deps.toolbox.asks.get(open.askId)?.answer !== undefined || !this.granted(key, open.capability, open.risk, open.scope, open.shell)) continue;
       this.closeAsk(open.askId, ALLOW_ONCE);
-      if (this.covered.size > 500) this.covered.clear();
+      // Kept to the last 500, the oldest let go first: emptying the whole set would let calls whose
+      // answer is taken back later still go through.
+      while (this.covered.size >= 500) this.covered.delete(this.covered.values().next().value!);
       this.covered.add(open.askId);
     }
   }

@@ -794,6 +794,43 @@ describe("standing answers and what a question shows", () => {
     toolbox.shutdown();
   });
 
+  test("questions a standing answer covered are kept oldest-first past 500, so taking the answer back still holds for the newest", async () => {
+    const { policy, toolbox } = service();
+    const caller = me(toolbox, "covered");
+    const covered = (policy as unknown as { covered: Set<string> }).covered;
+    for (let at = 0; at < 500; at++) covered.add(`old-${at}`);
+    expect(await ask(policy, toolbox, caller, "http_request", { url: "https://a.example.com/" })).toMatchObject({ allow: false });
+    const first = lastAsk(toolbox);
+    expect(await ask(policy, toolbox, caller, "http_request", { url: "https://b.example.com/" })).toMatchObject({ allow: false });
+    const second = lastAsk(toolbox);
+    // The first is answered for the whole session; the second, called again, is then covered by that answer.
+    toolbox.asks.answer(first.id, "Allow for this session");
+    expect(second.id).not.toBe(first.id);
+    expect(await ask(policy, toolbox, caller, "http_request", { url: "https://b.example.com/" })).toMatchObject({ allow: true });
+    expect(covered.size).toBe(500);
+    expect(covered.has(second.id)).toBe(true);
+    expect(covered.has("old-0")).toBe(false);
+    expect(covered.has("old-1")).toBe(true);
+    expect(await ask(policy, toolbox, caller, "http_request", { url: "https://a.example.com/" })).toEqual({ allow: true, asked: true });
+    // Taken back: the covered call does not go through on that answer.
+    policy.revokeGrants(caller.key);
+    expect(await ask(policy, toolbox, caller, "http_request", { url: "https://b.example.com/" })).toMatchObject({ allow: false });
+    toolbox.shutdown();
+  });
+
+  test("every standing answer taken back: the question it was given on does not give it again with the next call", async () => {
+    const { policy, toolbox } = service();
+    const caller = me(toolbox, "revoked");
+    await set(policy, "mcp:switchyard-tools:free_port", "ask");
+    expect(await ask(policy, toolbox, caller, "free_port", { preferred: 3000 })).toMatchObject({ allow: false });
+    toolbox.asks.answer(lastAsk(toolbox).id, "Allow for this session");
+    // Another call takes the answer on before the one it was given for comes again.
+    expect(await ask(policy, toolbox, caller, "free_port", { preferred: 3001 })).toEqual({ allow: true });
+    expect(policy.revokeGrants(caller.key)).toBe(1);
+    expect(await ask(policy, toolbox, caller, "free_port", { preferred: 3002 })).toMatchObject({ allow: false });
+    toolbox.shutdown();
+  });
+
   test("Excel or Word opening a file that can hold macros is asked about every time; a plain workbook follows the usual answers", async () => {
     const { policy, toolbox, tasks } = service();
     const project = repo("macros");
