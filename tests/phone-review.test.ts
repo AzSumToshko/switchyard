@@ -124,7 +124,8 @@ describe("a picture taken for the phone", () => {
     expect(hub.said).toEqual([]);
     await call("POST", "/api/tasks/t1/capture", { kind: "page", target: "http://localhost:3000/" });
     await call("POST", "/api/tasks/t1/capture", { kind: "page" });
-    expect(hub.said).toEqual([["captureFor", "t1", "page", "http://localhost:3000/"], ["captureFor", "t1", "page", undefined]]);
+    // The fifth is the capture that holds what the page loads to the task's own (src/remote-capture.ts).
+    expect(hub.said.map((said) => said.slice(0, 4))).toEqual([["captureFor", "t1", "page", "http://localhost:3000/"], ["captureFor", "t1", "page", undefined]]);
   });
 });
 

@@ -10,6 +10,7 @@
 //   by every worktree of the repository and by every agent working in them, so a bare stash or pop
 //   could take somebody else's.
 import { randomBytes } from "node:crypto";
+import { FLOW } from "../../gitops";
 import { redact } from "../../reportkit";
 import { slug, ToolError, type Caller, type ToolResult } from "../outputs";
 import { answer, currentBranch, cutLine, git, gitFailure, gitMust, pathsOf, REPO_DATA, repoOf, revArg, secretLookingFile, trackedChanges, untrackedCount, validBranch } from "./run";
@@ -101,8 +102,8 @@ export async function gitCommit(caller: Caller, args: { folder?: string; message
 
 // ---------------- switching and branches ----------------
 
-/** Shared branch names a repository working with dev, uat and prod (or develop, staging, production) has. */
-export const FLOW = /^(?:dev|develop|development|uat|qa|staging|stage|prod|production|release)$/i;
+/** Shared branch names a repository working with dev, uat and prod (or develop, staging, production) has: one list with the phone's commits (src/gitops.ts). */
+export { FLOW };
 export const MAIN_NAMES = new Set(["main", "master"]);
 
 /** The names of the branches a repository has here and on its remotes (as last fetched), without the remote's name. */

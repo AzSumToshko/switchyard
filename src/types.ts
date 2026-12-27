@@ -34,6 +34,8 @@ export interface PendingPermission {
   title: string;
   /** What exactly it wants to do: the command, the file, the address. Cut short. */
   detail?: string;
+  /** False when `detail` leaves out an argument the request was made with, or cuts one (permissionDetail in src/hub.ts). */
+  complete?: boolean;
   options: { optionId: string; name: string; kind: string }[];
 }
 
@@ -211,6 +213,8 @@ export interface AgentInfo {
   choices: OptionChoice[];
   /** The agent's tightest subscription limit right now, when known. */
   limit?: { label: string; used: number; resetsAt?: number };
+  /** Its latest task ran into its limit a short while ago: without a reading of the limit, routing passes it over for that. */
+  recentlyLimited?: boolean;
   /** Set for a custom model (src/custom.ts): the server it runs on, the agent that runs it, and whether the server answered at its last check. */
   custom?: { api: string; baseUrl: string; model: string; harness: "claude" | "codex"; state: "ok" | "down" | "unknown"; checkedAt?: number; latencyMs?: number };
 }

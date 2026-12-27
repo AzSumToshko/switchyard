@@ -63,7 +63,7 @@ interface Runtime {
   worker?: Worker;
   idleTimer?: ReturnType<typeof setTimeout>;
   /** Permission requests waiting for the user, oldest first. */
-  permissions: { id: string; title: string; detail?: string; options: { optionId: string; name: string; kind: string }[]; resolve: (optionId: string | null) => void; /** The tool permissions say to ask: "allow everything" does not answer it. */ policy?: boolean }[];
+  permissions: { id: string; title: string; detail?: string; /** Every argument is in `detail` (permissionDetail). */ complete?: boolean; options: { optionId: string; name: string; kind: string }[]; resolve: (optionId: string | null) => void; /** The tool permissions say to ask: "allow everything" does not answer it. */ policy?: boolean }[];
   cancelRequested?: boolean;
   /** Timer of a scheduled task. */
   startTimer?: ReturnType<typeof setTimeout>;
@@ -225,6 +225,7 @@ export class Hub {
         choices,
         // A custom model runs on the user's own server: no subscription limit applies to it.
         limit: model ? undefined : this.tightestLimit(id),
+        recentlyLimited: this.recentlyLimited(id) || undefined,
         ...(custom ? { custom } : {}),
       };
     });
@@ -882,9 +883,10 @@ export class Hub {
 
   /**
    * Takes a picture for a task: of a page (an address, a file in its folder, or its project's
-   * preview when none is given), or of this computer's screen.
+   * preview when none is given), or of this computer's screen. `shoot`, when given, takes the page's
+   * picture in place of capturePage: the phone's holds what the page loads to the task's own (src/remote-capture.ts).
    */
-  async captureFor(id: string, kind: "page" | "screen", target?: string, caption?: string): Promise<TaskImage> {
+  async captureFor(id: string, kind: "page" | "screen", target?: string, caption?: string, shoot?: (url: string, out: string) => Promise<boolean>): Promise<TaskImage> {
     const task = this.mustGet(id);
     if ((task.images?.length ?? 0) >= MAX_IMAGES) throw new RoutingError(`A task holds at most ${MAX_IMAGES} pictures.`);
     const dir = imageDir(task.id);
@@ -902,7 +904,7 @@ export class Hub {
       const url = given ? previewTarget(given, task.cwd) : profile?.preview ? previewTarget(profile.preview, task.cwd) : undefined;
       if (!url) throw new RoutingError("Give the address of the page, or set a preview page in the project's settings.");
       file = `${name}.png`;
-      if (!(await capturePage(url, join(dir, file)))) throw new RoutingError("The page could not be captured. Is Edge or Chrome installed, and is the page reachable?");
+      if (!(await (shoot ?? capturePage)(url, join(dir, file)))) throw new RoutingError("The page could not be captured. Is Edge or Chrome installed, and is the page reachable?");
     }
     const image: TaskImage = { file, caption: (caption ?? (kind === "screen" ? "The computer's screen" : target?.trim() || "Preview")).slice(0, 300), source: kind, at: Date.now() };
     task.images = [...(task.images ?? []), image];
@@ -1896,7 +1898,8 @@ export class Hub {
     // An agent can ask for several things at once. They are answered one at a time, oldest first.
     this.log(task, { type: "info", text: `waiting for approval: ${title}` });
     const optionId = await new Promise<string | null>((resolve) => {
-      rt.permissions.push({ id: `${task.id}.${++this.seq}`, title, detail: permissionDetail(request.toolCall), options: request.options.map(({ optionId, name, kind }) => ({ optionId, name, kind })), resolve, policy: rule?.value === "ask" });
+      const shown = permissionDetail(request.toolCall);
+      rt.permissions.push({ id: `${task.id}.${++this.seq}`, title, detail: shown.text, complete: shown.complete, options: request.options.map(({ optionId, name, kind }) => ({ optionId, name, kind })), resolve, policy: rule?.value === "ask" });
       this.showNextPermission(task, rt);
     });
     const chosen = request.options.find((option) => option.optionId === optionId);
@@ -1923,6 +1926,7 @@ export class Hub {
         id: `${task.id}.${++this.seq}`,
         title: "Run the project's check",
         detail: command,
+        complete: true,
         options: [{ optionId: "run-check", name: "Run it", kind: "allow_once" }, { optionId: "skip-check", name: "Skip it", kind: "reject_once" }],
         resolve,
       });
@@ -1935,8 +1939,10 @@ export class Hub {
   private showNextPermission(task: Task, rt: Runtime): void {
     if (FINISHED.has(task.status) || task.status === "paused") return;
     const next = rt.permissions[0];
-    task.pendingPermission = next ? { id: next.id, title: next.title, detail: next.detail, options: next.options } : undefined;
-    const asking = next && task.status !== "needs_approval";
+    const before = task.pendingPermission?.id;
+    task.pendingPermission = next ? { id: next.id, title: next.title, detail: next.detail, complete: next.complete, options: next.options } : undefined;
+    // Each request is told once, when it is the one shown: the next in the queue as well, once the one before is answered.
+    const asking = next && (task.status !== "needs_approval" || next.id !== before);
     task.status = next ? "needs_approval" : "running";
     this.changed(task);
     if (asking) this.onEvent({ type: "needs_approval", task, text: next.title });
@@ -2181,18 +2187,52 @@ function joinedChange(before: Omit<FileChange, "path">, report: Omit<FileChange,
   };
 }
 
+/** How much of a permission request's arguments is shown with it, in characters. */
+const DETAIL_MAX = 600;
+/** Arguments that only say how long a command may take: leaving them out hides nothing it does. */
+const QUIET_ARGS = new Set(["timeout", "timeout_ms"]);
+
 /**
- * What a permission request is about, in one or two lines: the command it wants to run, the file
- * it wants to write, the address it wants to open. Shown with the request, so it can be judged from a phone.
+ * What a permission request is about: the command it wants to run, the file it wants to write, the
+ * address it wants to open, and any other argument after them. Shown with the request, so it can
+ * be judged from a phone. `complete` is true only when every argument is in `text` uncut and in a
+ * shape that reads plainly (a command, a path, an address, a folder, a reason): the phone offers
+ * Allow outside its page only then. A file's new content, an edit, or a tool's own arguments are
+ * listed but never complete, and decided where all of it shows.
  */
-export function permissionDetail(toolCall: { rawInput?: unknown; locations?: { path?: string }[] | null; kind?: string | null }): string | undefined {
-  const input = toolCall.rawInput && typeof toolCall.rawInput === "object" ? (toolCall.rawInput as Record<string, unknown>) : {};
-  const pick = (...keys: string[]) => keys.map((key) => input[key]).find((value) => typeof value === "string" && value.trim()) as string | undefined;
-  const command = pick("command", "cmd") ?? (Array.isArray(input.command) ? (input.command as unknown[]).map(String).join(" ") : undefined);
-  const path = pick("file_path", "path", "notebook_path", "filePath") ?? toolCall.locations?.find((l) => l?.path)?.path;
-  const url = pick("url", "uri");
-  const text = [command ? `$ ${command}` : "", path && !command ? path : "", url ?? "", pick("description", "reason") ?? ""].filter(Boolean).join("\n").trim();
-  return text ? (text.length > 600 ? `${text.slice(0, 600)}…` : text) : undefined;
+export function permissionDetail(toolCall: { rawInput?: unknown; locations?: { path?: string }[] | null; kind?: string | null }): { text?: string; complete: boolean } {
+  const input = toolCall.rawInput && typeof toolCall.rawInput === "object" && !Array.isArray(toolCall.rawInput) ? (toolCall.rawInput as Record<string, unknown>) : {};
+  const shown = new Set<string>();
+  const take = (...keys: string[]) => keys.flatMap((key) => {
+    const value = input[key];
+    if (typeof value === "string" && value.trim()) {
+      shown.add(key);
+      return [value];
+    }
+    return [];
+  });
+  const lines: string[] = [];
+  for (const command of take("command", "cmd")) lines.push(`$ ${command}`);
+  if (Array.isArray(input.command) && input.command.every((part) => typeof part === "string")) {
+    shown.add("command");
+    lines.push(`$ ${(input.command as string[]).join(" ")}`);
+  }
+  lines.push(...take("file_path", "path", "notebook_path", "filePath"), ...take("url", "uri"));
+  for (const folder of take("cwd", "workdir")) lines.push(`in ${folder}`);
+  lines.push(...take("description", "reason"));
+  if (typeof input.run_in_background === "boolean") {
+    shown.add("run_in_background");
+    if (input.run_in_background) lines.push("(keeps running in the background)");
+  }
+  for (const key of QUIET_ARGS) if (typeof input[key] === "number") shown.add(key);
+  // Everything else it was given, by name, as written: listed, so nothing is left out of view.
+  const rest = Object.entries(input).filter(([key, value]) => !shown.has(key) && value !== undefined && value !== null && value !== "");
+  for (const [key, value] of rest) lines.push(`${key}: ${typeof value === "string" ? value : JSON.stringify(value)}`);
+  if (!Object.keys(input).length) for (const place of toolCall.locations ?? []) if (place?.path) lines.push(place.path);
+  const text = lines.join("\n").trim();
+  if (!text) return { complete: !Object.keys(input).some((key) => input[key] !== undefined && input[key] !== null && input[key] !== "") };
+  const cut = text.length > DETAIL_MAX;
+  return { text: cut ? `${text.slice(0, DETAIL_MAX)}…` : text, complete: !cut && !rest.length };
 }
 
 /** A short label for a task: its first sentence or line, cut at a word. */
