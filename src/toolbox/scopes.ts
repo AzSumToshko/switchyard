@@ -8,6 +8,7 @@
 // under; a folder is where it really is on disk, junctions followed.
 import { existsSync, realpathSync, statSync } from "node:fs";
 import { basename, delimiter, dirname, extname, isAbsolute, join, parse, resolve } from "node:path";
+import { remotePath } from "../gitops";
 import type { Caller } from "./outputs";
 import type { CallFacts, ProgramRun, Scope } from "./tooldef";
 
@@ -38,13 +39,10 @@ export function siteScope(given: unknown, family?: string): Scope | undefined {
 
 const home = () => process.env.USERPROFILE ?? process.env.HOME ?? "";
 
-/**
- * A path that starts with two slashes: a share on another computer (\\host\share), or a device or
- * long path (\\?\UNC\host, \\.\pipe). Looking at one on another computer, even whether it
- * exists, connects to that computer and offers it the user's Windows sign-in, so a path an agent
- * gave is never looked at that way before the user is asked.
- */
-export const remotePath = (path: string) => /^[\\/]{2}/.test(path.trim());
+// A path on another computer (or not on a drive here at all) is never looked at before the user is
+// asked: looking connects to that computer with the user's Windows sign-in. The check lives beside
+// canonical(), which every "is this inside the project" answer goes through.
+export { remotePath };
 
 /**
  * A path as it is on disk: the deepest part that exists is read with its junctions and links

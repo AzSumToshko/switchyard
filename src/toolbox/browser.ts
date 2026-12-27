@@ -13,6 +13,7 @@ import { basename, isAbsolute, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import AXE from "axe-core/axe.min.js" with { type: "text" };
 import { HOME } from "../config";
+import { canonical } from "../gitops";
 import { inside } from "../shots";
 import { readJson, writeJson } from "../store";
 import { Attachments } from "./browser-attach";
@@ -26,6 +27,7 @@ import HELPER from "./helper.js.txt";
 import PAGE_SCRIPT from "./page.js.txt";
 import { ToolError, callerDir, outputPath, saveCopy, safeKey, slug, type Caller, type ToolImage, type ToolResult } from "./outputs";
 import { agentPattern, type AgentPattern } from "./saferegex";
+import { remotePath, sensitiveFolder } from "./scopes";
 import { diffPages, findItems, formatSnapshot, isInteractive, line, parseTarget, resolveTarget, type Item, type PageData, type Target } from "./snapshot";
 
 export const BROWSER_DIR = join(HOME, "browser");
@@ -241,6 +243,28 @@ export interface BrowserHooks {
 
 /** The element went away between being found and being acted on. */
 class GoneError extends ToolError {}
+
+/**
+ * A file the agent asks a page to upload: what the page then sends anywhere it likes. Only a file
+ * of its own project (or its own folder, where downloads land) goes, never one on another computer
+ * (which is not even looked at), and never one in a folder of settings, keys or programs below the
+ * project (its home's AppData or dot folders, Windows, Program Files) when the project is wider.
+ */
+export function uploadPath(caller: Caller, given: string): string {
+  const text = String(given ?? "").trim();
+  if (!text) throw new ToolError("Give the path of the file to upload.");
+  const base = caller.cwd ?? caller.roots[0];
+  if (remotePath(text)) throw new ToolError(`${text} is not a file on this computer's drives. Only files in your project can be uploaded.`);
+  if (!isAbsolute(text) && !base) throw new ToolError("Give the full path of the file to upload.");
+  const full = resolve(isAbsolute(text) ? text : join(base!, text));
+  if (remotePath(full)) throw new ToolError(`${full} is not a file on this computer's drives. Only files in your project can be uploaded.`);
+  const allowed = [...new Set([...caller.roots, ...(caller.cwd ? [caller.cwd] : []), callerDir(caller)])];
+  const root = allowed.find((folder) => inside(full, folder));
+  if (!root) throw new ToolError(`Only files in your own project can be uploaded (${allowed.map((folder) => `"${folder}"`).join(", ")}), and ${full} is outside it.`);
+  if (sensitiveFolder(canonical(full)) && !sensitiveFolder(canonical(root))) throw new ToolError(`${full} is in a folder of settings, keys or programs, so it is not uploaded. Copy what the page needs into your project first.`);
+  if (!statSync(full, { throwIfNoEntry: false })?.isFile()) throw new ToolError(`There is no file at ${full}.`);
+  return full;
+}
 
 export class BrowserService {
   // What is not marked private is for the browser-*.ts files beside this one, not for callers.
@@ -1247,9 +1271,7 @@ export class BrowserService {
       return `Chose "${picked.selected!.join('", "')}" in ${name}`;
     }
     if (kind.kind === "file") {
-      const files = (Array.isArray(value) ? value : [String(value)]).map((file) => resolve(isAbsolute(file) ? file : join(session.caller.cwd ?? ".", file)));
-      const missing = files.find((file) => !existsSync(file));
-      if (missing) throw new ToolError(`There is no file at ${missing}.`);
+      const files = (Array.isArray(value) ? value : [String(value)]).map((file) => uploadPath(session.caller, String(file)));
       const handle = await cdp.send<any>("Runtime.evaluate", { expression: `__sy.el(${JSON.stringify(field.ref)})`, contextId: await this.world(session, tab) }, tab.sessionId);
       await cdp.send("DOM.setFileInputFiles", { files, objectId: handle.result.objectId }, tab.sessionId);
       return `Chose ${files.map((file) => basename(file)).join(", ")} for ${name}`;

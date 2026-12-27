@@ -7,11 +7,28 @@ import { basename, delimiter, dirname, join, relative, resolve } from "node:path
 import { deleteCopy } from "./worktree";
 
 /**
+ * A path that is not a plain path on a drive of this computer: a share on another computer
+ * (\\host\share, //host/share, any mix of the two slashes), a device or long path (\\?\UNC\host,
+ * \\.\pipe), an NT path (\??\), or anything else that does not come out as a drive letter. Looking
+ * at one on another computer, even whether it exists, connects to that computer and offers it the
+ * user's Windows sign-in, so such a path is judged by how it is spelled and never looked at.
+ */
+export function remotePath(path: string): boolean {
+  const text = String(path ?? "").trim();
+  if (/^[\\/]{2}/.test(text) || /^[\\/]\?\?[\\/]/.test(text)) return true;
+  if (process.platform !== "win32") return false;
+  return !/^[A-Za-z]:[\\/]/.test(resolve(text));
+}
+
+/**
  * A path as the file system spells it. The same file can be named in several ways (a short 8.3
- * name, a junction, different case), and two spellings must not make a file look outside its repository.
+ * name, a junction, different case), and two spellings must not make a file look outside its
+ * repository. A path that is not on a drive of this computer (remotePath) is only resolved: the
+ * file system is not asked about it.
  */
 export function canonical(path: string): string {
   const full = resolve(path);
+  if (remotePath(path) || remotePath(full)) return full;
   try {
     return realpathSync.native(full);
   } catch {

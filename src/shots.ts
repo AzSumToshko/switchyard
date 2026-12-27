@@ -7,7 +7,7 @@ import { copyFileSync, existsSync, mkdirSync, readdirSync, realpathSync, rmSync,
 import { extname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { HOME } from "./config";
-import { canonical } from "./gitops";
+import { canonical, remotePath } from "./gitops";
 import { guard, release } from "./procguard";
 
 export const SHOTS_DIR = join(HOME, "shots");
@@ -117,7 +117,9 @@ export function pruneScreens(): void {
 export function inside(file: string, folder: string): boolean {
   // Where the path really leads: a link or junction inside the folder that points out of it does not
   // count as inside. A file that is not there yet is placed by its folder, which is followed, so a
-  // short 8.3 name (RUNNER~1) and the long one (runneradmin) are the same folder.
+  // short 8.3 name (RUNNER~1) and the long one (runneradmin) are the same folder. A path on another
+  // computer is inside nothing here, and is never looked at to find out (remotePath).
+  if (remotePath(file) || remotePath(folder)) return false;
   const a = canonical(file).toLowerCase();
   const b = canonical(folder).toLowerCase().replace(/[\\/]+$/, "");
   return a === b || a.startsWith(`${b}\\`) || a.startsWith(`${b}/`);
