@@ -1236,7 +1236,7 @@ export class Remote {
   private knownProject(cwd: unknown): { path: string; name: string } {
     const asked = String(cwd ?? "");
     // Judged by its spelling first: comparing it with the projects below already asks the disk.
-    if (!onLocalDrive(asked)) throw new Error(asked ? NOT_LOCAL : "Choose one of the projects in the list.");
+    if (!onLocalDrive(asked)) throw new Error(typeof cwd === "string" && cwd ? NOT_LOCAL : "Choose one of the projects in the list.");
     const project = this.projects().find((candidate) => pathKey(candidate.path) === pathKey(asked));
     if (project) return project;
     if (asked && this.roots().some((root) => inside(asked, root.path))) {
