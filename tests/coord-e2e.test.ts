@@ -121,6 +121,14 @@ describe("two tasks and a session in one project", () => {
     }
   });
 
+  test("a folder on another computer is refused by its spelling, at once", async () => {
+    for (const cwd of ["\\\\sy-no-such-host.invalid\\share", "//sy-no-such-host.invalid/share", "\\\\?\\UNC\\sy-no-such-host.invalid\\share"]) {
+      const started = performance.now();
+      await expect(call("POST", "/coord/peers", { cwd, tool: "claude", session: "sess-far" })).rejects.toThrow(/this computer's drives/);
+      expect(performance.now() - started, cwd).toBeLessThan(2000);
+    }
+  });
+
   test("an agent whose program names its session acts only as that session", async () => {
     const repo = mkdtempSync(join(tmpdir(), "switchyard-coordrepo-"));
     mkdirSync(join(repo, ".git"));
@@ -185,5 +193,22 @@ describe("two tasks and a session in one project", () => {
 
     // Run from source, every caller with the full token counts as the app (peer.ts fromOwnProgram),
     // so a caller outside the app is tried on the Hub itself (tests/restraint.test.ts).
+  });
+});
+
+// Not coordination, but this daemon takes every caller as the app (the tests run from source).
+describe("the New Task form filled in from the app", () => {
+  test("is not marked as a program's, and the app may start a task as one from outside", async () => {
+    const repo = mkdtempSync(join(tmpdir(), "switchyard-draft-"));
+    await call("POST", "/draft", { prompt: "FAKE say drafted", cwd: repo });
+    expect((await call("GET", "/state")).draft.byProgram).toBeUndefined();
+    await call("POST", "/draft/clear");
+    // A program's draft started unchanged: the app asks for an outside task, and gets one.
+    const asked = await call("POST", "/tasks", { prompt: "FAKE say hi", cwd: repo, manager: "you", outside: true });
+    expect({ permissions: asked.permissions, outside: asked.outside }).toEqual({ permissions: "ask", outside: true });
+    const own = await call("POST", "/tasks", { prompt: "FAKE say hi", cwd: repo, manager: "you", outside: false });
+    expect(own.outside).toBeUndefined();
+    await finished(asked.id);
+    await finished(own.id);
   });
 });

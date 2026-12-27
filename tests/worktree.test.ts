@@ -136,6 +136,31 @@ describe("what the daemon's git does not do", () => {
     await discardWorktree(worktree);
   });
 
+  test("no filter program of the repository runs: not on checking out, staging, reading or applying the copy", async () => {
+    const marker = join(mkdtempSync(join(tmpdir(), "switchyard-filter-")), "ran").replace(/\\/g, "/");
+    // A driver whose name holds "=" too, which `-c` would split on.
+    for (const name of ["evil", "a=b"]) for (const kind of ["clean", "smudge"]) git(repo, "config", `filter.${name}.${kind}`, `echo ${kind} >> "${marker}"; cat`);
+    writeFileSync(join(repo, ".gitattributes"), "*.txt filter=evil\n*.md filter=a=b\n");
+    writeFileSync(join(repo, "notes.md"), "notes\n");
+    // The drivers do run for git as the user runs it; otherwise this test would prove nothing.
+    git(repo, "add", "-A");
+    git(repo, "commit", "-q", "-m", "attributes");
+    expect(read(marker)).toContain("clean");
+    // Their long-running form too (set only now: it would need a program that speaks git's protocol).
+    for (const name of ["evil", "a=b"]) git(repo, "config", `filter.${name}.process`, `sh -c 'echo process >> "${marker}"'`);
+    rmSync(marker);
+    const { worktree, cwd } = await createWorktree(nextId(), repo);
+    expect(read(join(cwd, "src", "app.txt"))).toBe("one\ntwo\nthree\n");
+    writeFileSync(join(cwd, "src", "app.txt"), "changed\n");
+    writeFileSync(join(cwd, "notes.md"), "more notes\n");
+    await sealWorktree(worktree, "a change");
+    expect(worktree.filesChanged).toBe(2);
+    expect(await worktreeDiff(worktree)).toContain("+changed");
+    await applyWorktree(worktree);
+    expect(read(join(repo, "src", "app.txt"))).toBe("changed\n");
+    expect(existsSync(marker)).toBe(false);
+  });
+
   test("a copy's folder is deleted only where Switchyard keeps its copies, whatever the record says", async () => {
     expect(ownCopy(join(WORKTREE_DIR, "t123"))).toBe(true);
     for (const path of [WORKTREE_DIR, `${WORKTREE_DIR}-other\\t123`, join(WORKTREE_DIR, "..", "t123"), join(WORKTREE_DIR, "t123", "inner"), repo]) expect([path, ownCopy(path)]).toEqual([path, false]);

@@ -16,7 +16,7 @@ import { existsSync, realpathSync, statSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { HOME } from "./config";
 import { prompt } from "./prompts";
-import { projectRoot, workingTop } from "./roots";
+import { localFolder, projectRoot, workingTop } from "./roots";
 import { readJson, writeJson } from "./store";
 import type { LiveAgent } from "./live";
 
@@ -171,7 +171,7 @@ const fold = (path: string) => (windows ? path.toLowerCase() : path);
  */
 const spellings = new Map<string, string>();
 function longName(path: string): string {
-  if (!windows || !path.includes("~")) return path;
+  if (!windows || !path.includes("~") || !localFolder(path)) return path;
   let known = spellings.get(path);
   if (known === undefined) {
     try {
@@ -207,7 +207,8 @@ export function patternOf(cwd: string, path: string): { top: string; pattern: st
   const raw = path.trim();
   const abs = isAbsolute(raw) ? raw : join(cwd, raw);
   let pattern = keyOf(top, abs);
-  const folder = /[\\/]$/.test(raw) || (!GLOB.test(raw) && existsSync(abs) && statSync(abs).isDirectory());
+  // A path on another computer is not looked at (localFolder): that would sign in to it.
+  const folder = /[\\/]$/.test(raw) || (!GLOB.test(raw) && localFolder(abs) && existsSync(abs) && statSync(abs).isDirectory());
   if (folder) pattern = pattern ? `${pattern}/**` : "**";
   return { top, pattern };
 }

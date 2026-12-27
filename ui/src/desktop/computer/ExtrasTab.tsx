@@ -52,16 +52,25 @@ function TriggerRow({ schedule }: { schedule: Schedule & { trigger: Trigger } })
   useNow(60_000);
   const lastTask = useApp((s) => s.tasks.find((task) => task.id === schedule.lastTaskId)?.id);
   const [chosen, setChosen] = useState<boolean | null>(null);
+  const [freeing, setFreeing] = useState(false);
+  const change = (fields: Partial<Schedule>, done: string) => attempt(async () => {
+    // The whole list is sent back, so it is read again first: one changed meanwhile on the Schedules page stays as it is there.
+    const now = await bridge.get<Schedule[]>("/schedules");
+    if (!now.some((one) => one.id === schedule.id)) throw new Error("That schedule no longer exists.");
+    await bridge.post("/schedules", { schedules: now.map((one) => (one.id === schedule.id ? { ...one, ...fields } : one)) });
+  }, done);
   const turn = async (enabled: boolean) => {
     setChosen(enabled);
-    await attempt(async () => {
-      // The whole list is sent back, so it is read again first: one changed meanwhile on the Schedules page stays as it is there.
-      const now = await bridge.get<Schedule[]>("/schedules");
-      if (!now.some((one) => one.id === schedule.id)) throw new Error("That schedule no longer exists.");
-      await bridge.post("/schedules", { schedules: now.map((one) => (one.id === schedule.id ? { ...one, enabled } : one)) });
-    }, enabled ? "Turned on" : "Turned off");
+    await change({ enabled }, enabled ? "Turned on" : "Turned off");
     await readSchedules();
     setChosen(null);
+  };
+  // What an event brings can be written by others, so its run asks first unless the user lets it act.
+  const free = async (actUnasked: boolean) => {
+    setFreeing(true);
+    await change({ actUnasked }, actUnasked ? "It acts without asking" : "It asks first");
+    await readSchedules();
+    setFreeing(false);
   };
   return (
     <div className="computer-row">
@@ -70,6 +79,7 @@ function TriggerRow({ schedule }: { schedule: Schedule & { trigger: Trigger } })
         <h2 className="truncate">{schedule.name}</h2>
         <p className="truncate" title={describeTrigger(schedule.trigger)}>{describeTrigger(schedule.trigger)}</p>
         <p>{`${schedule.agent === "auto" ? "Routed automatically" : agentName(schedule.agent)} · ${baseName(schedule.cwd)}${schedule.lastRunAt ? ` · last started ${formatAgo(schedule.lastRunAt)}` : " · not started yet"}`}{schedule.lastNote ? ` · ${schedule.lastNote}` : ""}</p>
+        {schedule.trigger.type === "webhook" ? null : <label className="check"><input type="checkbox" checked={schedule.actUnasked === true} disabled={freeing} onChange={(event) => void free(event.target.checked)} /><span>Act without asking<span className="faint"> (off: it asks before it acts)</span></span></label>}
       </div>
       {lastTask ? <div className="actions"><button className="small" onClick={() => navigate(`task:${lastTask}`)}>Last task</button></div> : null}
     </div>

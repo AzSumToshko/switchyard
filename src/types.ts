@@ -110,6 +110,11 @@ export interface Task {
   /** What to send when a waiting task starts again, instead of its original brief. */
   resumePrompt?: string;
   /**
+   * The saved resumePrompt was asked for by something other than the app: it runs restrained
+   * whoever lets the task go on, since the app's Resume does not make that text the user's.
+   */
+  resumeRestrained?: boolean;
+  /**
    * Its next turn was asked for by something other than the app (Hub.restrain): that turn asks
    * before it acts and leaves out the options only the app may give. Cleared when the turn starts.
    */
@@ -264,6 +269,7 @@ export interface CreateTaskRequest {
   /**
    * Set by the daemon, never taken from the caller: the task was not started in the app, so it
    * asks before it acts and runs without the agent's usual options that act unasked (Task.outside).
+   * The app may ask for it, never take it away: a task a program filled in, started unchanged.
    */
   outside?: boolean;
   /** Picture the project's preview after each turn, whatever the kind of work. */

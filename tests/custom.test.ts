@@ -308,7 +308,7 @@ describe("settings and keys", () => {
   });
 
   test("the stored key goes only to the stored server, and a password with an @ is masked whole (0.22 audit)", async () => {
-    await setKey("homelab", KEY);
+    await setKey("homelab", KEY, "http://home:11434/v1");
     const stored = model({ base_url: "http://home:11434/v1" });
     expect(formEndpoint({ base_url: "http://home:11434/v1" }, stored, "homelab").key).toBe(KEY);
     // An address typed in its place is not sent the stored key; one typed with it is.
@@ -343,6 +343,18 @@ describe("settings and keys", () => {
     expect(redact(`gone: ${odd}`)).toBe(`gone: ${odd}`);
   });
 
+  test("an older version's key, stored without its server, goes nowhere until the start binds it", async () => {
+    await setKey("legacy", KEY);
+    await keysReady();
+    // Whatever address the settings have meanwhile (edited by hand before the start, say).
+    for (const server of ["http://home:11434", "http://attacker.example:80"]) expect(keyFor("legacy", server)).toBeUndefined();
+    // The start binds it to its endpoint's address, and from then on it goes there only.
+    expect(await forgetMovedKeys({ legacy: { base_url: "http://home:11434/v1" } })).toEqual([]);
+    expect(keyFor("legacy", "http://home:11434")).toBe(KEY);
+    expect(keyFor("legacy", "http://attacker.example:80")).toBeUndefined();
+    await setKey("legacy", undefined);
+  });
+
   test("a key goes only to the server it was given for, and is taken out when the address moves, however it moved (0.23.1 review)", async () => {
     await setKey("bound", KEY, "http://a.example:8080/v1");
     await keysReady();
@@ -369,7 +381,7 @@ describe("settings and keys", () => {
   });
 
   test("a key that is stored but not opened yet is not replaced by none when a task starts (0.22 audit)", async () => {
-    await setKey("homelab", KEY);
+    await setKey("homelab", KEY, "http://home:11434");
     const cfg: Config = { ...config.loadConfig(), agents: { claude: { enabled: true, label: "Claude", description: "", kinds: [], never: [], options: {}, permissions: "ask", command: FAKE } }, custom_models: { homelab: model({ api: "anthropic", base_url: "http://home:11434" }) } };
     expect(customLaunch(cfg, "homelab")).toMatchObject({ env: { ANTHROPIC_AUTH_TOKEN: KEY } });
     // The keys file changed and is opened again: meanwhile the launch never goes with the stand-in instead of the key.
@@ -535,7 +547,7 @@ describe("custom models in the roster", () => {
   });
 
   test("a task runs through the agent with the server and the chosen model, and costs nothing on a plan", async () => {
-    await setKey("box", KEY);
+    await setKey("box", KEY, anthropic.url);
     const hub = new Hub(roster({ box: model({ api: "anthropic", base_url: anthropic.url, models: ["glm-4.6", "glm-4.5-air"], model: "glm-4.6" }) }), { command: "bun", args: [] });
     try {
       const dir = mkdtempSync(join(tmpdir(), "switchyard-custom-"));

@@ -45,7 +45,7 @@ export interface DaemonState {
   tasks: TaskRow[];
   usage: UsageSnapshot[];
   notice: string | null;
-  draft: { id: string; prompt: string; cwd: string } | null;
+  draft: { id: string; prompt: string; cwd: string; byProgram?: boolean } | null;
   budget: boolean;
   setup: boolean;
   live: LiveAgent[];

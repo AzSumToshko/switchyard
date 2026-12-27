@@ -118,7 +118,10 @@ function storedRaw(): Record<string, string> {
  */
 const SERVERS = "$servers";
 
-/** The server each stored key was given for, as far as it is known (keys stored before 0.23.2 have none). */
+/**
+ * The server each stored key was given for, as far as it is known. Keys stored before 0.23.1 have
+ * none until the daemon's start binds each to its endpoint's address (forgetMovedKeys).
+ */
 function storedServers(): Record<string, string> {
   const stored = readJson<Record<string, unknown>>(KEYS_PATH(), {})?.[SERVERS];
   if (!stored || typeof stored !== "object" || Array.isArray(stored)) return {};
@@ -198,14 +201,16 @@ export function keysReady(): Promise<void> {
 /**
  * An endpoint's key, without waiting: the keys as last opened. When the file has changed since,
  * they are opened again in the background and the next use sees the new ones. Given the address it
- * is about to be sent to, none when the key was given for another server.
+ * is about to be sent to, none when the key was given for another server, or when it is not known
+ * yet which server it was given for: an older version's key goes nowhere until it is bound to its
+ * endpoint's address (forgetMovedKeys, at the start), so an address changed meanwhile never gets it.
  */
 export function keyFor(id: string, server?: string): string | undefined {
   if (cached?.stamp !== stampOf(KEYS_PATH())) void keysReady().catch(() => {});
   const key = cached?.keys[id];
   if (!key || server === undefined) return key;
   const given = storedServers()[id];
-  return !given || sameServer(given, server) ? key : undefined;
+  return given && sameServer(given, server) ? key : undefined;
 }
 
 /** Whether the key stored for an endpoint was given for another server than this one. */

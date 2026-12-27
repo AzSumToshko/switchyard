@@ -16,6 +16,7 @@ import { canCapturePages, capturePage, imageDir, inside, previewTarget, shotPath
 import { actionLine, type Action } from "./actionlog"; // policy
 import { readJson, writeJson, writeText } from "./store";
 import type { Task } from "./types";
+import { guardedEnv } from "./gitguard";
 import { worktreeDiff } from "./worktree";
 import { causeFrom, commandKind, commandsFrom, deployFacts, detectKind, extractLinks, hunkLocations, keptChange, locationText, notableCommands, openFrom, redact, redactCut, secretFile, WORK_KINDS, type CommandRun, type DeployFacts, type NotableCommand, type ReportLink, type ReportLocation, type WorkKind } from "./reportkit";
 import { autoShots, type ShotTools } from "./reportshots";
@@ -254,7 +255,8 @@ async function git(cwd: string, args: string[]): Promise<{ ok: boolean; out: str
   try {
     // Never a prompt nobody would answer. Git is stopped after GIT_TIMEOUT_MS, and the answer is not
     // waited for much longer either: a program git started may keep its output open after it is gone.
-    const env = { ...process.env, GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never" };
+    // Nor a program the repository's own config names (src/gitguard.ts).
+    const env = await guardedEnv(cwd, args, { ...process.env, GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never" });
     const child = Bun.spawn(["git", ...args], { cwd, env, stdout: "pipe", stderr: "ignore", stdin: "ignore", windowsHide: true, timeout: GIT_TIMEOUT_MS });
     const [out, code] = await within(GIT_TIMEOUT_MS + 5000, `git ${args[0]}`, Promise.all([new Response(child.stdout).text(), child.exited]));
     return { ok: code === 0 && !child.signalCode, out };

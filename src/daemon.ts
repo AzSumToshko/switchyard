@@ -1105,6 +1105,9 @@ function serve(): void {
       return { id: `task:${who.scope}`, tool: task?.agent ?? "task", cwd: task?.cwd ?? "" };
     }
     const cwd = String(body.cwd ?? "").trim();
+    // A folder on another computer is refused by its spelling, before anything looks at it: looking
+    // would sign in to that computer as the user, and hold the daemon up while it answers.
+    if (cwd && !localFolder(cwd)) throw new CoordError("Pass cwd as a folder on this computer's drives, such as C:\\code\\shop.");
     const given = String(body.as ?? "").trim();
     const named = given.match(/^(claude|codex|cursor):([^/\s]+)(?:\/(.+))?$/);
     const said = /^(claude|codex|cursor)$/.test(String(body.tool)) ? String(body.tool) : undefined;
@@ -1658,7 +1661,8 @@ function serve(): void {
             }
             // Only the daemon says whether a task was started outside the app: such a task also goes
             // without the agent's usual options that act unasked, from its first turn on (Task.outside).
-            if (starts) body.outside = (await own()) ? undefined : true;
+            // The app may ask for that itself, for a task a program filled in that the user did not change.
+            if (starts) body.outside = (await own()) ? (body.outside === true || undefined) : true;
           } else {
             if (!scopedAllows(who.scope, req.method, path, body)) return json({ error: "A worker's token does not allow this." }, 403);
             // policy: what the user turned off stays off, whichever way the request comes
@@ -1769,7 +1773,10 @@ function serve(): void {
             return json({ ok: true });
           }
           if (path === "/draft" && post) {
-            hub.draft = typeof body.prompt === "string" && typeof body.cwd === "string" ? { id: randomBytes(6).toString("hex"), prompt: body.prompt.slice(0, 60_000), cwd: body.cwd } : null;
+            // Any holder of the token may fill in the app's New Task form (an editor sends what is
+            // selected there). The form then says so, and a task started from it unchanged is one
+            // from outside the app.
+            hub.draft = typeof body.prompt === "string" && typeof body.cwd === "string" ? { id: randomBytes(6).toString("hex"), prompt: body.prompt.slice(0, 60_000), cwd: body.cwd, ...((await fromApp()) ? {} : { byProgram: true }) } : null;
             return json({ ok: true });
           }
           if (path === "/draft/clear" && post) {
@@ -2052,6 +2059,8 @@ function serve(): void {
             return json(hub.create(body));
           }
           if (path === "/clear" && post) return json(hub.clearFinished());
+          // Open to every holder of the token, as the kill switch is: stopping the daemon only ends
+          // work (the command line's "stop", an update), it gives nothing and starts nothing.
           if (path === "/shutdown" && post) {
             setTimeout(stop, 50);
             return json({ ok: true });

@@ -49,7 +49,7 @@ function CheckRow({ label = false, lead, title, help, children }: { label?: bool
   return label ? <label className="check-row">{inside}</label> : <div className="check-row">{inside}</div>;
 }
 
-function NewTaskDialog({ close, prefill }: { close: () => void; prefill?: { prompt?: string; cwd?: string } }) {
+function NewTaskDialog({ close, prefill }: { close: () => void; prefill?: Prefill }) {
   const agents = useApp((s) => s.agents);
   const budget = useApp((s) => s.budget);
   const screenShare = useApp((s) => s.screenShare);
@@ -151,8 +151,10 @@ function NewTaskDialog({ close, prefill }: { close: () => void; prefill?: { prom
     if ((form.compare && !rival) || (form.loop && !reviewer)) return toast("There is no second agent available for that.", "error");
     starting.current = true;
     const chosenOptions = Object.keys(options.current).length ? options.current : undefined;
+    // A program filled the form in: started as it is, the task is one from outside the app, which asks before it acts.
+    const unchanged = prefill?.byProgram === true && text === (prefill.prompt ?? "").replace(/\r\n?/g, "\n").trim();
     const base = { prompt: text, manager: "you", kind: form.kind || undefined, options: chosenOptions,
-      permissions: form.permissions || undefined, capture: form.capture || undefined, screenOnFinish: form.screen || undefined };
+      permissions: form.permissions || undefined, capture: form.capture || undefined, screenOnFinish: form.screen || undefined, outside: unchanged || undefined };
     const group = `g${Date.now().toString(36)}`;
     const requests: CreateTaskRequest[] = form.compare
       ? [form.agent, rival].map((agent) => ({ ...base, cwd: targets[0]!, agent, isolate: true, compareId: group, options: agent === form.agent ? base.options : undefined }))
@@ -198,6 +200,7 @@ function NewTaskDialog({ close, prefill }: { close: () => void; prefill?: { prom
           <span className="label">Task</span>
           <textarea ref={prompt} className="prompt" autoFocus aria-label="Task" defaultValue={fromEditor ? prefill?.prompt : ""} style={fromEditor ? { minHeight: "190px" } : undefined}
             placeholder="What should be done? The agent starts with no other context: say what you want, which files matter, and what done looks like." />
+          {fromEditor && prefill?.byProgram ? <span className="help">Filled in by a program. Read it before you start.</span> : null}
           <div className="templates">
             <span className="label">Start from</span>
             {BUILT_IN_TEMPLATES.map((template) => <button key={template.name} className="template" onClick={() => useTemplate(template)}>{template.name}</button>)}
@@ -306,9 +309,12 @@ function NewTaskDialog({ close, prefill }: { close: () => void; prefill?: { prom
   );
 }
 
-export function openNewTask(prefill?: { prompt?: string; cwd?: string }): void {
+/** What the form is filled in with; `byProgram` when a program, not the user, sent it (POST /draft). */
+type Prefill = { prompt?: string; cwd?: string; byProgram?: boolean };
+
+export function openNewTask(prefill?: Prefill): void {
   if (dialogOpen()) return;
   // A button's click may arrive here as the argument: only real text counts as a prefill.
-  const given = { prompt: typeof prefill?.prompt === "string" ? prefill.prompt : undefined, cwd: typeof prefill?.cwd === "string" ? prefill.cwd : undefined };
+  const given = { prompt: typeof prefill?.prompt === "string" ? prefill.prompt : undefined, cwd: typeof prefill?.cwd === "string" ? prefill.cwd : undefined, byProgram: prefill?.byProgram === true || undefined };
   openDialog((close) => <NewTaskDialog close={close} prefill={given} />);
 }
