@@ -794,6 +794,27 @@ describe("standing answers and what a question shows", () => {
     toolbox.shutdown();
   });
 
+  test("Excel or Word opening a file that can hold macros is asked about every time; a plain workbook follows the usual answers", async () => {
+    const { policy, toolbox, tasks } = service();
+    const project = repo("macros");
+    for (const name of ["plan.xlsm", "plan.xlsx", "old.xls", "letter.docm", "letter.docx", "letter.doc"]) writeFileSync(join(project, name), "");
+    tasks.set("free-office", { id: "free-office", title: "Free", agent: "claude", status: "running", cwd: project, log: [] });
+    const free = toolbox.caller({ scope: "free-office" });
+    // A task the user lets act unasked opens a plain workbook unasked, never one that can hold macros.
+    expect(await ask(policy, toolbox, free, "excel", { action: "open", path: "plan.xlsx" })).toEqual({ allow: true });
+    expect(await ask(policy, toolbox, free, "word", { action: "open", path: "letter.docx" })).toEqual({ allow: true });
+    for (const [name, path] of [["excel", "plan.xlsm"], ["excel", "old.xls"], ["word", "letter.docm"], ["word", "letter.doc"]] as const) {
+      expect([path, await ask(policy, toolbox, free, name, { action: "open", path })]).toEqual([path, expect.objectContaining({ allow: false })]);
+      expect(lastAsk(toolbox).options).toEqual(["Allow once", "Deny"]);
+      // Allowed once: that call goes, and the next one is asked about again.
+      toolbox.asks.answer(lastAsk(toolbox).id, "Allow once");
+      expect(await ask(policy, toolbox, free, name, { action: "open", path })).toEqual({ allow: true, asked: true });
+      expect(await ask(policy, toolbox, free, name, { action: "open", path })).toMatchObject({ allow: false });
+      toolbox.asks.answer(lastAsk(toolbox).id, "Deny");
+    }
+    toolbox.shutdown();
+  });
+
   test("the same call made several times at once: one \"Allow once\" lets exactly one through", async () => {
     const { policy, toolbox } = service();
     await set(policy, "mcp:switchyard-tools:free_port", "ask");
