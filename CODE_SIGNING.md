@@ -1,9 +1,13 @@
 # Code signing policy
 
-Windows releases of Switchyard are to be signed with a certificate issued to SignPath Foundation.
+Windows releases of Switchyard are currently signed with the project's own self-signed
+certificate (`CN=Switchyard, O=Switchyard (self-signed)`, thumbprint
+`8FBD897C426950A02F65232DB0A6BB9124A67CEE`). Windows does not recognise it, so SmartScreen asks
+for confirmation on a first install; it lets anyone check that a file came from this project.
 
-Free code signing provided by [SignPath.io](https://about.signpath.io/), certificate by
-[SignPath Foundation](https://signpath.org/).
+A free code-signing certificate from [SignPath Foundation](https://signpath.org/), through
+[SignPath.io](https://about.signpath.io/), has been applied for. Once it is granted, releases
+are signed with it instead, under the policy below, and this page will say so.
 
 ## What is signed
 
@@ -11,7 +15,7 @@ Only what this project builds from this repository, on GitHub's own runners, by 
 workflow ([.github/workflows/release.yml](.github/workflows/release.yml)) for a version tag on the
 `prod` branch: the desktop app (`Switchyard.exe`), the service it runs (`switchyardd.exe`) and the
 installer (`Switchyard_X.Y.Z_x64-setup.exe`). Libraries from other projects are carried as they
-are; nothing built elsewhere is signed with this certificate.
+are; nothing built elsewhere is signed with the project's certificate.
 
 ## Team roles
 

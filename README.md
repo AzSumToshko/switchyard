@@ -79,9 +79,9 @@ What it needs on the computer:
 - **Git**, for isolated copies, plans, commits and pull requests.
 - **Zed** is optional: the app and the command line work without it.
 
-The installer is signed with the project's own certificate, which Windows does not know yet, so
-SmartScreen asks for confirmation the first time. Signing through SignPath Foundation is being
-set up ([CODE_SIGNING.md](CODE_SIGNING.md)).
+The installer is signed with the project's own self-signed certificate, which Windows does not
+recognise, so SmartScreen asks for confirmation the first time. A certificate from SignPath
+Foundation has been applied for and will replace it ([CODE_SIGNING.md](CODE_SIGNING.md)).
 
 ### On your phone
 

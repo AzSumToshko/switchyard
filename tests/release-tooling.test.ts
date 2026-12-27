@@ -179,6 +179,8 @@ test("the signatures are checked against the project's own certificate, named on
   expect(JSON.parse(read("app/tauri.conf.json")).bundle.windows.certificateThumbprint).toBe(thumbprint);
   expect(release.split(thumbprint!).length - 1).toBe(1);
   expect(release).toMatch(/SignPath Foundation will replace it/);
+  // The public policy names the certificate releases are signed with now.
+  expect(read("CODE_SIGNING.md")).toContain(thumbprint!);
   // The imported certificate is that one, and that one is removed.
   expect(sign.steps.find((step) => step.name === "Import the code-signing certificate")!.run).toContain("Where-Object Thumbprint -eq $env:CODE_SIGNING_THUMBPRINT");
   expect(sign.steps.find((step) => step.name === "Remove the code-signing certificate")!.run).toContain("$thumbprint = $env:CODE_SIGNING_THUMBPRINT");
