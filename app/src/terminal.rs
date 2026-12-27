@@ -506,10 +506,10 @@ pub struct OpenRequest {
     title: Option<String>,
 }
 
-/// The folder a tab starts in, as the page named it. A path on another computer is refused before
-/// anything looks at it (see `network_path`); then it must be a folder that exists.
+/// The folder a tab starts in, as the page named it. Anything but a path on this computer's drives
+/// is refused before anything looks at it (see `drive_path`); then it must be a folder that exists.
 fn folder(cwd: &str) -> Result<PathBuf, String> {
-    if crate::network_path(cwd) {
+    if !crate::drive_path(cwd) {
         return Err("A terminal opens only in a folder on this computer.".into());
     }
     let dir = PathBuf::from(cwd);
@@ -1537,7 +1537,7 @@ mod tests {
 
     #[test]
     fn a_terminal_never_opens_in_a_folder_on_another_computer() {
-        for cwd in [r"\\server\share", r"\/evil/share/x", r"/\evil\share", r"\\?\UNC\evil\share"] {
+        for cwd in [r"\\server\share", r"\/evil/share/x", r"/\evil\share", r"\\?\UNC\evil\share", r"\??\UNC\x\y", r"\??\GLOBALROOT\Device\Mup\x", r"\\?\UNC\x\y", r"\\.\pipe\x", r"\work"] {
             assert_eq!(folder(cwd), Err("A terminal opens only in a folder on this computer.".to_string()), "{cwd}");
         }
         let here = std::env::temp_dir();

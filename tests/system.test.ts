@@ -222,7 +222,7 @@ describe("WSL and Docker", () => {
 });
 
 describe("the network", () => {
-  const INTERFACES = ["", "There is 1 interface on the system: ", "", "    Name                   : Wi-Fi", "    Description            : Intel(R) Wi-Fi 6 AX201 160MHz", "    GUID                   : 00000000-0000-0000-0000-000000000000", "    Physical address       : 00:11:22:33:44:55", "    State                  : connected", "    SSID                   : Home: upstairs", "    AP BSSID               : 00:11:22:33:44:66", "    Band                   : 5 GHz", "    Channel                : 48", "    Receive rate (Mbps)    : 866.7", "    Signal                 : 98% ", "    Profile                : Home: upstairs ", ""].join("\r\n");
+  const INTERFACES = ["", "There is 1 interface on the system: ", "", "    Name                   : Wi-Fi", "    Description            : Example Wi-Fi Adapter", "    GUID                   : 00000000-0000-0000-0000-000000000000", "    Physical address       : 00:11:22:33:44:55", "    State                  : connected", "    SSID                   : Home: upstairs", "    AP BSSID               : 00:11:22:33:44:66", "    Band                   : 5 GHz", "    Channel                : 48", "    Receive rate (Mbps)    : 866.7", "    Signal                 : 98% ", "    Profile                : Home: upstairs ", ""].join("\r\n");
 
   test("netsh: the connection, the saved networks, the ones in range", () => {
     expect(parseWifi(INTERFACES)).toEqual([{ adapter: "Wi-Fi", ssid: "Home: upstairs", signal: 98, band: "5 GHz", channel: "48", rate: "866.7", profile: "Home: upstairs" }]);

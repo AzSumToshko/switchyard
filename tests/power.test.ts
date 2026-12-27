@@ -11,13 +11,14 @@ const MAC = "00:00:5E:00:53:01";
 /** What a magic packet for MAC is: six 0xFF bytes, then the address sixteen times. */
 const MAGIC = Buffer.concat([Buffer.alloc(6, 0xff), ...Array.from({ length: 16 }, () => Buffer.from("00005e005301", "hex"))]);
 
-// What Windows said on a computer with a wired and a wireless adapter, neither yet armed to wake it.
+// What Windows says on a computer with a wired and a wireless adapter, neither yet armed to wake it.
+// The adapters are made up; the Bluetooth one has a name in another language, as Windows gives it there.
 const ADAPTERS: RawAdapter[] = parseAdapters([
-  { name: "Ethernet", description: "Realtek PCIe GbE Family Controller", mac: "00-00-5E-00-53-01", status: "Up", media: "802.3", magic: "1", pattern: "1" },
-  { name: "Wi-Fi", description: "Intel(R) Wi-Fi 6 AX201 160MHz", mac: "00-00-5E-00-53-02", status: "Up", media: "Native 802.11", magic: "1", pattern: "1" },
-  { name: "Bluetooth мрежова връзка", description: "Bluetooth Device (Personal Area Network)", mac: "00-00-5E-00-53-03", status: "Disconnected", media: "BlueTooth", magic: null, pattern: null },
+  { name: "Ethernet", description: "Example Gigabit Ethernet Controller", mac: "00-00-5E-00-53-01", status: "Up", media: "802.3", magic: "1", pattern: "1" },
+  { name: "Wi-Fi", description: "Example Wi-Fi Adapter", mac: "00-00-5E-00-53-02", status: "Up", media: "Native 802.11", magic: "1", pattern: "1" },
+  { name: "Bluetooth-Netzwerkverbindung", description: "Bluetooth Device (Personal Area Network)", mac: "00-00-5E-00-53-03", status: "Disconnected", media: "BlueTooth", magic: null, pattern: null },
 ]);
-const PROGRAMMABLE = parseDeviceList("Intel(R) Wi-Fi 6 AX201 160MHz\r\nRealtek PCIe GbE Family Controller\r\nNVIDIA USB Type-C Port Policy Controller\r\n");
+const PROGRAMMABLE = parseDeviceList("Example Wi-Fi Adapter\r\nExample Gigabit Ethernet Controller\r\nExample USB-C Port Controller\r\n");
 const INTERFACES = {
   Ethernet: [{ address: "192.168.0.101", netmask: "255.255.255.0", family: "IPv4", mac: "00:00:5e:00:53:01", internal: false, cidr: "192.168.0.101/24" }],
   "Wi-Fi": [{ address: "192.168.0.104", netmask: "255.255.255.0", family: "IPv4", mac: "00:00:5e:00:53:02", internal: false, cidr: "192.168.0.104/24" }],
@@ -40,7 +41,7 @@ describe("reading what Windows says about waking", () => {
   });
 
   test("the wired adapter is chosen, with its address and broadcast, and Bluetooth never", () => {
-    const adapter = pickAdapter(ADAPTERS, PROGRAMMABLE, ["NVIDIA USB Type-C Port Policy Controller"], INTERFACES)!;
+    const adapter = pickAdapter(ADAPTERS, PROGRAMMABLE, ["Example USB-C Port Controller"], INTERFACES)!;
     expect(adapter).toMatchObject({ name: "Ethernet", mac: MAC, wired: true, up: true, address: "192.168.0.101", broadcast: "192.168.0.255", programmable: true, armed: false, magicPacket: true, pattern: true });
     // Without a cable, Wi-Fi is the only choice left, and it is said to be a poor one.
     const wifi = pickAdapter(ADAPTERS.filter((a) => a.name !== "Ethernet"), PROGRAMMABLE, [], INTERFACES)!;
@@ -53,8 +54,8 @@ describe("reading what Windows says about waking", () => {
     const adapter = pickAdapter(ADAPTERS, PROGRAMMABLE, [], INTERFACES)!;
     const { ready, problems, fix } = wakeProblems(adapter);
     expect(ready).toBe(false);
-    expect(problems).toEqual(["Ethernet (Realtek PCIe GbE Family Controller) is not allowed to wake the computer."]);
-    expect(fix).toContain("powercfg /deviceenablewake 'Realtek PCIe GbE Family Controller'");
+    expect(problems).toEqual(["Ethernet (Example Gigabit Ethernet Controller) is not allowed to wake the computer."]);
+    expect(fix).toContain("powercfg /deviceenablewake 'Example Gigabit Ethernet Controller'");
     expect(fix).toContain("Set-NetAdapterAdvancedProperty -Name 'Ethernet' -RegistryKeyword '*WakeOnPattern' -RegistryValue 0");
     // Magic packets are on already, so that setting is left alone.
     expect(fix).not.toContain("*WakeOnMagicPacket");
@@ -63,7 +64,7 @@ describe("reading what Windows says about waking", () => {
   test("names with quotes stay one argument, and an armed adapter with magic packets is ready", () => {
     const odd = { ...pickAdapter(ADAPTERS, PROGRAMMABLE, [], INTERFACES)!, name: "Bob's LAN", magicPacket: false };
     expect(wakeProblems(odd).fix).toContain("-Name 'Bob''s LAN' -RegistryKeyword '*WakeOnMagicPacket' -RegistryValue 1");
-    const armed = pickAdapter(ADAPTERS, PROGRAMMABLE, ["Realtek PCIe GbE Family Controller"], INTERFACES)!;
+    const armed = pickAdapter(ADAPTERS, PROGRAMMABLE, ["Example Gigabit Ethernet Controller"], INTERFACES)!;
     expect(wakeProblems({ ...armed, pattern: false })).toEqual({ ready: true, problems: [], fix: undefined });
     expect(wakeProblems(undefined).ready).toBe(false);
   });
@@ -71,10 +72,10 @@ describe("reading what Windows says about waking", () => {
   // The page can still show the old answer after the prompt was approved; a second click must not look like a failure.
   test.skipIf(process.platform !== "win32")("allowing waking when Windows allows it already runs nothing and is not an error", async () => {
     let armed = "";
-    const collect = async () => ({ adapters: JSON.stringify([{ name: "Ethernet", description: "Realtek PCIe GbE Family Controller", mac: "00-00-5E-00-53-01", status: "Up", media: "802.3", magic: "1", pattern: "0" }]), programmable: "Realtek PCIe GbE Family Controller\r\n", armed });
+    const collect = async () => ({ adapters: JSON.stringify([{ name: "Ethernet", description: "Example Gigabit Ethernet Controller", mac: "00-00-5E-00-53-01", status: "Up", media: "802.3", magic: "1", pattern: "0" }]), programmable: "Example Gigabit Ethernet Controller\r\n", armed });
     const power = new Power(() => ({ tasks: [], outside: 0 }), () => {}, collect);
     expect((await power.info()).ready).toBe(false);
-    armed = "Realtek PCIe GbE Family Controller\r\n"; // approved meanwhile, outside the page
+    armed = "Example Gigabit Ethernet Controller\r\n"; // approved meanwhile, outside the page
     expect(await power.fix()).toEqual({ script: null, ready: true });
     expect((await power.info()).ready).toBe(true); // the fresh look is kept for the page's next read
   });
@@ -127,7 +128,7 @@ describe("the relay's settings and what a phone is given", () => {
     // Spellings a browser reads as another address (100.064 is octal: 100.52, a public one) are refused, not guessed at.
     for (const odd of ["http://100.064.1.2:47619", "http://0x64.64.1.2:47619", "http://100.64.258:47619", "http://1681916162:47619"]) expect(() => checkRelay(odd, "s".repeat(20))).toThrow(PowerError);
 
-    const collect = async () => ({ adapters: JSON.stringify([{ name: "Ethernet", description: "Realtek PCIe GbE Family Controller", mac: "00-00-5E-00-53-01", status: "Up", media: "802.3", magic: "1", pattern: "0" }]), programmable: "Realtek PCIe GbE Family Controller\r\n", armed: "Realtek PCIe GbE Family Controller\r\n" });
+    const collect = async () => ({ adapters: JSON.stringify([{ name: "Ethernet", description: "Example Gigabit Ethernet Controller", mac: "00-00-5E-00-53-01", status: "Up", media: "802.3", magic: "1", pattern: "0" }]), programmable: "Example Gigabit Ethernet Controller\r\n", armed: "Example Gigabit Ethernet Controller\r\n" });
     const power = new Power(() => ({ tasks: [], outside: 0 }), () => {}, collect);
     power.setRelay("http://100.64.1.2:47619", "s".repeat(20));
     power.setRelay("http://100.64.1.3:47619", "");

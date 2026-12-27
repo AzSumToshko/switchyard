@@ -450,7 +450,8 @@ const LEAVE_ANSWER: Duration = Duration::from_secs(30 * 60);
 /// MAIN_CLOSE_ANSWER is taken as stuck, and the next ask the person made (`may_force`: the tray's
 /// Quit, Install in Settings) goes through, as a second close of the window does; one shown waits
 /// for the person. A question left unanswered for LEAVE_ANSWER is forgotten, so the next Quit or
-/// Install asks again rather than going ahead unasked.
+/// Install asks again rather than going ahead unasked. An update the app starts on its own while
+/// the person's Quit or Install waits is answered no at once, and the person's question stays.
 async fn page_lets_go(app: &AppHandle, how: leave::How, may_force: bool) -> bool {
     let state = app.state::<AppState>();
     let unsaved = app.get_webview_window("main").is_some() && *state.main_unsaved.lock().unwrap_or_else(PoisonError::into_inner);
@@ -460,6 +461,7 @@ async fn page_lets_go(app: &AppHandle, how: leave::How, may_force: bool) -> bool
     let asked = state.leave.lock().unwrap_or_else(PoisonError::into_inner).ask(how, MAIN_CLOSE_ANSWER, may_force);
     let (id, answer) = match asked {
         leave::Asked::GoAhead => return true,
+        leave::Asked::No => return false,
         leave::Asked::Wait(id, answer) => (id, answer),
     };
     show_main(app, None);
@@ -621,20 +623,22 @@ fn open_notices(app: AppHandle) -> Result<(), String> {
     std::process::Command::new("notepad").arg(path).spawn().map(|_| ()).map_err(|e| e.to_string())
 }
 
-/// A path on another computer (a UNC path). Looking at one makes Windows sign in to that server
-/// with the user's account, so a path the interface was handed is never followed there. Windows
-/// takes either slash, so any two at the start name a server (`\\server`, `//server`, `\/server`,
-/// `/\server`), as do the device forms `\\?\UNC\` and `\\.\UNC\`, which start with two as well.
-/// The same rule as `networkPath` in src/ide/workspace.ts.
-pub(crate) fn network_path(path: &str) -> bool {
-    matches!(path.as_bytes(), [b'\\' | b'/', b'\\' | b'/', ..])
+/// A path on this computer's own drives: a letter, a colon and a slash (`C:\work`, `C:/work`).
+/// Anything else is refused before the file system is asked, since Windows has many spellings
+/// that reach another computer and looking at one makes Windows sign in to that server with the
+/// user's account: two slashes of either kind (`\\server`, `//server`, `\/server`), the device
+/// forms (`\\?\UNC\`, `\\.\pipe\`) and the NT forms (`\??\UNC\`, `\??\GLOBALROOT\Device\Mup\`).
+/// A path relative to the current drive or folder is refused with them: nothing here is handed one.
+/// The same rule as `localPath` in src/ide/workspace.ts.
+pub(crate) fn drive_path(path: &str) -> bool {
+    matches!(path.as_bytes(), [letter, b':', b'\\' | b'/', ..] if letter.is_ascii_alphabetic())
 }
 
 /// Opens a folder in Explorer. Only existing directories on this computer are accepted.
 #[tauri::command]
 fn open_folder(path: String) -> Result<(), String> {
     let dir = PathBuf::from(&path);
-    if network_path(&path) || !dir.is_dir() {
+    if !drive_path(&path) || !dir.is_dir() {
         return Err(format!("Not a folder: {path}"));
     }
     std::process::Command::new("explorer").arg(dir).spawn().map(|_| ()).map_err(|e| e.to_string())
@@ -846,7 +850,7 @@ fn gauge_resize(app: AppHandle, width: f64, height: f64) {
 #[tauri::command]
 fn open_in_editor(path: String) -> Result<(), String> {
     let dir = PathBuf::from(&path);
-    if network_path(&path) || !dir.is_dir() {
+    if !drive_path(&path) || !dir.is_dir() {
         return Err(format!("Not a folder: {path}"));
     }
     let zed = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_default().join("Programs").join("Zed").join("Zed.exe");
@@ -1518,16 +1522,39 @@ mod tests {
     }
 
     #[test]
-    fn a_path_on_another_computer_is_never_followed_whichever_slashes_name_it() {
-        for path in [r"\\server\share", "//server/share", r"\/evil/share/x", r"/\evil\share", r"\\?\UNC\evil\share\x", r"\\.\UNC\evil\share", "//?/UNC/evil/share"] {
-            assert!(network_path(path), "{path}");
+    fn only_a_path_on_this_computers_drives_is_followed() {
+        for path in [
+            r"\\server\share",
+            "//server/share",
+            r"\/evil/share/x",
+            r"/\evil\share",
+            r"\\?\UNC\evil\share\x",
+            r"\\.\UNC\evil\share",
+            "//?/UNC/evil/share",
+            r"\??\UNC\x\y",
+            r"\??\GLOBALROOT\Device\Mup\x",
+            r"\\?\UNC\x\y",
+            r"\\.\pipe\x",
+            r"\\?\C:\work",
+            r"\??\C:\work",
+            r"\work",
+            "/home/me",
+            "C:work",
+            "C:",
+            "1:\\work",
+            "",
+            r"\",
+        ] {
+            assert!(!drive_path(path), "{path}");
         }
-        for path in [r"C:\work", "C:/work", r"\work", "/home/me", "", r"\"] {
-            assert!(!network_path(path), "{path}");
+        for path in [r"C:\work", "C:/work", r"z:\", r"D:\a\..\b"] {
+            assert!(drive_path(path), "{path}");
         }
         // Refused before anything looks at the path.
-        assert!(open_folder(r"\/evil/share".into()).is_err());
-        assert!(open_in_editor(r"/\evil\share".into()).is_err());
+        for path in [r"\/evil/share", r"\??\UNC\x\y", r"\??\GLOBALROOT\Device\Mup\x", r"\\.\pipe\x"] {
+            assert!(open_folder(path.into()).is_err(), "{path}");
+            assert!(open_in_editor(path.into()).is_err(), "{path}");
+        }
     }
 
     #[test]

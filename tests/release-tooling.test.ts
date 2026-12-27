@@ -1,11 +1,13 @@
 // The release workflow and the script that publishes a release: the Rust they build with is
 // fixed, only a commit on prod is released, nothing is restored from a cache or fetched unpinned
-// to build it, the signing keys reach one job alone, which runs nothing but the signing tools on
-// files checked against the build's SHA-256 values, a build run again hands its own files on, and
-// the update's notes end at a whole sentence. The files are read as text; nothing is run but the
-// notes' own script.
+// to build it, the Tauri command line the keys are used with is compiled in a job of its own, the
+// signing keys reach one job alone, which runs nothing but the signing tools on files checked
+// against the SHA-256 values of the jobs that made them, files go from job to job only as this
+// run's artifacts, the signatures are checked against the project's certificate, a release is the
+// latest only when no published one is higher, and the update's notes end at a whole sentence.
+// The workflow is read as text; the scripts it runs are run here on made-up files.
 import { expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -22,13 +24,11 @@ test("the workflows build with the Rust named in app/rust-toolchain.toml", () =>
   }
 });
 
-test("only a tagged commit on prod is released, and each attempt's build is handed on under its own key", () => {
+test("only a tagged commit on prod is released", () => {
   const release = read(".github/workflows/release.yml");
   const test = release.slice(release.indexOf("  test:"), release.indexOf("  build:"));
   expect(test).toContain("fetch-depth: 0");
   expect(test).toContain('git merge-base --is-ancestor "$GITHUB_SHA" origin/prod');
-  expect(release).toContain("key: release-${{ github.run_id }}-${{ github.run_attempt }}");
-  expect(release).toContain("restore-keys: release-${{ github.run_id }}-");
 });
 
 /** The text of one job of release.yml, from its name to the next job's. */
@@ -51,12 +51,11 @@ test("a release builds from the lock files alone: no cache is restored and nothi
   const bun = [...release.matchAll(/uses: oven-sh\/setup-bun@[0-9a-f]{40}[^\n]*\n((?: {8}[^\n]*\n)*)/g)];
   expect(bun.length).toBeGreaterThan(0);
   for (const [, inputs] of bun) expect(inputs).toContain("no-cache: true");
-  // The only caches read are this run's own hand-offs, each checked against the SHA-256 values of the job that made them.
-  const restored = [...release.matchAll(/actions\/cache\/restore@[0-9a-f]{40}[^\n]*\n(?: {8}[^\n]*\n)*? {10}key: ([^\n]+)/g)].map((match) => match[1]);
-  expect(restored).toEqual(["build-${{ github.run_id }}-${{ github.run_attempt }}", "release-${{ github.run_id }}-${{ github.run_attempt }}"]);
-  expect(release.match(/actions\/cache\/restore@/g)?.length).toBe(2);
-  // tauri-cli compiled from crates.io with its lock file, at the version used locally.
-  expect(release).toContain("cargo install --locked tauri-cli --version 2.13.0");
+  // No cache at all: an entry missing from the tag's own scope is looked up in the default branch's.
+  expect(release).not.toMatch(/actions\/cache/);
+  // tauri-cli compiled from crates.io with its lock file, at the version used locally, and only once.
+  expect(release.match(/cargo install/g)?.length).toBe(1);
+  expect(release).toContain("cargo install --locked tauri-cli@2.13.0 --root");
   // Gradle checked against its published SHA-256, and every dependency against the verification file.
   expect(release).toMatch(/gradle-8\.14-bin\.zip[\s\S]*Get-FileHash[\s\S]*"[0-9a-f]{64}"/);
   const verification = read("mobile/gradle/verification-metadata.xml");
@@ -73,10 +72,12 @@ test("the signing keys reach only the sign job, in the release environment, whic
   for (const other of [test!, build!]) expect(other).not.toMatch(/secrets\./);
   expect(publish!.match(/secrets\.[A-Z_]+/g) ?? []).toEqual(["secrets.GITHUB_TOKEN"]);
   for (const secret of ["ANDROID_KEYSTORE", "ANDROID_KEYSTORE_PASSWORD", "WINDOWS_CERTIFICATE", "WINDOWS_CERTIFICATE_PASSWORD", "TAURI_SIGNING_PRIVATE_KEY", "TAURI_SIGNING_PRIVATE_KEY_PASSWORD"]) expect(sign).toContain(`secrets.${secret} }}`);
-  // Nothing is installed, compiled or fetched as a package there: the signing tools, and the Tauri command line the build job made.
+  // Nothing is installed, compiled or fetched as a package there: the signing tools, and the Tauri command line the tauri-cli job made.
   expect(sign).not.toMatch(/bun install|cargo install|cargo build|cargo tauri|gradle|npm |setup-java|setup-bun/);
-  expect(sign).toContain('handoff\\cargo-tauri.exe") bundle --ci');
+  expect(sign).toContain('"tauri-cli\\cargo-tauri.exe") bundle --ci');
   expect(sign).toContain("apksigner");
+  // apksigner is the runner's own, never one from a build directory.
+  expect(sign).toContain('Join-Path $env:ANDROID_HOME "build-tools"');
   // The sign job checks the build job's files, and publish the sign job's, before using them.
   expect(build).toMatch(/hashes: \$\{\{ steps\.hashes\.outputs\.hashes \}\}/);
   expect(sign).toMatch(/EXPECTED: \$\{\{ needs\.build\.outputs\.hashes \}\}[\s\S]*sha256sum -c --strict/);
@@ -90,11 +91,208 @@ test("the signing keys reach only the sign job, in the release environment, whic
   expect(protect).toContain('"--env", RELEASE_ENVIRONMENT]');
 });
 
-test("a release is marked as the latest only when it is the highest version", () => {
+type Step = { name?: string; id?: string; uses?: string; run?: string; with?: Record<string, unknown>; env?: Record<string, string> };
+type Job = { needs?: string | string[]; permissions?: unknown; environment?: string; env?: Record<string, string>; outputs?: Record<string, string>; steps: Step[] };
+const workflow = () => Bun.YAML.parse(read(".github/workflows/release.yml")) as { jobs: Record<string, Job> };
+const needsOf = (job: Job) => [job.needs ?? []].flat();
+/** Where in a job's steps the first step that names a secret is. */
+const firstSecret = (job: Job) => job.steps.findIndex((step) => JSON.stringify(step).includes("secrets."));
+
+test("the Tauri command line the keys are used with is compiled in a job of its own, and checked by the sign job", () => {
+  const { jobs } = workflow();
+  const cli = jobs["tauri-cli"]!;
+  // Nothing of this repository and nothing of the build: no checkout, no package manager, no secret, no token.
+  expect(needsOf(cli)).toEqual([]);
+  expect(cli.permissions).toEqual({});
+  expect(cli.steps.map((step) => step.uses?.split("@")[0]).filter(Boolean)).toEqual(["dtolnay/rust-toolchain", "actions/upload-artifact"]);
+  const text = JSON.stringify(cli);
+  expect(text).not.toMatch(/secrets\.|actions\/checkout|bun |gradle|setup-java|working-directory/);
+  const compile = cli.steps.find((step) => step.run?.includes("cargo install"))!;
+  expect(compile.run).toContain("cargo install --locked tauri-cli@2.13.0 --root");
+  expect(compile.run).toContain('Get-FileHash (Join-Path $env:RUNNER_TEMP "tauri-cli\\bin\\cargo-tauri.exe") -Algorithm SHA256');
+  // What is hashed is what is uploaded, alone.
+  expect(cli.steps.find((step) => step.uses?.startsWith("actions/upload-artifact@"))!.with?.path).toBe("${{ runner.temp }}/tauri-cli/bin/cargo-tauri.exe");
+  expect(cli.outputs?.sha256).toBe(`\${{ steps.${compile.id}.outputs.sha256 }}`);
+  // The build job only borrows it, and hands no copy on.
+  const build = jobs.build!;
+  expect(needsOf(build)).toContain("tauri-cli");
+  expect(JSON.stringify(build)).not.toContain("cargo install");
+  const handoff = build.steps.find((step) => step.name === "Collect what the sign job needs")!;
+  expect(handoff.run).not.toContain("cargo-tauri");
+  // The sign job takes the tauri-cli job's own file and checks it against that job's own value, before any key.
+  const sign = jobs.sign!;
+  expect(needsOf(sign).sort()).toEqual(["build", "tauri-cli"]);
+  const download = sign.steps.findIndex((step) => step.uses?.startsWith("actions/download-artifact@") && step.with?.name === "${{ needs.tauri-cli.outputs.artifact }}");
+  expect(download).toBeGreaterThanOrEqual(0);
+  expect(sign.steps[download]!.with?.path).toBe("${{ runner.temp }}/tauri-cli");
+  const check = sign.steps.findIndex((step) => step.env?.EXPECTED === "${{ needs.tauri-cli.outputs.sha256 }}");
+  expect(check).toBeGreaterThan(download);
+  expect(sign.steps[check]!.run).toContain("[[ \"$EXPECTED\" =~ ^[0-9a-f]{64}$ ]]");
+  expect(sign.steps[check]!.run).toContain("sha256sum -c --strict");
+  const buildCheck = sign.steps.findIndex((step) => step.env?.EXPECTED === "${{ needs.build.outputs.hashes }}");
+  expect(buildCheck).toBeGreaterThanOrEqual(0);
+  expect(firstSecret(sign)).toBeGreaterThan(Math.max(check, buildCheck));
+  const bundle = sign.steps.find((step) => step.run?.includes("bundle --ci"))!;
+  expect(bundle.run).toContain('& (Join-Path $env:RUNNER_TEMP "tauri-cli\\cargo-tauri.exe") bundle --ci');
+});
+
+test("files go from job to job only as this run's artifacts, named by the attempt that made them", () => {
+  const release = read(".github/workflows/release.yml");
+  // A cache entry missing from the tag's own scope would be looked up in the default branch's.
+  expect(release).not.toMatch(/actions\/cache|restore-keys/);
+  const { jobs } = workflow();
+  const uploads: string[] = [];
+  const downloads: string[] = [];
+  for (const [name, job] of Object.entries(jobs)) {
+    for (const step of job.steps) {
+      if (step.uses?.startsWith("actions/upload-artifact")) {
+        expect(step.uses).toBe("actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9");
+        expect(step.with).toMatchObject({ "if-no-files-found": "error", "retention-days": 1 });
+        // Named by the step that set the job's output, which the next job downloads by.
+        const output = /^\$\{\{ steps\.([a-z-]+)\.outputs\.artifact \}\}$/.exec(String(step.with?.name));
+        expect(output, name).not.toBeNull();
+        expect(job.outputs?.artifact, name).toBe(step.with?.name as string);
+        const setter = job.steps.find((other) => other.id === output![1])!;
+        expect(setter.run, name).toMatch(/artifact=[a-z-]+-\$(env:)?GITHUB_RUN_ATTEMPT/);
+        uploads.push(name);
+      }
+      if (step.uses?.startsWith("actions/download-artifact")) {
+        expect(step.uses).toBe("actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333");
+        // This run's artifact of a job it needs, by its exact name; never another run's, never by pattern.
+        expect(Object.keys(step.with ?? {}).sort()).toEqual(["name", "path"]);
+        const from = /^\$\{\{ needs\.([a-z-]+)\.outputs\.artifact \}\}$/.exec(String(step.with?.name))?.[1];
+        expect(from, name).toBeString();
+        expect(needsOf(job), name).toContain(from!);
+        downloads.push(`${name} <- ${from}`);
+      }
+    }
+  }
+  expect(uploads.sort()).toEqual(["build", "sign", "tauri-cli"]);
+  expect(downloads.sort()).toEqual(["build <- tauri-cli", "publish <- sign", "sign <- build", "sign <- tauri-cli"]);
+});
+
+test("the signatures are checked against the project's own certificate, named once", () => {
+  const release = read(".github/workflows/release.yml");
+  const { jobs } = workflow();
+  const sign = jobs.sign!;
+  const thumbprint = sign.env?.CODE_SIGNING_THUMBPRINT;
+  expect(thumbprint).toMatch(/^[0-9A-F]{40}$/);
+  // The bundler signs with the one in tauri.conf.json; the workflow checks for the same.
+  expect(JSON.parse(read("app/tauri.conf.json")).bundle.windows.certificateThumbprint).toBe(thumbprint);
+  expect(release.split(thumbprint!).length - 1).toBe(1);
+  expect(release).toMatch(/SignPath Foundation will replace it/);
+  // The public policy names the certificate releases are signed with now.
+  expect(read("CODE_SIGNING.md")).toContain(thumbprint!);
+  // The imported certificate is that one, and that one is removed.
+  expect(sign.steps.find((step) => step.name === "Import the code-signing certificate")!.run).toContain("Where-Object Thumbprint -eq $env:CODE_SIGNING_THUMBPRINT");
+  expect(sign.steps.find((step) => step.name === "Remove the code-signing certificate")!.run).toContain("$thumbprint = $env:CODE_SIGNING_THUMBPRINT");
+  // A self-signed certificate never verifies as Valid: the check is the script's, not Valid alone.
+  const collect = sign.steps.find((step) => step.name === "Collect what is released")!.run!;
+  expect(collect).toContain("& ./tools/check-signed.ps1 -Thumbprint $env:CODE_SIGNING_THUMBPRINT -Path $signed.FullName");
+  expect(release).not.toMatch(/-ne "Valid"/);
+});
+
+const pwsh = process.platform === "win32" ? Bun.which("pwsh") : null;
+
+// Signs made-up files with a self-signed certificate made in memory (no certificate store is
+// changed), then runs the workflow's check on them as the sign job does.
+test.skipIf(!pwsh)("the signature check takes the self-signed certificate and refuses everything else", () => {
+  const dir = mkdtempSync(join(tmpdir(), "switchyard-signed-"));
+  const driver = join(dir, "driver.ps1");
+  writeFileSync(driver, String.raw`
+$ErrorActionPreference = "Stop"
+$check = $args[0]; $dir = $args[1]
+function New-Signer([string]$subject) {
+  $rsa = [System.Security.Cryptography.RSA]::Create(2048)
+  $request = [System.Security.Cryptography.X509Certificates.CertificateRequest]::new($subject, $rsa, "SHA256", [System.Security.Cryptography.RSASignaturePadding]::Pkcs1)
+  $usage = [System.Security.Cryptography.OidCollection]::new(); $null = $usage.Add([System.Security.Cryptography.Oid]::new("1.3.6.1.5.5.7.3.3"))
+  $request.CertificateExtensions.Add([System.Security.Cryptography.X509Certificates.X509EnhancedKeyUsageExtension]::new($usage, $false))
+  $made = $request.CreateSelfSigned([DateTimeOffset]::Now.AddDays(-1), [DateTimeOffset]::Now.AddDays(30))
+  # Through a PFX so that Windows' signing code can reach the key; it is deleted with the object.
+  [System.Security.Cryptography.X509Certificates.X509Certificate2]::new($made.Export("Pfx"), [string]$null, "UserKeySet")
+}
+$ours = New-Signer "CN=Example Signer"; $theirs = New-Signer "CN=Someone Else"
+$file = { param($name) $path = Join-Path $dir $name; "Write-Output 'made-up'" | Set-Content -LiteralPath $path; $path }
+$signed = & $file "signed.ps1"; $null = Set-AuthenticodeSignature -FilePath $signed -Certificate $ours -HashAlgorithm SHA256
+$second = & $file "second.ps1"; $null = Set-AuthenticodeSignature -FilePath $second -Certificate $ours -HashAlgorithm SHA256
+$other = & $file "other.ps1"; $null = Set-AuthenticodeSignature -FilePath $other -Certificate $theirs -HashAlgorithm SHA256
+$changed = & $file "changed.ps1"; $null = Set-AuthenticodeSignature -FilePath $changed -Certificate $ours -HashAlgorithm SHA256
+(Get-Content -LiteralPath $changed -Raw).Replace("made-up", "changed") | Set-Content -LiteralPath $changed -NoNewline
+$unsigned = & $file "unsigned.ps1"
+$cases = [ordered]@{
+  ours = @($ours.Thumbprint, @($signed, $second))
+  lowercase = @($ours.Thumbprint.ToLowerInvariant(), @($signed))
+  other = @($ours.Thumbprint, @($signed, $other))
+  changed = @($ours.Thumbprint, @($changed))
+  unsigned = @($ours.Thumbprint, @($unsigned))
+  missing = @($ours.Thumbprint, @((Join-Path $dir "missing.exe")))
+  windows = @($ours.Thumbprint, @((Join-Path $env:SystemRoot "System32\WindowsPowerShell\v1.0\powershell.exe")))
+  wrongThumbprint = @($theirs.Thumbprint, @($signed))
+  notAThumbprint = @("not-a-thumbprint", @($signed))
+}
+$results = [ordered]@{}
+foreach ($case in $cases.Keys) {
+  try { $null = & $check -Thumbprint $cases[$case][0] -Path $cases[$case][1] 6>$null; $results[$case] = "passed" }
+  catch { $results[$case] = "refused: $($_.Exception.Message)" }
+}
+$ours.Dispose(); $theirs.Dispose()
+$results | ConvertTo-Json -Compress
+`);
+  const run = Bun.spawnSync([pwsh!, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", driver, join(root, "tools", "check-signed.ps1"), dir], { stdout: "pipe", stderr: "pipe" });
+  const out = run.stdout.toString().trim();
+  expect(run.exitCode, run.stderr.toString()).toBe(0);
+  const results = JSON.parse(out.slice(out.lastIndexOf("{"))) as Record<string, string>;
+  expect(results.ours).toBe("passed");
+  expect(results.lowercase).toBe("passed");
+  expect(results.other).toStartWith("refused: other.ps1 is signed by another certificate (CN=Someone Else");
+  expect(results.changed).toBe("refused: changed.ps1 was changed after it was signed.");
+  expect(results.unsigned).toBe("refused: unsigned.ps1 is not signed.");
+  expect(results.missing).toBe("refused: missing.exe is not there.");
+  // Signed by Microsoft and valid, but not by the project's certificate.
+  expect(results.windows).toStartWith("refused: powershell.exe is signed by another certificate");
+  expect(results.wrongThumbprint).toStartWith("refused: signed.ps1 is signed by another certificate");
+  expect(results.notAThumbprint).toStartWith("refused: The expected thumbprint is not a SHA-1 thumbprint");
+}, 60_000);
+
+/** The publish job's own lines that decide whether this release is the latest, run with a `gh` that lists `released`. */
+const bash = process.platform === "win32" ? ["C:\\Program Files\\Git\\bin\\bash.exe", "C:\\Program Files\\Git\\usr\\bin\\bash.exe"].find((path) => existsSync(path)) : Bun.which("bash");
+const latestFor = (tag: string, released: string[]): string => {
+  const release = read(".github/workflows/release.yml");
+  const lines = release.split("\n").map((line) => line.trim());
+  const from = lines.findIndex((line) => line.startsWith("highest=$("));
+  expect(from).toBeGreaterThan(0);
+  const decide = lines.slice(from, from + 2).join("\n");
+  expect(decide).toContain("then latest=true; else latest=false; fi");
+  const dir = mkdtempSync(join(tmpdir(), "switchyard-latest-"));
+  // Only what the workflow asks gh is answered: published releases, no drafts and no pre-releases.
+  writeFileSync(join(dir, "gh"), `#!/bin/sh\ncase "$*" in "release list --repo owner/repo --exclude-drafts --exclude-pre-releases --limit 1000 --json tagName --jq .[].tagName") cat "${dir.replaceAll("\\", "/")}/released.txt";; *) echo "unexpected: gh $*" >&2; exit 2;; esac\n`);
+  writeFileSync(join(dir, "released.txt"), released.map((name) => `${name}\n`).join(""));
+  const script = `set -eo pipefail\nPATH="$(cygpath -u '${dir}' 2>/dev/null || echo '${dir}'):$PATH"\nchmod +x "$(command -v gh)" 2>/dev/null || true\n${decide}\necho "$latest"\n`;
+  const run = Bun.spawnSync([bash!, "-c", script], { stdout: "pipe", stderr: "pipe", env: { ...process.env, GITHUB_REPOSITORY: "owner/repo", GITHUB_REF_NAME: tag } });
+  expect(run.exitCode, run.stderr.toString()).toBe(0);
+  return run.stdout.toString().trim();
+};
+
+test("a release is marked as the latest only when no published release is higher", () => {
   const release = read(".github/workflows/release.yml");
   expect(release).not.toMatch(/--latest(\s|$)/);
   expect(release.match(/"--latest=\$latest"/g)?.length).toBe(2);
-  expect(release).toMatch(/sort -V \| tail -n 1\)\n\s+if \[ "\$highest" = "\$GITHUB_REF_NAME" \]; then latest=true; else latest=false; fi/);
+  // Not decided by tags: a tag whose release failed would keep every later fix from being the latest.
+  expect(release).not.toContain("/tags\"");
+});
+
+test.skipIf(!bash)("the latest is decided from the published releases, by version", () => {
+  expect(latestFor("v0.23.1", ["v0.23.0", "v0.22.0", "v0.9.0"])).toBe("true");
+  // A fix to an older line is not the latest.
+  expect(latestFor("v0.22.1", ["v0.23.0", "v0.22.0"])).toBe("false");
+  // Versions compare as numbers, not as text.
+  expect(latestFor("v0.10.0", ["v0.9.0", "v0.2.0"])).toBe("true");
+  // Run again after it was published: still the latest.
+  expect(latestFor("v0.23.1", ["v0.23.1", "v0.23.0"])).toBe("true");
+  // The first release of all.
+  expect(latestFor("v0.1.0", [])).toBe("true");
+  // Names that are not versions are left out.
+  expect(latestFor("v1.0.0", ["nightly", "v1.0.0-rc.1", "v0.9.0"])).toBe("true");
 });
 
 const python = Bun.which("python") ?? Bun.which("python3");

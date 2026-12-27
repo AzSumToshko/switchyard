@@ -6,7 +6,9 @@
 //! The page says when it has a question on screen (`seen`). Only a page that never did is taken
 //! as stuck, so a second Quit long after the first does not go ahead while the person is still
 //! looking at the question. And an answer is never carried over from one kind of question to
-//! another: a Quit does not say yes to an update, nor an update to a Quit.
+//! another: a Quit does not say yes to an update, nor an update to a Quit. What the person asked
+//! for wins over what the app starts on its own: an update the app starts while the person's Quit
+//! or Install waits is the one turned down, never the person's.
 
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::time::{Duration, Instant};
@@ -25,6 +27,8 @@ struct Waiting {
     at: Instant,
     /// The page said it shows the question: it is not stuck, the person has not answered yet.
     seen: bool,
+    /// The person asked for this (the tray's Quit, Install in Settings), rather than the app on its own.
+    by_person: bool,
     /// Kept so the tests can tell which question waits; the answers never depend on it.
     #[cfg_attr(not(test), allow(dead_code))]
     how: How,
@@ -37,6 +41,9 @@ pub enum Asked {
     /// An earlier question was never shown by the page in the time a page that works takes: the
     /// page is taken as stuck, and the app goes ahead, as a second close of the window does.
     GoAhead,
+    /// The app asked on its own while a question the person asked for waits: the answer is no,
+    /// nothing is put to the page, and the person's question still waits.
+    No,
 }
 
 #[derive(Default)]
@@ -61,8 +68,12 @@ impl Leave {
     /// it is answered no, whatever its kind, so that an answer never counts for a question it was
     /// not given to. `stuck` is how long the page may take to show a question; `may_force` is true
     /// when the person asked for this (the tray's Quit, Install in Settings), which then goes ahead
-    /// over a page that never showed the earlier one. An update the app starts on its own never does.
+    /// over a page that never showed the earlier one. An update the app starts on its own never does,
+    /// and never displaces a question the person asked for: it is answered no itself.
     pub fn ask(&mut self, how: How, stuck: Duration, may_force: bool) -> Asked {
+        if !may_force && self.waiting.as_ref().is_some_and(|waiting| waiting.by_person) {
+            return Asked::No;
+        }
         if let Some(earlier) = self.waiting.take() {
             let _ = earlier.tell.send(false);
             if may_force && !earlier.seen && earlier.at.elapsed() > stuck {
@@ -71,7 +82,7 @@ impl Leave {
         }
         let id = self.next_id();
         let (tell, answer) = channel();
-        self.waiting = Some(Waiting { id, tell, at: Instant::now(), seen: false, how });
+        self.waiting = Some(Waiting { id, tell, at: Instant::now(), seen: false, by_person: may_force, how });
         Asked::Wait(id, answer)
     }
 
@@ -162,7 +173,8 @@ mod tests {
     fn wait(asked: Asked) -> (u64, Receiver<bool>) {
         match asked {
             Asked::Wait(id, answer) => (id, answer),
-            Asked::GoAhead => panic!("expected a question"),
+            Asked::GoAhead => panic!("expected a question, not going ahead"),
+            Asked::No => panic!("expected a question, not a no"),
         }
     }
 
@@ -262,10 +274,46 @@ mod tests {
     #[test]
     fn an_update_the_app_starts_on_its_own_never_goes_ahead_over_a_silent_page() {
         let mut leave = Leave::default();
-        let (_, quit_answer) = wait(leave.ask(How::Quit, Duration::ZERO, true));
+        let (quit, quit_answer) = wait(leave.ask(How::Quit, Duration::ZERO, true));
         later();
-        assert!(matches!(leave.ask(How::Update, Duration::ZERO, false), Asked::Wait(..)));
-        assert_eq!(quit_answer.try_recv(), Ok(false), "and it does not answer the Quit yes either");
+        assert!(matches!(leave.ask(How::Update, Duration::ZERO, false), Asked::No));
+        assert!(quit_answer.try_recv().is_err(), "and it does not answer the Quit at all");
+        assert!(leave.answer(quit, true));
+    }
+
+    #[test]
+    fn an_update_the_app_starts_on_its_own_never_cancels_the_persons_quit() {
+        // The person chooses Quit in the tray; the page shows the question; the updater asks at the same moment.
+        let mut leave = Leave::default();
+        let (quit, quit_answer) = wait(leave.ask(How::Quit, STUCK, true));
+        leave.seen(quit);
+        assert!(matches!(leave.ask(How::Update, STUCK, false), Asked::No), "the update is the one turned down");
+        assert_eq!(leave.waiting(), Some(How::Quit));
+        assert!(quit_answer.try_recv().is_err(), "the Quit still waits for the person");
+        assert!(leave.answer(quit, true));
+        assert_eq!(quit_answer.try_recv(), Ok(true));
+
+        // The same before the page has shown the Quit, and with Install in Settings waiting.
+        let mut leave = Leave::default();
+        let (install, install_answer) = wait(leave.ask(How::Update, STUCK, true));
+        assert!(matches!(leave.ask(How::Update, STUCK, false), Asked::No));
+        assert!(install_answer.try_recv().is_err());
+        assert!(leave.answer(install, true));
+
+        // Once the person's question is answered, the app's own update asks as before.
+        assert!(matches!(leave.ask(How::Update, STUCK, false), Asked::Wait(..)));
+    }
+
+    #[test]
+    fn the_persons_quit_still_displaces_the_apps_own_update_question() {
+        let mut leave = Leave::default();
+        let (update, update_answer) = wait(leave.ask(How::Update, STUCK, false));
+        let (quit, _) = wait(leave.ask(How::Quit, STUCK, true));
+        assert_eq!(update_answer.try_recv(), Ok(false));
+        assert!(!leave.answer(update, true));
+        // A second update of the app's own while that Quit waits changes nothing.
+        assert!(matches!(leave.ask(How::Update, STUCK, false), Asked::No));
+        assert!(leave.answer(quit, true));
     }
 
     #[test]

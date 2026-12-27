@@ -18,7 +18,7 @@ import { IdeService } from "../src/ide/service";
 import type { Recycle } from "../src/ide/recycle";
 import { NOT_TRUSTED } from "../src/ide/trust";
 import { MAX_USER_FILE_BYTES } from "../src/ide/userfiles";
-import { IdeError, networkPath } from "../src/ide/workspace";
+import { IdeError, localPath, Workspace } from "../src/ide/workspace";
 import { ownerOnly } from "../src/peer";
 
 const services: IdeService[] = [];
@@ -118,12 +118,28 @@ describe("open folders", () => {
     expect((await get("/fs/read", { path: join(open, "in.txt") })).text).toBe("inside");
   });
 
-  test("a path on another computer is never followed, whichever slashes name it", async () => {
-    for (const path of ["\\\\server\\share\\x", "//server/share/x", "\\/evil/share/x", "/\\evil\\share", "\\\\?\\UNC\\evil\\share\\x", "\\\\.\\UNC\\evil\\share", "//?/UNC/evil/share"]) expect(networkPath(path), path).toBe(true);
-    for (const path of ["C:\\work\\x", "C:/work/x", "/home/me/x", "\\work\\x", "relative\\\\x"]) expect(networkPath(path), path).toBe(false);
-    const { post } = service();
-    expect(await status(post("/workspace/open", { paths: ["\\/evil/share/x"] }))).not.toBe(200);
-    expect(await status(post("/workspace/open", { paths: ["/\\evil\\share"] }))).not.toBe(200);
+  test("only a path on this computer's drives is followed, however another one is spelt", async () => {
+    const elsewhere = [
+      "\\\\server\\share\\x", "//server/share/x", "\\/evil/share/x", "/\\evil\\share", "\\\\?\\UNC\\evil\\share\\x", "\\\\.\\UNC\\evil\\share", "//?/UNC/evil/share",
+      "\\??\\UNC\\x\\y", "\\??\\GLOBALROOT\\Device\\Mup\\x", "\\\\?\\UNC\\x\\y", "\\\\.\\pipe\\x",
+      // A local folder in a device form, one relative to the current drive, and relative ones: none is handed to the editor.
+      "\\\\?\\C:\\work", "\\??\\C:\\work", "\\work\\x", "relative\\x", "C:work",
+    ];
+    for (const path of elsewhere) expect(localPath(path), path).toBe(false);
+    const drives = process.platform === "win32" ? ["C:\\work\\x", "C:/work/x", "z:\\"] : ["/home/me/x"];
+    for (const path of drives) expect(localPath(path), path).toBe(true);
+    if (process.platform === "win32") expect(localPath("/home/me/x")).toBe(false);
+    const open = project({ "in.txt": "inside" });
+    const { get, post } = service(open);
+    for (const path of elsewhere) {
+      expect(await status(post("/workspace/open", { paths: [path] })), path).not.toBe(200);
+      expect(await status(get("/fs/read", { path })), path).toBe(403);
+    }
+    // Naming one of the open folders: refused as not open, before the path is resolved or looked at.
+    const workspace = new Workspace(join(mkdtempSync(join(tmpdir(), "switchyard-ide-state-")), "ide.json"));
+    workspace.set([open]);
+    expect(workspace.root(open)).toBe(workspace.paths()[0]!);
+    for (const path of elsewhere) expect(() => workspace.root(path), path).toThrow("That folder is not open.");
   });
 
   test("a folder that is not there cannot be opened", async () => {
