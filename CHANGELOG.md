@@ -1,5 +1,65 @@
 # Changelog
 
+## 0.23.2
+
+A seventh review of 0.23.1 looked again for every way around what Switchyard promises; this
+release closes what it found. Phones pair again once (see below).
+
+### Asking before acting
+- A message from a program that waits for a free slot, or is paused, still asks before it acts when
+  you later resume the task from the app. Resuming no longer gives it your freedom.
+- Everything a schedule's event starts (a file, a window, a check, a webhook) asks before it acts.
+  A schedule can be set to act without asking in the app; webhooks always ask.
+- A New Task form filled in by a program says so ("Filled in by a program. Read it before you
+  start."). Started unchanged, it asks before acting.
+- Changing a rule in Tool permissions no longer answers questions that are waiting for you.
+- Sending an Outlook draft shows who it goes to, its subject and its attachments, and sends only
+  that draft as shown. Attachments come from the project.
+- One answer about a secret covers only the place it was given for: typing it into a window is
+  asked about apart from using it in a program, per window.
+- A terminal opened for one program can't be turned into a shell: pagers and editors are switched
+  off there, and typing into it asks.
+- Restoring from the Recycle Bin shows where the file goes; network shares and Startup folders are
+  refused. Excel formulas that reach the network or run programs are refused.
+- The agent's own browser opens files only inside the project, however it is led there.
+- Agents can't read Switchyard's own window, and it hides the phone's pairing code and secret
+  fields from screen pictures.
+
+### Git
+- Switchyard's own git work (isolated copies, reports, cleanup) never runs filter programs a
+  repository sets up.
+- The secret check before a commit or push can't be switched off by git settings, checks every
+  address a push goes to, and pushes exactly the commit it checked. Pushing tags is asked about each
+  time. Fewer false alarms: code that only names a secret (process.env.TOKEN) is not refused.
+- Commits from the commit dialog and from the phone are checked for secrets too.
+- A repository whose top folder is outside the project is refused, and branches such as trunk,
+  stable and release/* are treated as shared.
+
+### The phone (app 0.22.4)
+- Pair each phone again once. A pairing now holds a second key that only the phone's page can
+  read, and requests from the computer itself are refused, so a page served on another port can't
+  act as your phone. Update the Android app to 0.22.4 too; older versions lose notifications and
+  widgets after pairing again.
+- Allow is offered only for a request shown whole, on the page as in notifications; hidden
+  characters are written out, long requests can be read in full, and the map opens the task
+  instead of answering it.
+- The screen picture from the phone goes through the same password-window check, answers reach the
+  phone with keys hidden, and the widget's Continue asks first.
+
+### Safer starts and folders
+- Folders must be on a local drive: mapped network drives are refused like network paths, and
+  routes that only look at a folder check that first.
+- Redaction knows Docker's and npm's stored logins, .netrc passwords and auth headers in JSON.
+- The app starts system programs from the Windows folder by full path, opens folders without
+  going through Explorer's command line, and accepts only updates whose signature names their
+  version.
+
+### Releases
+- Published releases can't be changed. Each release lists the SHA-256 of every file and carries
+  GitHub's build provenance (`gh attestation verify`).
+- A dry run (`gh workflow run release.yml --ref dev`) builds and signs with throwaway keys and
+  publishes nothing.
+
 ## 0.23.1
 
 Two reviews of 0.23.0 and of this release looked for every way around what Switchyard promises;
