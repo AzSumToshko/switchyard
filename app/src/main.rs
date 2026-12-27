@@ -19,6 +19,7 @@ mod applog;
 mod feeds;
 mod jarvis_window;
 mod leave;
+mod system;
 mod terminal;
 mod updating;
 
@@ -662,7 +663,7 @@ fn open_notices(app: AppHandle) -> Result<(), String> {
     if !path.is_file() {
         return Err("The list of licences is not installed with this copy.".into());
     }
-    std::process::Command::new("notepad").arg(path).spawn().map(|_| ()).map_err(|e| e.to_string())
+    std::process::Command::new(system::system_program("notepad.exe")).arg(path).spawn().map(|_| ()).map_err(|e| e.to_string())
 }
 
 /// A path on this computer's own drives: a letter, a colon and a slash (`C:\work`, `C:/work`).
@@ -683,7 +684,7 @@ fn open_folder(path: String) -> Result<(), String> {
     if !drive_path(&path) || !dir.is_dir() {
         return Err(format!("Not a folder: {path}"));
     }
-    std::process::Command::new("explorer").arg(dir).spawn().map(|_| ()).map_err(|e| e.to_string())
+    system::open_folder(&dir)
 }
 
 /// Opens a web address in the default browser (a link in a Markdown preview). The address comes
@@ -701,7 +702,7 @@ fn open_link(url: String) -> Result<(), String> {
         return Err(refused());
     }
     // The address as the parser wrote it back: spaces, quotes and control characters are escaped in it.
-    std::process::Command::new("rundll32").arg("url.dll,FileProtocolHandler").arg(parsed.as_str()).spawn().map(|_| ()).map_err(|e| e.to_string())
+    std::process::Command::new(system::system_program("rundll32.exe")).arg("url.dll,FileProtocolHandler").arg(parsed.as_str()).spawn().map(|_| ()).map_err(|e| e.to_string())
 }
 
 // ---- the usage gauge: a small strip that stays on top of everything ----
@@ -896,8 +897,10 @@ fn open_in_editor(path: String) -> Result<(), String> {
         return Err(format!("Not a folder: {path}"));
     }
     let zed = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_default().join("Programs").join("Zed").join("Zed.exe");
-    let program = if zed.is_file() { zed } else { PathBuf::from("explorer") };
-    std::process::Command::new(program).arg(dir).spawn().map(|_| ()).map_err(|e| e.to_string())
+    if !zed.is_file() {
+        return system::open_folder(&dir);
+    }
+    std::process::Command::new(zed).arg(dir).spawn().map(|_| ()).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -1190,7 +1193,7 @@ fn register_toast_identity(app: &AppHandle) {
     let _ = std::fs::write(&icon, include_bytes!("../icons/icon.png"));
     let key = format!(r"HKCU\Software\Classes\AppUserModelId\{}", app.config().identifier);
     for (name, value) in [("DisplayName", "Switchyard".to_string()), ("IconUri", icon.to_string_lossy().to_string()), ("IconBackgroundColor", "FF18181B".to_string())] {
-        let _ = std::process::Command::new("reg")
+        let _ = std::process::Command::new(system::system_program("reg.exe"))
             .args(["add", &key, "/v", name, "/t", "REG_SZ", "/d", &value, "/f"])
             .creation_flags(0x0800_0000)
             .stdout(std::process::Stdio::null())
