@@ -24,7 +24,11 @@ const config: Config = {
   wait_for_reset: true, notify_outside: true, auto_update: true, auto_resume: true, utility_agent: "alpha", notify_url: "", notify_token: "",
   budget: { enabled: false, protect: "alpha", keep_kinds: [], effort: "" },
   remote: { enabled: false, port: 47992, screen: false, roots: [], device_days: 30 },
-  agents: { alpha: agent({ label: "Alpha" }), beta: agent({ label: "Beta", permissions: "allow" }), claude: agent({ label: "Claude" }) },
+  agents: {
+    alpha: agent({ label: "Alpha" }), beta: agent({ label: "Beta", permissions: "allow" }), claude: agent({ label: "Claude" }),
+    // The user's standing settings, in Settings: a mode that never asks and a sandbox with full access.
+    bold: agent({ label: "Bold", permissions: "allow", options: { model: "m0", mode: "bypassPermissions", sandbox: "danger-full-access" } }),
+  },
 };
 
 ensureHome();
@@ -235,6 +239,86 @@ describe("a message that did not come from the app", () => {
     await ended(busy);
     expect(runtime(busy.id).narrow).toBe(true);
     expect(infos(busy, "Resumed from outside the app")).toBe(1);
+  });
+});
+
+describe("the agent's usual options that act unasked (0.23.1 review)", () => {
+  const options = (task: Task, name: string) => infos(task, `option "${name}"`);
+
+  test("a task the app starts has them; one started outside the app does not, on any turn", async () => {
+    const mine = hub.create({ prompt: "FAKE say mine", cwd: folder(), manager: "you", agent: "bold" });
+    await ended(mine);
+    expect([options(mine, "mode"), options(mine, "sandbox"), options(mine, "model")]).toEqual([1, 1, 1]);
+
+    // As the daemon starts it for a program holding the token.
+    const theirs = hub.create({ prompt: "FAKE say theirs", cwd: folder(), manager: "you", agent: "bold", outside: true, options: { mode: "acceptEdits", effort: "high" } });
+    expect({ permissions: theirs.permissions, outside: theirs.outside, options: theirs.options }).toEqual({ permissions: "ask", outside: true, options: { effort: "high" } });
+    expect(hub.allowsUnasked(theirs)).toBe(false);
+    await ended(theirs);
+    expect([options(theirs, "mode"), options(theirs, "sandbox"), options(theirs, "model")]).toEqual([0, 0, 1]);
+    expect(infos(theirs, "Started outside the app")).toBe(1);
+    // A message from the app to it is still the task a program started: the agent's usual options stay out.
+    hub.send(theirs.id, "FAKE say again");
+    await ended(theirs);
+    expect([options(theirs, "mode"), options(theirs, "sandbox")]).toEqual([0, 0]);
+    // A rerun of it, even from the app, is started outside the app too.
+    const again = hub.rerun(theirs.id);
+    expect(again.outside).toBe(true);
+    await ended(again);
+    expect(options(again, "mode")).toBe(0);
+  });
+
+  test("a restrained turn of the app's task goes without them, and the app's next turn has them again", async () => {
+    const task = hub.create({ prompt: "FAKE say first", cwd: folder(), manager: "you", agent: "bold" });
+    await ended(task);
+    hub.send(task.id, "FAKE ask risky one\nFAKE say asked", "program");
+    await until("it to ask", () => task.status === "needs_approval" && task.pendingPermission);
+    approve(task);
+    await ended(task);
+    // Started again without the mode and the sandbox: only the model is set a second time.
+    expect([options(task, "model"), options(task, "mode"), options(task, "sandbox")]).toEqual([2, 1, 1]);
+    expect(infos(task, "goes without its mode, sandbox setting")).toBe(1);
+    hub.send(task.id, "FAKE say free");
+    await ended(task);
+    expect([options(task, "model"), options(task, "mode"), options(task, "sandbox")]).toEqual([3, 2, 2]);
+  });
+
+  test("a plan step, a schedule's web request and a worker's delegation that ask go without them too", async () => {
+    // What each of those passes to create (src/plans.ts, src/schedules.ts, scopedAllows in src/daemon.ts).
+    const step = hub.create({ prompt: "FAKE say step", cwd: folder(), manager: "you", agent: "bold", permissions: "ask", outside: true });
+    const hooked = hub.create({ prompt: "FAKE say hook", cwd: folder(), manager: "schedule", agent: "bold", permissions: "ask", outside: true });
+    for (const one of [step, hooked]) {
+      await ended(one);
+      expect([options(one, "mode"), options(one, "sandbox")]).toEqual([0, 0]);
+    }
+    // A screen picture at the end is the app's to ask for.
+    const screen = hub.create({ prompt: "FAKE say s", cwd: folder(), manager: "you", outside: true, screenOnFinish: true });
+    expect(screen.screenOnFinish).toBeUndefined();
+    await ended(screen);
+  });
+
+  test("the user setting such a task to allow in the app gives it the agent's usual options again", async () => {
+    const task = hub.create({ prompt: "FAKE say first", cwd: folder(), manager: "you", agent: "bold", outside: true });
+    await ended(task);
+    hub.setPermissions(task.id, "allow");
+    expect(task.outside).toBeUndefined();
+    hub.send(task.id, "FAKE say second");
+    await ended(task);
+    expect(options(task, "mode")).toBe(1);
+  });
+
+  test("a turn set aside for a program, then asked for in the app, is the user's (continuedInApp)", async () => {
+    const task = hub.create({ prompt: "FAKE say first", cwd: folder(), manager: "you", agent: "bold" });
+    await ended(task);
+    // A program's turn that did not run (it was paused while it waited, say) leaves the mark behind.
+    hub.restrain(task);
+    expect(task.restrainNext).toBe(true);
+    hub.continuedInApp(task.id);
+    expect(task.restrainNext).toBeUndefined();
+    hub.send(task.id, "FAKE ask risky\nFAKE say free");
+    await ended(task);
+    expect(infos(task, "auto-approved: risky")).toBe(1);
+    expect(options(task, "mode")).toBe(1);
   });
 });
 

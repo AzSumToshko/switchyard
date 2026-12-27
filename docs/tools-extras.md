@@ -106,8 +106,16 @@ task has ended. Use `once: true` where that would cost too much.
 `GET /schedules` and `POST /schedules { schedules: [...] }` (the whole list) as before, with
 `trigger` in each schedule; leave it out, or send `null`, for one that runs by the clock.
 
-A webhook's secret is made by Switchyard and returned as `trigger.secret`. It stays the same when the
-schedule is saved again, whatever secret is sent; an empty one (`"secret": ""`) makes a new one.
+A webhook's secret is made by Switchyard and returned as `trigger.secret`, to the Switchyard app
+only; anything else that asks gets it hidden. It stays the same when the schedule is saved again,
+whatever secret is sent; an empty one (`"secret": ""`) makes a new one. Running a schedule now
+(`POST /schedules/<id>/run`) is the app's too.
+
+A task started by a web request asks before it acts and runs without the agent's usual options that
+let it act unasked (such as a mode that skips its permission prompts), as a task started outside the
+app does: what the request sends goes into its prompt, and any program holding the token and the
+address can send it. There is no setting that lets such a task act unasked; a schedule that must
+runs at its time.
 
 Like every route of the daemon, it needs the daemon's token (`x-switchyard-token`, from
 `~/.switchyard/daemon.json`), and the daemon listens only on 127.0.0.1: the callers are programs on

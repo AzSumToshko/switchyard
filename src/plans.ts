@@ -239,8 +239,9 @@ export class Plans {
             planId: plan.id,
             stepId: step.id,
             projectRoot: plan.projectRoot,
-            // Without it a step would take the agent's own setting, which may be "allow".
-            ...(plan.permissions === "ask" ? { permissions: "ask" as const } : {}),
+            // Without it a step would take the agent's own setting, which may be "allow", and the
+            // agent's usual options that act unasked (Task.outside).
+            ...(plan.permissions === "ask" ? { permissions: "ask" as const, outside: true } : {}),
           });
           step.taskId = task.id;
           step.state = "running";

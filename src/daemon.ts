@@ -19,7 +19,7 @@ import { PlanError, Plans } from "./plans";
 import { Scheduler } from "./schedules";
 import { localFolder, projectLabel, projectRoot } from "./roots";
 import { fromOwnProgram, ownerOnly } from "./peer";
-import { selfCommand } from "./self";
+import { compiled, selfCommand } from "./self";
 import { ZedError, markSetupDone, registerWithZed, setupDone, zedStatus } from "./setup";
 import { applySuggestion, routingStats } from "./stats";
 import { corruptFiles, migrateState, writeJson } from "./store";
@@ -47,6 +47,7 @@ import { TOOLS, ToolchainError, ToolchainService, type ToolId } from "./toolchai
 // The browser and tools agents work with (src/toolbox), and registering them with the agents' own programs.
 import { guardOwnPort } from "./toolbox/misc";
 import { Toolbox } from "./toolbox/service";
+import { desktopService } from "./toolbox/desktop";
 import { browserRoute } from "./toolbox/browser-routes";
 import { LINK_PATH, type LinkData } from "./toolbox/browser-user";
 // The tool permissions, the MCP servers handed to workers, the kill switch and the action log.
@@ -671,6 +672,12 @@ function serve(): void {
    */
   const ownerSecret = Buffer.from(randomBytes(24).toString("hex"));
   /**
+   * Run from source, every program counts as the app (peer.ts): the tests could not play a program
+   * holding the token. Told so, a daemon run from source takes every caller without the owner's
+   * proof for one. It only ever refuses more, and the installed daemon never reads it.
+   */
+  const strangers = !compiled && process.env.SWITCHYARD_TEST_STRANGERS === "1";
+  /**
    * Puts changed settings in force: the ones before are kept so the change can be taken back, and
    * what runs by them is told. `by` is who changed them, as the history shows it.
    */
@@ -1021,6 +1028,13 @@ function serve(): void {
   // Screenshots for reports are taken with the toolbox's browser, and a project's dev server started with its server tool.
   reports.shots = { camera: toolboxCamera(toolbox.browser), serve: toolbox.serve };
   scheduler.held = () => (toolbox.frozen ? "agents are stopped" : undefined); // extras: an event starts nothing while the kill switch is on
+  // A task's picture of the screen goes through what an agent's screen_capture goes through: the kill
+  // switch, and the guard against private windows, which the desktop service puts in place when it is made.
+  hub.screenGate = async () => {
+    if (toolbox.frozen) throw new Error(`The agents are stopped (${toolbox.frozen.reason}), so the screen is not pictured until you let them go on.`);
+    desktopService(toolbox);
+    await toolbox.screenGuard();
+  };
   // ---- end toolbox ----
   // ---- policy (src/policygate.ts): what each agent may use, the kill switch, the action log ----
   const policy = new PolicyService({
@@ -1467,8 +1481,12 @@ function serve(): void {
       // it) only when the worker's task itself may act unasked right now; otherwise it asks. A task
       // started by anything else that holds the token asks (see the full token below).
       const own = hub.get(scope);
-      // So a task that asks, or whose turn something other than the app asked for (Hub.restrain), delegates one that asks.
-      if (!own || !hub.allowsUnasked(own)) body.permissions = "ask";
+      // So a task that asks, or whose turn something other than the app asked for (Hub.restrain), delegates one that asks,
+      // and that goes without the agent's usual options that act unasked (Task.outside).
+      if (!own || !hub.allowsUnasked(own)) {
+        body.permissions = "ask";
+        body.outside = true;
+      }
       return true;
     }
     const match = path.match(/^\/tasks\/([^/]+)(?:\/([\w-]+))?$/);
@@ -1616,12 +1634,16 @@ function serve(): void {
             // Asked at most once a request, and only when it matters: without the proof it means
             // looking up which program holds the other end of the connection.
             let looked: Promise<boolean> | undefined;
-            const own = (): Promise<boolean> => (proven ? Promise.resolve(true) : (looked ??= fromOwnProgram(listener.requestIP(req)?.port, listener.port ?? 0)));
+            const own = (): Promise<boolean> => (proven ? Promise.resolve(true) : (looked ??= strangers ? Promise.resolve(false) : fromOwnProgram(listener.requestIP(req)?.port, listener.port ?? 0)));
             fromApp = own;
             if (path === "/owner/session" && post) return (await own()) ? json({ owner: ownerSecret.toString() }) : json({ error: "Only the Switchyard app may do this." }, 403);
             // The kill switch: anyone holding the token may press it (the command line, Jarvis); only
             // the app may let the agents go on again.
             const releases = path === "/tools/freeze" && post && body.frozen === false;
+            // A picture of the whole screen shows whatever is open there, a password manager as well as
+            // the work: the app alone asks for one, now or when a task finishes.
+            const screen = (post && taskMatch?.[2] === "capture" && body.kind === "screen") || (starts && body.screenOnFinish === true);
+            if (screen && !(await own())) return json({ error: "Only the Switchyard app may take a picture of the screen. Ask for a picture of a page instead." }, 403);
             if ((ownerOnly(req.method, path) || raises || releases) && !(await own())) {
               if (!raises) {
                 console.error(`[${stamp()}] refused ${req.method} ${path}: not from one of Switchyard's own programs`);
@@ -1634,6 +1656,9 @@ function serve(): void {
               body.permissions = "ask";
               if (body.options !== undefined) body.options = narrowed!.kept;
             }
+            // Only the daemon says whether a task was started outside the app: such a task also goes
+            // without the agent's usual options that act unasked, from its first turn on (Task.outside).
+            if (starts) body.outside = (await own()) ? undefined : true;
           } else {
             if (!scopedAllows(who.scope, req.method, path, body)) return json({ error: "A worker's token does not allow this." }, 403);
             // policy: what the user turned off stays off, whichever way the request comes
@@ -1765,7 +1790,8 @@ function serve(): void {
             hub.setConfig(config);
             return json(config);
           }
-          if (path === "/schedules" && !post) return json(scheduler.list());
+          // A schedule's web address holds the secret that starts it: only the app sees it.
+          if (path === "/schedules" && !post) return json((await fromApp()) ? scheduler.list() : withoutSecrets(scheduler.list()));
           if (path === "/schedules" && post) return json(scheduler.save(body.schedules));
           const scheduleRun = path.match(/^\/schedules\/([\w-]+)\/run$/);
           if (scheduleRun && post) return json(scheduler.runNow(scheduleRun[1]!));
@@ -2074,6 +2100,7 @@ function serve(): void {
             if (action === "diff" && !post) return json({ diff: await hub.diff(id) });
             if (post && action === "message") {
               const { from, by } = await sender();
+              if (!from) hub.continuedInApp(id);
               return json(hub.send(id, String(body.message ?? ""), from, by));
             }
             if (post && action === "cancel") return json(await hub.cancel(id));
@@ -2084,11 +2111,13 @@ function serve(): void {
               const message = typeof body.message === "string" && body.message.trim() ? body.message : undefined;
               // Also without a message: going on is a turn the caller asked for.
               const { from, by } = await sender();
+              if (!from) hub.continuedInApp(id);
               return json(hub.unpause(id, message, from, by));
             }
             if (post && action === "kill") return json(hub.kill(id));
             if (post && action === "interrupt") {
               const { from, by } = await sender();
+              if (!from) hub.continuedInApp(id);
               return json(hub.interrupt(id, String(body.message ?? ""), from, by));
             }
             if (post && action === "permissions") return json(hub.setPermissions(id, body.mode));
@@ -2106,6 +2135,7 @@ function serve(): void {
             }
             if (post && action === "resume") {
               const { from, by } = await sender();
+              if (!from) hub.continuedInApp(id);
               return json(hub.resume(id, false, from, by));
             }
             if (post && action === "apply") return json(await hub.apply(id));

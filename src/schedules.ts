@@ -252,6 +252,11 @@ export class Scheduler {
 
   private run(schedule: Schedule, event?: TriggerEvent): Task {
     if (!localFolder(schedule.cwd) || !existsSync(schedule.cwd)) throw new Error(`the folder ${schedule.cwd} was not found`);
+    // A web request may come from any program that holds the token and the address, and what it
+    // sends goes into the prompt: its task asks before it acts and goes without the agent's usual
+    // options that act unasked, as a task started outside the app does. There is no setting that
+    // lets one act unasked; a schedule that must is run at its time or from the app.
+    const fromOutside = event && schedule.trigger?.type === "webhook" ? { permissions: "ask" as const, outside: true } : {};
     const task = this.create({
       prompt: event ? eventPrompt(schedule.prompt, event) : schedule.prompt,
       title: schedule.name,
@@ -260,6 +265,7 @@ export class Scheduler {
       kind: schedule.kind || undefined,
       isolate: schedule.isolate || undefined,
       manager: "schedule",
+      ...fromOutside,
     });
     schedule.lastRunAt = this.now();
     schedule.lastTaskId = task.id;

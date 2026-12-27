@@ -152,6 +152,11 @@ export class Hub {
   customHealth: (id: string) => Health = () => ({ state: "unknown" });
   /** Asks a custom model's server again when the last check is too old to start a task on. Set by the daemon. */
   freshHealth: (id: string) => Promise<Health> = async (id) => this.customHealth(id);
+  /**
+   * Throws when the screen may not be pictured now: the user stopped all agents, or a window no
+   * agent may see is open (the toolbox's screen guard). Set by the daemon.
+   */
+  screenGate: () => Promise<void> = async () => {};
 
   /** True when `id` is `scope` or was delegated, directly or further down, by it. */
   within(scope: string, id: string): boolean {
@@ -372,7 +377,7 @@ export class Hub {
       reviewOf: reviewed?.id,
       depth,
       cwd,
-      options: req.options,
+      options: req.outside === true && req.options ? narrowOptions(req.options).kept : req.options,
       worktree,
       createdAt: Date.now(),
       turns: 0,
@@ -388,14 +393,18 @@ export class Hub {
       projectRoot: req.projectRoot ?? reviewed?.projectRoot,
       planId: req.planId,
       stepId: req.stepId,
-      permissions: req.permissions === "ask" || req.permissions === "allow" ? req.permissions : undefined,
+      // A task not started in the app asks, and goes without what only the app may give, from its first turn on.
+      permissions: req.outside === true ? "ask" : req.permissions === "ask" || req.permissions === "allow" ? req.permissions : undefined,
+      ...(req.outside === true ? { outside: true } : {}),
       capture: req.capture === true || undefined,
-      screenOnFinish: req.screenOnFinish === true || undefined,
+      screenOnFinish: (req.screenOnFinish === true && req.outside !== true) || undefined,
       key,
       pipeline: req.pipeline && !reviewed ? { reviewer: req.pipeline.reviewer, maxRounds: Math.min(Math.max(Math.round(req.pipeline.maxRounds ?? 2), 1), 5), round: 0, state: "building", ...(req.pipeline.everyTurn === true ? { everyTurn: true, edits: 0 } : {}) } : undefined,
     };
     this.tasks.set(id, task);
     this.runtime.set(id, { turn: 0, permissions: [] });
+    const usual = task.outside ? narrowOptions(this.config.agents[agent]?.options).dropped : [];
+    if (usual.length) this.log(task, { type: "info", text: `Started outside the app, so it asks before it acts and goes without ${this.config.agents[agent]?.label || agent}'s usual ${usual.join(", ")} setting.` });
 
     // An agent with no quota left would only fail. Hold the task until its limit resets instead.
     const limit = this.tightestLimit(agent);
@@ -593,6 +602,26 @@ export class Hub {
    * through its scoped token it can do nothing more. Unless its own turn is restrained, because
    * something other than the app continued it: what it passes on is restrained too.
    */
+  /**
+   * The names of the options a turn that goes without what only the app may give leaves out: the
+   * task's own and the agent's usual ones (src/freedom.ts).
+   */
+  private withheld(task: Task): string[] {
+    const agent = this.config.agents[task.agent];
+    return [...new Set([...narrowOptions(task.options).dropped, ...narrowOptions(agent?.options).dropped])];
+  }
+
+  /**
+   * The user, in the app, continues a task: a turn something else asked for that has not run yet
+   * (restrain) is the user's turn now, with the freedom the user gave the task.
+   */
+  continuedInApp(id: string): void {
+    const task = this.tasks.get(id);
+    if (!task?.restrainNext) return;
+    task.restrainNext = undefined;
+    this.persist(task);
+  }
+
   private restrainFor(task: Task, from?: LogEntry["from"], by?: string): void {
     if (from === "program" || (from === "manager" && (!by || this.runtime.get(by)?.narrow || this.tasks.get(by)?.restrainNext))) this.restrain(task, from, by);
   }
@@ -603,10 +632,12 @@ export class Hub {
    * that acts unasked (src/freedom.ts). The token alone may start a task with neither, so continuing
    * one that has them must not borrow the user's trust. The task keeps them: the next turn the user
    * asks for in the app has them again, so a message from the command line does not take for good
-   * what the user gave. The agent's usual settings stay: they are the user's for every task.
+   * what the user gave. The agent's usual settings that act unasked (a mode that bypasses its
+   * prompts, a sandbox with full access) are set aside for that turn too: the user chose them for
+   * the work they ask for, not for what any holder of the token asks.
    */
   restrain(task: Task, from: LogEntry["from"] = "program", by?: string, why?: "loop" | "limit"): void {
-    const { dropped } = narrowOptions(task.options);
+    const dropped = this.withheld(task);
     // What it would approve by itself: its own setting, or else the agent's that it falls back to.
     const wide = (task.permissions ?? this.config.agents[task.agent]?.permissions) === "allow";
     // The turn is marked as one from outside the app even when the task has nothing of its own to
@@ -823,6 +854,8 @@ export class Hub {
     const task = this.mustGet(id);
     if (mode !== "allow" && mode !== "ask") throw new RoutingError('The mode is "allow" or "ask".');
     task.permissions = mode;
+    // Said in the app, "allow" is the user's trust: a task started outside the app has the agent's usual options again from its next start.
+    if (mode === "allow") task.outside = undefined;
     this.log(task, { type: "info", text: mode === "ask" ? "You will be asked before it acts" : "Its requests are approved automatically from now on" });
     const rt = this.runtime.get(id);
     // Said in the app, it holds for a turn something else asked for, too.
@@ -850,7 +883,9 @@ export class Hub {
   rerun(id: string, overrides: { agent?: string; prompt?: string; ask?: boolean } = {}): Task {
     const t = this.mustGet(id);
     const agent = overrides.agent?.trim() || t.agent;
-    if (t.reviewOf && this.tasks.has(t.reviewOf)) return this.create({ reviewOf: t.reviewOf, prompt: overrides.prompt?.trim() || undefined, agent, kind: "review", manager: "you", cwd: t.cwd, ...(overrides.ask ? { permissions: "ask" as const } : {}) });
+    // A task that was started outside the app stays so when it is run again, whoever asks.
+    const outside = overrides.ask || t.outside ? { outside: true } : {};
+    if (t.reviewOf && this.tasks.has(t.reviewOf)) return this.create({ reviewOf: t.reviewOf, prompt: overrides.prompt?.trim() || undefined, agent, kind: "review", manager: "you", cwd: t.cwd, ...(overrides.ask ? { permissions: "ask" as const } : {}), ...outside });
     // An isolated copy's own folder is gone once the task is settled; the project it came from is not.
     const inner = t.worktree && t.cwd.toLowerCase().startsWith(t.worktree.path.toLowerCase()) ? t.cwd.slice(t.worktree.path.length).replace(/^[\\/]+/, "") : "";
     const cwd = t.worktree ? (inner ? join(t.worktree.repo, inner) : t.worktree.repo) : t.cwd;
@@ -861,8 +896,9 @@ export class Hub {
     return this.create({
       prompt: overrides.prompt?.trim() || t.prompt, title: t.title, cwd, manager: "you", agent, kind: t.kind,
       options, isolate: Boolean(t.worktree) || undefined, projectRoot: t.projectRoot,
-      permissions: overrides.ask ? "ask" : t.permissions, capture: t.capture, screenOnFinish: t.screenOnFinish,
+      permissions: overrides.ask ? "ask" : t.permissions, capture: t.capture, screenOnFinish: overrides.ask ? undefined : t.screenOnFinish,
       pipeline: t.pipeline ? { reviewer: t.pipeline.reviewer, maxRounds: t.pipeline.maxRounds } : undefined,
+      ...outside,
     });
   }
 
@@ -898,6 +934,13 @@ export class Hub {
     const name = `${kind}${Date.now().toString(36)}${(this.seq++).toString(36)}`;
     let file: string;
     if (kind === "screen") {
+      // The same checks as an agent's screen_capture: not while the user has stopped the agents, and
+      // not while a password manager or another private window is open on the screen.
+      try {
+        await this.screenGate();
+      } catch (err) {
+        throw new RoutingError((err as Error).message);
+      }
       file = `${name}.jpg`;
       if (!(await captureScreen(join(dir, file)))) throw new RoutingError("The screen could not be captured. It comes out only while someone is signed in and the computer is not locked.");
     } else {
@@ -1125,8 +1168,10 @@ export class Hub {
         } else {
           // Without its own setting a reviewer takes its agent's, which may be "allow": it asks when the
           // builder was made to ask, or when the round was started from outside the app.
+          // A builder started outside the app, or a round started from there, gives its reviewer none of the agent's usual options that act unasked either.
           const asks = builder.permissions === "ask" || loop.narrow;
-          const review = this.create({ reviewOf: builder.id, agent: loop.reviewer, kind: "review", manager: builder.manager, cwd: builder.cwd, ...(asks ? { permissions: "ask" as const } : {}) });
+          const outside = builder.outside || loop.narrow;
+          const review = this.create({ reviewOf: builder.id, agent: loop.reviewer, kind: "review", manager: builder.manager, cwd: builder.cwd, ...(asks ? { permissions: "ask" as const } : {}), ...(outside ? { outside: true } : {}) });
           builder.pipeline = { ...builder.pipeline, reviewId: review.id };
         }
         this.persist(builder);
@@ -1427,7 +1472,7 @@ export class Hub {
       const narrow = Boolean(task.restrainNext);
       task.restrainNext = undefined;
       rt.narrow = narrow;
-      if (rt.worker?.alive && Boolean(rt.workerNarrow) !== (narrow && narrowOptions(task.options).dropped.length > 0)) rt.worker.close();
+      if (rt.worker?.alive && Boolean(rt.workerNarrow) !== this.narrowedStart(task, narrow)) rt.worker.close();
       task.status = "running";
       task.startedAt ??= Date.now();
       task.turns++;
@@ -1643,18 +1688,28 @@ export class Hub {
     }, 0);
   }
 
+  /**
+   * Whether the agent for this turn starts with options left out: the turn goes without what only
+   * the app may give (a restrained turn, or any turn of a task started outside the app), and the
+   * task or its agent has such options to leave out.
+   */
+  private narrowedStart(task: Task, narrow: boolean | undefined): boolean {
+    return Boolean(narrow || task.outside) && this.withheld(task).length > 0;
+  }
+
   private async startWorker(task: Task, rt: Runtime, signal?: AbortSignal): Promise<Worker> {
     const agent = this.config.agents[task.agent];
     if (!agent) throw new Error(`Agent "${task.agent}" is no longer in the config.`);
     // ---- custom models: the model goes to the agent at its start, and its server must answer ----
     // A task on a custom model names its model in its options; the agent running it learns it from
     // its environment, not as a session option (which would list Claude's or OpenAI's models).
-    // A restrained turn's agent runs without the options only the app may give (restrain).
-    const { kept, dropped } = narrowOptions(task.options);
-    const narrowed = Boolean(rt.narrow) && dropped.length > 0;
-    const ownOptions = narrowed ? kept : task.options;
+    // A restrained turn's agent, and every turn of a task started outside the app, runs without the
+    // options only the app may give (restrain): the task's own, and the agent's usual ones.
+    const narrowed = this.narrowedStart(task, rt.narrow);
+    const ownOptions = narrowed ? narrowOptions(task.options).kept : task.options;
+    const usualOptions = narrowed ? narrowOptions(agent.options).kept : agent.options;
     const { model: chosenModel, ...taskOptions } = ownOptions ?? {};
-    const { model: defaultModel, ...agentOptions } = agent.options;
+    const { model: defaultModel, ...agentOptions } = usualOptions;
     const customModel = agent.custom ? String(chosenModel ?? defaultModel ?? this.config.custom_models?.[agent.custom]?.model ?? "") : undefined;
     if (agent.custom) {
       const health = await this.freshHealth(agent.custom);
@@ -1701,7 +1756,7 @@ export class Hub {
       launch,
       cwd: task.cwd,
       mcpServers,
-      options: agent.custom ? { ...agentOptions, ...taskOptions } : { ...agent.options, ...this.budgetOptions(task.agent), ...ownOptions },
+      options: agent.custom ? { ...agentOptions, ...taskOptions } : { ...usualOptions, ...this.budgetOptions(task.agent), ...ownOptions },
       resumeSessionId: task.sessionId,
       signal,
       handlers: {
@@ -1916,7 +1971,7 @@ export class Hub {
    * whether the "allow" is the task's own or the agent's that it falls back to.
    */
   allowsUnasked(task: Task): boolean {
-    if (this.runtime.get(task.id)?.narrow) return false;
+    if (task.outside || this.runtime.get(task.id)?.narrow) return false;
     return (task.permissions ?? this.config.agents[task.agent]?.permissions) === "allow";
   }
 
@@ -2022,7 +2077,8 @@ export class Hub {
     task.limitHit = (status === "done" || status === "failed") && (LIMIT_ERROR.test(task.error ?? "") || (task.output.length < 600 && LIMIT_NOTICE.test(task.output))) ? true : undefined;
     if (status === "done" || status === "failed") {
       this.keepChangedImages(task);
-      if (task.screenOnFinish) void this.captureFor(task.id, "screen", undefined, "The screen when it finished").catch((err) => this.log(task, { type: "info", text: (err as Error).message }));
+      // A turn something other than the app asked for ends without a picture of the user's screen.
+      if (task.screenOnFinish && !rt?.narrow && !task.outside) void this.captureFor(task.id, "screen", undefined, "The screen when it finished").catch((err) => this.log(task, { type: "info", text: (err as Error).message }));
     }
     // Continued after its limit, the task has not really ended: its loop or plan moves on when the
     // continued turn ends, not now (which would read "running" as "did not finish" and stop a review loop).
