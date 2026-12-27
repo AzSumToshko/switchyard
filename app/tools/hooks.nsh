@@ -10,7 +10,9 @@
 ; allow a running executable to be renamed, so the old file is moved aside and those sessions
 ; carry on with it until they end. Moved-aside files from earlier updates are removed once free.
 !macro SWITCHYARD_STOP_DAEMON
-  nsExec::Exec `powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "Get-CimInstance Win32_Process -Filter \"Name='switchyardd.exe'\" | Where-Object { $$_.CommandLine -match '\sdaemon\s*$$' } | ForEach-Object { taskkill /F /T /PID $$_.ProcessId }"`
+  ; Windows' programs by their full path, as everywhere in these hooks: a bare name is looked for in
+  ; the setup's own folder (often Downloads) and on PATH first.
+  nsExec::Exec `"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "Get-CimInstance Win32_Process -Filter \"Name='switchyardd.exe'\" | Where-Object { $$_.CommandLine -match '\sdaemon\s*$$' } | ForEach-Object { & '$SYSDIR\taskkill.exe' /F /T /PID $$_.ProcessId }"`
   Pop $0
   Sleep 800
   Delete "$INSTDIR\switchyardd.old-*.exe"
@@ -102,7 +104,7 @@ FunctionEnd
   ${If} $1 = 1
     !insertmacro SWITCHYARD_STOP_DAEMON
   ${Else}
-    nsExec::Exec 'taskkill /F /T /IM switchyardd.exe'
+    nsExec::Exec '"$SYSDIR\taskkill.exe" /F /T /IM switchyardd.exe'
     Pop $0
     Sleep 800
     ${If} ${FileExists} "$INSTDIR\switchyardd.exe"
