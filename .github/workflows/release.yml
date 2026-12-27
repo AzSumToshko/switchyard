@@ -324,14 +324,21 @@ jobs:
           if (Get-ChildItem Cert:\CurrentUser\My | Where-Object Thumbprint -eq $thumbprint) { throw "The code-signing certificate is still in the store." }
       # The installer, and the app and the daemon as they went into it, are signed with the
       # certificate named above and unchanged since (tools/check-signed.ps1 says how a self-signed
-      # certificate is told apart from a signature that is wrong).
+      # certificate is told apart from a signature that is wrong). The two programs are checked as
+      # they are inside the installer: the bundler signs the app, packs it, and then puts the
+      # unsigned app back in app/target/release, so the copy on disk is never the one shipped.
       - name: Collect what is released
         shell: pwsh
         run: |
           New-Item -ItemType Directory release | Out-Null
           Copy-Item app/target/release/bundle/nsis/*-setup.exe, app/target/release/bundle/nsis/*-setup.exe.sig, app/binaries/Switchyard.apk release/
-          $signed = @(Get-Item release/*-setup.exe, app/target/release/Switchyard.exe, app/binaries/switchyardd-x86_64-pc-windows-msvc.exe)
-          if ($signed.Count -ne 3) { throw "Expected one installer, the app and the daemon; found $($signed.Count) files." }
+          $installer = @(Get-Item release/*-setup.exe)
+          if ($installer.Count -ne 1) { throw "Expected one installer; found $($installer.Count)." }
+          $inside = Join-Path $env:RUNNER_TEMP "installer-contents"
+          & "$env:ProgramFiles\7-Zip\7z.exe" e $installer[0].FullName "-o$inside" Switchyard.exe switchyardd.exe -y | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "The installer could not be opened to check the programs inside it." }
+          $signed = @($installer[0]) + @(Get-Item (Join-Path $inside "Switchyard.exe"), (Join-Path $inside "switchyardd.exe"))
+          if ($signed.Count -ne 3) { throw "Expected the installer, the app and the daemon; found $($signed.Count) files." }
           & ./tools/check-signed.ps1 -Thumbprint $env:CODE_SIGNING_THUMBPRINT -Path $signed.FullName
           Get-ChildItem release | Format-Table Name, Length
       - name: SHA-256 of each file
