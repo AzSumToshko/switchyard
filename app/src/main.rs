@@ -326,14 +326,31 @@ fn popup_task(body: Option<Value>) -> Option<Value> {
     })
 }
 
+/// The route of a path the page asks the daemon for (the part before any `?`), when it reaches the
+/// daemon exactly as written. The path is appended to the daemon's address together with its
+/// token, and the address is tidied before it is sent: dot segments are resolved (`/x/../owner`),
+/// `%2e` counts as a dot, tabs and line breaks are dropped and a fragment is cut off. A path that
+/// would be changed that way could reach a route other than the one checked here, so it is refused,
+/// as is anything that could send the token to another host (`@`, `//`, `\`).
+fn plain_route(path: &str) -> Option<String> {
+    let route = path.split('?').next().unwrap_or_default();
+    let odd = |c: char| c.is_control() || matches!(c, '\\' | '@' | '#');
+    if !route.starts_with('/') || route.contains("//") || route.contains('%') || path.chars().any(odd) {
+        return None;
+    }
+    if route.split('/').any(|segment| segment == "." || segment == "..") {
+        return None;
+    }
+    // What the sender would make of it, which must be the same route.
+    let sent = tauri::Url::parse(&format!("http://127.0.0.1{path}")).ok()?;
+    (sent.host_str() == Some("127.0.0.1") && sent.path() == route).then(|| route.to_string())
+}
+
 #[tauri::command]
 async fn api(app: AppHandle, window: tauri::WebviewWindow, method: String, path: String, body: Option<Value>) -> Result<Value, String> {
-    // The path is appended to the daemon's address together with its token, so it must be a plain
-    // local path: anything else (for example "@host/...") could send the token somewhere else.
-    if !path.starts_with('/') || path.starts_with("//") || path.contains('@') || path.contains('\\') || !matches!(method.as_str(), "GET" | "POST") {
+    let Some(route) = plain_route(&path).filter(|_| matches!(method.as_str(), "GET" | "POST")) else {
         return Err("invalid request".into());
-    }
-    let route = path.split('?').next().unwrap_or_default().to_string();
+    };
     // The proof that this is the app (see `prove`) is asked for by Rust alone. The page has no use
     // for it, and what the page never holds cannot be taken from it.
     if route == "/owner/session" {
@@ -1554,6 +1571,39 @@ mod tests {
         for path in [r"\/evil/share", r"\??\UNC\x\y", r"\??\GLOBALROOT\Device\Mup\x", r"\\.\pipe\x"] {
             assert!(open_folder(path.into()).is_err(), "{path}");
             assert!(open_in_editor(path.into()).is_err(), "{path}");
+        }
+    }
+
+    #[test]
+    fn only_a_path_that_reaches_the_daemon_as_written_is_sent() {
+        for path in ["/state", "/tasks/t1/permission", "/ide/file?path=C%3A%5Cwork%5Ca.ts", "/ide/search?q=a/../b", "/voice"] {
+            assert!(plain_route(path).is_some(), "{path}");
+        }
+        assert_eq!(plain_route("/ide/file?path=x").as_deref(), Some("/ide/file"));
+        // Each of these would be sent to the daemon as another route than the one checked.
+        for path in [
+            "/./owner/session",
+            "/x/../owner/session",
+            "/owner/session/.",
+            "/owner/x/..",
+            "/%2e/owner/session",
+            "/x/%2E%2E/owner/session",
+            "/owner%2Fsession",
+            "/owner/ses\tsion",
+            "/owner/ses\nsion",
+            "/owner/session#x",
+            "/owner/session\\x",
+            "\\owner/session",
+            "//owner/session",
+            "/owner//session",
+            "/@evil/x",
+            "/state?a=b#c",
+            "/state?a\\b",
+            "state",
+            "",
+            "http://evil/x",
+        ] {
+            assert_eq!(plain_route(path), None, "{path:?}");
         }
     }
 
