@@ -52,6 +52,7 @@
       "endpoints": [
         "https://github.com/AzSumToshko/switchyard/releases/latest/download/latest.json"
       ],
+      "requireSignedVersion": true,
       "windows": {
         "installMode": "passive"
       }

@@ -353,7 +353,8 @@ fn launcher(program: &Path, args: &[String]) -> (PathBuf, Vec<String>) {
             all.extend(args.iter().cloned());
             return (node, all);
         }
-        let shell = std::env::var_os("ComSpec").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("cmd.exe"));
+        // Windows' own cmd.exe, not whatever %ComSpec% or PATH names (see app/src/system.rs).
+        let shell = crate::system::system_program("cmd.exe");
         let mut all = vec!["/d".to_string(), "/c".to_string(), program.to_string_lossy().to_string()];
         all.extend(args.iter().cloned());
         return (shell, all);
@@ -367,12 +368,11 @@ fn shell() -> (PathBuf, Vec<String>) {
         if let Some(pwsh) = find_program(&["pwsh"]) {
             return (pwsh, vec!["-NoLogo".into()]);
         }
-        let system = std::env::var_os("SystemRoot").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
-        let powershell = system.join("System32").join("WindowsPowerShell").join("v1.0").join("powershell.exe");
+        let powershell = crate::system::system_dir().join("WindowsPowerShell").join("v1.0").join("powershell.exe");
         if powershell.is_file() {
             return (powershell, vec!["-NoLogo".into()]);
         }
-        return (std::env::var_os("ComSpec").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("cmd.exe")), vec![]);
+        return (crate::system::system_program("cmd.exe"), vec![]);
     }
     (std::env::var_os("SHELL").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/bin/sh")), vec![])
 }
@@ -621,7 +621,7 @@ fn end(session: &mut Session) {
         // Without a job (Windows did not give one), the tree is walked from its root.
         if let Some(pid) = session.pid {
             use std::os::windows::process::CommandExt;
-            let _ = std::process::Command::new("taskkill")
+            let _ = std::process::Command::new(crate::system::system_program("taskkill.exe"))
                 .args(["/T", "/F", "/PID", &pid.to_string()])
                 .creation_flags(0x0800_0000)
                 .stdout(std::process::Stdio::null())

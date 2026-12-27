@@ -496,6 +496,9 @@ describe("uninstalling", () => {
     // The name it is removed under is the one the app writes.
     expect(JSON.parse(readFileSync(join(import.meta.dir, "..", "app", "tauri.conf.json"), "utf8")).identifier).toBe("dev.switchyard.app");
     expect(hooks).not.toMatch(/RMDir[^\n]*switchyard/i);
+    // Every program is named by its full path: Windows' own from its system folder, Switchyard's from where it is installed.
+    for (const run of hooks.match(/nsExec::Exec [^\r\n]*/g) ?? []) expect(run, run).toMatch(/^nsExec::Exec [`'"]"\$(SYSDIR|INSTDIR)\\/);
+    expect(hooks).not.toMatch(/[{|;]\s*(taskkill|powershell|cmd)\b/i);
   });
 });
 

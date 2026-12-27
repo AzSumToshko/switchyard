@@ -19,10 +19,13 @@ mod applog;
 mod feeds;
 mod jarvis_window;
 mod leave;
+mod system;
 mod terminal;
 mod updating;
 
-/// The daemon's entry point, relative to this crate.
+/// The daemon's entry point, relative to this crate. Only a debug build knows it: a release build
+/// runs the daemon installed beside it and nothing else.
+#[cfg(debug_assertions)]
 const CLI_PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../src/cli.ts");
 const POPUP_WIDTH: f64 = 392.0;
 const POPUP_HEIGHT: f64 = 600.0;
@@ -101,7 +104,7 @@ fn sidecar() -> Option<PathBuf> {
 /// stop, so the one that belongs to this version takes over. Tried once per run of the app.
 fn retire_other_version(info: &DaemonInfo) -> bool {
     static TRIED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    if sidecar().is_none() || std::env::var_os("SWITCHYARD_CLI").is_some() {
+    if sidecar().is_none() || developer_cli().is_some() {
         return false;
     }
     let Some(state) = health(info) else { return false };
@@ -116,6 +119,18 @@ fn retire_other_version(info: &DaemonInfo) -> bool {
     true
 }
 
+/// The daemon's source a developer named to run in place of the installed daemon. Read only by a
+/// debug build: in a release build, whoever can set the app's environment could otherwise make it
+/// start a program of their choosing as the daemon.
+fn developer_cli() -> Option<PathBuf> {
+    if cfg!(debug_assertions) {
+        std::env::var_os("SWITCHYARD_CLI").map(PathBuf::from)
+    } else {
+        None
+    }
+}
+
+#[cfg(debug_assertions)]
 fn find_bun() -> PathBuf {
     let local = dirs::home_dir().unwrap_or_default().join(".bun").join("bin").join("bun.exe");
     if local.is_file() {
@@ -133,19 +148,7 @@ fn spawn_daemon() -> Result<(), String> {
         .append(true)
         .open(home.join("daemon.log"))
         .map_err(|e| e.to_string())?;
-    // The daemon's entry point: an explicit override first; then the daemon executable installed
-    // beside this one (an installed copy); then the source this build came from (a developer's
-    // machine); then a `switchyard` command on PATH.
-    let cli = std::env::var_os("SWITCHYARD_CLI").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(CLI_PATH));
-    let mut cmd = if let Some(daemon) = sidecar().filter(|_| std::env::var_os("SWITCHYARD_CLI").is_none()) {
-        std::process::Command::new(daemon)
-    } else if cli.is_file() {
-        let mut cmd = std::process::Command::new(find_bun());
-        cmd.arg(cli);
-        cmd
-    } else {
-        std::process::Command::new("switchyard")
-    };
+    let mut cmd = daemon_command()?;
     cmd.arg("daemon")
         .stdin(std::process::Stdio::null())
         .stdout(log.try_clone().map_err(|e| e.to_string())?)
@@ -160,6 +163,29 @@ fn spawn_daemon() -> Result<(), String> {
     cmd.spawn().map(|_| ()).map_err(|e| {
         applog!("could not start the daemon: {e}");
         format!("could not start the Switchyard daemon: {e}")
+    })
+}
+
+/// The daemon's program: the executable installed beside this one. A debug build (a developer's
+/// machine) first takes an explicit override, then falls back to the source this build came from,
+/// then to a `switchyard` command on PATH.
+fn daemon_command() -> Result<std::process::Command, String> {
+    #[cfg(debug_assertions)]
+    {
+        let cli = developer_cli().unwrap_or_else(|| PathBuf::from(CLI_PATH));
+        let installed = sidecar().filter(|_| developer_cli().is_none());
+        if installed.is_none() {
+            if cli.is_file() {
+                let mut cmd = std::process::Command::new(find_bun());
+                cmd.arg(cli);
+                return Ok(cmd);
+            }
+            return Ok(std::process::Command::new("switchyard"));
+        }
+    }
+    sidecar().map(std::process::Command::new).ok_or_else(|| {
+        applog!("the daemon is not installed beside the app");
+        "Switchyard's background service is missing. Install Switchyard again.".to_string()
     })
 }
 
@@ -326,14 +352,31 @@ fn popup_task(body: Option<Value>) -> Option<Value> {
     })
 }
 
+/// The route of a path the page asks the daemon for (the part before any `?`), when it reaches the
+/// daemon exactly as written. The path is appended to the daemon's address together with its
+/// token, and the address is tidied before it is sent: dot segments are resolved (`/x/../owner`),
+/// `%2e` counts as a dot, tabs and line breaks are dropped and a fragment is cut off. A path that
+/// would be changed that way could reach a route other than the one checked here, so it is refused,
+/// as is anything that could send the token to another host (`@`, `//`, `\`).
+fn plain_route(path: &str) -> Option<String> {
+    let route = path.split('?').next().unwrap_or_default();
+    let odd = |c: char| c.is_control() || matches!(c, '\\' | '@' | '#');
+    if !route.starts_with('/') || route.contains("//") || route.contains('%') || path.chars().any(odd) {
+        return None;
+    }
+    if route.split('/').any(|segment| segment == "." || segment == "..") {
+        return None;
+    }
+    // What the sender would make of it, which must be the same route.
+    let sent = tauri::Url::parse(&format!("http://127.0.0.1{path}")).ok()?;
+    (sent.host_str() == Some("127.0.0.1") && sent.path() == route).then(|| route.to_string())
+}
+
 #[tauri::command]
 async fn api(app: AppHandle, window: tauri::WebviewWindow, method: String, path: String, body: Option<Value>) -> Result<Value, String> {
-    // The path is appended to the daemon's address together with its token, so it must be a plain
-    // local path: anything else (for example "@host/...") could send the token somewhere else.
-    if !path.starts_with('/') || path.starts_with("//") || path.contains('@') || path.contains('\\') || !matches!(method.as_str(), "GET" | "POST") {
+    let Some(route) = plain_route(&path).filter(|_| matches!(method.as_str(), "GET" | "POST")) else {
         return Err("invalid request".into());
-    }
-    let route = path.split('?').next().unwrap_or_default().to_string();
+    };
     // The proof that this is the app (see `prove`) is asked for by Rust alone. The page has no use
     // for it, and what the page never holds cannot be taken from it.
     if route == "/owner/session" {
@@ -620,10 +663,12 @@ fn open_notices(app: AppHandle) -> Result<(), String> {
     if !path.is_file() {
         return Err("The list of licences is not installed with this copy.".into());
     }
-    std::process::Command::new("notepad").arg(path).spawn().map(|_| ()).map_err(|e| e.to_string())
+    std::process::Command::new(system::system_program("notepad.exe")).arg(path).spawn().map(|_| ()).map_err(|e| e.to_string())
 }
 
-/// A path on this computer's own drives: a letter, a colon and a slash (`C:\work`, `C:/work`).
+/// A path on this computer's own drives: a letter, a colon and a slash (`C:\work`, `C:/work`), on a
+/// drive that is this computer's own (see `system::local_drive`: a letter mapped to a network share
+/// is refused too).
 /// Anything else is refused before the file system is asked, since Windows has many spellings
 /// that reach another computer and looking at one makes Windows sign in to that server with the
 /// user's account: two slashes of either kind (`\\server`, `//server`, `\/server`), the device
@@ -631,6 +676,11 @@ fn open_notices(app: AppHandle) -> Result<(), String> {
 /// A path relative to the current drive or folder is refused with them: nothing here is handed one.
 /// The same rule as `localPath` in src/ide/workspace.ts.
 pub(crate) fn drive_path(path: &str) -> bool {
+    drive_spelling(path) && system::local_drive(path)
+}
+
+/// The spelling `drive_path` takes, before Windows is asked about the drive.
+fn drive_spelling(path: &str) -> bool {
     matches!(path.as_bytes(), [letter, b':', b'\\' | b'/', ..] if letter.is_ascii_alphabetic())
 }
 
@@ -641,7 +691,7 @@ fn open_folder(path: String) -> Result<(), String> {
     if !drive_path(&path) || !dir.is_dir() {
         return Err(format!("Not a folder: {path}"));
     }
-    std::process::Command::new("explorer").arg(dir).spawn().map(|_| ()).map_err(|e| e.to_string())
+    system::open_folder(&dir)
 }
 
 /// Opens a web address in the default browser (a link in a Markdown preview). The address comes
@@ -659,7 +709,7 @@ fn open_link(url: String) -> Result<(), String> {
         return Err(refused());
     }
     // The address as the parser wrote it back: spaces, quotes and control characters are escaped in it.
-    std::process::Command::new("rundll32").arg("url.dll,FileProtocolHandler").arg(parsed.as_str()).spawn().map(|_| ()).map_err(|e| e.to_string())
+    std::process::Command::new(system::system_program("rundll32.exe")).arg("url.dll,FileProtocolHandler").arg(parsed.as_str()).spawn().map(|_| ()).map_err(|e| e.to_string())
 }
 
 // ---- the usage gauge: a small strip that stays on top of everything ----
@@ -854,8 +904,10 @@ fn open_in_editor(path: String) -> Result<(), String> {
         return Err(format!("Not a folder: {path}"));
     }
     let zed = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_default().join("Programs").join("Zed").join("Zed.exe");
-    let program = if zed.is_file() { zed } else { PathBuf::from("explorer") };
-    std::process::Command::new(program).arg(dir).spawn().map(|_| ()).map_err(|e| e.to_string())
+    if !zed.is_file() {
+        return system::open_folder(&dir);
+    }
+    std::process::Command::new(zed).arg(dir).spawn().map(|_| ()).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -867,6 +919,15 @@ fn gauge_get() -> bool {
 #[tauri::command]
 async fn window_zoom(window: tauri::WebviewWindow, percent: u32) -> Result<(), String> {
     window.set_zoom(f64::from(percent.clamp(50, 200)) / 100.0).map_err(|err| err.to_string())
+}
+
+/// Keeps the calling window out of screen pictures and recordings while `on` (Windows'
+/// WDA_EXCLUDEFROMCAPTURE), or lets it be seen again. The page turns it on while it shows something
+/// no agent may read off the screen: a pairing code, a secret shown in full. Only ever the window
+/// that asks, so no page can hide another window, or make it visible.
+#[tauri::command]
+async fn window_protect(window: tauri::WebviewWindow, on: bool) -> Result<(), String> {
+    window.set_content_protected(on).map_err(|err| err.to_string())
 }
 
 /// The main window's page says whether it has unsaved changes. While it has, closing the window
@@ -1148,7 +1209,7 @@ fn register_toast_identity(app: &AppHandle) {
     let _ = std::fs::write(&icon, include_bytes!("../icons/icon.png"));
     let key = format!(r"HKCU\Software\Classes\AppUserModelId\{}", app.config().identifier);
     for (name, value) in [("DisplayName", "Switchyard".to_string()), ("IconUri", icon.to_string_lossy().to_string()), ("IconBackgroundColor", "FF18181B".to_string())] {
-        let _ = std::process::Command::new("reg")
+        let _ = std::process::Command::new(system::system_program("reg.exe"))
             .args(["add", &key, "/v", name, "/t", "REG_SZ", "/d", &value, "/f"])
             .creation_flags(0x0800_0000)
             .stdout(std::process::Stdio::null())
@@ -1400,7 +1461,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![api, open_main, window_zoom, hide_popup, autostart_get, autostart_set, open_folder, open_link, open_notices, update_check, update_install, gauge_get, gauge_set, gauge_resize, open_in_editor,
             jarvis_window::jarvis_window_get, jarvis_window::jarvis_window_set, jarvis_window::jarvis_window_areas,
             terminal::terminal_resume, terminal::terminal_shell, terminal::terminal_dock, terminal::terminal_write, terminal::terminal_resize, terminal::terminal_close,
-            terminal::terminal_list, terminal::terminal_busy, terminal::terminal_attach, terminal::terminal_tools, terminal::terminal_window_close, terminal::terminal_external, main_unsaved, main_window_close, feeds::window_feed])
+            terminal::terminal_list, terminal::terminal_busy, terminal::terminal_attach, terminal::terminal_tools, terminal::terminal_window_close, terminal::terminal_external, main_unsaved, main_window_close, window_protect, feeds::window_feed])
         .on_window_event(|window, event| {
             // A window that is gone is told nothing more; one opened again hands in a new feed.
             if let WindowEvent::Destroyed = event {
@@ -1545,15 +1606,52 @@ mod tests {
             "",
             r"\",
         ] {
+            assert!(!drive_spelling(path), "{path}");
             assert!(!drive_path(path), "{path}");
         }
         for path in [r"C:\work", "C:/work", r"z:\", r"D:\a\..\b"] {
-            assert!(drive_path(path), "{path}");
+            assert!(drive_spelling(path), "{path}");
         }
+        // Spelled right and on Windows' own drive (a letter nothing is behind: app/src/system.rs).
+        let system = system::system_dir().to_string_lossy().to_string();
+        assert!(drive_path(&system), "{system}");
         // Refused before anything looks at the path.
         for path in [r"\/evil/share", r"\??\UNC\x\y", r"\??\GLOBALROOT\Device\Mup\x", r"\\.\pipe\x"] {
             assert!(open_folder(path.into()).is_err(), "{path}");
             assert!(open_in_editor(path.into()).is_err(), "{path}");
+        }
+    }
+
+    #[test]
+    fn only_a_path_that_reaches_the_daemon_as_written_is_sent() {
+        for path in ["/state", "/tasks/t1/permission", "/ide/file?path=C%3A%5Cwork%5Ca.ts", "/ide/search?q=a/../b", "/voice"] {
+            assert!(plain_route(path).is_some(), "{path}");
+        }
+        assert_eq!(plain_route("/ide/file?path=x").as_deref(), Some("/ide/file"));
+        // Each of these would be sent to the daemon as another route than the one checked.
+        for path in [
+            "/./owner/session",
+            "/x/../owner/session",
+            "/owner/session/.",
+            "/owner/x/..",
+            "/%2e/owner/session",
+            "/x/%2E%2E/owner/session",
+            "/owner%2Fsession",
+            "/owner/ses\tsion",
+            "/owner/ses\nsion",
+            "/owner/session#x",
+            "/owner/session\\x",
+            "\\owner/session",
+            "//owner/session",
+            "/owner//session",
+            "/@evil/x",
+            "/state?a=b#c",
+            "/state?a\\b",
+            "state",
+            "",
+            "http://evil/x",
+        ] {
+            assert_eq!(plain_route(path), None, "{path:?}");
         }
     }
 

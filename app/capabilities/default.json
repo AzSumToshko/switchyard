@@ -1,6 +1,6 @@
 {
   "identifier": "default",
-  "description": "The main window: its own title bar (moving, minimizing, maximizing and closing itself, and reading whether it is maximized; it has no frame), its feed (the state, questions about leaving, where to go; app/src/feeds.rs), Tauri's own events of its window (its size changing, files dropped on it), the file and folder pickers, and the commands its pages use. Nothing of the tray, the menus or other windows, and it sends no events. It opens tabs in the terminal window but never reads or writes one; the shells docked in its Code page are its own (app/src/terminal.rs checks which window a tab belongs to).",
+  "description": "The main window: its own title bar (moving, minimizing, maximizing and closing itself, and reading whether it is maximized; it has no frame), its feed (the state, questions about leaving, where to go; app/src/feeds.rs), Tauri's own events of its window (its size changing, files dropped on it), the file and folder pickers, the commands its pages use, and keeping itself (never another window) out of screen pictures while it shows a pairing code or a secret being typed. Nothing of the tray, the menus or other windows, and it sends no events. It opens tabs in the terminal window but never reads or writes one; the shells docked in its Code page are its own (app/src/terminal.rs checks which window a tab belongs to).",
   "windows": ["main"],
   "permissions": [
     "core:event:allow-listen", "core:event:allow-unlisten", "dialog:allow-open",
@@ -8,7 +8,7 @@
     "allow-update-check", "allow-update-install", "allow-gauge-get", "allow-gauge-set", "allow-jarvis-window-get", "allow-jarvis-window-set",
     "allow-terminal-resume", "allow-terminal-shell", "allow-terminal-external", "allow-terminal-tools",
     "allow-terminal-dock", "allow-terminal-write", "allow-terminal-resize", "allow-terminal-close", "allow-terminal-busy", "allow-terminal-list", "allow-terminal-attach",
-    "allow-main-unsaved", "allow-main-window-close", "allow-window-feed",
+    "allow-main-unsaved", "allow-main-window-close", "allow-window-feed", "allow-window-protect",
     "core:window:allow-start-dragging", "core:window:allow-minimize", "core:window:allow-toggle-maximize", "core:window:allow-internal-toggle-maximize", "core:window:allow-is-maximized", "core:window:allow-close"
   ]
 }

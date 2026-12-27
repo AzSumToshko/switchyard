@@ -33,6 +33,7 @@ const COMMANDS: &[&str] = &[
     "terminal_external",
     "main_unsaved",
     "main_window_close",
+    "window_protect",
     "window_feed",
 ];
 

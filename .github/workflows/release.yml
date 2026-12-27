@@ -19,16 +19,26 @@ name: Release
 #              signing them, the installer and the update with signtool and the update key. Nothing
 #              is installed or compiled here.
 #   publish    checks the signed files against the sign job's SHA-256 values, then makes the release
-#              in this repository, with the file the desktop app's updater reads (latest.json) and
-#              the licence notices; GitHub's archives of the tag are its source.
+#              in this repository, with the file the desktop app's updater reads (latest.json), the
+#              licence notices and SHA256SUMS; GitHub's archives of the tag are its source. GitHub
+#              records where the installer, the Android app and the daemon were built (provenance).
+#              Releases are immutable once published: a release is made as a draft, its files are
+#              uploaded, and only then is it published.
 # Each job runs on a fresh runner. Files go from job to job as this run's artifacts, which no other
 # run or branch can supply; each is named with the attempt that made it, and the name travels as a
 # job output. The SHA-256 values travel as job outputs too, so a file that changed on the way stops
 # the release. Artifacts are kept for a day.
 # Third-party actions are pinned to a commit: a tag can be moved to other code, a commit cannot.
+#
+# A dry run (Actions, Release, Run workflow, on any branch) goes through the same jobs and steps,
+# so a broken sign job shows before a tag is pushed. It signs with a certificate, an Android key
+# and an update key made in the job and thrown away; it uses no secret and no environment, skips
+# the checks that only a tag can pass, and publishes nothing (the publish job does not run, and no
+# job that runs can write to the repository). What it built stays a day as the run's artifacts.
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
 
 permissions: {}
 
@@ -51,6 +61,7 @@ jobs:
           fetch-depth: 0
       # Only what reached prod is released: a tag pushed on a dev or uat commit stops here.
       - name: The tagged commit must be on prod
+        if: github.event_name == 'push'
         shell: bash
         run: |
           if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/prod; then echo "$GITHUB_REF_NAME ($GITHUB_SHA) is not on prod; release from a commit on prod."; exit 1; fi
@@ -61,6 +72,7 @@ jobs:
           no-cache: true
       - run: bun install --frozen-lockfile
       - name: The tag must match the version in the source
+        if: github.event_name == 'push'
         shell: bash
         run: |
           version=$(bun -e "console.log(require('./package.json').version)")
@@ -197,8 +209,9 @@ jobs:
     needs: [build, tauri-cli]
     runs-on: windows-latest
     timeout-minutes: 30
-    # The signing keys are secrets of this environment alone, which only a v* tag may use.
-    environment: release
+    # The signing keys are secrets of this environment alone, which only a v* tag may use, and
+    # only after the owner approves. A dry run has no environment, and so no key.
+    environment: ${{ github.event_name == 'push' && 'release' || '' }}
     permissions:
       contents: read
     env:
@@ -210,6 +223,7 @@ jobs:
     outputs:
       artifact: ${{ steps.hashes.outputs.artifact }}
       hashes: ${{ steps.hashes.outputs.hashes }}
+      daemon: ${{ steps.hashes.outputs.daemon }}
     steps:
       # For the app's configuration, icons, installer hooks and the files the installer carries.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -261,6 +275,7 @@ jobs:
       # apksigner is the one in the runner's own Android SDK, which no earlier job touched; it
       # replaces the debug key's signature, with the scheme the Gradle build uses (v2).
       - name: Sign the Android app
+        if: github.event_name == 'push'
         shell: pwsh
         env:
           ANDROID_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
@@ -278,8 +293,27 @@ jobs:
           } finally { Remove-Item $store }
           & $apksigner verify --print-certs app/binaries/Switchyard.apk
           if ($LASTEXITCODE -ne 0) { throw "The signed Android app does not verify." }
+      # The dry run's: the same apksigner and scheme, with a key made here and thrown away.
+      - name: Sign the Android app with a throwaway key (dry run)
+        if: github.event_name == 'workflow_dispatch'
+        shell: pwsh
+        run: |
+          if ($env:JAVA_HOME_21_X64) { $env:JAVA_HOME = $env:JAVA_HOME_21_X64; $env:PATH = "$env:JAVA_HOME\bin;$env:PATH" }
+          $env:SWITCHYARD_KEYSTORE_PASSWORD = [guid]::NewGuid().ToString("N")
+          $store = Join-Path $env:RUNNER_TEMP "dry-run-android.p12"
+          & keytool -genkeypair -keystore $store -storetype PKCS12 -alias switchyard -keyalg RSA -keysize 2048 -validity 2 -dname "CN=Switchyard dry run" -storepass:env SWITCHYARD_KEYSTORE_PASSWORD -keypass:env SWITCHYARD_KEYSTORE_PASSWORD
+          if ($LASTEXITCODE -ne 0) { throw "The throwaway Android key could not be made." }
+          $tools = Get-ChildItem (Join-Path $env:ANDROID_HOME "build-tools") -Directory | Where-Object Name -match '^\d+\.\d+\.\d+$' | Sort-Object { [version]$_.Name } | Select-Object -Last 1
+          $apksigner = Join-Path $tools.FullName "apksigner.bat"
+          try {
+            & $apksigner sign --ks $store --ks-key-alias switchyard --ks-pass env:SWITCHYARD_KEYSTORE_PASSWORD --key-pass env:SWITCHYARD_KEYSTORE_PASSWORD --v1-signing-enabled false --v2-signing-enabled true --v3-signing-enabled false --v4-signing-enabled false --out app/binaries/Switchyard.apk handoff/Switchyard-unsigned.apk
+            if ($LASTEXITCODE -ne 0) { throw "Signing the Android app failed." }
+          } finally { Remove-Item $store }
+          & $apksigner verify --print-certs app/binaries/Switchyard.apk
+          if ($LASTEXITCODE -ne 0) { throw "The signed Android app does not verify." }
       # Only the certificate named above is used: a secret holding another one stops here.
       - name: Import the code-signing certificate
+        if: github.event_name == 'push'
         shell: pwsh
         env:
           WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
@@ -295,6 +329,7 @@ jobs:
       # certificate, and the installer again with the update key, which installed copies check
       # before they run an update. The NSIS tools it fetches here are checked against hashes it carries.
       - name: Make and sign the installer
+        if: github.event_name == 'push'
         working-directory: app
         shell: pwsh
         env:
@@ -303,9 +338,40 @@ jobs:
         run: |
           & (Join-Path $env:RUNNER_TEMP "tauri-cli\cargo-tauri.exe") bundle --ci
           if ($LASTEXITCODE -ne 0) { throw "Making the installer failed." }
+      # The dry run's certificate: self-signed and made for code signing, as the project's own is,
+      # so the signature check below takes it the same way. Windows PowerShell, whose certificate
+      # commands make one straight into the store, where signtool looks.
+      - name: A throwaway code-signing certificate (dry run)
+        id: throwaway
+        if: github.event_name == 'workflow_dispatch'
+        shell: powershell
+        run: |
+          $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject "CN=Switchyard dry run" -CertStoreLocation Cert:\CurrentUser\My -KeyExportPolicy NonExportable -NotAfter (Get-Date).AddDays(2)
+          # ASCII: Windows PowerShell's UTF-8 starts the file with a mark that would become part of the name.
+          Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "thumbprint=$($cert.Thumbprint)" -Encoding Ascii
+      # The same bundle step, signing with the throwaway certificate (named over the one in
+      # tauri.conf.json) and a throwaway update key, made here by the same Tauri command line.
+      - name: Make and sign the installer with the throwaway keys (dry run)
+        if: github.event_name == 'workflow_dispatch'
+        working-directory: app
+        shell: pwsh
+        env:
+          THROWAWAY_THUMBPRINT: ${{ steps.throwaway.outputs.thumbprint }}
+        run: |
+          $cli = Join-Path $env:RUNNER_TEMP "tauri-cli\cargo-tauri.exe"
+          $key = Join-Path $env:RUNNER_TEMP "dry-run-update.key"
+          & $cli signer generate --ci -w $key
+          if ($LASTEXITCODE -ne 0) { throw "The throwaway update key could not be made." }
+          $config = Join-Path $env:RUNNER_TEMP "dry-run.conf.json"
+          @{ bundle = @{ windows = @{ certificateThumbprint = $env:THROWAWAY_THUMBPRINT } } } | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $config
+          $env:TAURI_SIGNING_PRIVATE_KEY = $key
+          & $cli bundle --ci --config $config
+          if ($LASTEXITCODE -ne 0) { throw "Making the installer failed." }
       - name: Remove the code-signing certificate
         if: always()
         shell: pwsh
+        env:
+          CODE_SIGNING_THUMBPRINT: ${{ steps.throwaway.outputs.thumbprint || env.CODE_SIGNING_THUMBPRINT }}
         # Through the certificate store itself: PowerShell 7's certificate provider has no -DeleteKey,
         # which is what made the first run of this workflow fail. The private key goes with it.
         run: |
@@ -329,6 +395,8 @@ jobs:
       # unsigned app back in app/target/release, so the copy on disk is never the one shipped.
       - name: Collect what is released
         shell: pwsh
+        env:
+          CODE_SIGNING_THUMBPRINT: ${{ steps.throwaway.outputs.thumbprint || env.CODE_SIGNING_THUMBPRINT }}
         run: |
           New-Item -ItemType Directory release | Out-Null
           Copy-Item app/target/release/bundle/nsis/*-setup.exe, app/target/release/bundle/nsis/*-setup.exe.sig, app/binaries/Switchyard.apk release/
@@ -349,6 +417,8 @@ jobs:
           cat "$RUNNER_TEMP/hashes.txt"
           echo "hashes=$(base64 -w0 "$RUNNER_TEMP/hashes.txt")" >> "$GITHUB_OUTPUT"
           echo "artifact=release-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+          # The daemon as the installer carries it (taken out above): the publish job records its provenance.
+          echo "daemon=$(sha256sum -b "$RUNNER_TEMP/installer-contents/switchyardd.exe" | cut -c1-64)" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ steps.hashes.outputs.artifact }}
@@ -358,10 +428,15 @@ jobs:
 
   publish:
     needs: sign
+    # A dry run publishes nothing.
+    if: github.event_name == 'push'
     runs-on: windows-latest
     timeout-minutes: 20
+    # The token writes the release; the two others let GitHub record the provenance, and nothing else.
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -404,6 +479,29 @@ jobs:
           }
           json.dump(data, open("release/latest.json", "w", encoding="utf-8"), indent=2)
           PY
+      # Every file of the release, listed with its SHA-256, so a download can be checked by hand.
+      - name: Write SHA256SUMS
+        shell: bash
+        run: |
+          cp THIRD-PARTY-NOTICES.txt release/
+          (cd release && sha256sum -b -- *) > "$RUNNER_TEMP/SHA256SUMS"
+          mv "$RUNNER_TEMP/SHA256SUMS" release/SHA256SUMS
+          cat release/SHA256SUMS
+      # What the provenance is recorded for: the installer and the Android app as released, and the
+      # daemon as signed into the installer (by the SHA-256 the sign job gave). After installing,
+      # `gh attestation verify <file> --repo <this repository>` says which run built it.
+      - name: What the provenance is for
+        shell: bash
+        env:
+          DAEMON: ${{ needs.sign.outputs.daemon }}
+        run: |
+          [[ "$DAEMON" =~ ^[0-9a-f]{64}$ ]] || { echo "The sign job gave no SHA-256 for the daemon."; exit 1; }
+          (cd release && sha256sum -b -- *-setup.exe Switchyard.apk) > "$RUNNER_TEMP/provenance.txt"
+          echo "$DAEMON *switchyardd.exe" >> "$RUNNER_TEMP/provenance.txt"
+          cat "$RUNNER_TEMP/provenance.txt"
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-checksums: ${{ runner.temp }}/provenance.txt
       # This version's section of the changelog is the release page; the app's update offer shows its
       # first paragraph (tools/lib/update-notes.py). The repository is public, so GitHub's own
       # "Source code" archives of the tag are this version's complete source, as the GPL asks.
@@ -416,7 +514,6 @@ jobs:
           awk -v v="## $version" '$0 == v { on = 1; next } /^## / { on = 0 } on' CHANGELOG.md > notes.md
           [ -s notes.md ] || echo "See the changelog." > notes.md
           python tools/lib/update-notes.py release/latest.json notes.md
-          cp THIRD-PARTY-NOTICES.txt release/
           cp notes.md page.md
           printf '\n---\nSwitchyard is free software under the GNU General Public License, version 3 or later, and comes with no warranty. **Source:** the "Source code" archives below are the complete source of this version; `docs/development.md` in them says how to build it. `THIRD-PARTY-NOTICES.txt` lists the other free software the app carries and their licences.\n' >> page.md
           # Marked as the latest release only when no published release has a higher version: the app's
@@ -426,8 +523,14 @@ jobs:
           highest=$( { gh release list --repo "$GITHUB_REPOSITORY" --exclude-drafts --exclude-pre-releases --limit 1000 --json tagName --jq '.[].tagName'; echo "$GITHUB_REF_NAME"; } | { grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' || true; } | sort -V | tail -n 1)
           if [ "$highest" = "$GITHUB_REF_NAME" ]; then latest=true; else latest=false; fi
           echo "Highest version released: $highest; latest: $latest"
-          # Run again after a failed publish, the release is already there: its files and text are replaced.
-          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+          # Releases are immutable once published. gh makes a release with files as a draft, uploads
+          # them, then publishes it. Run again after a failed publish, a draft is already there: its
+          # files and text are replaced, and it is published. A published one cannot be changed.
+          if draft=$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>/dev/null); then
+            if [ "$draft" != "true" ]; then
+              echo "::error::$GITHUB_REF_NAME is already published, and a published release cannot be changed. Nothing was uploaded. To fix it, release a new version."
+              exit 1
+            fi
             gh release upload "$GITHUB_REF_NAME" release/* --repo "$GITHUB_REPOSITORY" --clobber
             gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --notes-file page.md --draft=false "--latest=$latest"
           else

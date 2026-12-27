@@ -40,10 +40,46 @@ const MAX_TRUSTED = 400;
  * either kind (`\\server`, `//server`, `\/server`), the device forms (`\\?\UNC\`, `\\.\pipe\`) and
  * the NT forms (`\??\UNC\`, `\??\GLOBALROOT\Device\Mup\`). A local path in a device form
  * (`\\?\C:\`) and one relative to the current drive (`\work`) are refused with them: nothing here
- * is handed one. Elsewhere than Windows (the tests may run there), an absolute path with one slash.
+ * is handed one. The drive must be this computer's own too (see `localDrive`). Elsewhere than
+ * Windows (the tests may run there), an absolute path with one slash.
  * The same rule as `drive_path` in app/src/main.rs.
  */
-export const localPath = (path: string) => (process.platform === "win32" ? /^[A-Za-z]:[\\/]/ : /^\/(?![\\/])/).test(path);
+export const localPath = (path: string) => (process.platform === "win32" ? /^[A-Za-z]:[\\/]/.test(path) && localDrive(path[0]!) : /^\/(?![\\/])/.test(path));
+
+/** How long Windows' answer about a drive letter is kept: a share can be mapped to a letter at any time. */
+const DRIVE_ANSWER_MS = 10_000;
+const driveAnswers = new Map<string, { local: boolean; at: number }>();
+/** GetDriveTypeW from kernel32, loaded the first time a drive is asked about; null where there is none. */
+let driveType: ((root: Buffer) => number) | null | undefined;
+
+/**
+ * Whether a drive letter is one of this computer's own drives: not a network share mapped to the
+ * letter (looking at a file there makes Windows sign in to that server, as a `\\server` path does)
+ * and not a letter nothing is behind. Windows' answer (GetDriveTypeW) is quick, and is kept for a
+ * few seconds per letter, since every file route asks.
+ */
+export function localDrive(letter: string): boolean {
+  if (process.platform !== "win32") return true;
+  const key = letter.toUpperCase();
+  const known = driveAnswers.get(key);
+  if (known && Date.now() - known.at < DRIVE_ANSWER_MS) return known.local;
+  if (driveType === undefined) {
+    driveType = null;
+    try {
+      // Loaded lazily: bun:ffi is only needed, and only present, where this runs.
+      const { dlopen, FFIType } = require("bun:ffi") as typeof import("bun:ffi");
+      const lib = dlopen("kernel32.dll", { GetDriveTypeW: { args: [FFIType.ptr], returns: FFIType.u32 } });
+      driveType = (root) => lib.symbols.GetDriveTypeW(root);
+    } catch {
+      driveType = null;
+    }
+  }
+  // 0 unknown, 1 no root folder, 4 a network share. Without Windows' answer nothing is taken.
+  const kind = driveType ? driveType(Buffer.from(`${key}:\\\0`, "utf16le")) : 0;
+  const local = /^[A-Z]$/.test(key) && ![0, 1, 4].includes(kind);
+  driveAnswers.set(key, { local, at: Date.now() });
+  return local;
+}
 const lower = (path: string) => (process.platform === "win32" ? path.toLowerCase() : path);
 
 /** True when `inner` is `outer` or lies inside it. Both are canonical paths. */

@@ -67,7 +67,8 @@ test("a release builds from the lock files alone: no cache is restored and nothi
 test("the signing keys reach only the sign job, in the release environment, which signs files it has checked", () => {
   const release = read(".github/workflows/release.yml");
   const [test, build, sign, publish] = ["test", "build", "sign", "publish"].map((name) => job(release, name));
-  expect(sign).toContain("    environment: release\n");
+  // The release environment for a tag; a dry run has none, and so no key.
+  expect(sign).toContain("    environment: ${{ github.event_name == 'push' && 'release' || '' }}\n");
   // The keys are named in the sign job alone; publish has only its own token.
   for (const other of [test!, build!]) expect(other).not.toMatch(/secrets\./);
   expect(publish!.match(/secrets\.[A-Z_]+/g) ?? []).toEqual(["secrets.GITHUB_TOKEN"]);
@@ -91,9 +92,9 @@ test("the signing keys reach only the sign job, in the release environment, whic
   expect(protect).toContain('"--env", RELEASE_ENVIRONMENT]');
 });
 
-type Step = { name?: string; id?: string; uses?: string; run?: string; with?: Record<string, unknown>; env?: Record<string, string> };
-type Job = { needs?: string | string[]; permissions?: unknown; environment?: string; env?: Record<string, string>; outputs?: Record<string, string>; steps: Step[] };
-const workflow = () => Bun.YAML.parse(read(".github/workflows/release.yml")) as { jobs: Record<string, Job> };
+type Step = { name?: string; id?: string; if?: string; uses?: string; run?: string; shell?: string; with?: Record<string, unknown>; env?: Record<string, string> };
+type Job = { needs?: string | string[]; if?: string; permissions?: unknown; environment?: string; env?: Record<string, string>; outputs?: Record<string, string>; steps: Step[] };
+const workflow = () => Bun.YAML.parse(read(".github/workflows/release.yml")) as { on: Record<string, unknown>; jobs: Record<string, Job> };
 const needsOf = (job: Job) => [job.needs ?? []].flat();
 /** Where in a job's steps the first step that names a secret is. */
 const firstSecret = (job: Job) => job.steps.findIndex((step) => JSON.stringify(step).includes("secrets."));
@@ -134,6 +135,71 @@ test("the Tauri command line the keys are used with is compiled in a job of its 
   expect(firstSecret(sign)).toBeGreaterThan(Math.max(check, buildCheck));
   const bundle = sign.steps.find((step) => step.run?.includes("bundle --ci"))!;
   expect(bundle.run).toContain('& (Join-Path $env:RUNNER_TEMP "tauri-cli\\cargo-tauri.exe") bundle --ci');
+});
+
+test("a dry run goes through the same jobs with throwaway keys, and uses no secret and publishes nothing", () => {
+  const { on, jobs } = workflow();
+  expect(Object.keys(on).sort()).toEqual(["push", "workflow_dispatch"]);
+  const tag = "github.event_name == 'push'";
+  const dry = "github.event_name == 'workflow_dispatch'";
+  // The checks only a tag can pass are left out of a dry run; the tests are not.
+  const test = jobs.test!;
+  for (const name of ["The tagged commit must be on prod", "The tag must match the version in the source"]) expect(test.steps.find((step) => step.name === name)!.if, name).toBe(tag);
+  expect(test.steps.some((step) => step.run === "bun run test" && !step.if)).toBe(true);
+  // No job that runs in a dry run names a secret except in a step only a tag runs, or may write.
+  for (const [name, job] of Object.entries(jobs)) {
+    if (job.if === tag) continue;
+    for (const step of job.steps) if (JSON.stringify(step).includes("secrets.")) expect(step.if, `${name}: ${step.name}`).toBe(tag);
+    expect(JSON.stringify(job.permissions ?? {}), name).not.toContain("write");
+  }
+  const publish = jobs.publish!;
+  expect(publish.if).toBe(tag);
+  // The sign job's dry-run steps: a throwaway Android key, certificate and update key, and the same bundle step.
+  const sign = jobs.sign!;
+  const dryRun = sign.steps.filter((step) => step.if === dry);
+  expect(dryRun.map((step) => step.name)).toEqual(["Sign the Android app with a throwaway key (dry run)", "A throwaway code-signing certificate (dry run)", "Make and sign the installer with the throwaway keys (dry run)"]);
+  for (const step of dryRun) expect(JSON.stringify(step)).not.toContain("secrets.");
+  expect(dryRun[1]!.run).toContain("New-SelfSignedCertificate -Type CodeSigningCert");
+  expect(dryRun[2]!.run).toContain("signer generate --ci");
+  expect(dryRun[2]!.run).toContain("bundle --ci --config $config");
+  // The signature check, and removing the certificate, run in both, each with the certificate it signed with.
+  for (const name of ["Remove the code-signing certificate", "Collect what is released"]) {
+    const step = sign.steps.find((one) => one.name === name)!;
+    expect(step.if ?? "", name).not.toBe(tag);
+    expect(step.env?.CODE_SIGNING_THUMBPRINT, name).toBe("${{ steps.throwaway.outputs.thumbprint || env.CODE_SIGNING_THUMBPRINT }}");
+  }
+});
+
+test("a release lists its files' SHA-256 values, records their provenance, and never changes one already published", () => {
+  const { jobs } = workflow();
+  const publish = jobs.publish!;
+  // Only what writing the release and recording provenance need.
+  expect(publish.permissions).toEqual({ contents: "write", "id-token": "write", attestations: "write" });
+  const names = publish.steps.map((step) => step.name ?? step.uses?.split("@")[0]);
+  const at = (name: string) => names.indexOf(name);
+  expect(at("Write SHA256SUMS")).toBeGreaterThan(at("Write latest.json"));
+  expect(at("actions/attest-build-provenance")).toBeGreaterThan(at("What the provenance is for"));
+  expect(at("Make the release")).toBeGreaterThan(at("actions/attest-build-provenance"));
+  const attest = publish.steps.find((step) => step.uses?.startsWith("actions/attest-build-provenance@"))!;
+  expect(attest.uses).toMatch(/^actions\/attest-build-provenance@[0-9a-f]{40}$/);
+  expect(attest.with).toEqual({ "subject-checksums": "${{ runner.temp }}/provenance.txt" });
+  const subjects = publish.steps.find((step) => step.name === "What the provenance is for")!;
+  expect(subjects.env?.DAEMON).toBe("${{ needs.sign.outputs.daemon }}");
+  expect(subjects.run).toContain("sha256sum -b -- *-setup.exe Switchyard.apk");
+  expect(jobs.sign!.outputs?.daemon).toBe("${{ steps.hashes.outputs.daemon }}");
+  // The daemon's SHA-256 is that of the one the installer carries, which the signature check read.
+  expect(jobs.sign!.steps.find((step) => step.id === "hashes")!.run).toContain('sha256sum -b "$RUNNER_TEMP/installer-contents/switchyardd.exe"');
+  expect(jobs.sign!.steps.find((step) => step.name === "Collect what is released")!.run).toContain('Join-Path $env:RUNNER_TEMP "installer-contents"');
+  // Every file of the release is in SHA256SUMS, the notices included.
+  const sums = publish.steps.find((step) => step.name === "Write SHA256SUMS")!.run!;
+  expect(sums.indexOf("cp THIRD-PARTY-NOTICES.txt release/")).toBeLessThan(sums.indexOf("sha256sum"));
+  // Run again: a draft is finished; a published (immutable) release stops the run with a plain message.
+  const make = publish.steps.find((step) => step.name === "Make the release")!.run!;
+  expect(make).toContain("--json isDraft --jq .isDraft");
+  expect(make).toContain("is already published, and a published release cannot be changed");
+  expect(make.indexOf("exit 1")).toBeLessThan(make.indexOf("--clobber"));
+  // The updater takes an update only when its signature names the version latest.json offers.
+  expect(JSON.parse(read("app/tauri.conf.json")).plugins.updater.requireSignedVersion).toBe(true);
 });
 
 test("files go from job to job only as this run's artifacts, named by the attempt that made them", () => {
@@ -189,6 +255,9 @@ test("the signatures are checked against the project's own certificate, named on
   // A self-signed certificate never verifies as Valid: the check is the script's, not Valid alone.
   const collect = sign.steps.find((step) => step.name === "Collect what is released")!.run!;
   expect(collect).toContain("& ./tools/check-signed.ps1 -Thumbprint $env:CODE_SIGNING_THUMBPRINT -Path $signed.FullName");
+  // The app and the daemon as the installer carries them: the bundler puts the unsigned app back in target/release after packing it.
+  expect(collect).toContain('7z.exe" e $installer[0].FullName "-o$inside" Switchyard.exe switchyardd.exe');
+  expect(collect).not.toContain("app/target/release/Switchyard.exe");
   expect(release).not.toMatch(/-ne "Valid"/);
 });
 
