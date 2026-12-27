@@ -189,6 +189,9 @@ test("the signatures are checked against the project's own certificate, named on
   // A self-signed certificate never verifies as Valid: the check is the script's, not Valid alone.
   const collect = sign.steps.find((step) => step.name === "Collect what is released")!.run!;
   expect(collect).toContain("& ./tools/check-signed.ps1 -Thumbprint $env:CODE_SIGNING_THUMBPRINT -Path $signed.FullName");
+  // The app and the daemon as the installer carries them: the bundler puts the unsigned app back in target/release after packing it.
+  expect(collect).toContain('7z.exe" e $installer[0].FullName "-o$inside" Switchyard.exe switchyardd.exe');
+  expect(collect).not.toContain("app/target/release/Switchyard.exe");
   expect(release).not.toMatch(/-ne "Valid"/);
 });
 
