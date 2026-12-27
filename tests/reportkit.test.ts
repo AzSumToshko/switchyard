@@ -176,6 +176,23 @@ describe("secrets", () => {
     expect(performance.now() - started).toBeLessThan(500);
   });
 
+  test("an address whose sign-in has no user, or a token for its user, is hidden too (0.23.1 review)", () => {
+    expect(redact("redis://:S3cret@localhost:6379")).toBe("redis://:[redacted]@localhost:6379");
+    expect(redact("amqp://:pw@rabbit")).toBe("amqp://:[redacted]@rabbit");
+    expect(redact("https://:token@bitbucket.org/x")).toBe("https://:[redacted]@bitbucket.org/x");
+    // A personal access token given as the user, with a prefix that names it or none at all.
+    expect(redact("https://ghp_abcdefghijklmnopqrstuvwxyz0123@dev.azure.com/org/repo")).toBe("https://[redacted]@dev.azure.com/org/repo");
+    expect(redact("git clone https://k3x9qz7mw2p4r8t6v1y5n0b3c7d2f9gh4j6l8s1a5e0u@dev.azure.com/org/_git/repo")).toBe("git clone https://[redacted]@dev.azure.com/org/_git/repo");
+    expect(redact("https://glpat-abcdefghijklmnop1234@gitlab.com/g/p.git")).not.toContain("glpat-abcdefghijklmnop1234");
+    // What only looks like one stays: a plain user, an e-mail address, ssh's forms, an empty password.
+    for (const plain of [
+      "https://user@host.com/x", "ssh://git@github.com/me/repo", "git@github.com:me/repo.git", "write to bob@example.com", "https://john.smith2024@host.example/x",
+      "https://firstname-lastname-builder@host.example", "https://me:@host.example/x", "https://host.example/users/@me", "mailto:bob@example.com",
+    ]) {
+      expect(redact(plain), plain).toBe(plain);
+    }
+  });
+
   test("no input makes the patterns slow", () => {
     for (const unit of ["a", "a-", "a:/", "A_", "A_KEY_", "A_TOKEN_", "eyJ", "pass_", "secret_key", " -u a:", "mysql -p", "token=", "«a-", "https://hooks.slack.com/", "SG.", "x="]) {
       const text = unit.repeat(Math.ceil(20_000 / unit.length));
@@ -261,6 +278,19 @@ describe("secrets", () => {
     }
   });
 
+  test("a quoted password after a command or glued to its flag is not cut either (0.23.1 review)", () => {
+    for (const lead of [" ConvertTo-SecureString \"", " mysql -p\"", " 7z a out.7z -p\"", " ConvertTo-SecureString -AsPlainText -Force \""]) {
+      // The space inside the quotes falls right at the piece's end, and a few characters either side of it.
+      for (const shift of [-2, -1, 0, 1, 2, 7]) {
+        const before = 64_000 - lead.length - "Hunter2".length - shift;
+        const text = `${"x".repeat(before)}${lead}Hunter2 Pass" ${"tail ".repeat(5000)}`;
+        const clean = redact(text);
+        expect(clean.includes("Hunter2"), `${lead} ${shift}`).toBe(false);
+        expect(clean.includes("Pass\""), `${lead} ${shift}`).toBe(false);
+      }
+    }
+  });
+
   test("a value with digits is no type, and Python's typed, Ruby's and R's settings are read (0.22 audit)", () => {
     for (const [text, secret] of [
       ["password: Hunter2;", "Hunter2"], ["token: Abc123)", "Abc123"], ['password: str = "pyhunter22"', "pyhunter22"],
@@ -304,18 +334,46 @@ describe("secrets", () => {
     test("a capitalised word set under a secret's name", () => {
       for (const [text, secret] of [["password: Abcdefgh;", "Abcdefgh"], ["password: Abcdefgh,", "Abcdefgh"], ["token: Sunshine", "Sunshine"], ['"password": "Abcdefgh"', "Abcdefgh"]]) hides(text!, secret!);
     });
+    test("net use with a password", () => {
+      hides("net use \\\\srv\\share Hunter2net /user:me", "Hunter2net");
+      hides("net use Z: \\\\srv\\share /persistent:no Hunter3net /user:me", "Hunter3net");
+    });
+    test("net user with a password", () => hides("net user bob Hunter2usr /add", "Hunter2usr"));
+    test("gh secret set --body", () => {
+      hides("gh secret set DEPLOY_KEY --body Gh5ecretVal", "Gh5ecretVal");
+      hides('gh secret set X -b "Gh5ecret two"', "Gh5ecret two");
+    });
+    test("ldapsearch -w", () => hides("ldapsearch -x -D cn=admin -w Ld4pPass -b dc=x", "Ld4pPass"));
+    test("keytool -storepass and -keypass", () => {
+      const clean = redact("keytool -genkey -alias a -storepass St0rePass -keypass K3yPass -keystore k.jks");
+      expect(clean).not.toContain("St0rePass");
+      expect(clean).not.toContain("K3yPass");
+    });
+    test("smbclient -U user%password", () => hides("smbclient //srv/share -U me%Smb5ecret", "Smb5ecret"));
+    test("mongo -p", () => hides("mongo -u admin -p M0ngoPass --authenticationDatabase admin", "M0ngoPass"));
+    test("htpasswd -b", () => {
+      hides("htpasswd -b .htpasswd bob Htp4sswd", "Htp4sswd");
+      hides("htpasswd -cbB /etc/nginx/.htpasswd bob Htp4sswd2", "Htp4sswd2");
+    });
+    test("Set-Secret keeps the name it is given, and hides the secret", () => {
+      expect(redact("Set-Secret -Name GitHubToken -Secret Hunter2ps")).toBe("Set-Secret -Name GitHubToken -Secret [redacted]");
+      expect(redact("Set-Secret -Name MyKey -Vault Local")).toBe("Set-Secret -Name MyKey -Vault Local");
+      expect(redact("Get-Secret -Name MyKey -AsPlainText")).toBe("Get-Secret -Name MyKey -AsPlainText");
+    });
     test("and what only looks like them stays", () => {
       for (const plain of [
         "password: string;", "secret: Secret;", "token: SecretStr;", "password: Password;", "key: Token;", "size: Int32;", "data: Uint8Array,", "apiKey: Option<String>,",
         'password := os.Getenv("DB_PASSWORD")', "ssh-keygen -t ed25519 -N \"\" -f key", "docker login --password-stdin registry.example.com",
         "openssl enc -aes-256-cbc -pass env:PW -in a", "ConvertTo-SecureString $plain -AsPlainText -Force", "zip -r out.zip folder", "gzip -P 4 big.log",
         "redis-cli ping", "docker run -p 8080:80 nginx", "7z x archive.7z -oout",
+        "net use \\\\srv\\share * /user:me", "net use Z: \\\\srv\\share /persistent:no", "net user bob /domain", "net user", "ldapsearch -x -W -b dc=x",
+        "keytool -list -storepass:env STOREPASS -keystore k.jks", "mongo -u admin -p --authenticationDatabase admin", "htpasswd .htpasswd bob", "gh secret set X < file.txt",
       ]) {
         expect(redact(plain), plain).toBe(plain);
       }
     });
     test("and none of them makes the patterns slow", () => {
-      for (const unit of ["docker login ", "openssl -k", "7z -p", "sqlcmd -P", "ssh-keygen ", "password := ", "ConvertTo-SecureString ", "redis-cli -a"]) {
+      for (const unit of ["docker login ", "openssl -k", "7z -p", "sqlcmd -P", "ssh-keygen ", "password := ", "ConvertTo-SecureString ", "redis-cli -a", "net use \\\\a ", "net user a ", "keytool -storepass ", "htpasswd -b a ", "smbclient -U a%", "mongo -p ", "https://:a", "https://a@"]) {
         const text = unit.repeat(Math.ceil(100_000 / unit.length));
         const started = performance.now();
         redact(text);
