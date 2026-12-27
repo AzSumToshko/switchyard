@@ -178,8 +178,8 @@ export async function gitPush(caller: Caller, args: { folder?: string; remote?: 
   }
   // What the push sends is looked through as a commit is: the commits the remote does not have yet,
   // as the remote says, and the messages of the tags named.
-  const scan = await scanOutgoing(repo.cwd, plan.remote, [`refs/heads/${plan.branch}`, ...plan.tags.map((tag) => `refs/tags/${tag}`)], caller.signal);
-  scan.hits.push(...(await tagMessageHits(repo.cwd, plan.tags, caller.signal)));
+  const scan = await scanOutgoing(repo.root, plan.remote, [`refs/heads/${plan.branch}`, ...plan.tags.map((tag) => `refs/tags/${tag}`)], caller.signal);
+  scan.hits.push(...(await tagMessageHits(repo.root, plan.tags, caller.signal)));
   if (scan.tooLarge) throw new ToolError(`Refused: the ${scan.commits} commits this push sends are too large to look through for secrets${scan.unasked ? ` (${plan.remote} could not be asked which commits it has already: ${scan.unasked}, so every commit of the branch was counted)` : ""}. Ask the user to push them.`);
   if (scan.hits.length) throw new ToolError(`Refused: the commits this push sends look like they hold a secret (a token, a key or a password) in ${whereFound(scan)}. Nothing was pushed. The secret is in the history now: take it out of those commits (ask the user, who may rewrite them) and replace the value wherever it is used.`);
   if (scan.unreadable.length) throw new ToolError(`Refused: the commits this push sends hold binary files that cannot be looked through for secrets: ${unreadableList(scan)}. Nothing was pushed. Ask the user to push them.`);

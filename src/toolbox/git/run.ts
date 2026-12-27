@@ -110,8 +110,16 @@ export async function runProgram(argv: string[], options: RunOptions): Promise<R
 /**
  * Always given to git: no colours, file names as they are, no signatures checked while reading a log,
  * and no program from the repository's config to watch the files (core.fsmonitor).
+ *
+ * The look for secrets reads git's own patches, so settings that change what a patch shows are put
+ * back to git's defaults: a root commit's changes shown (log.showRoot), every path and not only those
+ * under the folder git runs in (diff.relative), the a/ and b/ before each name. Replacement objects
+ * (refs/replace) are not read either: a push sends the commits as they are, not as a replacement shows them.
  */
-const GIT_FLAGS = ["--no-pager", "-c", "core.fsmonitor=false", "-c", "color.ui=false", "-c", "core.quotepath=false", "-c", "log.showSignature=false", "-c", "advice.detachedHead=false"];
+const GIT_FLAGS = [
+  "--no-pager", "--no-replace-objects", "-c", "core.fsmonitor=false", "-c", "color.ui=false", "-c", "color.diff=false", "-c", "core.quotepath=false", "-c", "log.showSignature=false", "-c", "advice.detachedHead=false",
+  "-c", "log.showRoot=true", "-c", "diff.relative=false", "-c", "diff.noprefix=false", "-c", "diff.mnemonicPrefix=false", "-c", "diff.srcPrefix=a/", "-c", "diff.dstPrefix=b/",
+];
 
 export interface GitOptions {
   input?: string;

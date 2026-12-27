@@ -20,7 +20,7 @@ const listed = (names: string[], max = 10) => `${names.slice(0, max).join(", ")}
 
 /** Names staged in the index, NUL-separated output read. `added` leaves out what is staged for deletion. */
 async function stagedNames(cwd: string, added = false): Promise<string[]> {
-  const out = await gitMust(cwd, ["diff", "--cached", "--name-only", "-z", "--no-renames", ...(added ? ["--diff-filter=d"] : [])], "Git could not read what is staged", { reading: true });
+  const out = await gitMust(cwd, ["diff", "--cached", "--name-only", "-z", "--no-relative", "--no-renames", ...(added ? ["--diff-filter=d"] : [])], "Git could not read what is staged", { reading: true });
   return out.split("\0").filter(Boolean);
 }
 
@@ -70,13 +70,13 @@ export async function gitCommit(caller: Caller, args: { folder?: string; message
   if (!message) throw new ToolError("Give a message: a commit without one is refused.");
   if (message.length > 20_000) throw new ToolError("The message is longer than 20000 characters.");
   if (redact(message) !== message) throw new ToolError("The commit message looks like it holds a secret (a token, a key or a password). Nothing was committed; write it without that.");
-  const staged = await stagedNames(repo.cwd);
+  const staged = await stagedNames(repo.root);
   if (!staged.length) throw new ToolError("Nothing is staged, so there is nothing to commit. git_stage adds files first; git_status shows what changed.");
-  const named = (await stagedNames(repo.cwd, true)).filter(secretLookingFile);
+  const named = (await stagedNames(repo.root, true)).filter(secretLookingFile);
   if (named.length) {
     throw new ToolError(`Refused: ${listed(named)} look${named.length === 1 ? "s" : ""} like ${named.length === 1 ? "a file" : "files"} of secrets (.env, a key or certificate, credentials). Nothing was committed. Take ${named.length === 1 ? "it" : "them"} out with git_unstage and keep ${named.length === 1 ? "it" : "them"} out with .gitignore; a template without values can be named .env.example.`);
   }
-  const scan = await scanStaged(repo.cwd, caller.signal);
+  const scan = await scanStaged(repo.root, caller.signal);
   if (scan.tooLarge) throw new ToolError("Refused: the staged change is larger than 16 MB, too large to look through for secrets. Commit it in smaller parts.");
   if (scan.hits.length) {
     throw new ToolError(`Refused: what is staged looks like it holds a secret (a token, a key or a password) in ${whereFound(scan)}. Nothing was committed. Keep the value out of the repository (an environment variable, or Switchyard's secret store), stage the files again, and commit.`);
@@ -86,7 +86,7 @@ export async function gitCommit(caller: Caller, args: { folder?: string; message
   const ran = await git(repo.cwd, ["commit", "-q", "--cleanup=strip", "-F", "-"], { input: `${message}\n`, timeoutMs: 300_000, signal: caller.signal });
   if (!ran.ok) throw gitFailure(ran, "The commit failed");
   // A hook may have staged more on the way (a formatter, a generated file): the commit made is looked through as well.
-  const afterHooks = await scanCommits(repo.cwd, ["-1", "HEAD"], caller.signal);
+  const afterHooks = await scanCommits(repo.root, ["-1", "HEAD"], caller.signal);
   if (afterHooks.hits.length || afterHooks.unreadable.length || afterHooks.tooLarge) {
     const root = !(await git(repo.cwd, ["rev-parse", "--verify", "-q", "HEAD~1"], { reading: true, timeoutMs: 10_000 })).ok;
     const undone = await git(repo.cwd, root ? ["update-ref", "-d", "HEAD"] : ["reset", "-q", "--soft", "HEAD~1"], { timeoutMs: 60_000 });

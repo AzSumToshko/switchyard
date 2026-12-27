@@ -314,12 +314,22 @@ export function rawChanges(tokens: string[], commit?: string): BlobChange[] {
 
 const MAX_PATCH = 16_000_000;
 
+/**
+ * Where a scan runs: the top of the working tree, so no setting that reads paths from the folder git
+ * runs in can leave out what lies outside it. A repository without a working tree is read where it is.
+ */
+async function topOf(cwd: string, signal?: AbortSignal): Promise<string> {
+  const ran = await git(cwd, ["rev-parse", "--show-toplevel"], { reading: true, timeoutMs: 15_000, signal });
+  return ran.ok && ran.out.trim() ? resolve(ran.out.trim()) : cwd;
+}
+
 /** What is staged, looked through: the added lines of the patch (binary ones as text too), and every binary, UTF-16 and LFS file. */
 export async function scanStaged(cwd: string, signal?: AbortSignal): Promise<Scan> {
-  const patch = await git(cwd, ["diff", "--cached", "--text", "--no-ext-diff", "--no-textconv", "--no-color", "--unified=0", "--diff-filter=d", "--no-renames"], { reading: true, maxBytes: MAX_PATCH, signal });
+  cwd = await topOf(cwd, signal);
+  const patch = await git(cwd, ["diff", "--cached", "--text", "--no-ext-diff", "--no-textconv", "--no-color", "--no-relative", "--unified=0", "--diff-filter=d", "--no-renames"], { reading: true, maxBytes: MAX_PATCH, signal });
   if (!patch.ok) throw gitFailure(patch, "Git could not read what is staged");
   if (patch.cut) return { hits: [], unreadable: [], tooLarge: true };
-  const raw = await git(cwd, ["diff", "--cached", "--raw", "-z", "--no-abbrev", "--diff-filter=d", "--no-renames"], { reading: true, maxBytes: 4_000_000, signal });
+  const raw = await git(cwd, ["diff", "--cached", "--raw", "-z", "--no-abbrev", "--no-relative", "--diff-filter=d", "--no-renames"], { reading: true, maxBytes: 4_000_000, signal });
   if (!raw.ok) throw gitFailure(raw, "Git could not read what is staged");
   const binaries = await scanBinary(cwd, rawChanges(raw.out.split("\0")), signal);
   return merge(secretsInPatch(patch.out), binaries);
@@ -356,6 +366,7 @@ export async function scanOutgoing(cwd: string, remote: string, tips: string[], 
  * `input`), looked through one by one: what each adds, a merge's combined diff, and each message.
  */
 export async function scanCommits(cwd: string, range: string[], signal?: AbortSignal, input?: string): Promise<Scan & { commits: number }> {
+  cwd = await topOf(cwd, signal);
   const revs = [...(input === undefined ? [] : ["--stdin"]), ...range];
   const counted = await git(cwd, ["rev-list", "--count", ...revs], { reading: true, input, timeoutMs: 30_000, signal });
   if (!counted.ok) throw gitFailure(counted, "Git could not tell which commits the push sends");
@@ -370,14 +381,14 @@ export async function scanCommits(cwd: string, range: string[], signal?: AbortSi
     const message = record.slice(41);
     if (redact(message) !== message) hits.push({ file: "", lines: [], commit: record.slice(0, 40), message: true });
   }
-  const patch = await git(cwd, ["log", "-p", "--cc", "--text", "--no-ext-diff", "--no-textconv", "--no-color", "--unified=0", "--diff-filter=d", "--no-renames", "--format=%x01%H", ...revs], { reading: true, input, maxBytes: MAX_PATCH, signal });
+  const patch = await git(cwd, ["log", "-p", "--cc", "--root", "--no-relative", "--text", "--no-ext-diff", "--no-textconv", "--no-color", "--unified=0", "--diff-filter=d", "--no-renames", "--format=%x01%H", ...revs], { reading: true, input, maxBytes: MAX_PATCH, signal });
   if (!patch.ok) throw gitFailure(patch, "Git could not read the commits the push sends");
   if (patch.cut) return { hits: [], unreadable: [], tooLarge: true, commits };
   for (const record of patch.out.split("\x01").filter(Boolean)) {
     const commit = record.slice(0, 40);
     for (const hit of secretsInPatch(record.slice(40))) hits.push({ ...hit, commit });
   }
-  const raw = await git(cwd, ["log", "--raw", "-c", "-z", "--no-abbrev", "--diff-filter=d", "--no-renames", "--format=%x01%H", ...revs], { reading: true, input, maxBytes: 8_000_000, signal });
+  const raw = await git(cwd, ["log", "--raw", "-c", "-z", "--root", "--no-relative", "--no-abbrev", "--diff-filter=d", "--no-renames", "--format=%x01%H", ...revs], { reading: true, input, maxBytes: 8_000_000, signal });
   if (!raw.ok) throw gitFailure(raw, "Git could not read the commits the push sends");
   if (raw.cut) return { hits: [], unreadable: [], tooLarge: true, commits };
   const changes = raw.out.split("\x01").filter(Boolean).flatMap((record) => {

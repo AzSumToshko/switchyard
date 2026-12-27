@@ -706,6 +706,63 @@ describe("what can not slip past the look for secrets", () => {
     expect((await r.call("git_push", { set_upstream: true })).isError).toBeFalsy();
   }, 30_000);
 
+  test("the repository's settings do not change what a commit is looked through for", async () => {
+    const sub = join(r.work, "sub");
+    mkdirSync(sub);
+    const inSub = { ...r.caller, cwd: sub };
+    const commitFrom = async (caller: Caller) => {
+      try {
+        return await tool("git_commit").run(box, caller, { message: "Key" });
+      } catch (err) {
+        return { text: (err as Error).message, isError: true };
+      }
+    };
+    writeFileSync(join(r.work, "key.ts"), `const key = "${FAKE_TOKEN}";\n`);
+    sh(r.work, "add", "key.ts");
+    // Each setting on its own, the commit made from the subfolder where it matters.
+    for (const [key, value] of [["diff.relative", "true"], ["diff.noprefix", "true"], ["diff.mnemonicPrefix", "true"], ["diff.srcPrefix", "x/"], ["diff.dstPrefix", "y/"], ["color.diff", "always"], ["color.ui", "always"], ["core.quotepath", "true"], ["diff.external", "echo"]] as const) {
+      sh(r.work, "config", key, value);
+      const said = await commitFrom(inSub);
+      expect([key, said.isError, said.text]).toEqual([key, true, expect.stringContaining("key.ts (line 1)")]);
+      expect(said.text).not.toMatch(/[ixyw]\/key\.ts/);
+      sh(r.work, "config", "--unset", key);
+    }
+    expect(sh(r.work, "rev-list", "--count", "HEAD")).toBe("2");
+  }, 30_000);
+
+  test("the repository's settings do not change what a push is looked through for", async () => {
+    r.gh(noRules);
+    // A root commit, hidden from log -p by log.showRoot=false.
+    sh(r.work, "switch", "-q", "--orphan", "feature/root");
+    const root = commitFile("root.ts", `const key = "${FAKE_TOKEN}";\n`);
+    sh(r.work, "config", "log.showRoot", "false");
+    expect(await r.fail("git_push", { set_upstream: true })).toContain(`root.ts (line 1) in ${root.slice(0, 8)}`);
+    expect(sh(r.bare, "branch", "--list", "feature/root")).toBe("");
+    sh(r.work, "config", "--unset", "log.showRoot");
+    // A change outside the folder the agent works in, hidden by diff.relative.
+    sh(r.work, "switch", "-q", "-f", "-c", "feature/outside", "dev");
+    mkdirSync(join(r.work, "sub"), { recursive: true });
+    const outside = commitFile("outside.ts", `const key = "${FAKE_TOKEN}";\n`);
+    sh(r.work, "config", "diff.relative", "true");
+    let said: ToolResult;
+    try {
+      said = await tool("git_push").run(box, { ...r.caller, cwd: join(r.work, "sub") }, { set_upstream: true });
+    } catch (err) {
+      said = { text: (err as Error).message, isError: true };
+    }
+    expect(said.text).toContain(`outside.ts (line 1) in ${outside.slice(0, 8)}`);
+    sh(r.work, "config", "--unset", "diff.relative");
+    // A replacement object that shows a clean commit in place of the one the push sends.
+    sh(r.work, "switch", "-q", "-c", "feature/replaced", "dev");
+    const leak = commitFile("replaced.ts", `const key = "${FAKE_TOKEN}";\n`);
+    sh(r.work, "switch", "-q", "-c", "clean", "dev");
+    const clean = commitFile("replaced.ts", "const key = process.env.KEY;\n");
+    sh(r.work, "replace", leak, clean);
+    sh(r.work, "switch", "-q", "feature/replaced");
+    expect(await r.fail("git_push", { set_upstream: true })).toContain(`replaced.ts (line 1) in ${leak.slice(0, 8)}`);
+    expect(sh(r.bare, "branch", "--list", "feature/replaced")).toBe("");
+  }, 60_000);
+
   test("UTF-16 that begins with pages of another script is decoded, whatever git makes of it", async () => {
     const cyrillic = "Здравейсвят".repeat(800);
     const text = `${cyrillic}\r\n$token = "${FAKE_TOKEN}"\r\n`;
