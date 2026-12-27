@@ -218,6 +218,18 @@ describe("looking at the repository", () => {
     expect(await r.fail("git_status", { folder: r.bare })).toContain("outside your project");
     expect(await r.fail("git_stage", { paths: [join(r.dir, "elsewhere.txt")] })).toContain("outside your project");
   });
+
+  test("a repository around the project, such as one of the home folder, is not the project's", async () => {
+    // The project is a plain folder inside another repository's working tree.
+    const project = join(r.work, "inner");
+    mkdirSync(project);
+    writeFileSync(join(project, "notes.txt"), "notes\n");
+    const caller: Caller = { ...r.caller, cwd: project, roots: [project] };
+    for (const name of ["git_status", "git_stage", "git_commit", "git_push"]) {
+      const said = await Promise.resolve().then(() => tool(name).run(box, caller, { all: true, message: "x" })).catch((err: Error) => ({ text: err.message, isError: true }));
+      expect([name, said.text]).toEqual([name, expect.stringContaining("is outside your project")]);
+    }
+  });
 });
 
 describe("changing the repository here", () => {

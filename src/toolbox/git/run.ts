@@ -15,6 +15,7 @@ import { isAbsolute, join, resolve } from "node:path";
 import { freeStaleLocks, gitDirOf, locksIn, locksTaken, otherGitRunning } from "../../ide/gitrun";
 import { killTree } from "../../procs";
 import { redact, redactCut, secretFile } from "../../reportkit";
+import { inside } from "../../shots";
 import { projectPath, ToolError, type Caller } from "../outputs";
 import { program } from "../system/ps";
 
@@ -231,7 +232,12 @@ export async function repoOf(caller: Caller, folder?: string, signal?: AbortSign
   if (!statSync(cwd, { throwIfNoEntry: false })?.isDirectory()) throw new ToolError(`${cwd} is not a folder.`);
   const ran = await git(cwd, ["rev-parse", "--show-toplevel"], { reading: true, timeoutMs: 15_000, signal });
   if (!ran.ok) throw new ToolError(/not a git repository/i.test(ran.err) ? `${cwd} is not in a git repository.` : gitFailure(ran, "Git could not read the repository").message);
-  return { cwd, root: resolve(ran.out.trim()) };
+  const root = resolve(ran.out.trim());
+  // A folder of the project may lie in a repository around it (a dotfiles repository of the home
+  // folder): committing or pushing there would take in what is not the project's.
+  const folders = [...caller.roots, ...(caller.cwd ? [caller.cwd] : [])];
+  if (!folders.some((one) => inside(root, one))) throw new ToolError(`${cwd} is in a git repository whose top folder, ${root}, is outside your project. The git tools work only in repositories inside it.`);
+  return { cwd, root };
 }
 
 /** Paths the caller gave, each inside its own project; relative ones are read from where git runs. */
