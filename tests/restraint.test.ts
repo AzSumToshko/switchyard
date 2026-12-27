@@ -10,6 +10,7 @@ import { TASK_DIR, ensureHome, type AgentConfig, type Config } from "../src/conf
 import { HARMLESS_OPTIONS, mayChoose, narrowOptions } from "../src/freedom";
 import { Hub, type HubEvent } from "../src/hub";
 import { RateLimit } from "../src/ratelimit";
+import { localFolder } from "../src/roots";
 import { WORKTREE_DIR } from "../src/worktree";
 import type { Task } from "../src/types";
 
@@ -329,6 +330,9 @@ describe("a task's folder", () => {
       expect(() => hub.create({ prompt: "FAKE say x", cwd, manager: "you" }), cwd).toThrow(/this computer's drives/);
       expect(performance.now() - started, cwd).toBeLessThan(50);
     }
+    // Windows' long spelling of a folder on a drive is one on this computer.
+    expect(localFolder("\\\\?\\C:\\code")).toBe(true);
+    expect(localFolder("C:/code")).toBe(true);
   });
 });
 

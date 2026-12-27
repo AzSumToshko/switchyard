@@ -12,9 +12,10 @@ import { basename, dirname, join, resolve } from "node:path";
  * (\\server\share, //server/share, \\?\UNC\server\share, \??\UNC\...), and merely asking
  * Windows whether it exists signs in to that computer as the user, handing it the user's
  * credentials to try. A relative path is refused too: it would be read from the daemon's own folder.
+ * Windows' long spelling of a drive's folder (\\?\C:\code) is a folder on this computer as well.
  */
 export function localFolder(path: unknown): path is string {
-  return typeof path === "string" && /^[A-Za-z]:[\\/]/.test(path);
+  return typeof path === "string" && /^(?:[\\/]{2}[?.][\\/])?[A-Za-z]:[\\/]/.test(path);
 }
 
 const cache = new Map<string, { at: number; root: string }>();
