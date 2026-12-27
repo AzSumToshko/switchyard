@@ -52,12 +52,21 @@ const EMBEDS_TERMINAL = new Set([
 
 /**
  * Places where what is typed is started as a program: Start and Windows' search, Task Manager
- * ("Run new task"), and the launchers people add (PowerToys Run, the Command Palette, Flow Launcher).
+ * ("Run new task"), the launchers people add (PowerToys Run, the Command Palette, Flow Launcher,
+ * Everything), and file managers other than Explorer, where a double-click or Enter on a file
+ * starts it and an address or command line runs what is typed (Total Commander, Directory Opus,
+ * Files, OneCommander, 7-Zip's).
  */
 const RUNS_WHAT_IS_TYPED = new Set([
   "searchhost", "searchapp", "searchui", "startmenuexperiencehost", "shellexperiencehost", "taskmgr",
-  "powertoys.powerlauncher", "microsoft.cmdpal.ui", "flow.launcher", "wox", "keypirinha", "listary", "ueli",
+  "powertoys.powerlauncher", "microsoft.cmdpal.ui", "flow.launcher", "wox", "keypirinha", "listary", "ueli", "everything", "everything64", "launchy", "fluent search", "fluentsearch",
+  "totalcmd", "totalcmd64", "dopus", "dopusrt", "files", "onecommander", "7zfm", "xyplorer", "freecommander", "doublecmd", "q-dir", "explorer++", "multicommander", "salamand", "far",
 ]);
+
+/** A Run box of a program's own that starts what is typed into it: Notepad++'s "Run..." (F5). */
+function runBox(program: string, window: Pick<WindowInfo, "title" | "cls">): boolean {
+  return program === "notepad++" && window.cls === "#32770" && /^Run(?:\.\.\.|…)?$/i.test(window.title.trim());
+}
 
 /**
  * Whether keys typed into a window may run as commands: a console, an editor that holds a terminal,
@@ -67,7 +76,7 @@ const RUNS_WHAT_IS_TYPED = new Set([
  */
 export function typingRuns(window: Pick<WindowInfo, "process" | "title" | "cls" | "shellView">): boolean {
   const program = window.process.toLowerCase().replace(/\.exe$/, "");
-  return isConsole(window) || EMBEDS_TERMINAL.has(program) || RUNS_WHAT_IS_TYPED.has(program) || program === "explorer" || showsFiles(window);
+  return isConsole(window) || EMBEDS_TERMINAL.has(program) || RUNS_WHAT_IS_TYPED.has(program) || program === "explorer" || runBox(program, window) || showsFiles(window);
 }
 
 /** The titles Windows gives its common Open and Save dialogs, in the languages people here use. */
@@ -85,13 +94,15 @@ export function showsFiles(window: Pick<WindowInfo, "title" | "cls" | "shellView
 
 /**
  * Whether a click, a double-click, "invoke", a context menu's entry or a drag in a window may start a
- * program: in Explorer and every window that shows files (a double-click on a .bat runs it), in
- * Start, search, Task Manager and launchers (a click on an entry starts it), and in a console (a
- * right-click pastes, and a pasted line runs). There they are commands, just as typing is.
+ * program: in Explorer, other file managers and every window that shows files (a double-click on a
+ * .bat runs it), in Start, search, Task Manager and launchers (a click on an entry starts it), in a
+ * console (a right-click pastes, and a pasted line runs), in an editor that holds a terminal (a
+ * click on "Run", a task or a terminal's tab, a paste into it) and in a Run box of a program's own.
+ * There they are commands, just as typing is.
  */
 export function clicksRun(window: Pick<WindowInfo, "process" | "title" | "cls" | "shellView">): boolean {
   const program = window.process.toLowerCase().replace(/\.exe$/, "");
-  return isConsole(window) || RUNS_WHAT_IS_TYPED.has(program) || program === "explorer" || showsFiles(window);
+  return isConsole(window) || EMBEDS_TERMINAL.has(program) || RUNS_WHAT_IS_TYPED.has(program) || program === "explorer" || runBox(program, window) || showsFiles(window);
 }
 
 /**
