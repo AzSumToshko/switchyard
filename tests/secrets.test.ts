@@ -184,6 +184,30 @@ describe("the user's rules", () => {
     expect(await slow.broker.resolveForEnv(caller("c"), "bank", "x")).toBe("bank-value");
   });
 
+  test("an answer for typing a secret holds for that window only, and an answer for a program never covers typing", async () => {
+    const { broker, asks } = brokerWith(memory(), 200);
+    broker.set({ name: "bank", value: "bank-value", hosts: ["bank.example"] });
+    const answer = async (text: string, words: RegExp) => {
+      while (!asks.open().length) await Bun.sleep(5);
+      expect(asks.open()[0]!.question).toMatch(words);
+      asks.answer(asks.open()[0]!.id, text);
+    };
+    const bank = { program: "msedge.exe", title: "Bank - Sign in" };
+    // For a program's environment, for the task.
+    let going = broker.resolveForEnv(caller("a"), "bank", "deploy");
+    await answer("Allow for this task", /give it to a program/);
+    await going;
+    expect(await broker.resolveForEnv(caller("a"), "bank", "deploy")).toBe("bank-value");
+    // Typing it is asked about anew, naming the window.
+    going = broker.resolveForEnv(caller("a"), "bank", "typing", bank);
+    await answer("Allow for this task", /type it into the window "Bank - Sign in" of msedge\.exe/);
+    expect(await going).toBe("bank-value");
+    expect(await broker.resolveForEnv(caller("a"), "bank", "typing", bank)).toBe("bank-value");
+    // Another window, even of the same program, is its own question.
+    expect(await failure(broker.resolveForEnv(caller("a"), "bank", "typing", { program: "msedge.exe", title: "Pastebin" }))).toMatch(/not yet said/);
+    expect(asks.open().at(-1)!.question).toContain("Pastebin");
+  });
+
   test("two calls waiting for one question: one answer is one use", async () => {
     const { broker, asks } = brokerWith(memory(), 200);
     broker.set({ name: "bank", value: "bank-value", ask: true });

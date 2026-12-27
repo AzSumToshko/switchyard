@@ -188,8 +188,12 @@ const tools: ToolDef[] = [
       }
       if (args.text !== undefined) throw new ToolError("Give text or secret, not both.");
       // The user's rules for the secret decide, and may ask them; its value is hidden from every answer from then on.
-      const value = await secretsOf(box).resolveForEnv(caller, args.secret, `typing it into ${args.window ?? "a window"}${args.target ? ` (${args.target})` : ""}`);
-      return desktopService(box).type(caller, { ...args, text: value });
+      // An answer for typing it holds for the window it is typed into (its program and title), and never for a program's environment.
+      const window = await desktopService(box).peek(caller, { window: args.window, target: args.target }).catch(() => undefined);
+      if (!window) throw new ToolError("Say which window to type the secret into (window), so the user can be asked about that one.");
+      const into = { program: (window.path || window.process).replace(/^.*[\\/]/, ""), title: window.title || window.process };
+      const value = await secretsOf(box).resolveForEnv(caller, args.secret, `typing it into ${args.window ?? "a window"}${args.target ? ` (${args.target})` : ""}`, into);
+      return desktopService(box).type(caller, { ...args, window: windowId(window.hwnd), text: value });
     },
   },
   {
