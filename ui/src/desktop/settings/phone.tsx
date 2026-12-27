@@ -11,6 +11,7 @@ import { SettingRow } from "./controls";
 import { useSettings } from "./draft";
 import { Section } from "./fields";
 import { WakeRows } from "./power";
+import { useScreenShield } from "./shield";
 
 interface Device { id: string; name: string; app?: boolean; createdAt: number; lastSeen: number }
 interface Pairing { code: string; url: string; expiresAt: number }
@@ -62,6 +63,8 @@ function DeviceList() {
 
 function PairDialog({ pairing, close, done }: { pairing: Pairing; close: () => void; done: () => void }) {
   const now = useNow();
+  // Anyone holding the code within its time can pair a phone: no screen picture shows it.
+  useScreenShield();
   const base = pairing.url.split("/pair")[0];
   return (
     <>
@@ -69,7 +72,7 @@ function PairDialog({ pairing, close, done }: { pairing: Pairing; close: () => v
       <div className="dialog-body">
         <p className="muted">On a phone that is on your tailnet, open this address and type the code. The page also offers the Android app, which asks for the same address when it first starts.</p>
         <div className="pair-box"><div className="mono selectable">{base}</div><div className="pair-code num selectable">{pairing.code}</div></div>
-        <p className="note"><span className="num">{pairing.expiresAt > now ? `Valid for ${formatSpan(pairing.expiresAt - now)}, for one phone.` : "This code has expired. Close and make a new one."}</span></p>
+        <p className="note"><span className="num">{pairing.expiresAt > now ? `Valid for ${formatSpan(pairing.expiresAt - now)}, for one phone.` : "This code has expired. Close and make a new one."}</span> Screen pictures and recordings leave this window out while the code is shown.</p>
       </div>
       <div className="dialog-foot">
         <button title="A link that fills the code in. Send it to yourself only by a private channel." onClick={() => void copyText(pairing.url, "Link copied")}><Icon name="copy" size={14} />Copy link with code</button>

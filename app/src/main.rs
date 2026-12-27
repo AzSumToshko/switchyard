@@ -921,6 +921,15 @@ async fn window_zoom(window: tauri::WebviewWindow, percent: u32) -> Result<(), S
     window.set_zoom(f64::from(percent.clamp(50, 200)) / 100.0).map_err(|err| err.to_string())
 }
 
+/// Keeps the calling window out of screen pictures and recordings while `on` (Windows'
+/// WDA_EXCLUDEFROMCAPTURE), or lets it be seen again. The page turns it on while it shows something
+/// no agent may read off the screen: a pairing code, a secret shown in full. Only ever the window
+/// that asks, so no page can hide another window, or make it visible.
+#[tauri::command]
+async fn window_protect(window: tauri::WebviewWindow, on: bool) -> Result<(), String> {
+    window.set_content_protected(on).map_err(|err| err.to_string())
+}
+
 /// The main window's page says whether it has unsaved changes. While it has, closing the window
 /// (its close button, Alt+F4, or the page's own window controls) asks the page first. `ask` names
 /// the question the person answered by staying; without it nothing waiting is answered. `seen`
@@ -1452,7 +1461,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![api, open_main, window_zoom, hide_popup, autostart_get, autostart_set, open_folder, open_link, open_notices, update_check, update_install, gauge_get, gauge_set, gauge_resize, open_in_editor,
             jarvis_window::jarvis_window_get, jarvis_window::jarvis_window_set, jarvis_window::jarvis_window_areas,
             terminal::terminal_resume, terminal::terminal_shell, terminal::terminal_dock, terminal::terminal_write, terminal::terminal_resize, terminal::terminal_close,
-            terminal::terminal_list, terminal::terminal_busy, terminal::terminal_attach, terminal::terminal_tools, terminal::terminal_window_close, terminal::terminal_external, main_unsaved, main_window_close, feeds::window_feed])
+            terminal::terminal_list, terminal::terminal_busy, terminal::terminal_attach, terminal::terminal_tools, terminal::terminal_window_close, terminal::terminal_external, main_unsaved, main_window_close, window_protect, feeds::window_feed])
         .on_window_event(|window, event| {
             // A window that is gone is told nothing more; one opened again hands in a new feed.
             if let WindowEvent::Destroyed = event {

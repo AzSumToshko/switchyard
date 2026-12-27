@@ -14,6 +14,7 @@ import type { SecretKind, SecretMeta, SecretRequest } from "../../../../src/tool
 import { said } from "./access";
 import { LimitField, useNames, type NameLists } from "./access-parts";
 import { Section, TagInput } from "./fields";
+import { useScreenShield } from "./shield";
 
 /** One secret as GET /tools/area/secrets/list has it. `stored` is false when Windows no longer has the value. */
 type Secret = SecretMeta & { stored: boolean };
@@ -26,6 +27,8 @@ const KINDS: Record<SecretKind, string> = { password: "Password", api_key: "API 
 function ValueField({ label, input, onFilled }: { label: string; input: RefObject<HTMLInputElement | null>; onFilled: (filled: boolean) => void }) {
   const id = useId();
   const [lines, setLines] = useState(false);
+  // The field's own button can show what is typed: no screen picture shows the window meanwhile.
+  useScreenShield();
   // Nothing typed stays behind when the dialog goes away.
   useEffect(() => { const field = input.current; return () => { if (field) field.value = ""; }; }, [input]);
   return (
