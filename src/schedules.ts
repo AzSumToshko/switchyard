@@ -6,6 +6,7 @@ import { existsSync } from "node:fs";
 import { readJson, writeJson } from "./store";
 import { join } from "node:path";
 import { HOME } from "./config";
+import { localFolder } from "./roots";
 import { TriggerWatcher, cleanTrigger, eventPrompt, secretMatches, type Speed, type Trigger, type TriggerEvent } from "./toolbox/extras/triggers";
 import type { CreateTaskRequest, Task } from "./types";
 
@@ -64,6 +65,9 @@ function clean(raw: any, now: number, strict = true, known?: Schedule): Schedule
   const cwd = text(raw?.cwd, 600).trim();
   if (!prompt) throw new Error("A schedule needs a task to run.");
   // A saved schedule whose folder is missing right now (an unplugged drive) is kept; it is refused only when being saved.
+  // A folder not on a drive of this computer is not looked at: Windows would sign in to the server it
+  // names. One saved before is kept, and refused when it would run.
+  if (cwd && strict && !localFolder(cwd)) throw new Error(`${cwd} is not a folder on this computer's drives.`);
   if (!cwd || (strict && !existsSync(cwd))) throw new Error(`The folder ${cwd || "(none)"} does not exist.`);
   const schedule: Schedule = {
     id: typeof raw?.id === "string" && /^[\w-]{4,40}$/.test(raw.id) ? raw.id : `s${randomBytes(5).toString("hex")}`,
@@ -247,7 +251,12 @@ export class Scheduler {
   }
 
   private run(schedule: Schedule, event?: TriggerEvent): Task {
-    if (!existsSync(schedule.cwd)) throw new Error(`the folder ${schedule.cwd} was not found`);
+    if (!localFolder(schedule.cwd) || !existsSync(schedule.cwd)) throw new Error(`the folder ${schedule.cwd} was not found`);
+    // A web request may come from any program that holds the token and the address, and what it
+    // sends goes into the prompt: its task asks before it acts and goes without the agent's usual
+    // options that act unasked, as a task started outside the app does. There is no setting that
+    // lets one act unasked; a schedule that must is run at its time or from the app.
+    const fromOutside = event && schedule.trigger?.type === "webhook" ? { permissions: "ask" as const, outside: true } : {};
     const task = this.create({
       prompt: event ? eventPrompt(schedule.prompt, event) : schedule.prompt,
       title: schedule.name,
@@ -256,6 +265,7 @@ export class Scheduler {
       kind: schedule.kind || undefined,
       isolate: schedule.isolate || undefined,
       manager: "schedule",
+      ...fromOutside,
     });
     schedule.lastRunAt = this.now();
     schedule.lastTaskId = task.id;

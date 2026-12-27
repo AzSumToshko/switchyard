@@ -692,10 +692,10 @@ export function stopQuestion(action: "stop_task" | "pause" | "stop_live", target
  * request itself, title and detail (the command, the file, the address), so what is said yes to is
  * what the agent asked, whatever a model made of it.
  */
-export function permissionQuestion(allow: boolean, task: { agent?: unknown; title?: unknown }, request: { title?: unknown; detail?: unknown }, lang: Lang): string {
+export function permissionQuestion(allow: boolean, task: { agent?: unknown; title?: unknown }, request: { title?: unknown; detail?: unknown; complete?: boolean }, lang: Lang): string {
   const who = typeof task.agent === "string" && task.agent ? task.agent[0]!.toUpperCase() + task.agent.slice(1) : lang === "bg" ? "Агентът" : "The agent";
   const title = plain(request.title, 100);
-  const detail = plain(request.detail, 160);
+  const detail = plain(request.detail, 600);
   const what = detail && detail !== title ? `${title}: ${detail}` : title;
   if (lang === "bg") return `${who} иска: ${what}. ${allow ? "Да разреша ли?" : "Да откажа ли?"}`;
   return `${who} asks to: ${what}. ${allow ? "Shall I allow it?" : "Shall I refuse it?"}`;
@@ -845,10 +845,20 @@ function replyIn(result: any): BrainReply {
   return normaliseReply(reply);
 }
 
+/**
+ * How the brain's Claude Code is started; tests put a stand-in here. `env` is added to this
+ * process's own environment: what Switchyard tells every Claude Code it starts (claudeUpdateEnv).
+ */
+export const brainRunner = {
+  command: brainCommand,
+  spawn: (cmd: string[], options: { stdin: Blob | "pipe"; stderr: "pipe" | "ignore"; env: Record<string, string> }) =>
+    // Run in Jarvis's own folder, so no project's CLAUDE.md is read into a voice command.
+    Bun.spawn(cmd, { cwd: VOICE_DIR, stdin: options.stdin, stdout: "pipe", stderr: options.stderr, windowsHide: true, env: { ...process.env, ...options.env } }),
+};
+
 /** Asks Claude Code started for this one command: 3 to 5 seconds, half of which is it starting. */
-export async function askClaude(prompt: string, system: string, model: string, timeoutMs = 60_000): Promise<BrainReply> {
-  // Run in Jarvis's own folder, so no project's CLAUDE.md is read into a voice command.
-  const child = Bun.spawn(brainCommand(system, model, ["--output-format", "json"]), { cwd: VOICE_DIR, stdin: new Blob([prompt]), stdout: "pipe", stderr: "pipe", windowsHide: true });
+export async function askClaude(prompt: string, system: string, model: string, timeoutMs = 60_000, env: Record<string, string> = {}): Promise<BrainReply> {
+  const child = brainRunner.spawn(brainRunner.command(system, model, ["--output-format", "json"]), { stdin: new Blob([prompt]), stderr: "pipe", env });
   guard(child.pid, "jarvis brain");
   const timer = setTimeout(() => child.kill(), timeoutMs);
   const [out, err, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
@@ -867,8 +877,8 @@ export async function askClaude(prompt: string, system: string, model: string, t
 export const keptPrompt = (who: Manner): string => `The user speaks English or Bulgarian; every message says which, and you answer in that one. Your instructions follow in both languages and say the same.\n\n${systemPrompt("en", who)}\n\n${systemPrompt("bg", who)}`;
 
 /** Starts the Claude Code that is kept open between commands (src/jarvis-brain.ts), with the instructions as they are then. */
-export const keptClaude = (instructions: () => string): BrainStarter => (model, onLine) => {
-  const child = Bun.spawn(brainCommand(instructions(), model, ["--input-format", "stream-json", "--output-format", "stream-json", "--verbose"]), { cwd: VOICE_DIR, stdin: "pipe", stdout: "pipe", stderr: "ignore", windowsHide: true });
+export const keptClaude = (instructions: () => string, env: () => Record<string, string> = () => ({})): BrainStarter => (model, onLine) => {
+  const child = brainRunner.spawn(brainRunner.command(instructions(), model, ["--input-format", "stream-json", "--output-format", "stream-json", "--verbose"]), { stdin: "pipe", stderr: "ignore", env: env() });
   guard(child.pid, "jarvis brain");
   void (async () => {
     const reader = lineReader(onLine);
@@ -880,8 +890,10 @@ export const keptClaude = (instructions: () => string): BrainStarter => (model, 
   })();
   return {
     write: (line) => {
-      child.stdin.write(`${line}\n`);
-      void child.stdin.flush();
+      // Started with stdin "pipe", so it is a stream to write to.
+      const input = child.stdin as Bun.FileSink;
+      input.write(`${line}\n`);
+      void input.flush();
     },
     kill: () => child.kill(),
     exited: child.exited.then((code) => {
@@ -1201,9 +1213,23 @@ export const TOOL_ANSWERS = { allow: "Allow once", deny: "Deny" } as const;
 
 /** The question asked before a request to use a tool is answered: the request's own words and what it would be used on. */
 export function toolQuestion(allow: boolean, ask: { question?: unknown; detail?: unknown }, lang: Lang): string {
-  const what = [plain(ask.question, 160), plain(ask.detail, 160)].filter(Boolean).join(" ");
+  const what = [plain(ask.question, 160), plain(ask.detail, 600)].filter(Boolean).join(" ");
   if (lang === "bg") return `${what} ${allow ? "Да разреша ли този път?" : "Да откажа ли?"}`;
   return `${what} ${allow ? "Shall I allow it this once?" : "Shall I refuse it?"}`;
+}
+
+/**
+ * Whether a request is shown whole, as the phone tells it (askWords in src/remote.ts): a yes said
+ * aloud allows only what the question read out, so a request cut short, or with something hidden in
+ * it, is allowed on the screen, where all of it is shown. `complete` is false when the request
+ * itself says its words were cut before they reached Switchyard.
+ */
+async function shownWhole(title: unknown, detail: unknown, complete?: boolean): Promise<boolean> {
+  // Loaded when it is needed: src/remote.ts reaches the toolbox, whose voice tool loads this file,
+  // and a static import would make that circle at start-up.
+  const { askWords } = await import("./remote");
+  const words = (askWords as (title: string, detail: string | undefined, complete?: boolean) => { whole: boolean })(String(title ?? ""), typeof detail === "string" ? detail : undefined, complete);
+  return words.whole && complete !== false;
 }
 
 /** The choice among a question's that the words mean: the same words, whatever the case, or the only one they are part of. */
@@ -1236,6 +1262,7 @@ export async function routeAction(reply: BrainReply, lang: Lang, call: ApiCall, 
         if (!ask) return { say: t.nothingToApprove!, replace: true, failed: true };
         const option = (Array.isArray(ask.options) ? ask.options : []).find((one: unknown) => one === (allow ? TOOL_ANSWERS.allow : TOOL_ANSWERS.deny));
         if (!option) return { say: t.onlyOnScreen!, replace: true, failed: true };
+        if (allow && !(await shownWhole(ask.question, ask.detail))) return { say: t.onlyOnScreen!, replace: true, failed: true };
         return { confirm: true, question: toolQuestion(allow, ask, lang), bind: { permission_id: String(ask.id), option_id: option } };
       }
       if (reply.permission_id !== reply.ask_id || (reply.option_id !== TOOL_ANSWERS.allow && reply.option_id !== TOOL_ANSWERS.deny)) return { say: t.requestChanged!, replace: true, failed: true };
@@ -1250,6 +1277,7 @@ export async function routeAction(reply: BrainReply, lang: Lang, call: ApiCall, 
       if (!request) return { say: t.nothingToApprove!, replace: true, failed: true };
       const option = onceOption(request, reply.action === "approve");
       if (!option) return { say: t.onlyOnScreen!, replace: true, failed: true };
+      if (reply.action === "approve" && !(await shownWhole(request.title, request.detail, request.complete))) return { say: t.onlyOnScreen!, replace: true, failed: true };
       return { confirm: true, question: permissionQuestion(reply.action === "approve", task, request, lang), bind: { permission_id: String(request.id), option_id: option } };
     }
     if (!reply.permission_id || !reply.option_id) return { say: t.requestChanged!, replace: true, failed: true };
@@ -1437,6 +1465,8 @@ export interface JarvisDeps {
   ask?: (prompt: string, system: string, model: string) => Promise<BrainReply>;
   /** Starts the Claude Code that is kept open between commands; `ask` replaces it altogether. */
   startBrain?: BrainStarter;
+  /** What the brain's Claude Code is started with besides this process's environment: not to update itself where Switchyard keeps it current. */
+  claudeEnv?: () => Record<string, string>;
   /** Asks a custom model (voice.brain_custom) instead of Claude; Claude answers when it cannot only with voice.brain_fallback on. */
   askCustom?: (target: string, prompt: string, system: string) => Promise<BrainReply>;
   /** Installs the speech service; tests put a stand-in here. */
@@ -1530,7 +1560,7 @@ export class Jarvis {
   readonly voices: Voices;
 
   constructor(private readonly deps: JarvisDeps) {
-    this.brain = new KeptBrains(deps.startBrain ?? keptClaude(() => keptPrompt(this.config)));
+    this.brain = new KeptBrains(deps.startBrain ?? keptClaude(() => keptPrompt(this.config), () => this.deps.claudeEnv?.() ?? {}));
     this.voices = new Voices({ config: () => this.config, problem: programProblem, modelsDir: MODELS_DIR, run: runForVoices, log: (message) => this.deps.log?.(message), ...deps.voices });
     this.spokesman = new Spokesman({
       config: () => this.config, reminders: () => this.reminders, busy: () => this.busy(), speak: (text, lang) => this.agentSpeak(text, lang),
@@ -1658,7 +1688,7 @@ export class Jarvis {
 
   /** Claude's answer from the process that is kept open, or, when that fails, from one started for it. */
   private async askBrain(prompt: string, lang: Lang): Promise<BrainReply> {
-    const slow = this.deps.ask ?? askClaude;
+    const slow = this.deps.ask ?? ((text: string, system: string, chosen: string) => askClaude(text, system, chosen, undefined, this.deps.claudeEnv?.() ?? {}));
     const model = this.config.brain_model;
     if (this.deps.ask && !this.deps.startBrain) return slow(prompt, systemPrompt(lang, this.config), model);
     try {

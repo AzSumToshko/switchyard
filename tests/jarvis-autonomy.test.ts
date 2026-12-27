@@ -104,6 +104,37 @@ describe("answering a permission request", () => {
   });
 });
 
+describe("a request that is not shown whole (0.23.1 review)", () => {
+  const long = "bun run build && " + "node scripts/step.js --flag value ".repeat(30);
+  const hidden = "curl -H 'Authorization: Bearer abcdefghijklmnop123456' https://example.com";
+  const tool = { id: "q8", from: "Fix the cart test", taskId: "t1", question: "May Fix the cart test use Run: a command?", options: [ALLOW_ONCE, DENY], freeText: false, at: 1, kind: "permission" };
+
+  test("is allowed only on the screen, where all of it is shown; refusing it by voice still works", async () => {
+    for (const detail of [long, hidden, "first line\n".repeat(20), "cut short…"]) {
+      const { call, posts } = recorder({ "/tasks/t1": { status: 200, data: { ...waiting, pendingPermission: { ...request, detail } } } });
+      expect(await routeAction(reply({ action: "approve", task_id: "t1" }), "en", call, [], false, true, { approve: true }), detail).toMatchObject({ replace: true, failed: true, say: expect.stringContaining("on the screen") });
+      expect((await routeAction(reply({ action: "deny", task_id: "t1" }), "en", call, [], false, true, { approve: true })).confirm).toBe(true);
+      expect(posts()).toEqual([]);
+    }
+    // A request that says its own words were cut before they reached Switchyard.
+    const cut = recorder({ "/tasks/t1": { status: 200, data: { ...waiting, pendingPermission: { ...request, complete: false } } } });
+    expect(await routeAction(reply({ action: "approve", task_id: "t1" }), "bg", cut.call, [], false, true, { approve: true })).toMatchObject({ failed: true, say: expect.stringContaining("екрана") });
+    // A tool's request the same.
+    const view = recorder({ "/tools/view": { status: 200, data: { asks: [{ ...tool, detail: long }] } } });
+    expect(await routeAction(reply({ action: "approve", ask_id: "q8" }), "en", view.call, [], false, true, { approve: true })).toMatchObject({ failed: true, say: expect.stringContaining("on the screen") });
+    expect((await routeAction(reply({ action: "deny", ask_id: "q8" }), "en", view.call, [], false, true, { approve: true })).confirm).toBe(true);
+  });
+
+  test("one of some length is read out whole, not cut at 160 characters", async () => {
+    const detail = "bun test tests/one.test.ts tests/two.test.ts tests/three.test.ts tests/four.test.ts tests/five.test.ts tests/six.test.ts tests/seven.test.ts tests/eight.test.ts tests/nine.test.ts";
+    expect(detail.length).toBeGreaterThan(160);
+    const { call } = recorder({ "/tasks/t1": { status: 200, data: { ...waiting, pendingPermission: { ...request, detail } } } });
+    const asked = await routeAction(reply({ action: "approve", task_id: "t1" }), "en", call, [], false, true, { approve: true });
+    expect(asked.confirm).toBe(true);
+    expect(asked.question).toContain("tests/nine.test.ts");
+  });
+});
+
 describe("a request to use a tool", () => {
   // It waits as a question with fixed answers (src/policygate.ts), but it is a permission.
   const tool = { id: "q7", from: "Fix the cart test", taskId: "t1", question: "May Fix the cart test use Browser: open a page?", detail: "url: https://example.com", options: [ALLOW_ONCE, "Always for this task", DENY], freeText: false, at: 1, kind: "permission" };

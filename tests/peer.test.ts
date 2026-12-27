@@ -11,7 +11,9 @@ describe("what only Switchyard's own programs may do", () => {
       "/tasks/t1/permission", "/tasks/t1/permissions", "/tasks/t1/apply", "/tasks/t1/commit", "/coord/post", "/coord/clear", "/coord/setup",
       "/tools/setup/install", "/tools/setup/remove", "/tools/asks/answer",
       // Throwing work away, clearing the record of it, and stopping the user's own sessions.
-      "/tasks/t1/discard", "/plans/p1/apply", "/plans/p1/discard", "/leftovers/remove", "/leftovers/stop", "/clear", "/live/stop", "/live/stop-wait"]) {
+      "/tasks/t1/discard", "/plans/p1/apply", "/plans/p1/discard", "/leftovers/remove", "/leftovers/stop", "/clear", "/live/stop", "/live/stop-wait",
+      // Running a schedule now (0.23.1 review).
+      "/schedules/s1/run"]) {
       expect([path, ownerOnly("POST", path)]).toEqual([path, true]);
     }
   });
@@ -28,9 +30,10 @@ describe("what only Switchyard's own programs may do", () => {
   test("what agents and their tools need stays open to the token, on purpose", () => {
     // Each of these is decided: starting and following work, messaging a task (Hub.restrain takes back
     // what only the app gives, and the agent is told the message is not the user's), stopping work
-    // (as the kill switch is open), coordinating as itself, running a schedule (once its last run ended).
+    // (as the kill switch is open), coordinating as itself. Not running a schedule now: its task would
+    // have the freedom the user gave the schedule (0.23.1 review).
     for (const path of ["/tasks", "/tasks/t1/message", "/tasks/t1/interrupt", "/tasks/t1/unpause", "/tasks/t1/resume", "/tasks/t1/cancel", "/tasks/t1/wait", "/tasks/t1/rerun", "/plans/p1/stop",
-      "/coord/hook", "/coord/claim", "/coord/peers", "/schedules/s1/run", "/stop-all", "/usage/refresh", "/custom-models/ask",
+      "/coord/hook", "/coord/claim", "/coord/peers", "/stop-all", "/usage/refresh", "/custom-models/ask",
       "/tools/call/browser_open", "/tools/call/ask_user"]) {
       expect([path, ownerOnly("POST", path)]).toEqual([path, false]);
     }

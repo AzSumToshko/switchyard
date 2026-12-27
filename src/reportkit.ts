@@ -58,10 +58,18 @@ const MAX_SECRET_SCAN = 4_000_000;
 
 // ---------------- secrets ----------------
 
-/** Hides values known exactly, whatever they look like: the user's stored secrets (src/toolbox/secrets). */
-let hideKnown: (text: string) => string = (text) => text;
-export function hideAlso(fn: (text: string) => string): void {
-  hideKnown = fn;
+/**
+ * Hides values known exactly, whatever they look like: the user's stored secrets (src/toolbox/secrets),
+ * the keys of the user's own model servers (src/custom.ts). Each source keeps one place under its own
+ * name, so one registering again replaces only what it gave before.
+ */
+const knownSources = new Map<string, (text: string) => string>();
+const hideKnown = (text: string): string => {
+  for (const fn of knownSources.values()) text = fn(text);
+  return text;
+};
+export function hideAlso(fn: (text: string) => string, source = "secrets"): void {
+  knownSources.set(source, fn);
 }
 
 /** Tokens whose shape alone says what they are. */
@@ -154,8 +162,13 @@ function cuttable(text: string, at: number, start: number): boolean {
   return !/^\s*(?:[=:]|<-)/.test(text.slice(at, at + 8));
 }
 
-/** A value in quotes that is being set (name = "...", name: '...', --flag "..."): where its quote opens. */
-const QUOTED_VALUE = /(?:=>|<-|[:=])[ \t]*(["'])|(?:^|\s)--?[A-Za-z][\w-]*(?:=|[ \t]+)(["'])/g;
+/**
+ * A value in quotes that is being set: where its quote opens. Set after a name (name = "...",
+ * name: '...'), after a flag (--flag "...", -p "..."), glued to a short flag (mysql -p"...",
+ * 7z -p"..."), or given in its place to a command that takes a password first
+ * (ConvertTo-SecureString "...").
+ */
+const QUOTED_VALUE = /(?:=>|<-|[:=])[ \t]*(["'])|(?:^|\s)--?[A-Za-z][\w-]*(?:=|[ \t]+)(["'])|(?:^|\s)-[A-Za-z](["'])|\bConvertTo-SecureString\b(?:[ \t]+-[A-Za-z]+)*[ \t]+(["'])/gi;
 /** How far back from its ":" or "=" the name of a quoted value is looked for. */
 const NAME_REACH = 100;
 
@@ -170,7 +183,7 @@ function quotedValues(text: string): { from: number; to: number }[] {
   let end = -1;
   QUOTED_VALUE.lastIndex = 0;
   for (let match = QUOTED_VALUE.exec(text); match; match = QUOTED_VALUE.exec(text)) {
-    const quote = match[1] ?? match[2]!;
+    const quote = match[1] ?? match[2] ?? match[3] ?? match[4]!;
     const open = match.index + match[0].length - 1;
     if (open >= end) {
       end = text.indexOf("\n", open + 1);
@@ -182,7 +195,7 @@ function quotedValues(text: string): { from: number; to: number }[] {
     // The name before the ":" or "=" (or the flag, which the match begins with) is kept with its value.
     const floor = spans.at(-1)?.to ?? 0;
     let from = match.index;
-    if (!match[2]) while (from > floor && match.index - from < NAME_REACH && /[\w.$"'\]-]/.test(text.charAt(from - 1))) from--;
+    if (match[1]) while (from > floor && match.index - from < NAME_REACH && /[\w.$"'\]-]/.test(text.charAt(from - 1))) from--;
     spans.push({ from, to });
     QUOTED_VALUE.lastIndex = Math.max(to, open + 1);
   }
@@ -259,9 +272,16 @@ function redactPiece(text: string): string {
     .replace(/\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*/g, hidden)
     // Webhook addresses are the secret themselves: anyone holding one can post as the app.
     .replace(/(https?:\/\/(?:hooks\.slack\.com\/(?:services|workflows|triggers)|(?:[\w-]+\.)?discord(?:app)?\.com\/api\/webhooks|[\w-]+\.webhook\.office\.com\/webhookb2)\/)[^\s"'<>)]+/gi, `$1${hidden}`)
-    // A password in an address: https://user:password@host, up to the last "@" before the path,
-    // since a password may itself hold an "@" (postgres://u:p@ss@host).
-    .replace(/\b([a-z][a-z0-9+.-]{0,30}:\/\/[^\s/:@'"]+:)[^\s/?#'"]*@/gi, `$1${hidden}@`)
+    // The sign-in part of an address, up to the last "@" before the path, since a password may
+    // itself hold an "@" (postgres://u:p@ss@host): its password, with a user or without one
+    // (redis://:password@host), or a token given as the user (https://<token>@dev.azure.com).
+    .replace(/\b([a-z][a-z0-9+.-]{0,30}:\/\/)([^\s/?#'"<>]*)@/gi, (all, scheme: string, userinfo: string) => {
+      const colon = userinfo.indexOf(":");
+      const user = colon < 0 ? userinfo : userinfo.slice(0, colon);
+      if (user.includes(hidden)) return all;
+      if (tokenLike(user)) return `${scheme}${hidden}@`;
+      return colon < 0 || colon === userinfo.length - 1 || userinfo.slice(colon + 1).startsWith(hidden) ? all : `${scheme}${user}:${hidden}@`;
+    })
     // A shared access signature in an address: ...?sv=2022&sig=abc%2B.
     .replace(/([?&;]sig=)[^\s&"'<>;]+/gi, `$1${hidden}`)
     // A key or token given as a query parameter of an address: ?key=..., &access_token=..., &code=...
@@ -284,7 +304,7 @@ function redactPiece(text: string): string {
     .replace(TYPED_SECRET, (all, head: string, value: string) => (plainCodeValue(head, value, "") ? all : `${head}${hidden}`))
     .replace(CODE_SECRET, (all, head: string, value: string, at: number, whole: string) => (plainCodeValue(head, value, whole.charAt(at - 1)) ? all : `${head}${hidden}`))
     // Command-line flags: --token x, --password=x.
-    .replace(/(--?(?:token|password|passwd|secret|api-key|apikey|auth-token|access-token|client-secret)(?:=|\s+))(?!\[redacted\])("[^"]*"|'[^']*'|\S+)/gi, `$1${hidden}`)
+    .replace(/((?<![\w-])--?(?:token|password|passwd|secret|api-key|apikey|auth-token|access-token|client-secret)(?:=|\s+))(?!\[redacted\])("[^"]*"|'[^']*'|\S+)/gi, `$1${hidden}`)
     // A user and password given together: curl -u me:pass, --user me:pass (not docker's -u 1000:1000).
     .replace(/((?:^|\s)(?:-u|--user|--proxy-user)(?:\s+|=)["']?(?!\d+:\d+\b)[^\s"':]+:)(?!\[redacted\])[^\s"']+/g, `$1${hidden}`)
     // A password glued to its flag: mysql -pPASS, and sshpass -p PASS.
@@ -302,7 +322,41 @@ function redactPiece(text: string): string {
     .replace(/(\bopenssl\b[^\n|;&]{0,300}?\s-(?:k|K|pass|passin|passout)\s+)(?!\[redacted\]|(?:env|file|fd|stdin)(?::|\s|$))("[^"\n]+"|'[^'\n]+'|[^\s"']+)/g, `$1${hidden}`)
     // sqlcmd and bcp -P x, zip and unzip -P x (a capital P in each); 7-Zip's glued -px.
     .replace(/(\b(?:sqlcmd|bcp|osql|isql|(?:un)?zip)\b[^\n|;&]{0,200}?\s-P\s*)(?!\[redacted\])("[^"\n]+"|'[^'\n]+'|[^\s"'\-][^\s"']*)/g, `$1${hidden}`)
-    .replace(/(\b7z[ar]?(?:\.exe)?\b[^\n|;&]{0,200}?\s-p)(?!\[redacted\])("[^"\n]+"|'[^'\n]+'|[^\s"']+)/g, `$1${hidden}`);
+    .replace(/(\b7z[ar]?(?:\.exe)?\b[^\n|;&]{0,200}?\s-p)(?!\[redacted\])("[^"\n]+"|'[^'\n]+'|[^\s"']+)/g, `$1${hidden}`)
+    // Windows' net: net use \\srv\share <password> /user:x (also after a drive letter or its options),
+    // and net user bob <password> /add. A "*" asks for it instead, and an option is no password.
+    .replace(/(\bnet(?:\.exe)?\s+use\b(?:\s+(?:[A-Za-z]:|\*))?\s+(?:\\\\|\/\/)[^\s"']+(?:\s+\/[^\s"']+)*\s+)(?!\[redacted\]|\*(?:\s|$)|\/)("[^"\n]+"|'[^'\n]+'|[^\s"']+)/gi, `$1${hidden}`)
+    .replace(/(\bnet(?:\.exe)?\s+user\s+(?!\/)(?:"[^"\n]+"|[^\s"']+)\s+)(?!\[redacted\]|\*(?:\s|$)|\/)("[^"\n]+"|'[^'\n]+'|[^\s"']+)/gi, `$1${hidden}`)
+    // GitHub's command line setting a secret from its argument: gh secret set X --body <value>, -b <value>.
+    .replace(/(\bgh\s+secret\s+set\b[^\n|;&]{0,200}?\s(?:--body|-b)(?:\s+|=))(?!\[redacted\])("[^"\n]*"|'[^'\n]*'|[^\s"']+)/g, `$1${hidden}`)
+    // OpenLDAP's tools: ldapsearch -w <password> (-W asks for it instead).
+    .replace(/(\bldap(?:search|modify|add|delete|modrdn|passwd|whoami|compare|exop|url)\b[^\n|;&]{0,200}?\s-w\s+)(?!\[redacted\])("[^"\n]+"|'[^'\n]+'|[^\s"']+)/g, `$1${hidden}`)
+    // Java's keytool and jarsigner: -storepass, -keypass and their -src and -dest forms, each one of
+    // them in the command (-storepass:env NAME names a variable, not the password).
+    .replace(/\b(?:keytool|jarsigner)\b[^\n|;&]*/g, (command) =>
+      command.replace(/(\s-(?:src|dest|new)?(?:storepass|keypass|pass)\s+)(?!\[redacted\])("[^"\n]+"|'[^'\n]+'|[^\s"']+)/g, `$1${hidden}`))
+    // Samba's tools take the password after the user: smbclient -U me%password.
+    .replace(/(\b(?:smbclient|rpcclient|smbcacls|smbget|smbmap)\b[^\n|;&]{0,200}?\s(?:-U|--user)(?:\s+|=)["']?[^\s"'%]*%)(?!\[redacted\])([^\s"']+)/g, `$1${hidden}`)
+    // MongoDB's tools: mongo -p <password> (-p alone, before another option, asks for it).
+    .replace(/(\bmongo(?:sh|dump|restore|export|import|stat|top|files)?\b[^\n|;&]{0,200}?\s-p\s+)(?!\[redacted\])("[^"\n]+"|'[^'\n]+'|[^\s"'\-][^\s"']*)/g, `$1${hidden}`)
+    // Apache's htpasswd -b takes the password last: htpasswd -b file user <password>.
+    .replace(/(\bhtpasswd(?:\.exe)?\s+(?:-[A-Za-z]+\s+)*?-[A-Za-z]*b[A-Za-z]*\s+(?:-[A-Za-z]+\s+)*(?:"[^"\n]+"|[^\s"']+)\s+(?:"[^"\n]+"|[^\s"']+)\s+)(?!\[redacted\])("[^"\n]+"|'[^'\n]+'|[^\s"']+)/g, `$1${hidden}`);
+}
+
+/**
+ * Whether the user part of an address is a token rather than a name: a long run of letters and
+ * digits mixed, such as a personal access token given as the user (https://<token>@dev.azure.com).
+ * Shapes known by their prefix (ghp_, glpat-) are hidden before this by TOKEN_SHAPES.
+ */
+function tokenLike(user: string): boolean {
+  if (user.length < 20 || !/^[A-Za-z0-9_~+=%-]+$/.test(user)) return false;
+  if (!/\d/.test(user) || !/[A-Za-z]/.test(user)) return false;
+  // Names are made of words: a token's characters are spread far more evenly.
+  const counts = new Map<string, number>();
+  for (const char of user) counts.set(char, (counts.get(char) ?? 0) + 1);
+  let bits = 0;
+  for (const count of counts.values()) bits -= (count / user.length) * Math.log2(count / user.length);
+  return bits >= 3.5;
 }
 
 /** A secret given a string in Go's short declaration: password := "x", or a raw string in backquotes. */

@@ -14,8 +14,8 @@
 // never logged. An address with a password in it is shown masked too.
 import { existsSync, mkdirSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { HOME, harnessOf, managesClaudeUpdates, resolveLaunch, type AgentConfig, type Config, type CustomModelConfig, type Launch } from "./config";
-import { redact } from "./reportkit";
+import { HOME, claudeUpdateEnv, harnessOf, managesClaudeUpdates, resolveLaunch, type AgentConfig, type Config, type CustomModelConfig, type Launch } from "./config";
+import { hideAlso, redact } from "./reportkit";
 import { readJson, writeJson } from "./store";
 
 /** A request the caller got wrong, or a server that cannot be used; reported back as a 400 with the message. */
@@ -112,6 +112,35 @@ function storedRaw(): Record<string, string> {
 }
 
 /**
+ * Beside the keys, under a name no endpoint can have: the server each key was given for, as its
+ * scheme, host and port. A key goes to that server only, however the address in the settings
+ * changed since (the form, a settings restore, a hand edit).
+ */
+const SERVERS = "$servers";
+
+/** The server each stored key was given for, as far as it is known (keys stored before 0.23.2 have none). */
+function storedServers(): Record<string, string> {
+  const stored = readJson<Record<string, unknown>>(KEYS_PATH(), {})?.[SERVERS];
+  if (!stored || typeof stored !== "object" || Array.isArray(stored)) return {};
+  return Object.fromEntries(Object.entries(stored).filter((entry): entry is [string, string] => typeof entry[1] === "string" && entry[1].length > 0));
+}
+
+/** A server as a key is tied to it: its scheme, host and port; empty for an address that is none. */
+export function serverOf(url: string): string {
+  try {
+    const parsed = new URL(url.trim());
+    return `${parsed.protocol}//${parsed.host.toLowerCase()}`;
+  } catch {
+    return "";
+  }
+}
+
+function writeKeys(raw: Record<string, string>, servers: Record<string, string>): void {
+  const kept = Object.fromEntries(Object.entries(servers).filter(([id]) => id in raw));
+  writeJson(KEYS_PATH(), { ...raw, ...(Object.keys(kept).length ? { [SERVERS]: kept } : {}) }, { pretty: true, mode: 0o600 });
+}
+
+/**
  * Opens every key in the file. Undefined when DPAPI could not run at all: then nothing is known,
  * which is different from a key that is not there. One sealed by another user or on another
  * computer cannot be opened and is left out, as if there were none.
@@ -155,7 +184,7 @@ async function load(): Promise<void> {
   if (!sealed || !sealed.every(Boolean)) return;
   const next = { ...raw };
   plain.forEach(([id], i) => (next[id] = `${SEALED}${sealed[i]}`));
-  writeJson(KEYS_PATH(), next, { pretty: true, mode: 0o600 });
+  writeKeys(next, storedServers());
   cached = { stamp: stampOf(KEYS_PATH()), keys };
 }
 
@@ -168,12 +197,67 @@ export function keysReady(): Promise<void> {
 
 /**
  * An endpoint's key, without waiting: the keys as last opened. When the file has changed since,
- * they are opened again in the background and the next use sees the new ones.
+ * they are opened again in the background and the next use sees the new ones. Given the address it
+ * is about to be sent to, none when the key was given for another server.
  */
-export function keyFor(id: string): string | undefined {
+export function keyFor(id: string, server?: string): string | undefined {
   if (cached?.stamp !== stampOf(KEYS_PATH())) void keysReady().catch(() => {});
-  return cached?.keys[id];
+  const key = cached?.keys[id];
+  if (!key || server === undefined) return key;
+  const given = storedServers()[id];
+  return !given || sameServer(given, server) ? key : undefined;
 }
+
+/** Whether the key stored for an endpoint was given for another server than this one. */
+export function keyMoved(id: string, server: string): boolean {
+  const given = storedServers()[id];
+  return Boolean(given) && id in storedRaw() && !sameServer(given!, server);
+}
+
+/**
+ * Takes out every stored key whose endpoint's address now leads to another server than the one it
+ * was given for, and returns their ids. However the address changed (the form, a settings restore, a
+ * hand edit read at the start), a key never follows it. A key from before servers were kept counts
+ * as given for the address `before` had, or else the one it has now.
+ */
+export function forgetMovedKeys(models: Record<string, Pick<CustomModelConfig, "base_url">>, before: Record<string, Pick<CustomModelConfig, "base_url">> = {}): Promise<string[]> {
+  return oneAtATime(async () => {
+    const raw = storedRaw();
+    const servers = storedServers();
+    const forgotten: string[] = [];
+    let changed = false;
+    for (const id of Object.keys(raw)) {
+      const model = models[id];
+      if (!model) continue;
+      const given = servers[id] ?? serverOf(before[id]?.base_url ?? model.base_url);
+      if (given && sameServer(given, model.base_url)) {
+        if (servers[id] !== given) changed = true;
+        servers[id] = given;
+        continue;
+      }
+      delete raw[id];
+      delete servers[id];
+      forgotten.push(id);
+      changed = true;
+    }
+    if (!changed) return forgotten;
+    const known = cached?.stamp === stampOf(KEYS_PATH()) ? cached.keys : undefined;
+    writeKeys(raw, servers);
+    if (known) {
+      const keys = { ...known };
+      for (const id of forgotten) delete keys[id];
+      cached = { stamp: stampOf(KEYS_PATH()), keys };
+    } else cached = undefined;
+    return forgotten;
+  });
+}
+
+// The keys are hidden wherever text is redacted (reports, logs, what an agent's tools return): one
+// reaches the agent that runs the model, and so the programs that agent starts.
+hideAlso((text) => {
+  for (const key of Object.values(cached?.keys ?? {})) if (key.length >= 8 && text.includes(key)) text = text.split(key).join("[redacted]");
+  return text;
+}, "custom-models");
 
 /**
  * Stores, replaces or (with an empty key) removes an endpoint's key. Only that entry changes: the
@@ -181,12 +265,16 @@ export function keyFor(id: string): string | undefined {
  * failing for a moment, or one sealed elsewhere) is never lost. On Windows a key that cannot be
  * sealed is not saved at all, rather than written in the clear.
  */
-export function setKey(id: string, key: string | undefined): Promise<void> {
+export function setKey(id: string, key: string | undefined, server?: string): Promise<void> {
   return oneAtATime(async () => {
     await load();
     const before = stampOf(KEYS_PATH());
     const known = cached?.stamp === before ? cached.keys : undefined;
     const raw = storedRaw();
+    const servers = storedServers();
+    // The server it is given for, when said; a key stored again without it keeps the one it had.
+    if (key && server && serverOf(server)) servers[id] = serverOf(server);
+    if (!key) delete servers[id];
     if (key) {
       if (process.platform === "win32") {
         const sealed = (await dpapi("seal", [key]))?.[0];
@@ -194,7 +282,7 @@ export function setKey(id: string, key: string | undefined): Promise<void> {
         raw[id] = `${SEALED}${sealed}`;
       } else raw[id] = key;
     } else delete raw[id];
-    writeJson(KEYS_PATH(), raw, { pretty: true, mode: 0o600 });
+    writeKeys(raw, servers);
     if (known) {
       const keys = { ...known };
       if (key) keys[id] = key;
@@ -600,7 +688,7 @@ export class CustomHealth {
     if (already) return already;
     const run = (async () => {
       await keysReady().catch(() => {});
-      const result = await testEndpoint({ api: model.api, base_url: model.base_url, key: keyFor(id) }, model.model, { listOnly: true, timeoutMs: 4000 });
+      const result = await testEndpoint({ api: model.api, base_url: model.base_url, key: keyFor(id, model.base_url) }, model.model, { listOnly: true, timeoutMs: 4000 });
       this.record(id, result);
       return this.get(id);
     })().finally(() => this.running.delete(id));
@@ -656,7 +744,9 @@ export function customLaunch(config: Config, id: string, chosenModel?: string): 
   const fallback: AgentConfig = { enabled: true, label: harness, description: "", kinds: [], never: [], options: {}, permissions: "ask" };
   const base = resolveLaunch(harness, config.agents[harness]?.custom ? fallback : config.agents[harness] ?? fallback);
   if ("error" in base) return { error: `It runs through ${harness === "claude" ? "Claude Code" : "Codex"}, whose adapter is not available: ${base.error}` };
-  const key = keyFor(id);
+  // A key given for another server than the one the address now leads to is not sent there.
+  if (keyMoved(id, model.base_url)) return { error: "Its address now leads to another server than the one its API key was given for, so the key was not sent. Type the key again in Settings > Custom models." };
+  const key = keyFor(id, model.base_url);
   // A key that is stored but could not be opened (keysReady not done, or Windows' data protection
   // failing) is not replaced by none: the server would be asked without it, or with a stand-in.
   if (!key && storedRaw()[id]) return { error: "Its key could not be opened just now. Try again in a moment." };
@@ -684,6 +774,9 @@ export function claudeEnv(root: string, model: string, key: string | undefined, 
     ANTHROPIC_BASE_URL: root,
     // Sent as the bearer token; it comes before a claude.ai sign-in. Local servers take any token.
     ANTHROPIC_AUTH_TOKEN: key || "switchyard-local",
+    // The commands, hooks and MCP servers it starts do not get the key (Claude Code's documented
+    // scrub of credentials from its subprocesses' environment).
+    CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1",
     // A key in the user's own environment would otherwise be sent to this server.
     ANTHROPIC_API_KEY: "",
     ANTHROPIC_MODEL: model,
@@ -750,7 +843,7 @@ export function agentLaunch(config: Config, id: string, agent: AgentConfig, chos
   // Where Switchyard keeps Claude Code current, the Claude Code it starts does not update itself:
   // its updater would install a release out for an hour, past the wait (src/toolchain.ts). This
   // holds for every start, a task's, a helper job's or a custom model's, so it is said here once.
-  return { ...launch, env: { ...launch.env, DISABLE_AUTOUPDATER: "1" } };
+  return { ...launch, env: { ...launch.env, ...claudeUpdateEnv(config.updates) } };
 }
 
 /** Whether a launch runs Claude Code: the Claude agent, a custom model run through it, or another entry started with Claude's adapter. */
@@ -805,7 +898,7 @@ export async function askModel(config: Config, name: string | undefined, prompt:
   const target = findTarget(config, name, options.health);
   if (!target.config.enabled) throw new CustomModelError(`${target.config.label} is turned off. Turn it on in Settings > Custom models.`);
   await keysReady().catch(() => {});
-  const answer = await complete({ api: target.config.api, base_url: target.config.base_url, key: keyFor(target.id) }, target.model, text.slice(0, 100_000), options);
+  const answer = await complete({ api: target.config.api, base_url: target.config.base_url, key: keyFor(target.id, target.config.base_url) }, target.model, text.slice(0, 100_000), options);
   return { ...answer, id: target.id, model: target.model, label: target.config.label };
 }
 
@@ -880,6 +973,6 @@ export function formEndpoint(body: any, stored?: CustomModelConfig, storedId?: s
   // The stored key goes only to the stored server: a test against an address typed in its place
   // (the key's owner may not run it) is sent the key typed with it, or none.
   const sameServer = Boolean(stored) && base === stored!.base_url.trim().replace(/\/+$/, "");
-  const key = body?.clearKey ? undefined : typed || (storedId && sameServer ? keyFor(storedId) : undefined);
+  const key = body?.clearKey ? undefined : typed || (storedId && sameServer ? keyFor(storedId, base) : undefined);
   return { api: api as Endpoint["api"], base_url: base, key };
 }

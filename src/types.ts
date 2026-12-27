@@ -79,6 +79,13 @@ export interface Task {
   pendingPermission?: PendingPermission;
   /** Overrides the agent's setting for this task: "ask" parks every permission request for you. */
   permissions?: "allow" | "ask";
+  /**
+   * Started by something other than the app (a program holding the token, an agent's delegation
+   * that may not act unasked, a schedule's web address, a plan started that way): every turn runs
+   * without the agent's usual options that let it act unasked (src/freedom.ts). Cleared when the
+   * user sets the task to "allow" in the app.
+   */
+  outside?: boolean;
   /** Set while the task is paused: what it was doing, so Resume knows how to go on. */
   paused?: { at: number; from: "scheduled" | "queued" | "running"; runAt?: number };
   /** Take a picture of the project's preview after each turn, whatever the kind of work. */
@@ -254,6 +261,11 @@ export interface CreateTaskRequest {
   resumeSession?: string;
   /** "ask" parks this task's permission requests for you, whatever the agent's own setting. */
   permissions?: "allow" | "ask";
+  /**
+   * Set by the daemon, never taken from the caller: the task was not started in the app, so it
+   * asks before it acts and runs without the agent's usual options that act unasked (Task.outside).
+   */
+  outside?: boolean;
   /** Picture the project's preview after each turn, whatever the kind of work. */
   capture?: boolean;
   /** Picture this computer's screen when the task finishes. */

@@ -219,3 +219,45 @@ describe("Jarvis with a kept brain", () => {
     await h.jarvis.stop();
   });
 });
+
+describe("the Claude Code the brain runs (0.23.1 review)", () => {
+  test("is told not to update itself where Switchyard keeps it current, kept open or started for one command", async () => {
+    const { askClaude, brainRunner } = await import("../src/jarvis");
+    const seen: { kept: boolean; env: Record<string, string> }[] = [];
+    const saved = { ...brainRunner };
+    const reply = '{"type":"result","is_error":false,"structured_output":{"say":"ok","action":"none"}}';
+    brainRunner.command = () => ["claude"];
+    brainRunner.spawn = (_cmd, options) => {
+      const kept = options.stdin === "pipe";
+      seen.push({ kept, env: options.env });
+      // Kept open: one answer for each line it is sent. For one command: the answer, at once.
+      const script = kept ? `for await (const line of console) console.log(${JSON.stringify(reply)});` : `console.log(${JSON.stringify(reply)})`;
+      return Bun.spawn([process.execPath, "-e", script], { stdin: options.stdin, stdout: "pipe", stderr: options.stderr, env: { ...process.env, ...options.env } });
+    };
+    try {
+      let emit: (event: object) => void = () => {};
+      let done!: (code: number) => void;
+      const jarvis = new Jarvis({
+        config: () => ({ ...config.loadConfig().voice!, enabled: true }),
+        call: async () => ({ status: 200, data: {} }),
+        claudeEnv: () => config.claudeUpdateEnv({ auto: true, tools: {} } as any),
+        spawn: () => (onLine) => {
+          emit = (event) => onLine(JSON.stringify(event));
+          const handle: ServiceHandle = { write: (line) => { if (JSON.parse(line).cmd === "shutdown") done(0); }, kill: () => done(1), exited: new Promise((resolve) => (done = resolve)) };
+          queueMicrotask(() => emit({ event: "ready", device: "cpu", compute: "int8", model: "fake", mic: "Mic", tts: "piper", load_ms: 1 }));
+          return handle;
+        },
+      });
+      await jarvis.apply();
+      await until(() => seen.some((one) => one.kept));
+      expect(seen.find((one) => one.kept)!.env).toEqual({ DISABLE_AUTOUPDATER: "1" });
+      await jarvis.stop();
+      expect(await askClaude("hello", "system", "haiku", 20_000, config.claudeUpdateEnv({ auto: true, tools: {} } as any))).toMatchObject({ say: "ok" });
+      expect(seen.find((one) => !one.kept)!.env).toEqual({ DISABLE_AUTOUPDATER: "1" });
+      // Where the user keeps Claude Code current themselves, nothing is said.
+      expect(config.claudeUpdateEnv({ auto: true, tools: { "claude-code": false } } as any)).toEqual({});
+    } finally {
+      Object.assign(brainRunner, saved);
+    }
+  });
+});

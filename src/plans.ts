@@ -12,6 +12,7 @@ import type { Hub } from "./hub";
 import { prompt } from "./prompts";
 import { readJson, writeJson } from "./store";
 import type { Task } from "./types";
+import { localFolder } from "./roots";
 import { WorktreeError, applyWorktree, createWorktree, discardWorktree, sealWorktree, type Worktree } from "./worktree";
 
 export const PLANS_PATH = join(HOME, "plans.json");
@@ -156,6 +157,8 @@ export class Plans {
    */
   async draft(goal: string, cwd: string, agent: string): Promise<StepDraft[]> {
     if (!goal.trim()) throw new PlanError("Describe what you want built.");
+    // Told by its spelling before anything looks at it: asking whether a folder on another computer exists signs in to it (localFolder).
+    if (!localFolder(cwd)) throw new PlanError(`${cwd} is not a folder on this computer's drives.`);
     if (!existsSync(cwd)) throw new PlanError(`The folder ${cwd} does not exist.`);
     const roster = this.hub.agents().filter((a) => a.enabled && a.available);
     const kinds = [...new Set(roster.flatMap((a) => a.kinds))];
@@ -200,6 +203,7 @@ export class Plans {
       // Only earlier steps can be depended on, which also rules out cycles.
       step.dependsOn = step.dependsOn.filter((dep) => ids.has(dep) && Number(dep.slice(1)) < Number(step.id.slice(1)));
     }
+    if (!localFolder(input.cwd)) throw new PlanError(`${String(input.cwd)} is not a folder on this computer's drives.`);
     let created: Awaited<ReturnType<typeof createWorktree>>;
     try {
       created = await createWorktree(id, input.cwd);
@@ -235,8 +239,9 @@ export class Plans {
             planId: plan.id,
             stepId: step.id,
             projectRoot: plan.projectRoot,
-            // Without it a step would take the agent's own setting, which may be "allow".
-            ...(plan.permissions === "ask" ? { permissions: "ask" as const } : {}),
+            // Without it a step would take the agent's own setting, which may be "allow", and the
+            // agent's usual options that act unasked (Task.outside).
+            ...(plan.permissions === "ask" ? { permissions: "ask" as const, outside: true } : {}),
           });
           step.taskId = task.id;
           step.state = "running";
