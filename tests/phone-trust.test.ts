@@ -1,11 +1,13 @@
 // What a phone is trusted with, from the review of 0.23.1: the screen goes through the same gate
-// as an agent's picture of it, and what agents answered reaches the phone redacted.
+// as an agent's picture of it, what agents answered reaches the phone redacted, and a commit (from
+// the phone or the desktop's dialog) carries no secret.
 import { TEST_HOME } from "./home";
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
-import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { defaultConfig, ensureHome } from "../src/config";
+import { commit } from "../src/gitops";
 import type { Hub } from "../src/hub";
 import { Remote, type RemoteSources } from "../src/remote";
 
@@ -79,5 +81,65 @@ describe("what agents answered, on the phone", () => {
     }
     // What was written around the secret is still there.
     expect(detail).toContain("Done. The token is");
+  });
+});
+
+describe("a commit, from the phone or the desktop's dialog", () => {
+  const git = (cwd: string, ...args: string[]) => {
+    const result = Bun.spawnSync(["git", "-c", "user.name=Test", "-c", "user.email=test@localhost", ...args], { cwd, stdout: "pipe", stderr: "pipe" });
+    if (result.exitCode !== 0) throw new Error(result.stderr.toString());
+    return result.stdout.toString().trim();
+  };
+  const repo = () => {
+    const dir = realpathSync.native(mkdtempSync(join(tmpdir(), "switchyard-trust-commit-")));
+    git(dir, "init", "-q", "-b", "main");
+    for (const [key, value] of [["user.name", "Test"], ["user.email", "test@localhost"], ["core.autocrlf", "false"]]) git(dir, "config", key!, value!);
+    writeFileSync(join(dir, "a.txt"), "one\n");
+    git(dir, "add", "-A");
+    git(dir, "commit", "-q", "-m", "init");
+    return dir;
+  };
+
+  test("refuses a file named like one of secrets, and a message that holds one", async () => {
+    const dir = repo();
+    writeFileSync(join(dir, ".env"), "PORT=1\n");
+    writeFileSync(join(dir, "a.txt"), "two\n");
+    for (const fromPhone of [false, true]) {
+      await expect(commit(dir, [".env", "a.txt"], { message: "Settings", fromPhone, newBranch: fromPhone ? "switchyard/env" : undefined })).rejects.toThrow(/\.env looks like a file of secrets/);
+      await expect(commit(dir, ["a.txt"], { message: `Token ${TOKEN}`, fromPhone, newBranch: fromPhone ? "switchyard/msg" : undefined })).rejects.toThrow(/message looks like it holds a secret/);
+    }
+    expect(git(dir, "log", "--oneline").split("\n")).toHaveLength(1);
+    expect(git(dir, "branch", "--list", "switchyard/*")).toBe("");
+  });
+
+  test("refuses added lines that hold a secret, and leaves nothing committed", async () => {
+    const dir = repo();
+    writeFileSync(join(dir, "a.txt"), `const token = "${TOKEN}";\n`);
+    // At the desk: the commit made is looked through and taken back; the change is still there.
+    await expect(commit(dir, ["a.txt"], { message: "Add the token" })).rejects.toThrow(/Nothing was committed.*a\.txt \(line 1\)/);
+    expect(git(dir, "log", "--oneline").split("\n")).toHaveLength(1);
+    expect(readFileSync(join(dir, "a.txt"), "utf8")).toContain(TOKEN);
+    // From the phone, on a new branch: the branch is not left behind.
+    await expect(commit(dir, ["a.txt"], { message: "Add the token", newBranch: "switchyard/token", fromPhone: true })).rejects.toThrow(/Nothing was committed.*a\.txt/);
+    expect(git(dir, "branch", "--list", "switchyard/*")).toBe("");
+    // Without the secret it goes through.
+    writeFileSync(join(dir, "a.txt"), "const answer = 42;\n");
+    expect((await commit(dir, ["a.txt"], { message: "No token" })).branch).toBe("main");
+  });
+
+  test("does not push commits that hold a secret, whoever asks", async () => {
+    const dir = repo();
+    const bare = realpathSync.native(mkdtempSync(join(tmpdir(), "switchyard-trust-remote-")));
+    git(bare, "init", "-q", "--bare", "-b", "main");
+    git(dir, "remote", "add", "origin", bare);
+    git(dir, "switch", "-q", "-c", "feature");
+    git(dir, "push", "-q", "origin", "feature");
+    // An earlier commit, made by hand and never pushed, holds a token.
+    writeFileSync(join(dir, "b.txt"), `${TOKEN}\n`);
+    git(dir, "add", "b.txt");
+    git(dir, "commit", "-q", "-m", "by hand");
+    writeFileSync(join(dir, "a.txt"), "two\n");
+    await expect(commit(dir, ["a.txt"], { message: "Change a", push: true })).rejects.toThrow(/not pushed.*b\.txt/);
+    expect(git(bare, "log", "--oneline", "feature").split("\n")).toHaveLength(1);
   });
 });

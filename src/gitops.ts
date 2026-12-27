@@ -4,6 +4,9 @@ import { randomBytes } from "node:crypto";
 import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readlinkSync, realpathSync, rmdirSync, rmSync, symlinkSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, delimiter, dirname, join, relative, resolve } from "node:path";
+import { redact } from "./reportkit";
+import { secretLookingFile } from "./toolbox/git/run";
+import { scanCommits, scanOutgoing, scanStaged, unreadableList, whereFound, type Scan } from "./toolbox/git/scan";
 import { deleteCopy } from "./worktree";
 
 /**
@@ -208,6 +211,12 @@ export async function commit(cwd: string, paths: string[], request: CommitReques
   if (request.push && !info.remote) throw new GitError("This repository has no remote to push to.");
   if (request.pullRequest && !info.gh) throw new GitError("Opening a pull request needs the GitHub CLI (gh).");
 
+  // Whoever asks, the desktop's commit dialog or the phone, nothing that looks like a secret is
+  // committed or pushed: the same checks an agent's git_commit and git_push make (src/toolbox/git).
+  const named = info.files.filter(secretLookingFile);
+  if (named.length) throw new GitError(`Nothing was committed: ${named.slice(0, 10).join(", ")} ${named.length === 1 ? "looks like a file" : "look like files"} of secrets (.env, a key or certificate, credentials). Keep ${named.length === 1 ? "it" : "them"} out of the repository with .gitignore; a template without values can be named .env.example.`);
+  if (redact(message) !== message) throw new GitError("Nothing was committed: the message looks like it holds a secret (a token, a key or a password). Write it without that.");
+
   const name = request.newBranch?.trim();
   if (name && (!/^[\w./-]+$/.test(name) || name.startsWith("-") || !(await run(info.root, ["git", "check-ref-format", "--branch", name])).ok)) throw new GitError("That branch name is not valid.");
   let result: CommitResult;
@@ -228,6 +237,11 @@ export async function commit(cwd: string, paths: string[], request: CommitReques
   const branch = result.branch;
 
   if (request.push) {
+    // What the push sends, as the remote itself says it lacks, is looked through first: a hook may
+    // have added to the commit, and the branch may carry earlier commits that were never pushed.
+    const outgoing = await scanOutgoing(info.root, info.remote!, [branch === "HEAD" ? "HEAD" : `refs/heads/${branch}`]);
+    const found = secretsFound(outgoing);
+    if (found) throw new GitError(`The commit was made, but it was not pushed: the commits the push would send ${found}`);
     // From the phone the branch goes to the remote's branch of the same name, said in full: a push
     // setting of the repository (remote.<name>.push) cannot send it anywhere else.
     const target = request.fromPhone ? `refs/heads/${branch}:refs/heads/${branch}` : branch;
@@ -256,11 +270,27 @@ async function mustBeNewOnRemote(root: string, remote: string, name: string): Pr
   if (asked.out.trim()) throw new GitError(taken);
 }
 
+/** What a scan found, said as the end of a sentence; undefined when it found nothing to refuse. */
+function secretsFound(scan: Scan): string | undefined {
+  if (scan.tooLarge) return "are too large to look through for secrets (over 16 MB). Commit and push them at the computer in smaller parts.";
+  if (scan.hits.length) return `look like they hold a secret (a token, a key or a password) in ${whereFound(scan)}. Keep the value out of the repository, in an environment variable or Switchyard's secret store.`;
+  if (scan.unreadable.length) return `hold binary files that cannot be looked through for secrets (not a picture, sound, film or font): ${unreadableList(scan)}.`;
+  return undefined;
+}
+
 /** Commits the task's files on the branch that is checked out. */
 async function commitHere(info: RepoInfo, message: string, branch: string): Promise<CommitResult> {
   await must(info.root, ["git", "--literal-pathspecs", "add", "--", ...info.files], "Could not stage the files");
   // --only commits exactly these paths, even if the user has other changes staged. The repository's hooks run, never skipped.
   await must(info.root, ["git", "--literal-pathspecs", "commit", "--only", "-m", message, "--", ...info.files], "The commit failed");
+  // The commit made is what is looked through: exactly these files, as the hooks left them, and not
+  // whatever else the user has staged. One that holds a secret is taken back; its changes stay staged.
+  const found = secretsFound(await scanCommits(info.root, ["-1", "HEAD"]));
+  if (found) {
+    const first = !(await run(info.root, ["git", "rev-parse", "--verify", "--quiet", "HEAD~1"])).ok;
+    const undone = await run(info.root, first ? ["git", "update-ref", "-d", "HEAD"] : ["git", "reset", "-q", "--soft", "HEAD~1"]);
+    throw new GitError(`${undone.ok ? "Nothing was committed" : "The commit was made but could not be taken back; look at it before pushing"}: the changes ${found}`);
+  }
   return { sha: await must(info.root, ["git", "rev-parse", "--short", "HEAD"], "Could not read the new commit"), branch, pushed: false };
 }
 
@@ -491,6 +521,9 @@ async function commitBeside(info: RepoInfo, name: string, message: string): Prom
   try {
     copyChanges(info.root, place, files);
     await must(place, ["git", "--literal-pathspecs", "add", "-A", "--", ...files], "Could not stage the files");
+    // The temporary checkout's index holds only these files, so what is staged there is exactly what would be committed.
+    const found = secretsFound(await scanStaged(place));
+    if (found) throw new GitError(`Nothing was committed: the changes ${found}`);
     // A plain git commit: the repository's hooks and signing apply, never skipped.
     const done = await run(place, ["git", ...withHooks, "commit", "--quiet", "-m", message], hookEnv(info.root), COMMIT_MS);
     if (!done.ok) throw new GitError(`The commit on ${name} was refused: ${done.err || done.out || "git commit failed"}`);
