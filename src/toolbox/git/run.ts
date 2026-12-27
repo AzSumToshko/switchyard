@@ -16,6 +16,7 @@ import { filterGuard, GitGuardError, touchesFiles } from "../../gitguard";
 import { freeStaleLocks, gitDirOf, locksIn, locksTaken, otherGitRunning } from "../../ide/gitrun";
 import { killTree } from "../../procs";
 import { redact, redactCut, secretFile } from "../../reportkit";
+import { inside } from "../../shots";
 import { projectPath, ToolError, type Caller } from "../outputs";
 import { program } from "../system/ps";
 
@@ -111,8 +112,16 @@ export async function runProgram(argv: string[], options: RunOptions): Promise<R
 /**
  * Always given to git: no colours, file names as they are, no signatures checked while reading a log,
  * and no program from the repository's config to watch the files (core.fsmonitor).
+ *
+ * The look for secrets reads git's own patches, so settings that change what a patch shows are put
+ * back to git's defaults: a root commit's changes shown (log.showRoot), every path and not only those
+ * under the folder git runs in (diff.relative), the a/ and b/ before each name. Replacement objects
+ * (refs/replace) are not read either: a push sends the commits as they are, not as a replacement shows them.
  */
-const GIT_FLAGS = ["--no-pager", "-c", "core.fsmonitor=false", "-c", "color.ui=false", "-c", "core.quotepath=false", "-c", "log.showSignature=false", "-c", "advice.detachedHead=false"];
+const GIT_FLAGS = [
+  "--no-pager", "--no-replace-objects", "-c", "core.fsmonitor=false", "-c", "color.ui=false", "-c", "color.diff=false", "-c", "core.quotepath=false", "-c", "log.showSignature=false", "-c", "advice.detachedHead=false",
+  "-c", "log.showRoot=true", "-c", "diff.relative=false", "-c", "diff.noprefix=false", "-c", "diff.mnemonicPrefix=false", "-c", "diff.srcPrefix=a/", "-c", "diff.dstPrefix=b/",
+];
 
 export interface GitOptions {
   input?: string;
@@ -187,7 +196,12 @@ export async function repoOf(caller: Caller, folder?: string, signal?: AbortSign
   if (!statSync(cwd, { throwIfNoEntry: false })?.isDirectory()) throw new ToolError(`${cwd} is not a folder.`);
   const ran = await git(cwd, ["rev-parse", "--show-toplevel"], { reading: true, timeoutMs: 15_000, signal });
   if (!ran.ok) throw new ToolError(/not a git repository/i.test(ran.err) ? `${cwd} is not in a git repository.` : gitFailure(ran, "Git could not read the repository").message);
-  return { cwd, root: resolve(ran.out.trim()) };
+  const root = resolve(ran.out.trim());
+  // A folder of the project may lie in a repository around it (a dotfiles repository of the home
+  // folder): committing or pushing there would take in what is not the project's.
+  const folders = [...caller.roots, ...(caller.cwd ? [caller.cwd] : [])];
+  if (!folders.some((one) => inside(root, one))) throw new ToolError(`${cwd} is in a git repository whose top folder, ${root}, is outside your project. The git tools work only in repositories inside it.`);
+  return { cwd, root };
 }
 
 /** Paths the caller gave, each inside its own project; relative ones are read from where git runs. */
@@ -406,8 +420,7 @@ export interface Destination {
  * core.sshCommand or GIT_SSH of the repository's or the environment's), so the host read is the host reached.
  */
 export async function pushDestination(cwd: string, remote: string, signal?: AbortSignal): Promise<Destination> {
-  const ran = await git(cwd, ["remote", "get-url", "--push", remote], { reading: true, timeoutMs: 10_000, signal });
-  const urls = ran.ok ? ran.out.split(/\r?\n/).map((line) => line.trim()).filter(Boolean) : [];
+  const urls = await pushUrls(cwd, remote, signal);
   const slugs: string[] = [];
   const unconfirmed: string[] = [];
   const ownSsh = Boolean(process.env.GIT_SSH_COMMAND || process.env.GIT_SSH || (await gitConfig(cwd, "core.sshCommand")));
@@ -424,6 +437,15 @@ export async function pushDestination(cwd: string, remote: string, signal?: Abor
   }
   if (!urls.length) unconfirmed.push(`${remote} (its address could not be read)`);
   return { urls, slugs: [...new Set(slugs)], unconfirmed };
+}
+
+/**
+ * Every address a push to `remote` goes to: a remote may have several (more than one pushurl, or
+ * url), and git pushes to each. Empty when they cannot be read.
+ */
+export async function pushUrls(cwd: string, remote: string, signal?: AbortSignal): Promise<string[]> {
+  const ran = await git(cwd, ["remote", "get-url", "--push", "--all", "--", remote], { reading: true, timeoutMs: 10_000, signal });
+  return ran.ok ? [...new Set(ran.out.split(/\r?\n/).map((line) => line.trim()).filter(Boolean))] : [];
 }
 
 const SLUG = /^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/;

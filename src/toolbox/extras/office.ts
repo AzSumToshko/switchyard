@@ -9,7 +9,7 @@ import { run } from "../../toolchain";
 import type { Toolbox } from "../service";
 import { ToolError, outputPath, projectPath, saveCopy, type Caller, type ToolResult } from "../outputs";
 import { realPath, remotePath } from "../scopes";
-import type { CallFacts } from "../tooldef";
+import { judged, type CallFacts } from "../tooldef";
 import SOURCE from "./office.cs.txt" with { type: "text" };
 
 export type OfficeApp = "excel" | "word" | "outlook" | "powerpoint";
@@ -209,6 +209,20 @@ export class OfficeHelper {
 }
 
 type Cell = string | number | boolean | null;
+
+/**
+ * Formulas that reach out of the workbook when Excel calculates them: to a web address
+ * (WEBSERVICE, and FILTERXML over what it brings), to another program (RTD, DDE, the "program|topic"
+ * form), to code (CALL, REGISTER, EXEC), or to a file on another computer or in another workbook.
+ * The user's Excel calculates them in their name, so an agent may not write them.
+ */
+const REACHING = /\b(?:WEBSERVICE|FILTERXML|RTD|DDE|DDEAUTO|CALL|REGISTER(?:\.ID)?|EXEC|IMAGE)\s*\(|\||\\\\|\/\/|\[[^\]]*\.(?:xl\w*|csv)\]|:\\/i;
+
+/** Why a value may not be written into a cell, or undefined: a formula that reaches outside the workbook. */
+export function reachingFormula(value: Cell): string | undefined {
+  if (typeof value !== "string" || !/^\s*[=+\-@]/.test(value)) return undefined;
+  return REACHING.test(value) ? `"${value.slice(0, 60)}" is a formula that reaches outside the workbook (the web, another program or file). Formulas like that are written by the user, not by agents.` : undefined;
+}
 interface Doc { name: string; path: string; saved: boolean; readOnly: boolean; active: boolean; words?: number; slides?: number; sheets?: { name: string; used: string; hidden: boolean }[] }
 
 const cut = (text: string, max: number, from = 0) => {
@@ -249,14 +263,24 @@ export class Office {
     }
   }
 
-  /** A file the agent names, as a full path: one on this computer's drives, which is the only kind looked at. */
+  /**
+   * A file to attach to a mail: one in the agent's own project, by its name and by where a link in
+   * it leads, so nothing else on the computer leaves with a mail.
+   */
   private file(caller: Caller, path: string): string {
-    const base = caller.cwd ?? caller.roots[0];
-    if (remotePath(path)) throw new ToolError(`${path} is not a file on this computer's drives.`);
-    if (!isAbsolute(path) && !base) throw new ToolError("Give the file's full path.");
-    const full = resolve(isAbsolute(path) ? path : join(base!, path));
-    if (remotePath(full)) throw new ToolError(`${full} is not a file on this computer's drives.`);
+    const text = String(path ?? "").trim();
+    if (remotePath(text)) throw new ToolError(`${text} is not a file on this computer's drives.`);
+    const inProject = (given: string) => {
+      try {
+        return projectPath(caller, given);
+      } catch (err) {
+        throw new ToolError((err as Error).message.replace(/ Files can be saved inside (.*)\.$/, " Only files inside $1 can be attached."));
+      }
+    };
+    const full = inProject(text);
     if (!existsSync(full) || !statSync(full).isFile()) throw new ToolError(`There is no file at ${full}.`);
+    const real = realPath(full);
+    if (real && real !== full) inProject(real);
     return full;
   }
 
@@ -307,6 +331,10 @@ export class Office {
       case "write_range": {
         if (!args.values?.length) throw new ToolError('Give the values as rows, for example [["Name","Total"],["Ana",12]].');
         if (args.values.reduce((sum, row) => sum + row.length, 0) > 50_000) throw new ToolError("That is more than 50000 cells. Write it in parts.");
+        for (const row of args.values) for (const value of row) {
+          const why = reachingFormula(value);
+          if (why) throw new ToolError(`${why} Nothing was written.`);
+        }
         const done = await this.helper.call("excel", "write_range", { ...target, values: args.values });
         return { text: `Wrote ${done.cells} cell${done.cells === 1 ? "" : "s"} at ${done.range} on ${done.sheet} of ${done.name}. Not saved yet (action save does that). Excel's undo does not cover it.` };
       }
@@ -398,6 +426,28 @@ export class Office {
     return { entry: found.entry, store: found.store };
   }
 
+  /**
+   * What a send shows the user beyond its arguments: for a draft sent by its id, who it goes to, its
+   * subject and the files attached, read from the draft itself (the send keeps to exactly that); for
+   * a reply, whom the mail answers.
+   */
+  async sendFacts(caller: Caller, args: Record<string, unknown>): Promise<CallFacts | undefined> {
+    if (args.action !== "send") return undefined;
+    const id = typeof args.id === "string" && args.id ? args.id : undefined;
+    const reply = !id && typeof args.reply_to === "string" && args.reply_to ? args.reply_to : undefined;
+    if (!id && !reply) return undefined;
+    await this.need("outlook");
+    const got = await this.helper.call<{ from: string; to: string; cc: string; bcc: string; subject: string; files: string[]; sent: boolean; summary: string }>("outlook", "peek", this.mail(caller, (id ?? reply)!), 120_000);
+    const list = (label: string, value: string | undefined) => (value ? `${label}: ${value}` : "");
+    if (reply) {
+      const people = [got.from, ...(args.reply_all === true ? [got.to, got.cc] : [])].filter(Boolean).join("; ");
+      return { about: `This answers the mail "${got.subject || "(no subject)"}" from ${got.from}${args.reply_all === true ? ", to everyone on it" : ""}. It goes to: ${people}.` };
+    }
+    if (got.sent) return undefined; // refused when it runs: there is nothing to ask about
+    const lines = [list("To", got.to || "nobody"), list("Cc", got.cc), list("Bcc", got.bcc), `Subject: ${got.subject || "(no subject)"}`, got.files.length ? `Attached: ${got.files.join(", ")}` : "Nothing attached."].filter(Boolean);
+    return { about: `This sends the draft ${id} in the user's name:\n${lines.join("\n")}`, target: `mail:${got.summary}`, bind: { mail: got.summary } };
+  }
+
   async outlook(caller: Caller, args: { action: string; query?: string; folder?: string; from?: string; unread?: boolean; days?: number; max?: number; id?: string; to?: string; cc?: string; subject?: string; body?: string; reply_to?: string; reply_all?: boolean; attachments?: string[]; show?: boolean; start?: string; end?: string; location?: string; attendees?: string[]; max_chars?: number }): Promise<ToolResult> {
     await this.need("outlook");
     const compose = () => {
@@ -426,7 +476,10 @@ export class Office {
       }
       case "send": {
         if (!args.id && !args.to && !args.reply_to) throw new ToolError("Say what to send: the id of a draft, or to, subject and body.");
-        const done = await this.helper.call("outlook", "send", args.id ? this.mail(caller, args.id) : compose(), slow);
+        // A draft goes out only as the user was shown it: its recipients, subject and files, read when they were asked.
+        const shown = args.id ? judged(args)?.mail : undefined;
+        if (args.id && shown === undefined) throw new ToolError("The draft could not be read to show the user, so it was not sent. Search for it again, then send it.");
+        const done = await this.helper.call("outlook", "send", args.id ? { ...this.mail(caller, args.id), expect: shown } : compose(), slow);
         return { text: done.left ? `Sent to ${done.to}: "${done.subject}".` : `Outlook took the mail to ${done.to} ("${done.subject}"), but it is still in the Outbox. It goes out when Outlook is open and online.` };
       }
       case "calendar_list": {

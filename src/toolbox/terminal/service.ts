@@ -13,7 +13,7 @@ import { Redactor } from "./redactor";
 import { Screen, type Mark, type Since } from "./screen";
 import { commandLineFor, withWslEnv, type Shell } from "./shells";
 import { programLine } from "../scopes";
-import { judged } from "../tooldef";
+import { judged, type CallFacts } from "../tooldef";
 
 const MAX_LIVE = 8;
 /** Ended ones are kept to be read, up to this many a caller. */
@@ -22,6 +22,9 @@ const MAX_ENDED = 8;
 const KEEP_ENDED_MS = 3_600_000;
 const MAX_CHARS = 8000;
 const MAX_TEXT = 100_000;
+
+/** For a terminal that runs one program: pagers and editors that would offer a shell print or fail instead. */
+const NO_SHELL_WAY = { GIT_PAGER: "cat", PAGER: "cat", MANPAGER: "cat", GIT_EDITOR: "false", GIT_SEQUENCE_EDITOR: "false", EDITOR: "false", VISUAL: "false", LESSSECURE: "1" };
 
 const clamp = (value: number | undefined, fallback: number, low: number, high: number) => Math.min(Math.max(Math.round(Number(value ?? fallback)) || fallback, low), high);
 const ago = (since: number) => {
@@ -74,6 +77,11 @@ interface Term extends Common {
   sentAt: number;
   userTypedAt?: number;
   remote?: boolean;
+  /**
+   * Opened to run one program, as an answer for that program's commands allowed (ProgramRun), not
+   * as a shell: what is typed into it later is asked about (sendFacts).
+   */
+  narrow?: boolean;
   /** The terminal understands Windows' own key records. */
   win32Keys: boolean;
 }
@@ -210,7 +218,9 @@ export class TerminalService {
     const secret = await this.secrets(caller, args.secret_env, `term_open: ${line.shown}`);
     this.stillWanted(caller, ending);
     const extra = { ...args.env, ...secret };
-    let env = childEnv({ TERM: "xterm-256color", ...extra });
+    // A terminal allowed for one program's commands is not a way to a shell: no pager or editor it
+    // starts (git log's less, git commit's editor) offers one, as their "!command" would.
+    let env = childEnv({ TERM: "xterm-256color", ...extra, ...(bound ? NO_SHELL_WAY : {}) });
     if (args.shell === "wsl") env = withWslEnv(env, Object.keys(extra));
     const [cols, rows] = [clamp(args.cols, 120, 20, 400), clamp(args.rows, 32, 5, 200)];
     const id = `t${++this.termSeq}`;
@@ -238,7 +248,7 @@ export class TerminalService {
     }
     term = {
       id, name: args.name?.trim().slice(0, 40) || nameFrom(line.shown), owner: caller.key, ownerLabel: caller.label, taskId: caller.taskId,
-      command: line.shown, cwd, startedAt: Date.now(), state: "running", pty, screen, sentAt: 0, remote: Boolean(args.host), win32Keys: false, ...(byUser ? { byUser: true } : {}),
+      command: line.shown, cwd, startedAt: Date.now(), state: "running", pty, screen, sentAt: 0, remote: Boolean(args.host), win32Keys: false, ...(byUser ? { byUser: true } : {}), ...(bound && !byUser ? { narrow: true } : {}),
     };
     this.terms.set(id, term);
     return term;
@@ -307,6 +317,28 @@ export class TerminalService {
     const data = text.replace(/\r?\n/g, "\r") + keys.join("") + (args.enter ? "\r" : "");
     if (!data) throw new ToolError("Give text to type, keys to press, or enter: true.");
     return { data, text };
+  }
+
+  /**
+   * What the tool permissions learn about typing into a terminal: one opened to run a single program
+   * was not allowed as a shell, and what is typed into it may run any command, so it is asked about.
+   * An answer can be given for that terminal.
+   */
+  sendFacts(caller: Caller, args: { id?: string }): CallFacts | undefined {
+    let term: Term;
+    try {
+      term = this.term(caller, args.id);
+    } catch {
+      return undefined; // refused when it runs
+    }
+    if (!term.narrow) return undefined;
+    return {
+      asks: true,
+      shellLike: true,
+      scope: { kind: "program", value: `terminal|${caller.key}|${term.id}`, label: `in the terminal ${term.id}` },
+      target: `terminal|${term.id}`,
+      about: `The terminal ${term.id} was allowed only to run "${this.clean(term.owner, term.command.slice(0, 120))}", not as a shell. What is typed into it may run any command.`,
+    };
   }
 
   async termSend(caller: Caller, args: { id?: string; text?: string; keys?: string | string[]; enter?: boolean }): Promise<ToolResult> {

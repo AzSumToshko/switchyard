@@ -61,7 +61,10 @@ export interface SecretUse {
   reason?: string;
 }
 
-export type SecretWay = "page" | "http" | "env";
+export type SecretWay = "page" | "http" | "env" | "typed";
+
+/** Where a secret is typed: the window, by its program and title, or the site a browser shows. */
+export interface TypedInto { program: string; title: string; site?: string }
 
 /** An agent asked the user to add a secret. */
 export interface SecretRequest {
@@ -84,7 +87,7 @@ export interface SecretRequest {
 /** What the other parts of the toolbox use: `box.service<SecretsService>("secrets", ...)`. */
 export interface SecretsService {
   /** The value, for a program's environment or a field, after the user's rules allowed it. "name:username" gives a login's user name. */
-  resolveForEnv(caller: Caller, name: string, purpose: string): Promise<string>;
+  resolveForEnv(caller: Caller, name: string, purpose: string, into?: TypedInto): Promise<string>;
   /** Hides every value in use, also ones used after this was called. */
   redactor(): (text: string) => string;
 }
@@ -158,6 +161,9 @@ export function hostAllowed(hosts: string[], url: URL): boolean {
   });
 }
 
+/** A window a secret is typed into, in words: the site a browser shows, else the program and the title. */
+const typedWhere = (into: TypedInto) => (into.site ? `${into.site} in ${into.program}` : `the window "${text(into.title, 120)}" of ${into.program}`);
+
 export class SecretsBroker implements SecretsService {
   private metas: SecretMeta[];
   private redact = new Redactor();
@@ -230,10 +236,10 @@ export class SecretsBroker implements SecretsService {
   }
 
   /** The user's rules for one use of a secret; throws with what the agent should know when they do not allow it. */
-  async authorize(caller: Caller, name: string, use: { way: SecretWay; purpose: string; url?: URL; part?: "username" | "password" }): Promise<SecretMeta> {
+  async authorize(caller: Caller, name: string, use: { way: SecretWay; purpose: string; url?: URL; part?: "username" | "password"; into?: TypedInto }): Promise<SecretMeta> {
     const meta = this.get(name);
     if (!meta) throw new ToolError(`There is no secret "${name}". secret_list shows the ones you may use; secret_request asks the user to add one.`);
-    const where = use.url ? (use.way === "page" ? use.url.origin : use.url.host) : "a program";
+    const where = use.url ? (use.way === "page" ? use.url.origin : use.url.host) : use.into ? typedWhere(use.into) : "a program";
     const refuse = (reason: string): never => {
       this.write(caller, meta, { ...use, where }, "refused", reason);
       throw new ToolError(reason);
@@ -246,7 +252,7 @@ export class SecretsBroker implements SecretsService {
     }
     // A program (or a window typed into) can send what it is given anywhere, and a secret with no
     // hosts may go to any address: neither is kept anywhere by a list, so the user decides each time.
-    const unbound = use.way === "env" || !meta.hosts.length;
+    const unbound = use.way === "env" || use.way === "typed" || !meta.hosts.length;
     if (meta.ask || unbound) await this.approval(caller, meta, { ...use, where }, refuse);
     if (this.box.frozen) refuse("The user stopped all agents while this was waiting. Nothing was used.");
     // The user may have changed or deleted it while the question was open.
@@ -271,10 +277,10 @@ export class SecretsBroker implements SecretsService {
     let ask = this.box.asks.get(this.asking.get(key) ?? "");
     // A question nobody answered for a day is no longer shown, so it is asked anew.
     if (!ask || (ask.answer === undefined && Date.now() - ask.at > 80_000_000)) {
-      const verb = use.way === "page" ? `fill it in on ${use.where}` : use.way === "http" ? `send it to ${use.where}` : "give it to a program";
+      const verb = use.way === "page" ? `fill it in on ${use.where}` : use.way === "http" ? `send it to ${use.where}` : use.way === "typed" ? `type it into ${use.where}` : "give it to a program";
       ask = this.box.asks.create(caller, {
         question: `May ${caller.label} use the secret "${meta.name}" to ${verb}?`,
-        detail: [this.redact.clean(use.purpose) && `For: ${this.redact.clean(use.purpose)}`, !meta.hosts.length ? "It has no sites set, so nothing keeps it to one place." : use.way === "env" ? `It is limited to ${meta.hosts.join(", ")}, which Switchyard cannot check once a program has it.` : "", "The agent does not see the value."].filter(Boolean).join("\n"),
+        detail: [this.redact.clean(use.purpose) && `For: ${this.redact.clean(use.purpose)}`, !meta.hosts.length ? "It has no sites set, so nothing keeps it to one place." : use.way === "env" || use.way === "typed" ? `It is limited to ${meta.hosts.join(", ")}, which Switchyard cannot check once a program has it.` : "", "The agent does not see the value."].filter(Boolean).join("\n"),
         // A secret with no sites could go anywhere next time, so each use is its own question.
         options: meta.hosts.length ? [ALLOW_ONCE, caller.taskId ? ALLOW_TASK : ALLOW_SESSION, DENY] : [ALLOW_ONCE, DENY], free_text: false,
       });
@@ -310,12 +316,17 @@ export class SecretsBroker implements SecretsService {
     return found;
   }
 
-  async resolveForEnv(caller: Caller, name: string, purpose = ""): Promise<string> {
+  /**
+   * The value for a program's environment, or (`into`) to type into a window. An answer for one is
+   * not an answer for the other, and one for typing holds for that window only: its program and
+   * title, or the site a browser shows.
+   */
+  async resolveForEnv(caller: Caller, name: string, purpose = "", into?: TypedInto): Promise<string> {
     const [, wanted = "", part] = String(name ?? "").trim().match(/^([^:]*)(?::(username|password|value))?$/) ?? [];
-    const use = { way: "env" as const, purpose: purpose || "a program's environment" };
+    const use = into ? { way: "typed" as const, purpose: purpose || "typing it into a window", into } : { way: "env" as const, purpose: purpose || "a program's environment" };
     const meta = await this.authorize(caller, wanted || String(name), use);
     if (part === "username" && !meta.hasUsername) throw new ToolError(`"${meta.name}" has no user name.`);
-    const found = this.take(caller, meta, { ...use, where: "a program" });
+    const found = this.take(caller, meta, { ...use, where: into ? typedWhere(into) : "a program" });
     return part === "username" ? found.username ?? "" : found.value;
   }
 

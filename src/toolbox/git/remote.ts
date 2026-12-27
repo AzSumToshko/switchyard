@@ -14,8 +14,10 @@
 //   go and the answer says the rules were not read.
 // - the commits it sends are looked through for secrets first, as a commit is (scan.ts).
 // A pull only fast-forwards: when both sides moved on, merging or rebasing is the user's decision.
+import { SHARED_BRANCH } from "../../gitops";
 import { ToolError, type Caller, type ToolResult } from "../outputs";
-import { branchNames, FLOW, flowWithoutMain, MAIN_NAMES } from "./change";
+import { judged, type CallFacts } from "../tooldef";
+import { branchNames, flowWithoutMain, MAIN_NAMES } from "./change";
 import { answer, currentBranch, cutLine, gh, git, gitFailure, gitMust, pushDestination, REPO_DATA, repoOf, upstreamOf, type Repo } from "./run";
 import { scanOutgoing, tagMessageHits, unreadableList, whereFound } from "./scan";
 
@@ -114,9 +116,9 @@ export async function githubRules(cwd: string, slug: string, branch: string, sig
 
 // ---------------- push ----------------
 
-/** main or master, a dev/uat/prod-style branch, or the remote's default branch (its HEAD as last fetched). */
+/** main or master, a shared branch (dev/uat/prod-style, trunk, release/*, stable), or the remote's default branch (its HEAD as last fetched). */
 async function guardedBranch(cwd: string, remote: string, target: string): Promise<boolean> {
-  if (MAIN_NAMES.has(target) || FLOW.test(target)) return true;
+  if (MAIN_NAMES.has(target) || SHARED_BRANCH.test(target)) return true;
   const head = await git(cwd, ["symbolic-ref", "-q", `refs/remotes/${remote}/HEAD`], { reading: true, timeoutMs: 10_000 });
   return head.ok && head.out.trim() === `refs/remotes/${remote}/${target}`;
 }
@@ -149,6 +151,38 @@ export async function pushAbout(repo: Repo, args: { remote?: string; set_upstrea
   return `${planText(plan)}${ahead.ok ? ` ${ahead.out.trim()} commit(s) the remote did not have at the last fetch.` : ""}`;
 }
 
+/** The commit a branch is at and each tag's object, by name: what a push sends, read once. */
+async function pushedObjects(repo: Repo, plan: PushPlan): Promise<{ head: string; tags: Record<string, string> }> {
+  const read = async (ref: string) => (await gitMust(repo.cwd, ["rev-parse", "--verify", "-q", "--end-of-options", ref], `Git could not read ${ref}`, { reading: true })).trim();
+  const head = await read(`refs/heads/${plan.branch}`);
+  const tags: Record<string, string> = {};
+  for (const tag of plan.tags) tags[tag] = await read(`refs/tags/${tag}`);
+  return { head, tags };
+}
+
+/**
+ * What the user is asked about a push: where it goes, and the commit and tags it sends, so an answer
+ * is for those and the push sends exactly them. A push with tags is asked about each time: a tag is
+ * a release, and no answer for more than one push covers one.
+ */
+export async function pushFacts(caller: Caller, args: { folder?: string; remote?: string; set_upstream?: boolean; tags?: string[] }): Promise<CallFacts | undefined> {
+  try {
+    const repo = await repoOf(caller, args.folder, caller.signal);
+    const plan = await pushPlan(repo, args);
+    const sent = await pushedObjects(repo, plan);
+    const about = `${await pushAbout(repo, args)} The branch is at ${sent.head.slice(0, 12)}${plan.tags.length ? `; tags: ${plan.tags.map((tag) => `${tag} (${sent.tags[tag]!.slice(0, 12)})`).join(", ")}` : ""}.`;
+    return {
+      about: cutLine(about, 400),
+      target: JSON.stringify({ branch: plan.branch, remote: plan.remote, target: plan.target, head: sent.head, tags: sent.tags }),
+      bind: { push: sent },
+      ...(plan.tags.length ? { always: true } : {}),
+    };
+  } catch {
+    // Refused when it runs, with the reason.
+    return undefined;
+  }
+}
+
 /** The lines of git push --porcelain, in words. */
 export function pushLines(out: string): string[] {
   const said: string[] = [];
@@ -176,10 +210,15 @@ export async function gitPush(caller: Caller, args: { folder?: string; remote?: 
     const base = flow.find((one) => /^dev/i.test(one)) ?? flow[0];
     throw new ToolError(`Refused: ${plan.remote} works with ${listed(flow)} and has no ${plan.target}; this push would make a ${plan.target} branch there. Push a branch named after the work (git_branch_create) and open a pull request into ${base} with gh_pr_create.`);
   }
+  // What is pushed is read once, and is what the user was asked about: a branch or a tag that moved
+  // since is not what they allowed.
+  const sent = await pushedObjects(repo, plan);
+  const asked = judged(args)?.push;
+  if (asked && (asked.head !== sent.head || JSON.stringify(asked.tags) !== JSON.stringify(sent.tags))) throw new ToolError(`Refused: ${plan.branch}${plan.tags.length ? " or its tags" : ""} changed after the user was asked about the push. Nothing was pushed; push again to be asked about what it sends now.`);
   // What the push sends is looked through as a commit is: the commits the remote does not have yet,
   // as the remote says, and the messages of the tags named.
-  const scan = await scanOutgoing(repo.cwd, plan.remote, [`refs/heads/${plan.branch}`, ...plan.tags.map((tag) => `refs/tags/${tag}`)], caller.signal);
-  scan.hits.push(...(await tagMessageHits(repo.cwd, plan.tags, caller.signal)));
+  const scan = await scanOutgoing(repo.root, plan.remote, [sent.head, ...plan.tags.map((tag) => sent.tags[tag]!)], caller.signal);
+  scan.hits.push(...(await tagMessageHits(repo.root, plan.tags, caller.signal, sent.tags)));
   if (scan.tooLarge) throw new ToolError(`Refused: the ${scan.commits} commits this push sends are too large to look through for secrets${scan.unasked ? ` (${plan.remote} could not be asked which commits it has already: ${scan.unasked}, so every commit of the branch was counted)` : ""}. Ask the user to push them.`);
   if (scan.hits.length) throw new ToolError(`Refused: the commits this push sends look like they hold a secret (a token, a key or a password) in ${whereFound(scan)}. Nothing was pushed. The secret is in the history now: take it out of those commits (ask the user, who may rewrite them) and replace the value wherever it is used.`);
   if (scan.unreadable.length) throw new ToolError(`Refused: the commits this push sends hold binary files that cannot be looked through for secrets: ${unreadableList(scan)}. Nothing was pushed. Ask the user to push them.`);
@@ -199,8 +238,10 @@ export async function gitPush(caller: Caller, args: { folder?: string; remote?: 
     notes.push(...verdict.notes);
   }
   const seconds = Math.min(Math.max(Number(args.timeout_seconds) || 120, 10), 600);
-  // An explicit refspec without "+": a push that is not a fast-forward is refused by git itself. Tags only by name.
-  const argv = ["push", "--porcelain", "--no-follow-tags", ...(plan.setUpstream ? ["--set-upstream"] : []), "--", plan.remote, `refs/heads/${plan.branch}:refs/heads/${plan.target}`, ...plan.tags.map((tag) => `refs/tags/${tag}:refs/tags/${tag}`)];
+  // An explicit refspec without "+": a push that is not a fast-forward is refused by git itself. What
+  // goes is the commit and the tag objects that were looked through, by their ids, not whatever the
+  // names point to by now; tags only by name, and no submodule is pushed along.
+  const argv = ["push", "--porcelain", "--no-follow-tags", "--recurse-submodules=no", "--", plan.remote, `${sent.head}:refs/heads/${plan.target}`, ...plan.tags.map((tag) => `${sent.tags[tag]}:refs/tags/${tag}`)];
   const ran = await git(repo.cwd, argv, { timeoutMs: seconds * 1000, signal: caller.signal });
   const remoteSaid = ran.err.split(/\r?\n/).filter((line) => /^remote:/.test(line) && line.replace(/^remote:\s*/, "").trim()).slice(0, 15).map((line) => line.replace(/^remote:\s*/, "  "));
   if (!ran.ok) {
@@ -210,6 +251,11 @@ export async function gitPush(caller: Caller, args: { folder?: string; remote?: 
     if (/GH013|protected branch|rule violations|push declined/i.test(all)) throw new ToolError(answer(`GitHub refused the push:\n${remoteSaid.join("\n") || cutLine(ran.err, 600)}`, 4000));
     if (/Authentication failed|could not read Username|Permission denied|403/i.test(all)) throw new ToolError(`${plan.remote} did not accept this computer's sign-in for the push. The user signs in (gh auth login, or their git credential helper); agents never handle passwords or tokens.`);
     throw gitFailure(ran, "The push failed");
+  }
+  // Pushed by its id, the branch gets its upstream here (git sets one only for a branch pushed by name).
+  if (plan.setUpstream) {
+    const set = (await git(repo.cwd, ["config", `branch.${plan.branch}.remote`, plan.remote], { timeoutMs: 10_000 })).ok && (await git(repo.cwd, ["config", `branch.${plan.branch}.merge`, `refs/heads/${plan.target}`], { timeoutMs: 10_000 })).ok;
+    if (!set) notes.push(`The push went through, but ${plan.remote}/${plan.target} could not be made the upstream of ${plan.branch}.`);
   }
   const lines = pushLines(ran.out);
   return { text: answer([`Pushed ${plan.branch} to ${plan.remote}/${plan.target}${plan.setUpstream ? `, now its upstream` : ""}.`, ...lines.map((line) => `  ${line}`), ...(remoteSaid.length ? ["The remote said:", ...remoteSaid] : []), ...notes].join("\n"), 6000, remoteSaid.length ? REPO_DATA : undefined) };

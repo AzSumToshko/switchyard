@@ -7,12 +7,13 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, w
 import { join } from "node:path";
 import { area } from "../src/toolbox/git/index";
 import { secretsInPatch } from "../src/toolbox/git/change";
+import { holdsSecret, lineLeaks, literalSecret, placeholderValue } from "../src/toolbox/git/scan";
 import { failedLogLines } from "../src/toolbox/git/github";
 import { pushLines } from "../src/toolbox/git/remote";
 import { githubSlug, secretLookingFile, standIn, useGh, useSsh } from "../src/toolbox/git/run";
 import type { Caller, ToolResult } from "../src/toolbox/outputs";
 import type { Toolbox } from "../src/toolbox/service";
-import { allowedWhileFrozen, riskOf } from "../src/toolbox/tooldef";
+import { allowedWhileFrozen, JUDGED, riskOf } from "../src/toolbox/tooldef";
 
 // Git as a fresh install has it: the user's own settings and hooks play no part.
 const globalConfig = join(TEST_HOME, "gitconfig-empty");
@@ -79,6 +80,13 @@ function rig(): Rig {
 }
 
 /** GitHub's rules for every branch, as the fake gh gives them: none unless the test says. */
+/** A commit of one new file, made with git itself. */
+function commitOne(rig: Rig, name: string): void {
+  writeFileSync(join(rig.work, name), `${name}\n`);
+  sh(rig.work, "add", name);
+  sh(rig.work, "commit", "-q", "-m", name);
+}
+
 const noRules: [string, unknown][] = [["api repos/acme/shop/rules/branches/", { out: [] }], ["api repos/acme/shop/branches/", { out: { protected: false } }]];
 
 // Made up, and put together here so that no scanner takes this file for one that holds a token.
@@ -115,6 +123,32 @@ describe("what the git tools are", () => {
     const hits = secretsInPatch(`diff --git a/a.ts b/a.ts\n--- a/a.ts\n+++ b/a.ts\n@@ -1,0 +5,2 @@\n+const ok = 1;\n+const key = "${FAKE_TOKEN}";\n`);
     expect(hits).toEqual([{ file: "a.ts", lines: [6] }]);
     expect(failedLogLines("build\tRun tests\t2026-12-26T10:00:00.0000000Z \x1b[31merror\x1b[0m: 2 failed\nbuild\tRun tests\t2026-12-26T10:00:01.0000000Z done\n", 1)).toEqual(["--- build / Run tests (last 1 of 2 lines)", "  done"]);
+  });
+});
+
+describe("what counts as a secret written into a change", () => {
+  test("code that names where a secret comes from is not one", () => {
+    for (const line of [
+      "const token = process.env.TOKEN;", "password = getPassword()", "apiKey: config.apiKey,", "let secret = await vault.read('x')",
+      "const secret = os.environ['SECRET']", 'token = ENV["TOKEN"]', "const password = new Password(x);", "const token = `${prefix}${rest}`;",
+      "password: string;", "const apiKey = '';", 'password = "changeme"', 'api_key = "your-api-key-here"', 'password: "<password>"',
+      "DB_PASSWORD=${DB_PASSWORD}", "secret = secrets.get(name)", "token: this.token,", "password=$PASSWORD", 'const token = "xxxxxxxxxxxx";',
+    ]) {
+      expect([line, holdsSecret(line)]).toEqual([line, false]);
+      expect(secretsInPatch(`diff --git a/a.ts b/a.ts\n--- a/a.ts\n+++ b/a.ts\n@@ -1,0 +1 @@\n+${line}\n`)).toEqual([]);
+    }
+  });
+
+  test("a literal is one: quoted, a long random value, an environment setting, a token's shape, a key, a password in an address", () => {
+    for (const line of [
+      `const key = "${FAKE_TOKEN}";`, "export DB_PASSWORD=correct-horse-battery-staple", 'const password = "hunter2hunter2";', "apiKey: 'a8f3k2l9q0w8e7r6',",
+      "token = a8f3k2l9q0w8e7r6t5y4", "postgres://admin:S3cretPass@db/x", "aws = AKIAABCDEFGHIJKLMNOP", "Authorization: Bearer abcdef0123456789abcdef",
+      "-----BEGIN RSA PRIVATE KEY-----\nMIIEabc\n-----END RSA PRIVATE KEY-----",
+    ]) expect([line, holdsSecret(line)]).toEqual([line, true]);
+    expect(literalSecret("process.env.TOKEN")).toBe(false);
+    expect(literalSecret('"S3cr3t-value"')).toBe(true);
+    expect(placeholderValue("your-token-here")).toBe(true);
+    expect(lineLeaks("const token = process.env.TOKEN;", "const token = [redacted]")).toBe(false);
   });
 });
 
@@ -210,6 +244,18 @@ describe("looking at the repository", () => {
   test("a folder outside the caller's project is refused", async () => {
     expect(await r.fail("git_status", { folder: r.bare })).toContain("outside your project");
     expect(await r.fail("git_stage", { paths: [join(r.dir, "elsewhere.txt")] })).toContain("outside your project");
+  });
+
+  test("a repository around the project, such as one of the home folder, is not the project's", async () => {
+    // The project is a plain folder inside another repository's working tree.
+    const project = join(r.work, "inner");
+    mkdirSync(project);
+    writeFileSync(join(project, "notes.txt"), "notes\n");
+    const caller: Caller = { ...r.caller, cwd: project, roots: [project] };
+    for (const name of ["git_status", "git_stage", "git_commit", "git_push"]) {
+      const said = await Promise.resolve().then(() => tool(name).run(box, caller, { all: true, message: "x" })).catch((err: Error) => ({ text: err.message, isError: true }));
+      expect([name, said.text]).toEqual([name, expect.stringContaining("is outside your project")]);
+    }
   });
 });
 
@@ -508,6 +554,47 @@ describe("pushing and pulling", () => {
     expect(facts?.about).toContain("Push dev to origin/dev.");
   });
 
+  test("a push sends what the user was asked about; tags are asked about each time", async () => {
+    r.gh(noRules);
+    sh(r.work, "switch", "-q", "-c", "feature/bound");
+    commitOne(r, "b1.ts");
+    const facts = (await tool("git_push").facts!(box, r.caller, { set_upstream: true }))!;
+    const asked = sh(r.work, "rev-parse", "HEAD");
+    expect(facts.about).toContain(`The branch is at ${asked.slice(0, 12)}`);
+    expect(facts.bind).toEqual({ push: { head: asked, tags: {} } });
+    expect(JSON.parse(facts.target!)).toMatchObject({ branch: "feature/bound", target: "feature/bound", head: asked });
+    expect(facts.always).toBeUndefined();
+    // The branch moved after the question: not what was allowed.
+    commitOne(r, "b2.ts");
+    const moved = await Promise.resolve().then(() => tool("git_push").run(box, r.caller, { set_upstream: true, [JUDGED]: facts.bind })).catch((err: Error) => ({ text: err.message, isError: true }));
+    expect(moved.text).toContain("changed after the user was asked");
+    expect(sh(r.bare, "branch", "--list", "feature/bound")).toBe("");
+    // As asked: it goes, and becomes the upstream.
+    const now = (await tool("git_push").facts!(box, r.caller, { set_upstream: true }))!;
+    const pushed = await tool("git_push").run(box, r.caller, { set_upstream: true, [JUDGED]: now.bind });
+    expect(pushed.text).toContain("now its upstream");
+    expect(sh(r.bare, "rev-parse", "feature/bound")).toBe(sh(r.work, "rev-parse", "HEAD"));
+    expect(sh(r.work, "rev-parse", "--abbrev-ref", "@{u}")).toBe("origin/feature/bound");
+    // A tag: its own question every time.
+    sh(r.work, "tag", "v2");
+    const tagged = (await tool("git_push").facts!(box, r.caller, { tags: ["v2"] }))!;
+    expect(tagged.always).toBe(true);
+    expect(tagged.about).toContain("tags: v2");
+  }, 30_000);
+
+  test("release, trunk and stable branches count as shared where the rules cannot be read", async () => {
+    standIn(r.bare, undefined);
+    try {
+      for (const name of ["release/1.0", "trunk", "stable"]) {
+        sh(r.work, "switch", "-q", "-c", name, "dev");
+        commitOne(r, `${name.replace("/", "-")}.ts`);
+        expect([name, await r.fail("git_push", { set_upstream: true })]).toEqual([name, expect.stringContaining("which could not be confirmed as github.com")]);
+      }
+    } finally {
+      standIn(r.bare, "https://github.com/acme/shop.git");
+    }
+  }, 30_000);
+
   test("pull only fast-forwards", async () => {
     const other = join(r.dir, "other");
     sh(r.dir, "clone", "-q", "-b", "dev", r.bare, other);
@@ -705,6 +792,85 @@ describe("what can not slip past the look for secrets", () => {
     // The same branch without the tag goes.
     expect((await r.call("git_push", { set_upstream: true })).isError).toBeFalsy();
   }, 30_000);
+
+  test("the repository's settings do not change what a commit is looked through for", async () => {
+    const sub = join(r.work, "sub");
+    mkdirSync(sub);
+    const inSub = { ...r.caller, cwd: sub };
+    const commitFrom = async (caller: Caller) => {
+      try {
+        return await tool("git_commit").run(box, caller, { message: "Key" });
+      } catch (err) {
+        return { text: (err as Error).message, isError: true };
+      }
+    };
+    writeFileSync(join(r.work, "key.ts"), `const key = "${FAKE_TOKEN}";\n`);
+    sh(r.work, "add", "key.ts");
+    // Each setting on its own, the commit made from the subfolder where it matters.
+    for (const [key, value] of [["diff.relative", "true"], ["diff.noprefix", "true"], ["diff.mnemonicPrefix", "true"], ["diff.srcPrefix", "x/"], ["diff.dstPrefix", "y/"], ["color.diff", "always"], ["color.ui", "always"], ["core.quotepath", "true"], ["diff.external", "echo"]] as const) {
+      sh(r.work, "config", key, value);
+      const said = await commitFrom(inSub);
+      expect([key, said.isError, said.text]).toEqual([key, true, expect.stringContaining("key.ts (line 1)")]);
+      expect(said.text).not.toMatch(/[ixyw]\/key\.ts/);
+      sh(r.work, "config", "--unset", key);
+    }
+    expect(sh(r.work, "rev-list", "--count", "HEAD")).toBe("2");
+  }, 30_000);
+
+  test("the repository's settings do not change what a push is looked through for", async () => {
+    r.gh(noRules);
+    // A root commit, hidden from log -p by log.showRoot=false.
+    sh(r.work, "switch", "-q", "--orphan", "feature/root");
+    const root = commitFile("root.ts", `const key = "${FAKE_TOKEN}";\n`);
+    sh(r.work, "config", "log.showRoot", "false");
+    expect(await r.fail("git_push", { set_upstream: true })).toContain(`root.ts (line 1) in ${root.slice(0, 8)}`);
+    expect(sh(r.bare, "branch", "--list", "feature/root")).toBe("");
+    sh(r.work, "config", "--unset", "log.showRoot");
+    // A change outside the folder the agent works in, hidden by diff.relative.
+    sh(r.work, "switch", "-q", "-f", "-c", "feature/outside", "dev");
+    mkdirSync(join(r.work, "sub"), { recursive: true });
+    const outside = commitFile("outside.ts", `const key = "${FAKE_TOKEN}";\n`);
+    sh(r.work, "config", "diff.relative", "true");
+    let said: ToolResult;
+    try {
+      said = await tool("git_push").run(box, { ...r.caller, cwd: join(r.work, "sub") }, { set_upstream: true });
+    } catch (err) {
+      said = { text: (err as Error).message, isError: true };
+    }
+    expect(said.text).toContain(`outside.ts (line 1) in ${outside.slice(0, 8)}`);
+    sh(r.work, "config", "--unset", "diff.relative");
+    // A replacement object that shows a clean commit in place of the one the push sends.
+    sh(r.work, "switch", "-q", "-c", "feature/replaced", "dev");
+    const leak = commitFile("replaced.ts", `const key = "${FAKE_TOKEN}";\n`);
+    sh(r.work, "switch", "-q", "-c", "clean", "dev");
+    const clean = commitFile("replaced.ts", "const key = process.env.KEY;\n");
+    sh(r.work, "replace", leak, clean);
+    sh(r.work, "switch", "-q", "feature/replaced");
+    expect(await r.fail("git_push", { set_upstream: true })).toContain(`replaced.ts (line 1) in ${leak.slice(0, 8)}`);
+    expect(sh(r.bare, "branch", "--list", "feature/replaced")).toBe("");
+  }, 60_000);
+
+  test("what is sent is judged by every address the push goes to, not the address fetched from", async () => {
+    r.gh(noRules);
+    const other = join(r.dir, "other.git");
+    sh(r.dir, "init", "-q", "--bare", "-b", "dev", other);
+    sh(r.work, "switch", "-q", "-c", "feature/two");
+    const leak = commitFile("two.ts", `const key = "${FAKE_TOKEN}";\n`);
+    // The address fetched from has the leak already; the one pushed to does not.
+    sh(r.work, "push", "-q", "-u", "origin", "feature/two");
+    commitFile("clean.ts", "export const clean = 1;\n");
+    sh(r.work, "config", "remote.origin.pushurl", other.replace(/\\/g, "/"));
+    expect(await r.fail("git_push")).toContain(`two.ts (line 1) in ${leak.slice(0, 8)}`);
+    expect(sh(other, "branch", "--list", "feature/two")).toBe("");
+    // Two addresses to push to: one has it, the other does not.
+    sh(r.work, "config", "--add", "remote.origin.pushurl", "https://github.com/acme/shop.git");
+    expect(sh(r.work, "remote", "get-url", "--push", "--all", "origin").split("\n")).toHaveLength(2);
+    expect(await r.fail("git_push")).toContain(`two.ts (line 1) in ${leak.slice(0, 8)}`);
+    // Once both have it, only the new commit is sent, and it goes.
+    sh(r.work, "push", "-q", other.replace(/\\/g, "/"), `${leak}:refs/heads/feature/two`);
+    const pushed = await r.call("git_push");
+    expect([pushed.isError, pushed.text]).toEqual([undefined, expect.stringContaining("Pushed feature/two")]);
+  }, 60_000);
 
   test("UTF-16 that begins with pages of another script is decoded, whatever git makes of it", async () => {
     const cyrillic = "Здравейсвят".repeat(800);

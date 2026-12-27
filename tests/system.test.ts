@@ -17,7 +17,7 @@ import { ancestors, below, matchProcs, parseNetstat, planKill, refusal, type Pro
 import { decode } from "../src/toolbox/system/ps";
 import { taskResult } from "../src/toolbox/system/services";
 import { parseShow, parseWinget, settled } from "../src/toolbox/system/software";
-import { parseNote, untouchable } from "../src/toolbox/system/trash";
+import { parseNote, restoreRefusal, untouchable } from "../src/toolbox/system/trash";
 import { useHomelab } from "../src/toolbox/system/homelab";
 // The homelab as the settings would give it.
 useHomelab(() => ({ host: "home", wifi: "HomeNet_5GHz" }));
@@ -314,6 +314,12 @@ describe("files", () => {
     const home = homedir();
     for (const path of ["C:\\", process.env.SystemRoot!, join(process.env.SystemRoot!, "System32", "drivers"), join(process.env.ProgramFiles!, "Git"), "C:\\Users", home, join(home, "Documents"), join(home, ".ssh"), "\\\\server\\share\\a", "C:\\$Recycle.Bin\\S-1\\$R1.txt"]) expect(untouchable(path)).toBeString();
     for (const path of [join(home, "Documents", "old.txt"), join(home, "project", "dist"), "D:\\stuff\\a.zip"]) expect(untouchable(path)).toBeUndefined();
+  });
+
+  test.skipIf(process.platform !== "win32")("nothing is put back on another computer or into a Startup folder", () => {
+    const startup = join(homedir(), "AppData", "Roaming", "Microsoft", "Windows", "Start Menu", "Programs", "Startup", "run.cmd");
+    for (const path of ["\\\\server\\share\\a.txt", "//server/share/a.txt", startup, "C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\StartUp\\x.lnk"]) expect([path, restoreRefusal(path)]).toEqual([path, expect.any(String)]);
+    for (const path of [join(homedir(), "Documents", "old.txt"), "D:\\stuff\\a.zip"]) expect(restoreRefusal(path)).toBeUndefined();
   });
 });
 

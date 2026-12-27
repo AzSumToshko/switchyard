@@ -97,7 +97,7 @@ const tools: ToolDef[] = [
       body: z.string().optional().describe("Plain text."),
       reply_to: z.string().optional().describe("For draft and send: the id of the mail this answers; its text is quoted below yours."),
       reply_all: z.boolean().optional(),
-      attachments: z.array(z.string()).optional().describe("Files to attach, by path."),
+      attachments: z.array(z.string()).optional().describe("Files to attach, by path, from inside your project."),
       show: z.boolean().optional().describe("For draft: also open it on the user's screen."),
       start: z.string().optional().describe("For the calendar: 2026-12-24 or 2026-12-24T15:30, local time. calendar_list: default today. calendar_create: a date alone makes an all-day entry."),
       end: z.string().optional().describe("calendar_list: default a week after start. calendar_create: default an hour after start."),
@@ -105,6 +105,7 @@ const tools: ToolDef[] = [
       attendees: z.array(z.string()).optional().describe("For calendar_create: addresses to invite. They get an invitation at once."),
       max_chars: z.number().optional().describe("For read: the most characters of the mail (default 12000)."),
     },
+    facts: (box, caller, args) => office(box).sendFacts(caller, args),
     maxSeconds: 150, run: (box, caller, args) => office(box).outlook(caller, args),
   },
   {

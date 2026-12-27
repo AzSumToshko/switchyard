@@ -117,6 +117,10 @@ export interface Bind {
    * call runs, or another tab in front, is not what the user answered for.
    */
   tab?: { id: string; origin: string; active: boolean };
+  /** A draft sent by its id: its recipients, subject and attached files as the user was shown them. */
+  mail?: string;
+  /** A push: the commit of the branch, and each tag's object, as the user was asked about them. */
+  push?: { head: string; tags: Record<string, string> };
 }
 
 /**

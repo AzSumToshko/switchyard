@@ -152,7 +152,7 @@ export class PolicyService {
    * Questions put to the user, by who asked about what with which arguments and what the call turned
    * out to act on (CallFacts.target), and the answers they offer.
    */
-  private pending = new Map<string, { askId: string; caller: Caller; capability: string; risk: Risk; scope?: Scope; scoped?: string; shell: boolean; secrets: string[]; base: string; always?: boolean; exact: string }>();
+  private pending = new Map<string, { askId: string; caller: Caller; capability: string; args?: Record<string, unknown>; facts?: CallFacts; risk: Risk; scope?: Scope; scoped?: string; shell: boolean; secrets: string[]; base: string; always?: boolean; exact: string }>();
   /** Standing answers ("Allow for this task", "Allow on github.com for this session"), by caller. */
   private grants = new Map<string, Grant[]>();
   /** Who each caller with standing answers is, for the list of them. */
@@ -528,7 +528,7 @@ export class PolicyService {
     try {
       this.asking = true;
       const made = this.deps.toolbox.asks.create(caller, { question: `May ${caller.label} use "${this.title(capability)}"?`, options: [ALLOW_ONCE, ...(scoped ? [scoped] : []), ...(whole ? [whole] : []), DENY], detail: detail || undefined, free_text: false, kind: "permission" });
-      this.pending.set(key, { askId: made.id, caller, capability, risk, scope: facts?.scope, scoped, shell, secrets: secretsNamed(capability.split(":").at(-1)!, args), base, exact, ...(facts?.always ? { always: true } : {}) });
+      this.pending.set(key, { askId: made.id, caller, capability, ...(args && typeof args === "object" ? { args: args as Record<string, unknown> } : {}), ...(facts ? { facts } : {}), risk, scope: facts?.scope, scoped, shell, secrets: secretsNamed(capability.split(":").at(-1)!, args), base, exact, ...(facts?.always ? { always: true } : {}) });
       return { state: "waiting", askId: made.id };
     } catch (err) {
       if (err instanceof ToolError) return { state: "denied", error: `The user has to allow "${this.title(capability)}" first, and three questions of yours already wait for them. Wait for those answers.` };
@@ -691,10 +691,14 @@ export class PolicyService {
 
   /** After a change of the rules: a question about something that is now simply on or off answers itself. */
   private settleOpen(): void {
-    for (const { askId, caller, capability, always } of this.pending.values()) {
-      const { value } = this.decide(capability, caller);
-      // A question asked every time is answered by the user, never by a tool being turned on.
-      if (value === "off" || (value === "on" && !always)) this.closeAsk(askId, value === "on" ? ALLOW_ONCE : DENY);
+    for (const { askId, caller, capability, args, facts, always } of this.pending.values()) {
+      // Judged on the call as it was asked about: without its arguments and what it acts on, a call
+      // that asks only because of them (the user's own browser, another repository) would look on.
+      const { value } = this.decide(capability, caller, args, facts);
+      // A question asked every time is answered by the user, never by a tool being turned on; nor is
+      // one about a particular place or target: the rule changed may not be about what it acts on.
+      const aimed = Boolean(facts?.asks || facts?.scope || facts?.bind);
+      if (value === "off" || (value === "on" && !always && !aimed)) this.closeAsk(askId, value === "on" ? ALLOW_ONCE : DENY);
     }
   }
 

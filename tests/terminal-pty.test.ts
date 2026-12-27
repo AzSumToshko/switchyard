@@ -1,6 +1,8 @@
 // Terminals as an agent uses them, against real pseudo-consoles. Only programs these tests start.
 import { kit, windowsTogether } from "./terminal-kit";
 import { afterAll, describe, expect } from "bun:test";
+import { area } from "../src/toolbox/terminal/index";
+import { JUDGED } from "../src/toolbox/tooldef";
 
 const { box, file, caller } = kit("pty");
 const me = caller("a1");
@@ -118,5 +120,24 @@ describe("a terminal", () => {
     const tail = await call("term_read", { id, what: "scrollback", lines: 5 });
     expect(tail).toContain("row 19999");
     expect(tail).toContain("last one");
+  }, 60_000);
+
+  windowsTogether("a terminal allowed for one program is no way to a shell: no pager or editor, and typing into it is asked about", async () => {
+    const send = area.tools.find((tool) => tool.name === "term_send")!;
+    // Opened as an answer for one program's commands would open it: bound to that program's file (programFacts).
+    const open = area.tools.find((tool) => tool.name === "term_open")!;
+    const cmd = `${process.env.SystemRoot ?? "C:\\Windows"}\\System32\\cmd.exe`;
+    const shown = "/d /c set GIT_";
+    const opened = (await open.run(box, me, { command: `cmd ${shown}`, shell: "cmd", name: "env", [JUDGED]: { program: { path: cmd, args: shown.split(" ") } } })).text;
+    const id = idOf(opened);
+    await call("term_wait", { id, exit: true, timeout_seconds: 20 });
+    const lines = (await call("term_read", { id, what: "scrollback", lines: 50 })).split(/\r?\n/);
+    // Only whether the lines are there: the rest of the environment is not for a test's output.
+    expect(["GIT_PAGER=cat", "GIT_EDITOR=false", "GIT_SEQUENCE_EDITOR=false"].map((line) => lines.includes(line))).toEqual([true, true, true]);
+    expect(await send.facts!(box, me, { id })).toMatchObject({ asks: true, scope: { kind: "program", label: `in the terminal ${id}` } });
+    // A shell opened as a shell is typed into as one.
+    const shell = idOf(await call("term_open", { name: "plain" }));
+    expect(await send.facts!(box, me, { id: shell })).toBeUndefined();
+    await call("term_close", { id: shell, force: true });
   }, 60_000);
 });

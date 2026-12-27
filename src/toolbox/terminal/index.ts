@@ -58,6 +58,7 @@ export const area: ToolArea = {
       // Typing into an open shell is running commands: it follows the agent's own command rule, so
       // turning "Run commands" off (or to ask) also covers terminals that are already open.
       name: "term_send", risk: "act", shellLike: true, group: "terminal", title: "Type into a terminal",
+      facts: (box, caller, args) => service(box).sendFacts(caller, args),
       description: "Type text and press keys in a terminal you opened, and get what that changed. The text goes first, exactly as written (a new line in it is Enter), then the keys, then Enter with enter: true. " +
         "The answer comes after a moment of quiet; for something slower follow with term_wait. Never type a password you were not given for this.",
       schema: {

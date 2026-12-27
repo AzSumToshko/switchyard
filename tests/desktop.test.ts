@@ -356,7 +356,12 @@ describe("working in a window beside the user", () => {
     await expect(service.click(codex, { target: "Save", window: "w2" })).rejects.toThrow("Switchyard itself");
     await expect(service.click(codex, { target: "Save", window: "w3" })).rejects.toThrow("runs as administrator");
     await expect(service.click(codex, { target: "Save", window: "Editor" })).rejects.toThrow(/waits for its dialog.*w5/);
-    expect((await service.snapshot(codex, { window: "w2" })).text).toContain("Save");
+    // Nor read: it shows the phone's pairing code and secrets the user reveals.
+    await expect(service.snapshot(codex, { window: "w2" })).rejects.toThrow("Switchyard itself");
+    await expect(service.ocr(codex, { window: "w2" })).rejects.toThrow("Switchyard itself");
+    await expect(service.screenshot(codex, { window: "w2" })).rejects.toThrow("Switchyard itself");
+    await expect(service.screenshot({ ...codex, key: "task-c" }, {})).rejects.toThrow("no agent may see it");
+    expect((await service.windows(codex)).text).toMatch(/w2 \(private\) Switchyard/);
   });
 
   test("stopping one caller ends its wait at once and leaves the others", async () => {

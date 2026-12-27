@@ -765,6 +765,29 @@ describe("standing answers and what a question shows", () => {
     }
   });
 
+  test("a change of the rules leaves open a question asked because of what the call acts on", async () => {
+    const { policy, toolbox } = service();
+    const caller = me(toolbox, "settle");
+    // Asked only because of its facts: the user's own browser.
+    expect(await policy.gate("mcp:switchyard-tools:browser_click", caller, { target: "Pay" }, 10, { asks: true })).toMatchObject({ allow: false });
+    const attached = lastAsk(toolbox);
+    // Asked about one place: a site.
+    const site = { scope: { kind: "site" as const, value: "https://api.example.com", label: "on api.example.com" } };
+    expect(await policy.gate("mcp:switchyard-tools:http_request", caller, { url: "https://api.example.com/a" }, 10, site)).toMatchObject({ allow: false });
+    const scoped = lastAsk(toolbox);
+    // A plain question about a tool now turned on still answers itself.
+    await set(policy, "mcp:switchyard-tools:free_port", "ask");
+    expect(await policy.gate("mcp:switchyard-tools:free_port", caller, { preferred: 4000 }, 10)).toMatchObject({ allow: false });
+    const plain = lastAsk(toolbox);
+    await set(policy, "mcp:switchyard-tools:memory_save", "off");
+    expect(toolbox.asks.get(attached.id)?.answer).toBeUndefined();
+    await set(policy, "mcp:switchyard-tools:http_request", "on");
+    expect(toolbox.asks.get(scoped.id)?.answer).toBeUndefined();
+    await set(policy, "mcp:switchyard-tools:free_port", "on");
+    expect(toolbox.asks.get(plain.id)?.answer).toBe("Allow once");
+    expect(toolbox.asks.get(attached.id)?.answer).toBeUndefined();
+  });
+
   test("a file that may run, handed to Windows, is asked about every time: no answer for more covers it, nor a task let act unasked, nor the tool turned on", async () => {
     const { policy, toolbox, tasks } = service();
     const project = repo("opens");

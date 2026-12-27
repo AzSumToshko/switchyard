@@ -9,9 +9,11 @@ import { lstat, readdir } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, parse, resolve } from "node:path";
 import { HOME } from "../../config";
-import { canonical } from "../../gitops";
+import { canonical, remotePath } from "../../gitops";
 import { inside } from "../../shots";
 import { ToolError, type Caller, type ToolResult } from "../outputs";
+import { folderScope, placed } from "../scopes";
+import type { CallFacts } from "../tooldef";
 import { ago, bytes, clamp, count, limited, table } from "./format";
 import { list, type Shell } from "./ps";
 
@@ -263,7 +265,31 @@ export async function trashList(shell: Shell, args: { contains?: string; limit?:
   return { text: `${count(hits.length, "thing")}, ${bytes(hits.reduce((sum, entry) => sum + entry.size, 0))}\n${table(["ID", "DELETED", "SIZE", "WAS AT"], rows.map((entry) => [entry.id, ago(entry.at), bytes(entry.size), entry.original]))}${more}` };
 }
 
-export async function trashRestore(shell: Shell, caller: Caller, args: { id?: string; path?: string }): Promise<ToolResult> {
+/**
+ * Why a thing may not be put back where the bin says it was, or undefined: a place on another
+ * computer, or a Startup folder, where whatever lands runs at the next sign-in. What the bin says
+ * is read from its own notes, which anything running as the user can write.
+ */
+export function restoreRefusal(original: string): string | undefined {
+  if (remotePath(original)) return `${original} is not on this computer's drives, so nothing is put back there.`;
+  const full = remotePath(original) ? original : canonical(original);
+  if (/[\\/]Start Menu[\\/]Programs[\\/]Startup(?:[\\/]|$)/i.test(full)) return `${original} is in a Startup folder, where what lands runs when the user signs in. Ask the user to put it back.`;
+  return undefined;
+}
+
+/** What the user is asked about a restore: where it goes back to, read from the bin. */
+export async function restoreFacts(shell: Shell, caller: Caller, args: { id?: string; path?: string }): Promise<CallFacts | undefined> {
+  let entry: Trashed;
+  try {
+    entry = await binEntry(shell, caller, args);
+  } catch {
+    return placed(folderScope(caller, args.path));
+  }
+  return { ...placed(folderScope(caller, entry.original)), about: `It puts back ${entry.original}.`, target: entry.id };
+}
+
+/** The thing in the bin a restore names: by its id, or the newest one deleted from a path. */
+async function binEntry(shell: Shell, caller: Caller, args: { id?: string; path?: string }): Promise<Trashed> {
   if (!args.id && !args.path) throw new ToolError("Give the id from trash_list, or the path the thing was at.");
   const all = trashed(await sid(shell));
   const base = caller.cwd ?? caller.roots[0];
@@ -273,6 +299,13 @@ export async function trashRestore(shell: Shell, caller: Caller, args: { id?: st
   // The newest first: the same path may have gone more than once.
   const entry = args.id ? all.find((item) => item.id.toLowerCase() === args.id!.toLowerCase()) : all.find((item) => wanted.includes(item.original.toLowerCase()));
   if (!entry) throw new ToolError(`The Recycle Bin has nothing ${args.id ? `with the id ${args.id}` : `that was at ${args.path}`}. trash_list shows what is in it.`);
+  return entry;
+}
+
+export async function trashRestore(shell: Shell, caller: Caller, args: { id?: string; path?: string }): Promise<ToolResult> {
+  const entry = await binEntry(shell, caller, args);
+  const refused = restoreRefusal(entry.original);
+  if (refused) throw new ToolError(`${refused} Nothing was restored.`);
   if (lstatSync(entry.original, { throwIfNoEntry: false })) throw new ToolError(`There is something at ${entry.original} again; move that away first. Nothing was restored.`);
   mkdirSync(dirname(entry.original), { recursive: true });
   try {
