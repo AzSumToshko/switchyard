@@ -39,8 +39,9 @@ jobs:
         with:
           distribution: temurin
           java-version: 21
-      # A pull request reads the caches but never writes them: what a release build later restores
-      # comes only from the owner's pushes.
+      # A pull request reads the caches but never writes them, so what a later check restores comes
+      # only from the owner's pushes. A release restores no cache at all (release.yml), and Gradle
+      # checks every library against mobile/gradle/verification-metadata.xml wherever it comes from.
       - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
         with:
           gradle-version: "8.14"

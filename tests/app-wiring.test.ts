@@ -3,8 +3,9 @@
 // the capability files that grant them per window (app/capabilities), and the pages' invoke()
 // calls. A name missing from one of them fails only when the window is used. These tests read the
 // files as text and check that they agree, and that the main window's first script stays free of
-// the editor. The same for the events the app sends each window (emit_to) and those its page
-// listens for. Nothing is built or started.
+// the editor. The same for what the app tells each window through its feed (feeds::tell) and what
+// its page listens for, and that no window can hear what is sent to another. Nothing is built or
+// started.
 import { expect, test } from "bun:test";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -114,10 +115,10 @@ test("the main window's first script does not carry the editor", () => {
 });
 
 /**
- * The events the app sends to each window (emit_to in app/src), by the window's label. A target
- * written as a constant or a variable is read as what it holds: WINDOW is the file's own window,
- * STATE_WINDOWS the windows that show the state, and a terminal's `owner` is the main window (its
- * docked shells) or the terminal window.
+ * What the app tells each window (feeds::tell in app/src, app/src/feeds.rs), by the window's label.
+ * A target written as a constant or a variable is read as what it holds: WINDOW is the file's own
+ * window, STATE_WINDOWS the windows that show the state, and a terminal's `owner` is the main
+ * window (its docked shells) or the terminal window.
  */
 function emitted(): Map<string, Set<string>> {
   const sent = new Map<string, Set<string>>();
@@ -125,7 +126,7 @@ function emitted(): Map<string, Set<string>> {
   for (const file of readdirSync(join(root, "app/src")).filter((name) => name.endsWith(".rs"))) {
     const text = read(`app/src/${file}`);
     const own = /pub const WINDOW: &str = "([a-z]+)"/.exec(text)?.[1];
-    for (const [, target, event] of text.matchAll(/emit_to\(\s*([A-Za-z_"]+)\s*,\s*"([^"]+)"/g)) {
+    for (const [, target, event] of text.matchAll(/\btell\(\s*[^,]+,\s*([A-Za-z_"]+)\s*,\s*"([^"]+)"/g)) {
       const windows = target!.startsWith('"') ? [target!.slice(1, -1)] : target === "WINDOW" ? [own!] : target === "window" ? stateWindows : target === "owner" ? ["main", "terminal"] : [`unknown target ${target} in ${file}`];
       for (const window of windows) {
         if (!sent.has(window)) sent.set(window, new Set());
@@ -163,9 +164,38 @@ test("every event the app sends to a window is listened for there, and every eve
     const to = sent.get(window) ?? new Set<string>();
     for (const event of to) if (!listens.has(event)) wrong.push(`the app sends ${event} to ${window}, whose page does not listen for it`);
     for (const event of listens) if (!to.has(event)) wrong.push(`${window} listens for ${event}, which the app never sends it`);
-    // Listening needs the permission in the window's capability, and nothing else of the event API is granted.
-    if (listens.size || to.size) expect(granted(window).has("core:event:allow-listen"), window).toBe(true);
-    for (const permission of granted(window)) if (permission.startsWith("core:event:")) expect(["core:event:allow-listen", "core:event:allow-unlisten"], `${window}: ${permission}`).toContain(permission);
+    // Hearing its feed needs window_feed in the window's capability.
+    if (listens.size || to.size) expect(granted(window).has("allow-window-feed"), window).toBe(true);
   }
   expect(wrong).toEqual([]);
+});
+
+test("no window can hear what the app sends another: nothing goes as an event, and only the main window has the event API", () => {
+  // Tauri delivers an event sent to one window to any page that listens for every target. So the
+  // app sends nothing as an event: each window is told things down a channel of its own (its feed),
+  // and each terminal's output down a channel per tab, handed in by the page of the window it belongs to.
+  for (const file of readdirSync(join(root, "app/src")).filter((name) => name.endsWith(".rs"))) {
+    const text = read(`app/src/${file}`);
+    expect(text, file).not.toMatch(/\.emit(_to|_filter)?\(/);
+    expect(text, file).not.toMatch(/\bEmitter\b/);
+  }
+  expect(read("app/src/terminal.rs")).toMatch(/pub fn terminal_attach\([^)]*output: Channel<Value>\)/);
+  expect(read("app/src/feeds.rs")).toMatch(/pub fn window_feed\([^)]*feed: Channel<Value>\)/);
+  // The main window keeps the event API for Tauri's own events of its window (its title bar hears
+  // it being resized, the Docker page files dropped on it). No other window has any of it.
+  for (const cap of capabilities) {
+    const events = cap.permissions.filter((permission) => permission.startsWith("core:event:"));
+    if (cap.windows.includes("main")) expect(events.sort(), cap.identifier).toEqual(["core:event:allow-listen", "core:event:allow-unlisten"]);
+    else expect(events, cap.identifier).toEqual([]);
+  }
+  for (const window of ["popup", "gauge", "terminal", "jarvis"]) expect(granted(window).has("core:event:allow-listen"), window).toBe(false);
+  // And the pages of those windows listen to no event of Tauri's own, which would need it.
+  for (const [window, page] of Object.entries(WINDOWS)) {
+    if (window === "main") continue;
+    for (const file of reach(entryOf(page), true)) {
+      if (!/\.tsx?$/.test(file)) continue;
+      const text = readFileSync(file, "utf8");
+      expect(text.match(/\b(?:listen|listenHere|listenReady)(?:<[^>()]*>)?\(\s*"tauri:\/\/[^"]*"/g) ?? [], `${window}: ${file}`).toEqual([]);
+    }
+  }
 });

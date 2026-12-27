@@ -9,16 +9,16 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { writeWhole } from "../src/ide/files";
 import { matchPaths } from "../src/ide/fuzzy";
-import { freeStaleLocks, gitDirOf, gitPlace, locksIn, locksTaken } from "../src/ide/gitrun";
+import { freeStaleLocks, gitDirOf, gitPlace, HIDDEN_GITS, locksIn, locksTaken, otherGitRunning, thisComputer, type ProcessView } from "../src/ide/gitrun";
 import { binOutcome } from "../src/ide/recycle";
 import { sizeOf } from "../src/toolbox/system/trash";
-import { killTree } from "../src/procs";
+import { descendants, killTree } from "../src/procs";
 import { vtslsSettings } from "../src/ide/lsp";
 import { IdeService } from "../src/ide/service";
 import type { Recycle } from "../src/ide/recycle";
 import { NOT_TRUSTED } from "../src/ide/trust";
 import { MAX_USER_FILE_BYTES } from "../src/ide/userfiles";
-import { IdeError } from "../src/ide/workspace";
+import { IdeError, networkPath } from "../src/ide/workspace";
 import { ownerOnly } from "../src/peer";
 
 const services: IdeService[] = [];
@@ -52,11 +52,18 @@ function fakeBin(): { recycle: Recycle; folder: string; taken: string[]; refuse?
   return bin;
 }
 
+/**
+ * The processes of this computer, less WSL's and Docker's: whether the machine running the tests
+ * has those running must not decide whether a stopped git's locks are cleared (that rule has its
+ * own test, with made-up processes). Real git programs are still seen.
+ */
+const withoutHiddenGits: ProcessView = { ...thisComputer, list: () => thisComputer.list()?.filter((entry) => !HIDDEN_GITS.test(entry.name)) };
+
 function serviceWith(options: { gitNetworkTimeoutMs?: number; gitTimeouts?: { hooks?: number; local?: number }; bin?: ReturnType<typeof fakeBin> }, ...roots: string[]): { ide: IdeService; home: string; get: (path: string, query?: Record<string, string | number>) => Promise<any>; post: (path: string, body?: unknown) => Promise<any> } {
   const state = join(mkdtempSync(join(tmpdir(), "switchyard-ide-state-")), "ide.json");
   const { bin = fakeBin(), ...rest } = options;
   // The built-in search is used: these tests are to pass on a machine without ripgrep too.
-  const ide = new IdeService(() => [], { statePath: state, extensionsDir: join(state, "..", "none"), ripgrep: false, userFilesDir: join(state, "..", "editor"), unsavedDir: join(state, "..", "unsaved"), recycle: bin.recycle, ...rest });
+  const ide = new IdeService(() => [], { statePath: state, extensionsDir: join(state, "..", "none"), ripgrep: false, userFilesDir: join(state, "..", "editor"), unsavedDir: join(state, "..", "unsaved"), recycle: bin.recycle, otherGit: (gitDir, exclude) => otherGitRunning(gitDir, exclude, withoutHiddenGits), ...rest });
   services.push(ide);
   const call = (method: "GET" | "POST") => (path: string, extra?: unknown) =>
     ide.handle({ method, path, query: new URLSearchParams(method === "GET" ? Object.entries((extra as Record<string, string | number>) ?? {}).map(([key, value]): [string, string] => [key, String(value)]) : []), body: method === "POST" ? (extra ?? {}) : undefined });
@@ -109,6 +116,14 @@ describe("open folders", () => {
     expect(existsSync(join(other, "new.txt"))).toBe(false);
     expect(existsSync(join(open, "in.txt"))).toBe(true);
     expect((await get("/fs/read", { path: join(open, "in.txt") })).text).toBe("inside");
+  });
+
+  test("a path on another computer is never followed, whichever slashes name it", async () => {
+    for (const path of ["\\\\server\\share\\x", "//server/share/x", "\\/evil/share/x", "/\\evil\\share", "\\\\?\\UNC\\evil\\share\\x", "\\\\.\\UNC\\evil\\share", "//?/UNC/evil/share"]) expect(networkPath(path), path).toBe(true);
+    for (const path of ["C:\\work\\x", "C:/work/x", "/home/me/x", "\\work\\x", "relative\\\\x"]) expect(networkPath(path), path).toBe(false);
+    const { post } = service();
+    expect(await status(post("/workspace/open", { paths: ["\\/evil/share/x"] }))).not.toBe(200);
+    expect(await status(post("/workspace/open", { paths: ["/\\evil\\share"] }))).not.toBe(200);
   });
 
   test("a folder that is not there cannot be opened", async () => {
@@ -872,6 +887,44 @@ describe("git", () => {
     expect(locksTaken(["-c", "core.quotepath=false", "commit", "-F", "-"])).toEqual(["index", "refs"]);
     expect(locksTaken(["--literal-pathspecs", "add", "-A"])).toEqual(["index"]);
     expect(locksTaken(["push", "--set-upstream", "origin", "HEAD"])).toEqual(["refs", "config"]);
+  });
+
+  test("another git is taken to be at work when it cannot be seen, or where it works cannot be read", async () => {
+    const root = repo();
+    const elsewhere = repo();
+    const gitDir = join(root, ".git");
+    const view = (processes: { pid: number; ppid: number; name: string }[] | undefined, lines: Record<number, string>, cwd?: string): ProcessView => ({
+      list: () => processes,
+      commandLines: async (pids) => new Map(pids.filter((pid) => pid in lines).map((pid) => [pid, lines[pid]!])),
+      startTime: () => 1n,
+      cwd: () => cwd,
+    });
+    const git = { pid: 7001, ppid: 1, name: "git.exe" };
+    // Nothing else, or a git at work in another repository: the locks are this git's to clear.
+    expect(await otherGitRunning(gitDir, new Set(), view([{ pid: 1, ppid: 0, name: "explorer.exe" }], {}))).toBe(false);
+    expect(await otherGitRunning(gitDir, new Set(), view([git], { 7001: `git -C "${elsewhere}" status` }, elsewhere))).toBe(false);
+    // A git in this repository.
+    expect(await otherGitRunning(gitDir, new Set(), view([git], { 7001: `git -C "${root}" status` }, elsewhere))).toBe(true);
+    // Its command line could not be read: its folder alone does not say where it works (-C, --git-dir).
+    expect(await otherGitRunning(gitDir, new Set(), view([git], {}, elsewhere))).toBe(true);
+    // The processes could not be listed at all.
+    expect(await otherGitRunning(gitDir, new Set(), view(undefined, {}))).toBe(true);
+    // A git inside WSL or a container is not a Windows process: while either runs, any git may be at work.
+    for (const name of ["wsl.exe", "wslhost.exe", "vmmem", "VmmemWSL", "com.docker.backend.exe"]) {
+      expect(await otherGitRunning(gitDir, new Set(), view([{ pid: 9000, ppid: 1, name }], {})), name).toBe(true);
+    }
+    // The git that was stopped is not another.
+    expect(await otherGitRunning(gitDir, new Set([7001]), view([git], {}, elsewhere))).toBe(false);
+  });
+
+  test("a process that names a reused parent's number is not that parent's child", () => {
+    // 10 is the git that was stopped (started at 100). 11 is its child; 12 names 10 as its parent
+    // but started before it: its own parent had that number and ended. 13 is 12's child, so not 10's either.
+    const all = [{ pid: 10, ppid: 1, name: "git.exe" }, { pid: 11, ppid: 10, name: "ssh.exe" }, { pid: 12, ppid: 10, name: "node.exe" }, { pid: 13, ppid: 12, name: "cmd.exe" }, { pid: 14, ppid: 11, name: "helper.exe" }];
+    const started: Record<number, bigint | null | undefined> = { 10: 100n, 11: 110n, 12: 90n, 13: 120n, 14: 130n };
+    expect(descendants(10, all, (pid) => started[pid]).map((entry) => entry.pid)).toEqual([11, 14]);
+    // Where a start time is not known, the process is taken at its word.
+    expect(descendants(10, all, (pid) => (pid === 12 ? undefined : started[pid])).map((entry) => entry.pid).sort()).toEqual([11, 12, 13, 14]);
   });
 
   test("where a git program works is read from its command line and its folder", () => {

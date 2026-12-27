@@ -218,7 +218,7 @@ export async function stopWait(id: string, waitId: string, agents: LiveAgent[], 
   if (!all) throw new OutsideError("The running processes could not be listed, so nothing was stopped.");
   const shells = all.filter((entry) => entry.ppid === pid && SHELLS.test(entry.name));
   if (!shells.length) throw new OutsideError("No running command was found under that session.");
-  const trees = new Map(shells.map((shell) => [shell.pid, descendants(shell.pid, all).filter((entry) => !/^conhost(\.exe)?$/i.test(entry.name))]));
+  const trees = new Map(shells.map((shell) => [shell.pid, descendants(shell.pid, all, access.startTime).filter((entry) => !/^conhost(\.exe)?$/i.test(entry.name))]));
   const lines = await access.commandLines([...shells.map((shell) => shell.pid), ...[...trees.values()].flat().map((entry) => entry.pid)]);
   const startOf = (shell: ProcessEntry) => {
     const at = access.startTime(shell.pid);

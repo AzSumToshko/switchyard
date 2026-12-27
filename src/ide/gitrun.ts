@@ -160,23 +160,46 @@ export function gitPlace(commandLine: string | undefined, cwd: string | undefine
 
 const same = (a: string, b: string): boolean => resolve(a).toLowerCase() === resolve(b).toLowerCase();
 
+/** What `otherGitRunning` reads about the processes on this computer; the tests hand it made-up ones. */
+export interface ProcessView {
+  list: typeof listProcesses;
+  commandLines: typeof commandLines;
+  startTime: typeof processStartTime;
+  cwd: typeof processCwd;
+}
+
+export const thisComputer: ProcessView = { list: listProcesses, commandLines, startTime: processStartTime, cwd: processCwd };
+
+/**
+ * Programs through which a git this side cannot see may work in the repository: WSL (a git inside
+ * a Linux distribution, on the folder under /mnt) and Docker's virtual machine (one in a container
+ * the folder is mounted in). Their gits are not Windows processes, so while one of these runs, any
+ * git may be at work.
+ */
+export const HIDDEN_GITS = /^(wsl|wslhost|vmmem|vmmemwsl|com\.docker\.backend)(\.exe)?$/i;
+
 /**
  * Whether a git program other than the ones in `exclude` is running in the repository whose git
  * folder is `gitDir` (or in another worktree of it, which shares its branches and settings). A
- * git whose folder cannot be read (one running elevated, say) is taken to be there: what it may
- * hold is not touched.
+ * git whose command line or folder cannot be read (one running elevated, say) is taken to be
+ * there: what it may hold is not touched. So is any git while WSL or Docker's virtual machine
+ * runs, since a git in there is not seen at all (HIDDEN_GITS).
  */
-export async function otherGitRunning(gitDir: string, exclude: ReadonlySet<number>): Promise<boolean> {
-  const all = listProcesses();
+export async function otherGitRunning(gitDir: string, exclude: ReadonlySet<number>, look: ProcessView = thisComputer): Promise<boolean> {
+  const all = look.list();
   if (!all) return true;
+  if (all.some((entry) => HIDDEN_GITS.test(entry.name))) return true;
   const gits = all.filter((entry) => /^git(\.exe)?$/i.test(entry.name) && !exclude.has(entry.pid) && entry.pid !== process.pid);
   if (!gits.length) return false;
-  const lines = await commandLines(gits.map((entry) => entry.pid));
+  const lines = await look.commandLines(gits.map((entry) => entry.pid));
   const ours = commonDirOf(gitDir);
   for (const entry of gits) {
     // The program may have ended meanwhile; then it holds nothing.
-    if (processStartTime(entry.pid) === null) continue;
-    const place = gitPlace(lines.get(entry.pid), processCwd(entry.pid));
+    if (look.startTime(entry.pid) === null) continue;
+    // Without its command line, where it works is not known (`-C` and `--git-dir` name another place than its folder).
+    const line = lines.get(entry.pid);
+    if (line === undefined) return true;
+    const place = gitPlace(line, look.cwd(entry.pid));
     if (!place) return true;
     const its = place.gitDir ?? (place.folder ? gitDirOf(place.folder) : undefined);
     if (its && same(commonDirOf(its), ours)) return true;

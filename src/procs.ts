@@ -153,18 +153,34 @@ export function listProcesses(): ProcessEntry[] | undefined {
   }
 }
 
-/** The processes `pid` started, and the ones those started, from a list of every process. */
-export function descendants(pid: number, all: ProcessEntry[]): ProcessEntry[] {
+/**
+ * The processes `pid` started, and the ones those started, from a list of every process. A process
+ * keeps the number of a parent that has ended, and Windows hands that number out again: one that
+ * started before the process now holding its parent's number is not that process's child, and is
+ * left out with what it started. `startOf` reads when a process started (processStartTime); where
+ * either time is not known the process is taken at its word, as `related` in
+ * src/toolbox/system/processes.ts does.
+ */
+export function descendants(pid: number, all: ProcessEntry[], startOf: (pid: number) => bigint | null | undefined = processStartTime): ProcessEntry[] {
   const byParent = new Map<number, ProcessEntry[]>();
   for (const entry of all) if (entry.pid !== entry.ppid) byParent.set(entry.ppid, [...(byParent.get(entry.ppid) ?? []), entry]);
+  const starts = new Map<number, bigint | null | undefined>();
+  const start = (id: number) => {
+    if (!starts.has(id)) starts.set(id, startOf(id));
+    return starts.get(id);
+  };
+  const child = (parent: number, entry: ProcessEntry) => {
+    const [above, below] = [start(parent), start(entry.pid)];
+    return typeof above !== "bigint" || typeof below !== "bigint" || below >= above;
+  };
   const out: ProcessEntry[] = [];
   const seen = new Set<number>([pid]);
-  for (let queue = [...(byParent.get(pid) ?? [])]; queue.length; ) {
-    const next = queue.shift()!;
-    if (seen.has(next.pid)) continue;
+  for (let queue = (byParent.get(pid) ?? []).map((entry) => [pid, entry] as const); queue.length; ) {
+    const [parent, next] = queue.shift()!;
+    if (seen.has(next.pid) || !child(parent, next)) continue;
     seen.add(next.pid);
     out.push(next);
-    queue.push(...(byParent.get(next.pid) ?? []));
+    queue.push(...(byParent.get(next.pid) ?? []).map((entry) => [next.pid, entry] as const));
   }
   return out;
 }

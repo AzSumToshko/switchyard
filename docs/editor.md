@@ -180,8 +180,10 @@ file changed since it was read, for the same reason.
   desktop app, with your own shell profile and prompt, coloured by the editor's theme. They
   keep running while the panel is hidden or another page is shown. In a terminal the keys a
   shell uses (Ctrl+R, Ctrl+W, Ctrl+E and the like) go to the shell, as in Zed; Ctrl+Shift+W
-  closes the terminal, Ctrl+Tab goes to the next. An agent's own conversation still opens in
-  the separate terminal window. The app does not restart for an update while a shell is open.
+  closes the terminal, Ctrl+Tab goes to the next; closing one while a program runs in it asks
+  first. An agent's own conversation still opens in the separate terminal window. An update
+  waits while a program started in a shell runs; a shell that only waits at its prompt does not
+  hold it back, and is closed when the app restarts into the new version.
 - **Outline** of the open file, with the kind of each symbol and folding; **problems** panel,
   where a problem, a file's problems or all of them can be handed to an agent; a status bar
   with the branch, problems, servers, the cursor, line endings, encoding and language.

@@ -33,8 +33,14 @@ const MAX_POINTED = 4000;
 /** How many folders the user's trust is remembered for; past that the oldest is forgotten, which only ever asks again. */
 const MAX_TRUSTED = 400;
 
-/** A path on another computer. Looking at one makes Windows sign in to that server, so none is ever followed. */
-export const networkPath = (path: string) => path.startsWith("\\\\") || path.startsWith("//");
+/**
+ * A path on another computer. Looking at one makes Windows sign in to that server, so none is ever
+ * followed. Windows takes either slash in a path, so any two at the start name a server
+ * (`\\server`, `//server`, `\/server`, `/\server`), and so do the device forms `\\?\UNC\` and
+ * `\\.\UNC\`, which start with two as well. A local path in a device form (`\\?\C:\`) is refused
+ * with them: nothing here is handed one.
+ */
+export const networkPath = (path: string) => /^[\\/]{2}/.test(path);
 const lower = (path: string) => (process.platform === "win32" ? path.toLowerCase() : path);
 
 /** True when `inner` is `outer` or lies inside it. Both are canonical paths. */

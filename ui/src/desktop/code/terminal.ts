@@ -6,20 +6,22 @@
 // in the terminal window, which cannot reach the daemon.
 //
 // The programs outlive the page: after a reload the ones that still run are listed again, with
-// what they printed. Output arrives as numbered pieces (see ui/src/windows/terminal/tabs.ts).
+// what they printed. Output arrives as numbered pieces, down a channel of this page's own for each
+// terminal (see ui/src/windows/terminal/tabs.ts).
 //
 // What React draws (the tabs, which pane shows) is in the store `dock`. The terminals themselves
 // are objects of xterm.js, kept in `docked`: one is made when its pane is first drawn.
 import { FitAddon } from "@xterm/addon-fit";
 import { Terminal } from "@xterm/xterm";
 import { flushSync } from "react-dom";
-import { attempt, toast } from "../../components/overlay";
+import { attempt, confirmAction, toast } from "../../components/overlay";
 import { bridge, inApp } from "../../lib/bridge";
 import { baseName } from "../../lib/format";
 import { TERMINAL_HOME_TEXT } from "../../lib/foldertrust";
 import { createStore } from "../../lib/store";
+import { asksBeforeClosing } from "../../lib/term-close";
 import { plainLine } from "../../lib/runnables";
-import { clipboardKey, copyOrPaste, fontList, listenReady, termTheme, type Info, type Piece, type Snapshot } from "../../lib/term";
+import { attachTab, clipboardKey, copyOrPaste, fontList, listenReady, termTheme, type Info, type Piece, type TabNews } from "../../lib/term";
 import { code } from "./state";
 import { shellFolder } from "./trust";
 
@@ -87,8 +89,9 @@ export function attachDocked(info: Info, pane: HTMLDivElement): () => void {
   pane.addEventListener("contextmenu", onMenu);
 
   // Everything printed before this pane was drawn, then what follows it.
-  bridge.invoke<Snapshot>("terminal_snapshot", { id: info.id }).then((snap) => {
+  attachTab(info.id, (news) => heard(tab, news)).then((snap) => {
     if (!snap) throw new Error("There is no app to ask.");
+    if (hasWords(snap.data)) printed.set(info.id, Date.now());
     term.write(snap.data);
     tab.seq = snap.seq;
     tab.ready = true;
@@ -102,6 +105,22 @@ export function attachDocked(info: Info, pane: HTMLDivElement): () => void {
     term.dispose();
     docked.delete(info.id);
   };
+}
+
+/** A piece of what the shell printed, or its end, as the app sends them. */
+function heard(tab: Docked, news: TabNews): void {
+  if (news.kind === "exit") {
+    // Pieces still on their way are written first, so the note comes last.
+    if (!tab.ready) tab.exit = news.exitCode;
+    else tab.term.write("", () => ended(tab, news.exitCode));
+    return;
+  }
+  const { id } = tab.info;
+  if (printed.has(id) || hasWords(news.data)) printed.set(id, Date.now());
+  if (!tab.ready) return void tab.queue.push({ seq: news.seq, data: news.data });
+  if (news.seq <= tab.seq) return;
+  tab.seq = news.seq;
+  tab.term.write(news.data);
 }
 
 function ended(tab: Docked, exitCode: number | null | undefined): void {
@@ -135,8 +154,20 @@ export function selectTerminal(id: number | undefined): void {
   docked.get(id)?.term.focus();
 }
 
-/** Closes a terminal, ending its shell and everything started from it. */
+/**
+ * Closes a terminal, ending its shell and everything started from it. While a program started at
+ * its prompt still runs (the app says so: terminal_busy), the person is asked first; a shell that
+ * only waits at its prompt closes at once. An answer that cannot be had is taken as busy.
+ */
 export async function closeTerminal(id: number): Promise<void> {
+  const alive = docked.get(id)?.alive;
+  const busy = alive === false ? false : await bridge.invoke<boolean>("terminal_busy", { id }).catch(() => null);
+  if (!asksBeforeClosing(alive, busy)) return closeNow(id);
+  const title = dock.get().tabs.find((other) => other.info.id === id)?.info.title ?? "this terminal";
+  confirmAction(`Close ${title}?`, "A program is still running in it. Closing the terminal ends it and everything it started.", "Close", () => closeNow(id));
+}
+
+async function closeNow(id: number): Promise<void> {
   await bridge.invoke("terminal_close", { id }).catch(() => {});
   printed.delete(id);
   // Taking the tab out removes its pane, which disposes of its terminal (see attachDocked).
@@ -246,23 +277,7 @@ export function start(): Promise<void> {
   starting ??= (async () => {
     if (!inApp) return;
     fonts = fontList((await bridge.invoke<{ font?: string | null }>("terminal_tools").catch(() => null))?.font);
-    // Listen first, then read what exists: whatever happens in between arrives as an event.
-    await listenReady<{ id: number; seq: number; data: string }>("terminal-output", ({ id, seq, data }) => {
-      if (printed.has(id) || hasWords(data)) printed.set(id, Date.now());
-      const tab = docked.get(id);
-      if (!tab) return;
-      if (!tab.ready) return void tab.queue.push({ seq, data });
-      if (seq <= tab.seq) return;
-      tab.seq = seq;
-      tab.term.write(data);
-    });
-    await listenReady<{ id: number; exitCode: number | null }>("terminal-exit", ({ id, exitCode }) => {
-      const tab = docked.get(id);
-      if (!tab) return;
-      // Pieces still on their way are written first, so the note comes last.
-      if (!tab.ready) tab.exit = exitCode;
-      else tab.term.write("", () => ended(tab, exitCode));
-    });
+    // Listen first, then read what exists: whatever happens in between is told down the feed.
     await listenReady<Info>("terminal-added", (info) => { addTab(info); selectTerminal(info.id); });
     const list = await bridge.invoke<Info[]>("terminal_list").catch(() => null);
     for (const info of list ?? []) addTab(info);

@@ -10,21 +10,24 @@ use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 use tauri::menu::{CheckMenuItemBuilder, MenuBuilder, MenuItemBuilder};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+use tauri::{AppHandle, Manager, PhysicalPosition, PhysicalSize, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 use tauri_plugin_autostart::ManagerExt as _;
 use tauri_plugin_notification::NotificationExt as _;
 use tauri_plugin_window_state::{StateFlags, WindowExt as _};
 
 mod applog;
+mod feeds;
 mod jarvis_window;
 mod leave;
 mod terminal;
+mod updating;
 
 /// The daemon's entry point, relative to this crate.
 const CLI_PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../src/cli.ts");
 const POPUP_WIDTH: f64 = 392.0;
 const POPUP_HEIGHT: f64 = 600.0;
-/// The windows that show the daemon's state, and so are sent it each time it is read.
+/// The windows that show the daemon's state, and so are sent it each time it is read (through
+/// their feeds, app/src/feeds.rs, never as an event, which any window could listen to).
 const STATE_WINDOWS: [&str; 3] = ["main", "popup", "gauge"];
 
 #[derive(Clone, Deserialize)]
@@ -464,7 +467,7 @@ async fn page_lets_go(app: &AppHandle, how: leave::How, may_force: bool) -> bool
         leave::How::Quit => "quit",
         leave::How::Update => "update",
     };
-    let _ = app.emit_to("main", "main-close-asked", json!({ "how": named, "ask": id }));
+    feeds::tell(app, "main", "main-close-asked", json!({ "how": named, "ask": id }));
     let answer = tauri::async_runtime::spawn_blocking(move || answer.recv_timeout(LEAVE_ANSWER).ok()).await.ok().flatten();
     if answer.is_none() {
         state.leave.lock().unwrap_or_else(PoisonError::into_inner).expire(id);
@@ -533,42 +536,61 @@ fn keep_updated(app: AppHandle) {
                     }
                 } else {
                     // Without an answer from the daemon it is not known whether agents are working, so nothing is installed.
-                    let busy = state.as_ref().and_then(|h| h.get("busy").and_then(|v| v.as_bool())).unwrap_or(true);
-                    // Restarting would also end whatever runs in the terminal window. Installing unasked
-                    // also waits for the main window to be closed; one the user asked for does not.
-                    let window_open = app.get_webview_window("main").and_then(|w| w.is_visible().ok()).unwrap_or(false);
-                    if busy || terminal::any_running(&app) || (agreed != update.version && window_open) {
-                        if agreed == update.version && told_waiting != update.version {
-                            told_waiting = update.version.clone();
-                            notify(&app, "Switchyard update waits", &format!("Version {} is installed once no task is running and nothing runs in a terminal.", update.version));
-                        }
-                        wait = Duration::from_secs(300);
-                    } else if held_by_page == update.version && *app.state::<AppState>().main_unsaved.lock().unwrap_or_else(PoisonError::into_inner) {
-                        // Asked once already: the update waits until the changes are saved or the window is closed.
-                        wait = Duration::from_secs(300);
-                    } else if !page_lets_go(&app, leave::How::Update, false).await {
-                        held_by_page = update.version.clone();
-                        wait = Duration::from_secs(300);
-                    } else if update_blocked(&app).await.is_some() {
-                        // Work started while the page was asked: the update waits for it.
-                        wait = Duration::from_secs(300);
-                    } else {
-                        if downloaded.as_ref().is_none_or(|(version, _)| *version != update.version) {
-                            downloaded = update.download(|_, _| {}, || {}).await.ok().map(|bytes| (update.version.clone(), bytes));
-                        }
-                        if downloaded.is_none() {
-                            wait = Duration::from_secs(3600);
-                        } else if update_blocked(&app).await.is_some() {
-                            // Work started during the download: it is not ended; the update waits for it.
-                            wait = Duration::from_secs(300);
-                        } else if let Some((_, bytes)) = downloaded.take() {
-                            notify(&app, "Updating Switchyard", &format!("Installing version {}. It is back in the tray in a moment.", update.version));
-                            if install(&app, &update, &bytes).is_ok() {
-                                app.restart();
+                    let unknown = state.as_ref().and_then(|h| h.get("busy").and_then(|v| v.as_bool())).unwrap_or(true);
+                    // Restarting would also end whatever runs in the terminal window.
+                    let mut busy = unknown || terminal::any_running(&app);
+                    // The page's answer about unsaved changes, asked only once the update is downloaded.
+                    let mut page: Option<bool> = None;
+                    // The order is decided in updating.rs; here each step is taken and the facts read again.
+                    wait = loop {
+                        let unsaved = app.get_webview_window("main").is_some() && *app.state::<AppState>().main_unsaved.lock().unwrap_or_else(PoisonError::into_inner);
+                        // Installing unasked also waits for the main window to be closed; one the user asked for does not.
+                        let window_open = app.get_webview_window("main").and_then(|w| w.is_visible().ok()).unwrap_or(false);
+                        let facts = updating::Facts {
+                            busy,
+                            waits_for_window: agreed != update.version && window_open,
+                            unsaved,
+                            held_by_page: held_by_page == update.version && unsaved,
+                            downloaded: downloaded.as_ref().is_some_and(|(version, _)| *version == update.version),
+                            page,
+                        };
+                        match updating::next(facts) {
+                            updating::Step::WaitForWork => {
+                                if agreed == update.version && told_waiting != update.version {
+                                    told_waiting = update.version.clone();
+                                    notify(&app, "Switchyard update waits", &format!("Version {} is installed once no task is running and nothing runs in a terminal.", update.version));
+                                }
+                                break Duration::from_secs(300);
                             }
-                            wait = Duration::from_secs(3600);
+                            // Asked once already, the update waits until the changes are saved or the window is closed.
+                            updating::Step::WaitForWindow | updating::Step::WaitForSave => break Duration::from_secs(300),
+                            updating::Step::Download => {
+                                downloaded = update.download(|_, _| {}, || {}).await.ok().map(|bytes| (update.version.clone(), bytes));
+                                if downloaded.is_none() {
+                                    break Duration::from_secs(3600);
+                                }
+                            }
+                            // After the download, which may have taken minutes: changes made meanwhile are asked about too.
+                            updating::Step::AskPage => {
+                                let yes = page_lets_go(&app, leave::How::Update, false).await;
+                                if !yes {
+                                    held_by_page = update.version.clone();
+                                }
+                                page = Some(yes);
+                            }
+                            updating::Step::Install => {
+                                if let Some((_, bytes)) = downloaded.take() {
+                                    notify(&app, "Updating Switchyard", &format!("Installing version {}. It is back in the tray in a moment.", update.version));
+                                    if install(&app, &update, &bytes).is_ok() {
+                                        app.restart();
+                                    }
+                                }
+                                break Duration::from_secs(3600);
+                            }
                         }
-                    }
+                        // Work may have started during the download or while the page was asked; it is not ended, the update waits for it.
+                        busy = update_blocked(&app).await.is_some();
+                    };
                 }
             }
             tokio_sleep(wait).await;
@@ -600,9 +622,12 @@ fn open_notices(app: AppHandle) -> Result<(), String> {
 }
 
 /// A path on another computer (a UNC path). Looking at one makes Windows sign in to that server
-/// with the user's account, so a path the interface was handed is never followed there.
-fn network_path(path: &str) -> bool {
-    path.starts_with("\\\\") || path.starts_with("//")
+/// with the user's account, so a path the interface was handed is never followed there. Windows
+/// takes either slash, so any two at the start name a server (`\\server`, `//server`, `\/server`,
+/// `/\server`), as do the device forms `\\?\UNC\` and `\\.\UNC\`, which start with two as well.
+/// The same rule as `networkPath` in src/ide/workspace.ts.
+pub(crate) fn network_path(path: &str) -> bool {
+    matches!(path.as_bytes(), [b'\\' | b'/', b'\\' | b'/', ..])
 }
 
 /// Opens a folder in Explorer. Only existing directories on this computer are accepted.
@@ -900,7 +925,7 @@ fn on_main_window_event(window: &tauri::Window, event: &WindowEvent) {
             }
             api.prevent_close();
             if let Some(id) = leave.ask_close() {
-                let _ = window.emit_to("main", "main-close-asked", json!({ "how": "close", "ask": id }));
+                feeds::tell(window.app_handle(), "main", "main-close-asked", json!({ "how": "close", "ask": id }));
             }
         }
         // A window opened later has a new page, which says again what it holds.
@@ -938,8 +963,8 @@ fn show_main_now(app: &AppHandle, view: Option<&str>) {
         let _ = window.show();
         let _ = window.set_focus();
         if let Some(view) = view {
-            // To this window alone: an event emitted without a target reaches every window that listens.
-            let _ = window.emit_to("main", "navigate", view);
+            // To this window alone, through its feed (app/src/feeds.rs).
+            feeds::tell(app, "main", "navigate", view);
         }
         return;
     }
@@ -1018,7 +1043,7 @@ fn toggle_popup(app: &AppHandle, click: PhysicalPosition<f64>) {
     *state.popup_shown_at.lock().unwrap_or_else(PoisonError::into_inner) = Some(Instant::now());
     let _ = popup.show();
     let _ = popup.set_focus();
-    let _ = popup.emit_to("popup", "popup-shown", ());
+    feeds::tell(app, "popup", "popup-shown", ());
 }
 
 // ---- tray ----
@@ -1300,7 +1325,7 @@ fn watch_state(app: &AppHandle) {
                     // Only to the windows that show it: not the terminal window, which is kept away from
                     // the daemon's data, nor Catalina's, which reads its own.
                     for window in STATE_WINDOWS {
-                        let _ = app.emit_to(window, "state", &state);
+                        feeds::tell(&app, window, "state", &state);
                     }
                     // The gauge reports where it is dragged to; written here, at most once a second, not on every pixel.
                     if let Some((x, y)) = app.state::<AppState>().gauge_moved.lock().unwrap_or_else(PoisonError::into_inner).take() {
@@ -1313,7 +1338,7 @@ fn watch_state(app: &AppHandle) {
                 Err(message) => {
                     failures += 1;
                     for window in STATE_WINDOWS {
-                        let _ = app.emit_to(window, "offline", &message);
+                        feeds::tell(&app, window, "offline", &message);
                     }
                 }
             }
@@ -1367,11 +1392,16 @@ fn main() {
         .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, Some(vec!["--silent"])))
         .manage(AppState::default())
         .manage(terminal::Terminals::default())
+        .manage(feeds::WindowFeeds::default())
         .invoke_handler(tauri::generate_handler![api, open_main, window_zoom, hide_popup, autostart_get, autostart_set, open_folder, open_link, open_notices, update_check, update_install, gauge_get, gauge_set, gauge_resize, open_in_editor,
             jarvis_window::jarvis_window_get, jarvis_window::jarvis_window_set, jarvis_window::jarvis_window_areas,
             terminal::terminal_resume, terminal::terminal_shell, terminal::terminal_dock, terminal::terminal_write, terminal::terminal_resize, terminal::terminal_close,
-            terminal::terminal_list, terminal::terminal_snapshot, terminal::terminal_tools, terminal::terminal_window_close, terminal::terminal_external, main_unsaved, main_window_close])
+            terminal::terminal_list, terminal::terminal_busy, terminal::terminal_attach, terminal::terminal_tools, terminal::terminal_window_close, terminal::terminal_external, main_unsaved, main_window_close, feeds::window_feed])
         .on_window_event(|window, event| {
+            // A window that is gone is told nothing more; one opened again hands in a new feed.
+            if let WindowEvent::Destroyed = event {
+                window.app_handle().state::<feeds::WindowFeeds>().forget(window.label());
+            }
             if window.label() == "main" {
                 on_main_window_event(window, event);
             }
@@ -1485,6 +1515,19 @@ mod tests {
         for (method, path) in [("GET", "/voice/memory"), ("POST", "/voice/owner/forget"), ("POST", "/voice/settings"), ("GET", "/state"), ("POST", "/config")] {
             assert_eq!(window_reach(jarvis_window::WINDOW, method, path), None, "{method} {path}");
         }
+    }
+
+    #[test]
+    fn a_path_on_another_computer_is_never_followed_whichever_slashes_name_it() {
+        for path in [r"\\server\share", "//server/share", r"\/evil/share/x", r"/\evil\share", r"\\?\UNC\evil\share\x", r"\\.\UNC\evil\share", "//?/UNC/evil/share"] {
+            assert!(network_path(path), "{path}");
+        }
+        for path in [r"C:\work", "C:/work", r"\work", "/home/me", "", r"\"] {
+            assert!(!network_path(path), "{path}");
+        }
+        // Refused before anything looks at the path.
+        assert!(open_folder(r"\/evil/share".into()).is_err());
+        assert!(open_in_editor(r"/\evil\share".into()).is_err());
     }
 
     #[test]

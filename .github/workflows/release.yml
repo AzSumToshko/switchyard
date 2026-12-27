@@ -1,13 +1,25 @@
 name: Release
 
-# Pushing a tag like v0.5.0 releases that version, in three jobs, each with only what it needs:
+# Pushing a tag like v0.5.0 releases that version, in four jobs, each with only what it needs:
 #   test     the checks of the CI workflow, the Rust tests and the licence list. Nothing goes on
 #            unless they all pass.
-#   build    builds the Android app and the desktop app, then signs them. The signing keys come in
-#            only after every third-party program (packages, build scripts) has run, each in the
-#            one step that uses it, and the code-signing certificate is removed again at the end.
-#   publish  makes the release in this repository, with the file the desktop app's updater reads
-#            (latest.json) and the licence notices; GitHub's archives of the tag are its source.
+#   build    builds the Android app (signed with the runner's own debug key), the daemon, the
+#            desktop app and the Tauri command line, from the lock files alone: no cache is
+#            restored, Gradle's own download and every Gradle dependency are checked against
+#            pinned SHA-256 values (mobile/gradle/verification-metadata.xml), and tauri-cli is
+#            compiled from crates.io with its lock file. It holds no secret. It hands on what it
+#            built with the SHA-256 of each file.
+#   sign     the only job with the signing keys, in the `release` environment. It checks that the
+#            files are the ones the build job made, then runs only the signing tools: apksigner
+#            signs the Android app with the release key, and the Tauri command line from the build
+#            job puts the installer together around the binaries, signing them, the installer and
+#            the update with signtool and the update key. Nothing is installed or compiled here.
+#   publish  checks the signed files against the sign job's SHA-256 values, then makes the release
+#            in this repository, with the file the desktop app's updater reads (latest.json) and
+#            the licence notices; GitHub's archives of the tag are its source.
+# Files go from job to job through this repository's cache, keyed by this run: artifacts count
+# against the account's storage, which other repositories can fill (that failed a release). The
+# SHA-256 values travel as job outputs, so a file that changed on the way stops the release.
 # Third-party actions are pinned to a commit: a tag can be moved to other code, a commit cannot.
 on:
   push:
@@ -37,9 +49,11 @@ jobs:
         shell: bash
         run: |
           if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/prod; then echo "$GITHUB_REF_NAME ($GITHUB_SHA) is not on prod; release from a commit on prod."; exit 1; fi
+      # Bun's own download, not one kept by an earlier run.
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: 1.3.11
+          no-cache: true
       - run: bun install --frozen-lockfile
       - name: The tag must match the version in the source
         shell: bash
@@ -52,12 +66,10 @@ jobs:
       - name: Build the daemon executable
         run: bun tools/build-daemon.ts
       # The same Rust as app/rust-toolchain.toml, so a release is not built with whatever is newest that day.
+      # No cache of compiled crates: a release builds from the lock file alone.
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           toolchain: 1.98.1
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        with:
-          workspaces: app
       - name: The desktop app's Rust tests
         working-directory: app
         run: cargo test --locked
@@ -67,9 +79,11 @@ jobs:
   build:
     needs: test
     runs-on: windows-latest
-    timeout-minutes: 60
+    timeout-minutes: 90
     permissions:
       contents: read
+    outputs:
+      hashes: ${{ steps.hashes.outputs.hashes }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -77,43 +91,132 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: 1.3.11
+          no-cache: true
       - run: bun install --frozen-lockfile
       - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
         with:
           distribution: temurin
           java-version: 21
-      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
-        with:
-          gradle-version: "8.14"
-      # Signed with the project's own key: Android only installs a newer app over one signed alike.
-      - name: Build the Android app
+      # Gradle itself, checked against the SHA-256 Gradle publishes for it, in place of an action
+      # that would restore Gradle and its downloads from earlier runs.
+      - name: Gradle 8.14, checked
         shell: pwsh
-        env:
-          ANDROID_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
-          SWITCHYARD_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
         run: |
-          if (-not $env:ANDROID_KEYSTORE) { throw "The ANDROID_KEYSTORE secret is missing; a release must not carry an app signed with a throwaway key." }
-          $env:SWITCHYARD_KEYSTORE = Join-Path $env:RUNNER_TEMP "switchyard-android.jks"
-          [IO.File]::WriteAllBytes($env:SWITCHYARD_KEYSTORE, [Convert]::FromBase64String($env:ANDROID_KEYSTORE))
-          try { pwsh tools/build-mobile.ps1; if ($LASTEXITCODE -ne 0) { throw "Building the Android app failed." } }
-          finally { Remove-Item $env:SWITCHYARD_KEYSTORE }
+          $zip = Join-Path $env:RUNNER_TEMP "gradle-8.14-bin.zip"
+          Invoke-WebRequest -Uri "https://services.gradle.org/distributions/gradle-8.14-bin.zip" -OutFile $zip
+          $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($hash -ne "61ad310d3c7d3e5da131b76bbf22b5a4c0786e9d892dae8c1658d4b484de3caa") { throw "The Gradle download is not the one expected (SHA-256 $hash)." }
+          Expand-Archive $zip -DestinationPath $env:RUNNER_TEMP
+          Join-Path $env:RUNNER_TEMP "gradle-8.14\bin" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+      # Signed here with the runner's debug key, which the sign job replaces with the release key.
+      # Every dependency Gradle fetches is checked against mobile/gradle/verification-metadata.xml.
+      - name: Build the Android app
+        run: pwsh tools/build-mobile.ps1 -DebugKey
       - name: Build the daemon executable
         run: bun tools/build-daemon.ts
       # The same Rust as app/rust-toolchain.toml, so a release is not built with whatever is newest that day.
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           toolchain: 1.98.1
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        with:
-          workspaces: app
-      # The tauri-cli version that builds and signs locally (app/tools/install.ps1).
-      - uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2
-        with:
-          tool: tauri-cli@2.13.0
-      # Compiling runs the crates' build scripts, so it happens before any signing key is here.
+      # The tauri-cli version that builds and signs locally (app/tools/install.ps1), compiled from
+      # crates.io with its own lock file. No prebuilt download, and no other way if this fails.
+      - name: Install tauri-cli
+        shell: pwsh
+        run: |
+          cargo install --locked tauri-cli --version 2.13.0 --root (Join-Path $env:RUNNER_TEMP "tauri-cli")
+          if ($LASTEXITCODE -ne 0) { throw "tauri-cli could not be installed." }
       - name: Compile the desktop app
         working-directory: app
-        run: cargo tauri build --ci --no-bundle
+        shell: pwsh
+        run: |
+          & (Join-Path $env:RUNNER_TEMP "tauri-cli\bin\cargo-tauri.exe") build --ci --no-bundle
+          if ($LASTEXITCODE -ne 0) { throw "Compiling the desktop app failed." }
+      - name: Collect what the sign job needs
+        shell: bash
+        run: |
+          mkdir handoff
+          cp app/target/release/Switchyard.exe app/binaries/switchyardd-x86_64-pc-windows-msvc.exe handoff/
+          cp app/binaries/Switchyard.apk handoff/Switchyard-unsigned.apk
+          cp "$RUNNER_TEMP/tauri-cli/bin/cargo-tauri.exe" handoff/
+          ls -l handoff
+      - name: SHA-256 of each file
+        id: hashes
+        shell: bash
+        run: |
+          (cd handoff && sha256sum -b -- *) > "$RUNNER_TEMP/hashes.txt"
+          cat "$RUNNER_TEMP/hashes.txt"
+          echo "hashes=$(base64 -w0 "$RUNNER_TEMP/hashes.txt")" >> "$GITHUB_OUTPUT"
+      # The attempt is part of the key: a cache key is written once, so a build run again would
+      # otherwise fail to save what it built, and the next job would take the first build's files.
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: handoff/
+          key: build-${{ github.run_id }}-${{ github.run_attempt }}
+
+  sign:
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 30
+    # The signing keys are secrets of this environment alone, which only a v* tag may use.
+    environment: release
+    permissions:
+      contents: read
+    outputs:
+      hashes: ${{ steps.hashes.outputs.hashes }}
+    steps:
+      # For the app's configuration, icons, installer hooks and the files the installer carries.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      # This attempt's build, or, when only this job is run again, the newest earlier one of this run.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: handoff/
+          key: build-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: build-${{ github.run_id }}-
+          fail-on-cache-miss: true
+      - name: The files are the ones the build job made
+        shell: bash
+        env:
+          EXPECTED: ${{ needs.build.outputs.hashes }}
+        run: |
+          [ -n "$EXPECTED" ] || { echo "The build job gave no SHA-256 values."; exit 1; }
+          echo "$EXPECTED" | base64 -d > "$RUNNER_TEMP/expected.txt"
+          cd handoff
+          sed -E 's/^[0-9a-f]{64} [ *]//' "$RUNNER_TEMP/expected.txt" | sort > "$RUNNER_TEMP/named.txt"
+          ls -1 | sort > "$RUNNER_TEMP/here.txt"
+          diff "$RUNNER_TEMP/named.txt" "$RUNNER_TEMP/here.txt" || { echo "The files are not the ones the build job made."; exit 1; }
+          sha256sum -c --strict "$RUNNER_TEMP/expected.txt"
+      # The bundler reads the Cargo manifest (cargo metadata); nothing is compiled.
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: 1.98.1
+      - name: Put the build where the bundler looks for it
+        shell: bash
+        run: |
+          mkdir -p app/target/release app/binaries
+          cp handoff/Switchyard.exe app/target/release/
+          cp handoff/switchyardd-x86_64-pc-windows-msvc.exe app/binaries/
+      # Signed with the project's own key: Android only installs a newer app over one signed alike.
+      # apksigner replaces the debug key's signature, with the scheme the Gradle build uses (v2).
+      - name: Sign the Android app
+        shell: pwsh
+        env:
+          ANDROID_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
+          SWITCHYARD_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          if (-not $env:ANDROID_KEYSTORE) { throw "The ANDROID_KEYSTORE secret is missing; a release must not carry an app signed with a throwaway key." }
+          if ($env:JAVA_HOME_21_X64) { $env:JAVA_HOME = $env:JAVA_HOME_21_X64; $env:PATH = "$env:JAVA_HOME\bin;$env:PATH" }
+          $tools = Get-ChildItem (Join-Path $env:ANDROID_HOME "build-tools") -Directory | Where-Object Name -match '^\d+\.\d+\.\d+$' | Sort-Object { [version]$_.Name } | Select-Object -Last 1
+          $apksigner = Join-Path $tools.FullName "apksigner.bat"
+          $store = Join-Path $env:RUNNER_TEMP "switchyard-android.jks"
+          [IO.File]::WriteAllBytes($store, [Convert]::FromBase64String($env:ANDROID_KEYSTORE))
+          try {
+            & $apksigner sign --ks $store --ks-key-alias switchyard --ks-pass env:SWITCHYARD_KEYSTORE_PASSWORD --key-pass env:SWITCHYARD_KEYSTORE_PASSWORD --v1-signing-enabled false --v2-signing-enabled true --v3-signing-enabled false --v4-signing-enabled false --out app/binaries/Switchyard.apk handoff/Switchyard-unsigned.apk
+            if ($LASTEXITCODE -ne 0) { throw "Signing the Android app failed." }
+          } finally { Remove-Item $store }
+          & $apksigner verify --print-certs app/binaries/Switchyard.apk
+          if ($LASTEXITCODE -ne 0) { throw "The signed Android app does not verify." }
       - name: Import the code-signing certificate
         shell: pwsh
         env:
@@ -124,14 +227,19 @@ jobs:
           [IO.File]::WriteAllBytes($path, [Convert]::FromBase64String($env:WINDOWS_CERTIFICATE))
           try { Import-PfxCertificate -FilePath $path -CertStoreLocation Cert:\CurrentUser\My -Password (ConvertTo-SecureString $env:WINDOWS_CERTIFICATE_PASSWORD -AsPlainText -Force) | Out-Null }
           finally { Remove-Item $path }
-      # Signs the executables and the installer with the certificate, and the installer again with
-      # the update key, which installed copies check before they run an update.
+      # The Tauri command line the build job compiled (checked above) puts the installer together
+      # around the binaries. It signs the executables, the uninstaller and the installer with the
+      # certificate, and the installer again with the update key, which installed copies check
+      # before they run an update. The NSIS tools it fetches are checked against hashes it carries.
       - name: Make and sign the installer
         working-directory: app
+        shell: pwsh
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: cargo tauri bundle --ci
+        run: |
+          & (Join-Path $env:GITHUB_WORKSPACE "handoff\cargo-tauri.exe") bundle --ci
+          if ($LASTEXITCODE -ne 0) { throw "Making the installer failed." }
       - name: Remove the code-signing certificate
         if: always()
         shell: pwsh
@@ -152,22 +260,30 @@ jobs:
           } finally { $store.Close() }
           if (Get-ChildItem Cert:\CurrentUser\My | Where-Object Thumbprint -eq $thumbprint) { throw "The code-signing certificate is still in the store." }
       - name: Collect what is released
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory release | Out-Null
+          Copy-Item app/target/release/bundle/nsis/*-setup.exe, app/target/release/bundle/nsis/*-setup.exe.sig, app/binaries/Switchyard.apk release/
+          # The installer, and the app and the daemon as they went into it.
+          foreach ($file in @(Get-Item release/*-setup.exe, app/target/release/Switchyard.exe, app/binaries/switchyardd-x86_64-pc-windows-msvc.exe)) {
+            $signature = Get-AuthenticodeSignature $file.FullName
+            if ($signature.Status -ne "Valid") { throw "$($file.Name) is not signed: $($signature.StatusMessage)" }
+          }
+          Get-ChildItem release | Format-Table Name, Length
+      - name: SHA-256 of each file
+        id: hashes
         shell: bash
         run: |
-          mkdir release
-          cp app/target/release/bundle/nsis/*-setup.exe app/target/release/bundle/nsis/*-setup.exe.sig app/binaries/Switchyard.apk release/
-          ls -l release
-      # Handed to the publish job through this repository's cache, keyed by this run: artifacts count
-      # against the account's storage, which other repositories can fill (that failed a release).
-      # The attempt is part of the key: a cache key is written once, so a build run again would
-      # otherwise fail to save what it built, and the publish job would take the first build's files.
+          (cd release && sha256sum -b -- *) > "$RUNNER_TEMP/hashes.txt"
+          cat "$RUNNER_TEMP/hashes.txt"
+          echo "hashes=$(base64 -w0 "$RUNNER_TEMP/hashes.txt")" >> "$GITHUB_OUTPUT"
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: release/
           key: release-${{ github.run_id }}-${{ github.run_attempt }}
 
   publish:
-    needs: build
+    needs: sign
     runs-on: windows-latest
     timeout-minutes: 20
     permissions:
@@ -176,13 +292,26 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      # This attempt's build, or, when only the publish job is run again, the newest earlier one of this run.
+      # This attempt's signed files, or, when only the publish job is run again, the newest earlier ones of this run.
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: release/
           key: release-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: release-${{ github.run_id }}-
           fail-on-cache-miss: true
+      # Before anything is uploaded: exactly the files the sign job signed, unchanged.
+      - name: The files are the ones the sign job signed
+        shell: bash
+        env:
+          EXPECTED: ${{ needs.sign.outputs.hashes }}
+        run: |
+          [ -n "$EXPECTED" ] || { echo "The sign job gave no SHA-256 values."; exit 1; }
+          echo "$EXPECTED" | base64 -d > "$RUNNER_TEMP/expected.txt"
+          cd release
+          sed -E 's/^[0-9a-f]{64} [ *]//' "$RUNNER_TEMP/expected.txt" | sort > "$RUNNER_TEMP/named.txt"
+          ls -1 | sort > "$RUNNER_TEMP/here.txt"
+          diff "$RUNNER_TEMP/named.txt" "$RUNNER_TEMP/here.txt" || { echo "The files are not the ones the sign job signed."; exit 1; }
+          sha256sum -c --strict "$RUNNER_TEMP/expected.txt"
       # What the desktop app's updater reads: the version, where the installer is and its signature.
       - name: Write latest.json
         shell: bash
@@ -218,10 +347,15 @@ jobs:
           cp THIRD-PARTY-NOTICES.txt release/
           cp notes.md page.md
           printf '\n---\nSwitchyard is free software under the GNU General Public License, version 3 or later, and comes with no warranty. **Source:** the "Source code" archives below are the complete source of this version; `docs/development.md` in them says how to build it. `THIRD-PARTY-NOTICES.txt` lists the other free software the app carries and their licences.\n' >> page.md
+          # Marked as the latest release only when no higher version is tagged: the app's updater reads
+          # latest.json from the latest release, and a fix to an older line must not send users back to it.
+          highest=$(gh api "repos/$GITHUB_REPOSITORY/tags" --paginate --jq '.[].name' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1)
+          if [ "$highest" = "$GITHUB_REF_NAME" ]; then latest=true; else latest=false; fi
+          echo "Highest version tagged: $highest; latest: $latest"
           # Run again after a failed publish, the release is already there: its files and text are replaced.
           if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload "$GITHUB_REF_NAME" release/* --repo "$GITHUB_REPOSITORY" --clobber
-            gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --notes-file page.md --draft=false --latest
+            gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --notes-file page.md --draft=false "--latest=$latest"
           else
-            gh release create "$GITHUB_REF_NAME" release/* --repo "$GITHUB_REPOSITORY" --verify-tag --title "Switchyard $GITHUB_REF_NAME" --notes-file page.md --latest
+            gh release create "$GITHUB_REF_NAME" release/* --repo "$GITHUB_REPOSITORY" --verify-tag --title "Switchyard $GITHUB_REF_NAME" --notes-file page.md "--latest=$latest"
           fi
