@@ -117,7 +117,7 @@ export class Hub {
   private choices: Record<string, OptionChoice[]> = {};
   private projects: ProjectProfile[] = loadProjects();
   /** A task the user is composing elsewhere (sent from the editor) for the app to open. */
-  draft: { id: string; prompt: string; cwd: string } | null = null;
+  draft: { id: string; prompt: string; cwd: string; byProgram?: boolean } | null = null;
   /** Called for events worth a notification. */
   onEvent: (event: HubEvent) => void = () => {};
   /** Called whenever a task reaches an end, after its own follow-up (checks, loop) has been decided. */

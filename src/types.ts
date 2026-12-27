@@ -269,6 +269,7 @@ export interface CreateTaskRequest {
   /**
    * Set by the daemon, never taken from the caller: the task was not started in the app, so it
    * asks before it acts and runs without the agent's usual options that act unasked (Task.outside).
+   * The app may ask for it, never take it away: a task a program filled in, started unchanged.
    */
   outside?: boolean;
   /** Picture the project's preview after each turn, whatever the kind of work. */

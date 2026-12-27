@@ -195,3 +195,20 @@ describe("two tasks and a session in one project", () => {
     // so a caller outside the app is tried on the Hub itself (tests/restraint.test.ts).
   });
 });
+
+// Not coordination, but this daemon takes every caller as the app (the tests run from source).
+describe("the New Task form filled in from the app", () => {
+  test("is not marked as a program's, and the app may start a task as one from outside", async () => {
+    const repo = mkdtempSync(join(tmpdir(), "switchyard-draft-"));
+    await call("POST", "/draft", { prompt: "FAKE say drafted", cwd: repo });
+    expect((await call("GET", "/state")).draft.byProgram).toBeUndefined();
+    await call("POST", "/draft/clear");
+    // A program's draft started unchanged: the app asks for an outside task, and gets one.
+    const asked = await call("POST", "/tasks", { prompt: "FAKE say hi", cwd: repo, manager: "you", outside: true });
+    expect({ permissions: asked.permissions, outside: asked.outside }).toEqual({ permissions: "ask", outside: true });
+    const own = await call("POST", "/tasks", { prompt: "FAKE say hi", cwd: repo, manager: "you", outside: false });
+    expect(own.outside).toBeUndefined();
+    await finished(asked.id);
+    await finished(own.id);
+  });
+});

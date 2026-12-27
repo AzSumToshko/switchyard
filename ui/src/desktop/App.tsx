@@ -40,7 +40,7 @@ function onState(next: DaemonState): void {
     void bridge.post("/draft/clear");
     closeDialogs();
     setView("tasks");
-    openNewTask({ prompt: next.draft.prompt, cwd: next.draft.cwd });
+    openNewTask({ prompt: next.draft.prompt, cwd: next.draft.cwd, byProgram: next.draft.byProgram });
   }
 }
 
