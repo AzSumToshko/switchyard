@@ -2,8 +2,9 @@
 
 ## 0.23.1
 
-A fifth review of 0.23.0 looked for every way around what it promised; this release closes what it
-found. Releases are also built without secrets and signed in a step of their own.
+Two reviews of 0.23.0 and of this release looked for every way around what Switchyard promises;
+this release closes what they found. Releases are also built without secrets and signed in a step of
+their own.
 
 ### Asking before acting
 - A plan started from the command line or by an agent asks before each of its steps acts, as a
@@ -12,6 +13,12 @@ found. Releases are also built without secrets and signed in a step of their own
   after its usage limit.
 - Helper jobs (plan drafts, commit messages, summaries) run without the options that let an agent
   act unasked, and no Claude Code that Switchyard starts updates itself.
+- Tasks started from the command line, by other programs or by a schedule's web address ask before
+  they act, even when Claude or Codex is set to act without asking in Settings.
+- Only the Switchyard app can take a picture of your screen, run a schedule right away or see a
+  schedule's web address secret; no picture is taken while agents are stopped or a password window
+  is open. Task folders must be on one of this computer's drives.
+- Catalina only allows a request by voice when she can read the whole request out.
 
 ### Computer control and the git tools
 - Git's looking tools no longer start filter programs that a repository's own settings name.
@@ -27,6 +34,13 @@ found. Releases are also built without secrets and signed in a step of their own
   for secrets in UTF-16 and binary files too, and in what a commit hook adds.
 - Reading another GitHub repository asks first. Paths to network shares are not opened before you
   answer. Taking back a standing answer also cancels the calls it had already let through.
+- Pushing also checks merges, set-aside work, commit and tag messages and files kept by Git LFS for
+  secrets, and asks the remote what it already has. A branch is never made from a stash, and a push
+  to a protected GitHub branch is refused when its protection can't be read.
+- Excel and Word open files from your project only, with macros switched off, and ask every time
+  before opening a file that can hold macros. Browser uploads take files from your project only.
+- Clicks in code editors, file managers and launchers count as commands, and a list of keys stops
+  after a shortcut that opens an Open, Save or Print dialog.
 
 ### Secrets
 - Passwords that contain "@" are hidden whole in settings, reports and logs. Very long lines are
@@ -36,6 +50,10 @@ found. Releases are also built without secrets and signed in a step of their own
 - A custom model's server that redirects is reported instead of followed, and moving a model to
   another server removes the key kept for the old one.
 - A note you delete leaves nothing behind that a planted copy could use to pass as yours.
+- Reports and logs also hide addresses with a token as the user or a password without one, and
+  passwords given to net use, net user, gh secret set, ldapsearch, keytool, smbclient, mongo and
+  htpasswd. A custom model's key is only ever sent to the server it was entered for, is hidden in
+  reports, and is not passed to programs the agent starts.
 
 ### The app and the editor
 - The terminal window and the small windows can no longer hear what Switchyard sends to other
@@ -46,8 +64,11 @@ found. Releases are also built without secrets and signed in a step of their own
   tests start without a window close with their tab.
 - Paths such as `\/server/share` are recognised as network paths and never opened. Cleaning up
   git's lock files leaves them alone while WSL or Docker runs.
+- Folders are opened only from this computer's own drives, in the editor, the terminal and the Open
+  buttons. Quitting from the tray is no longer cancelled when an automatic update asks at the same
+  moment.
 
-### The phone (app 0.22.2)
+### The phone (app 0.22.3)
 - A permission request's notification and the "Needs you" widget show what the agent wants to run.
   Allow is offered there only when all of it is shown; otherwise use Deny, or open Switchyard.
   Update the phone app too: an older app offers no Allow outside the page.
@@ -62,10 +83,18 @@ found. Releases are also built without secrets and signed in a step of their own
 - The app counts a VPN as Tailscale only when it uses Tailscale's DNS and reaches your computer.
   Links from other apps can't open the app's internal pages, and a link that points it at another
   computer warns first.
+- Allow from a notification or widget shows the whole request and asks once more ("Allow this").
+  When an agent and one of Switchyard's tools both wait in one task, both reach the phone.
+- The phone refuses network paths; its pictures show only this computer's pages, the preview and
+  the task's own files; work is pushed from the phone only on a new branch; tool updates are started
+  at the computer.
 
 ### Releases
 - Releases are built without secrets or cached files, and signed in a separate step that checks
   every file first and runs only after the owner approves it.
+- The program that makes and signs the installer is built on its own; built files pass between the
+  release's steps within one run only; signatures are checked against the project's certificate.
+
 
 ## 0.23.0
 
