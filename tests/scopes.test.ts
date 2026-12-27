@@ -2,11 +2,12 @@
 // would start, with its shell and host; a folder is where it really is; a site keeps its own domain
 // in view. Each case here is one an answer must not stretch to.
 import "./home";
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
+import * as fs from "node:fs";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, rmdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { appScope, findProgram, folderScope, openFacts, openScope, programFacts, programLine, programScope, sensitiveFolder, siteScope, wslProgramFacts } from "../src/toolbox/scopes";
+import { appScope, findProgram, realPath, folderScope, openFacts, openScope, programFacts, programLine, programScope, sensitiveFolder, siteScope, wslProgramFacts } from "../src/toolbox/scopes";
 import { browserTarget } from "../src/toolbox/tools";
 import { clicksRun, typingRuns } from "../src/toolbox/desktop/sensitive";
 import { composeReach, serviceReach } from "../src/toolbox/docker/composefacts";
@@ -310,6 +311,24 @@ describe("folders and sites", () => {
     expect(openFacts(caller, { target: "ms-settings:x" })?.always).toBe(true);
     } finally {
       rmSync(project, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("a share on another computer", () => {
+  test("is never looked at before the user is asked: no scope, asked every time, and no file-system call", () => {
+    const caller = { cwd: "C:\\work\\shop", roots: ["C:\\work\\shop"] };
+    const spies = [spyOn(fs, "existsSync"), spyOn(fs, "statSync"), spyOn(fs.realpathSync, "native"), spyOn(fs, "lstatSync")];
+    try {
+      for (const path of ["\\\\host\\share\\a.txt", "//host/share/a.txt", "\\\\?\\UNC\\host\\share\\a.txt", "\\\\.\\pipe\\x", "/\\host\\share\\tool.exe"]) {
+        expect([path, openFacts(caller, { target: path, with: "default" })?.always]).toEqual([path, true]);
+        expect([path, openFacts(caller, { target: path, with: "folder" })?.scope]).toEqual([path, undefined]);
+        expect([path, appScope(caller, path)]).toEqual([path, undefined]);
+        expect([path, realPath(path)]).toEqual([path, undefined]);
+      }
+      for (const spy of spies) expect(spy).not.toHaveBeenCalled();
+    } finally {
+      for (const spy of spies) spy.mockRestore();
     }
   });
 });

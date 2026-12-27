@@ -39,11 +39,20 @@ export function siteScope(given: unknown, family?: string): Scope | undefined {
 const home = () => process.env.USERPROFILE ?? process.env.HOME ?? "";
 
 /**
+ * A path that starts with two slashes: a share on another computer (\\host\share), or a device or
+ * long path (\\?\UNC\host, \\.\pipe). Looking at one on another computer, even whether it
+ * exists, connects to that computer and offers it the user's Windows sign-in, so a path an agent
+ * gave is never looked at that way before the user is asked.
+ */
+export const remotePath = (path: string) => /^[\\/]{2}/.test(path.trim());
+
+/**
  * A path as it is on disk: the deepest part that exists is read with its junctions and links
  * followed (and Windows' short names made long), the rest put back on. Undefined for a path that
  * cannot be read that way.
  */
 export function realPath(path: string): string | undefined {
+  if (remotePath(path)) return undefined;
   let existing = resolve(path);
   const rest: string[] = [];
   while (!existsSync(existing)) {
@@ -142,8 +151,9 @@ export function openFacts(caller: Pick<Caller, "cwd" | "roots">, args: Record<st
   const always: CallFacts = { always: true, about: "This opens a file that may run, or that could not be told, so it is asked about every time." };
   if (!target || (/^[a-z][\w+.-]*:/i.test(target) && !/^[a-z]:[\\/]/i.test(target))) return always;
   const base = caller.cwd ?? caller.roots[0];
+  if (remotePath(target)) return always;
   const full = isAbsolute(target) ? resolve(target) : base ? resolve(join(base, target)) : undefined;
-  const real = full ? realPath(full) : undefined;
+  const real = full && !remotePath(full) ? realPath(full) : undefined;
   if (!full || !real || !existsSync(real)) return always;
   const isDir = statSync(real).isDirectory();
   const how = args.with;

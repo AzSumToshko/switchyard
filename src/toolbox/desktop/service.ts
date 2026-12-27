@@ -6,6 +6,7 @@ import { existsSync, statSync } from "node:fs";
 import { basename, dirname, extname, isAbsolute, join, resolve as resolvePath } from "node:path";
 import { ToolError, outputPath, saveCopy, type Caller, type ToolResult } from "../outputs";
 import { judged } from "../tooldef";
+import { remotePath } from "../scopes";
 import { Lock, userIn, type Occupied } from "./inuse";
 import { chords as readChords, isClose } from "./keys";
 import { isSwitchyard, privateWindow } from "./sensitive";
@@ -1088,8 +1089,10 @@ export class DesktopService {
     const desktop = await this.backend(caller.key, caller);
     if (!desktop.shared) return undefined;
     if (args.path) {
+      // A share on another computer is not looked at before the user is asked (remotePath).
+      if (remotePath(args.path)) return undefined;
       const local = isAbsolute(args.path) ? args.path : caller.cwd ? resolvePath(join(caller.cwd, args.path)) : undefined;
-      return local && existsSync(local) ? local : undefined;
+      return local && !remotePath(local) && existsSync(local) ? local : undefined;
     }
     if (!this.appList || Date.now() - this.appList.at > 300_000) this.appList = { at: Date.now(), apps: await desktop.apps() };
     const { app } = pickApp(this.appList.apps, args.name!);
