@@ -67,7 +67,8 @@ test("a release builds from the lock files alone: no cache is restored and nothi
 test("the signing keys reach only the sign job, in the release environment, which signs files it has checked", () => {
   const release = read(".github/workflows/release.yml");
   const [test, build, sign, publish] = ["test", "build", "sign", "publish"].map((name) => job(release, name));
-  expect(sign).toContain("    environment: release\n");
+  // The release environment for a tag; a dry run has none, and so no key.
+  expect(sign).toContain("    environment: ${{ github.event_name == 'push' && 'release' || '' }}\n");
   // The keys are named in the sign job alone; publish has only its own token.
   for (const other of [test!, build!]) expect(other).not.toMatch(/secrets\./);
   expect(publish!.match(/secrets\.[A-Z_]+/g) ?? []).toEqual(["secrets.GITHUB_TOKEN"]);
@@ -91,9 +92,9 @@ test("the signing keys reach only the sign job, in the release environment, whic
   expect(protect).toContain('"--env", RELEASE_ENVIRONMENT]');
 });
 
-type Step = { name?: string; id?: string; uses?: string; run?: string; with?: Record<string, unknown>; env?: Record<string, string> };
-type Job = { needs?: string | string[]; permissions?: unknown; environment?: string; env?: Record<string, string>; outputs?: Record<string, string>; steps: Step[] };
-const workflow = () => Bun.YAML.parse(read(".github/workflows/release.yml")) as { jobs: Record<string, Job> };
+type Step = { name?: string; id?: string; if?: string; uses?: string; run?: string; shell?: string; with?: Record<string, unknown>; env?: Record<string, string> };
+type Job = { needs?: string | string[]; if?: string; permissions?: unknown; environment?: string; env?: Record<string, string>; outputs?: Record<string, string>; steps: Step[] };
+const workflow = () => Bun.YAML.parse(read(".github/workflows/release.yml")) as { on: Record<string, unknown>; jobs: Record<string, Job> };
 const needsOf = (job: Job) => [job.needs ?? []].flat();
 /** Where in a job's steps the first step that names a secret is. */
 const firstSecret = (job: Job) => job.steps.findIndex((step) => JSON.stringify(step).includes("secrets."));
@@ -134,6 +135,39 @@ test("the Tauri command line the keys are used with is compiled in a job of its 
   expect(firstSecret(sign)).toBeGreaterThan(Math.max(check, buildCheck));
   const bundle = sign.steps.find((step) => step.run?.includes("bundle --ci"))!;
   expect(bundle.run).toContain('& (Join-Path $env:RUNNER_TEMP "tauri-cli\\cargo-tauri.exe") bundle --ci');
+});
+
+test("a dry run goes through the same jobs with throwaway keys, and uses no secret and publishes nothing", () => {
+  const { on, jobs } = workflow();
+  expect(Object.keys(on).sort()).toEqual(["push", "workflow_dispatch"]);
+  const tag = "github.event_name == 'push'";
+  const dry = "github.event_name == 'workflow_dispatch'";
+  // The checks only a tag can pass are left out of a dry run; the tests are not.
+  const test = jobs.test!;
+  for (const name of ["The tagged commit must be on prod", "The tag must match the version in the source"]) expect(test.steps.find((step) => step.name === name)!.if, name).toBe(tag);
+  expect(test.steps.some((step) => step.run === "bun run test" && !step.if)).toBe(true);
+  // No job that runs in a dry run names a secret except in a step only a tag runs, or may write.
+  for (const [name, job] of Object.entries(jobs)) {
+    if (job.if === tag) continue;
+    for (const step of job.steps) if (JSON.stringify(step).includes("secrets.")) expect(step.if, `${name}: ${step.name}`).toBe(tag);
+    expect(JSON.stringify(job.permissions ?? {}), name).not.toContain("write");
+  }
+  const publish = jobs.publish!;
+  expect(publish.if).toBe(tag);
+  // The sign job's dry-run steps: a throwaway Android key, certificate and update key, and the same bundle step.
+  const sign = jobs.sign!;
+  const dryRun = sign.steps.filter((step) => step.if === dry);
+  expect(dryRun.map((step) => step.name)).toEqual(["Sign the Android app with a throwaway key (dry run)", "A throwaway code-signing certificate (dry run)", "Make and sign the installer with the throwaway keys (dry run)"]);
+  for (const step of dryRun) expect(JSON.stringify(step)).not.toContain("secrets.");
+  expect(dryRun[1]!.run).toContain("New-SelfSignedCertificate -Type CodeSigningCert");
+  expect(dryRun[2]!.run).toContain("signer generate --ci");
+  expect(dryRun[2]!.run).toContain("bundle --ci --config $config");
+  // The signature check, and removing the certificate, run in both, each with the certificate it signed with.
+  for (const name of ["Remove the code-signing certificate", "Collect what is released"]) {
+    const step = sign.steps.find((one) => one.name === name)!;
+    expect(step.if ?? "", name).not.toBe(tag);
+    expect(step.env?.CODE_SIGNING_THUMBPRINT, name).toBe("${{ steps.throwaway.outputs.thumbprint || env.CODE_SIGNING_THUMBPRINT }}");
+  }
 });
 
 test("files go from job to job only as this run's artifacts, named by the attempt that made them", () => {

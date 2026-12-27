@@ -26,9 +26,16 @@ name: Release
 # job output. The SHA-256 values travel as job outputs too, so a file that changed on the way stops
 # the release. Artifacts are kept for a day.
 # Third-party actions are pinned to a commit: a tag can be moved to other code, a commit cannot.
+#
+# A dry run (Actions, Release, Run workflow, on any branch) goes through the same jobs and steps,
+# so a broken sign job shows before a tag is pushed. It signs with a certificate, an Android key
+# and an update key made in the job and thrown away; it uses no secret and no environment, skips
+# the checks that only a tag can pass, and publishes nothing (the publish job does not run, and no
+# job that runs can write to the repository). What it built stays a day as the run's artifacts.
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
 
 permissions: {}
 
@@ -51,6 +58,7 @@ jobs:
           fetch-depth: 0
       # Only what reached prod is released: a tag pushed on a dev or uat commit stops here.
       - name: The tagged commit must be on prod
+        if: github.event_name == 'push'
         shell: bash
         run: |
           if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/prod; then echo "$GITHUB_REF_NAME ($GITHUB_SHA) is not on prod; release from a commit on prod."; exit 1; fi
@@ -61,6 +69,7 @@ jobs:
           no-cache: true
       - run: bun install --frozen-lockfile
       - name: The tag must match the version in the source
+        if: github.event_name == 'push'
         shell: bash
         run: |
           version=$(bun -e "console.log(require('./package.json').version)")
@@ -197,8 +206,9 @@ jobs:
     needs: [build, tauri-cli]
     runs-on: windows-latest
     timeout-minutes: 30
-    # The signing keys are secrets of this environment alone, which only a v* tag may use.
-    environment: release
+    # The signing keys are secrets of this environment alone, which only a v* tag may use, and
+    # only after the owner approves. A dry run has no environment, and so no key.
+    environment: ${{ github.event_name == 'push' && 'release' || '' }}
     permissions:
       contents: read
     env:
@@ -261,6 +271,7 @@ jobs:
       # apksigner is the one in the runner's own Android SDK, which no earlier job touched; it
       # replaces the debug key's signature, with the scheme the Gradle build uses (v2).
       - name: Sign the Android app
+        if: github.event_name == 'push'
         shell: pwsh
         env:
           ANDROID_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
@@ -278,8 +289,27 @@ jobs:
           } finally { Remove-Item $store }
           & $apksigner verify --print-certs app/binaries/Switchyard.apk
           if ($LASTEXITCODE -ne 0) { throw "The signed Android app does not verify." }
+      # The dry run's: the same apksigner and scheme, with a key made here and thrown away.
+      - name: Sign the Android app with a throwaway key (dry run)
+        if: github.event_name == 'workflow_dispatch'
+        shell: pwsh
+        run: |
+          if ($env:JAVA_HOME_21_X64) { $env:JAVA_HOME = $env:JAVA_HOME_21_X64; $env:PATH = "$env:JAVA_HOME\bin;$env:PATH" }
+          $env:SWITCHYARD_KEYSTORE_PASSWORD = [guid]::NewGuid().ToString("N")
+          $store = Join-Path $env:RUNNER_TEMP "dry-run-android.p12"
+          & keytool -genkeypair -keystore $store -storetype PKCS12 -alias switchyard -keyalg RSA -keysize 2048 -validity 2 -dname "CN=Switchyard dry run" -storepass:env SWITCHYARD_KEYSTORE_PASSWORD -keypass:env SWITCHYARD_KEYSTORE_PASSWORD
+          if ($LASTEXITCODE -ne 0) { throw "The throwaway Android key could not be made." }
+          $tools = Get-ChildItem (Join-Path $env:ANDROID_HOME "build-tools") -Directory | Where-Object Name -match '^\d+\.\d+\.\d+$' | Sort-Object { [version]$_.Name } | Select-Object -Last 1
+          $apksigner = Join-Path $tools.FullName "apksigner.bat"
+          try {
+            & $apksigner sign --ks $store --ks-key-alias switchyard --ks-pass env:SWITCHYARD_KEYSTORE_PASSWORD --key-pass env:SWITCHYARD_KEYSTORE_PASSWORD --v1-signing-enabled false --v2-signing-enabled true --v3-signing-enabled false --v4-signing-enabled false --out app/binaries/Switchyard.apk handoff/Switchyard-unsigned.apk
+            if ($LASTEXITCODE -ne 0) { throw "Signing the Android app failed." }
+          } finally { Remove-Item $store }
+          & $apksigner verify --print-certs app/binaries/Switchyard.apk
+          if ($LASTEXITCODE -ne 0) { throw "The signed Android app does not verify." }
       # Only the certificate named above is used: a secret holding another one stops here.
       - name: Import the code-signing certificate
+        if: github.event_name == 'push'
         shell: pwsh
         env:
           WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
@@ -295,6 +325,7 @@ jobs:
       # certificate, and the installer again with the update key, which installed copies check
       # before they run an update. The NSIS tools it fetches here are checked against hashes it carries.
       - name: Make and sign the installer
+        if: github.event_name == 'push'
         working-directory: app
         shell: pwsh
         env:
@@ -303,9 +334,40 @@ jobs:
         run: |
           & (Join-Path $env:RUNNER_TEMP "tauri-cli\cargo-tauri.exe") bundle --ci
           if ($LASTEXITCODE -ne 0) { throw "Making the installer failed." }
+      # The dry run's certificate: self-signed and made for code signing, as the project's own is,
+      # so the signature check below takes it the same way. Windows PowerShell, whose certificate
+      # commands make one straight into the store, where signtool looks.
+      - name: A throwaway code-signing certificate (dry run)
+        id: throwaway
+        if: github.event_name == 'workflow_dispatch'
+        shell: powershell
+        run: |
+          $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject "CN=Switchyard dry run" -CertStoreLocation Cert:\CurrentUser\My -KeyExportPolicy NonExportable -NotAfter (Get-Date).AddDays(2)
+          # ASCII: Windows PowerShell's UTF-8 starts the file with a mark that would become part of the name.
+          Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "thumbprint=$($cert.Thumbprint)" -Encoding Ascii
+      # The same bundle step, signing with the throwaway certificate (named over the one in
+      # tauri.conf.json) and a throwaway update key, made here by the same Tauri command line.
+      - name: Make and sign the installer with the throwaway keys (dry run)
+        if: github.event_name == 'workflow_dispatch'
+        working-directory: app
+        shell: pwsh
+        env:
+          THROWAWAY_THUMBPRINT: ${{ steps.throwaway.outputs.thumbprint }}
+        run: |
+          $cli = Join-Path $env:RUNNER_TEMP "tauri-cli\cargo-tauri.exe"
+          $key = Join-Path $env:RUNNER_TEMP "dry-run-update.key"
+          & $cli signer generate --ci -w $key
+          if ($LASTEXITCODE -ne 0) { throw "The throwaway update key could not be made." }
+          $config = Join-Path $env:RUNNER_TEMP "dry-run.conf.json"
+          @{ bundle = @{ windows = @{ certificateThumbprint = $env:THROWAWAY_THUMBPRINT } } } | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $config
+          $env:TAURI_SIGNING_PRIVATE_KEY = $key
+          & $cli bundle --ci --config $config
+          if ($LASTEXITCODE -ne 0) { throw "Making the installer failed." }
       - name: Remove the code-signing certificate
         if: always()
         shell: pwsh
+        env:
+          CODE_SIGNING_THUMBPRINT: ${{ steps.throwaway.outputs.thumbprint || env.CODE_SIGNING_THUMBPRINT }}
         # Through the certificate store itself: PowerShell 7's certificate provider has no -DeleteKey,
         # which is what made the first run of this workflow fail. The private key goes with it.
         run: |
@@ -329,6 +391,8 @@ jobs:
       # unsigned app back in app/target/release, so the copy on disk is never the one shipped.
       - name: Collect what is released
         shell: pwsh
+        env:
+          CODE_SIGNING_THUMBPRINT: ${{ steps.throwaway.outputs.thumbprint || env.CODE_SIGNING_THUMBPRINT }}
         run: |
           New-Item -ItemType Directory release | Out-Null
           Copy-Item app/target/release/bundle/nsis/*-setup.exe, app/target/release/bundle/nsis/*-setup.exe.sig, app/binaries/Switchyard.apk release/
@@ -358,6 +422,8 @@ jobs:
 
   publish:
     needs: sign
+    # A dry run publishes nothing.
+    if: github.event_name == 'push'
     runs-on: windows-latest
     timeout-minutes: 20
     permissions:
