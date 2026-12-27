@@ -32,6 +32,11 @@ export interface Schedule {
   hours: number;
   /** Set when an event starts it instead of the clock; `every`, `time`, `weekday` and `hours` then mean nothing. */
   trigger?: Trigger;
+  /**
+   * The user let a run started by an event act unasked, with the agent's usual freedom. Only the app
+   * sets it (POST /schedules is the owner's); a web request's run never has it.
+   */
+  actUnasked?: boolean;
   /** When it runs next; 0 for one started by an event, which nobody can tell. */
   nextRunAt: number;
   lastRunAt?: number;
@@ -83,6 +88,7 @@ function clean(raw: any, now: number, strict = true, known?: Schedule): Schedule
     weekday: Number.isInteger(raw?.weekday) && raw.weekday >= 0 && raw.weekday <= 6 ? raw.weekday : 1,
     hours: Number.isFinite(raw?.hours) && raw.hours >= 1 ? Math.min(Math.round(raw.hours), 168) : 6,
     trigger: cleanTrigger(raw?.trigger, strict, known?.trigger),
+    actUnasked: raw?.actUnasked === true || undefined,
     nextRunAt: 0,
     lastRunAt: typeof raw?.lastRunAt === "number" ? raw.lastRunAt : undefined,
     lastTaskId: typeof raw?.lastTaskId === "string" ? raw.lastTaskId : undefined,
@@ -252,11 +258,14 @@ export class Scheduler {
 
   private run(schedule: Schedule, event?: TriggerEvent): Task {
     if (!localFolder(schedule.cwd) || !existsSync(schedule.cwd)) throw new Error(`the folder ${schedule.cwd} was not found`);
-    // A web request may come from any program that holds the token and the address, and what it
-    // sends goes into the prompt: its task asks before it acts and goes without the agent's usual
-    // options that act unasked, as a task started outside the app does. There is no setting that
-    // lets one act unasked; a schedule that must is run at its time or from the app.
-    const fromOutside = event && schedule.trigger?.type === "webhook" ? { permissions: "ask" as const, outside: true } : {};
+    // What an event brings goes into the prompt, and others can write it: a web request comes from
+    // any program that holds the token and the address, a file's name from whoever put it there, a
+    // window's title from a web page, a check's output from the code it ran. Such a task asks before
+    // it acts and goes without the agent's usual options that act unasked, as a task started outside
+    // the app does, unless the user let this schedule act unasked in the app. A web request's run
+    // never may: a schedule that must is run at its time or from the app.
+    const free = schedule.actUnasked && schedule.trigger?.type !== "webhook";
+    const fromOutside = event && !free ? { permissions: "ask" as const, outside: true } : {};
     const task = this.create({
       prompt: event ? eventPrompt(schedule.prompt, event) : schedule.prompt,
       title: schedule.name,
