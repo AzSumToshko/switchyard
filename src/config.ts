@@ -381,6 +381,15 @@ export function managesClaudeUpdates(updates: UpdatesConfig | undefined): boolea
   return value.auto && value.tools["claude-code"] !== false;
 }
 
+/**
+ * What every Claude Code that Switchyard starts is told about updating itself: where Switchyard
+ * keeps it current, not to (its updater would install a release out for an hour, past the wait in
+ * src/toolchain.ts). Tasks, helper jobs, custom models and Catalina's brain all start it with this.
+ */
+export function claudeUpdateEnv(updates: UpdatesConfig | undefined): Record<string, string> {
+  return managesClaudeUpdates(updates) ? { DISABLE_AUTOUPDATER: "1" } : {};
+}
+
 function writeUpdates(updates: UpdatesConfig | undefined): string {
   const value = readUpdates(updates);
   const ids = Object.keys(value.tools).filter((id) => /^[a-z0-9_-]+$/.test(id));

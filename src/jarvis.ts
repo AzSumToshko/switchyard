@@ -845,10 +845,20 @@ function replyIn(result: any): BrainReply {
   return normaliseReply(reply);
 }
 
+/**
+ * How the brain's Claude Code is started; tests put a stand-in here. `env` is added to this
+ * process's own environment: what Switchyard tells every Claude Code it starts (claudeUpdateEnv).
+ */
+export const brainRunner = {
+  command: brainCommand,
+  spawn: (cmd: string[], options: { stdin: Blob | "pipe"; stderr: "pipe" | "ignore"; env: Record<string, string> }) =>
+    // Run in Jarvis's own folder, so no project's CLAUDE.md is read into a voice command.
+    Bun.spawn(cmd, { cwd: VOICE_DIR, stdin: options.stdin, stdout: "pipe", stderr: options.stderr, windowsHide: true, env: { ...process.env, ...options.env } }),
+};
+
 /** Asks Claude Code started for this one command: 3 to 5 seconds, half of which is it starting. */
-export async function askClaude(prompt: string, system: string, model: string, timeoutMs = 60_000): Promise<BrainReply> {
-  // Run in Jarvis's own folder, so no project's CLAUDE.md is read into a voice command.
-  const child = Bun.spawn(brainCommand(system, model, ["--output-format", "json"]), { cwd: VOICE_DIR, stdin: new Blob([prompt]), stdout: "pipe", stderr: "pipe", windowsHide: true });
+export async function askClaude(prompt: string, system: string, model: string, timeoutMs = 60_000, env: Record<string, string> = {}): Promise<BrainReply> {
+  const child = brainRunner.spawn(brainRunner.command(system, model, ["--output-format", "json"]), { stdin: new Blob([prompt]), stderr: "pipe", env });
   guard(child.pid, "jarvis brain");
   const timer = setTimeout(() => child.kill(), timeoutMs);
   const [out, err, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
@@ -867,8 +877,8 @@ export async function askClaude(prompt: string, system: string, model: string, t
 export const keptPrompt = (who: Manner): string => `The user speaks English or Bulgarian; every message says which, and you answer in that one. Your instructions follow in both languages and say the same.\n\n${systemPrompt("en", who)}\n\n${systemPrompt("bg", who)}`;
 
 /** Starts the Claude Code that is kept open between commands (src/jarvis-brain.ts), with the instructions as they are then. */
-export const keptClaude = (instructions: () => string): BrainStarter => (model, onLine) => {
-  const child = Bun.spawn(brainCommand(instructions(), model, ["--input-format", "stream-json", "--output-format", "stream-json", "--verbose"]), { cwd: VOICE_DIR, stdin: "pipe", stdout: "pipe", stderr: "ignore", windowsHide: true });
+export const keptClaude = (instructions: () => string, env: () => Record<string, string> = () => ({})): BrainStarter => (model, onLine) => {
+  const child = brainRunner.spawn(brainRunner.command(instructions(), model, ["--input-format", "stream-json", "--output-format", "stream-json", "--verbose"]), { stdin: "pipe", stderr: "ignore", env: env() });
   guard(child.pid, "jarvis brain");
   void (async () => {
     const reader = lineReader(onLine);
@@ -880,8 +890,10 @@ export const keptClaude = (instructions: () => string): BrainStarter => (model, 
   })();
   return {
     write: (line) => {
-      child.stdin.write(`${line}\n`);
-      void child.stdin.flush();
+      // Started with stdin "pipe", so it is a stream to write to.
+      const input = child.stdin as Bun.FileSink;
+      input.write(`${line}\n`);
+      void input.flush();
     },
     kill: () => child.kill(),
     exited: child.exited.then((code) => {
@@ -1437,6 +1449,8 @@ export interface JarvisDeps {
   ask?: (prompt: string, system: string, model: string) => Promise<BrainReply>;
   /** Starts the Claude Code that is kept open between commands; `ask` replaces it altogether. */
   startBrain?: BrainStarter;
+  /** What the brain's Claude Code is started with besides this process's environment: not to update itself where Switchyard keeps it current. */
+  claudeEnv?: () => Record<string, string>;
   /** Asks a custom model (voice.brain_custom) instead of Claude; Claude answers when it cannot only with voice.brain_fallback on. */
   askCustom?: (target: string, prompt: string, system: string) => Promise<BrainReply>;
   /** Installs the speech service; tests put a stand-in here. */
@@ -1530,7 +1544,7 @@ export class Jarvis {
   readonly voices: Voices;
 
   constructor(private readonly deps: JarvisDeps) {
-    this.brain = new KeptBrains(deps.startBrain ?? keptClaude(() => keptPrompt(this.config)));
+    this.brain = new KeptBrains(deps.startBrain ?? keptClaude(() => keptPrompt(this.config), () => this.deps.claudeEnv?.() ?? {}));
     this.voices = new Voices({ config: () => this.config, problem: programProblem, modelsDir: MODELS_DIR, run: runForVoices, log: (message) => this.deps.log?.(message), ...deps.voices });
     this.spokesman = new Spokesman({
       config: () => this.config, reminders: () => this.reminders, busy: () => this.busy(), speak: (text, lang) => this.agentSpeak(text, lang),
@@ -1658,7 +1672,7 @@ export class Jarvis {
 
   /** Claude's answer from the process that is kept open, or, when that fails, from one started for it. */
   private async askBrain(prompt: string, lang: Lang): Promise<BrainReply> {
-    const slow = this.deps.ask ?? askClaude;
+    const slow = this.deps.ask ?? ((text: string, system: string, chosen: string) => askClaude(text, system, chosen, undefined, this.deps.claudeEnv?.() ?? {}));
     const model = this.config.brain_model;
     if (this.deps.ask && !this.deps.startBrain) return slow(prompt, systemPrompt(lang, this.config), model);
     try {

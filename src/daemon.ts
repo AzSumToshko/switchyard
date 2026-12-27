@@ -2,13 +2,13 @@ import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { closeSync, copyFileSync, existsSync, linkSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, truncateSync, writeSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
-import { CONFIG_PATH, DAEMON_INFO_PATH, DAEMON_LOG_PATH, HOME, RESERVED_IDS, configError, harnessOf, loadConfig, resolveLaunch, saveConfig, withCustomModels, type Config } from "./config";
+import { CONFIG_PATH, DAEMON_INFO_PATH, DAEMON_LOG_PATH, HOME, RESERVED_IDS, claudeUpdateEnv, configError, harnessOf, loadConfig, resolveLaunch, saveConfig, withCustomModels, type Config } from "./config";
 import { desktopRules, mayNotify, phoneWords, topicOfEvent } from "./notify-rules";
 import { SettingError, changeSettings, describeChanges, settingsView } from "./settings";
 import { configBefore, configText, keepBefore, putConfigText, settingsHistory } from "./settings-history";
 import { storage } from "./storage";
 // Model servers of the user's own, run through Claude Code or Codex (src/custom.ts).
-import { CustomHealth, CustomModelError, askModel, describe as describeCustom, findTarget, formEndpoint, hasKey, newId, readForm, sameServer, setKey, testEndpoint } from "./custom";
+import { CustomHealth, CustomModelError, askModel, describe as describeCustom, findTarget, forgetMovedKeys, formEndpoint, hasKey, newId, readForm, sameServer, setKey, testEndpoint } from "./custom";
 import { Hub, RoutingError } from "./hub";
 import { Alerts, LiveWatch, type Editor } from "./alerts";
 import { buildDigest } from "./digest";
@@ -681,11 +681,25 @@ function serve(): void {
     configProblem = undefined;
     keepBefore(text, by, describeChanges(before, config));
     hub.setConfig(config);
+    void dropMovedKeys(before);
     remote.configure(config);
     // Starts the speech service again only for what it cannot be told while it runs (Jarvis.apply).
     if (JSON.stringify(config.voice) !== JSON.stringify(before.voice)) void jarvis.apply().catch(() => {});
     return config;
   };
+  /**
+   * Takes out the stored key of every custom model whose address now leads to another server
+   * (forgetMovedKeys), whichever way the settings changed. Until it has, the key is not sent there
+   * anyway: a key goes only to the server it was given for (keyFor).
+   */
+  const dropMovedKeys = (before?: Config): Promise<string[]> =>
+    forgetMovedKeys(hub.getConfig().custom_models ?? {}, before?.custom_models ?? {}).then((ids) => {
+      if (ids.length) console.error(`[${stamp()}] removed the API key of ${ids.join(", ")}: its address now leads to another server`);
+      return ids;
+    }, (err) => {
+      console.error(`[${stamp()}] the API keys of moved custom models could not be checked: ${(err as Error).message}`);
+      return [];
+    });
   const HERE = "This computer";
   const usage: UsageService = new UsageService(() => hub.getConfig().usage_refresh_seconds * 1000, undefined, () => hub.getConfig().read_usage);
   const [mcpExe, ...mcpArgs] = selfCommand("mcp") as [string, ...string[]];
@@ -702,7 +716,7 @@ function serve(): void {
   hub.customHealth = (id) => customHealth.get(id);
   hub.freshHealth = (id) => customHealth.fresh(id);
   /** Saves the custom models as given, with the roster entries made from them, and fixes what pointed at one that went. */
-  const saveCustomModels = (models: NonNullable<Config["custom_models"]>) => {
+  const saveCustomModels = (models: NonNullable<Config["custom_models"]>): Promise<string[]> => {
     const current = hub.getConfig();
     const next = withCustomModels({ ...current, custom_models: models });
     const gone = (id: string) => !(id in next.agents);
@@ -713,7 +727,7 @@ function serve(): void {
     if (brain && !models[brain] && next.voice) next.voice = { ...next.voice, brain_custom: "" };
     config = saveConfig(next);
     hub.setConfig(config);
-    return config;
+    return dropMovedKeys(current);
   };
   const customRoute = async (path: string, body: any): Promise<unknown> => {
     const current = hub.getConfig();
@@ -730,15 +744,16 @@ function serve(): void {
       const key = id ?? newId(entry.label, (taken) => taken in models || taken in current.agents || RESERVED_IDS.includes(taken));
       const typed = typeof body.apiKey === "string" ? body.apiKey.trim() : "";
       // The stored key was given for the stored server. An address with another scheme, host or
-      // port is another server: the key is taken out before the address is saved, so it is never
-      // sent there, and a key typed with the new address is stored once the address is.
+      // port is another server: the key is taken out once the address is saved (a save that fails
+      // loses nothing), and until then it is not sent there either, since a key goes only to the
+      // server it was given for (keyFor). A key typed with the new address is stored after that.
       const moved = Boolean(existing && id && hasKey(id) && !sameServer(existing.base_url, entry.base_url));
-      if (moved) await setKey(key, undefined);
       models[key] = entry;
-      saveCustomModels(models);
+      await saveCustomModels(models);
+      if (moved) await setKey(key, undefined);
       // The key is stored only once the rest was saved, and only when one was typed (or cleared).
       if (body.clearKey === true) await setKey(key, undefined);
-      else if (typed) await setKey(key, typed);
+      else if (typed) await setKey(key, typed, entry.base_url);
       // Waited for briefly, so the list comes back saying whether the server answers.
       await Promise.race([customHealth.check(key).catch(() => {}), Bun.sleep(5000)]);
       const notice = moved && !typed && body.clearKey !== true ? "The address now leads to another server, so the API key kept for the old one was removed. If this server needs a key, type it and save again." : undefined;
@@ -747,13 +762,13 @@ function serve(): void {
     if (path === "/custom-models/remove") {
       known(id);
       delete models[id!];
-      saveCustomModels(models);
+      await saveCustomModels(models);
       await setKey(id!, undefined);
       return list();
     }
     if (path === "/custom-models/enable") {
       models[id!] = { ...known(id), enabled: body.enabled === true };
-      saveCustomModels(models);
+      await saveCustomModels(models);
       if (body.enabled === true) void customHealth.check(id!);
       return list();
     }
@@ -1294,6 +1309,8 @@ function serve(): void {
   const jarvis: Jarvis = new Jarvis({
     // What she remembers and her reminders belong to the computer: a phone's command neither reads nor sets them.
     config: () => (phoneVoice.active ? { ...hub.getConfig().voice!, memory: false, reminders: false } : hub.getConfig().voice!),
+    // Her brain is Claude Code too: it does not update itself where Switchyard keeps it current.
+    claudeEnv: () => claudeUpdateEnv(hub.getConfig().updates),
     call: async (method, path, body) => {
       const refused = phoneVoice.refuses(method, path, body);
       if (refused) return { status: 403, data: { error: refused } };
@@ -2149,6 +2166,8 @@ function serve(): void {
   announce();
   // Only now is this the one daemon: a second instance must not query the vendors before stepping aside.
   usage.start();
+  // An address edited by hand while the daemon was stopped: a key never follows it to another server.
+  void dropMovedKeys();
   customHealth.start();
   insights.start();
   scheduler.start();

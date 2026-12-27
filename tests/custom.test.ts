@@ -4,14 +4,15 @@
 // started with. The last part runs a real daemon in a home folder of its own.
 import "./home";
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as config from "../src/config";
 import type { AgentConfig, Config, CustomModelConfig } from "../src/config";
-import { CustomHealth, KEYS_PATH, agentLaunch, askModel, dpapiRunner, claudeEnv, codexEnv, customLaunch, describe as describeModels, findTarget, formEndpoint, keyFor, keysReady, listModels, maskKey, maskUrl, readForm, serverRoot, setKey, testEndpoint } from "../src/custom";
+import { CustomHealth, KEYS_PATH, agentLaunch, askModel, dpapiRunner, claudeEnv, codexEnv, customLaunch, describe as describeModels, findTarget, forgetMovedKeys, formEndpoint, keyFor, keysReady, listModels, maskKey, maskUrl, readForm, serverRoot, setKey, testEndpoint } from "../src/custom";
 import { Hub, RoutingError } from "../src/hub";
 import { Jarvis, parseBrainText } from "../src/jarvis";
+import { redact } from "../src/reportkit";
 import type { Task } from "../src/types";
 
 setDefaultTimeout(180_000);
@@ -331,6 +332,41 @@ describe("settings and keys", () => {
     expect(() => readForm({ label: "Box", api: "openai", base_url: "https://me:[redacted]@h.example/v1", model: "m" })).toThrow(/Type the whole address again/);
   });
 
+  test("a custom model's key is hidden wherever text is redacted, whatever it looks like (0.23.1 review)", async () => {
+    const odd = "Qz8mRt2vLp9wXc4nHb";
+    await setKey("plainkey", odd);
+    await keysReady();
+    expect(redact(`the agent printed ${odd} in its output`)).toBe("the agent printed [redacted] in its output");
+    expect(redact(`ANTHROPIC_AUTH_TOKEN was ${odd}.`)).not.toContain(odd);
+    await setKey("plainkey", undefined);
+    expect(redact(`gone: ${odd}`)).toBe(`gone: ${odd}`);
+  });
+
+  test("a key goes only to the server it was given for, and is taken out when the address moves, however it moved (0.23.1 review)", async () => {
+    await setKey("bound", KEY, "http://a.example:8080/v1");
+    await keysReady();
+    expect(keyFor("bound", "http://a.example:8080")).toBe(KEY);
+    expect(keyFor("bound", "HTTP://A.example:8080/v2")).toBe(KEY);
+    expect(keyFor("bound", "http://a.example:9090")).toBeUndefined();
+    expect(keyFor("bound", "https://a.example:8080")).toBeUndefined();
+    const cfg: Config = { ...config.loadConfig(), agents: { claude: { enabled: true, label: "Claude", description: "", kinds: [], never: [], options: {}, permissions: "ask", command: FAKE } }, custom_models: { bound: model({ api: "anthropic", base_url: "http://b.example:8080" }) } };
+    // Started before the key was taken out: refused, never sent with the key or a stand-in.
+    const launch = customLaunch(cfg, "bound");
+    expect("error" in launch && launch.error).toContain("another server");
+    // The same server keeps it; another one loses it.
+    expect(await forgetMovedKeys({ bound: { base_url: "http://a.example:8080/v9" } })).toEqual([]);
+    expect(await forgetMovedKeys({ bound: { base_url: "http://b.example:8080" } })).toEqual(["bound"]);
+    expect(keyFor("bound")).toBeUndefined();
+    expect(JSON.parse(readFileSync(KEYS_PATH(), "utf8")).bound).toBeUndefined();
+    // A key kept before servers were: given for the address it had before the change.
+    await setKey("older", KEY);
+    expect(await forgetMovedKeys({ older: { base_url: "http://new.example" } }, { older: { base_url: "http://old.example" } })).toEqual(["older"]);
+    await setKey("oldest", KEY);
+    expect(await forgetMovedKeys({ oldest: { base_url: "http://same.example" } })).toEqual([]);
+    expect(JSON.parse(readFileSync(KEYS_PATH(), "utf8")).$servers.oldest).toBe("http://same.example");
+    await setKey("oldest", undefined);
+  });
+
   test("a key that is stored but not opened yet is not replaced by none when a task starts (0.22 audit)", async () => {
     await setKey("homelab", KEY);
     const cfg: Config = { ...config.loadConfig(), agents: { claude: { enabled: true, label: "Claude", description: "", kinds: [], never: [], options: {}, permissions: "ask", command: FAKE } }, custom_models: { homelab: model({ api: "anthropic", base_url: "http://home:11434" }) } };
@@ -392,6 +428,8 @@ describe("the agent that runs a custom model", () => {
     expect(launch.env).toMatchObject({
       ANTHROPIC_BASE_URL: "http://box:11434", ANTHROPIC_MODEL: "qwen3-coder:30b", ANTHROPIC_DEFAULT_HAIKU_MODEL: "qwen3-coder:30b", CLAUDE_CODE_SUBAGENT_MODEL: "qwen3-coder:30b",
       ANTHROPIC_API_KEY: "", ANTHROPIC_AUTH_TOKEN: "switchyard-local", CLAUDE_CODE_MAX_CONTEXT_TOKENS: "40960", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
+      // What it starts (commands, hooks, MCP servers) does not inherit the key.
+      CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1",
     });
     expect(launch.env!.CLAUDE_CONFIG_DIR).toBe(join(config.HOME, "custom", "claude"));
     // The session gets the same settings, ranking above a project's own, but never the key.
@@ -702,6 +740,30 @@ permissions = "allow"
     expect(doctor.customModels.find((m: any) => m.id === id)).toMatchObject({ state: "down" });
   });
 
+  test("settings taken back to an address on another server drop the key given since (0.23.1 review)", async () => {
+    const other = fakeServer({ models: ["qwen3-coder:30b"], openai: true, responses: true });
+    try {
+      const keys = () => JSON.parse(readFileSync(join(home, "model-keys.json"), "utf8"));
+      const { id } = await call("POST", "/custom-models/save", { label: "Restored", api: "openai", base_url: `${other.url}/v1`, model: "qwen3-coder:30b" });
+      // A change in Settings keeps the settings from before it, with the model on the other server.
+      const form = await call("GET", "/config");
+      await call("POST", "/config", { ...form, max_concurrent: form.max_concurrent + 1 });
+      const [kept] = await call("GET", "/settings/history");
+      // Then the model moves to this server, with a key for it.
+      await call("POST", "/custom-models/save", { id, base_url: `${openai.url}/v1`, apiKey: KEY });
+      expect(keys()[id]).toBeDefined();
+      await call("POST", "/settings/restore", { id: kept.id });
+      expect((await call("GET", "/config")).custom_models[id].base_url).toBe(`${other.url}/v1`);
+      await until(() => keys()[id] === undefined, 10_000);
+      await call("POST", "/custom-models/test", { id });
+      expect(other.requests.length).toBeGreaterThan(0);
+      expect(other.requests.some((r) => r.auth?.includes(KEY) || r.xKey === KEY)).toBe(false);
+      await call("POST", "/custom-models/remove", { id });
+    } finally {
+      other.stop();
+    }
+  });
+
   test("the settings form, saved after a model changed on its own, keeps the change and its own routing edits", async () => {
     const { id: kept } = await call("POST", "/custom-models/save", { label: "Kept", api: "ollama", base_url: ollama.url, model: "qwen3-coder:30b" });
     const { id: dropped } = await call("POST", "/custom-models/save", { label: "Dropped", api: "ollama", base_url: ollama.url, model: "gpt-oss:20b" });
@@ -728,6 +790,15 @@ permissions = "allow"
       // Another path on the same server keeps it.
       const same = await call("POST", "/custom-models/save", { id, base_url: openai.url });
       expect(same.notice).toBeUndefined();
+      expect(keys()[id]).toBeDefined();
+      // A move whose save fails changes nothing: the address and the key stay as they were.
+      chmodSync(join(home, "config.toml"), 0o444);
+      try {
+        await expect(call("POST", "/custom-models/save", { id, base_url: `${other.url}/v1` })).rejects.toThrow();
+      } finally {
+        chmodSync(join(home, "config.toml"), 0o644);
+      }
+      expect((await call("GET", "/config")).custom_models[id].base_url).toBe(openai.url);
       expect(keys()[id]).toBeDefined();
       // Another host and port do not.
       const moved = await call("POST", "/custom-models/save", { id, base_url: `${other.url}/v1` });
