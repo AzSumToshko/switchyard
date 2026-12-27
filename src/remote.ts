@@ -48,7 +48,7 @@ import { hidesDetails, mayNotify } from "./notify-rules";
 import { PhoneVoiceGone, type PhoneVoice } from "./phone-voice";
 // ---- seeing and deciding: a task's changes and steps for the phone, and what the phone sees of the computer ----
 import { editedFile, parseDiff, type ChangedFile } from "./phonediff";
-import { redact } from "./reportkit";
+import { redact, redactCut } from "./reportkit";
 import { mayChoose } from "./freedom";
 import type { Insights, Session as Conversation } from "./insights";
 import type { RoutingStats } from "./stats";
@@ -1082,7 +1082,7 @@ export class Remote {
     const log = this.hub.get(task.id)?.log ?? [];
     for (let i = log.length - 1; i >= 0; i--) {
       const entry = log[i]!;
-      if (entry.type === "tool" || entry.type === "info") return entry.text.split("\n")[0]!;
+      if (entry.type === "tool" || entry.type === "info") return redact(entry.text.split("\n")[0]!);
     }
     return task.status === "running" ? "Working" : "";
   }
@@ -1379,7 +1379,8 @@ export class Remote {
       entries: entries.map((entry) => ({
         t: entry.t, type: entry.type, status: entry.status, from: entry.from, kind: entry.kind, endedAt: entry.endedAt, step: entry.toolId ? short(entry.toolId, 200) : undefined,
         opens: Boolean(entry.toolId && (entry.args || entry.result || entry.detail)) || undefined,
-        text: entry.type === "tool" ? redact(short(entry.text, 300)) : short(entry.text, entry.type === "thought" ? 1500 : 6000), long: entry.type !== "tool" && entry.text.length > 6000 ? true : undefined,
+        // An agent may echo a token it read; the phone gets every entry as the desktop's reports do, redacted.
+        text: redactCut(entry.text, entry.type === "tool" ? 300 : entry.type === "thought" ? 1500 : 6000), long: entry.type !== "tool" && entry.text.length > 6000 ? true : undefined,
       })),
     };
   }
@@ -1415,7 +1416,7 @@ export class Remote {
     return this.hub.list().filter((other) => other.compareId === compareId).sort((a, b) => a.createdAt - b.createdAt).slice(0, 8).map((other) => ({
       id: other.id, agent: other.agent, model: other.settings?.model, status: other.status, active: ACTIVE.has(other.status), startedAt: other.startedAt, endedAt: other.endedAt, check: other.check?.status,
       tokens: other.usage?.totalTokens, cost: other.usage?.cost, toolCalls: other.toolCalls, files: other.worktree?.files?.length ?? other.filesChanged.length, summary: other.worktree?.summary, copy: other.worktree?.state,
-      output: short(this.hub.get(other.id)?.output, 700) || undefined, decide: other.worktree?.state === "active" && !other.worktree.pending && FINISHED.has(other.status),
+      output: redactCut(this.hub.get(other.id)?.output, 700) || undefined, decide: other.worktree?.state === "active" && !other.worktree.pending && FINISHED.has(other.status),
     }));
   }
 
@@ -1743,6 +1744,9 @@ export class Remote {
     if (path === "/api/screen" && !post) {
       if (this.config?.remote.screen !== true) throw new Error("Seeing the screen from the phone is turned off. Turn it on on the computer: Settings, Phone.");
       this.screening ??= (async () => {
+        // What a task's picture of the screen and an agent's screen_capture go through first: the
+        // stop switch, and the guard against password and other private windows (daemon.ts).
+        await this.hub.screenGate();
         const out = join(SHOTS_DIR, `screen-${Date.now().toString(36)}.jpg`);
         return (await this.capture(out)) && existsSync(out) ? out : undefined;
       })().finally(() => (this.screening = undefined));
@@ -1787,9 +1791,10 @@ export class Remote {
         id: t.id, title: t.title, status: t.status, agent: t.agent, kind: t.kind, project: this.nameOf(taskRoot(t), t.cwd), manager: t.manager,
         limitHit: t.limitHit, canResume: Boolean(t.limitHit) && FINISHED.has(t.status) && Boolean(t.sessionId), scheduledReason: t.scheduledReason, runAt: t.runAt,
         createdAt: t.createdAt, startedAt: t.startedAt, endedAt: t.endedAt, turns: t.turns, toolCalls: t.toolCalls, phase: t.phase,
-        prompt: short(t.prompt, 8000), output: short(t.output, 20_000), error: t.error,
+        // What an agent answered and did may hold a secret it read: redacted, as a task's steps are.
+        prompt: short(t.prompt, 8000), output: redactCut(t.output, 20_000), error: redact(t.error),
         // The whole conversation, newest last: what was said to it, what it answered, what it did.
-        log: t.log.slice(-80).map((entry) => ({ type: entry.type, t: entry.t, status: entry.status, from: entry.from, text: short(entry.text, entry.type === "text" || entry.type === "user" ? 4000 : 300) })),
+        log: t.log.slice(-80).map((entry) => ({ type: entry.type, t: entry.t, status: entry.status, from: entry.from, text: redactCut(entry.text, entry.type === "text" || entry.type === "user" ? 4000 : 300) })),
         model: t.settings?.model, effort: t.settings?.effort ?? t.settings?.reasoning_effort, mode: t.settings?.mode,
         usage: t.usage, files: t.filesChanged.slice(0, 60).map(fileName), changes: t.changes.length,
         permissions: t.permissions ?? this.hub.getConfig().agents[t.agent]?.permissions ?? "allow",
@@ -1797,7 +1802,7 @@ export class Remote {
         images: (t.images ?? []).map((image) => ({ file: image.file, caption: image.caption, source: image.source, at: image.at })),
         shots: t.shots,
         worktree: t.worktree && !t.worktree.pending ? { state: t.worktree.state, summary: t.worktree.summary, files: t.worktree.files?.length } : undefined,
-        check: t.check && t.check.status !== "running" ? { status: t.check.status, command: t.check.command, output: short(t.check.output, 4000) } : undefined,
+        check: t.check && t.check.status !== "running" ? { status: t.check.status, command: t.check.command, output: redactCut(t.check.output, 4000) } : undefined,
         pipeline: t.pipeline ? { state: t.pipeline.state, reviewer: label(t.pipeline.reviewer), round: t.pipeline.round, maxRounds: t.pipeline.maxRounds, note: t.pipeline.note } : undefined,
         committed: t.committed,
         reviewOf: t.reviewOf, parentId: t.parentId,
