@@ -1,5 +1,72 @@
 # Changelog
 
+## 0.23.1
+
+A fifth review of 0.23.0 looked for every way around what it promised; this release closes what it
+found. Releases are also built without secrets and signed in a step of their own.
+
+### Asking before acting
+- A plan started from the command line or by an agent asks before each of its steps acts, as a
+  task started that way already does. A review loop started by a message from outside the app
+  asks before its reviewer or its fixes act, and so does a task from outside the app that goes on
+  after its usage limit.
+- Helper jobs (plan drafts, commit messages, summaries) run without the options that let an agent
+  act unasked, and no Claude Code that Switchyard starts updates itself.
+
+### Computer control and the git tools
+- Git's looking tools no longer start filter programs that a repository's own settings name.
+- Clicks, double-clicks and "Open" in File Explorer, Start, Task Manager, launchers and any
+  program's Open or Save dialog count as running commands.
+- When an agent borrows the keyboard, it stops if another window comes to the front.
+- In your own browser, an allowed action runs only on the tab and site you were asked about.
+- A WSL command you allowed runs as the user it was allowed for; starting an allowed program runs
+  the program file itself, not a shortcut's extra arguments; an option's folder must stay in the
+  project.
+- A push is checked against where git really sends it; pushes to main and to dev, uat or
+  prod-style branches are refused when GitHub's rules can't be read. Commits and pushes are checked
+  for secrets in UTF-16 and binary files too, and in what a commit hook adds.
+- Reading another GitHub repository asks first. Paths to network shares are not opened before you
+  answer. Taking back a standing answer also cancels the calls it had already let through.
+
+### Secrets
+- Passwords that contain "@" are hidden whole in settings, reports and logs. Very long lines are
+  never split inside a quoted password, and more ways of giving one are hidden: PowerShell's
+  ConvertTo-SecureString, docker, az and sqlcmd logins, zip, 7-Zip, redis-cli, ssh-keygen, openssl
+  and Go code.
+- A custom model's server that redirects is reported instead of followed, and moving a model to
+  another server removes the key kept for the old one.
+- A note you delete leaves nothing behind that a planted copy could use to pass as yours.
+
+### The app and the editor
+- The terminal window and the small windows can no longer hear what Switchyard sends to other
+  windows.
+- Automatic updates ask about unsaved changes after the download, so changes made while it
+  downloads are not lost.
+- Closing a terminal under the editor asks first while a program still runs in it; browsers that
+  tests start without a window close with their tab.
+- Paths such as `\/server/share` are recognised as network paths and never opened. Cleaning up
+  git's lock files leaves them alone while WSL or Docker runs.
+
+### The phone (app 0.22.2)
+- A permission request's notification and the "Needs you" widget show what the agent wants to run.
+  Allow is offered there only when all of it is shown; otherwise use Deny, or open Switchyard.
+  Update the phone app too: an older app offers no Allow outside the page.
+- Deny from a notification or widget asks you to unlock the phone first, and is never "deny
+  always". Two requests from one task each get their own notification, and a failed answer leaves
+  the notification with the reason.
+- Committing from the phone never creates or pushes onto a main, shared or existing branch, and a
+  failed commit leaves no branch behind. Turning off "Read usage limits" from the phone is refused
+  when it would send work to an agent that asks less often.
+- Pictures taken from the phone are limited to this computer's pages, the project's preview and the
+  task's folder; reports opened on the phone no longer link to other services on your computer.
+- The app counts a VPN as Tailscale only when it uses Tailscale's DNS and reaches your computer.
+  Links from other apps can't open the app's internal pages, and a link that points it at another
+  computer warns first.
+
+### Releases
+- Releases are built without secrets or cached files, and signed in a separate step that checks
+  every file first and runs only after the owner approves it.
+
 ## 0.23.0
 
 Switchyard is now an open repository on GitHub, and it is where releases and updates come from. A
