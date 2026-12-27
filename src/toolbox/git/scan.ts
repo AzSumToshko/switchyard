@@ -66,7 +66,7 @@ export function secretsInPatch(patch: string): SecretHit[] {
   return hits;
 }
 
-/** Of some lines (numbered by `numbers`), those holding what redact() would hide. */
+/** Of some lines (numbered by `numbers`), those holding a secret written into them (lineLeaks). */
 function secretLines(text: string[], numbers: number[]): number[] {
   const whole = text.join("\n");
   // redact() reads a few MB at most: a longer text is taken in parts, each line in one of them.
@@ -78,9 +78,102 @@ function secretLines(text: string[], numbers: number[]): number[] {
   const hidden = redact(whole);
   if (hidden === whole) return [];
   const after = hidden.split("\n");
-  if (after.length === text.length) return text.flatMap((line, at) => (after[at] !== line ? [numbers[at]!] : []));
+  if (after.length === text.length) return text.flatMap((line, at) => (after[at] !== line && lineLeaks(line, after[at]!) ? [numbers[at]!] : []));
+  // A private key spans lines: the file is named from its first changed line on.
   const first = text.findIndex((line, at) => after[at] !== line);
   return [numbers[Math.max(first, 0)]!];
+}
+
+// ---------------- what counts as a secret written down ----------------
+//
+// redact() hides what might be a secret when text is shown, and it is eager on purpose: in
+// `const token = process.env.TOKEN` it hides the reference too. A commit or a push is refused only
+// for a secret written into the text itself, so each part redact() would hide is looked at as it
+// was written: a literal counts, code that names where the secret comes from does not.
+
+/** The marks redact() leaves: a value hidden by its look, a private key, a secret the user stored. */
+const MARKS = /(\[redacted private key\]|\[redacted\]|«secret:[^»\n]*»)/;
+
+/** Token shapes that are secrets whatever stands around them. */
+const TOKEN_SHAPE = /\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{16,}|npm_[A-Za-z0-9]{30,}|xox[abposre]-[A-Za-z0-9-]{10,}|(?:AKIA|ASIA)[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{30,}|sk-(?:ant-|proj-|live-|test-)?[A-Za-z0-9_-]{16,}|(?:rk|pk|sk)_(?:live|test)_[A-Za-z0-9]{16,}|whsec_[A-Za-z0-9+/=]{16,}|hf_[A-Za-z0-9]{30,}|eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*)|-----BEGIN [A-Z ]*PRIVATE KEY-----/;
+
+/** A value that stands for one to be filled in: empty, xxx, changeme, <your key>, ${X}, %X%, your-key-here. */
+export function placeholderValue(value: string): boolean {
+  const text = value.trim();
+  if (!text || /^(.)\1*$/s.test(text)) return true;
+  if (/^(?:<[^>]*>|\$\{[^}]*\}|\{\{[^}]*\}\}|%[^%\s]+%|\$[A-Za-z_]\w*|\$\([^)]*\))$/.test(text)) return true;
+  return /change[-_ ]?me|replace[-_ ]?me|your[-_ ]?\w*[-_ ]?here|^your[-_ ]|placeholder|dummy|example|sample|redacted|xxxx|\*\*\*\*|todo|fixme/i.test(text);
+}
+
+/**
+ * Whether a part redact() hid, as written (`value`), with the redacted text before it (`before`),
+ * is a secret written down: a token of a known shape; a quoted literal of 8 characters or more; an
+ * unquoted value of 16 or more, letters and digits, with no punctuation of code; a value of an
+ * environment-style setting (DB_PASSWORD=...); a password in an address. Not an identifier, a
+ * member chain (process.env.X, os.environ['X'], ENV["X"]), a call, await or new, a template made
+ * only of ${...}, a type, or a placeholder.
+ */
+export function literalSecret(value: string, before = ""): boolean {
+  const text = value.trim();
+  if (TOKEN_SHAPE.test(text)) return true;
+  // The password of an address (scheme://user:password@host): redact() hid only the password.
+  if (/[a-z][a-z0-9+.-]{0,30}:\/\/[^\s/?#'"<>@]*:?$/i.test(before)) return !placeholderValue(text);
+  const quoted = /^(["'`])([\s\S]*?)\1/.exec(text);
+  if (quoted) {
+    const inner = quoted[2]!;
+    // A template is judged by what it says besides the values put into it.
+    const said = quoted[1] === "`" ? inner.replace(/\$\{[^}]*\}/g, "") : inner;
+    if (quoted[1] === "`" && said !== inner) return said.trim().length >= 8 && !placeholderValue(said) && !/\s/.test(said.trim());
+    return inner.length >= 8 && !placeholderValue(inner);
+  }
+  // A header's scheme (Bearer, Basic, token) stands before the value itself.
+  const bare = text.replace(/^(?:bearer|basic|token)\s+/i, "").replace(/[;,)\]}]+$/, "");
+  if (!bare || /^(?:await|new|typeof|yield|function|async|this|self|super|null|undefined|true|false|None|nil|lambda)\b/.test(bare)) return false;
+  // A call, an index, a member chain or a reference: code that says where the value comes from.
+  if (/[()[\]{}]|\.[A-Za-z_$]/.test(bare) || placeholderValue(bare)) return false;
+  // A setting in the environment's style (DB_PASSWORD=..., API_TOKEN: ...): its value as written.
+  if (/(?:^|[^\w.])[A-Z][A-Z0-9_]*["']?\s*[=:]\s*["']?$/.test(before)) return bare.length >= 8 && !/\s/.test(bare);
+  return bare.length >= 16 && /[A-Za-z]/.test(bare) && /\d/.test(bare) && !/[\s<>,;:'"`=!&|?]/.test(bare);
+}
+
+/**
+ * Whether one line holds a secret written into it, given the line as redact() leaves it: each part
+ * hidden is taken from the line as written and judged (literalSecret). A part that cannot be lined
+ * up with the line counts, as does a private key or a secret the user stored.
+ */
+export function lineLeaks(line: string, hidden: string): boolean {
+  if (hidden === line) return false;
+  const parts = hidden.split(MARKS);
+  if (!line.startsWith(parts[0]!)) return true;
+  let at = parts[0]!.length;
+  for (let index = 1; index < parts.length; index += 2) {
+    const mark = parts[index]!;
+    const next = parts[index + 1] ?? "";
+    const last = index + 2 >= parts.length;
+    let end: number;
+    if (last) {
+      if (!line.endsWith(next) || line.length - next.length < at) return true;
+      end = line.length - next.length;
+    } else {
+      if (!next) return true;
+      end = line.indexOf(next, at);
+      if (end < 0) return true;
+    }
+    if (mark !== "[redacted]") return true;
+    if (literalSecret(line.slice(at, end), hidden.slice(0, hidden.indexOf(mark, parts.slice(0, index).join("").length)))) return true;
+    at = end + next.length;
+  }
+  return false;
+}
+
+/** Whether a text (a message, a file's bytes read as text) holds a secret written into it. */
+export function holdsSecret(text: string): boolean {
+  const hidden = redact(text);
+  if (hidden === text) return false;
+  const before = text.split("\n");
+  const after = hidden.split("\n");
+  if (after.length !== before.length) return true;
+  return before.some((line, at) => after[at] !== line && lineLeaks(line, after[at]!));
 }
 
 /** Pictures, sounds, films and fonts: binary files whose kind says they hold no settings. */
@@ -139,7 +232,7 @@ function bytesHoldSecret(bytes: Uint8Array): boolean {
   const text = new TextDecoder("latin1").decode(bytes);
   for (let at = 0; at < text.length; at += 60_000) {
     const part = text.slice(Math.max(at - 4000, 0), at + 60_000);
-    if (redact(part) !== part) return true;
+    if (holdsSecret(part)) return true;
   }
   return false;
 }
@@ -394,7 +487,7 @@ export async function scanCommits(cwd: string, range: string[], signal?: AbortSi
   if (said.cut) return { hits: [], unreadable: [], tooLarge: true, commits };
   for (const record of said.out.split("\x01").filter(Boolean)) {
     const message = record.slice(41);
-    if (redact(message) !== message) hits.push({ file: "", lines: [], commit: record.slice(0, 40), message: true });
+    if (holdsSecret(message)) hits.push({ file: "", lines: [], commit: record.slice(0, 40), message: true });
   }
   const patch = await git(cwd, ["log", "-p", "--cc", "--root", "--no-relative", "--text", "--no-ext-diff", "--no-textconv", "--no-color", "--unified=0", "--diff-filter=d", "--no-renames", "--format=%x01%H", ...revs], { reading: true, input, maxBytes: MAX_PATCH, signal });
   if (!patch.ok) throw gitFailure(patch, "Git could not read the commits the push sends");
@@ -425,7 +518,7 @@ export async function tagMessageHits(cwd: string, tags: string[], signal?: Abort
     if (!body.ok) continue;
     // The header (object, type, tag, tagger) ends at the first empty line; the message follows.
     const message = body.out.slice(body.out.indexOf("\n\n") + 2);
-    if (redact(message) !== message) hits.push({ file: `the tag ${tag}`, lines: [], message: true });
+    if (holdsSecret(message)) hits.push({ file: `the tag ${tag}`, lines: [], message: true });
   }
   return hits;
 }

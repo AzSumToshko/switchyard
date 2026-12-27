@@ -7,6 +7,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, w
 import { join } from "node:path";
 import { area } from "../src/toolbox/git/index";
 import { secretsInPatch } from "../src/toolbox/git/change";
+import { holdsSecret, lineLeaks, literalSecret, placeholderValue } from "../src/toolbox/git/scan";
 import { failedLogLines } from "../src/toolbox/git/github";
 import { pushLines } from "../src/toolbox/git/remote";
 import { githubSlug, secretLookingFile, standIn, useGh, useSsh } from "../src/toolbox/git/run";
@@ -122,6 +123,32 @@ describe("what the git tools are", () => {
     const hits = secretsInPatch(`diff --git a/a.ts b/a.ts\n--- a/a.ts\n+++ b/a.ts\n@@ -1,0 +5,2 @@\n+const ok = 1;\n+const key = "${FAKE_TOKEN}";\n`);
     expect(hits).toEqual([{ file: "a.ts", lines: [6] }]);
     expect(failedLogLines("build\tRun tests\t2026-12-26T10:00:00.0000000Z \x1b[31merror\x1b[0m: 2 failed\nbuild\tRun tests\t2026-12-26T10:00:01.0000000Z done\n", 1)).toEqual(["--- build / Run tests (last 1 of 2 lines)", "  done"]);
+  });
+});
+
+describe("what counts as a secret written into a change", () => {
+  test("code that names where a secret comes from is not one", () => {
+    for (const line of [
+      "const token = process.env.TOKEN;", "password = getPassword()", "apiKey: config.apiKey,", "let secret = await vault.read('x')",
+      "const secret = os.environ['SECRET']", 'token = ENV["TOKEN"]', "const password = new Password(x);", "const token = `${prefix}${rest}`;",
+      "password: string;", "const apiKey = '';", 'password = "changeme"', 'api_key = "your-api-key-here"', 'password: "<password>"',
+      "DB_PASSWORD=${DB_PASSWORD}", "secret = secrets.get(name)", "token: this.token,", "password=$PASSWORD", 'const token = "xxxxxxxxxxxx";',
+    ]) {
+      expect([line, holdsSecret(line)]).toEqual([line, false]);
+      expect(secretsInPatch(`diff --git a/a.ts b/a.ts\n--- a/a.ts\n+++ b/a.ts\n@@ -1,0 +1 @@\n+${line}\n`)).toEqual([]);
+    }
+  });
+
+  test("a literal is one: quoted, a long random value, an environment setting, a token's shape, a key, a password in an address", () => {
+    for (const line of [
+      `const key = "${FAKE_TOKEN}";`, "export DB_PASSWORD=correct-horse-battery-staple", 'const password = "hunter2hunter2";', "apiKey: 'a8f3k2l9q0w8e7r6',",
+      "token = a8f3k2l9q0w8e7r6t5y4", "postgres://admin:S3cretPass@db/x", "aws = AKIAABCDEFGHIJKLMNOP", "Authorization: Bearer abcdef0123456789abcdef",
+      "-----BEGIN RSA PRIVATE KEY-----\nMIIEabc\n-----END RSA PRIVATE KEY-----",
+    ]) expect([line, holdsSecret(line)]).toEqual([line, true]);
+    expect(literalSecret("process.env.TOKEN")).toBe(false);
+    expect(literalSecret('"S3cr3t-value"')).toBe(true);
+    expect(placeholderValue("your-token-here")).toBe(true);
+    expect(lineLeaks("const token = process.env.TOKEN;", "const token = [redacted]")).toBe(false);
   });
 });
 

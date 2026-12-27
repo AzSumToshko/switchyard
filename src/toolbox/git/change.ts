@@ -14,7 +14,7 @@ import { FLOW } from "../../gitops";
 import { redact } from "../../reportkit";
 import { slug, ToolError, type Caller, type ToolResult } from "../outputs";
 import { answer, currentBranch, cutLine, git, gitFailure, gitMust, pathsOf, REPO_DATA, repoOf, revArg, secretLookingFile, trackedChanges, untrackedCount, validBranch } from "./run";
-import { scanCommits, scanStaged, unreadableList, whereFound } from "./scan";
+import { holdsSecret, scanCommits, scanStaged, unreadableList, whereFound } from "./scan";
 
 const listed = (names: string[], max = 10) => `${names.slice(0, max).join(", ")}${names.length > max ? ` and ${names.length - max} more` : ""}`;
 
@@ -69,7 +69,7 @@ export async function gitCommit(caller: Caller, args: { folder?: string; message
   const message = String(args.message ?? "").replace(/\r\n/g, "\n").trim();
   if (!message) throw new ToolError("Give a message: a commit without one is refused.");
   if (message.length > 20_000) throw new ToolError("The message is longer than 20000 characters.");
-  if (redact(message) !== message) throw new ToolError("The commit message looks like it holds a secret (a token, a key or a password). Nothing was committed; write it without that.");
+  if (holdsSecret(message)) throw new ToolError("The commit message looks like it holds a secret (a token, a key or a password). Nothing was committed; write it without that.");
   const staged = await stagedNames(repo.root);
   if (!staged.length) throw new ToolError("Nothing is staged, so there is nothing to commit. git_stage adds files first; git_status shows what changed.");
   const named = (await stagedNames(repo.root, true)).filter(secretLookingFile);
