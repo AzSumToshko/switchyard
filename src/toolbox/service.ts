@@ -449,6 +449,11 @@ export class Toolbox {
   port = (preferred?: number) => freePort(preferred);
   http = (caller: Caller, args: any) => httpRequest(caller, args, this.redact);
   screen = async (caller: Caller, args: any) => {
+    // The guard that keeps password windows out of pictures comes with the desktop service, which is
+    // otherwise made only when a desktop tool is first used. Loaded here, not imported: the desktop
+    // area imports this file.
+    const { desktopService } = await import("./desktop");
+    desktopService(this);
     await this.screenGuard(typeof args?.window === "string" && args.window ? args.window : undefined);
     return screenCapture(caller, args, (taskId, path, caption) => this.attach(taskId, path, caption, undefined));
   };
