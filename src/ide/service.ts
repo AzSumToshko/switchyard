@@ -20,7 +20,7 @@ import { Trust, type FolderTrust } from "./trust";
 import { Unsaved } from "./unsaved";
 import { UserFiles } from "./userfiles";
 import { Watcher } from "./watch";
-import { IdeError, networkPath, Workspace } from "./workspace";
+import { IdeError, localPath, Workspace } from "./workspace";
 
 export { IdeError } from "./workspace";
 
@@ -138,8 +138,8 @@ export class IdeService {
     if (typeof folder !== "string" || !folder.trim()) return undefined;
     // Windows' long spelling of a path on this computer (\\?\C:\code) names the same folder.
     const given = folder.trim().replace(/^[\\/]{2}[?.][\\/](?=[A-Za-z]:)/, "");
-    // A path on another computer is in no open folder, and is not looked at.
-    if (networkPath(given)) return undefined;
+    // A path that is not on this computer's drives is in no open folder, and is not looked at.
+    if (!localPath(given)) return undefined;
     const root = this.workspace.rootOf(canonical(given));
     return root && !this.trust.of(root).trusted ? AGENT_OFF_TEXT : undefined;
   }

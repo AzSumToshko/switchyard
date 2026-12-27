@@ -6,7 +6,7 @@
 // system's own spelling before it is compared: "..", a junction or a link must not lead out of
 // the folder it claims to be in.
 import { existsSync, lstatSync, statSync } from "node:fs";
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { HOME } from "../config";
 import { canonical } from "../gitops";
 import { readJson, writeJson } from "../store";
@@ -34,13 +34,16 @@ const MAX_POINTED = 4000;
 const MAX_TRUSTED = 400;
 
 /**
- * A path on another computer. Looking at one makes Windows sign in to that server, so none is ever
- * followed. Windows takes either slash in a path, so any two at the start name a server
- * (`\\server`, `//server`, `\/server`, `/\server`), and so do the device forms `\\?\UNC\` and
- * `\\.\UNC\`, which start with two as well. A local path in a device form (`\\?\C:\`) is refused
- * with them: nothing here is handed one.
+ * A path on this computer's own drives: a letter, a colon and a slash (`C:\work`, `C:/work`).
+ * Anything else is refused before the file system is asked, since Windows has many spellings that
+ * reach another computer, and looking at one makes Windows sign in to that server: two slashes of
+ * either kind (`\\server`, `//server`, `\/server`), the device forms (`\\?\UNC\`, `\\.\pipe\`) and
+ * the NT forms (`\??\UNC\`, `\??\GLOBALROOT\Device\Mup\`). A local path in a device form
+ * (`\\?\C:\`) and one relative to the current drive (`\work`) are refused with them: nothing here
+ * is handed one. Elsewhere than Windows (the tests may run there), an absolute path with one slash.
+ * The same rule as `drive_path` in app/src/main.rs.
  */
-export const networkPath = (path: string) => /^[\\/]{2}/.test(path);
+export const localPath = (path: string) => (process.platform === "win32" ? /^[A-Za-z]:[\\/]/ : /^\/(?![\\/])/).test(path);
 const lower = (path: string) => (process.platform === "win32" ? path.toLowerCase() : path);
 
 /** True when `inner` is `outer` or lies inside it. Both are canonical paths. */
@@ -72,7 +75,7 @@ export class Workspace {
 
   constructor(private readonly statePath = IDE_STATE_PATH) {
     const saved = readJson<{ roots?: unknown; recent?: unknown; trusted?: unknown }>(statePath, {});
-    const folders = (list: unknown) => (Array.isArray(list) ? list.filter((path): path is string => typeof path === "string" && isAbsolute(path) && !networkPath(path)) : []);
+    const folders = (list: unknown) => (Array.isArray(list) ? list.filter((path): path is string => typeof path === "string" && localPath(path)) : []);
     this.roots = folders(saved.roots).filter((path) => existsSync(path));
     this.recent = folders(saved.recent).slice(0, 30);
     this.trusted = folders(saved.trusted).slice(-MAX_TRUSTED);
@@ -98,7 +101,7 @@ export class Workspace {
     for (const raw of paths) {
       if (typeof raw !== "string" || !raw.trim()) continue;
       const given = raw.trim();
-      if (networkPath(given) || !isAbsolute(given)) throw new IdeError(`${given} is not a folder on this computer.`);
+      if (!localPath(given)) throw new IdeError(`${given} is not a folder on this computer.`);
       const path = canonical(given);
       let isFolder = false;
       try {
@@ -128,7 +131,7 @@ export class Workspace {
    */
   resolve(given: unknown): { root: string; path: string; rel: string } {
     if (typeof given !== "string" || !given) throw new IdeError("No path was given.");
-    if (networkPath(given) || !isAbsolute(given)) throw new IdeError("That path is not inside an open folder.", 403);
+    if (!localPath(given)) throw new IdeError("That path is not inside an open folder.", 403);
     const path = canonical(given);
     const root = this.rootOf(path);
     if (!root) throw new IdeError("That path is not inside an open folder.", 403);
@@ -164,7 +167,7 @@ export class Workspace {
    * lies outside every open folder). It may be read from then on, and never written.
    */
   pointAt(path: string): void {
-    if (!isAbsolute(path) || networkPath(path)) return;
+    if (!localPath(path)) return;
     const key = lower(resolve(path));
     // Taken out first so that a file named again counts as the newest.
     this.pointed.delete(key);
@@ -180,7 +183,7 @@ export class Workspace {
     try {
       return { path: this.resolve(given).path, outside: false };
     } catch (err) {
-      if (typeof given === "string" && isAbsolute(given) && !networkPath(given) && this.pointed.has(lower(resolve(given)))) return { path: canonical(given), outside: true };
+      if (typeof given === "string" && localPath(given) && this.pointed.has(lower(resolve(given)))) return { path: canonical(given), outside: true };
       throw err;
     }
   }
@@ -188,6 +191,8 @@ export class Workspace {
   /** One of the open folders, named by its path. */
   root(given: unknown): string {
     if (typeof given !== "string" || !given) throw new IdeError("No folder was given.");
+    // Every open folder is on this computer's drives, so another spelling is not one of them, and is not looked at.
+    if (!localPath(given)) throw new IdeError("That folder is not open.", 403);
     const path = canonical(given);
     const root = this.roots.find((known) => lower(known) === lower(path));
     if (!root) throw new IdeError("That folder is not open.", 403);

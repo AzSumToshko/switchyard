@@ -11,9 +11,8 @@
 // a folder the user trusted. The answer is worked out each time it is needed, from the projects
 // as they are now and from the list kept in the editor's own state (Workspace), so taking a
 // project out of the settings ends its trust without anything else to keep in step.
-import { isAbsolute } from "node:path";
 import { canonical } from "../gitops";
-import { IdeError, networkPath, within, type Workspace } from "./workspace";
+import { IdeError, localPath, within, type Workspace } from "./workspace";
 
 /** Why a folder is trusted: it belongs to a registered project, the user chose it, or it is inside a folder the user chose. */
 export type TrustReason = "project" | "chosen" | "parent";
@@ -50,7 +49,7 @@ export class Trust {
   private projectFolders(): string[] {
     const folders: string[] = [];
     for (const project of this.projects()) {
-      if (typeof project?.path === "string" && isAbsolute(project.path) && !networkPath(project.path)) folders.push(canonical(project.path));
+      if (typeof project?.path === "string" && localPath(project.path)) folders.push(canonical(project.path));
     }
     return folders;
   }
