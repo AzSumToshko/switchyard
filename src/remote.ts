@@ -529,7 +529,11 @@ export interface Glance {
    * For a permission request (type "ask"): `detail` is its task's title, `command` what will run,
    * `request` its id, `whole` as in PhoneEvent, and `askId` only when `whole` (as in PhoneEvent).
    */
-  needs: { type: "ask" | "review" | "limit" | "plan" | "collision" | "session"; id: string; title: string; detail: string; agent?: string; project?: string; askId?: string; request?: string; command?: string; whole?: boolean; at?: number; hidden?: boolean }[];
+  /**
+   * `free`, for work stopped by a limit (type "limit" or "session"): continuing it lets its agent act
+   * without asking (permissions "allow"), so the phone asks to be unlocked before it does.
+   */
+  needs: { type: "ask" | "review" | "limit" | "plan" | "collision" | "session"; id: string; title: string; detail: string; agent?: string; project?: string; askId?: string; request?: string; command?: string; whole?: boolean; at?: number; hidden?: boolean; free?: boolean }[];
   working: { id: string; source: "task" | "live"; title: string; agent: string; project: string; activity?: string; status: string; startedAt?: number; tokens?: number; isolated?: boolean }[];
   recent: { id: string; title: string; agent: string; project: string; status: string; endedAt?: number; review: boolean; check?: string }[];
   usage: { provider: string; label: string; status: string; windows: { label: string; used: number; resetsAt?: number; exhaustsAt?: number }[] }[];
@@ -1040,14 +1044,14 @@ export class Remote {
       }
     }
     for (const t of tasks) {
-      if (t.limitHit && FINISHED.has(t.status) && t.sessionId) needs.push({ type: "limit", id: t.id, title: short(t.title, 160), detail: `${label(t.agent)} ran out of its limit. Continue it when you are ready.`, agent: label(t.agent), project: this.nameOf(taskRoot(t), t.cwd), at: t.endedAt });
+      if (t.limitHit && FINISHED.has(t.status) && t.sessionId) needs.push({ type: "limit", id: t.id, title: short(t.title, 160), detail: `${label(t.agent)} ran out of its limit. Continue it when you are ready.`, agent: label(t.agent), project: this.nameOf(taskRoot(t), t.cwd), at: t.endedAt, free: (t.permissions ?? config?.agents?.[t.agent]?.permissions) === "allow" || undefined });
       else if (t.worktree?.state === "active" && !t.worktree.pending && FINISHED.has(t.status)) needs.push({ type: "review", id: t.id, title: short(t.title, 160), detail: t.status === "done" ? "Finished in its own copy. Review and apply it." : `Stopped (${t.status}) in its own copy. Review or discard it.`, agent: label(t.agent), project: this.nameOf(taskRoot(t), t.cwd), at: t.endedAt });
     }
     for (const p of plans) {
       if (p.state === "ready" || p.state === "blocked") needs.push({ type: "plan", id: p.id, title: short(p.goal, 160), detail: p.state === "ready" ? "All steps are merged. Review and apply the plan." : p.note ? short(p.note, 200) : "A step needs you.", project: this.nameOf(projectRoot(p.projectRoot)) });
     }
     for (const a of live) {
-      if (a.state === "limited" && a.kind === "session") needs.push({ type: "session", id: a.id, title: short(a.title, 160), detail: a.note ? short(a.note, 200) : "Stopped by a usage limit.", agent: label(a.provider), project: a.projectName ?? this.nameOf(a.project || a.cwd, a.cwd), at: a.lastAt });
+      if (a.state === "limited" && a.kind === "session") needs.push({ type: "session", id: a.id, title: short(a.title, 160), detail: a.note ? short(a.note, 200) : "Stopped by a usage limit.", agent: label(a.provider), project: a.projectName ?? this.nameOf(a.project || a.cwd, a.cwd), at: a.lastAt, free: config?.agents?.[a.provider]?.permissions === "allow" || undefined });
     }
     for (const c of collisions) needs.push({ type: "collision", id: c.file, title: `Two agents in ${fileName(c.file)}`, detail: c.titles.slice(0, 3).join(" and ") });
 

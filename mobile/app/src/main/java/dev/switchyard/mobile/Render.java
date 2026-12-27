@@ -426,11 +426,11 @@ final class Render {
                 break;
             case "limit":
                 row = row(c, WARN, n.optString("title"), join(who, "stopped by a limit"), needRoute(n));
-                if (buttons) button(c, row, "Continue", Notifier.act(c, ActionReceiver.RESUME, Notifier.extras("task", n.optString("id"))));
+                if (buttons) button(c, row, "Continue", Notifier.carryOn(c, ActionReceiver.RESUME, Notifier.extras("task", n.optString("id"), "title", n.optString("title")), n.optBoolean("free")));
                 break;
             case "session":
                 row = row(c, WARN, n.optString("title"), join(who, n.optString("detail")), needRoute(n));
-                if (buttons) button(c, row, "Continue", Notifier.act(c, ActionReceiver.RESUME_SESSION, Notifier.extras("id", n.optString("id"))));
+                if (buttons) button(c, row, "Continue", Notifier.carryOn(c, ActionReceiver.RESUME_SESSION, Notifier.extras("id", n.optString("id"), "title", n.optString("title")), n.optBoolean("free")));
                 break;
             case "review":
                 row = row(c, INFO, n.optString("title"), join(who, "ready to review"), needRoute(n));

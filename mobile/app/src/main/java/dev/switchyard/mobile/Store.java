@@ -57,6 +57,20 @@ final class Store {
         return null;
     }
 
+    /**
+     * The pairing's second key, which the computer asks for with the cookie on every call. The page
+     * hands it over when it pairs (MainActivity's bridge, paired): the cookie goes to every port of
+     * the computer's address, the key only to the app and to the page's own origin.
+     */
+    static String key(Context c) {
+        String key = prefs(c).getString("key", null);
+        return key == null || key.isEmpty() ? null : key;
+    }
+
+    static void setKey(Context c, String key) {
+        prefs(c).edit().putString("key", key).apply();
+    }
+
     /** Copies the WebView's cookie after a page loaded. Returns true when the pairing changed. */
     static boolean rememberCookie(Context c) {
         String value;
@@ -115,7 +129,7 @@ final class Store {
 
     /** The computer said it does not know this phone any more. */
     static void unpaired(Context c) {
-        prefs(c).edit().remove("cookie").putBoolean("unpaired", true).apply();
+        prefs(c).edit().remove("cookie").remove("key").putBoolean("unpaired", true).apply();
     }
 
     /** Whether the app keeps a connection open for notifications and live widgets. On unless turned off. */

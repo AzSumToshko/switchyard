@@ -34,6 +34,9 @@ public class ActionReceiver extends BroadcastReceiver {
         // sends them only once the phone is unlocked (Notifier.allow, Notifier.deny). A broadcast that
         // names one anyway is ignored.
         if (ALLOW.equals(action) || DENY.equals(action)) return;
+        // Continuing work is asked about first (ConfirmActivity, or UnlockActivity when its agent acts
+        // without asking), which runs it itself: a broadcast that names it is ignored as well.
+        if (RESUME.equals(action) || RESUME_SESSION.equals(action)) return;
         PendingResult pending = goAsync();
         String task = intent.getStringExtra("task");
         String ask = intent.getStringExtra("ask");

@@ -248,3 +248,11 @@ describe("a phone's pairing, held to its own page", () => {
     expect(fromThisComputer("127.0.0.1", "127.0.0.1", interfaces)).toBe(false);
   });
 });
+
+describe("the widget's Continue", () => {
+  test("is told when continuing lets the agent act without asking, so the phone is unlocked first", () => {
+    const stopped = (permissions?: string) => task({ status: "done", limitHit: true, sessionId: "s1", endedAt: 2, permissions });
+    const free = (permissions?: string) => new Remote(fakeHub([stopped(permissions)]) as unknown as Hub, quiet as RemoteSources).glance().needs.find((need) => need.type === "limit")?.free;
+    expect([free("allow"), free("ask")]).toEqual([true, undefined]);
+  });
+});

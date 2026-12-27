@@ -129,6 +129,14 @@ final class Notifier {
         return PendingIntent.getActivity(c, ("unlock:" + action + extras).hashCode(), intent, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
     }
 
+    /**
+     * Continuing work a limit stopped: asked first, and, when its agent then acts without asking
+     * (`free`, the computer says so), only with the phone unlocked (UnlockActivity).
+     */
+    static PendingIntent carryOn(Context c, String action, Bundle extras, boolean free) {
+        return free ? unlocked(c, action, extras) : confirm(c, action, extras);
+    }
+
     /** Asks first, then does it: for what cannot be taken back. */
     static PendingIntent confirm(Context c, String action, Bundle extras) {
         Intent intent = new Intent(action, Uri.parse("switchyard://confirm/" + action + "/" + extras.toString().hashCode()), c, ConfirmActivity.class);
