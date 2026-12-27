@@ -692,10 +692,10 @@ export function stopQuestion(action: "stop_task" | "pause" | "stop_live", target
  * request itself, title and detail (the command, the file, the address), so what is said yes to is
  * what the agent asked, whatever a model made of it.
  */
-export function permissionQuestion(allow: boolean, task: { agent?: unknown; title?: unknown }, request: { title?: unknown; detail?: unknown }, lang: Lang): string {
+export function permissionQuestion(allow: boolean, task: { agent?: unknown; title?: unknown }, request: { title?: unknown; detail?: unknown; complete?: boolean }, lang: Lang): string {
   const who = typeof task.agent === "string" && task.agent ? task.agent[0]!.toUpperCase() + task.agent.slice(1) : lang === "bg" ? "Агентът" : "The agent";
   const title = plain(request.title, 100);
-  const detail = plain(request.detail, 160);
+  const detail = plain(request.detail, 600);
   const what = detail && detail !== title ? `${title}: ${detail}` : title;
   if (lang === "bg") return `${who} иска: ${what}. ${allow ? "Да разреша ли?" : "Да откажа ли?"}`;
   return `${who} asks to: ${what}. ${allow ? "Shall I allow it?" : "Shall I refuse it?"}`;
@@ -1213,9 +1213,23 @@ export const TOOL_ANSWERS = { allow: "Allow once", deny: "Deny" } as const;
 
 /** The question asked before a request to use a tool is answered: the request's own words and what it would be used on. */
 export function toolQuestion(allow: boolean, ask: { question?: unknown; detail?: unknown }, lang: Lang): string {
-  const what = [plain(ask.question, 160), plain(ask.detail, 160)].filter(Boolean).join(" ");
+  const what = [plain(ask.question, 160), plain(ask.detail, 600)].filter(Boolean).join(" ");
   if (lang === "bg") return `${what} ${allow ? "Да разреша ли този път?" : "Да откажа ли?"}`;
   return `${what} ${allow ? "Shall I allow it this once?" : "Shall I refuse it?"}`;
+}
+
+/**
+ * Whether a request is shown whole, as the phone tells it (askWords in src/remote.ts): a yes said
+ * aloud allows only what the question read out, so a request cut short, or with something hidden in
+ * it, is allowed on the screen, where all of it is shown. `complete` is false when the request
+ * itself says its words were cut before they reached Switchyard.
+ */
+async function shownWhole(title: unknown, detail: unknown, complete?: boolean): Promise<boolean> {
+  // Loaded when it is needed: src/remote.ts reaches the toolbox, whose voice tool loads this file,
+  // and a static import would make that circle at start-up.
+  const { askWords } = await import("./remote");
+  const words = (askWords as (title: string, detail: string | undefined, complete?: boolean) => { whole: boolean })(String(title ?? ""), typeof detail === "string" ? detail : undefined, complete);
+  return words.whole && complete !== false;
 }
 
 /** The choice among a question's that the words mean: the same words, whatever the case, or the only one they are part of. */
@@ -1248,6 +1262,7 @@ export async function routeAction(reply: BrainReply, lang: Lang, call: ApiCall, 
         if (!ask) return { say: t.nothingToApprove!, replace: true, failed: true };
         const option = (Array.isArray(ask.options) ? ask.options : []).find((one: unknown) => one === (allow ? TOOL_ANSWERS.allow : TOOL_ANSWERS.deny));
         if (!option) return { say: t.onlyOnScreen!, replace: true, failed: true };
+        if (allow && !(await shownWhole(ask.question, ask.detail))) return { say: t.onlyOnScreen!, replace: true, failed: true };
         return { confirm: true, question: toolQuestion(allow, ask, lang), bind: { permission_id: String(ask.id), option_id: option } };
       }
       if (reply.permission_id !== reply.ask_id || (reply.option_id !== TOOL_ANSWERS.allow && reply.option_id !== TOOL_ANSWERS.deny)) return { say: t.requestChanged!, replace: true, failed: true };
@@ -1262,6 +1277,7 @@ export async function routeAction(reply: BrainReply, lang: Lang, call: ApiCall, 
       if (!request) return { say: t.nothingToApprove!, replace: true, failed: true };
       const option = onceOption(request, reply.action === "approve");
       if (!option) return { say: t.onlyOnScreen!, replace: true, failed: true };
+      if (reply.action === "approve" && !(await shownWhole(request.title, request.detail, request.complete))) return { say: t.onlyOnScreen!, replace: true, failed: true };
       return { confirm: true, question: permissionQuestion(reply.action === "approve", task, request, lang), bind: { permission_id: String(request.id), option_id: option } };
     }
     if (!reply.permission_id || !reply.option_id) return { say: t.requestChanged!, replace: true, failed: true };
