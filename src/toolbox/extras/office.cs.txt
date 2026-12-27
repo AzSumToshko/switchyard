@@ -545,6 +545,13 @@ public static class SyOffice {
         foreach (dynamic file in mail.Attachments) files.Add((string)file.FileName);
         return Row("from", Sender(mail), "to", (string)mail.To, "cc", (string)mail.CC, "subject", (string)mail.Subject, "at", When((DateTime)mail.ReceivedTime), "body", ((string)mail.Body ?? "").Replace("\r\n", "\n"), "files", files);
       }
+      case "peek": {
+        // What a send would go out with, for the user's question: read from the mail itself.
+        dynamic mail = Item(session, q);
+        var files = new List<object>();
+        foreach (dynamic file in mail.Attachments) files.Add((string)file.FileName);
+        return Row("from", Sender(mail), "to", (string)mail.To, "cc", (string)mail.CC, "bcc", (string)mail.BCC, "subject", (string)mail.Subject, "files", files, "sent", (bool)mail.Sent, "summary", Summary(mail));
+      }
       case "draft":
       case "send": {
         dynamic mail;
@@ -552,6 +559,8 @@ public static class SyOffice {
         if (sending && Str(q, "entry") != null) {
           mail = Item(session, q);
           if ((bool)mail.Sent) throw new SyMistake("That mail is not a draft; it was sent already.");
+          // The user was asked about the draft as it was then; one changed since is not what they allowed.
+          if (Str(q, "expect") != null && Str(q, "expect") != Summary(mail)) throw new SyMistake("The draft changed after the user was asked about it. Nothing was sent; send it again to be asked anew.");
         } else {
           if (Str(q, "replyEntry") != null) {
             dynamic original = session.GetItemFromID(Str(q, "replyEntry"), Str(q, "replyStore"));
@@ -635,6 +644,12 @@ public static class SyOffice {
   static string Quote(string text) { return text.Replace("'", "''"); }
   static dynamic Item(dynamic session, Dictionary<string, object> q) {
     try { return session.GetItemFromID(Str(q, "entry"), Str(q, "store")); } catch (COMException) { throw new SyMistake("That mail is no longer where it was. Search for it again."); }
+  }
+  /** The recipients, subject and attached files of a mail, one per line: what a send by id is judged on. */
+  static string Summary(dynamic mail) {
+    var files = new List<string>();
+    foreach (dynamic file in mail.Attachments) files.Add((string)file.FileName);
+    return string.Join("\n", new string[] { (string)mail.To ?? "", (string)mail.CC ?? "", (string)mail.BCC ?? "", (string)mail.Subject ?? "", string.Join("\n", files.ToArray()) });
   }
   static string Sender(dynamic mail) {
     string name = mail.SenderName, address = mail.SenderEmailAddress;
