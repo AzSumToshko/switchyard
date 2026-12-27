@@ -459,7 +459,8 @@ export class DesktopService {
     }
     refusePrivate(window);
     if (!desktop.shared) return;
-    if (isSwitchyard(window)) throw new ToolError("That is Switchyard itself, where the user decides what agents may do. Agents can look at it, not work it.");
+    // Known as private above already; kept for a window whose program is read only now.
+    if (isSwitchyard(window)) throw new ToolError("That is Switchyard itself, where the user decides what agents may do. No agent may read or work it.");
     if (window.elevated) throw new ToolError(`${quote(window.title)} runs as administrator, and Windows lets no ordinary program drive it. The user has to do this step (ask_user).`);
     const hold = this.holds.get(window.hwnd);
     if (hold && hold.key !== seat.key && Date.now() - hold.at < HELD_MS && this.seats.has(hold.key)) throw new ToolError(`${hold.name}, another agent, is working in ${named(window)}. Leave it to them, or try again in ${seconds(HELD_MS)}.`);

@@ -19,6 +19,9 @@ export function privateWindow(window: Pick<WindowInfo, "process" | "title"> & { 
   const program = window.process.toLowerCase().replace(/\.exe$/, "");
   if (PRIVATE_PROGRAMS.has(program)) return `"${window.title || window.process}" belongs to ${window.process}, which keeps passwords or asks for them. No agent may read or work it`;
   if (PRIVATE_TITLES.test(window.title.trim())) return `"${window.title}" is where Windows keeps or asks for passwords. No agent may read or work it`;
+  // Switchyard's own windows show the phone's pairing code, secrets the user reveals and the tool
+  // permissions: reading them is as much as working them.
+  if (isSwitchyard(window)) return "That is Switchyard itself, where the user pairs the phone, keeps secrets and decides what agents may do. No agent may read or work it";
   return undefined;
 }
 
