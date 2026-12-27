@@ -15,9 +15,10 @@ import { memoryRoutes } from "../src/memoryroutes";
 
 setDefaultTimeout(120_000);
 const NOTES = 3000;
-// GitHub's shared runners are two to three times slower than a desktop and are interrupted by
-// their neighbours; there the budget is wider, so the test catches a stall, not a slow machine.
-const BUDGET_MS = process.env.CI ? 900 : 300;
+// GitHub's shared runners are several times slower than a desktop and are interrupted by their
+// neighbours (a release run once took 1,070 ms here); there the budget is wider, so the test
+// catches a stall that blocks the daemon for seconds, not a slow machine. On a desktop it stays tight.
+const BUDGET_MS = process.env.CI ? 2000 : 300;
 
 /** The longest the event loop was held up while `work` ran: what any other request would have waited. */
 async function longestStall(work: () => Promise<unknown>): Promise<number> {
