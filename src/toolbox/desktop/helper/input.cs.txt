@@ -70,6 +70,21 @@ namespace SwitchyardDesktop {
       return root == window || Native.GetAncestor(at, 3) == Native.GetAncestor(window, 3) || (a == b && Native.GetWindow(root, 4) != IntPtr.Zero);
     }
 
+    /// Whether keys pressed now land in the window that was judged: the window in front is that one,
+    /// or one of its own (the same program, with the judged window among its owners: a dialog it
+    /// opened, its menu). Keys go to whichever window is in front, and a shortcut, the program or
+    /// another program may have put a different one there since the last step.
+    static bool FrontIsOurs(IntPtr window) {
+      IntPtr fg = Native.GetForegroundWindow();
+      if (fg == IntPtr.Zero) return false;
+      IntPtr root = Native.GetAncestor(fg, 2);
+      if (root == window) return true;
+      uint a, b; Native.GetWindowThreadProcessId(root, out a); Native.GetWindowThreadProcessId(window, out b);
+      if (a != b) return false;
+      for (IntPtr o = Native.GetWindow(root, 4); o != IntPtr.Zero; o = Native.GetWindow(o, 4)) if (o == window) return true;
+      return false;
+    }
+
     /// Takes the pointer, keyboard and front window, runs the steps and gives them back.
     public static object Borrow(Args a, long begun) {
       if (!Allowed) throw new Said("borrowing is switched off");
@@ -100,13 +115,15 @@ namespace SwitchyardDesktop {
             if (up != null) { List<INPUT> m = new List<INPUT>(); m.Add(Mouse(up == "right" ? 0x10u : up == "middle" ? 0x40u : 4u, 0, 0, 0)); Send(m); held = 0; }
             if (step.Has("wheel")) { List<INPUT> m = new List<INPUT>(); m.Add(Mouse(step.Bool("across", false) ? 0x1000u : 0x800u, 0, 0, unchecked((uint)step.Int("wheel", 0)))); Send(m); }
             int[] chord = step.Ints("chord");
+            string text = step.Str("text");
+            // Before every key, again: the window judged must still be the one in front.
+            if ((chord != null || text != null) && !FrontIsOurs(window)) { cut = "focus moved to another window"; break; }
             if (chord != null) {
               List<INPUT> m = new List<INPUT>();
               foreach (int vk in chord) { m.Add(Key(vk, false)); keysDown.Add(vk); }
               for (int i = chord.Length - 1; i >= 0; i--) m.Add(Key(chord[i], true));
               Send(m); keysDown.Clear();
             }
-            string text = step.Str("text");
             if (text != null) { List<INPUT> m = new List<INPUT>(); AddText(m, text); Send(m); }
             string pick = step.Str("pick");
             if (pick != null) { string wrong = Pick(window, pick, popups, menu, begun, key); if (wrong != null) { cut = wrong; break; } }

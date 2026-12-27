@@ -10,6 +10,7 @@
 // It also holds the kill switch and writes the action log. This is a guard rail for agents that
 // mean well, not a cage: an agent with a shell runs as the user and could change these files.
 import type * as acp from "@agentclientprotocol/sdk";
+import { createHash } from "node:crypto";
 import { existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { ActionLog, askArgs, safeArgs, safeOutcome, type Action } from "./actionlog";
@@ -136,6 +137,13 @@ interface Frozen {
   paused: string[];
 }
 
+/** A call's arguments as a key: SHA-256 of their JSON. */
+let argsDigest = (text: string): string => createHash("sha256").update(text).digest("hex");
+/** For tests: another digest (one that makes calls meet, to show they stay apart). */
+export function useArgsDigest(digest: ((text: string) => string) | undefined): void {
+  argsDigest = digest ?? ((text) => createHash("sha256").update(text).digest("hex"));
+}
+
 export class PolicyService {
   readonly rules: PolicyRules;
   readonly mcp: McpHub;
@@ -144,7 +152,7 @@ export class PolicyService {
    * Questions put to the user, by who asked about what with which arguments and what the call turned
    * out to act on (CallFacts.target), and the answers they offer.
    */
-  private pending = new Map<string, { askId: string; caller: Caller; capability: string; risk: Risk; scope?: Scope; scoped?: string; shell: boolean; secrets: string[]; base: string; always?: boolean }>();
+  private pending = new Map<string, { askId: string; caller: Caller; capability: string; risk: Risk; scope?: Scope; scoped?: string; shell: boolean; secrets: string[]; base: string; always?: boolean; exact: string }>();
   /** Standing answers ("Allow for this task", "Allow on github.com for this session"), by caller. */
   private grants = new Map<string, Grant[]>();
   /** Who each caller with standing answers is, for the list of them. */
@@ -153,6 +161,8 @@ export class PolicyService {
   private denied = new Map<string, number>();
   /** Questions Switchyard answered itself (a rule changed, an answer covered them): not the user's word on that call. */
   private auto = new Set<string>();
+  /** Of those, the ones a standing answer covered (absorb): taking that answer back takes them back too. */
+  private covered = new Set<string>();
   private asking = false;
   private seen: Record<string, string[]> = {};
   private seenTimer?: ReturnType<typeof setTimeout>;
@@ -421,7 +431,15 @@ export class PolicyService {
       this.grants.delete(caller);
       this.holders.delete(caller);
     }
-    if (removed) this.actions.add({ kind: "permission", tool: id ? list.find((grant) => grant.id === id)!.capability : "standing-answers", caller, who, ok: false, outcome: id ? "You took back a standing answer." : "You took back every standing answer it had." });
+    if (removed) {
+      // A question a standing answer closed by itself still lets its one call through: not once the answer is taken back.
+      for (const [key, open] of this.pending) {
+        if (open.caller.key !== caller || !this.covered.has(open.askId)) continue;
+        this.pending.delete(key);
+        this.covered.delete(open.askId);
+      }
+      this.actions.add({ kind: "permission", tool: id ? list.find((grant) => grant.id === id)!.capability : "standing-answers", caller, who, ok: false, outcome: id ? "You took back a standing answer." : "You took back every standing answer it had." });
+    }
     return removed;
   }
 
@@ -441,7 +459,12 @@ export class PolicyService {
     const mine = [...this.pending.values()].filter((open) => open.caller.key === key);
     for (const open of mine) this.keep(open, this.deps.toolbox.asks.get(open.askId)?.answer);
     // A question the answers now cover needs no answer of its own: the call it waits for goes ahead.
-    for (const open of mine) if (!open.always && this.deps.toolbox.asks.get(open.askId)?.answer === undefined && this.granted(key, open.capability, open.risk, open.scope, open.shell)) this.closeAsk(open.askId, ALLOW_ONCE);
+    for (const open of mine) {
+      if (open.always || this.deps.toolbox.asks.get(open.askId)?.answer !== undefined || !this.granted(key, open.capability, open.risk, open.scope, open.shell)) continue;
+      this.closeAsk(open.askId, ALLOW_ONCE);
+      if (this.covered.size > 500) this.covered.clear();
+      this.covered.add(open.askId);
+    }
   }
 
   /**
@@ -456,9 +479,13 @@ export class PolicyService {
    */
   private settle(caller: Caller, capability: string, args: unknown, facts?: CallFacts, shell = false): { state: "allowed" | "denied" | "waiting"; askId?: string; error?: string; asked?: boolean; secrets?: string[] } {
     const risk = this.risk(capability, args && typeof args === "object" ? (args as Record<string, unknown>) : undefined);
-    const base = `${caller.key}|${capability}|${Bun.hash(JSON.stringify(args ?? {}))}`;
+    const argsText = JSON.stringify(args ?? {});
+    const base = `${caller.key}|${capability}|${argsDigest(argsText)}`;
     const aim = facts ? { scope: facts.scope ? [facts.scope.kind, facts.scope.value, facts.scope.family ?? ""] : undefined, shellLike: Boolean(facts.shellLike), asks: Boolean(facts.asks), target: facts.target } : {};
-    const key = `${base}|${Bun.hash(JSON.stringify(aim))}|${shell ? "shell" : ""}`;
+    const aimText = JSON.stringify(aim);
+    // The call exactly: two calls whose digests met are still two questions (see slot).
+    const exact = `${argsText}\0${aimText}\0${shell ? "shell" : ""}`;
+    const key = this.slot(`${base}|${argsDigest(aimText)}|${shell ? "shell" : ""}`, exact);
     const open = this.pending.get(key);
     const ask = open ? this.deps.toolbox.asks.get(open.askId) : undefined;
     if (!open || ask?.answer === undefined) {
@@ -482,7 +509,7 @@ export class PolicyService {
     if (ask) return { state: "waiting", askId: ask.id };
     // The same call, asked about while it was aimed elsewhere: that question is about what is no longer the case.
     for (const [other, one] of this.pending) {
-      if (one.base !== base || other === key || this.deps.toolbox.asks.get(one.askId)?.answer !== undefined) continue;
+      if (one.base !== base || !one.exact.startsWith(`${argsText}\0`) || other === key || this.deps.toolbox.asks.get(one.askId)?.answer !== undefined) continue;
       this.pending.delete(other);
       this.closeAsk(one.askId, DENY);
     }
@@ -494,13 +521,25 @@ export class PolicyService {
     try {
       this.asking = true;
       const made = this.deps.toolbox.asks.create(caller, { question: `May ${caller.label} use "${this.title(capability)}"?`, options: [ALLOW_ONCE, ...(scoped ? [scoped] : []), ...(whole ? [whole] : []), DENY], detail: detail || undefined, free_text: false, kind: "permission" });
-      this.pending.set(key, { askId: made.id, caller, capability, risk, scope: facts?.scope, scoped, shell, secrets: secretsNamed(capability.split(":").at(-1)!, args), base, ...(facts?.always ? { always: true } : {}) });
+      this.pending.set(key, { askId: made.id, caller, capability, risk, scope: facts?.scope, scoped, shell, secrets: secretsNamed(capability.split(":").at(-1)!, args), base, exact, ...(facts?.always ? { always: true } : {}) });
       return { state: "waiting", askId: made.id };
     } catch (err) {
       if (err instanceof ToolError) return { state: "denied", error: `The user has to allow "${this.title(capability)}" first, and three questions of yours already wait for them. Wait for those answers.` };
       throw err;
     } finally {
       this.asking = false;
+    }
+  }
+
+  /**
+   * The key of a call's question: its digest, unless a question of another call holds that digest,
+   * then the next free one. An answer is for the call it was asked about, compared in full.
+   */
+  private slot(key: string, exact: string): string {
+    for (let n = 0; ; n++) {
+      const candidate = n ? `${key}#${n}` : key;
+      const open = this.pending.get(candidate);
+      if (!open || open.exact === exact) return candidate;
     }
   }
 

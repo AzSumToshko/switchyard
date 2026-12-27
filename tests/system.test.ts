@@ -7,7 +7,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { AREAS } from "../src/toolbox/areas";
 import { allowedWhileFrozen, riskOf } from "../src/toolbox/tooldef";
-import { parseDistros } from "../src/toolbox/system/containers";
+import { parseDistros, useWsl, wslRun } from "../src/toolbox/system/containers";
 import { expand, looksSecret, pathWith, pathWithout } from "../src/toolbox/system/env";
 import { fits, globRule, indexSql, parseSince, parseSize, urlPath, zoneSource, type Query } from "../src/toolbox/system/files";
 import { bytes, duration, table } from "../src/toolbox/system/format";
@@ -201,6 +201,24 @@ describe("WSL and Docker", () => {
     expect(decode(Buffer.from("наздраве €", "utf8"))).toBe("наздраве €");
   });
 
+  test("a command judged for a user of a distribution runs as that user, also when the agent named none", async () => {
+    const calls: string[][] = [];
+    useWsl(async (args) => {
+      calls.push(args);
+      if (args[0] === "--list") return { code: 0, out: "  NAME      STATE     VERSION\n* Ubuntu    Running   2\n", err: "", timedOut: false };
+      return { code: 0, out: "ok\n", err: "", timedOut: false };
+    });
+    try {
+      const signal = new AbortController().signal;
+      await wslRun({ action: "run", distro: "Ubuntu", command: "npm test", folder: "C:\\work\\shop" }, signal, { path: "/usr/bin/npm", args: ["test"], user: "ada" });
+      expect(calls.at(-1)).toEqual(["--distribution", "Ubuntu", "--user", "ada", "--cd", "C:\\work\\shop", "--exec", "/usr/bin/npm", "test"]);
+      // Not judged for a program: the user the agent named, or the distribution's default.
+      await wslRun({ action: "run", distro: "Ubuntu", command: "ls" }, signal);
+      expect(calls.at(-1)).toEqual(["--distribution", "Ubuntu", "--exec", "sh", "-lc", "ls"]);
+    } finally {
+      useWsl(undefined);
+    }
+  });
 });
 
 describe("the network", () => {

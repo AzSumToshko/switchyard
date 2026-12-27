@@ -44,12 +44,14 @@ export function chord(text: string): number[] {
 
 /**
  * Shortcuts that take the keyboard away from the window: to another window (alt+tab, alt+esc), to
- * Start (ctrl+esc) or to whatever is behind a window that closes (alt+f4). Shift and ctrl with them
- * do the same.
+ * Start (ctrl+esc), to whatever is behind a window that closes (alt+f4), or to the window's own
+ * system menu (alt+space), whose letters close, move or minimize it. Shift and ctrl with them do the
+ * same. This list cannot know every program's shortcuts (ctrl+o opens a dialog); the helper itself
+ * also stops before any key when the window in front is no longer the judged one or one of its own.
  */
 export function movesFocus(codes: number[]): boolean {
   const has = (key: number) => codes.includes(key);
-  return (has(0x12) && (has(0x09) || has(0x1b) || has(0x73))) || (has(0x11) && has(0x1b) && !has(0x12));
+  return (has(0x12) && (has(0x09) || has(0x1b) || has(0x73) || has(0x20))) || (has(0x11) && has(0x1b) && !has(0x12));
 }
 
 export const chords = (keys: string | string[]): number[][] => {

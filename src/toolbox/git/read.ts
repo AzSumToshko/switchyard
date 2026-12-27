@@ -74,7 +74,7 @@ export function branchLine(status: Pick<Status, "head" | "oid" | "upstream" | "a
 
 export async function gitStatus(caller: Caller, args: { folder?: string; limit?: number }): Promise<ToolResult> {
   const repo = await repoOf(caller, args.folder, caller.signal);
-  const ran = await git(repo.cwd, ["status", "--porcelain=v2", "--branch", "-z", "--untracked-files=normal"], { reading: true, signal: caller.signal });
+  const ran = await git(repo.cwd, ["status", "--porcelain=v2", "--branch", "-z", "--untracked-files=normal", "--ignore-submodules=dirty"], { reading: true, signal: caller.signal });
   if (!ran.ok) throw gitFailure(ran, "Git could not read the status");
   const status = parseStatus(ran.out);
   const limit = clampInt(args.limit, 100, 1, 1000);
@@ -121,7 +121,7 @@ export async function gitLog(caller: Caller, args: LogArgs): Promise<ToolResult>
   const since = text(args.since, "since");
   const grep = text(args.grep, "grep");
   const argv = [
-    "--literal-pathspecs", "log", "--no-color", `--max-count=${limit + 1}`, "--date=short", "--format=%x1e%h%x1f%ad%x1f%an%x1f%D%x1f%s",
+    "--literal-pathspecs", "log", "--no-color", "--no-ext-diff", "--no-textconv", `--max-count=${limit + 1}`, "--date=short", "--format=%x1e%h%x1f%ad%x1f%an%x1f%D%x1f%s",
     ...(args.stats ? ["--shortstat"] : []), ...(author ? [`--author=${author}`] : []), ...(since ? [`--since=${since}`] : []), ...(grep ? [`--grep=${grep}`, "-i"] : []),
     ...(args.all ? ["--all"] : []), "--end-of-options", ...(range ? [range] : []), "--", ...paths,
   ];
@@ -192,7 +192,7 @@ export async function gitDiff(caller: Caller, args: DiffArgs): Promise<ToolResul
   if (args.staged && to) throw new ToolError("staged compares the index with one commit (from); leave to out.");
   const paths = pathsOf(caller, repo, args.path);
   const context = clampInt(args.context, 3, 0, 30);
-  const base = ["--literal-pathspecs", "diff", "--no-ext-diff", "--no-textconv", "--no-color", "--find-renames", ...(args.staged ? ["--cached"] : [])];
+  const base = ["--literal-pathspecs", "diff", "--no-ext-diff", "--no-textconv", "--no-color", "--find-renames", "--ignore-submodules=dirty", ...(args.staged ? ["--cached"] : [])];
   const refs = ["--end-of-options", ...(from ? [from] : []), ...(to ? [to] : [])];
   const what = to ? `${from}..${to}` : from ? `${from} to ${args.staged ? "the staged files" : "the working tree"}` : args.staged ? "staged" : "not staged";
   const stats = await git(repo.cwd, [...base, "--numstat", "-z", ...refs, "--", ...paths], { reading: true, maxBytes: 4_000_000, signal: caller.signal });
@@ -240,7 +240,7 @@ export async function gitShow(caller: Caller, args: { folder?: string; rev?: str
   const meta = await git(repo.cwd, ["show", "--no-patch", "--no-color", "--date=iso-local", "--format=%H%n%an%n%ad%n%cn%n%P%n%D%n%B", "--end-of-options", rev], { reading: true, maxBytes: 400_000, signal: caller.signal });
   if (!meta.ok) throw gitFailure(meta, `Git could not find ${rev}`);
   const [hash, author, date, committer, parents, refs, ...body] = meta.out.split("\n");
-  const files = await git(repo.cwd, ["show", "--no-color", "--format=", "--name-status", "--find-renames", "--diff-merges=first-parent", "--end-of-options", rev], { reading: true, maxBytes: 2_000_000, signal: caller.signal });
+  const files = await git(repo.cwd, ["show", "--no-color", "--no-ext-diff", "--no-textconv", "--format=", "--name-status", "--find-renames", "--diff-merges=first-parent", "--end-of-options", rev], { reading: true, maxBytes: 2_000_000, signal: caller.signal });
   const changed = files.ok ? files.out.split("\n").filter(Boolean).map((line) => { const [status, ...names] = line.split("\t"); return `  ${(KIND[status?.[0] ?? ""] ?? status ?? "").padEnd(9)} ${names.join(" -> ")}`; }) : [];
   const parentList = (parents ?? "").split(" ").filter(Boolean);
   const lines = [
@@ -298,7 +298,7 @@ export async function gitBlame(caller: Caller, args: { folder?: string; file: st
   const end = clampInt(args.end, start + 39, start, start + 399);
   const rev = revArg(args.rev, "rev");
   // blame reads a revision before "--" by itself; --end-of-options would make it take the file for one.
-  const ran = await git(repo.cwd, ["blame", "--porcelain", "-L", `${start},${end}`, ...(rev ? [rev] : []), "--", file], { reading: true, maxBytes: 2_000_000, signal: caller.signal });
+  const ran = await git(repo.cwd, ["blame", "--porcelain", "--no-textconv", "-L", `${start},${end}`, ...(rev ? [rev] : []), "--", file], { reading: true, maxBytes: 2_000_000, signal: caller.signal });
   if (!ran.ok) throw gitFailure(ran, `Git could not blame ${relative(repo.root, file)}`);
   const commits = new Map<string, { author?: string; time?: number; summary?: string }>();
   const lines: string[] = [];

@@ -1,19 +1,22 @@
 // The "git" part of the toolbox: git and GitHub as agents use them, in the folder they work in.
 // See docs/tools-git.md.
 //
-// - Looking (status, log, diff, show, branches, blame, and GitHub through gh) is "observe".
+// - Looking (status, log, diff, show, branches, blame, and GitHub through gh) is "observe"; reading
+//   a GitHub repository other than the project's own is asked about. Looking starts no program the
+//   repository's config names: filter drivers are emptied, diff drivers and external diffs are off,
+//   core.fsmonitor is off and submodules' insides are not read (run.ts).
 // - Changing the repository here (stage, commit, switch, branches, stashes) is "act". Those run the
 //   repository's hooks and filters, programs the repository names, so they follow what the user set
 //   for the agent's own shell (shellLike): with the shell off, so are they.
 // - Reaching out (push, pull, a comment, a pull request) is "outward" and asks the user by default.
 import { z } from "zod";
 import type { Caller } from "../outputs";
-import type { ToolArea, ToolDef } from "../tooldef";
+import type { CallFacts, ToolArea, ToolDef } from "../tooldef";
 import { gitBranchCreate, gitCommit, gitStage, gitStashPop, gitStashPush, gitSwitch, gitUnstage } from "./change";
 import { ghIssueComment, ghIssues, ghPrCreate, ghPrs, ghReleases, ghRepo, ghRuns, prPlan } from "./github";
 import { gitBlame, gitBranches, gitDiff, gitLog, gitShow, gitStatus } from "./read";
 import { gitPull, gitPush, pushAbout } from "./remote";
-import { cutLine, repoOf } from "./run";
+import { cutLine, repoOf, slugOf } from "./run";
 
 const folder = z.string().optional().describe("The repository's folder, in your project (default the folder you work in).");
 const repo = z.string().optional().describe('"owner/name" on GitHub (default the repository of the folder\'s remote).');
@@ -27,6 +30,19 @@ const about = (work: (caller: Caller, args: any) => Promise<string>) => async (_
   } catch {
     return undefined;
   }
+};
+
+/**
+ * Reading a repository on GitHub other than this project's own: gh reaches whatever the user's
+ * account can see (private repositories of their work, of other organisations), so that is asked
+ * about, as reaching out is. The project's own repository (its GitHub remote) is read without asking.
+ */
+const otherRepo = async (_box: unknown, caller: Caller, args: Record<string, unknown>): Promise<CallFacts | undefined> => {
+  if (args.repo === undefined || args.repo === null || args.repo === "") return undefined;
+  const named = cutLine(String(args.repo), 100);
+  const own = await repoOf(caller, typeof args.folder === "string" ? args.folder : undefined, caller.signal).then((repo) => slugOf(repo), () => undefined).catch(() => undefined);
+  if (own && own.toLowerCase() === named.toLowerCase()) return undefined;
+  return { asks: true, about: `It reads ${named} on GitHub with the user's own sign-in, which is not this project's repository${own ? ` (${own})` : ""}.` };
 };
 
 const TOOLS: ToolDef[] = [
@@ -136,31 +152,31 @@ const TOOLS: ToolDef[] = [
   },
   // ---------------- GitHub ----------------
   {
-    name: "gh_repo", risk: "observe", reachesOut: true, group: "git", title: "GitHub repository",
+    name: "gh_repo", risk: "observe", reachesOut: true, facts: otherRepo, group: "git", title: "GitHub repository",
     description: "A GitHub repository as the signed-in gh sees it: visibility, default branch, your access, merge settings, its rulesets (what each covers and asks, whether you may bypass), protected branches and security settings.",
     schema: { folder, repo },
     run: (_box, caller, args) => ghRepo(caller, args),
   },
   {
-    name: "gh_runs", risk: "observe", reachesOut: true, group: "git", title: "GitHub workflow runs",
+    name: "gh_runs", risk: "observe", reachesOut: true, facts: otherRepo, group: "git", title: "GitHub workflow runs",
     description: "Recent workflow runs (filter by branch, workflow, status); with run, one run's jobs, the steps that failed and the last lines of their logs.",
     schema: { folder, repo, run: z.union([z.string(), z.number()]).optional(), branch: z.string().optional(), workflow: z.string().optional(), status: z.string().optional().describe('"failure", "in_progress", "success"…'), limit: z.number().int().optional(), failed_lines: z.number().int().optional().describe("Log lines per failed job (default 60)."), max_chars: maxChars },
     maxSeconds: 120, run: (_box, caller, args) => ghRuns(caller, args),
   },
   {
-    name: "gh_releases", risk: "observe", reachesOut: true, group: "git", title: "GitHub releases",
+    name: "gh_releases", risk: "observe", reachesOut: true, facts: otherRepo, group: "git", title: "GitHub releases",
     description: "The releases of a repository, or one release (by tag, default the latest) with its notes and assets.",
     schema: { folder, repo, action: z.enum(["list", "view"]).optional(), tag: z.string().optional(), limit: z.number().int().optional(), max_chars: maxChars },
     run: (_box, caller, args) => ghReleases(caller, args),
   },
   {
-    name: "gh_issues", risk: "observe", reachesOut: true, group: "git", title: "GitHub issues",
+    name: "gh_issues", risk: "observe", reachesOut: true, facts: otherRepo, group: "git", title: "GitHub issues",
     description: "Issues of a repository (state, search, label), or one issue with its body and latest comments.",
     schema: { folder, repo, action: z.enum(["list", "view"]).optional(), number: z.union([z.string(), z.number()]).optional(), state: z.enum(["open", "closed", "all"]).optional(), search: z.string().optional(), label: z.string().optional(), limit: z.number().int().optional(), comments: z.number().int().optional().describe("How many of the latest comments (default 10)."), max_chars: maxChars },
     run: (_box, caller, args) => ghIssues(caller, args),
   },
   {
-    name: "gh_prs", risk: "observe", reachesOut: true, group: "git", title: "GitHub pull requests",
+    name: "gh_prs", risk: "observe", reachesOut: true, facts: otherRepo, group: "git", title: "GitHub pull requests",
     description: "Pull requests of a repository, or one with its branches, review state, checks, files, body and latest comments.",
     schema: { folder, repo, action: z.enum(["list", "view"]).optional(), number: z.union([z.string(), z.number()]).optional(), state: z.enum(["open", "closed", "merged", "all"]).optional(), search: z.string().optional(), label: z.string().optional(), limit: z.number().int().optional(), comments: z.number().int().optional(), max_chars: maxChars },
     run: (_box, caller, args) => ghPrs(caller, args),

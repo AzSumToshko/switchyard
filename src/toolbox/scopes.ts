@@ -39,11 +39,20 @@ export function siteScope(given: unknown, family?: string): Scope | undefined {
 const home = () => process.env.USERPROFILE ?? process.env.HOME ?? "";
 
 /**
+ * A path that starts with two slashes: a share on another computer (\\host\share), or a device or
+ * long path (\\?\UNC\host, \\.\pipe). Looking at one on another computer, even whether it
+ * exists, connects to that computer and offers it the user's Windows sign-in, so a path an agent
+ * gave is never looked at that way before the user is asked.
+ */
+export const remotePath = (path: string) => /^[\\/]{2}/.test(path.trim());
+
+/**
  * A path as it is on disk: the deepest part that exists is read with its junctions and links
  * followed (and Windows' short names made long), the rest put back on. Undefined for a path that
  * cannot be read that way.
  */
 export function realPath(path: string): string | undefined {
+  if (remotePath(path)) return undefined;
   let existing = resolve(path);
   const rest: string[] = [];
   while (!existsSync(existing)) {
@@ -142,8 +151,9 @@ export function openFacts(caller: Pick<Caller, "cwd" | "roots">, args: Record<st
   const always: CallFacts = { always: true, about: "This opens a file that may run, or that could not be told, so it is asked about every time." };
   if (!target || (/^[a-z][\w+.-]*:/i.test(target) && !/^[a-z]:[\\/]/i.test(target))) return always;
   const base = caller.cwd ?? caller.roots[0];
+  if (remotePath(target)) return always;
   const full = isAbsolute(target) ? resolve(target) : base ? resolve(join(base, target)) : undefined;
-  const real = full ? realPath(full) : undefined;
+  const real = full && !remotePath(full) ? realPath(full) : undefined;
   if (!full || !real || !existsSync(real)) return always;
   const isDir = statSync(real).isDirectory();
   const how = args.with;
@@ -311,8 +321,8 @@ const PYTHONS = setOf("python python3");
 
 /** The characters a line may hold at all: no quotes, escapes, variables, globs, operators, "=", "@", "~" or ",". */
 const PLAIN_LINE = /^[A-Za-z0-9 _./:+-]+$/;
-/** A value of an option: a name or a number. */
-const VALUE = /^[\w.-]{1,80}$/;
+/** A value of an option: a name or a number; never "." or "..", which name folders (tsc -p .., dotnet -c ..). */
+const VALUE = /^(?!\.+$)[\w.-]{1,80}$/;
 
 /** Whether a word without a dash is what the command takes there. */
 function wordFits(word: string, kind: Form["words"]): boolean {
@@ -413,9 +423,13 @@ function placeOf(caller: Pick<Caller, "cwd" | "roots">, given: unknown): { cwd: 
   return root ? { cwd, root } : undefined;
 }
 
-/** A word on the line that names something on disk names it inside the project, junctions followed. */
+/**
+ * A word on the line that names something on disk names it inside the project, junctions followed:
+ * every word without a dash, the values of options included (tsc -p takes a folder), and "." and
+ * ".." as much as any other.
+ */
 function staysInside(args: string[], cwd: string, root: string): boolean {
-  return args.every((word) => word.startsWith("-") || !/[\w]/.test(word) || ((real) => real !== undefined && within(real, root))(realPath(resolve(cwd, word.replace(/\/\.\.\.$/, "")))));
+  return args.every((word) => word.startsWith("-") || ((real) => real !== undefined && within(real, root))(realPath(resolve(cwd, word.replace(/\/\.\.\.$/, "")))));
 }
 
 /** A program file a shell can be handed in quotes: letters, digits, spaces and plain punctuation, nothing a shell reads. */
@@ -486,7 +500,7 @@ function wslFacts(caller: Pick<Caller, "cwd" | "roots">, call: CommandCall, shap
   return {
     scope: { kind: "program", value, label: `for ${short(shape.label, 30)} commands` },
     about: `"Allow for ${shape.label} commands" would hold for ${program} in WSL (${distro}, as ${found.user}), run in ${place.root} without a shell or the login profile.`,
-    bind: { program: { path: program, args: shape.args } },
+    bind: { program: { path: program, args: shape.args, user: found.user } },
   };
 }
 
@@ -545,6 +559,16 @@ export function appScope(caller: Pick<Caller, "cwd" | "roots">, path: string | u
   const temp = [process.env.TEMP, process.env.TMP, join(home(), "Downloads")].filter((one): one is string => Boolean(one)).map((one) => realPath(one) ?? one);
   if ([...projectRoots(caller), ...temp].some((root) => within(real, root))) return undefined;
   return { kind: "program", value: `app|${real.toLowerCase()}`, label: `for starting ${short(name, 28)}` };
+}
+
+/**
+ * app_launch's facts: a standing answer is for one program file, and the call that it covers starts
+ * that file itself (its real path), with no arguments, never the shortcut or name it was found by.
+ */
+export function appFacts(caller: Pick<Caller, "cwd" | "roots">, path: string | undefined): CallFacts | undefined {
+  const scope = appScope(caller, path);
+  const real = scope && path ? realPath(path) : undefined;
+  return scope && real ? { scope, bind: { program: { path: real, args: [] } } } : undefined;
 }
 
 /** Facts with only a place. */

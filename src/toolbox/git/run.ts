@@ -3,7 +3,10 @@
 // - Programs are started with an argument list, never a line for a shell, and every one has a time
 //   limit; what it prints is read up to a cap, so a huge diff or log cannot fill the daemon's memory.
 // - Git never asks for a password in a window nobody sees, and the repository's own config may not
-//   name a program for a plain read to start through core.fsmonitor.
+//   name a program for a plain read to start: core.fsmonitor is off, and every filter driver the
+//   repository's config names (clean, smudge, process) is emptied for reads (`readGuard`). Diff
+//   drivers and external diffs are kept out by --no-ext-diff and --no-textconv on every read that
+//   compares, and reads leave submodules' insides alone, where a filter we have not emptied could live.
 // - gh uses the sign-in it already has on this computer. Its token is never read, printed or passed
 //   in an argument; what gh prints is redacted like everything else.
 // - Text that comes from the repository or from GitHub is data: every answer that carries some says so.
@@ -23,6 +26,8 @@ export interface Ran {
   /** What it printed was more than the cap; `out` holds the beginning. */
   cut: boolean;
   timedOut: boolean;
+  /** What it printed, as bytes, when they were asked for (`bytes`). */
+  raw?: Uint8Array;
 }
 
 export interface RunOptions {
@@ -34,6 +39,8 @@ export interface RunOptions {
   /** The most of its output that is kept, in bytes. */
   maxBytes?: number;
   signal?: AbortSignal;
+  /** Keep what it printed as bytes too (`raw`): file contents that may not be text. */
+  bytes?: boolean;
 }
 
 const DEFAULT_TIMEOUT_MS = 60_000;
@@ -41,8 +48,8 @@ const DEFAULT_MAX_BYTES = 4_000_000;
 const MAX_ERR_BYTES = 64_000;
 
 /** Reads a stream to its end, keeping no more than `max` bytes of it. Reading on past the cap keeps the program from blocking on a full pipe. */
-async function readCapped(stream: ReadableStream<Uint8Array> | null | undefined, max: number): Promise<{ text: string; cut: boolean }> {
-  if (!stream) return { text: "", cut: false };
+async function readCapped(stream: ReadableStream<Uint8Array> | null | undefined, max: number): Promise<{ text: string; cut: boolean; bytes: Uint8Array }> {
+  if (!stream) return { text: "", cut: false, bytes: new Uint8Array() };
   const parts: Uint8Array[] = [];
   let size = 0;
   let cut = false;
@@ -63,7 +70,7 @@ async function readCapped(stream: ReadableStream<Uint8Array> | null | undefined,
   const all = new Uint8Array(size);
   let at = 0;
   for (const part of parts) { all.set(part, at); at += part.length; }
-  return { text: new TextDecoder().decode(all), cut };
+  return { text: new TextDecoder().decode(all), cut, bytes: all };
 }
 
 /** Starts a program from an argument list and waits for it, within its time limit. Failing to start is an answer with `ok` false. */
@@ -89,7 +96,7 @@ export async function runProgram(argv: string[], options: RunOptions): Promise<R
       readCapped(child.stderr as ReadableStream<Uint8Array>, MAX_ERR_BYTES),
       child.exited,
     ]);
-    return { ok: code === 0 && !timedOut, code, out: out.text, err: err.text.trim(), cut: out.cut, timedOut };
+    return { ok: code === 0 && !timedOut, code, out: out.text, err: err.text.trim(), cut: out.cut, timedOut, ...(options.bytes ? { raw: out.bytes } : {}) };
   } catch (err) {
     return { ok: false, code: null, out: "", err: (err as Error).message, cut: false, timedOut };
   } finally {
@@ -108,6 +115,7 @@ const GIT_FLAGS = ["--no-pager", "-c", "core.fsmonitor=false", "-c", "color.ui=f
 
 export interface GitOptions {
   input?: string;
+  bytes?: boolean;
   timeoutMs?: number;
   maxBytes?: number;
   signal?: AbortSignal;
@@ -122,14 +130,64 @@ export interface GitOptions {
  */
 export async function git(cwd: string, args: string[], options: GitOptions = {}): Promise<Ran> {
   const env: Record<string, string | undefined> = { ...process.env, GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never", GIT_PAGER: "cat", PAGER: "cat", LANGUAGE: "en", ...(options.reading ? { GIT_OPTIONAL_LOCKS: "0" } : {}) };
+  if (options.reading && touchesFiles(args)) Object.assign(env, await readGuard(cwd, env));
   const kinds = options.reading || options.timeoutMs === undefined ? [] : locksTaken(args);
   const gitDir = kinds.length ? gitDirOf(cwd) : undefined;
   const before = gitDir ? locksIn(gitDir, kinds) : new Map<string, number>();
   const startedAt = Date.now();
-  const ran = await runProgram(["git", ...GIT_FLAGS, ...args], { cwd, env, input: options.input, timeoutMs: options.timeoutMs, maxBytes: options.maxBytes, signal: options.signal });
+  const ran = await runProgram(["git", ...GIT_FLAGS, ...args], { cwd, env, input: options.input, timeoutMs: options.timeoutMs, maxBytes: options.maxBytes, signal: options.signal, bytes: options.bytes });
   // The stopped git and what it started were ended with their tree before runProgram answered.
   if (ran.timedOut && gitDir) await freeStaleLocks(gitDir, kinds, before, startedAt, () => otherGitRunning(gitDir, new Set()));
   return ran;
+}
+
+/**
+ * Commands that never pass a file of the working tree through its filters: they read commits and
+ * the object store only (log and show compare commits; cat-file without --filters or --textconv
+ * gives a blob as stored). Status, diff, blame and anything else are guarded.
+ */
+const NO_FILTERS = new Set(["config", "rev-parse", "symbolic-ref", "check-ref-format", "remote", "for-each-ref", "rev-list", "ls-remote", "check-attr", "log", "show", "cat-file"]);
+
+/** Whether a read may pass a file through the repository's filters: anything not known not to. */
+function touchesFiles(args: string[]): boolean {
+  const command = args.find((arg) => !arg.startsWith("-"));
+  if (args.some((arg) => arg === "--filters" || arg === "--textconv" || arg.startsWith("--path="))) return true;
+  return !command || !NO_FILTERS.has(command);
+}
+
+/**
+ * Settings that empty every filter driver the repository's own config names, for one read. A clean
+ * filter runs on status, diff and blame of a changed file, so a `[filter "x"] clean = <program>`
+ * in .git/config and `a.txt filter=x` in .gitattributes would otherwise start that program from a
+ * tool that only looks. Drivers from the user's own global and system config (Git LFS) are the
+ * user's programs and stay. The names go through GIT_CONFIG_KEY_n, not `-c`, because a driver's
+ * name may hold "=", which `-c` would split on.
+ */
+export async function readGuard(cwd: string, env: Record<string, string | undefined>): Promise<Record<string, string>> {
+  const listed = await runProgram(["git", "--no-pager", "config", "-z", "--show-scope", "--get-regexp", "^filter\\."], { cwd, env, timeoutMs: 10_000, maxBytes: 1_000_000 });
+  // Code 1 is "no such settings". Anything else means the config could not be read, and then
+  // neither can it be trusted to start nothing: the read is refused.
+  if (!listed.ok && listed.code !== 1) throw new ToolError(`Git could not read the repository's settings: ${redactCut(listed.err || `git ended with code ${listed.code}`, 400)}`);
+  const drivers = new Set<string>();
+  const entries = listed.out.split("\0");
+  for (let at = 0; at + 1 < entries.length; at += 2) {
+    const scope = entries[at]!;
+    const key = entries[at + 1]!.split("\n")[0]!;
+    if (scope === "global" || scope === "system") continue;
+    const name = /^filter\.(.+)\.[^.]+$/s.exec(key)?.[1];
+    if (name !== undefined) drivers.add(name);
+  }
+  const extra: Record<string, string> = {};
+  let count = Number(env.GIT_CONFIG_COUNT) || 0;
+  for (const name of drivers) {
+    for (const [key, value] of [["clean", ""], ["smudge", ""], ["process", ""], ["required", "false"]] as const) {
+      extra[`GIT_CONFIG_KEY_${count}`] = `filter.${name}.${key}`;
+      extra[`GIT_CONFIG_VALUE_${count}`] = value;
+      count++;
+    }
+  }
+  if (count !== (Number(env.GIT_CONFIG_COUNT) || 0)) extra.GIT_CONFIG_COUNT = String(count);
+  return extra;
 }
 
 /** What git said when it failed, redacted and short. */
@@ -312,10 +370,96 @@ export async function ghJson<T = any>(cwd: string, args: string[], what: string,
   }
 }
 
-/** owner/name of a GitHub address: https://github.com/o/r(.git), git@github.com:o/r.git, ssh://git@github.com/o/r. */
-export function githubSlug(url: string | undefined): string | undefined {
-  const match = /github\.com[:/]+([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?\/?$/i.exec(String(url ?? "").trim());
+/** How git reaches an address: over ssh (to a host that may be an alias), over the web, or neither (a folder, a remote helper). */
+export interface Address { kind: "ssh" | "web" | "other"; host?: string; path?: string }
+
+/** An address as git reads it: scheme://[user@]host[:port]/path, the scp-like [user@]host:path, or anything else. */
+export function parseAddress(url: string): Address {
+  const text = String(url ?? "").trim();
+  // <transport>::<address> hands the address to a helper program: nothing here can say where it goes.
+  if (/^[A-Za-z][A-Za-z0-9+.-]*::/.test(text)) return { kind: "other" };
+  const full = /^([A-Za-z][A-Za-z0-9+.-]*):\/\/(?:[^@/]*@)?(\[[^\]]*\]|[^/:?#]*)(?::\d*)?(\/[^?#]*)?$/.exec(text);
+  if (full) {
+    const scheme = full[1]!.toLowerCase();
+    const kind = scheme === "ssh" || scheme === "git+ssh" || scheme === "ssh+git" ? "ssh" : scheme === "https" || scheme === "http" || scheme === "git" ? "web" : "other";
+    return kind === "other" ? { kind } : { kind, host: full[2]!.toLowerCase(), path: full[3] ?? "" };
+  }
+  // git's scp-like form has no slash before its colon; "C:" and "C:\x" are a drive, not a host.
+  const scp = /^(?:[^@/:\\]+@)?([^@/:\\]+):(.*)$/.exec(text);
+  if (scp && scp[1]!.length > 1) return { kind: "ssh", host: scp[1]!.toLowerCase(), path: scp[2]! };
+  return { kind: "other" };
+}
+
+const GITHUB_HOSTS = new Set(["github.com", "www.github.com", "ssh.github.com"]);
+const slugPath = (path: string | undefined) => {
+  const match = /^\/?([A-Za-z0-9_.-]{1,100})\/([A-Za-z0-9_.-]{1,100}?)(?:\.git)?\/?$/.exec(path ?? "");
   return match ? `${match[1]}/${match[2]}` : undefined;
+};
+
+/** owner/name of an address on github.com itself: https://github.com/o/r(.git), git@github.com:o/r.git, ssh://git@github.com/o/r. */
+export function githubSlug(url: string | undefined): string | undefined {
+  const address = parseAddress(String(url ?? ""));
+  return address.host && GITHUB_HOSTS.has(address.host) ? slugPath(address.path) : undefined;
+}
+
+let sshPrefix: string[] | undefined;
+/** For tests: start this instead of ssh when an ssh alias is resolved (e.g. ["bun", "fake-ssh.ts"]). */
+export function useSsh(prefix: string[] | undefined): void {
+  sshPrefix = prefix;
+}
+
+const standIns = new Map<string, string>();
+const pathKey = (path: string) => path.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+/** For tests: a local repository that stands in for an address on GitHub, wherever a push's destination is read. */
+export function standIn(local: string, url: string | undefined): void {
+  if (url) standIns.set(pathKey(local), url);
+  else standIns.delete(pathKey(local));
+}
+
+/** The host an ssh alias really reaches, from `ssh -G` (which prints the settings it would use and connects to nothing). */
+async function sshHostname(cwd: string, alias: string): Promise<string | undefined> {
+  // Only a plain host name goes to ssh: one starting with "-" would be read as an option.
+  if (!/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,252}$/.test(alias)) return undefined;
+  const exe = sshPrefix ?? [program("ssh") ?? "ssh"];
+  const ran = await runProgram([...exe, "-G", "--", alias], { cwd, env: { ...process.env }, timeoutMs: 10_000, maxBytes: 200_000 });
+  if (!ran.ok) return undefined;
+  return /^hostname\s+(\S+)\s*$/im.exec(ran.out)?.[1]?.toLowerCase();
+}
+
+export interface Destination {
+  /** Each address git pushes to, after pushurl, insteadOf and pushInsteadOf. */
+  urls: string[];
+  /** owner/name for each one that is surely on github.com. */
+  slugs: string[];
+  /** The ones that could not be confirmed as github.com. */
+  unconfirmed: string[];
+}
+
+/**
+ * Where a push to `remote` really goes: git remote get-url --push, which applies pushurl,
+ * url.<base>.insteadOf and pushInsteadOf, then an ssh alias resolved to its host. An address is
+ * GitHub only when its host is github.com; an ssh one only when ssh is the one git starts (no
+ * core.sshCommand or GIT_SSH of the repository's or the environment's), so the host read is the host reached.
+ */
+export async function pushDestination(cwd: string, remote: string, signal?: AbortSignal): Promise<Destination> {
+  const ran = await git(cwd, ["remote", "get-url", "--push", remote], { reading: true, timeoutMs: 10_000, signal });
+  const urls = ran.ok ? ran.out.split(/\r?\n/).map((line) => line.trim()).filter(Boolean) : [];
+  const slugs: string[] = [];
+  const unconfirmed: string[] = [];
+  const ownSsh = Boolean(process.env.GIT_SSH_COMMAND || process.env.GIT_SSH || (await gitConfig(cwd, "core.sshCommand")));
+  for (const given of urls) {
+    const url = standIns.get(pathKey(given)) ?? given;
+    const address = parseAddress(url);
+    let host = address.host;
+    // Over ssh the name written may be an alias of the user's ssh config: the host is what ssh makes
+    // of it. github.com written as such stays github.com when ssh cannot be asked.
+    if (address.kind === "ssh" && host) host = ownSsh ? undefined : (await sshHostname(cwd, host)) ?? (GITHUB_HOSTS.has(host) ? host : undefined);
+    const slug = host && GITHUB_HOSTS.has(host) && address.kind !== "other" ? slugPath(address.path) : undefined;
+    if (slug) slugs.push(slug);
+    else unconfirmed.push(url);
+  }
+  if (!urls.length) unconfirmed.push(`${remote} (its address could not be read)`);
+  return { urls, slugs: [...new Set(slugs)], unconfirmed };
 }
 
 const SLUG = /^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/;

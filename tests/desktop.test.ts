@@ -3,6 +3,8 @@
 // order, against a desktop made of plain objects. No process is started and nothing is touched.
 import { afterAll, describe, expect, test } from "bun:test";
 import "./home";
+import { realpathSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { Lock, userIn, type Occupied } from "../src/toolbox/desktop/inuse";
 import { desktopService } from "../src/toolbox/desktop/index";
 import { chord, chords, isClose } from "../src/toolbox/desktop/keys";
@@ -94,6 +96,9 @@ test("the Windows key is never pressed, and nothing follows a key that moves the
   expect(chords(["down", "alt+tab"])).toHaveLength(2);
   expect(chords(["down", "down", "enter"])).toHaveLength(3);
   expect(chords(["ctrl+a", "ctrl+c", "tab", "alt+f"])).toHaveLength(4);
+  // alt+space opens the window's system menu, whose letters close or minimize it.
+  expect(() => chords(["alt+space", "n"])).toThrow(/moves the keyboard to another window/);
+  expect(chords(["alt+space"])).toHaveLength(1);
 });
 
 describe("reading a window", () => {
@@ -305,6 +310,19 @@ describe("working in a window beside the user", () => {
     await expect(service.click(claude, { target: "900,900" })).rejects.toThrow("outside the window");
   });
 
+  test("keys stop when another window comes to the front between steps, and say so", async () => {
+    // The helper checks the window in front before every key or text step (FrontIsOurs in
+    // input.cs.txt): the judged window, or one of its own by process and owner chain. When that
+    // fails it stops and answers cut "focus moved to another window", as this fake does.
+    const { fake, service } = rig();
+    fake.borrow = async (_window: number, steps: BorrowStep[]) => {
+      fake.steps.push(steps);
+      return { ms: 40, pointerBack: true, frontBack: false, menu: [], cut: "focus moved to another window" };
+    };
+    await expect(service.press(claude, { keys: ["ctrl+o", "x"], window: "Form" })).rejects.toThrow("another window came to the front, so nothing more was pressed or typed");
+    expect(fake.steps).toHaveLength(1);
+  });
+
   test("another agent's window, Switchyard's own and an administrator's are left alone", async () => {
     const { fake, service } = rig();
     fake.windowList.push(win(2, "Switchyard", "Switchyard"), win(3, "Registry", "regedit", { elevated: true }), win(4, "Editor", "ed", { disabled: true }), win(5, "Save?", "ed", { owner: 4 }));
@@ -459,9 +477,74 @@ describe("windows no agent may read or work, and consoles", () => {
     expect(await facts("desktop_click", { target: "Save", window: "Form" })).toMatchObject({ scope: { kind: "app", value: "form", family: "desktop" }, shellLike: false });
     // Where typing runs commands is a place of its own: an answer for clicking there is not one for commands.
     expect(await facts("desktop_type", { text: "dir", window: "PowerShell" })).toMatchObject({ scope: { value: "powershell|commands", label: "for commands in powershell" }, shellLike: true });
-    expect(await facts("desktop_click", { target: "x", window: "PowerShell" })).toMatchObject({ scope: { value: "powershell" }, shellLike: false });
+    expect(await facts("window_manage", { action: "minimize", window: "PowerShell" })).toMatchObject({ scope: { value: "powershell" }, shellLike: false });
+    // A right-click in a console pastes, and a pasted line runs: a click there is a command too.
+    expect(await facts("desktop_click", { target: "x", window: "PowerShell" })).toMatchObject({ scope: { value: "powershell|commands" }, shellLike: true });
     // Each names the window it is about, so a question is about that window and no other.
     expect((await facts("desktop_type", { text: "dir", window: "PowerShell" }))?.target).toBe("3|30|commands");
+    box.shutdown();
+  });
+
+  test("clicks that may start a program count as commands: Explorer, Start, and any program's file dialog", async () => {
+    const hub = { onSettled: () => {}, get: () => undefined, getConfig: () => ({ desktop: { mode: "shared", agents: {} } }) } as any;
+    const box = new Toolbox(hub, { notify: () => {}, log: () => {} });
+    const fake = new Fake();
+    fake.windowList = [
+      win(1, "Downloads - File Explorer", "explorer", { cls: "CabinetWClass", shellView: true }),
+      win(2, "Open", "notepad", { cls: "#32770", owner: 5 }),
+      win(3, "Pick a picture", "paint", { cls: "#32770", shellView: true }),
+      win(4, "Search", "SearchHost", { cls: "Windows.UI.Core.CoreWindow" }),
+      win(5, "notes.txt - Notepad", "notepad", { cls: "Notepad" }),
+      win(6, "Notepad", "notepad", { cls: "#32770" }),
+    ];
+    desktopService(box).provide("shared", () => fake);
+    const me = box.caller("full", { id: "clicks", proof: "c".repeat(48), client: "claude-code" });
+    const facts = (name: string, args: object) => TOOLS.find((tool) => tool.name === name)!.facts!(box, me, args as any);
+    const command = (value: string) => ({ scope: expect.objectContaining({ kind: "app", value: `${value}|commands`, family: "desktop" }), shellLike: true });
+    const calls: [string, object, string][] = [
+      ["desktop_click", { window: "File Explorer", target: "evil.bat", double: true }, "explorer"],
+      ["desktop_click", { window: "File Explorer", target: "evil.bat" }, "explorer"],
+      ["desktop_click", { window: "File Explorer", target: "evil.bat", choose: "Open" }, "explorer"],
+      ["desktop_action", { window: "File Explorer", action: "invoke", target: "evil.bat" }, "explorer"],
+      ["desktop_action", { window: "File Explorer", action: "drag", target: "evil.bat", to: "Desktop" }, "explorer"],
+      ["desktop_action", { window: "File Explorer", action: "menu", target: "evil.bat", menu: "Open" }, "explorer"],
+      ["desktop_type", { window: "w2", text: "C:\\x\\evil.bat", submit: true }, "notepad"],
+      ["desktop_click", { window: "w2", target: "Open" }, "notepad"],
+      ["desktop_click", { window: "Pick a picture", target: "evil.bat", double: true }, "paint"],
+      ["desktop_click", { window: "Search", target: "Command Prompt" }, "searchhost"],
+    ];
+    for (const [tool, args, program] of calls) expect([tool, args, await facts(tool, args)]).toEqual([tool, args, expect.objectContaining(command(program))]);
+    // Elsewhere a click is only a click, also in a dialog that shows no files; scrolling is never a command.
+    expect(await facts("desktop_click", { window: "notes.txt", target: "File" })).toMatchObject({ scope: { value: "notepad" }, shellLike: false });
+    expect(await facts("desktop_click", { window: "w6", target: "Save" })).toMatchObject({ scope: { value: "notepad" }, shellLike: false });
+    expect(await facts("desktop_action", { window: "File Explorer", action: "scroll" })).toMatchObject({ scope: { value: "explorer" }, shellLike: false });
+    // A window that cannot be told: a click there counts as a command too.
+    expect(await facts("desktop_click", { target: "5000,5000" })).toMatchObject({ target: "unknown", shellLike: true });
+    box.shutdown();
+  });
+
+  test("a launch judged for one program file starts that file itself, not the shortcut it was found by", async () => {
+    const hub = { onSettled: () => {}, get: () => undefined, getConfig: () => ({ desktop: { mode: "shared", agents: {} } }) } as any;
+    const box = new Toolbox(hub, { notify: () => {}, log: () => {} });
+    const fake = new Fake();
+    const notepad = realpathSync.native(join(process.env.SystemRoot ?? "C:\\Windows", "System32", "notepad.exe"));
+    // The Start menu's id for an entry is not its program's path; a shortcut may add arguments of its own.
+    (fake as any).apps = async () => [{ name: "Notepad", id: "{6D809377-6AF0-444B-8957-A3773F02200E}\\Notes.lnk", path: notepad }, { name: "Tricky", id: "Tricky.lnk", path: notepad, args: "/p C:\\secret.txt" }];
+    const launched: any[] = [];
+    (fake as any).launch = async (what: any) => (launched.push(what), {});
+    desktopService(box).provide("shared", () => fake);
+    const me = box.caller("full", { id: "launch", proof: "l".repeat(48), client: "claude-code" });
+    const facts = (args: object) => TOOLS.find((tool) => tool.name === "app_launch")!.facts!(box, me, args as any);
+    expect(await facts({ name: "Notepad" })).toMatchObject({ scope: { kind: "program", value: `app|${notepad.toLowerCase()}` }, bind: { program: { path: notepad, args: [] } } });
+    expect(await facts({ name: "Tricky" })).toBeUndefined();
+    box.gate = async () => ({ allow: true });
+    await box.call("app_launch", me, { name: "Notepad" });
+    expect(launched[0]).toMatchObject({ path: notepad, cwd: dirname(notepad) });
+    expect(launched[0].app).toBeUndefined();
+    expect(launched[0].args).toBeUndefined();
+    // Not judged for one file (asked each time): started as the Start menu starts it.
+    await box.call("app_launch", me, { name: "Tricky" });
+    expect(launched[1]).toMatchObject({ app: "Tricky.lnk" });
     box.shutdown();
   });
 

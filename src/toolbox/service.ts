@@ -16,8 +16,8 @@ import { PathError, ToolError, pruneOutputs, safeKey, type Caller, type ToolResu
 import { ServeService, freePort, type Served } from "./serve";
 import type { DockerService } from "../docker/service";
 import { AREAS } from "./areas";
-import { JUDGED, allowedWhileFrozen, riskOf, type AreaRequest, type CallFacts, type ToolDef } from "./tooldef";
-import { toolByName } from "./tools";
+import { JUDGED, allowedWhileFrozen, riskOf, type AreaRequest, type Bind, type CallFacts, type ToolDef } from "./tooldef";
+import { originOf, toolByName } from "./tools";
 
 export interface ToolboxHooks {
   /** Shows a notification on the computer and sends it to the phone. */
@@ -307,7 +307,7 @@ export class Toolbox {
     caller = { ...caller, signal: stop.signal };
     try {
       // What the call is about (the site, the program, the folder), for the question and a standing answer.
-      const facts = tool.facts ? await Promise.resolve(tool.facts(this, caller, args)).catch(() => undefined) : undefined;
+      const facts = await this.factsOf(tool, caller, args);
       const gate = await this.gate(tool, caller, args, facts).catch((err) => ({ allow: false as const, reason: `The tool permissions could not be read: ${(err as Error).message}` }));
       if (!gate.allow) return { text: gate.reason, isError: true };
       if (stop.signal.aborted) return { text: (stop.signal.reason as Error)?.message ?? "Stopped.", isError: true };
@@ -316,6 +316,8 @@ export class Toolbox {
       else if (gate.secrets?.length) caller = { ...caller, approvedSecrets: gate.secrets };
       // The program file and the window the call was judged on are what it acts on, not what its names find now.
       if (facts?.bind) args = { ...args, [JUDGED]: facts.bind };
+      const moved = this.tabMoved(caller.key, facts?.bind);
+      if (moved) return { text: moved, isError: true };
       return await this.runTool(tool, name, caller, args);
     } finally {
       signal?.removeEventListener("abort", quit);
@@ -334,9 +336,43 @@ export class Toolbox {
     const tool = toolByName(name);
     if (!tool) return { allow: false, reason: `There is no tool "${name}".` };
     if (this.frozen && !allowedWhileFrozen(tool, args)) return { allow: false, reason: `The user stopped all agents (${this.frozen.reason}).` };
-    const facts = tool.facts ? await Promise.resolve(tool.facts(this, caller, args)).catch(() => undefined) : undefined;
+    const facts = await this.factsOf(tool, caller, args);
     const gate = await this.gate(tool, caller, args, facts).catch((err) => ({ allow: false as const, reason: `The tool permissions could not be read: ${(err as Error).message}` }));
-    return gate.allow ? { allow: true } : gate;
+    if (!gate.allow) return gate;
+    // The step runs as soon as this answers: the tab must still show what the step was judged on.
+    const moved = this.tabMoved(caller.key, facts?.bind);
+    return moved ? { allow: false, reason: moved } : { allow: true };
+  }
+
+  /**
+   * What the tool permissions learn about a call. When working it out fails, the call is not judged
+   * as if there were nothing to learn: it is asked about on its own, never covered by a standing
+   * answer, and counts as a command, since what it acts on is not known.
+   */
+  private async factsOf(tool: ToolDef, caller: Caller, args: Record<string, unknown>): Promise<CallFacts | undefined> {
+    if (!tool.facts) return undefined;
+    try {
+      return await tool.facts(this, caller, args);
+    } catch (err) {
+      this.hooks.log(this.redact(`facts of ${tool.name} for ${caller.key} could not be worked out: ${(err as Error).message}`));
+      return { always: true, shellLike: true, target: "unknown", about: "What this call acts on could not be worked out, so it is asked about on its own." };
+    }
+  }
+
+  /**
+   * Why a call judged on a tab of the user's browser may not run now, or undefined when it may: the
+   * tab is gone, shows another site than the one the user answered for, or (for a call that acts in
+   * the tab in front) another tab is in front. The question may have stayed open a while.
+   */
+  tabMoved(key: string, bind: Bind | undefined): string | undefined {
+    if (!bind?.tab) return undefined;
+    const session = this.browser.current(key);
+    const tab = session?.tabs.find((one) => one.id === bind.tab!.id);
+    if (!session || session.mode !== "user" || !tab) return `Not done: tab ${bind.tab.id} of the user's browser, which this was asked about, is no longer there.`;
+    if (bind.tab.active && session.active?.id !== tab.id) return `Not done: the user's browser now has tab ${session.active?.id ?? "none"} in front, not tab ${tab.id}, which this was asked about. Look again and name the tab.`;
+    const now = originOf(tab.url);
+    if (now !== bind.tab.origin) return `Not done: tab ${tab.id} now shows ${now}, not ${bind.tab.origin}, which this was asked about. Look at the page again before you act on it.`;
+    return undefined;
   }
 
   /** Stops every call a caller has under way. */

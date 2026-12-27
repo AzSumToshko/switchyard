@@ -65,9 +65,33 @@ const RUNS_WHAT_IS_TYPED = new Set([
  * language, and a folder window, whose address bar starts what is typed into it ("cmd", "calc").
  * What cannot be told counts as a console: the question then follows the agent's command tool.
  */
-export function typingRuns(window: Pick<WindowInfo, "process" | "title" | "cls">): boolean {
+export function typingRuns(window: Pick<WindowInfo, "process" | "title" | "cls" | "shellView">): boolean {
   const program = window.process.toLowerCase().replace(/\.exe$/, "");
-  return isConsole(window) || EMBEDS_TERMINAL.has(program) || RUNS_WHAT_IS_TYPED.has(program) || program === "explorer";
+  return isConsole(window) || EMBEDS_TERMINAL.has(program) || RUNS_WHAT_IS_TYPED.has(program) || program === "explorer" || showsFiles(window);
+}
+
+/** The titles Windows gives its common Open and Save dialogs, in the languages people here use. */
+const FILE_DIALOG_TITLES = /^(?:Open|Save|Save As|Open File|Save File|Browse|Select (?:a )?(?:file|folder).*|Choose (?:a )?(?:file|folder).*|Öffnen|Speichern(?: unter)?|Ouvrir|Enregistrer(?: sous)?|Abrir|Guardar(?: como)?|Apri|Salva(?: con nome)?|Openen|Opslaan(?: als)?|Открыть|Сохранить(?: как)?|Отваряне|Запиши като|Запазване като)$/i;
+
+/**
+ * Whether a window shows a folder's files the way Explorer does, so a double-click or "Open" in it
+ * starts what it points at: a common Open or Save dialog of any program, known by the folder view
+ * inside it (the helper looks for Explorer's view among its child windows) or, before that view is
+ * made, by a dialog's class and title. Never by the program's name: every program has these dialogs.
+ */
+export function showsFiles(window: Pick<WindowInfo, "title" | "cls" | "shellView">): boolean {
+  return Boolean(window.shellView) || (window.cls === "#32770" && FILE_DIALOG_TITLES.test(window.title.trim()));
+}
+
+/**
+ * Whether a click, a double-click, "invoke", a context menu's entry or a drag in a window may start a
+ * program: in Explorer and every window that shows files (a double-click on a .bat runs it), in
+ * Start, search, Task Manager and launchers (a click on an entry starts it), and in a console (a
+ * right-click pastes, and a pasted line runs). There they are commands, just as typing is.
+ */
+export function clicksRun(window: Pick<WindowInfo, "process" | "title" | "cls" | "shellView">): boolean {
+  const program = window.process.toLowerCase().replace(/\.exe$/, "");
+  return isConsole(window) || RUNS_WHAT_IS_TYPED.has(program) || program === "explorer" || showsFiles(window);
 }
 
 /**

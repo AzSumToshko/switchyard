@@ -94,10 +94,23 @@ namespace SwitchyardDesktop {
         .Set("bounds", Native.Box(Native.Frame(h))).Set("screen", ScreenOf(h, monitors)).Set("minimized", Native.IsIconic(h)).Set("maximized", Native.IsZoomed(h)).Set("foreground", h == foreground);
       if (path.Length > 0) o.Set("path", path);
       if (owner != IntPtr.Zero) o.Set("owner", owner.ToInt64());
+      if (ShowsFiles(h)) o.Set("shellView", true);
       if (elevated && !Elevated) o.Set("elevated", true);
       if (!Native.IsWindowEnabled(h)) o.Set("disabled", true);
       if (Native.IsHungAppWindow(h)) o.Set("hung", true);
       return o;
+    }
+
+    /// Whether Explorer's folder view is among a window's child windows: a common Open or Save dialog
+    /// of any program, where a double-click starts what it points at. The tool permissions count
+    /// clicks there as commands, whichever program owns the dialog.
+    static bool ShowsFiles(IntPtr h) {
+      bool found = false;
+      Native.EnumChildWindows(h, delegate(IntPtr c, IntPtr l) {
+        if (Native.Class(c) == "SHELLDLL_DefView") { found = true; return false; }
+        return true;
+      }, IntPtr.Zero);
+      return found;
     }
 
     public static object List(bool all) {
@@ -218,9 +231,13 @@ namespace SwitchyardDesktop {
           dynamic shell = Activator.CreateInstance(Type.GetTypeFromProgID("Shell.Application"));
           dynamic folder = shell.NameSpace("shell:AppsFolder");
           foreach (dynamic item in folder.Items()) {
-            string target = null;
+            string target = null, linkArgs = null;
             try { target = item.ExtendedProperty("System.Link.TargetParsingPath") as string; } catch { }
-            result.Add(new Out().Set("name", (string)item.Name).Set("id", (string)item.Path).Set("path", target));
+            // A shortcut's own arguments: starting it is not starting its program plainly.
+            try { linkArgs = item.ExtendedProperty("System.Link.Arguments") as string; } catch { }
+            Out o = new Out().Set("name", (string)item.Name).Set("id", (string)item.Path).Set("path", target);
+            if (!string.IsNullOrEmpty(linkArgs)) o.Set("args", linkArgs);
+            result.Add(o);
           }
         } catch (Exception e) { failed = e; }
       });

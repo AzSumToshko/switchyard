@@ -2,13 +2,14 @@
 // would start, with its shell and host; a folder is where it really is; a site keeps its own domain
 // in view. Each case here is one an answer must not stretch to.
 import "./home";
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
+import * as fs from "node:fs";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, rmdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { appScope, findProgram, folderScope, openFacts, openScope, programFacts, programLine, programScope, sensitiveFolder, siteScope, wslProgramFacts } from "../src/toolbox/scopes";
+import { appScope, findProgram, realPath, folderScope, openFacts, openScope, programFacts, programLine, programScope, sensitiveFolder, siteScope, wslProgramFacts } from "../src/toolbox/scopes";
 import { browserTarget } from "../src/toolbox/tools";
-import { typingRuns } from "../src/toolbox/desktop/sensitive";
+import { clicksRun, typingRuns } from "../src/toolbox/desktop/sensitive";
 import { composeReach, serviceReach } from "../src/toolbox/docker/composefacts";
 
 const temp = (name: string) => mkdtempSync(join(tmpdir(), `switchyard-${name}-`));
@@ -144,6 +145,9 @@ describe("a program is the file that runs", () => {
     for (const command of ["npm run build --", "npm run build x", "npm run ../x", "npm test x", "cargo build x", "go build ../x", "go build C:/x", "go build example.com/x", "dotnet test -c", "dotnet test -c -x", "pytest -k"]) {
       expect([command, facts(command)]).toEqual([command, undefined]);
     }
+    // The value of an option is a path too, "." and ".." as much as any other.
+    for (const command of ["tsc -p ..", "tsc --project ..", "tsc -p ../other", "dotnet build -c ..", "dotnet test -c .", "git log -n .."]) expect([command, facts(command)]).toEqual([command, undefined]);
+    expect(facts("tsc -p src")).toBeDefined();
   });
 
   test("a path on the line stays in the project", () => {
@@ -173,7 +177,8 @@ describe("a program is the file that runs", () => {
     const wsl = (more: Record<string, unknown> = {}, over: Record<string, unknown> = {}) => programFacts(caller, { command: "git status", cwd: project, wsl: { distro: "Ubuntu", found, ...more }, ...over });
     const facts = wsl()!;
     expect(facts.scope!.value).toBe(`wsl|ubuntu|dev|/usr/bin/git|${realpathSync.native(project).toLowerCase()}|git`);
-    expect(facts.bind).toEqual({ program: { path: "/usr/bin/git", args: ["status"] } });
+    // The user the distribution named is kept, so the run is as that user whatever its default is by then.
+    expect(facts.bind).toEqual({ program: { path: "/usr/bin/git", args: ["status"], user: "dev" } });
     expect(wsl({ found: { ...found, program: "/home/dev/bin/git" } })!.scope!.value).not.toBe(facts.scope!.value);
     expect(wsl({ found: { ...found, user: "other" } })!.scope!.value).not.toBe(facts.scope!.value);
     // Root by name or by number, as the default user or as the one given.
@@ -310,6 +315,24 @@ describe("folders and sites", () => {
   });
 });
 
+describe("a share on another computer", () => {
+  test("is never looked at before the user is asked: no scope, asked every time, and no file-system call", () => {
+    const caller = { cwd: "C:\\work\\shop", roots: ["C:\\work\\shop"] };
+    const spies = [spyOn(fs, "existsSync"), spyOn(fs, "statSync"), spyOn(fs.realpathSync, "native"), spyOn(fs, "lstatSync")];
+    try {
+      for (const path of ["\\\\host\\share\\a.txt", "//host/share/a.txt", "\\\\?\\UNC\\host\\share\\a.txt", "\\\\.\\pipe\\x", "/\\host\\share\\tool.exe"]) {
+        expect([path, openFacts(caller, { target: path, with: "default" })?.always]).toEqual([path, true]);
+        expect([path, openFacts(caller, { target: path, with: "folder" })?.scope]).toEqual([path, undefined]);
+        expect([path, appScope(caller, path)]).toEqual([path, undefined]);
+        expect([path, realPath(path)]).toEqual([path, undefined]);
+      }
+      for (const spy of spies) expect(spy).not.toHaveBeenCalled();
+    } finally {
+      for (const spy of spies) spy.mockRestore();
+    }
+  });
+});
+
 describe("where a call in the user's browser goes", () => {
   const session = { tabs: [{ id: "t1", url: "https://mail.example.com/" }, { id: "t2", url: "https://bank.example.com/" }], active: { id: "t1", url: "https://mail.example.com/" } };
   test("the address it opens, not the tab it is on", () => {
@@ -337,6 +360,17 @@ describe("windows where typing runs commands", () => {
     for (const program of ["SearchHost.exe", "StartMenuExperienceHost.exe", "SearchApp.exe", "Taskmgr.exe", "PowerToys.PowerLauncher.exe"]) expect([program, typingRuns(window(program, "Windows.UI.Core.CoreWindow"))]).toEqual([program, true]);
     expect(typingRuns(window("notepad.exe", "Notepad"))).toBe(false);
     expect(typingRuns(window("Slack.exe"))).toBe(false);
+    // A common Open or Save dialog, whichever program owns it: by its folder view, or by its class and title.
+    expect(typingRuns(window("notepad.exe", "#32770", "Open"))).toBe(true);
+    expect(typingRuns({ ...window("mspaint.exe", "#32770", "Pick a picture"), shellView: true })).toBe(true);
+    expect(typingRuns(window("notepad.exe", "#32770", "Notepad"))).toBe(false);
+  });
+
+  test("clicks start programs in Explorer, Start and search, Task Manager, launchers and file dialogs", () => {
+    const window = (process: string, cls = "Chrome_WidgetWin_1", title = "x") => ({ process, cls, title });
+    for (const one of [window("explorer.exe", "CabinetWClass", "Downloads"), window("StartMenuExperienceHost.exe"), window("SearchHost.exe"), window("Taskmgr.exe"), window("PowerToys.PowerLauncher.exe"), window("notepad.exe", "#32770", "Open"), window("winword.exe", "#32770", "Speichern unter"), window("cmd.exe", "ConsoleWindowClass")]) expect([one, clicksRun(one)]).toEqual([one, true]);
+    expect(clicksRun({ ...window("app.exe", "#32770", "Import"), shellView: true })).toBe(true);
+    for (const one of [window("notepad.exe", "Notepad"), window("Code.exe"), window("notepad.exe", "#32770", "Notepad")]) expect([one, clicksRun(one)]).toEqual([one, false]);
   });
 });
 

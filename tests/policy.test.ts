@@ -9,7 +9,7 @@ import { ActionLog, actionLine, safeArgs, safeOutcome } from "../src/actionlog";
 import { HOME } from "../src/config";
 import { McpHub, type McpPaths } from "../src/mcphub";
 import { COORDINATION, PolicyRules, builtinId } from "../src/policy";
-import { PolicyService, editsOnly } from "../src/policygate";
+import { PolicyService, editsOnly, useArgsDigest } from "../src/policygate";
 import type { Caller } from "../src/toolbox/outputs";
 import { SecretsBroker } from "../src/toolbox/secrets/broker";
 import { fallbackVerdict, readSnapshot } from "../src/hookpolicy";
@@ -598,6 +598,70 @@ describe("standing answers and what a question shows", () => {
     expect(await ask(policy, toolbox, caller, "http_request", { url: "https://other.example.com/" })).toMatchObject({ allow: false });
   });
 
+  test("an \"Allow once\" is for the call it was asked about, compared in full: calls whose digests meet are two questions", async () => {
+    const { policy, toolbox } = service();
+    const caller = me(toolbox, "digests");
+    useArgsDigest(() => "the same for every call");
+    try {
+      expect(await ask(policy, toolbox, caller, "http_request", { url: "https://api.example.com/read" })).toMatchObject({ allow: false });
+      const first = lastAsk(toolbox);
+      toolbox.asks.answer(first.id, "Allow once");
+      // Another call, the same digest: not let through by that answer, and asked about on its own.
+      expect(await ask(policy, toolbox, caller, "http_request", { url: "https://api.example.com/delete", method: "DELETE" })).toMatchObject({ allow: false });
+      const second = lastAsk(toolbox);
+      expect(second.id).not.toBe(first.id);
+      expect(second.detail).toContain("/delete");
+      // The first question was not closed for the second, and its call goes through once.
+      expect(await ask(policy, toolbox, caller, "http_request", { url: "https://api.example.com/read" })).toMatchObject({ allow: true });
+      expect(toolbox.asks.get(second.id)?.answer).toBeUndefined();
+    } finally {
+      useArgsDigest(undefined);
+    }
+  });
+
+  test("a call whose facts cannot be worked out is asked about on its own and counts as a command", async () => {
+    const { policy, toolbox } = service();
+    await set(policy, "mcp:switchyard-tools:clipboard", "ask");
+    const caller = me(toolbox, "no-facts");
+    // The same judge the toolbox has, without waiting for answers.
+    toolbox.gate = (tool, who, args, facts) => policy.gate(`mcp:switchyard-tools:${tool.name}`, who, args, 10, facts);
+    await ask(policy, toolbox, caller, "clipboard", { action: "write", text: "x" });
+    toolbox.asks.answer(lastAsk(toolbox).id, "Allow for this session");
+    expect(await toolbox.allows("clipboard", caller, { action: "write", text: "y" })).toEqual({ allow: true });
+    const tool = toolByName("clipboard")!;
+    tool.facts = () => {
+      throw new Error("the helper is gone");
+    };
+    try {
+      // The standing answer for the session does not cover it.
+      expect(await toolbox.allows("clipboard", caller, { action: "write", text: "z" })).toMatchObject({ allow: false });
+      expect(lastAsk(toolbox).detail).toContain("could not be worked out");
+      expect(lastAsk(toolbox).options).toEqual(["Allow once", "Deny"]);
+      // With "Run commands" off it is refused, as a command would be.
+      await set(policy, "builtin:claude:Bash", "off");
+      expect(await toolbox.allows("clipboard", caller, { action: "write", text: "w" })).toMatchObject({ allow: false, reason: expect.stringContaining('"Run commands" off') });
+    } finally {
+      delete tool.facts;
+    }
+  });
+
+  test("a question a standing answer closed by itself does not let its call through after that answer is taken back", async () => {
+    const { policy, toolbox } = service();
+    const caller = me(toolbox, "taken-back");
+    expect(await ask(policy, toolbox, caller, "http_request", { url: "https://api.example.com/a" })).toMatchObject({ allow: false });
+    const waiting = lastAsk(toolbox);
+    expect(await ask(policy, toolbox, caller, "http_request", { url: "https://api.example.com/b" })).toMatchObject({ allow: false });
+    toolbox.asks.answer(lastAsk(toolbox).id, "Allow on api.example.com for this session");
+    expect(await ask(policy, toolbox, caller, "http_request", { url: "https://api.example.com/b" })).toMatchObject({ allow: true });
+    // The next call takes the answer on, and the first question, which it covers, is closed with "Allow once".
+    expect(await ask(policy, toolbox, caller, "http_request", { url: "https://api.example.com/c" })).toMatchObject({ allow: true });
+    expect(toolbox.asks.get(waiting.id)?.answer).toBe("Allow once");
+    // The user takes the answer back: the call that question was about is asked about again.
+    expect(policy.revokeGrants(caller.key)).toBe(1);
+    expect(await ask(policy, toolbox, caller, "http_request", { url: "https://api.example.com/a" })).toMatchObject({ allow: false });
+    expect(lastAsk(toolbox).id).not.toBe(waiting.id);
+  });
+
   test("an answer for the whole session holds up to the risk it was given for, never a harsher one", async () => {
     const { policy, toolbox } = service();
     await set(policy, "mcp:switchyard-tools:clipboard", "ask");
@@ -892,6 +956,42 @@ describe("answers bound to what the call acts on", () => {
     // Opening another site in a new tab is asked about by that site, not the one the tab shows.
     expect(await ask("browser_tabs", { action: "new", url: "https://bank.example.com/" })).toMatchObject({ allow: false });
     expect(lastAsk(toolbox).options).toContain("Allow on bank.example.com for this session");
+  });
+
+  test("an answer in the user's browser is for the tab and site it was asked about: a tab that moved on meanwhile is refused", async () => {
+    const { toolbox } = service();
+    const caller = me(toolbox, "moved-tab");
+    const mail = { id: "t1", url: "https://mail.example.com/inbox" };
+    const other = { id: "t2", url: "https://mail.example.com/drafts" };
+    const session: any = { mode: "user", tabs: [mail, other], active: mail };
+    (toolbox.browser as any).current = () => session;
+    const clicked: string[] = [];
+    (toolbox.browser as any).click = async (_caller: Caller, args: any) => (clicked.push(args.target), { text: "clicked" });
+    // While the user is asked, the tab goes to another site, and they allow it once.
+    let meanwhile = () => { mail.url = "https://bank.example.com/pay"; };
+    toolbox.gate = async (_tool, _caller, _args, facts) => {
+      expect(facts?.bind?.tab).toEqual({ id: "t1", origin: "https://mail.example.com", active: true });
+      meanwhile();
+      return { allow: true, asked: true };
+    };
+    let result = await toolbox.call("browser_click", caller, { target: "Send" });
+    expect(result.isError).toBe(true);
+    expect(result.text).toContain("tab t1 now shows https://bank.example.com, not https://mail.example.com");
+    // Another tab came to the front: not the one asked about either.
+    mail.url = "https://mail.example.com/inbox";
+    meanwhile = () => { session.active = other; };
+    result = await toolbox.call("browser_click", caller, { target: "Send" });
+    expect(result.text).toContain("now has tab t2 in front");
+    // Nothing moved: it goes, also within the same site.
+    session.active = mail;
+    meanwhile = () => { mail.url = "https://mail.example.com/sent"; };
+    expect((await toolbox.call("browser_click", caller, { target: "Send" })).text).toBe("clicked");
+    expect(clicked).toEqual(["Send"]);
+    // A step of a saved script is held to the same: allowed by the gate, refused when the tab moved.
+    mail.url = "https://mail.example.com/inbox";
+    meanwhile = () => { mail.url = "https://bank.example.com/pay"; };
+    expect(await toolbox.allows("browser_click", caller, { target: "Pay" })).toMatchObject({ allow: false, reason: expect.stringContaining("now shows https://bank.example.com") });
+    toolbox.shutdown();
   });
 
   test("a saved browser script's steps are each judged as their own tool's call", async () => {

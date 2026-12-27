@@ -7,11 +7,17 @@
 // - on GitHub it reads the rules that apply to the branch first (gh api .../rules/branches/<name>)
 //   and refuses, saying which rule, what GitHub would refuse anyway, and a push straight onto a branch
 //   that takes changes through pull requests even when this account could bypass that: an agent
-//   opens a pull request instead.
+//   opens a pull request instead;
+// - the destination is where git really pushes (pushurl, insteadOf, an ssh alias resolved), and when
+//   that cannot be confirmed as github.com, or GitHub's rules cannot be read, a push onto main or
+//   master, a dev/uat/prod-style branch or the remote's default branch is refused; other branches
+//   go and the answer says the rules were not read.
+// - the commits it sends are looked through for secrets first, as a commit is (scan.ts).
 // A pull only fast-forwards: when both sides moved on, merging or rebasing is the user's decision.
 import { ToolError, type Caller, type ToolResult } from "../outputs";
-import { branchNames, flowWithoutMain, MAIN_NAMES } from "./change";
-import { answer, currentBranch, cutLine, gh, git, gitConfig, gitFailure, githubSlug, gitMust, REPO_DATA, repoOf, upstreamOf, type Repo } from "./run";
+import { branchNames, FLOW, flowWithoutMain, MAIN_NAMES } from "./change";
+import { answer, currentBranch, cutLine, gh, git, gitFailure, gitMust, pushDestination, REPO_DATA, repoOf, upstreamOf, type Repo } from "./run";
+import { scanOutgoing, unreadableList, whereFound } from "./scan";
 
 const listed = (names: string[]) => names.join(", ");
 
@@ -30,6 +36,8 @@ export interface RulesVerdict {
   /** Set when the push is refused: what will be refused and why, in plain words. */
   refuse?: string;
   notes: string[];
+  /** The rules could not be read at all. */
+  unread?: boolean;
 }
 
 interface RuleRow { type: string; ruleset_id?: number; ruleset_source?: string }
@@ -52,11 +60,11 @@ export async function githubRules(cwd: string, slug: string, branch: string, sig
   let rules: RuleRow[];
   try {
     const got = await api(`repos/${slug}/rules/branches/${name}`);
-    if (!got.ok) return { notes: [`GitHub's rules for ${branch} could not be read (${got.said}); GitHub still applies them when the push arrives.`] };
+    if (!got.ok) return { unread: true, notes: [`GitHub's rules for ${branch} could not be read (${got.said}); GitHub still applies them when the push arrives.`] };
     rules = Array.isArray(got.data) ? got.data : [];
   } catch (err) {
     // gh is not installed: nothing can be read, and git's own answer will say what GitHub refused.
-    return { notes: [`GitHub's rules were not read: ${(err as Error).message}`] };
+    return { unread: true, notes: [`GitHub's rules were not read: ${(err as Error).message}`] };
   }
   const there = await api(`repos/${slug}/branches/${name}`);
   const exists = there.ok ? true : there.missing ? false : undefined;
@@ -97,6 +105,13 @@ export async function githubRules(cwd: string, slug: string, branch: string, sig
 }
 
 // ---------------- push ----------------
+
+/** main or master, a dev/uat/prod-style branch, or the remote's default branch (its HEAD as last fetched). */
+async function guardedBranch(cwd: string, remote: string, target: string): Promise<boolean> {
+  if (MAIN_NAMES.has(target) || FLOW.test(target)) return true;
+  const head = await git(cwd, ["symbolic-ref", "-q", `refs/remotes/${remote}/HEAD`], { reading: true, timeoutMs: 10_000 });
+  return head.ok && head.out.trim() === `refs/remotes/${remote}/${target}`;
+}
 
 export interface PushPlan { branch: string; remote: string; target: string; setUpstream: boolean; tags: string[] }
 
@@ -153,13 +168,26 @@ export async function gitPush(caller: Caller, args: { folder?: string; remote?: 
     const base = flow.find((one) => /^dev/i.test(one)) ?? flow[0];
     throw new ToolError(`Refused: ${plan.remote} works with ${listed(flow)} and has no ${plan.target}; this push would make a ${plan.target} branch there. Push a branch named after the work (git_branch_create) and open a pull request into ${base} with gh_pr_create.`);
   }
+  // What the push sends is looked through as a commit is: the commits the remote does not have yet.
+  const scan = await scanOutgoing(repo.cwd, plan.remote, [`refs/heads/${plan.branch}`, ...plan.tags.map((tag) => `refs/tags/${tag}`)], caller.signal);
+  if (scan.tooLarge) throw new ToolError(`Refused: the ${scan.commits} commits this push sends are too large to look through for secrets. Ask the user to push them.`);
+  if (scan.hits.length) throw new ToolError(`Refused: the commits this push sends look like they hold a secret (a token, a key or a password) in ${whereFound(scan)}. Nothing was pushed. The secret is in the history now: take it out of those commits (ask the user, who may rewrite them) and replace the value wherever it is used.`);
+  if (scan.unreadable.length) throw new ToolError(`Refused: the commits this push sends hold binary files that cannot be looked through for secrets: ${unreadableList(scan)}. Nothing was pushed. Ask the user to push them.`);
   const notes: string[] = [];
-  const slug = githubSlug(await gitConfig(repo.cwd, `remote.${plan.remote}.url`));
-  if (slug) {
+  const where = await pushDestination(repo.cwd, plan.remote, caller.signal);
+  const guarded = await guardedBranch(repo.cwd, plan.remote, plan.target);
+  const unreadRefusal = (why: string) => `Refused: ${why}, so the rules for ${plan.target} were not read. Agents push straight onto ${plan.target} (main, a dev/uat/prod-style branch or the remote's default branch) only where GitHub's rules have been read. Push a branch named after the work (git_branch_create, then git_push { set_upstream: true }) and open a pull request, or ask the user to push it.`;
+  if (where.unconfirmed.length) {
+    const said = where.unconfirmed.map((url) => cutLine(url, 120)).join(", ");
+    if (guarded) throw new ToolError(unreadRefusal(`${plan.remote} pushes to ${said}, which could not be confirmed as github.com`));
+    notes.push(`${plan.remote} pushes to ${said}, which could not be confirmed as github.com, so no rules were read; the remote applies its own.`);
+  }
+  for (const slug of where.slugs) {
     const verdict = await githubRules(repo.cwd, slug, plan.target, caller.signal);
     if (verdict.refuse) throw new ToolError(verdict.refuse);
+    if (verdict.unread && guarded) throw new ToolError(unreadRefusal(`GitHub's rules for ${plan.target} on ${slug} could not be read (${verdict.notes.join(" ")})`));
     notes.push(...verdict.notes);
-  } else if (MAIN_NAMES.has(plan.target)) notes.push(`${plan.remote} is not on GitHub, so no rules were read; the remote applies its own.`);
+  }
   const seconds = Math.min(Math.max(Number(args.timeout_seconds) || 120, 10), 600);
   // An explicit refspec without "+": a push that is not a fast-forward is refused by git itself. Tags only by name.
   const argv = ["push", "--porcelain", "--no-follow-tags", ...(plan.setUpstream ? ["--set-upstream"] : []), "--", plan.remote, `refs/heads/${plan.branch}:refs/heads/${plan.target}`, ...plan.tags.map((tag) => `refs/tags/${tag}:refs/tags/${tag}`)];

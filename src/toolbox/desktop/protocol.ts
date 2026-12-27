@@ -29,6 +29,8 @@ export interface WindowInfo {
   minimized: boolean;
   maximized: boolean;
   foreground: boolean;
+  /** It holds Explorer's view of a folder's files (a common Open or Save dialog, or Explorer itself). */
+  shellView?: boolean;
   /** The window it belongs to (a dialog's program window). */
   owner?: number;
   /** It runs as administrator and this process does not: it can be seen, not driven. */
@@ -149,6 +151,8 @@ export interface AppEntry {
   /** Its application id (AUMID), or the id the Start menu has for it. */
   id: string;
   path?: string | null;
+  /** The arguments its Start-menu shortcut adds, when it has any. */
+  args?: string | null;
 }
 
 export type Manage = { action: "focus" | "minimize" | "maximize" | "restore" | "close" } | { action: "place"; x?: number; y?: number; width?: number; height?: number };

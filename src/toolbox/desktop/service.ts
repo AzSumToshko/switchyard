@@ -5,6 +5,8 @@
 import { existsSync, statSync } from "node:fs";
 import { basename, dirname, extname, isAbsolute, join, resolve as resolvePath } from "node:path";
 import { ToolError, outputPath, saveCopy, type Caller, type ToolResult } from "../outputs";
+import { judged } from "../tooldef";
+import { remotePath } from "../scopes";
 import { Lock, userIn, type Occupied } from "./inuse";
 import { chords as readChords, isClose } from "./keys";
 import { isSwitchyard, privateWindow } from "./sensitive";
@@ -526,6 +528,7 @@ export class DesktopService {
       if (done.cut === "stopped") throw new BackendError("stopped");
       if (done.cut === "no menu") throw new ToolError("The right click opened no menu that can be read. desktop_screenshot shows what is there.");
       if (done.cut?.startsWith("not in the menu")) throw new ToolError(`${done.cut.replace("not in the menu: ", "The menu has no ")}. It has: ${(done.menu ?? []).join(", ") || "nothing readable"}.`);
+      if (done.cut === "focus moved to another window") throw new ToolError("Stopped: another window came to the front, so nothing more was pressed or typed (it would have landed there). Look at the windows before you go on.");
       if (done.cut) throw new ToolError(`Broken off: ${done.cut} in the middle of it. Look at the window before you go on.`);
       return { note: desktop.shared ? ` (borrowed the pointer and keyboard for ${done.ms} ms${done.pointerBack && done.frontBack ? "" : `; ${done.pointerBack ? "the user's window" : "the pointer"} could not be put back exactly`})` : "", menu: done.menu ?? [] };
     }
@@ -1086,11 +1089,15 @@ export class DesktopService {
     const desktop = await this.backend(caller.key, caller);
     if (!desktop.shared) return undefined;
     if (args.path) {
+      // A share on another computer is not looked at before the user is asked (remotePath).
+      if (remotePath(args.path)) return undefined;
       const local = isAbsolute(args.path) ? args.path : caller.cwd ? resolvePath(join(caller.cwd, args.path)) : undefined;
-      return local && existsSync(local) ? local : undefined;
+      return local && !remotePath(local) && existsSync(local) ? local : undefined;
     }
     if (!this.appList || Date.now() - this.appList.at > 300_000) this.appList = { at: Date.now(), apps: await desktop.apps() };
     const { app } = pickApp(this.appList.apps, args.name!);
+    // A shortcut that adds arguments starts more than its program: it is asked about each time.
+    if (app?.args?.trim()) return undefined;
     return app?.path && /\.exe$/i.test(app.path) && isAbsolute(app.path) ? app.path : undefined;
   }
 
@@ -1099,7 +1106,13 @@ export class DesktopService {
     return this.work(caller, `starting ${args.name ?? args.path}`, async (seat, desktop) => {
       let what: { app?: string; path?: string; args?: string; process?: string; cwd?: string };
       let label = args.name ?? basename(args.path!);
-      if (args.path && !desktop.shared) {
+      const bound = judged(args)?.program;
+      if (bound && desktop.shared) {
+        // Judged as one program file: that file starts, by itself, in its own folder, whatever the
+        // name or shortcut it was found by would add.
+        what = { path: bound.path, cwd: dirname(bound.path), process: basename(bound.path, extname(bound.path)) };
+        if (args.name) label = this.appList?.apps.find((app) => app.path && app.path.toLowerCase() === bound.path.toLowerCase())?.name ?? args.name;
+      } else if (args.path && !desktop.shared) {
         // A path on the agent's own desktop, which has none of this computer's folders.
         what = { path: args.path, args: args.args, process: /\.exe$/i.test(args.path) ? basename(args.path, extname(args.path)) : undefined };
       } else if (args.path) {
