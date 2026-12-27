@@ -209,6 +209,20 @@ export class OfficeHelper {
 }
 
 type Cell = string | number | boolean | null;
+
+/**
+ * Formulas that reach out of the workbook when Excel calculates them: to a web address
+ * (WEBSERVICE, and FILTERXML over what it brings), to another program (RTD, DDE, the "program|topic"
+ * form), to code (CALL, REGISTER, EXEC), or to a file on another computer or in another workbook.
+ * The user's Excel calculates them in their name, so an agent may not write them.
+ */
+const REACHING = /\b(?:WEBSERVICE|FILTERXML|RTD|DDE|DDEAUTO|CALL|REGISTER(?:\.ID)?|EXEC|IMAGE)\s*\(|\||\\\\|\/\/|\[[^\]]*\.(?:xl\w*|csv)\]|:\\/i;
+
+/** Why a value may not be written into a cell, or undefined: a formula that reaches outside the workbook. */
+export function reachingFormula(value: Cell): string | undefined {
+  if (typeof value !== "string" || !/^\s*[=+\-@]/.test(value)) return undefined;
+  return REACHING.test(value) ? `"${value.slice(0, 60)}" is a formula that reaches outside the workbook (the web, another program or file). Formulas like that are written by the user, not by agents.` : undefined;
+}
 interface Doc { name: string; path: string; saved: boolean; readOnly: boolean; active: boolean; words?: number; slides?: number; sheets?: { name: string; used: string; hidden: boolean }[] }
 
 const cut = (text: string, max: number, from = 0) => {
@@ -317,6 +331,10 @@ export class Office {
       case "write_range": {
         if (!args.values?.length) throw new ToolError('Give the values as rows, for example [["Name","Total"],["Ana",12]].');
         if (args.values.reduce((sum, row) => sum + row.length, 0) > 50_000) throw new ToolError("That is more than 50000 cells. Write it in parts.");
+        for (const row of args.values) for (const value of row) {
+          const why = reachingFormula(value);
+          if (why) throw new ToolError(`${why} Nothing was written.`);
+        }
         const done = await this.helper.call("excel", "write_range", { ...target, values: args.values });
         return { text: `Wrote ${done.cells} cell${done.cells === 1 ? "" : "s"} at ${done.range} on ${done.sheet} of ${done.name}. Not saved yet (action save does that). Excel's undo does not cover it.` };
       }

