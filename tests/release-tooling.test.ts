@@ -187,6 +187,9 @@ test("a release lists its files' SHA-256 values, records their provenance, and n
   expect(subjects.env?.DAEMON).toBe("${{ needs.sign.outputs.daemon }}");
   expect(subjects.run).toContain("sha256sum -b -- *-setup.exe Switchyard.apk");
   expect(jobs.sign!.outputs?.daemon).toBe("${{ steps.hashes.outputs.daemon }}");
+  // The daemon's SHA-256 is that of the one the installer carries, which the signature check read.
+  expect(jobs.sign!.steps.find((step) => step.id === "hashes")!.run).toContain('sha256sum -b "$RUNNER_TEMP/installer-contents/switchyardd.exe"');
+  expect(jobs.sign!.steps.find((step) => step.name === "Collect what is released")!.run).toContain('Join-Path $env:RUNNER_TEMP "installer-contents"');
   // Every file of the release is in SHA256SUMS, the notices included.
   const sums = publish.steps.find((step) => step.name === "Write SHA256SUMS")!.run!;
   expect(sums.indexOf("cp THIRD-PARTY-NOTICES.txt release/")).toBeLessThan(sums.indexOf("sha256sum"));
