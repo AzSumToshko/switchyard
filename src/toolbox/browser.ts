@@ -10,7 +10,7 @@
 // caller's pages stay open between its calls however that process comes and goes.
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, isAbsolute, join, resolve } from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import AXE from "axe-core/axe.min.js" with { type: "text" };
 import { HOME } from "../config";
 import { canonical } from "../gitops";
@@ -560,6 +560,9 @@ export class BrowserService {
       cdp.send("Runtime.enable", {}, sessionId),
       cdp.send("Page.setLifecycleEventsEnabled", { enabled: true }, sessionId),
       ...(helper ? [] : [cdp.send("Network.enable", { maxPostDataSize: 65_536 }, sessionId), cdp.send("Log.enable", {}, sessionId)]),
+      // Every file the agent's own browser loads, a page's link or script included, is held until it
+      // is known to be in the agent's own folders (Fetch.requestPaused): browser_open is not the only way there.
+      ...(session.mode === "own" ? [cdp.send("Fetch.enable", { patterns: [{ urlPattern: "file:*", requestStage: "Request" }] }, sessionId)] : []),
     ]);
     await this.applyViewport(session, tab);
     if (session.userAgent) await cdp.send("Emulation.setUserAgentOverride", { userAgent: session.userAgent }, sessionId).catch(() => {});
@@ -629,6 +632,12 @@ export class BrowserService {
       case "Page.javascriptDialogOpening":
         this.onDialog(session, tab, params);
         break;
+      case "Fetch.requestPaused": {
+        const cdp = proc.browser.cdp;
+        const allowed = session.mode === "own" && this.ownFile(session.caller, String(params.request?.url ?? ""));
+        void (allowed ? cdp.send("Fetch.continueRequest", { requestId: params.requestId }, sessionId) : cdp.send("Fetch.failRequest", { requestId: params.requestId, errorReason: "BlockedByClient" }, sessionId)).catch(() => {});
+        break;
+      }
       case "Page.screencastFrame":
         this.onFrame(session, tab, params);
         break;
@@ -913,6 +922,24 @@ export class BrowserService {
     return false;
   }
 
+  /** The folders the caller's own browser may open files from: its project, and Switchyard's folder for its outputs. */
+  private fileFolders(caller: Caller): string[] {
+    return [...caller.roots, ...(caller.cwd ? [caller.cwd] : []), callerDir(caller)];
+  }
+
+  /** Whether a file: address names a file in the caller's own folders, on this computer's drives. */
+  ownFile(caller: Caller, url: string): boolean {
+    let path: string;
+    try {
+      path = fileURLToPath(url);
+    } catch {
+      return false;
+    }
+    if (remotePath(path)) return false;
+    const full = resolve(path);
+    return this.fileFolders(caller).some((folder) => inside(full, folder));
+  }
+
   /** An address as the caller wrote it, as one the browser can open. Files only from the caller's own folders. */
   address(caller: Caller, given: string): string {
     const text = given.trim();
@@ -929,7 +956,7 @@ export class BrowserService {
     const [file, hash = ""] = path.split(/(?=#)/, 2) as [string, string?];
     if (!isAbsolute(file) && !caller.cwd) throw new ToolError(`"${text}" is not an address. Give one that starts with http:// or https://, or the absolute path of a file in your project.`);
     const full = resolve(isAbsolute(file) ? file : join(caller.cwd!, file));
-    const allowed = [...caller.roots, ...(caller.cwd ? [caller.cwd] : []), callerDir(caller)];
+    const allowed = this.fileFolders(caller);
     if (!allowed.some((folder) => inside(full, folder))) throw new ToolError(`The browser opens files from your own project only (${allowed.map((folder) => `"${folder}"`).join(", ")}), and ${full} is outside it.`);
     if (!existsSync(full)) throw new ToolError(`There is no file at ${full}.`);
     return pathToFileURL(full).href + hash;
@@ -940,6 +967,7 @@ export class BrowserService {
     const since = Date.now();
     tab.crashed = undefined;
     const result = await cdp.send<{ errorText?: string; loaderId?: string }>("Page.navigate", { url, frameId: tab.frameId }, tab.sessionId, timeoutMs + 5000);
+    if (result.errorText && /^file:/i.test(url) && /ERR_BLOCKED_BY_CLIENT/.test(result.errorText)) throw new ToolError("The browser opens files from your own project only, and that file is outside it.");
     if (result.errorText && !/ERR_ABORTED/.test(result.errorText)) throw new ToolError(explainNetError(result.errorText, url));
     // No new document (only the part after # changed): there is no load to wait for, the page reacts in place.
     if (!result.loaderId) {

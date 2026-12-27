@@ -7,6 +7,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { BrowserService } from "../src/toolbox/browser";
 import { findBrowser, launchBrowser } from "../src/toolbox/cdp";
 import { SERVER_NAME, toolsetup, withCodexServer, withJsoncServer, withJsonServer, withoutCodexServer, withoutJsoncServer, withoutJsonServer, type TargetPaths } from "../src/toolbox/install";
@@ -618,6 +619,24 @@ describe("the browser", () => {
     expect(copy.text).toMatch(/\(\d\dx\d\d, /);
     expect(await failure(browser.screenshot(a, { save_to: join(tmpdir(), "..", "elsewhere.png") }))).toMatch(/outside your project/);
     expect(await failure(browser.open(a, { url: "C:/Windows/win.ini" }))).toMatch(/files from your own project only/);
+  }, 90_000);
+
+  browserTest("a page of the project cannot lead the browser to a file outside it", async () => {
+    // A caller of its own, so the other tests' page stays as it is.
+    const c: Caller = { key: "task-c", label: "C", taskId: "c", cwd: project, roots: [project] };
+    const outside = mkdtempSync(join(tmpdir(), "browser-outside-"));
+    writeFileSync(join(outside, "private.html"), "<p>OUTSIDE-ONLY</p>");
+    const away = pathToFileURL(join(outside, "private.html")).href;
+    writeFileSync(join(project, "local.html"), `<a id="go" href="${away}">away</a><p>LOCAL-PAGE</p>`);
+    await browser.open(c, { url: join(project, "local.html"), snapshot: false });
+    // By a link, and by the page's own script.
+    await browser.click(c, { target: "css=#go" }).catch(() => undefined);
+    await browser.evaluate(c, { code: `() => { location.href = ${JSON.stringify(away)}; }` }).catch(() => undefined);
+    await Bun.sleep(800);
+    const seen = (await browser.evaluate(c, { code: "() => location.href + ' ' + document.body.innerText" })).text;
+    expect(seen).not.toContain("OUTSIDE-ONLY");
+    expect(await failure(browser.open(c, { url: away }))).toMatch(/files from your own project only/);
+    await browser.close(c.key, true);
   }, 90_000);
 
   browserTest("compares before and after, and checks accessibility", async () => {
