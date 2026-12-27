@@ -19,8 +19,11 @@ name: Release
 #              signing them, the installer and the update with signtool and the update key. Nothing
 #              is installed or compiled here.
 #   publish    checks the signed files against the sign job's SHA-256 values, then makes the release
-#              in this repository, with the file the desktop app's updater reads (latest.json) and
-#              the licence notices; GitHub's archives of the tag are its source.
+#              in this repository, with the file the desktop app's updater reads (latest.json), the
+#              licence notices and SHA256SUMS; GitHub's archives of the tag are its source. GitHub
+#              records where the installer, the Android app and the daemon were built (provenance).
+#              Releases are immutable once published: a release is made as a draft, its files are
+#              uploaded, and only then is it published.
 # Each job runs on a fresh runner. Files go from job to job as this run's artifacts, which no other
 # run or branch can supply; each is named with the attempt that made it, and the name travels as a
 # job output. The SHA-256 values travel as job outputs too, so a file that changed on the way stops
@@ -220,6 +223,7 @@ jobs:
     outputs:
       artifact: ${{ steps.hashes.outputs.artifact }}
       hashes: ${{ steps.hashes.outputs.hashes }}
+      daemon: ${{ steps.hashes.outputs.daemon }}
     steps:
       # For the app's configuration, icons, installer hooks and the files the installer carries.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -413,6 +417,8 @@ jobs:
           cat "$RUNNER_TEMP/hashes.txt"
           echo "hashes=$(base64 -w0 "$RUNNER_TEMP/hashes.txt")" >> "$GITHUB_OUTPUT"
           echo "artifact=release-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+          # The daemon as the installer carries it (taken out above): the publish job records its provenance.
+          echo "daemon=$(sha256sum -b "$RUNNER_TEMP/installed/switchyardd.exe" | cut -c1-64)" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ steps.hashes.outputs.artifact }}
@@ -426,8 +432,11 @@ jobs:
     if: github.event_name == 'push'
     runs-on: windows-latest
     timeout-minutes: 20
+    # The token writes the release; the two others let GitHub record the provenance, and nothing else.
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -470,6 +479,29 @@ jobs:
           }
           json.dump(data, open("release/latest.json", "w", encoding="utf-8"), indent=2)
           PY
+      # Every file of the release, listed with its SHA-256, so a download can be checked by hand.
+      - name: Write SHA256SUMS
+        shell: bash
+        run: |
+          cp THIRD-PARTY-NOTICES.txt release/
+          (cd release && sha256sum -b -- *) > "$RUNNER_TEMP/SHA256SUMS"
+          mv "$RUNNER_TEMP/SHA256SUMS" release/SHA256SUMS
+          cat release/SHA256SUMS
+      # What the provenance is recorded for: the installer and the Android app as released, and the
+      # daemon as signed into the installer (by the SHA-256 the sign job gave). After installing,
+      # `gh attestation verify <file> --repo <this repository>` says which run built it.
+      - name: What the provenance is for
+        shell: bash
+        env:
+          DAEMON: ${{ needs.sign.outputs.daemon }}
+        run: |
+          [[ "$DAEMON" =~ ^[0-9a-f]{64}$ ]] || { echo "The sign job gave no SHA-256 for the daemon."; exit 1; }
+          (cd release && sha256sum -b -- *-setup.exe Switchyard.apk) > "$RUNNER_TEMP/provenance.txt"
+          echo "$DAEMON *switchyardd.exe" >> "$RUNNER_TEMP/provenance.txt"
+          cat "$RUNNER_TEMP/provenance.txt"
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-checksums: ${{ runner.temp }}/provenance.txt
       # This version's section of the changelog is the release page; the app's update offer shows its
       # first paragraph (tools/lib/update-notes.py). The repository is public, so GitHub's own
       # "Source code" archives of the tag are this version's complete source, as the GPL asks.
@@ -482,7 +514,6 @@ jobs:
           awk -v v="## $version" '$0 == v { on = 1; next } /^## / { on = 0 } on' CHANGELOG.md > notes.md
           [ -s notes.md ] || echo "See the changelog." > notes.md
           python tools/lib/update-notes.py release/latest.json notes.md
-          cp THIRD-PARTY-NOTICES.txt release/
           cp notes.md page.md
           printf '\n---\nSwitchyard is free software under the GNU General Public License, version 3 or later, and comes with no warranty. **Source:** the "Source code" archives below are the complete source of this version; `docs/development.md` in them says how to build it. `THIRD-PARTY-NOTICES.txt` lists the other free software the app carries and their licences.\n' >> page.md
           # Marked as the latest release only when no published release has a higher version: the app's
@@ -492,8 +523,14 @@ jobs:
           highest=$( { gh release list --repo "$GITHUB_REPOSITORY" --exclude-drafts --exclude-pre-releases --limit 1000 --json tagName --jq '.[].tagName'; echo "$GITHUB_REF_NAME"; } | { grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' || true; } | sort -V | tail -n 1)
           if [ "$highest" = "$GITHUB_REF_NAME" ]; then latest=true; else latest=false; fi
           echo "Highest version released: $highest; latest: $latest"
-          # Run again after a failed publish, the release is already there: its files and text are replaced.
-          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+          # Releases are immutable once published. gh makes a release with files as a draft, uploads
+          # them, then publishes it. Run again after a failed publish, a draft is already there: its
+          # files and text are replaced, and it is published. A published one cannot be changed.
+          if draft=$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>/dev/null); then
+            if [ "$draft" != "true" ]; then
+              echo "::error::$GITHUB_REF_NAME is already published, and a published release cannot be changed. Nothing was uploaded. To fix it, release a new version."
+              exit 1
+            fi
             gh release upload "$GITHUB_REF_NAME" release/* --repo "$GITHUB_REPOSITORY" --clobber
             gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --notes-file page.md --draft=false "--latest=$latest"
           else

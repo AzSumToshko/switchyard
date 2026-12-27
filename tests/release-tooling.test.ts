@@ -170,6 +170,35 @@ test("a dry run goes through the same jobs with throwaway keys, and uses no secr
   }
 });
 
+test("a release lists its files' SHA-256 values, records their provenance, and never changes one already published", () => {
+  const { jobs } = workflow();
+  const publish = jobs.publish!;
+  // Only what writing the release and recording provenance need.
+  expect(publish.permissions).toEqual({ contents: "write", "id-token": "write", attestations: "write" });
+  const names = publish.steps.map((step) => step.name ?? step.uses?.split("@")[0]);
+  const at = (name: string) => names.indexOf(name);
+  expect(at("Write SHA256SUMS")).toBeGreaterThan(at("Write latest.json"));
+  expect(at("actions/attest-build-provenance")).toBeGreaterThan(at("What the provenance is for"));
+  expect(at("Make the release")).toBeGreaterThan(at("actions/attest-build-provenance"));
+  const attest = publish.steps.find((step) => step.uses?.startsWith("actions/attest-build-provenance@"))!;
+  expect(attest.uses).toMatch(/^actions\/attest-build-provenance@[0-9a-f]{40}$/);
+  expect(attest.with).toEqual({ "subject-checksums": "${{ runner.temp }}/provenance.txt" });
+  const subjects = publish.steps.find((step) => step.name === "What the provenance is for")!;
+  expect(subjects.env?.DAEMON).toBe("${{ needs.sign.outputs.daemon }}");
+  expect(subjects.run).toContain("sha256sum -b -- *-setup.exe Switchyard.apk");
+  expect(jobs.sign!.outputs?.daemon).toBe("${{ steps.hashes.outputs.daemon }}");
+  // Every file of the release is in SHA256SUMS, the notices included.
+  const sums = publish.steps.find((step) => step.name === "Write SHA256SUMS")!.run!;
+  expect(sums.indexOf("cp THIRD-PARTY-NOTICES.txt release/")).toBeLessThan(sums.indexOf("sha256sum"));
+  // Run again: a draft is finished; a published (immutable) release stops the run with a plain message.
+  const make = publish.steps.find((step) => step.name === "Make the release")!.run!;
+  expect(make).toContain("--json isDraft --jq .isDraft");
+  expect(make).toContain("is already published, and a published release cannot be changed");
+  expect(make.indexOf("exit 1")).toBeLessThan(make.indexOf("--clobber"));
+  // The updater takes an update only when its signature names the version latest.json offers.
+  expect(JSON.parse(read("app/tauri.conf.json")).plugins.updater.requireSignedVersion).toBe(true);
+});
+
 test("files go from job to job only as this run's artifacts, named by the attempt that made them", () => {
   const release = read(".github/workflows/release.yml");
   // A cache entry missing from the tag's own scope would be looked up in the default branch's.
