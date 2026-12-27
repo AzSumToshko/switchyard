@@ -17,7 +17,7 @@ import { LeftoverError, LeftoverService } from "./leftovers";
 import { DelegationReader, LiveService, delegationOf, type LiveAgent } from "./live";
 import { PlanError, Plans } from "./plans";
 import { Scheduler } from "./schedules";
-import { projectLabel, projectRoot } from "./roots";
+import { localFolder, projectLabel, projectRoot } from "./roots";
 import { fromOwnProgram, ownerOnly } from "./peer";
 import { selfCommand } from "./self";
 import { ZedError, markSetupDone, registerWithZed, setupDone, zedStatus } from "./setup";
@@ -1655,6 +1655,11 @@ function serve(): void {
           // The app starts no agent in a folder that is open in the editor and not trusted. Only the app
           // is held to it: the command line and the agents' tools start tasks in the folder they are run
           // from, which is their user's own doing, and a worker's token reaches only its own tasks.
+          // A folder the request names is told by its spelling before the editor or anything else looks
+          // it up: asking about a folder on another computer signs in to that computer (localFolder).
+          if (post && (path === "/tasks" || path === "/plans" || path === "/plans/draft") && !body.reviewOf && !localFolder(body.cwd)) {
+            return json({ error: `${typeof body.cwd === "string" && body.cwd ? body.cwd : "That"} is not a folder on this computer's drives.` }, 400);
+          }
           if (post && who === "full") {
             const refused = agentFolders(path, body).map((folder) => ide.agentRefusal(folder)).find(Boolean);
             if (refused && (await fromApp())) return json({ error: refused }, NOT_TRUSTED);

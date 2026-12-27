@@ -238,6 +238,16 @@ describe("a message that did not come from the app", () => {
   });
 });
 
+describe("a task's folder", () => {
+  test("one on another computer is refused by its spelling, before anything looks at it", () => {
+    for (const cwd of ["\\\\h\\s", "//h/s", "\\/h/s", "\\??\\UNC\\h\\s", "\\\\?\\UNC\\h\\s", "\\\\.\\UNC\\h\\s", "relative\\path", ""]) {
+      const started = performance.now();
+      expect(() => hub.create({ prompt: "FAKE say x", cwd, manager: "you" }), cwd).toThrow(/this computer's drives/);
+      expect(performance.now() - started, cwd).toBeLessThan(50);
+    }
+  });
+});
+
 describe("a message from the agent that delegated the task", () => {
   test("is labelled as that agent's, and the task goes on with the freedom it has", async () => {
     const parent = hub.create({ prompt: "FAKE say managing", cwd: folder(), manager: "you", title: "Lead the work" });

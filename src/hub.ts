@@ -12,6 +12,7 @@ import { catalog } from "./models";
 import { loadProjects, profileFor, saveProjects, type ProjectProfile } from "./projects";
 import { HELPER_MARK } from "./insights";
 import { prompt } from "./prompts";
+import { localFolder } from "./roots";
 import type { PolicyService } from "./policygate"; // policy
 import { captureScreen, capture, capturePage, imageDir, inside, keepImage, previewTarget, IMAGE_TYPES } from "./shots";
 import { writeJson } from "./store";
@@ -311,6 +312,8 @@ export class Hub {
   // ---- task lifecycle ----
 
   create(req: CreateTaskRequest): Task {
+    // A folder on another computer is refused by its spelling first, before anything looks at it (localFolder).
+    if (!req.reviewOf && !localFolder(req.cwd)) throw new RoutingError(`The working directory must be a folder on this computer's drives, such as C:\\code: ${req.cwd}`);
     // The same request sent again (a retried call, a tool call repeated after a timeout) gets the
     // task the first one started, not a second one doing the same work.
     const key = typeof req.key === "string" && req.key.trim() ? req.key.trim().slice(0, 200) : undefined;
@@ -336,7 +339,10 @@ export class Hub {
     // A review runs where the work is: the isolated copy while it exists, the project once it was applied.
     let cwd = !reviewed ? req.cwd : reviewed.worktree && reviewed.worktree.state !== "active" ? reviewed.worktree.repo : reviewed.cwd;
     if (reviewed?.worktree?.state === "discarded") throw new RoutingError("That task's changes were discarded, so there is nothing to review.");
-    if (typeof cwd !== "string" || !existsSync(cwd)) throw new RoutingError(`Working directory does not exist: ${cwd}`);
+    // Told by its spelling before anything looks at it: asking whether a folder on another computer
+    // exists signs in to that computer (localFolder).
+    if (!localFolder(cwd)) throw new RoutingError(`The working directory must be a folder on this computer's drives, such as C:\\code: ${cwd}`);
+    if (!existsSync(cwd)) throw new RoutingError(`Working directory does not exist: ${cwd}`);
     // The project's profile supplies defaults the caller did not set.
     const profile = profileFor(req.projectRoot ?? reviewed?.projectRoot ?? reviewed?.worktree?.repo ?? cwd, this.projects);
     const routed = this.route({ ...req, agent: req.agent && req.agent !== "auto" ? req.agent : !reviewed && profile?.agent ? profile.agent : req.agent });
