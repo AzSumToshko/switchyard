@@ -2149,7 +2149,15 @@ function serve(): void {
             }
             if (post && action === "apply") return json(await hub.apply(id));
             if (post && action === "discard") return json(await hub.discard(id));
-            if (post && action === "start") return json(hub.startNow(id));
+            if (post && action === "start") {
+              // A task the app scheduled that may act unasked runs with the freedom the user gave it
+              // for its time; starting it early is the user's to decide, in the app or on the phone.
+              const waiting = hub.get(id);
+              if (waiting && hub.allowsUnasked(waiting) && !waiting.restrainNext && !(waiting.resumePrompt && waiting.resumeRestrained) && !(await fromApp())) {
+                return json({ error: "This task may act without asking, so only the Switchyard app may start it early. Start it there, or on your phone." }, 403);
+              }
+              return json(hub.startNow(id));
+            }
             if (post && action === "stop-loop") return json(hub.stopPipeline(id));
             if (action === "commit" && !post) return json(await hub.commitInfo(id));
             if (action === "commit-message" && post) {

@@ -414,6 +414,66 @@ describe("secrets", () => {
     }
   });
 
+  test("headers are found in Python's dictionaries too, and a name full of secret words costs its length", () => {
+    const leaking: [string, string][] = [
+      ['headers = {"X-Session-Id": "madeupsess1", "Accept": "text/html"}', "madeupsess1"],
+      ["requests.get(url, headers={'X-Partner-Token': 'madeuptok2'})", "madeuptok2"],
+      ['{"headers": {"X-Session-Id": "madeupsess3"}}', "madeupsess3"],
+    ];
+    for (const [text, secret] of leaking) expect(redact(text), text).not.toContain(secret);
+    expect(redact('headers = {"Accept": "text/html"}')).toBe('headers = {"Accept": "text/html"}');
+    // The 0.23.2 review's shape: one long name made of the words, which once cost its length squared.
+    for (const text of [`headers: { ${"key".repeat(6600)} }`, `headers: { "${"key".repeat(6600)} }`, `headers: { ${"key".repeat(6600)} }\n`.repeat(3)]) {
+      const started = performance.now();
+      redact(text);
+      expect(performance.now() - started).toBeLessThan(400);
+    }
+  });
+
+  test("the .netrc rule reads machine and default only where the file has them, not in a sentence", () => {
+    for (const plain of ["The default password is required", "Note: default password policy applies", "This machine needs a password reset"]) {
+      expect(redact(plain), plain).toBe(plain);
+    }
+    expect(redact("default login anon password Mad3upNetrc4")).not.toContain("Mad3upNetrc4");
+    expect(redact("  machine example.com login me password Mad3upNetrc5")).not.toContain("Mad3upNetrc5");
+    expect(redact("printf 'machine example.com login me password Mad3upNetrc6\\n' > ~/.netrc")).not.toContain("Mad3upNetrc6");
+  });
+
+  test("every rule costs the length of what it reads, whatever the text is made of", () => {
+    // Pieces of what the rules look for, each repeated into a long text in several ways: alone, as
+    // one long word, between separators, almost a match. A rule that backtracks over its input would
+    // take many times longer than plain prose of the same length.
+    const atoms = [
+      "key", "token", "auth", "secret", "password", "passwd", "pass", "pwd", "session", "cookie", "KEY", "_KEY", "TOKEN", "_PASS", "A_", "_",
+      "machine", "default", "headers", "headers: {", '"headers": {', "headers = {", "x-", "x-token", "authorization", "bearer ", "Bearer aaaaaaaaaaaa",
+      "-p", "-u ", "--user ", "--token", "docker login", "mysql", "net use \\\\s\\x ", "net user ", "keytool", "-storepass ", "eyJ", "eyJaaaaaaaaa.",
+      "https://", "http://a:b@", "@", ":", "=", '"', "'", "`", "{", "}", "_auth", "PASSWORD=", "machine x ", "password ", "sshpass -p",
+      "redis-cli", "ssh-keygen", "openssl", "sqlcmd", "7z", "gh secret set", "ldapsearch", "smbclient -U a%", "mongo", "htpasswd -b ",
+      "ConvertTo-SecureString", "?key=", "&sig=", "hooks.slack.com/services/", "\u00ab", "\u00absecret:", "password: str = ", "password: ",
+      "secretKey", "api_key", "access_token", "password := ", "1000:1000", "ghp_", "sk-", "AKIA",
+    ];
+    const size = 32_000;
+    const fill = (unit: string) => unit.repeat(Math.ceil(size / unit.length)).slice(0, size);
+    const time = (text: string) => {
+      const started = performance.now();
+      redact(text);
+      return performance.now() - started;
+    };
+    const prose = fill("The build ran the tests and printed what passed and what failed. ");
+    time(prose);
+    const plain = Math.min(time(prose), time(prose), time(prose));
+    // Several times plain prose, and never under a floor that a busy computer's pauses stay below.
+    const budget = Math.max(150, plain * 6);
+    const slow: string[] = [];
+    for (const atom of atoms) {
+      for (const text of [fill(atom), fill(`${atom} `), fill(`${atom}a`), fill(`${atom}:`), fill(`${atom}=`), fill(`${atom}\n`), `headers: { ${fill(atom).slice(0, 19_000)} }`]) {
+        const took = time(text);
+        if (took > budget && time(text) > budget) slow.push(`${JSON.stringify(text.slice(0, 30))}: ${Math.round(took)} ms`);
+      }
+    }
+    expect(slow, `plain prose took ${Math.round(plain)} ms`).toEqual([]);
+  }, 300_000);
+
   test("a text cut short is redacted before the cut, so no half secret is left", () => {
     const token = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
     const text = `${"a ".repeat(45)}${token} and more`;

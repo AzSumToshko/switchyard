@@ -192,6 +192,14 @@ describe("daily digest", () => {
     expect(Date.now() - started).toBeLessThan(5000);
   });
 
+  test("a session's folder on another computer is never looked at, and starts no git", async () => {
+    for (const repo of ["\\\\h\\s", "//h/s", "\\/h/s", "\\\\?\\UNC\\h\\s", "relative\\path", ""]) {
+      const started = performance.now();
+      expect(await commitsIn(repo, 0, Date.now() + 86_400_000), repo).toEqual([]);
+      expect(performance.now() - started, repo).toBeLessThan(50);
+    }
+  });
+
   test("a day is a local calendar day", () => {
     const { date, from, to } = dayRange("2026-12-16");
     expect(date).toBe("2026-12-16");

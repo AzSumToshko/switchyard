@@ -10,6 +10,7 @@ import { TASK_DIR, ensureHome, type AgentConfig, type Config } from "../src/conf
 import { HARMLESS_OPTIONS, mayChoose, narrowOptions } from "../src/freedom";
 import { Hub, type HubEvent } from "../src/hub";
 import { RateLimit } from "../src/ratelimit";
+import { Remote } from "../src/remote";
 import { localFolder } from "../src/roots";
 import { WORKTREE_DIR } from "../src/worktree";
 import type { Task } from "../src/types";
@@ -232,6 +233,26 @@ describe("a message that did not come from the app", () => {
     await ended(task);
     expect(task.resumeRestrained).toBeUndefined();
     // The app's own next message has the freedom the user gave.
+    hub.continuedInApp(task.id);
+    hub.send(task.id, "FAKE ask risky\nFAKE say own");
+    await ended(task);
+    expect(infos(task, "auto-approved: risky")).toBe(1);
+  });
+
+  test("a paused task that is cancelled forgets the program's text it kept, and whose it was", async () => {
+    const task = hub.create({ prompt: "FAKE say first", cwd: folder(), manager: "you", permissions: "allow" });
+    await ended(task);
+    hub.hold(true);
+    hub.send(task.id, "FAKE ask risky\nFAKE say from program", "program");
+    await until("it to wait for a slot", () => task.status === "queued" && task);
+    hub.pause(task.id);
+    hub.hold(false);
+    await until("it to be parked", () => task.status === "paused" && !runtime(task.id).pauseRequested && task.resumePrompt);
+    expect(task.resumeRestrained).toBe(true);
+    await hub.cancel(task.id);
+    await until("it to end", () => task.status === "cancelled" && task);
+    expect({ prompt: task.resumePrompt, restrained: task.resumeRestrained }).toEqual({ prompt: undefined, restrained: undefined });
+    // The user's own message later has the freedom the user gave.
     hub.continuedInApp(task.id);
     hub.send(task.id, "FAKE ask risky\nFAKE say own");
     await ended(task);
@@ -595,5 +616,51 @@ describe("a share for each caller", () => {
     expect(limit.take("b")).toBeDefined();
     clock.now = 1500;
     expect(limit.take("a")).toBeDefined();
+  });
+});
+
+describe("letting a task act unasked from the phone", () => {
+  const remote = new Remote(hub);
+  remote.configure(config);
+  const phone = (path: string, body: object) => remote.api(new URL(`http://phone${path}`), true, body);
+
+  test("approves only what is waiting that the phone can show whole; the rest waits for the computer", async () => {
+    const task = hub.create({ prompt: "FAKE ask-two run the tests | run rm\u200B -rf build", cwd: folder(), manager: "you", agent: "beta", permissions: "ask" });
+    await until("both requests to wait", () => (hub as any).runtime.get(task.id)?.permissions.length === 2 && task);
+    await phone(`/api/tasks/${task.id}/permissions`, { mode: "allow" });
+    expect(task.permissions).toBe("allow");
+    // The one with a hidden character is still waiting, and is shown to be answered.
+    await until("the hidden one to be shown", () => task.pendingPermission?.title.includes("\u200B") && task);
+    expect(infos(task, "approved: run the tests")).toBe(1);
+    expect(infos(task, "approved: run rm")).toBe(0);
+    hub.resolvePermission(task.id, "no", task.pendingPermission!.id);
+    await ended(task);
+    expect(task.output).toContain("allowed refused");
+  });
+
+  test("is refused for a task started outside the app, which keeps asking", async () => {
+    const task = hub.create({ prompt: "FAKE ask risky", cwd: folder(), manager: "you", agent: "beta", permissions: "ask", outside: true });
+    await until("it to ask", () => task.status === "needs_approval" && task.pendingPermission && task);
+    await expect(phone(`/api/tasks/${task.id}/permissions`, { mode: "allow" })).rejects.toThrow(/started outside the app/);
+    expect({ permissions: task.permissions, outside: task.outside, waiting: task.status }).toEqual({ permissions: "ask", outside: true, waiting: "needs_approval" });
+    await hub.cancel(task.id);
+    await ended(task);
+  });
+
+  test("leaves a turn a program asked for asking", async () => {
+    const task = hub.create({ prompt: "FAKE say first", cwd: folder(), manager: "you", agent: "beta", permissions: "ask" });
+    await ended(task);
+    hub.send(task.id, "FAKE ask risky", "program");
+    await until("it to ask", () => task.status === "needs_approval" && task.pendingPermission && task);
+    await phone(`/api/tasks/${task.id}/permissions`, { mode: "allow" });
+    expect(runtime(task.id).narrow).toBe(true);
+    expect(task.status).toBe("needs_approval");
+    approve(task);
+    await ended(task);
+    // The user's next turn has the freedom the phone gave.
+    hub.continuedInApp(task.id);
+    hub.send(task.id, "FAKE ask risky\nFAKE say own");
+    await ended(task);
+    expect(infos(task, "auto-approved: risky")).toBe(1);
   });
 });

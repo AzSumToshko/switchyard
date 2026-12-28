@@ -73,8 +73,12 @@ const COOKIE = "switchyard_session";
  * localStorage, which belongs to its own origin, port included; the Android app keeps it itself.
  */
 const KEY_HEADER = "x-switchyard-key";
-/** What a page loads by its address, which carries no header: a task's report, opened as a page of its own. */
-const BY_ADDRESS = /^\/api\/tasks\/[\w-]+\/report\/file$/;
+/**
+ * What a page loads by its address, which carries no header: a task's report, opened as a page of
+ * its own. Only its single page: it holds its pictures in itself and may load nothing (REPORT_POLICY).
+ * Its other files (report.json, each part) are read by the page with the key, as every call is.
+ */
+const byAddress = (url: URL): boolean => /^\/api\/tasks\/[\w-]+\/report\/file$/.test(url.pathname) && url.searchParams.get("name") === "report.html";
 /** No look-alike characters: the code is read off one screen and typed on another. */
 const ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
@@ -144,6 +148,20 @@ export function fromThisComputer(from: string, served: string, interfaces?: Retu
     own = { at: Date.now(), addresses: found };
   }
   return own.addresses.has(address);
+}
+
+/**
+ * True when a request cannot be from a phone: it comes from this computer itself (fromThisComputer),
+ * or from an address outside the tailnet's own (100.64.0.0/10). A program in a guest of this
+ * computer (WSL2, Hyper-V) reaches the page from an address of the guest's, which is not among this
+ * computer's own but is no phone either. Served on loopback (only in tests), anything goes.
+ */
+export function notAPhone(from: string, served: string, interfaces?: ReturnType<typeof networkInterfaces>): boolean {
+  if (/^127\./.test(served)) return false;
+  const address = from.replace(/^::ffff:/i, "");
+  const parts = address.split(".").map(Number);
+  const tailnet = /^\d{1,3}(?:\.\d{1,3}){3}$/.test(address) && parts[0] === 100 && parts[1]! >= 64 && parts[1]! <= 127 && parts.every((part) => part <= 255);
+  return !tailnet || fromThisComputer(from, served, interfaces);
 }
 
 let tailnet = { at: 0, found: {} as { address?: string; reason?: string } };
@@ -1595,11 +1613,13 @@ export class Remote {
       if (!t) throw new Error("That task is no longer in the list.");
       if (what === "log") return this.conversation(t, Math.min(Math.max(wholeNumber(url.searchParams, "last") ?? LOG_PAGE, 1), 500));
       if (what === "step") {
-        // Commands and what they print can hold a key; those are hidden before they leave the computer.
+        // Commands and what they print can hold a key; those are hidden before they leave the computer,
+        // and before the text is cut, so no half of a key is left too short to be known for one.
         const step = short(url.searchParams.get("id"), 200);
         const entry = step ? t.log.findLast((one) => one.toolId !== undefined && short(one.toolId, 200) === step) : undefined;
         if (!entry) throw new Error("That step is no longer kept.");
-        return { text: redact(short(entry.text, 2000)), status: entry.status, kind: entry.kind, t: entry.t, endedAt: entry.endedAt, command: redact(entry.detail && short(entry.detail, 8000)), args: redact(entry.args && short(entry.args, 8000)), result: redact(entry.result && short(entry.result, 20_000)) };
+        const cut = (text: string | undefined, max: number) => (text ? redactCut(text, max) : text);
+        return { text: redactCut(entry.text, 2000), status: entry.status, kind: entry.kind, t: entry.t, endedAt: entry.endedAt, command: cut(entry.detail, 8000), args: cut(entry.args, 8000), result: cut(entry.result, 20_000) };
       }
       const file = wholeNumber(url.searchParams, "file");
       const from = wholeNumber(url.searchParams, "from") ?? 0;
@@ -1834,6 +1854,8 @@ export class Remote {
         model: t.settings?.model, effort: t.settings?.effort ?? t.settings?.reasoning_effort, mode: t.settings?.mode,
         usage: t.usage, files: t.filesChanged.slice(0, 60).map(fileName), changes: t.changes.length,
         permissions: t.permissions ?? this.hub.getConfig().agents[t.agent]?.permissions ?? "allow",
+        // Started outside the app: the phone may make it ask, never let it act unasked (Hub.setPermissions).
+        outside: t.outside,
         pendingPermission: t.pendingPermission ? { id: t.pendingPermission.id, title: t.pendingPermission.title, detail: t.pendingPermission.detail, complete: phoneMayAllow(t.pendingPermission), options: t.pendingPermission.options.map((o) => ({ id: o.optionId, name: o.name, kind: o.kind })) } : undefined,
         images: (t.images ?? []).map((image) => ({ file: image.file, caption: image.caption, source: image.source, at: image.at })),
         shots: t.shots,
@@ -2125,7 +2147,7 @@ export class Remote {
       else if (verb === "interrupt") this.hub.interrupt(id, short(body.text, 20_000));
       else if (verb === "permissions") {
         if (body.mode === "allow" && !this.mayAllow(this.hub.get(id)?.agent ?? "")) throw new Error("From the phone a task can only be made to ask more. To let it act without asking, set that on the computer.");
-        this.hub.setPermissions(id, body.mode);
+        this.hub.setPermissions(id, body.mode, true);
       }
       else if (verb === "message") this.hub.send(id, short(body.text, 20_000));
       else if (verb === "apply") await this.hub.apply(id);
@@ -2233,8 +2255,17 @@ export class Remote {
     writeJson(SESSIONS_PATH, { sessions: this.sessions }, { mode: 0o600 });
   }
 
+  /**
+   * The phone's cookie in a request. A page on another port of this address can set a cookie of the
+   * same name (cookies are not kept apart by port), and the browser may send that one first: the
+   * one that is a paired phone's is the one meant, wherever it stands.
+   */
   private tokenOf(req: Request): string | undefined {
-    return req.headers.get("cookie")?.split(";").map((part) => part.trim()).find((part) => part.startsWith(`${COOKIE}=`))?.slice(COOKIE.length + 1);
+    const values = (req.headers.get("cookie") ?? "").split(";").map((part) => part.trim()).filter((part) => part.startsWith(`${COOKIE}=`)).slice(0, 16).map((part) => part.slice(COOKIE.length + 1));
+    return values.find((value) => {
+      const digest = hash(value);
+      return this.sessions.some((session) => sameText(session.hash, digest));
+    }) ?? values[0];
   }
 
   /** What the phone with this cookie is called, for the record of who changed a setting. */
@@ -2260,7 +2291,8 @@ export class Remote {
       return undefined;
     }
     // The phone is never this computer: a cookie used from here was taken by something running here.
-    if (from && fromThisComputer(from, this.served ?? "")) return undefined;
+    // Nor anything else that is not another device of the tailnet (notAPhone).
+    if (notAPhone(from ?? "", this.served ?? "")) return undefined;
     if (!session.key) return "again";
     if (keyed) {
       const key = req.headers.get(KEY_HEADER) ?? "";
@@ -2354,7 +2386,7 @@ export class Remote {
           if (url.pathname === "/pair" && !post) return new Response(PAIR_PAGE, { headers: PAIR_HEADERS });
           if (url.pathname === "/api/pair" && post) {
             // Only a phone pairs: a pairing made from this computer would be something running here.
-            if (fromThisComputer(server.requestIP(req)?.address ?? "", this.served ?? "")) return json({ error: "Pair your phone, not this computer: open the link on the phone." }, 403);
+            if (notAPhone(server.requestIP(req)?.address ?? "", this.served ?? "")) return json({ error: "Pair your phone, not this computer: open the link on the phone." }, 403);
             const asked = ((await req.json().catch(() => ({}))) as any) ?? {};
             const result = this.redeem(asked.code, deviceName(req.headers.get("user-agent") ?? "", /SwitchyardApp|; wv\)/.test(req.headers.get("user-agent") ?? "")), {
               from: server.requestIP(req)?.address ?? "", device: asked.device, replaces: this.tokenOf(req),
@@ -2370,7 +2402,7 @@ export class Remote {
               ? new Response(Bun.file(app.path), { headers: { "content-type": "application/vnd.android.package-archive", "content-disposition": 'attachment; filename="Switchyard.apk"', "cache-control": "no-store" } })
               : json({ error: "This computer has no Android app to offer. Install Switchyard from a release, which carries it, or build it with tools/build-mobile.ps1." }, 404);
           }
-          const known = this.known(req, server.requestIP(req)?.address, api && !(BY_ADDRESS.test(url.pathname) && !post));
+          const known = this.known(req, server.requestIP(req)?.address, api && !(byAddress(url) && !post));
           if (!known || known === "again") {
             // A pairing without the second key is made again; the pairing page says why.
             const pair = known === "again" ? "/pair?again=1" : "/pair";

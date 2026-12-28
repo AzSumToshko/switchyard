@@ -3,7 +3,7 @@
 // (SWITCHYARD_TEST_STRANGERS). Each case is something the 0.23.1 review found open.
 import "./home";
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -27,6 +27,14 @@ writeFileSync(join(home, "schedules.json"), JSON.stringify([
   { id: "shook", name: "On a request", prompt: "FAKE say hooked", cwd: work, agent: "alpha", kind: "", isolate: false, every: "day", time: "09:00", weekday: 1, hours: 6, enabled: true, trigger: { type: "webhook", secret: SECRET }, nextRunAt: 0 },
   { id: "stimed", name: "Every day", prompt: "FAKE say timed", cwd: work, agent: "alpha", kind: "", isolate: false, every: "day", time: "09:00", weekday: 1, hours: 6, enabled: true, nextRunAt: 0 },
 ]));
+// Scheduled in the app for tomorrow, with the agent's "allow"; and one a program scheduled, which asks.
+mkdirSync(join(home, "tasks"), { recursive: true });
+const scheduled = (id: string, outside: boolean) => ({
+  id, title: id, prompt: "FAKE say early", agent: "alpha", routeReason: "", status: "scheduled", manager: "you", depth: 0, cwd: work,
+  createdAt: Date.now(), runAt: Date.now() + 86_400_000, turns: 0, output: "", filesChanged: [], toolCalls: 0, log: [], permissions: outside ? "ask" : "allow", ...(outside ? { outside: true } : {}),
+});
+writeFileSync(join(home, "tasks", "20260101-tfree.json"), JSON.stringify(scheduled("tfree", false)));
+writeFileSync(join(home, "tasks", "20260101-tasked.json"), JSON.stringify(scheduled("tasked", true)));
 const env = { ...process.env, SWITCHYARD_HOME: home, SWITCHYARD_NO_TOOLCHAIN: "1", FAKE_AGENT_STATE: home, SWITCHYARD_TEST_STRANGERS: "1" } as Record<string, string>;
 let daemon: ReturnType<typeof Bun.spawn> | undefined;
 let info: { port: number; token: string };
@@ -108,6 +116,19 @@ describe("a program holding the token", () => {
     const task = (await call("GET", `/tasks/${answer.task}`)).data;
     expect({ permissions: task.permissions, outside: task.outside, manager: task.manager }).toEqual({ permissions: "ask", outside: true, manager: "schedule" });
     await ended(answer.task);
+  });
+
+  test("may not have the helper agent write a commit message, nor start early a task the app let act unasked", async () => {
+    const started = await call("POST", "/tasks", { prompt: "FAKE say hi", cwd: work, manager: "you" });
+    await ended(started.data.id);
+    expect((await call("POST", `/tasks/${started.data.id}/commit-message`)).status).toBe(403);
+    const early = await call("POST", "/tasks/tfree/start");
+    expect(early.status).toBe(403);
+    expect(early.data.error).toContain("without asking");
+    expect((await call("GET", "/tasks/tfree")).data.status).toBe("scheduled");
+    // One that asks anyway may be started early by whoever holds the token.
+    expect((await call("POST", "/tasks/tasked/start")).status).toBe(200);
+    await ended("tasked");
   });
 
   test("a folder on another computer is refused at once, by its spelling", async () => {

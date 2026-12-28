@@ -4,7 +4,7 @@ import { existsSync } from "node:fs";
 import { guardedEnv } from "./gitguard";
 import type { Session } from "./insights";
 import type { LiveAgent } from "./live";
-import { projectName, projectRoot } from "./roots";
+import { localFolder, projectName, projectRoot } from "./roots";
 import type { Task } from "./types";
 
 export interface DigestProject {
@@ -46,7 +46,10 @@ export function dayRange(date?: string): { date: string; from: number; to: numbe
 const GIT_TIMEOUT_MS = 15_000;
 
 export async function commitsIn(repo: string, from: number, to: number, timeoutMs = GIT_TIMEOUT_MS): Promise<DigestProject["commits"]> {
-  if (!existsSync(repo)) return [];
+  // The folder comes from the sessions' own records, which any program can write: one named any
+  // other way than on a drive of this computer is not looked at, since asking whether it exists
+  // would sign in to the computer it names (localFolder, as roots.ts does).
+  if (!localFolder(repo) || !existsSync(repo)) return [];
   try {
     const args = ["log", "--no-show-signature", "--all", `--since=${new Date(from).toISOString()}`, `--until=${new Date(to).toISOString()}`, "--format=%h%x09%at%x09%an%x09%s", "--max-count=60"];
     // A log reads commits only, but whatever it runs is guarded the same way (src/gitguard.ts).

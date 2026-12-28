@@ -165,7 +165,8 @@ export function TaskSheet({ s, open }: { s: Ui; open: OpenTask }) {
   const settings = join([t.model, t.effort ? t.effort + " effort" : "", t.mode]);
   const asks = t.permissions === "ask";
   // Asking can be switched off here only for an agent the computer already lets act by itself.
-  const mayStopAsking = state.agents.find((a) => a.id === t.agent)?.permissions === "allow";
+  // A task started outside the app keeps asking whatever the phone says (Hub.setPermissions).
+  const mayStopAsking = state.agents.find((a) => a.id === t.agent)?.permissions === "allow" && !t.outside;
   const asked = <div className="card"><Clip s={s} name={"ask" + t.id} text={t.prompt} /></div>;
   return (
     <Sheet title={t.title || "Task"} actions={actions}>
@@ -203,7 +204,7 @@ export function TaskSheet({ s, open }: { s: Ui; open: OpenTask }) {
       {controls.length ? <><h2>Control</h2><div className="grid">{controls}</div></> : null}
       <h2>Settings</h2>
       <div className="card">
-        {(t.canStop || t.canMessage) && (!asks || mayStopAsking) ? <ToggleRow title="Ask me before it acts" text={asks ? "It waits for your answer before it runs commands or edits files." : "It runs commands and edits files without asking."} on={asks} flip={() => void post("permissions", { mode: asks ? "allow" : "ask" }, asks ? "It will not ask" : "It will ask you first")} /> : null}
+        {(t.canStop || t.canMessage) && (!asks || mayStopAsking) ? <ToggleRow title="Ask me before it acts" text={asks ? "It waits for your answer before it runs commands or edits files. Turning this off also approves what it is waiting for." : "It runs commands and edits files without asking."} on={asks} flip={() => void post("permissions", { mode: asks ? "allow" : "ask" }, asks ? "It will not ask" : "It will ask you first")} /> : null}
         <Fact label="Model" value={settings} /><Fact label="Used" value={join([tokens(t.usage && t.usage.totalTokens), money(t.usage?.cost)])} /><Fact label="Memory" value={t.usage?.used && t.usage.size ? Math.round((t.usage.used / t.usage.size) * 100) + "% of what it can keep in mind" : ""} />
         <Fact label="Took" value={t.startedAt ? lasted((t.endedAt || Date.now()) - t.startedAt) + (t.endedAt ? "" : " so far") : ""} /><Fact label="Steps" value={t.toolCalls ? String(t.toolCalls) : ""} /><Fact label="Chosen" value={t.routeReason} /><Fact label="Turns" value={t.turns ? String(t.turns) : ""} /><Fact label="Started" value={t.startedAt ? ago(t.startedAt) : ""} />
       </div>
