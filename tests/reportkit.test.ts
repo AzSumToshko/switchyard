@@ -439,6 +439,53 @@ describe("secrets", () => {
     expect(redact("printf 'machine example.com login me password Mad3upNetrc6\\n' > ~/.netrc")).not.toContain("Mad3upNetrc6");
   });
 
+  test(".netrc text is hidden wherever it appears: numbered, escaped, several on a line, quoted, listed (0.23.2 review)", () => {
+    const leaking: [string, string][] = [
+      ["     1→machine github.com login me password Mad3upNr01", "Mad3upNr01"],
+      ["     1\tmachine github.com login me password Mad3upNr02", "Mad3upNr02"],
+      ["     1→machine github.com\n     2→  login me\n     3→  password Mad3upNr03", "Mad3upNr03"],
+      ['{"content":"# creds\\nmachine api.heroku.com\\n  login me@example.com\\n  password Mad3upNr04\\n"}', "Mad3upNr04"],
+      ['"machine api.heroku.com\\n  login me\\n  password Mad3upNr05"', "Mad3upNr05"],
+      ["machine a.example.com login u password Mad3upNr06 machine b.example.com login v password Mad3upNr07", "Mad3upNr06"],
+      ["machine a.example.com login u password Mad3upNr06 machine b.example.com login v password Mad3upNr07", "Mad3upNr07"],
+      ["echo machine h login u password Mad3upNr08 >> ~/.netrc", "Mad3upNr08"],
+      ["> machine example.com login me password Mad3upNr09", "Mad3upNr09"],
+      ["- machine example.com login me password Mad3upNr10", "Mad3upNr10"],
+      ["* default login anon password Mad3upNr11", "Mad3upNr11"],
+      ["machine example.com password Mad3upNr12", "Mad3upNr12"],
+      ["machine 10.0.0.5\n\tlogin admin\n\tpassword \"Mad3up Nr13\"", "Mad3up Nr13"],
+      ['echo "machine example.com login me password Mad3upNr14" >> ~/.netrc', "Mad3upNr14"],
+      ["machine example.com password Mad3upNr15 login me", "Mad3upNr15"],
+      ["MACHINE example.com LOGIN me PASSWORD Mad3upNr16", "Mad3upNr16"],
+      ["machine\\texample.com\\tlogin\\tme\\tpassword\\tMad3upNr17", "Mad3upNr17"],
+    ];
+    for (const [text, secret] of leaking) {
+      const clean = redact(text);
+      expect(clean, text).not.toContain(secret);
+      expect(clean, text).toContain("[redacted]");
+    }
+    // Sentences with the same words stay as they are.
+    for (const plain of [
+      "The default password is required", "Note: default password policy applies", "This machine needs a password reset",
+      "machine learning needs a password manager", "Set a default password for new users.", "Use the default: password must be 12 characters",
+      "a state machine with password hashing", "Every machine and default config needs review",
+    ]) {
+      expect(redact(plain), plain).toBe(plain);
+    }
+  });
+
+  test("the .netrc rule costs the length of its text, and a real entry after a long run of near misses is still hidden", () => {
+    const shapes = ["machine ", "default ", "machine x ", "machine a.b ", "login a ", "password ", "machine a.b password ", "\\nmachine ",
+      "machine a.b login u password\\t", "default login ", "machine a.b " + "login ".repeat(60), "password \"", "password \\\"", "machine a.b login u password \"x"];
+    for (const shape of shapes) {
+      const prefix = shape.repeat(Math.ceil(40_000 / shape.length)).slice(0, 40_000);
+      const started = performance.now();
+      const clean = redact(`${prefix}\nmachine example.com login me password Mad3upNr99\n`);
+      expect(performance.now() - started, shape).toBeLessThan(400);
+      expect(clean, shape).not.toContain("Mad3upNr99");
+    }
+  });
+
   test("every rule costs the length of what it reads, whatever the text is made of", () => {
     // Pieces of what the rules look for, each repeated into a long text in several ways: alone, as
     // one long word, between separators, almost a match. A rule that backtracks over its input would
