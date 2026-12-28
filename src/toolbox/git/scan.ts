@@ -13,7 +13,7 @@
 // are read too.
 import { readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { netrcPasswordAt, redact } from "../../reportkit";
+import { jwtSpans, netrcPasswordAt, redact } from "../../reportkit";
 import { git, gitFailure, pushUrls } from "./run";
 import { secretLookingFile } from "./secretnames";
 
@@ -79,15 +79,58 @@ export function secretsInPatch(patch: string): SecretHit[] {
   return hits;
 }
 
-/** Of some lines (numbered by `numbers`), those holding a secret written into them (lineLeaks). */
+/** The most text redact() is given at once: it reads a few MB at most. */
+const SCAN_PART = 1_000_000;
+
+/**
+ * Of some lines (numbered by `numbers`), those holding a secret written into them (lineLeaks).
+ * Lines are taken together up to SCAN_PART characters, so a private key that spans lines is read
+ * whole; a line longer than that on its own (a minified bundle, a source map, JSON on one line) is
+ * read in overlapping windows (longLineLeaks).
+ */
 function secretLines(text: string[], numbers: number[], file: string): number[] {
-  const whole = text.join("\n");
-  // redact() reads a few MB at most: a longer text is taken in parts, each line in one of them.
-  if (whole.length > 1_000_000) {
-    const found: number[] = [];
-    for (let at = 0; at < text.length; at += 2000) found.push(...secretLines(text.slice(at, at + 2000), numbers.slice(at, at + 2000), file));
-    return found;
+  let size = 0;
+  for (const line of text) size += line.length + 1;
+  if (size <= SCAN_PART) return secretLinesAtOnce(text, numbers, file);
+  const found: number[] = [];
+  let start = 0;
+  let length = 0;
+  const part = (end: number) => { if (end > start) found.push(...secretLinesAtOnce(text.slice(start, end), numbers.slice(start, end), file)); };
+  for (let at = 0; at < text.length; at++) {
+    const line = text[at]!;
+    if (line.length > SCAN_PART) {
+      part(at);
+      if (longLineLeaks(line, file)) found.push(numbers[at]!);
+      start = at + 1;
+      length = 0;
+      continue;
+    }
+    if (length + line.length + 1 > SCAN_PART) { part(at); start = at; length = 0; }
+    length += line.length + 1;
   }
+  part(text.length);
+  return found;
+}
+
+/** How long a window of an over-long line is, and how far each overlaps the one before. */
+const WINDOW = 60_000;
+const WINDOW_OVERLAP = 4000;
+
+/**
+ * Whether one over-long line holds a secret, read in windows that overlap, as bytesHoldSecret reads
+ * a binary file: a secret, with the name set before it, that is shorter than the overlap lies whole
+ * in one window wherever it falls.
+ */
+function longLineLeaks(line: string, file: string): boolean {
+  for (let at = 0; at < line.length; at += WINDOW) {
+    if (holdsSecret(line.slice(Math.max(at - WINDOW_OVERLAP, 0), at + WINDOW), file)) return true;
+  }
+  return false;
+}
+
+/** secretLines for lines that redact() can read at once. */
+function secretLinesAtOnce(text: string[], numbers: number[], file: string): number[] {
+  const whole = text.join("\n");
   const hidden = redact(whole);
   if (hidden === whole) return [];
   const after = hidden.split("\n");
@@ -109,10 +152,11 @@ function secretLines(text: string[], numbers: number[], file: string): number[] 
 const MARKS = /(\[redacted private key\]|\[redacted\]|«secret:[^»\n]*»)/;
 
 /**
- * Token shapes that are secrets whatever stands around them. A JSON web token starts only where a
- * run of its letters starts: from inside a run ("eyJ-eyJ-..."), each try would read to its end again.
+ * Token shapes that are secrets whatever stands around them. A JSON web token is found as redact()
+ * finds it (jwtSpans), right after a "-" too (x-eyJ...).
  */
-const TOKEN_SHAPE = /\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{16,}|npm_[A-Za-z0-9]{30,}|xox[abposre]-[A-Za-z0-9-]{10,}|(?:AKIA|ASIA)[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{30,}|sk-(?:ant-|proj-|live-|test-)?[A-Za-z0-9_-]{16,}|(?:rk|pk|sk)_(?:live|test)_[A-Za-z0-9]{16,}|whsec_[A-Za-z0-9+/=]{16,}|hf_[A-Za-z0-9]{30,})|(?<![\w-])eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.|-----BEGIN [A-Z ]*PRIVATE KEY-----/;
+const TOKEN_SHAPE = /\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{16,}|npm_[A-Za-z0-9]{30,}|xox[abposre]-[A-Za-z0-9-]{10,}|(?:AKIA|ASIA)[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{30,}|sk-(?:ant-|proj-|live-|test-)?[A-Za-z0-9_-]{16,}|(?:rk|pk|sk)_(?:live|test)_[A-Za-z0-9]{16,}|whsec_[A-Za-z0-9+/=]{16,}|hf_[A-Za-z0-9]{30,})|-----BEGIN [A-Z ]*PRIVATE KEY-----/;
+const tokenShaped = (text: string) => TOKEN_SHAPE.test(text) || jwtSpans(text).length > 0;
 
 /** A value that stands for one to be filled in: empty, xxx, changeme, <your key>, ${X}, %X%, your-key-here. */
 export function placeholderValue(value: string): boolean {
@@ -186,6 +230,14 @@ const ENV_CALL = /^[a-z]\w{0,20}\([A-Z_][A-Z0-9_]{0,80}\)?$/;
 
 /** A name as code writes it, standing for a value kept elsewhere: letters, with a number of one or two digits at most at its end (token, apiKey2). */
 const CODE_NAME = /^[A-Za-z_$][A-Za-z_$]*\d{0,2}!?$/;
+/**
+ * A name made of words with a short number after any of them, as code joins words: camelCase
+ * (oauth2Token, sha256Hash, s3Bucket), snake_case (oauth2_token) or a constant's (OAUTH2_TOKEN).
+ * Each word after the first starts a new hump or follows a "_", so a password with digits inside
+ * (Winter2026, hunter2hunter2, a8f3k2l9q0) is none of these. No part can match two ways, so the
+ * pattern reads each letter once.
+ */
+const CODE_WORDS = /^(?:[a-z]+\d{0,3}(?:[A-Z][a-z]+\d{0,3})+|[a-z]+\d{0,3}(?:_[a-z]+\d{0,3})+|[A-Z]+\d{0,3}(?:_[A-Z]+\d{0,3})+)!?$/;
 /** A chain of members, as code reads a value from where it is kept: process.env.TOKEN, config.apiKey, self.password. */
 const MEMBER_CHAIN = /^[A-Za-z_$@][\w$]*(?:(?:\?\.|\.|::|->)[A-Za-z_$][\w$]*)+!?$/;
 
@@ -211,7 +263,7 @@ function closersOff(text: string): string {
  */
 export function literalSecret(value: string, before = "", settings: FileKind = false, around?: { text: string; at: number }): boolean {
   const text = value.trim();
-  if (TOKEN_SHAPE.test(text)) return true;
+  if (tokenShaped(text)) return true;
   // Only the end of what stands before is read: that is where it says how the value is written.
   if (before.length > BEFORE) before = before.slice(-BEFORE);
   // The password of an address (scheme://user:password@host): redact() hid only the password.
@@ -250,7 +302,7 @@ export function literalSecret(value: string, before = "", settings: FileKind = f
   if (netrcPasswordAt(place.text, place.at)) return true;
   if (CMDLET.test(bare)) return false;
   // A name alone, or a query's parameter (@password, :password).
-  return !(CODE_NAME.test(bare) || /^[@:][A-Za-z_]\w*$/.test(bare));
+  return !(CODE_NAME.test(bare) || CODE_WORDS.test(bare) || /^[@:][A-Za-z_]\w*$/.test(bare));
 }
 
 /**

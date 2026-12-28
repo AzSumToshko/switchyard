@@ -116,8 +116,51 @@ const TYPED_SECRET = new RegExp(String.raw`(` + SECRET_NAME + String.raw`["']?\s
 const HEADER_SECRET = /((?<=[{,\s]|^)(["']?)([\w-]{1,128})\2\s*:\s*)("[^"\n]*"|'[^'\n]*'|`[^`\n]*`)/g;
 const HEADER_SECRET_NAME = /auth|token|key|secret|cookie|session/i;
 
-/** A JSON web token: header, claims and an optional signature, each in base64url. */
-const JWT = /(?<![\w-])eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*/g;
+/** A letter of base64url, as a JSON web token is written: A-Z, a-z, 0-9, "_" and "-". */
+function base64urlChar(code: number): boolean {
+  return (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || code === 95 || code === 45;
+}
+
+/**
+ * Where the JSON web tokens of a text are: a header and claims that each start with "eyJ" and hold
+ * eight letters more, then a dot and an optional signature. The header starts where a run of its
+ * letters starts, or just after a "-" in one (x-eyJ...), as a header's name may stand glued before
+ * it. Written by hand rather than as a pattern: it looks for ".eyJ" and reads the runs on either
+ * side of it, so each letter is read at most a few times and a long run of "eyJ-" costs its length.
+ */
+export function jwtSpans(text: string): { from: number; to: number }[] {
+  const spans: { from: number; to: number }[] = [];
+  let at = 0;
+  for (;;) {
+    const dot = text.indexOf(".eyJ", at);
+    if (dot < 0) return spans;
+    let end = dot + 4;
+    while (end < text.length && base64urlChar(text.charCodeAt(end))) end++;
+    let start = dot;
+    while (start > at && base64urlChar(text.charCodeAt(start - 1))) start--;
+    let from = -1;
+    if (end - dot - 4 >= 8 && text[end] === ".") {
+      for (let place = start; place + 11 <= dot; place++) {
+        if ((place === start || text.charCodeAt(place - 1) === 45) && text.startsWith("eyJ", place)) { from = place; break; }
+      }
+    }
+    if (from < 0) { at = dot + 1; continue; }
+    let to = end + 1;
+    while (to < text.length && base64urlChar(text.charCodeAt(to))) to++;
+    spans.push({ from, to });
+    at = to;
+  }
+}
+
+/** A text with its JSON web tokens replaced by `hidden`. */
+function hideJwts(text: string, hidden: string): string {
+  const spans = jwtSpans(text);
+  if (!spans.length) return text;
+  let out = "";
+  let at = 0;
+  for (const span of spans) { out += text.slice(at, span.from) + hidden; at = span.to; }
+  return out + text.slice(at);
+}
 
 /** An XML element named like a secret, and its text: <password>x</password>, <apiToken>x</apiToken>. */
 const XML_SECRET = /(<((?:[\w-]{1,30}:)?[\w.-]{0,40}?(?:password|passwd|passphrase|secret|token|api[_-]?key|apikey)(?:[_-]?(?:value|text|plain|data|key)|\d{1,2})?)(?:\s[^<>\n]{0,200})?>)([^<>\s][^<>\n]{2,})(?=<\/\2>)/gi;
@@ -358,13 +401,9 @@ function redactPiece(text: string): string {
 
 function redactPieceBeforeNetrc(text: string): string {
   const hidden = HIDDEN;
-  return text
-    // Well-known token shapes, wherever they appear.
-    .replace(TOKEN_SHAPES, hidden)
-    // A JSON web token, signed or not: an unsigned one ends in a bare dot and still carries its claims.
-    // It starts only where a run of its letters starts: from inside a run ("eyJ-eyJ-..."), each try
-    // would read to the run's end again, and a long run would cost its length squared.
-    .replace(JWT, hidden)
+  // Well-known token shapes, wherever they appear; then a JSON web token, signed or not: an
+  // unsigned one ends in a bare dot and still carries its claims (jwtSpans).
+  return hideJwts(text.replace(TOKEN_SHAPES, hidden), hidden)
     // Webhook addresses are the secret themselves: anyone holding one can post as the app.
     .replace(/(https?:\/\/(?:hooks\.slack\.com\/(?:services|workflows|triggers)|(?:[\w-]+\.)?discord(?:app)?\.com\/api\/webhooks|[\w-]+\.webhook\.office\.com\/webhookb2)\/)[^\s"'<>)]+/gi, `$1${hidden}`)
     // The sign-in part of an address, up to the last "@" before the path, since a password may
