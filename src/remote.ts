@@ -48,7 +48,7 @@ import { PhonePictures, withPictures } from "./phone-pictures";
 import { OWN_HOSTS, capturePhonePage, onLocalDrive } from "./remote-capture";
 import { hidesDetails, mayNotify } from "./notify-rules";
 import { PhoneVoiceGone, type PhoneVoice } from "./phone-voice";
-import { HIDDEN_MARKS, phoneMayAllow } from "./phone-marks";
+import { HIDDEN_MARKS, phoneAnswerRefusal, phoneMayAllow, type PhoneAnswer } from "./phone-marks";
 // ---- seeing and deciding: a task's changes and steps for the phone, and what the phone sees of the computer ----
 import { editedFile, parseDiff, type ChangedFile } from "./phonediff";
 import { redact, redactCut } from "./reportkit";
@@ -308,8 +308,8 @@ const pathKey = (path: string) => {
   return key;
 };
 class Conflict extends Error {}
-/** Said when the phone is asked to allow a request it cannot show whole (phoneMayAllow). */
-const NOT_WHOLE = "Not all of this request can be shown on the phone, or it holds hidden characters. Allow it at the computer, or deny it here.";
+/** What an option of a permission request does, as the phone's rules see it: anything not plainly a no or a single yes counts as standing. */
+const answerOf = (kind: string | undefined): PhoneAnswer => (kind?.startsWith("reject") ? "deny" : kind === "allow_once" ? "once" : "standing");
 
 // ---- seeing and deciding ----
 /** How many lines of one file's changes go to the phone at once; the page says so and asks for the next ones. */
@@ -2008,9 +2008,8 @@ export class Remote {
       const open = this.sources.asks().find((ask) => ask.id === body.id);
       if (!open) throw new Conflict("That question was already answered.");
       if (!open.freeText && !open.options.includes(answer)) throw new Conflict("That answer is not offered any more.");
-      // A request to use one of Switchyard's tools: from the phone "Allow once" or "Deny", never a standing answer.
-      if (open.kind === "permission" && answer !== ALLOW_ONCE && answer !== DENY) throw new Conflict("From the phone a tool can be allowed once. A standing answer is given on the computer.");
-      if (open.kind === "permission" && answer !== DENY && !phoneMayAllow({ title: open.question, detail: open.detail })) throw new Conflict(NOT_WHOLE);
+      const refused = this.askRefusal(open, answer);
+      if (refused) throw new Conflict(refused);
       this.sources.answerAsk(open.id, answer);
       return { ok: true };
     }
@@ -2163,9 +2162,6 @@ export class Remote {
         // A particular answer ("allow always", say), or simply allow or deny.
         const chosen = typeof body.option === "string" ? pending.options.find((o) => o.optionId === body.option) : undefined;
         if (typeof body.option === "string" && !chosen) throw new Conflict("That answer is not offered any more.");
-        // A standing answer ("allow always", "use auto mode", "for this session") gives freedom: from the
-        // phone only for an agent the computer already lets act by itself, and never for Switchyard's tools.
-        if (chosen?.kind === "allow_always" && (!own || !this.mayAllow(this.hub.get(id)?.agent ?? ""))) throw new Conflict("From the phone an agent can be allowed once. A standing answer is given on the computer.");
         // A plain Allow is "allow once", and nothing wider: a plan's approval lists "allow, and stop asking"
         // before "allow once", and a tap from the phone, the widget or a notification must not switch an
         // agent to auto mode. A request that offers no way to allow just once is answered at the computer.
@@ -2174,14 +2170,59 @@ export class Remote {
         const answer = chosen?.optionId ?? pending.options.find((o) => o.kind === (body.allow === true ? "allow_once" : "reject_once"))?.optionId;
         if (!answer && body.allow === true) throw new Error("This can only be allowed at the computer: it offers no way to allow it just once.");
         if (!answer) throw new Error("This can only be denied at the computer: it offers no way to deny it just once.");
-        // Nobody allows what they cannot read: a request cut short, or with characters that make it
-        // read otherwise than it runs, is allowed at the computer. Whatever the page or the app offered.
-        const kind = pending.options.find((o) => o.optionId === answer)?.kind ?? "";
-        if (kind.startsWith("allow") && !phoneMayAllow(pending)) throw new Conflict(NOT_WHOLE);
+        // The phone's rules for an answer (phoneAnswerRefusal), whatever the page or the app offered.
+        const refused = this.taskAnswerRefusal(task!, pending, answer);
+        if (refused) throw new Conflict(refused);
         if (own) this.hub.resolvePermission(id, answer, pending.id);
         else if (answer) this.sources.answerToolAsk?.(pending.id, answer); // policy
       }
       return { ok: true };
+    }
+    return undefined;
+  }
+
+  /**
+   * Why the phone may not give this answer to a request a task waits on, or undefined. A standing
+   * answer ("allow always", "use auto mode", "for this session") gives freedom: from the phone only
+   * for the agent's own request, of an agent the computer already lets act by itself, and never
+   * for Switchyard's tools. Nobody allows what they cannot read: a request cut short, or with
+   * characters that make it read otherwise than it runs, is allowed at the computer.
+   */
+  private taskAnswerRefusal(task: Task, pending: NonNullable<Task["pendingPermission"]>, optionId: string): string | undefined {
+    const own = task.pendingPermission?.id === pending.id;
+    return phoneAnswerRefusal(pending, answerOf(pending.options.find((o) => o.optionId === optionId)?.kind), own && this.mayAllow(task.agent));
+  }
+
+  /**
+   * Why the phone may not give this answer to a question an agent or a tool asked, or undefined. A
+   * request to act (a tool's, a secret's: kind "permission") is allowed once or denied, never for
+   * longer, and allowed only when shown whole. Any other question takes any answer it offers.
+   */
+  private askRefusal(open: Pick<Ask, "kind" | "question" | "detail">, answer: string): string | undefined {
+    if (open.kind !== "permission") return undefined;
+    return phoneAnswerRefusal({ title: open.question, detail: open.detail }, answer === DENY ? "deny" : answer === ALLOW_ONCE ? "once" : "standing");
+  }
+
+  /**
+   * Why an answer the voice assistant gives for a phone's command is not one the phone may give, or
+   * undefined when it is. She answers through the daemon's own routes (POST /tasks/:id/permission,
+   * POST /tools/asks/answer), which take any answer from the computer, so her calls are held here to
+   * the rules of the phone's page (src/phone-voice.ts asks before each). What cannot be found is refused.
+   */
+  voiceAnswerRefusal(route: string, body: unknown): string | undefined {
+    const asked = (body ?? {}) as Record<string, unknown>;
+    const permission = route.match(/^\/tasks\/([^/]+)\/permission$/);
+    if (permission) {
+      const task = this.hub.get(decodeURIComponent(permission[1]!));
+      const pending = task && typeof asked.askId === "string" ? this.requestsOf(task).find((one) => one.id === asked.askId) : undefined;
+      if (!task || !pending) return "That request was already answered.";
+      if (typeof asked.optionId !== "string" || !pending.options.some((o) => o.optionId === asked.optionId)) return "That answer is not offered any more.";
+      return this.taskAnswerRefusal(task, pending, asked.optionId);
+    }
+    if (route === "/tools/asks/answer") {
+      const open = this.sources.asks?.().find((one) => one.id === asked.id);
+      if (!open) return "That question was already answered.";
+      return typeof asked.answer === "string" ? this.askRefusal(open, asked.answer) : "Give the question and its answer.";
     }
     return undefined;
   }

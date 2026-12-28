@@ -9,8 +9,10 @@
 //    the phone may use, write to a task, pause, resume or stop one, answer what an agent asks,
 //    stop everything, put the computer to sleep. The assistant acts through the daemon's API;
 //    while a phone's command is in hand every call she makes is checked against that list
-//    (`refuses`), whatever her brain decided. What she does without the API (her microphone, what
-//    she remembers, her reminders) is turned away before she is asked.
+//    (`refuses`), whatever her brain decided, and an answer she gives is held to the rules of the
+//    phone's own answers (allowed once, and only what the phone shows whole). What she does
+//    without the API (her microphone, what she remembers, her reminders) is turned away before
+//    she is asked.
 // 3. A phone sees only what was typed on it and what she answered to that: never what was said
 //    to her at the computer or typed on another paired phone, and it can say yes only to a
 //    question its own command raised.
@@ -45,6 +47,12 @@ export interface PhoneVoiceDeps {
   jarvis: () => PhoneVoiceJarvis;
   /** Whether a phone may start work in this folder: the check the phone's own "new task" goes through. */
   mayWorkIn: (cwd: string) => boolean;
+  /**
+   * Why her answer to a request or a question is not one the phone may give (allowing for longer
+   * than once, or allowing what the phone cannot show whole), or undefined when it is: the check the
+   * phone's own answers go through (Remote.voiceAnswerRefusal).
+   */
+  answers: (route: string, body: unknown) => string | undefined;
   now?: () => number;
 }
 
@@ -93,6 +101,8 @@ const PHONES_KEPT = 16;
 const READS = [/^\/state$/, /^\/projects$/, /^\/tools\/view$/, /^\/tasks\/[^/]+$/];
 /** What she may do for a phone: each of these the phone can do itself through /api (src/remote.ts). */
 const DOES = [/^\/tasks\/[^/]+\/(message|cancel|pause|unpause|resume|permission)$/, /^\/tools\/asks\/answer$/, /^\/live\/stop$/, /^\/stop-all$/, /^\/power\/sleep$/];
+/** What answers a request or a question: held besides to the rules of the phone's answers. */
+const ANSWERS = [/^\/tasks\/[^/]+\/permission$/, /^\/tools\/asks\/answer$/];
 
 /** Pages of the desktop app the phone has too. */
 const PHONE_PAGES = new Set(["tasks", "map", "schedules", "today", "history", "usage"]);
@@ -160,7 +170,8 @@ export class PhoneVoice {
       const asked = (body ?? {}) as Record<string, unknown>;
       return asked.force === undefined && asked.delaySeconds === undefined ? undefined : NOT_FROM_PHONE.other;
     }
-    return DOES.some((form) => form.test(route)) ? undefined : NOT_FROM_PHONE.other;
+    if (!DOES.some((form) => form.test(route))) return NOT_FROM_PHONE.other;
+    return ANSWERS.some((form) => form.test(route)) ? this.deps.answers(route, body) : undefined;
   }
 
   /** The question this phone raised, while it is still the one she waits on. */

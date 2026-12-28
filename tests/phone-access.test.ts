@@ -497,7 +497,7 @@ describe("the assistant for several phones", () => {
       confirm: async () => {},
       setMuted: () => false,
     };
-    const voice = new PhoneVoice({ jarvis: () => jarvis, mayWorkIn: () => true });
+    const voice = new PhoneVoice({ jarvis: () => jarvis, mayWorkIn: () => true, answers: () => undefined });
     const first = voice.command("slow", "en", "a");
     expect(first.busy).toBe(true);
     expect(voice.view("b").busy).toBe(false);

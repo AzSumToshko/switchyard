@@ -25,3 +25,24 @@ export function shownMarks(text: string): string {
 export function phoneMayAllow(asked: { title?: string; detail?: string; complete?: boolean }): boolean {
   return asked.complete !== false && !HIDDEN_MARKS.test(asked.title ?? "") && !HIDDEN_MARKS.test(asked.detail ?? "");
 }
+
+/** Said when a phone gives a standing answer it may not give. */
+export const PHONE_STANDING = "From the phone this can be allowed once. A standing answer is given on the computer.";
+/** Said when the phone is asked to allow a request it cannot show whole (phoneMayAllow). */
+export const PHONE_NOT_WHOLE = "Not all of this request can be shown on the phone, or it holds hidden characters. Allow it at the computer, or deny it here.";
+
+/** What an answer does: allows once, allows for longer than this one request, or says no. */
+export type PhoneAnswer = "once" | "standing" | "deny";
+
+/**
+ * Why a phone may not give this answer to a request to act (an agent's, a tool's, a secret's), or
+ * undefined when it may. Every way a phone answers one comes here: its page's routes, and its voice
+ * command's yes and her "answer", which reach the daemon's own routes (src/remote.ts,
+ * Remote.phoneRefusal). A no always goes. A standing answer goes only where `standingMay` (an
+ * agent the computer already lets act by itself), and anything allowed must be shown whole.
+ */
+export function phoneAnswerRefusal(asked: { title?: string; detail?: string; complete?: boolean }, answer: PhoneAnswer, standingMay = false): string | undefined {
+  if (answer === "deny") return undefined;
+  if (answer === "standing" && !standingMay) return PHONE_STANDING;
+  return phoneMayAllow(asked) ? undefined : PHONE_NOT_WHOLE;
+}

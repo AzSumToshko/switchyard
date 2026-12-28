@@ -1322,7 +1322,7 @@ function serve(): void {
   // The voice assistant acts through this same API, with the daemon's own token, so it can do
   // nothing a window could not. Its service is started once the server listens (see below).
   // The same assistant for a paired phone (src/phone-voice.ts): typed only, silent here, and held to what a phone may do.
-  const phoneVoice: PhoneVoice = new PhoneVoice({ jarvis: () => jarvis, mayWorkIn: (cwd) => remote.mayWorkIn(cwd) });
+  const phoneVoice: PhoneVoice = new PhoneVoice({ jarvis: () => jarvis, mayWorkIn: (cwd) => remote.mayWorkIn(cwd), answers: (route, body) => remote.voiceAnswerRefusal(route, body) });
   const jarvis: Jarvis = new Jarvis({
     // What she remembers and her reminders belong to the computer: a phone's command neither reads nor sets them.
     config: () => (phoneVoice.active ? { ...hub.getConfig().voice!, memory: false, reminders: false } : hub.getConfig().voice!),

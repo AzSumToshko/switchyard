@@ -284,6 +284,9 @@ export class SecretsBroker implements SecretsService {
         detail: [this.redact.clean(use.purpose) && `For: ${this.redact.clean(use.purpose)}`, !meta.hosts.length ? "It has no sites set, so nothing keeps it to one place." : use.way === "env" || use.way === "typed" ? `It is limited to ${meta.hosts.join(", ")}, which Switchyard cannot check once a program has it.` : "", "The agent does not see the value."].filter(Boolean).join("\n"),
         // A secret with no sites could go anywhere next time, so each use is its own question.
         options: meta.hosts.length ? [ALLOW_ONCE, caller.taskId ? ALLOW_TASK : ALLOW_SESSION, DENY] : [ALLOW_ONCE, DENY], free_text: false,
+        // A request to act, like a tool's: a phone may allow it once when it is shown whole, never for
+        // longer (src/phone-marks.ts), and the voice assistant takes it as an approval, not a question.
+        kind: "permission",
       });
       this.asking.set(key, ask.id);
     }

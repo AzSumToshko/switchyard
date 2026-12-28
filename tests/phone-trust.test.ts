@@ -6,10 +6,12 @@ import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { defaultConfig, ensureHome } from "../src/config";
+import { defaultConfig, ensureHome, loadConfig } from "../src/config";
 import { commit } from "../src/gitops";
 import type { Hub } from "../src/hub";
+import { Jarvis, type BrainReply } from "../src/jarvis";
 import { phoneMayAllow, shownMarks } from "../src/phone-marks";
+import { PhoneVoice } from "../src/phone-voice";
 import { Remote, fromThisComputer, notAPhone, type RemoteSources } from "../src/remote";
 
 setDefaultTimeout(60_000);
@@ -286,5 +288,104 @@ describe("the widget's Continue", () => {
     const stopped = (permissions?: string) => task({ status: "done", limitHit: true, sessionId: "s1", endedAt: 2, permissions });
     const free = (permissions?: string) => new Remote(fakeHub([stopped(permissions)]) as unknown as Hub, quiet as RemoteSources).glance().needs.find((need) => need.type === "limit")?.free;
     expect([free("allow"), free("ask")]).toEqual([true, undefined]);
+  });
+});
+
+describe("every way a phone answers a request (0.23.2 review)", () => {
+  const HIDE = String.fromCharCode(0x202e);
+  const agentOptions = [{ optionId: "once", name: "Allow", kind: "allow_once" }, { optionId: "always", name: "Always allow", kind: "allow_always" }, { optionId: "no", name: "Deny", kind: "reject_once" }];
+  const standing = ["Allow once", "Allow for this task", "Deny"];
+  /** A phone's server and its voice, over requests of every kind: whole, and with a hidden character. */
+  const world = () => {
+    const answered: string[] = [];
+    const tasks = [
+      task({ id: "t1", status: "needs_approval", pendingPermission: { id: "p1", title: "Run a command", detail: "$ make build", complete: true, options: agentOptions } }),
+      task({ id: "t2", status: "needs_approval", pendingPermission: { id: "p2", title: "Run a command", detail: `$ echo safe${HIDE};rm -rf ~`, complete: true, options: agentOptions } }),
+    ];
+    const at = Date.now();
+    const asks: any[] = [
+      { id: "tool", from: "Claude", taskId: "t9", question: 'May Claude use "Run a command"?', detail: "$ ls", options: standing, freeText: false, at, kind: "permission" },
+      { id: "secret", from: "Claude", taskId: "t9", question: 'May Claude use the secret "deploy" to send it to api.example.com?', detail: "The agent does not see the value.", options: standing, freeText: false, at, kind: "permission" },
+      { id: "hidden", from: "Claude", taskId: "t9", question: `May Claude use the secret "dep${HIDE}loy" to send it to api.example.com?`, options: ["Allow once", "Deny"], freeText: false, at, kind: "permission" },
+    ];
+    const config = defaultConfig();
+    // The computer does not let the agent act by itself: no standing answer from the phone for it.
+    config.agents.claude = { ...config.agents.claude!, permissions: "ask" };
+    const hub = fakeHub(tasks, { getConfig: () => config, resolvePermission: (id: string, option: string) => void answered.push(`${id}:${option}`) });
+    const remote = new Remote(hub as unknown as Hub, { ...quiet, asks: () => asks.filter((one) => one.answer === undefined), answerAsk: (id: string, answer: string) => { asks.find((one) => one.id === id).answer = answer; answered.push(`${id}:${answer}`); } } as any);
+    remote.configure({ ...config, remote: { ...config.remote, enabled: false, roots: [folder] } });
+    const page = (path: string, body: object) => remote.api(new URL(`http://phone${path}`), true, body) as Promise<any>;
+    // The voice, as the daemon wires her: every call checked by `refuses`, then carried out by the daemon's own routes.
+    let brain: Partial<BrainReply> = {};
+    const posted: string[] = [];
+    const voice = { ...loadConfig().voice!, enabled: true, approve: true, memory: false, reminders: false };
+    const jarvis: Jarvis = new Jarvis({
+      config: () => voice,
+      call: async (method, path, body: any) => {
+        const refused = phone.refuses(method, path, body);
+        if (refused) return { status: 403, data: { error: refused } };
+        if (method === "GET") return { status: 200, data: path === "/tools/view" ? { asks: asks.filter((one) => one.answer === undefined) } : path.startsWith("/tasks/") ? tasks.find((one) => `/tasks/${one.id}` === path) : { tasks, agents: [], live: [] } };
+        posted.push(`${path} ${JSON.stringify(body)}`);
+        if (path === "/tools/asks/answer") asks.find((one) => one.id === body.id).answer = body.answer;
+        return { status: 200, data: { ok: true } };
+      },
+      ask: async () => ({ say: "", action: "none", ...brain }) as BrainReply,
+      notify: () => {},
+      origin: () => phone.origin,
+    });
+    (jarvis as any).supervisor = { running: true, restarts: 0, send: () => true };
+    const phone: PhoneVoice = new PhoneVoice({ jarvis: () => jarvis, mayWorkIn: () => true, answers: (route, body) => remote.voiceAnswerRefusal(route, body) });
+    /** What a call of hers would be told, made while a phone's command is in hand. */
+    const asPhone = (path: string, body: object) => (phone as any).scope.run({ phone: true }, () => phone.refuses("POST", path, body)) as string | undefined;
+    const say = async (reply: Partial<BrainReply>, text: string) => {
+      brain = reply;
+      await phone.command(text).settled;
+      if (phone.view().pending) await phone.confirm(true);
+    };
+    return { remote, page, phone, asPhone, say, posted, answered, asks };
+  };
+
+  test("the page's two routes refuse a standing answer and what is not shown whole, and take the rest", async () => {
+    const { page, answered } = world();
+    await expect(page("/api/tasks/t1/permission", { ask: "p1", option: "always" })).rejects.toThrow(/allowed once/);
+    await expect(page("/api/tasks/t2/permission", { ask: "p2", allow: true })).rejects.toThrow(/hidden characters/);
+    await expect(page("/api/tasks/t2/permission", { ask: "p2", option: "once" })).rejects.toThrow(/hidden characters/);
+    await expect(page("/api/asks/answer", { id: "tool", answer: "Allow for this task" })).rejects.toThrow(/allowed once/);
+    await expect(page("/api/asks/answer", { id: "secret", answer: "Allow for this task" })).rejects.toThrow(/allowed once/);
+    await expect(page("/api/asks/answer", { id: "hidden", answer: "Allow once" })).rejects.toThrow(/hidden characters/);
+    expect(answered).toEqual([]);
+    await page("/api/tasks/t1/permission", { ask: "p1", allow: true });
+    await page("/api/tasks/t2/permission", { ask: "p2", allow: false });
+    await page("/api/asks/answer", { id: "secret", answer: "Allow once" });
+    await page("/api/asks/answer", { id: "hidden", answer: "Deny" });
+    expect(answered).toEqual(["t1:once", "t2:no", "secret:Allow once", "hidden:Deny"]);
+  });
+
+  test("the daemon's own routes, called for a phone's voice command, hold to the same rules", () => {
+    const { asPhone } = world();
+    expect(asPhone("/tasks/t1/permission", { askId: "p1", optionId: "always" })).toMatch(/allowed once/);
+    expect(asPhone("/tasks/t2/permission", { askId: "p2", optionId: "once" })).toMatch(/hidden characters/);
+    expect(asPhone("/tasks/t1/permission", { optionId: "once" })).toMatch(/already answered/);
+    expect(asPhone("/tasks/t1/permission", { askId: "p1", optionId: "made-up" })).toMatch(/not offered/);
+    expect(asPhone("/tools/asks/answer", { id: "tool", answer: "Allow for this task" })).toMatch(/allowed once/);
+    expect(asPhone("/tools/asks/answer", { id: "secret", answer: "Allow for this task" })).toMatch(/allowed once/);
+    expect(asPhone("/tools/asks/answer", { id: "hidden", answer: "Allow once" })).toMatch(/hidden characters/);
+    expect(asPhone("/tools/asks/answer", { id: "gone", answer: "Deny" })).toMatch(/already answered/);
+    for (const [path, body] of [["/tasks/t1/permission", { askId: "p1", optionId: "once" }], ["/tasks/t2/permission", { askId: "p2", optionId: "no" }], ["/tools/asks/answer", { id: "secret", answer: "Allow once" }], ["/tools/asks/answer", { id: "hidden", answer: "Deny" }]] as const) {
+      expect(asPhone(path, body), path).toBeUndefined();
+    }
+  });
+
+  test("her yes on the phone and her 'answer' give no standing answer, and allow nothing not shown whole", async () => {
+    const { say, posted } = world();
+    await say({ action: "approve", ask_id: "hidden" }, "allow the deploy secret");
+    await say({ action: "answer", ask_id: "secret", message: "Allow for this task" }, "allow it for the task");
+    await say({ action: "answer", ask_id: "hidden", message: "Allow once" }, "allow it once");
+    await say({ action: "approve", task_id: "t2" }, "allow the command");
+    expect(posted).toEqual([]);
+    // What a phone may give goes through, after her question and its yes.
+    await say({ action: "answer", ask_id: "secret", message: "Allow once" }, "allow the secret once");
+    await say({ action: "approve", task_id: "t1" }, "allow the build");
+    expect(posted).toEqual(['/tools/asks/answer {"id":"secret","answer":"Allow once"}', '/tasks/t1/permission {"optionId":"once","askId":"p1"}']);
   });
 });

@@ -36,7 +36,7 @@ function setup(over: { brain?: (prompt: string) => Partial<BrainReply> | Promise
   });
   // Anything sent to be said aloud would show here.
   (jarvis as any).supervisor = { running: true, restarts: 0, send: (command: any) => { spoken.push(command.cmd); return true; } };
-  const phone: PhoneVoice = new PhoneVoice({ jarvis: () => jarvis, mayWorkIn: (cwd) => cwd === KNOWN });
+  const phone: PhoneVoice = new PhoneVoice({ jarvis: () => jarvis, mayWorkIn: (cwd) => cwd === KNOWN, answers: () => undefined });
   const tell = async (text: string) => { await phone.command(text).settled; return phone.view().exchanges.at(-1)!; };
   return { jarvis, phone, tell, calls, notes, prompts, spoken, voice };
 }
