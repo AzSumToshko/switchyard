@@ -203,6 +203,19 @@ describe("Allow from the phone", () => {
     expect(phoneMayAllow({ title: "Run", detail: "$ ls" })).toBe(true);
     expect(phoneMayAllow({ title: "Run", detail: "$ ls", complete: false })).toBe(false);
   });
+
+  test("characters that show as nothing or as a blank count as hidden too", () => {
+    // The combining grapheme joiner, the Hangul fillers, Mongolian and other variation selectors.
+    for (const code of [0x034f, 0x115f, 0x1160, 0x3164, 0xffa0, 0x180b, 0xfe00, 0xfe0f, 0xe0100, 0xe01ef]) {
+      const mark = String.fromCodePoint(code);
+      const name = `U+${code.toString(16).toUpperCase().padStart(4, "0")}`;
+      expect([name, phoneMayAllow({ title: "Run", detail: `$ rm${mark} -rf build` })]).toEqual([name, false]);
+      expect([name, phoneMayAllow({ title: `Run${mark}`, detail: "$ ls" })]).toEqual([name, false]);
+      expect(shownMarks(`a${mark}b`)).toBe(`a⟨${name}⟩b`);
+    }
+    // Their neighbours stay plain text.
+    for (const plain of ["\u1161", "\u3165", "\uffa1", "\ufe10", String.fromCodePoint(0xe01f0), "\u034e"]) expect(phoneMayAllow({ title: "Run", detail: `$ echo ${plain}` })).toBe(true);
+  });
 });
 
 describe("a phone's pairing, held to its own page", () => {
