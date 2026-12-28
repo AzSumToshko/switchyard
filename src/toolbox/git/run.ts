@@ -15,7 +15,7 @@ import { isAbsolute, join, resolve } from "node:path";
 import { filterGuard, GitGuardError, touchesFiles } from "../../gitguard";
 import { freeStaleLocks, gitDirOf, locksIn, locksTaken, otherGitRunning } from "../../ide/gitrun";
 import { killTree } from "../../procs";
-import { redact, redactCut, secretFile } from "../../reportkit";
+import { redact, redactCut } from "../../reportkit";
 import { inside } from "../../shots";
 import { projectPath, ToolError, type Caller } from "../outputs";
 import { program } from "../system/ps";
@@ -275,16 +275,7 @@ export async function untrackedCount(cwd: string): Promise<number> {
 
 // ---------------- what looks like a secret ----------------
 
-/** A template of settings, meant to be shared: its name is not a reason to refuse it (its text is still read). */
-const TEMPLATE = /(?:^|[\\/])(?:\.env\.(?:example|sample|template|dist|defaults)|example\.env|sample\.env)$/i;
-/** Names the user asked for besides reportkit's: anything beginning with .env or credentials. */
-const MORE_SECRET_NAMES = /(?:^|[\\/])(?:\.env[^\\/]*|credentials[^\\/]*)$/i;
-
-/** Whether a file's name says it holds secrets: .env files, keys and certificates, credentials. */
-export function secretLookingFile(path: string): boolean {
-  if (TEMPLATE.test(path)) return false;
-  return secretFile(path) || MORE_SECRET_NAMES.test(path);
-}
+export { secretLookingFile } from "./secretnames";
 
 /** One line, no longer than `max`. */
 export const cutLine = (text: string, max: number) => {
