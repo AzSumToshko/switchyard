@@ -202,6 +202,39 @@ test("a release lists its files' SHA-256 values, records their provenance, and n
   expect(JSON.parse(read("app/tauri.conf.json")).plugins.updater.requireSignedVersion).toBe(true);
 });
 
+// A SHA-256 taken before the last change to a file would list a file that is not the one released.
+test("nothing changes a release's files after their SHA-256 values are taken", () => {
+  const { jobs } = workflow();
+  const publish = jobs.publish!;
+  const sums = publish.steps.findIndex((step) => step.name === "Write SHA256SUMS");
+  const latest = publish.steps.findIndex((step) => step.name === "Write latest.json");
+  expect(latest).toBeGreaterThanOrEqual(0);
+  expect(sums).toBeGreaterThan(latest);
+  // The update's notes go into latest.json in the step that writes it, before SHA256SUMS.
+  expect(publish.steps[latest]!.run).toContain("python tools/lib/update-notes.py release/latest.json notes.md");
+  expect(publish.steps.filter((step) => step.run?.includes("update-notes.py")).length).toBe(1);
+  // After SHA256SUMS, release/ is only read: hashed into a file elsewhere, or uploaded.
+  const reads = [/^\(cd release && sha256sum -b -- [^)]+\) > "\$RUNNER_TEMP\/[a-z.]+"$/, /^gh release (upload|create) "\$GITHUB_REF_NAME" release\/\* --repo /];
+  for (const step of publish.steps.slice(sums + 1)) {
+    if (step.uses) expect(step.uses).toStartWith("actions/attest-build-provenance@");
+    for (const line of (step.run ?? "").split("\n").map((one) => one.trim())) {
+      if (!/\brelease\/|cd release\b|latest\.json|SHA256SUMS/.test(line) || line.startsWith("#")) continue;
+      expect(reads.some((read) => read.test(line)), `${step.name}: ${line}`).toBe(true);
+    }
+  }
+  // The provenance is recorded after the last change too, from the files as they are then.
+  expect(publish.steps.findIndex((step) => step.uses?.startsWith("actions/attest-build-provenance@"))).toBeGreaterThan(sums);
+  // In the sign job, release/ is filled in one step; its SHA-256 values come after, and then only the upload.
+  for (const name of Object.keys(jobs).filter((one) => one.startsWith("sign"))) {
+    const sign = jobs[name]!;
+    const hashes = sign.steps.findIndex((step) => step.id === "hashes");
+    const writers = sign.steps.map((step, at) => (/release\/|Directory release/.test(step.run ?? "") ? at : -1)).filter((at) => at >= 0);
+    expect(writers.length, name).toBeGreaterThan(0);
+    expect(hashes, name).toBeGreaterThan(Math.max(...writers));
+    expect(sign.steps.slice(hashes + 1).map((step) => step.uses?.split("@")[0]), name).toEqual(["actions/upload-artifact"]);
+  }
+});
+
 test("files go from job to job only as this run's artifacts, named by the attempt that made them", () => {
   const release = read(".github/workflows/release.yml");
   // A cache entry missing from the tag's own scope would be looked up in the default branch's.
@@ -372,7 +405,6 @@ const notesOf = (markdown: string): string => {
 };
 
 test.skipIf(!python)("the update's notes are the first paragraph, cut after a whole sentence", () => {
-  expect(read(".github/workflows/release.yml")).toContain("python tools/lib/update-notes.py release/latest.json notes.md");
   expect(notesOf("Short and **clear**.\nSecond line.\n\n### Fixed\n- a thing\n")).toBe("Short and clear. Second line.");
   const long = `${"This sentence is about forty characters. ".repeat(20)}`;
   const cut = notesOf(long);
