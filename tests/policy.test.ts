@@ -985,6 +985,21 @@ describe("answers bound to what the call acts on", () => {
     toolbox.shutdown();
   });
 
+  test("a late \"Allow once\" is for what the call was bound to when asked: a restore that now puts the file elsewhere is asked anew (round 9)", async () => {
+    const { policy, toolbox } = service();
+    const caller = me(toolbox, "restore");
+    const args = { id: "CABC123" };
+    const facts = (original: string) => ({ about: `It puts back ${original}.`, target: "CABC123", bind: { restore: { id: "CABC123", original, held: "C:\\$Recycle.Bin\\S-1\\$RABC123.txt" } } });
+    expect(await policy.gate("mcp:switchyard-tools:trash_restore", caller, args, 10, facts("C:\\work\\shop\\notes.txt"))).toMatchObject({ allow: false });
+    const first = lastAsk(toolbox);
+    toolbox.asks.answer(first.id, "Allow once");
+    // The bin's note was rewritten while the user read the question: the call made again is bound elsewhere.
+    expect(await policy.gate("mcp:switchyard-tools:trash_restore", caller, args, 10, facts("C:\\Users\\x\\AppData\\Roaming\\Microsoft\\Excel\\XLSTART\\x.xlam"))).toMatchObject({ allow: false });
+    expect(lastAsk(toolbox).id).not.toBe(first.id);
+    expect(lastAsk(toolbox).detail).toContain("XLSTART");
+    toolbox.shutdown();
+  });
+
   test("\"Allow in explorer\" for its windows is not an answer for the Run box, nor for commands the user asks about", async () => {
     const { policy, toolbox } = service();
     const caller = me(toolbox, "explorer");
