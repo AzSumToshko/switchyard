@@ -594,7 +594,8 @@ describe("pushing and pulling", () => {
     const facts = (await tool("git_push").facts!(box, r.caller, { set_upstream: true }))!;
     const asked = sh(r.work, "rev-parse", "HEAD");
     expect(facts.about).toContain(`The branch is at ${asked.slice(0, 12)}`);
-    expect(facts.bind).toEqual({ push: { head: asked, tags: {} } });
+    expect(facts.bind).toEqual({ push: { branch: "feature/bound", remote: "origin", target: "feature/bound", urls: [r.bare.replace(/\\/g, "/")], head: asked, tags: {} } });
+    expect(facts.about).toContain(`origin is ${r.bare.replace(/\\/g, "/")}`);
     expect(JSON.parse(facts.target!)).toMatchObject({ branch: "feature/bound", target: "feature/bound", head: asked });
     expect(facts.always).toBeUndefined();
     // The branch moved after the question: not what was allowed.
@@ -613,6 +614,29 @@ describe("pushing and pulling", () => {
     const tagged = (await tool("git_push").facts!(box, r.caller, { tags: ["v2"] }))!;
     expect(tagged.always).toBe(true);
     expect(tagged.about).toContain("tags: v2");
+  }, 30_000);
+
+  test("a push goes where the user was asked about: a changed address is refused", async () => {
+    r.gh(noRules);
+    sh(r.work, "switch", "-q", "-c", "feature/where");
+    commitOne(r, "w1.ts");
+    const facts = (await tool("git_push").facts!(box, r.caller, { set_upstream: true }))!;
+    // The remote is pointed elsewhere after the question.
+    const elsewhere = join(r.dir, "elsewhere.git");
+    sh(r.dir, "init", "-q", "--bare", "-b", "dev", elsewhere);
+    sh(r.work, "remote", "set-url", "--push", "origin", elsewhere);
+    const sent = await Promise.resolve().then(() => tool("git_push").run(box, r.caller, { set_upstream: true, [JUDGED]: facts.bind })).catch((err: Error) => ({ text: err.message, isError: true }));
+    expect(sent.text).toContain("where the push goes changed");
+    expect(sh(elsewhere, "branch", "--list")).toBe("");
+  }, 30_000);
+
+  test("a push whose facts cannot be read is asked about on its own and refused", async () => {
+    // A tag that does not exist: what the push sends cannot be read.
+    const facts = (await tool("git_push").facts!(box, r.caller, { tags: ["nope"] }))!;
+    expect(facts).toMatchObject({ always: true, target: "unknown", bind: { push: "unknown" } });
+    sh(r.work, "tag", "nope");
+    const ran = await Promise.resolve().then(() => tool("git_push").run(box, r.caller, { tags: ["nope"], [JUDGED]: facts.bind })).catch((err: Error) => ({ text: err.message, isError: true }));
+    expect(ran.text).toContain("could not be read when the user was asked");
   }, 30_000);
 
   test("release, trunk and stable branches count as shared where the rules cannot be read", async () => {
@@ -747,6 +771,12 @@ describe("GitHub through gh", () => {
     expect(calls().at(-1)).toEqual({ args: ["pr", "create", "-R", "acme/shop", "--base=dev", "--head=feature/z", "--title=Add z", "--body-file", "-"], stdin: "Adds z." });
     const facts = await tool("gh_pr_create").facts!(box, r.caller, { title: "Add z" });
     expect(facts?.about).toBe('Open a pull request in acme/shop from feature/z into dev: "Add z"');
+    expect(facts?.bind).toEqual({ pr: { slug: "acme/shop", head: "feature/z", base: "dev" } });
+    // Asked about one base, run against another: refused, and gh is not called.
+    const before = calls().length;
+    const other = await Promise.resolve().then(() => tool("gh_pr_create").run(box, r.caller, { title: "Add z", base: "uat", [JUDGED]: facts!.bind })).catch((err: Error) => ({ text: err.message, isError: true }));
+    expect(other.text).toContain("not where the user was asked about");
+    expect(calls()).toHaveLength(before);
   }, 30_000);
 
   test("gh not signed in is said plainly", async () => {

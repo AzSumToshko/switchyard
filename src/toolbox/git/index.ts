@@ -13,7 +13,7 @@ import { z } from "zod";
 import type { Caller } from "../outputs";
 import type { CallFacts, ToolArea, ToolDef } from "../tooldef";
 import { gitBranchCreate, gitCommit, gitStage, gitStashPop, gitStashPush, gitSwitch, gitUnstage } from "./change";
-import { ghIssueComment, ghIssues, ghPrCreate, ghPrs, ghReleases, ghRepo, ghRuns, prPlan } from "./github";
+import { ghIssueComment, ghIssues, ghPrCreate, ghPrs, ghReleases, ghRepo, ghRuns, prFacts } from "./github";
 import { gitBlame, gitBranches, gitDiff, gitLog, gitShow, gitStatus } from "./read";
 import { gitPull, gitPush, pushFacts } from "./remote";
 import { cutLine, repoOf, slugOf } from "./run";
@@ -213,7 +213,7 @@ const TOOLS: ToolDef[] = [
     name: "gh_pr_create", risk: "outward", reachesOut: true, group: "git", title: "Open a pull request",
     description: "Open a pull request from the current branch, once it is pushed, into dev by default (or the repository's default branch when it has no dev), as the signed-in user. Refused when the title or body looks like it holds a secret.",
     schema: { folder, repo, title: z.string(), body: z.string().optional(), base: z.string().optional().describe('The branch to merge into (default "dev").'), draft: z.boolean().optional() },
-    facts: about(async (caller, args) => { const plan = await prPlan(caller, args); return `Open a pull request in ${plan.slug} from ${plan.head} into ${plan.base}: "${cutLine(String(args.title ?? ""), 120)}"`; }),
+    facts: (_box, caller, args) => prFacts(caller, args),
     maxSeconds: 120, run: (_box, caller, args) => ghPrCreate(caller, args),
   },
 ];

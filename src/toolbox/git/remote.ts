@@ -16,9 +16,9 @@
 // A pull only fast-forwards: when both sides moved on, merging or rebasing is the user's decision.
 import { SHARED_BRANCH } from "../../gitops";
 import { ToolError, type Caller, type ToolResult } from "../outputs";
-import { judged, type CallFacts } from "../tooldef";
+import { judged, type CallFacts, type PushBind } from "../tooldef";
 import { branchNames, flowWithoutMain, MAIN_NAMES } from "./change";
-import { answer, currentBranch, cutLine, gh, git, gitFailure, gitMust, pushDestination, REPO_DATA, repoOf, upstreamOf, type Repo } from "./run";
+import { answer, clean, currentBranch, cutLine, gh, git, gitFailure, gitMust, pushDestination, pushUrls, REPO_DATA, repoOf, upstreamOf, type Repo } from "./run";
 import { scanOutgoing, tagMessageHits, unreadableList, whereFound } from "./scan";
 
 const listed = (names: string[]) => names.join(", ");
@@ -151,37 +151,51 @@ export async function pushAbout(repo: Repo, args: { remote?: string; set_upstrea
   return `${planText(plan)}${ahead.ok ? ` ${ahead.out.trim()} commit(s) the remote did not have at the last fetch.` : ""}`;
 }
 
-/** The commit a branch is at and each tag's object, by name: what a push sends, read once. */
-async function pushedObjects(repo: Repo, plan: PushPlan): Promise<{ head: string; tags: Record<string, string> }> {
+/**
+ * Where a push goes and what it sends, read once: the branch and its target, the addresses git
+ * pushes the remote to, the commit the branch is at and each tag's object.
+ */
+async function pushedObjects(repo: Repo, plan: PushPlan, signal?: AbortSignal): Promise<PushBind> {
   const read = async (ref: string) => (await gitMust(repo.cwd, ["rev-parse", "--verify", "-q", "--end-of-options", ref], `Git could not read ${ref}`, { reading: true })).trim();
   const head = await read(`refs/heads/${plan.branch}`);
   const tags: Record<string, string> = {};
   for (const tag of plan.tags) tags[tag] = await read(`refs/tags/${tag}`);
-  return { head, tags };
+  const urls = await pushUrls(repo.cwd, plan.remote, signal);
+  return { branch: plan.branch, remote: plan.remote, target: plan.target, urls, head, tags };
 }
 
+/** A push's addresses as the user is shown them: a password or token in one is hidden. */
+const urlsText = (urls: string[]) => (urls.length ? urls.map((url) => cutLine(clean(url), 120)).join(", ") : "an address git could not read");
+
 /**
- * What the user is asked about a push: where it goes, and the commit and tags it sends, so an answer
- * is for those and the push sends exactly them. A push with tags is asked about each time: a tag is
- * a release, and no answer for more than one push covers one.
+ * What the user is asked about a push: where it goes (the remote's addresses included), and the
+ * commit and tags it sends, so an answer is for those and the push goes exactly there with exactly
+ * them. A push with tags is asked about each time: a tag is a release, and no answer for more than
+ * one push covers one.
  */
 export async function pushFacts(caller: Caller, args: { folder?: string; remote?: string; set_upstream?: boolean; tags?: string[] }): Promise<CallFacts | undefined> {
   try {
     const repo = await repoOf(caller, args.folder, caller.signal);
     const plan = await pushPlan(repo, args);
-    const sent = await pushedObjects(repo, plan);
-    const about = `${await pushAbout(repo, args)} The branch is at ${sent.head.slice(0, 12)}${plan.tags.length ? `; tags: ${plan.tags.map((tag) => `${tag} (${sent.tags[tag]!.slice(0, 12)})`).join(", ")}` : ""}.`;
+    const sent = await pushedObjects(repo, plan, caller.signal);
+    const about = `${await pushAbout(repo, args)} ${plan.remote} is ${urlsText(sent.urls)}. The branch is at ${sent.head.slice(0, 12)}${plan.tags.length ? `; tags: ${plan.tags.map((tag) => `${tag} (${sent.tags[tag]!.slice(0, 12)})`).join(", ")}` : ""}.`;
     return {
-      about: cutLine(about, 400),
-      target: JSON.stringify({ branch: plan.branch, remote: plan.remote, target: plan.target, head: sent.head, tags: sent.tags }),
+      about: cutLine(about, 500),
+      target: JSON.stringify({ ...sent, urls: sent.urls.map(clean) }),
       bind: { push: sent },
       ...(plan.tags.length ? { always: true } : {}),
     };
-  } catch {
-    // Refused when it runs, with the reason.
-    return undefined;
+  } catch (err) {
+    // What the push would do could not be read: it is asked about on its own, and refused when it
+    // runs unless it can say why first.
+    return { always: true, target: "unknown", about: `A push whose destination could not be read (${cutLine(clean((err as Error).message), 200)}).`, bind: { push: "unknown" } };
   }
 }
+
+/** Whether two reads of a push name the same place and the same objects. */
+const samePush = (one: PushBind, other: PushBind) =>
+  one.branch === other.branch && one.remote === other.remote && one.target === other.target && one.head === other.head
+  && JSON.stringify(one.urls) === JSON.stringify(other.urls) && JSON.stringify(one.tags) === JSON.stringify(other.tags);
 
 /** The lines of git push --porcelain, in words. */
 export function pushLines(out: string): string[] {
@@ -212,9 +226,13 @@ export async function gitPush(caller: Caller, args: { folder?: string; remote?: 
   }
   // What is pushed is read once, and is what the user was asked about: a branch or a tag that moved
   // since is not what they allowed.
-  const sent = await pushedObjects(repo, plan);
+  const sent = await pushedObjects(repo, plan, caller.signal);
   const asked = judged(args)?.push;
-  if (asked && (asked.head !== sent.head || JSON.stringify(asked.tags) !== JSON.stringify(sent.tags))) throw new ToolError(`Refused: ${plan.branch}${plan.tags.length ? " or its tags" : ""} changed after the user was asked about the push. Nothing was pushed; push again to be asked about what it sends now.`);
+  if (asked === "unknown") throw new ToolError("Refused: what this push would send, and where, could not be read when the user was asked. Nothing was pushed; push again.");
+  if (asked && !samePush(asked, sent)) {
+    const moved = asked.head !== sent.head || JSON.stringify(asked.tags) !== JSON.stringify(sent.tags);
+    throw new ToolError(`Refused: ${moved ? `${plan.branch}${plan.tags.length ? " or its tags" : ""} changed` : `where the push goes changed (now ${plan.remote}/${plan.target} at ${urlsText(sent.urls)})`} after the user was asked about the push. Nothing was pushed; push again to be asked about it as it is now.`);
+  }
   // What the push sends is looked through as a commit is: the commits the remote does not have yet,
   // as the remote says, and the messages of the tags named.
   const scan = await scanOutgoing(repo.root, plan.remote, [sent.head, ...plan.tags.map((tag) => sent.tags[tag]!)], caller.signal);
