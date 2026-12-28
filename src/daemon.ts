@@ -39,7 +39,7 @@ import { Power, PowerError } from "./power";
 import { Dismissals, OutsideError, stopOutside, stopWait } from "./outside";
 import { shownWait, taskWaits } from "./waits";
 import { BRAIN_SCHEMA, CUSTOM_BRAIN_NOTE, Jarvis, parseBrainText, type Lang } from "./jarvis";
-import { PhoneVoice } from "./phone-voice";
+import { PhoneVoice, continuesInApp } from "./phone-voice";
 import { speakable } from "./jarvis-words";
 import { MAX_FACTS, SENT_FACTS } from "./jarvis-memory";
 import { VoiceError } from "./jarvis-voices";
@@ -1333,7 +1333,7 @@ function serve(): void {
       if (refused) return { status: 403, data: { error: refused } };
       // With the owner's proof: a call from inside this process is not trusted for being from it, since
       // an agent's http_request runs here too (see peer.ts).
-      const res = await fetch(`http://127.0.0.1:${server.port}${path}`, { method, headers: { "x-switchyard-token": token, "x-switchyard-owner": ownerSecret.toString(), "content-type": "application/json" }, body: method === "POST" ? JSON.stringify(body ?? {}) : undefined });
+      const res = await fetch(`http://127.0.0.1:${server.port}${path}`, { method, headers: { "x-switchyard-token": token, "x-switchyard-owner": ownerSecret.toString(), "content-type": "application/json", ...phoneVoice.callHeaders() }, body: method === "POST" ? JSON.stringify(body ?? {}) : undefined });
       return { status: res.status, data: await res.json().catch(() => ({})) };
     },
     // The phone shows the answer to its own command; nothing pops up on the computer for it.
@@ -2097,6 +2097,14 @@ function serve(): void {
              * without what only the app may give (Hub.restrain), as a rerun does.
              */
             const sender = async (): Promise<{ from?: "program" | "manager"; by?: string }> => (who !== "full" ? { from: "manager", by: who.scope } : (await fromApp()) ? {} : { from: "program" });
+            /**
+             * The user, in the app, goes on with the task: a turn set aside for a program is the user's
+             * now. Not when the assistant does it for a phone's command (her calls show the app's proof):
+             * the phone's own routes keep that turn as it was, and so does she for them.
+             */
+            const continued = (from: string | undefined) => {
+              if (continuesInApp(from, req.headers)) hub.continuedInApp(id);
+            };
             if (!action) {
               const task = hub.get(id);
               return task ? json(task) : json({ error: `No task with id "${id}".` }, 404);
@@ -2109,7 +2117,7 @@ function serve(): void {
             if (action === "diff" && !post) return json({ diff: await hub.diff(id) });
             if (post && action === "message") {
               const { from, by } = await sender();
-              if (!from) hub.continuedInApp(id);
+              continued(from);
               return json(hub.send(id, String(body.message ?? ""), from, by));
             }
             if (post && action === "cancel") return json(await hub.cancel(id));
@@ -2120,13 +2128,13 @@ function serve(): void {
               const message = typeof body.message === "string" && body.message.trim() ? body.message : undefined;
               // Also without a message: going on is a turn the caller asked for.
               const { from, by } = await sender();
-              if (!from) hub.continuedInApp(id);
+              continued(from);
               return json(hub.unpause(id, message, from, by));
             }
             if (post && action === "kill") return json(hub.kill(id));
             if (post && action === "interrupt") {
               const { from, by } = await sender();
-              if (!from) hub.continuedInApp(id);
+              continued(from);
               return json(hub.interrupt(id, String(body.message ?? ""), from, by));
             }
             if (post && action === "permissions") return json(hub.setPermissions(id, body.mode));
@@ -2144,7 +2152,7 @@ function serve(): void {
             }
             if (post && action === "resume") {
               const { from, by } = await sender();
-              if (!from) hub.continuedInApp(id);
+              continued(from);
               return json(hub.resume(id, false, from, by));
             }
             if (post && action === "apply") return json(await hub.apply(id));

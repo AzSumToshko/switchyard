@@ -25,6 +25,27 @@ import { memoryRequest } from "./jarvis-memory";
 import { reminderIn } from "./jarvis-reminders";
 import { confirmation, instant, type Lang } from "./jarvis-words";
 
+/**
+ * The header her calls to the daemon carry while a phone's command is in hand (PhoneVoice.callHeaders).
+ * Her calls show the owner's proof, so the daemon takes them as the app's; with this header a turn
+ * she asks for in a task does not lift what was set aside for a program's turn (Hub.continuedInApp),
+ * as the phone's own routes do not. It can only hold a call back, so it needs no proof of its own.
+ */
+export const FOR_PHONE_HEADER = "x-switchyard-for-phone";
+
+/** Whether a call to the daemon was made for a phone's command (FOR_PHONE_HEADER). */
+export function forPhone(headers: Headers): boolean {
+  return headers.get(FOR_PHONE_HEADER) === "1";
+}
+
+/**
+ * Whether a turn asked for in a task is the user's in the app, so it takes back a turn set aside for
+ * a program (Hub.continuedInApp): it is from the app (`from` is unset), and not her call for a phone.
+ */
+export function continuesInApp(from: string | undefined, headers: Headers): boolean {
+  return !from && !forPhone(headers);
+}
+
 /** What of the assistant this file uses (src/jarvis.ts, class Jarvis). */
 export interface PhoneVoiceJarvis {
   muted: boolean;
@@ -143,6 +164,11 @@ export class PhoneVoice {
   /** True while what runs now was asked for by a phone. */
   get active(): boolean {
     return this.scope.getStore()?.phone === true;
+  }
+
+  /** What her calls to the daemon carry besides: FOR_PHONE_HEADER while what runs now was asked for by a phone. */
+  callHeaders(): Record<string, string> {
+    return this.active ? { [FOR_PHONE_HEADER]: "1" } : {};
   }
 
   /** Where what runs now comes from: "computer", or "phone:<id>". Each keeps its own conversation with her. */

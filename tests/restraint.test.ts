@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { TASK_DIR, ensureHome, type AgentConfig, type Config } from "../src/config";
 import { HARMLESS_OPTIONS, mayChoose, narrowOptions } from "../src/freedom";
 import { Hub, type HubEvent } from "../src/hub";
+import { FOR_PHONE_HEADER, continuesInApp } from "../src/phone-voice";
 import { RateLimit } from "../src/ratelimit";
 import { Remote } from "../src/remote";
 import { localFolder } from "../src/roots";
@@ -355,6 +356,27 @@ describe("the agent's usual options that act unasked (0.23.1 review)", () => {
     hub.send(task.id, "FAKE say second");
     await ended(task);
     expect(options(task, "mode")).toBe(1);
+  });
+
+  test("a turn set aside for a program stays so when the assistant goes on with it for a phone (round 10)", async () => {
+    const task = hub.create({ prompt: "FAKE say first", cwd: folder(), manager: "you", agent: "bold" });
+    await ended(task);
+    hub.restrain(task);
+    // Her call for a phone's command shows the app's proof, so it has no "from"; its header holds it back (src/daemon.ts).
+    const forPhone = new Headers({ [FOR_PHONE_HEADER]: "1" });
+    expect(continuesInApp(undefined, forPhone)).toBe(false);
+    if (continuesInApp(undefined, forPhone)) hub.continuedInApp(task.id);
+    expect(task.restrainNext).toBe(true);
+    hub.send(task.id, "FAKE ask risky\nFAKE say continue");
+    await until("it to ask", () => task.status === "needs_approval" && task.pendingPermission);
+    expect(infos(task, "auto-approved: risky")).toBe(0);
+    approve(task);
+    await ended(task);
+    expect(options(task, "mode")).toBe(1);
+    // The app itself, and a program, as before.
+    expect(continuesInApp(undefined, new Headers())).toBe(true);
+    expect(continuesInApp("program", new Headers())).toBe(false);
+    expect(continuesInApp("manager", forPhone)).toBe(false);
   });
 
   test("a turn set aside for a program, then asked for in the app, is the user's (continuedInApp)", async () => {
