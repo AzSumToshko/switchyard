@@ -21,7 +21,10 @@ release closes what they found. Phones pair again once (see below).
   off there, and typing into it asks.
 - Restoring from the Recycle Bin shows where the file goes; network shares and Startup folders are
   refused. Excel formulas that reach the network or run programs are refused.
-- The agent's own browser opens files only inside the project, however it is led there.
+- The agent's own browser opens files only inside the project, however it is led there, including
+  tabs and frames a page opens itself.
+- Restoring from the Recycle Bin puts a file back only at a whole path shown in the question, and
+  never into startup, template, profile, .git or .ssh folders.
 - Agents can't read Switchyard's own window, and it hides the phone's pairing code and secret
   fields from screen pictures before showing them.
 - Answers are bound to what they were given for: a push to its branch, addresses, commit and tags;
@@ -40,7 +43,9 @@ release closes what they found. Phones pair again once (see below).
 - The secret check before a commit or push can't be switched off by git settings, checks every
   address a push goes to, and pushes exactly the commit it checked. Pushing tags is asked about each
   time. Fewer false alarms: code that only names a secret (process.env.TOKEN) is not refused,
-  while passwords in settings files, connection strings and command lines still are.
+  while passwords in settings files, XML and .NET config, connection strings and command lines
+  still are. Encrypted values (SOPS, Ansible Vault) pass, and every check is timed against hostile
+  input.
 - Commits from the commit dialog and from the phone are checked for secrets too, before anything
   is committed. Deleting a secret file and committing ordinary binaries (PDFs, archives) are fine.
 - A repository whose top folder is outside the project is refused, and branches such as trunk,
