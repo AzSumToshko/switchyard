@@ -178,14 +178,30 @@ export function tailscaleState(): { address?: string; reason?: string } {
 const NAME_MS = 10 * 60_000;
 let magic: { at: number; name?: string; asking?: boolean } = { at: 0 };
 
-/** This machine's own MagicDNS name ("mypc.tail1234.ts.net") from `tailscale status --json`, or undefined. */
+/**
+ * This machine's own MagicDNS name from `tailscale status --json`, or undefined: "mypc.tail1234.ts.net"
+ * on Tailscale's own servers, or a name under the base domain a Headscale server was given
+ * ("mypc.user.vpn.example.com"). Taken whatever its ending, since Tailscale on this machine says
+ * it; held to being one DNS name.
+ */
 export function readTailscaleName(output: string): string | undefined {
   try {
     const name = String((JSON.parse(output) as { Self?: { DNSName?: unknown } })?.Self?.DNSName ?? "").toLowerCase().replace(/\.$/, "");
-    return /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*\.ts\.net$/.test(name) ? name : undefined;
+    return dnsName(name) ? name : undefined;
   } catch {
     return undefined;
   }
+}
+
+/**
+ * One DNS name of two labels or more: letters, digits and hyphens, no label starting or ending with
+ * a hyphen, and a last label that is not a number (so no address). Read label by label, in its length.
+ */
+function dnsName(name: string): boolean {
+  if (name.length > 253) return false;
+  const labels = name.split(".");
+  if (labels.length < 2 || /^\d+$/.test(labels.at(-1)!)) return false;
+  return labels.every((label) => /^[a-z0-9-]{1,63}$/.test(label) && !label.startsWith("-") && !label.endsWith("-"));
 }
 
 /**

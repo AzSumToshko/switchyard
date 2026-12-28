@@ -280,11 +280,22 @@ describe("the phone page over the network", () => {
     }
   });
 
-  test("the MagicDNS name is read from Tailscale's own answer, and only a .ts.net one", () => {
-    expect(readTailscaleName(JSON.stringify({ Self: { DNSName: "MyPC.tail1234.ts.net." } }))).toBe("mypc.tail1234.ts.net");
-    expect(readTailscaleName(JSON.stringify({ Self: { DNSName: "evil.example." } }))).toBeUndefined();
-    expect(readTailscaleName(JSON.stringify({ Self: { DNSName: "" } }))).toBeUndefined();
+  test("the MagicDNS name is read from Tailscale's own answer, whatever its ending, and only as one DNS name", () => {
+    const read = (name: unknown) => readTailscaleName(JSON.stringify({ Self: { DNSName: name } }));
+    expect(read("MyPC.tail1234.ts.net.")).toBe("mypc.tail1234.ts.net");
+    // A Headscale server's base domain (0.23.2 review).
+    expect(read("mypc.user.vpn.example.com.")).toBe("mypc.user.vpn.example.com");
+    expect(read("my-pc.hs")).toBe("my-pc.hs");
+    for (const bad of ["", "mypc", "mypc.", ".ts.net", "a..b.com", "-pc.example.com", "pc-.example.com", "pc.example.com,evil.com", "pc example.com", "pc.example.com:80", "100.64.0.1",
+      "*.example.com", "pc/x.example.com", `${"a".repeat(64)}.example.com`, `${"a.".repeat(130)}com`, "p\u00e9c.example.com", 42, null]) {
+      expect(read(bad), JSON.stringify(bad)).toBeUndefined();
+    }
+    expect(readTailscaleName(JSON.stringify({ Self: {} }))).toBeUndefined();
     expect(readTailscaleName("not json")).toBeUndefined();
+    // A long name costs its length, however it is made.
+    const started = performance.now();
+    for (const long of ["a-".repeat(50_000), `${"a".repeat(62)}.`.repeat(2_000), "a.".repeat(50_000)]) read(long);
+    expect(performance.now() - started).toBeLessThan(200);
   });
 });
 
