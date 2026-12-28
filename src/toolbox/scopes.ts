@@ -424,10 +424,17 @@ function placeOf(caller: Pick<Caller, "cwd" | "roots">, given: unknown): { cwd: 
 /**
  * A word on the line that names something on disk names it inside the project, junctions followed:
  * every word without a dash, the values of options included (tsc -p takes a folder), and "." and
- * ".." as much as any other.
+ * ".." as much as any other. A colon past a drive's names a stream of a file on Windows, which
+ * remotePath refuses to look at, and in a word it is mostly a script's name (`test:unit`): such a
+ * word is judged by the file before the colon.
  */
 function staysInside(args: string[], cwd: string, root: string): boolean {
-  return args.every((word) => word.startsWith("-") || ((real) => real !== undefined && within(real, root))(realPath(resolve(cwd, word.replace(/\/\.\.\.$/, "")))));
+  const named = (word: string) => {
+    const full = resolve(cwd, word.replace(/\/\.\.\.$/, ""));
+    const colon = process.platform === "win32" ? full.indexOf(":", 2) : -1;
+    return colon === -1 ? full : full.slice(0, colon);
+  };
+  return args.every((word) => word.startsWith("-") || ((real) => real !== undefined && within(real, root))(realPath(named(word))));
 }
 
 /** A program file a shell can be handed in quotes: letters, digits, spaces and plain punctuation, nothing a shell reads. */

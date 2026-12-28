@@ -132,16 +132,54 @@ fn link_target(link: &str, root: &str, before: &[String]) -> Option<(String, Vec
     Some((root.to_string(), names(link, before)))
 }
 
+/// Whether `name` is plainly not in the folder `parent`, after reading it failed with `err`: only a
+/// part that is not there ends the walk with "stays on this computer". Anything else that stops the
+/// reading (no right to it, a name Windows reads differently from how it is spelled) may hide a
+/// link, so it counts as leading off this computer. The folder is listed to be sure, by the name as
+/// Windows would open it (a dot or a space at its end dropped). The same rule as `missing` in
+/// src/ide/netlink.ts.
+fn missing(parent: &Path, name: &str, err: &std::io::Error) -> bool {
+    // 267: the directory name is invalid (a part on the way is a file).
+    if err.kind() != std::io::ErrorKind::NotFound && err.raw_os_error() != Some(267) {
+        return false;
+    }
+    let mut listed = parent.as_os_str().to_os_string();
+    if !listed.to_string_lossy().ends_with('\\') {
+        listed.push("\\");
+    }
+    let entries = match std::fs::read_dir(&listed) {
+        Ok(entries) => entries,
+        // A file is no folder: nothing is in it.
+        Err(_) => return std::fs::symlink_metadata(parent).is_ok_and(|meta| meta.is_file()),
+    };
+    let opened = name.trim_end_matches(['.', ' ']).to_uppercase();
+    let spelled = name.to_uppercase();
+    for entry in entries {
+        let Ok(entry) = entry else { return false };
+        let there = entry.file_name().to_string_lossy().to_uppercase();
+        if there == opened || there == spelled {
+            return false;
+        }
+    }
+    true
+}
+
 /// True when the path, or a link or junction on the way to it, leads to another computer: a drive
 /// that is not this computer's own, or a link whose target is a share (`\\server\share`,
 /// `\\?\UNC\`, a mapped drive). Following such a link, even to see whether a folder is there, makes
 /// Windows sign in to that server with the user's account, so no link is followed to find out:
 /// each is read where it is (`symlink_metadata` and `read_link` open the link itself). A path whose
-/// rest is not there is judged by the part that is. The same rule as `reachesNetwork` in
+/// rest is not there is judged by the part that is; a part that cannot be read for any other
+/// reason counts as leading off it (`missing`). The same rule as `reachesNetwork` in
 /// src/ide/netlink.ts.
 pub fn reaches_network(path: &str) -> bool {
     let bytes = path.as_bytes();
     if !(bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && matches!(bytes[2], b'\\' | b'/')) || !local_drive(path) {
+        return true;
+    }
+    // A colon past the drive's names a stream of a file (`name:stream`): no such file is there to
+    // read, yet opening it follows a link at `name`.
+    if path[2..].contains(':') {
         return true;
     }
     let mut root = format!("{}:\\", (bytes[0] as char).to_ascii_uppercase());
@@ -150,7 +188,13 @@ pub fn reaches_network(path: &str) -> bool {
     let mut links = 0;
     while let Some(name) = rest.pop_front() {
         let here = PathBuf::from(format!("{root}{}", done.iter().chain(std::iter::once(&name)).cloned().collect::<Vec<_>>().join("\\")));
-        let Ok(meta) = std::fs::symlink_metadata(&here) else { return false };
+        if name.contains(':') {
+            return true;
+        }
+        let meta = match std::fs::symlink_metadata(&here) {
+            Ok(meta) => meta,
+            Err(err) => return !missing(&PathBuf::from(format!("{root}{}", done.join("\\"))), &name, &err),
+        };
         if !meta.file_type().is_symlink() {
             done.push(name);
             continue;
@@ -257,14 +301,22 @@ mod tests {
         // A junction to a local folder that holds a link to a share.
         let made = std::process::Command::new(system_program("cmd.exe")).args(["/d", "/c", "mklink", "/J"]).arg(root.join("junction")).arg(root.join("real")).output().unwrap();
         assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
-        for name in ["unc", r"unc\x", "device-unc", r"real\deep", r"junction\deep\x", "relative-deep", r"loop-a\x"] {
+        // A folder whose list of names may not be read: what is in it cannot be told, so it is not taken.
+        std::fs::create_dir_all(root.join("denied")).unwrap();
+        let icacls = |change: &[&str]| std::process::Command::new(system_program("icacls.exe")).arg(root.join("denied")).args(change).output().unwrap().status.success();
+        assert!(icacls(&["/deny", "*S-1-1-0:(RD)"]));
+        // A stream after a link (reading it finds nothing, opening it follows the link), a name that
+        // ends in a dot or a space (opening it drops them), and a part in the folder that cannot be listed.
+        let tricks = ["unc:x", "unc::$DATA", "unc:x:$DATA", "relative-deep:x", r"unc.\x", r"unc \x", r"unc..\x", r"denied\x", r"denied\x\y"];
+        for name in ["unc", r"unc\x", "device-unc", r"real\deep", r"junction\deep\x", "relative-deep", r"loop-a\x"].into_iter().chain(tricks) {
             assert!(reaches_network(&at(name)), "{name}");
             assert!(!crate::drive_path(&at(name)), "{name}");
         }
-        for name in [r"relative\in.txt", r"junction\in.txt", "real"] {
+        for name in [r"relative\in.txt", r"junction\in.txt", "real", r"real\in.txt\x", r"real\not-there", "not-there"] {
             assert!(!reaches_network(&at(name)), "{name}");
             assert!(crate::drive_path(&at(name)), "{name}");
         }
+        icacls(&["/remove:d", "*S-1-1-0"]);
         let _ = std::fs::remove_dir_all(&root);
     }
 }

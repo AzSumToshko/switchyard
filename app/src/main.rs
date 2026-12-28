@@ -674,6 +674,8 @@ fn open_notices(app: AppHandle) -> Result<(), String> {
 /// user's account: two slashes of either kind (`\\server`, `//server`, `\/server`), the device
 /// forms (`\\?\UNC\`, `\\.\pipe\`) and the NT forms (`\??\UNC\`, `\??\GLOBALROOT\Device\Mup\`).
 /// A path relative to the current drive or folder is refused with them: nothing here is handed one.
+/// So is a colon past the drive's (`C:\work\name:stream`, a stream of a file), whose opening
+/// follows a link at `name`.
 /// No link or junction on the way may lead to a share either (`system::reaches_network`, which
 /// reads each link without following it).
 /// The same rule as `localPath` in src/ide/workspace.ts.
@@ -683,17 +685,30 @@ pub(crate) fn drive_path(path: &str) -> bool {
 
 /// The spelling `drive_path` takes, before Windows is asked about the drive.
 fn drive_spelling(path: &str) -> bool {
-    matches!(path.as_bytes(), [letter, b':', b'\\' | b'/', ..] if letter.is_ascii_alphabetic())
+    matches!(path.as_bytes(), [letter, b':', b'\\' | b'/', rest @ ..] if letter.is_ascii_alphabetic() && !rest.contains(&b':'))
+}
+
+/// The folder `path` names, when it is one on this computer that exists. Reading the links on the
+/// way and the folder itself can wait on the disk (or, were a check missed, on another computer),
+/// so it is done away from the thread that draws the windows.
+async fn local_folder(path: String) -> Result<PathBuf, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = PathBuf::from(&path);
+        if drive_path(&path) && dir.is_dir() {
+            Ok(dir)
+        } else {
+            Err(format!("Not a folder: {path}"))
+        }
+    })
+    .await
+    .map_err(|err| err.to_string())?
 }
 
 /// Opens a folder in Explorer. Only existing directories on this computer are accepted.
 #[tauri::command]
-fn open_folder(path: String) -> Result<(), String> {
-    let dir = PathBuf::from(&path);
-    if !drive_path(&path) || !dir.is_dir() {
-        return Err(format!("Not a folder: {path}"));
-    }
-    system::open_folder(&dir)
+async fn open_folder(path: String) -> Result<(), String> {
+    let dir = local_folder(path).await?;
+    tauri::async_runtime::spawn_blocking(move || system::open_folder(&dir)).await.map_err(|err| err.to_string())?
 }
 
 /// Opens a web address in the default browser (a link in a Markdown preview). The address comes
@@ -900,11 +915,12 @@ fn gauge_resize(app: AppHandle, width: f64, height: f64) {
 
 /// Opens a folder in the Zed editor, or in Explorer when Zed is not installed.
 #[tauri::command]
-fn open_in_editor(path: String) -> Result<(), String> {
-    let dir = PathBuf::from(&path);
-    if !drive_path(&path) || !dir.is_dir() {
-        return Err(format!("Not a folder: {path}"));
-    }
+async fn open_in_editor(path: String) -> Result<(), String> {
+    let dir = local_folder(path).await?;
+    tauri::async_runtime::spawn_blocking(move || open_with_zed(dir)).await.map_err(|err| err.to_string())?
+}
+
+fn open_with_zed(dir: PathBuf) -> Result<(), String> {
     let zed = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_default().join("Programs").join("Zed").join("Zed.exe");
     if !zed.is_file() {
         return system::open_folder(&dir);
@@ -1658,6 +1674,9 @@ mod tests {
             "/home/me",
             "C:work",
             "C:",
+            r"C:\work\link:x",
+            r"C:\work\link::$DATA",
+            "C:/work/a.txt:s:$DATA",
             "1:\\work",
             "",
             r"\",
@@ -1673,8 +1692,8 @@ mod tests {
         assert!(drive_path(&system), "{system}");
         // Refused before anything looks at the path.
         for path in [r"\/evil/share", r"\??\UNC\x\y", r"\??\GLOBALROOT\Device\Mup\x", r"\\.\pipe\x"] {
-            assert!(open_folder(path.into()).is_err(), "{path}");
-            assert!(open_in_editor(path.into()).is_err(), "{path}");
+            assert!(tauri::async_runtime::block_on(open_folder(path.into())).is_err(), "{path}");
+            assert!(tauri::async_runtime::block_on(open_in_editor(path.into())).is_err(), "{path}");
         }
     }
 

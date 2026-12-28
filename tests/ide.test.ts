@@ -124,6 +124,8 @@ describe("open folders", () => {
       "\\??\\UNC\\x\\y", "\\??\\GLOBALROOT\\Device\\Mup\\x", "\\\\?\\UNC\\x\\y", "\\\\.\\pipe\\x",
       // A local folder in a device form, one relative to the current drive, and relative ones: none is handed to the editor.
       "\\\\?\\C:\\work", "\\??\\C:\\work", "\\work\\x", "relative\\x", "C:work",
+      // A stream of a file: opening one follows a link at the name before the colon.
+      "C:\\work\\x:y", "C:\\work\\x::$DATA", "C:/work/x:y:$DATA",
     ];
     for (const path of elsewhere) expect(localPath(path), path).toBe(false);
     const drives = process.platform === "win32" ? ["C:\\work\\x", "C:/work/x", "c:\\"] : ["/home/me/x"];
@@ -186,8 +188,15 @@ describe("open folders", () => {
     link("..\\" + root.split(/[\\/]/).pop() + "\\real", "up-and-back");
     link("loop-b", "loop-a");
     link("loop-a", "loop-b");
-    const away = ["unc", "device-unc", "slashes", "junction\\deep", "relative-deep", "relative-deep\\x\\y", "mapped", "loop-a\\x"].map((name) => join(root, name));
-    const home = ["relative\\in.txt", "up-and-back\\in.txt", "junction\\in.txt", "plain.txt", "not-there\\x"].map((name) => join(root, name));
+    // A folder whose list of names may not be read: what is in it cannot be told, so it is not taken.
+    mkdirSync(join(root, "denied"));
+    const icacls = join(process.env.SystemRoot ?? "C:\\Windows", "System32", "icacls.exe");
+    expect(Bun.spawnSync([icacls, join(root, "denied"), "/deny", "*S-1-1-0:(RD)"]).exitCode).toBe(0);
+    // A stream after a link (reading it finds nothing, opening it follows the link), a name that
+    // ends in a dot or a space (opening it drops them), and a part in the folder that cannot be listed.
+    const tricks = ["unc:x", "unc::$DATA", "unc:x:$DATA", "relative-deep:x", "unc.\\x", "unc \\x", "unc..\\x", "denied\\x", "denied\\x\\y"];
+    const away = ["unc", "device-unc", "slashes", "junction\\deep", "relative-deep", "relative-deep\\x\\y", "mapped", "loop-a\\x", ...tricks].map((name) => join(root, name));
+    const home = ["relative\\in.txt", "up-and-back\\in.txt", "junction\\in.txt", "plain.txt", "not-there\\x", "plain.txt\\x", "real\\not-there"].map((name) => join(root, name));
     const { reachesNetwork } = await import("../src/ide/netlink");
     const { canonical } = await import("../src/gitops");
     for (const path of away) {
@@ -211,6 +220,7 @@ describe("open folders", () => {
     const names = (await get("/fs/list", { path: root })).entries.map((entry: { name: string }) => entry.name);
     for (const name of ["unc", "device-unc", "slashes", "mapped"]) expect(names).not.toContain(name);
     for (const name of ["junction", "relative", "real", "plain.txt"]) expect(names).toContain(name);
+    Bun.spawnSync([icacls, join(root, "denied"), "/remove:d", "*S-1-1-0"]);
   });
 
   test("a folder that is not there cannot be opened", async () => {
