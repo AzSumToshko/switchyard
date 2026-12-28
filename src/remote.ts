@@ -1595,11 +1595,13 @@ export class Remote {
       if (!t) throw new Error("That task is no longer in the list.");
       if (what === "log") return this.conversation(t, Math.min(Math.max(wholeNumber(url.searchParams, "last") ?? LOG_PAGE, 1), 500));
       if (what === "step") {
-        // Commands and what they print can hold a key; those are hidden before they leave the computer.
+        // Commands and what they print can hold a key; those are hidden before they leave the computer,
+        // and before the text is cut, so no half of a key is left too short to be known for one.
         const step = short(url.searchParams.get("id"), 200);
         const entry = step ? t.log.findLast((one) => one.toolId !== undefined && short(one.toolId, 200) === step) : undefined;
         if (!entry) throw new Error("That step is no longer kept.");
-        return { text: redact(short(entry.text, 2000)), status: entry.status, kind: entry.kind, t: entry.t, endedAt: entry.endedAt, command: redact(entry.detail && short(entry.detail, 8000)), args: redact(entry.args && short(entry.args, 8000)), result: redact(entry.result && short(entry.result, 20_000)) };
+        const cut = (text: string | undefined, max: number) => (text ? redactCut(text, max) : text);
+        return { text: redactCut(entry.text, 2000), status: entry.status, kind: entry.kind, t: entry.t, endedAt: entry.endedAt, command: cut(entry.detail, 8000), args: cut(entry.args, 8000), result: cut(entry.result, 20_000) };
       }
       const file = wholeNumber(url.searchParams, "file");
       const from = wholeNumber(url.searchParams, "from") ?? 0;

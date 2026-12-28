@@ -172,6 +172,17 @@ describe("a task's conversation on the phone", () => {
     await expect(call("GET", "/api/tasks/gone/log")).rejects.toThrow(/no longer in the list/);
     await expect(call("GET", "/api/tasks/gone/step?id=x")).rejects.toThrow(/no longer in the list/);
   });
+
+  test("a step's key that straddles where it is cut is hidden before the cut", async () => {
+    const token = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
+    // The token starts just before each cut: cut first, its first characters would be too short to be known for one.
+    const at = (max: number) => `${"a ".repeat((max - 10) / 2)}${token} and more`;
+    const step = { t: 5, type: "tool", text: at(2000), toolId: "call/2", status: "completed", kind: "execute", detail: at(8000), args: at(8000), result: at(20_000) } as Task["log"][number];
+    const call = asker(new Remote(fakeHub([made({ log: [step], toolCalls: 1 })])));
+    const shown = await call("GET", `/api/tasks/t1/step?id=${encodeURIComponent("call/2")}`);
+    expect(JSON.stringify(shown)).not.toContain("ghp_abc");
+    expect(shown.command.length).toBeLessThanOrEqual(8000);
+  });
 });
 
 describe("the list of tasks on the phone", () => {
