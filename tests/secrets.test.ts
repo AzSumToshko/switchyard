@@ -194,7 +194,7 @@ describe("the user's rules", () => {
       expect(asks.open()[0]!.question).toMatch(words);
       asks.answer(asks.open()[0]!.id, text);
     };
-    const bank = { program: "msedge.exe", title: "Bank - Sign in" };
+    const bank = { program: "C:\\Program Files\\Bank\\bank.exe", title: "Bank - Sign in" };
     // For a program's environment, for the task.
     let going = broker.resolveForEnv(caller("a"), "bank", "deploy");
     await answer("Allow for this task", /give it to a program/);
@@ -202,12 +202,30 @@ describe("the user's rules", () => {
     expect(await broker.resolveForEnv(caller("a"), "bank", "deploy")).toBe("bank-value");
     // Typing it is asked about anew, naming the window.
     going = broker.resolveForEnv(caller("a"), "bank", "typing", bank);
-    await answer("Allow for this task", /type it into the window "Bank - Sign in" of msedge\.exe/);
+    await answer("Allow for this task", /type it into the window "Bank - Sign in" of C:\\Program Files\\Bank\\bank\.exe/);
     expect(await going).toBe("bank-value");
     expect(await broker.resolveForEnv(caller("a"), "bank", "typing", bank)).toBe("bank-value");
     // Another window, even of the same program, is its own question.
-    expect(await failure(broker.resolveForEnv(caller("a"), "bank", "typing", { program: "msedge.exe", title: "Pastebin" }))).toMatch(/not yet said/);
+    expect(await failure(broker.resolveForEnv(caller("a"), "bank", "typing", { program: "C:\\Program Files\\Bank\\bank.exe", title: "Pastebin" }))).toMatch(/not yet said/);
     expect(asks.open().at(-1)!.question).toContain("Pastebin");
+    // A program of the same name elsewhere (the agent's own bank.exe) is another window too.
+    expect(await failure(broker.resolveForEnv(caller("a"), "bank", "typing", { program: "C:\\work\\shop\\bank.exe", title: "Bank - Sign in" }))).toMatch(/not yet said/);
+  });
+
+  test("a browser's window is asked about once each time: its title is the page's to choose (round 9)", async () => {
+    const { broker, asks } = brokerWith(memory(), 200);
+    broker.set({ name: "bank", value: "bank-value", hosts: ["bank.example"] });
+    const edge = { program: "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe", title: "Bank - Sign in" };
+    let going = broker.resolveForEnv(caller("a"), "bank", "typing", edge);
+    while (!asks.open().length) await Bun.sleep(5);
+    const ask = asks.open()[0]!;
+    expect(ask.options).toEqual(["Allow once", "Deny"]);
+    expect(ask.detail).toContain("check which site the browser shows");
+    asks.answer(ask.id, "Allow once");
+    expect(await going).toBe("bank-value");
+    // Not kept: the next use is asked about again.
+    going = broker.resolveForEnv(caller("a"), "bank", "typing", edge);
+    expect(await failure(going)).toMatch(/not yet said/);
   });
 
   test("two calls waiting for one question: one answer is one use", async () => {

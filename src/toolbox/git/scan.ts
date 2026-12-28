@@ -13,7 +13,7 @@
 // are read too.
 import { readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { redact } from "../../reportkit";
+import { netrcPasswordAt, redact } from "../../reportkit";
 import { git, gitFailure, pushUrls } from "./run";
 import { secretLookingFile } from "./secretnames";
 
@@ -91,8 +91,8 @@ function secretLines(text: string[], numbers: number[], file: string): number[] 
   const hidden = redact(whole);
   if (hidden === whole) return [];
   const after = hidden.split("\n");
-  const settings = settingsFile(file);
-  if (after.length === text.length) return text.flatMap((line, at) => (after[at] !== line && lineLeaks(line, after[at]!, settings) ? [numbers[at]!] : []));
+  const kind = fileKind(file);
+  if (after.length === text.length) return text.flatMap((line, at) => (after[at] !== line && lineLeaks(line, after[at]!, kind, leadOf(after, at)) ? [numbers[at]!] : []));
   // A private key spans lines: the file is named from its first changed line on.
   const first = text.findIndex((line, at) => after[at] !== line);
   return [numbers[Math.max(first, 0)]!];
@@ -108,16 +108,27 @@ function secretLines(text: string[], numbers: number[], file: string): number[] 
 /** The marks redact() leaves: a value hidden by its look, a private key, a secret the user stored. */
 const MARKS = /(\[redacted private key\]|\[redacted\]|«secret:[^»\n]*»)/;
 
-/** Token shapes that are secrets whatever stands around them. */
-const TOKEN_SHAPE = /\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{16,}|npm_[A-Za-z0-9]{30,}|xox[abposre]-[A-Za-z0-9-]{10,}|(?:AKIA|ASIA)[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{30,}|sk-(?:ant-|proj-|live-|test-)?[A-Za-z0-9_-]{16,}|(?:rk|pk|sk)_(?:live|test)_[A-Za-z0-9]{16,}|whsec_[A-Za-z0-9+/=]{16,}|hf_[A-Za-z0-9]{30,}|eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*)|-----BEGIN [A-Z ]*PRIVATE KEY-----/;
+/**
+ * Token shapes that are secrets whatever stands around them. A JSON web token starts only where a
+ * run of its letters starts: from inside a run ("eyJ-eyJ-..."), each try would read to its end again.
+ */
+const TOKEN_SHAPE = /\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{16,}|npm_[A-Za-z0-9]{30,}|xox[abposre]-[A-Za-z0-9-]{10,}|(?:AKIA|ASIA)[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{30,}|sk-(?:ant-|proj-|live-|test-)?[A-Za-z0-9_-]{16,}|(?:rk|pk|sk)_(?:live|test)_[A-Za-z0-9]{16,}|whsec_[A-Za-z0-9+/=]{16,}|hf_[A-Za-z0-9]{30,})|(?<![\w-])eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.|-----BEGIN [A-Z ]*PRIVATE KEY-----/;
 
 /** A value that stands for one to be filled in: empty, xxx, changeme, <your key>, ${X}, %X%, your-key-here. */
 export function placeholderValue(value: string): boolean {
   const text = value.trim();
   if (!text || /^(.)\1*$/s.test(text)) return true;
   if (/^(?:<[^>]*>|\$\{[^}]*\}|\{\{[^}]*\}\}|%[^%\s]+%|\$[A-Za-z_]\w*|\$\([^)]*\))$/.test(text)) return true;
-  return /change[-_ ]?me|replace[-_ ]?me|your[-_ ]?\w*[-_ ]?here|^your[-_ ]|placeholder|dummy|example|sample|redacted|xxxx|\*\*\*\*|todo|fixme/i.test(text);
+  // The words between "your" and "here" are read 40 characters far at most: a long run of "your"
+  // would otherwise be read to its end from each one.
+  return /change[-_ ]?me|replace[-_ ]?me|your[-_ ]?\w{0,40}?[-_ ]?here|^your[-_ ]|placeholder|dummy|example|sample|redacted|xxxx|\*\*\*\*|todo|fixme/i.test(text);
 }
+
+/**
+ * A value kept encrypted beside its name, which is meant to be committed: SOPS (ENC[AES256_GCM,...])
+ * and Ansible Vault ($ANSIBLE_VAULT;...).
+ */
+const SEALED = /^(?:ENC\[AES256_GCM(?:,|\]|$)|\$ANSIBLE_VAULT;)/;
 
 /**
  * Files that are settings rather than code: a value in one is written as it is, never a reference
@@ -130,6 +141,27 @@ export function settingsFile(file: string): boolean {
 }
 
 /**
+ * How a file's values are read: code (false), settings (true), or YAML settings ("yaml"), where a
+ * value that starts with "!" is a tag (!vault, !Ref), not the value itself.
+ */
+export type FileKind = boolean | "yaml";
+
+function fileKind(file: string): FileKind {
+  if (!settingsFile(file)) return false;
+  return /\.ya?ml$/i.test(file) ? "yaml" : true;
+}
+
+/** How much of the lines before one is read for a .netrc entry that began there: more than hideNetrc reads. */
+const LEAD = 512;
+
+/** The text of the lines before line `at`, as redact() left them, ending in a line break; the last LEAD characters. */
+function leadOf(lines: string[], at: number): string {
+  let lead = "";
+  for (let back = at - 1; back >= 0 && lead.length < LEAD; back--) lead = `${lines[back]!.slice(-LEAD)}\n${lead}`;
+  return lead.slice(-LEAD);
+}
+
+/**
  * What stands before a value that says the value is written there as it is: a command-line flag
  * (--password x, mysql -px), a .netrc's password, a connection string's Password= or Pwd=, a
  * setting in the environment's style (DB_PASSWORD=), a dotted setting (spring.datasource.password=).
@@ -137,16 +169,32 @@ export function settingsFile(file: string): boolean {
 const WRITTEN_HERE = [
   /(?:^|\s)-{1,2}[A-Za-z][\w-]*(?:=|\s+)?["']?$/,
   /(?:^|\s)(?:-u|--user|--proxy-user)(?:\s+|=)["']?[^\s"':]+:$/,
-  /\b(?:machine\s+\S+|default)\b[\s\S]*\b(?:password|passwd)[ \t]+$/,
-  /[;"'](?:[^;"'\n]*;)*\s*(?:password|pwd)\s*=\s*$/i,
+  /[;"']\s*(?:password|pwd)\s*=\s*$/i,
   /(?:^|[^\w.])[A-Z][A-Z0-9_]*["']?\s*[=:]\s*["']?$/,
   /^\s*[\w-]+(?:\.[\w-]+)+\s*[=:]\s*$/,
 ];
+
+/** How much of what stands before a value the rules read: what says how it is written is just before it. */
+const BEFORE = 512;
+
+/** A type named as a value in TypeScript: type Token = 'access' | 'refresh'. */
+const TYPE_ALIAS = /(?:^|[\s;{(])type\s+[A-Za-z_$][\w$]{0,60}(?:<[^>\n]{0,80}>)?\s*=\s*$/;
+/** A PowerShell command (Verb-Noun) that reads the value: $password = Read-Host -AsSecureString. */
+const CMDLET = /^(?:Get|Read|ConvertTo|ConvertFrom|New|Import|Invoke|Select|Resolve|Find|Unprotect|Join|Format|Export|Receive|Request)-[A-Z][A-Za-z]{1,40}$/;
+/** In a settings file, a value read from the environment by a function: env(DB_PASSWORD), as Symfony writes it. */
+const ENV_CALL = /^[a-z]\w{0,20}\([A-Z_][A-Z0-9_]{0,80}\)?$/;
 
 /** A name as code writes it, standing for a value kept elsewhere: letters, with a number of one or two digits at most at its end (token, apiKey2). */
 const CODE_NAME = /^[A-Za-z_$][A-Za-z_$]*\d{0,2}!?$/;
 /** A chain of members, as code reads a value from where it is kept: process.env.TOKEN, config.apiKey, self.password. */
 const MEMBER_CHAIN = /^[A-Za-z_$@][\w$]*(?:(?:\?\.|\.|::|->)[A-Za-z_$][\w$]*)+!?$/;
+
+/** `text` without the closing marks at its end (;,)]}), taken off one by one: a long run of them is read once. */
+function closersOff(text: string): string {
+  let end = text.length;
+  while (end > 0 && ";,)]}".includes(text[end - 1]!)) end--;
+  return text.slice(0, end);
+}
 
 /**
  * Whether a part redact() hid, as written (`value`), with the redacted text before it (`before`),
@@ -154,16 +202,23 @@ const MEMBER_CHAIN = /^[A-Za-z_$@][\w$]*(?:(?:\?\.|\.|::|->)[A-Za-z_$][\w$]*)+!?
  * any other value of six characters or more, quoted or not. Not one: code that says where the value
  * comes from (a name, a member chain such as process.env.X or os.environ['X'], a call, await or
  * new, a template made only of ${...}), a type, a number shorter than eight digits, a path, an
- * address, or a placeholder.
+ * address, a placeholder, or a value kept encrypted (SOPS, Ansible Vault).
  *
  * A bare name such as `password = userPassword` is taken for code; in a settings file (`settings`),
- * after a command-line flag, in .netrc or a connection string, it is the value itself.
+ * after a command-line flag, in .netrc or a connection string, it is the value itself. Whether it
+ * is a .netrc password is read from `around`: the redacted text it stands in, lines before it
+ * included, and where it is there (by default, just after `before`).
  */
-export function literalSecret(value: string, before = "", settings = false): boolean {
+export function literalSecret(value: string, before = "", settings: FileKind = false, around?: { text: string; at: number }): boolean {
   const text = value.trim();
   if (TOKEN_SHAPE.test(text)) return true;
+  // Only the end of what stands before is read: that is where it says how the value is written.
+  if (before.length > BEFORE) before = before.slice(-BEFORE);
   // The password of an address (scheme://user:password@host): redact() hid only the password.
   if (/[a-z][a-z0-9+.-]{0,30}:\/\/[^\s/?#'"<>@]*:?$/i.test(before)) return !placeholderValue(text);
+  if (SEALED.test(text.replace(/^["'`]/, ""))) return false;
+  // A string named as a type in TypeScript is no value: type Token = 'access' | 'refresh'.
+  if (!settings && TYPE_ALIAS.test(before)) return false;
   const quoted = /^(["'`])([\s\S]*?)\1/.exec(text);
   if (quoted) {
     const inner = quoted[2]!;
@@ -173,7 +228,7 @@ export function literalSecret(value: string, before = "", settings = false): boo
     return inner.length >= 6 && !placeholderValue(inner);
   }
   // A header's scheme (Bearer, Basic, token) stands before the value itself.
-  const bare = text.replace(/^(?:bearer|basic|token)\s+/i, "").replace(/[;,)\]}]+$/, "");
+  const bare = closersOff(text.replace(/^(?:bearer|basic|token)\s+/i, ""));
   if (bare.length < 6 || placeholderValue(bare)) return false;
   // Values put together from others: ${X}, #{x}, {{ x }}, %(x)s.
   if (/\$\{|#\{|\{\{|%\(/.test(bare)) return false;
@@ -182,12 +237,18 @@ export function literalSecret(value: string, before = "", settings = false): boo
   // A path or an address without a password in it.
   if (/^(?:~|\.{1,2})?[\\/][^\s:]*$|^[A-Za-z]:[\\/]|^[a-z][a-z0-9+.-]*:\/\/[^@\s]*$/i.test(bare)) return false;
   if (/^(?:await|new|typeof|yield|function|async|this|self|super|null|undefined|true|false|None|nil|lambda)\b/.test(bare)) return false;
+  // In YAML a value that starts with "!" is a tag (password: !vault |), and the value comes after it.
+  if (settings === "yaml" && /^!{1,2}[A-Za-z][\w.:/-]*$/.test(bare)) return false;
+  if (settings && ENV_CALL.test(bare)) return false;
   // A settings file holds no code: whatever is left is the value itself.
   if (settings) return true;
   // A call or an index: what comes before the bracket is a name or a chain of them.
   if (/^[A-Za-z_$@][\w$]*(?:(?:\?\.|\.|::|->)[A-Za-z_$][\w$]*)*\s*[([{<]/.test(bare) || /^[([{]/.test(bare)) return false;
   if (MEMBER_CHAIN.test(bare)) return false;
   if (WRITTEN_HERE.some((rule) => rule.test(before))) return true;
+  const place = around ?? { text: before, at: before.length };
+  if (netrcPasswordAt(place.text, place.at)) return true;
+  if (CMDLET.test(bare)) return false;
   // A name alone, or a query's parameter (@password, :password).
   return !(CODE_NAME.test(bare) || /^[@:][A-Za-z_]\w*$/.test(bare));
 }
@@ -195,13 +256,17 @@ export function literalSecret(value: string, before = "", settings = false): boo
 /**
  * Whether one line holds a secret written into it, given the line as redact() leaves it: each part
  * hidden is taken from the line as written and judged (literalSecret). A part that cannot be lined
- * up with the line counts, as does a private key or a secret the user stored.
+ * up with the line counts, as does a private key or a secret the user stored. `lead` is the lines
+ * before it as redact() left them, ending in a line break: a .netrc entry may begin there.
  */
-export function lineLeaks(line: string, hidden: string, settings = false): boolean {
+export function lineLeaks(line: string, hidden: string, settings: FileKind = false, lead = ""): boolean {
   if (hidden === line) return false;
   const parts = hidden.split(MARKS);
   if (!line.startsWith(parts[0]!)) return true;
+  const context = lead + hidden;
   let at = parts[0]!.length;
+  // Where the mark being judged is in the redacted line.
+  let marked = parts[0]!.length;
   for (let index = 1; index < parts.length; index += 2) {
     const mark = parts[index]!;
     const next = parts[index + 1] ?? "";
@@ -216,21 +281,23 @@ export function lineLeaks(line: string, hidden: string, settings = false): boole
       if (end < 0) return true;
     }
     if (mark !== "[redacted]") return true;
-    if (literalSecret(line.slice(at, end), hidden.slice(0, hidden.indexOf(mark, parts.slice(0, index).join("").length)), settings)) return true;
+    const before = hidden.slice(Math.max(0, marked - BEFORE), marked);
+    if (literalSecret(line.slice(at, end), before, settings, { text: context, at: lead.length + marked })) return true;
     at = end + next.length;
+    marked += mark.length + next.length;
   }
   return false;
 }
 
 /** Whether a text (a message, a file's bytes read as text) holds a secret written into it. `file` names the file it is, when it is one. */
 export function holdsSecret(text: string, file = ""): boolean {
-  const settings = settingsFile(file);
+  const kind = fileKind(file);
   const hidden = redact(text);
   if (hidden === text) return false;
   const before = text.split("\n");
   const after = hidden.split("\n");
   if (after.length !== before.length) return true;
-  return before.some((line, at) => after[at] !== line && lineLeaks(line, after[at]!, settings));
+  return before.some((line, at) => after[at] !== line && lineLeaks(line, after[at]!, kind, leadOf(after, at)));
 }
 
 /** Pictures, sounds, films and fonts: binary files whose kind says they hold no settings. */

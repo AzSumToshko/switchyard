@@ -339,6 +339,52 @@ describe("a share on another computer", () => {
   });
 });
 
+// A link in a local folder that leads to a share: following it (existsSync, realpath) would make
+// Windows sign in to that server. Making one needs Developer Mode (or an administrator); without it
+// the test is skipped. The server's name cannot be looked up (.invalid), should anything follow it.
+const shareLinks = process.platform === "win32" ? temp("sharelinks") : "";
+const canLinkShare = (() => {
+  if (!shareLinks) return false;
+  try {
+    symlinkSync("\\\\switchyard-test.invalid\\share", join(shareLinks, "probe"), "dir");
+    return true;
+  } catch {
+    return false;
+  }
+})();
+
+describe("a link to a share", () => {
+  test.skipIf(!canLinkShare)("is read, never followed: no folder, no program and no real path through it (round 9)", () => {
+    const { project, bin, caller, finder, facts } = rig();
+    symlinkSync("\\\\switchyard-test.invalid\\share", join(project, "unc"), "dir");
+    // A PATH folder that is a link to a share, and a program in a PATH folder that is one.
+    symlinkSync("\\\\switchyard-test.invalid\\bin", join(project, "away-bin"), "dir");
+    symlinkSync("\\\\switchyard-test.invalid\\bin\\tool.exe", join(bin, "tool.exe"), "file");
+    // One of a command's names where it runs, leading to a share: it could be the agent's own.
+    symlinkSync("\\\\switchyard-test.invalid\\bin\\npm.cmd", join(project, "npm.cmd"), "file");
+    const through = [join(project, "unc"), join(project, "unc", "a.txt"), join(project, "unc", "deep", "b.exe")];
+    const spies = [spyOn(fs, "existsSync"), spyOn(fs, "statSync"), spyOn(fs.realpathSync, "native"), spyOn(fs, "realpathSync")];
+    try {
+      for (const path of through) {
+        expect([path, realPath(path)]).toEqual([path, undefined]);
+        expect([path, folderScope(caller, path)]).toEqual([path, undefined]);
+        expect([path, openFacts(caller, { target: path, with: "default" })?.always]).toEqual([path, true]);
+        expect([path, appScope(caller, path)]).toEqual([path, undefined]);
+      }
+      expect(findProgram("tool", finder)).toBeUndefined();
+      expect(findProgram("git", { path: `${join(project, "away-bin")};${bin}`, pathext: finder.pathext })).toBeUndefined();
+      expect(facts("npm test")).toBeUndefined();
+      const followed = spies.flatMap((spy) => spy.mock.calls.map((call) => String(call[0]))).filter((path) => /[\\/](?:unc|away-bin|tool\.exe|npm\.cmd)(?:[\\/]|$)/i.test(path));
+      expect(followed).toEqual([]);
+    } finally {
+      for (const spy of spies) spy.mockRestore();
+    }
+    // What stays on this computer still works.
+    expect(findProgram("git", finder)).toBe(join(bin, "git.exe"));
+    expect(realPath(join(project, "src", "a.ts"))).toBe(join(realpathSync.native(project), "src", "a.ts"));
+  });
+});
+
 describe("a path on another computer is never looked at, wherever it is given", () => {
   const shares = ["\\\\switchyard-test.invalid\\s", "//switchyard-test.invalid/s/a.txt", "\\/switchyard-test.invalid\\s\\a.xlsx", "\\\\?\\UNC\\switchyard-test.invalid\\s\\a.docx", "\\??\\UNC\\switchyard-test.invalid\\s\\a.txt"];
   /** Spies on every file-system call that would reach a share, and says which ones got one. */

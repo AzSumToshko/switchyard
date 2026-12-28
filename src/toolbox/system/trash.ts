@@ -266,14 +266,28 @@ export async function trashList(shell: Shell, args: { contains?: string; limit?:
 }
 
 /**
- * Why a thing may not be put back where the bin says it was, or undefined: a place on another
- * computer, or a Startup folder, where whatever lands runs at the next sign-in. What the bin says
- * is read from its own notes, which anything running as the user can write.
+ * Places where a file runs, or is read as settings, on its own: Startup folders, Office's startup
+ * and template folders, PowerShell's profiles and modules, a repository's .git (hooks, config),
+ * ~/.ssh, and the shell's settings files in the home folder.
  */
-export function restoreRefusal(original: string): string | undefined {
+const RUNS_ON_ITS_OWN = /[\\/](?:Start Menu[\\/]Programs[\\/]Startup|Microsoft[\\/](?:Excel[\\/]XLSTART|Word[\\/]STARTUP|AddIns|Templates)|Documents[\\/](?:Windows)?PowerShell|\.git|\.ssh)(?:[\\/]|$)/i;
+const HOME_SETTINGS = /^\.(?:bashrc|bash_profile|bash_login|profile|zshrc|zprofile|gitconfig|npmrc|pypirc|netrc|curlrc|wgetrc)$/i;
+
+/**
+ * Why a thing may not be put back where the bin says it was, or undefined: a place on another
+ * computer, a path that is not a whole one on a drive, a place an agent may not throw things away
+ * from either (untouchable), or one where what lands runs on its own (RUNS_ON_ITS_OWN). What the bin
+ * says is read from its own notes, which anything running as the user can write.
+ */
+export function restoreRefusal(original: string, home = homedir()): string | undefined {
   if (remotePath(original)) return `${original} is not on this computer's drives, so nothing is put back there.`;
-  const full = remotePath(original) ? original : canonical(original);
+  // A relative path would be put back wherever Switchyard happens to run.
+  if (!/^[A-Za-z]:\\/.test(original) || /[\\/]\.{1,2}(?:[\\/]|$)/.test(original)) return `${original} is not a whole path on this computer's drives, so where it goes cannot be told. Ask the user to put it back.`;
+  const full = canonical(original);
   if (/[\\/]Start Menu[\\/]Programs[\\/]Startup(?:[\\/]|$)/i.test(full)) return `${original} is in a Startup folder, where what lands runs when the user signs in. Ask the user to put it back.`;
+  if (RUNS_ON_ITS_OWN.test(full) || (dirname(full).toLowerCase() === home.toLowerCase() && HOME_SETTINGS.test(basename(full)))) return `${original} is in a place where what lands runs or is read on its own. Ask the user to put it back.`;
+  const why = untouchable(full, home);
+  if (why) return `${original} ${why.replace(/ \(.*\)$/, "")}, so nothing is put back there. Ask the user to put it back.`;
   return undefined;
 }
 
@@ -285,7 +299,9 @@ export async function restoreFacts(shell: Shell, caller: Caller, args: { id?: st
   } catch {
     return placed(folderScope(caller, args.path));
   }
-  return { ...placed(folderScope(caller, entry.original)), about: `It puts back ${entry.original}.`, target: entry.id, bind: { restore: { id: entry.id, original: entry.original, held: entry.held } } };
+  // The target names the place as well: an answer is for putting this thing back there.
+  const restore = { id: entry.id, original: entry.original, held: entry.held };
+  return { ...placed(folderScope(caller, entry.original)), about: `It puts back ${entry.original}.`, target: JSON.stringify(restore), bind: { restore } };
 }
 
 /**

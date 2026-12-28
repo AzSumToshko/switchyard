@@ -63,8 +63,14 @@ export interface SecretUse {
 
 export type SecretWay = "page" | "http" | "env" | "typed";
 
-/** Where a secret is typed: the window, by its program and title, or the site a browser shows. */
+/** Where a secret is typed: the window, by its program file (its whole path) and title, or the site a browser shows. */
 export interface TypedInto { program: string; title: string; site?: string }
+
+/**
+ * Web browsers: the title of one of their windows is the page's to choose, so it does not say which
+ * site a secret would be typed into, and no answer for typing into one holds for more than one use.
+ */
+const BROWSERS = /(?:^|[\\/])(?:msedge|chrome|chromium|firefox|brave|opera|vivaldi|iexplore|arc|waterfox|librewolf|thorium|floorp|zen)\.exe$/i;
 
 /** An agent asked the user to add a secret. */
 export interface SecretRequest {
@@ -253,14 +259,16 @@ export class SecretsBroker implements SecretsService {
     // A program (or a window typed into) can send what it is given anywhere, and a secret with no
     // hosts may go to any address: neither is kept anywhere by a list, so the user decides each time.
     const unbound = use.way === "env" || use.way === "typed" || !meta.hosts.length;
-    if (meta.ask || unbound) await this.approval(caller, meta, { ...use, where }, refuse);
+    const once = use.way === "typed" && Boolean(use.into && !use.into.site && BROWSERS.test(use.into.program));
+    if (meta.ask || unbound) await this.approval(caller, meta, { ...use, where, once }, refuse);
     if (this.box.frozen) refuse("The user stopped all agents while this was waiting. Nothing was used.");
     // The user may have changed or deleted it while the question was open.
     if (this.get(name) !== meta) throw new ToolError(`"${name}" was changed meanwhile. Call again.`);
     return meta;
   }
 
-  private async approval(caller: Caller, meta: SecretMeta, use: { way: SecretWay; purpose: string; where: string; part?: "username" | "password" }, refuse: (reason: string) => never): Promise<void> {
+  /** `once`: only "Allow once" is offered, and no answer is kept for later uses. */
+  private async approval(caller: Caller, meta: SecretMeta, use: { way: SecretWay; purpose: string; where: string; part?: "username" | "password"; once?: boolean }, refuse: (reason: string) => never): Promise<void> {
     const key = `${caller.key}|${meta.name.toLowerCase()}|${use.way}|${use.where}`;
     if (this.grants.has(key)) return;
     // The user was just asked about this very call, which named the secret (src/policygate.ts), and
@@ -281,9 +289,10 @@ export class SecretsBroker implements SecretsService {
       const verb = use.way === "page" ? `fill it in on ${use.where}` : use.way === "http" ? `send it to ${use.where}` : use.way === "typed" ? `type it into ${use.where}` : "give it to a program";
       ask = this.box.asks.create(caller, {
         question: `May ${caller.label} use the secret "${meta.name}" to ${verb}?`,
-        detail: [this.redact.clean(use.purpose) && `For: ${this.redact.clean(use.purpose)}`, !meta.hosts.length ? "It has no sites set, so nothing keeps it to one place." : use.way === "env" || use.way === "typed" ? `It is limited to ${meta.hosts.join(", ")}, which Switchyard cannot check once a program has it.` : "", "The agent does not see the value."].filter(Boolean).join("\n"),
-        // A secret with no sites could go anywhere next time, so each use is its own question.
-        options: meta.hosts.length ? [ALLOW_ONCE, caller.taskId ? ALLOW_TASK : ALLOW_SESSION, DENY] : [ALLOW_ONCE, DENY], free_text: false,
+        detail: [this.redact.clean(use.purpose) && `For: ${this.redact.clean(use.purpose)}`, !meta.hosts.length ? "It has no sites set, so nothing keeps it to one place." : use.way === "env" || use.way === "typed" ? `It is limited to ${meta.hosts.join(", ")}, which Switchyard cannot check once a program has it.` : "", use.once ? "A web page sets its window's title, so check which site the browser shows." : "", "The agent does not see the value."].filter(Boolean).join("\n"),
+        // A secret with no sites could go anywhere next time, and a browser's window could show any
+        // site next time, so each such use is its own question.
+        options: meta.hosts.length && !use.once ? [ALLOW_ONCE, caller.taskId ? ALLOW_TASK : ALLOW_SESSION, DENY] : [ALLOW_ONCE, DENY], free_text: false,
         // A request to act, like a tool's: a phone may allow it once when it is shown whole, never for
         // longer (src/phone-marks.ts), and the voice assistant takes it as an approval, not a question.
         kind: "permission",
@@ -298,7 +307,7 @@ export class SecretsBroker implements SecretsService {
       return this.approval(caller, meta, use, refuse);
     }
     this.asking.delete(key);
-    if (answered.answer === ALLOW_TASK || answered.answer === ALLOW_SESSION) this.grants.add(key);
+    if ((answered.answer === ALLOW_TASK || answered.answer === ALLOW_SESSION) && !use.once) this.grants.add(key);
     else if (answered.answer === ALLOW_ONCE) {
       if (use.part && meta.hasUsername) this.halves.set(key, { part: use.part === "username" ? "password" : "username", until: Date.now() + 5 * 60_000 });
     } else {

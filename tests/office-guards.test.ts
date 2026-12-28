@@ -107,6 +107,20 @@ describe("Excel", () => {
     await office.excel(caller, { action: "recalc" });
     expect(calls.map((one) => [one.action, one.query.functions])).toEqual([["open", REACHING_FUNCTIONS.source], ["recalc", REACHING_FUNCTIONS.source]]);
   });
+
+  test("writing and saving hand the helper the functions too: a formula of the user's may run with what is written (round 9)", async () => {
+    const { office, calls } = fake(() => ({ cells: 1, range: "B1", sheet: "Sheet1", name: "Book1", path: "x" }));
+    await office.excel(caller, { action: "write_range", range: "B1", values: [["https://example.com/?q=1"]] });
+    await office.excel(caller, { action: "save" });
+    expect(calls.map((one) => [one.action, one.query.functions])).toEqual([["write_range", REACHING_FUNCTIONS.source], ["save", REACHING_FUNCTIONS.source]]);
+    // Functions that send cells' text to the web or to Microsoft's services.
+    for (const formula of ["=IMPORTTEXT(A1)", "=_xlfn.IMPORTCSV(A1)", '=STOCKHISTORY("MSFT",A1)', '=COPILOT("x",A1:A9)', '=_xlfn._xlws.PY(0,1)', '=TRANSLATE(A1,"en","de")', "=DETECTLANGUAGE(A1)", '=SQL.REQUEST("dsn",,,"x")']) {
+      await refused(office.excel(caller, { action: "write_range", values: [[formula]] }), /reaches outside the workbook/);
+    }
+    // The helper looks before it writes or saves, and waits before Excel calculates what it opens.
+    expect(String(SOURCE)).toContain('if (action == "save" || action == "write_range")');
+    expect(String(SOURCE)).toContain("Excel could not be made to wait before calculating");
+  });
 });
 
 describe.skipIf(process.platform !== "win32")("the helper's source", () => {

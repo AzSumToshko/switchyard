@@ -6,9 +6,10 @@
 // never a name that something else could also answer to: a program is the file Windows would start
 // (found on PATH, never in the folder the command runs in), with the shell and the host it runs
 // under; a folder is where it really is on disk, junctions followed.
-import { existsSync, realpathSync, statSync } from "node:fs";
+import { existsSync, lstatSync, realpathSync, statSync } from "node:fs";
 import { basename, delimiter, dirname, extname, isAbsolute, join, parse, resolve } from "node:path";
 import { remotePath } from "../gitops";
+import { reachesNetwork } from "../ide/netlink";
 import type { Caller } from "./outputs";
 import type { CallFacts, ProgramRun, Scope } from "./tooldef";
 
@@ -47,10 +48,12 @@ export { remotePath };
 /**
  * A path as it is on disk: the deepest part that exists is read with its junctions and links
  * followed (and Windows' short names made long), the rest put back on. Undefined for a path that
- * cannot be read that way.
+ * cannot be read that way, and for one that leads to another computer, a link or junction on the
+ * way to a share included: following it would make Windows sign in there (reachesNetwork reads
+ * each link without following it).
  */
 export function realPath(path: string): string | undefined {
-  if (remotePath(path)) return undefined;
+  if (remotePath(path) || reachesNetwork(path)) return undefined;
   let existing = resolve(path);
   const rest: string[] = [];
   while (!existsSync(existing)) {
@@ -207,8 +210,13 @@ export function findProgram(name: string, finder: Finder = {}): string | undefin
   for (const raw of path.split(delimiter)) {
     const folder = raw.trim().replace(/^"|"$/g, "");
     if (!folder || !isAbsolute(folder) || /^[\\/]{2}/.test(folder)) continue;
+    // A PATH folder, or a file in it, that leads to a share is not looked into; which program the
+    // name starts can then not be told. Each file is read as a link first, and followed only when it
+    // stays here.
+    if (reachesNetwork(folder)) return undefined;
     for (const candidate of hasExt ? [name] : exts.map((ext) => name + ext)) {
       const full = join(folder, candidate);
+      if (linkAway(full)) return undefined;
       try {
         if (statSync(full).isFile()) return full;
       } catch {
@@ -219,10 +227,25 @@ export function findProgram(name: string, finder: Finder = {}): string | undefin
   return undefined;
 }
 
+/**
+ * Whether a file in a folder already known to stay here is a link that leads to another computer,
+ * read without following it. One that cannot be read at all, for a reason other than not being
+ * there, counts as leading away.
+ */
+function linkAway(file: string): boolean {
+  try {
+    return Boolean(lstatSync(file, { throwIfNoEntry: false })?.isSymbolicLink()) && reachesNetwork(file);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    return code !== "ENOENT" && code !== "ENOTDIR";
+  }
+}
+
 /** Whether a folder holds a program of that name that cmd.exe would start before the one on PATH. */
 function shadowedIn(folder: string, name: string, finder: Finder): boolean {
   const exts = (finder.pathext ?? process.env.PATHEXT ?? ".COM;.EXE;.BAT;.CMD").split(";").map((one) => one.trim()).filter(Boolean);
-  return [name, ...exts.map((ext) => name + ext), ...[".ps1", ".exe", ".cmd", ".bat", ".com"].map((ext) => name + ext)].some((one) => existsSync(join(folder, one)));
+  // One that leads to a share is not followed, and counts: what it is cannot be told.
+  return [name, ...exts.map((ext) => name + ext), ...[".ps1", ".exe", ".cmd", ".bat", ".com"].map((ext) => name + ext)].some((one) => linkAway(join(folder, one)) || existsSync(join(folder, one)));
 }
 
 /**

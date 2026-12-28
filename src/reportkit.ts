@@ -116,6 +116,14 @@ const TYPED_SECRET = new RegExp(String.raw`(` + SECRET_NAME + String.raw`["']?\s
 const HEADER_SECRET = /((?<=[{,\s]|^)(["']?)([\w-]{1,128})\2\s*:\s*)("[^"\n]*"|'[^'\n]*'|`[^`\n]*`)/g;
 const HEADER_SECRET_NAME = /auth|token|key|secret|cookie|session/i;
 
+/** A JSON web token: header, claims and an optional signature, each in base64url. */
+const JWT = /(?<![\w-])eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*/g;
+
+/** An XML element named like a secret, and its text: <password>x</password>, <apiToken>x</apiToken>. */
+const XML_SECRET = /(<((?:[\w-]{1,30}:)?[\w.-]{0,40}?(?:password|passwd|passphrase|secret|token|api[_-]?key|apikey)(?:[_-]?(?:value|text|plain|data|key)|\d{1,2})?)(?:\s[^<>\n]{0,200})?>)([^<>\s][^<>\n]{2,})(?=<\/\2>)/gi;
+/** A key named like a secret with its value beside it, as .NET's appSettings and NuGet.config keep them. */
+const XML_KEY_SECRET = /(\bkey\s*=\s*"[^"\n]{0,80}?(?:password|passwd|secret|token|api[_-]?key|apikey)[^"\n]{0,40}"\s+value\s*=\s*")([^"\n]{3,})"/gi;
+
 /** Redaction works on pieces about this long, so no input, however shaped, costs more than its length. */
 const REDACT_CHUNK = 64_000;
 const HIDDEN = "[redacted]";
@@ -284,7 +292,9 @@ const NETRC_HOST = /^machine(?:[ \t]|\\t)+([^\s"'\\]+)/i;
 const NETRC_VALUE = String.raw`(?:"[^"\n]*"|'[^'\n]*'|\\"[^"\\\n]*\\"|(?:[^\s"'\\]|\\(?![nrt"]))+)`;
 const NETRC_KEYWORD = String.raw`(?:(?<![\w-])|(?<=\\[nrt]))`;
 const NETRC_LOGIN = new RegExp(String.raw`${NETRC_KEYWORD}login(?:[ \t]|\\t)+${NETRC_VALUE}`, "i");
-const NETRC_PASSWORD = new RegExp(String.raw`(${NETRC_KEYWORD}(?:password|passwd)(?:[ \t]|\\t)+)(?!\[redacted\])${NETRC_VALUE}`, "gi");
+// A value that starts with "=" or ":" is code or a setting (password = "x"), which the rules after
+// this one hide whole: taking the "=" for the password would leave the value itself in view.
+const NETRC_PASSWORD = new RegExp(String.raw`(${NETRC_KEYWORD}(?:password|passwd)(?:[ \t]|\\t)+)(?!\[redacted\]|[=:])${NETRC_VALUE}`, "gi");
 /** How far an entry is read from its "machine" or "default": a real one is far shorter. */
 const NETRC_REACH = 400;
 
@@ -311,6 +321,36 @@ function hideNetrc(text: string): string {
   return out.join("");
 }
 
+/** Where a .netrc entry starts, found one at a time. */
+const NETRC_FIRST = new RegExp(NETRC_START.source, "i");
+
+/**
+ * Whether the place `at` in `text` is where hideNetrc puts a password's value: right after
+ * "password" or "passwd" and the spaces after it, in an entry that counts by the same rule (it has a
+ * login, or names a plain host). Only the NETRC_REACH characters around `at` are read, so asking at
+ * every place of a long text costs its length. The secret scan asks this of a part redact() hid.
+ */
+export function netrcPasswordAt(text: string, at: number): boolean {
+  // Back over the spaces and tabs (or escaped tabs) between the keyword and the value.
+  let end = at;
+  for (;;) {
+    if (text[end - 1] === " " || text[end - 1] === "\t") end -= 1;
+    else if (end >= 2 && text.slice(end - 2, end) === "\\t") end -= 2;
+    else break;
+  }
+  if (end === at || !/(?:^|[^\w-]|\\[nrt])(?:password|passwd)$/i.test(text.slice(Math.max(0, end - 10), end))) return false;
+  // The last start of an entry before the keyword, near enough for hideNetrc to have read this far.
+  const from = Math.max(0, at - NETRC_REACH);
+  let start = -1;
+  for (const found of text.slice(from, end).matchAll(NETRC_START)) if (found.index! > 0 || from === 0) start = from + found.index!;
+  if (start < 0 || at - start >= NETRC_REACH) return false;
+  // The entry reaches to the next one, or as far as hideNetrc reads it.
+  const after = NETRC_FIRST.exec(text.slice(at, start + NETRC_REACH));
+  const entry = text.slice(start, after ? at + after.index : start + NETRC_REACH);
+  const host = NETRC_HOST.exec(entry)?.[1];
+  return NETRC_LOGIN.test(entry) || (host !== undefined && /[.:]|^localhost$|^\d/i.test(host));
+}
+
 /** The rules that look at a line or so at a time, over one piece of text. */
 function redactPiece(text: string): string {
   return redactPieceAfterNetrc(hideNetrc(redactPieceBeforeNetrc(text)));
@@ -322,7 +362,9 @@ function redactPieceBeforeNetrc(text: string): string {
     // Well-known token shapes, wherever they appear.
     .replace(TOKEN_SHAPES, hidden)
     // A JSON web token, signed or not: an unsigned one ends in a bare dot and still carries its claims.
-    .replace(/\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*/g, hidden)
+    // It starts only where a run of its letters starts: from inside a run ("eyJ-eyJ-..."), each try
+    // would read to the run's end again, and a long run would cost its length squared.
+    .replace(JWT, hidden)
     // Webhook addresses are the secret themselves: anyone holding one can post as the app.
     .replace(/(https?:\/\/(?:hooks\.slack\.com\/(?:services|workflows|triggers)|(?:[\w-]+\.)?discord(?:app)?\.com\/api\/webhooks|[\w-]+\.webhook\.office\.com\/webhookb2)\/)[^\s"'<>)]+/gi, `$1${hidden}`)
     // The sign-in part of an address, up to the last "@" before the path, since a password may
@@ -370,8 +412,16 @@ function redactPieceAfterNetrc(text: string): string {
     // A type named before the value first (password: str = "x"): the type alone would pass for a declaration.
     .replace(TYPED_SECRET, (all, head: string, value: string) => (plainCodeValue(head, value, "") ? all : `${head}${hidden}`))
     .replace(CODE_SECRET, (all, head: string, value: string, at: number, whole: string) => (plainCodeValue(head, value, whole.charAt(at - 1)) ? all : `${head}${hidden}`))
-    // Command-line flags: --token x, --password=x.
+    // Command-line flags: --token x, --password=x, and the same names after words of their own
+    // (--db-password x, --registry-token=x), but not a switch that turns one off (--no-password)
+    // and not the next option after it. Each word ends at its dash, so a long name is read once.
     .replace(/((?<![\w-])--?(?:token|password|passwd|secret|api-key|apikey|auth-token|access-token|client-secret)(?:=|\s+))(?!\[redacted\])("[^"]*"|'[^']*'|\S+)/gi, `$1${hidden}`)
+    .replace(/((?<![\w-])--?(?!no-)(?:[a-z0-9]+-)+(?:token|password|passwd|secret|api-key|apikey|auth-token|access-token|client-secret)(?:=|\s+))(?!\[redacted\]|-)("[^"]*"|'[^']*'|\S+)/gi, `$1${hidden}`)
+    // XML settings: <password>x</password> (Maven, NuGet, Ant), and .NET's appSettings,
+    // <add key="DbPassword" value="x" />. The element's name and the key are short, so each is read
+    // a bounded way from its "<" or its key.
+    .replace(XML_SECRET, (all, open: string, _name: string, value: string) => (value === hidden ? all : `${open}${hidden}`))
+    .replace(XML_KEY_SECRET, (all, head: string, value: string) => (value === hidden ? all : `${head}${hidden}"`))
     // A user and password given together: curl -u me:pass, --user me:pass (not docker's -u 1000:1000).
     .replace(/((?:^|\s)(?:-u|--user|--proxy-user)(?:\s+|=)["']?(?!\d+:\d+\b)[^\s"':]+:)(?!\[redacted\])[^\s"']+/g, `$1${hidden}`)
     // A password glued to its flag: mysql -pPASS, and sshpass -p PASS.

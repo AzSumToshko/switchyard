@@ -320,6 +320,15 @@ describe("files", () => {
     const startup = join(homedir(), "AppData", "Roaming", "Microsoft", "Windows", "Start Menu", "Programs", "Startup", "run.cmd");
     for (const path of ["\\\\server\\share\\a.txt", "//server/share/a.txt", startup, "C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\StartUp\\x.lnk"]) expect([path, restoreRefusal(path)]).toEqual([path, expect.any(String)]);
     for (const path of [join(homedir(), "Documents", "old.txt"), "D:\\stuff\\a.zip"]) expect(restoreRefusal(path)).toBeUndefined();
+    // Round 9: a relative path (put back wherever Switchyard runs), and places where a file runs or is read on its own.
+    const roaming = join(homedir(), "AppData", "Roaming", "Microsoft");
+    for (const path of [
+      "version.dll", "sub\\a.txt", "\\a.txt", "C:a.txt", "C:\\work\\..\\Windows\\x.dll", join(roaming, "Excel", "XLSTART", "x.xlam"), join(roaming, "Word", "STARTUP", "x.dotm"),
+      join(roaming, "Templates", "Normal.dotm"), join(homedir(), "Documents", "WindowsPowerShell", "profile.ps1"), join(homedir(), "OneDrive", "Documents", "PowerShell", "Modules", "x", "x.psm1"),
+      "D:\\code\\shop\\.git\\hooks\\pre-commit", join(homedir(), ".ssh", "authorized_keys"), join(homedir(), ".bashrc"), join(homedir(), ".gitconfig"),
+      join(process.env.SystemRoot!, "System32", "x.dll"), join(process.env.ProgramFiles!, "x", "y.exe"),
+    ]) expect([path, restoreRefusal(path)]).toEqual([path, expect.any(String)]);
+    for (const path of ["D:\\code\\PowerShell\\README.md", "D:\\code\\shop\\.github\\workflows\\ci.yml", join(homedir(), "notes", ".bashrc"), "D:\\code\\shop\\src\\git.ts"]) expect([path, restoreRefusal(path)]).toEqual([path, undefined]);
     // The answer is for the place the note named when the user was asked.
     const asked = { id: "CABC123", original: "D:\\stuff\\a.zip", held: "D:\\$Recycle.Bin\\S-1\\$RABC123.zip" };
     expect(restoreMoved(asked, { ...asked })).toBeUndefined();

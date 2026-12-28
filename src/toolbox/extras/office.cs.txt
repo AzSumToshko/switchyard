@@ -251,7 +251,25 @@ public static class SyOffice {
         object was = Security(app);
         app.AutomationSecurity = 3;
         object calc = null;
-        try { calc = app.Calculation; if ((int)calc != -4135) app.Calculation = -4135; else calc = null; } catch (Exception) { calc = null; }
+        dynamic blank = null;
+        bool waits = false;
+        try {
+          try { calc = app.Calculation; }
+          catch (Exception) {
+            // With no workbook open, Excel can neither say nor set how it calculates (it does so in
+            // one it has just started): a blank one is made for the moment, and closed again after.
+            blank = app.Workbooks.Add();
+            calc = app.Calculation;
+          }
+          if ((int)calc != -4135) app.Calculation = -4135; else calc = null;
+          waits = (int)app.Calculation == -4135;
+        } catch (Exception) { waits = false; }
+        if (!waits) {
+          // Opened while Excel calculates by itself, the workbook's formulas would run before they are looked at.
+          Restore(app, was);
+          if (blank != null) { try { blank.Close(false); } catch (Exception) { } }
+          throw new SyMistake("Excel could not be made to wait before calculating, so the workbook was not opened. Ask the user to open it.");
+        }
         try {
           try { opened = app.Workbooks.Open(path, 0); }
           finally { Restore(app, was); }
@@ -264,6 +282,7 @@ public static class SyOffice {
           }
         } finally {
           if (calc != null) { try { app.Calculation = calc; } catch (Exception) { } }
+          if (blank != null) { try { blank.Close(false); } catch (Exception) { } }
         }
       }
       return Row("name", (string)opened.Name, "path", (string)opened.FullName, "sheets", Sheets(opened), "started", started, "readOnly", (bool)opened.ReadOnly);
@@ -283,6 +302,13 @@ public static class SyOffice {
       if (reaching != null) throw new SyMistake(name + " has formulas that reach outside the workbook when Excel calculates them (the web, another program or code), at " + reaching + ". It was not recalculated; ask the user to do it.");
       foreach (dynamic one in book.Worksheets) one.Calculate();
       return Row("name", name);
+    }
+    if (action == "save" || action == "write_range") {
+      // A value written is calculated with at once where Excel calculates by itself, and saving
+      // calculates first: a formula of the user's that reaches outside (=WEBSERVICE(B1)) would run
+      // with what an agent put in. Such a workbook is left to the user.
+      string reaching = Reaching(book, Str(q, "functions"));
+      if (reaching != null) throw new SyMistake(name + " has formulas that reach outside the workbook when Excel calculates them (the web, another program or code), at " + reaching + ". Nothing was " + (action == "save" ? "saved" : "written") + "; ask the user to do it.");
     }
     if (action == "save") return Save(book, Str(q, "path"), name, (Action<string>)(path => book.SaveAs(path, path.EndsWith(".xlsm", StringComparison.OrdinalIgnoreCase) ? 52 : 51)));
     if (action == "close" && own) { book.Close(false); return true; }

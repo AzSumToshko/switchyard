@@ -163,6 +163,12 @@ export interface Proc {
 }
 
 /** What is kept about a caller's browser on disk, so a restart of Switchyard can put its tabs back. */
+/** A tab's frames as the browser lists them (Page.getFrameTree). */
+interface FrameTree { frame: { id: string; url: string }; childFrames?: FrameTree[] }
+
+/** The address of every frame in a tree, the tab's own first. */
+const frameUrls = (tree: FrameTree): string[] => [tree.frame.url, ...(tree.childFrames ?? []).flatMap(frameUrls)];
+
 interface Saved {
   at: number;
   profile?: string;
@@ -537,7 +543,12 @@ export class BrowserService {
     return tab;
   }
 
-  async attach(session: Session, targetId: string, viewport?: Tab["viewport"], helper = false): Promise<Tab> {
+  /**
+   * `adopted`: a tab the page opened by itself, which began to load before it was attached and its
+   * requests held. It is listed only once its frames are known to hold no file outside the caller's
+   * folders; one that does is closed instead.
+   */
+  async attach(session: Session, targetId: string, viewport?: Tab["viewport"], helper = false, adopted = false): Promise<Tab> {
     const cdp = session.proc.browser.cdp;
     const { sessionId } = await cdp.send<{ sessionId: string }>("Target.attachToTarget", { targetId, flatten: true });
     const tab: Tab = {
@@ -547,11 +558,12 @@ export class BrowserService {
     };
     if (session.mode === "user") tab.viewport = { ...tab.viewport, native: true };
     session.proc.byCdpSession.set(sessionId, { session, tab });
-    if (helper) session.helper = tab;
-    else {
+    const list = () => {
       session.tabs.push(tab);
       session.active ??= tab;
-    }
+    };
+    if (helper) session.helper = tab;
+    else if (!adopted) list();
     await cdp.send("Page.enable", {}, sessionId);
     const tree = await cdp.send<{ frameTree: { frame: { id: string; url: string } } }>("Page.getFrameTree", {}, sessionId);
     tab.frameId = tree.frameTree.frame.id;
@@ -564,9 +576,25 @@ export class BrowserService {
       // is known to be in the agent's own folders (Fetch.requestPaused): browser_open is not the only way there.
       ...(session.mode === "own" ? [cdp.send("Fetch.enable", { patterns: [{ urlPattern: "file:*", requestStage: "Request" }] }, sessionId)] : []),
     ]);
+    if (adopted) {
+      // What loaded before the requests were held, read now that they are: what loads from here on
+      // is held, and a frame that moves to a file meanwhile is seen in Page.frameNavigated.
+      const now = session.mode === "own" ? await cdp.send<{ frameTree: FrameTree }>("Page.getFrameTree", {}, sessionId) : undefined;
+      if (now && frameUrls(now.frameTree).some((url) => this.strayFile(session, url))) {
+        session.proc.byCdpSession.delete(sessionId);
+        await cdp.send("Target.closeTarget", { targetId }).catch(() => {});
+        throw new ToolError("The page opened a file from outside your project in a new tab. That tab was closed.");
+      }
+      list();
+    }
     await this.applyViewport(session, tab);
     if (session.userAgent) await cdp.send("Emulation.setUserAgentOverride", { userAgent: session.userAgent }, sessionId).catch(() => {});
     return tab;
+  }
+
+  /** Whether an address is a file the caller's own browser may not show: one outside its folders. */
+  private strayFile(session: Session, url: string): boolean {
+    return session.mode === "own" && /^file:/i.test(url) && !this.ownFile(session.caller, url);
   }
 
   private async applyViewport(session: Session, tab: Tab): Promise<void> {
@@ -607,6 +635,13 @@ export class BrowserService {
     const { session, tab } = owner;
     switch (method) {
       case "Page.frameNavigated":
+        // Only a file that was never held gets here (a tab the page opened, loading before it was
+        // attached): the tab is closed before anything of it is read.
+        if (this.strayFile(session, String(params.frame?.url ?? ""))) {
+          void proc.browser.cdp.send("Target.closeTarget", { targetId: tab.targetId }).catch(() => {});
+          session.notes.push(`A page opened a file from outside your project in tab ${tab.id}. That tab was closed.`);
+          break;
+        }
         if (!params.frame.parentId) {
           tab.url = params.frame.url;
           tab.world = undefined;
@@ -801,10 +836,12 @@ export class BrowserService {
     // Tabs this service opens itself are attached where they are made; this is only for the page's own.
     setTimeout(() => {
       if ([...proc.byCdpSession.values()].some(({ tab }) => tab.targetId === info.targetId)) return;
-      void this.attach(session, info.targetId, session.active?.viewport).then((tab) => {
+      void this.attach(session, info.targetId, session.active?.viewport, false, true).then((tab) => {
         session.active = tab;
         session.notes.push(`The page opened a new tab, ${tab.id}, which is now the one you are working in. browser_tabs lists and switches tabs.`);
-      }).catch(() => {});
+      }).catch((err) => {
+        if (err instanceof ToolError) session.notes.push(err.message);
+      });
     }, 150);
   }
 

@@ -639,6 +639,29 @@ describe("the browser", () => {
     await browser.close(c.key, true);
   }, 90_000);
 
+  browserTest("a page of the project cannot open a file outside it in a new tab, by itself or inside another (round 9)", async () => {
+    const d: Caller = { key: "task-d", label: "D", taskId: "d", cwd: project, roots: [project] };
+    const outside = mkdtempSync(join(tmpdir(), "browser-outside-"));
+    writeFileSync(join(outside, "private.txt"), "OUTSIDE-ONLY");
+    const away = pathToFileURL(join(outside, "private.txt")).href;
+    // A page of the project that opens the file, and one that holds it in a frame, each in a new tab
+    // the moment it loads: before the new tab is attached and its requests are held.
+    writeFileSync(join(project, "framed.html"), `<iframe src="${away}"></iframe><p>FRAMED</p>`);
+    writeFileSync(join(project, "opener.html"), `<p>OPENER</p><script>window.open(${JSON.stringify(away)}); window.open("framed.html");</script>`);
+    await browser.open(d, { url: join(project, "opener.html"), snapshot: false });
+    await Bun.sleep(1500);
+    const session = browser.current("task-d")!;
+    for (const tab of session.tabs) {
+      const seen = (await browser.evaluate(d, { tab: tab.id, code: "() => location.href + ' ' + document.body.innerText + [...document.querySelectorAll('iframe')].map((f) => { try { return f.contentDocument?.body?.innerText ?? ''; } catch { return ''; } }).join(' ')" }).catch((err) => ({ text: String(err?.message ?? err) }))).text;
+      expect([tab.url, seen]).toEqual([tab.url, expect.not.stringContaining("OUTSIDE-ONLY")]);
+      expect(tab.url).not.toContain("private.txt");
+      const shot = await browser.snapshot(d, { tab: tab.id }).catch((err) => ({ text: String(err?.message ?? err) }));
+      expect(shot.text).not.toContain("OUTSIDE-ONLY");
+    }
+    expect(session.tabs.some((tab) => tab.url.endsWith("framed.html"))).toBe(false);
+    await browser.close(d.key, true);
+  }, 90_000);
+
   browserTest("compares before and after, and checks accessibility", async () => {
     expect((await browser.diff(a, { action: "baseline" })).text).toContain('as "default"');
     expect((await browser.diff(a, { action: "compare" })).text).toContain("No visible difference");

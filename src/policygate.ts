@@ -491,7 +491,9 @@ export class PolicyService {
     const risk = this.risk(capability, args && typeof args === "object" ? (args as Record<string, unknown>) : undefined);
     const argsText = JSON.stringify(args ?? {});
     const base = `${caller.key}|${capability}|${argsDigest(argsText)}`;
-    const aim = facts ? { scope: facts.scope ? [facts.scope.kind, facts.scope.value, facts.scope.family ?? ""] : undefined, shellLike: Boolean(facts.shellLike), asks: Boolean(facts.asks), target: facts.target } : {};
+    // What the call acts on (bind) is part of the question too: a call made again after the user was
+    // asked works it out afresh, and an answer given for one place must not let it act on another.
+    const aim = facts ? { scope: facts.scope ? [facts.scope.kind, facts.scope.value, facts.scope.family ?? ""] : undefined, shellLike: Boolean(facts.shellLike), asks: Boolean(facts.asks), target: facts.target, bind: facts.bind } : {};
     const aimText = JSON.stringify(aim);
     // The call exactly: two calls whose digests met are still two questions (see slot).
     const exact = `${argsText}\0${aimText}\0${shell ? "shell" : ""}`;

@@ -486,6 +486,25 @@ describe("secrets", () => {
     }
   });
 
+  test("XML settings, long flags and code after a .netrc entry are hidden; a switch that turns one off is not (round 9)", () => {
+    for (const [text, secret] of [
+      ["<password>Mad3upXml01</password>", "Mad3upXml01"], ['<server><id>x</id><password type="plain">Mad3upXml02</password></server>', "Mad3upXml02"],
+      ["<ApiToken>Mad3upXml03</ApiToken>", "Mad3upXml03"], ['<add key="DbPassword" value="Mad3upXml04" />', "Mad3upXml04"],
+      ['<add key="ClearTextPassword" value="Mad3upXml05"/>', "Mad3upXml05"], ["az acr login --registry-password Mad3upFlag6", "Mad3upFlag6"],
+      ["tool --db-password=Mad3upFlag7", "Mad3upFlag7"], ["machine api.example.com\npassword = \"Mad3upCode8\"", "Mad3upCode8"],
+      // A real entry after a long run of near misses.
+      [`${"<password>".repeat(3000)}<password>Mad3upXml09</password>`, "Mad3upXml09"], [`${"--db-".repeat(5000)} --db-password Mad3upFlag10`, "Mad3upFlag10"],
+      [`${"eyJ-".repeat(10_000)} eyJhbGciOiJIUzI1.eyJzdWIiOiIxMjM0.c2lnbmF0dXJl`, "eyJzdWIiOiIxMjM0"],
+    ]) {
+      const started = performance.now();
+      expect(redact(text!), text!.slice(-60)).not.toContain(secret);
+      expect(performance.now() - started, text!.slice(-60)).toBeLessThan(400);
+    }
+    for (const plain of ["pg_dump --no-password --verbose shop", "<password-policy>strict</password-policy>", '<add key="Theme" value="dark" />', "<token/>", "--password-file /run/secrets/db"]) {
+      expect(redact(plain), plain).toBe(plain);
+    }
+  });
+
   test("every rule costs the length of what it reads, whatever the text is made of", () => {
     // Pieces of what the rules look for, each repeated into a long text in several ways: alone, as
     // one long word, between separators, almost a match. A rule that backtracks over its input would
@@ -498,6 +517,7 @@ describe("secrets", () => {
       "redis-cli", "ssh-keygen", "openssl", "sqlcmd", "7z", "gh secret set", "ldapsearch", "smbclient -U a%", "mongo", "htpasswd -b ",
       "ConvertTo-SecureString", "?key=", "&sig=", "hooks.slack.com/services/", "\u00ab", "\u00absecret:", "password: str = ", "password: ",
       "secretKey", "api_key", "access_token", "password := ", "1000:1000", "ghp_", "sk-", "AKIA",
+      "eyJ-", "eyJaaaaaaaaa.eyJ-", "<password>", "<password ", "<a:password>", '<add key="password" value="', 'key="', "--db-", "--db-password ", "--no-password ",
     ];
     const size = 32_000;
     const fill = (unit: string) => unit.repeat(Math.ceil(size / unit.length)).slice(0, size);
