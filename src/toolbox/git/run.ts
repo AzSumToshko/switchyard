@@ -131,6 +131,8 @@ export interface GitOptions {
   signal?: AbortSignal;
   /** It only reads: git may not take its lock on the index to refresh it. */
   reading?: boolean;
+  /** An index file of its own (GIT_INDEX_FILE) instead of the repository's. */
+  index?: string;
 }
 
 /**
@@ -139,7 +141,7 @@ export interface GitOptions {
  * not there before it started, and never while another git works in the same repository.
  */
 export async function git(cwd: string, args: string[], options: GitOptions = {}): Promise<Ran> {
-  const env: Record<string, string | undefined> = { ...process.env, GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never", GIT_PAGER: "cat", PAGER: "cat", LANGUAGE: "en", ...(options.reading ? { GIT_OPTIONAL_LOCKS: "0" } : {}) };
+  const env: Record<string, string | undefined> = { ...process.env, GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never", GIT_PAGER: "cat", PAGER: "cat", LANGUAGE: "en", ...(options.reading ? { GIT_OPTIONAL_LOCKS: "0" } : {}), ...(options.index ? { GIT_INDEX_FILE: options.index } : {}) };
   if (options.reading && touchesFiles(args)) Object.assign(env, await readGuard(cwd, env));
   const kinds = options.reading || options.timeoutMs === undefined ? [] : locksTaken(args);
   const gitDir = kinds.length ? gitDirOf(cwd) : undefined;

@@ -60,8 +60,13 @@ gh_runs { branch: "feature/login" }  then  gh_runs { run: 123456 }
   `src/reportkit.ts`, the patterns that keep secrets out of reports; when anything would be hidden,
   the commit is refused with the files and line numbers, never the text. Files git counts as binary
   are read too (`scan.ts`): the patch is read with `--text`, a UTF-16 file is decoded (whatever git
-  makes of it), any other binary file is read byte by byte, and one that is not a picture, sound,
-  film or font is refused because nothing can say what it holds. A file kept by Git LFS is read
+  makes of it), any other binary file is read byte by byte. One whose name says it holds secrets (a
+  key store, `.p12`, `.pfx`, `.jks`, `.kdbx`, `id_*`) is refused because nothing can say what it
+  holds; any other that is not a picture, sound, film or font is named in the answer. An unquoted
+  value of six characters or more after a secret's name counts as written down unless it is code
+  that names where the value comes from (a name, `process.env.X`, a call); in a settings file
+  (`.yml`, `.properties`, `.json`, `.netrc`…), after a flag or in a connection string, a bare word
+  counts too. A file kept by Git LFS is read
   from the repository's LFS store (`.git/lfs/objects`) by the same rules, and refused when its file
   is not there. A staged change over 16 MB is refused as too large to look through. The commit the hooks leave is looked through again, and taken back (its changes stay
   staged) when it holds a secret.
@@ -77,7 +82,9 @@ gh_runs { branch: "feature/login" }  then  gh_runs { run: 123456 }
   does not have is looked through for secrets as a commit is, its message included (and the message
   of each tag named), and the push is refused with the file, line and commit. What the remote has
   is asked of the remote itself (`git ls-remote`), not read from the remote-tracking branches here;
-  when it cannot be asked, every commit of the branch is looked through and the answer says so. A
+  when it cannot be asked, or names commits not here, the commits since what was last fetched from
+  it are looked through and the answer says so. The question names the remote's push addresses,
+  and the answer holds for that branch, remote, target, addresses, commit and tags only. A
   merge is read as git's combined diff (`--cc`): what it holds that none of its parents has. A push that would make `main` or `master` on a
   remote that has dev/uat/prod-style branches and no such branch is refused. The destination is
   where git really pushes (`git remote get-url --push`, which applies `pushurl`, `insteadOf` and

@@ -1,10 +1,12 @@
 // Looking through what a commit or a push would send for what looks like a secret: the lines a
 // change adds, as text, and the files git counts as binary, which a patch shows only as "Binary
 // files differ". A file in UTF-16 (PowerShell and Visual Studio write such files) is read as the
-// text it is, whatever git makes of it; any other binary file is looked through byte by byte, and
-// one that is not a picture, a sound, a film or a font is refused, since nothing can say what it
-// holds. A file kept by Git LFS is committed as a small pointer, so the file it points to is read
-// from the repository's LFS store instead, by the same rules, and refused when it is not there.
+// text it is, whatever git makes of it; any other binary file is looked through byte by byte. One
+// whose name says it holds secrets (a key store, a certificate, a password database) is refused,
+// since nothing can say what it holds; any other that is not a picture, a sound, a film or a font is
+// named, so the answer says it was not read as text. A file kept by Git LFS is committed as a small
+// pointer, so the file it points to is read from the repository's LFS store instead, by the same
+// rules, and refused when it is not there.
 //
 // A merge is read as git's combined diff (--cc): what it holds that none of its parents has. Its
 // parents are either sent with it, and read one by one, or already on the remote. Commit messages
@@ -13,10 +15,21 @@ import { readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { redact } from "../../reportkit";
 import { git, gitFailure, pushUrls } from "./run";
+import { secretLookingFile } from "./secretnames";
 
 export interface SecretHit { file: string; lines: number[]; commit?: string; /** Found in the commit's (or tag's) message, not in a file. */ message?: boolean }
 export interface Unreadable { file: string; commit?: string; /** Kept by Git LFS, and its file is not on this computer. */ missing?: boolean }
-export interface Scan { hits: SecretHit[]; unreadable: Unreadable[]; tooLarge?: boolean }
+/**
+ * `unreadable`: refused, binary files whose names say they hold secrets and LFS files that are not
+ * here. `binaries`: other binary files that could not be read as text, named only.
+ */
+export interface Scan { hits: SecretHit[]; unreadable: Unreadable[]; binaries?: Unreadable[]; tooLarge?: boolean }
+
+/** A binary file that cannot be read as text: refused when its name says it holds secrets, else named. */
+function cannotRead(scan: Scan, item: Unreadable): void {
+  if (secretLookingFile(item.file)) scan.unreadable.push(item);
+  else (scan.binaries ??= []).push(item);
+}
 
 /**
  * The files and line numbers of a patch (git diff -U0) whose added lines hold something that looks
@@ -384,7 +397,7 @@ function lookThrough(scan: Scan, change: BlobChange, after: Uint8Array, befores:
     return;
   }
   if (bytesHoldSecret(after, change.file)) scan.hits.push({ file: change.file, lines: [], commit: change.commit });
-  else if (!MEDIA.test(change.file)) scan.unreadable.push({ file: change.file, commit: change.commit });
+  else if (!MEDIA.test(change.file) || secretLookingFile(change.file)) cannotRead(scan, { file: change.file, commit: change.commit });
 }
 
 /**
@@ -407,7 +420,9 @@ export async function scanBinary(cwd: string, changes: BlobChange[], signal?: Ab
       if (store === null) store = await lfsStore(cwd, signal);
       const object = lfsObject(store, oid);
       if (typeof object === "string") {
-        if (!MEDIA.test(change.file)) scan.unreadable.push({ file: change.file, commit: change.commit, ...(object === "missing" ? { missing: true } : {}) });
+        // One whose file is not here is refused: the pointer alone was written, not by git lfs.
+        if (object === "missing") { if (!MEDIA.test(change.file)) scan.unreadable.push({ file: change.file, commit: change.commit, missing: true }); }
+        else if (!MEDIA.test(change.file) || secretLookingFile(change.file)) cannotRead(scan, { file: change.file, commit: change.commit });
         continue;
       }
       // What it was before, when that was an LFS file here too.
@@ -460,20 +475,23 @@ async function topOf(cwd: string, signal?: AbortSignal): Promise<string> {
   return ran.ok && ran.out.trim() ? resolve(ran.out.trim()) : cwd;
 }
 
-/** What is staged, looked through: the added lines of the patch (binary ones as text too), and every binary, UTF-16 and LFS file. */
-export async function scanStaged(cwd: string, signal?: AbortSignal): Promise<Scan> {
+/**
+ * What is staged, looked through: the added lines of the patch (binary ones as text too), and every
+ * binary, UTF-16 and LFS file. `index` reads an index file of its own instead of the repository's.
+ */
+export async function scanStaged(cwd: string, signal?: AbortSignal, index?: string): Promise<Scan> {
   cwd = await topOf(cwd, signal);
-  const patch = await git(cwd, ["diff", "--cached", "--text", "--no-ext-diff", "--no-textconv", "--no-color", "--no-relative", "--unified=0", "--diff-filter=d", "--no-renames"], { reading: true, maxBytes: MAX_PATCH, signal });
+  const patch = await git(cwd, ["diff", "--cached", "--text", "--no-ext-diff", "--no-textconv", "--no-color", "--no-relative", "--unified=0", "--diff-filter=d", "--no-renames"], { reading: true, maxBytes: MAX_PATCH, signal, index });
   if (!patch.ok) throw gitFailure(patch, "Git could not read what is staged");
   if (patch.cut) return { hits: [], unreadable: [], tooLarge: true };
-  const raw = await git(cwd, ["diff", "--cached", "--raw", "-z", "--no-abbrev", "--no-relative", "--diff-filter=d", "--no-renames"], { reading: true, maxBytes: 4_000_000, signal });
+  const raw = await git(cwd, ["diff", "--cached", "--raw", "-z", "--no-abbrev", "--no-relative", "--diff-filter=d", "--no-renames"], { reading: true, maxBytes: 4_000_000, signal, index });
   if (!raw.ok) throw gitFailure(raw, "Git could not read what is staged");
   const binaries = await scanBinary(cwd, rawChanges(raw.out.split("\0")), signal);
   return merge(secretsInPatch(patch.out), binaries);
 }
 
 /** What the remote really has: the commits its branches and tags point to, asked of the remote itself. */
-export async function remoteHas(cwd: string, remote: string, signal?: AbortSignal): Promise<{ ids: string[] } | { failed: string }> {
+export async function remoteHas(cwd: string, remote: string, signal?: AbortSignal): Promise<{ ids: string[]; unknown?: number } | { failed: string }> {
   const ran = await git(cwd, ["ls-remote", "--", remote], { reading: true, timeoutMs: 45_000, maxBytes: 16_000_000, signal });
   if (!ran.ok || ran.cut) return { failed: ran.cut ? "it has too many branches to list" : (ran.err.split(/\r?\n/).filter((line) => line.trim()).at(-1) ?? `git ended with code ${ran.code}`).slice(0, 200) };
   const listed = [...new Set(ran.out.split("\n").map((line) => line.split("\t")[0]!.trim()).filter((id) => /^[0-9a-f]{40,64}$/.test(id)))];
@@ -481,36 +499,53 @@ export async function remoteHas(cwd: string, remote: string, signal?: AbortSigna
   // Only what is here can mark commits as sent: an id this repository does not have is left out.
   const known = await git(cwd, ["cat-file", "--batch-check"], { reading: true, input: `${listed.join("\n")}\n`, maxBytes: 16_000_000, signal });
   if (!known.ok) return { failed: "git could not compare what the remote has with what is here" };
-  return { ids: known.out.split("\n").map((line) => line.split(" ")).filter((parts) => parts.length >= 3 && parts[1] !== "missing").map((parts) => parts[0]!) };
+  const ids = known.out.split("\n").map((line) => line.split(" ")).filter((parts) => parts.length >= 3 && parts[1] !== "missing").map((parts) => parts[0]!);
+  return { ids, unknown: listed.length - ids.length };
+}
+
+/**
+ * What was last fetched from a remote: the commits its remote-tracking branches point to here. Only
+ * a stand-in, used when the remote itself cannot say what it has: anything running here can set them.
+ */
+async function lastFetched(cwd: string, remote: string, signal?: AbortSignal): Promise<string[]> {
+  if (!/^[\w.-]+$/.test(remote)) return [];
+  const ran = await git(cwd, ["for-each-ref", "--format=%(objectname)", "--", `refs/remotes/${remote}/`], { reading: true, timeoutMs: 15_000, maxBytes: 16_000_000, signal });
+  return ran.ok ? [...new Set(ran.out.split("\n").map((line) => line.trim()).filter((id) => /^[0-9a-f]{40,64}$/.test(id)))] : [];
 }
 
 /**
  * The commits a push would send, looked through one by one: those reachable from `tips` that a
  * destination does not have yet, as the destination itself says now (git ls-remote). A remote may
  * push to several addresses; each is asked, and a commit is left out only when every one of them
- * has it already. The remote-tracking branches here are not asked: they are only what was last
- * fetched, and anything running here can set them. When an address cannot be asked, every commit the
- * tips reach is looked through (`unasked` says why).
+ * has it already. The remote-tracking branches here are not trusted for that: they are only what was
+ * last fetched, and anything running here can set them. They stand in only where an address cannot
+ * be asked, or names commits this repository does not have, so that not every commit the tips reach
+ * is read (`unasked` says why).
  */
 export async function scanOutgoing(cwd: string, remote: string, tips: string[], signal?: AbortSignal): Promise<Scan & { commits: number; unasked?: string }> {
   cwd = await topOf(cwd, signal);
   const urls = await pushUrls(cwd, remote, signal);
   const asked = await Promise.all((urls.length ? urls : [remote]).map((url) => remoteHas(cwd, url, signal)));
   const failed = asked.find((has): has is { failed: string } => "failed" in has);
+  const partial = asked.some((has) => "ids" in has && (has.unknown ?? 0) > 0);
+  const fetched = failed || partial ? await lastFetched(cwd, remote, signal) : [];
+  const has = (one: (typeof asked)[number]) => ("failed" in one ? fetched : (one.unknown ?? 0) > 0 ? [...one.ids, ...fetched] : one.ids);
   const range = (not: string[]) => `${[...tips, ...(not.length ? ["--not", ...not] : [])].join("\n")}\n`;
+  const unasked = failed ? failed.failed : partial ? "it has commits this repository does not have yet" : undefined;
   if (failed || asked.length === 1) {
-    const scan = await scanCommits(cwd, [], signal, range(failed ? [] : (asked[0] as { ids: string[] }).ids));
-    return failed ? { ...scan, unasked: failed.failed } : scan;
+    const scan = await scanCommits(cwd, [], signal, range(failed ? fetched : has(asked[0]!)));
+    return unasked ? { ...scan, unasked } : scan;
   }
   // Several destinations: what any one of them lacks goes there, so it is looked through.
   const sent = new Set<string>();
-  for (const has of asked as { ids: string[] }[]) {
-    const ran = await git(cwd, ["rev-list", "--stdin"], { reading: true, input: range(has.ids), maxBytes: 16_000_000, signal });
+  for (const one of asked) {
+    const ran = await git(cwd, ["rev-list", "--stdin"], { reading: true, input: range(has(one)), maxBytes: 16_000_000, signal });
     if (!ran.ok) throw gitFailure(ran, "Git could not tell which commits the push sends");
     for (const id of ran.out.split("\n").map((line) => line.trim()).filter(Boolean)) sent.add(id);
   }
-  if (!sent.size) return { hits: [], unreadable: [], commits: 0 };
-  return scanCommits(cwd, ["--no-walk=unsorted"], signal, `${[...sent].join("\n")}\n`);
+  if (!sent.size) return { hits: [], unreadable: [], commits: 0, ...(unasked ? { unasked } : {}) };
+  const scan = await scanCommits(cwd, ["--no-walk=unsorted"], signal, `${[...sent].join("\n")}\n`);
+  return unasked ? { ...scan, unasked } : scan;
 }
 
 /**
@@ -573,12 +608,14 @@ export function whereFound(scan: Scan): string {
   return `${scan.hits.slice(0, 10).map(one).join("; ")}${scan.hits.length > 10 ? ` and ${scan.hits.length - 10} more` : ""}`;
 }
 
-export function unreadableList(scan: Scan): string {
-  const one = (item: Unreadable) => `${item.file}${item.missing ? " (kept by Git LFS, and its file is not on this computer)" : ""}${item.commit ? ` in ${item.commit.slice(0, 8)}` : ""}`;
-  return `${scan.unreadable.slice(0, 10).map(one).join(", ")}${scan.unreadable.length > 10 ? ` and ${scan.unreadable.length - 10} more` : ""}`;
+/** The files of a scan that were refused, each with why (`items` names others, plainly). */
+export function unreadableList(scan: Scan, items: Unreadable[] = scan.unreadable): string {
+  const refused = items === scan.unreadable;
+  const one = (item: Unreadable) => `${item.file}${item.missing ? " (kept by Git LFS, and its file is not on this computer)" : refused ? " (a binary file whose name says it holds secrets)" : ""}${item.commit ? ` in ${item.commit.slice(0, 8)}` : ""}`;
+  return `${items.slice(0, 10).map(one).join(", ")}${items.length > 10 ? ` and ${items.length - 10} more` : ""}`;
 }
 
 function merge(hits: SecretHit[], binaries: Scan): Scan {
   const seen = new Set(hits.map((hit) => `${hit.commit ?? ""}\0${hit.file}`));
-  return { hits: [...hits, ...binaries.hits.filter((hit) => !seen.has(`${hit.commit ?? ""}\0${hit.file}`))], unreadable: binaries.unreadable, tooLarge: binaries.tooLarge };
+  return { hits: [...hits, ...binaries.hits.filter((hit) => !seen.has(`${hit.commit ?? ""}\0${hit.file}`))], unreadable: binaries.unreadable, ...(binaries.binaries?.length ? { binaries: binaries.binaries } : {}), tooLarge: binaries.tooLarge };
 }

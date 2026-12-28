@@ -237,10 +237,11 @@ export async function gitPush(caller: Caller, args: { folder?: string; remote?: 
   // as the remote says, and the messages of the tags named.
   const scan = await scanOutgoing(repo.root, plan.remote, [sent.head, ...plan.tags.map((tag) => sent.tags[tag]!)], caller.signal);
   scan.hits.push(...(await tagMessageHits(repo.root, plan.tags, caller.signal, sent.tags)));
-  if (scan.tooLarge) throw new ToolError(`Refused: the ${scan.commits} commits this push sends are too large to look through for secrets${scan.unasked ? ` (${plan.remote} could not be asked which commits it has already: ${scan.unasked}, so every commit of the branch was counted)` : ""}. Ask the user to push them.`);
+  if (scan.tooLarge) throw new ToolError(`Refused: the ${scan.commits} commits this push sends are too large to look through for secrets${scan.unasked ? ` (${plan.remote} could not say which commits it has already: ${scan.unasked}, so those since what was last fetched from it were counted)` : ""}. Ask the user to push them.`);
   if (scan.hits.length) throw new ToolError(`Refused: the commits this push sends look like they hold a secret (a token, a key or a password) in ${whereFound(scan)}. Nothing was pushed. The secret is in the history now: take it out of those commits (ask the user, who may rewrite them) and replace the value wherever it is used.`);
-  if (scan.unreadable.length) throw new ToolError(`Refused: the commits this push sends hold binary files that cannot be looked through for secrets: ${unreadableList(scan)}. Nothing was pushed. Ask the user to push them.`);
-  const notes: string[] = scan.unasked ? [`${plan.remote} could not be asked which commits it has already (${scan.unasked}), so all ${scan.commits} commits of the branch were looked through for secrets.`] : [];
+  if (scan.unreadable.length) throw new ToolError(`Refused: the commits this push sends hold files that cannot be looked through for secrets: ${unreadableList(scan)}. Nothing was pushed. Ask the user to push them.`);
+  const notes: string[] = scan.unasked ? [`${plan.remote} could not say which commits it has already (${scan.unasked}), so the ${scan.commits} commits since what was last fetched from it were looked through for secrets.`] : [];
+  if (scan.binaries?.length) notes.push(`Binary files, not read as text: ${unreadableList(scan, scan.binaries)}.`);
   const where = await pushDestination(repo.cwd, plan.remote, caller.signal);
   const guarded = await guardedBranch(repo.cwd, plan.remote, plan.target);
   const unreadRefusal = (why: string) => `Refused: ${why}, so the rules for ${plan.target} were not read. Agents push straight onto ${plan.target} (main, a dev/uat/prod-style branch or the remote's default branch) only where GitHub's rules have been read. Push a branch named after the work (git_branch_create, then git_push { set_upstream: true }) and open a pull request, or ask the user to push it.`;

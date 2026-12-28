@@ -116,7 +116,7 @@ describe("a commit, from the phone or the desktop's dialog", () => {
   test("refuses added lines that hold a secret, and leaves nothing committed", async () => {
     const dir = repo();
     writeFileSync(join(dir, "a.txt"), `const token = "${TOKEN}";\n`);
-    // At the desk: the commit made is looked through and taken back; the change is still there.
+    // At the desk: what would be committed is looked through first, and nothing is committed; the change is still there.
     await expect(commit(dir, ["a.txt"], { message: "Add the token" })).rejects.toThrow(/Nothing was committed.*a\.txt \(line 1\)/);
     expect(git(dir, "log", "--oneline").split("\n")).toHaveLength(1);
     expect(readFileSync(join(dir, "a.txt"), "utf8")).toContain(TOKEN);

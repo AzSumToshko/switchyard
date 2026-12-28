@@ -330,7 +330,7 @@ describe("changing the repository here", () => {
     expect(await r.fail("git_commit", { message: `Use ${FAKE_TOKEN}` })).toContain("message looks like it holds a secret");
   });
 
-  test("commit: files git counts as binary are looked through too, and unknown binary files are refused", async () => {
+  test("commit: files git counts as binary are looked through too, and other binary files are named", async () => {
     const utf16 = (text: string) => Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(text, "utf16le")]);
     // PowerShell's own UTF-16 with a byte-order mark: git shows only "Binary files differ".
     writeFileSync(join(r.work, "deploy.ps1"), utf16(`Write-Host "deploy"\r\n$token = "${FAKE_TOKEN}"\r\n`));
@@ -350,11 +350,12 @@ describe("changing the repository here", () => {
     said = await r.fail("git_commit", { message: "Settings" });
     expect(said).toContain("app.cfg (line 2)");
     sh(r.work, "rm", "-q", "--cached", "app.cfg");
-    // A binary file of no known kind cannot be read for secrets; a picture can go in.
+    // A binary file of no known kind cannot be read for secrets: it goes in, and the answer names it. A picture is not named.
     writeFileSync(join(r.work, "blob.dat"), Buffer.from([0, 1, 2, 3, 0, 255, 7, 9, 0, 0, 13]));
     sh(r.work, "add", "blob.dat");
-    expect(await r.fail("git_commit", { message: "Data" })).toContain("blob.dat is a binary file that cannot be looked through for secrets");
-    sh(r.work, "rm", "-q", "--cached", "blob.dat");
+    const data = await r.call("git_commit", { message: "Data" });
+    expect(data.isError).toBeFalsy();
+    expect(data.text).toContain("Binary files, not read as text: blob.dat");
     writeFileSync(join(r.work, "logo.png"), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13]));
     sh(r.work, "add", "logo.png");
     const made = await r.call("git_commit", { message: "Logo" });
@@ -525,12 +526,19 @@ describe("pushing and pulling", () => {
     expect(said).toContain("Nothing was pushed");
     expect(said).not.toContain(FAKE_TOKEN);
     expect(sh(r.bare, "branch", "--list", "feature/leak")).toBe("");
-    // A binary file of no known kind in an outgoing commit is refused too.
+    // A binary file whose name says it holds secrets is refused; any other binary file is named.
     sh(r.work, "switch", "-q", "-c", "feature/data", "dev");
+    writeFileSync(join(r.work, "keys.p12"), Buffer.from([0, 1, 2, 0, 255]));
+    sh(r.work, "add", "keys.p12");
+    sh(r.work, "commit", "-q", "-m", "Keys");
+    expect(await r.fail("git_push", { set_upstream: true })).toContain("cannot be looked through for secrets: keys.p12 (a binary file whose name says it holds secrets)");
+    sh(r.work, "switch", "-q", "-c", "feature/blob", "dev");
     writeFileSync(join(r.work, "blob.dat"), Buffer.from([0, 1, 2, 0, 255]));
     sh(r.work, "add", "blob.dat");
     sh(r.work, "commit", "-q", "-m", "Data");
-    expect(await r.fail("git_push", { set_upstream: true })).toContain("binary files that cannot be looked through for secrets: blob.dat");
+    const pushed = await r.call("git_push", { set_upstream: true });
+    expect(pushed.isError).toBeFalsy();
+    expect(pushed.text).toContain("Binary files, not read as text: blob.dat");
   }, 30_000);
 
   test("the destination is where git really pushes: a pushurl or an ssh alias on GitHub has its rules read", async () => {
