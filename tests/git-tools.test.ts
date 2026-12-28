@@ -218,6 +218,56 @@ describe("what counts as a secret written into a change", () => {
     expect(holdsSecret("DB_PASSWORD=!Hunter2024", ".env")).toBe(true);
   });
 
+  // Round 10: one line over a million characters (a minified bundle, a source map, JSON on one line)
+  // was cut into parts that were never smaller, and the scan ended in a stack overflow.
+  test("one very long line is read in overlapping windows: a secret anywhere in it is found, a clean one passes", () => {
+    const unit = "function f(a){return a+1};";
+    const bundle = unit.repeat(Math.ceil(1_010_000 / unit.length));
+    const token = `ghp_${"A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"}`;
+    const jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.c2lnbmF0dXJl";
+    const patch = (lines: string[], file = "dist/app.min.js") => `diff --git a/${file} b/${file}\n--- a/${file}\n+++ b/${file}\n@@ -1,0 +1,${lines.length} @@\n${lines.map((line) => `+${line}`).join("\n")}\n`;
+    const started = performance.now();
+    expect(secretsInPatch(patch([bundle]))).toEqual([]);
+    expect(secretsInPatch(patch(["const a = 1;", bundle, "const b = 2;"]))).toEqual([]);
+    // At the start, across the places a window ends (every 60000 characters), and at the very end.
+    for (const at of [0, 60_000 - 20, 60_000 - token.length + 3, 120_000 - 5, bundle.length - 1]) {
+      for (const secret of [`var t="${token}";`, `var j='${jwt}';`, 'var password = "Mad3upLongLine77";']) {
+        const line = `${bundle.slice(0, at)}${secret}${bundle.slice(at)}`;
+        expect([at, secret, secretsInPatch(patch([line]))]).toEqual([at, secret, [{ file: "dist/app.min.js", lines: [1] }]]);
+      }
+      const line = `${bundle.slice(0, at)}var t="${token}";${bundle.slice(at)}`;
+      expect([at, secretsInPatch(patch(["const a = 1;", line, "const b = 2;"]))]).toEqual([at, [{ file: "dist/app.min.js", lines: [2] }]]);
+    }
+    // A short line with a secret after a long one, and a private key over lines after it.
+    expect(secretsInPatch(patch([bundle, `const t = "${token}";`]))).toEqual([{ file: "dist/app.min.js", lines: [2] }]);
+    expect(secretsInPatch(patch([bundle, "-----BEGIN RSA PRIVATE KEY-----", "MIIEabc", "-----END RSA PRIVATE KEY-----"]))[0]?.lines).toEqual([2]);
+    // Many lines that together pass a million characters, one secret among them.
+    const many = Array.from({ length: 24 }, () => bundle.slice(0, 50_000));
+    many[21] = `${many[33]}const k = "${token}";`;
+    expect(secretsInPatch(patch(many))).toEqual([{ file: "dist/app.min.js", lines: [22] }]);
+    // The cost stays that of reading the text (redact() reads about a megabyte a second).
+    expect(performance.now() - started).toBeLessThan(120_000);
+  }, 180_000);
+
+  // Round 10: a JSON web token right after a hyphen, and names in code with a number inside them.
+  test("a token after a hyphen is refused; a name in code with digits in it is not a secret, a password with digits is", () => {
+    const jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.c2lnbmF0dXJl";
+    for (const line of [`Authorization: x-${jwt}`, `const header = "x-${jwt}";`, `curl -H "X-Auth: bearer-${jwt}"`, `token=-${jwt}`]) {
+      expect([line, holdsSecret(line), inPatch(line)]).toEqual([line, true, true]);
+    }
+    expect(literalSecret(`x-${jwt}`)).toBe(true);
+    for (const line of [
+      "const token = oauth2Token;", "const secret = sha256Hash;", "apiKey = s3Bucket;", "password = pbkdf2Hash", "const token = oauth2_token;",
+      "token = OAUTH2_TOKEN", "const apiKey = v2ApiKey;", "secret: base64Value,", "let token = http2SessionToken;",
+    ]) expect([line, holdsSecret(line, "a.ts"), inPatch(line)]).toEqual([line, false, false]);
+    for (const line of [
+      "password = Winter2026", "token = a8f3k2l9q0w8e7r6t5y4", "password = hunter2hunter2", "password = Hunter2024x", "password = passW0rd99",
+      "secret = 9f8e7d6c5b4a", "token = abc123DEF456", "const password = myS3cret;", "api_key = sk9x8c7v6b5n4m",
+    ]) expect([line, holdsSecret(line, "a.ts"), inPatch(line)]).toEqual([line, true, true]);
+    // In a settings file the same name is the value itself.
+    expect(inPatch("password: oauth2Token", "config/app.yml")).toBe(true);
+  });
+
   test("every rule of the scan costs the length of what it reads, and a secret after a long near miss is still found", () => {
     // Pieces of what the scan's rules look for, each repeated into a long text: on the line of a
     // value the scan judges, and on the lines before one. A rule that read its input again from each

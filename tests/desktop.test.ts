@@ -535,7 +535,7 @@ describe("windows no agent may read or work, and consoles", () => {
     const type = TOOLS.find((tool) => tool.name === "desktop_type")!;
     const said = await Promise.resolve().then(() => type.run(box, me, { secret: "bank", window: "Bank" })).then((done) => done.text, (err: Error) => err.message);
     expect(said).toContain("The window changed while the user was asked");
-    expect(asked).toEqual([{ program: "C:\\Program Files\\Edge\\msedge.exe", title: "Bank - Sign in" }]);
+    expect(asked).toEqual([{ program: "C:\\Program Files\\Edge\\msedge.exe", title: "Bank - Sign in", cls: "X" }]);
     expect(fake.did.join(" ")).not.toContain("bank-value");
     box.shutdown();
   });

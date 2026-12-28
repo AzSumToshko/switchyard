@@ -1,5 +1,50 @@
 # Changelog
 
+## 0.23.3
+
+A tenth review looked again at everything; this release closes what it found. Phones do not need to
+pair again.
+
+### Commits and pushes
+- A file with one very long line (a minified bundle, a source map, a one-line JSON file) no longer
+  breaks committing or pushing. Such a line is still read through for secrets.
+- A name in code such as `oauth2Token` or `sha256Hash` is no longer taken for a password.
+- A web token written right after a dash or an underscore is found and hidden.
+
+### Excel
+- Ordinary workbooks that use names like `PY`, table columns or sheet names such as `'Call log'`
+  can be written and saved again.
+- A sheet whose formulas cannot be read, such as a protected one, is no longer passed over: the
+  workbook is refused instead.
+
+### Computer control
+- One drive letter on PATH with nothing behind it (an unplugged disk, say) no longer makes every
+  program you allowed ask again.
+- A password is typed into any browser, and any window Switchyard cannot identify, only after you
+  allow it that once. Apps built like a browser (VS Code, Slack) are treated the same way.
+
+### Phone and Catalina
+- Going on with a task from the phone, through Catalina, keeps a program's turn as careful as the
+  phone's own button does.
+- This computer's name on the tailnet is trusted only under the tailnet's own suffix.
+- Hidden format characters are found the same way everywhere, from one shared list.
+
+### Privacy
+- Passwords in XML settings files, in command-line flags and in `.netrc` entries are hidden by
+  readers of their own; ordinary text about logins and passwords is left as it was.
+- The app learns only that a notification token is saved, never the token itself.
+- What an event hands a schedule is kept apart from the instructions with a word made for each run.
+- A program may fill in the New Task form at most once in ten seconds, and a long reason given for
+  a secret no longer pushes the warnings out of view.
+
+### Faster
+- The editor's git views are quicker: the repository's filter list is read again only when its
+  settings change.
+
+### Releases
+- The practice run of a release now goes through the publish steps as well, with read rights only,
+  so a mistake there shows before a release is approved.
+
 ## 0.23.2
 
 A seventh, an eighth and a ninth review looked again for every way around what Switchyard promises; this

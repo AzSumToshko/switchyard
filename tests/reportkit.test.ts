@@ -2,7 +2,7 @@
 // printed and which of them are live, where each change is, and that no secret reaches a report.
 import "./home";
 import { describe, expect, test } from "bun:test";
-import { commandKind, commandsFrom, deployFacts, detectKind, extractLinks, hunkLocations, locationText, notableCommands, redactCut, redact, type CommandRun } from "../src/reportkit";
+import { commandKind, commandsFrom, deployFacts, detectKind, extractLinks, hunkLocations, jwtSpans, locationText, notableCommands, redactCut, redact, type CommandRun } from "../src/reportkit";
 
 describe("kind of work", () => {
   test("a deploy command makes it a deploy, whatever was asked", () => {
@@ -502,6 +502,30 @@ describe("secrets", () => {
     }
     for (const plain of ["pg_dump --no-password --verbose shop", "<password-policy>strict</password-policy>", '<add key="Theme" value="dark" />', "<token/>", "--password-file /run/secrets/db"]) {
       expect(redact(plain), plain).toBe(plain);
+    }
+  });
+
+  // Round 10: a JSON web token glued after a "-" or "_" (x-eyJ..., token_eyJ...) was not seen.
+  test("a JSON web token is hidden after a hyphen too, and nothing that only looks a little like one", () => {
+    const jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.c2lnbmF0dXJlLXZhbHVl";
+    for (const [text, kept] of [
+      [jwt, ""], [`x-${jwt}`, "x-"], [`X-Trace: x-${jwt}`, "X-Trace: x-"], [`a-b-${jwt} end`, "a-b-"], [`--trace=-${jwt}`, "--trace=-"], [`token_${jwt}`, "token_"],
+      [`see ${jwt}, then`, "see "], [`"${jwt}"`, '"'], [`foo.${jwt}`, "foo."], ["eyJhbGciOiJub25lIn0.eyJzdWIiOiIxMjM0NTY3ODkwIn0.", ""],
+    ] as const) {
+      const hidden = redact(text);
+      expect([text, hidden.includes("eyJzdWIiOiIxMjM0NTY3ODkwIn0"), hidden.startsWith(`${kept}[redacted]`)]).toEqual([text, false, true]);
+    }
+    for (const plain of [
+      "eyJ-is-a-prefix.eyJ-too", "x-eyJshort.eyJshort.sig", "package-eyJ.eyJ", "eyJhbGciOiJIUzI1NiJ9 alone", "file.eyJ.txt", "aeyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.sig",
+      "The build ran the tests and printed what passed.", "my-component.tsx imports eyJ-utils",
+    ]) expect([plain, jwtSpans(plain)]).toEqual([plain, []]);
+    // Each place is read a few times at most, whatever the text is made of.
+    for (const unit of ["eyJ-", "-eyJ", ".eyJ", "-eyJaaaaaaaa.", ".eyJaaaaaaaaaa", "eyJaaaaaaaaa.eyJ-", "a-", "eyJaaaaaaaaaaaa.eyJ", "x-eyJaaaaaaaaaaa"]) {
+      const text = unit.repeat(Math.ceil(1_000_000 / unit.length));
+      const started = performance.now();
+      jwtSpans(text);
+      jwtSpans(`${text}.eyJbbbbbbbbbbb.sig`);
+      expect([unit, performance.now() - started < 500]).toEqual([unit, true]);
     }
   });
 

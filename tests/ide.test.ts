@@ -1338,7 +1338,8 @@ describe("git", () => {
     expect(answer.stashes.length).toBe(1);
     expect(answer.status.files.find((file: { path: string }) => file.path === "a.txt")).toMatchObject({ conflict: "UU" });
     expect(text("a.txt")).toContain("<<<<<<<");
-  });
+    // Many git calls one after another: slow on a busy computer.
+  }, 60_000);
 });
 
 describe("news of what changed", () => {

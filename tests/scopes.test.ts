@@ -13,6 +13,7 @@ import { uploadPath } from "../src/toolbox/browser";
 import { Office, officeOpenFacts } from "../src/toolbox/extras/office";
 import OFFICE_SOURCE from "../src/toolbox/extras/office.cs.txt" with { type: "text" };
 import { area as gitArea } from "../src/toolbox/git/index";
+import { emptyDrive, localDrive } from "../src/ide/netlink";
 import { appScope, findProgram, realPath, folderScope, openFacts, openScope, programFacts, programLine, programScope, remotePath, sensitiveFolder, siteScope, wslProgramFacts } from "../src/toolbox/scopes";
 import { browserTarget } from "../src/toolbox/tools";
 import { clicksRun, typingRuns } from "../src/toolbox/desktop/sensitive";
@@ -85,6 +86,24 @@ describe("a program is the file that runs", () => {
     expect(programFacts(caller, { command: "npm test" }, { path: inside, pathext: ".CMD" })).toBeUndefined();
     expect(findProgram("npm", { path: ".;tools", pathext: ".CMD" })).toBeUndefined();
     expect(programFacts(caller, { command: "npm test" }, { path: temp("empty"), pathext: ".CMD" })).toBeUndefined();
+  });
+
+  // Round 10: a PATH folder on a drive letter with nothing behind it (a USB stick taken out) made
+  // every program unanswerable, as if it were a share.
+  test.skipIf(process.platform !== "win32")("a PATH folder on a drive letter nothing is behind is passed over; a share is not", () => {
+    const { bin, caller, facts } = rig();
+    const empty = [..."QRSTUVWXYZJKLMNOP"].find((letter) => emptyDrive(letter));
+    if (!empty) return;
+    const finder = { path: `${empty}:\\gone\\bin;${bin}`, pathext: ".COM;.EXE;.BAT;.CMD" };
+    expect(findProgram("git", finder)).toBe(join(bin, "git.exe"));
+    expect(programFacts(caller, { command: "git status", shell: "cmd" }, finder)).toBeDefined();
+    expect(facts("npm test")).toBeDefined();
+    // A letter that is no letter, or one Windows says is a share, still ends the look (the share is
+    // never looked at: its letter is judged first).
+    expect(emptyDrive("1")).toBe(false);
+    expect(localDrive(empty)).toBe(false);
+    const mapped = [..."ABCDEFGHIJKLMNOPQRSTUVWXYZ"].find((letter) => !localDrive(letter) && !emptyDrive(letter));
+    if (mapped) expect(findProgram("git", { path: `${mapped}:\\bin;${bin}`, pathext: ".EXE" })).toBeUndefined();
   });
 
   const PROGRAMS = ["npm.cmd", "pnpm.cmd", "yarn.cmd", "bun.exe", "git.exe", "cargo.exe", "go.exe", "dotnet.exe", "python.exe", "pytest.exe", "tsc.cmd", "eslint.cmd", "prettier.cmd", "vitest.cmd", "jest.cmd",

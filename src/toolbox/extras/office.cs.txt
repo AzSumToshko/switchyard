@@ -196,31 +196,135 @@ public static class SyOffice {
     try { app.AutomationSecurity = was; } catch (Exception) { }
   }
 
-  /** A formula with its quoted strings emptied: a function named only inside a string is not called. */
-  static string Unquoted(string formula) { return Regex.Replace(formula ?? "", "\"(?:[^\"]|\"\")*\"", "\"\""); }
+  /** What ends a name in a formula, as office.ts has it: spaces and line breaks, operators, quotes, brackets and separators. */
+  const string FormulaSpaces = " \t\r\n";
+  const string FormulaStops = " \t\r\n\"'[]{}()!,;:+-*/^&=<>%@#|~";
+
+  static string NameOf(string token) {
+    if (token == null) return "";
+    string name = token.ToUpperInvariant();
+    for (;;) {
+      if (name.StartsWith("_XLFN.", StringComparison.Ordinal) || name.StartsWith("_XLWS.", StringComparison.Ordinal)) name = name.Substring(6);
+      else if (name.StartsWith("_XLUDF.", StringComparison.Ordinal)) name = name.Substring(7);
+      else return name;
+    }
+  }
 
   /**
-   * Where a workbook's formulas or names use a function that reaches outside it (the pattern comes
-   * from office.ts, so both sides keep one list), or null. Every sheet's formulas are read at once.
+   * Whether a formula calls a function of `names`, read as Excel reads it: the same reading as
+   * reachesOut in office.ts (see there), which the tests hold this one to. Tokens are names (a
+   * string) or marks (a char: a quote or "[" for what was passed over, else the mark itself).
    */
-  static string Reaching(dynamic book, string pattern) {
-    if (string.IsNullOrEmpty(pattern)) throw new SyMistake("The list of formulas to look for is missing.");
-    var rule = new Regex(pattern, RegexOptions.IgnoreCase);
+  public static bool ReachesOut(string formula, HashSet<string> names, HashSet<string> plain) {
+    formula = formula ?? "";
+    var tokens = new List<object>();
+    var closing = new HashSet<char> { '"', '\'', '[' };
+    int length = formula.Length, at = 0;
+    while (at < length) {
+      char c = formula[at];
+      if (c == '|') return true;
+      if ((c == '"' || c == '\'') && closing.Contains(c)) {
+        int end = at + 1;
+        for (;;) {
+          end = formula.IndexOf(c, end);
+          if (end < 0 || end + 1 >= length || formula[end + 1] != c) break;
+          end += 2;
+        }
+        if (end < 0) { closing.Remove(c); at++; continue; }
+        if (c == '\'' && formula.IndexOf('|', at, end - at) >= 0) return true;
+        tokens.Add(c);
+        at = end + 1;
+        continue;
+      }
+      if (c == '[' && closing.Contains(c)) {
+        int depth = 0, end = at;
+        for (; end < length; end++) {
+          char one = formula[end];
+          if (one == '\'') end++;
+          else if (one == '|') return true;
+          else if (one == '[') depth++;
+          else if (one == ']' && --depth == 0) break;
+        }
+        if (end >= length) { closing.Remove(c); at++; continue; }
+        tokens.Add('[');
+        at = end + 1;
+        continue;
+      }
+      if (FormulaSpaces.IndexOf(c) >= 0) { at++; continue; }
+      if (FormulaStops.IndexOf(c) >= 0) { tokens.Add(c); at++; continue; }
+      int stop = at + 1;
+      while (stop < length && FormulaStops.IndexOf(formula[stop]) < 0) stop++;
+      tokens.Add(formula.Substring(at, stop - at));
+      at = stop;
+    }
+    var calls = new List<string>();
+    for (int index = 0; index < tokens.Count; index++) {
+      object token = tokens[index];
+      if (token is char && (char)token == '(') { calls.Add(index > 0 ? NameOf(tokens[index - 1] as string) : ""); continue; }
+      if (token is char && (char)token == ')') { if (calls.Count > 0) calls.RemoveAt(calls.Count - 1); continue; }
+      string name = NameOf(token as string);
+      if (!names.Contains(name)) continue;
+      object after = index + 1 < tokens.Count ? tokens[index + 1] : null;
+      char next = after is char ? (char)after : '\0';
+      if (next == '(') return true;
+      int back = index - 1;
+      while (back >= 0 && tokens[back] is char && (char)tokens[back] == '@') back--;
+      char before = back >= 0 && tokens[back] is char ? (char)tokens[back] : '\0';
+      if (next == '!' || next == ':' || before == '!' || before == ':') continue;
+      bool starts = back < 0 || before == '(' || before == ',' || before == ';' || (back == 0 && (before == '=' || before == '+' || before == '-'));
+      bool ends = after == null || next == ',' || next == ';' || next == ')';
+      if (starts && ends && !plain.Contains(calls.Count > 0 ? calls[calls.Count - 1] : "")) return true;
+    }
+    return false;
+  }
+
+  static HashSet<string> NameSet(string list) {
+    var set = new HashSet<string>(StringComparer.Ordinal);
+    foreach (string one in (list ?? "").Split(',')) if (one.Trim().Length > 0) set.Add(one.Trim().ToUpperInvariant());
+    return set;
+  }
+
+  /** The most cells of one sheet whose formulas are read one by one, when Excel cannot pick them out. */
+  const double MaxFormulaCells = 1000000;
+
+  /**
+   * Where a workbook's formulas or names use a function that reaches outside it (the lists come
+   * from office.ts, so both sides keep one), or null. Every sheet's formulas are read at once. A
+   * sheet whose formulas cannot be read is named too: what it holds cannot be told.
+   */
+  static string Reaching(dynamic book, string functions, string plainList) {
+    var names = NameSet(functions);
+    if (names.Count == 0) throw new SyMistake("The list of formulas to look for is missing.");
+    var plain = NameSet(plainList);
     foreach (dynamic name in book.Names) {
       string refers = null;
       try { refers = name.RefersTo; } catch (Exception) { }
-      if (refers != null && rule.IsMatch(Unquoted(refers))) return "the name " + (string)name.Name;
+      if (refers != null && ReachesOut(refers, names, plain)) return "the name " + (string)name.Name;
     }
     foreach (dynamic sheet in book.Worksheets) {
-      dynamic cells;
-      // -4123 is xlCellTypeFormulas; a sheet without formulas throws.
-      try { cells = sheet.UsedRange.SpecialCells(-4123); } catch (Exception) { continue; }
-      foreach (dynamic area in cells.Areas) {
-        object formulas = area.Formula;
+      dynamic used = sheet.UsedRange;
+      // HasFormula is false when no cell holds a formula, true when all do, and null when some do.
+      object has = null;
+      try { has = used.HasFormula; } catch (Exception) { }
+      if (has is bool && !(bool)has) continue;
+      // -4123 is xlCellTypeFormulas. Excel may refuse to pick them out (a protected sheet, among
+      // others): then the used cells are read one by one, and a sheet too large for that is named.
+      var areas = new List<object>();
+      try { foreach (dynamic area in used.SpecialCells(-4123).Areas) areas.Add(area); }
+      catch (Exception) {
+        areas.Clear();
+        double count = 0;
+        try { count = Convert.ToDouble((object)used.CountLarge, CultureInfo.InvariantCulture); } catch (Exception) { count = double.MaxValue; }
+        if (count > MaxFormulaCells) return (string)sheet.Name + " (its formulas could not be read)";
+        areas.Add(used);
+      }
+      foreach (dynamic area in areas) {
+        object formulas;
+        try { formulas = area.Formula; } catch (Exception) { return (string)sheet.Name + " (its formulas could not be read)"; }
         var many = formulas as object[,];
         bool hit = false;
-        if (many == null) hit = formulas is string && rule.IsMatch(Unquoted((string)formulas));
-        else foreach (object one in many) if (one is string && rule.IsMatch(Unquoted((string)one))) { hit = true; break; }
+        if (many == null) hit = formulas is string && ((string)formulas).StartsWith("=", StringComparison.Ordinal) && ReachesOut((string)formulas, names, plain);
+        else foreach (object one in many) if (one is string && ((string)one).StartsWith("=", StringComparison.Ordinal) && ReachesOut((string)one, names, plain)) { hit = true; break; }
         if (hit) return (string)sheet.Name + "!" + (string)area.Address(false, false);
       }
     }
@@ -273,7 +377,7 @@ public static class SyOffice {
         try {
           try { opened = app.Workbooks.Open(path, 0); }
           finally { Restore(app, was); }
-          string reaching = Reaching(opened, Str(q, "functions"));
+          string reaching = Reaching(opened, Str(q, "functions"), Str(q, "plain"));
           if (reaching != null) {
             string named = opened.Name;
             opened.Close(false);
@@ -298,7 +402,7 @@ public static class SyOffice {
     string name = book.Name;
     if (action == "recalc") {
       // Only this workbook, and only when none of its formulas reach outside it.
-      string reaching = Reaching(book, Str(q, "functions"));
+      string reaching = Reaching(book, Str(q, "functions"), Str(q, "plain"));
       if (reaching != null) throw new SyMistake(name + " has formulas that reach outside the workbook when Excel calculates them (the web, another program or code), at " + reaching + ". It was not recalculated; ask the user to do it.");
       foreach (dynamic one in book.Worksheets) one.Calculate();
       return Row("name", name);
@@ -307,7 +411,7 @@ public static class SyOffice {
       // A value written is calculated with at once where Excel calculates by itself, and saving
       // calculates first: a formula of the user's that reaches outside (=WEBSERVICE(B1)) would run
       // with what an agent put in. Such a workbook is left to the user.
-      string reaching = Reaching(book, Str(q, "functions"));
+      string reaching = Reaching(book, Str(q, "functions"), Str(q, "plain"));
       if (reaching != null) throw new SyMistake(name + " has formulas that reach outside the workbook when Excel calculates them (the web, another program or code), at " + reaching + ". Nothing was " + (action == "save" ? "saved" : "written") + "; ask the user to do it.");
     }
     if (action == "save") return Save(book, Str(q, "path"), name, (Action<string>)(path => book.SaveAs(path, path.EndsWith(".xlsm", StringComparison.OrdinalIgnoreCase) ? 52 : 51)));
